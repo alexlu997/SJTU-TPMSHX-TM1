@@ -242,7 +242,7 @@ def _fine_evidence(fine, balance):
     return evidence
 
 
-def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary, stage_fields):
+def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary, stage_fields, solver_library=None):
     """Capture a completed native return without re-entering Python solvers."""
     if native['cancelled']:
         raise CancelledError('compute cancelled by user')
@@ -388,19 +388,22 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
                  simple_velocity_relaxation=native['simple_velocity_relaxation'], simple_flow=native['simple_flow'],
                  model_h_iterations=native['model_h_iterations'])
     return _capture_result(case, stage_fields, evidence, application, diagnostics,
-                           audit=audit, facts=native['execution_facts'],
+                           audit=audit, solver_library=solver_library, facts=native['execution_facts'],
                            backend_version=f"full_2d_v{native['entry_version']}")
 
 
-def _capture_result(case, stage_fields, native, application, diagnostics, *, audit, facts, backend_version):
+def _capture_result(case, stage_fields, native, application, diagnostics, *, audit, facts, backend_version, solver_library=None):
     fields, field_metadata = stage_fields
     ledger = native.get('physical_ledger')
     if ledger is not None and ledger['physical_boundary_complete'] is None:
         parameters = case.parameters
-        ledger = dict(ledger, physical_boundary_complete=all([ports_complete(
-            native['mass_flux_' + side], parameters['dir_' + side],
-            parameters['boundary_openings'][side]['in_geom_frac'],
-            parameters['boundary_openings'][side]['out_geom_frac']) for side in ('A', 'B')]))
+        complete = []
+        for side in ('A', 'B'):
+            openings = parameters['boundary_openings'][side]
+            complete.append(ports_complete(native['mass_flux_' + side], parameters['dir_' + side],
+                                           openings['in_geom_frac'], openings['out_geom_frac'],
+                                           solver_library=solver_library))
+        ledger = dict(ledger, physical_boundary_complete=all(complete))
     model_metadata = dict(case.metadata['model_metadata'])
     for key in ('enthalpy_eos', 'sco2_enthalpy_eos'):
         if native['true_h'] and key in native['true_h']:
@@ -470,6 +473,6 @@ def run_case(case, control=RunControl(), *, resume_state=None, checkpoint=None, 
             cfg, prepared, native['main']['temperature'],
             solver_library=None if cfg['z_axis'] == 'continuous' else driver.library)
     result = capture_result(case, cfg, prepared, native, application_hv=application_hv,
-                            zone_summary=zone_summary, stage_fields=stage_fields)
+                            zone_summary=zone_summary, stage_fields=stage_fields, solver_library=driver.library)
     control.report_progress(100)
     return result

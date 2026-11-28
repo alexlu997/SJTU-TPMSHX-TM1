@@ -1,10 +1,12 @@
 """Adapt stored result evidence to the independent native result stage."""
 import ctypes as ct
 from collections.abc import Mapping
+import math
 
 import numpy as np
 
 from . import _native_result as core
+from ._native_result_checks import saved_gate_names
 from ._native_diagnostics import result_host_causes
 
 P = ct.POINTER
@@ -144,6 +146,7 @@ class _Packed:
         self.errors = []
         self.exceptions = {}
         self.array_errors = {}
+        self.borrowed_gates = {}
         self.none_values = []
 
     def pointer(self, value):
@@ -453,7 +456,7 @@ class _Packed:
 
 
 class _Evidence(_Packed):
-    def pack(self, result, query, declaration_dimension, raw_field_names, saved_gates):
+    def pack(self, result, query, declaration_dimension, raw_field_names, library):
         self.result, self.query = result, query
         self.density = self.split = self.invalid_mode_repr = self.dimension_index = self.dimension_slice = None
         self.qualification_error = None
@@ -538,7 +541,7 @@ class _Evidence(_Packed):
         if query == 2:
             return
         output.fields, output.field_count = self.named(result.fields, finite_keys=raw_field_names(result.fields))
-        self._qualification(metadata, diagnostics, parameters, dimension, saved_gates)
+        self._qualification(metadata, diagnostics, parameters, dimension, library)
         if query == 3:
             return
         if mode == 'quick_design':
@@ -582,7 +585,7 @@ class _Evidence(_Packed):
                 )
                 output.pressure[index] = self.pointer(row)
 
-    def _qualification(self, metadata, diagnostics, parameters, dimension, saved_gates):
+    def _qualification(self, metadata, diagnostics, parameters, dimension, library):
         output, result = self.raw, self.result
         detail = _read(diagnostics, 'convergence_detail', {})
         if isinstance(detail, _Fault):
@@ -594,9 +597,26 @@ class _Evidence(_Packed):
         if failure is not None:
             self.fault(ct.byref(output, Evidence.converged.offset), failure)
         gates, failures = [], []
-        for name, value in saved_gates(detail):
+        for name in saved_gate_names(library):
+            if name not in detail:
+                continue
+            value = detail[name]
             flag, failure = _equality_flag(value)
-            gates.append(Gate(name=_text(name), value=flag))
+            gate = Gate(name=_text(name), value=flag)
+            if type(value) is int and -(1 << 63) <= value < (1 << 63):
+                gate.recorded_integer = self.pointer(ct.c_int64(value))
+            elif type(value) is float and not math.isnan(value):
+                gate.recorded_number = self.pointer(D(value))
+            elif type(value) is str and '\0' not in value:
+                try:
+                    gate.recorded_text = _text(value)
+                    if value == '':
+                        gate.value = -5
+                except UnicodeEncodeError:
+                    self.borrowed_gates[name] = value
+            elif value is not None and type(value) is not bool:
+                self.borrowed_gates[name] = value
+            gates.append(gate)
             failures.append(failure)
         output.convergence_gates, output.convergence_gate_count = self.sequence(Gate, gates), len(gates)
         for index, failure in enumerate(failures):

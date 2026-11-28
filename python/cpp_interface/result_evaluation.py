@@ -33,15 +33,19 @@ def _result_error(status, cause, raw):
                         cause=cause)
 
 
-def query_result(result, query, declaration_dimension, raw_field_names, saved_gates, *, metric_spec=None, metrics=None):
+def query_result(result, query, declaration_dimension, raw_field_names, *, metric_spec=None, metrics=None):
     """Return the decoded report and metric rows from the result library."""
     packed = _Evidence()
     output, diagnostics, token = Output(struct_size=ct.sizeof(Output)), core._Diagnostics(), ct.c_uint64()
     error = ct.create_string_buffer(4096)
 
     try:
-        packed.pack(result, query, declaration_dimension, raw_field_names, saved_gates)
         library = core.result_library.get()
+        call = library.bind('tpmshx_result_stage_query_v3',
+            [P(Input), ct.c_uint32, P(Spec), P(Metric), Z,
+             P(Output), P(core._Diagnostics), P(ct.c_uint64), P(ct.c_char), Z])
+        release = library.bind('tpmshx_result_stage_release_v1', [P(Output)], None)
+        packed.pack(result, query, declaration_dimension, raw_field_names, library)
         owner = weakref.proxy(packed)
 
         @Events
@@ -66,10 +70,6 @@ def query_result(result, query, declaration_dimension, raw_field_names, saved_ga
         statuses = [Metric(_text(name), Spec(b'', b'', b'', b''), 0, 0., _text(value.status), None)
                     for name, value in (metrics or {}).items()]
         supplied = packed.sequence(Metric, statuses)
-        call = library.bind('tpmshx_result_stage_query_v3',
-            [P(Input), ct.c_uint32, P(Spec), P(Metric), Z,
-             P(Output), P(core._Diagnostics), P(ct.c_uint64), P(ct.c_char), Z])
-        release = library.bind('tpmshx_result_stage_release_v1', [P(Output)], None)
         status = call(ct.byref(argument), query, ct.byref(selection) if selection is not None else None,
             supplied, len(statuses), ct.byref(output), ct.byref(diagnostics), ct.byref(token), error, len(error))
         if status and token.value:
@@ -82,6 +82,11 @@ def query_result(result, query, declaration_dimension, raw_field_names, saved_ga
         if status:
             raise _result_error(status, diagnostics.python_cause, error.value)
         report = json.loads(output.json)
+        if packed.borrowed_gates:
+            qualification = report['qualification'] if query == METRICS else report
+            gates = qualification['convergence']['gates']
+            for name in gates.keys() & packed.borrowed_gates.keys():
+                gates[name] = packed.borrowed_gates[name]
         if query != METRICS:
             return report, ()
         rows = []

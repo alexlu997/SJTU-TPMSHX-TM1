@@ -852,27 +852,21 @@ Gates energy_gates(const ResultEvidence& result) {
     record(result, "metadata.parameters");
     const bool active_b = need(result.model_active_b, "fluid_B_cfg");
     const auto& b_coupling = entry(result.fields, "h_vB");
-    std::array<double, 4> ratios;
-    for (std::size_t i = 0; i < 4; ++i) ratios[i] = result.strict_ratios[i].value_or(std::numeric_limits<double>::quiet_NaN());
+    std::array<std::optional<double>,4> ratios{};
+    for (std::size_t i=0; i<ratios.size(); ++i)
+        if (result.strict_ratios[i]) ratios[i]=*result.strict_ratios[i];
     const auto qa = need(result.source_power[0], "Q_sA"), qb = need(result.source_power[1], "Q_sB");
-    const auto certificate = checks::strict_certificate(active_b, ratios, qa, qb);
+    const auto recorded=result.model_certificates.find("main");
+    std::function<bool()> complete;
+    if (recorded!=result.model_certificates.end()) complete=[&] {
+        const auto& ledger=recorded->second;
+        return ledger.physical_boundary_complete_is_bool && ledger.physical_boundary_complete==true;
+    };
+    const auto certificate=checks::phase2a(active_b,ratios,qa,qb,
+        [&] { return checks::array_checks(b_coupling.array()).all_zero!=0; },complete);
     Gates gates;
-    for (std::size_t side = 0; side < 2; ++side) {
-        if (side && !active_b) {
-            const bool disabled = !result.strict_ratios[2] && !result.strict_ratios[3] && qb == 0.0 &&
-                                  checks::array_checks(b_coupling.array()).all_zero;
-            gates.emplace_back("B disabled: no certificate and zero coupling", disabled);
-        } else {
-            gates.emplace_back(side_name(side) + " strict global < 1 %", certificate.strict[side * 2] != 0);
-            gates.emplace_back(side_name(side) + " strict cellmax < 1 %", certificate.strict[side * 2 + 1] != 0);
-        }
-    }
-    gates.emplace_back("full-volume LTNE source balance < 1 %", certificate.source_pass != 0);
-    const auto recorded = result.model_certificates.find("main");
-    const auto* model_certificate = recorded == result.model_certificates.end() ? nullptr : &recorded->second;
-    if (model_certificate) gates.emplace_back("physical boundary data complete",
-        model_certificate->physical_boundary_complete_is_bool && model_certificate->physical_boundary_complete == true);
-    else if (active_b) gates.emplace_back("two-fluid model-h boundary ledger available", false);
+    for (std::size_t i=0; i<certificate.gate_count; ++i)
+        gates.emplace_back(certificate.gates[i].label,certificate.gates[i].passed!=0);
     return gates;
 }
 
@@ -997,7 +991,7 @@ Qualification evaluate_qualification(const ResultEvidence& result, const std::ma
     out.execution = verdict(completed, "run_status.execution", {{"state", nullable(result.execution)}});
     Object gates, raw_fields, pressure_states;
     std::vector<Truth> raw_values;
-    for (const auto& name : {"simple_ok", "ltne_ok", "outer_converged", "fields_finite", "envelope_ok", "richardson_ok"}) {
+    for (const auto* name : checks::saved_gate_names) {
         const auto found = result.convergence_gates.find(name);
         if (found != result.convergence_gates.end()) {
             gates.emplace(name, found->second.recorded);

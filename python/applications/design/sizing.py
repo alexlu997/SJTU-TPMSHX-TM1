@@ -22,6 +22,7 @@ K_STEEL = _QUICK_PARAMETERS['k_s']
 GEOM_N = _QUICK_PARAMETERS['geometry_resolution']
 LTNE_TOL = _QUICK_PARAMETERS['tol']
 from tm1.cpp_interface import _native_flow
+from tm1.cpp_interface._native_result_checks import final_condition
 
 DP_DEGEN_FRAC = 0.30      # 单侧归一化压损 > 此 = 压降近进口压 → 退化 (超音速/迎风缩崩)
 
@@ -38,6 +39,16 @@ SIZING_TOL = 1e-4      # 定尺搜索期放松 LTNE 残差 (终点再用 LTNE_TO
 GOLDEN_IT = 10         # min-V over s 黄金分割步数 (~12 解, s 分辨率 <5mm; 优于旧 20 网格 22mm)
 S_REFINE_TOL = 0.004   # s 区间收敛阈 [m] (4mm)
 WATER_SEARCH_EVALS = 64  # Cold-start evaluations after a local water-field failure.
+
+_FINAL_REASONS = {
+    'quick.not_converged_final': 'not-converged@final',
+    'quick.nonfinite_final': 'nonfinite@final',
+    'quick.outlet_above_target': 'T_out>target@final',
+    'quick.duty_below_target': 'Q<target@final',
+    'quick.pressure_final': 'dP>lim@final',
+}
+_FINAL_WARNINGS = ('热Re↓外推', '热Re↑外推', '冷Re↓外推', '冷Re↑外推', '热dP退化', '冷dP退化')
+
 
 def t_target(case) -> float:
     """ΔT 的出口温目标；Q 的入口 cp 等效温度仅用于 governing 预选。"""
@@ -428,21 +439,15 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 acceptance_reasons=[reason]))
             dPh = dPc = Tout_max = re_h_max = re_c_max = math.nan
             continue
-        reasons = []
-        if not r.run_status.get('converged', False):
-            reasons.append('not-converged@final')
         values = (r.T_out_hot, r.T_out_cold, r.Q_hot, r.Q_cold,
                   r.dP_hot_frac, r.dP_cold_frac, r.Re_hot, r.Re_cold)
-        if not all(math.isfinite(value) for value in values):
-            reasons.append('nonfinite@final')
-        else:
-            if c.dT is not None:
-                if r.T_out_hot > t_target(c):
-                    reasons.append('T_out>target@final')
-            elif r.Q_hot < c.Q:
-                reasons.append('Q<target@final')
-            if r.dP_hot_frac > c.dPlim_h or r.dP_cold_frac > c.dPlim_c:
-                reasons.append('dP>lim@final')
+        codes, warning_flags = final_condition(
+            values, converged=r.run_status.get('converged', False),
+            temperature_target=(lambda: t_target(c)) if c.dT is not None else None, duty_target=c.Q,
+            pressure_limits=(c.dPlim_h, c.dPlim_c),
+            re_bounds=(nu_re_window(c.hot_fluid), nu_re_window(c.cold_fluid)), degeneration=DP_DEGEN_FRAC)
+        reasons = [_FINAL_REASONS[code] for code in codes]
+        warns.update(label for label, active in zip(_FINAL_WARNINGS, warning_flags, strict=True) if active)
         failures.extend(f'case {c.case}: {reason}' for reason in reasons)
         energy = r.energy_imbalance
         percase.append(dict(
@@ -460,13 +465,6 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         dPh = max(dPh, r.dP_hot_frac); dPc = max(dPc, r.dP_cold_frac)
         Tout_max = max(Tout_max, r.T_out_hot)
         re_h_max = max(re_h_max, r.Re_hot); re_c_max = max(re_c_max, r.Re_cold)
-        hlo, hhi = nu_re_window(c.hot_fluid); clo, chi = nu_re_window(c.cold_fluid)
-        if r.Re_hot < hlo: warns.add("热Re↓外推")    # A: Nu 关联式域外
-        if r.Re_hot > hhi: warns.add("热Re↑外推")
-        if r.Re_cold < clo: warns.add("冷Re↓外推")
-        if r.Re_cold > chi: warns.add("冷Re↑外推")
-        if r.dP_hot_frac > DP_DEGEN_FRAC: warns.add("热dP退化")   # B: 压降近进口压
-        if r.dP_cold_frac > DP_DEGEN_FRAC: warns.add("冷dP退化")
     V = _native_flow.volume(s_star, _sz(s_star), Lx_star)
     return Design(not failures, topo, l, t, s_star, Lx_star, arrangement,
                   V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='; '.join(failures),

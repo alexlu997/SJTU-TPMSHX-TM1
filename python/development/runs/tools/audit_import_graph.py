@@ -163,6 +163,13 @@ def _invalid_stage_target(host, target, binding, operations):
         return False
     area, _, member = target.removeprefix("tm1.").partition(".")
     module, _, name = member.partition(".")
+    if binding == "sizing":
+        # Sizing reads final gate facts from the result image and uses the existing flow queries.
+        if area != "cpp_interface" or not module:
+            return False
+        if module == "_native_flow":
+            return name.partition(".")[0] not in {"", "temperature_target", "cooling_proxy_needs_target", "cooling_proxy", "volume"}
+        return module != "_native_result_checks" or name.partition(".")[0] not in operations
     if binding == "solver_api":
         return area == "cpp_interface" and bool(module)
     if binding == "native_preparation":
@@ -439,9 +446,9 @@ def _stage_boundary_violations(path, tree, package):
                 if target in _QUICK_PREPARATION_IMPORTS:
                     yield f"{path.relative_to(REPO)}:{node.lineno}: Quick preparation boundary -> {target}"
                     break
-        if not preparation_api:
-            return
-    if path == PKG / "solvers/api.py":
+    if path == PKG / "applications/design/sizing.py":
+        label, binding, operations = "Quick final condition", "sizing", {"", "final_condition"}
+    elif path == PKG / "solvers/api.py":
         label, binding, operations = "solver API", "solver_api", set()
     elif (preparation_api or path == PKG / "preprocess/two_d/preparation.py" or path.parent == PKG / "cpp_interface"
             and path.stem in {"native_preparation", "preparation_host", "inlet_properties", "_native_lut",
@@ -455,6 +462,8 @@ def _stage_boundary_violations(path, tree, package):
         label, binding, operations = "Quick preparation", "quick_preparation", {"", "run_preparation"}
     elif path in (PKG / "solvers/quick_design.py", PKG / "cpp_interface/quick_design.py"):
         label, binding, operations = "Quick solve", "quick_design", {"", "QuickSolver"}
+    elif path == PKG / "solvers/physical_ledger.py":
+        label, binding, operations = "solver port ledger", "full_2d_stage", {"", "ports_complete"}
     elif path in (PKG / "solvers/full_2d.py", PKG / "cpp_interface/full_2d_stage.py"):
         label, binding = "full 2D solve", "full_2d_stage"
         operations = {"", "StageDriver", "borrow_mesh", "stage_entries", "check_experiment",
@@ -484,7 +493,7 @@ def _stage_boundary_violations(path, tree, package):
         targets = _policy_targets(node, package)
         if (((not host and binding != "native_preparation")
              or binding in {"full_2d_stage", "full_3d_stage", "solver_api"}
-             or (host and binding in {"quick_design", "quick_preparation"}))
+             or (host and binding in {"quick_design", "quick_preparation", "sizing"}))
                 and isinstance(node, ast.ImportFrom) and node.names[0].name == "*"):
             targets.append(targets[0] + ".*")
         forbidden = next((name for name in targets

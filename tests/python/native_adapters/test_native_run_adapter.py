@@ -107,6 +107,36 @@ def test_complete_saved_stage_result(spatial, pair, tmp_path, monkeypatch):
     _compare(case, tmp_path, monkeypatch)
 
 
+def test_live_port_capture_keeps_solver_handle_and_checks_b_after_false_a(monkeypatch):
+    _, case = _case()
+    control = _control([])
+    capture = full_2d.capture_result
+
+    def inject(case, cfg, prepared, native, **options):
+        # Force the archived-ledger branch after the selected solver ran.
+        monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', '/missing/result')
+        masses = [[np.zeros_like(face) for face in side] for side in native['thermal_mass']]
+        options_without_handle = dict(options, solver_library=None)
+        def captured(flag, source=case, **kwargs):
+            main = dict(native['main'], physical_ledger={'physical_boundary_complete': flag})
+            return capture(source, cfg, prepared, dict(native, main=main, thermal_mass=masses), **kwargs)
+        for flag in (True, False):
+            assert captured(flag, **options_without_handle).boundary_fluxes['energy']['physical_boundary_complete'] is flag
+        assert captured(None, **options).boundary_fluxes['energy']['physical_boundary_complete'] is True
+        masses[0][1 - case.parameters['dir_A'] // 2].flat[0] = 1.
+        assert captured(None, **options).boundary_fluxes['energy']['physical_boundary_complete'] is False
+        parameters = mutable_data(case.parameters)
+        parameters['boundary_openings']['B']['in_geom_frac'] = np.zeros((1, 1, 1))
+        with pytest.raises(ValueError, match='physical port mask shape disagrees with mass faces'):
+            captured(None, replace(case, parameters=parameters), **options)
+        main = dict(native['main'], physical_ledger=None)
+        return capture(case, cfg, prepared, dict(native, main=main), **options_without_handle)
+
+    monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_LIBRARY', '/missing/solver')
+    monkeypatch.setattr(full_2d, 'capture_result', inject)
+    assert full_2d.run_case(case, control).boundary_fluxes['energy'] is None
+
+
 def test_spatial_sco2_notice_normalizes_saved_scalars_to_float64(tmp_path, monkeypatch):
     from tm1.file_io.case_io import validate_case
     from tm1.solvers.api import run_case

@@ -1,4 +1,5 @@
 #include "tpmshx/result_checks.hpp"
+#include "tpmshx/diagnostic_codes.hpp"
 #include "../numerics/scalar_range_samples.hpp"
 
 #include <algorithm>
@@ -77,20 +78,60 @@ tpmshx_result_array_check_values_v1 array_checks(const Array& values) {
     return output;
 }
 
-tpmshx_result_strict_values_v1 strict_certificate(bool active_b,const std::array<double,4>& ratios,
-    double source_a,double source_b) {
-    tpmshx_result_strict_values_v1 output{};
-    for (std::size_t index=0; index<(active_b?4u:2u); ++index)
-        output.strict[index]=std::isfinite(ratios[index]) && 0.<=ratios[index] && ratios[index]<.01;
-    const double first=std::abs(source_a),second=std::abs(source_b);
-    double scale=first;
-    if (second>scale) scale=second;
-    if (1.>scale) scale=1.;
-    output.source_residual=std::abs(source_a+source_b);
-    output.source_normalization=scale;
-    output.epsilon_ltne=output.source_residual/scale;
-    output.source_pass=std::isfinite(output.epsilon_ltne) && output.epsilon_ltne<.01;
-    return output;
+tpmshx_result_phase2a_values_v1 phase2a(bool active_b, const std::array<std::optional<double>,4>& ratios,
+    double source_a, double source_b, const std::function<bool()>& coupling_zero,
+    const std::function<bool()>& ledger_complete) {
+    tpmshx_result_phase2a_values_v1 out{};
+    out.source_normalization=std::abs(source_a);
+    const double magnitude_b=std::abs(source_b);
+    if (magnitude_b>out.source_normalization) out.source_normalization=magnitude_b;
+    if (1.>out.source_normalization) out.source_normalization=1.;
+    out.source_residual=std::abs(source_a+source_b);
+    out.epsilon_ltne=out.source_residual/out.source_normalization;
+    const auto strict=[](const std::optional<double>& ratio) {
+        return ratio && std::isfinite(*ratio) && 0.<=*ratio && *ratio<.01;
+    };
+    const auto add=[&](const char* label, bool passed) { out.gates[out.gate_count++]={label,passed}; };
+    add("A strict global < 1 %",strict(ratios[0]));
+    add("A strict cellmax < 1 %",strict(ratios[1]));
+    if (active_b) {
+        add("B strict global < 1 %",strict(ratios[2]));
+        add("B strict cellmax < 1 %",strict(ratios[3]));
+    } else {
+        out.coupling_checked=!ratios[2] && !ratios[3] && source_b==0.;
+        add("B disabled: no certificate and zero coupling",out.coupling_checked && coupling_zero());
+    }
+    add("full-volume LTNE source balance < 1 %",std::isfinite(out.epsilon_ltne) && out.epsilon_ltne<.01);
+    if (ledger_complete) add("physical boundary data complete",ledger_complete());
+    else if (active_b) add("two-fluid model-h boundary ledger available",false);
+    return out;
+}
+
+tpmshx_result_condition_values_v1 final_condition(const tpmshx_result_condition_v1& row) {
+    if (row.target_kind!=TPMSHX_RESULT_OUTLET_TARGET_K && row.target_kind!=TPMSHX_RESULT_DUTY_TARGET_W)
+        throw std::invalid_argument("unknown final condition target kind");
+    tpmshx_result_condition_values_v1 out{};
+    const auto reject=[&](const char* code) { out.reasons[out.reason_count++]=code; };
+    if (!row.converged) reject(diagnostic::quick_not_converged_final);
+    const std::array<double,8> metrics{row.T_out_hot_K,row.T_out_cold_K,row.Q_hot_W,row.Q_cold_W,
+        row.dP_hot_frac,row.dP_cold_frac,row.Re_hot,row.Re_cold};
+    if (!std::all_of(metrics.begin(),metrics.end(),[](double value) { return std::isfinite(value); })) {
+        reject(diagnostic::quick_nonfinite_final);
+    } else {
+        if (row.target_kind==TPMSHX_RESULT_OUTLET_TARGET_K && row.T_out_hot_K>row.target)
+            reject(diagnostic::quick_outlet_above_target);
+        if (row.target_kind==TPMSHX_RESULT_DUTY_TARGET_W && row.Q_hot_W<row.target)
+            reject(diagnostic::quick_duty_below_target);
+        if (row.dP_hot_frac>row.pressure_limit_frac[0] || row.dP_cold_frac>row.pressure_limit_frac[1])
+            reject(diagnostic::quick_pressure_final);
+    }
+    out.re_low[0]=row.Re_hot<row.re_bounds[0][0];
+    out.re_high[0]=row.Re_hot>row.re_bounds[0][1];
+    out.re_low[1]=row.Re_cold<row.re_bounds[1][0];
+    out.re_high[1]=row.Re_cold>row.re_bounds[1][1];
+    out.pressure_degraded[0]=row.dP_hot_frac>row.degeneration_frac;
+    out.pressure_degraded[1]=row.dP_cold_frac>row.degeneration_frac;
+    return out;
 }
 
 // Python float comparisons: NaN fails each ordered test without a notice.

@@ -28,6 +28,9 @@ void publish(const r::arithmetic::Tensor& value,const r::RawArray* output) {
 }  // namespace
 
 extern "C" {
+const char* TPMSHX_RESULT_CALL tpmshx_result_saved_gate_name_v1(std::size_t index) {
+    return index<checks::saved_gate_names.size() ? checks::saved_gate_names[index] : nullptr;
+}
 int TPMSHX_RESULT_CALL tpmshx_result_collect_range_v1(r::RawArray values,double lower,double upper,
     tpmshx_result_range_sample_v1* output,Diagnostics* diagnostics,char* error,std::size_t capacity) {
     return c::boundary(diagnostics,error,capacity,[&](Buffers& b){b.array(values);b.output(output,1);},
@@ -59,13 +62,33 @@ int TPMSHX_RESULT_CALL tpmshx_result_array_checks_v1(r::RawArray values,
     return c::boundary(diagnostics,error,capacity,[&](Buffers& b){b.array(values);b.output(output,1);},
         [&](Diagnostics&){const auto result=checks::array_checks(r::Array(values));*output=result;});
 }
-int TPMSHX_RESULT_CALL tpmshx_result_strict_certificate_v1(std::uint32_t active_b,const double* ratios,
-    std::size_t count,double source_a,double source_b,tpmshx_result_strict_values_v1* output,
-    Diagnostics* diagnostics,char* error,std::size_t capacity) {
-    return c::boundary(diagnostics,error,capacity,[&](Buffers& b){b.input(ratios,count);b.output(output,1);},
-        [&](Diagnostics&){flag(active_b);exact_count(count,4);
-            const auto result=checks::strict_certificate(active_b!=0,{ratios[0],ratios[1],ratios[2],ratios[3]},source_a,source_b);
-            *output=result;});
+int TPMSHX_RESULT_CALL tpmshx_result_phase2a_v1(uint32_t active_b, const tpmshx_result_recorded_ratio_v1 ratios[4],
+    double source_a, double source_b, r::RawArray coupling_b, int32_t ledger_complete,
+    tpmshx_result_phase2a_values_v1* output, Diagnostics* diagnostics, char* error, size_t capacity) {
+    return c::boundary(diagnostics,error,capacity,[&](Buffers& b) {
+        b.input(ratios,4);
+        if (!active_b) b.array(coupling_b);
+        b.output(output);
+    },[&](Diagnostics&) {
+        flag(active_b);
+        if (ledger_complete < -1 || ledger_complete > 1)
+            throw std::invalid_argument("invalid physical ledger completeness");
+        std::array<std::optional<double>,4> recorded{};
+        for (size_t i=0; i<4; ++i) {
+            flag(ratios[i].present);
+            if (ratios[i].present) recorded[i]=ratios[i].value;
+        }
+        std::function<bool()> complete;
+        if (ledger_complete>=0) complete=[&] { return ledger_complete==1; };
+        *output=checks::phase2a(active_b!=0,recorded,source_a,source_b,
+            [&] { return checks::array_checks(r::Array(coupling_b)).all_zero!=0; },complete);
+    });
+}
+
+int TPMSHX_RESULT_CALL tpmshx_result_final_condition_v1(const tpmshx_result_condition_v1* input,
+    tpmshx_result_condition_values_v1* output, Diagnostics* diagnostics, char* error, size_t capacity) {
+    return c::boundary(diagnostics,error,capacity,[&](Buffers& b) { b.input(input); b.output(output); },
+        [&](Diagnostics&) { flag(input->converged); *output=checks::final_condition(*input); });
 }
 int TPMSHX_RESULT_CALL tpmshx_result_energy_ratio_v1(double ratio,double tolerance,
     std::uint32_t* output,Diagnostics* diagnostics,char* error,std::size_t capacity) {

@@ -391,6 +391,12 @@ int main(int argc,char** argv) {
         CaseInput2D experimental=input();
         experimental.df_mode=1;experimental.wall_thickness_mm=.6;
         auto calibrated=prepare_case(experimental);
+        const double mx[4]{1.,0.,1.,0.}, my[3]{}, open[2]{1.,0.};
+        const size_t xs[]{2,2}, ys[]{1,3}, mask_shape[]{2};
+        const tpmshx_result_array_v2 mass[]{{mx,2,xs},{my,2,ys}};
+        const tpmshx_result_array_v2 masks[]{{open,1,mask_shape},{open,1,mask_shape}};
+        require(tpmshx::stages::solver_ports_complete(mass,2,0,masks),"open solver outlet");
+        require(!tpmshx::stages::solver_ports_complete(mass,2,1,masks),"inward solver outlet");
         check_saved(calibrated,control);
         check_sdk_saved_families(control);
         auto run=[&] {auto local=prepare_case(input());return run_case(local,control);}();

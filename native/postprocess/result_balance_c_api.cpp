@@ -1,3 +1,4 @@
+#include "tpmshx/port_check.hpp"
 #include "tpmshx/result_balance.hpp"
 #include "result_c_boundary.hpp"
 #include "result_zone_capture.hpp"
@@ -48,6 +49,12 @@ void publish_tensor(const r::arithmetic::Tensor& value, double* output, std::siz
 }
 }  // namespace
 
+extern "C" int TPMSHX_RESULT_CALL tpmshx_result_ports_complete_v1(
+    const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
+    const tpmshx_result_array_v2 openings[2], uint32_t* complete,
+    tpmshx_result_diagnostics_v1* diagnostics, char* error, size_t capacity) {
+    return tpmshx::port_check::query(mass,dimension,direction,openings,complete,diagnostics,error,capacity);
+}
 extern "C" int TPMSHX_RESULT_CALL tpmshx_result_balance_norms_v1(
     const r::RawArray* residual, b::NormValues* output, r::Diagnostics* diagnostics,
     char* error, std::size_t capacity) {

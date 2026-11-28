@@ -63,6 +63,16 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v2、二维保�
 Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，写入 `scope_notes`。
 独立结果阶段决定指标可用性与资格结论。
 
+物理面质量流量可通过求解库的 `tpmshx_stage_ports_complete_v1` 或独立结果库的 `tpmshx_result_ports_complete_v1` 检查。
+交错面数组按物理轴顺序传入，入口和出口开度按横向物理轴顺序排列。
+二维运行采集使用已加载的求解库。独立采集按 `TPMSHX_NATIVE_SOLVER_LIBRARY` 选择求解库，变量缺省时使用发布路径。
+已保存结果的未知边界状态继续保持未知。
+
+`tpmshx_result_saved_gate_name_v1` 按判定顺序返回已保存收敛条件的名称。
+宿主通过已有整数、数值和文本指针传递可无损表示的值。若结果包含某条件，宿主可对 ABI 无法表示的值恢复原值。
+`tpmshx_result_phase2a_v1` 返回有序守恒判定、源项残差绝对值、归一化尺度及相对残差。
+`tpmshx_result_final_condition_v1` 返回 Quick 终验的有序拒绝原因，以及两侧独立的雷诺数和压降警告。
+
 ## 入口物性查询
 
 `stages.hpp` 中的 `InletPropertyQuery` 与 `query_inlet_properties` 通过 `preparation_case_c_api.h` 的 `tpmshx_query_inlet_properties_v2` 暴露标量入口物性组合。

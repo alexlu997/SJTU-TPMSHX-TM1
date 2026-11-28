@@ -35,6 +35,7 @@ _tpmshx_superlu_malloc
 _tpmshx_superlu_solve_csc
 _tpmshx_superlu_solve_csr
 _tpmshx_temperature_algorithm_v1
+_tpmshx_stage_ports_complete_v1
 _tpmshx_stage_run_2d_abi_version
 _tpmshx_run_saved_case_2d_v5
 _tpmshx_stage_run_2d_check_experiment_v4

@@ -1,10 +1,13 @@
 """Bind validated saved 2D inputs to the native run and capture lifecycle."""
 import ctypes as ct
+import os
 from pathlib import Path
 
 import numpy as np
 
 from tm1.run_control.cancellation import CancelledError
+from tm1.run_control.module_ports import RunControl, resolve_control
+from . import _native_result_checks
 from ._native_preparation_case import _Array, _Nu, _Result as _PreparedCase2D, _Text
 from ._native_result_stage import Evidence, _zone_temperatures, record
 from ._native_values import TOPOLOGIES, borrow_array, borrow_text, real_scalar
@@ -59,6 +62,7 @@ __all__ = [
     'stage_entries',
     'check_experiment',
     'run_stage',
+    'ports_complete',
     'zone_temperatures',
 ]
 
@@ -120,6 +124,17 @@ _Summary = record('CaptureSummary', [
 
 def borrow_mesh(case, library):
     return borrow_solver_mesh(case, library, 2)
+
+
+def ports_complete(mass, direction, inlet, outlet, *, solver_library=None):
+    """Use the capture handle or the selected standalone solver image."""
+    if solver_library is None:
+        solver_library = os.environ.get('TPMSHX_NATIVE_SOLVER_LIBRARY')
+        if solver_library is None:
+            solver_library = resolve_control(RunControl()).native_library
+    if isinstance(solver_library, (str, os.PathLike)):
+        solver_library = StageDriver(Path(solver_library).expanduser().resolve()).library
+    return _native_result_checks.ports_complete(mass, direction, inlet, outlet, solver_library=solver_library)
 
 
 def zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, *, solver_library=None):

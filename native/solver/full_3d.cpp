@@ -1,4 +1,5 @@
 #include "tpmshx/full_3d.hpp"
+#include "tpmshx/port_check.hpp"
 #include "tpmshx/conservative_energy.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include "true_h_preparation.hpp"
@@ -290,25 +291,27 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
         throw std::invalid_argument("coarse bootstrap requires a positive iteration cap");
 }
 
-const char* energy_port_error(const GridView& g,const Full3DSide& side,const Faces& mass) {
+}  // namespace
+
+const char* port_check::energy_error(const GridView& g,const Full3DSide& side,const Faces& mass) {
     const auto counts=shape(g);
     const char* error=nullptr;
     for(int axis=0;axis<3;++axis) for(bool high:{false,true})
         boundary(g,axis,high,[&](std::size_t,std::size_t p,std::size_t f,double) {
-            if(error || mass[axis][f]==0.) return;
-            if(axis!=side.direction/2) {
-                error="candidate energy mass crosses a non-port boundary";return;
-            }
-            const std::array<std::size_t,3> coord{p/(g.ny*g.nz),(p/g.nz)%g.ny,p%g.nz};
-            const auto q=coord[side.solver_axes[0]]*counts[side.solver_axes[2]]+coord[side.solver_axes[2]];
+            if (error) return;
+            const double flux=mass[axis][f];
             const bool inlet=high==static_cast<bool>(side.direction%2);
-            if((inlet?side.inlet_opening:side.outlet_opening)[q]==0.)
-                error="candidate energy mass crosses a closed port face";
-            if(!inlet && (high?mass[axis][f]:-mass[axis][f])<0.)
-                error="candidate energy has exterior inflow without a defined inlet state";
+            const auto face=port_check::inspect(high?flux:-flux, axis==side.direction/2, inlet, [&] {
+                const std::array<std::size_t,3> coord{p/(g.ny*g.nz),(p/g.nz)%g.ny,p%g.nz};
+                const auto q=coord[side.solver_axes[0]]*counts[side.solver_axes[2]]+coord[side.solver_axes[2]];
+                return (inlet?side.inlet_opening:side.outlet_opening)[q];
+            });
+            error=face.energy_error(3);
         });
     return error;
 }
+
+namespace {
 
 Simple3DMaterialView material(const Full3DFlowState& s) {
     return {view(s.epsilon),view(s.viscosity),view(s.effective_viscosity),
@@ -1100,7 +1103,7 @@ void ThermalRun::start_enthalpy(const EnthalpyRunState* saved) {
             balance_outflow(g,side(s).direction,faces,multiply(epsilon(s),view(result.flow[s].density_real)));
             const auto projected=staggered.project_capacity_faces(g,epsilon(s),view(result.flow[s].density_real),views(faces));
             e.mass[s]=mass_faces(g,projected.velocity,epsilon(s),result.flow[s].density_real);
-            if(const auto* error=energy_port_error(g,side(s),e.mass[s]))throw std::invalid_argument(error);
+            if(const auto* error=port_check::energy_error(g,side(s),e.mass[s]))throw std::invalid_argument(error);
             e.enthalpy[s].resize(temperature[s].size());
         }
         for(std::size_t s=0;s<2;++s) {
@@ -1140,7 +1143,7 @@ bool ThermalRun::advance() {
         const auto& r=*e.true_h;if(r.stop==EnthalpyStop::cancelled)throw Cancelled{};
         if(!r.final_audit || !r.final_audit->fluid_equations_computed)e.physical_audit.reset();
         if(e.physical_audit)for(std::size_t s=0;s<2;++s)
-            e.physical_audit->boundary_complete=e.physical_audit->boundary_complete && !energy_port_error(g,side(s),e.mass[s]);
+            e.physical_audit->boundary_complete=e.physical_audit->boundary_complete && !port_check::energy_error(g,side(s),e.mass[s]);
         record.thermal_converged=r.stop==EnthalpyStop::converged;record.thermal_iterations=r.iterations;record.thermal_residual=r.residual;
         properties.check_water(temperature,e.pressure);
         for(const auto& t:temperature)if(!finite(t))throw std::domain_error("nonfinite full 3D true-h return");

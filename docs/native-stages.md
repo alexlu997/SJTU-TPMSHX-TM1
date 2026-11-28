@@ -65,6 +65,17 @@ After a completed 2D or 3D stage run, copy evidence from the live result before 
 Python combines case notices and run `nu-evidence` warnings into `scope_notes` in order without duplicates.
 The independent result stage decides metric availability and qualification.
 
+For mass on physical faces, use `tpmshx_stage_ports_complete_v1` in the solver or `tpmshx_result_ports_complete_v1` in the independent result library.
+Supply the staggered arrays in physical axis order and both opening masks in transverse axis order.
+Live 2D capture uses the loaded solver. A standalone capture uses `TPMSHX_NATIVE_SOLVER_LIBRARY`, then the published solver path if the variable is absent.
+Saved results retain an unknown boundary status.
+
+`tpmshx_result_saved_gate_name_v1` gives the saved convergence gate names in evaluation order.
+The host uses the recorded integer, number and text pointers for values that fit.
+It can restore a value that the ABI cannot represent when the result includes that gate.
+`tpmshx_result_phase2a_v1` returns the ordered conservation gates, absolute source residual, normalization and relative residual.
+`tpmshx_result_final_condition_v1` returns ordered Quick rejection codes and independent Reynolds number and pressure warnings for each side.
+
 ## Inlet-property query
 
 `InletPropertyQuery` and `query_inlet_properties` in `stages.hpp` expose the scalar inlet-property combination through `tpmshx_query_inlet_properties_v2` in `preparation_case_c_api.h`.

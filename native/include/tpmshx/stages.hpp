@@ -63,6 +63,16 @@ using RunResult3D=detail::Owned<tpmshx_stage_run_result_3d_v1,tpmshx_stage_run_3
 using RunState=detail::Owned<tpmshx_run_state_v1,tpmshx_run_state_release_v1>;
 using Evaluation=detail::Owned<tpmshx_stage_output_v1,tpmshx_result_stage_release_v1>;
 
+inline bool solver_ports_complete(const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
+                                  const tpmshx_result_array_v2 openings[2]) {
+    uint32_t complete{};
+    tpmshx_result_diagnostics_v1 diagnostics{};
+    char error[4096]{};
+    detail::check(tpmshx_stage_ports_complete_v1(mass,dimension,direction,openings,&complete,
+                                                 &diagnostics,error,sizeof(error)),error);
+    return complete!=0;
+}
+
 struct CaseInput2D : tpmshx_preparation_case_input_2d_v1 {
     CaseInput2D():tpmshx_preparation_case_input_2d_v1{} {
         abi_version=TPMSHX_PREPARATION_CASE_ABI_VERSION;struct_size=sizeof(tpmshx_preparation_case_input_2d_v1);

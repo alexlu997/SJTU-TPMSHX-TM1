@@ -1,3 +1,4 @@
+#include "tpmshx/port_check.hpp"
 #include "tpmshx/stage_run_c_api.h"
 #include "stage_entries.hpp"
 #include "stage_capture_2d.hpp"
@@ -536,6 +537,12 @@ int run(const tpmshx_stage_run_control_v1* control,tpmshx_stage_run_result_2d_v1
 }
 }  // namespace
 
+extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_ports_complete_v1(
+    const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
+    const tpmshx_result_array_v2 openings[2], uint32_t* complete,
+    tpmshx_result_diagnostics_v1* diagnostics, char* error, size_t capacity) {
+    return tpmshx::port_check::query(mass,dimension,direction,openings,complete,diagnostics,error,capacity);
+}
 extern "C" uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_abi_version(void) {
     return TPMSHX_STAGE_RUN_ABI_VERSION_V5;
 }
