@@ -5,6 +5,7 @@
 #include "true_h_preparation.hpp"
 #include "model_h_common.hpp"
 #include "full_3d_fields.hpp"
+#include "full_3d_thermal_controls.hpp"
 #include "closure_ranges.hpp"
 
 #include <algorithm>
@@ -975,8 +976,8 @@ void ThermalRun::begin(std::size_t outer) {
     run.evidence=prepare(outer>0 || control.initial_solid_temperature.has_value(),outer);
     run.record.outer_index=outer;run.evidence.outer_index=outer;
     run.initial=temperature;
-    run.remaining=control.model_h_iterations.max_iterations
-        ?control.model_h_iterations.max_iterations:control.thermal_iterations;
+    run.remaining=detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
+        control.thermal_relaxation,mode==Full3DThermalMode::model_h && control.refined_port_energy).max_iterations;
     const bool startup=mode==Full3DThermalMode::model_h
         && (input.a.fluid==Fluid::water || input.b.fluid==Fluid::water) && outer==0;
     run.budget=mode==Full3DThermalMode::true_h?0:(startup?std::min<std::size_t>(run.remaining,250):run.remaining);
@@ -987,8 +988,10 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
     auto& run=*pending;auto& e=run.evidence;const auto& g=input.geometry.grid;
     const auto& geo=input.geometry;const bool true_h=mode==Full3DThermalMode::true_h;
     if(saved && saved->enthalpy) {start_enthalpy(&*saved->enthalpy);return;}
-    const auto total=control.model_h_iterations.max_iterations
-        ?control.model_h_iterations.max_iterations:control.thermal_iterations;
+    auto tc=detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
+        control.thermal_relaxation,mode==Full3DThermalMode::model_h && control.refined_port_energy);
+    const auto total=tc.max_iterations;
+    tc.max_iterations=run.budget;tc.cancel=control.cancel;tc.context=control.context;
     std::array<TemperatureBoundary,2> bc;
     for(std::size_t s=0;s<2;++s)bc[s]={active(s)?side(s).direction:3,side(s).inlet_temperature,{},
         active(s)?side(s).inlet_opening:ArrayView<const double>{},view(e.inlet_capacity[s])};
@@ -996,8 +999,7 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
     const auto prescribed=input.solve_b?ArrayView<const double>{}:view(run.initial[1]);
     if(mode==Full3DThermalMode::model_h) {
         auto ba=bc[0],bb=bc[1];ba.capacity_flux={};bb.capacity_flux={};
-        ModelHControl3D mc{run.budget,250,1e-4,control.thermal_relaxation,
-            control.refined_port_energy?1.:control.thermal_relaxation,control.thermal_relaxation,
+        ModelHControl3D mc{run.budget,tc.chunk_iterations,tc.q_relative_tolerance,tc.alpha_a,tc.alpha_solid,tc.alpha_b,
             true,control.refined_port_energy,control.red_black_energy,control.cancel,nullptr,control.context};
         mc.cpu_threads=control.enthalpy.cpu_threads;
         mc.strict_energy_balance=strict_model_h(input);
@@ -1011,8 +1013,6 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
             model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,input.sources[2],fields,mc,state,ArrayView<const double>{},audit);
         } else model_h_3d=std::make_unique<ModelHRun3D>(g,a,b,geo.solid_conductivity,input.sources[2],fields,mc,ArrayView<const double>{},audit);
     } else {
-        TemperatureControl tc{run.budget,250,1e-4,control.thermal_relaxation,control.thermal_relaxation,
-            control.thermal_relaxation,true,true,control.cancel,nullptr,control.context};
         if(g.nz>1 && (control.conservative || !control.force_cell_centered)) {
             const StaggeredTemperatureFluid a{view(conductivity[0]),view(hv[0]),epsilon(0),view(rho_cp[0]),views(e.face_velocity[0]),bc[0],input.sources[0]};
             const StaggeredTemperatureFluid b{view(conductivity[1]),view(hv[1]),epsilon(1),view(rho_cp[1]),views(e.face_velocity[1]),bc[1],input.sources[1]};

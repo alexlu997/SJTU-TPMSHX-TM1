@@ -549,6 +549,39 @@ def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path):
     assert restored.metadata['native']['solver_abi'] == 1
 
 
+def test_water_error_preserves_a_truncated_native_cause():
+    from tm1.cpp_interface.quick_design import _quick_error, _WaterFailure
+    from tm1.run_control.diagnostics import QuickDesignWaterFieldError
+
+    failure = _WaterFailure(cause=b'water state \xe6\xb0')
+    error = _quick_error(3, 'external warm start', failure, (2, 3, 1))
+    assert isinstance(error, QuickDesignWaterFieldError)
+    assert str(error.__cause__) == 'water state \ufffd'
+
+
+def test_quick_sco2_diagnostics_follow_each_pass_and_keep_unobserved_stop(native_control, monkeypatch):
+    from tm1.solvers import quick_design
+
+    case = prepared('counter', 'mean', 'sco2_sco2')
+    case = replace(case, parameters={**case.parameters,
+        'controls': {**case.parameters['controls'], 'maxit': 7, 'chunk': 5}})
+    field_result = quick_design.field_result
+
+    def without_settings(*args, **kwargs):
+        kwargs.pop('effective_settings')
+        return field_result(*args, **kwargs)
+
+    monkeypatch.setattr(quick_design, 'field_result', without_settings)
+    records = run_case(case, native_control).metadata['diagnostic_records']
+    for stage in ('design-inlet-pass', 'design-mean-pass'):
+        for side in 'AB':
+            codes = [row['code'] for row in records if row['details'].get('stage') == stage
+                     and row['details'].get('side') == side and row['code'] in ('nu.representative_pr', 'nu.re_range')]
+            assert codes == ['nu.representative_pr', 'nu.re_range']
+    assert records[-1]['code'] == 'quick.thermal_budget'
+    assert records[-1]['details']['stop'] is None and records[-1]['details']['stop_status'] == 'not_recorded'
+
+
 def test_two_runs_cancel_only_one(native_control, quick_design_native):
     first, second = prepared('cross', 'mean'), prepared('counter', 'mean', 'sco2_sco2')
     progressed = []

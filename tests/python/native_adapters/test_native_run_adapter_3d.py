@@ -464,6 +464,9 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
     params.update(dict.fromkeys(keys, value))
     if dimension == 3:
         params['use_anderson'] = False
+        if value:
+            params['envelope_mode'] = 'warn'
+            params['roughness_resolved']['mode'] = 'baseline'
     candidate = replace(case, parameters=params)
     if dimension == 2 and value == 0.:
         with pytest.raises(ValueError, match='^mom_tol must be positive and finite$'):
@@ -478,8 +481,63 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
     else:
         assert all(f2[name] > 0. for name in keys)
     assert settings['flow']['simple_velocity_relaxation'] == result.metadata['simple_velocity_relaxation']
-    assert [(ref['name'], ref['version']) for ref in settings['models']] == [
-        (ref.name, ref.version) for ref in case.model_refs]
+    if dimension == 3:
+        assert settings['flow']['envelope_mode'] == params.get('envelope_mode', 'raise')
+        assert settings['flow']['roughness_mode'] == params['roughness_resolved']['mode']
+    assert [(ref['side'], ref['name'], ref['version']) for ref in settings['models']] == [
+        (side, ref.name, ref.version) for side, ref in zip(('A', 'B', '', ''), case.model_refs)]
+
+
+@pytest.mark.parametrize('mode', ['model_h', 'temperature', 'conservative_energy'])
+@pytest.mark.parametrize('dimension', [2, 3])
+@pytest.mark.parametrize('override', [False, True])
+def test_thermal_settings_describe_executed_pass(dimension, mode, override):
+    from tests.python.native import test_cpp_full_2d_run as plane, test_cpp_full_3d as volume
+
+    eos = mode == 'conservative_energy'
+    if dimension == 2:
+        route = 'true_h' if eos else mode
+        case = plane.inner_case(route) if override else plane.case(route)
+    else:
+        options = {}
+        if mode == 'temperature':
+            options.update(variable_rho_cp=False, conservative_ltne=False, force_cc_ltne=False)
+        prepared = {'max_outer': 1}
+        if override and mode == 'temperature':
+            prepared['ltne_max_iter'] = 17
+            options['ltne_alpha_T'] = .62
+        elif override:
+            options.update({'ltne_enthalpy_outer': 12} if eos else {'model_h_max_iterations': 17})
+            if mode == 'model_h':
+                options.update(port_wall_refine=True, ltne_alpha_T=.62)
+        case = volume.saved_case('sco2-water' if eos else 'air-air', prepared_values=prepared, **options)
+    metadata = run_case(case, _control()).metadata
+    thermal = metadata['effective_settings']['thermal']
+    assert thermal['method'] == mode
+    assert not {'thermal_iterations', 'chunk_iterations', 'q_relative_tolerance', 'relaxation'} & thermal.keys()
+    main = thermal['main']
+    if eos:
+        executed = metadata['diagnostics']['true_h_balance']['effective_settings']
+        controls = ('energy_algorithm', 'max_iterations', 'sweeps', 'omega', 'update_tol', 'coupled_energy_tol',
+                    'equation_energy_tol', 'temperature_update_tol_K', 'require_enthalpy_update_on_temperature')
+        assert main == {key: executed[key] for key in controls}
+    elif dimension == 3 and mode == 'temperature':
+        assert not metadata['model_h_iterations']['records']
+        assert main['max_iterations'] == (17 if override else case.parameters['prepared']['ltne_max_iter'])
+        assert main['chunk_iterations'] == 250 and main['q_relative_tolerance'] == 1e-4
+        assert main['relaxation'] == (.62 if override else .7)
+    else:
+        for stage, key in (('outer_thermal', 'main'), ('refined_thermal', 'fine')):
+            records = [row['settings'] for row in metadata['model_h_iterations']['records'] if row['stage'] == stage]
+            if records:
+                settings = dict(thermal[key])
+                if dimension == 3:
+                    assert settings.pop('relaxation') == (.62 if override else .7)
+                    if override:
+                        assert settings.pop('solid_relaxation') == 1.
+                assert settings == records[-1]
+            elif dimension == 2:
+                assert thermal[key]['status'] == 'unavailable'
 
 
 def test_unknown_capture_abi_is_rejected_before_execution(monkeypatch):

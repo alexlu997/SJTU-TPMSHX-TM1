@@ -160,7 +160,7 @@ inline tpmshx_preparation_text_v1 topology_text(uint32_t topology) {
     return text(topology?"Gyroid":"Diamond");
 }
 }
-/* Flat saved v5 descriptor for one prepared 2D owner. The descriptor borrows the
+/* Flat saved v6 descriptor for one prepared 2D owner. The descriptor borrows the
  * prepared arrays. It owns a copy of the prepared view without outlet fractions
  * (computed by the saved run) and the reversed stream widths. Keep the prepared
  * owner alive and unchanged until result transfer or run release. The descriptor
@@ -303,7 +303,7 @@ namespace detail {
 inline double nominal_mm(double value) {return value;}
 inline tpmshx_full3d_array_v1 view(tpmshx_preparation_array_v1 value) {return {value.data,value.size};}
 }
-/* Flat saved v3 descriptor for one prepared 3D owner. It copies the solver input
+/* Flat saved v4 descriptor for one prepared 3D owner. It copies the solver input
  * and borrows all prepared arrays and texts. Keep the prepared owner alive and
  * unchanged until result transfer or run release. The descriptor cannot move
  * because it points into its own storage. */

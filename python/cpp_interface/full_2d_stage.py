@@ -313,7 +313,9 @@ def _stage_error(operation, status, error, failure):
 def _packing(admit, settings):
     try:
         yield
-    except BaseException:
+    except CancelledError:
+        raise
+    except Exception:
         if settings is not None:
             # Experimental admission preceded this packing error in the saved route.
             failure = _Failure(2, ct.sizeof(_Failure))
@@ -454,8 +456,8 @@ def run_stage(driver, case, cfg, prepared, control, entries, experiment_spec, *,
     """Run the saved 2D stage and detach every native output before release."""
     library = driver.library
     release, query = entries['release'], entries['query']
+    control.check_cancelled()
     with entries['packing'](experiment_spec):
-        control.check_cancelled()
         saved, uniform, keepalive = pack_saved(case, cfg, prepared, experiment_spec)
         request, energy = _request(cfg, library, resolve_controls)
         keepalive.append(energy)

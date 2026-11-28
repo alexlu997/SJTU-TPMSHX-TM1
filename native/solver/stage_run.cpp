@@ -89,7 +89,7 @@ template<class Storage> void saved_storage(const Storage& storage,
         storage(item.values.data,item.values.size);
     }
     const auto check_text=[&](tpmshx_preparation_text_v1 value){storage(value.data,value.size);};
-    for (const auto& model:prepared->models) {check_text(model.name);check_text(model.version);}
+    for (const auto& model:prepared->models) {check_text(model.name);check_text(model.version);check_text(model.side);}
     check_text(saved->resource_topology);
     for (const auto& fluid:saved->resource_fluids) check_text(fluid);
     for (const auto* nu:{&prepared->sco2_nu,&saved->resource_nu[0],&saved->resource_nu[1]}) {
@@ -285,7 +285,7 @@ struct Packed2D {
             array(s.row_permeability,stream);array(s.row_forchheimer,stream);
             array(s.inlet_geometry,cross);array(s.outlet_geometry,cross);
             array(s.inlet_profile,cross);array(s.outlet_profile,cross);auto outlet = s.outlet_u_fraction;
-            if (outlet.size) throw std::invalid_argument("saved v5 computes its staggered outlet");
+            if (outlet.size) throw std::invalid_argument("saved v6 computes its staggered outlet");
             outlets[side] = saved_outlet(p,saved.flow_grid[side],side);
             outlet = {outlets[side].data(),outlets[side].size()};
             array(outlet,cross+1);
@@ -593,7 +593,7 @@ extern "C" int tpmshx_stage_run_2d_admit_experiment_v1(const tpmshx_stage_experi
         if(failure) {
             boundary::require_buffer(failure,1);
             if(failure->abi_version!=TPMSHX_PREPARATION_FAILURE_ABI_VERSION || failure->struct_size!=sizeof(*failure))
-                return 1;
+                throw std::invalid_argument("invalid saved experiment failure storage");
         }
         validate_saved_experiment(*settings,failure);
         boundary::message(error,capacity,"");return 0;
@@ -641,9 +641,15 @@ extern "C" int tpmshx_stage_run_2d_drive_v1(void* run,tpmshx_checkpoint_due_v1 d
             saved_storage(storage,owner->saved,prepared);
         }
     } catch(...) {return 1;}
-    error[0]=0;
-    return tpmshx::stages::drive(owner->run,tpmshx_full_2d_run_phase_v1,tpmshx_full_2d_run_advance_step_v1,
+    try {
+        error[0]=0;
+        return tpmshx::stages::drive(owner->run,tpmshx_full_2d_run_phase_v1,tpmshx_full_2d_run_advance_step_v1,
             TPMSHX_FULL2D_REFINEMENT,5,due,context,error,capacity);
+    } catch(const std::exception& failure) {
+        boundary::message(error,capacity,failure.what());return 5;
+    } catch(...) {
+        boundary::message(error,capacity,"unknown native 2D stage failure");return 5;
+    }
 }
 extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_finish_v1(void* run,char* error,size_t capacity) {
     const int status=tpmshx_stage_run_2d_drive_v1(run,nullptr,nullptr,error,capacity);

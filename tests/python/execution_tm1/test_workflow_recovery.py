@@ -143,8 +143,8 @@ def test_checkpoint_write_failure_keeps_last_complete_file(tmp_path, stages, mon
         original_writer(saved, path)
         previous.append(path.read_bytes())
     def solve(case, control, *, checkpoint, checkpoint_due, resume_state):
-        checkpoint(stages[5])
-        checkpoint({**stages[5], 'position': np.array([2], dtype=np.uint64)})
+        checkpoint({**stages[5], 'control.thermal_iterations': np.array([17], dtype=np.uint64)})
+        checkpoint({**stages[5], 'control.thermal_iterations': np.array([29], dtype=np.uint64)})
     monkeypatch.setattr(recovery, 'save_solver_checkpoint', write)
     monkeypatch.setattr(recovery, 'run_case', solve)
     directory = tmp_path / 'failed'
@@ -152,7 +152,9 @@ def test_checkpoint_write_failure_keeps_last_complete_file(tmp_path, stages, mon
         start(stages, directory)
     assert caught.value is error
     assert (directory / 'checkpoint.h5').read_bytes() == previous[0]
-    assert json.loads((directory / 'run.json').read_text())['state'] == 'failed'
+    record = json.loads((directory / 'run.json').read_text())
+    assert record['state'] == 'failed'
+    assert record['effective_settings']['checkpoint_controls']['thermal_iterations'] == 17
     assert not (directory / 'results.h5').exists()
 
 

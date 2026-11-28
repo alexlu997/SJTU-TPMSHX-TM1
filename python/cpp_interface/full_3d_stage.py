@@ -182,7 +182,7 @@ def pack_input(cfg, prepared, grid, design, shape, cell_mm, topology, sco2_multi
         a.direction = 3 if bc is None else bc['dir']
         a.solver_axes[:] = [axis[key + '_real_axis'] for key in ('cross1', 'stream', 'cross2')]
         a.inlet_temperature, a.inlet_pressure, a.inlet_velocity = cfg['T_in' + label], cfg['P_in' + label], cfg['u_' + label]
-        # The saved v3 stage builds the port rectangles of an active side from its saved axis record.
+        # The saved stage builds the port rectangles of an active side from its axis record.
         if bc is None:
             a.inlet_rectangle[:] = a.outlet_rectangle[:] = (0., 1., 0., 1.)
         a.inlet_opening = view(prepared['openings'][label]['inlet'])

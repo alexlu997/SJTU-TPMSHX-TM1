@@ -90,7 +90,7 @@ void input_storage(const Storage& storage,const tpmshx_full3d_input_v1* input) {
 void saved_storage(const Storage& storage,const tpmshx_stage_saved_case_3d_v4* saved) {
     storage(saved,1);
     if(saved->abi_version!=TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION || saved->struct_size!=sizeof(*saved))
-        throw std::invalid_argument("saved 3D stage v3 ABI version or struct size is invalid");
+        throw std::invalid_argument("saved 3D stage v4 ABI version or struct size is invalid");
     input_storage(storage,saved->input);storage(saved->wall_thickness_m.data,saved->wall_thickness_m.size);
     evidence_storage(storage,saved->preparation);notices_storage(storage,saved->notices,saved->notice_count);
     flag(saved->inlet_recorded);
@@ -98,7 +98,7 @@ void saved_storage(const Storage& storage,const tpmshx_stage_saved_case_3d_v4* s
         storage(saved->range_captured,saved->preparation.range_count);
         for(size_t i=0;i<saved->preparation.range_count;++i)flag(saved->range_captured[i]);
     }
-    for(const auto& ref:saved->models){storage.text(ref.name);storage.text(ref.version);}
+    for(const auto& ref:saved->models){storage.text(ref.name);storage.text(ref.version);storage.text(ref.side);}
     for(const auto fluid:saved->resource_fluids)storage.text(fluid);
     storage.text(saved->resource_topology);
     for(const auto* nu:{&saved->sco2_nu,&saved->resource_nu[0],&saved->resource_nu[1]}) {
@@ -238,6 +238,7 @@ struct Packed3D {
     }
 };
 void admit_flow(uint32_t use_anderson) {
+    flag(use_anderson);
     if(use_anderson)
         throw std::invalid_argument("use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson");
 }

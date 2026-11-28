@@ -1,4 +1,5 @@
 #include "execution_report.hpp"
+#include "full_3d_thermal_controls.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include <cmath>
 
@@ -193,8 +194,7 @@ Report effective_settings(const tpmshx_preparation_case_2d_v1& p, const tpmshx_s
          {"pressure_shooting", bool(c.pressure_shooting)}, {"envelope_mode", text(c.envelope_mode)}},
         {{"method", result.evidence.thermal_mode}, {"algorithm", text(run.algorithm)}, {"outer_iterations", c.outer_iterations},
          {"outer_temperature_tolerance_K", c.outer_temperature_tolerance}, {"outer_relaxation", c.outer_relaxation},
-         {"thermal_iterations", c.thermal_iterations}, {"chunk_iterations", c.thermal_chunk},
-         {"q_relative_tolerance", c.thermal_q_tolerance}, {"main", thermal_recipe(run, view.settings.last, false)},
+         {"main", thermal_recipe(run, view.settings.last, false)},
          {"fine", thermal_recipe(run, view.settings.last, true)}, {"refinement_eligible", bool(raw.have_fine)},
          {"extrapolated_duty", bool(raw.fine_extrapolated)}, {"duty_unit", "W/m"}});
 }
@@ -211,6 +211,22 @@ Report effective_settings(const tpmshx_stage_saved_case_3d_v4& saved, const tpms
             nusselt(side.fluid,p.topology,side.sco2_nusselt_multiplier,saved.sco2_nu)));
     }
     const auto& raw=result.raw;
+    auto main=thermal_recipe(run, view.settings.last, false);
+    if (raw.outer_count && p.shape[2]>1 && (raw.thermal_mode==0 || run.model_h.count)) {
+        const auto recorded=run.model_h.count ? run.model_h.records[run.model_h.count-1].total_iteration_budget : 0;
+        const auto controls=tpmshx::detail::volume_thermal_controls(c.thermal_iterations,recorded,c.thermal_relaxation,
+                                                                    raw.thermal_mode==1 && c.refined_port_energy);
+        if (!run.model_h.count) {
+            // Staggered temperature has no model-h iteration record.
+            main=Object{{"algorithm", text(run.algorithm)}, {"max_iterations", controls.max_iterations},
+                {"chunk_iterations", controls.chunk_iterations}, {"q_relative_tolerance", controls.q_relative_tolerance}};
+        }
+        auto& settings=std::get<Object>(main.value);
+        settings.emplace("relaxation", controls.alpha_a);
+        if (controls.alpha_solid!=controls.alpha_a) settings.emplace("solid_relaxation", controls.alpha_solid);
+    }
+    constexpr const char* envelopes[]{"raise", "warn", "off"};
+    constexpr const char* roughness[]{"baseline", "norris_1a", "bhatti_shah_1b"};
     Object startup{{"used", bool(raw.outer_count && raw.outer[0].startup_total_iterations)}};
     if (raw.outer_count && raw.outer[0].startup_total_iterations && run.model_h.count)
         startup.emplace("first_call_iteration_cap", run.model_h.records[0].max_iterations);
@@ -220,15 +236,15 @@ Report effective_settings(const tpmshx_stage_saved_case_3d_v4& saved, const tpms
          {"warm_iterations", c.warm_simple_iterations}, {"simple_velocity_relaxation", c.simple.alpha_velocity},
          {"pressure_relaxation", c.simple.alpha_pressure}, {"density_relaxation", c.simple.alpha_density},
          {"pressure_shooting", bool(c.pressure_shooting)}, {"adaptive_pressure_tolerance", bool(c.simple.adaptive_pressure_tolerance)},
-         {"envelope_mode", c.envelope_mode}, {"roughness_mode", c.roughness_mode}, {"roughness_height_m", c.roughness_height},
+         {"envelope_mode", envelopes[c.envelope_mode]}, {"roughness_mode", roughness[c.roughness_mode]},
+         {"roughness_height_m", c.roughness_height},
          {"sco2_local_pressure_A", bool(c.sco2_local_pressure_a)}, {"coarse_bootstrap", bool(c.coarse_bootstrap)},
          {"coarse_iterations", c.coarse_iterations}, {"strict_mass_balance", bool(c.strict_mass_balance)}},
         {{"method", result.evidence.thermal_mode}, {"algorithm", text(run.algorithm)}, {"variable_rho_cp", bool(c.variable_rho_cp)},
          {"conservative", bool(c.conservative)}, {"force_cell_centered", bool(c.force_cell_centered)},
          {"refined_port_energy", bool(c.refined_port_energy)}, {"red_black", bool(run.red_black)},
          {"outer_iterations", c.max_outer}, {"outer_temperature_tolerance_K", c.outer_temperature_tolerance},
-         {"thermal_iterations", c.thermal_iterations}, {"relaxation", c.thermal_relaxation},
-         {"main", thermal_recipe(run, view.settings.last, false)}, {"water_startup", std::move(startup)},
+         {"main", std::move(main)}, {"water_startup", std::move(startup)},
          {"post_flow_after_last_thermal", bool(raw.post_after_last_thermal)}, {"duty_unit", "W"}});
 }
 

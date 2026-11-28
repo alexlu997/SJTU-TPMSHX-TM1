@@ -585,3 +585,27 @@ def test_hx_velocity_and_packing_error_preserve_preparation_and_solver_priority(
     with pytest.raises(ValueError, match='prepared design field K_ss_arr') as host:
         full_2d.run_case(replace(prepared, design_fields=fields), _control([]))
     assert not hasattr(host.value, 'diagnostic')
+
+
+@pytest.mark.parametrize('interrupt', ['cancel', 'keyboard'])
+def test_experimental_packing_propagates_user_interrupt(interrupt, monkeypatch):
+    from tm1.run_control.cancellation import CancelledError
+    from tests.python.test_experimental_df_v3 import _experimental_hx_cfg
+
+    case = prepare_case(_experimental_hx_cfg('air', 'air', nz=1), case_id='cancel-experiment')
+    params = mutable_data(case.parameters)
+    params['run_settings']['fluid_A']['u_mps'] = 100.
+    failure = CancelledError('user cancellation') if interrupt == 'cancel' else KeyboardInterrupt('interrupted')
+
+    def stop(*args):
+        raise failure
+
+    control = _control([])
+    if interrupt == 'cancel':
+        checks = iter((lambda: False, stop))
+        control = replace(control, cancel_check=lambda: next(checks)())
+    else:
+        monkeypatch.setattr(full_2d_stage, 'pack_saved', stop)
+    with pytest.raises(type(failure)) as caught:
+        full_2d.run_case(replace(case, parameters=params), control)
+    assert caught.value is failure

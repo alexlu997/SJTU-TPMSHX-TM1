@@ -113,12 +113,29 @@ void check_saved(const tpmshx::stages::PreparedUniformCase2D& calibrated,tpmshx:
         return run.snapshot();
     }();
     control.cpu_threads = 9;
+    auto invalid_models=prepared;
+    auto bad_side=copy;
+    bad_side.prepared=&invalid_models;
+    auto invalid_control=control;
+    invalid_control.cpu_threads=0;
+    for(const char* data:{static_cast<const char*>(error),static_cast<const char*>(nullptr)}) {
+        invalid_models.models[0].side={data,1};
+        std::strcpy(error,"preserve-side-storage");
+        require(tpmshx_stage_run_2d_create_saved_v6(&bad_side,nullptr,&invalid_control,&handle,error,sizeof(error))==1
+            && !handle && std::strcmp(error,"preserve-side-storage")==0,"saved create must check model side storage first");
+        require(tpmshx_stage_run_2d_restore_saved_v6(&bad_side,nullptr,&invalid_control,state.view().fields,
+            state.view().count,&handle,error,sizeof(error))==1 && !handle && std::strcmp(error,"preserve-side-storage")==0,
+            "saved restore must check model side storage first");
+    }
     {
         Run2D resumed(saved,control,{},&state);
         require(resumed.phase()==TPMSHX_FULL2D_FLOW,"saved v6 lost the restored phase");
         auto experiment=static_cast<tpmshx_stage_saved_case_2d_v6>(saved);
         require(!tpmshx_stage_run_2d_create_saved_v6(&experiment,nullptr,&control,&handle,error,sizeof(error))
             && handle,"saved v6 rejected the original campaign");
+        const auto interrupted=[](void*) -> int {throw std::runtime_error("checkpoint callback failed");};
+        require(tpmshx_stage_run_2d_drive_v1(handle,interrupted,nullptr,error,sizeof(error))==5
+            && std::strcmp(error,"checkpoint callback failed")==0,"2D drive lost the callback failure");
         tpmshx_stage_run_2d_release_run_v1(&handle);
         require(!tpmshx_stage_run_2d_restore_saved_v6(&experiment,nullptr,&control,state.view().fields,
             state.view().count,&handle,error,sizeof(error)) && handle,"saved v6 rejected the matched checkpoint");
@@ -152,6 +169,9 @@ void check_saved(const tpmshx::stages::PreparedUniformCase2D& calibrated,tpmshx:
         require(tpmshx_stage_run_2d_admit_experiment_v1(&experiment.experiment,nullptr,error,sizeof(error))==1
             && std::strstr(error,"invalid saved experimental settings"),"experiment query accepted a nonfinite domain");
         experiment.experiment.domain_m[0]=.182;
+        tpmshx_preparation_case_failure_v2 bad_failure{};
+        require(tpmshx_stage_run_2d_admit_experiment_v1(&experiment.experiment,&bad_failure,error,sizeof(error))==1
+            && std::strcmp(error,"invalid saved experiment failure storage")==0,"invalid failure storage lacks its error");
         experiment.experiment.velocity_m_s[0]=0.;
         require(tpmshx_stage_run_2d_admit_experiment_v1(&experiment.experiment,nullptr,error,sizeof(error))==1
             && std::strstr(error,"invalid saved experimental inlet velocity"),"experiment query accepted zero velocity");

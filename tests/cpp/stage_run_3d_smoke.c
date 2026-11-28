@@ -122,6 +122,9 @@ int main(void) {
     REQUIRE(tpmshx_stage_run_3d_create_saved_v4(&saved,&request,&control,&run,error,sizeof(error))==1);
     REQUIRE(run==NULL && strcmp(error,"use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson")==0);
     REQUIRE(tpmshx_stage_run_3d_admit_flow_v1(1,error,sizeof(error))==1);
+    REQUIRE(strcmp(error,"use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson")==0);
+    REQUIRE(tpmshx_stage_run_3d_admit_flow_v1(2,error,sizeof(error))==1);
+    REQUIRE(strcmp(error,"3D stage option flags require 0 or 1")==0);
     request.convergence_mode="legacy";
     REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1);
     REQUIRE(strstr(error,"convergence_mode") && !result.owner);
@@ -136,6 +139,21 @@ int main(void) {
     REQUIRE(tpmshx_stage_run_3d_snapshot_v1(run,&snapshot,error,sizeof(error))==0);
     tpmshx_stage_run_3d_release_run_v1(&run);REQUIRE(run==NULL);
     control.cpu_threads=9;
+    {
+        tpmshx_stage_saved_case_3d_v4 invalid=saved;
+        tpmshx_stage_run_control_3d_v1 invalid_control=control;
+        const char* side_data[]={error,NULL};
+        invalid_control.cpu_threads=0;
+        for(i=0;i<2;++i) {
+            invalid.models[1].side.data=side_data[i];invalid.models[1].side.size=1;
+            strcpy(error,"preserve-side-storage");
+            REQUIRE(tpmshx_stage_run_3d_create_saved_v4(&invalid,&request,&invalid_control,&run,error,sizeof(error))==1);
+            REQUIRE(!run && strcmp(error,"preserve-side-storage")==0);
+            REQUIRE(tpmshx_stage_run_3d_restore_saved_v4(&invalid,&request,&invalid_control,snapshot.fields,
+                snapshot.count,&restored,error,sizeof(error))==1);
+            REQUIRE(!restored && strcmp(error,"preserve-side-storage")==0);
+        }
+    }
     REQUIRE(tpmshx_stage_run_3d_restore_saved_v4(&saved,&request,&control,
         snapshot.fields,snapshot.count,&restored,error,sizeof(error))==0);
     REQUIRE(tpmshx_stage_run_3d_phase_v1(restored,&restored_phase)==0 && restored_phase==phase);

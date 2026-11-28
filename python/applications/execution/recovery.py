@@ -138,11 +138,11 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
             controls = {name.removeprefix('control.'): value if isinstance(value, str) else value.item()
                         for name, value in state.items() if name.startswith('control.') and
                         (isinstance(value, str) or value.size == 1)}
+            save_solver_checkpoint(saved, checkpoint_file)
             if controls:
                 record['effective_settings'] = dict(version='effective_settings_v1',
                     route=f"full_{case.grid['dimension']}d", status='partial', checkpoint_controls=controls,
                     main_thermal=None, reason='completed_thermal_report_unavailable')
-            save_solver_checkpoint(saved, checkpoint_file)
             record.update(checkpoint_count=record['checkpoint_count'] + 1,
                 checkpoint_seconds=record['checkpoint_seconds'] + perf_counter() - started,
                 checkpoint_build=state['build'], checkpoint_phase=int(state['state.phase'][0]))

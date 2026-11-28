@@ -54,7 +54,7 @@ def _quick_error(status, message, failure, shape):
     if status != 3:
         return native_error('solver', operation, status, message)
     phases = ('external_warm_start', 'inlet', 'mean')
-    cause = native_error('solver', operation, 2, failure.cause.decode(),
+    cause = native_error('solver', operation, 2, failure.cause.decode(errors='replace'),
                          side='AB'[failure.side], eos_failure=bool(failure.eos_failure))
     samples = tuple(dict(side='AB'[side], property_pass=phases[index+1],
                          T_K=failure.evaluation_K[index][side], Re=failure.reynolds[index][side])

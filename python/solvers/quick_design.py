@@ -116,8 +116,7 @@ def run_case(case, control):
                     record_native_design_ranges(fluid, p['topology'], evidence.evaluation_temperature, evidence.reynolds)
     records = []
     for samples in output.ranges:
-        records.extend(range_diagnostics(samples, 'quick_design'))
-        for key in samples:
+        for key, sample in samples.items():
             if key[:2] == ('nu', 'sco2'):
                 from tm1.physical_models.nu_correlations import DESIGN_NU_REFERENCE_STATES, record_quick_sco2_pr_notice
                 with warning_scope({}) as notices:
@@ -127,6 +126,7 @@ def run_case(case, control):
                 records.append(stage_notice('nu.representative_pr', notices[('design-sco2-representative-pr',)],
                     'quick_design', stage, ('design-sco2-representative-pr',), side=side, layout=layout,
                     T_K=temperature, P_abs_Pa=pressure))
+            records.extend(range_diagnostics({key: sample}, 'quick_design'))
     a, b = output.passes[-1].sides
     props_a, props_b = (Props(s.rho, s.mu, s.k, s.cp, s.pr) for s in (a, b))
     pressure = {side: dict(inlet_absolute_Pa=inlet, outlet_absolute_Pa=outlet,
@@ -147,9 +147,11 @@ def field_result(case, fields, props_a, props_b, u_a, u_b, pass_info, *,
     converged = bool(pass_info[-1]['converged'])
     budget_message = 'Quick-design thermal solve did not converge.'
     if diagnostic_records is not None and not converged:
+        stop = ({'stop': effective_settings['execution']['stop']} if effective_settings is not None
+                else {'stop': None, 'stop_status': 'not_recorded'})
         diagnostic_records.append(stage_notice('quick.thermal_budget', budget_message, 'quick_design',
             'final_thermal', ('thermal_pass',), iterations=pass_info[-1]['iterations'],
-            stop=effective_settings['execution']['stop'], residual=pass_info[-1]['residual']))
+            residual=pass_info[-1]['residual'], **stop))
     return FieldResult(
         result_id=result_id, case_id=case.case_id, backend_id=backend_id,
         backend_version='quick_design_v1', grid=case.grid, fields=fields,
