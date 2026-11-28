@@ -228,13 +228,13 @@ def test_unsupported_saved_stage_abi_is_rejected_before_flow(monkeypatch):
 
         def __getattr__(self, name):
             if name == 'tpmshx_stage_run_2d_abi_version':
-                return lambda: 4
+                return lambda: 5
             return getattr(self.library, name)
 
     case = prepare_case(configuration('temperature_sou'), case_id='energy2d-stage-abi')
     monkeypatch.setattr(full_2d_stage.ct, 'CDLL', OtherStageLibrary)
     progress = []
-    with pytest.raises(ValueError, match='unsupported saved 2D stage ABI 4; expected 5'):
+    with pytest.raises(ValueError, match='unsupported saved 2D stage ABI 5; expected 6'):
         run_stage(case, stage_control(progress=progress.append))
     assert not progress
 
