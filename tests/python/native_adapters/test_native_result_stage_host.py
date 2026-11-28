@@ -539,7 +539,7 @@ def test_public_report_owns_native_metric_and_text_buffers(monkeypatch, status):
     from tm1.cpp_interface._native_result_stage import Metric, Spec
 
     report = (b'{"qualification":{"definition":"result_qualification_v1","source_result_id":"saved-2d",'
-              b'"convergence":{"gates":{}},"execution":{},'
+              b'"convergence":{"gates":{"simple_ok":null}},"execution":{},'
               b'"physical":{},"applicability":{},"label":"original"}}')
     buffers = [ct.create_string_buffer(text) for text in
                (b'dP_A', b'dP', b'Pa', b'pressure_face_v1', b'pressure change', status, b'captured', report)]
@@ -562,10 +562,13 @@ def test_public_report_owns_native_metric_and_text_buffers(monkeypatch, status):
         output._obj.owner = None
 
     functions = {'tpmshx_result_stage_query_v3': query, 'tpmshx_result_stage_release_v1': release,
-                 'tpmshx_result_saved_gate_name_v1': lambda index: None}
+                 'tpmshx_result_saved_gate_name_v1': lambda index: (b'simple_ok', b'ltne_ok', None)[index]}
     library = SimpleNamespace(bind=lambda name, *signature: functions[name])
     monkeypatch.setattr(core.result_library, 'get', lambda: library)
-    field = replace(result_fixture(2), result_id='saved-2d')
+    field = result_fixture(2)
+    metadata = mutable_data(field.metadata)
+    metadata['diagnostics']['convergence_detail'] = {'simple_ok': 2**80, 'ltne_ok': 'a\0b'}
+    field = replace(field, result_id='saved-2d', metadata=metadata)
     if status == b'available':
         performance = api.evaluate(field)
         metric = performance.metrics['dP_A']
@@ -573,6 +576,7 @@ def test_public_report_owns_native_metric_and_text_buffers(monkeypatch, status):
         assert metric.status == 'available' and metric.reason == 'captured'
         assert metric.value == 0. and np.signbit(metric.value)
         assert performance.qualification['label'] == 'original'
+        assert performance.qualification['convergence']['gates'] == {'simple_ok': 2**80}
     else:
         with pytest.raises(ValueError, match='unsupported metric status: invalid-status'):
             api.evaluate(field)
