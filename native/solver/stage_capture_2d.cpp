@@ -62,6 +62,7 @@ bool final_stage(const std::string& value) {
 class Capture2D {
 public:
     ExecutionReport report;
+    Report settings_snapshot;
     tpmshx_full_2d_result_v2 raw{};
     tpmshx_full_2d_config_v2 resolved{};
     tpmshx_result_evidence_v1 evidence{};
@@ -467,6 +468,10 @@ Capture2D* capture_2d(const tpmshx_preparation_case_2d_v1& prepared,
     owner->execution_view.execution.red_black=owner->summary.red_black[0];
     owner->applicability.inlet_recorded=inlet_recorded?1:0;
     owner->scope_notes(prepared);
+    tpmshx_full_2d_flow_method_v1 methods[2]{};
+    if (tpmshx_full_2d_get_flow_methods_v1(&owner->raw,methods))
+        throw std::runtime_error("native 2D flow method query failed");
+    owner->settings_snapshot=effective_settings(prepared,stage_view(*owner),owner->execution_view,methods);
     return owner.release();
 }
 tpmshx_stage_run_result_2d_v1 stage_view(Capture2D& owner) {
@@ -536,6 +541,7 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_report_v1(
     return owner.report.read([&] {
         using namespace tpmshx::stages;
         auto report = execution_report(view->execution, owner.evidence);
+        report.emplace("effective_settings", owner.settings_snapshot);
         Report::List levels;
         for (size_t i = 0; i < 2; ++i) {
             const auto& level = i == 0 ? owner.raw.main : owner.raw.fine;

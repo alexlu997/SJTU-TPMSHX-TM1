@@ -62,7 +62,7 @@ See [preparation builds](cpp-migration.md#native-preparation-core) and [inlet-pr
 
 ### Full 2D, full 3D, and Quick Design execution
 
-Python binds only the saved-stage lifecycle in `full_2d_stage.py` (ABI 5), `full_3d_stage.py` (ABI 3, capture ABI 2), and `quick_design.py` (run v2).
+Python binds only the saved-stage lifecycle in `full_2d_stage.py` (ABI 6), `full_3d_stage.py` (ABI 4, capture ABI 2), and `quick_design.py` (run v3).
 Both full bindings validate and borrow aligned `float64` case arrays with `tpmshx_stage_borrow_mesh_v1`.
 They pass unset tolerances as absent so C++ resolves defaults from `model_parameters_v1.json`.
 Before native release, they copy captured fields, records, execution views, and scalar reports.

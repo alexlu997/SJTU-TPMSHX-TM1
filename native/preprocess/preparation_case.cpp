@@ -734,7 +734,7 @@ PreparationInletCache stage_inlet(const Input& input,std::size_t index,const Pre
 template<class Input,class Inlet>
 DfPair drag_factors(const Input& input,const Inlet& inlet,std::size_t index,Records& records,
                    PreparationDragEvidence& evidence,bool continuous,const std::string& layout) {
-    evidence.campaign="water-sco2-cfd-fixed-v2";evidence.scope="CFD-smooth-wall";
+    evidence.campaign=df_data::cfd_campaign;evidence.scope=df_data::cfd_scope;
     DfPair factors{1.,1.};
     const bool co2=inlet.fluid==Fluid::co2,experimental=!co2 && input.df_mode==1;
     if (co2) {
@@ -1543,7 +1543,7 @@ PreparedZonedCase2D finish_zoned_case(const ZonedInput2D& request,SpatialPrefix 
         const auto drag=fixed_df_batch(topology,{rows.lengths.data(),rows.lengths.size()},{rows.walls.data(),rows.walls.size()});
         side.seed_permeability_m2=base.K;side.seed_forchheimer_per_m=base.cF;
         for (const auto value:drag) {side.row_permeability.push_back(value.K);side.row_forchheimer.push_back(value.cF);}
-        auto& evidence=side.drag_evidence;evidence.campaign="water-sco2-cfd-fixed-v2";evidence.scope="CFD-smooth-wall";
+        auto& evidence=side.drag_evidence;evidence.campaign=df_data::cfd_campaign;evidence.scope=df_data::cfd_scope;
         evidence.base_permeability=evidence.applied_permeability=df_summary(
             {side.row_permeability.data(),side.row_permeability.size()},side.row_permeability.size()==1);
         evidence.base_forchheimer=evidence.applied_forchheimer=df_summary(

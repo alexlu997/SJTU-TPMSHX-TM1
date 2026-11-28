@@ -324,25 +324,31 @@
       "image": "solver",
       "stage": "full_2d",
       "operations": [
-        "tpmshx_run_saved_case_2d_v5",
+        "tpmshx_run_saved_case_2d_v6",
         "tpmshx_stage_run_2d_advance_step_v1",
-        "tpmshx_stage_run_2d_check_experiment_v4",
-        "tpmshx_stage_run_2d_create_saved_v5",
+        "tpmshx_stage_run_2d_admit_experiment_v1",
+        "tpmshx_stage_run_2d_create_saved_v6",
+        "tpmshx_stage_run_2d_drive_v1",
         "tpmshx_stage_run_2d_finish_v1",
-        "tpmshx_stage_run_2d_restore_saved_v5",
+        "tpmshx_stage_run_2d_snapshot_v1",
+        "tpmshx_stage_run_2d_restore_saved_v6",
         "tpmshx_stage_run_2d_take_result_v1"
       ],
-      "status": {"1": "stage.invalid_input", "2": "fluid.water_state", "3": "numeric.floating_point", "4": "flow.choked", "5": "internal.error", "6": "run.cancelled", "7": "df.experiment_unavailable", "8": "df.velocity_outside_application"}
+      "status": {"1": "stage.invalid_input", "2": "fluid.water_state", "3": "numeric.floating_point", "4": "flow.choked", "5": "internal.error", "6": "run.cancelled", "7": "df.experiment_unavailable", "8": "df.velocity_outside_application"},
+      "kind": {"1": "stage.invalid_input"}
     },
     "full_3d": {
       "image": "solver",
       "stage": "full_3d",
       "operations": [
-        "tpmshx_run_saved_case_3d_v3",
+        "tpmshx_run_saved_case_3d_v4",
+        "tpmshx_stage_run_3d_admit_flow_v1",
         "tpmshx_stage_run_3d_advance_step_v1",
-        "tpmshx_stage_run_3d_create_saved_v3",
+        "tpmshx_stage_run_3d_create_saved_v4",
+        "tpmshx_stage_run_3d_drive_v1",
         "tpmshx_stage_run_3d_finish_v1",
-        "tpmshx_stage_run_3d_restore_saved_v3",
+        "tpmshx_stage_run_3d_snapshot_v1",
+        "tpmshx_stage_run_3d_restore_saved_v4",
         "tpmshx_stage_run_3d_take_result_v1"
       ],
       "status": {"1": "stage.invalid_input", "2": "fluid.water_state", "3": "numeric.floating_point", "4": "internal.error"},
@@ -352,7 +358,7 @@
       "image": "solver",
       "stage": "quick",
       "operations": [
-        "tpmshx_run_quick_design_v2"
+        "tpmshx_run_quick_design_v3"
       ],
       "status": {"1": "stage.invalid_input", "2": "fluid.water_state", "3": "quick.water_field", "4": "numeric.floating_point", "5": "internal.error", "6": "run.cancelled"}
     },

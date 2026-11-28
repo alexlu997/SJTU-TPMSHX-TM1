@@ -8,9 +8,9 @@ import numpy as np
 
 from tm1.cpp_interface.quick_design import QuickSolver
 from tm1.data_types.field_result import FieldResult
-from tm1.physical_models.fluid_props import Props, QuickDesignWaterFieldError, WaterStateError
-from tm1.run_control.cancellation import CancelledError
-from tm1.run_control.run_warnings import current_warnings, range_context, record_sample
+from tm1.physical_models.fluid_props import Props
+from tm1.run_control.run_warnings import current_warnings, range_context, range_diagnostics, record_sample, warning_scope
+from .stage_execution import stage_notice
 
 
 def _saved_case(case):
@@ -97,9 +97,7 @@ def run_case(case, control):
             shape, p, op, widths, fixed, _initial_fields(p, shape), read_controls=_saved_controls,
             retained_fields={key: fixed[key] for key in ('K_ss', 'eps')},
             new_result_id=lambda: str(uuid4()), cancel=control.cancel_check, report_progress=control.report_progress,
-            error_types={1: ValueError, 2: WaterStateError, 3: QuickDesignWaterFieldError,
-                         4: FloatingPointError, 6: CancelledError},
-            expected_passes=lambda: 2 if p['prop_model'] == 'mean' else 1,
+            model_refs=case.model_refs, expected_passes=lambda: 2 if p['prop_model'] == 'mean' else 1,
             range_output=lambda: pass_ranges if current_warnings() is not None else None)
     finally:
         # Keep earlier observations if a later native range query fails.
@@ -116,6 +114,19 @@ def run_case(case, control):
             for side, fluid, evidence in zip(('A', 'B'), (op.hot_fluid, op.cold_fluid), native_pass.sides):
                 with range_context(side=side, stage=stage, layout='scalar'):
                     record_native_design_ranges(fluid, p['topology'], evidence.evaluation_temperature, evidence.reynolds)
+    records = []
+    for samples in output.ranges:
+        records.extend(range_diagnostics(samples, 'quick_design'))
+        for key in samples:
+            if key[:2] == ('nu', 'sco2'):
+                from tm1.physical_models.nu_correlations import DESIGN_NU_REFERENCE_STATES, record_quick_sco2_pr_notice
+                with warning_scope({}) as notices:
+                    record_quick_sco2_pr_notice()
+                temperature, pressure = DESIGN_NU_REFERENCE_STATES['sco2']
+                side, stage, layout = key[-1]
+                records.append(stage_notice('nu.representative_pr', notices[('design-sco2-representative-pr',)],
+                    'quick_design', stage, ('design-sco2-representative-pr',), side=side, layout=layout,
+                    T_K=temperature, P_abs_Pa=pressure))
     a, b = output.passes[-1].sides
     props_a, props_b = (Props(s.rho, s.mu, s.k, s.cp, s.pr) for s in (a, b))
     pressure = {side: dict(inlet_absolute_Pa=inlet, outlet_absolute_Pa=outlet,
@@ -125,15 +136,20 @@ def run_case(case, control):
                       for name, unit, state in output.declarations}
     return field_result(case, output.fields, props_a, props_b, a.speed, b.speed, pass_info,
                         field_metadata=field_metadata, result_id=output.result_id,
-                        pressure=pressure, backend_id='cpp',
+                        pressure=pressure, backend_id='cpp', effective_settings=output.settings, diagnostic_records=records,
                         native_metadata=dict(solver_abi=solver.abi, capability='quick_design_v1',
                                              temperature_algorithm=output.algorithm))
 
 
 def field_result(case, fields, props_a, props_b, u_a, u_b, pass_info, *,
-                 pressure, backend_id, field_metadata, result_id, native_metadata=None):
+                 pressure, backend_id, field_metadata, result_id, native_metadata=None, effective_settings=None, diagnostic_records=None):
     op = SimpleNamespace(**case.parameters['operating_point'])
     converged = bool(pass_info[-1]['converged'])
+    budget_message = 'Quick-design thermal solve did not converge.'
+    if diagnostic_records is not None and not converged:
+        diagnostic_records.append(stage_notice('quick.thermal_budget', budget_message, 'quick_design',
+            'final_thermal', ('thermal_pass',), iterations=pass_info[-1]['iterations'],
+            stop=effective_settings['execution']['stop'], residual=pass_info[-1]['residual']))
     return FieldResult(
         result_id=result_id, case_id=case.case_id, backend_id=backend_id,
         backend_version='quick_design_v1', grid=case.grid, fields=fields,
@@ -148,7 +164,9 @@ def field_result(case, fields, props_a, props_b, u_a, u_b, pass_info, *,
                         physical_validation='not_established', passes=pass_info),
         metadata=dict(mode='quick_design', dimension=3, quantity_basis='total',
                       model=case.metadata['model'], parameters=case.parameters,
+                      **({'diagnostic_records': tuple(diagnostic_records)} if diagnostic_records is not None else {}),
+                      **({'effective_settings': effective_settings} if effective_settings is not None else {}),
                       properties={'A': asdict(props_a), 'B': asdict(props_b)},
                       **({} if native_metadata is None else {'native': native_metadata}),
-                      diagnostics={'warnings_list': ([] if converged else ['Quick-design thermal solve did not converge.'])},
+                      diagnostics={'warnings_list': ([] if converged else [budget_message])},
                       applicability=case.metadata['applicability']))

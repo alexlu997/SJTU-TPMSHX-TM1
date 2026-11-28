@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tm1.run_control.cancellation import CancelledError
+from ._native_diagnostics import native_error
 from tm1.run_control.run_environment import run_environment
 
 from ._native_result_stage import Evidence, Input as Evaluation, record
@@ -59,13 +59,13 @@ _Request = record('StageRequest3D', [('abi_version', _U), ('struct_size', _Z),
     ('energy_iterations', _Size), ('energy_sweeps', _Size),
     *[(name, _Double) for name in ('energy_omega', 'energy_update_tolerance',
         'energy_coupled_tolerance', 'energy_equation_tolerance')],
-    ('require_enthalpy_update_on_temperature', _U)])
+    ('require_enthalpy_update_on_temperature', _U), ('use_anderson', _U)])
 _Host = record('StageControl3D', [('result_id', ct.c_char_p), ('table_directory', ct.c_char_p),
     ('cpu_threads', _Z), ('callbacks', _Callbacks)])
 _Axes = record('SavedAxes3D', [('solver_to_real', ct.c_int32 * 3), ('reverse', ct.c_int32),
     ('counts', _Z * 3), ('solver_counts', _Z * 3), ('lengths', _D * 3), ('solver_lengths', _D * 3),
     ('widths', PreparedArray * 3), ('port', GridPort)])
-_Saved = record('StageSaved3Dv3', [('abi_version', _U), ('struct_size', _Z), ('input', ct.POINTER(_Input)),
+_Saved = record('StageSaved3Dv4', [('abi_version', _U), ('struct_size', _Z), ('input', ct.POINTER(_Input)),
     *[(name, _D) for name in ('nominal_cell_length_mm', 'nominal_wall_thickness_mm', 'nominal_porosity')],
     ('wall_thickness_m', PreparedArray), ('preparation', _Evidence),
     ('notices', ct.POINTER(_Text)), ('notice_count', _Z), ('inlet_recorded', _U),
@@ -73,7 +73,7 @@ _Saved = record('StageSaved3Dv3', [('abi_version', _U), ('struct_size', _Z), ('i
     ('lengths_m', _D * 3), ('design_mode', _U), ('have_z_controls', _U),
     ('axes', _Axes * 2),
     ('models', _Model * 4), ('resource_fluids', _Text * 2), ('resource_topology', _Text),
-    ('sco2_nu', _Nu), ('resource_nu', _Nu * 2)])
+    ('sco2_nu', _Nu), ('resource_nu', _Nu * 2), ('df_mode', _U)])
 _Summary = record('StageCapture3D', [('nu_available', _U * 2), ('model_h_cell_count', _Z),
     ('nu_floor', _D * 2), ('nu_floor_fraction', _D * 2), ('q_net', _D),
     ('pressure_clip_hits', _Z), ('audit_outlet', _Array * 2)])
@@ -126,21 +126,21 @@ def bootstrap_query(library):
 
 
 def require_saved_stage(library):
-    """Bind the saved v3 protocol. A library without it is a deployment error."""
-    names = ('create_saved_v3', 'restore_saved_v3', 'advance_step_v1', 'phase_v1', 'snapshot_v1',
+    """Bind the saved v4 protocol. A library without it is a deployment error."""
+    names = ('create_saved_v4', 'restore_saved_v4', 'drive_v1', 'admit_flow_v1', 'advance_step_v1', 'phase_v1', 'snapshot_v1',
              'take_result_v1', 'release_run_v1', 'release_v1', 'get_capture_v1')
     try:
         stage_version = library.tpmshx_stage_run_3d_abi_version
         version = library.tpmshx_stage_capture_3d_abi_version
         for name in names:
             getattr(library, 'tpmshx_stage_run_3d_' + name)
-        library.tpmshx_run_saved_case_3d_v3
+        library.tpmshx_run_saved_case_3d_v4
     except AttributeError as error:
         raise ValueError('native library has an incomplete saved 3D stage protocol') from error
     stage_version.argtypes, stage_version.restype = [], _U
     stage_abi = stage_version()
-    if stage_abi != 3:
-        raise ValueError(f'unsupported saved 3D stage ABI {stage_abi}; expected 3')
+    if stage_abi != 4:
+        raise ValueError(f'unsupported saved 3D stage ABI {stage_abi}; expected 4')
     version.argtypes, version.restype = [], _U
     abi = version()
     if abi != 2:
@@ -210,7 +210,7 @@ def model_h_request(cfg, strict):
 
 
 def _request(cfg, energy, model_h):
-    request = _Request(1, ct.sizeof(_Request))
+    request = _Request(2, ct.sizeof(_Request))
     request.energy = ct.pointer(_EnergyOptions(energy.algorithm, energy.temperature_update_tolerance))
     if model_h is not None:
         request.model_h = model_h
@@ -281,10 +281,11 @@ def pack_saved_case(case, data, cell_mm, wall_mm, nu, keepalive):
     notice_items = [_text(notice, keepalive) for notice in case.metadata['notices']]
     notices = (_Text * len(notice_items))(*notice_items)
     evidence = _Evidence(ranges=ranges, range_count=len(ranges))
-    value = _Saved(3, ct.sizeof(_Saved), ct.pointer(data), cell_mm, wall_mm, cfg['eps'],
+    value = _Saved(4, ct.sizeof(_Saved), ct.pointer(data), cell_mm, wall_mm, cfg['eps'],
         _array(case.design_fields['t_field_m'], keepalive), evidence, notices, len(notices),
         'applicability_inputs' in case.metadata, captured)
     pack_saved_resources(case, value.models, value.sco2_nu, value, nu, keepalive)
+    value.df_mode = int(cfg.get('df_mode', 'cfd_smooth') == 'experimental')
     value.lengths_m[:] = [cfg[key] for key in ('L', 'H', 'Lz')]
     value.design_mode = {'uniform': 0, 'xy_extruded': 1, 'continuous_xy_extruded': 1,
                          'continuous_xyz': 2}.get(case.metadata['design_mode'], 3)
@@ -324,19 +325,10 @@ class SavedRun(NativeRun):
     result_type = _StageResult
     result_release_name = 'tpmshx_stage_run_3d_release_v1'
 
-    def __init__(self, library, saved, request, host, errors, state, error_types):
-        self.errors = errors
+    def __init__(self, library, saved, request, host, errors, state):
         self.creation_version = saved.abi_version
         super().__init__(library, [ct.POINTER(type(saved)), ct.POINTER(_Request), ct.POINTER(_Host)],
-            [ct.byref(saved), ct.byref(request), ct.byref(host)], host.callbacks, state, error_types=error_types)
-
-    def _call(self, function, *args):
-        error = ct.create_string_buffer(2048)
-        code = function(*args, error, len(error))
-        if self.errors:
-            raise self.errors[0]
-        if code:
-            raise self.error_types.get(code, RuntimeError)(error.value.decode())
+            [ct.byref(saved), ct.byref(request), ct.byref(host)], host.callbacks, state, errors)
 
 
 def copy_summary(library, result, *, emit_audit, copy_array):
@@ -445,9 +437,9 @@ def bootstrap_traces(query, result):
     return traces
 
 
-def require_completed(result, bootstrap_traces):
+def require_completed(result, bootstrap_traces, operation):
     if result.stop == 2:
-        cancelled_error = CancelledError('compute cancelled by user')
+        cancelled_error = native_error('solver', operation, 0, 'compute cancelled by user', stop=result.stop)
         cancelled_error.coarse_bootstrap_trace = bootstrap_traces
         raise cancelled_error
     if result.stop not in (0, 1):
@@ -614,8 +606,6 @@ def _detach(r, shape, settings, energy_settings, entry_version, *, emit_audit, c
 def run_saved(case, library, abi, table_directory, execution_query, *,
               mesh=None, native_cpu_threads,
               resume_state=None, checkpoint=None, checkpoint_due=None,
-              checkpoint_phases=(1, 2, 6, 7, 8, 9, 10),
-              error_types,
               validate_case, check_cancelled, validate_energy, validate_flow,
               select_nu, validate_velocity_relaxation,
               cancel_check=None, report_progress=None, iteration=None, outer_iteration=None):
@@ -624,7 +614,7 @@ def run_saved(case, library, abi, table_directory, execution_query, *,
     shape, cell_mm, wall_mm, nu = validate_case(case, None if mesh is None else mesh.shape)
     cfg, prepared = case.parameters, case.parameters['prepared']
     check_cancelled()
-    complete = library.tpmshx_run_saved_case_3d_v3
+    complete = library.tpmshx_run_saved_case_3d_v4
     energy = energy_request(cfg)
     has_water = 'water' in (cfg['fluid_type_A'], cfg['fluid_type_B'])
     if cfg.get('enthalpy_algorithm', 'temperature_sou') != 'temperature_sou':
@@ -632,7 +622,16 @@ def run_saved(case, library, abi, table_directory, execution_query, *,
     _, strict = validate_energy(cfg)
     model_h = model_h_request(cfg, strict)
     request = _request(cfg, energy, model_h)
-    validate_flow(cfg)
+    def admit_flow(use_anderson):
+        request.use_anderson = use_anderson
+        admit = library.tpmshx_stage_run_3d_admit_flow_v1
+        admit.argtypes, admit.restype = [_U, ct.POINTER(ct.c_char), _Z], ct.c_int
+        error = ct.create_string_buffer(512)
+        status = admit(request.use_anderson, error, len(error))
+        if status:
+            raise native_error('solver', 'tpmshx_stage_run_3d_admit_flow_v1', status, error.value.decode())
+
+    validate_flow(cfg, admit_flow)
     topology, sco2_multiplier = select_nu(cfg, nu)
     keepalive = []
     data = pack_input(cfg, prepared, case.grid, case.design_fields, shape, cell_mm,
@@ -657,13 +656,15 @@ def run_saved(case, library, abi, table_directory, execution_query, *,
             if errors:
                 raise errors[0]
             if code:
-                raise error_types.get(code, RuntimeError)(error.value.decode())
+                raise native_error('solver', 'tpmshx_run_saved_case_3d_v4', code, error.value.decode())
         else:
-            with SavedRun(library, saved, request, host, errors, resume_state, error_types) as run:
-                run.finish(checkpoint, checkpoint_due, checkpoint_phases)
+            with SavedRun(library, saved, request, host, errors, resume_state) as run:
+                run.finish(checkpoint, checkpoint_due)
                 result = run.take_result()
         bootstrap = bootstrap_traces(query_bootstrap, result.raw)
-        require_completed(result.raw, bootstrap)
+        operation = ('tpmshx_run_saved_case_3d_v4' if checkpoint is None and resume_state is None
+                     else 'tpmshx_stage_run_3d_take_result_v1')
+        require_completed(result.raw, bootstrap, operation)
         emit_audit = bool(cfg.get('_emit_audit', False))
         summary = copy_summary(library, result, emit_audit=emit_audit, copy_array=_copy)
         execution = stage_capture.executed_view(execution_query, result)
@@ -704,7 +705,7 @@ def run_saved(case, library, abi, table_directory, execution_query, *,
         _, closure_warnings, last_closure_ranges = stage_capture.stage_closures(records)
         output['closure_warnings'] = closure_warnings
         output['last_closure_ranges'] = last_closure_ranges
-        output['raw_diagnostics'] = copy_diagnostics(records, evidence)
+        output['raw_diagnostics'] = {**copy_diagnostics(records, evidence), **report['cfd']}
         output['native_applicability'] = stage_capture.copy_applicability(
             evidence.applicability, case.metadata.get('applicability_inputs', ()))
         if 'temperature_evidence' not in output:

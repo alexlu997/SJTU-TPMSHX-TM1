@@ -79,7 +79,10 @@ def test_pause_stops_before_postprocessing_and_result_publication(tmp_path, stag
     assert error.value.checkpoint_file == str(directory / 'checkpoint.h5')
     assert not (directory / 'results.h5').exists()
     assert not (directory / 'metrics.json').exists()
-    assert json.loads((directory / 'run.json').read_text())['state'] == 'paused'
+    status = json.loads((directory / 'run.json').read_text())
+    assert status['state'] == 'paused'
+    assert status['diagnostic']['code'] == 'run.paused'
+    assert status['effective_settings'] is None and status['effective_settings_status']
     assert load_solver_checkpoint(error.value.checkpoint_file).native_state['position'][0] == 1
 
 

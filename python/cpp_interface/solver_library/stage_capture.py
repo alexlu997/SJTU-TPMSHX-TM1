@@ -27,14 +27,18 @@ def executed_view(query, result):
     return view.contents
 
 
-def completed_report(library, result):
-    query = solver_entry(library, f'tpmshx_stage_run_{result.evidence.dimension}d_report_v1')
+def completed_report(library, result, *, quick=False):
+    name = 'tpmshx_quick_run_report_v1' if quick else f'tpmshx_stage_run_{result.evidence.dimension}d_report_v1'
+    query = solver_entry(library, name)
     query.argtypes, query.restype = [ct.POINTER(type(result)), ct.POINTER(ct.c_char), ct.c_size_t], ct.c_char_p
     error = ct.create_string_buffer(1024)
     data = query(ct.byref(result), error, len(error))
     if data is None:
         raise RuntimeError(error.value.decode() or 'native stage returned no execution report')
-    return json.loads(data)
+    from tm1.run_control.diagnostics import record_value
+    report = json.loads(data)
+    report['effective_settings'] = record_value(report['effective_settings'])
+    return report
 
 
 def _stage_array(value, shape):

@@ -1,5 +1,7 @@
 """Bind validated saved 2D inputs to the native run and capture lifecycle."""
+from contextlib import contextmanager
 import ctypes as ct
+from functools import partial
 import os
 from pathlib import Path
 
@@ -8,7 +10,8 @@ import numpy as np
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl, resolve_control
 from . import _native_result_checks
-from ._native_preparation_case import _Array, _Nu, _Result as _PreparedCase2D, _Text
+from ._native_diagnostics import native_error
+from ._native_preparation_case import _Array, _Failure, _Nu, _Result as _PreparedCase2D, _Text
 from ._native_result_stage import Evidence, _zone_temperatures, record
 from ._native_values import TOPOLOGIES, borrow_array, borrow_text, real_scalar
 from .preparation_host import borrow_ranges, borrow_solver_mesh, pack_saved_resources
@@ -60,7 +63,6 @@ __all__ = [
     'StageDriver',
     'borrow_mesh',
     'stage_entries',
-    'check_experiment',
     'run_stage',
     'ports_complete',
     'zone_temperatures',
@@ -82,14 +84,14 @@ _Request = record('RunRequestV4', [('abi_version', _U), ('struct_size', _S),
         'energy_coupled_tolerance', 'energy_equation_tolerance')],
     ('require_enthalpy_update_on_temperature', _U)])
 _Control = record('StageControl', [('result_id', ct.c_char_p), ('table_directory', ct.c_char_p),
-    ('cpu_threads', _S), ('callbacks', _Callbacks)])
+    ('cpu_threads', _S), ('callbacks', _Callbacks), ('failure', ct.POINTER(_Failure))])
 _FlowGrid = record('SavedFlowGrid2D', [('cross', _Array), ('stream', _Array),
     ('direction', _U), ('bounds', _D * 4)])
 _DesignField = record('SavedDesignField2D', [('name', _Text), ('values', _Array)])
 _Experiment = record('SavedExperiment2D', [('topology', _U), ('geometry_mode', _U), ('domain_count', _U),
     ('fluids', _U * 2), ('configured_flow', _U * 2), ('domain_m', _D * 3),
     ('cell_length_mm', _D), ('wall_thickness_mm', _D), ('delta_levelset', _D), ('velocity_m_s', _D * 2)])
-_Saved = record('SavedCaseV5', [('abi_version', _U), ('struct_size', _S),
+_Saved = record('SavedCaseV6', [('abi_version', _U), ('struct_size', _S),
     ('prepared', ct.POINTER(_PreparedCase2D)), ('area_density_per_m', _Array),
     ('hydraulic_diameter_m', _Array), ('fluid_conductivity', _Array * 2),
     ('inlet_recorded', _U), ('range_captured', ct.POINTER(_U)),
@@ -167,14 +169,9 @@ def pack_saved_design(case, uniform, saved, keepalive):
     uniform.epsilon = case.parameters['eps']
 
 
-def _run_settings(cfg):
-    settings = cfg['compute_cfg']
-    return settings if isinstance(settings, dict) else vars(settings)
-
-
 def prepare_stage(case, cfg, prepared, saved_flow_grid):
     """Keep the borrowed case fields alive until the native result is captured."""
-    settings = _run_settings(cfg)
+    settings = cfg['compute_cfg']
     uniform = _PreparedCase2D(1, ct.sizeof(_PreparedCase2D))
     keepalive = [uniform]
     uniform.input.abi_version, uniform.input.struct_size = 1, ct.sizeof(uniform.input)
@@ -241,6 +238,9 @@ def prepare_stage(case, cfg, prepared, saved_flow_grid):
             for key in ('K_field_m2', 'cF_field_per_m'):
                 if np.shape(flow.get(key)) != (cross, stream):
                     raise ValueError(f'invalid prepared local flow {side} {key}')
+        drag = flow['metadata']
+        target.drag_evidence.scale_permeability = drag['scale_K']
+        target.drag_evidence.scale_forchheimer = drag['scale_F']
         target.seed_permeability_m2, target.seed_forchheimer_per_m = flow['seed_K_m2'], flow['seed_cF_per_m']
         target.row_permeability = borrow_array(flow['K_m2'], keepalive)
         target.row_forchheimer = borrow_array(flow['cF_per_m'], keepalive)
@@ -294,27 +294,38 @@ def _experiment_request(settings):
     return packed
 
 
-def _raise_stage_error(code, error, error_types):
-    message = error.value.decode()
-    if code in (7, 8):
-        reason = ValueError(message.partition(': ')[2])
-        if code == 8:
-            reason.__cause__ = ValueError('HX velocity outside application window')
-        raise ValueError(message) from reason
-    raise error_types.get(code, RuntimeError)(message)
+def _stage_error(operation, status, error, failure):
+    causes = []
+    evidence = {}
+    if status in (7, 8) and failure is not None:
+        evidence['side'] = 'AB'[failure.side]
+        for value in failure.causes[:failure.cause_count]:
+            causes.append(native_error('solver', operation, status, value.message.decode(),
+                                       nested=True, kind=value.kind, **evidence))
+    problem = native_error('solver', operation, status, error.value.decode(),
+                           causes=[cause.diagnostic for cause in causes], **evidence)
+    for outer, inner in zip([problem, *causes], causes):
+        outer.__cause__ = inner
+    return problem
 
 
-def check_experiment(entries, settings, error_types):
-    """Validate experimental D-F applicability with the solver library."""
-    experiment = _experiment_request(settings)
-    error = ct.create_string_buffer(2048)
-    status = entries['check_experiment'](ct.byref(experiment), error, len(error))
-    if status:
-        _raise_stage_error(status, error, error_types)
+@contextmanager
+def _packing(admit, settings):
+    try:
+        yield
+    except BaseException:
+        if settings is not None:
+            # Experimental admission preceded this packing error in the saved route.
+            failure = _Failure(2, ct.sizeof(_Failure))
+            error = ct.create_string_buffer(2048)
+            status = admit(ct.byref(_experiment_request(settings)), ct.byref(failure), error, len(error))
+            if status:
+                raise _stage_error('tpmshx_stage_run_2d_admit_experiment_v1', status, error, failure)
+        raise
 
 
 def _request(cfg, library, resolve_controls):
-    solver = _run_settings(cfg)['solver']
+    solver = cfg['compute_cfg']['solver']
     request = _Request(4, ct.sizeof(_Request))
     for name in ('max_iter_simple', 'max_outer_ltne'):
         value = getattr(solver, name)
@@ -359,17 +370,16 @@ class _Run(NativeRun):
     api_prefix = 'tpmshx_stage_run_2d'
     advance_name = 'advance_step'
     entry_names = {'create': 'create_saved', 'restore': 'restore_saved', 'release': 'release_run'}
-    creation_version = 5
+    creation_version = 6
     result_type = _StageResult
     result_release_name = 'tpmshx_stage_run_2d_release_v1'
 
-    def __init__(self, library, saved, request, control, errors, state, error_types):
-        self.errors = errors
-        self.creation_version = saved.abi_version
+    def __init__(self, library, saved, request, control, errors, state):
+        self.failure = control.failure
         common = [ct.POINTER(type(saved)), ct.POINTER(_Request), ct.POINTER(_Control)]
         super().__init__(
             library, common, [ct.byref(saved), ct.byref(request), ct.byref(control)],
-            control, state, error_types=error_types)
+            control, state, errors)
 
     def _call(self, function, *args):
         error = ct.create_string_buffer(2048)
@@ -377,7 +387,7 @@ class _Run(NativeRun):
         if self.errors:
             raise self.errors[0]
         if code:
-            _raise_stage_error(code, error, self.error_types)
+            raise _stage_error(function.__name__, code, error, self.failure.contents if self.failure else None)
 
 
 def _scalars(summary):
@@ -394,38 +404,39 @@ def _scalars(summary):
 
 
 def stage_entries(library):
-    """Bind the saved v5 lifecycle. A library without it is a deployment error."""
+    """Bind the saved v6 lifecycle. A library without it is a deployment error."""
     try:
         version = library.tpmshx_stage_run_2d_abi_version
         entries = dict(release=library.tpmshx_stage_run_2d_release_v1, query=library.tpmshx_stage_run_2d_get_capture_v1,
-                       complete=library.tpmshx_run_saved_case_2d_v5,
-                       check_experiment=library.tpmshx_stage_run_2d_check_experiment_v4,
+                       complete=library.tpmshx_run_saved_case_2d_v6,
+                       admit=library.tpmshx_stage_run_2d_admit_experiment_v1,
                        port_windows_fit=library.tpmshx_stage_port_windows_fit_2d_v1)
     except AttributeError as error:
         raise ValueError('native library has an incomplete saved 2D stage protocol') from error
     version.argtypes, version.restype = [], _U
     abi = version()
-    if abi != 5:
-        raise ValueError(f'unsupported saved 2D stage ABI {abi}; expected 5')
+    if abi != 6:
+        raise ValueError(f'unsupported saved 2D stage ABI {abi}; expected 6')
     entries['release'].argtypes, entries['release'].restype = [ct.POINTER(_StageResult)], None
     entries['query'].argtypes = [ct.POINTER(_StageResult), ct.POINTER(_Application), ct.POINTER(_Summary)]
     entries['query'].restype = ct.c_int
     entries['complete'].argtypes = [ct.POINTER(_Saved), ct.POINTER(_Request), ct.POINTER(_Control),
                                     ct.POINTER(_StageResult), ct.POINTER(ct.c_char), _S]
     entries['complete'].restype = ct.c_int
-    entries['check_experiment'].argtypes = [ct.POINTER(_Experiment), ct.POINTER(ct.c_char), _S]
-    entries['check_experiment'].restype = ct.c_int
+    entries['admit'].argtypes = [ct.POINTER(_Experiment), ct.POINTER(_Failure), ct.POINTER(ct.c_char), _S]
+    entries['admit'].restype = ct.c_int
+    entries['packing'] = partial(_packing, entries['admit'])
     entries['port_windows_fit'].argtypes, entries['port_windows_fit'].restype = [ct.c_double] * 5, ct.c_int
     return entries
 
 
 def pack_saved(case, cfg, prepared, experiment_spec):
-    """Pack the saved v5 case. The caller keeps the returned owners alive during the run."""
+    """Pack the saved v6 case. The caller keeps the returned owners alive during the run."""
     flow_grid = (_FlowGrid * 2)()
     uniform, area, diameter, conductivity, recorded, captured, keepalive = prepare_stage(
         case, cfg, prepared, flow_grid)
     sides = cfg['thermal_geometry']['side_geometry']
-    saved = _Saved(5, ct.sizeof(_Saved), ct.pointer(uniform), area, diameter,
+    saved = _Saved(6, ct.sizeof(_Saved), ct.pointer(uniform), area, diameter,
                    (_Array * 2)(*conductivity), recorded, captured, sides is not None)
     if sides is not None:
         for index, side in enumerate('AB'):
@@ -433,23 +444,25 @@ def pack_saved(case, cfg, prepared, experiment_spec):
     saved.lengths_m[:] = (cfg['L'], cfg['H'])
     saved.flow_grid = flow_grid
     pack_saved_design(case, uniform, saved, keepalive)
-    pack_saved_resources(case, uniform.models, uniform.sco2_nu, saved, _run_settings(cfg)['sco2_nu'], keepalive)
+    pack_saved_resources(case, uniform.models, uniform.sco2_nu, saved, cfg['compute_cfg']['sco2_nu'], keepalive)
     saved.experiment = _Experiment() if experiment_spec is None else _experiment_request(experiment_spec)
     return saved, uniform, keepalive
 
 
 def run_stage(driver, case, cfg, prepared, control, entries, experiment_spec, *,
-              resolve_controls, error_types, resume_state=None, checkpoint=None, checkpoint_due=None):
+              resolve_controls, resume_state=None, checkpoint=None, checkpoint_due=None):
     """Run the saved 2D stage and detach every native output before release."""
     library = driver.library
     release, query = entries['release'], entries['query']
-    control.check_cancelled()
-    saved, uniform, keepalive = pack_saved(case, cfg, prepared, experiment_spec)
-    request, energy = _request(cfg, library, resolve_controls)
-    keepalive.append(energy)
-    callbacks, errors = _callbacks(control)
-    keepalive.append(callbacks)
-    stage_control = _Control(case.case_id.encode(), driver.table_directory, control.native_cpu_threads(), callbacks)
+    with entries['packing'](experiment_spec):
+        control.check_cancelled()
+        saved, uniform, keepalive = pack_saved(case, cfg, prepared, experiment_spec)
+        request, energy = _request(cfg, library, resolve_controls)
+        keepalive.append(energy)
+        callbacks, errors = _callbacks(control)
+        keepalive.append(callbacks)
+        failure = _Failure(2, ct.sizeof(_Failure))
+        stage_control = _Control(case.case_id.encode(), driver.table_directory, control.native_cpu_threads(), callbacks, ct.pointer(failure))
     result = _StageResult()
     try:
         if checkpoint is None and resume_state is None:
@@ -459,10 +472,10 @@ def run_stage(driver, case, cfg, prepared, control, entries, experiment_spec, *,
             if errors:
                 raise errors[0]
             if code:
-                _raise_stage_error(code, error, error_types)
+                raise _stage_error('tpmshx_run_saved_case_2d_v6', code, error, failure)
         else:
-            with _Run(library, saved, request, stage_control, errors, resume_state, error_types) as run:
-                run.finish(checkpoint, checkpoint_due, (1, 2, 6, 7, 8))
+            with _Run(library, saved, request, stage_control, errors, resume_state) as run:
+                run.finish(checkpoint, checkpoint_due)
                 result = run.take_result()
         report = completed_report(library, result)
         summary = _Summary()
@@ -701,7 +714,7 @@ class StageDriver:
                                  balance=report['model_h'][1])
                    if result.have_fine else None)
         out['simple_velocity_relaxation'] = config.alpha_velocity
-        out.update({name: report[name] for name in ('property_sampling', 'model_h_iterations',
+        out.update({name: report[name] for name in ('effective_settings', 'property_sampling', 'model_h_iterations',
                                                     'enthalpy_update_normalization')})
         for name in ('fine_duty', 'extrapolated_duty', 'pressure_drop', 'outlet_temperature', 'inlet_mass', 'duty'):
             out[name] = list(getattr(result, name))

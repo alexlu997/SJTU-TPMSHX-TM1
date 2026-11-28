@@ -2,6 +2,7 @@
 // Library-internal C entries behind the saved-stage and Quick Design stage
 // APIs. The shared solver image does not export these names. Each definition
 // includes this header, so a signature change fails to compile.
+#include <cstdio>
 #include "tpmshx/full_2d_run_c_api.h"
 #include "tpmshx/full_3d_run_c_api.h"
 #include "tpmshx/solver_c_api.h"
@@ -93,4 +94,41 @@ int TPMSHX_THERMAL_CALL tpmshx_full_3d_run_take_result_v1(
 void TPMSHX_THERMAL_CALL tpmshx_full_3d_run_release_v1(void** run);
 /* Release accepts NULL or an already cleared result and clears the entire POD. */
 void TPMSHX_THERMAL_CALL tpmshx_full_3d_release_v1(tpmshx_full3d_result_v1* result);
+}
+
+struct tpmshx_quick_water_failure_v1;
+namespace tpmshx::stages {
+int solve_quick(const size_t* shape,double* const* arrays,const size_t* sizes,
+    const tpmshx_qd_config_v1*,const tpmshx_callbacks_v1*,tpmshx_qd_result_v1*,
+    tpmshx_quick_water_failure_v1*,char* error,size_t capacity);
+
+// Both saved protocols share the terminal values and contiguous inner safe phases.
+template<class Phase, class Advance>
+int drive(void* run, Phase read_phase, Advance advance, uint32_t last_safe,
+          int failure_status, tpmshx_checkpoint_due_v1 due, void* context,
+          char* error, size_t capacity) {
+    uint32_t phase=0;
+    int status=read_phase(run,&phase);
+    bool advanced=false;
+    while (!status) {
+        switch (phase) {
+        case TPMSHX_FULL2D_COMPLETED: return TPMSHX_DRIVE_COMPLETED;
+        case TPMSHX_FULL2D_CANCELLED: return TPMSHX_DRIVE_CANCELLED;
+        case TPMSHX_FULL2D_FAILED:
+            std::snprintf(error,capacity,"native run is in the failed phase");
+            return failure_status;
+        }
+        if (advanced && due && (phase==1 || phase==2 || (phase>=6 && phase<=last_safe))) {
+            const int decision=due(context);
+            if (decision==1) return TPMSHX_DRIVE_CHECKPOINT;
+            if (decision!=0) {
+                std::snprintf(error,capacity,"checkpoint predicate failed");
+                return failure_status;
+            }
+        }
+        status=advance(run,&phase,error,capacity);
+        advanced=true;
+    }
+    return status;
+}
 }

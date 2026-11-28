@@ -182,7 +182,7 @@ def test_pressure_evidence_copies_native_output(native_control, monkeypatch):
     case = prepared('counter', 'const')
     load = quick_design.ct.CDLL
     library = load(native_control.native_library)
-    native_call = library.tpmshx_run_quick_design_v2
+    native_call = library.tpmshx_run_quick_design_v3
     sentinel = ((310123.25, 270456.5, 1), (420789.75, 410987.125, 0))
     calls = []
 
@@ -197,7 +197,7 @@ def test_pressure_evidence_copies_native_output(native_control, monkeypatch):
             side.inlet, side.outlet, side.choked = values
         return status
 
-    monkeypatch.setattr(library, 'tpmshx_run_quick_design_v2', substitute_pressure)
+    monkeypatch.setattr(library, 'tpmshx_run_quick_design_v3', substitute_pressure)
 
     def observed_library(path, *args, **kwargs):
         if Path(path).resolve() == Path(native_control.native_library):
@@ -226,7 +226,7 @@ def test_stage_preserves_saved_grid_types_and_owned_output(native_control, monke
                    parameters={**case.parameters, 'operating_point': op})
     load = quick_design.ct.CDLL
     library = load(native_control.native_library)
-    call, release = library.tpmshx_run_quick_design_v2, library.tpmshx_quick_run_release_v1
+    call, release = library.tpmshx_run_quick_design_v3, library.tpmshx_quick_run_release_v1
     observed = []
     released_fields = []
     released_declarations = []
@@ -270,7 +270,7 @@ def test_stage_preserves_saved_grid_types_and_owned_output(native_control, monke
         pytest.fail('saved Quick Design execution prepared the case again')
 
     monkeypatch.setattr(api, 'prepare_quick_design', forbidden)
-    monkeypatch.setattr(library, 'tpmshx_run_quick_design_v2', run)
+    monkeypatch.setattr(library, 'tpmshx_run_quick_design_v3', run)
     monkeypatch.setattr(library, 'tpmshx_quick_run_release_v1', free)
     monkeypatch.setattr(quick_design.ct, 'CDLL', lambda path: library if Path(path).resolve()
                         == Path(native_control.native_library) else load(path))
@@ -371,12 +371,12 @@ def test_stage_symbol_is_required(native_control, monkeypatch):
 
     class MissingStage:
         def __getattr__(self, name):
-            if name == 'tpmshx_run_quick_design_v2':
+            if name == 'tpmshx_run_quick_design_v3':
                 raise AttributeError(name)
             return getattr(library, name)
 
     monkeypatch.setattr(quick_design.ct, 'CDLL', lambda _: MissingStage())
-    with pytest.raises(ValueError, match='lacks the Quick Design v2 stage'):
+    with pytest.raises(ValueError, match='lacks the Quick Design v3 stage'):
         run_case(case, native_control)
 
 
@@ -462,6 +462,30 @@ def test_warnings_use_native_pass_evidence_without_python_numerics(native_contro
     compare_results(actual, raw, case)
 
 
+@pytest.mark.parametrize('arrangement,pressure,stage,index', [
+    ('cross', 100200., 'inlet', (0, 39, 0)), ('cross', 102400., 'mean', (0, 39, 0)),
+    ('counter', 51700., 'inlet', (0, 0, 0)), ('counter', 53500., 'mean', (0, 0, 0)),
+])
+def test_water_failure_retains_executed_pass_and_cell(native_control, arrangement, pressure, stage, index):
+    from tests.python.design.test_forward import _case
+    from tm1.preprocess.quick_design import prepare_quick_design
+    op = replace(_case(), T_in_h=550., mdot_c=.2, P_in_c=pressure)
+    case = prepare_quick_design(op, 'Diamond', 7., .5, .084, .025, arrangement,
+                                case_id='water-field', prop_model='mean')
+    with pytest.raises(QuickDesignWaterFieldError) as caught:
+        run_case(case, native_control)
+    error = caught.value
+    details = error.details
+    assert (details['pass'], details['phase'], details['side'], details['cell_index']) == (stage, 'thermal_return', 'B', index)
+    assert details['layout'] == ('plane' if arrangement == 'cross' else 'volume')
+    assert details['P_abs_Pa'] == pressure and details['T_K'] > op.T_in_c
+    assert f"T={details['T_K']:.6g} K" in str(error)
+    passes = ('inlet',) if stage == 'inlet' else ('inlet', 'mean')
+    assert [(s['property_pass'], s['side']) for s in details['pass_samples']] == [
+        (name, side) for name in passes for side in 'AB']
+    assert isinstance(error.__cause__, WaterStateError) and details['causes'] == (error.__cause__.diagnostic,)
+
+
 @pytest.mark.parametrize('failure', ['cancel', 'callback_error', 'water_input', 'water_field'])
 def test_failed_run_then_success_and_warm_input_preserved(native_control, failure):
     case = prepared('cross', 'mean')
@@ -488,8 +512,18 @@ def test_failed_run_then_success_and_warm_input_preserved(native_control, failur
         control = replace(control, progress=failing_callback)
         exception = LookupError
     saved = [value.copy() for value in bad.parameters['initial_fields']]
-    with pytest.raises(exception):
+    with pytest.raises(exception) as caught:
         run_case(bad, control)
+    if failure == 'water_field':
+        from pickle import dumps, loads
+        details = caught.value.details
+        assert caught.value.diagnostic['code'] == 'quick.water_field'
+        assert (details['pass'], details['side'], details['cell_index'], details['T_K']) == (
+            'external_warm_start', 'B', (0, 0, 0), 500.)
+        assert details['P_abs_Pa'] == p['operating_point']['P_in_c']
+        assert details['causes'][0]['code'] == 'fluid.water_state'
+        assert details['causes'][0]['message'] == str(caught.value.__cause__)
+        assert loads(dumps(caught.value)).details == details
     for actual, expected in zip(bad.parameters['initial_fields'], saved):
         np.testing.assert_array_equal(actual, expected)
     assert run_case(case, native_control).run_status['converged']
@@ -502,6 +536,13 @@ def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path):
     result = run_case(case, native_control)
     assert not result.run_status['converged']
     assert [item['iterations'] for item in result.run_status['passes']] == [7, 7]
+    settings = result.metadata['effective_settings']
+    assert settings['route'] == 'quick_design'
+    assert settings['thermal']['chunk_iterations'] == 5 and settings['thermal']['max_iterations'] == 7
+    assert settings['execution']['completed_passes'] == 2 and settings['execution']['stop'] == 1
+    assert settings['thermal']['algorithm'] == result.metadata['native']['temperature_algorithm']
+    assert result.metadata['diagnostic_records'][-1]['code'] == 'quick.thermal_budget'
+
     save_result(result, tmp_path / 'unconverged.h5')
     restored = load_result(tmp_path / 'unconverged.h5')
     assert restored.run_status == result.run_status

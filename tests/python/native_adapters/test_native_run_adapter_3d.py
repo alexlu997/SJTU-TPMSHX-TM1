@@ -162,12 +162,14 @@ def test_public_drag_capture_preserves_scalar_design_summary():
     base = cfd_metadata(design['K_m2'], design['cF_per_m'])
     assert actual['mode'] == 'cfd_smooth'
     for side in 'AB':
+        assert actual[side]['campaign'] == base['campaign'] == 'water-sco2-cfd-fixed-v2'
+        assert actual[side]['scope'] == base['scope'] == 'CFD-smooth-wall'
         assert actual[side]['base_K'] == base['base_K'] and actual[side]['base_cF'] == base['base_cF']
         assert set(actual[side]['applied_K']) == set(actual[side]['applied_cF']) == {'min', 'max'}
     assert actual['A']['base_K'] == design['K_m2'].item()
 
 
-@pytest.mark.parametrize('missing', ['create_saved', 'restore_saved', 'advance_step', 'phase', 'snapshot',
+@pytest.mark.parametrize('missing', ['create_saved', 'restore_saved', 'drive', 'admit_flow', 'advance_step', 'phase', 'snapshot',
                                      'take_result', 'release_run', 'release', 'get_capture', 'stage_version',
                                      'capture_version', 'run_saved'])
 def test_partial_stage_protocol_is_rejected_before_execution(missing, monkeypatch):
@@ -180,8 +182,8 @@ def test_partial_stage_protocol_is_rejected_before_execution(missing, monkeypatc
             def __getattr__(self, name):
                 symbol = ('tpmshx_stage_run_3d_abi_version' if missing == 'stage_version' else
                           'tpmshx_stage_capture_3d_abi_version' if missing == 'capture_version' else
-                          'tpmshx_run_saved_case_3d_v3' if missing == 'run_saved' else
-                          'tpmshx_stage_run_3d_' + missing + ('_v3' if missing.endswith('_saved') else '_v1'))
+                          'tpmshx_run_saved_case_3d_v4' if missing == 'run_saved' else
+                          'tpmshx_stage_run_3d_' + missing + ('_v4' if missing.endswith('_saved') else '_v1'))
                 if name == symbol:
                     raise AttributeError(name)
                 return getattr(library, name)
@@ -194,18 +196,53 @@ def test_partial_stage_protocol_is_rejected_before_execution(missing, monkeypatc
         run_case(case, _control())
 
 
-@pytest.mark.parametrize('callback', ['progress', 'iteration', 'outer_iteration', 'cancel_check', 'checkpoint'])
+@pytest.mark.parametrize('extras,message', [
+    ({'use_anderson': True, 'tpms_type': 'Primitive'}, 'use_anderson=True'),
+    ({'use_anderson': True, 'convergence_mode': 'legacy'}, "convergence_mode"),
+    ({'use_anderson': True, 'require_enthalpy_update_on_temperature': 'yes'}, 'must be boolean'),
+])
+def test_flow_admission_precedence(extras, message):
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='flow-admission')
+    with pytest.raises(ValueError, match=message):
+        run_case(replace(case, parameters={**case.parameters, **extras}), _control())
+
+
+@pytest.mark.parametrize('callback', ['progress', 'iteration', 'outer_iteration', 'cancel_check', 'checkpoint', 'checkpoint_due'])
 def test_callback_baseexception_keeps_identity(callback):
     config = native_stage_support.volume_configuration()
     case = prepare_case(config, case_id='callback-identity')
     sentinel = KeyboardInterrupt('3D callback sentinel')
     def fail(*args):
         raise sentinel
-    kwargs = {'checkpoint': fail} if callback == 'checkpoint' else {}
-    callbacks = {} if callback == 'checkpoint' else {callback: fail}
+    kwargs = {}
+    if callback.startswith('checkpoint'):
+        kwargs = {'checkpoint': lambda _: pytest.fail('unexpected publication'), callback: fail}
+    callbacks = {} if kwargs else {callback: fail}
     with pytest.raises(KeyboardInterrupt) as caught:
         run_case(case, _control(**callbacks), **kwargs)
     assert caught.value is sentinel
+
+
+def test_drive_reentry_preserves_failed_terminal_phase(monkeypatch):
+    from tm1.run_control.diagnostics import WaterStateError
+    config = native_stage_support.volume_configuration(('water', 'air'))
+    case = prepare_case(config, case_id='failed-drive')
+    case = replace(case, parameters={**case.parameters, 'T_inA': 650.})
+    drive = full_3d_stage.SavedRun.finish
+    def forbidden(*args):
+        pytest.fail('a failed run requested a checkpoint')
+    def verify(run, sink, due):
+        with pytest.raises(WaterStateError) as failure:
+            drive(run, sink, due)
+        assert run.phase == 5
+        for terminal_sink in (None, forbidden):
+            with pytest.raises(RuntimeError, match='native run is in the failed phase'):
+                drive(run, terminal_sink, forbidden)
+            assert run.phase == 5
+        raise failure.value
+    monkeypatch.setattr(full_3d_stage.SavedRun, 'finish', verify)
+    with pytest.raises(WaterStateError):
+        run_case(case, _control(), checkpoint=forbidden, checkpoint_due=lambda: False)
 
 
 @pytest.mark.parametrize('pair', [('air', 'water'), ('co2', 'water')])
@@ -415,6 +452,34 @@ def _check_resolved_controls(state, case, selection):
         assert value('input.a.sco2_nusselt_multiplier') == nu['alpha_D' if cfg['tpms_type'] == 'Diamond' else 'alpha_G']
     elif selection == 'experimental-drag':
         assert value('input.a.permeability_scale') != 1. or value('input.a.forchheimer_scale') != 1.
+
+
+@pytest.mark.parametrize('dimension', [2, 3])
+@pytest.mark.parametrize('value', [None, 0., 0.025])
+def test_effective_f2_settings_from_saved_route(dimension, value):
+    from tests.python.native_adapters.test_native_run_adapter import _case
+    case = _case()[1] if dimension == 2 else prepare_case(native_stage_support.volume_configuration(), case_id='f2')
+    params = mutable_data(case.parameters)
+    keys = ('mom_tol', 'mass_local_tol', 'mass_global_tol')
+    params.update(dict.fromkeys(keys, value))
+    if dimension == 3:
+        params['use_anderson'] = False
+    candidate = replace(case, parameters=params)
+    if dimension == 2 and value == 0.:
+        with pytest.raises(ValueError, match='^mom_tol must be positive and finite$'):
+            run_case(candidate, _control())
+        return
+    result = run_case(candidate, _control())
+    settings = result.metadata['effective_settings']
+    assert settings['route'] == f'full_{dimension}d' and settings['version'] == 'effective_settings_v1'
+    f2 = settings['flow']['f2']
+    if value:
+        assert [f2[name] for name in keys] == [value] * 3
+    else:
+        assert all(f2[name] > 0. for name in keys)
+    assert settings['flow']['simple_velocity_relaxation'] == result.metadata['simple_velocity_relaxation']
+    assert [(ref['name'], ref['version']) for ref in settings['models']] == [
+        (ref.name, ref.version) for ref in case.model_refs]
 
 
 def test_unknown_capture_abi_is_rejected_before_execution(monkeypatch):

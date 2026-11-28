@@ -7,17 +7,12 @@ from tm1.solvers import full_2d, full_3d
 from tm1.data_types.portable_data import mutable_data
 
 
-def _no_experiment(*_):
-    raise AssertionError('the full 2D bridge cases do not use experimental drag')
-
-
 def full_2d_record(case, *, pressure_shooting=True):
     """Return the 2D settings and grid that the saved production stage packs."""
     shape = full_2d.execution_grid(case)
-    cfg, prepared, _ = full_2d.saved_inputs(case, shape, check_experiment=_no_experiment,
-                                            port_windows_fit=None)
+    cfg, prepared, _ = full_2d.saved_inputs(case, shape, port_windows_fit=None)
     cfg['p_in_shooting'] = pressure_shooting
-    return dict(cfg=cfg, prepared=prepared, settings=full_2d._run_settings(cfg))
+    return dict(cfg=cfg, prepared=prepared, settings=cfg['compute_cfg'])
 
 
 def full_3d_record(case, **controls):

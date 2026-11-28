@@ -9,6 +9,8 @@ from tests.python.native_adapters import test_native_run_adapter as plane
 from tests.python.native.shared_library import library_path
 from tm1.preprocess.api import prepare_case
 from tm1.run_control.module_ports import RunControl
+from tm1.run_control.diagnostics import ChokedFlowError, WaterStateError
+from tm1.run_control.cancellation import CancelledError
 from tm1.solvers.api import run_case
 from tm1.solvers import full_2d, full_3d
 from tm1.cpp_interface import full_2d_stage
@@ -69,7 +71,7 @@ def test_interrupt_after_native_transfer_releases_owner(dimension, boundary, exc
     kind = 'run' if boundary in ('create', 'restore') else 'result' if boundary == 'take_result' else 'snapshot'
 
     def interrupted(self, function, *args):
-        assert self.creation_version == (5 if dimension == 2 else 3)
+        assert self.creation_version == (6 if dimension == 2 else 4)
         original_call(self, function, *args)
         if function is getattr(self, '_' + boundary):
             value = args[-1]._obj
@@ -314,44 +316,37 @@ def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkey
     assert caught.value is sentinel
 
 
-def test_native_run_requires_error_types_and_stage_maps_match_hosts():
-    from tm1.cpp_interface.run_state import NativeRun
-    from tm1.physical_models.envelope import ChokedFlowError
-    from tm1.physical_models.fluid_props import WaterStateError
-    from tm1.run_control.cancellation import CancelledError
+@pytest.mark.parametrize('status,expected', [
+    (1, ValueError), (2, WaterStateError),
+    (3, FloatingPointError), (4, ChokedFlowError), (5, RuntimeError), (6, CancelledError), (99, RuntimeError)])
+def test_saved_error_uses_operation_registry(status, expected):
+    message = ct.create_string_buffer(b'status message')
+    problem = full_2d_stage._stage_error('tpmshx_run_saved_case_2d_v6', status, message, None)
+    assert type(problem) is expected and str(problem) == 'status message'
+    assert problem.diagnostic['details']['status'] == status
+    assert problem.diagnostic['details']['operation'] == 'tpmshx_run_saved_case_2d_v6'
 
-    assert not hasattr(NativeRun, 'error_types')
-    with pytest.raises(TypeError):
-        NativeRun(None, [], [], None, None)
 
-    for code, expected in (
-        (1, ValueError),
-        (2, WaterStateError),
-        (3, FloatingPointError),
-        (4, ChokedFlowError),
-        (6, CancelledError),
-        (99, RuntimeError),
-    ):
-        message = ct.create_string_buffer(f'status-{code}'.encode())
-        with pytest.raises(expected, match=f'^status-{code}$'):
-            full_2d_stage._raise_stage_error(code, message, full_2d._ERROR_TYPES)
-
-    msg7 = ct.create_string_buffer(b'outer: detail reason')
-    with pytest.raises(ValueError, match='^outer: detail reason$') as caught7:
-        full_2d_stage._raise_stage_error(7, msg7, full_2d._ERROR_TYPES)
-    assert isinstance(caught7.value.__cause__, ValueError)
-    assert str(caught7.value.__cause__) == 'detail reason'
-    assert caught7.value.__cause__.__cause__ is None
-
-    msg8 = ct.create_string_buffer(b'outer: window detail')
-    with pytest.raises(ValueError, match='^outer: window detail$') as caught8:
-        full_2d_stage._raise_stage_error(8, msg8, full_2d._ERROR_TYPES)
-    assert isinstance(caught8.value.__cause__, ValueError)
-    assert str(caught8.value.__cause__) == 'window detail'
-    assert isinstance(caught8.value.__cause__.__cause__, ValueError)
-    assert str(caught8.value.__cause__.__cause__) == 'HX velocity outside application window'
-
-    assert full_3d._DOMAIN_ERRORS == {1: ValueError, 2: WaterStateError, 3: FloatingPointError}
+@pytest.mark.parametrize('status,code,count', [(7, 'df.experiment_unavailable', 1),
+                                               (8, 'df.velocity_outside_application', 2)])
+def test_native_experiment_cause_chain_survives_pickle(status, code, count):
+    import pickle
+    failure = full_2d_stage._Failure()
+    failure.side, failure.cause_count = 1, count
+    messages = ('source text without a delimiter', 'HX velocity outside application window')
+    for cause, message in zip(failure.causes, messages):
+        cause.kind, cause.message = 1, message.encode()
+    problem = full_2d_stage._stage_error('tpmshx_run_saved_case_2d_v6', status,
+                                         ct.create_string_buffer(b'unchanged outer message'), failure)
+    assert type(problem) is ValueError and str(problem) == 'unchanged outer message'
+    assert problem.diagnostic['code'] == code and problem.diagnostic['details']['side'] == 'B'
+    assert pickle.loads(pickle.dumps(problem)).diagnostic == problem.diagnostic
+    cause = problem
+    for message, row in zip(messages[:count], problem.diagnostic['details']['causes'], strict=True):
+        cause = cause.__cause__
+        assert str(cause) == row['message'] == message
+        assert row['code'] == 'stage.invalid_input'
+    assert cause.__cause__ is None
 
 
 def test_zone_result_warning_stacklevel_and_solver_only_image_isolation(monkeypatch, tmp_path):

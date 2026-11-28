@@ -1,5 +1,7 @@
 #include "tpmshx/solver_c_api.h"
 #include "stage_entries.hpp"
+#include "tpmshx/quick_design_stage_c_api.h"
+#include <algorithm>
 #include "tpmshx/quick_design_driver.hpp"
 
 #include <cstdio>
@@ -28,6 +30,12 @@ extern "C" int TPMSHX_THERMAL_CALL tpmshx_solve_quick_design_v1(
     const size_t* shape, double* const* arrays, const size_t* sizes,
     const tpmshx_qd_config_v1* config, const tpmshx_callbacks_v1* callbacks,
     tpmshx_qd_result_v1* result, char* error, size_t error_capacity) {
+    return tpmshx::stages::solve_quick(shape,arrays,sizes,config,callbacks,result,nullptr,error,error_capacity);
+}
+
+int tpmshx::stages::solve_quick(const size_t* shape,double* const* arrays,const size_t* sizes,
+    const tpmshx_qd_config_v1* config,const tpmshx_callbacks_v1* callbacks,tpmshx_qd_result_v1* result,
+    tpmshx_quick_water_failure_v1* failure,char* error,size_t error_capacity) {
     using namespace tpmshx;
     if (!shape || !arrays || !sizes || !config || !result || !error || !error_capacity)
         return fail(TPMSHX_INVALID_ARGUMENT,"missing Quick Design argument or error buffer",error,error_capacity);
@@ -81,6 +89,19 @@ extern "C" int TPMSHX_THERMAL_CALL tpmshx_solve_quick_design_v1(
         error[0] = '\0';
         return TPMSHX_OK;
     } catch (const QuickDesignWaterFieldError& exception) {
+        if(failure) {
+            failure->phase=exception.phase;
+            failure->side=exception.side;
+            failure->eos_failure=exception.eos_failure;
+            std::copy(exception.index.begin(),exception.index.end(),failure->index);
+            failure->temperature_K=exception.temperature;
+            failure->pressure_Pa=exception.pressure;
+            for(size_t i=0;i<exception.phase;++i) {
+                std::copy_n(exception.evaluation[i].begin(),2,failure->evaluation_K[i]);
+                std::copy_n(exception.reynolds[i].begin(),2,failure->reynolds[i]);
+            }
+            std::snprintf(failure->cause,sizeof(failure->cause),"%s",exception.cause.c_str());
+        }
         return fail(TPMSHX_WATER_FIELD,exception.what(),error,error_capacity);
     } catch (const WaterStateError& exception) {
         return fail(TPMSHX_WATER_INPUT,exception.what(),error,error_capacity);

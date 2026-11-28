@@ -85,12 +85,12 @@ void check_saved(const tpmshx::stages::PreparedUniformCase2D& calibrated,tpmshx:
     const auto cells=prepared.nx*prepared.ny;
     std::vector<double> area(cells,prepared.area_density_per_m),diameter(cells,prepared.hydraulic_diameter_m);
     std::vector<uint32_t> captured(prepared.range_count,1);
-    tpmshx_stage_saved_case_2d_v5 copy=saved;
+    tpmshx_stage_saved_case_2d_v6 copy=saved;
     copy.area_density_per_m={area.data(),cells};copy.hydraulic_diameter_m={diameter.data(),cells};
     copy.range_captured=captured.data();
     void* handle=nullptr;char error[4096]="preserve-saved-error";
-    const auto create=[&](const tpmshx_stage_saved_case_2d_v5& value) {
-        return tpmshx_stage_run_2d_create_saved_v5(&value,nullptr,&control,&handle,error,sizeof(error));
+    const auto create=[&](const tpmshx_stage_saved_case_2d_v6& value) {
+        return tpmshx_stage_run_2d_create_saved_v6(&value,nullptr,&control,&handle,error,sizeof(error));
     };
     require(prepared.range_count>0,"saved smoke requires prepared ranges");
     auto malformed=copy;malformed.range_captured=reinterpret_cast<const uint32_t*>(&handle);
@@ -115,18 +115,18 @@ void check_saved(const tpmshx::stages::PreparedUniformCase2D& calibrated,tpmshx:
     control.cpu_threads = 9;
     {
         Run2D resumed(saved,control,{},&state);
-        require(resumed.phase()==TPMSHX_FULL2D_FLOW,"saved v5 lost the restored phase");
-        auto experiment=static_cast<tpmshx_stage_saved_case_2d_v5>(saved);
-        require(!tpmshx_stage_run_2d_create_saved_v5(&experiment,nullptr,&control,&handle,error,sizeof(error))
-            && handle,"saved v5 rejected the original campaign");
+        require(resumed.phase()==TPMSHX_FULL2D_FLOW,"saved v6 lost the restored phase");
+        auto experiment=static_cast<tpmshx_stage_saved_case_2d_v6>(saved);
+        require(!tpmshx_stage_run_2d_create_saved_v6(&experiment,nullptr,&control,&handle,error,sizeof(error))
+            && handle,"saved v6 rejected the original campaign");
         tpmshx_stage_run_2d_release_run_v1(&handle);
-        require(!tpmshx_stage_run_2d_restore_saved_v5(&experiment,nullptr,&control,state.view().fields,
-            state.view().count,&handle,error,sizeof(error)) && handle,"saved v5 rejected the matched checkpoint");
+        require(!tpmshx_stage_run_2d_restore_saved_v6(&experiment,nullptr,&control,state.view().fields,
+            state.view().count,&handle,error,sizeof(error)) && handle,"saved v6 rejected the matched checkpoint");
         tpmshx_stage_run_2d_release_run_v1(&handle);
         const auto rejected=[&](const char* reason,int status=1) {
-            require(tpmshx_stage_run_2d_create_saved_v5(&experiment,nullptr,&control,&handle,error,sizeof(error))==status
+            require(tpmshx_stage_run_2d_create_saved_v6(&experiment,nullptr,&control,&handle,error,sizeof(error))==status
                 && !handle && std::strstr(error,reason),"saved create admitted a mismatched campaign");
-            require(tpmshx_stage_run_2d_restore_saved_v5(&experiment,nullptr,&control,state.view().fields,
+            require(tpmshx_stage_run_2d_restore_saved_v6(&experiment,nullptr,&control,state.view().fields,
                 state.view().count,&handle,error,sizeof(error))==status && !handle && std::strstr(error,reason),
                 "saved restore admitted a mismatched campaign");
         };
@@ -149,24 +149,25 @@ void check_saved(const tpmshx::stages::PreparedUniformCase2D& calibrated,tpmshx:
         experiment.experiment.wall_thickness_mm=.4;
         rejected("nominal geometry disagrees");
         experiment.experiment.domain_m[0]=std::numeric_limits<double>::quiet_NaN();
-        require(tpmshx_stage_run_2d_check_experiment_v4(&experiment.experiment,error,sizeof(error))==1
+        require(tpmshx_stage_run_2d_admit_experiment_v1(&experiment.experiment,nullptr,error,sizeof(error))==1
             && std::strstr(error,"invalid saved experimental settings"),"experiment query accepted a nonfinite domain");
         experiment.experiment.domain_m[0]=.182;
         experiment.experiment.velocity_m_s[0]=0.;
-        require(tpmshx_stage_run_2d_check_experiment_v4(&experiment.experiment,error,sizeof(error))==1
+        require(tpmshx_stage_run_2d_admit_experiment_v1(&experiment.experiment,nullptr,error,sizeof(error))==1
             && std::strstr(error,"invalid saved experimental inlet velocity"),"experiment query accepted zero velocity");
         require(tpmshx_stage_port_windows_fit_2d_v1(.125,.0625,.125,.0625,.125)==1
             && tpmshx_stage_port_windows_fit_2d_v1(.125,.0625,.125,.125,.125)==0,
             "saved port windows must fit the physical cross axis");
-        auto invalid=static_cast<tpmshx_stage_saved_case_2d_v5>(saved);
+        auto invalid=static_cast<tpmshx_stage_saved_case_2d_v6>(saved);
         invalid.resource_topology={error,2};
         std::strcpy(error,"preserve-saved-error");
         require(create(invalid)==1 && !handle && std::strcmp(error,"preserve-saved-error")==0,
-            "saved v5 overwrote a borrowed string");
+            "saved v6 overwrote a borrowed string");
     }
     control.cpu_threads=1;control.callbacks.cancel=cancel;
     Run2D restored(copy,control,{},&state);
     require(restored.phase()==TPMSHX_FULL2D_FLOW,"saved restore lost its phase");
+    require(restored.drive()==TPMSHX_DRIVE_CANCELLED,"cancelled 2D drive returned completion");
     restored.finish();
     require(restored.phase()==TPMSHX_FULL2D_CANCELLED,"saved restore ignored cancellation");
     try {auto result=restored.take_result();throw std::runtime_error("cancelled saved stage published a result");}
@@ -191,10 +192,10 @@ void check_sdk_saved_families(tpmshx::stages::RunControl control) {
     static_assert(std::is_constructible_v<SavedCase3D, const SavedCase3D&&>);
     static_assert(std::is_assignable_v<SavedCase3D&, const SavedCase3D&&>);
     static_assert(borrows_lvalues_only<Run2D, SavedCase2D, RunControl>);
-    static_assert(borrows_lvalues_only<Run2D, tpmshx_stage_saved_case_2d_v5, RunControl, RunRequest2D, const RunState*>);
+    static_assert(borrows_lvalues_only<Run2D, tpmshx_stage_saved_case_2d_v6, RunControl, RunRequest2D, const RunState*>);
     static_assert(borrows_lvalues_only<Run3D, SavedPreparedCase3D, RunControl3D>);
     static_assert(borrows_lvalues_only<Run3D, SavedCase3D, RunControl3D>);
-    static_assert(borrows_lvalues_only<Run3D, tpmshx_stage_saved_case_3d_v3, RunControl3D, RunRequest3D, const RunState*>);
+    static_assert(borrows_lvalues_only<Run3D, tpmshx_stage_saved_case_3d_v4, RunControl3D, RunRequest3D, const RunState*>);
 
     PreparationOptions options;options.allow_extrapolation=1;
     RunRequest2D fast2d;
@@ -309,7 +310,7 @@ int main(int argc,char** argv) {
     static_assert(std::is_same_v<decltype(capture_summary(std::declval<RunResult3D>())), tpmshx_stage_capture_3d_v1>);
     static_assert(std::is_same_v<decltype(capture_summary(std::declval<RunResult2D>(), {})), tpmshx_stage_capture_2d_v1>);
     try {
-        require(tpmshx_stage_run_2d_abi_version()==TPMSHX_STAGE_RUN_ABI_VERSION_V5,
+        require(tpmshx_stage_run_2d_abi_version()==TPMSHX_STAGE_RUN_ABI_VERSION_V6,
             "unexpected 2D stage run ABI version");
         auto prepared=prepare_case(input());
         const SavedCase2D saved(prepared);
@@ -317,7 +318,7 @@ int main(int argc,char** argv) {
         failure.abi_version=TPMSHX_STAGE_RUN_ABI_VERSION;failure.struct_size=sizeof(failure);failure.raw.q_total=-123.;
         const auto before=failure;
         auto view=*saved.prepared;--view.total_porosity.size;
-        tpmshx_stage_saved_case_2d_v5 malformed=saved;malformed.prepared=&view;
+        tpmshx_stage_saved_case_2d_v6 malformed=saved;malformed.prepared=&view;
         static_assert(detail::default_cpu_threads(0) == 1);
         static_assert(detail::default_cpu_threads(4) == 4);
         static_assert(detail::default_cpu_threads(32) == 8);
@@ -327,14 +328,14 @@ int main(int argc,char** argv) {
                 "unexpected default CPU thread count");
         control.result_id="stage-smoke";control.cpu_threads=2;
         char error[4096]{};
-        const auto run_saved=[&](const tpmshx_stage_saved_case_2d_v5& value,const tpmshx_stage_run_request_2d_v4* request,
-                                 const tpmshx_stage_run_control_v1* selected,char* message,size_t capacity) {
-            return tpmshx_run_saved_case_2d_v5(&value,request,selected,&failure,message,capacity);
+        const auto run_saved=[&](const tpmshx_stage_saved_case_2d_v6& value,const tpmshx_stage_run_request_2d_v4* request,
+                                 const tpmshx_stage_run_control_v2* selected,char* message,size_t capacity) {
+            return tpmshx_run_saved_case_2d_v6(&value,request,selected,&failure,message,capacity);
         };
         require(run_saved(malformed,nullptr,&control,error,sizeof(error))==1,"malformed field accepted");
         require(std::memcmp(&failure,&before,sizeof(failure))==0,"failed stage changed output");
         const std::string storage_error=error;
-        require(run_saved(saved,nullptr,reinterpret_cast<const tpmshx_stage_run_control_v1*>(&failure),
+        require(run_saved(saved,nullptr,reinterpret_cast<const tpmshx_stage_run_control_v2*>(&failure),
             error,sizeof(error))==1,"control aliases the complete output");
         require(storage_error==error && std::memcmp(&failure,&before,sizeof(failure))==0,
                 "control alias changed output or escaped boundary validation");
@@ -434,7 +435,7 @@ int main(int argc,char** argv) {
         tpmshx_stage_run_result_2d_v1 released{};
         released.abi_version=TPMSHX_STAGE_RUN_ABI_VERSION;released.struct_size=sizeof(released);
         {
-            require(tpmshx_run_saved_case_2d_v5(&saved,nullptr,&control,&released,error,sizeof(error))==0 && released.owner,
+            require(tpmshx_run_saved_case_2d_v6(&saved,nullptr,&control,&released,error,sizeof(error))==0 && released.owner,
                     error);
             tpmshx_stage_run_2d_release_v1(&released);
             require(!released.owner,"2D stage release kept owner");

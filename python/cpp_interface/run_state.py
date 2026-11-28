@@ -3,6 +3,8 @@ import ctypes as ct
 
 import numpy as np
 
+from ._native_diagnostics import native_error
+
 
 class _Field(ct.Structure):
     _fields_ = [('name', ct.c_char_p), ('type', ct.c_uint32),
@@ -13,6 +15,7 @@ class _Snapshot(ct.Structure):
     _fields_ = [('fields', ct.POINTER(_Field)), ('count', ct.c_size_t), ('owner', ct.c_void_p)]
 
 
+_CheckpointDue = ct.CFUNCTYPE(ct.c_int, ct.c_void_p)
 _DTYPES = (np.dtype('float64'), np.dtype('uint64'), np.dtype('int64'), np.dtype('uint8'))
 
 
@@ -22,15 +25,16 @@ class NativeRun:
     advance_name = 'advance'
     entry_names = {}
 
-    def __init__(self, library, common, args, callbacks, state, *, error_types):
+    def __init__(self, library, common, args, callbacks, state, errors):
         self.library = library
         self.handle = ct.c_void_p()
         self.callbacks = callbacks
-        self.error_types = dict(error_types)
+        self.errors = errors
         tail = [ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_char), ct.c_size_t]
         signatures = {
             'create': common + tail,
             'restore': common + [ct.POINTER(_Field), ct.c_size_t] + tail,
+            'drive': [ct.c_void_p, _CheckpointDue, ct.c_void_p, *tail[-2:]],
             'advance': [ct.c_void_p, ct.POINTER(ct.c_uint32), *tail[-2:]],
             'phase': [ct.c_void_p, ct.POINTER(ct.c_uint32)],
             'snapshot': [ct.c_void_p, ct.POINTER(_Snapshot), *tail[-2:]],
@@ -89,8 +93,10 @@ class NativeRun:
     def _call(self, function, *args):
         error = ct.create_string_buffer(2048)
         code = function(*args, error, len(error))
+        if self.errors:
+            raise self.errors[0]
         if code:
-            raise self.error_types.get(code, RuntimeError)(error.value.decode())
+            raise native_error('solver', function.__name__, code, error.value.decode())
 
     @property
     def phase(self):
@@ -104,18 +110,27 @@ class NativeRun:
         self._call(self._advance, self.handle, ct.byref(phase))
         return phase.value
 
-    def finish(self, checkpoint, checkpoint_due, checkpoint_phases):
-        if checkpoint is None:
-            finish = getattr(self.library, self.api_prefix + '_finish_v1', None)
-            if finish is not None:
-                finish.argtypes, finish.restype = [ct.c_void_p, ct.POINTER(ct.c_char), ct.c_size_t], ct.c_int
-                self._call(finish, self.handle)
+    def finish(self, checkpoint, checkpoint_due):
+        def probe(_):
+            if self.errors:
+                return -1
+            try:
+                return int(checkpoint_due is None or bool(checkpoint_due()))
+            except BaseException as problem:
+                self.errors.append(problem)
+                return -1
+
+        predicate = _CheckpointDue() if checkpoint is None else _CheckpointDue(probe)
+        error = ct.create_string_buffer(2048)
+        while True:
+            status = self._drive(self.handle, predicate, None, error, len(error))
+            if self.errors:
+                raise self.errors[0]
+            if status in (0, -2):
                 return
-        phase = self.phase
-        while phase not in (3, 4):
-            phase = self.advance()
-            if checkpoint is not None and phase in checkpoint_phases and (checkpoint_due is None or checkpoint_due()):
-                checkpoint(self.snapshot())
+            if status != -1:
+                raise native_error('solver', self._drive.__name__, status, error.value.decode())
+            checkpoint(self.snapshot())
 
     def snapshot(self):
         result = _Snapshot()

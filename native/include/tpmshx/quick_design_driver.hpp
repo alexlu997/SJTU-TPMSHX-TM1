@@ -17,6 +17,11 @@ constexpr TemperatureScheme quick_temperature_scheme(std::size_t nz) {
 class QuickDesignWaterFieldError : public WaterStateError {
 public:
     using WaterStateError::WaterStateError;
+    unsigned phase=0,side=0;
+    std::array<std::size_t,3> index{};
+    double temperature=0.,pressure=0.;
+    std::array<std::array<double,2>,2> evaluation{},reynolds{};
+    std::string cause;
 };
 
 struct QuickDesignGeometry {

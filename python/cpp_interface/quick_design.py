@@ -3,11 +3,12 @@ import ctypes as ct
 from pathlib import Path
 from types import SimpleNamespace
 
-from ._native_preparation_case import _QuickInputV2 as _InputV2, _QuickPreparedV2 as _PreparedV2
+from ._native_preparation_case import _Text, _QuickInputV2 as _InputV2, _QuickPreparedV2 as _PreparedV2
+from ._native_diagnostics import native_error
 from ._native_result_stage import Evidence
 from ._native_values import borrow_array, borrow_text, real_scalar
 from .solver_library._stage_capture_abi import RangeRecordView
-from .solver_library.stage_capture import _stage_array, closure_records
+from .solver_library.stage_capture import _stage_array, closure_records, completed_report
 
 
 _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c', 'T_in_h', 'T_in_c', 'P_in_h', 'P_in_c')
@@ -41,8 +42,41 @@ class _Callbacks(ct.Structure):
     _fields_ = [('cancel', _Cancel), ('progress', _Progress), ('context', ct.c_void_p)]
 
 
+class _WaterFailure(ct.Structure):
+    _fields_ = [('phase', ct.c_uint32), ('side', ct.c_uint32), ('eos_failure', ct.c_uint32),
+                ('index', ct.c_size_t * 3), ('temperature_K', ct.c_double), ('pressure_Pa', ct.c_double),
+                ('evaluation_K', (ct.c_double * 2) * 2), ('reynolds', (ct.c_double * 2) * 2),
+                ('cause', ct.c_char * 2048)]
+
+
+def _quick_error(status, message, failure, shape):
+    operation = 'tpmshx_run_quick_design_v3'
+    if status != 3:
+        return native_error('solver', operation, status, message)
+    phases = ('external_warm_start', 'inlet', 'mean')
+    cause = native_error('solver', operation, 2, failure.cause.decode(),
+                         side='AB'[failure.side], eos_failure=bool(failure.eos_failure))
+    samples = tuple(dict(side='AB'[side], property_pass=phases[index+1],
+                         T_K=failure.evaluation_K[index][side], Re=failure.reynolds[index][side])
+                    for index in range(failure.phase) for side in range(2))
+    details = dict(side='AB'[failure.side], cell_index=tuple(failure.index),
+                   T_K=failure.temperature_K, P_abs_Pa=failure.pressure_Pa, shape=tuple(shape),
+                   layout='plane' if shape[2] == 1 else 'volume', pass_samples=samples,
+                   phase='warm_start' if failure.phase == 0 else 'thermal_return')
+    details['pass'] = phases[failure.phase]
+    problem = native_error('solver', operation, status, message, causes=(cause.diagnostic,), **details)
+    problem.details = problem.diagnostic['details']
+    problem.__cause__ = cause
+    return problem
+
+
+class _Model(ct.Structure):
+    _fields_ = [(name, _Text) for name in ('name', 'version', 'fluid')] + [('parameter_count', ct.c_size_t)]
+
+
 class _StageControl(ct.Structure):
-    _fields_ = [('result_id', ct.c_char_p), ('callbacks', _Callbacks)]
+    _fields_ = [('result_id', ct.c_char_p), ('callbacks', _Callbacks), ('water_failure', ct.POINTER(_WaterFailure)),
+                ('models', ct.POINTER(_Model)), ('model_count', ct.c_size_t)]
 
 
 class _StageResult(ct.Structure):
@@ -122,17 +156,17 @@ class QuickSolver:
         if abi != 1:
             raise ValueError(f'unsupported solver library ABI: {abi}; expected 1')
         try:
-            call = library.tpmshx_run_quick_design_v2
+            call = library.tpmshx_run_quick_design_v3
             recipe = library.tpmshx_quick_run_temperature_algorithm_v1
         except AttributeError as error:
-            raise ValueError('native solver library lacks the Quick Design v2 stage; rebuild the library') from error
+            raise ValueError('native solver library lacks the Quick Design v3 stage; rebuild the library') from error
         self._library = library
         self._call = call
         self._recipe = recipe
         self.abi = abi
 
     def run(self, shape, p, op, widths, fixed, state, *, read_controls, retained_fields, new_result_id, cancel,
-            report_progress, error_types, expected_passes, range_output):
+            report_progress, expected_passes, range_output, model_refs):
         """Return owned field data, declarations and pass evidence."""
         library, call, recipe = self._library, self._call, self._recipe
         recipe.argtypes, recipe.restype = [ct.POINTER(_StageResult)], ct.c_char_p
@@ -166,7 +200,12 @@ class QuickSolver:
                          ct.POINTER(_StageResult), ct.POINTER(ct.c_char), ct.c_size_t]
         call.restype = ct.c_int
         result_id = new_result_id()
-        stage_control = _StageControl(result_id.encode(), _Callbacks(cancelled, progress, None))
+        failure = _WaterFailure()
+        models = (_Model * len(model_refs))(*[
+            _Model(borrow_text(ref.name, keepalive), borrow_text(ref.version, keepalive),
+                   borrow_text(ref.parameters.get('fluid', ''), keepalive), len(ref.parameters))
+            for ref in model_refs])
+        stage_control = _StageControl(result_id.encode(), _Callbacks(cancelled, progress, None), ct.pointer(failure), models, len(models))
         output = _StageResult(abi_version=1, struct_size=ct.sizeof(_StageResult))
         error = ct.create_string_buffer(1024)
         try:
@@ -174,7 +213,7 @@ class QuickSolver:
             if callback_errors:
                 raise callback_errors[0]
             if status:
-                raise error_types.get(status, RuntimeError)(error.value.decode('utf-8', errors='replace'))
+                raise _quick_error(status, error.value.decode('utf-8', errors='replace'), failure, shape)
             name = recipe(ct.byref(output))
             if not name:
                 raise RuntimeError('native Quick Design returned no temperature algorithm')
@@ -186,10 +225,10 @@ class QuickSolver:
             passes = tuple(_copy_pass(row) for row in raw.passes[:raw.completed_passes])
             pressure = tuple((side.inlet, side.outlet, bool(side.choked)) for side in raw.pressure)
             ranges = range_output()
-            if ranges is not None:
-                for index in range(raw.completed_passes):
-                    for side in range(2):
-                        ranges.append(_pass_records(library, output, index, side))
+            observed = ranges if ranges is not None else []
+            for index in range(raw.completed_passes):
+                for side in range(2):
+                    observed.append(_pass_records(library, output, index, side))
             fields = {}
             for item in output.evidence.fields[:output.evidence.field_count]:
                 key = item.name.decode()
@@ -197,6 +236,7 @@ class QuickSolver:
             declarations = tuple((item.name.decode(), item.unit.decode(), item.state.decode())
                                  for item in output.evidence.field_metadata[:output.evidence.field_metadata_count])
             return SimpleNamespace(result_id=result_id, algorithm=algorithm, passes=passes,
+                                   ranges=observed, settings=completed_report(library, output, quick=True)['effective_settings'],
                                    pressure=pressure, fields=fields, declarations=declarations)
         finally:
             release(ct.byref(output))

@@ -9,7 +9,7 @@
 
 #define TPMSHX_STAGE_RUN_ABI_VERSION 1u
 #define TPMSHX_STAGE_RUN_ABI_VERSION_V4 4u
-#define TPMSHX_STAGE_RUN_ABI_VERSION_V5 5u
+#define TPMSHX_STAGE_RUN_ABI_VERSION_V6 6u
 
 typedef struct {
     const char *relation,*provider,*state_update,*eos_fluid;
@@ -84,7 +84,9 @@ typedef struct {
     const char* table_directory;
     size_t cpu_threads;
     tpmshx_full_2d_callbacks_v2 callbacks;
-} tpmshx_stage_run_control_v1;
+    /* Optional caller-owned detail of a failed experimental admission. */
+    tpmshx_preparation_case_failure_v2* failure;
+} tpmshx_stage_run_control_v2;
 typedef struct {
     uint32_t abi_version;
     size_t struct_size;
@@ -134,7 +136,7 @@ typedef struct {
     double domain_m[3],cell_length_mm,wall_thickness_mm,delta_levelset,velocity_m_s[2];
 } tpmshx_stage_experiment_2d_v4;
 
-/* Flat validated saved 2D descriptor (abi_version=5, struct_size=sizeof(*)).
+/* Flat validated saved 2D descriptor (abi_version=6, struct_size=sizeof(*)).
  * No preparation operation is performed. prepared->input.geometry_mode selects
  * uniform (0), continuous (1), or discrete spatial (2).
  * Spatial cases supply cell_length and all four cell arrays with nx*ny values.
@@ -163,12 +165,12 @@ typedef struct {
     const tpmshx_stage_design_field_2d_v3* additional_fields;
     size_t additional_count;
     tpmshx_stage_experiment_2d_v4 experiment;
-} tpmshx_stage_saved_case_2d_v5;
+} tpmshx_stage_saved_case_2d_v6;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Returns TPMSHX_STAGE_RUN_ABI_VERSION_V5 (5). Check at load time before any
+/* Returns TPMSHX_STAGE_RUN_ABI_VERSION_V6 (6). Check at load time before any
  * typed 2D stage run call. */
 TPMSHX_THERMAL_API uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_abi_version(void);
 /* Mass faces follow physical x, y or x, y, z order. Openings contain the inlet and outlet masks.
@@ -216,8 +218,8 @@ TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_port_windows_fit_2d_v1(
     double cross_length_m,double inlet_center_m,double inlet_width_m,double outlet_center_m,double outlet_width_m);
 /* Experiment checks return 7 for an unavailable calibration or 8 for a
  * velocity outside its application window. Layout and domain failures return 1. */
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_check_experiment_v4(
-    const tpmshx_stage_experiment_2d_v4*,char*,size_t);
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_admit_experiment_v1(
+    const tpmshx_stage_experiment_2d_v4*,tpmshx_preparation_case_failure_v2*,char*,size_t);
 /* Run a saved case. A null request selects current 2D defaults.
  * Control is required. cpu_threads must be positive and result_id must point
  * to a caller-selected label. Keep the descriptor and all borrowed storage
@@ -233,15 +235,15 @@ TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_check_experiment_
  * release it separately. Release the stage owner through this same library.
  * Create and restore return a run handle. Initialize *run=NULL. Failure
  * preserves it. Callback context must remain valid until release. */
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_run_saved_case_2d_v5(
-    const tpmshx_stage_saved_case_2d_v5*,const tpmshx_stage_run_request_2d_v4*,
-    const tpmshx_stage_run_control_v1*,tpmshx_stage_run_result_2d_v1*,char*,size_t);
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_create_saved_v5(
-    const tpmshx_stage_saved_case_2d_v5*,const tpmshx_stage_run_request_2d_v4*,
-    const tpmshx_stage_run_control_v1*,void**,char*,size_t);
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_restore_saved_v5(
-    const tpmshx_stage_saved_case_2d_v5*,const tpmshx_stage_run_request_2d_v4*,
-    const tpmshx_stage_run_control_v1*,const tpmshx_run_state_field_v1*,size_t,void**,char*,size_t);
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_run_saved_case_2d_v6(
+    const tpmshx_stage_saved_case_2d_v6*,const tpmshx_stage_run_request_2d_v4*,
+    const tpmshx_stage_run_control_v2*,tpmshx_stage_run_result_2d_v1*,char*,size_t);
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_create_saved_v6(
+    const tpmshx_stage_saved_case_2d_v6*,const tpmshx_stage_run_request_2d_v4*,
+    const tpmshx_stage_run_control_v2*,void**,char*,size_t);
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_restore_saved_v6(
+    const tpmshx_stage_saved_case_2d_v6*,const tpmshx_stage_run_request_2d_v4*,
+    const tpmshx_stage_run_control_v2*,const tpmshx_run_state_field_v1*,size_t,void**,char*,size_t);
 /* Phases use the TPMSHX_FULL2D_* values in full_2d_run_c_api.h.
  * advance_step advances both SIMPLE sides by one complete step, one thermal
  * block (including refined blocks), or one controller transition.
@@ -250,6 +252,10 @@ TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_restore_saved_v5(
  * consumed work; host paths and a positive CPU limit can differ.
  * Snapshots own independent storage; use tpmshx_run_state_release_v1. */
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_advance_step_v1(void*,uint32_t*,char*,size_t);
+/* Advance before each probe. A null predicate runs to a terminal phase.
+ * Return a TPMSHX_DRIVE outcome or a positive stage error. */
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_drive_v1(
+    void* run,tpmshx_checkpoint_due_v1 due,void* context,char* error,size_t capacity);
 /* Advance to completion or cancellation with the registered callbacks. */
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_finish_v1(void*,char*,size_t);
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_phase_v1(const void*,uint32_t*);

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 EOS_CALLS = {'water_pt', 'cached_co2', 'cached_sco2', 'co2_pt', 'sco2_pt', 'sco2_hp_scalar', 'sco2_hp'}
 EXCLUDED_RAW_PATHS = {'flow.0.last.pressure.solve_seconds', 'flow.1.last.pressure.solve_seconds'}
 RAW_KIND = 'NativeIsolationRawV1'
-SOLVE_SYMBOL = 'tpmshx_run_saved_case_3d_v3'
+SOLVE_SYMBOL = 'tpmshx_run_saved_case_3d_v4'
 
 
 @dataclass

@@ -66,14 +66,11 @@ OWNERS = {
 # Adjudicated upward edges (P1.9, 2026-07-20) — ACCEPTED with rationale,
 # reported separately, never counted as violations. Adding an entry here is
 # an architecture decision: document it in docs/architecture.md.
-_SOLVER_DF_EDGE = ("solvers", "df_surrogate")
 SANCTIONED = {
     ("models", "df_surrogate"):
         "shared physical models consume the existing versioned DF closure; "
         "TM1 extraction preserves the previously sanctioned closure boundary. "
         "No numerical backend is imported by the model entry points.",
-    _SOLVER_DF_EDGE:
-        "The 3D solver host reads the CFD campaign and scope labels from the D-F model for result metadata.",
 }
 
 
@@ -466,7 +463,7 @@ def _stage_boundary_violations(path, tree, package):
         label, binding, operations = "solver port ledger", "full_2d_stage", {"", "ports_complete"}
     elif path in (PKG / "solvers/full_2d.py", PKG / "cpp_interface/full_2d_stage.py"):
         label, binding = "full 2D solve", "full_2d_stage"
-        operations = {"", "StageDriver", "borrow_mesh", "stage_entries", "check_experiment",
+        operations = {"", "StageDriver", "borrow_mesh", "stage_entries",
                       "run_stage", "zone_temperatures"}
     elif path in (PKG / "solvers/full_3d.py", PKG / "cpp_interface/full_3d_stage.py"):
         label, binding = "full 3D solve", "full_3d_stage"
@@ -531,17 +528,6 @@ def check_cycles(modules: dict[str, Path]) -> None:
     TopologicalSorter(graph).prepare()
 
 
-def _is_sanctioned(edge: tuple[str, str], path: Path, node: ast.AST, module: str) -> bool:
-    if edge != _SOLVER_DF_EDGE:
-        return edge in SANCTIONED
-    return (
-        path == PKG / 'solvers/full_3d.py'
-        and isinstance(node, ast.ImportFrom)
-        and module == 'tm1.physical_models.df_surrogate'
-        and sorted(alias.name for alias in node.names) == ['CFD_CAMPAIGN', 'CFD_SCOPE']
-    )
-
-
 def main() -> int:
     units = discover_units()
     edges: Counter[tuple[str, str]] = Counter()
@@ -567,7 +553,7 @@ def main() -> int:
                 if dst and dst != src_unit and dst in units:
                     edge = (src_unit, dst)
                     edges[edge] += 1
-                    if _is_sanctioned(edge, py, node, names[0]):
+                    if edge in SANCTIONED:
                         sanctioned[edge] += 1
                     else:
                         edge_files[edge].add(py.relative_to(REPO).as_posix())

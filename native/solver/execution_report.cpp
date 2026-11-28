@@ -1,4 +1,5 @@
 #include "execution_report.hpp"
+#include "tpmshx/model_coefficients.hpp"
 #include <cmath>
 
 namespace tpmshx::stages {
@@ -17,28 +18,111 @@ Report samples(const tpmshx_property_sampling_v1& values) {
     }
     return rows;
 }
+Object model_h_settings(const tpmshx_stage_execution_v1& run, size_t i) {
+    const auto& r = run.model_h.records[i];
+    if (r.refined > 1 || !r.max_iterations || !r.chunk_iterations || r.total_iteration_budget < r.max_iterations
+        || !std::isfinite(r.temperature_tolerance) || r.temperature_tolerance <= 0
+        || !std::isfinite(r.q_relative_tolerance) || r.q_relative_tolerance < 0)
+        throw std::invalid_argument("invalid native model-h iteration record");
+    Object settings{{"max_iterations", r.max_iterations}, {"chunk_iterations", r.chunk_iterations},
+        {"temperature_update_tolerance_K", r.temperature_tolerance}, {"q_relative_tolerance", r.q_relative_tolerance},
+        {"total_iteration_budget", r.total_iteration_budget}};
+    if (run.acceleration) {
+        const auto& policy = run.acceleration[i];
+        if (policy.enabled > 1 || !policy.sweeps_per_block || policy.history_limit < 2)
+            throw std::invalid_argument("invalid native model-h acceleration record");
+        settings.emplace("acceleration", Object{{"enabled", bool(policy.enabled)},
+            {"sweeps_per_block", policy.sweeps_per_block}, {"history_limit", policy.history_limit}});
+    }
+    return settings;
+}
 Report iterations(const tpmshx_stage_execution_v1& run) {
     List rows;
-    for (size_t i = 0; i < run.model_h.count; ++i) {
-        const auto& r = run.model_h.records[i];
-        if (r.refined > 1 || !r.max_iterations || !r.chunk_iterations || r.total_iteration_budget < r.max_iterations
-            || !std::isfinite(r.temperature_tolerance) || r.temperature_tolerance <= 0
-            || !std::isfinite(r.q_relative_tolerance) || r.q_relative_tolerance < 0)
-            throw std::invalid_argument("invalid native model-h iteration record");
-        Object settings{{"max_iterations", r.max_iterations}, {"chunk_iterations", r.chunk_iterations},
-            {"temperature_update_tolerance_K", r.temperature_tolerance}, {"q_relative_tolerance", r.q_relative_tolerance},
-            {"total_iteration_budget", r.total_iteration_budget}};
-        if (run.acceleration) {
-            const auto& policy = run.acceleration[i];
-            if (policy.enabled > 1 || !policy.sweeps_per_block || policy.history_limit < 2)
-                throw std::invalid_argument("invalid native model-h acceleration record");
-            settings.emplace("acceleration", Object{{"enabled", bool(policy.enabled)},
-                {"sweeps_per_block", policy.sweeps_per_block}, {"history_limit", policy.history_limit}});
-        }
+    for (size_t i=0; i<run.model_h.count; ++i) {
+        const auto& r=run.model_h.records[i];
         rows.emplace_back(Object{{"outer_index", r.outer_index}, {"attempt", r.attempt},
-            {"stage", r.refined ? "refined_thermal" : "outer_thermal"}, {"settings", std::move(settings)}});
+            {"stage", r.refined ? "refined_thermal" : "outer_thermal"}, {"settings", model_h_settings(run,i)}});
     }
     return Object{{"version", "model_h_iterations_v1"}, {"records", std::move(rows)}};
+}
+Report unavailable(const char* reason) {
+    return Object{{"value", nullptr}, {"status", "unavailable"}, {"reason", reason}};
+}
+std::string label(tpmshx_preparation_text_v1 value) {
+    return value.size ? std::string(value.data, value.size) : std::string{};
+}
+Report full_models(const tpmshx_preparation_model_ref_v1 (&refs)[4]) {
+    List models;
+    for (const auto& ref : refs)
+        models.emplace_back(Object{{"name", label(ref.name)}, {"version", label(ref.version)}, {"side", label(ref.side)}});
+    return models;
+}
+Report f2(const tpmshx_simple_f2_v1& f) {
+    return Object{{"mode", "f2"}, {"mom_tol", f.momentum_tolerance}, {"mass_local_tol", f.local_mass_tolerance},
+        {"mass_global_tol", f.global_mass_tolerance}, {"backflow_maximum", f.backflow_maximum},
+        {"velocity_check_tolerance", f.velocity_check_tolerance}, {"confirmations", f.confirmations},
+        {"momentum_interval", f.momentum_interval}, {"stall_ratio", f.stall_ratio}, {"stall_window", f.stall_window}};
+}
+template<class Coefficients> List values(const Coefficients& coefficients) {
+    return List(std::begin(coefficients), std::end(coefficients));
+}
+Report nusselt(uint32_t fluid, uint32_t topology, double multiplier, const tpmshx_preparation_sco2_nu_v2& selection) {
+    namespace m = model_coefficients;
+    Object nu{{"topology", topology ? "Gyroid" : "Diamond"}};
+    switch (fluid) {
+    case 0:
+        nu.emplace("model", "air"); nu.emplace("coefficients", values(m::nu_air[topology]));
+        nu.emplace("multiplier", m::nu_roughness_factor); break;
+    case 1:
+        nu.emplace("model", "water"); nu.emplace("coefficients", values(m::nu_water[topology]));
+        nu.emplace("multiplier", 1.); break;
+    case 2:
+        nu.emplace("model", "sco2"); nu.emplace("coefficients", values(m::nu_sco2[topology]));
+        nu.emplace("selection", selection.mode ? "experimental" : "cfd_smooth");
+        nu.emplace("parameter_version", label(selection.parameter_version)); nu.emplace("multiplier", multiplier); break;
+    case 3:
+        nu.emplace("model", "co2"); nu.emplace("coefficients", values(m::nu_co2[topology]));
+        nu.emplace("parameter_version", m::co2_model_version); nu.emplace("multiplier", m::co2_nu_multiplier); break;
+    default: throw std::logic_error("unknown completed Nu model");
+    }
+    return nu;
+}
+Report thermal_recipe(const tpmshx_stage_execution_v1& run, const tpmshx_energy_effective_settings_v1& eos,
+                      bool fine) {
+    if (!fine && eos.available) {
+        constexpr const char* algorithms[]{"legacy_h_fou", "temperature_fou", "temperature_sou"};
+        Object settings{{"energy_algorithm", algorithms[eos.algorithm]}, {"max_iterations", eos.max_iterations},
+            {"sweeps", eos.sweeps}, {"omega", eos.omega}, {"update_tol", eos.update_tolerance},
+            {"coupled_energy_tol", eos.coupled_energy_tolerance}, {"equation_energy_tol", eos.equation_energy_tolerance},
+            {"require_enthalpy_update_on_temperature", bool(eos.require_enthalpy_update_on_temperature)}};
+        if (eos.algorithm) settings.emplace("temperature_update_tol_K", eos.temperature_update_tolerance);
+        return settings;
+    }
+    for (size_t i=run.model_h.count; i>0; --i)
+        if (bool(run.model_h.records[i-1].refined)==fine) return model_h_settings(run,i-1);
+    const auto* temperature = run.records->temperature[fine ? 1 : 0];
+    if (temperature && temperature->algorithm) return Object{{"algorithm", temperature->algorithm}};
+    return unavailable("no_completed_thermal_call");
+}
+Report side_settings(bool solved, const char* fluid, double scale_k, double scale_f, Report nu) {
+    return Object{{"solved", solved}, {"fluid", fluid}, {"scale_K", scale_k}, {"scale_F", scale_f},
+        {"nusselt", solved ? std::move(nu) : unavailable("prescribed_side")}};
+}
+void encode_measurements(Report& measurement) {
+    if (auto* number=std::get_if<double>(&measurement.value)) {
+        if (!std::isfinite(*number))
+            measurement=std::isnan(*number) ? "NaN" : *number>0 ? "Infinity" : "-Infinity";
+    } else if (auto* rows=std::get_if<List>(&measurement.value)) {
+        for (auto& row : *rows) encode_measurements(row);
+    } else if (auto* fields=std::get_if<Object>(&measurement.value)) {
+        for (auto& field : *fields) encode_measurements(field.second);
+    }
+}
+Object numerical(const char* route, Report models, Object flow, Object thermal) {
+    Object snapshot{{"version", "effective_settings_v1"}, {"route", route}, {"models", std::move(models)},
+        {"flow", std::move(flow)}, {"thermal", std::move(thermal)}};
+    for (auto& field : snapshot) encode_measurements(field.second);
+    return snapshot;
 }
 Report normalization(const tpmshx_energy_update_scale_v1& value) {
     if (!value.available) return {};
@@ -87,6 +171,108 @@ Report::Object execution_report(const tpmshx_stage_execution_v1& run, const tpms
             {"thermal", Object{{"thermal_mode", e.thermal_mode}, {"unknown", run.unknown}, {"temperature_transport", text(e.temperature_transport)}}},
             {"evidence", Object{{"thermal_state", field_state(e, "Ta")}, {"mass_state", e.thermal_state},
                 {"pressure_report_states", std::move(pressure)}, {"outer_index", *e.outer_index}}}}}};
+}
+
+Report effective_settings(const tpmshx_preparation_case_2d_v1& p, const tpmshx_stage_run_result_2d_v1& result,
+                          const tpmshx_stage_run_2d_execution_v1& view, const tpmshx_full_2d_flow_method_v1 (&methods)[2]) {
+    const auto& c=result.resolved;
+    const auto& raw=result.raw;
+    const auto& run=view.execution;
+    Object active, algorithms;
+    for (size_t i=0; i<2; ++i) {
+        const auto& drag=p.sides[i].drag_evidence;
+        active.emplace(sides[i], side_settings(true, result.evidence.executed_sides[i].fluid, drag.scale_permeability,
+            drag.scale_forchheimer, nusselt(c.sides[i].fluid, c.topology, c.sco2_nu_multiplier, p.sco2_nu)));
+        algorithms.emplace(sides[i], text(methods[i].algorithm));
+    }
+    return numerical("full_2d", full_models(p.models),
+        {{"sides", std::move(active)}, {"df_mode", p.input.df_mode ? "experimental" : "cfd_smooth"},
+         {"simple_flow", std::move(algorithms)}, {"f2", f2(c.f2)}, {"iterations", c.simple_iterations},
+         {"sweeps", c.simple_sweeps}, {"simple_velocity_relaxation", c.alpha_velocity},
+         {"pressure_relaxation", c.alpha_pressure}, {"density_relaxation", c.alpha_density},
+         {"pressure_shooting", bool(c.pressure_shooting)}, {"envelope_mode", text(c.envelope_mode)}},
+        {{"method", result.evidence.thermal_mode}, {"algorithm", text(run.algorithm)}, {"outer_iterations", c.outer_iterations},
+         {"outer_temperature_tolerance_K", c.outer_temperature_tolerance}, {"outer_relaxation", c.outer_relaxation},
+         {"thermal_iterations", c.thermal_iterations}, {"chunk_iterations", c.thermal_chunk},
+         {"q_relative_tolerance", c.thermal_q_tolerance}, {"main", thermal_recipe(run, view.settings.last, false)},
+         {"fine", thermal_recipe(run, view.settings.last, true)}, {"refinement_eligible", bool(raw.have_fine)},
+         {"extrapolated_duty", bool(raw.fine_extrapolated)}, {"duty_unit", "W/m"}});
+}
+Report effective_settings(const tpmshx_stage_saved_case_3d_v4& saved, const tpmshx_stage_run_result_3d_v1& result,
+                          const tpmshx_stage_run_3d_execution_v1& view) {
+    const auto& p=*saved.input;
+    const auto& c=result.resolved;
+    const auto& run=view.execution;
+    Object active;
+    for (size_t i=0; i<2; ++i) {
+        const auto& side=p.sides[i];
+        active.emplace(sides[i], side_settings(result.evidence.active_fluids[i], result.evidence.executed_sides[i].fluid,
+            side.permeability_scale, side.forchheimer_scale,
+            nusselt(side.fluid,p.topology,side.sco2_nusselt_multiplier,saved.sco2_nu)));
+    }
+    const auto& raw=result.raw;
+    Object startup{{"used", bool(raw.outer_count && raw.outer[0].startup_total_iterations)}};
+    if (raw.outer_count && raw.outer[0].startup_total_iterations && run.model_h.count)
+        startup.emplace("first_call_iteration_cap", run.model_h.records[0].max_iterations);
+    return numerical("full_3d", full_models(saved.models),
+        {{"sides", std::move(active)}, {"df_mode", saved.df_mode ? "experimental" : "cfd_smooth"},
+         {"solve_B", bool(p.solve_b)}, {"f2", f2(c.simple.convergence)}, {"initial_iterations", c.initial_simple_iterations},
+         {"warm_iterations", c.warm_simple_iterations}, {"simple_velocity_relaxation", c.simple.alpha_velocity},
+         {"pressure_relaxation", c.simple.alpha_pressure}, {"density_relaxation", c.simple.alpha_density},
+         {"pressure_shooting", bool(c.pressure_shooting)}, {"adaptive_pressure_tolerance", bool(c.simple.adaptive_pressure_tolerance)},
+         {"envelope_mode", c.envelope_mode}, {"roughness_mode", c.roughness_mode}, {"roughness_height_m", c.roughness_height},
+         {"sco2_local_pressure_A", bool(c.sco2_local_pressure_a)}, {"coarse_bootstrap", bool(c.coarse_bootstrap)},
+         {"coarse_iterations", c.coarse_iterations}, {"strict_mass_balance", bool(c.strict_mass_balance)}},
+        {{"method", result.evidence.thermal_mode}, {"algorithm", text(run.algorithm)}, {"variable_rho_cp", bool(c.variable_rho_cp)},
+         {"conservative", bool(c.conservative)}, {"force_cell_centered", bool(c.force_cell_centered)},
+         {"refined_port_energy", bool(c.refined_port_energy)}, {"red_black", bool(run.red_black)},
+         {"outer_iterations", c.max_outer}, {"outer_temperature_tolerance_K", c.outer_temperature_tolerance},
+         {"thermal_iterations", c.thermal_iterations}, {"relaxation", c.thermal_relaxation},
+         {"main", thermal_recipe(run, view.settings.last, false)}, {"water_startup", std::move(startup)},
+         {"post_flow_after_last_thermal", bool(raw.post_after_last_thermal)}, {"duty_unit", "W"}});
+}
+
+Report quick_models(const tpmshx_quick_run_control_v2& host, const tpmshx_qd_config_v1& c) {
+    constexpr const char* fluid_names[]{"air", "water", "sco2"};
+    if (host.model_count && host.model_count != 3)
+        throw std::invalid_argument("quick-design model resources are incomplete");
+    List refs;
+    for (size_t i=0; i<3; ++i) {
+        const std::string name=i ? "fluid" : "quick_design";
+        const std::string version=i ? model_coefficients::fluid_version : model_coefficients::quick_design_version;
+        const std::string fluid=i ? fluid_names[c.sides[i-1].fluid] : "";
+        if (host.model_count) {
+            const auto& ref=host.models[i];
+            if (!i && label(ref.name)!=name) throw std::invalid_argument("quick-design model resources are incomplete");
+            if (!i && ref.parameter_count) throw std::invalid_argument("quick-design closure takes no fixed parameters");
+            if (i && (label(ref.name)!=name || ref.parameter_count!=1 || label(ref.fluid)!=fluid))
+                throw std::invalid_argument("quick-design fluid resource disagrees with operating point");
+            if (label(ref.version)!=version) throw std::invalid_argument("unknown model resource: "+name+"@"+label(ref.version));
+        }
+        Object row{{"name", name}, {"version", version}};
+        if (i) {row.emplace("side", sides[i-1]); row.emplace("fluid", fluid);}
+        refs.emplace_back(std::move(row));
+    }
+    return refs;
+}
+Report effective_settings(const tpmshx_quick_prepared_v1& p, const tpmshx_quick_run_result_v1& result,
+                          const char* algorithm, Report models) {
+    const auto& c=p.resolved;
+    const auto& raw=result.raw;
+    List passes;
+    for (size_t i=0; i<raw.completed_passes; ++i)
+        passes.emplace_back(Object{{"pass", i ? "mean" : "inlet"}, {"stop", raw.passes[i].stop},
+            {"iterations", raw.passes[i].iterations}});
+    auto report=numerical("quick_design", std::move(models),
+        {{"pressure_model", "inlet_state_analytic_df"}, {"arrangement", result.evidence.arrangement},
+         {"direction_B", c.arrangement==TPMSHX_CROSS ? "+y" : "-x"}, {"topology", c.topology ? "Gyroid" : "Diamond"}},
+        {{"algorithm", algorithm}, {"shape", values(p.shape)},
+         {"delegated_to_2d", p.shape[2]==1}, {"prop_model", c.property_mode==TPMSHX_MEAN ? "mean" : "const"},
+         {"tol", p.tolerance}, {"chunk_iterations", c.chunk_iterations}, {"q_relative_tolerance", c.q_relative_tolerance},
+         {"relaxation", c.alpha}, {"max_iterations", c.max_iterations}, {"warm_start", bool(c.warm_start)},
+         {"duty_unit", "W"}});
+    report.emplace("execution", Object{{"completed_passes", raw.completed_passes}, {"passes", std::move(passes)}, {"stop", raw.stop}});
+    return report;
 }
 
 namespace {

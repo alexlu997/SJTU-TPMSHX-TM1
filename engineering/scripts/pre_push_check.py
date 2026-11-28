@@ -46,6 +46,10 @@ CLOSE = 'tests/python/test_workbench_navigation.py::test_window_close_cleans_bot
 # Each node was checked: its call chain starts no native solve and no long-running subprocess.
 # A short Git metadata query (provenance.repository_revision for export metadata) is permitted.
 CONSUMERS = (
+    (('python/cpp_interface/full_2d_stage.py', 'python/cpp_interface/_native_diagnostics.py',
+      'python/model_configs/diagnostic_codes_v1.json'),
+     ('tests/python/native_adapters/test_native_run_ownership.py::test_saved_error_uses_operation_registry',
+      'tests/python/native_adapters/test_native_run_ownership.py::test_native_experiment_cause_chain_survives_pickle')),
     ((UI + 'optimize_panel.py', UI + 'pareto_view.py', UI + 'design_peek.py', UI + 'volume_*.py',
       UI + 'result_export.py', UI + 'plot_3d_results.py', UI + 'panel_vis_3d.py', UI + 'vis3d_*.py'),
      (IO + 'test_continuous_field_preview_button_shows_and_exports_after_preset_load',

@@ -1,6 +1,23 @@
 """Attach portable model references and effective settings to solver reports."""
 
 
+from tm1.run_control.diagnostics import diagnostic_record
+from tm1.run_control.run_warnings import range_diagnostics
+
+
+def stage_notice(code, message, route, stage, source, **observed):
+    return diagnostic_record(code, message, dict(severity='warning', route=route, stage=stage,
+                                                 source=source, **observed))
+
+
+def closure_diagnostics(route, ranges, notices, stage):
+    records = list(range_diagnostics(ranges, route))
+    for side, raw in zip('AB', notices):
+        if raw is not None:
+            records.append(stage_notice('nu.scope', raw.decode(), route, stage, ('nu-evidence', 'sco2'), side=side))
+    return records
+
+
 def link_execution(report, case, energy):
     """Attach portable model references to the completed solver report."""
     facts = report['facts']

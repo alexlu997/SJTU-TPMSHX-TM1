@@ -6,7 +6,8 @@
 
 #define TPMSHX_STAGE_RUN_3D_ABI_VERSION 1u
 #define TPMSHX_STAGE_CAPTURE_3D_ABI_VERSION 2u
-#define TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION 3u
+#define TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION 4u
+#define TPMSHX_STAGE_RUN_3D_REQUEST_ABI_VERSION 2u
 
 typedef struct { uint32_t present,value; } tpmshx_stage_uint_option_v1;
 /* Absent values select the current application defaults, not the low-level
@@ -34,8 +35,8 @@ typedef struct {
     tpmshx_stage_size_option_v1 energy_iterations,energy_sweeps;
     tpmshx_stage_double_option_v1 energy_omega,energy_update_tolerance;
     tpmshx_stage_double_option_v1 energy_coupled_tolerance,energy_equation_tolerance;
-    uint32_t require_enthalpy_update_on_temperature;
-} tpmshx_stage_run_request_3d_v1;
+    uint32_t require_enthalpy_update_on_temperature,use_anderson;
+} tpmshx_stage_run_request_3d_v2;
 typedef struct {
     const char* result_id;
     const char* table_directory;
@@ -52,7 +53,7 @@ typedef struct {
     tpmshx_preparation_array_v1 widths[3];
     tpmshx_grid_port_v1 port;
 } tpmshx_stage_saved_axes_3d_v2;
-/* Flat validated saved 3D descriptor (abi_version=3, struct_size=sizeof(*)).
+/* Flat validated saved 3D descriptor (abi_version=4, struct_size=sizeof(*)).
  * No raw preparation or geometry calculation is performed. The nominal values
  * and wall field supply recorded scope evidence; they do not replace input
  * geometry. inlet_recorded distinguishes absent evidence from a recorded empty
@@ -75,7 +76,8 @@ typedef struct {
     tpmshx_preparation_model_ref_v1 models[4];
     tpmshx_preparation_text_v1 resource_fluids[2],resource_topology;
     tpmshx_preparation_sco2_nu_v2 sco2_nu,resource_nu[2];
-} tpmshx_stage_saved_case_3d_v3;
+    uint32_t df_mode; /* 0 CFD, 1 experimental */
+} tpmshx_stage_saved_case_3d_v4;
 typedef struct {
     uint32_t abi_version;
     size_t struct_size;
@@ -105,9 +107,12 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Returns TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION (3). Check at load time before
+/* Returns TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION (4). Check at load time before
  * any typed 3D stage run call. */
 TPMSHX_THERMAL_API uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_abi_version(void);
+/* Test the saved SIMPLE acceleration flag at the flow admission point. */
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_admit_flow_v1(
+    uint32_t use_anderson,char* error,size_t capacity);
 /* The saved descriptor supplies validated solver input and saved evidence.
  * Saved storage is borrowed until transfer or release; numerical run inputs and
  * controls are copied. Callback functions/context stay valid until release.
@@ -117,11 +122,11 @@ TPMSHX_THERMAL_API uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_abi_version(
  * Immutable input arrays can share storage.
  * Storage checks precede error writes. Failure preserves caller output.
  * Status 1/2/3/4 means invalid input/water state/arithmetic/native failure. */
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_create_saved_v3(
-    const tpmshx_stage_saved_case_3d_v3*,const tpmshx_stage_run_request_3d_v1*,
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_create_saved_v4(
+    const tpmshx_stage_saved_case_3d_v4*,const tpmshx_stage_run_request_3d_v2*,
     const tpmshx_stage_run_control_3d_v1*,void**,char*,size_t);
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_restore_saved_v3(
-    const tpmshx_stage_saved_case_3d_v3*,const tpmshx_stage_run_request_3d_v1*,
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_restore_saved_v4(
+    const tpmshx_stage_saved_case_3d_v4*,const tpmshx_stage_run_request_3d_v2*,
     const tpmshx_stage_run_control_3d_v1*,const tpmshx_run_state_field_v1*,size_t,void**,char*,size_t);
 /* Phases use the TPMSHX_FULL3D_* values in full_3d_run_c_api.h; active phases
  * 1, 2, 6, 7, 8, 9 and 10 can be saved. advance_step advances one complete
@@ -133,6 +138,10 @@ TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_restore_saved_v3(
  * and a positive CPU limit can differ. Snapshots own independent storage; release
  * them with tpmshx_run_state_release_v1. */
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_advance_step_v1(void*,uint32_t*,char*,size_t);
+/* Advance before each probe. A null predicate runs to a terminal phase.
+ * Return a TPMSHX_DRIVE outcome or a positive stage error. */
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_drive_v1(
+    void* run,tpmshx_checkpoint_due_v1 due,void* context,char* error,size_t capacity);
 /* Advance to completion or cancellation with the registered callbacks. */
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_finish_v1(void*,char*,size_t);
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_phase_v1(const void*,uint32_t*);
@@ -163,8 +172,8 @@ TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_get_capture_v1(
     const tpmshx_stage_run_result_3d_v1*,uint32_t include_audit,tpmshx_stage_capture_3d_v1*);
 /* Run to completion with one native owner.
  * Status 0 reports transfer, not convergence. Check raw.stop and raw.converged. */
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_run_saved_case_3d_v3(
-    const tpmshx_stage_saved_case_3d_v3*,const tpmshx_stage_run_request_3d_v1*,
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_run_saved_case_3d_v4(
+    const tpmshx_stage_saved_case_3d_v4*,const tpmshx_stage_run_request_3d_v2*,
     const tpmshx_stage_run_control_3d_v1*,tpmshx_stage_run_result_3d_v1*,char*,size_t);
 /* Borrow the scalar execution report until result release. Cell and face arrays
  * stay in their typed views. NULL means that no report is available. */

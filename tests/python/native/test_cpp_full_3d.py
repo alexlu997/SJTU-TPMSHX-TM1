@@ -330,8 +330,8 @@ def test_interrupt_after_native_return_releases_owner(native_path, monkeypatch):
     released = tracked_release(monkeypatch)
     require_completed = full_3d_stage.require_completed
 
-    def interrupted(result, traces):
-        require_completed(result, traces)
+    def interrupted(result, traces, operation):
+        require_completed(result, traces, operation)
         raise KeyboardInterrupt('native-return')
     monkeypatch.setattr(full_3d_stage, 'require_completed', interrupted)
     with pytest.raises(KeyboardInterrupt, match='native-return'):
@@ -391,11 +391,11 @@ def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, 
     if dimension == 2:
         driver = full_2d_stage.StageDriver(native_path, table_directory=table)
         monkeypatch.setattr(full_2d_stage, 'StageDriver', lambda *args, **kwargs: driver)
-        library, symbol = driver.library, 'tpmshx_run_saved_case_2d_v5'
+        library, symbol = driver.library, 'tpmshx_run_saved_case_2d_v6'
     else:
         runtime = full_3d_stage.open_library(native_path, table)
         monkeypatch.setattr(full_3d_stage, 'open_library', lambda *_: runtime)
-        library, symbol = runtime[1], 'tpmshx_run_saved_case_3d_v3'
+        library, symbol = runtime[1], 'tpmshx_run_saved_case_3d_v4'
     complete = getattr(library, symbol)
 
     def observe_saved(*args):
