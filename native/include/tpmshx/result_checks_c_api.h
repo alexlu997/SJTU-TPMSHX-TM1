@@ -26,10 +26,6 @@ typedef struct {
 typedef struct {
     uint32_t all_finite, all_zero;
 } tpmshx_result_array_check_values_v1;
-typedef struct {
-    uint32_t strict[4], source_pass;
-    double source_residual, source_normalization, epsilon_ltne;
-} tpmshx_result_strict_values_v1;
 
 typedef struct {
     uint32_t present;
@@ -90,11 +86,9 @@ TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_range_values_v1(
 TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_array_checks_v1(
     tpmshx_result_array_v2 values, tpmshx_result_array_check_values_v1* output,
     tpmshx_result_diagnostics_v1*, char*, size_t);
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_strict_certificate_v1(
-    uint32_t active_b, const double* ratios, size_t ratios_count, double source_a, double source_b,
-    tpmshx_result_strict_values_v1* output, tpmshx_result_diagnostics_v1*, char*, size_t);
 /* Ratios have A global, A cell maximum, B global and B cell maximum order.
  * Set present to 0 for an absent ratio. Ledger completeness is -1 for no ledger, or 0/1.
+ * Only a disabled side B uses the coupling array.
  * All labels and reason codes have image lifetime. */
 TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_phase2a_v1(
     uint32_t active_b, const tpmshx_result_recorded_ratio_v1 ratios[4], double source_a, double source_b,

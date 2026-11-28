@@ -87,6 +87,19 @@ void energy_port_errors() {
     my.front()=mass[1].front()=1.;
     const std::string non_port="candidate energy mass crosses a non-port boundary";
     require(plane_error()==non_port && volume_error()==non_port);
+
+    my.front()=mass[1].front()=0.;
+    plane.direction=3;
+    volume.direction=5;
+    volume.solver_axes={1,2,0};
+    mask[1]=0.;
+    plane.inlet_geometry=plane.outlet_geometry={mask.data(),2};
+    volume.inlet_opening=volume.outlet_opening={mask.data(),6};
+    // The low y face at x=1 and the low z face at (x=1, y=0) use mask entry 1.
+    my[4]=mass[2][15]=-1.;
+    require(plane_error()==closed && volume_error()==closed);
+    my[4]=mass[2][15]=1.;
+    require(plane_error()==closed && volume_error()==inward);
 }
 
 int main() {

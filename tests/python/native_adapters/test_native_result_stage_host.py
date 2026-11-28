@@ -2,8 +2,10 @@
 from collections.abc import Mapping
 from dataclasses import replace
 import gc
+import math
 import os
 from pathlib import Path
+import struct
 import warnings
 import weakref
 
@@ -375,6 +377,11 @@ def test_qualification_uses_present_saved_gates_in_contract_order(detail, expect
 
 
 @pytest.mark.parametrize('value', [None, False, True, 0, -2, 0.0, -0.0, 2.5, '', '收敛',
+                                   pytest.param(1e16, id='positive_exponent16'),
+                                   pytest.param(-1e16, id='negative_exponent16'),
+                                   pytest.param(math.nextafter(1e17, 0.), id='upper_exponent16'),
+                                   pytest.param(struct.unpack('>d', bytes.fromhex('fff8000000000123'))[0],
+                                                id='negative_nan_payload'),
                                    pytest.param(2**80, id='outside_int64'),
                                    pytest.param('a\0b', id='embedded_nul')])
 def test_gate_scalar_wire_and_native_report(value, monkeypatch):
@@ -396,7 +403,10 @@ def test_gate_scalar_wire_and_native_report(value, monkeypatch):
     monkeypatch.setattr(stage._Packed, 'sequence', inspect)
     gates = api.evaluate_qualification(result, required_metrics())['convergence']['gates']
     assert_values(gates, {'simple_ok': value})
-    if value == 2**80 or value == 'a\0b':
+    if type(value) is float:
+        assert type(gates['simple_ok']) is float
+        assert struct.pack('>d', gates['simple_ok']) == struct.pack('>d', value)
+    if value == 2**80 or value == 'a\0b' or (type(value) is float and math.isnan(value)):
         expected = (None, None, None, {'simple_ok': value})
     elif type(value) is int:
         expected = (value, None, None, {})

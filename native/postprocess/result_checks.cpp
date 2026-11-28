@@ -78,44 +78,30 @@ tpmshx_result_array_check_values_v1 array_checks(const Array& values) {
     return output;
 }
 
-tpmshx_result_strict_values_v1 strict_certificate(bool active_b,const std::array<double,4>& ratios,
-    double source_a,double source_b) {
-    tpmshx_result_strict_values_v1 output{};
-    for (std::size_t index=0; index<(active_b?4u:2u); ++index)
-        output.strict[index]=std::isfinite(ratios[index]) && 0.<=ratios[index] && ratios[index]<.01;
-    const double first=std::abs(source_a),second=std::abs(source_b);
-    double scale=first;
-    if (second>scale) scale=second;
-    if (1.>scale) scale=1.;
-    output.source_residual=std::abs(source_a+source_b);
-    output.source_normalization=scale;
-    output.epsilon_ltne=output.source_residual/scale;
-    output.source_pass=std::isfinite(output.epsilon_ltne) && output.epsilon_ltne<.01;
-    return output;
-}
-
 tpmshx_result_phase2a_values_v1 phase2a(bool active_b, const std::array<std::optional<double>,4>& ratios,
     double source_a, double source_b, const std::function<bool()>& coupling_zero,
     const std::function<bool()>& ledger_complete) {
-    std::array<double,4> values{};
-    for (std::size_t i=0; i<values.size(); ++i)
-        values[i]=ratios[i].value_or(std::numeric_limits<double>::quiet_NaN());
-    const auto strict=strict_certificate(active_b,values,source_a,source_b);
     tpmshx_result_phase2a_values_v1 out{};
-    out.source_residual=strict.source_residual;
-    out.source_normalization=strict.source_normalization;
-    out.epsilon_ltne=strict.epsilon_ltne;
+    out.source_normalization=std::abs(source_a);
+    const double magnitude_b=std::abs(source_b);
+    if (magnitude_b>out.source_normalization) out.source_normalization=magnitude_b;
+    if (1.>out.source_normalization) out.source_normalization=1.;
+    out.source_residual=std::abs(source_a+source_b);
+    out.epsilon_ltne=out.source_residual/out.source_normalization;
+    const auto strict=[](const std::optional<double>& ratio) {
+        return ratio && std::isfinite(*ratio) && 0.<=*ratio && *ratio<.01;
+    };
     const auto add=[&](const char* label, bool passed) { out.gates[out.gate_count++]={label,passed}; };
-    add("A strict global < 1 %",strict.strict[0]);
-    add("A strict cellmax < 1 %",strict.strict[1]);
+    add("A strict global < 1 %",strict(ratios[0]));
+    add("A strict cellmax < 1 %",strict(ratios[1]));
     if (active_b) {
-        add("B strict global < 1 %",strict.strict[2]);
-        add("B strict cellmax < 1 %",strict.strict[3]);
+        add("B strict global < 1 %",strict(ratios[2]));
+        add("B strict cellmax < 1 %",strict(ratios[3]));
     } else {
         out.coupling_checked=!ratios[2] && !ratios[3] && source_b==0.;
         add("B disabled: no certificate and zero coupling",out.coupling_checked && coupling_zero());
     }
-    add("full-volume LTNE source balance < 1 %",strict.source_pass);
+    add("full-volume LTNE source balance < 1 %",std::isfinite(out.epsilon_ltne) && out.epsilon_ltne<.01);
     if (ledger_complete) add("physical boundary data complete",ledger_complete());
     else if (active_b) add("two-fluid model-h boundary ledger available",false);
     return out;

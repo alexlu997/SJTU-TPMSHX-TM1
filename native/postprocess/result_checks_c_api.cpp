@@ -62,20 +62,12 @@ int TPMSHX_RESULT_CALL tpmshx_result_array_checks_v1(r::RawArray values,
     return c::boundary(diagnostics,error,capacity,[&](Buffers& b){b.array(values);b.output(output,1);},
         [&](Diagnostics&){const auto result=checks::array_checks(r::Array(values));*output=result;});
 }
-int TPMSHX_RESULT_CALL tpmshx_result_strict_certificate_v1(std::uint32_t active_b,const double* ratios,
-    std::size_t count,double source_a,double source_b,tpmshx_result_strict_values_v1* output,
-    Diagnostics* diagnostics,char* error,std::size_t capacity) {
-    return c::boundary(diagnostics,error,capacity,[&](Buffers& b){b.input(ratios,count);b.output(output,1);},
-        [&](Diagnostics&){flag(active_b);exact_count(count,4);
-            const auto result=checks::strict_certificate(active_b!=0,{ratios[0],ratios[1],ratios[2],ratios[3]},source_a,source_b);
-            *output=result;});
-}
 int TPMSHX_RESULT_CALL tpmshx_result_phase2a_v1(uint32_t active_b, const tpmshx_result_recorded_ratio_v1 ratios[4],
     double source_a, double source_b, r::RawArray coupling_b, int32_t ledger_complete,
     tpmshx_result_phase2a_values_v1* output, Diagnostics* diagnostics, char* error, size_t capacity) {
     return c::boundary(diagnostics,error,capacity,[&](Buffers& b) {
         b.input(ratios,4);
-        b.array(coupling_b);
+        if (!active_b) b.array(coupling_b);
         b.output(output);
     },[&](Diagnostics&) {
         flag(active_b);

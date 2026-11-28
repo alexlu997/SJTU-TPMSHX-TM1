@@ -36,7 +36,14 @@ void json_value(std::ostream& out, const Report& value) {
         } else if constexpr (std::is_same_v<T, double>) {
             if (std::isnan(item)) out << "NaN";
             else if (std::isinf(item)) out << (item > 0 ? "Infinity" : "-Infinity");
-            else out << std::setprecision(std::numeric_limits<double>::max_digits10) << std::showpoint << item << std::noshowpoint;
+            else {
+                std::ostringstream number;
+                number.imbue(out.getloc());
+                number << std::setprecision(std::numeric_limits<double>::max_digits10) << std::showpoint << item;
+                const auto text = number.str();
+                out << text;
+                if (text.back() == '.') out << '0';
+            }
         } else out << item;
     }, value.value);
 }

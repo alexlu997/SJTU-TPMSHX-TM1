@@ -171,7 +171,7 @@ extern "C" {
 /* Returns TPMSHX_STAGE_RUN_ABI_VERSION_V5 (5). Check at load time before any
  * typed 2D stage run call. */
 TPMSHX_THERMAL_API uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_abi_version(void);
-/* Mass faces use physical axis order. Openings contain the inlet and outlet masks.
+/* Mass faces follow physical x, y or x, y, z order. Openings contain the inlet and outlet masks.
  * Direction is twice the axis index, plus one for reverse flow. */
 TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_ports_complete_v1(
     const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,

@@ -1,6 +1,7 @@
 """Adapt stored result evidence to the independent native result stage."""
 import ctypes as ct
 from collections.abc import Mapping
+import math
 
 import numpy as np
 
@@ -604,7 +605,7 @@ class _Evidence(_Packed):
             gate = Gate(name=_text(name), value=flag)
             if type(value) is int and -(1 << 63) <= value < (1 << 63):
                 gate.recorded_integer = self.pointer(ct.c_int64(value))
-            elif type(value) is float:
+            elif type(value) is float and not math.isnan(value):
                 gate.recorded_number = self.pointer(D(value))
             elif type(value) is str and '\0' not in value:
                 try:

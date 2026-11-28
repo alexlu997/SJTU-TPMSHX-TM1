@@ -19,8 +19,6 @@ tpmshx_result_source_bounds_values_v1 source_bounds(double lower, double upper);
 tpmshx_result_range_decision_v1 range_values(double lower, double upper, double minimum,
     double maximum, bool hard_bounds);
 tpmshx_result_array_check_values_v1 array_checks(const Array&);
-tpmshx_result_strict_values_v1 strict_certificate(bool active_b, const std::array<double, 4>&,
-    double source_a, double source_b);
 tpmshx_result_phase2a_values_v1 phase2a(bool active_b, const std::array<std::optional<double>,4>& ratios,
     double source_a, double source_b, const std::function<bool()>& coupling_zero,
     const std::function<bool()>& ledger_complete);
