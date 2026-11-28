@@ -42,6 +42,13 @@ TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_balance_mass_v1(
     const tpmshx_result_array_v2* faces, size_t dimension,
     tpmshx_result_mass_values_v1* output, tpmshx_result_diagnostics_v1* diagnostics,
     char* error, size_t error_capacity);
+/* Mass faces use physical axis order. Openings contain the inlet and outlet masks.
+ * Direction is twice the axis index, plus one for reverse flow. */
+TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_ports_complete_v1(
+    const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
+    const tpmshx_result_array_v2 openings[2], uint32_t* complete,
+    tpmshx_result_diagnostics_v1* diagnostics, char* error, size_t capacity);
+
 TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_balance_planes_v1(
     const tpmshx_result_array_v2* planes, size_t plane_count,
     tpmshx_result_plane_values_v1* output, tpmshx_result_diagnostics_v1* diagnostics,

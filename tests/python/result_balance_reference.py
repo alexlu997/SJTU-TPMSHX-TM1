@@ -9,6 +9,35 @@ _PHASES = ('A', 'B', 'solid')
 _FACES = ('x-', 'x+', 'y-', 'y+', 'z-', 'z+')
 
 
+def assert_physical_ports(query, dimension, direction):
+    """Exercise physical masks on unequal axes through either image."""
+    shape = (2, 3, 4)[:dimension]
+    axis, reverse = divmod(direction, 2)
+    mass = [np.full(tuple(n + (d == a) for d, n in enumerate(shape)), -0.) for a in range(dimension)]
+    mask = np.zeros(shape[:axis] + shape[axis + 1:], dtype=bool)
+    sample = tuple(n - 2 for n in mask.shape)
+    mask[sample] = True
+    signed = mass[axis]
+    point = sample[:axis] + (slice(None),) + sample[axis:]
+    signed[point] = -1. if reverse else 1.
+    assert query(mass, direction, mask, mask)
+    closed = np.zeros_like(mask)
+    assert not query(mass, direction, closed, mask)
+    assert not query(mass, direction, mask, closed)
+    signed[point] *= -1.
+    assert not query(mass, direction, mask, mask)
+    signed[point] = np.nan
+    assert query(mass, direction, mask, mask)
+    assert not query(mass, direction, closed, mask)
+    signed[point] = -0.
+    assert query(mass, direction, closed, closed)
+    wrong_shape = np.zeros(mask.shape + (1,))
+    with np.testing.assert_raises_regex(ValueError, 'physical port mask shape disagrees with mass faces'):
+        query(mass, direction, wrong_shape, mask)
+    mass[(axis + 1) % dimension].flat[0] = np.nan
+    assert not query(mass, direction, mask, mask)
+
+
 def _finite(value, name):
     array = np.asarray(value)
     if array.dtype.kind not in 'fiu' or not np.all(np.isfinite(array)):

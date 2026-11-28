@@ -328,11 +328,9 @@ def test_unrelated_model_certificate_does_not_stop_a_conservative_query(value, q
 
 # Each raw gate value reaches the comparison. An ambiguous array after each earlier
 # false gate must not be evaluated.
-@pytest.mark.parametrize('value,earlier_false', [
-    *[(value, 'none') for value in ((True, False), (), np.array([True]), np.array([False]),
-                                    np.array([True, False]), np.array([], dtype=bool))],
-    *[(np.array([True, False]), earlier_false) for earlier_false in ('run', 'field', 'gate')],
-])
+@pytest.mark.parametrize('value', [(True, False), (), np.array([True]), np.array([False]),
+                                   np.array([True, False]), np.array([], dtype=bool)])
+@pytest.mark.parametrize('earlier_false', ['none', 'run', 'field', 'gate'])
 def test_gate_comparison_keeps_raw_values_and_short_circuit_order(value, earlier_false):
     result = qualified_result()
     metadata = mutable_data(result.metadata)
@@ -374,6 +372,41 @@ def test_qualification_uses_present_saved_gates_in_contract_order(detail, expect
     convergence = api.evaluate_qualification(result, required_metrics())['convergence']
     assert sent == [[name for name, _ in expected]]
     assert list(convergence['gates'].items()) == expected
+
+
+@pytest.mark.parametrize('value', [None, False, True, 0, -2, 0.0, -0.0, 2.5, '', '收敛',
+                                   pytest.param(2**80, id='outside_int64'),
+                                   pytest.param('a\0b', id='embedded_nul')])
+def test_gate_scalar_wire_and_native_report(value, monkeypatch):
+    result = qualified_result()
+    metadata = mutable_data(result.metadata)
+    metadata['diagnostics']['convergence_detail'] = {'simple_ok': value}
+    result = replace(result, metadata=metadata)
+    seen = []
+    sequence = stage._Packed.sequence
+
+    def inspect(packed, kind, rows):
+        if kind is stage.Gate:
+            gate, = rows
+            seen.append((gate.recorded_integer[0] if gate.recorded_integer else None,
+                         gate.recorded_number[0] if gate.recorded_number else None, gate.recorded_text,
+                         packed.borrowed_gates.copy()))
+        return sequence(packed, kind, rows)
+
+    monkeypatch.setattr(stage._Packed, 'sequence', inspect)
+    gates = api.evaluate_qualification(result, required_metrics())['convergence']['gates']
+    assert_values(gates, {'simple_ok': value})
+    if value == 2**80 or value == 'a\0b':
+        expected = (None, None, None, {'simple_ok': value})
+    elif type(value) is int:
+        expected = (value, None, None, {})
+    elif type(value) is float:
+        expected = (None, value, None, {})
+    elif type(value) is str:
+        expected = (None, None, value.encode('utf-8'), {})
+    else:
+        expected = (None, None, None, {})
+    assert seen == [expected]
 
 
 @pytest.mark.parametrize('where,value', [
@@ -528,7 +561,8 @@ def test_public_report_owns_native_metric_and_text_buffers(monkeypatch, status):
         metrics[0].value = 42.
         output._obj.owner = None
 
-    functions = {'tpmshx_result_stage_query_v3': query, 'tpmshx_result_stage_release_v1': release}
+    functions = {'tpmshx_result_stage_query_v3': query, 'tpmshx_result_stage_release_v1': release,
+                 'tpmshx_result_saved_gate_name_v1': lambda index: None}
     library = SimpleNamespace(bind=lambda name, *signature: functions[name])
     monkeypatch.setattr(core.result_library, 'get', lambda: library)
     field = replace(result_fixture(2), result_id='saved-2d')

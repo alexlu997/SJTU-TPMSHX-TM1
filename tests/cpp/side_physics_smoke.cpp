@@ -1,5 +1,6 @@
 #include "tpmshx/full_2d.hpp"
 #include "tpmshx/full_3d.hpp"
+#include "tpmshx/port_check.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include "../../native/solver/closure_ranges.hpp"
 
@@ -54,7 +55,42 @@ void energy_model_cases() {
 
 }
 
+void energy_port_errors() {
+    const std::array<double,4> widths{1.,1.,1.,1.};
+    const GridView grid{2,3,4,{widths.data(),2},{widths.data(),3},{widths.data(),4}};
+    std::vector<double> mask(12,1.);
+    mask[7]=0.;
+    Full2DSide plane{};
+    plane.direction=0;
+    plane.inlet_geometry=plane.outlet_geometry={mask.data()+5,3};
+    Full3DSide volume{};
+    volume.direction=0;
+    volume.solver_axes={2,0,1};
+    volume.inlet_opening=volume.outlet_opening={mask.data(),mask.size()};
+    std::vector<double> mx(9,-0.), my(8,0.);
+    std::array<std::vector<double>,3> mass{std::vector<double>(36,-0.),
+        std::vector<double>(32),std::vector<double>(30)};
+    const auto plane_error=[&] {return port_check::energy_error(grid,plane,mx,my);};
+    const auto volume_error=[&] {return port_check::energy_error(grid,volume,mass);};
+    require(!plane_error() && !volume_error());
+    mx.back()=mass[0][30]=-1.;
+    const std::string closed="candidate energy mass crosses a closed port face";
+    const std::string inward="candidate energy has exterior inflow without a defined inlet state";
+    require(plane_error()==closed && volume_error()==inward);
+    mask[7]=1.;
+    require(plane_error()==inward && volume_error()==inward);
+    mx.back()=mass[0][30]=std::numeric_limits<double>::quiet_NaN();
+    require(!plane_error() && !volume_error());
+    mask[7]=0.;
+    require(plane_error()==closed && volume_error()==closed);
+    mx.back()=mass[0][30]=0.;
+    my.front()=mass[1].front()=1.;
+    const std::string non_port="candidate energy mass crosses a non-port boundary";
+    require(plane_error()==non_port && volume_error()==non_port);
+}
+
 int main() {
+    energy_port_errors();
     energy_model_cases();
     try {
         closure_ranges::nu(Fluid::air,static_cast<Topology>(2),0,"nu","inlet","scalar",{});

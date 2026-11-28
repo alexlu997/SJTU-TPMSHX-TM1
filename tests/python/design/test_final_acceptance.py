@@ -54,6 +54,22 @@ def test_final_case_controls_feasibility_and_report(monkeypatch, change, reason)
         assert math.isnan(details[0]['Re热'])
 
 
+def test_nonfinite_final_keeps_ordered_reasons_and_independent_warnings(monkeypatch):
+    condition = DesignCase(1, 'air', 400., 101325., .01, 'air', 300., 101325., .01, 100., .05, .05)
+    good = ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000., run_status={'converged': True})
+    hot_low, cold_high = sizing.nu_re_window('air')
+    final = replace(good, Q_hot=90., Q_cold=math.nan, dP_hot_frac=.5,
+                    Re_hot=math.nextafter(hot_low, -math.inf), Re_cold=math.nextafter(cold_high, math.inf),
+                    run_status={'converged': False})
+    monkeypatch.setattr(sizing, 'solve_Lx', lambda *a, **kw: (.1, good))
+    monkeypatch.setattr(sizing, 'forward', lambda *a, **kw: final)
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+    design = sizing.size_fixed_cell([condition], 'Diamond', 6., .4)
+    assert design.percase[0]['acceptance_reasons'] == ['not-converged@final', 'nonfinite@final']
+    assert set(design.validity.split(';')) == {'热Re↓外推', '冷Re↑外推', '热dP退化'}
+
+
 def test_duty_target_is_checked_against_final_duty(monkeypatch):
     condition = DesignCase(1, 'air', 400., 101325., .01, 'air', 300., 101325., .01,
                            100., .05, .05)

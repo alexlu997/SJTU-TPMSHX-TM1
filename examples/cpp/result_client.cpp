@@ -1,5 +1,6 @@
 #include <tpmshx/result_stage_c_api.h>
 #include <tpmshx/diagnostic_codes.hpp>
+#include <tpmshx/result_balance_c_api.h>
 #include <tpmshx/result_checks_c_api.h>
 #include <cstring>
 
@@ -25,6 +26,13 @@ int main() {
         return 2;
     }
     if (!checks.all_finite || checks.all_zero) return 3;
+    const double zeros[4]{}, opening[1]{1.};
+    const std::size_t x_shape[]{2,1}, y_shape[]{1,2}, mask_shape[]{1};
+    const tpmshx_result_array_v2 mass[]{{zeros,2,x_shape},{zeros,2,y_shape}};
+    const tpmshx_result_array_v2 masks[]{{opening,1,mask_shape},{opening,1,mask_shape}};
+    uint32_t complete{};
+    if (tpmshx_result_ports_complete_v1(mass,2,0,masks,&complete,&diagnostics,error,sizeof(error)) || !complete) return 6;
+    if (std::strcmp(tpmshx_result_saved_gate_name_v1(0),"simple_ok") || tpmshx_result_saved_gate_name_v1(6)) return 7;
     tpmshx_result_evidence_v1 historical{};
     historical.abi_version = TPMSHX_RESULT_STAGE_ABI_VERSION;
     historical.struct_size = sizeof(historical);

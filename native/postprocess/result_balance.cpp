@@ -1,4 +1,6 @@
 #include "tpmshx/result_balance.hpp"
+#include "tpmshx/port_check.hpp"
+#include "result_c_boundary.hpp"
 #include "tpmshx/result_metrics.hpp"
 
 #include <algorithm>
@@ -63,6 +65,31 @@ Number weighted_mean(const Array& values, const Array& weights, Diagnostics& dia
     return a::divide(a::sum(product.array(),diagnostics),denominator,diagnostics);
 }
 }  // namespace
+
+bool ports_complete(const RawArray* mass, std::size_t dimension, std::uint32_t direction,
+                    const RawArray* openings) {
+    if (direction >= 2*dimension) throw std::invalid_argument("invalid physical port direction");
+    for (std::size_t axis=0; axis<dimension; ++axis) {
+        const Array faces(mass[axis]);
+        if (faces.rank()!=dimension || !faces.raw().shape[axis])
+            throw std::invalid_argument("mass faces disagree with physical dimension");
+        const bool on_port_axis=axis==direction/2;
+        for (bool high : {false,true}) {
+            const auto boundary=plane(faces,axis,high);
+            const bool inlet=high==static_cast<bool>(direction%2);
+            const auto& opening=openings[inlet?0:1];
+            if (on_port_axis && Array(opening).shape()!=boundary.shape)
+                throw std::invalid_argument("physical port mask shape disagrees with mass faces");
+            for (std::size_t i=0; i<boundary.size(); ++i) {
+                const double flux=boundary.values[i];
+                const auto face=port_check::inspect(high?flux:-flux, on_port_axis, inlet,
+                                                    [&] { return opening.data[i]; });
+                if (face.non_port || face.closed || face.into_outlet) return false;
+            }
+        }
+    }
+    return true;
+}
 
 NormValues norms(const RawArray& residual, Diagnostics& diagnostics) {
     const Array values(residual);
@@ -240,3 +267,17 @@ double zone_cv(double deviation, double mean) {
 }
 
 }  // namespace tpmshx::result::balance
+
+int tpmshx::port_check::query(const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
+                              const tpmshx_result_array_v2* openings, uint32_t* complete,
+                              tpmshx_result_diagnostics_v1* diagnostics, char* error, size_t capacity) {
+    return result::c_api::boundary(diagnostics,error,capacity,[&](result::c_api::Buffers& buffers) {
+        buffers.arrays(mass,dimension==2 || dimension==3 ? dimension : 0);
+        buffers.arrays(openings,2);
+        buffers.output(complete);
+    },[&](result::Diagnostics&) {
+        if (dimension!=2 && dimension!=3)
+            throw std::invalid_argument("port completeness requires two or three physical axes");
+        *complete=result::balance::ports_complete(mass,dimension,direction,openings);
+    });
+}

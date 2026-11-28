@@ -1,4 +1,5 @@
 #include "tpmshx/full_2d.hpp"
+#include "tpmshx/port_check.hpp"
 #include "tpmshx/conservative_energy.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include "tpmshx/refinement_2d.hpp"
@@ -188,25 +189,25 @@ void validate(const Full2DProblem& p,const Full2DControl& c) {
     }
 }
 
-const char* energy_port_error(const GridView& g,const Full2DSide& side,
+}  // namespace
+
+const char* port_check::energy_error(const GridView& g,const Full2DSide& side,
                         const Vector& mass_x,const Vector& mass_y) {
     for(int axis=0;axis<2;++axis) for(bool high:{false,true}) {
         const auto count=axis==0?g.ny:g.nx;
         for(std::size_t q=0;q<count;++q) {
             const double mass=axis==0?mass_x[(high?g.nx*g.ny:0)+q]
                 :mass_y[q*(g.ny+1)+(high?g.ny:0)];
-            if(mass==0.) continue;
-            if(axis!=side.direction/2)
-                return "candidate energy mass crosses a non-port boundary";
             const bool inlet=high==static_cast<bool>(side.direction%2);
-            if((inlet?side.inlet_geometry:side.outlet_geometry)[q]==0.)
-                return "candidate energy mass crosses a closed port face";
-            if (!inlet && (high?mass:-mass)<0.)
-                return "candidate energy has exterior inflow without a defined inlet state";
+            const auto face=port_check::inspect(high?mass:-mass, axis==side.direction/2, inlet,
+                [&] { return (inlet?side.inlet_geometry:side.outlet_geometry)[q]; });
+            if (const auto* error=face.energy_error(2)) return error;
         }
     }
     return nullptr;
 }
+
+namespace {
 
 void build_physical_evidence(const Full2DProblem& p,std::size_t side,Full2DFlow& f) {
     const auto& g=p.grid; const auto& s=p.sides[side]; const auto direction=s.direction;
@@ -606,7 +607,7 @@ struct ThermalRun {
             for(std::size_t side=0;side<2;++side) {
                 epsilon[side].resize(n);const double split=side==0?p.split_a:1.-p.split_a;
                 for(std::size_t k=0;k<n;++k)epsilon[side][k]=p.total_porosity[k]*split;
-                if(const auto* error=energy_port_error(g,p.sides[side],t.mass_x[side],t.mass_y[side]))
+                if(const auto* error=port_check::energy_error(g,p.sides[side],t.mass_x[side],t.mass_y[side]))
                     throw std::invalid_argument(error);
             }
             const auto fluid=[&](std::size_t side) {
@@ -676,7 +677,7 @@ struct ThermalRun {
             const auto& solved=std::get<EnthalpyResult>(t.result);const auto& g=p.grid;
             if(solved.stop!=EnthalpyStop::cancelled && solved.final_audit && solved.final_audit->fluid_equations_computed) {
                 for(std::size_t side=0;side<2;++side)
-                    audit.boundary_complete=audit.boundary_complete && !energy_port_error(g,p.sides[side],t.mass_x[side],t.mass_y[side]);
+                    audit.boundary_complete=audit.boundary_complete && !port_check::energy_error(g,p.sides[side],t.mass_x[side],t.mass_y[side]);
                 t.physical_audit=std::move(audit);
             }
             if(solved.stop!=EnthalpyStop::cancelled) {

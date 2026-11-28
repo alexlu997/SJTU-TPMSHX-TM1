@@ -34,16 +34,10 @@ def _raw_field_names(fields):
     return tuple(name for name in fields if not name.endswith('_display'))
 
 
-def _saved_gates(detail):
-    for name in ('simple_ok', 'ltne_ok', 'outer_converged', 'fields_finite', 'envelope_ok', 'richardson_ok'):
-        if name in detail:
-            yield name, detail[name]
-
-
 def _validated_query(result, query, metric_spec=None):
     try:
         report, rows = result_evaluation.query_result(
-            result, query, _declaration_dimension, _raw_field_names, _saved_gates, metric_spec=metric_spec)
+            result, query, _declaration_dimension, _raw_field_names, metric_spec=metric_spec)
         if query == result_evaluation.PHYSICAL_BALANCE:
             return _restore_balance_fields(report, result)
         qualification = _restore_qualification_fields(report['qualification'], result)
@@ -62,7 +56,7 @@ def evaluate(result, metric_spec=None):
 
 def evaluate_applicability(result):
     report, _ = result_evaluation.query_result(
-        result, result_evaluation.APPLICABILITY, _declaration_dimension, _raw_field_names, _saved_gates)
+        result, result_evaluation.APPLICABILITY, _declaration_dimension, _raw_field_names)
     return _restore_applicability_fields(report, result.metadata.get('applicability_evidence'))
 
 
@@ -72,7 +66,7 @@ def evaluate_physical_balance(result):
 
 def evaluate_qualification(result, metrics):
     report, _ = result_evaluation.query_result(
-        result, result_evaluation.QUALIFICATION, _declaration_dimension, _raw_field_names, _saved_gates, metrics=metrics)
+        result, result_evaluation.QUALIFICATION, _declaration_dimension, _raw_field_names, metrics=metrics)
     return _restore_qualification_fields(report, result)
 
 
@@ -109,8 +103,6 @@ def _restore_missing(rows, evidence):
 
 def _restore_qualification_fields(report, result):
     convergence = report['convergence']
-    detail = result.metadata.get('diagnostics', {}).get('convergence_detail', {})
-    convergence['gates'] = {name: detail[name] for name in convergence['gates']}
     convergence['thermal_state'] = result.boundary_fluxes.get('state')
     convergence['pressure_states'] = {side: result.field_metadata.get('P_report_' + side, {}).get('state')
         for side, value in result.pressure_evidence.items() if value is not None}

@@ -28,40 +28,24 @@ def compute_phase2a(res):
     """
     balance = res['model_h_balance']
     active_b = res['_audit_fB'] is not None
-    phases, gates, strict_indices = {}, [], []
-    ratios = [float('nan')] * 4
+    phases, ratios = {}, []
     for side in ('A', 'B'):
+        keys = (f'eps_{side}_strict', f'eps_{side}_strict_cellmax')
         if side == 'B' and not active_b:
             phases[side] = None
-            gates.append(('B disabled: no certificate and zero coupling',
-                          res['eps_B_strict'] is None
-                          and res['eps_B_strict_cellmax'] is None
-                          and res['Q_sB'] == 0.0
-                          and np.bool_(checks.all_zero(np.asarray(res['h_vB_field'])))))
+            first = res[keys[0]]
+            second = res[keys[1]] if first is None else None
+            ratios.extend(None if value is None else float('nan') for value in (first, second))
             continue
-        phase = {}
-        for metric, key in (('global', f'eps_{side}_strict'),
-                            ('cellmax', f'eps_{side}_strict_cellmax')):
-            value = res.get(key)
-            phase[metric] = value = float(value) if value is not None else float('nan')
-            index = (0 if side == 'A' else 2) + (metric == 'cellmax')
-            ratios[index] = value
-            strict_indices.append((len(gates), index))
-            gates.append((f'{side} strict {metric} < 1 %', None))
-        phase['boundary'] = balance['sides'][side] if balance is not None else None
-        phases[side] = phase
-    qa, qb = float(res['Q_sA']), float(res['Q_sB'])
-    certificate = checks.strict_certificate(active_b, ratios, qa, qb)
-    for gate, index in strict_indices:
-        gates[gate] = (gates[gate][0], certificate['strict'][index])
-    gates.append(('full-volume LTNE source balance < 1 %',
-                  certificate['source_pass']))
-    if balance is not None:
-        gates.append(('physical boundary data complete',
-                      balance['physical_boundary_complete'] is True))
-    elif active_b:
-        gates.append(('two-fluid model-h boundary ledger available', False))
-    return dict(sides=phases, eps_LTNE=certificate['epsilon_ltne'],
-                source_residual_W=certificate['source_residual'],
-                source_normalization_W=certificate['source_normalization'], gates=gates,
-                boundary=balance)
+        values = [float(value) if (value := res.get(key)) is not None else None for key in keys]
+        ratios.extend(values)
+        phases[side] = {metric: value if value is not None else float('nan')
+                        for metric, value in zip(('global', 'cellmax'), values)}
+        phases[side]['boundary'] = balance['sides'][side] if balance is not None else None
+    ledger_complete = -1 if balance is None else int(balance['physical_boundary_complete'] is True)
+    certificate = checks.phase2a(active_b, ratios, float(res['Q_sA']), float(res['Q_sB']),
+                                 lambda: res['h_vB_field'], ledger_complete)
+    return dict(sides=phases, eps_LTNE=certificate['eps_LTNE'],
+                source_residual_W=certificate['source_residual_W'],
+                source_normalization_W=certificate['source_normalization_W'],
+                gates=certificate['gates'], boundary=balance)

@@ -37,9 +37,29 @@ class _ArrayChecks(ct.Structure):
     _fields_ = [('all_finite', _UInt), ('all_zero', _UInt)]
 
 
-class _StrictValues(ct.Structure):
-    _fields_ = [('strict', _UInt * 4), ('source_pass', _UInt),
-                ('source_residual', _Double), ('source_normalization', _Double), ('epsilon_ltne', _Double)]
+class _RecordedRatio(ct.Structure):
+    _fields_ = [('present', _UInt), ('value', _Double)]
+
+
+class _Gate(ct.Structure):
+    _fields_ = [('label', ct.c_char_p), ('passed', _UInt)]
+
+
+class _Phase2a(ct.Structure):
+    _fields_ = [('gates', _Gate * 6), ('gate_count', _Size), ('source_residual', _Double),
+                ('source_normalization', _Double), ('epsilon_ltne', _Double), ('coupling_checked', _UInt)]
+
+
+class _Condition(ct.Structure):
+    _fields_ = [(name, _Double) for name in ('T_out_hot_K', 'T_out_cold_K', 'Q_hot_W', 'Q_cold_W',
+                'dP_hot_frac', 'dP_cold_frac', 'Re_hot', 'Re_cold')] + [
+        ('converged', _UInt), ('target_kind', _UInt), ('target', _Double), ('pressure_limit_frac', _Double * 2),
+        ('re_bounds', (_Double * 2) * 2), ('degeneration_frac', _Double)]
+
+
+class _ConditionResult(ct.Structure):
+    _fields_ = [('reasons', ct.c_char_p * 3), ('reason_count', _Size), ('re_low', _UInt * 2),
+                ('re_high', _UInt * 2), ('pressure_degraded', _UInt * 2)]
 
 
 def _call(name, signature, *arguments):
@@ -54,6 +74,29 @@ def _output(name, signature, arguments, kind):
 
 def _pointer(array):
     return array.ctypes.data_as(_DoubleP) if array.size else None
+
+
+def saved_gate_names(library):
+    """Read the ordered names once for this result image."""
+    if not hasattr(library, 'saved_gate_names'):
+        read = library.bind('tpmshx_result_saved_gate_name_v1', [_Size], ct.c_char_p)
+        names = []
+        while (name := read(len(names))) is not None:
+            names.append(name.decode('utf-8'))
+        library.saved_gate_names = tuple(names)
+    return library.saved_gate_names
+
+
+def ports_complete(mass, direction, inlet, outlet, *, solver_library=None):
+    """Read port completeness from the selected image."""
+    faces = [native.array(value) for value in mass]
+    masks = [native.array(np.asarray(value, dtype=np.float64)) for value in (inlet, outlet)]
+    complete = _UInt()
+    symbol = 'tpmshx_result_ports_complete_v1' if solver_library is None else 'tpmshx_stage_ports_complete_v1'
+    native.call(symbol, [ct.POINTER(_Array), _Size, _UInt, ct.POINTER(_Array), ct.POINTER(_UInt)],
+                (_Array * len(faces))(*(face.raw for face in faces)), len(faces), direction,
+                (_Array * 2)(*(mask.raw for mask in masks)), ct.byref(complete), library=solver_library)
+    return bool(complete.value)
 
 
 def collect_range(values, lower, upper):
@@ -111,13 +154,41 @@ def all_zero(values):
     return bool(result.all_zero)
 
 
-def strict_certificate(active_b, ratios, source_a, source_b):
-    values = (_Double * 4)(*ratios)
-    result = _output('strict_certificate', [_UInt, _DoubleP, _Size, _Double, _Double],
-                     (int(active_b), values, 4, source_a, source_b), _StrictValues)
-    return dict(strict=tuple(bool(value) for value in result.strict), source_pass=bool(result.source_pass),
-                source_residual=result.source_residual, source_normalization=result.source_normalization,
-                epsilon_ltne=result.epsilon_ltne)
+def phase2a(active_b, ratios, source_a, source_b, coupling_b, ledger_complete):
+    values = (_RecordedRatio * 4)(*(_RecordedRatio(value is not None, value if value is not None else math.nan)
+                                     for value in ratios))
+    coupling_error = None
+    try:
+        coupling = native.array(coupling_b() if not active_b else ())
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        coupling_error = error
+        coupling = native.array(())
+    result = _output('phase2a', [_UInt, ct.POINTER(_RecordedRatio), _Double, _Double, _Array, ct.c_int32],
+                     (active_b, values, source_a, source_b, coupling.raw, ledger_complete), _Phase2a)
+    gates = [(gate.label.decode('utf-8'), bool(gate.passed)) for gate in result.gates[:result.gate_count]]
+    if result.coupling_checked:
+        if coupling_error is not None:
+            raise coupling_error
+        label, passed = gates[2]
+        gates[2] = label, np.bool_(passed)
+    return dict(gates=gates,
+                eps_LTNE=result.epsilon_ltne, source_residual_W=result.source_residual,
+                source_normalization_W=result.source_normalization)
+
+
+def final_condition(values, *, converged, temperature_target, duty_target, pressure_limits, re_bounds, degeneration):
+    """Return ordered rejection codes and independent warning flags for one final forward run."""
+    if temperature_target is None:
+        kind, target = 2, duty_target
+    else:
+        kind, target = 1, temperature_target() if all_finite(values) else math.nan
+    pair = _Double * 2
+    row = _Condition(*values, bool(converged), kind, target if target is not None else math.nan,
+                     pair(*pressure_limits), (pair * 2)(*(pair(*limits) for limits in re_bounds)), degeneration)
+    result = _output('final_condition', [ct.POINTER(_Condition)], (ct.byref(row),), _ConditionResult)
+    codes = [code.decode('utf-8') for code in result.reasons[:result.reason_count]]
+    flags = (result.re_low[0], result.re_high[0], result.re_low[1], result.re_high[1], *result.pressure_degraded)
+    return codes, tuple(map(bool, flags))
 
 
 def energy_ratio(ratio, tolerance):

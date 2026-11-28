@@ -14,6 +14,7 @@ using PlaneValues = tpmshx_result_plane_values_v1;
 using EnergyPhase = tpmshx_result_energy_phase_v1;
 using EnergyValues = tpmshx_result_energy_values_v1;
 
+bool ports_complete(const RawArray* mass, std::size_t dimension, std::uint32_t direction, const RawArray* openings);
 NormValues norms(const RawArray& residual, Diagnostics&);
 MassValues mass(const RawArray* faces, std::size_t dimension, Diagnostics&);
 PlaneValues plane_sums(const RawArray* planes, std::size_t plane_count, Diagnostics&);

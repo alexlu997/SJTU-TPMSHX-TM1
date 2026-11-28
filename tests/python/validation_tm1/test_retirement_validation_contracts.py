@@ -60,6 +60,23 @@ def test_current_conservation_gate_rejects_missing_nonfinite_and_failed_certific
     assert not all(ok for _, ok in certificate['gates'])
 
 
+def test_phase2a_source_floor_strict_threshold_and_disabled_fields():
+    result = _certificate_result(False)
+    result['model_h_balance'] = None
+    for qa, passed in ((np.nextafter(.01, 0.), True), (.01, False), (np.nextafter(.01, 1.), False)):
+        result['Q_sA'] = qa
+        certificate = audit.compute_phase2a(_certificate_fields(result))
+        assert certificate['source_normalization_W'] == 1.
+        assert certificate['gates'][-1] == ('full-volume LTNE source balance < 1 %', passed)
+    for key in ('eps_B_strict', 'eps_B_strict_cellmax', 'Q_sB'):
+        # The zero scan rejects Boolean buffers when the native gate needs it.
+        bad = dict(result, h_vB_field=np.zeros(2, dtype=bool), **{key: .001})
+        disabled = audit.compute_phase2a(_certificate_fields(bad))['gates'][2]
+        assert disabled == ('B disabled: no certificate and zero coupling', False)
+    with pytest.raises(TypeError, match='real numeric data'):
+        audit.compute_phase2a(_certificate_fields(dict(result, h_vB_field=np.zeros(2, dtype=bool))))
+
+
 @pytest.mark.parametrize('active_b', [False, True])
 def test_current_conservation_report_uses_full_cv_certificate(active_b):
     result = _certificate_result(active_b)
