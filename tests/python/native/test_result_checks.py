@@ -175,7 +175,6 @@ def test_finite_and_zero_scans_keep_float64_and_stride(values):
     expected = bool(np.all(np.isfinite(values))), bool(np.all(values == 0))
     assert checks.array_checks(values) == expected
     assert checks.all_finite(values) is expected[0]
-    assert checks.all_zero(values) is expected[1]
 
 
 @pytest.mark.parametrize('bad', [np.array([True, False]), np.array([1. + 2.j]), np.array(['a']), np.array([1.], dtype=object)])
@@ -184,8 +183,6 @@ def test_array_checks_reject_non_real_types(bad):
         checks.array_checks(bad)
     with pytest.raises(TypeError):
         checks.all_finite(bad)
-    with pytest.raises(TypeError):
-        checks.all_zero(bad)
 
 
 @pytest.mark.parametrize('ratio,tolerance', [
@@ -350,5 +347,4 @@ def test_disabled_and_empty_paths_do_not_need_result_image(monkeypatch):
     assert not records
     assert range_policy.assess_range({'captured': False})['status'] == 'unavailable'
     assert checks.all_finite(np.array([])) is True
-    assert checks.all_zero(np.array([])) is True
     assert envelope.mach_field_max([], object()) == 0.

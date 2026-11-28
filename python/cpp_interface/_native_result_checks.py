@@ -146,14 +146,6 @@ def all_finite(values):
     return bool(result.all_finite)
 
 
-def all_zero(values):
-    packed = native.array(values)
-    if not packed.owner.size:
-        return True
-    result = _output('array_checks', [_Array], (packed.raw,), _ArrayChecks)
-    return bool(result.all_zero)
-
-
 def phase2a(active_b, ratios, source_a, source_b, coupling_b, ledger_complete):
     values = (_RecordedRatio * 4)(*(_RecordedRatio(value is not None, value if value is not None else math.nan)
                                      for value in ratios))
