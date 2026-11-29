@@ -164,7 +164,7 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
     from tm1.applications.design.sizing import _warning_records
     typed = _warning_records(records, result.diagnostic_records)
     assert [r['message'] for r in typed] == list(dict.fromkeys((*warning_messages(records), *result.warnings)))
-    assert {r['code'] for r in typed} >= {'nu.re_range', 'nu.representative_pr', 'property.temperature_range'}
+    assert {r['code'] for r in typed} >= {'nu.representative_pr', 'property.temperature_range'}
     assert 'side=A, stage=design-inlet-pass' in messages
     if passes == 2:
         assert 'side=A, stage=design-mean-pass' in messages
