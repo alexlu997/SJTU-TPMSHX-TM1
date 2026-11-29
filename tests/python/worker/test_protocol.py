@@ -75,7 +75,7 @@ def test_schema_files_and_config_mapping():
                                        'design.sensitivity_sweep', 'job.submit', 'job.status', 'job.events',
                                        'job.pause', 'job.cancel'}
     assert {p.stem for p in (schema_dir / 'private').glob('*.json')} == {'sys.shutdown', *TO_CHILD, *FROM_CHILD}
-    assert catalog.routes == ['run.full', 'run.resume']
+    assert catalog.routes == ['quick_design.search', 'run.full', 'run.resume']
     for method in [*catalog.operations, *catalog.routes]:
         assert callable(catalog.handler(method))
     def check_units(node):
@@ -101,7 +101,23 @@ def test_schema_files_and_config_mapping():
             catalog.validate(route, part, example)
             with pytest.raises(ProtocolError):
                 catalog.validate(route, part, dict(example, unexpected=True))
+    search = dict(cases_file='cases.csv', mode='auto', arrangement='cross', cell=None,
+                  nodes=dict(topologies=['Diamond'], L_cell_mm=[], t_wall_mm=[.4]), refine=False,
+                  rho_s_kg_m3=7900., k_s_W_mK=16., prop_model='mean', height_m=None, jobs=None, output_dir='new')
+    for part, example in [('args', search), ('outputs', {'record': 'quick_design.json'})]:
+        catalog.validate('quick_design.search', part, example)
+        with pytest.raises(ProtocolError):
+            catalog.validate('quick_design.search', part, dict(example, unexpected=True))
+    workbook = {key: value for key, value in search.items() if key != 'output_dir'}
+    catalog.validate('quick_design.search', 'args', dict(workbook, workbook_file='a.xlsx'))
+    # An integer field takes a Python int only: 2.0 would reach joblib and RunControl as a float.
+    for wrong in (dict(search, output_dir=None), dict(search, workbook_file='a.xlsx'), dict(search, jobs=0),
+                  dict(search, jobs=2.0), dict(search, jobs=True), dict(search, refine=1), workbook):
+        with pytest.raises(ProtocolError):
+            catalog.validate('quick_design.search', 'args', wrong)
     job = {'job_id': 'one'}
+    with pytest.raises(ProtocolError):
+        catalog.validate('job.submit', 'params', dict(route='run.full', idempotency_key='key', args={}, cpu_limit=2.0))
     for method, params in (
             ('job.submit', dict(route='run.full', idempotency_key='key', args={}, cpu_limit=None)),
             ('job.events', dict(job, after_seq=0, until_seq=2, limit=100)),

@@ -31,13 +31,15 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 回复带有相同的 ID，以及 `result` 或 `error`。握手返回协议、软件包版本、已注册处理函数的
 公开操作和路由，以及 `native_libraries` 的四条记录。每条记录给出库名、ABI 版本和匹配发布记录的
 `source_commit`。值为 null 表示所选库缺少匹配的发布记录。握手字段不含库路径或存储路径。
-本版提供十二个公开操作和两条计算路由。
+本版提供十二个公开操作和三条路由：`run.full`、`run.resume` 和 `quick_design.search`。
 
 ## 操作
 
 [模式文件](../python/applications/protocol/schemas/v1)给出字段定义。每个操作文件均含
 `$defs/params` 和 `$defs/result`。工作进程按 JSON Schema Draft 2020-12 使用本地引用验证输入，
 契约测试同时验证回复。每个浮点数定义用 `x-unit` 标出单位。计数使用整数。
+整数字段只接受不带小数点和指数的 JSON 整数，例如 `2`。工作进程以 `protocol.invalid_arguments` 拒绝 `2.0`、`2e0` 和 `true`。
+标准 Draft 2020-12 将 `2.0`、`2e0` 等整值数字视为整数，不将布尔值视为整数。
 归一化配置沿用 `ComputeConfig.to_dict()` 的字段名。
 
 | 操作 | 输入 | 输出 |
@@ -79,7 +81,7 @@ GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 
 
 ## 作业
 
-工作进程在主循环处理作业控制。查询线程执行原生计算时，主循环仍可处理取消请求。每个作业使用新的子进程和输出目录。CLI 在自己的进程内调用同一组计算处理函数。
+工作进程在主循环处理作业控制。查询线程执行原生计算时，主循环仍可处理取消请求。每个作业使用新的子进程和输出目录。CLI 在自己的进程内调用同一组路由处理函数。
 
 | 操作 | 输入 | 返回 |
 | --- | --- | --- |
@@ -92,7 +94,7 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 
 快照包含状态、创建及起止时间、子进程 PID、退出码、支持的控制动作、已发请求、最近序号、输出、摘要、错误、回收结论和最近采样。输出按角色列出文件路径。工作进程先向 `events.jsonl` 追加状态（`state`）、控制（`control`）、阶段（`stage`）和警告（`warning`）事件，再发送这些事件。重启时会截去末尾的不完整行。进度和迭代采样仅保存在内存，`after_seq` 指向此前最近的生命周期事件。生命周期序号从 1 连续递增。提交快照反映截至 `last_seq` 的全部事件，之后通过 `job.event` 推送。重连后 GUI 读取状态，以当时的序号为固定上界分页补读，并按序处理缓冲事件。
 
-工作进程通过专用管道启动 `main.py worker --job-child JOB_DIR`。子进程持有 `child.lock`，启动控制读取线程，再发送 `child.ready`。工作进程先记录运行状态，再发送 `child.start`，其中包含控制标志、解析后的原生库与物性表目录。表目录为 null 时沿用原生驱动的默认设置。子进程从 `job.json` 取得 CPU 上限，null 表示自动分配。Windows 使用 `CREATE_NEW_PROCESS_GROUP` 和未命名的 Job Object，POSIX 使用新会话。子进程退出后，原工作进程终止组内剩余进程。工作进程异常退出时，子进程可以在下一处安全边界保存。每个子进程写入自己的 `child.log`；GUI 最多读取最后 500,000 字节，跳过开头不完整的 UTF-8 延续字节，以替换字符显示无效文本。
+工作进程通过专用管道启动 `main.py worker --job-child JOB_DIR`。子进程持有 `child.lock`，启动控制读取线程，再发送 `child.ready`。工作进程先记录运行状态，再发送 `child.start`，其中包含控制标志、解析后的原生库与物性表目录。表目录为 null 时沿用原生驱动的默认设置。子进程从 `job.json` 取得 CPU 上限，null 表示自动分配。Windows 使用 `CREATE_NEW_PROCESS_GROUP` 和未命名的 Job Object。工作进程先创建 Job Object，只向子进程传递标准句柄和 Job Object 句柄，该句柄同时写入 `TM1_JOB_OBJECT`。venv 的 `python.exe` 可能是启动器，由它启动实际解释器。实际解释器的第一步是将自身加入该 Job Object 并关闭继承的句柄，因此它启动的所有进程都属于该 Job Object；加入失败时子进程在 `child.ready` 之前结束。启动后工作进程将启动器加入 Job Object 并记录 `spawned` 事件；加入失败时工作进程终止子进程，作业以 `worker.child_start_failed` 失败。子进程不会以挂起状态等待工作进程。POSIX 使用新会话。后代进程可能保持输出管道打开，因此工作进程根据进程本身判断子进程退出。子进程退出后，原工作进程终止组内剩余进程，使管道的所有副本关闭；随后读完管道，在子进程最后一个事件之后记录终态。退出同时取消启动期限；工作进程在退出之后读到的 `child.ready` 不启动任何作业。工作进程异常退出时，子进程可以在下一处安全边界保存。每个子进程写入自己的 `child.log`；GUI 最多读取最后 500,000 字节，跳过开头不完整的 UTF-8 延续字节，以替换字符显示无效文本。
 
 子进程提交输出后发布 `terminal.json`。原工作进程等待子进程退出，替代工作进程先记录失联状态，再等待可取得子进程锁。两者读取同一终态记录，并检查所列输出是否存在。已启动计算却缺少该记录时返回 `worker.child_crashed`，未启动时返回 `worker.child_not_started`，输出缺失时返回 `worker.output_missing`。30 秒内未就绪的子进程产生一次 `worker.child_start_timeout` 失败终态。原工作进程先记录 `start_revoked`，忽略迟到的就绪通知，再停止自己创建的子进程。确认进程退出后，它原子发布 `reclaim.json`，记录 `confirmed` 和退出码。替代工作进程发现已撤销启动且尚无回收文件时，发布 `not_confirmed`、原 PID 和原因，并写日志供手工处理。`reclaim` 为 null 表示尚无回收结论。替代工作进程不会向历史 PID 发送信号。
 
@@ -103,12 +105,16 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 | 设置检查点间隔的 `run.full` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
 | 无检查点间隔的 `run.full` | 支持 | 不支持 | 取消 | 无 |
 | `run.resume` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
-| 后续 `quick_design.search` | 支持 | 不支持 | 取消并保留已完成的行 | 无 |
+| `quick_design.search` | 支持 | 不支持 | 取消并保留已完成的行 | 无 |
 | 后续 `optimization.study`、`optimization.resume`、`optimization.repeat` | 支持 | 支持 | 暂停 | 新建 `optimization.resume` |
 | 后续 `optimization.export_ntop` | 不支持 | 不支持 | 执行完毕 | 无 |
 
 仅可提交握手列出的路由。已提交或运行中的作业对支持的请求记录一次，子进程在安全边界处理，取消优先于暂停。已失联或终止的作业收到支持的取消请求时返回当前快照，收到暂停请求时返回 `job.state_conflict`。不支持的动作在任何状态都返回 `job.action_unsupported`。GUI 管道结束时工作进程关闭各子进程的控制管道，并等待它们完成父进程失联后的停止操作。
 
 `run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁时只能包含 `.tm1-writer.lock`。读取方忽略此文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
+
+`quick_design.search` 接收 `cases_file`、`mode`、`arrangement`、`cell`、`nodes`、`refine`、`rho_s_kg_m3`、`k_s_W_mK`、`prop_model`、`height_m` 和 `jobs`，并且必须给出两种输出中的一种：工作进程作业给出 `output_dir`，CLI `design` 给出 `workbook_file`。工作进程提交缺少 `output_dir` 时返回 `protocol.invalid_arguments`，工作进程不登记作业。`jobs` 为非零的 joblib 请求：`-1` 表示全部 CPU，`-2` 表示保留一个 CPU；null 表示请求全部 CPU 预算。预算 B 为作业 CPU 上限对应的原生线程上限。候选数不少于 2 时，搜索使用 W = min(请求, B, 候选数) 个 loky 进程，每个进程内各候选的 `RunControl` 得到预算 B // W。W = 1、`jobs = 1`、固定胞元模式以及只有一个或没有候选时，在路由所在进程内串行计算，预算为 B。快速设计的原生调用不接收线程数，因此该预算不设定原生线程数。处理函数新建 `output_dir`；目录已存在时返回 `job.output_exists`，不写入任何文件。工作进程形式只在该目录写入 `quick_design.json`，输出角色为 `record`；CLI 形式只写工作簿，输出角色为 `workbook`。摘要为空。
+
+`quick_design.json` 的格式为 `quick_design_record_v1`，路由模式的 `$defs/record` 描述其结构。文件包含算例文件路径、解析后的算例、搜索选项、终止原因（`completed`、`cancelled` 或 `failed`）、`partial`、`elapsed_s`、本次研究的源码快照、`physical_validation = not_established` 和 `screening = true`。每行对应一个已评估候选，按搜索顺序排列，也包括不可行和失败的候选。行内保留定尺结果的全部字段（名称带单位后缀）、失败代码及其有序记录，以及各算例的终验行及其验收记录和警告记录。浮点字段为 JSON 数字或文本 `NaN`、`Infinity`、`-Infinity`。读取算例之前失败或取消时不写记录，作业错误保留原异常类型和文本。读取算例之后失败或取消时写入部分记录，包含已完成的行（可以为零行）；研究取得源码快照之前，出处的状态为 `not_recorded`。`read_record` 以 `quick_design` 类型读取该文件，并为每行加入结论字段。GUI 由各行重建候选，并据此导出工作簿。
 
 GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 `resume-inputs/<UUID>/`。确认框使用 HDF5 副本内的构建标识和阶段。保存次数等可能在下一次保存时变化的字段标为 `not_recorded`。子进程从同一份副本继续计算，运行出处记录用户选择的原始路径。GUI 从发布的路径读取场头和指标，并按需加载场数据。

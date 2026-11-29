@@ -136,6 +136,15 @@ It also adds `warning_records`: all typed warning records of the final forward r
 One warning text can have more than one record, for example one record for each side and pass.
 Each record has `details.condition_id` when it applies to one condition.
 The records are plain dictionaries and tuples. They cross the loky process boundary and encode as strict JSON.
+The worker route `quick_design.search` saves these records unchanged in the candidate record `quick_design.json`
+(format `quick_design_record_v1`, see the [protocol guide](../../protocol.md#routes-and-stop-requests)).
+Its reader gives the same codes, records, float values and warning order.
+
+A parallel search shares the CPU budget B of the run (`RunControl.native_cpu_threads`). It uses
+W = min(requested processes, B, candidates) loky processes. The `RunControl` of each candidate in a process gets
+the budget B // W, so the budgets of all processes together are at most B. A serial search gives each candidate
+the budget B. The Quick Design native call does not take a thread count. Thus the budget limits the number of
+processes and does not set the number of native threads in a candidate.
 
 A pressure record of the search keeps the evidence of the search sample that rejects the width.
 The evidence has the sample length `Lx_m` and each side above its limit. For each side that the sample measures,

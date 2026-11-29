@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tm1.applications.design import sizing, select, optimize, cli
+from tm1.applications.cli import design as cli
+from tm1.applications.design import sizing, select, optimize
 from tm1.applications.design.cases import DesignCase
 from tm1.applications.design.forward import ForwardResult
 from tm1.run_control.diagnostics import diagnostic_record
@@ -71,11 +72,11 @@ def test_cli_refined_best_and_both_export_sheets(monkeypatch, tmp_path, capsys, 
     import openpyxl
     base = _sized_with_notices([_case()], 'Diamond', 6., .5)
     ref = _sized_with_notices([replace(_case(2), hot_fluid=hot_fluid)], 'Diamond', 4., .5)
-    monkeypatch.setattr(cli, 'load_cases', lambda path: [_case()])
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_case()])
     monkeypatch.setattr(select, 'enumerate_select', lambda *a, **kw: ([base], base))
     monkeypatch.setattr(optimize, 'warm_start_joint', lambda *a, **kw: ref)
     path = tmp_path / 'warnings.xlsx'
-    assert cli.run(['--xlsx', 'unused', '--out', str(path), '--refine']) == 0
+    assert cli.main(['--xlsx', 'unused', '--out', str(path), '--refine']) == 0
     output = capsys.readouterr().out
     assert 'best (min-V): Diamond_l4_t0.5' in output
     assert '[算例 2] final case 2, cell 4.0' in output

@@ -526,15 +526,19 @@ def test_close_cancels_live_pipeline_without_destroying_its_callbacks(win, monke
 
 
 def test_quick_design_page_keeps_its_job_across_navigation(win, monkeypatch):
+    from tm1.applications.design.cases import DesignCase
     from tm1.applications.design.sizing import Design
+    from tests.python.gui_worker_support import InProcessJobs
     entered, release = threading.Event(), threading.Event()
     def candidate(*args, control, **kwargs):
         entered.set()
         assert release.wait(10)
         control.check_cancelled()
         return Design(False)
-    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [SimpleNamespace(case='A', dPlim_h=.05, dPlim_c=.06)])
+    case = DesignCase(1, 'air', 500., 200000., .1, 'water', 300., 200000., .1, 10000., .05, .06)
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [case])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', candidate)
+    jobs = InProcessJobs(win.worker_link, monkeypatch)
     page = win.quick_design
     page.le_qd_file.setText('unused.xlsx')
     page.mode_selector.set_value('fixed')
@@ -544,11 +548,11 @@ def test_quick_design_page_keeps_its_job_across_navigation(win, monkeypatch):
         _wait_for(entered.is_set)
         win.workbench.switch_tab('layout')
         assert win.page_stack.currentWidget() is win._workbench_canvas
-        assert not page.is_idle() and not page._worker.isInterruptionRequested()
+        assert not page.is_idle() and not jobs.actions
         win.btn_quick_design.click()
         assert win.page_stack.currentWidget() is page
         page._qd_cancel_btn.click()
-        assert page._worker.isInterruptionRequested()
+        assert jobs.actions == [(jobs.key, 'cancel')]
     finally:
         release.set()
     _wait_for(page.is_idle)

@@ -119,9 +119,18 @@ def _write(writer, data):
         remaining = remaining[writer.write(remaining):]
 
 
+JOB_OBJECT_VARIABLE = 'TM1_JOB_OBJECT'
+
+
 class WindowsJob:
-    """Hold an unnamed Job Object. The job survives a worker crash."""
-    def __init__(self, process):
+    """Hold an unnamed Job Object with an inheritable handle. The job survives a worker crash.
+
+    The worker gives the handle to the job child in JOB_OBJECT_VARIABLE and assigns the child after Popen.
+    On Windows the venv python.exe is a launcher that starts the real interpreter. The interpreter assigns
+    itself to the job as its first step (stdio.join_job_object), so the processes that it starts belong to
+    the job. Nothing waits suspended for the worker, so a worker exit at any time leaves a running child.
+    """
+    def __init__(self):
         import ctypes
         from ctypes import wintypes
         self.api = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -135,10 +144,18 @@ class WindowsJob:
         self.handle = self.api.CreateJobObjectW(None, None)
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
+
+    def popen_options(self):
+        """Give only this handle, and the standard handles, to the child."""
+        os.set_handle_inheritable(self.handle, True)
+        return dict(startupinfo=subprocess.STARTUPINFO(lpAttributeList=dict(handle_list=[self.handle])),
+                    env=dict(os.environ, **{JOB_OBJECT_VARIABLE: str(self.handle)}))
+
+    def assign(self, process):
+        import ctypes
+        os.set_handle_inheritable(self.handle, False)
         if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
-            error = ctypes.WinError(ctypes.get_last_error())
-            self.api.CloseHandle(self.handle)
-            raise error
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def terminate(self, job_id):
         import ctypes
@@ -155,6 +172,8 @@ class Child:
     process: subprocess.Popen
     group: WindowsJob | None
     deadline: float | None
+    exit_code: int | None = None
+    drained: bool = False
 
     def close_input(self):
         if not self.process.stdin.closed:
@@ -176,7 +195,16 @@ def _read_child(job_id, child, catalog, incoming):
     except (OSError, ProtocolError):
         incoming.put(('child', (job_id, 'closed', {})))
     finally:
-        incoming.put(('exit', (job_id, child.process.wait())))
+        incoming.put(('drained', (job_id,)))
+
+
+def _wait_child(job_id, child, incoming):
+    """Report the exit of the child process, also while a descendant keeps its pipe open.
+
+    On Windows the venv launcher leaves an inheritable copy of the pipe in the real interpreter, and loky
+    processes inherit it. The pipe then has no EOF until the worker stops the rest of the child's group.
+    """
+    incoming.put(('exited', (job_id, child.process.wait())))
 
 
 class Service:
@@ -216,30 +244,39 @@ class Service:
         from .job_store import failed, utc_now
         path = Path(__file__).resolve().parents[3] / 'main.py'
         command = [sys.executable, str(path), 'worker', '--job-child', str(job.directory)]
-        options = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-                   if os.name == 'nt' else dict(start_new_session=True))
+        group = None
         try:
+            if os.name == 'nt':
+                group = WindowsJob()
+                options = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, **group.popen_options())
+            else:
+                options = dict(start_new_session=True)
             with (job.directory / 'child.log').open('ab') as log:
                 process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                                            bufsize=0, close_fds=True, **options)
         except OSError as error:
+            if group is not None:
+                group.close()
             outcome = failed('failed', 'worker.child_start_failed', str(error))
             job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
             return
-        job.event('control', dict(action='spawned', child_pid=process.pid))
-        child = Child(process, None, monotonic() + 30.)
+        child = Child(process, group, monotonic() + 30.)
         self.children[job.job_id] = child
-        if os.name == 'nt':
-            try:
-                child.group = WindowsJob(process)
-            except OSError as error:
-                outcome = failed('failed', 'worker.child_start_failed', str(error))
-                job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
-                process.kill()
-                child.close_input()
-                child.deadline = None
+        try:
+            if group is not None:
+                group.assign(process)
+        except OSError as error:
+            outcome = failed('failed', 'worker.child_start_failed', str(error))
+            job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
+            process.kill()
+            child.close_input()
+            child.deadline = None
+        else:
+            job.event('control', dict(action='spawned', child_pid=process.pid))
         Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
                name='job-reader-' + job.job_id, daemon=True).start()
+        Thread(target=_wait_child, args=(job.job_id, child, self.incoming),
+               name='job-exit-' + job.job_id, daemon=True).start()
 
     def child_message(self, job_id, method, params):
         from .job_store import TERMINAL, utc_now
@@ -249,7 +286,8 @@ class Service:
         elif job.revoked or job.state in TERMINAL:
             return
         elif method == 'child.ready':
-            if job.state != 'submitted' or self.closing:
+            # A ready frame read after the observed exit starts nothing: no child can receive child.start.
+            if job.state != 'submitted' or self.closing or child.exit_code is not None:
                 child.close_input()
                 return
             child.deadline = None
@@ -263,24 +301,42 @@ class Service:
             self.notify(job.event(params['type'], params['data']))
         # child.terminal is a notice. Only an observed exit commits the outcome.
 
-    def child_exit(self, job_id, code):
+    def child_exited(self, job_id, code):
+        """Stop the rest of the child's group, so each copy of its pipe closes, then wait for the last frames.
+
+        A revoked start has its terminal state already. Its exit is confirmed now (section 3.3), so a restart
+        while the pipe is still read keeps the confirmation.
+        """
         from .job_store import publish
-        child = self.children.pop(job_id)
+        child = self.children[job_id]
+        child.exit_code = code
+        child.deadline = None  # An exited child cannot reach a revoked start.
         child.close_input()
         if child.group:
-            try:
-                child.group.terminate(job_id)
-            finally:
-                child.group.close()
+            child.group.terminate(job_id)
         elif os.name != 'nt':
             try:
                 os.killpg(child.process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         job = self.store.get(job_id)
-        self.notify(job.settle(code))
         if job.revoked:
             publish(job.directory / 'reclaim.json', dict(state='confirmed', exit_code=code))
+        if child.drained:
+            self.child_exit(job_id)
+
+    def child_drained(self, job_id):
+        child = self.children[job_id]
+        child.drained = True
+        if child.exit_code is not None:
+            self.child_exit(job_id)
+
+    def child_exit(self, job_id):
+        """Commit the terminal state after the exit and after each frame of the pipe."""
+        child = self.children.pop(job_id)
+        if child.group:
+            child.group.close()
+        self.notify(self.store.get(job_id).settle(child.exit_code))
 
     def tick(self):
         now = monotonic()
@@ -314,6 +370,13 @@ class Service:
         return job.snapshot()
 
 
+def check_worker_args(route, args):
+    """Reject the CLI-only output form: a worker job of quick_design.search writes in a new output_dir."""
+    if route == 'quick_design.search' and 'output_dir' not in args:
+        raise ProtocolError(-32602, 'protocol.invalid_arguments', 'A worker job needs a new output_dir',
+                            path='params.args.output_dir')
+
+
 def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None):
     if route not in service.catalog.routes:
         raise ProtocolError(-32602, 'protocol.invalid_arguments', 'Unknown job route', path='params.route')
@@ -330,6 +393,7 @@ def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None
         if args_file is None:
             raise
         raise ProtocolError(-32602, 'protocol.invalid_arguments', str(error), path='params.args_file') from error
+    check_worker_args(route, args)
     job, created = service.store.accept(idempotency_key, route, args, cpu_limit)
     if created:
         service.spawn(job)
@@ -364,8 +428,10 @@ def serve(reader, writer, args):
                 if frame is not None:
                     service.client(frame)
                 service.close()
-            elif kind == 'exit':
-                service.child_exit(*value)
+            elif kind == 'exited':
+                service.child_exited(*value)
+            elif kind == 'drained':
+                service.child_drained(*value)
             elif kind == 'child':
                 if value[1] == 'child.ready':
                     service.tick()

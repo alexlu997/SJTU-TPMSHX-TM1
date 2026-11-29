@@ -112,7 +112,7 @@ See [C++ builds](../docs/cpp-migration.md#native-geometry-core) for separate com
 The GUI shows preflight warnings, sweep progress, and the heatmap.
 
 Old local scripts that use retired module paths must update their imports or use the recorded source revision.
-Start applications with the root [main.py](../main.py). It routes the GUI to [applications/gui/main.py](applications/gui/main.py), the file stages to [applications/cli/stages.py](applications/cli/stages.py), `summary` to [applications/cli/main.py](applications/cli/main.py), `design` to [applications/design/cli.py](applications/design/cli.py), and `optimize` to [applications/optimization/cli.py](applications/optimization/cli.py).
+Start applications with the root [main.py](../main.py). It routes the GUI to [applications/gui/main.py](applications/gui/main.py), the file stages to [applications/cli/stages.py](applications/cli/stages.py), `summary` to [applications/cli/main.py](applications/cli/main.py), `design` to [applications/cli/design.py](applications/cli/design.py), and `optimize` to [applications/optimization/cli.py](applications/optimization/cli.py).
 Computation code calls the four entries above directly.
 Root [engineering](../engineering/) holds build and check scripts, packaging configuration, and dependency locks.
 [docs/contracts](../docs/contracts/) holds public file contracts, `.github/workflows/` holds CI workflows, and the [repository index](../docs/README.en.md) maps all root directories.

@@ -23,7 +23,7 @@ def probe(store, mode, *extra):
             yield Client(process, Catalog())
         finally:
             for directory in store.glob('*/job.json'):
-                for gate in ('release-child', 'confirm-exit', 'continue-progress'):
+                for gate in ('release-child', 'confirm-exit', 'continue-progress', 'release-pool'):
                     (directory.parent / gate).touch()
             process.stdin.close()
             process.wait(timeout=60)
@@ -56,6 +56,20 @@ def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
     assert not (job_file.parent / 'route-ran.json').exists()
 
 
+def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
+    """A worker that ends before it assigns or records its new child leaves a running child that stops."""
+    from time import monotonic, sleep
+    store = tmp_path / 'jobs'
+    with probe(store, 'cut-created') as original:
+        original.send('job.submit', submit_params(tmp_path))
+        assert original.process.wait(timeout=60) == 71
+    pid = int((store / 'created-pid').read_text())
+    deadline = monotonic() + 30
+    while _running(pid):
+        assert monotonic() < deadline, f'the child {pid} of the ended worker still runs'
+        sleep(.05)
+
+
 @pytest.mark.parametrize('point', ['before-lock', 'after-lock'])
 def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, point):
     store = tmp_path / 'jobs'
@@ -69,10 +83,39 @@ def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, poi
         wait_file(directory / 'wait-returned')
         assert client.call('job.status', dict(job_id=job['job_id']))['reclaim'] is None
         (directory / 'confirm-exit').touch()
-        wait_file(directory / 'reclaim.json')
+        # The worker confirms the exit when it handles it, while its reader has not drained the pipe yet.
+        wait_file(store / 'exit-seen')
         reclaim = client.call('job.status', dict(job_id=job['job_id']))['reclaim']
         assert reclaim['state'] == 'confirmed' and reclaim['exit_code'] != 0
         assert not (directory / 'route-ran.json').exists()
+        client.process.kill()
+        client.process.wait(timeout=60)
+    with worker(store) as replacement:
+        assert replacement.call('job.status', dict(job_id=job['job_id']))['reclaim'] == reclaim
+
+
+@pytest.mark.parametrize('deadline', [False, True])
+def test_child_ready_after_the_observed_exit_starts_nothing(tmp_path, deadline):
+    """A child.ready that the worker reads after the child exit, also after a start deadline, is no start."""
+    from time import sleep
+    store = tmp_path / 'jobs'
+    with probe(store, 'ready-exit') as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(store / 'ready-held')
+        wait_file(store / 'exit-seen')
+        if deadline:
+            (store / 'revoke').touch()  # The probe tick sets each remaining start deadline to now.
+            sleep(.5)
+        (store / 'release-ready').touch()
+        result = client.wait_state(job['job_id'], TERMINAL)
+        assert (result['state'], result['error']['code']) == ('interrupted', 'worker.child_not_started')
+        assert result['started_utc'] is None and result['reclaim'] is None
+        page = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'],
+                                              limit=100))
+        assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
+            'submitted', 'spawned', 'interrupted']
+        assert not (directory / 'reclaim.json').exists() and not (directory / 'route-ran.json').exists()
 
 
 @pytest.mark.parametrize('cut', ['crash-revoke-control', 'crash-revoke-terminal'])
@@ -113,7 +156,14 @@ def test_child_uses_resolved_host_and_job_cpu_without_inline_arguments(tmp_path,
         seen = read_json(directory / 'route-ran.json')
         assert (seen['library'], seen['tables'], seen['cpu']) == (expected.native_library, expected.native_table_directory, 2)
         client.call('job.cancel', dict(job_id=job['job_id']))
-        assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
+        terminal = client.wait_state(job['job_id'], TERMINAL)
+        assert terminal['state'] == 'cancelled'
+        # The worker commits the terminal state after the last frame, also when its reader stalls.
+        log = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=terminal['last_seq'],
+                                             limit=100))['events']
+        assert [event['type'] for event in log][-2:] == ['warning', 'state']
+        assert log[-1]['data']['state'] == 'cancelled'
+        assert [event['type'] for event in client.events if event['job_id'] == job['job_id']].count('warning') == 1
 
 
 @pytest.mark.parametrize('stop', ['worker', 'gui'])
@@ -203,3 +253,130 @@ def test_real_window_remains_open_after_its_job_child_crashes(win, monkeypatch):
     assert isValid(win) and win.isVisible() and win.worker_link.ready and win.btn_compute.isEnabled()
     assert errors and 'terminal record' in errors[0] and win._run_status_card.state == 'error'
     assert not win.cache.has_any_results()
+
+
+def _running(pid):
+    """Return True while the process exists and has not exited."""
+    import os
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    api.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    api.OpenProcess.restype = wintypes.HANDLE
+    api.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    api.WaitForSingleObject.restype = wintypes.DWORD
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return api.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0 means that the process ended.
+    finally:
+        api.CloseHandle(handle)
+
+
+def test_worker_rejects_the_cli_workbook_form_before_it_registers_a_job(tmp_path):
+    """Only the CLI writes the workbook. A worker job needs a new output_dir, also from an args file."""
+    from tests.python.design.test_workflow import _route
+    from tm1.file_io.text_file import write_json
+    store = tmp_path / 'jobs'
+    workbook = tmp_path / 'existing.xlsx'
+    workbook.write_bytes(b'previous workbook')
+    args = {key: value for key, value in _route(tmp_path).items() if key != 'output_dir'}
+    args['workbook_file'] = str(workbook)
+    params = dict(route='quick_design.search', idempotency_key='workbook', cpu_limit=1)
+    with worker(store) as client:
+        (store / 'inputs').mkdir(parents=True)
+        write_json(store / 'inputs' / 'workbook.json', args)
+        for carrier in (dict(args=args), dict(args_file='inputs/workbook.json')):
+            error = client.response(client.send('job.submit', dict(params, **carrier)))['error']['data']
+            assert error['code'] == 'protocol.invalid_arguments'
+            assert error['details']['path'] == 'params.args.output_dir'
+    assert not list(store.glob('*/job.json')) and workbook.read_bytes() == b'previous workbook'
+
+
+def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(tmp_path, capsys):
+    """A loky pool runs in the job child. A kill of that child stops the pool; another job stays usable."""
+    import os
+    import signal
+    from time import monotonic, sleep
+    from tests.python.design.test_workflow import _route
+    store = tmp_path / 'jobs'
+
+    def candidates(job, count):
+        deadline = monotonic() + 20
+        while len(found := sorted((store / job['job_id']).glob('candidate-*'))) < count:
+            assert monotonic() < deadline, found
+            sleep(.05)
+        return {int(path.name.split('-')[1]) for path in found}
+
+    def interpreter(job):
+        path, = (store / job['job_id']).glob('interpreter-*')
+        return int(path.name.split('-')[1])
+
+    pool_args = _route(tmp_path, jobs=2, output_dir=str(tmp_path / 'pool'),
+                       nodes=dict(topologies=['Diamond'], L_cell_mm=[4., 5., 6., 7.], t_wall_mm=[.4]))
+    other_args = dict(pool_args, jobs=1, output_dir=str(tmp_path / 'other'))
+    stage, seen = 'submit', {}
+    started = monotonic()
+
+    def note(text):
+        # The pytest timeout can end the run during the probe cleanup. The terminal keeps the evidence.
+        with capsys.disabled():
+            print(f'\n[pool-kill {monotonic() - started:6.2f} s] {text}', flush=True)
+
+    def evidence():
+        """Keep the failure stage, the PIDs and the durable job events before the probe cleanup."""
+        facts = dict(stage=stage, **seen)
+        facts['running'] = {pid: _running(pid) for pid in (*seen.get('workers', ()), *seen.get('interpreters', ()),
+                                                           *seen.get('launchers', ()))}
+        for path in store.glob('*/events.jsonl'):
+            facts[path.parent.name] = [line for line in path.read_text(encoding='utf-8').splitlines()]
+        for path in store.glob('*/child.log'):
+            facts[path.parent.name + '/child.log'] = path.read_text(encoding='utf-8', errors='replace')[-2000:]
+        return facts
+
+    with probe(store, 'qd-pool') as client:
+        try:
+            pool = client.call('job.submit', dict(route='quick_design.search', idempotency_key='pool', cpu_limit=2,
+                                                  args=pool_args))
+            other = client.call('job.submit', dict(route='quick_design.search', idempotency_key='other',
+                                                   cpu_limit=1, args=other_args))
+            stage = 'pool and serial candidates'
+            note(stage)
+            workers = candidates(pool, 2)
+            serial = candidates(other, 1)  # The serial candidate runs after its interpreter wrote its PID.
+            seen.update(launchers=(pool['child_pid'], other['child_pid']), workers=sorted(workers))
+            seen.update(interpreters=(interpreter(pool), interpreter(other)))
+            assert len(workers) == 2 and interpreter(pool) not in workers
+            assert serial == {interpreter(other)}
+            stage = 'kill of the pool interpreter'
+            note(stage)
+            os.kill(interpreter(pool), signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
+            state = client.wait_state(pool['job_id'], TERMINAL, timeout=20)
+            assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
+            stage = 'exit of the pool processes'
+            note(stage)
+            deadline = monotonic() + 20
+            while any(_running(pid) for pid in workers):
+                assert monotonic() < deadline, [pid for pid in workers if _running(pid)]
+                sleep(.05)
+            stage = 'query and cancel of the other job'
+            note(stage)
+            assert client.call('job.status', dict(job_id=other['job_id']))['state'] == 'running'
+            client.call('job.cancel', dict(job_id=other['job_id']))
+            state = client.wait_state(other['job_id'], TERMINAL, timeout=20)
+            assert state['state'] == 'cancelled'
+            assert read_json(state['outputs']['record'])['rows'] == []
+            assert not (tmp_path / 'pool' / 'quick_design.json').exists()
+            note('passed')
+        except Exception as error:
+            facts = evidence()
+            note(f'failed: {error!r}: {facts!r}')
+            raise AssertionError(facts) from error

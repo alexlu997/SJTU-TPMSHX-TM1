@@ -1,25 +1,27 @@
-"""快速设计 CLI: auto (枚举选胞元) / fixed (指定胞元只定外形)。"""
+"""快速设计 CLI 选项: auto (枚举选胞元) / fixed (指定胞元只定外形)。
+
+applications/cli/design.py runs the route handler with these arguments.
+"""
 from __future__ import annotations
-import argparse, math, sys
-from collections import Counter
+import argparse, math
 from pathlib import Path
 
 from . import sizing
-from .cases import load_cases
-from .workflow import DEFAULT_ARRANGEMENT, DEFAULT_PROP_MODEL, run_design
-from tm1.run_control.cancellation import CancelledError
+from .workflow import DEFAULT_ARRANGEMENT, DEFAULT_PROP_MODEL
 from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
 
 def _parse_cell(s):           # "Diamond,7,0.5"
-    topo, l, t = s.split(","); return topo, float(l), float(t)
+    topo, l, t = s.split(",")
+    return dict(topology=topo, L_cell_mm=float(l), t_wall_mm=float(t))
 
 def _parse_nodes(s):          # "Diamond,Gyroid:6,7:0.4,0.5"
     topo, ls, ts = s.split(":")
-    return {"topo": topo.split(","),
-            "l": [float(x) for x in ls.split(",")],
-            "t": [float(x) for x in ts.split(",")]}
+    return dict(topologies=topo.split(","),
+                L_cell_mm=[float(x) for x in ls.split(",")],
+                t_wall_mm=[float(x) for x in ts.split(",")])
 
-def run(argv=None) -> int:
+def route_values(argv=None):
+    """Parse the CLI options and return the validated quick_design.search arguments and the RunControl."""
     default_rho = str(sizing.RHO_S).removesuffix(".0")
     default_ks = str(sizing.K_STEEL).removesuffix(".0")
     ap = argparse.ArgumentParser(prog="main.py design", description="TPMS 快速设计 (单模块)")
@@ -42,7 +44,9 @@ def run(argv=None) -> int:
     ap.add_argument("--height", type=float, default=None,
                     help="矩形迎风固定高 H [mm] (默认不启用 = 方形迎风 s×s；须为有限正数)")
     ap.add_argument("--jobs", type=int, default=-1,
-                    help="auto 枚举并行核数 (-1=全核, 1=串行; joblib loky)")
+                    help="auto 枚举并行进程数请求 (-1=全核, -2=留一核, 1=串行; joblib loky)；"
+                         "实际进程数不超过 CPU 线程预算 (--cpu-threads, 默认至多 8)，"
+                         "每个进程内候选得到 预算//进程数 的线程预算")
     ap.add_argument("--out", required=True)
     add_run_control_arguments(ap)
     a = ap.parse_args(argv)
@@ -54,54 +58,13 @@ def run(argv=None) -> int:
         if (not math.isfinite(a.height) or a.height <= 0
                 or not math.isfinite(height_m) or height_m <= 0):
             ap.error(f'--height must be a finite positive number in mm: {a.height}')
+    from tm1.applications.protocol.catalog import Catalog
     control = run_control_from_args(a)
-    cases = load_cases(a.xlsx)
-
-    results = []
-    try:
-        cell = _parse_cell(a.cell) if a.mode == "fixed" and a.cell is not None else None
-        nodes = _parse_nodes(a.nodes) if a.mode == "auto" and a.nodes else None
-        results, best = run_design(
-            cases,
-            mode=a.mode,
-            arrangement=a.arrangement,
-            cell=cell,
-            nodes=nodes,
-            refine=a.refine,
-            rho_s=a.rho_s,
-            k_s=a.k_s,
-            prop_model=a.prop_model,
-            height=height_m,
-            n_jobs=a.jobs,
-            control=control,
-            completed=results,
-        )
-    except CancelledError:
-        raise
-    except Exception:
-        if results:
-            try:
-                from .report import write_xlsx
-                write_xlsx(a.out, results, partial=True, termination_reason='failed')
-                print(f"[partial written] {a.out} · 失败前 {len(results)} 个已完成候选，"
-                      "不代表完整搜索最优", file=sys.stderr)
-            except Exception as report_error:
-                print(f"部分结果导出失败: {report_error}", file=sys.stderr)
-        raise
-    from .report import write_xlsx, cid, warning_text  # CLI/UI 共用
-    n_total, n_feas, n_det = write_xlsx(a.out, results)
-    print(f"[written] {a.out}  构型 {n_total} (可行 {n_feas}) × 算例 {len(cases)} "
-          f"→ 算例明细 {n_det} 行 (sheet: 构型汇总 / 算例明细)")
-    if best is not None:
-        best_h = getattr(best, "height", 0.0) or best.s
-        print(f"best (min-V): {cid(best)}  "
-              f"{best.s*1e3:.1f}×{best_h*1e3:.1f}×{best.Lx*1e3:.1f}mm  "
-              f"V={best.V*1e3:.3f}L  wt={best.weight:.3f}kg")
-        notices = warning_text(best)
-        if notices:
-            print(notices)
-    else:
-        reasons = Counter(d.reason or '未记录失败原因' for d in results)
-        detail = '；'.join(f'{reason} ({count})' for reason, count in reasons.items())
-        print(f"无可行构型：{detail or '未生成候选构型'}", file=sys.stderr)
-    return 0
+    values = dict(
+        cases_file=a.xlsx, mode=a.mode, arrangement=a.arrangement,
+        cell=_parse_cell(a.cell) if a.mode == "fixed" and a.cell is not None else None,
+        nodes=_parse_nodes(a.nodes) if a.mode == "auto" and a.nodes else None,
+        refine=a.refine, rho_s_kg_m3=a.rho_s, k_s_W_mK=a.k_s, prop_model=a.prop_model, height_m=height_m,
+        jobs=a.jobs, workbook_file=a.out)
+    Catalog().validate('quick_design.search', 'args', values)
+    return values, control
