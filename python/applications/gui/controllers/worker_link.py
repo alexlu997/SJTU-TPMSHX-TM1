@@ -257,11 +257,12 @@ class WorkerLink(QObject):
             self._send('job.' + action, dict(job_id=job.job_id), confirmed, rejected)
 
     def _snapshot(self, key, job, snapshot):
+        was_terminal = job.terminal
+        self._terminal(key, job, snapshot)
         if snapshot['reclaim'] and snapshot['reclaim']['state'] == 'not_confirmed':
             self.reclaim_notice.emit(snapshot['reclaim'])
-        if not job.terminal:
+        if not was_terminal:
             self.job_snapshot.emit(key, snapshot)
-        self._terminal(key, job, snapshot)
 
     def _terminal(self, key, job, data):
         if data.get('state') not in ('completed', 'paused', 'cancelled', 'failed', 'interrupted'):
@@ -327,9 +328,10 @@ class WorkerLink(QObject):
 
         def finish():
             self._snapshot(key, job, snapshot)
-            pending, job.buffer = job.buffer, []
-            for event in pending:
-                self._apply(key, job, event)
+            while job.buffer:
+                pending, job.buffer = job.buffer, []
+                for event in pending:
+                    self._apply(key, job, event)
             job.catching_up = False
             self._send_actions(key, job)
 

@@ -154,15 +154,32 @@ def test_gui_recovers_unacknowledged_submit_then_replays_pages_in_order(tmp_path
     method, params, page1, _ = sent.pop()
     assert method == 'job.events' and params['until_seq'] == bound['last_seq']
     page1(dict(events=[job.log[1]], has_more=True))
+    stage = job.event('stage', dict(stage='writing'))
     terminal = job.event('state', dict(state='completed', outputs={}, summary={}, error=None))
-    link._live(terminal)
-    link._live(terminal)
+    def receive_stage(_, event):
+        if event['type'] == 'stage':
+            link._live(terminal)
+            link._live(terminal)
+    link.job_event.connect(receive_stage)
+    link._live(stage)
+    link._live(stage)
     _, params, page2, _ = sent.pop()
     assert params['after_seq'] == 2 and params['until_seq'] == 3
     page2(dict(events=[job.log[2]], has_more=False))
-    assert [e['seq'] for e in applied] == [2, 3, 4]
+    assert [e['seq'] for e in applied] == [2, 3, 4, 5]
     assert [s['state'] for s in snapshots] == ['submitted', 'running']
     assert applied[-1]['data']['state'] == 'completed' and not link.jobs
+    link.submit_job('failed', 'run.full', {}, 1)
+    _, _, accept_failure, _ = sent.pop()
+    watched = link.jobs['failed']
+    inside_callback = []
+    def receive_failure(key, snapshot):
+        inside_callback.append((watched.terminal, key in link.jobs, snapshot['state']))
+        link._finished()
+    link.job_snapshot.connect(receive_failure)
+    accept_failure(dict(job.snapshot(), state='failed',
+                        error=dict(code='worker.child_start_failed', message='could not start', details={})))
+    assert inside_callback == [(True, False, 'failed')]
     link.shutdown()
 
 
