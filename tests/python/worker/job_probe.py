@@ -157,6 +157,9 @@ def serve(mode, store, extra):
                 (store / 'ready-held').touch()
                 wait_file(store / 'release-ready')
             yield method, params
+        if mode in ('before-lock', 'after-lock'):
+            # The reader stays before its drained notice until the test releases it.
+            wait_file(store / 'release-reader')
 
     original_exited = control.Service.child_exited
 

@@ -302,7 +302,12 @@ class Service:
         # child.terminal is a notice. Only an observed exit commits the outcome.
 
     def child_exited(self, job_id, code):
-        """Stop the rest of the child's group, so each copy of its pipe closes, then wait for the last frames."""
+        """Stop the rest of the child's group, so each copy of its pipe closes, then wait for the last frames.
+
+        A revoked start has its terminal state already. Its exit is confirmed now (section 3.3), so a restart
+        while the pipe is still read keeps the confirmation.
+        """
+        from .job_store import publish
         child = self.children[job_id]
         child.exit_code = code
         child.deadline = None  # An exited child cannot reach a revoked start.
@@ -314,6 +319,9 @@ class Service:
                 os.killpg(child.process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        job = self.store.get(job_id)
+        if job.revoked:
+            publish(job.directory / 'reclaim.json', dict(state='confirmed', exit_code=code))
         if child.drained:
             self.child_exit(job_id)
 
@@ -325,14 +333,10 @@ class Service:
 
     def child_exit(self, job_id):
         """Commit the terminal state after the exit and after each frame of the pipe."""
-        from .job_store import publish
         child = self.children.pop(job_id)
         if child.group:
             child.group.close()
-        job = self.store.get(job_id)
-        self.notify(job.settle(child.exit_code))
-        if job.revoked:
-            publish(job.directory / 'reclaim.json', dict(state='confirmed', exit_code=child.exit_code))
+        self.notify(self.store.get(job_id).settle(child.exit_code))
 
     def tick(self):
         now = monotonic()

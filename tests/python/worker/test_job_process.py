@@ -83,10 +83,15 @@ def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, poi
         wait_file(directory / 'wait-returned')
         assert client.call('job.status', dict(job_id=job['job_id']))['reclaim'] is None
         (directory / 'confirm-exit').touch()
+        # The worker confirms the exit when it handles it, while its reader has not drained the pipe yet.
         wait_file(directory / 'reclaim.json')
         reclaim = client.call('job.status', dict(job_id=job['job_id']))['reclaim']
         assert reclaim['state'] == 'confirmed' and reclaim['exit_code'] != 0
         assert not (directory / 'route-ran.json').exists()
+        client.process.kill()
+        client.process.wait(timeout=60)
+    with worker(store) as replacement:
+        assert replacement.call('job.status', dict(job_id=job['job_id']))['reclaim'] == reclaim
 
 
 @pytest.mark.parametrize('deadline', [False, True])
