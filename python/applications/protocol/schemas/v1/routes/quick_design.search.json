@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/routes/quick_design.search",
+  "x-tm1-kind": "route",
+  "x-tm1-handler": "tm1.applications.design.workflow.search",
+  "$defs": {
+    "args": {
+      "type": "object",
+      "properties": {
+        "cases_file": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "mode": {"enum": ["auto", "fixed"]},
+        "arrangement": {"enum": ["cross", "counter"]},
+        "cell": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "topology": {"type": "string", "minLength": 1, "maxLength": 4096},
+                "L_cell_mm": {"type": "number", "x-unit": "mm"},
+                "t_wall_mm": {"type": "number", "x-unit": "mm"}
+              },
+              "required": ["topology", "L_cell_mm", "t_wall_mm"],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        },
+        "nodes": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "topologies": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4096}},
+                "L_cell_mm": {"type": "array", "items": {"type": "number", "x-unit": "mm"}},
+                "t_wall_mm": {"type": "array", "items": {"type": "number", "x-unit": "mm"}}
+              },
+              "required": ["topologies", "L_cell_mm", "t_wall_mm"],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        },
+        "refine": {"type": "boolean"},
+        "rho_s_kg_m3": {"type": "number", "x-unit": "kg/m3"},
+        "k_s_W_mK": {"type": "number", "x-unit": "W/(m K)"},
+        "prop_model": {"enum": ["const", "mean"]},
+        "height_m": {"anyOf": [{"type": "number", "exclusiveMinimum": 0, "x-unit": "m"}, {"type": "null"}]},
+        "jobs": {"anyOf": [{"type": "integer", "not": {"const": 0}}, {"type": "null"}]},
+        "output_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "workbook_file": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "required": ["cases_file", "mode", "arrangement", "refine", "rho_s_kg_m3", "k_s_W_mK", "prop_model"],
+      "additionalProperties": false,
+      "oneOf": [{"required": ["output_dir"]}, {"required": ["workbook_file"]}]
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "record": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "workbook": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "float": {
+      "anyOf": [
+        {"type": "number", "x-unit": "the unit suffix of the field name; 1 without a suffix"},
+        {"enum": ["NaN", "Infinity", "-Infinity"]}
+      ]
+    },
+    "record_list": {"type": "array", "items": {"$ref": "tm1:protocol/1/common/defs#/$defs/finding"}},
+    "case": {
+      "type": "object",
+      "properties": {
+        "case": {"type": "integer"},
+        "hot_fluid": {"type": "string"},
+        "T_in_hot_K": {"$ref": "#/$defs/float"},
+        "P_in_hot_Pa": {"$ref": "#/$defs/float"},
+        "mdot_hot_kg_s": {"$ref": "#/$defs/float"},
+        "cold_fluid": {"type": "string"},
+        "T_in_cold_K": {"$ref": "#/$defs/float"},
+        "P_in_cold_Pa": {"$ref": "#/$defs/float"},
+        "mdot_cold_kg_s": {"$ref": "#/$defs/float"},
+        "Q_W": {"anyOf": [{"$ref": "#/$defs/float"}, {"type": "null"}]},
+        "dT_hot_K": {"anyOf": [{"$ref": "#/$defs/float"}, {"type": "null"}]},
+        "dP_hot_limit_frac": {"$ref": "#/$defs/float"},
+        "dP_cold_limit_frac": {"$ref": "#/$defs/float"}
+      },
+      "required": ["case", "hot_fluid", "T_in_hot_K", "P_in_hot_Pa", "mdot_hot_kg_s", "cold_fluid",
+                   "T_in_cold_K", "P_in_cold_Pa", "mdot_cold_kg_s", "Q_W", "dT_hot_K", "dP_hot_limit_frac",
+                   "dP_cold_limit_frac"],
+      "additionalProperties": false
+    },
+    "condition": {
+      "type": "object",
+      "properties": {
+        "case": {"type": ["integer", "string"]},
+        "hot_fluid": {"type": "string"},
+        "cold_fluid": {"type": "string"},
+        "T_out_hot_K": {"$ref": "#/$defs/float"},
+        "T_out_cold_K": {"$ref": "#/$defs/float"},
+        "Q_W": {"$ref": "#/$defs/float"},
+        "Q_cold_W": {"$ref": "#/$defs/float"},
+        "dP_hot_frac": {"$ref": "#/$defs/float"},
+        "dP_hot_Pa": {"$ref": "#/$defs/float"},
+        "dP_cold_frac": {"$ref": "#/$defs/float"},
+        "dP_cold_Pa": {"$ref": "#/$defs/float"},
+        "Re_hot": {"$ref": "#/$defs/float"},
+        "Re_cold": {"$ref": "#/$defs/float"},
+        "energy_imbalance_rel": {"anyOf": [{"$ref": "#/$defs/float"}, {"type": "null"}]},
+        "energy_imbalance_status": {"type": "string"},
+        "energy_imbalance_reason": {"type": "string"},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "run_status": {
+          "type": "object",
+          "properties": {
+            "execution": {"type": "string"},
+            "converged": {"type": "boolean"},
+            "screening": {"type": "boolean"},
+            "physical_validation": {"type": "string"},
+            "passes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "converged": {"type": "boolean"},
+                  "iterations": {"type": "integer"},
+                  "residual": {"$ref": "#/$defs/float"},
+                  "delegated_to_2d": {"type": "boolean"}
+                },
+                "required": ["converged", "iterations", "residual", "delegated_to_2d"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["converged"],
+          "additionalProperties": false
+        },
+        "acceptance_reasons": {"type": "array", "items": {"type": "string"}},
+        "acceptance_records": {"$ref": "#/$defs/record_list"},
+        "warning_records": {"$ref": "#/$defs/record_list"}
+      },
+      "required": ["case", "run_status", "acceptance_reasons", "acceptance_records", "warning_records"],
+      "additionalProperties": false
+    },
+    "row": {
+      "type": "object",
+      "properties": {
+        "topology": {"type": "string"},
+        "L_cell_mm": {"$ref": "#/$defs/float"},
+        "t_wall_mm": {"$ref": "#/$defs/float"},
+        "arrangement": {"enum": ["cross", "counter"]},
+        "feasible": {"type": "boolean"},
+        "s_m": {"$ref": "#/$defs/float"},
+        "Lx_m": {"$ref": "#/$defs/float"},
+        "height_m": {"$ref": "#/$defs/float"},
+        "V_m3": {"$ref": "#/$defs/float"},
+        "weight_kg": {"$ref": "#/$defs/float"},
+        "dP_hot_max_frac": {"$ref": "#/$defs/float"},
+        "dP_cold_max_frac": {"$ref": "#/$defs/float"},
+        "T_out_hot_max_K": {"$ref": "#/$defs/float"},
+        "Re_hot_max": {"$ref": "#/$defs/float"},
+        "Re_cold_max": {"$ref": "#/$defs/float"},
+        "reason": {"type": "string"},
+        "code": {"type": ["string", "null"]},
+        "details": {"$ref": "#/$defs/record_list"},
+        "validity": {"type": "string"},
+        "percase": {"type": "array", "items": {"$ref": "#/$defs/condition"}}
+      },
+      "required": ["topology", "L_cell_mm", "t_wall_mm", "arrangement", "feasible", "s_m", "Lx_m", "height_m",
+                   "V_m3", "weight_kg", "dP_hot_max_frac", "dP_cold_max_frac", "T_out_hot_max_K", "Re_hot_max",
+                   "Re_cold_max", "reason", "code", "details", "validity", "percase"],
+      "additionalProperties": false
+    },
+    "record": {
+      "type": "object",
+      "properties": {
+        "format": {"const": "quick_design_record_v1"},
+        "inputs": {
+          "type": "object",
+          "properties": {
+            "cases_file": {"type": "string"},
+            "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}},
+            "options": {
+              "type": "object",
+              "properties": {
+                "mode": {"$ref": "#/$defs/args/properties/mode"},
+                "arrangement": {"$ref": "#/$defs/args/properties/arrangement"},
+                "cell": {"$ref": "#/$defs/args/properties/cell"},
+                "nodes": {"$ref": "#/$defs/args/properties/nodes"},
+                "refine": {"$ref": "#/$defs/args/properties/refine"},
+                "rho_s_kg_m3": {"$ref": "#/$defs/args/properties/rho_s_kg_m3"},
+                "k_s_W_mK": {"$ref": "#/$defs/args/properties/k_s_W_mK"},
+                "prop_model": {"$ref": "#/$defs/args/properties/prop_model"},
+                "height_m": {"$ref": "#/$defs/args/properties/height_m"},
+                "jobs": {"$ref": "#/$defs/args/properties/jobs"}
+              },
+              "required": ["mode", "arrangement", "refine", "rho_s_kg_m3", "k_s_W_mK", "prop_model"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["cases_file", "cases", "options"],
+          "additionalProperties": false
+        },
+        "termination_reason": {"enum": ["completed", "cancelled", "failed"]},
+        "partial": {"type": "boolean"},
+        "elapsed_s": {"type": "number", "x-unit": "s"},
+        "provenance": {"type": "object"},
+        "physical_validation": {"const": "not_established"},
+        "screening": {"const": true},
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}}
+      },
+      "required": ["format", "inputs", "termination_reason", "partial", "elapsed_s", "provenance",
+                   "physical_validation", "screening", "rows"],
+      "additionalProperties": false
+    }
+  }
+}

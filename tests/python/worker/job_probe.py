@@ -16,8 +16,26 @@ def wait_file(path, timeout=60):
         sleep(.01)
 
 
+def stall_candidate(cases, topo, l, t, *args, control, **kwargs):
+    """Mark the process of one Quick Design candidate, then wait for the release file or a cancel."""
+    from tm1.applications.design.sizing import Design
+    directory = Path(os.environ['TM1_PROBE_JOB'])
+    (directory / f'candidate-{os.getpid()}-{l:g}').touch()
+    while not (directory / 'release-pool').exists():
+        control.check_cancelled()
+        sleep(.02)
+    return Design(False, topo=topo, l=l, t=t, reason='probe candidate')
+
+
 def child(mode, directory):
     from tm1.applications.execution import recovery
+    if mode == 'qd-pool':
+        # Loky processes inherit this variable and import this module for stall_candidate.
+        from tm1.applications.design import select
+        from tests.python.worker import job_probe
+        os.environ['TM1_PROBE_JOB'] = str(directory)
+        select.size_fixed_cell = job_probe.stall_candidate
+        return stdio.main(['--job-child', str(directory)])
     from tm1.applications.worker import job_child
     from tm1.file_io.text_file import write_json
     original = job_child.hold_lock

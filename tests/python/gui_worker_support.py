@@ -1,11 +1,12 @@
 """Function-scoped worker test window and its existing lifecycle helpers."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from pathlib import Path
+from threading import Event, Thread
 import time
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 from shiboken6 import isValid
 
@@ -163,3 +164,57 @@ def controlled_job(win, monkeypatch):
     if not hasattr(win, '_test_jobs'):
         monkeypatch.setattr(win, '_test_jobs', ControlledJob(win, monkeypatch), raising=False)
     return win._test_jobs
+
+
+class InProcessJobs(QObject):
+    """Run each submitted route with its real handler in a thread of the test process.
+
+    The test patches the route stages in this process. The schema check, the handler, the saved
+    record and the page's terminal display stay real. Without a link this object is the link.
+    """
+    job_snapshot = Signal(str, object)
+    job_event = Signal(str, object)
+    job_error = Signal(str, object)
+    action_error = Signal(str, object)
+    _finished = Signal(str, object)
+
+    def __init__(self, link=None, monkeypatch=None):
+        super().__init__()
+        self.link = self if link is None else link
+        self.submits = []
+        self.actions = []
+        self.stops = {}
+        self.threads = []
+        self._finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+        if link is not None:
+            monkeypatch.setattr(link, 'submit_job', self.submit_job)
+            monkeypatch.setattr(link, 'job_action', self.job_action)
+
+    def submit_job(self, key, route, args, cpu_limit):
+        from tm1.applications.protocol.catalog import Catalog
+        from tm1.applications.worker.job_child import RouteContext
+        from tm1.run_control.module_ports import RunControl
+
+        catalog = Catalog()
+        catalog.validate(route, 'args', args)
+        self.key = key
+        self.submits.append((key, route, deepcopy(args), cpu_limit))
+        stop = self.stops[key] = Event()
+        control = RunControl(cpu_threads=cpu_limit, cancel_check=stop.is_set)
+
+        def run():
+            with ExitStack() as stack:
+                outcome = catalog.handler(route)(args, RouteContext(control, None, None, stack))
+            self._finished.emit(key, outcome)
+
+        thread = Thread(target=run, name='in-process-route', daemon=True)
+        self.threads.append(thread)
+        thread.start()
+        self.link.job_snapshot.emit(key, dict(job_id=key, state='submitted', latest={}))
+
+    def job_action(self, key, action):
+        self.actions.append((key, action))
+        self.stops[key].set()
+
+    def _deliver(self, key, outcome):
+        self.link.job_event.emit(key, dict(job_id=key, type='state', data=outcome))

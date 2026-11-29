@@ -1,18 +1,21 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import patch
-
 import pytest
 
-from tm1.applications.gui.ui.quick_design_job import QuickDesignJob
+from tm1.applications.design.cases import DesignCase
 from tm1.run_control.module_ports import RunControl
 from tests.python.gui_workbench_support import win as win
-from tests.python.gui_worker_support import _wait_for
+from tests.python.gui_worker_support import InProcessJobs, _wait_for
 from tests.python.test_quick_design_dialog import make_page as make_page
 
 
-_CASE = SimpleNamespace(case=3, dPlim_h=.04, dPlim_c=.09)
+_CASE = DesignCase(3, 'air', 500., 200000., .1, 'water', 300., 200000., .1, 10000., .04, .09)
+
+
+def _condition(**values):
+    """Return one final condition row with the Step 5E record fields that the saved record keeps."""
+    return dict(dict(run_status={'converged': True}, acceptance_reasons=[], acceptance_records=(),
+                     warning_records=()), **values)
 
 
 def test_page_reads_launch_control_and_keeps_results_between_visits(win, monkeypatch):
@@ -25,6 +28,7 @@ def test_page_reads_launch_control_and_keeps_results_between_visits(win, monkeyp
 
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', size)
+    jobs = InProcessJobs(win.worker_link, monkeypatch)
     page = win.quick_design
     assert not page._qd_export_btn.isEnabled()
     page.le_qd_file.setText('study.csv')
@@ -43,6 +47,7 @@ def test_page_reads_launch_control_and_keeps_results_between_visits(win, monkeyp
         win.btn_quick_design.click()
         assert page.last_result is result and page._qd_table.rowCount() == 1
     assert limits == [1, None]
+    assert [cpu for *_, cpu in jobs.submits] == [1, None]
 
     # Style P2 Quick Design: drawer closed by default, peek card visible on chart view when closed.
     from PySide6.QtWidgets import QApplication, QPushButton
@@ -73,36 +78,60 @@ def test_page_reads_launch_control_and_keeps_results_between_visits(win, monkeyp
     page.select_view_tab(0)
 
 
+def test_empty_length_list_through_the_worker_gives_zero_rows(win, tmp_path):
+    """The real worker and job child run the search. Zero candidates give zero rows (no pool, select.py)."""
+    from tm1.applications.records import read_record
+    source = tmp_path / 'cases.csv'
+    source.write_text(
+        'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
+        '1,air,500,200,0.1,water,300,200,0.1,10,0.1,0.05\n', encoding='utf-8')
+    outcomes = []
+    win.worker_link.job_event.connect(lambda key, event: outcomes.append(event['data'])
+                                      if event['type'] == 'state' else None)
+    page = win.quick_design
+    page.le_qd_file.setText(str(source))
+    page.mode_selector.set_value('auto')
+    page.le_qd_l.setText('')
+    page.submit()
+    _wait_for(page.is_idle, timeout=60)
+    terminal = outcomes[-1]
+    assert terminal['state'] == 'completed', terminal
+    view = read_record(terminal['outputs']['record'])
+    assert view['body']['rows'] == [] and view['inputs']['options']['nodes']['L_cell_mm'] == []
+    result = page.last_result
+    assert result['all'] == [] and result['best'] is None and not result['partial']
+    assert result['case_limits'] == [dict(case=1, dPlim_h=.1, dPlim_c=.05)]
+    assert page._qd_status.text() == '无可行件 (≤450mm)'
+
+
 @pytest.mark.parametrize('frozen', [False, True])
-def test_worker_auto_calls_backend_and_emits(make_page, monkeypatch, frozen):
+def test_page_auto_route_arguments_reach_backend(make_page, monkeypatch, frozen):
+    from tm1.applications.design.sizing import Design
     monkeypatch.setattr('sys.frozen', frozen, raising=False)
-    w = make_page("auto"); p = w._gather_inputs()
-    worker = QuickDesignJob(p, control=RunControl())
+    w = make_page("auto")
     captured = {}
-    class _D:
-        feasible=True; topo="Diamond"; l=5.0; t=0.5; s=0.133; Lx=0.011
-        V=2.02e-4; weight=0.6; dP_hot_max=0.005; dP_cold_max=0.031
-        T_out_hot_max=560.0; arrangement="counter"; reason=""
+    d = Design(True, topo="Diamond", l=5.0, t=0.5, s=0.133, Lx=0.011, V=2.02e-4, weight=0.6,
+               dP_hot_max=0.005, dP_cold_max=0.031, T_out_hot_max=560.0, arrangement="counter")
     def _fake_load(path): captured["path"]=path; return [_CASE]
     def _fake_enum(cases, arrangement, nodes, rho_s, n_jobs=1, k_s=16.0,
                    prop_model="const", height=None, control=None, *, completed=None):
         captured.update(arr=arrangement, nodes=nodes, rho=rho_s, jobs=n_jobs,
                         ks=k_s, pm=prop_model, height=height)
-        d=_D(); return [d], d
-    received=[]
-    worker.finished_with_result.connect(lambda r: received.append(r))
-    with patch("tm1.applications.design.cases.load_cases", _fake_load), \
-         patch("tm1.applications.design.select.enumerate_select", _fake_enum):
-        worker.run()
+        return [d], d
+    monkeypatch.setattr("tm1.applications.design.cases.load_cases", _fake_load)
+    monkeypatch.setattr("tm1.applications.design.select.enumerate_select", _fake_enum)
+    w.submit()
+    _wait_for(w.is_idle)
     assert captured["path"]=="spec.xlsx"
     assert captured["arr"]=="cross" and captured["rho"]==7900.0
     assert captured["jobs"] == (1 if frozen else -1)
     assert captured["ks"]==16.0   # 默认 304SS 热导率传入后端
     assert captured["pm"]=="mean" # UI 默认物性模型 = 均温
     assert captured["height"] is None   # 默认方形 (未勾固定高度迎风)
-    assert len(received)==1
-    feas, best = received[0]["feasible"], received[0]["best"]
-    assert best.topo=="Diamond" and len(feas)==1
+    (_, route, args, _), = w._window.worker_link.submits
+    assert route == 'quick_design.search' and args['output_dir'].startswith(str(w._window.case_files.store.base_dir))
+    feas, best = w.last_result["feasible"], w.last_result["best"]
+    assert best == d and feas == [d] and not w.last_result["partial"]
 
 
 @pytest.mark.parametrize('stage', ['enumeration', 'refinement'])
@@ -120,15 +149,13 @@ def test_cancel_retains_completed_candidates_from_current_stage(make_page, monke
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [_CASE])
     monkeypatch.setattr('tm1.applications.design.select.enumerate_select', enumeration)
     monkeypatch.setattr('tm1.applications.design.optimize.warm_start_joint', refinement)
-    params = make_page()._gather_inputs()
-    params['refine'] = True
-    worker = QuickDesignJob(params, control=RunControl())
-    received = []
-    worker.finished_with_result.connect(received.append)
-    worker.run()
-    result, = received
+    page = make_page()
+    page.chk_qd_refine.setChecked(True)
+    page.submit()
+    _wait_for(page.is_idle)
+    result = page.last_result
     assert result['all'] == result['feasible'] == [d]
-    assert result['best'] is d
+    assert result['best'] == d
     assert result['partial'] and result['termination_reason'] == 'cancelled'
 
 
@@ -139,10 +166,10 @@ def test_new_run_clears_stale_results_then_publishes_partial_current_result(make
     monkeypatch.setattr('sys.frozen', True, raising=False)
     release = threading.Event()
     d = Design(True, topo='Gyroid', l=5., t=.4, V=.01,
-               percase=[dict(case=3, Q_W=12., Q_cold_W=10.,
-                             energy_imbalance_rel=1 / 6,
-                             energy_imbalance_status='available',
-                             energy_imbalance_reason='')])
+               percase=[_condition(case=3, Q_W=12., Q_cold_W=10.,
+                                   energy_imbalance_rel=1 / 6,
+                                   energy_imbalance_status='available',
+                                   energy_imbalance_reason='')])
     def enumeration(*args, **kwargs):
         assert kwargs['n_jobs'] == 1
         assert release.wait(10)
@@ -187,13 +214,17 @@ def test_gather_inputs_rejects_invalid_rect_height(make_page, bad_height):
     with pytest.raises(ValueError):
         w._gather_inputs()
 
-def test_worker_emits_error_on_exception(make_page):
-    w=make_page("auto"); worker=QuickDesignJob(w._gather_inputs(), control=RunControl())
-    errs=[]; worker.error_signal.connect(lambda m: errs.append(m))
+def test_unreadable_cases_file_shows_the_original_error_without_a_record(make_page, monkeypatch):
+    w = make_page("auto")
     def _boom(path): raise RuntimeError("bad file")
-    with patch("tm1.applications.design.cases.load_cases", _boom):
-        worker.run()
-    assert len(errs)==1 and "RuntimeError" in errs[0]
+    monkeypatch.setattr("tm1.applications.design.cases.load_cases", _boom)
+    w.submit()
+    _wait_for(w.is_idle)
+    (_, _, args, _), = w._window.worker_link.submits
+    from pathlib import Path
+    assert list(Path(args['output_dir']).iterdir()) == []
+    assert w.last_result is None
+    assert "错误: RuntimeError: bad file" == w._qd_status.text()
 
 
 def test_run_quick_design_malformed_node_list_gives_feedback_not_crash(make_page):
@@ -225,19 +256,16 @@ def test_thread_result_warnings_reach_table(make_page, monkeypatch):
     from PySide6.QtWidgets import QApplication
     from tm1.applications.design.sizing import Design
     d = Design(True, topo='Diamond', l=5., t=.5, s=.1, Lx=.1,
-               percase=[dict(case=2, warnings=['final-source'])])
+               percase=[_condition(case=2, warnings=['final-source'])])
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', lambda *a, **kw: d)
-    worker = QuickDesignJob(make_page('fixed')._gather_inputs(), control=RunControl())
-    received = []
-    worker.finished_with_result.connect(received.append)
-    worker.start()
-    assert worker.wait(5000)
-    QApplication.processEvents()
-    assert received[0]['best'] is d
+    w = make_page('fixed')
+    w.submit()
+    _wait_for(w.is_idle)
+    received = [w.last_result]
+    assert received[0]['best'] == d
     assert received[0]['all'][0].percase == d.percase
-    w = make_page("fixed")
-    w._fill_table(received[0]['feasible'])
+    QApplication.processEvents()
     cell = w._qd_table.item(0, 11)
     assert cell.text() == '有警告'
     assert cell.toolTip() == '[算例 2] final-source'
@@ -249,18 +277,16 @@ def test_completed_energy_diagnostics_include_all_cases_without_changing_feasibi
     from tm1.applications.design.sizing import Design
 
     feasible = Design(True, topo='Diamond', l=5., t=.5, V=.002, percase=[
-        dict(case='hot', Q_W=100., Q_cold_W=75., energy_imbalance_rel=.25,
-             energy_imbalance_status='available', energy_imbalance_reason='',
-             run_status={'converged': True}, acceptance_reasons=[]),
-        dict(case='zero', Q_W=0., Q_cold_W=0., energy_imbalance_rel=None,
-             energy_imbalance_status='insufficient_data',
-             energy_imbalance_reason='missing source diagnostic',
-             run_status={'converged': True}, acceptance_reasons=[]),
+        _condition(case='hot', Q_W=100., Q_cold_W=75., energy_imbalance_rel=.25,
+                   energy_imbalance_status='available', energy_imbalance_reason=''),
+        _condition(case='zero', Q_W=0., Q_cold_W=0., energy_imbalance_rel=None,
+                   energy_imbalance_status='insufficient_data',
+                   energy_imbalance_reason='missing source diagnostic'),
     ])
     infeasible = Design(False, topo='Gyroid', l=6., t=.4, V=.001,
-                        percase=[dict(case='legacy', Q_W=7.,
-                                      run_status={'converged': False},
-                                      acceptance_reasons=['not-converged@final'])])
+                        percase=[_condition(case='legacy', Q_W=7.,
+                                            run_status={'converged': False},
+                                            acceptance_reasons=['not-converged@final'])])
     early = Design(False, topo='Diamond', l=4., t=.3, reason='no final case')
     results = [feasible, infeasible, early]
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
@@ -271,7 +297,7 @@ def test_completed_energy_diagnostics_include_all_cases_without_changing_feasibi
     _wait_for(window.is_idle)
 
     assert window.last_result['all'] == results
-    assert window.last_result['feasible'] == [feasible] and window.last_result['best'] is feasible
+    assert window.last_result['feasible'] == [feasible] and window.last_result['best'] == feasible
     assert window._qd_table.rowCount() == 1
     assert window._qd_table.columnCount() == 13
     table = window._qd_energy_table
@@ -311,7 +337,6 @@ def test_only_active_design_parameters_are_parsed(make_page, mode, hidden, activ
 def test_failure_keeps_completed_candidates_error_and_export(make_page, monkeypatch, tmp_path, stage):
     from dataclasses import replace
     from openpyxl import load_workbook
-    from tm1.applications.gui.ui import quick_design_panel as panel
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog, QPushButton
@@ -327,7 +352,7 @@ def test_failure_keeps_completed_candidates_error_and_export(make_page, monkeypa
         energy_imbalance_reason='',
         dP_hot_frac=.01, dP_hot_pa=2000., dP_cold_frac=.02, dP_cold_pa=4000.,
         Re_hot=1000., Re_cold=2000., warnings=['retained source warning'],
-        run_status={'converged': True}, acceptance_reasons=[])
+        run_status={'converged': True}, acceptance_reasons=[], acceptance_records=(), warning_records=())
     feasible = Design(True, topo='Diamond', l=4., t=.4, s=.1, Lx=.1,
                       V=.001, weight=1., percase=[case_result])
     infeasible = replace(feasible, feasible=False, l=5., V=.0005,
@@ -336,7 +361,7 @@ def test_failure_keeps_completed_candidates_error_and_export(make_page, monkeypa
                          acceptance_reasons=['not-converged@final'])])
     completed = [feasible, infeasible]
     error = ValueError(f'injected {stage} failure')
-    calls, events = [], []
+    calls = []
 
     def candidate(cases, topo, length, wall, *args, **kwargs):
         calls.append(length)
@@ -347,21 +372,11 @@ def test_failure_keeps_completed_candidates_error_and_export(make_page, monkeypa
     def refinement(*args, **kwargs):
         raise error
 
-    # Enumeration, file loading, QThread.run, result/table delivery and Excel
-    # remain real. Only individual candidate work/refinement is controlled.
+    # Enumeration, file loading, the route handler, its saved record, result/table
+    # delivery and Excel remain real. Only individual candidate work/refinement is controlled.
     monkeypatch.setattr(select, 'size_fixed_cell', candidate)
     monkeypatch.setattr(optimize, 'warm_start_joint', refinement)
-
-    def make_worker(params, *, control):
-        worker = QuickDesignJob(params, control=control)
-        worker.n_jobs = 1
-        # Attach before start(), including when a controlled candidate is fast.
-        worker.finished_with_result.connect(lambda value: events.append(('result', value)))
-        worker.error_signal.connect(lambda value: events.append(('error', value)))
-        worker.cancelled.connect(lambda: events.append(('cancelled', None)))
-        return worker
-
-    monkeypatch.setattr(panel, 'QuickDesignJob', make_worker)
+    monkeypatch.setattr('sys.frozen', True, raising=False)
     page = make_page()
     page.le_qd_file.setText(str(inputs))
     page.topo_checks['Diamond'].setChecked(True)
@@ -377,15 +392,12 @@ def test_failure_keeps_completed_candidates_error_and_export(make_page, monkeypa
     assert page._qd_energy_table.rowCount() == 0
     _wait_for(page.is_idle)
     assert calls == ([4., 5., 6.] if stage == 'enumeration' else [4., 5.])
-    assert [value for kind, value in events if kind == 'error'] == [
-        f'ValueError: injected {stage} failure']
-    assert [kind for kind, _ in events] == ['result', 'error'], events
     result = page.last_result
     assert result['all'] == completed and result['feasible'] == [feasible]
-    assert result['best'] is feasible
+    assert result['best'] == feasible
     assert result['partial'] and result['termination_reason'] == 'failed'
     status = page._qd_status.text()
-    assert str(error) in status and '保留 2' in status
+    assert f'ValueError: injected {stage} failure' in status and '保留 2' in status
     assert '不代表完整搜索最优' in status and '已取消' not in status
     notice = page.readout_spec()[1]
     assert notice is not None and str(error) in notice.detail and '不代表完整搜索最优' in notice.detail
@@ -427,7 +439,8 @@ def test_failure_keeps_completed_candidates_error_and_export(make_page, monkeypa
 
 
 def test_cli_and_gui_share_unified_defaults_and_density(make_page, monkeypatch, tmp_path):
-    from tm1.applications.design import cli, sizing
+    from tm1.applications.cli import design as cli
+    from tm1.applications.design import sizing
 
     monkeypatch.setattr(sizing, 'RHO_S', 2700.)
     monkeypatch.setattr(sizing, 'K_STEEL', 150.)
@@ -441,7 +454,6 @@ def test_cli_and_gui_share_unified_defaults_and_density(make_page, monkeypatch, 
         return design
 
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [_CASE])
-    monkeypatch.setattr(cli, 'load_cases', lambda p: [_CASE])
     monkeypatch.setattr(sizing, 'size_fixed_cell', fixed)
 
     page = make_page()
@@ -460,13 +472,13 @@ def test_cli_and_gui_share_unified_defaults_and_density(make_page, monkeypatch, 
     legacy = page._gather_inputs()
     assert legacy['arrangement'] == 'counter' and legacy['prop_model'] == 'const'
 
-    worker = QuickDesignJob(params, control=RunControl())
-    received = []
-    worker.finished_with_result.connect(received.append)
-    worker.run()
-    assert received[0]['best'] is design
+    page.arrangement_selector.set_value('cross')
+    page.prop_model_selector.set_value('mean')
+    page.submit()
+    _wait_for(page.is_idle)
+    assert page.last_result['best'] == design
 
-    assert cli.run(['--xlsx', str(tmp_path / 'spec.xlsx'), '--mode', 'fixed',
+    assert cli.main(['--xlsx', str(tmp_path / 'spec.xlsx'), '--mode', 'fixed',
                     '--cell', 'Diamond,7,0.5', '--out', str(tmp_path / 'out.xlsx')]) == 0
     expected = dict(arrangement='cross', rho_s=2700., k_s=150., prop_model='mean', height=None)
     assert seen == [expected, expected]
@@ -486,7 +498,8 @@ def test_cli_and_gui_share_unified_defaults_and_density(make_page, monkeypatch, 
 ])
 def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, capsys, scenario):
     from openpyxl import load_workbook
-    from tm1.applications.design import cli, optimize, report, select, sizing
+    from tm1.applications.cli import design as cli
+    from tm1.applications.design import optimize, report, select, sizing
     from tm1.run_control.cancellation import CancelledError
 
     source = tmp_path / 'spec.csv'
@@ -506,7 +519,7 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
             energy_imbalance_reason='', dP_hot_frac=.01, dP_hot_pa=2000.,
             dP_cold_frac=.02, dP_cold_pa=4000., Re_hot=1000., Re_cold=2000.,
             warnings=[], run_status={'converged': feasible},
-            acceptance_reasons=([reason] if reason else []),
+            acceptance_reasons=([reason] if reason else []), acceptance_records=(), warning_records=(),
         )
         return sizing.Design(
             feasible, topo='Diamond', l=l, t=t, s=.1, Lx=.1, arrangement='cross',
@@ -523,8 +536,7 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
     refined_better = make_design(True, 6.8, .42, .0015)
     failure = RuntimeError('injected refinement failure')
 
-    def run_pair():
-        state = {'cancel': False}
+    def run_pair(stop):
 
         def candidate(cases, topo, l, t, arrangement, **kwargs):
             assert arrangement == 'cross' and kwargs['prop_model'] == 'mean'
@@ -533,7 +545,7 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
             if scenario == 'fixed_infeasible':
                 return designs[5.]
             if scenario == 'cancel_enumeration' and l == 6.:
-                state['cancel'] = True
+                stop()
             return designs[l]
 
         def refine(cases, baseline, arrangement, **kwargs):
@@ -549,7 +561,6 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
         monkeypatch.setattr(sizing, 'size_fixed_cell', candidate)
         monkeypatch.setattr(select, 'size_fixed_cell', candidate)
         monkeypatch.setattr(optimize, 'warm_start_joint', refine)
-        return state
 
     mode = 'fixed' if scenario.startswith('fixed') else 'auto'
     use_refine = scenario in (
@@ -570,27 +581,29 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
         cli_args.append('--refine')
 
     # Run CLI.
-    cli_state = run_pair()
+    cli_state = {'cancel': False}
+    run_pair(lambda: cli_state.update(cancel=True))
     cli_control = RunControl(cancel_check=lambda: cli_state['cancel'])
-    monkeypatch.setattr(cli, 'run_control_from_args', lambda a: cli_control)
+    monkeypatch.setattr('tm1.applications.design.cli.run_control_from_args', lambda a: cli_control)
     cli_cancelled = None
     cli_failed = None
     if scenario == 'failed_refinement':
         with pytest.raises(RuntimeError) as caught:
-            cli.run(cli_args)
+            cli.main(cli_args)
         cli_failed = caught.value
     elif scenario.startswith('cancel_'):
         with pytest.raises(select.SelectionCancelled) as caught:
-            cli.run(cli_args)
+            cli.main(cli_args)
         cli_cancelled = caught.value
     else:
-        assert cli.run(cli_args) == 0
+        assert cli.main(cli_args) == 0
     cli_stdout = capsys.readouterr().out
 
-    # Run GUI worker with matching inputs gathered from the page.
-    gui_state = run_pair()
-    gui_control = RunControl(cancel_check=lambda: gui_state['cancel'])
+    # Run the GUI page with matching inputs. The route handler runs in this process.
     page = make_page()
+    jobs = page._window.worker_link
+    run_pair(lambda: jobs.stops[jobs.key].set())
+    monkeypatch.setattr('sys.frozen', True, raising=False)
     page.le_qd_file.setText(str(source))
     page.mode_selector.set_value(mode)
     page.chk_qd_rect.setChecked(use_rect)
@@ -606,26 +619,20 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
         page.le_qd_l.setText('5,6,7')
         page.le_qd_t.setText('0.4')
         page.chk_qd_refine.setChecked(use_refine)
-    gui_params = page._gather_inputs()
     clock = iter((12., 18.75))
-    monkeypatch.setattr('tm1.applications.gui.ui.quick_design_job.perf_counter', lambda: next(clock))
-    worker = QuickDesignJob(gui_params, control=gui_control)
-    worker.n_jobs = 1
-    gui_results, gui_errors, gui_cancelled = [], [], []
-    worker.finished_with_result.connect(gui_results.append)
-    worker.error_signal.connect(gui_errors.append)
-    worker.cancelled.connect(lambda: gui_cancelled.append(True))
-    worker.run()
+    monkeypatch.setattr('tm1.applications.design.workflow.perf_counter', lambda: next(clock))
+    page.submit()
+    _wait_for(page.is_idle)
+    status = page._qd_status.text()
 
-    assert len(gui_results) == 1
-    gui = gui_results[0]
+    gui = page.last_result
     assert gui['case_limits'] == [dict(case=1, dPlim_h=.1, dPlim_c=.1)]
     assert gui['elapsed_s'] == 6.75
     gui_order = [report.cid(d) for d in gui['all']]
     gui_best_id = report.cid(gui['best']) if gui['best'] is not None else None
 
     if scenario.startswith('cancel_'):
-        assert gui_cancelled == [True] and not gui_errors
+        assert '错误' not in status and '已取消' in status
         assert gui['partial'] and gui['termination_reason'] == 'cancelled'
         cli_order = [report.cid(d) for d in cli_cancelled.results]
         cli_feas = [d for d in cli_cancelled.results if d.feasible]
@@ -661,11 +668,11 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
     assert cli_best_id == gui_best_id
     if scenario == 'failed_refinement':
         assert cli_failed is failure
-        assert gui_errors == ['RuntimeError: injected refinement failure']
+        assert 'RuntimeError: injected refinement failure' in status
         assert gui['partial'] and gui['termination_reason'] == 'failed'
         assert cli_order == ['Diamond_l5_t0.4', 'Diamond_l6_t0.4', 'Diamond_l7_t0.4']
     else:
-        assert not gui_errors and not gui['partial']
+        assert '错误' not in status and not gui['partial']
         if gui_best_id is not None:
             assert f'best (min-V): {gui_best_id}' in cli_stdout
             if use_rect:

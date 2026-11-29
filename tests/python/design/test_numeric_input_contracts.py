@@ -20,7 +20,7 @@ def test_invalid_material_density_stops_before_geometry(monkeypatch, density):
 
 @pytest.mark.parametrize('density', ['nan', '-7900'])
 def test_cli_invalid_density_preserves_existing_report(tmp_path, monkeypatch, density):
-    from tm1.applications.design import cli
+    from tm1.applications.cli import design as cli
     source, output = tmp_path / 'cases.csv', tmp_path / 'report.xlsx'
     source.write_text('case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,'
                       'T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
@@ -28,7 +28,7 @@ def test_cli_invalid_density_preserves_existing_report(tmp_path, monkeypatch, de
     output.write_bytes(b'existing report')
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: pytest.fail('geometry reached'))
     with pytest.raises(ValueError, match='rho_s.*finite.*positive'):
-        cli.run(['--xlsx', str(source), '--mode', 'fixed', '--cell', 'Diamond,6,.4',
+        cli.main(['--xlsx', str(source), '--mode', 'fixed', '--cell', 'Diamond,6,.4',
                  '--rho-s', density, '--out', str(output)])
     assert output.read_bytes() == b'existing report'
 

@@ -148,7 +148,7 @@ A replacement worker never signals a stored PID.
 | `run.full` with a checkpoint interval | Yes | Yes | Pause | New `run.resume` job |
 | `run.full` without an interval | Yes | No | Cancel | None |
 | `run.resume` | Yes | Yes | Pause | New `run.resume` job |
-| Planned `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
+| `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
 | Planned `optimization.study`, `optimization.resume`, `optimization.repeat` | Yes | Yes | Pause | New `optimization.resume` job |
 | Planned `optimization.export_ntop` | No | No | Finish | None |
 
@@ -168,6 +168,29 @@ directory. The CLI checks for saved run markers again under the lock. A conflict
 convergence, missing core metrics and the design verdict. Nonconvergence or a missing core metric gives
 CLI exit 2. A complete result with available core metrics gives exit 0. Pause gives exit 3 and cancel
 gives exit 130. Other computation failures retain their original exceptions in the CLI.
+
+`quick_design.search` accepts `cases_file`, `mode`, `arrangement`, `cell`, `nodes`, `refine`,
+`rho_s_kg_m3`, `k_s_W_mK`, `prop_model`, `height_m` and `jobs`. It also needs exactly one of `output_dir`
+(worker) and `workbook_file` (CLI `design`). `jobs` is a nonzero joblib request: `-1` is all CPUs and `-2` is all
+but one. A null `jobs` requests the CPU budget. The budget B is the native thread limit of the job CPU limit.
+A search with two or more candidates uses W = min(request, B, candidates) loky processes. Each process gets
+B // W native threads. W = 1, `jobs = 1`, fixed mode and one or zero candidates run in the child process with B
+threads. The handler creates the new `output_dir`. An existing directory gives `job.output_exists` and no
+write. The worker form writes only `quick_design.json` in that directory, with the output role `record`.
+The CLI form writes only the workbook, with the role `workbook`. The summary is empty.
+
+`quick_design.json` has the format `quick_design_record_v1`. The route schema describes it under
+`$defs/record`. It contains the cases file path, the decoded cases, the search options, the termination reason
+(`completed`, `cancelled` or `failed`), `partial`, `elapsed_s`, the source snapshot of the study,
+`physical_validation = not_established` and `screening = true`. Each row is one evaluated candidate in search
+order, also an infeasible or failed candidate. A row keeps all fields of the sizing result with unit-suffixed
+names, the failure code and its ordered records, and the final rows of each case with their acceptance and
+warning records. A float field holds a JSON number or the text `NaN`, `Infinity` or `-Infinity`. A failure or
+cancel before the cases are read writes no record, and the job error keeps the original exception type and
+text. A stop after the cases are read writes a partial record with the finished rows, also zero rows. Before
+the study takes its source snapshot, the provenance has status `not_recorded`. `read_record` reads the file
+as kind `quick_design` and adds the claim fields of each row. The GUI rebuilds the candidates from the rows
+and exports the workbook from them.
 
 The GUI copies `checkpoint.h5`, `run.json` and `case.h5`, in that order, to a new
 `resume-inputs/<UUID>/` folder. The confirmation uses the build and phase in the copied HDF5 state.

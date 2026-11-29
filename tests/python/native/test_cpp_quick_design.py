@@ -830,7 +830,7 @@ def test_cpp_cli_missing_library_preserves_existing_result(native_control, tmp_p
 @pytest.mark.parametrize('mode', ['fixed', 'auto'])
 def test_design_cli_performs_real_native_sizing(native_control, tmp_path, monkeypatch, mode):
     import openpyxl
-    from tm1.applications.design import cli
+    from tm1.applications.cli import design as cli
     from tm1.solvers import api
 
     source, output = tmp_path / 'spec.csv', tmp_path / 'design.xlsx'
@@ -854,7 +854,7 @@ def test_design_cli_performs_real_native_sizing(native_control, tmp_path, monkey
                  '--native-library', native_control.native_library]
     arguments += (['--cell', 'Diamond,8,0.4'] if mode == 'fixed' else
                   ['--nodes', 'Diamond:4,8:0.4'])
-    assert cli.run(arguments) == 0 and observed
+    assert cli.main(arguments) == 0 and observed
     assert observed[-1].run_status['converged']
     assert source.read_bytes() == before
     workbook = openpyxl.load_workbook(output, read_only=True, data_only=True)
@@ -870,159 +870,97 @@ def test_design_cli_performs_real_native_sizing(native_control, tmp_path, monkey
         workbook.close()
 
 
-@pytest.mark.parametrize('termination', ['completed', 'host_cancel', 'qt_cancel', 'callback_error'])
-def test_real_qt_worker_native_sizing_and_terminal_signals(native_control, tmp_path, termination):
+@pytest.mark.parametrize('termination', ['completed', 'host_cancel', 'callback_error'])
+def test_route_handler_native_sizing_and_terminal_outcomes(native_control, tmp_path, termination):
     source = tmp_path / 'spec.csv'
     source.write_text(
-        'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,'
-        'mdot_c,Q_kW,dPlim_h,dPlim_c\n'
+        'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
         '1,air,688.23,1088.7,0.2855,water,320,200,0.5,0.03,0.00002,0.05\n')
-    # Check the real worker in a fresh process to audit its imports.
+    # Run the route handler as a job child does, in a fresh process to audit its imports.
     code = '''
-import gc
+from contextlib import ExitStack
 import json
 import math
 import sys
-from threading import Event, get_ident
+from threading import Event
 import time
 from unittest.mock import patch
 
-from PySide6.QtCore import QObject, Slot
-from PySide6.QtWidgets import QApplication
-from tm1.applications.gui.controllers import main_thread_gc
+from tm1.applications.protocol.catalog import Catalog
+from tm1.applications.records import read_record
+from tm1.applications.design import record
+from tm1.applications.worker.job_child import RouteContext
 from tm1.run_control.module_ports import RunControl
 from tm1.solvers import api
-from tm1.applications.gui.ui.quick_design_job import QuickDesignJob
 
-app = QApplication(['native-qd-worker', '-platform', 'offscreen'])
-main_thread_gc.install(app)
-source, library, termination = sys.argv[1:]
-main_thread = get_ident()
-progress, callback_threads, calls, native_results = [], [], [], []
+source, library, termination, output = sys.argv[1:]
+progress, calls, native_results = [], [], []
 stop = Event()
-
-class Receiver(QObject):
-    def __init__(self):
-        super().__init__()
-        self.results, self.errors, self.threads = [], [], []
-        self.cancel_count, self.finished_count = 0, 0
-
-    @Slot(object)
-    def result(self, value):
-        self.threads.append(get_ident())
-        self.results.append(value)
-
-    @Slot(str)
-    def error(self, value):
-        self.threads.append(get_ident())
-        self.errors.append(value)
-
-    @Slot()
-    def cancelled(self):
-        self.threads.append(get_ident())
-        self.cancel_count += 1
-
-    @Slot()
-    def finished(self):
-        self.threads.append(get_ident())
-        self.finished_count += 1
 
 def report(percent):
     progress.append(percent)
-    callback_threads.append(get_ident())
-    # Enter a real native numerical chunk before requesting either kind of
-    # cancellation or raising through the ctypes callback error boundary.
+    # Enter a real native numerical chunk before requesting cancellation or
+    # raising through the ctypes callback error boundary.
     if percent > 0:
         if termination == 'host_cancel':
             stop.set()
-        elif termination == 'qt_cancel':
-            worker.requestInterruption()
         elif termination == 'callback_error':
-            raise LookupError('native Qt progress failed')
+            raise LookupError('native progress callback failed')
 
-control = RunControl(backend='cpp', native_library=library,
-                     progress=report, cancel_check=stop.is_set)
-params = dict(file=source, mode='fixed', cell=('Diamond', 8., .4),
-              arrangement='cross', rho_s=7900., k_s=16., prop_model='const',
-              height=None, refine=False)
-worker = QuickDesignJob(params, control=control)
-receiver = Receiver()
-worker.finished_with_result.connect(receiver.result)
-worker.error_signal.connect(receiver.error)
-worker.cancelled.connect(receiver.cancelled)
-worker.finished.connect(receiver.finished)
+control = RunControl(backend='cpp', native_library=library, progress=report, cancel_check=stop.is_set)
+args = dict(cases_file=source, mode='fixed', cell=dict(topology='Diamond', L_cell_mm=8., t_wall_mm=.4),
+            nodes=None, arrangement='cross', rho_s_kg_m3=7900., k_s_W_mK=16., prop_model='const',
+            height_m=None, refine=False, jobs=None, output_dir=output)
 original_run = api.run_case
 
 def traced_run(case, control):
-    calls.append(dict(backend=control.backend, library=control.native_library,
-                      thread=get_ident()))
+    calls.append(dict(backend=control.backend, library=control.native_library))
     result = original_run(case, control)
     native_results.append(result)
     assert result.backend_id == 'cpp'
     return result
 
-# Use the fixed production Quick grid for real worker completion.
-with patch.object(api, 'run_case', traced_run):
-    assert not gc.isenabled()
+catalog = Catalog()
+catalog.validate('quick_design.search', 'args', args)
+with patch.object(api, 'run_case', traced_run), ExitStack() as stack:
     started = time.monotonic()
-    worker.start()
-    # The fixed production grid can exceed 50 seconds on Windows CI.
-    deadline = started + (240 if termination == 'completed' else 50)
-    while not receiver.finished_count and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(.001)
-    timed_out = not receiver.finished_count
-    if timed_out:
-        worker.requestInterruption()
-    assert worker.wait(5000), 'native Qt worker did not exit after interruption'
-    app.processEvents()
+    outcome = catalog.handler('quick_design.search')(args, RouteContext(control, None, None, stack))
     elapsed_s = time.monotonic() - started
 
-assert not timed_out, ('native Qt worker exceeded its test deadline', termination, elapsed_s)
-assert receiver.finished_count == 1
 assert calls and all(c['backend'] == 'cpp' and c['library'] == library for c in calls)
-assert all(c['thread'] != main_thread for c in calls)
 assert progress and max(progress) > 0
-assert all(t != main_thread for t in callback_threads)
-assert receiver.threads and all(t == main_thread for t in receiver.threads)
+view = read_record(outcome['outputs']['record'])
+designs = [record.design(row) for row in view['body']['rows']]
 if termination == 'callback_error':
-    assert receiver.errors == ['LookupError: native Qt progress failed'], receiver.errors
-    assert not receiver.results and receiver.cancel_count == 0
-elif termination in ('host_cancel', 'qt_cancel'):
-    assert not receiver.errors and receiver.cancel_count == 1
-    result, = receiver.results
-    assert result['termination_reason'] == 'cancelled' and result['partial']
-    assert result['all'] == [] and result['best'] is None
+    assert outcome['state'] == 'failed' and designs == []
+    assert outcome['error']['details']['type'] == 'LookupError', outcome['error']
+    assert outcome['error']['message'] == 'native progress callback failed'
+elif termination == 'host_cancel':
+    assert outcome['state'] == 'cancelled' and outcome['error'] is None and designs == []
 else:
-    assert not receiver.errors and receiver.cancel_count == 0, (receiver.errors, receiver.cancel_count)
-    result, = receiver.results
-    assert result['termination_reason'] == 'completed' and not result['partial']
-    assert len(result['all']) == 1 and result['all'] == result['feasible']
-    best = result['best']
-    assert best is result['all'][0] and best.feasible
+    assert outcome['state'] == 'completed' and outcome['error'] is None
+    best, = designs
+    assert best.feasible and view['body']['rows'][0]['claims']['screening'] is True
     assert native_results and native_results[-1].run_status['converged']
     assert native_results[-1].metadata['native']['capability'] == 'quick_design_v1'
     assert all(math.isfinite(row['Q_W']) and row['Q_W'] >= 30 for row in best.percase)
 
 forbidden = ('numba', 'tm1.solvers.ltne_', 'tm1.solvers.simple_',
-             'tm1.solvers._kernels', 'tm1.solvers.backends.python.quick_design')
+             'tm1.solvers._kernels', 'tm1.solvers.backends.python.quick_design', 'PySide6')
 assert not [name for name in sys.modules if name.startswith(forbidden)]
-print('QD_QT_RESULT=' + json.dumps(dict(termination=termination, native_calls=len(calls),
-    completed_native_calls=len(native_results), progress_count=len(progress),
-    terminal_results=len(receiver.results), errors=receiver.errors,
-    cancelled=receiver.cancel_count, finished=receiver.finished_count, no_numba=True,
-    elapsed_s=elapsed_s, timed_out=timed_out,
-    selected_Q_W=([float(row['Q_W']) for row in result['best'].percase]
-                  if termination == 'completed' else []))))
+print('QD_ROUTE_RESULT=' + json.dumps(dict(termination=termination, state=outcome['state'],
+    native_calls=len(calls), completed_native_calls=len(native_results), progress_count=len(progress),
+    rows=len(designs), no_numba=True, elapsed_s=elapsed_s,
+    selected_Q_W=[float(row['Q_W']) for row in designs[0].percase] if designs else [])))
 '''
-    process = subprocess.run([sys.executable, '-c', code, str(source),
-                              native_control.native_library, termination],
+    process = subprocess.run([sys.executable, '-c', code, str(source), native_control.native_library,
+                              termination, str(tmp_path / 'search')],
                              cwd=ROOT, capture_output=True, text=True,
                              timeout=260 if termination == 'completed' else 60)
     assert process.returncode == 0, process.stdout + process.stderr
-    report = next(line.removeprefix('QD_QT_RESULT=') for line in process.stdout.splitlines()
-                  if line.startswith('QD_QT_RESULT='))
+    report = next(line.removeprefix('QD_ROUTE_RESULT=') for line in process.stdout.splitlines()
+                  if line.startswith('QD_ROUTE_RESULT='))
     report = json.loads(report)
     assert report['termination'] == termination and report['no_numba']
-    assert report['native_calls'] > 0 and report['finished'] == 1
-    print('QD_QT_RESULT=' + json.dumps(report, sort_keys=True))
+    assert report['native_calls'] > 0
+    print('QD_ROUTE_RESULT=' + json.dumps(report, sort_keys=True))

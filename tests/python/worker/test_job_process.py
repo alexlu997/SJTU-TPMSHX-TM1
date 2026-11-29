@@ -23,7 +23,7 @@ def probe(store, mode, *extra):
             yield Client(process, Catalog())
         finally:
             for directory in store.glob('*/job.json'):
-                for gate in ('release-child', 'confirm-exit', 'continue-progress'):
+                for gate in ('release-child', 'confirm-exit', 'continue-progress', 'release-pool'):
                     (directory.parent / gate).touch()
             process.stdin.close()
             process.wait(timeout=60)
@@ -203,3 +203,70 @@ def test_real_window_remains_open_after_its_job_child_crashes(win, monkeypatch):
     assert isValid(win) and win.isVisible() and win.worker_link.ready and win.btn_compute.isEnabled()
     assert errors and 'terminal record' in errors[0] and win._run_status_card.state == 'error'
     assert not win.cache.has_any_results()
+
+
+def _running(pid):
+    """Return True while the process exists and has not exited."""
+    import os
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    api.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    api.OpenProcess.restype = wintypes.HANDLE
+    api.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    api.WaitForSingleObject.restype = wintypes.DWORD
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return api.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0 means that the process ended.
+    finally:
+        api.CloseHandle(handle)
+
+
+def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(tmp_path):
+    """A loky pool runs in the job child. A kill of that child stops the pool; another job stays usable."""
+    import os
+    import signal
+    from time import monotonic, sleep
+    from tests.python.design.test_workflow import _route
+    store = tmp_path / 'jobs'
+
+    def candidates(job, count):
+        deadline = monotonic() + 60
+        while len(found := sorted((store / job['job_id']).glob('candidate-*'))) < count:
+            assert monotonic() < deadline, found
+            sleep(.05)
+        return {int(path.name.split('-')[1]) for path in found}
+
+    pool_args = _route(tmp_path, jobs=2, output_dir=str(tmp_path / 'pool'),
+                       nodes=dict(topologies=['Diamond'], L_cell_mm=[4., 5., 6., 7.], t_wall_mm=[.4]))
+    other_args = dict(pool_args, jobs=1, output_dir=str(tmp_path / 'other'))
+    with probe(store, 'qd-pool') as client:
+        pool = client.call('job.submit', dict(route='quick_design.search', idempotency_key='pool', cpu_limit=2,
+                                              args=pool_args))
+        other = client.call('job.submit', dict(route='quick_design.search', idempotency_key='other', cpu_limit=1,
+                                               args=other_args))
+        workers = candidates(pool, 2)
+        assert len(workers) == 2 and pool['child_pid'] not in workers
+        assert candidates(other, 1) == {other['child_pid']}
+        os.kill(pool['child_pid'], signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
+        state = client.wait_state(pool['job_id'], TERMINAL)
+        assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
+        deadline = monotonic() + 30
+        while any(_running(pid) for pid in workers):
+            assert monotonic() < deadline, [pid for pid in workers if _running(pid)]
+            sleep(.05)
+        assert client.call('job.status', dict(job_id=other['job_id']))['state'] == 'running'
+        client.call('job.cancel', dict(job_id=other['job_id']))
+        state = client.wait_state(other['job_id'], TERMINAL)
+        assert state['state'] == 'cancelled'
+        assert read_json(state['outputs']['record'])['rows'] == []
+        assert not (tmp_path / 'pool' / 'quick_design.json').exists()

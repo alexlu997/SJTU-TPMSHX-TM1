@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from math import ceil, isfinite
 from pathlib import Path
+import sys
 from typing import Any, Sequence
+from uuid import uuid4
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF, QTextDocument
@@ -43,7 +45,6 @@ from .design_peek import (
 from .field_factory import UnitLineEdit
 from .icons import icon
 from .inspector_drawer import BandHeader
-from .quick_design_job import QuickDesignJob
 from .readout_strip import ReadoutItem, ReadoutNotice
 from .symbols import ENDASH, NB_THIN, SYM, TIMES, val_unit
 from .theme import RADIUS_BTN, RADIUS_INPUT, get_theme
@@ -447,6 +448,22 @@ class _PlotWithPeek(QWidget):
         self.position_peek()
 
 
+def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+    """Map the page inputs to the quick_design.search route arguments."""
+    cell, nodes = params.get("cell"), params.get("nodes")
+    return dict(
+        cases_file=params["file"], mode=params["mode"], arrangement=params["arrangement"],
+        cell=None if cell is None else dict(topology=cell[0], L_cell_mm=cell[1], t_wall_mm=cell[2]),
+        nodes=None if nodes is None else dict(
+            topologies=nodes["topo"], L_cell_mm=nodes["l"], t_wall_mm=nodes["t"]),
+        refine=params["refine"], rho_s_kg_m3=params["rho_s"], k_s_W_mK=params["k_s"],
+        prop_model=params["prop_model"], height_m=params["height"],
+        # The desktop bundle has no loky subprocess entry point.
+        jobs=1 if getattr(sys, "frozen", False) else -1,
+        output_dir=str(output_dir),
+    )
+
+
 class QuickDesignPage(QWidget):
     """Keep the current design job, feasible table, ranked dot plot, and drawers."""
 
@@ -455,7 +472,13 @@ class QuickDesignPage(QWidget):
     def __init__(self, window):
         super().__init__(window)
         self._window = window
-        self._worker = None
+        self._key = None
+        self._params = None
+        link = window.worker_link
+        link.job_snapshot.connect(self._job_snapshot)
+        link.job_event.connect(self._job_event)
+        link.job_error.connect(self._job_error)
+        link.action_error.connect(self._action_error)
         self.last_result = None
         self._feasible_rows: list[Any] = []
         self._feasible_tags: dict[int, list[str]] = {}
@@ -473,7 +496,7 @@ class QuickDesignPage(QWidget):
         self._build_controls()
 
     def is_idle(self) -> bool:
-        return self._worker is None
+        return self._key is None
 
     def drawer_tabs(self) -> tuple[tuple[str, QWidget], ...]:
         """Return ``(title, body_widget)`` pairs mounted into the shell InspectorDrawer."""
@@ -625,11 +648,10 @@ class QuickDesignPage(QWidget):
             self._set_status("请先选择算例文件", kind="warn", short_text="待选算例")
             return
 
-        worker = QuickDesignJob(params, control=self._window.run_control)
-        worker.finished_with_result.connect(self._show_result, Qt.ConnectionType.QueuedConnection)
-        worker.error_signal.connect(self._show_error, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(self._release_worker, Qt.ConnectionType.QueuedConnection)
-        self._worker = worker
+        output_dir = self._window.case_files.store.base_dir / "quick-design" / ("search-" + uuid4().hex)
+        args = _route_args(params, output_dir)
+        self._key = uuid4().hex
+        self._params = params
         self.last_result = None
         self._sync_export_enabled()
         self._feasible_rows = []
@@ -642,7 +664,7 @@ class QuickDesignPage(QWidget):
         self.selected_panel.set_data(None)
         self._qd_run_btn.setEnabled(False)
         self._qd_cancel_btn.setEnabled(True)
-        execution = "单进程串行（桌面包）" if worker.n_jobs == 1 else "并行候选"
+        execution = "单进程串行（桌面包）" if args["jobs"] == 1 else "并行候选"
         if params["mode"] == "fixed":
             execution = "单候选定尺"
         self._set_status(
@@ -650,13 +672,14 @@ class QuickDesignPage(QWidget):
             kind="run",
             short_text="运行中…",
         )
-        worker.start()
+        self._window.worker_link.submit_job(
+            self._key, "quick_design.search", args, self._window.run_control.cpu_threads)
         self.activity_changed.emit()
 
     @Slot()
     def cancel(self):
-        if self._worker is not None:
-            self._worker.requestInterruption()
+        if self._key is not None:
+            self._window.worker_link.job_action(self._key, "cancel")
             if self._qd_cancel_btn.isEnabled():
                 self._qd_cancel_btn.setEnabled(False)
                 self._set_status(
@@ -664,6 +687,80 @@ class QuickDesignPage(QWidget):
                     kind="warn",
                     short_text="正在取消",
                 )
+
+    @Slot(str, object)
+    def _job_snapshot(self, key, snapshot):
+        if key == self._key:
+            self._job_state(snapshot)
+
+    @Slot(str, object)
+    def _job_event(self, key, event):
+        if key == self._key and event["type"] == "state":
+            self._job_state(event["data"])
+
+    @Slot(str, object)
+    def _job_error(self, key, error):
+        if key == self._key:
+            self._show_error(error["message"])
+            self._release()
+
+    @Slot(str, object)
+    def _action_error(self, key, error):
+        if key == self._key and not self._window._close_pending:
+            self._window.dialogs.notify(error["message"], kind="warn", duration_ms=5000)
+
+    def _job_state(self, data):
+        """Show the terminal outcome from the saved record, or the job error when no record exists."""
+        state = data["state"]
+        if state not in ("completed", "cancelled", "failed", "interrupted"):
+            return
+        if self._window._close_pending:
+            self._release()
+            return
+        error = data.get("error")
+        message = None
+        if error is not None:
+            kind = error["details"].get("type")
+            message = f"{kind}: {error['message']}" if kind else error["message"]
+        path = data["outputs"].get("record")
+        if path is not None:
+            try:
+                result = self._read_result(path)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                message = f"无法读取快速设计记录: {exc}"
+            else:
+                if state != "failed" or result["all"]:
+                    self._show_result(result)
+        if message is not None:
+            self._show_error(message)
+        elif path is None and state == "cancelled":
+            self._qd_cancel_btn.setEnabled(False)
+            self._set_status("已取消 · 未读取算例，无已完成候选", kind="warn", short_text="已取消")
+        self._release()
+
+    def _read_result(self, path):
+        from tm1.applications.design import record
+        from tm1.applications.records import read_record
+
+        view = read_record(path)
+        body = view["body"]
+        designs = [record.design(row) for row in body["rows"]]
+        feasible = [design for design in designs if design.feasible]
+        return {
+            "feasible": feasible, "all": designs,
+            "best": min(feasible, key=lambda design: design.V, default=None),
+            "params": self._params, "termination_reason": body["termination_reason"],
+            "partial": body["partial"], "case_limits": record.case_limits(body),
+            "elapsed_s": body["elapsed_s"],
+        }
+
+    def _release(self):
+        self._key = None
+        self._qd_cancel_btn.setEnabled(False)
+        self._qd_run_btn.setEnabled(True)
+        self._sync_export_enabled()
+        self.activity_changed.emit()
+        self._notify_shell()
 
     @Slot(object)
     def _show_result(self, result):
@@ -703,19 +800,6 @@ class QuickDesignPage(QWidget):
                 " · 部分结果，不代表完整搜索最优"
             )
         self._set_status(f"错误: {message}{retained}", kind="err", short_text="运行失败")
-
-    @Slot()
-    def _release_worker(self):
-        # QThread emits finished before thread-local cleanup has ended.
-        if not self._worker.wait(0):
-            QTimer.singleShot(10, self, self._release_worker)
-            return
-        self._worker.deleteLater()
-        self._worker = None
-        self._qd_run_btn.setEnabled(True)
-        self._sync_export_enabled()
-        self.activity_changed.emit()
-        self._notify_shell()
 
     def _gather_inputs(self) -> dict:
         """Read the visible controls directly from the Quick Design page."""

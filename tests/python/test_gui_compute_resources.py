@@ -1,7 +1,6 @@
 """Native resource controls preserve inputs and reach each desktop worker."""
 from dataclasses import asdict
 import threading
-from types import SimpleNamespace
 
 import pytest
 
@@ -64,18 +63,26 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         assert release.wait(10)
         raise CancelledError('test cancelled')
 
-    if kind == 'compute':
+    if kind in ('compute', 'quick_design'):
         from tests.python.gui_worker_support import _accept_preflight
         _accept_preflight(win, monkeypatch)
         from tests.python.gui_worker_support import controlled_job
         job = controlled_job(win, monkeypatch)
-        win.single_run.submit()
+        if kind == 'compute':
+            win.single_run.submit()
+            cancel = win.single_run.cancel
+        else:
+            page = win.quick_design
+            page.le_qd_file.setText('not-read.xlsx')
+            page.mode_selector.set_value('fixed')
+            page.submit()
+            cancel = page.cancel
+            assert job.route == 'quick_design.search'
         assert not job.args.get('control') and job.cpu_limit == 1
         arguments = win.worker_link.process.arguments()
         controls.append((arguments[arguments.index('--native-library') + 1],
                          arguments[arguments.index('--native-table-directory') + 1], job.cpu_limit))
         entered.set()
-        cancel = win.single_run.cancel
     elif kind == 'optimize':
         monkeypatch.setattr(
             'tm1.applications.optimization.multi_condition_optimizer.run_multi_condition_optimization', held)
@@ -85,14 +92,6 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
             mass_flow_A_kg_s=.003, T_in_B_K=295., P_in_B_Pa=120000., mass_flow_B_kg_s=.015)]
         win.optimization.start()
         cancel = win.optimization.cancel
-    else:
-        monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda _: [SimpleNamespace(case='A', dPlim_h=.05, dPlim_c=.06)])
-        monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', held)
-        page = win.quick_design
-        page.le_qd_file.setText('not-read.xlsx')
-        page.mode_selector.set_value('fixed')
-        page.submit()
-        cancel = page.cancel
     try:
         assert entered.wait(5)
         assert controls == [(str(library), str(tmp_path / 'tables'), 1)]
@@ -106,7 +105,7 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         assert not win.spin_cpu_cores.isEnabled()
     finally:
         release.set()
-        if kind == 'compute':
+        if kind in ('compute', 'quick_design'):
             assert job.actions == [(job.key, 'cancel')]
             job.terminal('cancelled')
         _wait_for(lambda: not has_active_tasks(win))

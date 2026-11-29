@@ -103,12 +103,16 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 | 设置检查点间隔的 `run.full` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
 | 无检查点间隔的 `run.full` | 支持 | 不支持 | 取消 | 无 |
 | `run.resume` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
-| 后续 `quick_design.search` | 支持 | 不支持 | 取消并保留已完成的行 | 无 |
+| `quick_design.search` | 支持 | 不支持 | 取消并保留已完成的行 | 无 |
 | 后续 `optimization.study`、`optimization.resume`、`optimization.repeat` | 支持 | 支持 | 暂停 | 新建 `optimization.resume` |
 | 后续 `optimization.export_ntop` | 不支持 | 不支持 | 执行完毕 | 无 |
 
 仅可提交握手列出的路由。已提交或运行中的作业对支持的请求记录一次，子进程在安全边界处理，取消优先于暂停。已失联或终止的作业收到支持的取消请求时返回当前快照，收到暂停请求时返回 `job.state_conflict`。不支持的动作在任何状态都返回 `job.action_unsupported`。GUI 管道结束时工作进程关闭各子进程的控制管道，并等待它们完成父进程失联后的停止操作。
 
 `run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁时只能包含 `.tm1-writer.lock`。读取方忽略此文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
+
+`quick_design.search` 接收 `cases_file`、`mode`、`arrangement`、`cell`、`nodes`、`refine`、`rho_s_kg_m3`、`k_s_W_mK`、`prop_model`、`height_m` 和 `jobs`，并且必须给出 `output_dir`（工作进程）和 `workbook_file`（CLI `design`）中的一项。`jobs` 为非零的 joblib 请求：`-1` 表示全部 CPU，`-2` 表示保留一个 CPU；null 表示请求全部 CPU 预算。预算 B 为作业 CPU 上限对应的原生线程上限。候选数不少于 2 时，搜索使用 W = min(请求, B, 候选数) 个 loky 进程，每个进程得到 B // W 个原生线程。W = 1、`jobs = 1`、固定胞元模式以及只有一个或没有候选时，在子进程内串行计算并使用 B 个线程。处理函数新建 `output_dir`；目录已存在时返回 `job.output_exists`，不写入任何文件。工作进程形式只在该目录写入 `quick_design.json`，输出角色为 `record`；CLI 形式只写工作簿，输出角色为 `workbook`。摘要为空。
+
+`quick_design.json` 的格式为 `quick_design_record_v1`，路由模式的 `$defs/record` 描述其结构。文件包含算例文件路径、解析后的算例、搜索选项、终止原因（`completed`、`cancelled` 或 `failed`）、`partial`、`elapsed_s`、本次研究的源码快照、`physical_validation = not_established` 和 `screening = true`。每行对应一个已评估候选，按搜索顺序排列，也包括不可行和失败的候选。行内保留定尺结果的全部字段（名称带单位后缀）、失败代码及其有序记录，以及各算例的终验行及其验收记录和警告记录。浮点字段为 JSON 数字或文本 `NaN`、`Infinity`、`-Infinity`。读取算例之前失败或取消时不写记录，作业错误保留原异常类型和文本。读取算例之后停止时写入部分记录，包含已完成的行（可以为零行）；研究取得源码快照之前，出处的状态为 `not_recorded`。`read_record` 以 `quick_design` 类型读取该文件，并为每行加入结论字段。GUI 由各行重建候选，并据此导出工作簿。
 
 GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 `resume-inputs/<UUID>/`。确认框使用 HDF5 副本内的构建标识和阶段。保存次数等可能在下一次保存时变化的字段标为 `not_recorded`。子进程从同一份副本继续计算，运行出处记录用户选择的原始路径。GUI 从发布的路径读取场头和指标，并按需加载场数据。
