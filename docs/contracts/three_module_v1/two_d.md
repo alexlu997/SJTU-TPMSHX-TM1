@@ -77,6 +77,13 @@ Experimental `alpha_D/alpha_G` are total Ceff, not a historical coefficient
 plus an independent multiplier. The same one-application rule holds in 3D.
 Replaying this prepared Case does not reload the current parameter resource.
 
+The saved 2D request keeps absent tolerances distinct from explicit zero. The native solver supplies the defaults and rejects a zero F2 tolerance.
+The saved convergence environment overrides the configured mode. An explicit pressure-shooting flag overrides the saved environment switch.
+Only the string `1` enables shooting through that switch. With both inputs absent, the native default enables shooting.
+
+Native capture records coupling, final SIMPLE and Richardson findings in that order. Each SIMPLE finding identifies its physical side and final flow state.
+The field result keeps each catalog code, message and observed value. The result evaluator reads the individual convergence gates.
+
 `FieldResult.fields` separates raw last-main `Ta/Tb/Ts` from `*_display` copies. `P_thermal_A/B` is the local absolute pressure used by the last thermal solve.
 `P_report_A/B` is the unsmoothed final reporting pressure, a distinct state. `field_metadata` declares units, location, axes and state for each array. Pressure evidence additionally stores final SIMPLE inlet/outlet gauge rows,
 profile weights and absolute reference for the kept backend summaries. Formal dP uses `P_report_A/B`, the physical cell widths and geometric opening

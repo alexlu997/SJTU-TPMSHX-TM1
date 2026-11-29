@@ -212,6 +212,12 @@ struct Packed2D {
         if (p.input.geometry_mode>2u || p.input.df_mode>1u
             || p.sides[0].inlet.fluid>3u || p.sides[1].inlet.fluid>3u)
             throw std::invalid_argument("stage run requires supported uniform symmetric preparation");
+        const bool eos=(p.sides[0].inlet.fluid>=2 || p.sides[1].inlet.fluid>=2) && p.input.geometry_mode!=2;
+        const bool water=p.sides[0].inlet.fluid==1 || p.sides[1].inlet.fluid==1;
+        if(request.energy)energy=*request.energy;
+        tpmshx_energy_effective_settings_v1 defaults{};
+        if ((request.energy || eos) && tpmshx_full_enthalpy_defaults_v1(2,energy.algorithm,water?1:0,&defaults))
+            throw std::invalid_argument("invalid native full enthalpy defaults request");
         array(p.dx,p.nx);array(p.dy,p.ny);array(p.total_porosity,cells);array(p.solid_conductivity,cells);
         {
             tpmshx::stages::validate_saved_models(p.models,p.sco2_nu,saved.resource_nu,
@@ -264,8 +270,6 @@ struct Packed2D {
         set(9,{fields[4].data(),cells});
         set(28,{fields[5].data(),cells});
         auto& c=config;
-        const bool eos=(p.sides[0].inlet.fluid>=2 || p.sides[1].inlet.fluid>=2) && p.input.geometry_mode!=2;
-        const bool water=p.sides[0].inlet.fluid==1 || p.sides[1].inlet.fluid==1;
         c.asymmetric=p.input.delta_levelset!=0.;
         c.topology=p.input.topology;c.thermal_mode=eos?2:!c.asymmetric && p.input.geometry_mode!=2?1:0;
         c.spatial_geometry=spatial?1:0;
@@ -309,11 +313,7 @@ struct Packed2D {
         c.outer_iterations=count(request.max_outer_ltne,10,2,"max_outer_ltne");
         c.outer_temperature_tolerance=number(request.outer_tol_K,1.,"outer_tol_K");
         c.outer_density_tolerance=.01;c.outer_relaxation=.7;
-        if(request.energy)energy=*request.energy;
         if(eos) {
-            tpmshx_energy_effective_settings_v1 defaults{};
-            if(tpmshx_full_enthalpy_defaults_v1(2,energy.algorithm,water?1:0,&defaults))
-                throw std::invalid_argument("invalid native full enthalpy defaults request");
             c.thermal_iterations=defaults.max_iterations;c.enthalpy_update_tolerance=defaults.update_tolerance;
             c.thermal_chunk=3;c.thermal_q_tolerance=.1*2e-3;
         } else {
@@ -349,9 +349,6 @@ struct Packed2D {
         explicit_energy=request.explicit_energy;
         if(has_partial) {
             if(!eos)throw std::invalid_argument("explicit full 2D energy controls require the existing true-h route");
-            tpmshx_energy_effective_settings_v1 defaults{};
-            if(tpmshx_full_enthalpy_defaults_v1(2,energy.algorithm,water?1:0,&defaults))
-                throw std::invalid_argument("invalid native full enthalpy defaults request");
             partial_energy={count(request.energy_iterations,defaults.max_iterations,1,"energy_iterations"),
                 count(request.energy_sweeps,defaults.sweeps,0,"energy_sweeps"),
                 number(request.energy_omega,defaults.omega,"energy_omega"),

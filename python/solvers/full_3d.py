@@ -5,16 +5,12 @@ import numpy as np
 
 from tm1.cpp_interface import full_3d_stage
 from tm1.data_types.case_data import resolved_input_record
-from tm1.data_types.compute_config import (
-    Sco2NuConfig, reject_retired_research_options, validate_simple_velocity_relaxation,
-)
+from tm1.data_types.compute_config import Sco2NuConfig, reject_retired_research_options
 from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.model_refs import freeze_value
 from tm1.data_types.persistence_validation import (
     grid_axes, validate_axis_permutation, validate_grid, validate_thermal_geometry,
 )
-from tm1.physical_models.nu_correlations import sco2_nu_parameters
-from tm1.run_control.run_environment import require_f2_mode, run_environment
 from tm1.run_control.run_warnings import current_warnings, merge_warnings, replay_sco2_notices
 from .stage_execution import closure_diagnostics, link_execution, stage_notice
 
@@ -43,10 +39,6 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
         resume_state=resume_state, checkpoint=checkpoint, checkpoint_due=checkpoint_due,
         validate_case=validate_saved_case,
         check_cancelled=control.check_cancelled,
-        validate_energy=validate_energy_controls,
-        validate_flow=validate_flow_options,
-        select_nu=select_sco2_nu,
-        validate_velocity_relaxation=validate_simple_velocity_relaxation,
         cancel_check=control.cancel_check,
         report_progress=control.report_progress,
         iteration=control.iteration,
@@ -57,7 +49,8 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
     detached = output['detached']
     report = output['report']
     detached.update({name: report[name] for name in
-                     ('effective_settings', 'property_sampling', 'enthalpy_update_normalization', 'model_h_iterations')})
+                     ('effective_settings', 'property_sampling', 'enthalpy_update_normalization',
+                      'model_h_iterations', 'solver_warnings')})
     add_run_evidence(detached, output['resolved'], output['entry_version'], control, output['cpu_threads'], resume_state)
     if 'temperature_evidence' in output:
         detached['temperature_evidence'] = output['temperature_evidence']
@@ -128,26 +121,15 @@ def validate_saved_case(case, checked_shape=None):
     return shape, cell_mm, wall_mm, nu
 
 
-def select_sco2_nu(cfg, nu):
-    """Select the native topology code and sCO2 Nu multiplier for the saved case."""
-    return sco2_nu_parameters(cfg['tpms_type'], nu if nu.mode == 'experimental' else None)
-
-
-def validate_energy_controls(cfg):
-    require_h = cfg.get('require_enthalpy_update_on_temperature', False)
-    if type(require_h) is not bool:
-        raise ValueError('require_enthalpy_update_on_temperature must be boolean')
-    strict = require_h or any(cfg.get(name) is not None for name in (
-        'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol'))
-    return require_h, strict
-
-
-def validate_flow_options(cfg, admit):
-    require_f2_mode(cfg.get('convergence_mode') or run_environment(cfg, 'TPMSHX_CONV_MODE', 'f2'))
-    use_anderson = bool(cfg.get('use_anderson', False))
-    admit(use_anderson)
-    if use_anderson:
-        raise ValueError('use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson')
+_SOLVER_MESSAGES = {
+    'solver.simple_final': 'SIMPLE momentum solve did not converge in the FINAL solve: {solves}'
+        ' — the reported velocity/pressure field is not converged (inspect the F2 residuals and iteration budget).',
+    'solver.simple_transient': 'SIMPLE momentum solve stalled in a TRANSIENT (superseded) solve: {solves}'
+        ' — the cold-start field was re-solved by the outer loop and the '
+        'reported field DID converge, so this is informational. It does flag a hard cold start (typically high u).',
+    'solver.nonfinite_field': 'Non-finite (NaN/inf) cells in the converged temperature or '
+        'velocity field — the result is not physical; solver_converged is forced False.',
+}
 
 
 def diagnostics(raw, config, design):
@@ -262,23 +244,11 @@ def capture_result(case, cfg, p, r, abi):
 
     records = r['diagnostic_records']
     transient, final = captured['transient'], captured['final']
-    if not r['simple_ok']:
-        diagnostics_map['envelope_warnings'].append('SIMPLE momentum solve did not converge in the FINAL solve: '
-            + ', '.join(final or r['simple_failures'])
-            + ' — the reported velocity/pressure field is not converged (inspect the F2 residuals and iteration budget).')
-        records.append(stage_notice('solver.simple_final', diagnostics_map['envelope_warnings'][-1],
-            'full_3d', 'final_flow', ('SIMPLE',), solves=final or r['simple_failures']))
-    elif transient:
-        diagnostics_map['envelope_warnings'].append('SIMPLE momentum solve stalled in a TRANSIENT (superseded) solve: '
-            + ', '.join(transient) + ' — the cold-start field was re-solved by the outer loop and the '
-            'reported field DID converge, so this is informational. It does flag a hard cold start (typically high u).')
-        records.append(stage_notice('solver.simple_transient', diagnostics_map['envelope_warnings'][-1],
-            'full_3d', 'superseded_flow', ('SIMPLE',), solves=transient))
-    if not r['finite_fields']:
-        diagnostics_map['envelope_warnings'].append('Non-finite (NaN/inf) cells in the converged temperature or '
-            'velocity field — the result is not physical; solver_converged is forced False.')
-        records.append(stage_notice('solver.nonfinite_field', diagnostics_map['envelope_warnings'][-1],
-            'full_3d', 'final_fields', ('temperature', 'velocity'), finite_fields=False))
+    for warning in r['solver_warnings']:
+        code = warning['code']
+        message = _SOLVER_MESSAGES[code].format(solves=', '.join(warning.get('solves', ())))
+        diagnostics_map['envelope_warnings'].append(message)
+        records.append(stage_notice(message=message, route='full_3d', **warning))
     diagnostics_map['envelope_warnings'] = list(dict.fromkeys(diagnostics_map['envelope_warnings']))
     diagnostics_map['convergence_detail'] = dict(inlet_pressure=pressure_states,
         simple_A=simple_detail(r['flow'][0]), simple_B=simple_detail(r['flow'][1]), simple_nonconv=r['simple_failures'],
