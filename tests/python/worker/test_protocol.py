@@ -110,11 +110,14 @@ def test_schema_files_and_config_mapping():
             catalog.validate('quick_design.search', part, dict(example, unexpected=True))
     workbook = {key: value for key, value in search.items() if key != 'output_dir'}
     catalog.validate('quick_design.search', 'args', dict(workbook, workbook_file='a.xlsx'))
+    # An integer field takes a Python int only: 2.0 would reach joblib and RunControl as a float.
     for wrong in (dict(search, output_dir=None), dict(search, workbook_file='a.xlsx'), dict(search, jobs=0),
-                  dict(search, refine=1), workbook):
+                  dict(search, jobs=2.0), dict(search, jobs=True), dict(search, refine=1), workbook):
         with pytest.raises(ProtocolError):
             catalog.validate('quick_design.search', 'args', wrong)
     job = {'job_id': 'one'}
+    with pytest.raises(ProtocolError):
+        catalog.validate('job.submit', 'params', dict(route='run.full', idempotency_key='key', args={}, cpu_limit=2.0))
     for method, params in (
             ('job.submit', dict(route='run.full', idempotency_key='key', args={}, cpu_limit=None)),
             ('job.events', dict(job, after_seq=0, until_seq=2, limit=100)),

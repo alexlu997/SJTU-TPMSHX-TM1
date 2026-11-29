@@ -314,6 +314,13 @@ class Service:
         return job.snapshot()
 
 
+def check_worker_args(route, args):
+    """Reject the CLI-only output form: a worker job of quick_design.search writes in a new output_dir."""
+    if route == 'quick_design.search' and 'output_dir' not in args:
+        raise ProtocolError(-32602, 'protocol.invalid_arguments', 'A worker job needs a new output_dir',
+                            path='params.args.output_dir')
+
+
 def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None):
     if route not in service.catalog.routes:
         raise ProtocolError(-32602, 'protocol.invalid_arguments', 'Unknown job route', path='params.route')
@@ -330,6 +337,7 @@ def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None
         if args_file is None:
             raise
         raise ProtocolError(-32602, 'protocol.invalid_arguments', str(error), path='params.args_file') from error
+    check_worker_args(route, args)
     job, created = service.store.accept(idempotency_key, route, args, cpu_limit)
     if created:
         service.spawn(job)

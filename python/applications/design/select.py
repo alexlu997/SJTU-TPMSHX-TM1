@@ -48,7 +48,8 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
     候选彼此独立 → n_jobs!=1 时用 joblib(loky 进程, 绕 GIL)跨候选并行
     (size_fixed_cell 为顶层函数, 可 pickle); n_jobs=1 走串行(确定性/测试)。
     n_jobs=None 为自动: 请求宽度等于 CPU 预算。进程数 W 不超过 CPU 预算 B,
-    每个进程得 B // W 个原生线程; W=1 时串行并使用全部预算。
+    每个进程内候选的 RunControl 得预算 B // W; W=1 时串行并使用全部预算。
+    快速设计原生调用不接收线程数, 预算只限制进程数。
     结果顺序按 combos 不变, 故并行与串行 feasible/best 一致。
     k_s: 固体热导率 [W/(m·K)]; prop_model: 物性取值温 (const/mean), 均传入定尺。
     height: 矩形迎风高 [m] (None=方形 sz=s, 现状/UI 默认), 透传 size_fixed_cell。
@@ -74,7 +75,7 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
             from joblib import Parallel, delayed
             # Finish the active wave before honouring cancellation. Host callbacks
             # remain in this process; no queued candidates launch after that wave.
-            # The W processes share the CPU budget B: each one gets B // W native threads.
+            # The W processes share the CPU budget B: each candidate RunControl gets the budget B // W.
             worker_control = RunControl(
                 backend=control.backend, native_library=control.native_library,
                 native_table_directory=control.native_table_directory,

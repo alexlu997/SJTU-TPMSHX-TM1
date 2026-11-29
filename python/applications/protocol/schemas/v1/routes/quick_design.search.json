@@ -68,7 +68,13 @@
         {"enum": ["NaN", "Infinity", "-Infinity"]}
       ]
     },
-    "record_list": {"type": "array", "items": {"$ref": "tm1:protocol/1/common/defs#/$defs/finding"}},
+    "record_list": {
+      "type": "array",
+      "items": {
+        "allOf": [{"$ref": "tm1:protocol/1/common/defs#/$defs/finding"}],
+        "properties": {"code": {"type": "string", "minLength": 1}}
+      }
+    },
     "case": {
       "type": "object",
       "properties": {
@@ -94,7 +100,7 @@
     "condition": {
       "type": "object",
       "properties": {
-        "case": {"type": ["integer", "string"]},
+        "case": {"type": "integer"},
         "hot_fluid": {"type": "string"},
         "cold_fluid": {"type": "string"},
         "T_out_hot_K": {"$ref": "#/$defs/float"},
@@ -112,35 +118,49 @@
         "energy_imbalance_reason": {"type": "string"},
         "warnings": {"type": "array", "items": {"type": "string"}},
         "run_status": {
-          "type": "object",
-          "properties": {
-            "execution": {"type": "string"},
-            "converged": {"type": "boolean"},
-            "screening": {"type": "boolean"},
-            "physical_validation": {"type": "string"},
-            "passes": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "converged": {"type": "boolean"},
-                  "iterations": {"type": "integer"},
-                  "residual": {"$ref": "#/$defs/float"},
-                  "delegated_to_2d": {"type": "boolean"}
-                },
-                "required": ["converged", "iterations", "residual", "delegated_to_2d"],
-                "additionalProperties": false
-              }
-            }
-          },
-          "required": ["converged"],
-          "additionalProperties": false
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {"execution": {"const": "failed"}, "converged": {"const": false}},
+              "required": ["execution", "converged"],
+              "additionalProperties": false
+            },
+            {"$ref": "#/$defs/completed_status"}
+          ]
         },
         "acceptance_reasons": {"type": "array", "items": {"type": "string"}},
         "acceptance_records": {"$ref": "#/$defs/record_list"},
         "warning_records": {"$ref": "#/$defs/record_list"}
       },
-      "required": ["case", "run_status", "acceptance_reasons", "acceptance_records", "warning_records"],
+      "required": ["case", "hot_fluid", "cold_fluid", "T_out_hot_K", "T_out_cold_K", "Q_W", "Q_cold_W",
+                   "dP_hot_frac", "dP_hot_Pa", "dP_cold_frac", "dP_cold_Pa", "Re_hot", "Re_cold",
+                   "energy_imbalance_rel", "energy_imbalance_status", "energy_imbalance_reason", "warnings",
+                   "run_status", "acceptance_reasons", "acceptance_records", "warning_records"],
+      "additionalProperties": false
+    },
+    "completed_status": {
+      "type": "object",
+      "properties": {
+        "execution": {"const": "completed"},
+        "converged": {"type": "boolean"},
+        "screening": {"const": true},
+        "physical_validation": {"const": "not_established"},
+        "passes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "converged": {"type": "boolean"},
+              "iterations": {"type": "integer"},
+              "residual": {"$ref": "#/$defs/float"},
+              "delegated_to_2d": {"type": "boolean"}
+            },
+            "required": ["converged", "iterations", "residual", "delegated_to_2d"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["execution", "converged", "screening", "physical_validation", "passes"],
       "additionalProperties": false
     },
     "row": {
@@ -205,14 +225,28 @@
         "termination_reason": {"enum": ["completed", "cancelled", "failed"]},
         "partial": {"type": "boolean"},
         "elapsed_s": {"type": "number", "x-unit": "s"},
-        "provenance": {"type": "object"},
+        "provenance": {
+          "oneOf": [
+            {"type": "object", "required": ["code", "data"]},
+            {
+              "type": "object",
+              "properties": {"status": {"const": "not_recorded"}, "reason": {"type": "string", "minLength": 1}},
+              "required": ["status", "reason"],
+              "additionalProperties": false
+            }
+          ]
+        },
         "physical_validation": {"const": "not_established"},
         "screening": {"const": true},
         "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}}
       },
       "required": ["format", "inputs", "termination_reason", "partial", "elapsed_s", "provenance",
                    "physical_validation", "screening", "rows"],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "oneOf": [
+        {"properties": {"termination_reason": {"const": "completed"}, "partial": {"const": false}}},
+        {"properties": {"termination_reason": {"enum": ["cancelled", "failed"]}, "partial": {"const": true}}}
+      ]
     }
   }
 }

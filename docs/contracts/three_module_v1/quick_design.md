@@ -141,8 +141,10 @@ The worker route `quick_design.search` saves these records unchanged in the cand
 Its reader gives the same codes, records, float values and warning order.
 
 A parallel search shares the CPU budget B of the run (`RunControl.native_cpu_threads`). It uses
-W = min(requested processes, B, candidates) loky processes. Each process gets B // W native threads, so all
-processes together use at most B threads. A serial search uses B threads.
+W = min(requested processes, B, candidates) loky processes. The `RunControl` of each candidate in a process gets
+the budget B // W, so the budgets of all processes together are at most B. A serial search gives each candidate
+the budget B. The Quick Design native call does not take a thread count. Thus the budget limits the number of
+processes and does not set the number of native threads in a candidate.
 
 A pressure record of the search keeps the evidence of the search sample that rejects the width.
 The evidence has the sample length `Lx_m` and each side above its limit. For each side that the sample measures,

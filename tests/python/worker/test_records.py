@@ -128,7 +128,23 @@ def test_quick_design_record_codec_view_and_workbook(tmp_path):
     record.write(path, cases_file='cases.csv', cases=[case], options=options, designs=designs,
                  termination_reason='cancelled', elapsed_s=1.5, provenance=dict(status='not_recorded', reason='x'))
     saved = read_json(path)
-    Catalog().validate('quick_design.search', 'record', saved)
+    catalog = Catalog()
+    catalog.validate('quick_design.search', 'record', saved)
+    # The schema rejects what the reader, the claims and the workbook exporter cannot consume.
+    from copy import deepcopy
+    from tm1.applications.protocol.framing import ProtocolError
+
+    def changed(edit):
+        value = deepcopy(saved)
+        edit(value)
+        return value
+
+    for wrong in (changed(lambda r: r['rows'][1]['percase'][0].pop('Q_W')),
+                  changed(lambda r: r['rows'][0]['details'][0].update(code=None)),
+                  changed(lambda r: r.update(partial=False)),
+                  changed(lambda r: r.update(provenance={}))):
+        with pytest.raises(ProtocolError):
+            catalog.validate('quick_design.search', 'record', wrong)
     failed_row = saved['rows'][0]
     assert failed_row['dP_hot_max_frac'] == 'NaN' and failed_row['Re_cold_max'] == '-Infinity'
     assert failed_row['percase'][0]['T_out_hot_K'] == 'NaN'

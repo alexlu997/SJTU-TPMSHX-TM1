@@ -231,6 +231,26 @@ def _running(pid):
         api.CloseHandle(handle)
 
 
+def test_worker_rejects_the_cli_workbook_form_before_it_registers_a_job(tmp_path):
+    """Only the CLI writes the workbook. A worker job needs a new output_dir, also from an args file."""
+    from tests.python.design.test_workflow import _route
+    from tm1.file_io.text_file import write_json
+    store = tmp_path / 'jobs'
+    workbook = tmp_path / 'existing.xlsx'
+    workbook.write_bytes(b'previous workbook')
+    args = {key: value for key, value in _route(tmp_path).items() if key != 'output_dir'}
+    args['workbook_file'] = str(workbook)
+    params = dict(route='quick_design.search', idempotency_key='workbook', cpu_limit=1)
+    with worker(store) as client:
+        (store / 'inputs').mkdir(parents=True)
+        write_json(store / 'inputs' / 'workbook.json', args)
+        for carrier in (dict(args=args), dict(args_file='inputs/workbook.json')):
+            error = client.response(client.send('job.submit', dict(params, **carrier)))['error']['data']
+            assert error['code'] == 'protocol.invalid_arguments'
+            assert error['details']['path'] == 'params.args.output_dir'
+    assert not list(store.glob('*/job.json')) and workbook.read_bytes() == b'previous workbook'
+
+
 def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(tmp_path):
     """A loky pool runs in the job child. A kill of that child stops the pool; another job stays usable."""
     import os
@@ -246,6 +266,10 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
             sleep(.05)
         return {int(path.name.split('-')[1]) for path in found}
 
+    def interpreter(job):
+        path, = (store / job['job_id']).glob('interpreter-*')
+        return int(path.name.split('-')[1])
+
     pool_args = _route(tmp_path, jobs=2, output_dir=str(tmp_path / 'pool'),
                        nodes=dict(topologies=['Diamond'], L_cell_mm=[4., 5., 6., 7.], t_wall_mm=[.4]))
     other_args = dict(pool_args, jobs=1, output_dir=str(tmp_path / 'other'))
@@ -255,9 +279,9 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
         other = client.call('job.submit', dict(route='quick_design.search', idempotency_key='other', cpu_limit=1,
                                                args=other_args))
         workers = candidates(pool, 2)
-        assert len(workers) == 2 and pool['child_pid'] not in workers
-        assert candidates(other, 1) == {other['child_pid']}
-        os.kill(pool['child_pid'], signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
+        assert len(workers) == 2 and interpreter(pool) not in workers
+        assert candidates(other, 1) == {interpreter(other)}
+        os.kill(interpreter(pool), signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
         state = client.wait_state(pool['job_id'], TERMINAL)
         assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
         deadline = monotonic() + 30

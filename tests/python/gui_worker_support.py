@@ -170,9 +170,10 @@ class InProcessJobs(QObject):
     """Run each submitted route with its real handler in a thread of the test process.
 
     The test patches the route stages in this process. The checks at the worker boundary stay real:
-    the strict JSON encoding of the submit, the job.submit and route schemas, the action list of the
-    route, the handler exception capture, the output check and the job.event schema. Without a link
-    this object is the link. A failed check of the outcome goes to `contract_errors` and to job_error.
+    the strict JSON encoding of the submit, the job.submit and route schemas, the worker output form,
+    the action list of the route, the handler exception capture, the output check and the job.event
+    schema. Without a link this object is the link. A failed check of the outcome goes to
+    `contract_errors` and to job_error.
     """
     job_snapshot = Signal(str, object)
     job_event = Signal(str, object)
@@ -197,6 +198,7 @@ class InProcessJobs(QObject):
     def submit_job(self, key, route, args, cpu_limit):
         import json
         from tm1.applications.protocol.catalog import Catalog
+        from tm1.applications.worker.control import check_worker_args
         from tm1.applications.worker.job_child import RouteContext
         from tm1.run_control.module_ports import RunControl
 
@@ -206,6 +208,7 @@ class InProcessJobs(QObject):
         params = json.loads(json.dumps(params, ensure_ascii=False, allow_nan=False))
         catalog.validate('job.submit', 'params', params)
         catalog.validate(route, 'args', params['args'])
+        check_worker_args(route, params['args'])
         args = params['args']
         self.key = key
         self.submits.append((key, route, deepcopy(args), cpu_limit))

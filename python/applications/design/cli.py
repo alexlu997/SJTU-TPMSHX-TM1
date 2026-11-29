@@ -46,7 +46,7 @@ def route_values(argv=None):
     ap.add_argument("--jobs", type=int, default=-1,
                     help="auto 枚举并行进程数请求 (-1=全核, -2=留一核, 1=串行; joblib loky)；"
                          "实际进程数不超过 CPU 线程预算 (--cpu-threads, 默认至多 8)，"
-                         "每个进程得到 预算//进程数 个原生线程")
+                         "每个进程内候选得到 预算//进程数 的线程预算")
     ap.add_argument("--out", required=True)
     add_run_control_arguments(ap)
     a = ap.parse_args(argv)

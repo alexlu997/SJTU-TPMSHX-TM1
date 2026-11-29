@@ -172,12 +172,14 @@ gives exit 130. Other computation failures retain their original exceptions in t
 
 `quick_design.search` accepts `cases_file`, `mode`, `arrangement`, `cell`, `nodes`, `refine`, `rho_s_kg_m3`,
 `k_s_W_mK`, `prop_model`, `height_m` and `jobs`. It also needs exactly one of two outputs. A worker job gives
-`output_dir`. The CLI `design` gives `workbook_file`. Another pair gives `input.invalid` and no write. `jobs` is a
-nonzero joblib request: `-1` is all CPUs and `-2` is all but one. A null `jobs` requests the CPU budget. The budget
-B is the native thread limit of the job CPU limit. A search with two or more candidates uses W = min(request, B,
-candidates) loky processes. Each process gets B // W native threads. Other searches run serially in the route
-process with B threads. These are W = 1, `jobs = 1`, fixed mode, and one or zero candidates. The handler creates
-the new `output_dir`. An existing directory gives `job.output_exists` and no write. The worker form writes only
+`output_dir`. The CLI `design` gives `workbook_file`. A worker submit without `output_dir` gives
+`protocol.invalid_arguments`, and the worker registers no job. `jobs` is a nonzero joblib request: `-1` is all CPUs
+and `-2` is all but one. A null `jobs` requests the CPU budget. The budget B is the native thread limit of the job
+CPU limit. A search with two or more candidates uses W = min(request, B, candidates) loky processes. The
+`RunControl` of each candidate in a process gets the budget B // W. Other searches run serially in the route
+process with the budget B. These are W = 1, `jobs = 1`, fixed mode, and one or zero candidates. The Quick Design
+native call does not take a thread count, so the budget does not set native threads. The handler creates the new
+`output_dir`. An existing directory gives `job.output_exists` and no write. The worker form writes only
 `quick_design.json` in that directory, with the output role `record`. The CLI form writes only the workbook, with
 the role `workbook`. The summary is empty.
 

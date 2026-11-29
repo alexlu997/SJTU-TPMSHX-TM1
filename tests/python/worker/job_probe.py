@@ -35,6 +35,8 @@ def child(mode, directory):
         from tests.python.worker import job_probe
         os.environ['TM1_PROBE_JOB'] = str(directory)
         select.size_fixed_cell = job_probe.stall_candidate
+        # On Windows the spawned venv launcher can start the real interpreter as a second process.
+        (directory / f'interpreter-{os.getpid()}').touch()
         return stdio.main(['--job-child', str(directory)])
     from tm1.applications.worker import job_child
     from tm1.file_io.text_file import write_json

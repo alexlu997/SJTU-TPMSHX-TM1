@@ -57,7 +57,7 @@ def test_selection_completed_buffer_belongs_to_one_run(monkeypatch):
 
 @pytest.mark.parametrize('jobs,cpu_threads', [(None, None), (1, None), (1, 4), (8, 2), (-2, None)])
 def test_pool_width_and_threads_stay_within_the_cpu_budget(monkeypatch, jobs, cpu_threads):
-    """W = min(R, B, candidates) processes with B // W native threads each; jobs=1 is serial with B."""
+    """W = min(R, B, candidates) processes with the budget B // W each; jobs=1 is serial with B."""
     import os
     import joblib
 

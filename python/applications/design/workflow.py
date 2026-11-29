@@ -161,8 +161,8 @@ def _publish_workbook(path, designs, best, cases, termination_reason):
 def search(args, context):
     """Run the quick_design.search route and publish its record (worker) or workbook (CLI).
 
-    The worker form creates the new output_dir and writes only quick_design.json there. Only the CLI
-    form gives workbook_file; another pair of form and caller fails with input.invalid. The stop points:
+    The worker form creates the new output_dir and writes only quick_design.json there. The worker submit
+    rejects the CLI form (workbook_file) before it registers the job. The stop points:
     no record before load_cases returns; after it, a partial record with the decoded cases, and with the
     source snapshot and the finished rows after run_design has taken its snapshot.
     """
@@ -173,11 +173,6 @@ def search(args, context):
     output_dir = args.get('output_dir')
     designs, provenance, cases, best = [], {}, None, None
     state, error = 'completed', None
-    if (output_dir is None) != context.cli:
-        needed = 'workbook_file' if context.cli else 'output_dir'
-        context.cause = ValueError(f'quick_design.search from the {"CLI" if context.cli else "worker"} needs {needed}')
-        return dict(state='failed', outputs={}, summary={},
-                    error=dict(code='input.invalid', message=str(context.cause), details={}))
     if output_dir is not None:
         directory = Path(output_dir).resolve()
         try:
