@@ -8,12 +8,14 @@ from pathlib import Path
 import numpy as np
 
 from tm1.run_control.cancellation import CancelledError
+from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.module_ports import RunControl, resolve_control
+from tm1.run_control.run_environment import require_f2_mode, run_environment
 from . import _native_result_checks
 from ._native_diagnostics import native_error
 from ._native_preparation_case import _Array, _Failure, _Nu, _Result as _PreparedCase2D, _Text
 from ._native_result_stage import Evidence, _zone_temperatures, record
-from ._native_values import TOPOLOGIES, borrow_array, borrow_text, real_scalar
+from ._native_values import TOPOLOGIES, borrow_array, borrow_text, bounded_index, real_scalar
 from .preparation_host import borrow_ranges, borrow_solver_mesh, pack_saved_resources
 from .run_state import NativeRun
 from .solver_library import stage_capture
@@ -46,7 +48,6 @@ from .solver_library._thermal_abi import (
     _FullEnergyEffectiveSettings,
     _IterationOptions,
     _energy_options,
-    _full_enthalpy_defaults,
     _iteration_options,
 )
 from .solver_library.stage_capture import (
@@ -326,46 +327,65 @@ def _packing(admit, settings):
         raise
 
 
-def _request(cfg, library, resolve_controls):
+def pack_request(cfg):
+    """Pack the saved options. The native stage supplies the numerical defaults."""
     solver = cfg['compute_cfg']['solver']
     request = _Request(4, ct.sizeof(_Request))
+
+    def size_option(name, value):
+        return _Size(1, bounded_index(value, _S(-1).value, f'{name} is outside native size_t bounds'))
+
     for name in ('max_iter_simple', 'max_outer_ltne'):
         value = getattr(solver, name)
-        setattr(request, name, _Size(bool(value), value or 0))
-    value = solver.outer_tol_K
-    request.outer_tol_K = _Double(bool(value), value or 0.)
-    mode, tolerances, pressure_shooting, envelope_mode = resolve_controls(cfg, solver)
-    request.convergence_mode = mode.encode()
-    for name, tolerance in tolerances.items():
-        setattr(request, name, _Double(1, tolerance))
+        if value is not None:
+            setattr(request, name, size_option(name, value))
+    if solver.outer_tol_K is not None:
+        request.outer_tol_K = _Double(1, solver.outer_tol_K)
+
+    mode = solver.convergence_mode if solver.convergence_mode is not None else cfg.get('convergence_mode')
+    mode = run_environment(cfg, 'TPMSHX_CONV_MODE', mode)
+    if mode is not None:
+        # Keep the original Python value in an admission error before converting later options.
+        request.convergence_mode = require_f2_mode(mode).encode()
+    for name in ('mom_tol', 'mass_local_tol', 'mass_global_tol'):
+        value = getattr(solver, name)
+        if value is None:
+            value = cfg.get(name)
+        if value is not None:
+            setattr(request, name, _Double(1, float(value)))
     if solver.simple_velocity_relaxation is not None:
         request.simple_velocity_relaxation = _Double(1, solver.simple_velocity_relaxation)
     if cfg.get('T_s_init') is not None:
         request.solid_seed_K = _Double(1, cfg['T_s_init'])
-    request.have_pressure_shooting = 1
-    request.pressure_shooting = pressure_shooting
-    request.envelope_mode = envelope_mode.encode()
+
+    pressure = run_environment(cfg, 'TPMSHX_P_IN_SHOOT')
+    if 'p_in_shooting' in cfg or pressure is not None:
+        request.have_pressure_shooting = 1
+        request.pressure_shooting = cfg.get('p_in_shooting', pressure == '1')
+    if 'envelope_mode' in cfg:
+        request.envelope_mode = cfg['envelope_mode'].encode()
+
     energy = _energy_options(solver.enthalpy_algorithm, solver.enthalpy_temperature_tol_K)
-    has_water = 'water' in (cfg['fluid_A'], cfg['fluid_B'])
-    if solver.enthalpy_algorithm != 'temperature_sou':
-        _full_enthalpy_defaults(library, 2, energy.algorithm, has_water)
     model_h = _iteration_options(vars(solver))
     if model_h is not None:
         request.model_h = model_h
-    else:
+    # The model-h arm has no algorithm field. Forward any non-default selector for native admission.
+    if model_h is None or solver.enthalpy_algorithm != 'temperature_sou':
         request.energy = ct.pointer(energy)
-    for name, target, kind in (
-            ('ltne_enthalpy_outer', 'energy_iterations', _Size),
-            ('ltne_enthalpy_nsweep', 'energy_sweeps', _Size),
-            ('ltne_enthalpy_omega', 'energy_omega', _Double),
-            ('ltne_enthalpy_tol', 'energy_update_tolerance', _Double),
-            ('ltne_enthalpy_coupled_energy_tol', 'energy_coupled_tolerance', _Double),
-            ('ltne_enthalpy_equation_energy_tol', 'energy_equation_tolerance', _Double)):
+    for name, target in (('ltne_enthalpy_outer', 'energy_iterations'), ('ltne_enthalpy_nsweep', 'energy_sweeps')):
         value = getattr(solver, name)
         if value is not None:
-            setattr(request, target, kind(1, value))
+            setattr(request, target, size_option(name, value))
+    for name, target in (
+            ('ltne_enthalpy_omega', 'energy_omega'),
+            ('ltne_enthalpy_tol', 'energy_update_tolerance'),
+            ('ltne_enthalpy_coupled_energy_tol', 'energy_coupled_tolerance'),
+            ('ltne_enthalpy_equation_energy_tol', 'energy_equation_tolerance')):
+        value = getattr(solver, name)
+        if value is not None:
+            setattr(request, target, _Double(1, value))
     request.require_enthalpy_update_on_temperature = solver.require_enthalpy_update_on_temperature
-    return request, energy
+    return request
 
 
 class _Run(NativeRun):
@@ -401,7 +421,7 @@ def _scalars(summary):
         pressure_ranges=([(summary.pressure_min_Pa[i], summary.pressure_max_Pa[i]) for i in range(2)]
                          if summary.pressure_available else None),
         q_net=summary.q_net, absolute_duty=list(summary.absolute_duty),
-        pressure_clip_hits=summary.pressure_clip_hits, have_finite_duty=bool(summary.have_finite_duty),
+        pressure_clip_hits=summary.pressure_clip_hits,
         red_black=[bool(value) for value in summary.red_black])
 
 
@@ -452,15 +472,14 @@ def pack_saved(case, cfg, prepared, experiment_spec):
 
 
 def run_stage(driver, case, cfg, prepared, control, entries, experiment_spec, *,
-              resolve_controls, resume_state=None, checkpoint=None, checkpoint_due=None):
+              resume_state=None, checkpoint=None, checkpoint_due=None):
     """Run the saved 2D stage and detach every native output before release."""
     library = driver.library
     release, query = entries['release'], entries['query']
     control.check_cancelled()
     with entries['packing'](experiment_spec):
         saved, uniform, keepalive = pack_saved(case, cfg, prepared, experiment_spec)
-        request, energy = _request(cfg, library, resolve_controls)
-        keepalive.append(energy)
+        request = pack_request(cfg)
         callbacks, errors = _callbacks(control)
         keepalive.append(callbacks)
         failure = _Failure(2, ct.sizeof(_Failure))
@@ -630,13 +649,12 @@ def _thermal(t, actual, abi, *, capture_scalars=None, level=0, fields=None, bala
     return out
 
 
-def _set_native_metadata(result, abi, algorithm, red_black, *, captured_red_black=None):
+def _set_native_metadata(result, abi, algorithm, red_black):
     for level, stage in enumerate((result['main'], result['fine'])):
         if stage is not None:
             actual = stage['temperature_evidence']['algorithm'] if 'temperature_evidence' in stage else algorithm
             stage['native_metadata'] = dict(abi=abi, algorithm=actual,
-                red_black=(bool(red_black and np.prod(stage['shape']) > 30000)
-                           if captured_red_black is None else captured_red_black[level]))
+                red_black=red_black[level])
     result['native_metadata'] = result['main']['native_metadata']
 
 
@@ -715,6 +733,9 @@ class StageDriver:
                    fine=_thermal(result.fine, actual.last, entry_version, capture_scalars=capture_scalars, level=1,
                                  balance=report['model_h'][1])
                    if result.have_fine else None)
+        out['solver_notices'] = tuple(diagnostic_record(**row) for row in report['solver_notices'])
+        out['convergence_gates'] = {gate.name.decode(): None if gate.value < 0 else bool(gate.value)
+                                    for gate in evidence.convergence_gates[:evidence.convergence_gate_count]}
         out['simple_velocity_relaxation'] = config.alpha_velocity
         out.update({name: report[name] for name in ('effective_settings', 'property_sampling', 'model_h_iterations',
                                                     'enthalpy_update_normalization')})
@@ -792,7 +813,6 @@ class StageDriver:
             key = 'temperature_evidence' if thermal.temperature else 'physical_ledger'
             level[key] = stage_ledger(thermal, records.temperature[index], level['shape'])
         if out['main']['mode'] in ('model_h', 'temperature'):
-            _set_native_metadata(out, self.abi, execution.execution.algorithm.decode(), config.red_black,
-                                 captured_red_black=capture_scalars['red_black'])
+            _set_native_metadata(out, self.abi, execution.execution.algorithm.decode(), capture_scalars['red_black'])
         out['capture_scalars'] = capture_scalars
         return out

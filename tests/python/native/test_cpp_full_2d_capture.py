@@ -164,6 +164,17 @@ def test_capped_partial_fields_last_inputs_and_recomputed_metrics(mode):
         actual, raw = captured(case)
     check_range_records(actual_records, raw['range_observations'])
     check_portable(actual, raw, case)
+    notices = raw['solver_notices']
+    assert tuple(actual.metadata['diagnostic_records'][-len(notices):]) == notices
+    assert tuple(actual.metadata['diagnostics']['warnings_list'][-len(notices):]) == tuple(r['message'] for r in notices)
+    coupling, *later = notices
+    assert coupling['code'] == 'solver.outer_coupling'
+    assert coupling['details']['temperature_change_K'] == tuple(raw['outer_history'][-1]['temperature_change'])
+    flow_findings = [(r['details']['side'], r['details']['reason']) for r in later if r['code'] == 'solver.simple_final']
+    assert flow_findings == [(side, flow['result']['exit_reason']) for side, flow in zip('AB', raw['flow'])
+                             if not flow['result']['converged']]
+    fine = raw['fine']
+    assert (notices[-1]['code'] == 'solver.richardson') == (fine is not None and not raw['fine_extrapolated'])
     for result in (actual,):
         samples = result.metadata['property_sampling']
         for label in 'AB':

@@ -2,6 +2,8 @@
 #include "stage_entries.hpp"
 #include "stage_records.hpp"
 #include "tpmshx/simple_convergence.hpp"
+#include "tpmshx/diagnostic_codes.hpp"
+#include "tpmshx/preparation_df.hpp"
 #include "stage_capture_2d.hpp"
 #include "../geometry/field_c_boundary.hpp"
 #include "../postprocess/result_zone_capture.hpp"
@@ -307,6 +309,64 @@ public:
             if(indices[i]!=absent)execution_view.execution.sco2_notices[i]=notice_views[indices[i]];
         applicability.scope_notes=notice_views.data();applicability.scope_note_count=notice_views.size();
     }
+    Report::List solver_notices() const {
+        using namespace tpmshx::diagnostic;
+        using preparation::decimal;
+        Report::List rows;
+        auto add = [&](const char* code, const std::string& message, const char* stage,
+                       const char* source, Report::Object observed) {
+            Report::Object details{{"severity", "warning"}, {"route", "full_2d"},
+                {"stage", stage}, {"source", Report::List{source}}};
+            for (auto& field : observed) details.emplace(field.first, std::move(field.second));
+            rows.emplace_back(Report::Object{{"code", code}, {"message", message}, {"details", std::move(details)}});
+        };
+        auto number = [](double value) -> Report {
+            if (std::isfinite(value)) return value;
+            return std::isnan(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
+        };
+        if (!raw.outer_converged) {
+            const auto& last = raw.outer_history[raw.outer_history_count - 1];
+            const auto* rho = last.relative_density_change;
+            const auto* delta = last.temperature_change;
+            std::ostringstream message;
+            message.imbue(std::locale::classic());
+            message << "Velocity-temperature coupling: not converged after " << raw.iterations
+                    << " iters (drho_A=" << std::fixed << std::setprecision(4) << rho[0] << ", drho_B=" << rho[1]
+                    << ", dT_A=" << std::setprecision(2) << delta[0] << "K, dT_B=" << delta[1] << "K)";
+            add(solver_outer_coupling, message.str(), "outer", "outer_history", {{"iterations", raw.iterations},
+                {"relative_density_change", Report::List{number(rho[0]), number(rho[1])}},
+                {"temperature_change_K", Report::List{number(delta[0]), number(delta[1])}}});
+        }
+        for (size_t side = 0; side < 2; ++side) {
+            const auto& flow = raw.flow[side].result;
+            if (flow.converged) continue;
+            const auto* reason = records.simple_stop[side];
+            const auto momentum = flow.momentum.maximum;
+            const auto local = flow.mass.local_residual;
+            const auto global = flow.mass.global_residual;
+            const auto message = std::string("SIMPLE (Fluid ") + labels[side] + "): not converged after "
+                + std::to_string(flow.iterations) + " iters (exit=" + reason + ", mom=" + decimal(momentum)
+                + ", mass_local=" + decimal(local) + ", mass_global=" + decimal(global) + ")";
+            add(solver_simple_final, message, "final_flow", "SIMPLE", {{"side", labels[side]},
+                {"iterations", flow.iterations}, {"reason", reason}, {"momentum", number(momentum)},
+                {"local_mass", number(local)}, {"global_mass", number(global)}});
+        }
+        if (raw.have_fine && !raw.fine_extrapolated) {
+            const auto& fine_result = raw.fine;
+            const bool converged = fine_result.stop == 0;
+            const char* source = summary.have_finite_duty ? "主网格值"
+                : (raw.main.mode == 1 || evidence.thermal.temperature) ? "不可用值" : "1D 最后兜底值";
+            std::ostringstream message;
+            message.imbue(std::locale::classic());
+            message << "Richardson 细解或外推未通过，换热量使用" << source << "，未外推 (converged="
+                    << (converged ? "True" : "False") << ", iterations=" << fine_result.iterations
+                    << ", residual=" << std::scientific << std::setprecision(3) << fine_result.residual << ")";
+            add(solver_richardson, message.str(), "refined_thermal", "Richardson", {
+                {"iterations", fine_result.iterations}, {"residual", number(fine_result.residual)},
+                {"converged", converged}, {"duty_source", source}});
+        }
+        return rows;
+    }
     void capture_scalars() {
         namespace a=tpmshx::result::arithmetic;
         namespace metrics=tpmshx::result::metrics;
@@ -542,6 +602,7 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_report_v1(
         using namespace tpmshx::stages;
         auto report = execution_report(view->execution, owner.evidence);
         report.emplace("effective_settings", owner.settings_snapshot);
+        report.emplace("solver_notices", owner.solver_notices());
         Report::List levels;
         for (size_t i = 0; i < 2; ++i) {
             const auto& level = i == 0 ? owner.raw.main : owner.raw.fine;
