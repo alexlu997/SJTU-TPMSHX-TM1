@@ -83,18 +83,20 @@ def test_workflow_last_write_failure_keeps_previous_run_identities(tmp_path, mon
     from dataclasses import replace
     from importlib import import_module
     from tests.python.io_tm1.io_support import sample_case
+    from tm1.applications.execution import recovery
+    from tm1.data_types.compute_config import ComputeConfig
     from tm1.data_types.field_result import FieldResult
     from tm1.data_types.metric_spec import MetricSpec
     from tm1.run_control.module_ports import RunControl
     from tm1.data_types.performance_result import MetricValue, PerformanceResult
-    from tm1.file_io import metrics_io, config_io as yaml_config
+    from tm1.file_io import metrics_io
     from tm1.file_io.case_io import load_case
     from tm1.file_io.result_io import load_result
     from tm1.applications.cli.stages import main
-    original = metrics_io.save_metrics
+    original = recovery.save_metrics
     library = (tmp_path / 'synthetic-library').resolve()
 
-    def compute(config, case_id, *, control):
+    def compute(config, *, case_id, control, progress_cb):
         assert control == RunControl(native_library=str(library))
         case = replace(sample_case(), case_id=case_id)
         result = FieldResult(case_id + '-result', case_id, 'synthetic', grid=case.grid,
@@ -105,19 +107,20 @@ def test_workflow_last_write_failure_keeps_previous_run_identities(tmp_path, mon
         return case, result, performance
 
     monkeypatch.setattr(import_module('tm1.compute'), 'compute', compute)
-    monkeypatch.setattr(yaml_config, 'load_config', lambda path: None)
+    source = tmp_path / 'config.json'
+    ComputeConfig().to_json(source)
     output = tmp_path / 'run'
-    args = ['run', 'unused.yaml', str(output), '--native-library', str(library), '--case-id']
+    args = ['run', str(source), str(output), '--native-library', str(library), '--case-id']
     assert main(args + ['old']) == 0
     def fail(*args):
         raise OSError('metrics write failed')
-    monkeypatch.setattr(metrics_io, 'save_metrics', fail)
+    monkeypatch.setattr(recovery, 'save_metrics', fail)
     with pytest.raises(OSError, match='metrics write failed'):
         main(args + ['new'])
     assert load_case(output / 'case.yaml').case_id == 'old'
     assert load_result(output / 'results.h5').case_id == 'old'
     assert metrics_io.load_metrics(output / 'metrics.json').source_result_id == 'old-result'
-    monkeypatch.setattr(metrics_io, 'save_metrics', original)
+    monkeypatch.setattr(recovery, 'save_metrics', original)
     assert main(args + ['new']) == 0
     assert load_case(output / 'case.yaml').case_id == load_result(output / 'results.h5').case_id == 'new'
     assert metrics_io.load_metrics(output / 'metrics.json').source_result_id == 'new-result'
