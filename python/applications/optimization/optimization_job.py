@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 from pathlib import Path
-from threading import Lock, Timer, current_thread
+from threading import Event, Lock, Thread
 from time import monotonic
 
 import numpy as np
@@ -100,7 +100,7 @@ class LiveReports:
         self.stage = None
         self.summary = {}
         self._lock = Lock()
-        self._timer = None
+        self._timer_stop = None
         self._pending = None
         self._error = None
 
@@ -116,33 +116,37 @@ class LiveReports:
                 exc.add_note(f'Could not publish the live report: {self._error!r}')
 
     def _cancel_pending(self):
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        if self._timer_stop is not None:
+            self._timer_stop.set()
+            self._timer_stop = None
             self._pending = None
 
     def __call__(self, update):
         with self._lock:
             if self._error is not None:
                 raise self._error
-            delay = self.written + 1 - monotonic()
-            if update['report']['stage'] != self.stage or delay <= 0:
+            deadline = self.written + 1
+            if update['report']['stage'] != self.stage or monotonic() >= deadline:
                 self._cancel_pending()
                 self._write_report(update)
             else:
                 # The optimizer gives each callback its own report and condition rows.
                 self._pending = update
-                if self._timer is None:
-                    self._timer = Timer(delay, self._publish_pending)
-                    self._timer.start()
+                if self._timer_stop is None:
+                    self._timer_stop = Event()
+                    Thread(target=self._publish_pending, args=(self._timer_stop, deadline)).start()
             self._send_update(update)
 
-    def _publish_pending(self):
+    def _publish_pending(self, stop, deadline):
+        # A timed wait can end before the monotonic deadline on Windows.
+        while (remaining := deadline - monotonic()) > 0:
+            if stop.wait(remaining):
+                return
         with self._lock:
-            if self._timer is not current_thread():
+            if self._timer_stop is not stop:
                 return
             update = self._pending
-            self._timer = self._pending = None
+            self._timer_stop = self._pending = None
             try:
                 self._write_report(update)
                 self._send_update(update)

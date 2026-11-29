@@ -38,12 +38,22 @@ def submit(client, route, args, cpu_limit=1):
                                          idempotency_key=uuid4().hex))['job_id']
 
 
-def test_last_study_update_is_published_without_another_callback(tmp_path):
+def test_last_study_update_is_published_without_another_callback(tmp_path, monkeypatch):
     from threading import Event
-    from tm1.applications.optimization.optimization_job import LiveReports
+    from tm1.applications.optimization import optimization_job
 
     samples = []
     published = Event()
+    stop = Event()
+    wait = stop.wait
+    waits = []
+
+    def wake_early_once(seconds):
+        waits.append(seconds)
+        return wait(seconds / 2 if len(waits) == 1 else seconds)
+
+    monkeypatch.setattr(stop, 'wait', wake_early_once)
+    monkeypatch.setattr(optimization_job, 'Event', lambda: stop)
 
     def receive(kind, sample):
         samples.append(sample)
@@ -52,7 +62,7 @@ def test_last_study_update_is_published_without_another_callback(tmp_path):
 
     report = dict(stage='initial', n_evaluated=0, n_usable=0, design_budget=2,
                   pareto_indices=[], history=[], baseline={})
-    with LiveReports(tmp_path, receive) as writer:
+    with optimization_job.LiveReports(tmp_path, receive) as writer:
         started = monotonic()
         writer(dict(report=report, conditions=[], elapsed_s=0., eta_s=None))
         completed = dict(report, n_evaluated=1, n_usable=1, pareto_indices=[0],
@@ -60,7 +70,7 @@ def test_last_study_update_is_published_without_another_callback(tmp_path):
         writer(dict(report=completed, conditions=[], elapsed_s=.2, eta_s=2.))
         assert [(s['report_rev'], s['n_usable']) for s in samples] == [(1, 0), (1, 0)]
         assert published.wait(5), samples
-        assert monotonic() - started >= 1
+        assert len(waits) >= 2 and monotonic() - started >= 1
     last = samples[-1]
     assert (last['report_file'], last['n_evaluated'], last['n_usable'], last['elapsed_s']) == (
         'live/report-2.json', 1, 1, .2)
