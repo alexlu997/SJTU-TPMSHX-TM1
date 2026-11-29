@@ -347,14 +347,14 @@ def _route(tmp_path, **values):
     return args
 
 
-def _search(args, control=None):
+def _search(args, control=None, cli=False):
     from contextlib import ExitStack
     from tm1.applications.protocol.catalog import Catalog
     from tm1.applications.worker.job_child import RouteContext
     catalog = Catalog()
     catalog.validate('quick_design.search', 'args', args)
     with ExitStack() as stack:
-        context = RouteContext(control or RunControl(), None, None, stack)
+        context = RouteContext(control or RunControl(), None, None, stack, cli=cli)
         outcome = catalog.handler('quick_design.search')(args, context)
     catalog.validate('quick_design.search', 'outputs', outcome['outputs'])
     record = None
@@ -486,6 +486,17 @@ def test_search_creates_its_new_output_directory_only(monkeypatch, tmp_path):
     assert again['state'] == 'failed' and again['error']['code'] == 'job.output_exists'
     assert record is None and again['outputs'] == {} and path.read_bytes() == before
     assert sorted(p.name for p in path.parent.iterdir()) == ['quick_design.json']
+
+    # Only the CLI gives workbook_file, and the CLI always gives it.
+    workbook = tmp_path / 'existing.xlsx'
+    workbook.write_bytes(b'previous workbook')
+    form = dict(_route(tmp_path), workbook_file=str(workbook))
+    del form['output_dir']
+    for values, from_cli in ((form, False), (_route(tmp_path, output_dir=str(tmp_path / "cli-dir")), True)):
+        wrong, record, context = _search(values, cli=from_cli)
+        assert wrong['state'] == 'failed' and wrong['error']['code'] == 'input.invalid'
+        assert isinstance(context.cause, ValueError) and record is None and wrong['outputs'] == {}
+    assert workbook.read_bytes() == b'previous workbook' and not (tmp_path / 'cli-dir').exists()
 
 
 def test_empty_list_search_gives_zero_rows_and_no_pool(monkeypatch, tmp_path):

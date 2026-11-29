@@ -37,7 +37,8 @@ The handshake gives the selected protocol, the package version, the public opera
 with handlers, and four entries in `native_libraries`. Each entry contains the library name,
 its ABI version and `source_commit` from the matching library publication record. A null
 `source_commit` means that the selected library has no matching publication record. The
-handshake contains no library or store path. The worker advertises twelve operations and the two run routes.
+handshake contains no library or store path. The worker advertises twelve operations and three routes:
+`run.full`, `run.resume` and `quick_design.search`.
 
 ## Operations
 
@@ -94,7 +95,7 @@ the GUI reports `worker.disconnected` for the watched jobs. With no jobs, a late
 
 The worker handles job controls in its main loop. A native query can occupy the query thread while the
 main loop processes a cancel request. Each job uses a new child process and a new output directory.
-The CLI calls the same run handlers in its own process.
+The CLI calls the same route handlers in its own process.
 
 | Operation | Input | Result |
 | --- | --- | --- |
@@ -169,27 +170,28 @@ convergence, missing core metrics and the design verdict. Nonconvergence or a mi
 CLI exit 2. A complete result with available core metrics gives exit 0. Pause gives exit 3 and cancel
 gives exit 130. Other computation failures retain their original exceptions in the CLI.
 
-`quick_design.search` accepts `cases_file`, `mode`, `arrangement`, `cell`, `nodes`, `refine`,
-`rho_s_kg_m3`, `k_s_W_mK`, `prop_model`, `height_m` and `jobs`. It also needs exactly one of `output_dir`
-(worker) and `workbook_file` (CLI `design`). `jobs` is a nonzero joblib request: `-1` is all CPUs and `-2` is all
-but one. A null `jobs` requests the CPU budget. The budget B is the native thread limit of the job CPU limit.
-A search with two or more candidates uses W = min(request, B, candidates) loky processes. Each process gets
-B // W native threads. W = 1, `jobs = 1`, fixed mode and one or zero candidates run in the child process with B
-threads. The handler creates the new `output_dir`. An existing directory gives `job.output_exists` and no
-write. The worker form writes only `quick_design.json` in that directory, with the output role `record`.
-The CLI form writes only the workbook, with the role `workbook`. The summary is empty.
+`quick_design.search` accepts `cases_file`, `mode`, `arrangement`, `cell`, `nodes`, `refine`, `rho_s_kg_m3`,
+`k_s_W_mK`, `prop_model`, `height_m` and `jobs`. It also needs exactly one of two outputs. A worker job gives
+`output_dir`. The CLI `design` gives `workbook_file`. Another pair gives `input.invalid` and no write. `jobs` is a
+nonzero joblib request: `-1` is all CPUs and `-2` is all but one. A null `jobs` requests the CPU budget. The budget
+B is the native thread limit of the job CPU limit. A search with two or more candidates uses W = min(request, B,
+candidates) loky processes. Each process gets B // W native threads. Other searches run serially in the route
+process with B threads. These are W = 1, `jobs = 1`, fixed mode, and one or zero candidates. The handler creates
+the new `output_dir`. An existing directory gives `job.output_exists` and no write. The worker form writes only
+`quick_design.json` in that directory, with the output role `record`. The CLI form writes only the workbook, with
+the role `workbook`. The summary is empty.
 
-`quick_design.json` has the format `quick_design_record_v1`. The route schema describes it under
-`$defs/record`. It contains the cases file path, the decoded cases, the search options, the termination reason
-(`completed`, `cancelled` or `failed`), `partial`, `elapsed_s`, the source snapshot of the study,
+`quick_design.json` has the format `quick_design_record_v1`. The route schema describes it under `$defs/record`. It
+contains the cases file path, the decoded cases, the search options and the termination reason (`completed`,
+`cancelled` or `failed`). It also contains `partial`, `elapsed_s`, the source snapshot of the study,
 `physical_validation = not_established` and `screening = true`. Each row is one evaluated candidate in search
 order, also an infeasible or failed candidate. A row keeps all fields of the sizing result with unit-suffixed
-names, the failure code and its ordered records, and the final rows of each case with their acceptance and
-warning records. A float field holds a JSON number or the text `NaN`, `Infinity` or `-Infinity`. A failure or
-cancel before the cases are read writes no record, and the job error keeps the original exception type and
-text. A stop after the cases are read writes a partial record with the finished rows, also zero rows. Before
-the study takes its source snapshot, the provenance has status `not_recorded`. `read_record` reads the file
-as kind `quick_design` and adds the claim fields of each row. The GUI rebuilds the candidates from the rows
+names, and the failure code with its ordered records. It also keeps the final rows of each case with their
+acceptance and warning records. A float field holds a JSON number or the text `NaN`, `Infinity` or `-Infinity`. A
+failure or cancel before the cases are read writes no record, and the job error keeps the original exception type
+and text. A failure or cancel after the cases are read writes a partial record with the finished rows, also zero
+rows. Before the study takes its source snapshot, the provenance has status `not_recorded`. `read_record` reads the
+file as kind `quick_design` and adds the claim fields of each row. The GUI rebuilds the candidates from the rows
 and exports the workbook from them.
 
 The GUI copies `checkpoint.h5`, `run.json` and `case.h5`, in that order, to a new

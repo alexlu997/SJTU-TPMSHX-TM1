@@ -96,7 +96,11 @@ _TAG_LABELS: dict[str, str] = {
 
 
 def _flist(text: str) -> list[float]:
-    return [float(value) for value in text.replace("|", ",").split(",") if value.strip()]
+    values = [float(value) for value in text.replace("|", ",").split(",") if value.strip()]
+    for value in values:
+        if not isfinite(value):
+            raise ValueError(f"候选尺寸须为有限数: {value}")
+    return values
 
 
 def _enable_tnum(widget: QWidget) -> None:
@@ -672,8 +676,13 @@ class QuickDesignPage(QWidget):
             kind="run",
             short_text="运行中…",
         )
-        self._window.worker_link.submit_job(
-            self._key, "quick_design.search", args, self._window.run_control.cpu_threads)
+        try:
+            self._window.worker_link.submit_job(
+                self._key, "quick_design.search", args, self._window.run_control.cpu_threads)
+        except (OSError, ValueError) as error:
+            self._show_error(str(error))
+            self._release()
+            return
         self.activity_changed.emit()
 
     @Slot()
@@ -682,6 +691,8 @@ class QuickDesignPage(QWidget):
             self._window.worker_link.job_action(self._key, "cancel")
             if self._qd_cancel_btn.isEnabled():
                 self._qd_cancel_btn.setEnabled(False)
+                if self._window._close_pending:
+                    return
                 self._set_status(
                     "正在取消 · 等待当前候选批次或计算步结束…",
                     kind="warn",
@@ -701,7 +712,8 @@ class QuickDesignPage(QWidget):
     @Slot(str, object)
     def _job_error(self, key, error):
         if key == self._key:
-            self._show_error(error["message"])
+            if not self._window._close_pending:
+                self._show_error(error["message"])
             self._release()
 
     @Slot(str, object)

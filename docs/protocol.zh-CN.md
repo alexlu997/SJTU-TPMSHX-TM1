@@ -31,7 +31,7 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 回复带有相同的 ID，以及 `result` 或 `error`。握手返回协议、软件包版本、已注册处理函数的
 公开操作和路由，以及 `native_libraries` 的四条记录。每条记录给出库名、ABI 版本和匹配发布记录的
 `source_commit`。值为 null 表示所选库缺少匹配的发布记录。握手字段不含库路径或存储路径。
-本版提供十二个公开操作和两条计算路由。
+本版提供十二个公开操作和三条路由：`run.full`、`run.resume` 和 `quick_design.search`。
 
 ## 操作
 
@@ -79,7 +79,7 @@ GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 
 
 ## 作业
 
-工作进程在主循环处理作业控制。查询线程执行原生计算时，主循环仍可处理取消请求。每个作业使用新的子进程和输出目录。CLI 在自己的进程内调用同一组计算处理函数。
+工作进程在主循环处理作业控制。查询线程执行原生计算时，主循环仍可处理取消请求。每个作业使用新的子进程和输出目录。CLI 在自己的进程内调用同一组路由处理函数。
 
 | 操作 | 输入 | 返回 |
 | --- | --- | --- |
@@ -111,8 +111,8 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 
 `run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁时只能包含 `.tm1-writer.lock`。读取方忽略此文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
 
-`quick_design.search` 接收 `cases_file`、`mode`、`arrangement`、`cell`、`nodes`、`refine`、`rho_s_kg_m3`、`k_s_W_mK`、`prop_model`、`height_m` 和 `jobs`，并且必须给出 `output_dir`（工作进程）和 `workbook_file`（CLI `design`）中的一项。`jobs` 为非零的 joblib 请求：`-1` 表示全部 CPU，`-2` 表示保留一个 CPU；null 表示请求全部 CPU 预算。预算 B 为作业 CPU 上限对应的原生线程上限。候选数不少于 2 时，搜索使用 W = min(请求, B, 候选数) 个 loky 进程，每个进程得到 B // W 个原生线程。W = 1、`jobs = 1`、固定胞元模式以及只有一个或没有候选时，在子进程内串行计算并使用 B 个线程。处理函数新建 `output_dir`；目录已存在时返回 `job.output_exists`，不写入任何文件。工作进程形式只在该目录写入 `quick_design.json`，输出角色为 `record`；CLI 形式只写工作簿，输出角色为 `workbook`。摘要为空。
+`quick_design.search` 接收 `cases_file`、`mode`、`arrangement`、`cell`、`nodes`、`refine`、`rho_s_kg_m3`、`k_s_W_mK`、`prop_model`、`height_m` 和 `jobs`，并且必须给出两种输出中的一种：工作进程作业给出 `output_dir`，CLI `design` 给出 `workbook_file`。其他组合返回 `input.invalid`，不写入任何文件。`jobs` 为非零的 joblib 请求：`-1` 表示全部 CPU，`-2` 表示保留一个 CPU；null 表示请求全部 CPU 预算。预算 B 为作业 CPU 上限对应的原生线程上限。候选数不少于 2 时，搜索使用 W = min(请求, B, 候选数) 个 loky 进程，每个进程得到 B // W 个原生线程。W = 1、`jobs = 1`、固定胞元模式以及只有一个或没有候选时，在路由所在进程内串行计算并使用 B 个线程。处理函数新建 `output_dir`；目录已存在时返回 `job.output_exists`，不写入任何文件。工作进程形式只在该目录写入 `quick_design.json`，输出角色为 `record`；CLI 形式只写工作簿，输出角色为 `workbook`。摘要为空。
 
-`quick_design.json` 的格式为 `quick_design_record_v1`，路由模式的 `$defs/record` 描述其结构。文件包含算例文件路径、解析后的算例、搜索选项、终止原因（`completed`、`cancelled` 或 `failed`）、`partial`、`elapsed_s`、本次研究的源码快照、`physical_validation = not_established` 和 `screening = true`。每行对应一个已评估候选，按搜索顺序排列，也包括不可行和失败的候选。行内保留定尺结果的全部字段（名称带单位后缀）、失败代码及其有序记录，以及各算例的终验行及其验收记录和警告记录。浮点字段为 JSON 数字或文本 `NaN`、`Infinity`、`-Infinity`。读取算例之前失败或取消时不写记录，作业错误保留原异常类型和文本。读取算例之后停止时写入部分记录，包含已完成的行（可以为零行）；研究取得源码快照之前，出处的状态为 `not_recorded`。`read_record` 以 `quick_design` 类型读取该文件，并为每行加入结论字段。GUI 由各行重建候选，并据此导出工作簿。
+`quick_design.json` 的格式为 `quick_design_record_v1`，路由模式的 `$defs/record` 描述其结构。文件包含算例文件路径、解析后的算例、搜索选项、终止原因（`completed`、`cancelled` 或 `failed`）、`partial`、`elapsed_s`、本次研究的源码快照、`physical_validation = not_established` 和 `screening = true`。每行对应一个已评估候选，按搜索顺序排列，也包括不可行和失败的候选。行内保留定尺结果的全部字段（名称带单位后缀）、失败代码及其有序记录，以及各算例的终验行及其验收记录和警告记录。浮点字段为 JSON 数字或文本 `NaN`、`Infinity`、`-Infinity`。读取算例之前失败或取消时不写记录，作业错误保留原异常类型和文本。读取算例之后失败或取消时写入部分记录，包含已完成的行（可以为零行）；研究取得源码快照之前，出处的状态为 `not_recorded`。`read_record` 以 `quick_design` 类型读取该文件，并为每行加入结论字段。GUI 由各行重建候选，并据此导出工作簿。
 
 GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 `resume-inputs/<UUID>/`。确认框使用 HDF5 副本内的构建标识和阶段。保存次数等可能在下一次保存时变化的字段标为 `not_recorded`。子进程从同一份副本继续计算，运行出处记录用户选择的原始路径。GUI 从发布的路径读取场头和指标，并按需加载场数据。

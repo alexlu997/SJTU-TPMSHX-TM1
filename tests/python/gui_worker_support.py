@@ -169,8 +169,10 @@ def controlled_job(win, monkeypatch):
 class InProcessJobs(QObject):
     """Run each submitted route with its real handler in a thread of the test process.
 
-    The test patches the route stages in this process. The schema check, the handler, the saved
-    record and the page's terminal display stay real. Without a link this object is the link.
+    The test patches the route stages in this process. The checks at the worker boundary stay real:
+    the strict JSON encoding of the submit, the job.submit and route schemas, the action list of the
+    route, the handler exception capture, the output check and the job.event schema. Without a link
+    this object is the link. A failed check of the outcome goes to `contract_errors` and to job_error.
     """
     job_snapshot = Signal(str, object)
     job_event = Signal(str, object)
@@ -184,28 +186,53 @@ class InProcessJobs(QObject):
         self.submits = []
         self.actions = []
         self.stops = {}
+        self.routes = {}
         self.threads = []
+        self.contract_errors = []
         self._finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
         if link is not None:
             monkeypatch.setattr(link, 'submit_job', self.submit_job)
             monkeypatch.setattr(link, 'job_action', self.job_action)
 
     def submit_job(self, key, route, args, cpu_limit):
+        import json
         from tm1.applications.protocol.catalog import Catalog
         from tm1.applications.worker.job_child import RouteContext
         from tm1.run_control.module_ports import RunControl
 
         catalog = Catalog()
-        catalog.validate(route, 'args', args)
+        # WorkerLink.submit_job encodes the submit before it keeps the job: a NaN raises ValueError here.
+        params = dict(route=route, idempotency_key=key, cpu_limit=cpu_limit, args=args)
+        params = json.loads(json.dumps(params, ensure_ascii=False, allow_nan=False))
+        catalog.validate('job.submit', 'params', params)
+        catalog.validate(route, 'args', params['args'])
+        args = params['args']
         self.key = key
         self.submits.append((key, route, deepcopy(args), cpu_limit))
+        self.routes[key] = (route, args)
         stop = self.stops[key] = Event()
         control = RunControl(cpu_threads=cpu_limit, cancel_check=stop.is_set)
 
         def run():
-            with ExitStack() as stack:
-                outcome = catalog.handler(route)(args, RouteContext(control, None, None, stack))
-            self._finished.emit(key, outcome)
+            from tm1.applications.worker.job_store import bounded_event_data, failed, utc_now
+            try:
+                with ExitStack() as stack:
+                    outcome = catalog.handler(route)(args, RouteContext(control, None, None, stack))
+            except Exception as error:
+                outcome = failed('failed', 'internal.error', str(error), type=type(error).__name__)
+            try:
+                outcome = json.loads(json.dumps(outcome, ensure_ascii=False, allow_nan=False))
+                missing = next((role for role, value in outcome['outputs'].items() if not Path(value).exists()), None)
+                if missing is not None:
+                    outcome = failed('failed', 'worker.output_missing', 'A published output is missing', role=missing)
+                catalog.validate(route, 'outputs', outcome['outputs'])
+                event = dict(job_id=key, time_utc=utc_now(), seq=2, type='state',
+                             data=bounded_event_data(dict(outcome, exit_code=0, ended_utc=utc_now())))
+                catalog.validate('job.event', 'params', event)
+            except Exception as error:
+                self.contract_errors.append(error)
+                event = None
+            self._finished.emit(key, event)
 
         thread = Thread(target=run, name='in-process-route', daemon=True)
         self.threads.append(thread)
@@ -213,8 +240,18 @@ class InProcessJobs(QObject):
         self.link.job_snapshot.emit(key, dict(job_id=key, state='submitted', latest={}))
 
     def job_action(self, key, action):
+        from tm1.applications.worker.job_store import supported_actions
         self.actions.append((key, action))
+        if action not in supported_actions(*self.routes[key]):
+            self.link.action_error.emit(key, dict(code='job.action_unsupported',
+                                                  message='The route does not support this action',
+                                                  details=dict(action=action)))
+            return
         self.stops[key].set()
 
-    def _deliver(self, key, outcome):
-        self.link.job_event.emit(key, dict(job_id=key, type='state', data=outcome))
+    def _deliver(self, key, event):
+        if event is None:
+            error = self.contract_errors[-1]
+            self.link.job_error.emit(key, dict(code='test.contract', message=str(error), details={}))
+            return
+        self.link.job_event.emit(key, event)

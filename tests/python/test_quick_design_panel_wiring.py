@@ -227,19 +227,37 @@ def test_unreadable_cases_file_shows_the_original_error_without_a_record(make_pa
     assert "错误: RuntimeError: bad file" == w._qd_status.text()
 
 
-def test_run_quick_design_malformed_node_list_gives_feedback_not_crash(make_page):
+@pytest.mark.parametrize('field,text', [('le_qd_l', '4,5,oops,7'), ('le_qd_l', '4,nan'),
+                                        ('le_qd_t', '0.3,inf'), ('le_qd_t', '-inf')])
+def test_run_quick_design_malformed_node_list_gives_feedback_not_crash(make_page, field, text):
     """U3 (audit 2026-06-28): a non-numeric node list (le_qd_l) must NOT let
     ValueError escape the Run slot — Qt swallows it to stderr, leaving a dead
     '运行设计' button with no _qd_status. The handler must catch the parse error
-    and surface it, and must not launch a worker."""
+    and surface it, and must not launch a worker. A nonfinite size cannot go into the
+    strict JSON submit, so the page rejects it as an input error."""
     w = make_page("auto")
-    w.le_qd_l.setText("4,5,oops,7")     # malformed token in the node list
+    getattr(w, field).setText(text)
     w.submit()               # must NOT raise
     assert ("解析" in w._qd_status.text() or "失败" in w._qd_status.text()), \
         f"no parse-failure feedback; status was {w._qd_status.text()!r}"
     notice = w.readout_spec()[1]
     assert notice is not None and ("解析" in notice.detail or "失败" in notice.detail)
     assert w.is_idle(), "worker launched on bad input"
+
+
+@pytest.mark.parametrize('failure', [OSError('inputs directory unavailable'), ValueError('Out of range float values')])
+def test_submit_failure_releases_the_page(make_page, monkeypatch, failure):
+    """A submit that the worker link rejects shows the error and leaves the page idle, so close can continue."""
+    w = make_page("fixed")
+    w.le_qd_file.setText('study.csv')
+
+    def reject(*args):
+        raise failure
+
+    monkeypatch.setattr(w._window.worker_link, 'submit_job', reject)
+    w.submit()
+    assert w.is_idle() and w._qd_run_btn.isEnabled() and not w._qd_cancel_btn.isEnabled()
+    assert str(failure) in w._qd_status.text()
 
 
 def test_run_quick_design_malformed_fixed_cell_gives_feedback(make_page):
