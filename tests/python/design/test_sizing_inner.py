@@ -72,26 +72,28 @@ def test_length_search_respects_duty_temperature_and_explicit_target(
         assert result.T_out_hot <= (target if target is not None else 400. - dT)
 
 
-@pytest.mark.parametrize('arrangement,floor,cold_boundary,expected,sample', [
-    ('cross', .014, .015, .015, None),
-    ('cross', .0155, .015, .0155, None),
-    ('cross', .015 * (1. - 5e-7), .015, .015, None),
-    ('cross', .017, .015, None, (.017, ('A',))),
-    ('cross', .451, .015, None, None),
-    ('cross', .014, .451, None, (.45, ('A', 'B'))),
-    ('counter', .014, .015, .014, None),
-    ('counter', .016, .015, None, (.016, ('B',))),
-    ('counter', .017, .015, None, (.017, ('A', 'B'))),
+@pytest.mark.parametrize('arrangement,floor,cold_boundary,expected,sample,hot_scale', [
+    ('cross', .014, .015, .015, None, 1.),
+    ('cross', .0155, .015, .0155, None, 1.),
+    ('cross', .015 * (1. - 5e-7), .015, .015, None, 1.),
+    ('cross', .017, .015, None, (.017, ('A',)), 1.),
+    ('cross', .451, .015, None, None, 1.),
+    ('cross', .014, .451, None, (.45, ('A', 'B')), 1.),
+    ('counter', .014, .015, .014, None, 1.),
+    ('counter', .016, .015, None, (.016, ('B',)), 1.),
+    ('counter', .017, .015, None, (.017, ('A', 'B')), 1.),
+    # A measured zero hot-side pressure is evidence of condition 1, not a missing value.
+    ('counter', .016, .015, None, (.016, ('B',)), 0.),
 ])
 def test_pressure_search_intersects_all_case_limits(
-        monkeypatch, arrangement, floor, cold_boundary, expected, sample):
+        monkeypatch, arrangement, floor, cold_boundary, expected, sample, hot_scale):
     from tm1.applications.design import sizing
     cases = [_case(), replace(_case(), case=2)]
 
     def pressure(case, topo, l, t, s, length, arrangement, height=None):
         assert height == .06
         # Different cases govern the hot upper bound and cold lower bound.
-        hot = length / .016 if case.case == 1 else .5
+        hot = hot_scale * (length / .016 if case.case == 1 else .5)
         cold = (cold_boundary / length if arrangement == 'cross'
                 else length / cold_boundary) if case.case == 2 else .5
         return hot * case.dPlim_h, cold * case.dPlim_c
@@ -106,6 +108,9 @@ def test_pressure_search_intersects_all_case_limits(
         assert (evidence['Lx_m'], evidence['limiting_sides']) == sample
         assert (evidence['hot_condition_id'], evidence['cold_condition_id']) == (1, 2)
         assert evidence['dP_cold_limit_frac'] == cases[1].dPlim_c
+        assert evidence['dP_hot_limit_frac'] == cases[0].dPlim_h
+        if hot_scale == 0.:
+            assert evidence['dP_hot_frac'] == 0.
     if expected is None:
         assert length is None
     else:

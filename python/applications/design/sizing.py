@@ -270,16 +270,20 @@ def _cool_proxy(case) -> float:
 
 def _maxnorm_dP_sides(cases, topo, l, t, s, Lx, arrangement, height=None) -> tuple[tuple, tuple]:
     """全 K 工况分别取热/冷侧归一化 dP 最大值 (纯解析, 无 LTNE 解)。
-    Each side gives (maximum ratio, its condition, its pressure fraction); the condition is None below ratio 0."""
+    Each side gives (maximum ratio, its condition, its pressure fraction). The condition is None only if
+    no condition gives a ratio of 0 or more."""
     hot = cold = (0.0, None, None)
     for c in cases:
         dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height)
-        # The same comparison as max(): a later condition replaces the maximum only if its ratio is larger.
-        if dh / c.dPlim_h > hot[0]:
-            hot = (dh / c.dPlim_h, c, dh)
-        if dc / c.dPlim_c > cold[0]:
-            cold = (dc / c.dPlim_c, c, dc)
+        hot, cold = _larger(hot, dh / c.dPlim_h, c, dh), _larger(cold, dc / c.dPlim_c, c, dc)
     return hot, cold
+
+
+def _larger(current, ratio, case, fraction):
+    """Keep the max() value of the ratios and the first condition that gives it, also a measured zero."""
+    if ratio > current[0] or (current[1] is None and ratio == current[0]):
+        return ratio, case, fraction
+    return current
 
 
 def _pressure_evidence(Lx, hot, cold):
@@ -363,21 +367,35 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     lo_lx = max(2.0 * l / 1000.0, 1e-3)                 # 最小流向晶胞长 (= solve_Lx 下界)
 
-    def _dh_min(s):                                     # 全 K 热侧归一化 dP @Lx=lo_lx (解析, 无解)
-        return max(dP_fracs(c, topo, l, t, s, lo_lx, arrangement, height=height)[0]
-                   / c.dPlim_h for c in cases)
+    def _hot_screen(s):                                 # 全 K 热侧归一化 dP @Lx=lo_lx (解析, 无解)
+        """Return the max() hot-side ratio at the shortest length, with its condition and pressure fraction."""
+        best = None
+        for c in cases:
+            dh = dP_fracs(c, topo, l, t, s, lo_lx, arrangement, height=height)[0]
+            if best is None or dh / c.dPlim_h > best[0]:
+                best = (dh / c.dPlim_h, c, dh)
+        return best
+
+    def _dh_min(s):
+        return _hot_screen(s)[0]
+
+    def _screen_evidence(s, screen):
+        # The hot-side screen at the shortest length decides alone; the cold side does not take part.
+        ratio, case, fraction = screen
+        return dict(sample_span_m=s, Lx_m=lo_lx, limiting_sides=('A',), pressure_limit_ratio=ratio,
+                    dP_hot_frac=fraction, dP_hot_limit_frac=case.dPlim_h, hot_condition_id=case.case)
 
     # water_failure: (error, s) of the last bounded water search without a candidate.
-    # pressure: the pressure evidence of the last width evaluation that pressure rejected.
-    state = {"seed": None, "cooled": False, "water_failure": None, "pressure": {}}
+    # pressure: the evidence of the last width that a pressure sample rejected, with its width.
+    # pressure_checked: True if the pressure sample rejected the last width that the search evaluated.
+    state = {"seed": None, "cooled": False, "water_failure": None, "pressure": {}, "pressure_checked": False}
 
     def _eval_s(s):
         """该 s 的 (V, Lx); 不可行→(None,None)。热侧 dP 预筛 + governing 冷却 + 两侧 dP 定 Lx。"""
-        state["pressure"] = {}
-        ratio = _dh_min(s)
-        if ratio > 1.0:                                 # 热侧 dP 超限 (任何 Lx 不可行)
-            # The hot-side screen at the shortest length decides alone; the cold side does not take part.
-            state["pressure"] = dict(Lx_m=lo_lx, limiting_sides=('A',), pressure_limit_ratio=ratio)
+        state["pressure_checked"] = False
+        screen = _hot_screen(s)
+        if screen[0] > 1.0:                             # 热侧 dP 超限 (任何 Lx 不可行)
+            state["pressure"], state["pressure_checked"] = _screen_evidence(s, screen), True
             return None, None
         try:
             Lx_cool, r = solve_Lx(cool_gov, topo, l, t, s, arrangement, k_s=k_s,
@@ -392,8 +410,10 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         state["cooled"] = True
         if r is not None:
             state["seed"] = r.fields                    # 携带场 (跨 s 平滑变)
-        Lx, state["pressure"] = _pressure_length(cases, topo, l, t, s, arrangement, Lx_cool, height=height)
+        Lx, evidence = _pressure_length(cases, topo, l, t, s, arrangement, Lx_cool, height=height)
         if Lx is None:
+            if evidence:
+                state["pressure"], state["pressure_checked"] = dict(evidence, sample_span_m=s), True
             return None, None
         return _native_flow.volume(s, _sz(s), Lx), Lx
 
@@ -404,11 +424,11 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     # C: min-V over s 用黄金分割 (代替 20 点网格)。V(s)=s²·Lx(s), Lx(s) 随 s↓ →
     # U 形单峰; 可行区为上区间 (大 s 更易冷 + dP 更松)。先解析定热侧 dP 可行下界
     # (无 LTNE), 黄金分割于 [a, s_hi]; 不可行点 V=+inf, 两点皆 inf 时推向更大 s。
-    hot_ratio = _dh_min(s_hi)
-    if hot_ratio > 1.0:                                 # 最大迎风热侧 dP 仍超 → 无解
+    screen = _hot_screen(s_hi)
+    if screen[0] > 1.0:                                 # 最大迎风热侧 dP 仍超 → 无解
         return _rejected(topo, l, t, arrangement, diagnostic_record('quick.pressure_at_max_span', 'dP>lim@s_max',
             _candidate(topo, l, t, 'span_search', 'hot_pressure_screen', arrangement=arrangement,
-                       span_m=s_hi, Lx_m=lo_lx, limiting_sides=('A',), pressure_limit_ratio=hot_ratio)))
+                       span_m=s_hi, **_screen_evidence(s_hi, screen))))
     a = s_lo
     if _dh_min(s_lo) > 1.0:                             # 解析二分热侧 dP 可行下界 (廉价)
         a_lo, a_hi = s_lo, s_hi
@@ -454,9 +474,11 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 topo, l, t, 'span_search', 'governing_condition', condition_id=cool_gov.case,
                 target_kind=_target_kind(cool_gov), Lx_bounds_m=(lo_lx, LX_MAX), span_bounds_m=span_bounds))
         else:
-            # The last width evaluation is at the span limit. Its rejection can also be the cooling search.
+            # The last width evaluation is at the span limit. The cooling search can also reject it, so
+            # the record tells if a pressure sample rejected the span limit, and keeps the last pressure sample.
             record = diagnostic_record('quick.pressure_at_max_span', 'dP>lim@s_max', _candidate(
                 topo, l, t, 'span_search', 'pressure_length', arrangement=arrangement, span_m=s_hi,
+                span_limit_pressure='rejected' if state["pressure_checked"] else 'not_checked',
                 **{'limiting_sides': (), **state["pressure"]}))
         return _rejected(topo, l, t, arrangement, record)
     _, s_star, _ = best

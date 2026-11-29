@@ -61,15 +61,18 @@ def test_width_endpoint_feasibility(monkeypatch, arrangement, n_cases, boundary)
             assert final_call == (case.case, design.s, design.Lx, None)
 
 
-@pytest.mark.parametrize('lengths,scale,code,stage,sample', [
+@pytest.mark.parametrize('lengths,scale,cool_limit,code,stage,sample', [
     # The hot screen at the shortest length rejects every width.
-    ((.02,), 100., 'quick.pressure_at_max_span', 'hot_pressure_screen', (.012, ('A',))),
+    ((.02,), 100., 1., 'quick.pressure_at_max_span', 'hot_pressure_screen', (.012, ('A',))),
     # Counterflow: both sides are above their limits at the cooling length of the governing condition.
-    ((.1,), 1., 'quick.pressure_at_max_span', 'pressure_length', (.1, ('A', 'B'))),
+    ((.1,), 1., 1., 'quick.pressure_at_max_span', 'pressure_length', (.1, ('A', 'B'))),
+    # The cooling search rejects the span limit; the record keeps the pressure sample of a narrower width.
+    ((.1,), 1., .3, 'quick.pressure_at_max_span', 'pressure_length', (.1, ('A', 'B'))),
     # The governing condition fits; condition 2 needs a length where both sides are above their limits.
-    ((.02, .1), 1., 'quick.pressure_final', 'all_condition_bracket', (.1, ('A', 'B'))),
+    ((.02, .1), 1., 1., 'quick.pressure_final', 'all_condition_bracket', (.1, ('A', 'B'))),
 ])
-def test_search_pressure_records_keep_every_side_above_its_limit(monkeypatch, lengths, scale, code, stage, sample):
+def test_search_pressure_records_keep_every_side_above_its_limit(
+        monkeypatch, lengths, scale, cool_limit, code, stage, sample):
     from tm1.applications.design import sizing
     cases = [DesignCase(i, 'air', 400., 2e5, .01 / i, 'air', 300., 2e5, .01, None, .05, .05, dT=50.)
              for i in range(1, len(lengths) + 1)]
@@ -78,7 +81,9 @@ def test_search_pressure_records_keep_every_side_above_its_limit(monkeypatch, le
         # Condition 2 has the larger pressure ratio at each length.
         ratio = scale * length / .05 * (1. if case.case == 1 else 1.1)
         return ratio * case.dPlim_h, ratio * case.dPlim_c
-    monkeypatch.setattr(sizing, 'solve_Lx', lambda case, *a, **kw: (lengths[case.case - 1], None))
+    def length(case, topo, l, t, s, *args, **kwargs):
+        return (lengths[case.case - 1] if s < cool_limit else None), None
+    monkeypatch.setattr(sizing, 'solve_Lx', length)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4, arrangement='counter')
@@ -86,8 +91,17 @@ def test_search_pressure_records_keep_every_side_above_its_limit(monkeypatch, le
     facts = record['details']
     assert (design.code, record['code'], facts['stage']) == (code, code, stage)
     assert (facts['Lx_m'], facts['limiting_sides']) == sample
+    if code == 'quick.pressure_at_max_span':
+        # The span limit shows if a pressure sample rejected it; the sample width shows the rejected width.
+        assert facts['span_m'] == sizing.S_MAX
+        assert (facts['sample_span_m'] == sizing.S_MAX) == (cool_limit > sizing.S_MAX)
+        assert facts['sample_span_m'] < cool_limit
+        if stage == 'pressure_length':
+            assert facts['span_limit_pressure'] == ('rejected' if cool_limit > sizing.S_MAX else 'not_checked')
     if stage == 'hot_pressure_screen':
         assert facts['pressure_limit_ratio'] == pytest.approx(100. * .012 / .05)
+        assert facts['hot_condition_id'] == 1 and facts['dP_hot_limit_frac'] == .05
+        assert facts['dP_hot_frac'] == pytest.approx(100. * .012)
     else:
         governing = len(lengths)
         assert (facts['hot_condition_id'], facts['cold_condition_id']) == (governing, governing)
