@@ -118,6 +118,51 @@ def test_child_ready_after_the_observed_exit_starts_nothing(tmp_path, deadline):
         assert not (directory / 'reclaim.json').exists() and not (directory / 'route-ran.json').exists()
 
 
+@pytest.mark.parametrize('notice', ['ready', 'exit'])
+def test_notice_queued_before_the_start_deadline_decides_the_start(tmp_path, notice):
+    """The main thread takes the notice after the deadline. The queue arrival time before it decides."""
+    store = tmp_path / 'jobs'
+    with probe(store, 'late-' + notice) as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        if notice == 'ready':
+            assert client.wait_state(job['job_id'], {'running', *TERMINAL})['state'] == 'running'
+            wait_file(directory / 'route-ran.json')
+            client.call('job.cancel', dict(job_id=job['job_id']))
+            expected = ['submitted', 'spawned', 'running', 'cancel_requested', 'cancelled']
+        else:
+            expected = ['submitted', 'spawned', 'interrupted']
+        result = client.wait_state(job['job_id'], TERMINAL)
+        page = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'],
+                                              limit=100))
+        assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == expected
+        assert result['reclaim'] is None
+        if notice == 'exit':
+            assert result['error']['code'] == 'worker.child_not_started'
+
+
+def test_child_ready_after_a_failed_cancel_write_starts_nothing(tmp_path):
+    """A failed job.cancel write closes the private input. A child.ready that the worker takes later is no start."""
+    store = tmp_path / 'jobs'
+    with probe(store, 'ready-cancel') as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(store / 'ready-held')
+        wait_file(directory / 'wait-returned')  # The child has exited. The worker has not taken the exit.
+        assert client.call('job.cancel', dict(job_id=job['job_id']))['cancel_requested']
+        (store / 'release-ready').touch()
+        wait_file(store / 'ready-queued')
+        (directory / 'confirm-exit').touch()  # The exit comes after child.ready in the queue.
+        result = client.wait_state(job['job_id'], TERMINAL)
+        assert (result['state'], result['error']['code']) == ('interrupted', 'worker.child_not_started')
+        assert result['started_utc'] is None
+        page = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'],
+                                              limit=100))
+        assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
+            'submitted', 'spawned', 'cancel_requested', 'interrupted']
+        assert not (directory / 'route-ran.json').exists()
+
+
 @pytest.mark.parametrize('cut', ['crash-revoke-control', 'crash-revoke-terminal'])
 def test_replacement_leaves_revoked_child_for_manual_reclaim(tmp_path, cut):
     store = tmp_path / 'jobs'
