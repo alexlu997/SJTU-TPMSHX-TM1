@@ -29,6 +29,8 @@ def stall_candidate(cases, topo, l, t, *args, control, **kwargs):
 
 def child(mode, directory):
     from tm1.applications.execution import recovery
+    if mode in ('late-exit', 'deadline-exit'):
+        os._exit(9)  # The child ends before child.ready.
     if mode == 'qd-pool':
         # Loky processes inherit this variable and import this module for stall_candidate.
         from tm1.applications.design import select
@@ -41,7 +43,7 @@ def child(mode, directory):
     from tm1.applications.worker import job_child
     from tm1.file_io.text_file import write_json
     original = job_child.hold_lock
-    if mode == 'ready-exit':
+    if mode in ('ready-exit', 'ready-cancel'):
         send = job_child.ChildChannel.send
 
         def send_then_exit(channel, method, params):
@@ -117,19 +119,53 @@ def serve(mode, store, extra):
         wait = process.wait
         def observed_wait():
             code = wait()
-            if mode in ('before-lock', 'after-lock'):
+            if mode in ('before-lock', 'after-lock', 'ready-cancel'):
                 (directory / 'wait-returned').touch()
                 wait_file(directory / 'confirm-exit')
+            if mode == 'deadline-exit':
+                wait_file(store / 'deadline-reached')
             return code
         process.wait = observed_wait
         return process
+
+    held = []
+    clock = [100.]
+    if mode == 'deadline-exit':
+        control.monotonic = lambda: clock[0]  # The worker clock stays still until the test moves it.
 
     def tick(service):
         if (store / 'revoke').exists():
             for item in service.children.values():
                 if item.deadline is not None:
                     item.deadline = 0.
+        if mode in ('late-ready', 'late-exit') and not held and service.children:
+            # Hold the main thread until the start notice is in the queue. Then the deadline expires before
+            # the main thread takes the notice.
+            wait_file(store / ('ready-queued' if mode == 'late-ready' else 'exit-queued'))
+            queued = monotonic()
+            while monotonic() == queued:  # On Windows the clock step is approximately 16 ms.
+                sleep(.001)
+            item, = service.children.values()
+            item.deadline = monotonic()
+            held.append(item)
+        if mode == 'deadline-exit' and not held and service.children:
+            result = original_tick(service)  # The last check before the deadline.
+            item, = service.children.values()
+            held.append(item)
+            clock[0] = item.deadline
+            (store / 'deadline-reached').touch()
+            wait_file(store / 'exit-queued')  # The first exit arrives at the deadline, after the last check.
+            return result
         return original_tick(service)
+
+    class NoticeQueue(control.Queue):
+        def put(self, item, *args, **kwargs):
+            super().put(item, *args, **kwargs)
+            match item:
+                case ('exited', _):
+                    (store / 'exit-queued').touch()
+                case ('child', (_, 'child.ready', _)):
+                    (store / 'ready-queued').touch()
 
     def event(job, kind, data):
         result = original_event(job, kind, data)
@@ -152,7 +188,7 @@ def serve(mode, store, extra):
         for method, params in original_notifications(stream, methods, catalog):
             if mode == 'control' and method == 'child.event' and params['type'] == 'warning':
                 sleep(2.8)  # The reader stalls after it checked the frame, while the child exits.
-            if mode == 'ready-exit' and method == 'child.ready':
+            if mode in ('ready-exit', 'ready-cancel') and method == 'child.ready':
                 # The reader holds child.ready until the worker has handled the exit and a deadline.
                 (store / 'ready-held').touch()
                 wait_file(store / 'release-ready')
@@ -160,6 +196,8 @@ def serve(mode, store, extra):
         if mode in ('before-lock', 'after-lock'):
             # The reader stays before its drained notice until the test releases it.
             wait_file(store / 'release-reader')
+        if mode == 'deadline-exit':
+            wait_file(store / 'exit-queued')  # The exit is the first item after the last check.
 
     original_exited = control.Service.child_exited
 
@@ -168,6 +206,7 @@ def serve(mode, store, extra):
         (store / 'exit-seen').touch()
 
     control.private_notifications = notifications
+    control.Queue = NoticeQueue
     control.Service.child_exited = exited
     control.subprocess.Popen = spawn
     control.Child.send = send

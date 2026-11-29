@@ -1,5 +1,5 @@
 """Own the client channel. Run native queries in arrival order on one thread."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ from queue import Empty, Queue
 import signal
 import subprocess
 import sys
-from threading import Thread
+from threading import Lock, Thread
 from time import monotonic
 import traceback
 
@@ -174,6 +174,19 @@ class Child:
     deadline: float | None
     exit_code: int | None = None
     drained: bool = False
+    arrival: float | None = None
+    lock: Lock = field(default_factory=Lock)
+
+    def arrive(self, incoming, item):
+        """Queue a child.ready or exit notice. Record the queue arrival time of the first one.
+
+        Service.tick reads this time under the same lock. Thus a notice that its deadline check does not see
+        arrives in the queue after the deadline.
+        """
+        with self.lock:
+            if self.arrival is None:
+                self.arrival = monotonic()
+            incoming.put(item)
 
     def close_input(self):
         if not self.process.stdin.closed:
@@ -191,7 +204,11 @@ class Child:
 def _read_child(job_id, child, catalog, incoming):
     try:
         for method, params in private_notifications(child.process.stdout, FROM_CHILD, catalog):
-            incoming.put(('child', (job_id, method, params)))
+            item = ('child', (job_id, method, params))
+            if method == 'child.ready':
+                child.arrive(incoming, item)
+            else:
+                incoming.put(item)
     except (OSError, ProtocolError):
         incoming.put(('child', (job_id, 'closed', {})))
     finally:
@@ -204,7 +221,8 @@ def _wait_child(job_id, child, incoming):
     On Windows the venv launcher leaves an inheritable copy of the pipe in the real interpreter, and loky
     processes inherit it. The pipe then has no EOF until the worker stops the rest of the child's group.
     """
-    incoming.put(('exited', (job_id, child.process.wait())))
+    code = child.process.wait()
+    child.arrive(incoming, ('exited', (job_id, code)))
 
 
 class Service:
@@ -286,8 +304,9 @@ class Service:
         elif job.revoked or job.state in TERMINAL:
             return
         elif method == 'child.ready':
-            # A ready frame read after the observed exit starts nothing: no child can receive child.start.
-            if job.state != 'submitted' or self.closing or child.exit_code is not None:
+            # Start only a child whose private input is open. The worker close, an observed exit, a pipe error
+            # and a failed control write each close it, and a closed input can receive no child.start.
+            if job.state != 'submitted' or child.process.stdin.closed:
                 child.close_input()
                 return
             child.deadline = None
@@ -341,9 +360,12 @@ class Service:
     def tick(self):
         now = monotonic()
         for job_id, child in self.children.items():
-            if child.deadline is None or now < child.deadline:
-                continue
-            child.deadline = None
+            with child.lock:
+                # A child.ready or an exit that arrived in the queue before the deadline decides the start.
+                if (child.deadline is None or now < child.deadline
+                        or child.arrival is not None and child.arrival < child.deadline):
+                    continue
+                child.deadline = None
             job = self.store.get(job_id)
             self.notify(job.event('control', dict(action='start_revoked')))
             self.notify(job.settle())
@@ -423,6 +445,8 @@ def serve(reader, writer, args):
                 kind, value = events.get(timeout=0.1 if service.children or service.store.recovering else None)
             except Empty:
                 continue
+            # The previous check can come before the deadline, and the notice at or after it (section 3.3).
+            service.tick()
             if kind == 'eof':
                 service.final_status, frame = value
                 if frame is not None:
@@ -433,8 +457,6 @@ def serve(reader, writer, args):
             elif kind == 'drained':
                 service.child_drained(*value)
             elif kind == 'child':
-                if value[1] == 'child.ready':
-                    service.tick()
                 service.child_message(*value)
             elif kind == 'reply':
                 service.client(value)
