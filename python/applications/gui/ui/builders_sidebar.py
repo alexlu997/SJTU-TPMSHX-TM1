@@ -659,7 +659,7 @@ def refresh_result_sidebar(window) -> None:
             specific = [
                 r.split("（实际 ")[0].strip()
                 for r in reasons
-                if r.strip() and r.strip() != "关联式适用范围未通过"
+                if r.strip() not in ("", "关联式适用范围未通过", "关联式适用范围未核实")
             ]
             if not specific and design_passed is False and d.get("extrap"):
                 specific = [str(d["extrap"][0]).split("（")[0].strip()]

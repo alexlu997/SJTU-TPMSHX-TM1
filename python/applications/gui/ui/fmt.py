@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import math
 
-from tm1.postprocess.claims import claim_fields
-
 _GATE_REASON_LABELS = {
     'execution': '计算未完成',
     'convergence': '数值收敛未通过',
@@ -14,6 +12,7 @@ _GATE_REASON_LABELS = {
     'model_scope': '模型适用性未核实',
     'full_solve': '缺少完整求解',
 }
+_GENERIC_APPLICABILITY_REASONS = frozenset({'关联式适用范围未通过', '关联式适用范围未核实'})
 _RANGE_SOURCE_LABELS = {
     'nu_raw': 'Nu（原始输入）',
     'nu': 'Nu（计算输入）',
@@ -121,14 +120,11 @@ def claim_reasons(claims) -> list[str]:
             reasons.append(text)
             added = True
         if not added:
-            reasons.append(_GATE_REASON_LABELS[key])
+            if design['gates']['applicability'] is None:
+                reasons.append('关联式适用范围未核实')
+            else:
+                reasons.append(_GATE_REASON_LABELS[key])
     return list(dict.fromkeys(reasons))
-
-
-def qualification_reasons(qualification, evidence=None):
-    """Explain recorded qualification gates through claim fields."""
-    claims = claim_fields('run', qualification, applicability_evidence=evidence)
-    return claim_reasons(claims)
 
 
 def warning_strip_summary(summary: dict) -> str:
@@ -138,7 +134,7 @@ def warning_strip_summary(summary: dict) -> str:
     specific = [
         r.split('（实际 ')[0].strip()
         for r in reasons
-        if r.strip() and r.strip() != '关联式适用范围未通过'
+        if r.strip() and r.strip() not in _GENERIC_APPLICABILITY_REASONS
     ]
     if specific:
         first = specific[0]

@@ -156,6 +156,37 @@ def test_rejected_applicability_outside_limit():
     assert final["extrapolated"] is False
     assert final["study_exception"] is False
 
+    # Native evaluate_qualification catch branches omit "checks" while evidence stays on metadata.
+    for mutate in (
+        lambda ev: ev["final"][0].__setitem__("size", 999),
+        lambda ev: ev.__setitem__("version", "future"),
+    ):
+        bad_field = _qualified_2d_true_h()
+        bad_meta = mutable_data(bad_field.metadata)
+        mutate(bad_meta["applicability_evidence"])
+        bad_field = replace(bad_field, metadata=bad_meta)
+        catch_qualification = evaluate_qualification(bad_field, required_metrics(2))
+        assert "checks" not in catch_qualification["applicability"]
+        assert catch_qualification["applicability"]["passed"] is False
+        assert catch_qualification["applicability"]["reason"]
+
+        catch_claims = claim_fields(
+            "run",
+            catch_qualification,
+            applicability_evidence=bad_field.metadata["applicability_evidence"],
+        )
+        _assert_json_safe_and_no_claim_level(catch_claims)
+        assert catch_claims["design"]["status"] == "rejected"
+        assert catch_claims["design"]["reasons"] == ["applicability"]
+        assert catch_claims["design"]["gates"]["applicability"] is False
+        assert catch_claims["optimization"] == {
+            "status": "failed",
+            "reasons": ["applicability"],
+            "deferred": [],
+        }
+        assert catch_claims["ranges"] == []
+        assert catch_claims["extrapolated"] is False
+
 
 def test_unverified_not_a_full_solve():
     quick_field = FieldResult(

@@ -475,6 +475,11 @@ def _flatten_evidence(
 ) -> list[tuple[str, Mapping[str, Any]]]:
     if applicability_evidence is None:
         return []
+    if applicability_evidence.get("version") != "applicability_evidence_v1":
+        raise ValueError(
+            "unsupported applicability evidence version: "
+            f"{applicability_evidence.get('version')!r}"
+        )
     rows: list[tuple[str, Mapping[str, Any]]] = []
     for group in _RANGE_GROUPS:
         if group not in applicability_evidence:
@@ -597,18 +602,12 @@ def _build_ranges(
     applicability_evidence: Mapping[str, Any] | None,
     exception_keys: set[tuple[str, str, str, tuple[str, ...]]],
 ) -> list[dict[str, Any]]:
-    has_evidence = applicability_evidence is not None
-    evidence_rows = _flatten_evidence(applicability_evidence)
-
     if qualification:
         app_section = _require_mapping(
             qualification.get("applicability"), "qualification.applicability"
         )
         if "checks" not in app_section:
-            if evidence_rows:
-                raise ValueError(
-                    "applicability_evidence was provided but qualification.applicability has no checks"
-                )
+            # Native evaluate_qualification omits "checks" when evidence evaluation fails.
             return []
         raw_checks = _require_sequence(
             app_section["checks"], "qualification.applicability.checks"
@@ -616,7 +615,10 @@ def _build_ranges(
         checks = [
             _require_mapping(row, "qualification.applicability.checks[]") for row in raw_checks
         ]
-        paired = _pair_checks_and_evidence(checks, evidence_rows, has_evidence=has_evidence)
+        evidence_rows = _flatten_evidence(applicability_evidence)
+        paired = _pair_checks_and_evidence(
+            checks, evidence_rows, has_evidence=(applicability_evidence is not None)
+        )
         return [
             _build_range_entry(
                 kind=kind,
@@ -638,6 +640,7 @@ def _build_ranges(
             for check, sample in paired
         ]
 
+    evidence_rows = _flatten_evidence(applicability_evidence)
     if evidence_rows:
         ranges: list[dict[str, Any]] = []
         for group, sample in evidence_rows:
@@ -701,13 +704,6 @@ def claim_fields(
     if qualification and qualification.get("definition") != "result_qualification_v1":
         raise ValueError(
             f"unsupported qualification definition: {qualification.get('definition')!r}"
-        )
-    if (
-        applicability_evidence is not None
-        and applicability_evidence.get("version") != "applicability_evidence_v1"
-    ):
-        raise ValueError(
-            f"unsupported applicability evidence version: {applicability_evidence.get('version')!r}"
         )
 
     exception_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()

@@ -240,7 +240,8 @@ def test_runtime_colormap_override_updates_selected_quantity_only(win, mode):
 
 
 def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(win):
-    from tm1.applications.gui.ui.fmt import qualification_reasons
+    from tm1.applications.gui.ui.fmt import claim_reasons
+    from tm1.postprocess.claims import claim_fields
     from tests.python.postprocess_tm1.test_applicability import sample
 
     gates = dict.fromkeys(
@@ -277,7 +278,7 @@ def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(wi
             ],
         },
     }
-    assert qualification_reasons(q) == [
+    assert claim_reasons(claim_fields('run', q)) == [
         'B 侧 Nu（原始输入） 水 Gyroid Re 超范围',
         'B 侧 Nu（计算输入） 水 Gyroid Re 超范围',
     ]
