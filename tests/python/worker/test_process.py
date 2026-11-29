@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 
 from PySide6.QtCore import QIODevice, QProcess
@@ -9,6 +10,11 @@ from tm1.applications.protocol.framing import FrameDecoder, encode
 from tests.python.gui_worker_support import _wait_for
 from .client import HELLO
 from .test_queries import GEOMETRY
+
+
+def test_last_window_waits_for_worker_exit(tmp_path):
+    subprocess.run([sys.executable, '-m', 'tests.python.worker.probe', 'close-window', str(tmp_path)],
+                   check=True, timeout=30)
 
 
 def test_qprocess_standard_handles_and_exit(tmp_path):

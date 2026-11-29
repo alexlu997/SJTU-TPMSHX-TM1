@@ -93,8 +93,34 @@ def main():
         return entry.main(['worker', *sys.argv[1:]])
 
 
+def close_window(store):
+    """Close the last visible window in its own application event loop."""
+    from pathlib import Path
+    from unittest.mock import patch
+    from PySide6.QtCore import QProcess
+    from PySide6.QtWidgets import QApplication
+    from tm1.applications.gui.controllers import main_thread_gc, user_storage
+    from tm1.applications.gui.controllers.session_manager import SessionManager
+    from tm1.applications.gui.ui.main_window import Main_Menu
+
+    app = QApplication([])
+    main_thread_gc.install(app)
+    init = SessionManager.__init__
+    with (patch.object(SessionManager, '__init__', lambda manager, parent=None: init(manager, Path(store), parent)),
+          patch.object(user_storage, '_appearance_dir', return_value=Path(store))):
+        window = Main_Menu()
+        outcomes = []
+        window.worker_link.process.finished.connect(lambda code, state: outcomes.append((code, state)))
+        window.show()
+        window.compute_tpms(on_ready=window.close)
+        assert app.exec() == 0
+        assert outcomes == [(0, QProcess.ExitStatus.NormalExit)]
+
+
 if __name__ == '__main__':
     if sys.argv[1] == 'inspect':
         check_child(int(sys.argv[2]), list(map(int, sys.argv[3:])))
+    elif sys.argv[1] == 'close-window':
+        close_window(sys.argv[2])
     else:
         raise SystemExit(main())

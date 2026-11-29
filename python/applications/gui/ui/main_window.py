@@ -412,16 +412,20 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         # The window can close before its process. Keep the Qt loop for shutdown.
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
         if (self.isVisible() and self.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose)
-                and self.worker_link.active):
-            self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+                and self.worker_link.active and app.quitOnLastWindowClosed()):
+            app.setQuitOnLastWindowClosed(False)
 
             def quit_after_last_window():
-                app = QApplication.instance()
+                for link in app.findChildren(WorkerLink):
+                    if link.closing and link.active:
+                        link.stopped.connect(quit_after_last_window)
+                        return
+                app.setQuitOnLastWindowClosed(True)
                 visible = any(w.isVisible() and w.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose)
                               for w in app.topLevelWidgets())
-                stopping = any(link.closing and link.active for link in app.findChildren(WorkerLink))
-                if app.quitOnLastWindowClosed() and not visible and not stopping:
+                if not visible:
                     app.quit()
 
             self.worker_link.stopped.connect(quit_after_last_window)
