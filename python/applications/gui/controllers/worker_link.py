@@ -196,14 +196,19 @@ class WorkerLink(QObject):
     def submit_job(self, key, route, args, cpu_limit):
         """Keep this submit until the worker confirms its durable job ID."""
         from tm1.file_io.text_file import write_text
-        params = dict(route=route, idempotency_key=key, cpu_limit=cpu_limit, args=args)
+        params = dict(route=route, idempotency_key=key, cpu_limit=cpu_limit, args=None)
         message = dict(jsonrpc='2.0', id='0' * 32, method='job.submit', params=params)
-        serialized = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        if len(serialized.encode('utf-8', 'backslashreplace')) + 4 > 8 * 1024 * 1024:
+        args_bytes = json.dumps(args, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode(
+            'utf-8', 'backslashreplace')
+        frame_size = len(encode(message)) - len(b'null') + len(args_bytes)
+        if frame_size > 8 * 1024 * 1024:
             path = self.store / 'inputs' / (key + '.json')
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_text(path, json.dumps(params.pop('args'), ensure_ascii=False, allow_nan=False))
+            write_text(path, args_bytes.decode('utf-8'))
+            del params['args']
             params['args_file'] = path.relative_to(self.store).as_posix()
+        else:
+            params['args'] = args
         job = WatchedJob(params)
         self.jobs[key] = job
         if self.ready:

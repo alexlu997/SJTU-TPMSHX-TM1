@@ -1,6 +1,5 @@
 """Check study routes, revisioned reports and the BO child process."""
 from copy import deepcopy
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -80,23 +79,25 @@ def test_large_report_stays_on_disk_and_each_sample_uses_its_revision(tmp_path):
     assert events[-1]['n_evaluated'] == 2 and 'later condition' in events[-1]['reasons']
 
 
-def test_large_conditions_start_from_file_and_cancel_during_updates(tmp_path):
+def test_large_conditions_start_from_file_and_cancel_during_updates(tmp_path, monkeypatch):
+    from tm1.applications.gui.controllers.worker_link import WorkerLink
     from tm1.applications.protocol.framing import MAX_FRAME
-    store = tmp_path / 'store'
+    link = WorkerLink(tmp_path, RunControl())
+    store = link.store
     args = study_settings(tmp_path / 'study')
     row, = args['conditions']
     # These condition IDs are valid, distinct and large enough to require file-backed input.
     args.update(method='sobol', n_init=1, n_iter=0,
                 conditions=[dict(row, condition_id=f'{i:04}-' + 'x'*65536) for i in range(257)])
     key = uuid4().hex
+    # Use the test client to send the pending GUI request and check every worker response.
+    monkeypatch.setattr(link, 'start', lambda: None)
+    link.submit_job(key, 'optimization.study', args, 1)
+    params = link.jobs[key].submit
+    assert 'args' not in params and params['args_file'] == f'inputs/{key}.json'
+    assert (store / params['args_file']).stat().st_size > MAX_FRAME
     with worker(store) as client:
-        inputs = store / 'inputs'
-        inputs.mkdir(parents=True, exist_ok=True)
-        path = inputs / (key + '.json')
-        path.write_text(json.dumps(args, separators=(',', ':')), encoding='utf-8')
-        assert path.stat().st_size > MAX_FRAME
-        result = client.call('job.submit', dict(route='optimization.study', cpu_limit=1,
-                             idempotency_key=key, args_file='inputs/'+path.name))
+        result = client.call('job.submit', params)
         identifier = result['job_id']
         saved = read_json(store / identifier / 'job.json')
         assert saved['args']['conditions'] == args['conditions']

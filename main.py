@@ -55,7 +55,7 @@ def main(argv=None):
         from tm1.applications.cli.design import main as run_design
         return run_design(args)
     if mode == 'optimize':
-        from tm1.applications.optimization.cli import run as run_optimization
+        from tm1.applications.cli.optimize import run as run_optimization
         return run_optimization(args)
     if mode == 'gui':
         from tm1.applications.gui.main import main as run_gui

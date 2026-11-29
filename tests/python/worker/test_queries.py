@@ -33,7 +33,8 @@ def test_hello_and_queries_match_the_owners(tmp_path):
     cfg.fluid_A.mass_flow_kg_s = .001
     with worker(tmp_path) as client:
         answer = client.call('protocol.hello', HELLO)
-        assert answer['operations'] == client.catalog.operations and answer['routes'] == ['quick_design.search', 'run.full', 'run.resume']
+        assert answer['operations'] == client.catalog.operations and 'optimization.load_design' in answer['operations']
+        assert answer['routes'] == client.catalog.routes
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
         paths = dict(geometry=_native_geometry._library_path(), preparation=preparation_library.path(),
                      result=result_library.path(), solver=resolve_control(RunControl()).native_library)

@@ -72,10 +72,11 @@ def test_schema_files_and_config_mapping():
     assert names == sorted([*catalog.operations, 'job.event'])
     assert set(catalog.operations) == {'protocol.hello', 'model.tpms_geometry', 'model.suggest_grid',
                                        'model.tpms_point', 'case.resolve_inlet_flow', 'case.preflight',
-                                       'design.sensitivity_sweep', 'job.submit', 'job.status', 'job.events',
+                                       'design.sensitivity_sweep', 'optimization.load_design', 'job.submit', 'job.status', 'job.events',
                                        'job.pause', 'job.cancel'}
     assert {p.stem for p in (schema_dir / 'private').glob('*.json')} == {'sys.shutdown', *TO_CHILD, *FROM_CHILD}
-    assert catalog.routes == ['quick_design.search', 'run.full', 'run.resume']
+    assert catalog.routes == ['optimization.export_ntop', 'optimization.repeat', 'optimization.resume',
+                              'optimization.study', 'quick_design.search', 'run.full', 'run.resume']
     for method in [*catalog.operations, *catalog.routes]:
         assert callable(catalog.handler(method))
     def check_units(node):
@@ -95,6 +96,30 @@ def test_schema_files_and_config_mapping():
             assert set(schema['$defs'][cls.__name__]['properties']) == {field.name for field in dataclasses.fields(cls)}
     config = configs.ComputeConfig().to_dict()
     catalog.validate('case.preflight', 'params', {'config': config})
+    selection = dict(study_dir='study', design_index=0, current_config=config)
+    for part, example in [('params', selection), ('result', {'config': config})]:
+        catalog.validate('optimization.load_design', part, example)
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.load_design', part, dict(example, unexpected=True))
+    study = dict(config=config, conditions=None, field_spec={}, method='sobol', n_init=2, n_iter=0,
+                 q_batch=1, seed=7, mass_requirements=None, output_dir='new')
+    study_files = dict(input='optimization-input.json', report='optimization.json')
+    export = dict(study_dir='study', design_index=1, out_parent='parent', counts=[2, 3])
+    export_files = dict(directory='new', csv_L='Lfield.csv', csv_t='tfield.csv', csv_geometry='geometry.csv',
+                        csv_controls='controls.csv', provenance='provenance.json')
+    for route, args, outputs in [('optimization.study', study, study_files),
+                                 ('optimization.resume', dict(checkpoint_file='optimization.json', output_dir='new'), study_files),
+                                 ('optimization.repeat', dict(input_file='optimization-input.json', output_dir='new'), study_files),
+                                 ('optimization.export_ntop', export, export_files)]:
+        for part, example in [('args', args), ('outputs', outputs)]:
+            catalog.validate(route, part, example)
+            with pytest.raises(ProtocolError):
+                catalog.validate(route, part, dict(example, unexpected=True))
+    for method, part, wrong in [('optimization.load_design', 'params', dict(selection, design_index=2.0)),
+                                ('optimization.study', 'args', dict(study, workers=2.0)),
+                                ('optimization.export_ntop', 'args', dict(export, counts=[2, 3.0]))]:
+        with pytest.raises(ProtocolError):
+            catalog.validate(method, part, wrong)
     for route, args in (('run.full', dict(config=config, output_dir='output')),
                         ('run.resume', dict(checkpoint_file='checkpoint.h5', output_dir='next'))):
         for part, example in [('args', args), ('outputs', {'result': 'results.h5'})]:
