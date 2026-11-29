@@ -64,6 +64,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._temp_unit = 'K'
 
         self._form_revision = 0
+        self._sco2_nu_parameters = {}
         self._close_pending = False
         self._continuous_field_spec = None
         from tm1.applications.gui.controllers import ResultCache, SignalRouter
@@ -104,9 +105,9 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._apply_accessibility()
         self._install_field_help()
         self._attach_field_validation()
-        self._attach_stale_listeners()
         self.history.rebuild_recent_menu()
         self._install_undo_stack()
+        self._attach_stale_listeners()
         from PySide6.QtCore import QTimer as _QT
         _QT.singleShot(1200, self, self.dialogs.maybe_show_onboarding)
         self._apply_shanghai_defaults()
@@ -192,6 +193,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
     # ─────────────────────────────────────────────────────────
     def _apply_shanghai_defaults(self):
         """Restore Shanghai case 8 with its recorded inlet flows and states."""
+        self._form_revision += 1
         self.case_files.active_preset_name = "Shanghai (3D Gyroid)"
         self.case_files.set_shanghai_grid(is_3d=True)
         self.combo_df_mode.setCurrentIndex(self.combo_df_mode.findData('experimental'))
@@ -598,18 +600,23 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                                 sender=le)
 
     def _attach_stale_listeners(self):
-        """Refresh the readout-strip stale badge on every physical input edit."""
+        """Invalidate pending form replies and update the badge when an input changes."""
+        from functools import partial
         from tm1.applications.gui.ui.builders_sidebar import refresh_stale_indicator
+        from tm1.applications.gui.ui.window_config import inlet_input_active
 
         def _refresh(*_args):
             self._form_revision += 1
             refresh_stale_indicator(self)
 
+        def line_changed(name, _text):
+            if inlet_input_active(self, name):
+                _refresh()
+
         for attr in LINE_EDITS:
             le = getattr(self, attr, None)
             if le is not None:
-                le.textChanged.connect(_refresh)
-                self.signals.adopt(le.textChanged, _refresh, sender=le)
+                self.signals.connect(le.textChanged, partial(line_changed, attr), sender=le)
         for name in self.case_files.PRESET_COMBOS:
             combo = getattr(self, name, None)
             if combo is not None:
@@ -620,9 +627,11 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             if chk is not None:
                 chk.toggled.connect(_refresh)
                 self.signals.adopt(chk.toggled, _refresh, sender=chk)
-        if hasattr(self, "zone_table"):
-            self.zone_table.itemChanged.connect(_refresh)
-            self.signals.adopt(self.zone_table.itemChanged, _refresh, sender=self.zone_table)
+        self.signals.connect(self._undo_stack.indexChanged, _refresh, sender=self._undo_stack)
+        self.signals.connect(self.zone_table.cellChanged, _refresh, sender=self.zone_table)
+        model = self.zone_table.model()
+        self.signals.connect(model.rowsRemoved, _refresh, sender=model)
+        self.signals.connect(model.rowsInserted, _refresh, sender=model)
 
     def _refresh_field_validation(self):
         """Commit/validate current text without recording an undo or recent edit."""

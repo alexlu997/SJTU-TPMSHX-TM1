@@ -112,6 +112,7 @@ class SensitivityDialog(QDialog):
         axis/metric combo changes so a stale grid cannot be clicked.
         Added 2026-05-20 UI sweep (Tier 21)."""
         self._discard_request()
+        self._hint.setText(SCOPE_NOTE)
         self._grid_params = None
         try:
             fig = self._canvas.fig
@@ -200,7 +201,6 @@ class SensitivityDialog(QDialog):
             self._btn_run.setEnabled(True)
             if form != self._window._form_revision:
                 self._invalidate_grid(message="输入已更改，请重新扫描。")
-                self._hint.setText(SCOPE_NOTE)
                 return False
             return True
 

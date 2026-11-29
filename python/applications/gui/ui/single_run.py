@@ -92,7 +92,7 @@ class SingleRun(QObject):
 
     @Slot()
     def toggle(self):
-        if self.is_idle():
+        if self._state in ('idle', 'preflight'):
             self.submit()
         else:
             self.cancel()
@@ -106,10 +106,7 @@ class SingleRun(QObject):
             return
         if not self.is_idle():
             QMessageBox.information(
-                window, "Compute Busy",
-                "A computation is already running.\n\n"
-                "Click Cancel (the Compute button while it's red) and wait "
-                "for the solver to reach its next checkpoint, then re-Compute.")
+                window, "计算任务进行中", "请等待当前预检或计算结束。")
             return
         if not self.validate_inputs():
             return
@@ -148,8 +145,11 @@ class SingleRun(QObject):
         title = '几何输入不合法' if error['details'].get('field') == 'geometry' else '计算预检失败'
         QMessageBox.critical(self.window, title, error['message'])
 
-    def _current_preflight(self, token):
+    def _current_preflight(self, token, *, confirmed=True):
         if token != self._preflight_token:
+            return False
+        if not confirmed:
+            self._release_preflight()
             return False
         window = self.window
         if window._close_pending or self._preflight_revision != window._form_revision:
@@ -166,10 +166,7 @@ class SingleRun(QObject):
         if not self._current_preflight(token):
             return
         confirmed = self._confirm_preflight(report)
-        if not self._current_preflight(token):
-            return
-        if not confirmed:
-            self._release_preflight()
+        if not self._current_preflight(token, confirmed=confirmed):
             return
         window = self.window
         self._maybe_highvel_notice(config)
@@ -179,10 +176,7 @@ class SingleRun(QObject):
         grid_cells = None
         if config.is_3d:
             confirmed, grid_cells, label = self._preflight_3d(config)
-            if not self._current_preflight(token):
-                return
-            if not confirmed:
-                self._release_preflight()
+            if not self._current_preflight(token, confirmed=confirmed):
                 return
 
         from dataclasses import asdict as _asdict

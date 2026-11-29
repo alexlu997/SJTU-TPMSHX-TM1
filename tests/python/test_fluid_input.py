@@ -39,7 +39,7 @@ def test_autofill_re_label_and_status_follow_selected_fluid(
     monkeypatch.setattr(fluid_input, '_fluid_styles', lambda: styles)
     properties = dict(Nu=4., dP_per_L_Pa_m=5., rho_kg_m3=7., re_window=bounds)
     compute = Mock()
-    window._form_query = lambda method, params, receive: receive(compute(**params))
+    window._form_query = lambda method, params, receive, *, title: receive(compute(**params))
     lo, hi = bounds
     for re, tag in ((lo - 1, f'  (< {lo:g}!)'), (lo, ''),
                     (hi, ''), (hi + 1, f'  (> {hi:g}!)')):

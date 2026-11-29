@@ -1,4 +1,5 @@
 """Exchange framed requests with the window's worker process."""
+from collections import deque
 from pathlib import Path
 import sys
 from uuid import uuid4
@@ -24,6 +25,9 @@ class WorkerLink(QObject):
         self.process.readyReadStandardOutput.connect(self._read)
         self.process.errorOccurred.connect(self._process_error)
         self.process.finished.connect(self._finished)
+        self.inbox = deque()
+        self.dispatch_timer = QTimer(self, singleShot=True, interval=0)
+        self.dispatch_timer.timeout.connect(self._dispatch)
         self.kill_timer = QTimer(self, singleShot=True, interval=10000)
         self.kill_timer.timeout.connect(self.process.kill)
         self.pending = {}
@@ -92,13 +96,22 @@ class WorkerLink(QObject):
 
     def _read(self):
         try:
-            for message in self.decoder.feed(bytes(self.process.readAllStandardOutput())):
-                identifier, failed, value = reply(message)
-                callbacks = self.pending.pop(identifier, None)
-                if callbacks and not self.closing:
-                    callbacks[failed](value)
+            frames = self.decoder.feed(bytes(self.process.readAllStandardOutput()))
+            self.inbox.extend(reply(message) for message in frames)
         except ProtocolError as exc:
             self._fail(str(exc))
+            return
+        if self.inbox and not self.dispatch_timer.isActive():
+            self._dispatch()
+
+    def _dispatch(self):
+        identifier, failed, value = self.inbox.popleft()
+        # A modal dialog can run the next callback before this one returns.
+        if self.inbox:
+            self.dispatch_timer.start()
+        callbacks = self.pending.pop(identifier, None)
+        if callbacks and not self.closing:
+            callbacks[failed](value)
 
     def _fail(self, message):
         self.last_error = message
@@ -112,6 +125,8 @@ class WorkerLink(QObject):
 
     def _finished(self, *_):
         self.kill_timer.stop()
+        self.dispatch_timer.stop()
+        self.inbox.clear()
         self.ready = False
         self.active = False
         try:

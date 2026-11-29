@@ -297,3 +297,7 @@ def test_captured_invalid_geometry_still_blocks_grid_checks(run, monkeypatch):
     with pytest.raises(ProtocolError, match='L_dom must be > 0, got -1.0') as error:
         query(cfg.to_dict())
     assert error.value.data['details'] == {'field': 'geometry'}
+    run._preflight_token = 'invalid-geometry'
+    with patch.object(QMessageBox, 'critical') as dialog:
+        run._preflight_error('invalid-geometry', error.value.data)
+    dialog.assert_called_once_with(run.window, '几何输入不合法', str(error.value))

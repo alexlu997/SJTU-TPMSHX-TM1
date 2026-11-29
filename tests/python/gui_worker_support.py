@@ -18,6 +18,16 @@ def _wait_for(predicate, timeout=10):
     assert predicate(), 'Qt worker/lifecycle did not finish'
 
 
+def _fill_inlets(window, sides='AB'):
+    """Wait for each requested fluid to publish a new readout."""
+    labels = [getattr(window, '_v_Re' + side) for side in sides]
+    for label in labels:
+        label.clear()
+    for side in sides:
+        getattr(window, 'auto_fill_fluid_' + side.lower())()
+    _wait_for(lambda: all(label.text() for label in labels))
+
+
 @pytest.fixture
 def win(tmp_path, monkeypatch):
     from tm1.applications.gui.controllers.session_manager import SessionManager
@@ -38,6 +48,7 @@ def win(tmp_path, monkeypatch):
     window._test_error_dialogs = []
     monkeypatch.setattr(QMessageBox, 'critical',
                         lambda *args: window._test_error_dialogs.append(args))
+    link = window.worker_link
     yield window
     if isValid(window):
         window.single_run.compute.cancel()
@@ -49,6 +60,8 @@ def win(tmp_path, monkeypatch):
             cleanup.setattr(QMessageBox, 'warning',
                             lambda *args: QMessageBox.StandardButton.Discard)
             window.close()
+    _wait_for(lambda: not link.active)
+    if isValid(window):
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 

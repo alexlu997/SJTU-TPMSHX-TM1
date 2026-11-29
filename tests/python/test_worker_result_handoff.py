@@ -17,7 +17,7 @@ from tm1.applications.result_adapter import compute_result
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.compute_result import ComputeResult
 from tests.python.gui_worker_support import _stub_compute_result
-from tests.python.gui_worker_support import _configure, _wait_for, win as win
+from tests.python.gui_worker_support import _configure, _fill_inlets, _wait_for, win as win
 
 
 def test_2d_tout_displays_result_scalars_across_units_and_direction_drafts(win):
@@ -97,7 +97,7 @@ def test_autofill_cache_and_draft_warnings_are_isolated_from_worker(win, monkeyp
     win.le_PinA.setText('101325')
     # Read the GUI's existing temperature unit conversion, not a guessed unit.
     temperature = win._temp_to_K(win.le_TinA)
-    win.auto_fill_fluid_a()  # same params warm the public compute cache first
+    _fill_inlets(win, 'A')
     assert not win._test_error_dialogs
     ready, release = threading.Event(), threading.Event()
 
@@ -117,7 +117,7 @@ def test_autofill_cache_and_draft_warnings_are_isolated_from_worker(win, monkeyp
         assert current_warnings() is None
         win.combo_fluidB.setCurrentIndex(1)  # water, distinct from run's air Nu
         win.le_uB.setText('0.000001')
-        win.auto_fill_fluid_b()
+        _fill_inlets(win, 'B')
         assert not win._test_error_dialogs
     finally:
         release.set()
@@ -136,8 +136,12 @@ def test_autofill_cache_and_draft_warnings_are_isolated_from_worker(win, monkeyp
 def test_real_window_config_preserves_explicit_pipeline_mode(win, monkeypatch, dimensions):
     """A hidden Nz survives switching to 2D; it must not select a 3D solve."""
     win.le_Nz.setText('5')
-    win.auto_fill_fluid_a()
-    win.auto_fill_fluid_b()
+    win.le_uA.clear()
+    win.le_uB.clear()
+    revision = win._form_revision
+    _fill_inlets(win)
+    assert float(win.le_uA.text()) > 0 and float(win.le_uB.text()) > 0
+    assert win._form_revision == revision
     assert isValid(win.combo_df_mode)
     assert win.isAncestorOf(win.combo_df_mode)
     calls = []
@@ -835,6 +839,39 @@ def test_geometry_grid_suggestion_uses_selected_scheme_and_preserves_edits(win, 
     assert win._v_eps.text() == previous
 
 
+def test_form_edits_drop_pending_geometry(win, monkeypatch):
+    from dataclasses import asdict
+    from tests.python.test_sco2_nu_modes import SYNTHETIC
+    from tm1.applications.gui.ui.zone_table import zone_remove_row
+
+    pending = []
+    monkeypatch.setattr(win.worker_link, 'call', lambda method, params, reply, error: pending.append(reply))
+    previous = win._v_eps.text()
+
+    def edit(change):
+        win.compute_tpms()
+        reply = pending.pop()
+        change()
+        reply(dict(porosity_frac=.1, a_s_1_m=20., D_h_m=.003, K_ss_W_mK=2.))
+        assert win._v_eps.text() == previous
+
+    win.le_Nx.setText('42')
+    win.le_Nx.editingFinished.emit()
+    edit(win._undo_stack.undo)
+    edit(win._undo_stack.redo)
+    win.combo_sco2_nu_mode.setCurrentIndex(win.combo_sco2_nu_mode.findData('experimental'))
+    edit(lambda: win.case_files.set_sco2_nu_parameters(asdict(SYNTHETIC)))
+    edit(lambda: zone_remove_row(win))
+    handle = win._zone_handle_mgr
+    handle._drag_row = 0
+    handle._on_motion(SimpleNamespace(ydata=handle._Hmm * .4))
+    edit(lambda: handle._on_release(None))
+    assert win.zone_table.item(0, 1).text() == '40.0'
+    win.zone_table.setRowCount(0)
+    edit(lambda: win.case_files.apply_user_preset({'combos': {'combo_fluidA': 2}}, partial=True))
+    assert win.combo_fluidA.currentText() == 'sCO₂'
+
+
 @pytest.mark.parametrize('side', ['A', 'B'])
 @pytest.mark.parametrize('index,fluid_type', [(0, 'air'), (1, 'water'), (2, 'sco2')])
 def test_auto_fill_uses_same_fluid_type_as_config(win, monkeypatch, side, index, fluid_type):
@@ -887,9 +924,9 @@ def test_preflight_dialog_keeps_its_own_request(win, monkeypatch, action):
 
     def during_dialog():
         box = QApplication.activeModalWidget()
-        run.submit()
+        win.btn_compute.click()
         run.resume()
-        if action == 'edit':
+        if action in ('edit', 'reject'):
             win.le_Nx.setText(str(int(win.le_Nx.text()) + 1))
             win.le_Ny.setText(str(int(win.le_Ny.text()) + 1))
         if action.startswith('cancel_'):
@@ -901,6 +938,8 @@ def test_preflight_dialog_keeps_its_own_request(win, monkeypatch, action):
     QTimer.singleShot(0, during_dialog)
     original(warning)
     assert not starts and len(busy) == 2
+    if action == 'reject':
+        assert win.dialogs.last_notice != '输入已更改，请重新开始计算'
     original(warning)  # A duplicate reply cannot consume the next request.
     if action.startswith('cancel_'):
         assert run._state == 'preflight'
@@ -912,6 +951,41 @@ def test_preflight_dialog_keeps_its_own_request(win, monkeypatch, action):
     requests[1][0](warning)
     requests[1][0](warning)
     assert len(starts) == 1 and run.is_idle()
+
+
+@pytest.mark.parametrize('event', ['grid', 'exit'])
+def test_preflight_and_grid_replies_share_a_pipe_read(win, monkeypatch, event):
+    from tm1.applications.protocol.framing import encode
+
+    link, run = win.worker_link, win.single_run
+    def capture(method, params, receive, error):
+        link.pending[method] = receive, error
+    monkeypatch.setattr(link, 'call', capture)
+    starts = []
+    monkeypatch.setattr(run, '_start', lambda *args, **kwargs: starts.append(args))
+    win._user_edited_grid = False
+    win.compute_tpms()
+    link.pending.pop('model.tpms_geometry')[0](dict(porosity_frac=.7, a_s_1_m=100., D_h_m=.005, K_ss_W_mK=3.))
+    run.submit()
+    warning = dict(errors=[], warnings=[dict(code=None, message='test warning', details={})], info=[])
+    chunk = (encode(dict(jsonrpc='2.0', id='case.preflight', result=warning))
+             + encode(dict(jsonrpc='2.0', id='model.suggest_grid', result=dict(Nx=99, Ny=31, Nz=23))))
+    monkeypatch.setattr(link.process, 'readAllStandardOutput', lambda: chunk)
+    during_dialog = []
+    def confirm():
+        during_dialog.append(win.le_Nx.text())
+        QApplication.activeModalWidget().done(int(QMessageBox.StandardButton.Yes))
+    if event == 'exit':
+        def finish_worker(report):
+            link._finished()
+            return True
+        monkeypatch.setattr(run, '_confirm_preflight', finish_worker)
+    else:
+        QTimer.singleShot(100, win, confirm)
+    link._read()
+    if event == 'grid':
+        assert during_dialog == ['99']
+    assert run.is_idle() and not starts and not link.last_error
 
 
 @pytest.mark.parametrize('event', ['cancel', 'error', 'loss', 'edit', 'close'])

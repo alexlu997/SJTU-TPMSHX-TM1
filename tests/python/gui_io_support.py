@@ -27,6 +27,8 @@ def win(tmp_path_factory):
     w = main_window.Main_Menu()
     yield w
     w.close()
+    from tests.python.gui_worker_support import _wait_for
+    _wait_for(lambda: not w.worker_link.active)
     w.deleteLater()
     from PySide6.QtCore import QCoreApplication, QEvent
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

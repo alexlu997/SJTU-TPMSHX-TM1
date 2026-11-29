@@ -123,6 +123,7 @@ def test_previews_reject_unknown_fluid_on_either_side(win, monkeypatch, co2_side
         fields = [getattr(win, '_v_' + key + co2_side) for key in ('rho', 'Re', 'Nu', 'dPL')]
         before = [field.text() for field in fields]
         compute = Mock()
+        monkeypatch.setattr(win, 'compute_tpms', lambda on_ready: on_ready())
         monkeypatch.setattr(win.worker_link, 'call', compute)
         win._auto_fill_fluid(co2_side)
         compute.assert_not_called()

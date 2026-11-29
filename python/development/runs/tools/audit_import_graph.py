@@ -90,7 +90,9 @@ GUI_NATIVE_OWNERS = {
 
 def _worker_boundary(path, unit, names):
     for name in names:
-        if unit in {'worker', 'protocol'} and name.split('.')[0] in {'PySide6', 'PyQt6', 'qtpy', 'vtk', 'matplotlib', 'torch'}:
+        if unit in {'worker', 'protocol'} and (
+                name.split('.')[0] in {'PySide6', 'PyQt6', 'qtpy', 'vtk', 'matplotlib', 'torch'}
+                or name == 'tm1.applications.gui' or name.startswith('tm1.applications.gui.')):
             return f'{path.name}: {unit} imports {name}'
         if unit not in {'ui', 'controllers', 'main'} or not name.startswith('tm1.'):
             continue

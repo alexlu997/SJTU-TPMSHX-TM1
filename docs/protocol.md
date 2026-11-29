@@ -93,4 +93,5 @@ in the same store after the previous process exits.
 The public `job.event` and the private child notification schemas reserve the message formats
 for jobs. A lifecycle event uses `seq`. A sample uses `after_seq`. Each private direction
 accepts only its own notifications. An invalid private notification closes that channel.
-The current worker starts no job children.
+The current worker starts no job children. The design for step 7.4 specifies Python
+`Popen` with `CREATE_NEW_PROCESS_GROUP` for each Windows job child.

@@ -11,13 +11,7 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.data_types.compute_result import ComputeResult
 from tm1.applications.gui.ui.field_results import FieldResults
 from tests.python.gui_worker_support import _stub_compute_result
-from tests.python.gui_worker_support import win as win, _wait_for
-
-
-def _fill_inlets(win):
-    for fill in (win.auto_fill_fluid_a, win.auto_fill_fluid_b):
-        fill()
-        _wait_for(lambda: win.worker_link.ready and not win.worker_link.pending)
+from tests.python.gui_worker_support import win as win, _fill_inlets, _wait_for
 
 
 @pytest.fixture

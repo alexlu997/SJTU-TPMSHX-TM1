@@ -59,7 +59,8 @@ class FluidInputMixin:
             except ValueError as exc:
                 QMessageBox.critical(self, "流体输入错误", str(exc))
                 return
-            self._form_query('model.tpms_point', params, lambda result: self._display_fluid(fluid, result))
+            self._form_query('model.tpms_point', params, lambda result: self._display_fluid(fluid, result),
+                             title="流体输入错误")
 
         if not mass_flow_active(self, fluid):
             point()
@@ -76,7 +77,7 @@ class FluidInputMixin:
                     getattr(self, 'le_u' + side).setText(format(speeds['u_' + side + '_mps'], '.17g'))
             point()
 
-        self._form_query('case.resolve_inlet_flow', {'config': config.to_dict()}, resolved)
+        self._form_query('case.resolve_inlet_flow', {'config': config.to_dict()}, resolved, title="流体输入错误")
 
     def _display_fluid(self, fluid, r):
         Re = r['Re']
@@ -234,6 +235,7 @@ class FluidInputMixin:
                 value = Decimal(str(expr_val))
             field.setText(_format_decimal_exact(convert_temp_decimal(value, cur, new_unit)))
         self._temp_unit = new_unit
+        self._form_revision += 1
         self._sync_temp_unit_labels()
         self._refresh_field_validation()
         self._discard_temperature_history()
