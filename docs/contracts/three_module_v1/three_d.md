@@ -87,7 +87,7 @@ Solid mass requires an explicit density. Conductivity cannot supply it.
 
 The saved 3D stage selects the sCO₂ Nu coefficient from the validated model and topology.
 Smooth CFD uses 1. Experimental mode uses the saved `alpha_D` for Diamond or `alpha_G` for Gyroid.
-The stage compares the physical cell count with the parallel threshold. Equality enables parallel flow updates.
+The SIMPLE predictor uses red-black ordering when the physical cell count meets or exceeds the parallel threshold.
 An absent or zero F2 tolerance selects the 3D default for that tolerance.
 Python reads the saved environment switches and the process value of `TPMSHX_PARALLEL_THRESHOLD`.
 

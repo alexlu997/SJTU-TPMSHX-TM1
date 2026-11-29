@@ -443,6 +443,7 @@ def _check_resolved_controls(state, case, selection):
         assert value('control.initial_solid_temperature.value') == 335.
         assert (value('control.roughness_mode'), value('control.roughness_height')) == (0, 80e-6)
         assert value('control.envelope_mode') == 2 and value('control.pressure_shooting') == 0
+        assert value('control.simple.ordering') == 1
         assert value('control.simple.adaptive_pressure_tolerance') == 0 and value('control.simple.track_momentum') == 1
     elif selection == 'eos-controls':
         assert (value('control.enthalpy.sweeps'), value('control.enthalpy.omega')) == (2, .6)
