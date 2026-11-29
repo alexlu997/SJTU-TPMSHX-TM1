@@ -61,6 +61,10 @@ def test_saved_request_preserves_presence_and_environment_precedence(monkeypatch
     cfg['p_in_shooting'] = 2**32 + 1
     with pytest.raises(ValueError, match='stage run option flags require 0 or 1'):
         pack_request(cfg)
+    cfg['p_in_shooting'] = True
+    solver.require_enthalpy_update_on_temperature = 2**32 + 1
+    with pytest.raises(ValueError, match='stage run option flags require 0 or 1'):
+        pack_request(cfg)
 
 
 def test_saved_request_rejects_a_count_that_cannot_fit_size_t():

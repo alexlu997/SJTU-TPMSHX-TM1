@@ -201,6 +201,32 @@ def test_capped_partial_fields_last_inputs_and_recomputed_metrics(mode):
         assert scale['unit'] == 'J/kg' and all(value >= 1 for value in scale['sides'].values())
 
 
+def test_solver_warning_text_with_nonfinite_outer_history():
+    case = prepare_case(configuration(directions=(1, 2), outer=2, partial=True, mode='model_h'),
+                        case_id='capture-nonfinite-warning')
+    saved = {}
+
+    def stop_after_coarse(state):
+        if state['state.phase'][0] == 2:
+            saved.update(state)
+            raise CancelledError('coarse stage finished')
+
+    with pytest.raises(CancelledError, match='coarse stage finished'):
+        run_stage(case, checkpoint=stop_after_coarse)
+    last = 'state.result.outer_history.1.'
+    saved[last + 'relative_density_change'][:] = -np.nan, np.inf
+    saved[last + 'temperature_change'][:] = -np.inf, np.nan, 0.
+    resumed = run_stage(case, resume_state=saved)
+    messages = {row['code']: row['message'] for row in resumed.result.metadata['diagnostic_records']}
+    assert messages['solver.outer_coupling'] == (
+        'Velocity-temperature coupling: not converged after 2 iters '
+        '(drho_A=nan, drho_B=inf, dT_A=-infK, dT_B=nanK)')
+    fine = resumed.native['fine']
+    assert messages['solver.richardson'] == (
+        'Richardson 细解或外推未通过，换热量使用主网格值，未外推 '
+        f"(converged={fine['stop'] == 0}, iterations={fine['iterations']}, residual={fine['residual']:.3e})")
+
+
 def test_capped_temperature_capture_uses_current_full_cc_enthalpy():
     """Check exported fullCC powers from the signed boundary ledger."""
 

@@ -31,6 +31,11 @@ using Named=tpmshx_stage_named_array_v1;
 constexpr const char* labels[]{"A","B","solid"};
 constexpr const char* fluids[]{"air","water","sco2","co2"};
 constexpr const char* faces[]{"x-","x+","y-","y+","z-","z+"};
+struct NoticeValue { double value; };
+std::ostream& operator<<(std::ostream& out, NoticeValue number) {
+    if (std::isfinite(number.value)) return out << number.value;
+    return out << preparation::decimal(number.value);
+}
 struct ArrayStorage {
     std::array<size_t,3> shape{};
     Array value{};
@@ -325,14 +330,17 @@ public:
             return std::isnan(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
         };
         if (!raw.outer_converged) {
+            if (!raw.outer_history || !raw.outer_history_count)
+                throw std::runtime_error("native full 2D coupling notice requires an outer history");
             const auto& last = raw.outer_history[raw.outer_history_count - 1];
             const auto* rho = last.relative_density_change;
             const auto* delta = last.temperature_change;
             std::ostringstream message;
             message.imbue(std::locale::classic());
             message << "Velocity-temperature coupling: not converged after " << raw.iterations
-                    << " iters (drho_A=" << std::fixed << std::setprecision(4) << rho[0] << ", drho_B=" << rho[1]
-                    << ", dT_A=" << std::setprecision(2) << delta[0] << "K, dT_B=" << delta[1] << "K)";
+                    << " iters (drho_A=" << std::fixed << std::setprecision(4) << NoticeValue{rho[0]}
+                    << ", drho_B=" << NoticeValue{rho[1]} << ", dT_A=" << std::setprecision(2)
+                    << NoticeValue{delta[0]} << "K, dT_B=" << NoticeValue{delta[1]} << "K)";
             add(solver_outer_coupling, message.str(), "outer", "outer_history", {{"iterations", raw.iterations},
                 {"relative_density_change", Report::List{number(rho[0]), number(rho[1])}},
                 {"temperature_change_K", Report::List{number(delta[0]), number(delta[1]), number(delta[2])}}});
@@ -360,7 +368,7 @@ public:
             message.imbue(std::locale::classic());
             message << "Richardson 细解或外推未通过，换热量使用" << source << "，未外推 (converged="
                     << (converged ? "True" : "False") << ", iterations=" << fine_result.iterations
-                    << ", residual=" << std::scientific << std::setprecision(3) << fine_result.residual << ")";
+                    << ", residual=" << std::scientific << std::setprecision(3) << NoticeValue{fine_result.residual} << ")";
             add(solver_richardson, message.str(), "refined_thermal", "Richardson", {
                 {"iterations", fine_result.iterations}, {"residual", number(fine_result.residual)},
                 {"converged", converged}, {"duty_source", source}});
