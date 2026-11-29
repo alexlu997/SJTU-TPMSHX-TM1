@@ -107,14 +107,15 @@ tpmshx_result_phase2a_values_v1 phase2a(bool active_b, const std::array<std::opt
     return out;
 }
 
-tpmshx_result_condition_values_v1 final_condition(const tpmshx_result_condition_v1& row) {
+tpmshx_result_condition_values_v2 final_condition(const tpmshx_result_condition_v1& row) {
     if (row.target_kind!=TPMSHX_RESULT_OUTLET_TARGET_K && row.target_kind!=TPMSHX_RESULT_DUTY_TARGET_W)
         throw std::invalid_argument("unknown final condition target kind");
-    tpmshx_result_condition_values_v1 out{};
+    tpmshx_result_condition_values_v2 out{};
     const auto reject=[&](const char* code) { out.reasons[out.reason_count++]=code; };
     if (!row.converged) reject(diagnostic::quick_not_converged_final);
     const std::array<double,8> metrics{row.T_out_hot_K,row.T_out_cold_K,row.Q_hot_W,row.Q_cold_W,
         row.dP_hot_frac,row.dP_cold_frac,row.Re_hot,row.Re_cold};
+    for (std::size_t i=0; i<metrics.size(); ++i) out.nonfinite[i]=!std::isfinite(metrics[i]);
     if (!std::all_of(metrics.begin(),metrics.end(),[](double value) { return std::isfinite(value); })) {
         reject(diagnostic::quick_nonfinite_final);
     } else {
@@ -122,7 +123,9 @@ tpmshx_result_condition_values_v1 final_condition(const tpmshx_result_condition_
             reject(diagnostic::quick_outlet_above_target);
         if (row.target_kind==TPMSHX_RESULT_DUTY_TARGET_W && row.Q_hot_W<row.target)
             reject(diagnostic::quick_duty_below_target);
-        if (row.dP_hot_frac>row.pressure_limit_frac[0] || row.dP_cold_frac>row.pressure_limit_frac[1])
+        out.pressure_exceeded[0]=row.dP_hot_frac>row.pressure_limit_frac[0];
+        out.pressure_exceeded[1]=row.dP_cold_frac>row.pressure_limit_frac[1];
+        if (out.pressure_exceeded[0] || out.pressure_exceeded[1])
             reject(diagnostic::quick_pressure_final);
     }
     out.re_low[0]=row.Re_hot<row.re_bounds[0][0];

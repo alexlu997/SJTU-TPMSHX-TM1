@@ -4,6 +4,7 @@ from uuid import uuid4
 from tm1.run_control.module_ports import RunControl
 from tm1.data_types.portable_data import mutable_data
 from tm1.data_types.performance_result import MetricValue
+from tm1.run_control.diagnostics import record_value
 from tm1.run_control.run_warnings import record_warning
 from tm1.model_configs.model_parameters import load_quick_design_parameters
 
@@ -23,6 +24,8 @@ class ForwardResult:
     run_status: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     energy_imbalance: MetricValue | None = None
+    # Typed records {code, message, details}: the preparation records, then the solver records.
+    diagnostic_records: tuple = ()
 
 def forward(case, topo: str, l: float, t: float, s: float, Lx: float,
             arrangement: str = "cross", init=None, k_s: float = K_STEEL,
@@ -52,4 +55,6 @@ def forward(case, topo: str, l: float, t: float, s: float, Lx: float,
         record_warning(('quick-design', message), message)
     return ForwardResult(*values, fields=tuple(result.fields[name] for name in ('Ta', 'Tb', 'Ts')),
                          run_status=mutable_data(result.run_status), warnings=messages,
-                         energy_imbalance=performance.metrics.get('energy_imbalance_rel'))
+                         energy_imbalance=performance.metrics.get('energy_imbalance_rel'),
+                         diagnostic_records=record_value((*prepared.metadata['diagnostic_records'],
+                                                          *result.metadata['diagnostic_records'])))

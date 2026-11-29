@@ -14,6 +14,27 @@ from .solver_library.stage_capture import _stage_array, closure_records, complet
 _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c', 'T_in_h', 'T_in_c', 'P_in_h', 'P_in_c')
 
 
+def _model_text(refs, index, field, value):
+    """Return the text of one saved ModelRef field.
+
+    A value that is not text cannot identify a model. It gets the error that the native
+    model check gives for a wrong resource at the same position.
+    """
+    if isinstance(value, str):
+        return value
+    from tm1.run_control.diagnostics import diagnosed
+
+    if len(refs) != 3 or (index == 0 and field == 'name'):
+        message = 'quick-design model resources are incomplete'
+    elif index == 0 and field == 'fluid':
+        message = 'quick-design closure takes no fixed parameters'
+    elif field == 'version':
+        message = f"unknown model resource: {'fluid' if index else 'quick_design'}@{value}"
+    else:
+        message = 'quick-design fluid resource disagrees with operating point'
+    raise diagnosed(ValueError(message), 'stage.invalid_input')
+
+
 class _PassSide(ct.Structure):
     _fields_ = [(name, ct.c_double) for name in
                 ('evaluation_temperature', 'rho', 'mu', 'k', 'cp', 'pr',
@@ -133,8 +154,17 @@ def _saved_v2(shape, p, op, views, keepalive, read_controls):
     for i, side in enumerate('AB'):
         prepared.fractions[i] = real_scalar(p['inlet_pressure_fractions'][side], name='inlet_pressure_fractions')
     settings = read_controls(p, _check_iteration_size)
+    value = settings['dirB']
+    try:
+        direction = int(value)
+    except (TypeError, ValueError, OverflowError):
+        direction = None
+    # Pack only a value that uint32 holds without loss. No such value can agree with an arrangement.
+    # The native stage compares a packed direction with the arrangement.
+    if isinstance(value, (str, bytes)) or direction is None or direction != value or not 0 <= direction <= 0xFFFFFFFF:
+        raise ValueError('quick-design flow direction disagrees with arrangement')
     c = prepared.controls
-    c.dir_b, c.max_iterations, c.alpha = int(settings['dirB']), settings['maxit'], settings['alpha']
+    c.dir_b, c.max_iterations, c.alpha = direction, settings['maxit'], settings['alpha']
     c.ny, c.nz = shape[1:]
     c.have_chunk_iterations, c.have_q_relative_tolerance = settings['chunk'] is not None, settings['qtol'] is not None
     c.chunk_iterations, c.q_relative_tolerance = settings['chunk'] or 0, settings['qtol'] or 0.
@@ -166,8 +196,8 @@ class QuickSolver:
         self.abi = abi
 
     def run(self, shape, p, op, widths, fixed, state, *, read_controls, retained_fields, new_result_id, cancel,
-            report_progress, expected_passes, range_output, model_refs):
-        """Return owned field data, declarations and pass evidence."""
+            report_progress, range_output, model_refs):
+        """Return owned field data, declarations, pass evidence and the native pass decisions."""
         library, call, recipe = self._library, self._call, self._recipe
         recipe.argtypes, recipe.restype = [ct.POINTER(_StageResult)], ct.c_char_p
         release = library.tpmshx_quick_run_release_v1
@@ -202,9 +232,10 @@ class QuickSolver:
         result_id = new_result_id()
         failure = _WaterFailure()
         models = (_Model * len(model_refs))(*[
-            _Model(borrow_text(ref.name, keepalive), borrow_text(ref.version, keepalive),
-                   borrow_text(ref.parameters.get('fluid', ''), keepalive), len(ref.parameters))
-            for ref in model_refs])
+            _Model(*(borrow_text(_model_text(model_refs, index, field, value), keepalive)
+                     for field, value in (('name', ref.name), ('version', ref.version),
+                                          ('fluid', ref.parameters.get('fluid', '')))), len(ref.parameters))
+            for index, ref in enumerate(model_refs)])
         stage_control = _StageControl(result_id.encode(), _Callbacks(cancelled, progress, None), ct.pointer(failure), models, len(models))
         output = _StageResult(abi_version=1, struct_size=ct.sizeof(_StageResult))
         error = ct.create_string_buffer(1024)
@@ -219,9 +250,6 @@ class QuickSolver:
                 raise RuntimeError('native Quick Design returned no temperature algorithm')
             algorithm = name.decode('ascii')
             raw = output.raw
-            pass_count = expected_passes()
-            if raw.stop not in (0, 1) or raw.completed_passes != pass_count:
-                raise RuntimeError('native Quick Design returned an invalid pass/status contract')
             passes = tuple(_copy_pass(row) for row in raw.passes[:raw.completed_passes])
             pressure = tuple((side.inlet, side.outlet, bool(side.choked)) for side in raw.pressure)
             ranges = range_output()
@@ -235,8 +263,10 @@ class QuickSolver:
                 fields[key] = retained_fields[key] if key in retained_fields else _stage_array(item.value, shape)
             declarations = tuple((item.name.decode(), item.unit.decode(), item.state.decode())
                                  for item in output.evidence.field_metadata[:output.evidence.field_metadata_count])
+            report = completed_report(library, output, quick=True)
             return SimpleNamespace(result_id=result_id, algorithm=algorithm, passes=passes,
-                                   ranges=observed, settings=completed_report(library, output, quick=True)['effective_settings'],
+                                   ranges=observed, settings=report['effective_settings'],
+                                   decisions=tuple(report['passes']), notices=tuple(report['notices']),
                                    pressure=pressure, fields=fields, declarations=declarations)
         finally:
             release(ct.byref(output))

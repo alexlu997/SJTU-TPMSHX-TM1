@@ -29,7 +29,7 @@ def test_final_condition_equal_limits_and_adjacent_failures(temperature):
     options = dict(converged=True, temperature_target=(lambda: 350.) if temperature else None,
                    duty_target=100., pressure_limits=(.05, .05), re_bounds=((100., 1000.), (200., 2000.)),
                    degeneration=.05)
-    assert checks.final_condition(values, **options) == ([], (False,) * 6)
+    assert checks.final_condition(values, **options) == ([], (False,) * 6, (False, False), ())
     values[0] = np.nextafter(values[0], np.inf)
     values[2] = np.nextafter(values[2], -np.inf)
     values[4] = np.nextafter(values[4], np.inf)
@@ -38,13 +38,18 @@ def test_final_condition_equal_limits_and_adjacent_failures(temperature):
     thermal = 'quick.outlet_above_target' if temperature else 'quick.duty_below_target'
     flags = (True, False, False, True, True, False)
     assert checks.final_condition(values, **dict(options, converged=False)) == (
-        ['quick.not_converged_final', thermal, 'quick.pressure_final'], flags)
+        ['quick.not_converged_final', thermal, 'quick.pressure_final'], flags, (True, False), ())
+    # Each side identifies its own pressure rejection. Equality at the limit passes.
+    cold = [*values[:4], .05, np.nextafter(.05, np.inf), *values[6:]]
+    assert checks.final_condition(cold, **options)[0::2] == ([thermal, 'quick.pressure_final'], (False, True))
 
     def unused_target():
         raise AssertionError('a partly nonfinite run requested its thermal target')
     values[3] = np.nan
+    values[6] = -np.inf
     assert checks.final_condition(values, **dict(options, converged=False, temperature_target=unused_target)) == (
-        ['quick.not_converged_final', 'quick.nonfinite_final'], flags)
+        ['quick.not_converged_final', 'quick.nonfinite_final'], (True, False, False, True, True, False),
+        (False, False), ('Q_cold_W', 'Re_hot'))
 
 
 def observe(function, *args, **kwargs):

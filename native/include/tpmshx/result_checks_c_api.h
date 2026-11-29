@@ -51,11 +51,13 @@ typedef struct {
     uint32_t converged, target_kind;
     double target, pressure_limit_frac[2], re_bounds[2][2], degeneration_frac;
 } tpmshx_result_condition_v1;
+/* pressure_exceeded identifies each side of a quick.pressure_final rejection.
+ * nonfinite identifies each metric of a quick.nonfinite_final rejection in input order. */
 typedef struct {
     const char* reasons[3];
     size_t reason_count;
-    uint32_t re_low[2], re_high[2], pressure_degraded[2];
-} tpmshx_result_condition_values_v1;
+    uint32_t re_low[2], re_high[2], pressure_degraded[2], pressure_exceeded[2], nonfinite[8];
+} tpmshx_result_condition_values_v2;
 
 #ifdef __cplusplus
 extern "C" {
@@ -95,8 +97,8 @@ TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_phase2a_v1(
     tpmshx_result_array_v2 coupling_b, int32_t ledger_complete, tpmshx_result_phase2a_values_v1* output,
     tpmshx_result_diagnostics_v1*, char*, size_t);
 /* The target uses K for an outlet or W for a duty. Limits and ranges use hot, cold order. */
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_final_condition_v1(
-    const tpmshx_result_condition_v1* input, tpmshx_result_condition_values_v1* output,
+TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_final_condition_v2(
+    const tpmshx_result_condition_v1* input, tpmshx_result_condition_values_v2* output,
     tpmshx_result_diagnostics_v1*, char*, size_t);
 TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_energy_ratio_v1(
     double ratio, double tolerance, uint32_t* output,

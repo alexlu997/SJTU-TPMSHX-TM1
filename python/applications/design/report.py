@@ -46,7 +46,8 @@ def summary_rows(results, tags) -> list:
         Re冷_max=_round_re(getattr(d, "Re_cold_max", 0.0)),
         验证=getattr(d, "validity", ""),
         警告=warning_text(d),
-        备注=d.reason, 标记=",".join(tags.get(id(d), []))) for d in results]
+        备注=d.reason, 失败代码=d.code or '',
+        标记=",".join(tags.get(id(d), []))) for d in results]
 
 
 def detail_rows(results) -> list:
@@ -61,6 +62,7 @@ def detail_rows(results) -> list:
         Re热=_round_re(pc["Re_hot"]), Re冷=_round_re(pc["Re_cold"]),
         数值收敛=(pc.get('run_status') or {}).get('converged', 'unknown'),
         终验='; '.join(pc.get('acceptance_reasons', [])),
+        终验代码='; '.join(record['code'] for record in pc.get('acceptance_records', ())),
         警告='\n'.join(pc.get('warnings', [])),
         热侧换热量_W=pc['Q_W'], 冷侧换热量_W=pc.get('Q_cold_W'),
         能量不平衡_rel=pc.get('energy_imbalance_rel'),

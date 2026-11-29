@@ -59,16 +59,17 @@ class _Condition(ct.Structure):
 
 class _ConditionResult(ct.Structure):
     _fields_ = [('reasons', ct.c_char_p * 3), ('reason_count', _Size), ('re_low', _UInt * 2),
-                ('re_high', _UInt * 2), ('pressure_degraded', _UInt * 2)]
+                ('re_high', _UInt * 2), ('pressure_degraded', _UInt * 2), ('pressure_exceeded', _UInt * 2),
+                ('nonfinite', _UInt * 8)]
 
 
-def _call(name, signature, *arguments):
-    native.call('tpmshx_result_' + name + '_v1', signature, *arguments)
+def _call(name, signature, *arguments, version=1):
+    native.call(f'tpmshx_result_{name}_v{version}', signature, *arguments)
 
 
-def _output(name, signature, arguments, kind):
+def _output(name, signature, arguments, kind, *, version=1):
     result = kind()
-    _call(name, [*signature, ct.POINTER(kind)], *arguments, ct.byref(result))
+    _call(name, [*signature, ct.POINTER(kind)], *arguments, ct.byref(result), version=version)
     return result
 
 
@@ -169,7 +170,10 @@ def phase2a(active_b, ratios, source_a, source_b, coupling_b, ledger_complete):
 
 
 def final_condition(values, *, converged, temperature_target, duty_target, pressure_limits, re_bounds, degeneration):
-    """Return ordered rejection codes and independent warning flags for one final forward run."""
+    """Return ordered rejection codes and independent warning flags for one final forward run.
+
+    Also return the hot and cold pressure rejection flags and the names of the nonfinite metrics.
+    """
     if temperature_target is None:
         kind, target = 2, duty_target
     else:
@@ -177,10 +181,11 @@ def final_condition(values, *, converged, temperature_target, duty_target, press
     pair = _Double * 2
     row = _Condition(*values, bool(converged), kind, target if target is not None else math.nan,
                      pair(*pressure_limits), (pair * 2)(*(pair(*limits) for limits in re_bounds)), degeneration)
-    result = _output('final_condition', [ct.POINTER(_Condition)], (ct.byref(row),), _ConditionResult)
+    result = _output('final_condition', [ct.POINTER(_Condition)], (ct.byref(row),), _ConditionResult, version=2)
     codes = [code.decode('utf-8') for code in result.reasons[:result.reason_count]]
     flags = (result.re_low[0], result.re_high[0], result.re_low[1], result.re_high[1], *result.pressure_degraded)
-    return codes, tuple(map(bool, flags))
+    nonfinite = tuple(name for (name, _), flag in zip(_Condition._fields_, result.nonfinite) if flag)
+    return codes, tuple(map(bool, flags)), tuple(map(bool, result.pressure_exceeded)), nonfinite
 
 
 def energy_ratio(ratio, tolerance):

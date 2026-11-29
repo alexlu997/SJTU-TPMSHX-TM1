@@ -39,6 +39,15 @@ def test_width_endpoint_feasibility(monkeypatch, arrangement, n_cases, boundary)
                                     arrangement=arrangement)
     if boundary > sizing.S_MAX:
         assert not design.feasible and design.reason == 'cooling-unreachable'
+        record, = design.details
+        assert design.code == record['code'] == 'quick.cooling_unreachable'
+        facts = record['details']
+        # Two conditions: the governing condition cools, and the all-condition check finds condition 2.
+        expected = (('span_search', 'governing_condition', 1) if n_cases == 1 else
+                    ('all_condition', 'all_condition_bracket', 2))
+        assert (facts['phase'], facts['stage'], facts['condition_id'], facts['target_kind']) == (
+            *expected, 'outlet_temperature')
+        assert facts['span_bounds_m'][1] == sizing.S_MAX and facts['Lx_bounds_m'][1] == sizing.LX_MAX
     else:
         assert design.feasible, design.reason
         assert boundary <= design.s <= sizing.S_MAX
@@ -50,6 +59,54 @@ def test_width_endpoint_feasibility(monkeypatch, arrangement, n_cases, boundary)
             assert row['dP_cold_frac'] <= case.dPlim_c
             assert row['run_status']['converged']
             assert final_call == (case.case, design.s, design.Lx, None)
+
+
+@pytest.mark.parametrize('lengths,scale,cool_limit,code,stage,sample', [
+    # The hot screen at the shortest length rejects every width.
+    ((.02,), 100., 1., 'quick.pressure_at_max_span', 'hot_pressure_screen', (.012, ('A',))),
+    # Counterflow: both sides are above their limits at the cooling length of the governing condition.
+    ((.1,), 1., 1., 'quick.pressure_at_max_span', 'pressure_length', (.1, ('A', 'B'))),
+    # The cooling search rejects the span limit; the record keeps the pressure sample of a narrower width.
+    ((.1,), 1., .3, 'quick.pressure_at_max_span', 'pressure_length', (.1, ('A', 'B'))),
+    # The governing condition fits; condition 2 needs a length where both sides are above their limits.
+    ((.02, .1), 1., 1., 'quick.pressure_final', 'all_condition_bracket', (.1, ('A', 'B'))),
+])
+def test_search_pressure_records_keep_every_side_above_its_limit(
+        monkeypatch, lengths, scale, cool_limit, code, stage, sample):
+    from tm1.applications.design import sizing
+    cases = [DesignCase(i, 'air', 400., 2e5, .01 / i, 'air', 300., 2e5, .01, None, .05, .05, dT=50.)
+             for i in range(1, len(lengths) + 1)]
+
+    def pressure(case, topo, l, t, s, length, arrangement, height=None):
+        # Condition 2 has the larger pressure ratio at each length.
+        ratio = scale * length / .05 * (1. if case.case == 1 else 1.1)
+        return ratio * case.dPlim_h, ratio * case.dPlim_c
+    def length(case, topo, l, t, s, *args, **kwargs):
+        return (lengths[case.case - 1] if s < cool_limit else None), None
+    monkeypatch.setattr(sizing, 'solve_Lx', length)
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', pressure)
+    design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4, arrangement='counter')
+    record, = design.details
+    facts = record['details']
+    assert (design.code, record['code'], facts['stage']) == (code, code, stage)
+    assert (facts['Lx_m'], facts['limiting_sides']) == sample
+    if code == 'quick.pressure_at_max_span':
+        # The span limit shows if a pressure sample rejected it; the sample width shows the rejected width.
+        assert facts['span_m'] == sizing.S_MAX
+        assert (facts['sample_span_m'] == sizing.S_MAX) == (cool_limit > sizing.S_MAX)
+        assert facts['sample_span_m'] < cool_limit
+        if stage == 'pressure_length':
+            assert facts['span_limit_pressure'] == ('rejected' if cool_limit > sizing.S_MAX else 'not_checked')
+    if stage == 'hot_pressure_screen':
+        assert facts['pressure_limit_ratio'] == pytest.approx(100. * .012 / .05)
+        assert facts['hot_condition_id'] == 1 and facts['dP_hot_limit_frac'] == .05
+        assert facts['dP_hot_frac'] == pytest.approx(100. * .012)
+    else:
+        governing = len(lengths)
+        assert (facts['hot_condition_id'], facts['cold_condition_id']) == (governing, governing)
+        assert facts['dP_hot_frac'] == pytest.approx(cases[-1].dPlim_h * (.1 / .05) * (1.1 if governing == 2 else 1.))
+        assert facts['dP_cold_limit_frac'] == .05
 
 
 def test_all_case_water_failure_can_recover_at_another_width(monkeypatch):
@@ -102,6 +159,7 @@ def test_infeasible_carries_identity():
     assert d.topo == "Gyroid" and d.l == 8.0 and d.t == 0.6   # 身份保留
     assert d.arrangement == "counter"          # 布置非默认 cross
     assert d.reason                            # 有失败原因
+    assert d.code == d.details[0]['code'] and d.details[0]['message'] == d.reason
 
 
 def test_golden_finds_feasible_min_v():

@@ -71,7 +71,8 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 `tpmshx_result_saved_gate_name_v1` 按判定顺序返回已保存收敛条件的名称。
 宿主通过已有整数、数值和文本指针传递可无损表示的值。若结果包含某条件，宿主可对 ABI 无法表示的值恢复原值。
 `tpmshx_result_phase2a_v1` 返回有序守恒判定、源项残差绝对值、归一化尺度及相对残差。
-`tpmshx_result_final_condition_v1` 返回 Quick 终验的有序拒绝原因，以及两侧独立的雷诺数和压降警告。
+`tpmshx_result_final_condition_v2` 返回 Quick 终验的有序拒绝原因，以及两侧独立的雷诺数和压降警告。
+压降拒绝时，它还标出超过限值的各侧。它也标出各个非有限指标。
 
 ## 入口物性查询
 

@@ -108,3 +108,57 @@ messages also enter any active legacy warning scope.
 
 They are returned as data
 rather than emitted again for each intermediate standalone search evaluation. Nonfinite thermal returns still raise before outlet/duty/pressure reporting.
+
+## Native decisions and candidate records
+
+The native stage owns the decisions of a saved Quick case. It does a check of the saved closure and fluid ModelRefs,
+of the flow direction against the arrangement and of the number of completed passes.
+It decides the convergence of each pass. If the last pass stops before convergence, it gives the
+`quick.thermal_budget` notice with the stop, the pass and the iteration count.
+The host keeps the type and size checks of the saved values. It packs a flow direction only if uint32 holds the value without loss.
+It packs a ModelRef name, version or fluid value only if the value is text.
+For a value of a different type, the host gives the error that the native check gives for that field.
+It also rejects a saved case without ModelRefs, because the native stage uses its installed models when the model count is zero.
+
+If one saved case has two errors, the host structure and type checks come first.
+Then the native stage does a check of the ModelRefs in their order: the closure, then the hot fluid, then the cold fluid.
+This order is a coordinator-approved change in version 0.2. The message and type of each single error do not change.
+
+Sizing gives each rejected candidate reason a record `{code, message, details}` from the shared diagnostic catalog.
+`Design.code` is the code of the first record, or `None` for a feasible design.
+`Design.details` is the ordered tuple of all records. The original `Design.reason` text does not change.
+Each final condition row adds `acceptance_records` in the order of `acceptance_reasons`.
+It also adds `warning_records`: all typed warning records of the final forward run, in source order.
+One warning text can have more than one record, for example one record for each side and pass.
+Each record has `details.condition_id` when it applies to one condition.
+The records are plain dictionaries and tuples. They cross the loky process boundary and encode as strict JSON.
+
+A pressure record of the search keeps the evidence of the search sample that rejects the width.
+The evidence has the sample length `Lx_m` and each side above its limit. For each side that the sample measures,
+it also has the governing condition, its pressure fraction and its limit. A measured zero is also evidence.
+A record of the span search also has the sample width `sample_span_m`.
+The hot-side screen at the shortest length measures only side A. Its record also has `pressure_limit_ratio`.
+If the span search finds no width, `span_limit_pressure` tells if a pressure sample rejected the span limit
+(`rejected`) or if the span limit had no pressure check (`not_checked`).
+For `not_checked`, the record keeps the last pressure sample of a narrower width, if one exists.
+
+| Reason text | Code | Main details |
+| --- | --- | --- |
+| `dP>lim@s_max` | `quick.pressure_at_max_span` | Span limit, arrangement, search stage and the pressure evidence of the rejecting sample |
+| `cooling-unreachable` | `quick.cooling_unreachable` | Condition, target kind, tested Lx and span bounds |
+| `water-state-search-exhausted ...` | `quick.water_search_exhausted` | Searched condition, cold evaluations, Lx bounds and the last `quick.water_field` cause |
+| `dP>lim@final` | `quick.pressure_final` | Limiting sides. The all-condition bracket records the pressure evidence of its sample. The final forward check records both pressure fractions and limits |
+| `water-state-invalid@final: ...` | `quick.water_invalid_final` | Pass, side, cell index, `T_K`, `P_abs_Pa` and the `quick.water_field` cause |
+| `not-converged@final` | `quick.not_converged_final` | Native stop, pass and iterations |
+| `nonfinite@final` | `quick.nonfinite_final` | Names of the nonfinite metrics |
+| `T_out>target@final` | `quick.outlet_above_target` | `T_out_hot_K` and `T_target_K` |
+| `Q<target@final` | `quick.duty_below_target` | `Q_W` and `Q_target_W` |
+
+The result library query `tpmshx_result_final_condition_v2` gives the final rejection codes.
+It also identifies each side above its pressure limit and each nonfinite metric.
+The prepared CaseData metadata `diagnostic_records` holds the typed preparation records.
+First come the range records of the preparation warning scope. Then comes one `df.pressure_limit` notice for each side without a positive D-F outlet pressure.
+Each notice has the side, the actual cell size and wall thickness in mm, the strict mode and `P_out_squared_Pa2`.
+The displayed notice text and its deduplication do not change, so one displayed notice can have two records.
+`ForwardResult.diagnostic_records` holds the preparation records, then the solver records.
+The workbook adds the columns `失败代码` (code of the candidate) and `终验代码` (codes of each final condition).

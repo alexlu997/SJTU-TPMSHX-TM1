@@ -25,6 +25,8 @@ def test_public_preparation_keeps_metadata_and_warning_ownership(monkeypatch, en
     original = CaseData('boundary', metadata={
         'mode_data': {'owned': 7}, 'provenance': {'origin': 'old'},
         'warnings': ('existing', 'duplicate'),
+        # The Quick producer always writes its typed records, also an empty tuple.
+        **({'diagnostic_records': ()} if entry == 'prepare_quick_design' else {}),
     })
     provenance = {'origin': 'this preparation'}
     events = []

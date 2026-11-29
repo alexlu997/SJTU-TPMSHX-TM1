@@ -7,6 +7,7 @@ import pytest
 from tm1.applications.design import sizing, select, optimize, cli
 from tm1.applications.design.cases import DesignCase
 from tm1.applications.design.forward import ForwardResult
+from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.run_warnings import record_warning, warning_scope
 
 
@@ -22,9 +23,13 @@ def _sized_with_notices(cases, topo, l, t, arrangement='cross', **kwargs):
         record_warning(('trial',), 'discarded search')
         return .1, None
     def final(c, *args, **kw):
-        record_warning(('source',), f'final case {c.case}, cell {l}')
+        # forward gives the preparation notice again under its own key, with the typed preparation record.
+        message = f'final case {c.case}, cell {l}'
+        record_warning(('quick-design', message), message)
+        notice = diagnostic_record('df.pressure_limit', message, dict(
+            severity='warning', route='quick_design', stage='quick_preparation', source=('df_choke',)))
         return ForwardResult(400., 350., 10., 10., .01, .01, 1000., 1000.,
-                             run_status={'converged': True})
+                             run_status={'converged': True}, warnings=[message], diagnostic_records=(notice,))
     with patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .5}), \
          patch.object(sizing, 'dP_fracs', return_value=(.01, .01)), \
          patch.object(sizing, 'solve_Lx', trial), \
@@ -39,7 +44,10 @@ def test_final_cases_isolated_from_search_and_previous_runs():
         assert parent == {('trial',): 'discarded search'}
         assert [pc['warnings'] for pc in d.percase] == [
             ['final case 1, cell 5.0'], ['final case 2, cell 5.0']]
-        assert d.validity == ''
+        assert [[(r['code'], r['message'], r['details']['condition_id']) for r in pc['warning_records']]
+                for pc in d.percase] == [[('df.pressure_limit', 'final case 1, cell 5.0', 1)],
+                                         [('df.pressure_limit', 'final case 2, cell 5.0', 2)]]
+        assert d.validity == '' and d.code is None and d.details == ()
 
 
 def test_serial_loky_and_refine_keep_selected_cases(monkeypatch):
@@ -97,7 +105,6 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
     from tm1.run_control.run_warnings import warning_messages
     solves, diagnostics, inlets = [], [], []
     evaluate, native_run = postprocess.evaluate, execution.run_case
-    record_native = execution._record_pass
 
     def evaluated(*args, **kwargs):
         performance = evaluate(*args, **kwargs)
@@ -112,19 +119,12 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
         diagnostics.append(metrics.get('energy_imbalance_rel'))
         return replace(performance, metrics=metrics)
 
-    nu_contexts = set()
-
-    def evidence(records):
-        record_native(records)
-        nu_contexts.update(key[-1][:2] for key in execution.current_warnings() if key[0] == 'nu')
-
     def solve(case, control):
         inlets.extend(case.metadata['applicability_inputs'])
         result = native_run(case, control)
         solves.append(result)
         return result
 
-    monkeypatch.setattr(execution, '_record_pass', evidence)
     monkeypatch.setattr(execution, 'run_case', solve)
     monkeypatch.setattr(postprocess, 'evaluate', evaluated)
     c = replace(_case(), hot_fluid='water', cold_fluid='sco2',
@@ -148,7 +148,26 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
     assert all(r['minimum'][0] == r['maximum'][0] == 500. for r in inlets)
     assert 'side=A, stage=design-dp-inlet' in messages
     stages = ['design-inlet-pass', 'design-mean-pass'][:passes]
-    assert {(side, stage) for side in ('A', 'B') for stage in stages} <= nu_contexts
+    # The actual pass records keep one Reynolds sample for each pass and side, in pass order.
+    records_out = solves[0].metadata['diagnostic_records']
+    assert [(r['details']['stage'], r['details']['side']) for r in records_out if r['code'] == 'nu.re_range'] == [
+        (stage, side) for stage in stages for side in 'AB']
+    representative = [r['details'] for r in records_out if r['code'] == 'nu.representative_pr']
+    assert [(d['stage'], d['side'], d['T_K'], d['P_abs_Pa']) for d in representative] == [
+        (stage, 'B', 480., 9e6) for stage in stages]
+    # The preparation stage gives the records of its inlet ranges before the solver records.
+    prepared_out = [r for r in result.diagnostic_records[:len(result.diagnostic_records) - len(records_out)]]
+    assert result.diagnostic_records[len(prepared_out):] == records_out
+    assert [(r['code'], r['details']['stage'], r['details']['side']) for r in prepared_out
+            if r['details']['severity'] == 'warning'] == [
+        ('property.temperature_range', 'design-dp-inlet', 'A')] * 4
+    # Sizing keeps every typed warning record of the condition. Each displayed warning has a record with
+    # its text; the representative-Pr notice keeps one record for each pass.
+    from tm1.applications.design.sizing import _warning_records
+    typed = _warning_records(records, result.diagnostic_records, 3)
+    shown = list(dict.fromkeys((*warning_messages(records), *result.warnings)))
+    assert set(shown) == {r['message'] for r in typed} and {r['details']['condition_id'] for r in typed} == {3}
+    assert [r['details']['stage'] for r in typed if r['code'] == 'nu.representative_pr'] == stages
     assert 'side=A, stage=design-inlet-pass' in messages
     if passes == 2:
         assert 'side=A, stage=design-mean-pass' in messages
@@ -182,3 +201,29 @@ def test_source_notices_survive_global_suppression_and_repeated_scopes():
     assert recorded[0] == recorded[1]
     assert any('air_cp' in message for message in recorded[0])
     assert any('Re' in message for message in recorded[0])
+
+
+def test_quick_preparation_records_follow_warnings_and_saved_case(tmp_path):
+    from tm1.file_io.case_io import load_case, save_case
+    from tm1.preprocess.api import prepare_quick_design
+    from tm1.run_control.run_warnings import warning_messages
+    # Both air sides have no positive D-F outlet pressure; the cell sizes have more than two decimals.
+    c = DesignCase(1, 'air', 600., 1e5, 20., 'air', 310., 1e5, 20., 100., .05, .05)
+    with warning_scope({}) as outer:
+        case = prepare_quick_design(c, 'Diamond', 7.006, .504, .084, .025, 'counter', case_id='prepared-records')
+    assert warning_messages(outer) == []
+    records = case.metadata['diagnostic_records']
+    warned = [r for r in records if r['details']['severity'] == 'warning']
+    # Each preparation warning has a typed record with the same text. Both sides keep their own observation,
+    # though the display shows the shared notice once.
+    assert set(case.metadata['warnings']) <= {r['message'] for r in warned}
+    limits = [r for r in warned if r['code'] == 'df.pressure_limit']
+    assert list(records[-len(limits):]) == limits and [r['details']['side'] for r in limits] == ['A', 'B']
+    assert sum(r['message'] in case.metadata['warnings'] for r in limits) == 1
+    for record in limits:
+        facts = record['details']
+        assert (facts['topology'], facts['L_cell_mm'], facts['t_wall_mm'], facts['strict']) == (
+            'Diamond', 7.006, .504, False)
+        assert facts['P_out_squared_Pa2'] < 0. and f"{facts['P_out_squared_Pa2']:.3e}" in record['message']
+    loaded = load_case(save_case(case, tmp_path / 'prepared.case.h5'))
+    assert loaded.metadata['diagnostic_records'] == records

@@ -41,9 +41,10 @@ int main() {
     condition.converged=1;
     condition.target_kind=TPMSHX_RESULT_DUTY_TARGET_W;
     condition.target=1.;
-    tpmshx_result_condition_values_v1 final{};
-    if (tpmshx_result_final_condition_v1(&condition,&final,&diagnostics,error,sizeof(error))
-        || final.reason_count!=1 || std::strcmp(final.reasons[0],tpmshx::diagnostic::quick_duty_below_target)) return 9;
+    tpmshx_result_condition_values_v2 final{};
+    if (tpmshx_result_final_condition_v2(&condition,&final,&diagnostics,error,sizeof(error))
+        || final.reason_count!=1 || std::strcmp(final.reasons[0],tpmshx::diagnostic::quick_duty_below_target)
+        || final.pressure_exceeded[0] || final.pressure_exceeded[1]) return 9;
     tpmshx_result_evidence_v1 historical{};
     historical.abi_version = TPMSHX_RESULT_STAGE_ABI_VERSION;
     historical.struct_size = sizeof(historical);

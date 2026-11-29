@@ -74,7 +74,8 @@ Saved results retain an unknown boundary status.
 The host uses the recorded integer, number and text pointers for values that fit.
 It can restore a value that the ABI cannot represent when the result includes that gate.
 `tpmshx_result_phase2a_v1` returns the ordered conservation gates, absolute source residual, normalization and relative residual.
-`tpmshx_result_final_condition_v1` returns ordered Quick rejection codes and independent Reynolds number and pressure warnings for each side.
+`tpmshx_result_final_condition_v2` returns ordered Quick rejection codes and independent Reynolds number and pressure warnings for each side.
+For a pressure rejection, it also identifies each side that is above its limit. It also identifies each nonfinite metric.
 
 ## Inlet-property query
 

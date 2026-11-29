@@ -85,8 +85,8 @@ int TPMSHX_RESULT_CALL tpmshx_result_phase2a_v1(uint32_t active_b, const tpmshx_
     });
 }
 
-int TPMSHX_RESULT_CALL tpmshx_result_final_condition_v1(const tpmshx_result_condition_v1* input,
-    tpmshx_result_condition_values_v1* output, Diagnostics* diagnostics, char* error, size_t capacity) {
+int TPMSHX_RESULT_CALL tpmshx_result_final_condition_v2(const tpmshx_result_condition_v1* input,
+    tpmshx_result_condition_values_v2* output, Diagnostics* diagnostics, char* error, size_t capacity) {
     return c::boundary(diagnostics,error,capacity,[&](Buffers& b) { b.input(input); b.output(output); },
         [&](Diagnostics&) { flag(input->converged); *output=checks::final_condition(*input); });
 }
