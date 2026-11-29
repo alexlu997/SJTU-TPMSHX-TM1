@@ -188,27 +188,33 @@ def test_locked_bo_windows_spawn_pool_ends_with_its_child(tmp_path, kill):
     with worker(tmp_path / 'store') as client:
         identifier = submit(client, 'optimization.study', args, cpu_limit=2)
         state = client.wait_state(identifier, {'running'})
-        pid = state['child_pid']
+        launcher = state['child_pid']
+        # A Windows venv launcher can put the job interpreter one level below the recorded PID.
         command = (
-            f'Get-CimInstance Win32_Process -Filter "ParentProcessId={pid}" | '
-            "Where-Object { $_.CommandLine -like '*spawn_main*' } | ForEach-Object { $_.ProcessId }"
+            f'$interpreter = {launcher}; '
+            '$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$interpreter"); '
+            "$job = $children | Where-Object { $_.CommandLine -like '*--job-child*' }; "
+            'if ($job) { $interpreter = $job.ProcessId; '
+            '$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$interpreter") }; '
+            "$interpreter; $children | Where-Object { $_.CommandLine -like '*spawn_main*' } | "
+            'ForEach-Object { $_.ProcessId }'
         )
         deadline = monotonic() + 60
         children = []
         # The pool has two workers plus the multiprocessing manager.
         while len(children) < 3:
             found = subprocess.check_output(['powershell', '-NoProfile', '-Command', command], text=True)
-            children = [int(item) for item in found.splitlines() if item.strip()]
+            interpreter, *children = [int(item) for item in found.splitlines() if item.strip()]
             assert monotonic() < deadline, (state, children)
         if kill:
-            subprocess.run(['taskkill', '/F', '/PID', str(pid)], check=True, capture_output=True)
+            subprocess.run(['taskkill', '/F', '/PID', str(interpreter)], check=True, capture_output=True)
         terminal = client.wait_state(identifier, TERMINAL)
         if kill:
             assert terminal['error']['code'] == 'worker.child_crashed'
         else:
             assert terminal['state'] == 'completed', terminal['error']
             assert read_json(terminal['outputs']['report'])['workers'] == 2
-        ids = ','.join(str(value) for value in (pid, *children))
+        ids = ','.join(str(value) for value in {launcher, interpreter, *children})
         running = subprocess.check_output(['powershell', '-NoProfile', '-Command',
             f'@(Get-Process -Id {ids} -ErrorAction SilentlyContinue).Count'], text=True)
         assert running.strip() == '0'
