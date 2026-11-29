@@ -240,17 +240,50 @@ def test_runtime_colormap_override_updates_selected_quantity_only(win, mode):
 
 
 def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(win):
-    from tm1.applications.gui.ui.fmt import qualification_reasons
-    q = {'design': {'status': 'rejected', 'reasons': ['applicability']},
-         'applicability': {'checks': [
-             {'passed': False, 'side': 'B', 'source': [key, 'water', 'Gyroid'],
-              'quantity': 'Re', 'group': 'final'} for key in ('nu_raw', 'nu')]}}
-    assert qualification_reasons(q) == [
+    from tm1.applications.gui.ui.fmt import claim_reasons
+    from tm1.postprocess.claims import claim_fields
+    from tests.python.postprocess_tm1.test_applicability import sample
+
+    gates = dict.fromkeys(
+        ('execution', 'convergence', 'physical', 'applicability',
+         'metrics', 'model_scope', 'full_solve'),
+        True,
+    )
+    q = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'rejected',
+            'eligible': False,
+            'requirements': {**gates, 'applicability': False},
+            'reasons': ['applicability'],
+        },
+        'optimization': {
+            'status': 'failed',
+            'passed': False,
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+        'applicability': {
+            'passed': False,
+            'checks': [
+                {
+                    'passed': False,
+                    'status': 'outside_limit',
+                    'side': 'B',
+                    'source': [key, 'water', 'Gyroid'],
+                    'quantity': 'Re',
+                    'group': 'final',
+                }
+                for key in ('nu_raw', 'nu')
+            ],
+        },
+    }
+    assert claim_reasons(claim_fields('run', q)) == [
         'B 侧 Nu（原始输入） 水 Gyroid Re 超范围',
-        'B 侧 Nu（计算输入） 水 Gyroid Re 超范围']
+        'B 侧 Nu（计算输入） 水 Gyroid Re 超范围',
+    ]
     assert q['design']['status'] == 'rejected'
     result = _result('3d')
-    q['design']['eligible'] = False
     result.metadata['qualification'] = q
     win.results.publish(result)
     win.results.refresh_summary()
@@ -259,3 +292,121 @@ def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(wi
     assert label.text() == '未通过 ⚠'
     assert reason_label.text() == 'B 侧 Nu（原始输入） 水 Gyroid Re 超范围'
     assert 'Nu（计算输入）' in label.toolTip()
+    assert win.results.summary()['claims']['design']['status'] == 'rejected'
+
+    margin_sample = sample(95.0, 200.0, bounds=(100.0, 200.0), size=2)
+    margin_sample.update(side='A', source=('nu', 'air', 'Gyroid'), quantity='Re', unit='-')
+    margin_evidence = {
+        'version': 'applicability_evidence_v1',
+        'inlet_recorded': True,
+        'inlet': [],
+        'final': [margin_sample],
+        'required': [],
+        'scope_notes': [],
+    }
+    margin_q = {
+        'definition': 'result_qualification_v1',
+        'design': {'status': 'eligible', 'eligible': True, 'requirements': dict(gates), 'reasons': []},
+        'optimization': {'status': 'passed', 'passed': True, 'reasons': [], 'deferred': []},
+        'applicability': {
+            'passed': True,
+            'checks': [
+                {
+                    'passed': True,
+                    'status': 'within_margin',
+                    'side': 'A',
+                    'source': ['nu', 'air', 'Gyroid'],
+                    'quantity': 'Re',
+                    'group': 'final',
+                }
+            ],
+        },
+    }
+    margin_result = _result('2d')
+    margin_result.metadata['qualification'] = margin_q
+    margin_result.metadata['applicability_evidence'] = margin_evidence
+    win.results.publish(margin_result)
+    win.results.refresh_summary()
+    assert win.results.summary()['claims']['extrapolated'] is True
+    assert win._sb_labels['design'].text() == '通过 ✓'
+    assert win._sb_labels['extrap'].text() == '裕度内外推 ⚠'
+    assert win._lbl_check_summary.text() == '全部通过'
+    assert '适用范围：通过（裕度内外推）' in win.results.diagnostic_text()
+    assert win.readout_strip.notice().title == '外推提示'
+    assert '裕度内外推' in win.readout_strip.notice().detail
+
+    unverified_q = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'unverified',
+            'eligible': None,
+            'requirements': {**gates, 'applicability': None},
+            'reasons': ['applicability'],
+        },
+        'optimization': {
+            'status': 'unverified',
+            'passed': None,
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+        'applicability': {
+            'status': 'unverified',
+            'passed': None,
+            'checks': [
+                {
+                    'passed': True,
+                    'status': 'within_original',
+                    'side': 'A',
+                    'source': ['nu', 'air', 'Gyroid'],
+                    'quantity': 'Re',
+                    'group': 'inlet',
+                }
+            ],
+        },
+    }
+    assert claim_reasons(claim_fields('run', unverified_q)) == ['关联式适用范围未核实']
+
+    invalid_sample = sample(100.0, 200.0, bounds=(100.0, 200.0), size=2)
+    invalid_sample.update(
+        side='A', source=('nu', 'air', 'Gyroid'), quantity='Re', unit='-', nonfinite=1
+    )
+    invalid_evidence = {
+        'version': 'applicability_evidence_v1',
+        'inlet_recorded': True,
+        'inlet': [],
+        'final': [invalid_sample],
+        'required': [],
+        'scope_notes': [],
+    }
+    invalid_q = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'rejected',
+            'eligible': False,
+            'requirements': {**gates, 'applicability': False},
+            'reasons': ['applicability'],
+        },
+        'optimization': {
+            'status': 'failed',
+            'passed': False,
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+        'applicability': {
+            'status': 'failed',
+            'passed': False,
+            'checks': [
+                {
+                    'passed': False,
+                    'status': 'invalid',
+                    'side': 'A',
+                    'source': ['nu', 'air', 'Gyroid'],
+                    'quantity': 'Re',
+                    'group': 'final',
+                }
+            ],
+        },
+    }
+    assert claim_reasons(
+        claim_fields('run', invalid_q, applicability_evidence=invalid_evidence)
+    ) == ['A 侧 Nu（计算输入） 空气 Gyroid Re 样本无效（实际 100–200；允许 90–220）']

@@ -7,8 +7,9 @@ import math
 from pathlib import Path
 from time import perf_counter
 
-from tm1.applications.gui.ui.fmt import qualification_reasons, recorded_elapsed_s
+from tm1.applications.gui.ui.fmt import claim_reasons, recorded_elapsed_s
 from tm1.applications.gui.ui.ui_constants import TOAST_MS_SHORT
+from tm1.postprocess.claims import claim_fields
 
 
 class FieldResults:
@@ -108,11 +109,15 @@ class FieldResults:
         result = window.cache.get_result()
         if result is None:
             return {}
+        claims = claim_fields(
+            'run',
+            result.metadata.get('qualification'),
+            applicability_evidence=result.metadata.get('applicability_evidence'),
+        )
         return {
             'mode': result.diagnostics.get('mode', '2d'),
             'converged': bool(getattr(result, 'converged', True)),
-            'qualification': result.metadata.get('qualification', {}),
-            'applicability_evidence': result.metadata.get('applicability_evidence', {}),
+            'claims': claims,
             'Q_W': result.Q_W,
             'Q_unit': result.metadata.get('units', {}).get(
                 'Q', 'W' if result.diagnostics.get('mode') == '3d' else 'W/m'),
@@ -177,16 +182,18 @@ class FieldResults:
             f"闭合系数: K_ffA={_f(co.get('K_ffA'))} K_ffB={_f(co.get('K_ffB'))}"
             f" h_vA={_f(co.get('h_vA'))} h_vB={_f(co.get('h_vB'))}",
         ]
-        qualification = d.get('qualification', {})
-        design = qualification.get('design', {})
-        state = {'eligible': '合格', 'rejected': '不合格', 'unverified': '未核实'}.get(
-            design.get('status'), '未核实')
+        claims = d['claims']
+        design = claims['design']
+        gates = design['gates']
+        state = {'eligible': '合格', 'rejected': '不合格', 'unverified': '未核实'}[design['status']]
         lines.append('设计资格：' + state + '；实验与桌面验收另行记录。')
-        lines.extend('原因：' + reason for reason in qualification_reasons(
-            qualification, d.get('applicability_evidence')))
+        lines.extend('原因：' + reason for reason in claim_reasons(claims))
         for name, label in (('physical', '物理台账'), ('applicability', '适用范围'), ('model_scope', '模型适用性')):
-            passed = qualification.get(name, {}).get('passed')
-            lines.append(label + '：' + ('通过' if passed is True else '未通过' if passed is False else '未核实'))
+            passed = gates[name]
+            status_text = '通过' if passed is True else '未通过' if passed is False else '未核实'
+            if name == 'applicability' and passed is True and claims['extrapolated']:
+                status_text = '通过（裕度内外推）'
+            lines.append(label + '：' + status_text)
         co2_model = window.cache.get_result().metadata.get('co2')
         if co2_model:
             lines.append('CO₂ 侧 ' + '/'.join(co2_model['sides'])

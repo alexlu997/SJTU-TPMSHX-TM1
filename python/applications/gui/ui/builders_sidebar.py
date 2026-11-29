@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from tm1.data_types.validator import kelvin_to_display, temp_text_to_kelvin
 
 from .fmt import duration as fmt_duration
-from .fmt import qualification_reasons, recorded_elapsed_s, warning_strip_summary
+from .fmt import claim_reasons, recorded_elapsed_s, warning_strip_summary
 from .inspector_drawer import CollapsibleBand
 from .readout_strip import ReadoutItem, ReadoutNotice
 from .symbols import SYM
@@ -32,15 +32,18 @@ def evaluate_result_status(result, summary: dict) -> tuple[str, str]:
     converged = summary.get("converged")
     if converged is False:
         return ("err", "未收敛")
-    qualification = summary.get("qualification") or {}
-    design_ok = qualification.get("design", {}).get("eligible")
-    extrap_ok = qualification.get("applicability", {}).get("passed")
-    phys_ok = qualification.get("physical", {}).get("passed")
+    claims = summary["claims"]
+    design = claims["design"]
+    gates = design["gates"]
+    design_rejected = design["status"] == "rejected"
+    extrap_ok = gates["applicability"]
+    phys_ok = gates["physical"]
     env_ok = summary.get("envelope_valid")
     has_notice = (
-        design_ok is False
+        design_rejected
         or extrap_ok is False
         or phys_ok is False
+        or claims["extrapolated"]
         or env_ok is False
         or bool(summary.get("warnings"))
         or bool(summary.get("extrap"))
@@ -571,8 +574,23 @@ def refresh_result_sidebar(window) -> None:
         status_ok = {"ok": True, "warn": False, "err": "err", "idle": None}[status_kind]
         _mark("status", status_text, status_ok)
 
-        qualification = d.get("qualification", {})
-        phys_passed = qualification.get("physical", {}).get("passed")
+        claims = d.get("claims")
+        if claims is not None:
+            design = claims["design"]
+            gates = design["gates"]
+            phys_passed = gates["physical"]
+            extrap_passed = gates["applicability"]
+            design_status = design["status"]
+            design_passed = (
+                True if design_status == "eligible" else False if design_status == "rejected" else None
+            )
+            range_extrapolated = claims["extrapolated"]
+        else:
+            phys_passed = None
+            extrap_passed = None
+            design_passed = None
+            range_extrapolated = False
+
         rel = d.get("closure_rel")
         labels["closure"].setToolTip(d.get("closure_basis", "两侧焓流"))
         if rel is not None and rel == rel:
@@ -587,14 +605,19 @@ def refresh_result_sidebar(window) -> None:
             env if env is not None else None,
         )
 
-        extrap_passed = qualification.get("applicability", {}).get("passed")
-        design_passed = qualification.get("design", {}).get("eligible")
-        for key, passed in (("extrap", extrap_passed), ("design", design_passed)):
+        if extrap_passed is True and range_extrapolated:
+            _mark("extrap", "裕度内外推 ⚠", False)
+        else:
             _mark(
-                key,
-                "通过 ✓" if passed is True else "未通过 ⚠" if passed is False else "未核实",
-                passed,
+                "extrap",
+                "通过 ✓" if extrap_passed is True else "未通过 ⚠" if extrap_passed is False else "未核实",
+                extrap_passed,
             )
+        _mark(
+            "design",
+            "通过 ✓" if design_passed is True else "未通过 ⚠" if design_passed is False else "未核实",
+            design_passed,
+        )
 
         checks_verdicts = [phys_passed, extrap_passed, design_passed]
         if d.get("mode") == "3d" or env is not None:
@@ -629,14 +652,14 @@ def refresh_result_sidebar(window) -> None:
                     "background: transparent;"
                 )
 
-        reasons = qualification_reasons(qualification, d.get("applicability_evidence"))
+        reasons = claim_reasons(claims) if claims is not None else []
         labels["design"].setToolTip("\n".join(reasons))
         reason_lbl = labels.get("design_reason")
         if reason_lbl is not None:
             specific = [
                 r.split("（实际 ")[0].strip()
                 for r in reasons
-                if r.strip() and r.strip() != "关联式适用范围未通过"
+                if r.strip() not in ("", "关联式适用范围未通过", "关联式适用范围未核实")
             ]
             if not specific and design_passed is False and d.get("extrap"):
                 specific = [str(d["extrap"][0]).split("（")[0].strip()]
@@ -702,6 +725,8 @@ def refresh_result_sidebar(window) -> None:
                     if len(extrap_list) > 1:
                         first_reason = f"{first_reason}（共 {len(extrap_list)} 项）"
                 notice = ReadoutNotice("外推提示", first_reason, kind="warn")
+            elif claims is not None and claims["extrapolated"] and not reasons:
+                notice = ReadoutNotice("外推提示", warning_strip_summary(d), kind="warn")
             elif status_kind == "warn":
                 notice = ReadoutNotice("运行提示", warning_strip_summary(d), kind="warn")
         window._single_run_readout_cache = (items, notice)

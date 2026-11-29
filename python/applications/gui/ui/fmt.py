@@ -1,7 +1,31 @@
-"""Display formatting for durations, preset names and recorded qualification."""
+"""Display formatting for durations, preset names and recorded qualification claims."""
 from __future__ import annotations
 
 import math
+
+_GATE_REASON_LABELS = {
+    'execution': '计算未完成',
+    'convergence': '数值收敛未通过',
+    'physical': '物理台账未通过',
+    'applicability': '关联式适用范围未通过',
+    'metrics': '性能指标不完整',
+    'model_scope': '模型适用性未核实',
+    'full_solve': '缺少完整求解',
+}
+_GENERIC_APPLICABILITY_REASONS = frozenset({'关联式适用范围未通过', '关联式适用范围未核实'})
+_RANGE_SOURCE_LABELS = {
+    'nu_raw': 'Nu（原始输入）',
+    'nu': 'Nu（计算输入）',
+    'water': '水',
+    'air': '空气',
+}
+_PASSED_RANGE_STATUSES = frozenset({'within_original', 'within_margin'})
+_RANGE_PROBLEM_LABELS = {
+    'outside_limit': '超范围',
+    'invalid': '样本无效',
+    'unavailable': '未核实',
+    'domain_rule_required': '未核实',
+}
 
 
 def preset_display(name):
@@ -71,58 +95,68 @@ def recorded_elapsed_s(result) -> float | None:
     return None
 
 
-def qualification_reasons(qualification, evidence=None):
-    """Explain recorded gates without changing their verdicts."""
-    labels = dict(execution='计算未完成', convergence='数值收敛未通过',
-                  physical='物理台账未通过', applicability='关联式适用范围未通过',
-                  metrics='性能指标不完整', model_scope='模型适用性未核实',
-                  full_solve='缺少完整求解')
-    reasons = []
-    for key in qualification.get('design', {}).get('reasons', []):
+def _format_range_source(source) -> str:
+    return ' '.join(_RANGE_SOURCE_LABELS.get(item, item) for item in source)
+
+
+def claim_reasons(claims) -> list[str]:
+    """Explain recorded claim gates in Chinese without changing their verdicts."""
+    reasons: list[str] = []
+    design = claims['design']
+    ranges = claims['ranges']
+    for key in design['reasons']:
         if key != 'applicability':
-            reasons.append(labels.get(key, key))
+            reasons.append(_GATE_REASON_LABELS.get(key, key))
             continue
-        checks = qualification.get('applicability', {}).get('checks', [])
-        for row in checks:
-            if row.get('passed') is True:
+        added = False
+        for row in ranges:
+            status = row['status']
+            if status in _PASSED_RANGE_STATUSES:
                 continue
-            source = row.get('source', [])
-            source = [{'nu_raw': 'Nu（原始输入）', 'nu': 'Nu（计算输入）',
-                       'water': '水', 'air': '空气'}.get(item, item) for item in source]
-            text = f"{row.get('side', '?')} 侧 {' '.join(source)} {row.get('quantity', '')}"
-            text += ' 超范围' if row.get('passed') is False else ' 未核实'
-            for sample in (evidence or {}).get(row.get('group'), []):
-                if (sample.get('side') == row.get('side')
-                        and sample.get('source') == row.get('source')
-                        and sample.get('quantity') == row.get('quantity')
-                        and sample.get('captured')):
-                    from tm1.physical_models.range_policy import assess_range
-                    assessed = assess_range(sample)
-                    if sample.get('minimum') is not None and sample.get('maximum') is not None:
-                        lo, hi = assessed['allowed_bounds']
-                        text += (f"（实际 {sample['minimum'][0]:.6g}–{sample['maximum'][0]:.6g}；"
-                                 f"允许 {lo:.6g}–{hi:.6g}）")
-                    break
+            label = _RANGE_PROBLEM_LABELS[status]
+            text = f"{row['side']} 侧 {_format_range_source(row['source'])} {row['quantity']} {label}"
+            obs_min = row['observed_min']
+            obs_max = row['observed_max']
+            lo = row['allowed_min']
+            hi = row['allowed_max']
+            if (obs_min is not None and obs_max is not None
+                    and lo is not None and hi is not None):
+                text += f"（实际 {obs_min:.6g}–{obs_max:.6g}；允许 {lo:.6g}–{hi:.6g}）"
             reasons.append(text)
-        if not checks:
-            reasons.append(labels[key])
+            added = True
+        if not added:
+            gate = design['gates']['applicability']
+            if gate is None:
+                reasons.append('关联式适用范围未核实')
+            elif gate is False:
+                reasons.append(_GATE_REASON_LABELS[key])
     return list(dict.fromkeys(reasons))
 
 
 def warning_strip_summary(summary: dict) -> str:
     """Summarize recorded warnings in Chinese for the compact bottom readout strip."""
-    qualification = summary.get('qualification') or {}
-    reasons = qualification_reasons(qualification, summary.get('applicability_evidence'))
+    claims = summary.get('claims')
+    reasons = claim_reasons(claims) if claims is not None else []
     specific = [
         r.split('（实际 ')[0].strip()
         for r in reasons
-        if r.strip() and r.strip() != '关联式适用范围未通过'
+        if r.strip() and r.strip() not in _GENERIC_APPLICABILITY_REASONS
     ]
     if specific:
         first = specific[0]
         if len(specific) > 1:
             return f"{first}（共 {len(specific)} 项）"
         return first
+    if claims is not None and claims['extrapolated']:
+        extrap_items = list(dict.fromkeys(
+            f"{row['side']} 侧 {_format_range_source(row['source'])} {row['quantity']} 裕度内外推"
+            for row in claims['ranges']
+            if row['extrapolated']
+        ))
+        if extrap_items:
+            if len(extrap_items) > 1:
+                return f"{extrap_items[0]}（共 {len(extrap_items)} 项）"
+            return extrap_items[0]
     if summary.get('envelope_valid') is False:
         return "压缩性包络超出适用范围"
     warnings = [str(w).strip() for w in (summary.get('warnings') or []) if str(w).strip()]
