@@ -419,7 +419,6 @@ def test_close_with_focused_expression_restores_complete_session(
     original = SessionManager.__init__
     monkeypatch.setattr(SessionManager, '__init__',
         lambda self, base_dir=None, parent=None: original(self, base_dir=tmp_path, parent=parent))
-    monkeypatch.setattr(Main_Menu, '_schedule_tpms_geometry_prewarm', lambda self: None)
     monkeypatch.setattr(ShellDialogs, 'maybe_show_onboarding', lambda self: None)
     window = Main_Menu()
     window.show()
@@ -472,7 +471,6 @@ def test_malformed_library_members_do_not_block_window_initialization(monkeypatc
     init = SessionManager.__init__
     monkeypatch.setattr(SessionManager, '__init__',
         lambda self, base_dir=None, parent=None: init(self, base_dir=tmp_path, parent=parent))
-    monkeypatch.setattr(Main_Menu, '_schedule_tpms_geometry_prewarm', lambda self: None)
     monkeypatch.setattr(ShellDialogs, 'maybe_show_onboarding', lambda self: None)
     window = Main_Menu()
     try:

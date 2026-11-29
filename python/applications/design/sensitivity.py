@@ -71,3 +71,21 @@ def sweep_row(fixed, key_x, x, key_y, ys, metric):
         else:
             values[j] = result[metric]
     return values, failures, first_error
+
+
+def sweep(topology, fixed, x_axis, y_axis, metric, steps):
+    """Return the screening grid in row (y), column (x) order. A failed point is null."""
+    names = {'L_cell_mm': 'L_cell', 't_wall_mm': 't', 'u_A_mps': 'u_A',
+             'T_in_K': 'T_in', 'P_in_Pa': 'P_in'}
+    params = {'tpms': topology, **{names[k]: v for k, v in fixed.items()}}
+    x_key, y_key = names[x_axis], names[y_axis]
+    xs, ys = sweep_axis(x_key, steps), sweep_axis(y_key, steps)
+    grid = np.empty((steps, steps))
+    failures, first = 0, ''
+    for i, x in enumerate(xs):
+        grid[:, i], count, error = sweep_row(params, x_key, x, y_key, ys, metric)
+        failures += count
+        if not first:
+            first = error
+    return dict(xs=xs.tolist(), ys=ys.tolist(), grid=np.where(np.isnan(grid), None, grid).tolist(),
+                failure_count=failures, first_failure=first, scope_note=SCOPE_NOTE)

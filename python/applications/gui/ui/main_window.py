@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from tm1.data_types.compute_config import SCO2_P_RANGE_PA
 from tm1.data_types.validator import convert_temp_decimal, format_unit_value, temp_text_to_kelvin
 from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
-from tm1.physical_models.tpms_calc import geometry as tpms_geometry, adaptive_grid
+from tm1.applications.gui.controllers.worker_link import WorkerLink
 from tm1.applications.gui.ui.window_config import LINE_EDITS, parse_field_decimal
 from tm1.applications.gui.ui.case_files import CaseFiles
 from tm1.applications.gui.ui.field_results import FieldResults
@@ -63,6 +63,8 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         # what the user is typing.
         self._temp_unit = 'K'
 
+        self._form_revision = 0
+        self._sco2_nu_parameters = {}
         self._close_pending = False
         self._continuous_field_spec = None
         from tm1.applications.gui.controllers import ResultCache, SignalRouter
@@ -85,8 +87,11 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self.case_files = CaseFiles(self)
         self.results = FieldResults(self)
         self.result_export = ResultExport(self)
+        self.worker_link = WorkerLink(self.case_files.store.base_dir, control)
+        self.destroyed.connect(self.worker_link.shutdown)
         self.workbench = Workbench(self)
         self.single_run = SingleRun(self)
+        self.worker_link.lost.connect(self.single_run.worker_lost)
         self.appearance = ShellAppearance(self)
         self.dialogs = ShellDialogs(self)
         self.shortcuts = ShellShortcuts(self)
@@ -100,9 +105,9 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._apply_accessibility()
         self._install_field_help()
         self._attach_field_validation()
-        self._attach_stale_listeners()
         self.history.rebuild_recent_menu()
         self._install_undo_stack()
+        self._attach_stale_listeners()
         from PySide6.QtCore import QTimer as _QT
         _QT.singleShot(1200, self, self.dialogs.maybe_show_onboarding)
         self._apply_shanghai_defaults()
@@ -116,7 +121,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         import os as _os_perf
         if _os_perf.environ.get('TPMSHX_PREINIT_3D', '0') == '1':
             self.workbench.schedule_3d_preinit()
-        self._schedule_tpms_geometry_prewarm()
         self._wire_fluid_defaults()
         self.dialogs.install_dialog_theme()
         from tm1.applications.gui.ui.command_palette import install_command_palette
@@ -134,6 +138,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.worker_link.start()
         self.appearance.schedule_initial_reveal()
         self.appearance.sync_viewport_layout()
 
@@ -188,6 +193,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
     # ─────────────────────────────────────────────────────────
     def _apply_shanghai_defaults(self):
         """Restore Shanghai case 8 with its recorded inlet flows and states."""
+        self._form_revision += 1
         self.case_files.active_preset_name = "Shanghai (3D Gyroid)"
         self.case_files.set_shanghai_grid(is_3d=True)
         self.combo_df_mode.setCurrentIndex(self.combo_df_mode.findData('experimental'))
@@ -268,115 +274,76 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         from tm1.applications.gui.ui.builders_fluids import refresh_fluid_model_visibility
         refresh_fluid_model_visibility(self)
 
-    def _schedule_tpms_geometry_prewarm(self):
-        """Warm the current TPMS geometry cache off the UI thread.
+    def _form_query(self, method, params, apply, *, title="输入错误"):
+        from shiboken6 import isValid
+        revision = self._form_revision
 
-        Auto-fill calls compute_tpms(). Its first geometry query builds an
-        N=128 native count index. Run it in the background to reduce the
-        delay on the first Auto-fill click.
+        def current():
+            return isValid(self) and not self._close_pending and self._form_revision == revision
 
-        Also load the current fixed K/cF table and make one geometry-based
-        prediction in the same background thread.
-        """
-        from PySide6.QtCore import QTimer
+        def receive(result):
+            if current():
+                apply(result)
 
-        def _start():
+        def failed(error):
+            if current():
+                QMessageBox.critical(self, title, error['message'])
+
+        self.worker_link.call(method, params, receive, failed)
+
+    def compute_tpms(self, *, on_ready=None):
+        """Read the geometry and apply a grid suggestion to the same form revision."""
+        from tm1.applications.gui.ui.window_config import fluid_types_from_window
+        try:
+            params = dict(topology=self.combo_tpms.currentText(), L_cell_mm=float(self.le_Lcell.text()),
+                          t_wall_mm=float(self.le_t.text()), k_s_W_mK=float(self.le_ks.text()),
+                          geometry_model='co2' if 'co2' in fluid_types_from_window(self).values() else 'tpms')
+        except ValueError as error:
+            QMessageBox.critical(self, "几何输入错误", str(error))
+            return
+
+        def geometry(result):
+            eps, area, dh = result['porosity_frac'], result['a_s_1_m'], result['D_h_m']
+            self._v_eps.setText(f"{eps:.5f}")
+            self._v_A0.setText(f"{area:.2f}")
+            self._v_Dh.setText(f"{dh * 1000:.4f}")
+            self._v_Kss.setText(f"{result['K_ss_W_mK']:.5f}")
+            self.dialogs.notify(f"TPMS 几何：ε={eps:.4f}  A₀={area:.1f}  D_h={dh * 1000:.3f} mm",
+                                kind="info", duration_ms=5000)
+            if self._user_edited_grid:
+                if on_ready:
+                    on_ready()
+                return
+            dimension = 3 if self.combo_dim.currentIndex() == 1 else 2
             try:
-                args = (
-                    self.combo_tpms.currentText(),
-                    float(self.le_Lcell.text()),
-                    float(self.le_t.text()),
-                    float(self.le_ks.text()),
-                )
-            except Exception:
+                grid = dict(dimension=dimension, L_dom_m=float(self.le_L.text()),
+                            H_dom_m=float(self.le_H.text()), D_h_m=dh)
+                if dimension == 3:
+                    try:
+                        grid['Lz_m'] = float(self.le_Lz.text())
+                    except ValueError:
+                        grid['Lz_m'] = 0.02
+                    grid['port_wall_refine'] = bool(self.combo_grid.currentData())
+                    grid['ports'] = [{(k if k == 'dir' else k + '_m'): v for k, v in self._fluid_config(side).items()}
+                                     for side in 'AB']
+                else:
+                    grid['alpha'] = 0.4
+            except ValueError:
+                if on_ready:
+                    on_ready()
                 return
 
-            tpms_type, Lcell, t_mm, _ = args
+            def apply_grid(counts):
+                if not self._user_edited_grid:
+                    for key in ('Nx', 'Ny', 'Nz')[:dimension]:
+                        getattr(self, 'le_' + key).setText(str(counts[key]))
+                if on_ready:
+                    on_ready()
 
-            def _worker():
-                try:
-                    tpms_geometry(*args)
-                except Exception:
-                    pass
-                # Warm the current fixed K/cF table with one prediction.
-                try:
-                    from tm1.physical_models.df_surrogate.predict import predict_K_cF
-                    predict_K_cF(tpms_type, float(Lcell), float(t_mm), 0.4)
-                except Exception:
-                    pass
+            self._form_query('model.suggest_grid', grid, apply_grid)
 
-            import threading
-            threading.Thread(
-                target=_worker, name="tpms-geometry-prewarm",
-                daemon=True).start()
+        self._form_query('model.tpms_geometry', params, geometry, title="几何输入错误")
 
-        QTimer.singleShot(900, self, _start)
-
-
-    # ─────────────────────────────────────────────────────────
-    #  TPMS geometry + time-constant helpers
-    # ─────────────────────────────────────────────────────────
-    def compute_tpms(self) -> bool:
-        """Compute pure geometry (ε, A₀, D_h, K_ss) from TPMS inputs. Returns True on success."""
-        try:
-            from tm1.applications.gui.ui.window_config import fluid_types_from_window
-            geometry_model = tpms_geometry
-            if 'co2' in fluid_types_from_window(self).values():
-                from tm1.physical_models.co2_correlations import geometry as geometry_model
-            r = geometry_model(
-                self.combo_tpms.currentText(),
-                float(self.le_Lcell.text()),
-                float(self.le_t.text()),
-                float(self.le_ks.text()))
-        except Exception as e:
-            QMessageBox.critical(self, "TPMS Geometry Error", str(e))
-            return False
-
-        self._v_eps.setText(f"{r['epsilon']:.5f}")
-        self._v_A0.setText(f"{r['A_0']:.2f}")
-        self._v_Dh.setText(f"{r['D_h'] * 1000:.4f}")
-        self._v_Kss.setText(f"{r['K_ss']:.5f}")
-        # Suggested counts include every port/wall layer in that mesh scheme.
-        # They are a starting mesh, not a grid-convergence or accuracy claim.
-        is_3d = (hasattr(self, 'combo_dim')
-                 and self.combo_dim.currentIndex() == 1)
-        try:
-            L_dom = float(self.le_L.text())
-            H_dom = float(self.le_H.text())
-            if is_3d:
-                from tm1.physical_models.grid import suggest_grid_3d
-                try:
-                    Lz_dom = float(self.le_Lz.text())
-                except ValueError:
-                    Lz_dom = 0.02
-                Nx_sug, Ny_sug, Nz_sug = suggest_grid_3d(
-                    L_dom, H_dom, Lz_dom, r['D_h'],
-                    port_wall_refine=bool(self.combo_grid.currentData()),
-                    ports=(self._fluid_config('A'), self._fluid_config('B')))
-                # Only overwrite if user hasn't manually edited grid fields —
-                # otherwise Auto-fill (which calls compute_tpms) would stomp
-                # on user's custom Nx/Ny/Nz between TPMS Compute and Run.
-                if not getattr(self, '_user_edited_grid', False):
-                    self.le_Nx.setText(str(Nx_sug))
-                    self.le_Ny.setText(str(Ny_sug))
-                    self.le_Nz.setText(str(Nz_sug))
-            else:
-                Nx_sug, Ny_sug = adaptive_grid(L_dom, H_dom, r['D_h'], alpha=0.4)
-                if not getattr(self, '_user_edited_grid', False):
-                    self.le_Nx.setText(str(Nx_sug))
-                    self.le_Ny.setText(str(Ny_sug))
-        except ValueError:
-            pass  # L or H not yet filled
-
-        self.dialogs.notify(
-            f"TPMS 几何：ε={r['epsilon']:.4f}  A₀={r['A_0']:.1f}  D_h={r['D_h']*1000:.3f} mm",
-            kind="info",
-            duration_ms=5000,
-        )
-        return True
-
-
-    # ─────────────────────────────────────────────────────────
     #  Inlet / Outlet helpers (unified)
     # ─────────────────────────────────────────────────────────
     _DIR_MAP = {0: '+x', 1: '-x', 2: '+y', 3: '-y', 4: '+z', 5: '-z'}
@@ -406,6 +373,9 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
 
     def closeEvent(self, event):
         """Save inputs, wait for worker exit, then release views and connections."""
+        if self.worker_link.closing:
+            super().closeEvent(event)
+            return
         if not self._close_pending:
             try:
                 saved = bool(self.case_files.save_session())
@@ -441,6 +411,27 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._close_pending = True
         if hasattr(self, '_close_retry_timer'):
             self._close_retry_timer.stop()
+        # The window can close before its process. Keep the Qt loop for shutdown.
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if (self.isVisible() and self.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose)
+                and self.worker_link.active and app.quitOnLastWindowClosed()):
+            app.setQuitOnLastWindowClosed(False)
+
+            def quit_after_last_window():
+                for link in app.findChildren(WorkerLink):
+                    if link.closing and link.active:
+                        link.stopped.connect(quit_after_last_window)
+                        return
+                app.setQuitOnLastWindowClosed(True)
+                visible = any(w.isVisible() and w.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose)
+                              for w in app.topLevelWidgets())
+                if not visible:
+                    app.quit()
+
+            self.worker_link.stopped.connect(quit_after_last_window)
+        self.worker_link.shutdown()
         self.workbench.close_views()
         self.signals.disconnect_all()
         super().closeEvent(event)
@@ -609,17 +600,23 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                                 sender=le)
 
     def _attach_stale_listeners(self):
-        """Refresh the readout-strip stale badge on every physical input edit."""
+        """Invalidate pending form replies and update the badge when an input changes."""
+        from functools import partial
         from tm1.applications.gui.ui.builders_sidebar import refresh_stale_indicator
+        from tm1.applications.gui.ui.window_config import inlet_input_active
 
         def _refresh(*_args):
+            self._form_revision += 1
             refresh_stale_indicator(self)
+
+        def line_changed(name, _text):
+            if inlet_input_active(self, name):
+                _refresh()
 
         for attr in LINE_EDITS:
             le = getattr(self, attr, None)
             if le is not None:
-                le.textChanged.connect(_refresh)
-                self.signals.adopt(le.textChanged, _refresh, sender=le)
+                self.signals.connect(le.textChanged, partial(line_changed, attr), sender=le)
         for name in self.case_files.PRESET_COMBOS:
             combo = getattr(self, name, None)
             if combo is not None:
@@ -630,9 +627,11 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             if chk is not None:
                 chk.toggled.connect(_refresh)
                 self.signals.adopt(chk.toggled, _refresh, sender=chk)
-        if hasattr(self, "zone_table"):
-            self.zone_table.itemChanged.connect(_refresh)
-            self.signals.adopt(self.zone_table.itemChanged, _refresh, sender=self.zone_table)
+        self.signals.connect(self._undo_stack.indexChanged, _refresh, sender=self._undo_stack)
+        self.signals.connect(self.zone_table.cellChanged, _refresh, sender=self.zone_table)
+        model = self.zone_table.model()
+        self.signals.connect(model.rowsRemoved, _refresh, sender=model)
+        self.signals.connect(model.rowsInserted, _refresh, sender=model)
 
     def _refresh_field_validation(self):
         """Commit/validate current text without recording an undo or recent edit."""

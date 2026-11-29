@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
 )
 
-from tm1.applications.design.sensitivity import METRICS, SCOPE_NOTE, SWEEP_PARAMS, sweep_axis, sweep_row
+from tm1.applications.design.sensitivity import METRICS, SCOPE_NOTE, SWEEP_PARAMS
 
 from .theme import get_theme, resolve_cmap
 from .matplotlib_canvas import MatplotlibCanvas
@@ -18,6 +18,8 @@ class SensitivityDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
         self._window = window
+        self._revision = 0
+        self.finished.connect(self._discard_request)
         self.setWindowTitle("Sensitivity sweep")
         self.resize(980, 720)
 
@@ -59,6 +61,7 @@ class SensitivityDialog(QDialog):
             cb.currentIndexChanged.connect(self._invalidate_grid)
 
         self._le_steps = QLineEdit("9")
+        self._le_steps.textChanged.connect(self._invalidate_grid)
         self._le_steps.setFixedWidth(56)
         self._le_steps.setStyleSheet(_tm.style('INP'))
         self._le_steps.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -79,9 +82,6 @@ class SensitivityDialog(QDialog):
         btn_run.setStyleSheet(_tm.style('BTN_PRIMARY'))
         btn_run.clicked.connect(self._run_sweep)
         ctrl.addWidget(btn_run)
-        # Tier 24: keep a handle so _run_sweep can disable it during the
-        # synchronous N×N sweep (prevents re-entrant launches + signals
-        # "busy").
         self._btn_run = btn_run
         root.addLayout(ctrl)
 
@@ -103,10 +103,16 @@ class SensitivityDialog(QDialog):
         self._grid_params = None  # (X, Y, key_x, key_y, key_m)
         self._canvas.mpl_connect('button_press_event', self._on_click)
 
+    def _discard_request(self, *_):
+        self._revision += 1
+        self._btn_run.setEnabled(True)
+
     def _invalidate_grid(self, *_, message="Selection changed — click ‘Run sweep’."):
         """Drop the cached sweep grid + clear the heatmap. Called when an
         axis/metric combo changes so a stale grid cannot be clicked.
         Added 2026-05-20 UI sweep (Tier 21)."""
+        self._discard_request()
+        self._hint.setText(SCOPE_NOTE)
         self._grid_params = None
         try:
             fig = self._canvas.fig
@@ -179,54 +185,44 @@ class SensitivityDialog(QDialog):
             n = max(3, min(25, int(self._le_steps.text())))
         except Exception:
             n = 9
-        xs = sweep_axis(key_x, n)
-        ys = sweep_axis(key_y, n)
-        grid = np.zeros((n, n))
-        # The per-row event pump must not let visible selectors get ahead of
-        # the input snapshot being evaluated.
-        from PySide6.QtWidgets import QApplication as _QApp
-        controls = (self._btn_run, self._combo_x, self._combo_y, self._combo_m)
-        for control in controls:
-            control.setEnabled(False)
-        _fail_n = 0
-        _fail_msg = ""
-        try:
-            for i, vx in enumerate(xs):
-                grid[:, i], row_failures, row_error = sweep_row(fixed, key_x, vx, key_y, ys, key_m)
-                _fail_n += row_failures
-                if not _fail_msg:
-                    _fail_msg = row_error
-                # Pump the event loop after each row so the dialog repaints
-                # and stays responsive on large N.
-                try:
-                    self._hint.setText(f"正在扫描第 {i + 1}/{n} 行…")
-                    _QApp.processEvents()
-                except Exception:
-                    pass
-        finally:
-            for control in controls:
-                control.setEnabled(True)
+        from shiboken6 import isValid
+        names = {'L_cell': 'L_cell_mm', 't': 't_wall_mm', 'u_A': 'u_A_mps',
+                 'T_in': 'T_in_K', 'P_in': 'P_in_Pa'}
+        params = dict(topology=fixed['tpms'], fixed={names[k]: v for k, v in fixed.items() if k != 'tpms'},
+                      x_axis=names[key_x], y_axis=names[key_y], metric=key_m, steps=n)
+        self._revision += 1
+        revision, form = self._revision, self._window._form_revision
+        self._btn_run.setEnabled(False)
+        self._hint.setText("正在扫描…")
 
-        # Programmatic updates can still change a disabled combo.
-        if (key_x, key_y, key_m) != (self._combo_x.currentData(),
-                                    self._combo_y.currentData(), self._combo_m.currentData()):
-            self._invalidate_grid()
-            return
+        def current():
+            if not isValid(self) or self._window._close_pending or revision != self._revision:
+                return False
+            self._btn_run.setEnabled(True)
+            if form != self._window._form_revision:
+                self._invalidate_grid(message="输入已更改，请重新扫描。")
+                return False
+            return True
 
-        self._grid_params = {
-            'xs': xs, 'ys': ys, 'grid': grid,
-            'key_x': key_x, 'key_y': key_y, 'key_m': key_m,
-            'fixed': fixed,
-        }
-        self._plot()
-        self._hint.setText(SCOPE_NOTE)
-        # Surface sweep failures explicitly (#4).
-        if _fail_n:
-            self._window.dialogs.notify(
-                f"参数扫描有 {_fail_n}/{n * n} 个点失败（以空白显示）：{_fail_msg}",
-                kind="warn",
-                duration_ms=8000,
-            )
+        def received(result):
+            if not current():
+                return
+            self._grid_params = dict(xs=np.asarray(result['xs']), ys=np.asarray(result['ys']),
+                                     grid=np.asarray(result['grid'], dtype=float), key_x=key_x,
+                                     key_y=key_y, key_m=key_m, fixed=fixed)
+            self._plot()
+            self._hint.setText(result['scope_note'])
+            if count := result['failure_count']:
+                self._window.dialogs.notify(
+                    f"参数扫描有 {count}/{n * n} 个点失败（以空白显示）：{result['first_failure']}",
+                    kind="warn", duration_ms=8000)
+
+        def failed(error):
+            if current():
+                self._invalidate_grid(message=error['message'])
+                self._hint.setText(error['message'])
+
+        self._window.worker_link.call('design.sensitivity_sweep', params, received, failed)
 
     def _plot(self):
         if self._grid_params is None:

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from tests.python.gui_worker_support import _wait_for
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidget, QTableWidgetItem
 from matplotlib.figure import Figure
@@ -130,6 +132,7 @@ def test_autofill_dp_uses_selected_df_model(win, side, fluid, index, u, T, P):
         win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData(mode))
         assert getattr(win, '_v_dPL' + side).text() == '—'
         win._auto_fill_fluid(side)
+        _wait_for(lambda: getattr(win, '_v_dPL' + side).text() != '—')
         assert getattr(win, '_v_dPL' + side).text() == f'{expected:.1f}'
     assert corrected != pytest.approx(base['dP_per_L'])
     assert compute('Gyroid', 7., .6, u, T, P, 16., fluid_type=fluid)['dP_per_L'] == base['dP_per_L']
@@ -218,11 +221,12 @@ def test_experimental_autofill_rejects_unsupported_inlet_without_stale_preview(w
     win.le_uA.setText('.001')
     win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('cfd_smooth'))
     win._auto_fill_fluid('A')
-    assert win._v_dPLA.text() != '—'
+    _wait_for(lambda: win._v_dPLA.text() != '—')
     win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('experimental'))
     errors = []
     monkeypatch.setattr(QMessageBox, 'critical', lambda *args: errors.append(args[-1]))
     win._auto_fill_fluid('A')
+    _wait_for(lambda: errors)
     assert len(errors) == 1 and 'requires' in errors[0] and 'm/s' in errors[0]
     assert win._v_dPLA.text() == '—'
 
@@ -338,6 +342,7 @@ def test_blank_second_spans_reach_real_compute_dispatch(blank_spans, partial):
         getattr(win, f'le_pipe{side}_{end}_z_ctr').setText('.021')
         getattr(win, f'le_pipe{side}_{end}_z_w').setText('.02')
     win.single_run.submit()
+    _wait_for(lambda: starts or dialogs)
     assert not dialogs
     assert len(starts) == 1
     cfg = starts[0].validate()
@@ -356,6 +361,7 @@ def test_half_second_span_stops_real_compute_dispatch(blank_spans, side, end, mi
     for field, value in (('ctr', '.021'), ('w', '.02')):
         getattr(win, f'le_pipe{side}_{end}_z_{field}').setText('' if field == missing else value)
     win.single_run.submit()
+    _wait_for(lambda: starts or dialogs)
     assert not starts
     assert len(dialogs) == 1
     assert '1 个无效输入' in dialogs[0]
@@ -372,6 +378,7 @@ def test_invalid_second_span_stops_real_compute_dispatch(blank_spans, bad, messa
     win.le_pipeA_in_z_ctr.setText('.021')
     win.le_pipeA_in_z_w.setText(bad)
     win.single_run.submit()
+    _wait_for(lambda: starts or dialogs)
     assert not starts
     assert len(dialogs) == 1
     assert message in dialogs[0]
@@ -447,4 +454,5 @@ def test_blank_second_spans_recover_and_round_trip(blank_spans, monkeypatch):
     win.case_files.restore_session()
     assert asdict(config_from_window(win, strict=True).validate()) == before
     win.single_run.submit()
+    _wait_for(lambda: starts or dialogs)
     assert len(starts) == 1 and not dialogs

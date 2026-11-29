@@ -49,7 +49,8 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         raise CancelledError('test cancelled')
 
     if kind == 'compute':
-        monkeypatch.setattr(win.single_run, 'preflight_grid', lambda config: True)
+        from tests.python.gui_worker_support import _accept_preflight
+        _accept_preflight(win, monkeypatch)
         monkeypatch.setattr(single_run, '_run_compute', held)
         win.single_run.submit()
         cancel = win.single_run.compute.cancel

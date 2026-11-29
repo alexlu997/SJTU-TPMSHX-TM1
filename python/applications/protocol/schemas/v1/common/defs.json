@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/common/defs",
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "properties": {
+        "code": {"anyOf": [{"type": "string", "maxLength": 4096}, {"type": "null"}]},
+        "message": {"type": "string", "maxLength": 4096},
+        "details": {"$ref": "tm1:protocol/1/common/defs#/$defs/details"}
+      },
+      "required": ["code", "message", "details"],
+      "additionalProperties": false
+    },
+    "details": {
+      "type": "object",
+      "patternProperties": {"^.+$": {"$ref": "tm1:protocol/1/common/defs#/$defs/detail_value"}},
+      "additionalProperties": false
+    },
+    "detail_value": {
+      "anyOf": [
+        {"type": "string", "maxLength": 4096},
+        {"type": "boolean"},
+        {"type": "null"},
+        {"type": "number", "x-unit": "diagnostic catalog"},
+        {"type": "array", "items": {"$ref": "tm1:protocol/1/common/defs#/$defs/detail_value"}},
+        {"$ref": "tm1:protocol/1/common/defs#/$defs/details"}
+      ]
+    },
+    "state": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": ["submitted", "running", "completed", "paused", "cancelled", "failed", "interrupted", "lost"]
+        },
+        "started_utc": {"type": "string", "maxLength": 4096},
+        "ended_utc": {"type": "string", "maxLength": 4096}
+      },
+      "required": ["state"],
+      "additionalProperties": false
+    },
+    "control": {
+      "type": "object",
+      "properties": {"action": {"type": "string", "maxLength": 4096}, "child_pid": {"type": "integer"}},
+      "required": ["action"],
+      "additionalProperties": false
+    },
+    "stage": {
+      "type": "object",
+      "properties": {"stage": {"type": "string", "maxLength": 4096}},
+      "required": ["stage"],
+      "additionalProperties": false
+    },
+    "warning": {"$ref": "tm1:protocol/1/common/defs#/$defs/finding"},
+    "progress": {
+      "type": "object",
+      "properties": {"percent": {"type": "integer"}},
+      "required": ["percent"],
+      "additionalProperties": false
+    },
+    "iteration": {
+      "type": "object",
+      "properties": {"label": {"type": "string", "maxLength": 4096}},
+      "required": ["label"],
+      "additionalProperties": false
+    },
+    "outer_iteration": {
+      "type": "object",
+      "properties": {"iteration": {"type": "integer"}, "total": {"type": "integer"}},
+      "required": ["iteration", "total"],
+      "additionalProperties": false
+    },
+    "update": {
+      "type": "object",
+      "properties": {
+        "stage": {"type": "string", "maxLength": 4096},
+        "n_evaluated": {"type": "integer"},
+        "design_budget": {"type": "integer"},
+        "n_usable": {"type": "integer"},
+        "n_failed": {"type": "integer"},
+        "n_pareto": {"type": "integer"},
+        "elapsed_s": {"type": "number", "x-unit": "s"},
+        "eta_s": {"anyOf": [{"type": "number", "x-unit": "s"}, {"type": "null"}]},
+        "conditions_visible": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "condition_id": {"type": "string", "maxLength": 120},
+              "status": {"type": "string", "maxLength": 4096},
+              "stage": {"type": "string", "maxLength": 4096}
+            },
+            "required": ["condition_id", "status", "stage"],
+            "additionalProperties": false
+          },
+          "maxItems": 4
+        },
+        "conditions_total": {"type": "integer"},
+        "reasons": {"type": "array", "items": {"type": "string", "maxLength": 240}, "maxItems": 20},
+        "report_rev": {"type": "integer"},
+        "report_file": {"type": "string", "maxLength": 4096}
+      },
+      "required": [
+        "stage",
+        "n_evaluated",
+        "design_budget",
+        "n_usable",
+        "n_failed",
+        "n_pareto",
+        "elapsed_s",
+        "eta_s",
+        "conditions_visible",
+        "conditions_total",
+        "reasons",
+        "report_rev",
+        "report_file"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

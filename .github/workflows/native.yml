@@ -338,8 +338,8 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.13']
-        part: ${{ fromJSON(inputs.os == 'macos-15' && '["fast-0","fast-1"]' || '["fast-0","fast-1","integration"]') }}
-        include: ${{ fromJSON(inputs.os == 'windows-2022' && '[{"python":"3.12","part":"integration"}]' || '[]') }}
+        part: ${{ fromJSON(inputs.os == 'macos-15' && '["fast-0","fast-1","worker"]' || '["fast-0","fast-1","integration","worker"]') }}
+        include: ${{ fromJSON(inputs.os == 'windows-2022' && '[{"python":"3.12","part":"integration"},{"python":"3.12","part":"worker"}]' || '[]') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 60
     env:
@@ -484,7 +484,7 @@ jobs:
                   output.write(f'{name}={path.resolve().as_posix()}\n')
           PY
       - name: Install fixed Mesa OpenGL for actual Qt rendering
-        if: runner.os == 'Windows' && (matrix.part == 'fast-1' || matrix.python == '3.12')
+        if: runner.os == 'Windows' && (matrix.part == 'fast-1' || (matrix.python == '3.12' && matrix.part == 'integration'))
         uses: pyvista/setup-headless-display-action@c103a2ff45650d38cb71684b5dc6cdfeb9442c79 # v5.1
         with:
           mesa3d-release: '25.0.7'
@@ -492,11 +492,11 @@ jobs:
           pyvista: 'false'
       - name: Run fast test subset
         id: fast
-        if: matrix.part != 'integration'
+        if: startsWith(matrix.part, 'fast-')
         shell: bash
         run: >-
           "$CI_PYTHON" -m pytest tests/python/ -q -ra
-          -m "not slow and not heavy" --ignore=tests/python/integration_tm1
+          -m "not slow and not heavy" --ignore=tests/python/integration_tm1 --ignore=tests/python/worker
           -n 2 ${{ matrix.part == 'fast-0' && '--dist load --maxschedchunk=1' || '--dist worksteal' }} --max-worker-restart=0
           -p tests.python.ci_shard --ci-manifest=.cache/ci/fast/fast-manifest
           --ci-covered-modules=tests/python/native/_ci_suite.txt
@@ -505,11 +505,29 @@ jobs:
           --timeout=600 --timeout-method=thread
           --durations=30 --junitxml=.cache/ci/fast/fast.xml
       - name: Save fast test outcomes and timings
-        if: always() && matrix.part != 'integration' && steps.fast.outcome != 'skipped'
+        if: always() && startsWith(matrix.part, 'fast-') && steps.fast.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ inputs.os }}-py${{ matrix.python }}-${{ matrix.part }}
           path: .cache/ci/fast/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Check the worker protocol and process
+        if: matrix.part == 'worker'
+        shell: bash
+        run: |
+          "$CI_PYTHON" -m pytest tests/python/worker -q --timeout=90 \
+            -p tests.python.ci_shard --ci-manifest=.cache/ci/worker/worker-manifest \
+            --junitxml=.cache/ci/worker/worker.xml
+          "$CI_PYTHON" -m tests.python.worker.measure .cache/ci/worker/timing.json --ci-limits
+      - name: Save worker results and times
+        if: always() && matrix.part == 'worker'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-${{ inputs.os }}-py${{ matrix.python }}-worker
+          path: .cache/ci/worker/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7

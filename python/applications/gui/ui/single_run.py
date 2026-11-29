@@ -73,6 +73,9 @@ class SingleRun(QObject):
         self.compute.paused.connect(self._paused)
 
         self._state = 'idle'
+        self._preflight_token = None
+        self._preflight_revision = None
+        self._preflight_consumed = False
         self.provenance = None
         self.active_directory = None
         self.checkpoint_file = None
@@ -89,7 +92,7 @@ class SingleRun(QObject):
 
     @Slot()
     def toggle(self):
-        if self.is_idle():
+        if self._state in ('idle', 'preflight'):
             self.submit()
         else:
             self.cancel()
@@ -103,10 +106,7 @@ class SingleRun(QObject):
             return
         if not self.is_idle():
             QMessageBox.information(
-                window, "Compute Busy",
-                "A computation is already running.\n\n"
-                "Click Cancel (the Compute button while it's red) and wait "
-                "for the solver to reach its next checkpoint, then re-Compute.")
+                window, "计算任务进行中", "请等待当前预检或计算结束。")
             return
         if not self.validate_inputs():
             return
@@ -115,14 +115,68 @@ class SingleRun(QObject):
         except ValueError as error:
             QMessageBox.warning(window, "Invalid Input", str(error))
             return
-        if not self.preflight_grid(config):
+        self.preflight_grid(config)
+
+    def preflight_grid(self, config):
+        window = self.window
+        token = self._preflight_token = uuid4()
+        self._preflight_revision = window._form_revision
+        self._preflight_consumed = False
+        self._state = 'preflight'
+        window.worker_link.call(
+            'case.preflight', {'config': config.to_dict()},
+            lambda report: self._preflight_reply(token, config, report),
+            lambda error: self._preflight_error(token, error))
+
+    def _release_preflight(self):
+        self._preflight_token = self._preflight_revision = None
+        self._preflight_consumed = False
+        self._state = 'idle'
+
+    def worker_lost(self, message):
+        if self._state == 'preflight':
+            self._release_preflight()
+            self.window.dialogs.notify(message, kind='warn', duration_ms=5000)
+
+    def _preflight_error(self, token, error):
+        if token != self._preflight_token or self._preflight_consumed:
             return
+        self._release_preflight()
+        title = '几何输入不合法' if error['details'].get('field') == 'geometry' else '计算预检失败'
+        QMessageBox.critical(self.window, title, error['message'])
+
+    def _current_preflight(self, token, *, confirmed=True):
+        if token != self._preflight_token:
+            return False
+        if not confirmed:
+            self._release_preflight()
+            return False
+        window = self.window
+        if window._close_pending or self._preflight_revision != window._form_revision:
+            self._release_preflight()
+            if not window._close_pending:
+                window.dialogs.notify('输入已更改，请重新开始计算', kind='warn', duration_ms=5000)
+            return False
+        return True
+
+    def _preflight_reply(self, token, config, report):
+        if token != self._preflight_token or self._preflight_consumed:
+            return
+        self._preflight_consumed = True
+        if not self._current_preflight(token):
+            return
+        confirmed = self._confirm_preflight(report)
+        if not self._current_preflight(token, confirmed=confirmed):
+            return
+        window = self.window
         self._maybe_highvel_notice(config)
+        if not self._current_preflight(token):
+            return
         mode = '3d' if config.is_3d else '2d'
         grid_cells = None
         if config.is_3d:
             confirmed, grid_cells, label = self._preflight_3d(config)
-            if not confirmed:
+            if not self._current_preflight(token, confirmed=confirmed):
                 return
 
         from dataclasses import asdict as _asdict
@@ -133,6 +187,9 @@ class SingleRun(QObject):
                           config_snapshot=_asdict(config),
                           input_grid=[preset['line_edits']['le_N' + axis] for axis in axes])
         directory = files.store.base_dir / 'runs' / ('run-' + uuid4().hex)
+        if not self._current_preflight(token):
+            return
+        self._release_preflight()
         started = self._start(config, directory, provenance, checkpoint_interval=60.,
                               saved_provenance=provenance, grid_cells=grid_cells)
         if started and config.is_3d:
@@ -274,6 +331,9 @@ class SingleRun(QObject):
 
     @Slot()
     def cancel(self):
+        if self._state == 'preflight':
+            self._release_preflight()
+            return
         if self._state != 'running':
             return
         self._cancelling = True
@@ -563,20 +623,12 @@ class SingleRun(QObject):
         first.selectAll()
         return False
 
-    def preflight_grid(self, compute_cfg):
-        """Show the preflight report and ask for confirmation of grid warnings."""
-        from tm1.preprocess.preflight import InvalidGeometryError, preflight_config
-
-        try:
-            report = preflight_config(compute_cfg)
-        except InvalidGeometryError as error:
-            QMessageBox.critical(
-                self.window, "几何输入不合法", str(error))
-            return False
-
-        if not report.errors and not report.warnings:
-            if report.info:
-                self.window.dialogs.notify(" · ".join(report.info[:2]), kind="info", duration_ms=5000)
+    def _confirm_preflight(self, report):
+        """Show the findings from the worker and ask before starting a run with warnings."""
+        errors, warnings, info = ([item['message'] for item in report[key]] for key in ('errors', 'warnings', 'info'))
+        if not errors and not warnings:
+            if info:
+                self.window.dialogs.notify(" · ".join(info[:2]), kind="info", duration_ms=5000)
             return True
 
         import html as _h
@@ -588,22 +640,22 @@ class SingleRun(QObject):
                 for s in items)
 
         sev_html = []
-        if report.errors:
+        if errors:
             sev_html.append(
                 f"<h4 style='margin:8px 0 4px 0; color:{t['err']};'>"
-                f"{len(report.errors)} error"
-                f"{'s' if len(report.errors) != 1 else ''}</h4>"
-                f"<ul style='margin:0;'>{_rows(report.errors, t['err'])}</ul>")
-        if report.warnings:
+                f"{len(errors)} error"
+                f"{'s' if len(errors) != 1 else ''}</h4>"
+                f"<ul style='margin:0;'>{_rows(errors, t['err'])}</ul>")
+        if warnings:
             sev_html.append(
                 f"<h4 style='margin:8px 0 4px 0; color:{t['search_hl']};'>"
-                f"{len(report.warnings)} warning"
-                f"{'s' if len(report.warnings) != 1 else ''}</h4>"
-                f"<ul style='margin:0;'>{_rows(report.warnings, t['search_hl'])}</ul>")
-        if report.info:
+                f"{len(warnings)} warning"
+                f"{'s' if len(warnings) != 1 else ''}</h4>"
+                f"<ul style='margin:0;'>{_rows(warnings, t['search_hl'])}</ul>")
+        if info:
             sev_html.append(
                 f"<h4 style='margin:8px 0 4px 0; color:{t['sub_fg']};'>Info</h4>"
-                f"<ul style='margin:0;'>{_rows(report.info, t['sub_fg'])}</ul>")
+                f"<ul style='margin:0;'>{_rows(info, t['sub_fg'])}</ul>")
 
         html = (
             "<h3 style='margin:0 0 8px 0;'>Grid preflight</h3>"
@@ -615,7 +667,7 @@ class SingleRun(QObject):
         msg.setWindowTitle("Grid preflight")
         msg.setTextFormat(Qt.TextFormat.RichText)
         msg.setText(html)
-        if report.errors:
+        if errors:
             msg.setIcon(QMessageBox.Icon.Critical)
             msg.setStandardButtons(QMessageBox.StandardButton.Ok)
             msg.exec()

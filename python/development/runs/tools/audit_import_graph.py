@@ -35,7 +35,7 @@ LAYERS = {
     "solvers": 1, "preprocess": 2, "postprocess": 2,
     "df_surrogate": 2, "design": 2, "io": 2,
     "pipelines": 3, "optimization": 3, "workflows": 3, "compute": 3,
-    "controllers": 4,
+    "protocol": 0, "worker": 4, "controllers": 4,
     "result_adapter": 4,
     "ui": 5, "main": 5, "cli": 5,
 }
@@ -58,7 +58,7 @@ OWNERS = {
     "cpp_interface": "native_values",
     **{f"applications.gui.{name}": name for name in ("main", "ui", "controllers")},
     **{f"applications.{name}": name for name in (
-        "design", "optimization", "cli", "result_adapter")},
+        "design", "optimization", "cli", "result_adapter", "protocol", "worker")},
     "applications.execution": "workflows",
     **{f"development.{name}": name for name in ("tests", "validation", "runs")},
 }
@@ -72,6 +72,37 @@ SANCTIONED = {
         "TM1 extraction preserves the previously sanctioned closure boundary. "
         "No numerical backend is imported by the model entry points.",
 }
+
+# D1 permits these native-backed owners at the named GUI sites.
+GUI_NATIVE_OWNERS = {
+    'case_files': {'physical_models.grid', 'physical_models.nu_correlations', 'data_types.compute_config'},
+    # Preset grid constants, Nu parameters and configuration types.
+    'main_window': {'data_types.compute_config'},  # Pressure bounds.
+    'window_config': {'data_types.compute_config'},  # Form types and conversion.
+    'single_run': {'data_types.compute_config'},  # Validate the saved configuration.
+    'optimize_panel': {'physical_models.continuous_field', 'data_types.compute_config'},  # Field preview and validation.
+    'zone_table': {'physical_models.zone_config'},  # Python zone types and validation.
+    'panel_vis_3d': {'physical_models.tpms_geometry', 'physical_models.field_coordinates_3d'},  # Port outlines and cell size.
+    'vis3d_lattice_worker': {'physical_models.tpms_geometry'},  # Closed-cap lattice mesh and cell size.
+    'field_results': {'postprocess.claims'}, 'run_history': {'postprocess.claims'},  # Saved range evidence.
+}
+
+
+def _worker_boundary(path, unit, names):
+    for name in names:
+        if unit in {'worker', 'protocol'} and (
+                name.split('.')[0] in {'PySide6', 'PyQt6', 'qtpy', 'vtk', 'matplotlib', 'torch'}
+                or name == 'tm1.applications.gui' or name.startswith('tm1.applications.gui.')):
+            return f'{path.name}: {unit} imports {name}'
+        if unit not in {'ui', 'controllers', 'main'} or not name.startswith('tm1.'):
+            continue
+        target = name.removeprefix('tm1.')
+        owners = ('physical_models', 'cpp_interface', 'preprocess', 'data_types.compute_config', 'postprocess.claims')
+        if any(target == owner or target.startswith(owner + '.') for owner in owners):
+            allowed = GUI_NATIVE_OWNERS.get(path.stem, ()) if path.parent == PKG / 'applications/gui/ui' else ()
+            if not any(target == owner or target.startswith(owner + '.') for owner in allowed):
+                return f'{path.name}: GUI import of native-backed owner {name}'
+    return None
 
 
 def source_paths():
@@ -548,6 +579,8 @@ def main() -> int:
         violations.extend(_stage_boundary_violations(py, tree, package))
         for node in ast.walk(tree):
             names = _policy_targets(node, package)
+            if violation := _worker_boundary(py, src_unit, names):
+                violations.append(violation)
             targets = {target_unit(name, units) for name in names}
             for dst in targets:
                 if dst and dst != src_unit and dst in units:

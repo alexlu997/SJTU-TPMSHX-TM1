@@ -1,0 +1,56 @@
+"""Load the local Draft 2020-12 schemas and resolve operation handlers on demand."""
+from importlib import import_module
+from importlib.resources import files
+import json
+
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+from .framing import ProtocolError
+
+HANDLER_PACKAGES = tuple('tm1.' + name + '.' for name in (
+    'applications.execution', 'applications.design', 'applications.optimization',
+    'applications.worker', 'preprocess', 'physical_models'))
+
+
+class Catalog:
+    def __init__(self):
+        root = files(__package__).joinpath('schemas', 'v1')
+        resources = []
+        self.validators = {}
+        self.handlers = {}
+        self._loaded = {}
+        self.operations = []
+        self.routes = []
+        for folder in sorted(root.iterdir(), key=lambda p: p.name):
+            for file in sorted(folder.iterdir(), key=lambda p: p.name):
+                schema = json.loads(file.read_text(encoding='utf-8'))
+                resources.append((schema['$id'], Resource.from_contents(schema)))
+                name = file.name.removesuffix('.json')
+                if handler := schema.get('x-tm1-handler'):
+                    if not handler.startswith(HANDLER_PACKAGES):
+                        raise ValueError(f'Invalid handler for {name}: {handler}')
+                    self.handlers[name] = handler
+                    if folder.name == 'public':
+                        self.operations.append(name)
+                    elif folder.name == 'routes':
+                        self.routes.append(name)
+        registry = Registry().with_resources(resources)
+        for identifier, resource in resources:
+            validator = Draft202012Validator(resource.contents, registry=registry)
+            name = identifier.rsplit('/', 1)[1]
+            for part in resource.contents['$defs']:
+                self.validators[name, part] = validator.evolve(schema={'$ref': identifier + '#/$defs/' + part})
+
+    def validate(self, name, part, value):
+        error = next(self.validators[name, part].iter_errors(value), None)
+        if error is not None:
+            path = '.'.join(map(str, (part, *error.absolute_path)))
+            # jsonschema's full message can quote the complete (up to 16 MiB) input.
+            raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{path}: failed {error.validator}', path=path)
+
+    def handler(self, name):
+        if name not in self._loaded:
+            module, function = self.handlers[name].rsplit('.', 1)
+            self._loaded[name] = getattr(import_module(module), function)
+        return self._loaded[name]

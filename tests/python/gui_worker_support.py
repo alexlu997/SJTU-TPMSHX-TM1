@@ -18,6 +18,16 @@ def _wait_for(predicate, timeout=10):
     assert predicate(), 'Qt worker/lifecycle did not finish'
 
 
+def _fill_inlets(window, sides='AB'):
+    """Wait for each requested fluid to publish a new readout."""
+    labels = [getattr(window, '_v_Re' + side) for side in sides]
+    for label in labels:
+        label.clear()
+    for side in sides:
+        getattr(window, 'auto_fill_fluid_' + side.lower())()
+    _wait_for(lambda: all(label.text() for label in labels))
+
+
 @pytest.fixture
 def win(tmp_path, monkeypatch):
     from tm1.applications.gui.controllers.session_manager import SessionManager
@@ -30,7 +40,7 @@ def win(tmp_path, monkeypatch):
     monkeypatch.setenv('TPMSHX_DISABLE_3D_PANEL', '1')
     window = Main_Menu()
     monkeypatch.setattr(window.single_run, 'validate_inputs', lambda: True)
-    monkeypatch.setattr(window.single_run, 'preflight_grid', lambda config: True)
+    _accept_preflight(window, monkeypatch)
     monkeypatch.setattr(window.single_run, '_preflight_3d', lambda config: (True, 8, '2×2×2'))
     monkeypatch.setattr(window.results, 'finalize_plots', lambda: None)
     monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d',
@@ -38,6 +48,7 @@ def win(tmp_path, monkeypatch):
     window._test_error_dialogs = []
     monkeypatch.setattr(QMessageBox, 'critical',
                         lambda *args: window._test_error_dialogs.append(args))
+    link = window.worker_link
     yield window
     if isValid(window):
         window.single_run.compute.cancel()
@@ -49,8 +60,23 @@ def win(tmp_path, monkeypatch):
             cleanup.setattr(QMessageBox, 'warning',
                             lambda *args: QMessageBox.StandardButton.Discard)
             window.close()
+    _wait_for(lambda: not link.active)
+    if isValid(window):
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _accept_preflight(win, monkeypatch):
+    """Isolate the solve lifecycle from the separate preflight process."""
+    call = win.worker_link.call
+
+    def dispatch(method, params, receive, error):
+        if method == 'case.preflight':
+            receive(dict(errors=[], warnings=[], info=[]))
+        else:
+            call(method, params, receive, error)
+
+    monkeypatch.setattr(win.worker_link, 'call', dispatch)
 
 
 def _configure(win, monkeypatch, mode):

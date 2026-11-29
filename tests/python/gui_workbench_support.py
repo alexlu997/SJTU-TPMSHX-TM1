@@ -28,6 +28,8 @@ def win(tmp_path, monkeypatch):
     QApplication.processEvents()
     yield window
     assert window.close(), 'workbench window refused to close'
+    from tests.python.gui_worker_support import _wait_for
+    _wait_for(lambda: not window.worker_link.active)
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 

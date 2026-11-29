@@ -20,7 +20,10 @@ from tests.python.gui_io_support import win as win
 def test_autofill_re_label_and_status_follow_selected_fluid(
         monkeypatch, side, label, fluid, bounds):
     dialogs = Mock()
-    window = SimpleNamespace(compute_tpms=lambda: True, dialogs=dialogs,
+    class Window(fluid_input.FluidInputMixin, SimpleNamespace):
+        pass
+
+    window = Window(compute_tpms=lambda on_ready: on_ready(), dialogs=dialogs,
                              _temp_to_K=lambda field: float(field.text()),
                              combo_tpms=Mock(currentText=lambda: 'Gyroid'))
     for key, value in {'Lcell': '7', 't': '.6', 'ks': '16',
@@ -34,9 +37,9 @@ def test_autofill_re_label_and_status_follow_selected_fluid(
             setattr(window, '_v_' + name + which, QLabel())
     styles = {'VAL': 'color: black;', 'VAL_WARN': 'color: red;'}
     monkeypatch.setattr(fluid_input, '_fluid_styles', lambda: styles)
-    properties = dict(Nu=4., dP_per_L=5., rho=7.)
+    properties = dict(Nu=4., dP_per_L_Pa_m=5., rho_kg_m3=7., re_window=bounds)
     compute = Mock()
-    monkeypatch.setattr(fluid_input, 'tpms_compute', compute)
+    window._form_query = lambda method, params, receive, *, title: receive(compute(**params))
     lo, hi = bounds
     for re, tag in ((lo - 1, f'  (< {lo:g}!)'), (lo, ''),
                     (hi, ''), (hi + 1, f'  (> {hi:g}!)')):
@@ -48,8 +51,8 @@ def test_autofill_re_label_and_status_follow_selected_fluid(
         assert shown.text() == f'{re:.1f}{tag}'
         assert shown.styleSheet() == styles['VAL_WARN' if tag else 'VAL']
         assert dialogs.notify.call_args.args[0] == (
-            f'Fluid {side} filled.  Re={re:.0f}{tag}  Nu=4.00  dP/L=5.0 Pa/m')
-        assert compute.call_args.kwargs['fluid_type'] == fluid
+            f'流体 {side} 已填充。  Re={re:.0f}{tag}  Nu=4.00  dP/L=5.0 Pa/m')
+        assert compute.call_args.kwargs['fluid'] == fluid
         assert compute.call_args.kwargs['df_mode'] == 'cfd_smooth'
         for name, expected in (('rho', '7.0000'), ('Nu', '4.0000'), ('dPL', '5.0')):
             assert getattr(window, '_v_' + name + side).text() == expected
@@ -97,7 +100,10 @@ def test_co2_gui_defaults_save_and_fixed_preview_are_distinct_from_sco2(mass_win
     expected = compute('Gyroid', 7., .6, .3, 340., 8e6, 16., fluid_type='co2')
     for mode in ('cfd_smooth', 'experimental'):
         window.combo_df_mode.setCurrentIndex(window.combo_df_mode.findData(mode))
+        from tests.python.gui_worker_support import _wait_for
+        getattr(window, '_v_dPL' + side).clear()
         window._auto_fill_fluid(side)
+        _wait_for(lambda: getattr(window, '_v_dPL' + side).text())
         assert compute('Gyroid', 7., .6, .3, 340., 8e6, 16., fluid_type='co2', df_mode=mode) == expected
         assert float(getattr(window, '_v_dPL' + side).text()) == pytest.approx(expected['dP_per_L'], abs=.05)
         assert float(getattr(window, '_v_Nu' + side).text()) == pytest.approx(expected['Nu'], abs=.00005)

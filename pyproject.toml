@@ -20,6 +20,7 @@ dependencies = [
     "scipy>=1.18",
     "pandas>=3.0",
     "joblib>=1.6",
+    "jsonschema>=4.26,<5",
     "matplotlib>=3.11",
     "openpyxl>=3.1",
     "h5py>=3.16",
@@ -135,6 +136,7 @@ tm1 = "python"
 [tool.setuptools.package-data]
 tm1 = [
     "model_configs/*.json",
+    "applications/protocol/schemas/v1/*/*.json",
     "physical_models/df_surrogate/_prebuilt/*.csv",
     "development/validation/*.meta.json",
     "applications/gui/ui/assets/icons/*.svg",

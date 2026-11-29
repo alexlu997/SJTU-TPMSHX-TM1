@@ -172,13 +172,14 @@ def test_parameter_inspector_has_single_visible_scroll_area(win):
 
 
 def test_tpms_computed_is_visible_before_and_after_calculation(win):
-    app = QApplication.instance()
     win._select_param_page(0)
     sec = win._ia_sections["tpms_computed"]
     assert sec.is_expanded()
     assert sec._body.isVisibleTo(win)
-    assert win.compute_tpms()
-    app.processEvents()
+    from tests.python.gui_worker_support import _wait_for
+    completed = []
+    win.compute_tpms(on_ready=lambda: completed.append(True))
+    _wait_for(lambda: completed)
     assert sec._body.isVisibleTo(win)
     assert win._v_eps.text() not in ("—", "")
     win._select_param_page(1)
@@ -589,7 +590,8 @@ def test_preflight_dialogs_use_active_theme_tokens(win, monkeypatch, theme_name)
 
         win.le_L.setText('')
         assert not win.single_run.validate_inputs()
-        assert not win.single_run.preflight_grid(cfg)
+        from tm1.applications.worker.query import preflight
+        assert not win.single_run._confirm_preflight(preflight(cfg.to_dict()))
     finally:
         set_theme(previous_theme)
         win.le_L.setText(original_L)

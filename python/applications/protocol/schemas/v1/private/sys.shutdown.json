@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/private/sys.shutdown",
+  "x-tm1-kind": "private",
+  "$defs": {
+    "params": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "result": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
+  }
+}

@@ -99,7 +99,10 @@ class CaseFiles:
         from dataclasses import asdict
         from tm1.data_types.compute_config import Sco2NuConfig
         settings = Sco2NuConfig(**payload).validate()
-        window._sco2_nu_parameters = asdict(settings) if payload else {}
+        parameters = asdict(settings) if payload else {}
+        if parameters != window._sco2_nu_parameters:
+            window._form_revision += 1
+            window._sco2_nu_parameters = parameters
         label = getattr(window, 'lbl_sco2_nu_parameters', None)
         if label is not None:
             label.setText(f"Ceff: G={settings.alpha_G}, D={settings.alpha_D}\n{settings.parameter_version}"
@@ -199,6 +202,7 @@ class CaseFiles:
                 'rows': [], 'grid_nx': 2, 'pareto_x_decision': None,
                 'pareto_y_trans_inlet': 0.2, 'pareto_y_trans_outlet': 0.2,
             }
+        window._form_revision += 1
         self.invalidate_results_for_preset_load()
         unit = preset.get('temp_unit', 'K')
         if unit in ('K', 'C'):

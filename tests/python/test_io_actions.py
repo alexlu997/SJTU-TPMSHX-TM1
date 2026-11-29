@@ -182,7 +182,8 @@ def test_complete_config_menu_roundtrip(tmp_path, monkeypatch, win,
     from tm1.applications.gui.ui.single_run import _run_compute
     calls = []
     monkeypatch.setattr(win.single_run, 'validate_inputs', lambda: True)
-    monkeypatch.setattr(win.single_run, 'preflight_grid', lambda config: True)
+    from tests.python.gui_worker_support import _accept_preflight
+    _accept_preflight(win, monkeypatch)
     monkeypatch.setattr(win.single_run, '_preflight_3d', lambda config: (True, 8, 'test'))
 
     def capture_start(mode, worker, *, cfg):

@@ -11,7 +11,7 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.data_types.compute_result import ComputeResult
 from tm1.applications.gui.ui.field_results import FieldResults
 from tests.python.gui_worker_support import _stub_compute_result
-from tests.python.gui_worker_support import win as win, _wait_for
+from tests.python.gui_worker_support import win as win, _fill_inlets, _wait_for
 
 
 @pytest.fixture
@@ -223,6 +223,9 @@ def test_legacy_history_keeps_unknown_state_without_rewriting_or_blocking_restor
 
 def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, monkeypatch):
     win = run_window
+    # The synthetic five-cell z grid uses prescribed speeds.
+    win.combo_inlet_modeA.setCurrentIndex(0)
+    win.combo_inlet_modeB.setCurrentIndex(0)
     gui_thread = threading.get_ident()
     original_capture = win.case_files.capture_current_preset
     captures = []
@@ -239,8 +242,7 @@ def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, mon
         win.le_Nz.setText('5')
         win.case_files.active_preset_name = f'start-{dim}'
         win.combo_grid.setCurrentIndex(win.combo_grid.findData(True))
-        win.auto_fill_fluid_a()
-        win.auto_fill_fluid_b()
+        _fill_inlets(win)
         expected = original_capture('Run inputs')
         release = threading.Event()
         keys = ('dx', 'dy', 'dz') if dim else ('dx_arr', 'dy_arr')
@@ -331,8 +333,7 @@ def test_failed_or_rejected_run_cannot_record_or_leak(run_window, monkeypatch, o
     monkeypatch.setattr(win.single_run.compute, 'start', original_start)
     _stub_compute_result(monkeypatch, lambda config, **kwargs: ComputeResult(Q_W=321))
     win.case_files.active_preset_name = 'recovery'
-    win.auto_fill_fluid_a()
-    win.auto_fill_fluid_b()
+    _fill_inlets(win)
     win.single_run.submit()
     _wait_for(win.single_run.is_idle)
     assert len(win.history.recent_runs) == 1
@@ -434,8 +435,7 @@ def test_footer_and_history_follow_each_successful_result(run_window, monkeypatc
     win = run_window
     win.combo_dim.setCurrentIndex(0)
     for value in (100, 120, 180):
-        win.auto_fill_fluid_a()
-        win.auto_fill_fluid_b()
+        _fill_inlets(win)
         _stub_compute_result(monkeypatch, lambda config, **kwargs: ComputeResult(Q_W=value))
         win.single_run.submit()
         _wait_for(win.single_run.is_idle)

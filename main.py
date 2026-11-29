@@ -11,13 +11,14 @@ import multiprocessing
 import sys
 
 STAGES = ('prepare', 'solve', 'postprocess', 'run', 'resume')
-MODES = ('gui', *STAGES, 'summary', 'design', 'optimize')
+MODES = ('gui', 'worker', *STAGES, 'summary', 'design', 'optimize')
 # A constant, not the docstring: "python -OO" removes docstrings.
 USAGE = """Start TM1: the desktop GUI (default) or one command-line mode.
 
 Usage from the repository root:
 
     python main.py [gui] [GUI options]
+    python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR]
     python main.py {prepare,solve,postprocess,run,resume} ...
     python main.py summary CONFIG [--dry-run] [--json]
     python main.py design ...
@@ -34,6 +35,9 @@ def main(argv=None):
     if not args or args[0].startswith('-'):
         args.insert(0, 'gui')
     mode = args.pop(0)
+    if mode == 'worker':
+        from tm1.applications.worker.stdio import main as run_worker
+        return run_worker(args)
     if mode != 'gui':
         # Help, results and errors can contain Chinese text. On Windows, a pipe or a
         # file uses the legacy code page (for example cp1252), which cannot encode it.

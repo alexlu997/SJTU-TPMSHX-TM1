@@ -19,6 +19,8 @@ idna==3.20
 ImageIO==2.38.1
 iniconfig==2.3.1
 joblib==1.6.0
+jsonschema-specifications==2025.9.1
+jsonschema==4.26.0
 kiwisolver==1.5.1
 lazy-loader==0.6
 librt==0.16.0
@@ -56,9 +58,11 @@ pyvista-validation==0.2.2
 pyvistaqt==0.13.1
 PyYAML==6.0.3
 QtPy==2.4.3
+referencing==0.37.0
 requests==2.34.2
 rich==15.0.0
 rich-rst==2.2.0
+rpds-py==2026.9.1
 ruff==0.17.1
 scikit-image==0.26.0
 scipy==1.18.1

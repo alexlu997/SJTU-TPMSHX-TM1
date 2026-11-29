@@ -19,8 +19,6 @@ from PySide6.QtWidgets import QMessageBox
 
 from tm1.data_types.validator import convert_temp_decimal, temp_text_to_kelvin
 from tm1.applications.gui.ui.field_factory import _format_decimal_exact
-from tm1.physical_models.design_fluids import nu_re_window
-from tm1.physical_models.tpms_calc import compute as tpms_compute
 from tm1.applications.gui.ui.ui_constants import TOAST_MS_MED
 
 
@@ -40,39 +38,50 @@ class FluidInputMixin:
     """Fluid auto-fill, temp-unit, direction/shape, layout-draw handlers."""
 
     def _auto_fill_fluid(self, fluid: str):
-        if not self.compute_tpms():
-            return
-        le_u, le_Tin, le_Pin = {
-            'A': (self.le_uA, self.le_TinA, self.le_PinA),
-            'B': (self.le_uB, self.le_TinB, self.le_PinB),
-        }[fluid]
-        try:
-            from tm1.applications.gui.ui.window_config import (
-                config_from_window, df_mode_from_window, fluid_types_from_window,
-                mass_flow_active, sco2_nu_from_window,
-            )
-            fluid_types = fluid_types_from_window(self)
-            _ftype = fluid_types[fluid]
-            if mass_flow_active(self, fluid):
-                from tm1.preprocess.api import resolve_inlet_flow_config
-                resolved = resolve_inlet_flow_config(config_from_window(self, strict=True))
-                for side in 'AB':
-                    if mass_flow_active(self, side):
-                        getattr(self, 'le_u' + side).setText(format(getattr(resolved, 'fluid_' + side).u_mps, '.17g'))
-            T_K = self._temp_to_K(le_Tin)
-            r = tpms_compute(
-                self.combo_tpms.currentText(),
-                float(self.le_Lcell.text()), float(self.le_t.text()),
-                float(le_u.text()), T_K,
-                float(le_Pin.text()), float(self.le_ks.text()),
-                fluid_type=_ftype, sco2_nu=sco2_nu_from_window(self),
-                co2_geometry='co2' in fluid_types.values(), df_mode=df_mode_from_window(self))
-        except Exception as e:
-            QMessageBox.critical(self, "Error", str(e)); return
+        self.compute_tpms(on_ready=lambda: self._query_fluid(fluid))
 
-        # Use the selected fluid's source range, shared with its Nu model.
+    def _query_fluid(self, fluid):
+        from dataclasses import asdict
+        from tm1.applications.gui.ui.window_config import (
+            config_from_window, df_mode_from_window, fluid_types_from_window, mass_flow_active, sco2_nu_from_window,
+        )
+
+        def point():
+            try:
+                types = fluid_types_from_window(self)
+                params = dict(topology=self.combo_tpms.currentText(), L_cell_mm=float(self.le_Lcell.text()),
+                              t_wall_mm=float(self.le_t.text()), k_s_W_mK=float(self.le_ks.text()),
+                              u_mps=float(getattr(self, 'le_u' + fluid).text()),
+                              T_in_K=self._temp_to_K(getattr(self, 'le_Tin' + fluid)),
+                              P_in_Pa=float(getattr(self, 'le_Pin' + fluid).text()),
+                              fluid=types[fluid], sco2_nu=asdict(sco2_nu_from_window(self)),
+                              co2_geometry='co2' in types.values(), df_mode=df_mode_from_window(self))
+            except ValueError as exc:
+                QMessageBox.critical(self, "流体输入错误", str(exc))
+                return
+            self._form_query('model.tpms_point', params, lambda result: self._display_fluid(fluid, result),
+                             title="流体输入错误")
+
+        if not mass_flow_active(self, fluid):
+            point()
+            return
+        try:
+            config = config_from_window(self, strict=True)
+        except ValueError as exc:
+            QMessageBox.critical(self, "流体输入错误", str(exc))
+            return
+
+        def resolved(speeds):
+            for side in 'AB':
+                if mass_flow_active(self, side):
+                    getattr(self, 'le_u' + side).setText(format(speeds['u_' + side + '_mps'], '.17g'))
+            point()
+
+        self._form_query('case.resolve_inlet_flow', {'config': config.to_dict()}, resolved, title="流体输入错误")
+
+    def _display_fluid(self, fluid, r):
         Re = r['Re']
-        re_lo, re_hi = nu_re_window(_ftype)
+        re_lo, re_hi = r['re_window']
         _re_styles = _fluid_styles()
         re_style = _re_styles['VAL']
         re_tag = ""
@@ -84,22 +93,22 @@ class FluidInputMixin:
             re_tag = f"  (> {re_hi:g}!)"
 
         self.dialogs.notify(
-            f"Fluid {fluid} filled.  Re={Re:.0f}{re_tag}  Nu={r['Nu']:.2f}  dP/L={r['dP_per_L']:.1f} Pa/m",
+            f"流体 {fluid} 已填充。  Re={Re:.0f}{re_tag}  Nu={r['Nu']:.2f}  dP/L={r['dP_per_L_Pa_m']:.1f} Pa/m",
             kind="info",
             duration_ms=TOAST_MS_MED,
         )
         if fluid == 'A':
-            self._v_rhoA.setText(f"{r['rho']:.4f}")
+            self._v_rhoA.setText(f"{r['rho_kg_m3']:.4f}")
             self._v_ReA.setText(f"{Re:.1f}{re_tag}")
             self._v_ReA.setStyleSheet(re_style)
             self._v_NuA.setText(f"{r['Nu']:.4f}")
-            self._v_dPLA.setText(f"{r['dP_per_L']:.1f}")
+            self._v_dPLA.setText(f"{r['dP_per_L_Pa_m']:.1f}")
         else:
-            self._v_rhoB.setText(f"{r['rho']:.4f}")
+            self._v_rhoB.setText(f"{r['rho_kg_m3']:.4f}")
             self._v_ReB.setText(f"{Re:.1f}{re_tag}")
             self._v_ReB.setStyleSheet(re_style)
             self._v_NuB.setText(f"{r['Nu']:.4f}")
-            self._v_dPLB.setText(f"{r['dP_per_L']:.1f}")
+            self._v_dPLB.setText(f"{r['dP_per_L_Pa_m']:.1f}")
         details = getattr(self, f'_fluid_computed_{fluid}', None)
         if details is not None:
             details._set_expanded(True)
@@ -226,6 +235,7 @@ class FluidInputMixin:
                 value = Decimal(str(expr_val))
             field.setText(_format_decimal_exact(convert_temp_decimal(value, cur, new_unit)))
         self._temp_unit = new_unit
+        self._form_revision += 1
         self._sync_temp_unit_labels()
         self._refresh_field_validation()
         self._discard_temperature_history()

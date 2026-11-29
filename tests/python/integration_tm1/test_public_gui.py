@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QPlainTextEdit
 from PySide6.QtCore import QTimer
 
 from tests.python.gui_io_support import win as win
-from tests.python.gui_worker_support import _wait_for
+from tests.python.gui_worker_support import _fill_inlets, _wait_for
 from tests.python.integration_tm1.integration_support import baseline_config, AIR_PUBLIC_METRICS
 from tests.python.cases_3d import small_air_config
 from tm1.applications.gui.ui.window_config import LINE_EDITS
@@ -45,8 +45,7 @@ def apply_config(window, config):
                 'combo_dirA': config.bc_A.dir, 'combo_dirB': config.bc_B.dir},
         checks={'chk_zones': False, **window.case_files.FIXED_SOLVER_CHECKS,
                 'chk_allow_extrap': config.extrap.allow}))
-    window.auto_fill_fluid_a()
-    window.auto_fill_fluid_b()
+    _fill_inlets(window)
 
 
 def test_shanghai_uniform_inlet_is_explicit_and_preserved_by_preset(win):
@@ -70,7 +69,9 @@ def test_shanghai_recommended_grid_and_manual_preset_roundtrip(win):
         assert (cfg.solver.Nx, cfg.solver.Ny, cfg.solver.Nz) == counts
         assert cfg.flags.port_wall_refine
     win.le_Nx.setText('100')
-    win.compute_tpms()
+    completed = []
+    win.compute_tpms(on_ready=lambda: completed.append(True))
+    _wait_for(lambda: completed)
     assert win.le_Nx.text() == '100'
     saved = win.case_files.capture_current_preset('manual grid')
     win.case_files.load_named_preset('Shanghai (2D Gyroid)')
@@ -126,6 +127,7 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     win.single_run.compute.started.connect(started.append)
     try:
         win.single_run.submit()
+        _wait_for(lambda: started or errors)
         assert started, errors
         # Edit a new draft while the actual accepted run is in its worker.
         win.combo_dim.setCurrentIndex(0 if dimension == 3 else 1)
