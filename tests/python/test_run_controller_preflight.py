@@ -21,8 +21,12 @@ def run():
     from tm1.applications.gui.ui.shell_dialogs import ShellDialogs
 
     window = QMainWindow()
+    from tm1.applications.gui.controllers.worker_link import WorkerLink
+    from tm1.run_control.module_ports import RunControl
+    window.worker_link = WorkerLink('.', RunControl())
     window.dialogs = ShellDialogs(window)
     yield SingleRun(window)
+    window.worker_link.shutdown()
     window.deleteLater()
 
 
@@ -123,7 +127,7 @@ def test_too_few_z_cells_reject_before_preflight_and_launch(win, monkeypatch):
     win.le_Nz.setText('1')
     with patch.object(QMessageBox, 'warning') as warning, \
          patch.object(win.single_run, 'preflight_grid') as grid, \
-         patch.object(win.single_run.compute, 'start') as start:
+         patch.object(win.worker_link, 'submit_job') as start:
         win.single_run.submit()
     assert 'Nz must be >= 2' in warning.call_args.args[2]
     grid.assert_not_called()
@@ -148,21 +152,21 @@ def test_run_captures_once_for_preflight_advice_and_worker(win, monkeypatch, dim
         observed.append(config)
         return True, 8, 'test'
 
-    def start(mode, worker, *, cfg):
-        assert mode == ('3d' if dimension else '2d')
-        observed.append(cfg)
-        return True
+    def submit(key, route, args, cpu_limit):
+        assert route == 'run.full' and args['gui_provenance']['mode'] == ('3d' if dimension else '2d')
+        observed.append(args['config'])
+        win.worker_link.job_event.emit(key, dict(job_id=key, type='state', data={'state': 'cancelled'}))
 
     monkeypatch.setattr(win.worker_link, 'call', grid)
     monkeypatch.setattr(win.single_run, '_preflight_3d', grid_3d)
     monkeypatch.setattr(win.single_run, '_maybe_highvel_notice', advice)
-    monkeypatch.setattr(win.single_run.compute, 'start', start)
+    monkeypatch.setattr(win.worker_link, 'submit_job', submit)
     with patch('tm1.applications.gui.ui.window_config.config_from_window', wraps=config_from_window) as capture:
         win.single_run.submit()
     capture.assert_called_once_with(win, strict=True, force_3d=bool(dimension))
     assert len(observed) == 3 + dimension
-    assert observed[0] == observed[-1].to_dict()
-    assert all(config is observed[-1] for config in observed[1:])
+    assert observed[0] == observed[1].to_dict() == observed[-1]
+    assert all(config is observed[1] for config in observed[1:-1])
 
 
 @pytest.mark.parametrize('dimension', [0, 1])

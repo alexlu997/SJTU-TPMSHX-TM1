@@ -50,22 +50,34 @@ def measure(folder):
             assert load.poll() is None, 'The competing solve ended before the last sample'
             assert load.wait(timeout=180) in (0, 2)
             assert (output / 'metrics.json').exists()
+        job = client.call('job.submit', dict(route='run.full', idempotency_key='during-sweep', cpu_limit=1,
+            args=dict(config=ComputeConfig.from_dict(data).to_dict(), case_id='cancel-me',
+                      output_dir=str(folder / 'cancel-load'), checkpoint_interval_s=30)))
+        job_id = job['job_id']
+        client.wait_state(job_id, {'running'})
         t = perf_counter()
         sweep = client.send('design.sensitivity_sweep', dict(SWEEP, steps=25))
         queued = perf_counter()
         point = client.send('model.tpms_geometry', GEOMETRY)
-        response = client.read_frame()
-        elapsed = perf_counter() - t
-        assert response['id'] == sweep
-        second = client.read_frame()
-        delay = perf_counter() - queued
-        assert second['id'] == point
-        assert client.validate(response)['result']['failure_count'] == 0
-        assert 'result' in client.validate(second)
+        cancel_start = perf_counter()
+        cancel = client.send('job.cancel', dict(job_id=job_id))
+        replies = {}
+        while len(replies) < 3:
+            response = client.read_frame()
+            arrived = perf_counter()
+            client.validate(response)
+            if 'id' in response:
+                replies[response['id']] = arrived, response['result']
+        elapsed = replies[sweep][0] - t
+        delay = replies[point][0] - queued
+        cancel_ms = 1000 * (replies[cancel][0] - cancel_start)
+        assert replies[cancel][0] < replies[sweep][0] <= replies[point][0]
+        assert replies[sweep][1]['failure_count'] == 0 and replies[cancel][1]['cancel_requested']
+        client.wait_state(job_id, {'cancelled'})
         client.call('sys.shutdown', {})
     return dict(start_s=startup, samples_per_method=30,
                 short_p95_ms={k: float(np.percentile(v, 95)) for k, v in times.items()},
-                sweep_25x25_s=elapsed, short_during_sweep_s=delay)
+                sweep_25x25_s=elapsed, short_during_sweep_s=delay, cancel_during_sweep_ms=cancel_ms)
 
 
 if __name__ == '__main__':

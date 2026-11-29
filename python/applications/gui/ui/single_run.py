@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -11,48 +9,10 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from tm1.applications.gui.controllers.compute_orchestrator import ComputeOrchestrator
 from tm1.applications.gui.ui.fmt import duration
 from tm1.applications.gui.ui.icons import icon
 from tm1.applications.gui.ui.theme import get_theme
 from tm1.applications.gui.ui.ui_constants import HIGH_VELOCITY_NOTICE_MS, TOAST_MS_SHORT
-
-
-def _run_compute(config, cancel_token, progress_cb, *, control, ui_hooks, run_directory,
-                 checkpoint_interval_s, resume_checkpoint=None, gui_provenance=None):
-    from tm1.applications.execution.recovery import compute_run, resume_loaded_run
-    from tm1.applications.result_adapter import to_compute_result
-
-    host_cancel = control.cancel_check
-
-    def cancelled():
-        return cancel_token.cancelled or (host_cancel is not None and host_cancel())
-
-    def with_ui_hook(name, callback):
-        hook = ui_hooks.get(name)
-        if hook is None:
-            return callback
-        if callback is None:
-            return hook
-
-        def report(*args):
-            hook(*args)
-            callback(*args)
-
-        return report
-
-    control = replace(control, cancel_check=cancelled,
-                      iteration=with_ui_hook('iter_label_cb', control.iteration),
-                      outer_iteration=with_ui_hook('iter_cb', control.outer_iteration))
-    options = dict(control=control, progress_cb=progress_cb, gui_provenance=gui_provenance,
-                   checkpoint_interval_s=checkpoint_interval_s, pause_check=cancel_token.pause_requested)
-    if resume_checkpoint is None:
-        _, result, performance = compute_run(config, run_directory, **options)
-    else:
-        _, result, performance = resume_loaded_run(*resume_checkpoint, config, run_directory, **options)
-    display = to_compute_result(result, performance)
-    control.check_cancelled()
-    return display
 
 
 class SingleRun(QObject):
@@ -63,15 +23,16 @@ class SingleRun(QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.compute = ComputeOrchestrator(self)
-        self.compute.started.connect(self._started)
-        self.compute.progress.connect(self._progress)
-        self.compute.iteration.connect(self._iteration)
-        self.compute.finished.connect(self._finished)
-        self.compute.error.connect(self._error)
-        self.compute.cancelled.connect(self._cancelled)
-        self.compute.paused.connect(self._paused)
-
+        link = window.worker_link
+        link.job_snapshot.connect(self._job_snapshot)
+        link.job_event.connect(self._job_event)
+        link.job_error.connect(self._job_error)
+        link.action_error.connect(self._action_error)
+        link.reclaim_notice.connect(self._reclaim_notice)
+        self._key = None
+        self._job_id = None
+        self._mode = None
+        self._elapsed = 0.
         self._state = 'idle'
         self._preflight_token = None
         self._preflight_revision = None
@@ -179,12 +140,11 @@ class SingleRun(QObject):
             if not self._current_preflight(token, confirmed=confirmed):
                 return
 
-        from dataclasses import asdict as _asdict
         files = window.case_files
         preset = deepcopy(files.capture_current_preset('Run inputs'))
         axes = 'xyz' if config.is_3d else 'xy'
         provenance = dict(preset=preset, preset_source=files.active_preset_name or '—', mode=mode,
-                          config_snapshot=_asdict(config),
+                          config_snapshot=config.to_dict(),
                           input_grid=[preset['line_edits']['le_N' + axis] for axis in axes])
         directory = files.store.base_dir / 'runs' / ('run-' + uuid4().hex)
         if not self._current_preflight(token):
@@ -201,10 +161,10 @@ class SingleRun(QObject):
 
     def resume(self, checkpoint_file=None):
         """Use the saved configuration and keep the current draft."""
-        from tm1.applications.execution.recovery import read_run_checkpoint
+        from tm1.applications.records import read_record
         from tm1.applications.gui.ui.background_tasks import has_active_tasks
         from tm1.data_types.compute_config import ComputeConfig
-        from tm1.data_types.portable_data import mutable_data
+        from tm1.file_io.file_snapshot import copy_saved_file
 
         window = self.window
         if window._close_pending:
@@ -220,9 +180,16 @@ class SingleRun(QObject):
             return
         path = Path(checkpoint_file).resolve()
         try:
-            saved, case, record = read_run_checkpoint(path)
-            config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
-            source = record.get('gui_provenance')
+            if path.name != 'checkpoint.h5':
+                raise ValueError('请选择保存目录中的 checkpoint.h5')
+            frozen = window.case_files.store.base_dir / 'resume-inputs' / uuid4().hex
+            frozen.mkdir(parents=True)
+            for filename in ('checkpoint.h5', 'run.json', 'case.h5'):
+                copy_saved_file(path.parent / filename, frozen / filename)
+            checkpoint = frozen / 'checkpoint.h5'
+            record = read_record(checkpoint)['body']
+            config = ComputeConfig.from_dict(record['config_snapshot'], prepared_grid=True)
+            source = record['gui_provenance']
             if source is not None and not isinstance(source, dict):
                 raise ValueError('saved GUI provenance must be a record')
             if source and source.get('preset') is not None and not isinstance(source['preset'], dict):
@@ -232,15 +199,22 @@ class SingleRun(QObject):
             QMessageBox.warning(window, '无法继续计算', str(error))
             return
 
+        answer = QMessageBox.question(
+            window, '继续已保存的计算',
+            f"求解器构建：{record['checkpoint_build']}\n保存阶段：{record['checkpoint_phase']}"
+            f"\n保存次数：未记录（检查点未保存此值）\n是否继续此计算？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         axes = ('Nx', 'Ny', 'Nz') if config.is_3d else ('Nx', 'Ny')
         provenance = dict(preset=source.get('preset') if source else None,
-                          preset_source=source.get('preset_source', '') if source else f'已保存算例：{case.case_id}',
-                          mode=f"{case.grid['dimension']}d", resumed_from=str(path),
-                          config_snapshot=mutable_data(case.config_snapshot),
+                          preset_source=source.get('preset_source', '') if source else f"已保存算例：{record['case_id']}",
+                          mode=f"{record['dimension']}d", resumed_from=str(path),
+                          config_snapshot=record['config_snapshot'],
                           input_grid=[getattr(config.solver, axis) for axis in axes])
-        directory = path.parent.parent / ('run-' + uuid4().hex)
+        directory = window.case_files.store.base_dir / 'runs' / ('run-' + uuid4().hex)
         if self._start(config, directory, provenance, checkpoint_interval=interval,
-                       saved_provenance=source, resume_checkpoint=(path, saved, case)):
+                       saved_provenance=source, resume_checkpoint=checkpoint):
             window.dialogs.notify(
                 f'正在继续已保存算例，结果目录：{directory}', kind="info", duration_ms=5000
             )
@@ -250,27 +224,109 @@ class SingleRun(QObject):
         # A preflight or checkpoint dialog can run a nested Qt event loop.
         if self.window._close_pending or not self.is_idle():
             return False
-        mode = provenance['mode']
-        emit = self.compute.iteration.emit
-        hooks = {}
-        if mode == '2d' or resume_checkpoint is not None:
-            hooks['iter_label_cb'] = emit
-        if mode == '3d' or resume_checkpoint is not None:
-            hooks['iter_cb'] = lambda k, n: emit(f"outer {k}/{n}")
-        worker = partial(_run_compute, control=self.window.run_control, ui_hooks=hooks,
-                         run_directory=directory, checkpoint_interval_s=checkpoint_interval,
-                         gui_provenance=saved_provenance, resume_checkpoint=resume_checkpoint)
+        self._mode = provenance['mode']
+        self._key = uuid4().hex
+        self._job_id = None
         self.active_directory = directory
         self.provenance = provenance
         self._grid_cells = grid_cells
-        if self.compute.start(mode, worker, cfg=config):
-            return True
-        self.active_directory = self.provenance = self._grid_cells = None
+        args = dict(output_dir=str(directory), checkpoint_interval_s=checkpoint_interval)
         if resume_checkpoint is None:
-            message = ("3D compute orchestrator rejected start — already running." if mode == '3d'
-                       else "Compute orchestrator rejected start — already running.")
-            QMessageBox.information(self.window, "Compute Busy", message)
-        return False
+            route = 'run.full'
+            args.update(config=config.to_dict(), gui_provenance=saved_provenance)
+        else:
+            route = 'run.resume'
+            args.update(checkpoint_file=str(resume_checkpoint), resumed_from=provenance['resumed_from'])
+        self._started(self._mode)
+        try:
+            self.window.worker_link.submit_job(self._key, route, args, self.window.run_control.cpu_threads)
+        except (OSError, ValueError) as error:
+            self._error(str(error), '')
+            return False
+        self.activity_changed.emit()
+        return True
+
+    def last_log(self):
+        """Read the last 500,000 bytes of the current or last job log."""
+        if self._job_id is None:
+            return ''
+        path = self.window.worker_link.store / self._job_id / 'child.log'
+        try:
+            with path.open('rb') as stream:
+                end = stream.seek(0, 2)
+                stream.seek(max(0, end - 500_000))
+                data = stream.read(500_000)
+        except FileNotFoundError:
+            return ''
+        start = 0
+        while start < len(data) and data[start] & 0xc0 == 0x80:
+            start += 1
+        return data[start:].decode('utf-8', errors='replace')
+
+    @Slot(str, object)
+    def _job_snapshot(self, key, snapshot):
+        if key != self._key or self._state != 'running':
+            return
+        self._job_id = snapshot['job_id']
+        for event in snapshot['latest'].values():
+            self._job_event(key, event)
+        self._job_state(snapshot)
+
+    @Slot(str, object)
+    def _job_event(self, key, event):
+        if key != self._key or self._state != 'running':
+            return
+        self._job_id = event['job_id']
+        data = event['data']
+        match event['type']:
+            case 'state':
+                self._job_state(data)
+            case 'progress':
+                self._progress(data['percent'])
+            case 'iteration':
+                self._iteration(data['label'])
+            case 'outer_iteration':
+                self._iteration(f"outer {data['iteration']}/{data['total']}")
+
+    def _job_state(self, data):
+        state = data['state']
+        if state == 'completed':
+            from tm1.applications.gui.controllers.result_field_loader import build_saved_compute_result
+            if self.window._close_pending:
+                if self._begin_terminal():
+                    self._finish('success', '')
+                return
+            result_file = data['outputs']['result']
+            try:
+                mode, result, source, available = build_saved_compute_result(
+                    result_file, metrics_file=data['outputs']['metrics'])
+                if mode != self._mode:
+                    raise ValueError('计算结果维度与提交的算例不一致')
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                self._error(str(error), self.last_log())
+                return
+            self._finished(result, result_file, source, available)
+        elif state == 'paused':
+            self._paused(data['outputs']['checkpoint'], self.last_log())
+        elif state == 'cancelled':
+            self._cancelled(self.last_log())
+        elif state in ('failed', 'interrupted'):
+            self._error(data['error']['message'], self.last_log())
+
+    @Slot(str, object)
+    def _job_error(self, key, error):
+        if key == self._key:
+            self._error(error['message'], self.last_log())
+
+    @Slot(str, object)
+    def _action_error(self, key, error):
+        if key == self._key and not self.window._close_pending:
+            self.window.dialogs.notify(error['message'], kind='warn', duration_ms=5000)
+
+    @Slot(object)
+    def _reclaim_notice(self, reclaim):
+        self.window.dialogs.notify(
+            f"无法确认求解进程 {reclaim['child_pid']} 已退出，请检查此进程。", kind='warn', duration_ms=10000)
 
     @Slot(str)
     def _started(self, mode):
@@ -296,8 +352,6 @@ class SingleRun(QObject):
         refresh_header_status(window)
         if hasattr(window, '_refresh_workbench_navigation'):
             window._refresh_workbench_navigation()
-        self.activity_changed.emit()
-
     @Slot(int)
     def _progress(self, percent):
         if self._state == 'running':
@@ -338,7 +392,7 @@ class SingleRun(QObject):
             return
         self._cancelling = True
         self._ticker.stop()
-        self.compute.cancel()
+        self.window.worker_link.job_action(self._key, 'cancel')
         if self.window._close_pending:
             return
         self.window._run_status_card.request_cancel()
@@ -352,7 +406,7 @@ class SingleRun(QObject):
     def pause(self):
         if self._state != 'running' or self.active_directory is None:
             return
-        self.compute.pause()
+        self.window.worker_link.job_action(self._key, 'pause')
         self.window._run_status_card.request_pause()
         self.window.dialogs.notify(
             "正在等待完整迭代步，保存后暂停。", kind="info", duration_ms=5000
@@ -361,12 +415,12 @@ class SingleRun(QObject):
     def _begin_terminal(self):
         if self._state != 'running':
             return False
+        self._elapsed = perf_counter() - self._started_at
         self._state = 'finishing'
         self._ticker.stop()
         return True
 
-    @Slot(object)
-    def _finished(self, result):
+    def _finished(self, result, result_file, source_result_id, available_fields):
         if not self._begin_terminal():
             return
         window = self.window
@@ -396,8 +450,9 @@ class SingleRun(QObject):
                 rev = str(result_rev or (repository_revision(SOURCE_ROOT)['revision'] or ''))[:7]
                 if rev:
                     self.provenance.setdefault('commit', rev)
-            success = window.results.present(result, mode=self.compute.current_mode(),
-                                             provenance=self.provenance, elapsed=self.compute.last_elapsed())
+            success = window.results.present(
+                result, mode=self._mode, provenance=self.provenance, elapsed=self._elapsed,
+                result_file=result_file, source_result_id=source_result_id, available_fields=available_fields)
         finally:
             self._finish('success' if success else 'error',
                          '' if success else '计算结束，但结果显示未完成。请查看诊断与日志。')
@@ -411,7 +466,7 @@ class SingleRun(QObject):
         if window._close_pending:
             return
         window.workbench.update_tab_visibility()
-        if self.compute.current_mode() == '3d':
+        if self._mode == '3d':
             QMessageBox.critical(window, "3D Compute Error", message)
         else:
             from tm1.applications.gui.ui.microanim import toast
@@ -425,7 +480,7 @@ class SingleRun(QObject):
         self._finish('cancelled', '求解器已响应取消请求。')
         if self.window._close_pending:
             return
-        if self.compute.current_mode() == '3d':
+        if self._mode == '3d':
             self.window.workbench.update_tab_visibility()
             self.window.dialogs.notify("三维计算已取消或超时中止。", kind="warn", duration_ms=6000)
         else:
@@ -457,7 +512,7 @@ class SingleRun(QObject):
             success = state == 'success'
             if success:
                 result = window.cache.get_result()
-                total_elapsed = self.compute.last_elapsed() + result.metadata['timings_s']['display']
+                total_elapsed = self._elapsed + result.metadata['timings_s']['display']
                 solve_elapsed = recorded_elapsed_s(result)
                 if isinstance(solve_elapsed, (int, float)):
                     elapsed, elapsed_label = solve_elapsed, '求解耗时'
@@ -466,7 +521,7 @@ class SingleRun(QObject):
                 else:
                     elapsed, elapsed_label = None, ''
                 notices = set(result.warnings + result.extrap_reasons)
-                view_missing = self.compute.current_mode() == '3d' and window.workbench.volume_error
+                view_missing = self._mode == '3d' and window.workbench.volume_error
                 if not result.converged:
                     state = 'unconverged'
                     message = '求解器未达到收敛条件；请查看诊断，结果仅供参考。'
@@ -487,7 +542,7 @@ class SingleRun(QObject):
             window._run_status_card.finish(
                 state,
                 elapsed,
-                log_available=bool(self.compute.last_log().strip()),
+                log_available=bool(self.last_log().strip()),
                 message=message,
                 elapsed_label=elapsed_label,
             )
@@ -511,10 +566,7 @@ class SingleRun(QObject):
 
     @Slot()
     def _release(self):
-        # Terminal delivery precedes the return from QRunnable.run().
-        if not self.compute.is_idle():
-            QTimer.singleShot(10, self, self._release)
-            return
+        self._key = None
         self._state = 'idle'
         if not self.window._close_pending:
             self.window.btn_compute.setText(self._button_label)

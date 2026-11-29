@@ -35,8 +35,7 @@ import tm1  # noqa: F401 — verify the current checkout is importable
 # 2026-05-09 — Eagerly instantiate a process-wide QApplication so that:
 #   1. The first Qt-touching test doesn't pay the platform-plugin
 #      bootstrap cost mid-test (improves CI determinism).
-#   2. A prior test that calls QCoreApplication([]) (e.g.
-#      test_compute_orchestrator) cannot leave an incompatible application
+#   2. A prior test that calls QCoreApplication([]) cannot leave an incompatible application
 #      instance that blocks the next test from creating a real QApplication.
 #   3. The 'offscreen' platform is locked in BEFORE any test_*.py decides
 #      whether to call QApplication([]) — guarantees no GUI window pops.

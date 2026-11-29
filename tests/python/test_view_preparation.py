@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from shiboken6 import isValid
 
 from tests.python.gui_workbench_support import _result
-from tests.python.gui_worker_support import _configure, _stub_compute_result, _wait_for, win as win
+from tests.python.gui_worker_support import _configure, controlled_job, _wait_for, win as win
 from tm1.applications.gui.ui import background_tasks
 
 
@@ -69,9 +69,9 @@ def test_pending_result_publishes_once_and_remains_exportable(
     published = []
     write = win.results.publish
 
-    def publish(value):
+    def publish(value, **source):
         published.append(value)
-        write(value)
+        write(value, **source)
 
     monkeypatch.setattr(win.results, 'publish', publish)
     def render(window):
@@ -86,13 +86,14 @@ def test_pending_result_publishes_once_and_remains_exportable(
         return True
     monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d', render)
     _configure(win, monkeypatch, '3d')
-    _stub_compute_result(monkeypatch, lambda *a, **kw: result)
+    job = controlled_job(win, monkeypatch)
     win.case_files.active_preset_name = 'prepared-original'
     if failure:
         imports.error = ImportError('view module unavailable')
     win.single_run.submit()
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
-    win.single_run.compute.finished.emit(result)
+    job.complete(result)
     assert published == [result] and win.single_run.is_idle()
     assert not imports.entered.is_set()
     accepted = win.cache.get_result('3d')

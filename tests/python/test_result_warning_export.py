@@ -43,11 +43,16 @@ def test_closure_warning_worker_to_export(win, monkeypatch, tmp_path, mode, sour
 
     _stub_stages(monkeypatch, mode, build)
     monkeypatch.setattr(win.results, 'render', lambda mode: True)
+    from tm1.applications.result_adapter import compute_result
+    from tm1.data_types.compute_config import ComputeConfig
+    from tests.python.gui_worker_support import controlled_job
+    job = controlled_job(win, monkeypatch)
     for run in range(2):
         win.single_run.submit()
+        job.complete(compute_result(ComputeConfig.from_dict(job.args['config'])))
         _wait_for(win.single_run.is_idle)
         assert not win._test_error_dialogs
-        result = win.single_run.compute.last_result()
+        result = win.cache.get_result()
         assert any(f'[{source} extrap]' in message for message in result.warnings)
         if source == 'D-F':
             notice = next(m for m in result.warnings if '[D-F extrap]' in m)

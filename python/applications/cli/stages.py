@@ -1,9 +1,11 @@
 """Independent prepare/solve/postprocess file stages and their composition."""
 import argparse
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 import signal
 import threading
 
+from tm1.file_io.output_lock import check_saved_run, OutputDirectoryBusy, SavedRunDirectory
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
 from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
@@ -25,16 +27,15 @@ def _check_input_outputs(parser, args):
     for output in outputs:
         if output.resolve() in source_paths:
             parser.error(f'output overlaps input: {output}')
-    for parent in {path.parent.resolve() for path in outputs}:
-        for directory in (parent, *parent.parents):
-            if any((directory / name).exists() or (directory / name).is_symlink()
-                   for name in ('run.json', 'checkpoint.h5')):
-                parser.error(f'output belongs to a saved run; use a new directory: {directory}')
+    try:
+        for parent in {path.parent.resolve() for path in outputs}:
+            check_saved_run(parent)
+    except SavedRunDirectory as error:
+        parser.error(str(error))
 
 
-def _recoverable_run(args, control):
-    from tm1.file_io.config_io import load_config
-    from tm1.applications.execution.recovery import compute_run, resume_run
+@contextmanager
+def _pause_on_interrupt():
     pause = threading.Event()
 
     def request_pause(signum, frame):
@@ -43,13 +44,42 @@ def _recoverable_run(args, control):
 
     previous = signal.signal(signal.SIGINT, request_pause)
     try:
-        kwargs = dict(checkpoint_interval_s=args.checkpoint_interval,
-                      control=control, pause_check=pause.is_set)
-        if args.stage == 'resume':
-            return resume_run(args.input, args.output, **kwargs)
-        return compute_run(load_config(args.input), args.output, case_id=args.case_id, **kwargs)
+        yield pause.is_set
     finally:
         signal.signal(signal.SIGINT, previous)
+
+
+def _run(args, control, parser):
+    from tm1.applications.protocol.catalog import Catalog
+    from tm1.applications.worker.job_child import RouteContext
+    from tm1.file_io.config_io import load_config
+    route = 'run.resume' if args.stage == 'resume' else 'run.full'
+    values = dict(output_dir=str(args.output))
+    if args.stage == 'resume':
+        values['checkpoint_file'] = str(args.input)
+    else:
+        values.update(config=load_config(args.input).to_dict(), case_id=args.case_id)
+    if args.checkpoint_interval is not None:
+        values['checkpoint_interval_s'] = args.checkpoint_interval
+    catalog = Catalog()
+    catalog.validate(route, 'args', values)
+    with ExitStack() as stack:
+        recoverable = args.stage == 'resume' or args.checkpoint_interval is not None
+        pause = stack.enter_context(_pause_on_interrupt()) if recoverable else None
+        context = RouteContext(control, pause, None, stack, cli=True)
+        outcome = catalog.handler(route)(values, context)
+        if outcome['state'] == 'failed':
+            if isinstance(context.cause, (OutputDirectoryBusy, SavedRunDirectory)):
+                parser.error(str(context.cause))
+            raise context.cause
+        if outcome['state'] == 'paused':
+            print(f'paused = {context.cause.checkpoint_file}')
+            return 3
+        if outcome['state'] == 'cancelled':
+            return 130
+        summary = outcome['summary']
+        print('design = ' + summary['design'])
+        return 0 if summary['converged'] and not summary['missing_metrics'] else 2
 
 
 def main(argv=None):
@@ -95,27 +125,7 @@ def main(argv=None):
             print('design = ' + performance.qualification.get('design', {}).get('status', 'unverified'))
             required = ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
             return 0 if all(performance.metrics[key].status == 'available' for key in required) else 2
-        from tm1.file_io.config_io import load_config
-        from tm1.file_io.case_io import save_case
-        from tm1.file_io.result_io import save_result
-        from tm1.file_io.metrics_io import save_metrics
-        from tm1.file_io.file_set import staged_files
-        from tm1.compute import compute
-        if args.stage == 'resume' or args.checkpoint_interval is not None:
-            case, result, performance = _recoverable_run(args, control)
-        else:
-            args.output.mkdir(parents=True, exist_ok=True)
-            case, result, performance = compute(load_config(args.input), case_id=args.case_id,
-                                                control=control)
-            names = ('case.h5', 'case.yaml', 'results.h5', 'metrics.json')
-            with staged_files([args.output / name for name in names]) as stage:
-                save_case(case, stage / 'case.yaml')
-                save_result(result, stage / 'results.h5')
-                save_metrics(performance, stage / 'metrics.json')
-        print('design = ' + performance.qualification.get('design', {}).get('status', 'unverified'))
-        required = ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
-        return 0 if result.run_status['converged'] and all(
-            performance.metrics[key].status == 'available' for key in required) else 2
+        return _run(args, control, parser)
     except PausedRun as paused:
         print(f'paused = {paused.checkpoint_file}')
         return 3

@@ -1,4 +1,6 @@
 """Function-scoped worker test window and its existing lifecycle helpers."""
+from copy import deepcopy
+from pathlib import Path
 import time
 
 import pytest
@@ -51,7 +53,7 @@ def win(tmp_path, monkeypatch):
     link = window.worker_link
     yield window
     if isValid(window):
-        window.single_run.compute.cancel()
+        window.single_run.cancel()
         _wait_for(window.single_run.is_idle)
         # Some tests intentionally leave invalid drafts (e.g. a short Pareto
         # vector). Exercise saving, but discard those drafts during cleanup;
@@ -91,20 +93,63 @@ def _configure(win, monkeypatch, mode):
 def _stub_stages(monkeypatch, mode, prepare):
     """Keep the real workflow and display mapping; replace numerical stages."""
     from tests.python.test_module_result_mapping import _synthetic_results
-    from tm1.compute import compute
     native, performance = _synthetic_results(2 if mode == '2d' else 3)
-    monkeypatch.setattr('tm1.applications.execution.recovery.compute_run',
-                        lambda config, directory, *, control, progress_cb, **kwargs:
-                        compute(config, control=control, progress_cb=progress_cb))
     monkeypatch.setattr('tm1.preprocess.api.prepare_case', prepare)
     monkeypatch.setattr('tm1.solvers.api.run_case', lambda *a: native)
     monkeypatch.setattr('tm1.postprocess.api.evaluate', lambda *a: performance)
 
 
-def _stub_compute_result(monkeypatch, execute):
-    """Return a display fixture through the current saved-run boundary."""
-    def run(config, directory, *, control, progress_cb, **kwargs):
-        return None, execute(config, control=control, progress_cb=progress_cb), None
-    monkeypatch.setattr('tm1.applications.execution.recovery.compute_run', run)
-    monkeypatch.setattr('tm1.applications.result_adapter.to_compute_result',
-                        lambda display, performance: display)
+class ControlledJob:
+    """Deliver a chosen public job event to the real page and saved-result reader."""
+
+    def __init__(self, win, monkeypatch):
+        self.link = win.worker_link
+        self.results = {}
+        self.actions = []
+        self.submits = []
+        monkeypatch.setattr(self.link, 'submit_job', self.submit)
+        monkeypatch.setattr(self.link, 'job_action', lambda key, action: self.actions.append((key, action)))
+        monkeypatch.setattr('tm1.applications.gui.controllers.result_field_loader.build_saved_compute_result',
+                            self.read_result)
+        monkeypatch.setattr('tm1.applications.gui.controllers.result_field_loader.load_all_saved_display_fields',
+                            self.read_fields)
+        monkeypatch.setattr('tm1.applications.gui.controllers.result_cache.load_all_saved_display_fields',
+                            self.read_fields)
+
+    def submit(self, key, route, args, cpu_limit):
+        self.key = key
+        self.route = route
+        self.args = deepcopy(args)
+        self.cpu_limit = cpu_limit
+        self.directory = Path(args['output_dir'])
+        self.submits.append(key)
+        self.link.job_snapshot.emit(key, dict(job_id=key, state='submitted', latest={}))
+
+    def event(self, kind, **data):
+        self.link.job_event.emit(self.key, dict(job_id=self.key, type=kind, data=data))
+
+    def terminal(self, state, *, outputs=None, message=''):
+        self.event('state', state=state, outputs=outputs or {}, summary={},
+                   error=dict(code='internal.error', message=message, details={}) if message else None)
+
+    def complete(self, result):
+        path = self.directory / 'results.h5'
+        mode = result.diagnostics.get('mode', '2d')
+        self.results[path] = mode, result, self.key
+        self.terminal('completed', outputs=dict(result=str(path), metrics=str(path.with_name('metrics.json'))))
+
+    def read_result(self, path, *, metrics_file):
+        mode, display, identity = self.results[Path(path)]
+        assert Path(metrics_file) == Path(path).with_name('metrics.json')
+        return mode, display, identity, tuple(display.fields)
+
+    def read_fields(self, path, *, mode, expected_result_id):
+        actual_mode, display, identity = self.results[Path(path)]
+        assert (mode, expected_result_id) == (actual_mode, identity)
+        return display.fields
+
+
+def controlled_job(win, monkeypatch):
+    if not hasattr(win, '_test_jobs'):
+        monkeypatch.setattr(win, '_test_jobs', ControlledJob(win, monkeypatch), raising=False)
+    return win._test_jobs

@@ -1,15 +1,21 @@
 """Own the client channel. Run native queries in arrival order on one thread."""
+from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
+import signal
+import subprocess
+import sys
 from threading import Thread
+from time import monotonic
 import traceback
 
 from tm1._version import __version__
 from tm1.applications.protocol import VERSION
 from tm1.applications.protocol.catalog import Catalog
-from tm1.applications.protocol.envelope import request
-from tm1.applications.protocol.framing import ProtocolError, encode, error_reply, read_frames
+from tm1.applications.protocol.envelope import FROM_CHILD, private_notifications, request
+from tm1.applications.protocol.framing import ProtocolError, decode_json, encode, error_reply, read_frames
 
 
 def hello(catalog, args, client, protocols):
@@ -81,6 +87,14 @@ def _exception_reply(identifier, exc):
                          notes=getattr(exc, '__notes__', [])).reply(identifier)
 
 
+def _reply_frame(identifier, message):
+    try:
+        return encode(message)
+    except (TypeError, ValueError) as exc:
+        return encode(ProtocolError(-32603, 'internal.error', str(exc),
+                                    exception=type(exc).__name__, notes=[]).reply(identifier))
+
+
 def _queries(catalog, args, queries, events):
     from .query import warm_geometry
     while item := queries.get():
@@ -91,13 +105,7 @@ def _queries(catalog, args, queries, events):
             message = dict(jsonrpc='2.0', id=identifier, result=result)
         except Exception as exc:
             message = _exception_reply(identifier, exc)
-        try:
-            frame = encode(message)
-        except (TypeError, ValueError) as exc:
-            # A handler can return an invalid value or an oversized result or diagnostic.
-            frame = encode(ProtocolError(-32603, 'internal.error', str(exc),
-                                         exception=type(exc).__name__, notes=[]).reply(identifier))
-        events.put(('reply', frame))
+        events.put(('reply', _reply_frame(identifier, message)))
         if method == 'protocol.hello':
             try:
                 warm_geometry()
@@ -111,24 +119,269 @@ def _write(writer, data):
         remaining = remaining[writer.write(remaining):]
 
 
+class WindowsJob:
+    """Hold an unnamed Job Object. The job survives a worker crash."""
+    def __init__(self, process):
+        import ctypes
+        from ctypes import wintypes
+        self.api = ctypes.WinDLL('kernel32', use_last_error=True)
+        for name, argtypes, restype in (
+                ('CreateJobObjectW', (wintypes.LPVOID, wintypes.LPCWSTR), wintypes.HANDLE),
+                ('AssignProcessToJobObject', (wintypes.HANDLE, wintypes.HANDLE), wintypes.BOOL),
+                ('TerminateJobObject', (wintypes.HANDLE, wintypes.UINT), wintypes.BOOL),
+                ('CloseHandle', (wintypes.HANDLE,), wintypes.BOOL)):
+            fn = getattr(self.api, name)
+            fn.argtypes, fn.restype = argtypes, restype
+        self.handle = self.api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            self.api.CloseHandle(self.handle)
+            raise error
+
+    def terminate(self):
+        import ctypes
+        if not self.api.TerminateJobObject(self.handle, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self):
+        self.api.CloseHandle(self.handle)
+
+
+@dataclass
+class Child:
+    process: subprocess.Popen
+    group: WindowsJob | None
+    deadline: float | None
+
+    def close_input(self):
+        if not self.process.stdin.closed:
+            self.process.stdin.close()
+
+    def send(self, method, params):
+        if self.process.stdin.closed:
+            return
+        try:
+            _write(self.process.stdin, encode(dict(jsonrpc='2.0', method=method, params=params)))
+        except OSError:
+            self.close_input()
+
+
+def _read_child(job_id, child, catalog, incoming):
+    try:
+        for method, params in private_notifications(child.process.stdout, FROM_CHILD, catalog):
+            incoming.put(('child', (job_id, method, params)))
+    except (OSError, ProtocolError):
+        incoming.put(('child', (job_id, 'closed', {})))
+    finally:
+        incoming.put(('exit', (job_id, child.process.wait())))
+
+
+class Service:
+    """Own all child commands, lifecycle writes and client frames."""
+    def __init__(self, args, catalog, incoming, writer):
+        from tm1.run_control.module_ports import RunControl, resolve_control
+        from .job_store import JobStore
+        self.store = JobStore(args.job_store)
+        self.catalog = catalog
+        self.incoming = incoming
+        self.writer = writer
+        self.children = {}
+        self.closing = False
+        self.final_status = 0
+        self.next_recovery = 0.
+        control = resolve_control(RunControl(native_library=args.native_library,
+                                             native_table_directory=args.native_table_directory))
+        self.host = dict(native_library=control.native_library, native_table_directory=control.native_table_directory)
+
+    def client(self, frame):
+        if not self.closing:
+            try:
+                _write(self.writer, frame)
+            except OSError:
+                self.close()
+
+    def notify(self, event):
+        if event is not None and not self.closing:
+            self.client(encode(dict(jsonrpc='2.0', method='job.event', params=event)))
+
+    def close(self):
+        self.closing = True
+        for child in self.children.values():
+            child.close_input()
+
+    def spawn(self, job):
+        from .job_store import failed, utc_now
+        path = Path(__file__).resolve().parents[3] / 'main.py'
+        command = [sys.executable, str(path), 'worker', '--job-child', str(job.directory)]
+        options = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                   if os.name == 'nt' else dict(start_new_session=True))
+        try:
+            with (job.directory / 'child.log').open('ab') as log:
+                process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                           bufsize=0, close_fds=True, **options)
+        except OSError as error:
+            outcome = failed('failed', 'worker.child_start_failed', str(error))
+            job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
+            return
+        job.event('control', dict(action='spawned', child_pid=process.pid))
+        child = Child(process, None, monotonic() + 30.)
+        self.children[job.job_id] = child
+        if os.name == 'nt':
+            try:
+                child.group = WindowsJob(process)
+            except OSError as error:
+                outcome = failed('failed', 'worker.child_start_failed', str(error))
+                job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
+                process.kill()
+                child.close_input()
+                child.deadline = None
+        Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
+               name='job-reader-' + job.job_id, daemon=True).start()
+
+    def child_message(self, job_id, method, params):
+        from .job_store import TERMINAL, utc_now
+        job, child = self.store.get(job_id), self.children[job_id]
+        if method == 'closed':
+            child.close_input()
+        elif job.revoked or job.state in TERMINAL:
+            return
+        elif method == 'child.ready':
+            if job.state != 'submitted' or self.closing:
+                child.close_input()
+                return
+            child.deadline = None
+            self.notify(job.event('state', dict(state='running', started_utc=utc_now())))
+            child.send('child.start', dict(pause_requested=job.values['pause_requested'],
+                                           cancel_requested=job.values['cancel_requested'], host=self.host))
+        elif method == 'child.event':
+            if job.state != 'running' or params['type'] in ('state', 'control'):
+                child.close_input()
+                return
+            self.notify(job.event(params['type'], params['data']))
+        # child.terminal is a notice. Only an observed exit commits the outcome.
+
+    def child_exit(self, job_id, code):
+        from .job_store import publish
+        child = self.children.pop(job_id)
+        child.close_input()
+        if child.group:
+            try:
+                child.group.terminate()
+            finally:
+                child.group.close()
+        elif os.name != 'nt':
+            try:
+                os.killpg(child.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        job = self.store.get(job_id)
+        self.notify(job.settle(code))
+        if job.revoked:
+            publish(job.directory / 'reclaim.json', dict(state='confirmed', exit_code=code))
+
+    def tick(self):
+        now = monotonic()
+        for job_id, child in self.children.items():
+            if child.deadline is None or now < child.deadline:
+                continue
+            child.deadline = None
+            job = self.store.get(job_id)
+            self.notify(job.event('control', dict(action='start_revoked')))
+            self.notify(job.settle())
+            child.process.kill()
+            if child.group:
+                child.group.terminate()
+            child.close_input()
+        if self.store.recovering and now >= self.next_recovery:
+            for event in self.store.recover():
+                self.notify(event)
+            self.next_recovery = now + 1.
+
+    def action(self, job_id, action):
+        from .job_store import TERMINAL
+        job = self.store.get(job_id)
+        if action not in job.values['supported_actions']:
+            raise ProtocolError(-32000, 'job.action_unsupported', 'The route does not support this action', action=action)
+        if job.state == 'lost' or job.state in TERMINAL:
+            if action == 'pause':
+                raise ProtocolError(-32000, 'job.state_conflict', 'The job cannot pause in this state', state=job.state)
+        elif not job.values[action + '_requested']:
+            self.notify(job.event('control', dict(action=action + '_requested')))
+            self.children[job_id].send('child.' + action, {})
+        return job.snapshot()
+
+
+def submit(service, route, idempotency_key, cpu_limit, args=None, args_file=None):
+    if route not in service.catalog.routes:
+        raise ProtocolError(-32602, 'protocol.invalid_arguments', 'Unknown job route', path='params.route')
+    if args_file is not None:
+        expected = Path('inputs', idempotency_key + '.json')
+        if (Path(args_file) != expected or len(expected.parts) != 2
+                or Path(idempotency_key).name != idempotency_key or expected.is_absolute()):
+            raise ProtocolError(-32602, 'protocol.invalid_arguments', 'Invalid submit input path', path='params.args_file')
+    try:
+        if args_file is not None:
+            args = decode_json((service.store.root / expected).read_bytes())
+        service.catalog.validate(route, 'args', args)
+    except (OSError, ValueError, RecursionError) as error:
+        if args_file is None:
+            raise
+        raise ProtocolError(-32602, 'protocol.invalid_arguments', str(error), path='params.args_file') from error
+    job, created = service.store.accept(idempotency_key, route, args, cpu_limit)
+    if created:
+        service.spawn(job)
+    return job.snapshot()
+
+
+def pause(service, job_id):
+    return service.action(job_id, 'pause')
+
+
+def cancel(service, job_id):
+    return service.action(job_id, 'cancel')
+
+
 def serve(reader, writer, args):
     catalog = Catalog()
     events, queries = Queue(), Queue()
+    service = Service(args, catalog, events, writer)
     Thread(target=_read, args=(reader, catalog, events), name='client-reader', daemon=True).start()
     Thread(target=_queries, args=(catalog, args, queries, events), name='query', daemon=True).start()
     try:
-        while True:
-            kind, value = events.get()
+        while not service.closing or service.children or service.store.recovering:
+            service.tick()
+            if service.closing and not service.children and not service.store.recovering:
+                break
+            try:
+                kind, value = events.get(timeout=0.1 if service.children or service.store.recovering else None)
+            except Empty:
+                continue
             if kind == 'eof':
-                status, final_frame = value
-                if final_frame is not None:
-                    _write(writer, final_frame)
-                return status
-            if kind == 'reply':
-                _write(writer, value)
-            else:
-                queries.put(value)
-    except OSError:
-        return 0
+                service.final_status, frame = value
+                if frame is not None:
+                    service.client(frame)
+                service.close()
+            elif kind == 'exit':
+                service.child_exit(*value)
+            elif kind == 'child':
+                if value[1] == 'child.ready':
+                    service.tick()
+                service.child_message(*value)
+            elif kind == 'reply':
+                service.client(value)
+            elif not service.closing:
+                identifier, method, params = value
+                if not method.startswith('job.'):
+                    queries.put(value)
+                    continue
+                try:
+                    result = catalog.handler(method)(service, **params)
+                    message = dict(jsonrpc='2.0', id=identifier, result=result)
+                except Exception as error:
+                    message = _exception_reply(identifier, error)
+                service.client(_reply_frame(identifier, message))
+        return service.final_status
     finally:
         queries.put(None)

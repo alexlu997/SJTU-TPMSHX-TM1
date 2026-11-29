@@ -94,13 +94,13 @@ def test_saved_polygon_cannot_replace_the_current_compute_case(win, monkeypatch,
     def forbidden(*args, **kwargs):
         pytest.fail('polygon configuration reached grid preparation or numerical execution')
     monkeypatch.setattr(win.single_run, 'preflight_grid', forbidden)
-    monkeypatch.setattr(win.single_run.compute, 'start', forbidden)
+    monkeypatch.setattr(win.worker_link, 'submit_job', forbidden)
     with pytest.raises(ValueError) as error:
         win.case_files.apply_user_preset({'combos': {'combo_shape': shape},
                                 'line_edits': {'le_L': '0.333'}})
     assert str(error.value) == DOMAIN_SHAPE_NOTICE
     assert asdict(config_from_window(win)) == before
-    assert win.single_run.compute.is_idle()
+    assert win.single_run.is_idle()
 
 
 @pytest.mark.slow
@@ -123,8 +123,14 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     config = baseline_config() if dimension == 2 else small_air_config()
     apply_config(win, config)
     finished, started = [], []
-    win.single_run.compute.finished.connect(finished.append)
-    win.single_run.compute.started.connect(started.append)
+    def record_completed():
+        if win.single_run.is_idle() and win.cache.get_result() is not None:
+            finished.append(win.cache.get_result())
+    win.single_run.activity_changed.connect(record_completed)
+    def record_start():
+        if not win.single_run.is_idle():
+            started.append(True)
+    win.single_run.activity_changed.connect(record_start)
     try:
         win.single_run.submit()
         _wait_for(lambda: started or errors)
@@ -136,10 +142,10 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
         win._toggle_temp_unit()
         _wait_for(win.single_run.is_idle, timeout=180)
     finally:
-        win.single_run.compute.finished.disconnect(finished.append)
-        win.single_run.compute.started.disconnect(started.append)
-        if not win.single_run.compute.is_idle():
-            win.single_run.compute.cancel()
+        win.single_run.activity_changed.disconnect(record_completed)
+        win.single_run.activity_changed.disconnect(record_start)
+        if not win.single_run.is_idle():
+            win.single_run.cancel()
             _wait_for(win.single_run.is_idle, timeout=30)
     assert not errors
     assert len(finished) == 1
@@ -156,7 +162,7 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     assert (win.cache.get_result().T_out_A_K, win.cache.get_result().T_out_B_K) == (result.T_out_A_K, result.T_out_B_K)
     assert float(items[3].value) == pytest.approx(result.T_out_A_K - 273.15, abs=.051)
     assert result.fields['dir_A'] == config.bc_A.dir
-    assert result.fields['Ta'].shape[0] != 99
+    assert win.cache.read_field('Ta').shape[0] != 99
     np.testing.assert_allclose(
         [result.Q_W, result.dP_A_Pa, result.dP_B_Pa, result.T_out_A_K, result.T_out_B_K],
         (AIR_PUBLIC_METRICS

@@ -1,0 +1,124 @@
+"""Stop test processes at the actual store, pipe and liveness-lock boundaries."""
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import sys
+from time import monotonic, sleep
+
+from tm1.applications.worker import stdio
+
+
+def wait_file(path, timeout=60):
+    deadline = monotonic() + timeout
+    while not path.exists():
+        if monotonic() >= deadline:
+            raise TimeoutError(str(path))
+        sleep(.01)
+
+
+def child(mode, directory):
+    from tm1.applications.execution import recovery
+    from tm1.applications.worker import job_child
+    from tm1.file_io.text_file import write_json
+    original = job_child.hold_lock
+
+    @contextmanager
+    def hold(path):
+        if mode == 'before-lock':
+            (directory / 'stall').touch()
+            wait_file(directory / 'release-child')
+        with original(path):
+            if mode in ('after-lock', 'first-boundary'):
+                (directory / 'stall').touch()
+                wait_file(directory / 'release-child')
+            yield
+
+    def observe(args, context):
+        control = context.control
+        write_json(directory / 'route-ran.json', dict(library=control.native_library,
+                   tables=control.native_table_directory, cpu=control.cpu_threads,
+                   checkpoint_interval_s=args.get('checkpoint_interval_s')))
+        if mode == 'progress':
+            context.emit('progress', {'percent': 20})
+            (directory / 'progress-sent').touch()
+            wait_file(directory / 'continue-progress')
+            context.emit('iteration', {'label': 'after parent exit'})
+        deadline = monotonic() + 60
+        while not control.cancel_check() and not context.pause_check():
+            if monotonic() > deadline:
+                raise TimeoutError('The requested control did not arrive')
+            sleep(.01)
+        return dict(state='cancelled' if control.cancel_check() else 'paused',
+                    outputs={}, summary={}, error=None)
+
+    job_child.hold_lock = hold
+    if mode != 'first-boundary':
+        recovery.full = observe
+    try:
+        return stdio.main(['--job-child', str(directory)])
+    finally:
+        (directory / 'probe-exit').touch()
+
+
+def serve(mode, store, extra):
+    from tm1.applications.worker import control, job_store
+    original_spawn = control.subprocess.Popen
+    original_tick = control.Service.tick
+    original_event = job_store.Job.event
+    original_publish = job_store.publish
+    original_send = control.Child.send
+
+    def send(child, method, params):
+        if method == 'child.start':
+            directory = Path(child.process.args[-1])
+            job_store.publish(directory / 'start-frame.json', params)
+        return original_send(child, method, params)
+
+    def spawn(command, **options):
+        directory = Path(command[-1])
+        child_mode = 'after-lock' if mode.startswith('crash-revoke') else mode
+        process = original_spawn([sys.executable, '-m', __spec__.name, 'child', child_mode, str(directory)], **options)
+        wait = process.wait
+        def observed_wait():
+            code = wait()
+            if mode in ('before-lock', 'after-lock'):
+                (directory / 'wait-returned').touch()
+                wait_file(directory / 'confirm-exit')
+            return code
+        process.wait = observed_wait
+        return process
+
+    def tick(service):
+        if (store / 'revoke').exists():
+            for item in service.children.values():
+                if item.deadline is not None:
+                    item.deadline = 0.
+        return original_tick(service)
+
+    def event(job, kind, data):
+        result = original_event(job, kind, data)
+        cut = (mode == 'cut-submitted' and data.get('state') == 'submitted'
+               or mode == 'cut-spawned' and data.get('action') == 'spawned'
+               or mode == 'crash-revoke-control' and data.get('action') == 'start_revoked'
+               or mode == 'crash-revoke-terminal' and data.get('state') == 'failed')
+        if cut:
+            os._exit(71)
+        return result
+
+    def publish(path, data):
+        original_publish(path, data)
+        if mode == 'cut-record' and path.name == 'job.json':
+            os._exit(71)
+
+    control.subprocess.Popen = spawn
+    control.Child.send = send
+    control.Service.tick = tick
+    job_store.Job.event = event
+    job_store.publish = publish
+    return stdio.main(['--job-store', str(store), *extra])
+
+
+if __name__ == '__main__':
+    command, mode, path, *extra = sys.argv[1:]
+    code = child(mode, Path(path)) if command == 'child' else serve(mode, Path(path), extra)
+    raise SystemExit(code)

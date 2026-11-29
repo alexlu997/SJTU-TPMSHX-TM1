@@ -35,10 +35,17 @@ def private_pipes(log):
 def main(argv):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     parser = argparse.ArgumentParser(description='Start the TM1 worker.')
-    parser.add_argument('--job-store', type=Path, required=True)
+    entry = parser.add_mutually_exclusive_group(required=True)
+    entry.add_argument('--job-store', type=Path)
+    entry.add_argument('--job-child', type=Path)
     parser.add_argument('--native-library')
     parser.add_argument('--native-table-directory')
     args = parser.parse_args(argv)
+    if args.job_child is not None:
+        reader, writer = private_pipes(args.job_child / 'child.log')
+        from .job_child import run
+        with writer:
+            return run(reader, writer, args.job_child)
     args.job_store.mkdir(parents=True, exist_ok=True)
     reader, writer = private_pipes(args.job_store / 'worker.log')
     from .control import serve

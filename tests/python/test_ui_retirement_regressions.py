@@ -330,7 +330,11 @@ def blank_spans(win, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'exec', lambda dialog: dialogs.append(dialog.text()))
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: dialogs.append(args[-1]))
     monkeypatch.setattr(QMessageBox, 'information', lambda *args: None)
-    monkeypatch.setattr(win.single_run.compute, 'start', lambda *args, **kwargs: starts.append(kwargs['cfg']) or False)
+    from tm1.data_types.compute_config import ComputeConfig
+    def submit(key, route, args, cpu_limit):
+        starts.append(ComputeConfig.from_dict(args['config']))
+        win.worker_link.job_event.emit(key, dict(job_id=key, type='state', data={'state': 'cancelled'}))
+    monkeypatch.setattr(win.worker_link, 'submit_job', submit)
     return win, dialogs, starts
 
 

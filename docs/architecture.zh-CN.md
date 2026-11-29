@@ -42,7 +42,7 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 | --- | --- |
 | 源码目录 [python/](../python/) | 存放 Python 源码树；[pyproject.toml](../pyproject.toml) 中的 `[tool.setuptools.package-dir]` 将 `tm1` 映射到 `python`。 |
 | 导入名 `tm1` | 仓库内全部导入与 CLI 模块命令使用的公开包名。 |
-| 应用启动入口 [main.py](../main.py) | 唯一的应用启动入口，也是冻结包入口；在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design` 与 `optimize`。命令行模式以 UTF-8 写入标准输出和标准错误。 |
+| 应用启动入口 [main.py](../main.py) | 唯一的应用启动入口，也是冻结包入口；在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design`、`optimize` 和 `worker`。命令行模式以 UTF-8 写入标准输出和标准错误。 |
 | 检出加载器 [tm1.py](../tm1.py) | 从仓库根目录执行命令时，将 `python/__init__.py` 作为 `tm1` 加载；源码检出中的 `main.py`、`tm1` 工具的模块命令和 pytest 使用它。 |
 | 安装态 wheel 布局 `tm1/` | 打包 Python 模块及 `pyproject.toml` 声明的 JSON、CSV 与图标资源，不含原生库。[check_types.py](../engineering/scripts/check_types.py) 通过 [python_source.py](../engineering/packaging/python_source.py) 构建相同目录树供 `mypy` 检查。 |
 | 现行原生库目录 `native/lib/<host>/` | 被 Git 忽略的目录，由 [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) 为源码运行发布四个原生库。`provenance.py` 定义 `PUBLISHED_LIBRARY_DIR`，`module_ports.py`、`stage_libraries.py` 与 `_native_geometry.py` 读取该目录；冻结桌面包从 `native/` 加载。使用 `.venv-path` 解释器运行 `build_native_dependencies.py verify-published` 执行[已发布原生库检查](verification.md#published-native-images)；该命令将已发布导出符号与几何、准备、求解和结果库的 `.exports` 清单比对，并输出各库构建记录（`build.json` 与 `*-build.json`）。 |
@@ -94,9 +94,11 @@ Python 目录的职责见 [Python 分层所有者](#python-分层所有者)表�
 Python 在 [python/](../python/) 下负责公共 API、配置、不可变 DTO、文件 I/O、警告格式化与应用工作流。
 Python 校验与写入 sigmoid NPZ 文件。准备库与独立查询共用入口、sigmoid 表、标量几何及 CO₂／sCO₂ 物性缓存。
 数值代码保持不依赖 Qt。在 GUI 之外，只有离屏 GUI 冒烟工具 `python/development/runs/_smoke_boot.py` 和 `python/development/runs/smokes/` 导入 Qt。
-GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window.py`）和 `python/applications/gui/controllers/`。根目录 [main.py](../main.py) 是唯一的应用启动入口：先调用 `freeze_support()`，再在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design` 与 `optimize`。GUI 路由调用 `python/applications/gui/main.py`。
+GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window.py`）和 `python/applications/gui/controllers/`。根目录 [main.py](../main.py) 是唯一的应用启动入口：先调用 `freeze_support()`，再在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design`、`optimize` 和 `worker`。GUI 路由调用 `python/applications/gui/main.py`。
 主窗口组装 `SingleRun`、`OptimizationPage` 和 `QuickDesignPage`。每个任务所有者负责启动、取消和线程退出。`Workbench` 选择视图，`FieldResults` 发布结果，`ResultExport` 导出数据与图表，`CaseFiles` 读写算例、预设和工作区会话。优化输入和工况解码位于无 Qt 依赖的 `applications/optimization/optimization_job.py`。
-`preprocess/preflight.py` 根据已捕获的 `ComputeConfig` 返回网格与几何预检结果。`applications/design/sensitivity.py` 计算仅适用于空气的筛选估算中的一行。GUI 显示预检报告，每行结束后处理事件，并负责热图显示和单元格选择。
+`applications/protocol/` 管理帧编解码、消息封装和模式。`applications/worker/` 管理查询线程、作业存储和作业子进程。GUI 通过 `WorkerLink` 提交作业。子进程和 CLI 调用 `applications/execution/recovery.py` 的同一组计算处理函数。`applications/records.py` 读取已保存的应用记录。详见[工作进程协议](protocol.zh-CN.md)。
+
+`preprocess/preflight.py` 根据已捕获的 `ComputeConfig` 返回网格与几何预检结果。`applications/design/sensitivity.py` 计算仅适用于空气的筛选估算中的一行。工作进程计算各行。GUI 显示预检报告与热图，并处理单元格选择。
 
 | 分层 | 所有者路径 | 职责 |
 | --- | --- | --- |

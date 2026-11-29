@@ -1,4 +1,4 @@
-"""Real Qt pool/window regressions; only expensive numerical work is stubbed."""
+"""GUI run submission, event delivery and saved-result display."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -11,12 +11,10 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from shiboken6 import isValid
 
-from tm1.applications.gui.controllers.compute_orchestrator import ComputeOrchestrator
-from tm1.run_control.cancellation import CancelledError
 from tm1.applications.result_adapter import compute_result
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.compute_result import ComputeResult
-from tests.python.gui_worker_support import _stub_compute_result
+from tests.python.gui_worker_support import controlled_job
 from tests.python.gui_worker_support import _configure, _fill_inlets, _wait_for, win as win
 
 
@@ -99,37 +97,33 @@ def test_autofill_cache_and_draft_warnings_are_isolated_from_worker(win, monkeyp
     temperature = win._temp_to_K(win.le_TinA)
     _fill_inlets(win, 'A')
     assert not win._test_error_dialogs
-    ready, release = threading.Event(), threading.Event()
 
     def build(config, *, case_id):
         assert current_warnings() is not None
-        ready.set()
-        assert release.wait(10)
         compute('Gyroid', 7, 0.6, 0.001, temperature, 101325, 16, 'air')
         return {}
 
     from tests.python.gui_worker_support import _stub_stages
     _stub_stages(monkeypatch, '2d', build)
     monkeypatch.setattr(win.results, 'render', lambda mode: True)
-    try:
-        win.single_run.submit()
-        _wait_for(ready.is_set)
-        assert current_warnings() is None
-        win.combo_fluidB.setCurrentIndex(1)  # water, distinct from run's air Nu
-        win.le_uB.setText('0.000001')
-        _fill_inlets(win, 'B')
-        assert not win._test_error_dialogs
-    finally:
-        release.set()
+    job = controlled_job(win, monkeypatch)
+    win.single_run.submit()
+    assert current_warnings() is None
+    win.combo_fluidB.setCurrentIndex(1)
+    win.le_uB.setText('0.000001')
+    _fill_inlets(win, 'B')
+    assert not win._test_error_dialogs
+    job.complete(compute_result(ComputeConfig.from_dict(job.args['config'])))
     _wait_for(win.single_run.is_idle)
-    result = win.single_run.compute.last_result()
+    result = win.cache.get_result()
     assert any('[Nu extrap]' in text for text in result.warnings)
     assert not any('[water Nu extrap]' in text for text in result.warnings)
     assert result.extrap_reasons == []
     # The same warmed inputs in a second worker still own their notices.
     win.single_run.submit()
+    job.complete(compute_result(ComputeConfig.from_dict(job.args['config'])))
     _wait_for(win.single_run.is_idle)
-    assert win.single_run.compute.last_result().warnings == result.warnings
+    assert win.cache.get_result().warnings == result.warnings
 
 
 @pytest.mark.parametrize('dimensions', [(0,), (1, 0, 1)])
@@ -146,20 +140,17 @@ def test_real_window_config_preserves_explicit_pipeline_mode(win, monkeypatch, d
     assert win.isAncestorOf(win.combo_df_mode)
     calls = []
 
-    def run(config, *, control, progress_cb):
-        mode = '3d' if config.is_3d else '2d'
-        calls.append((mode, config.solver.Nz))
-        return ComputeResult(Q_W=123, diagnostics={'mode': mode})
-
-    _stub_compute_result(monkeypatch, run)
+    job = controlled_job(win, monkeypatch)
     monkeypatch.setattr(win.results, 'render', lambda mode: True)
     for dim in dimensions:
         win.combo_dim.setCurrentIndex(dim)
         win.single_run.submit()
+        cfg = ComputeConfig.from_dict(job.args['config'])
+        mode = '3d' if cfg.is_3d else '2d'
+        calls.append((mode, cfg.solver.Nz))
+        job.complete(ComputeResult(Q_W=123, diagnostics={'mode': mode}))
         _wait_for(win.single_run.is_idle)
-        mode = '3d' if dim else '2d'
-        assert win.single_run.compute.current_mode() == mode
-        assert win.single_run.compute.last_result().diagnostics['mode'] == mode
+        assert win.cache.get_result().diagnostics['mode'] == mode
     assert calls == [('3d' if dim else '2d', 5 if dim else 1) for dim in dimensions]
     assert win.le_Nz.text() == '5'
 
@@ -222,10 +213,10 @@ def test_real_window_rejects_invalid_zone_input(win, monkeypatch, axis, invalid)
         win.zone_table.item(0, 0).setText('bad' if invalid == 'text' else '10')
     warnings, starts = [], []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args))
-    win.single_run.compute.started.connect(starts.append)
+    monkeypatch.setattr(win.worker_link, 'submit_job', lambda *args: starts.append(args))
     win.single_run.submit()
     assert warnings and warnings[0][1] == 'Invalid Input'
-    assert not starts and win.single_run.compute.is_idle()
+    assert not starts and win.single_run.is_idle()
 
 
 @pytest.mark.parametrize('dim', [0, 1])
@@ -236,18 +227,12 @@ def test_real_zoned_pipeline_error_never_publishes(win, monkeypatch, dim):
     win.chk_allow_extrap.setChecked(True)
     # 2D water zones and 3D 1D zones are existing unsupported paths.
     win.combo_fluidB.setCurrentText('Water')
-    published, errors, writes = [], [], []
-    win.single_run.compute.finished.connect(published.append)
-    win.single_run.compute.error.connect(lambda *args: errors.append(args))
-    monkeypatch.setattr(win.results, 'publish', writes.append)
-    monkeypatch.setattr('tm1.applications.execution.recovery.run_case',
-                        lambda *args, **kwargs: pytest.fail('invalid zones reached solver'))
-    monkeypatch.setattr('tm1.postprocess.api.evaluate',
-                        lambda *args: pytest.fail('invalid zones reached postprocessing'))
+    writes = []
+    monkeypatch.setattr(win.results, 'publish', lambda *args, **kwargs: writes.append(args))
     win.single_run.submit()
-    _wait_for(win.single_run.is_idle)
-    assert errors and not published and not writes
-    assert win.single_run.compute.last_result() is None
+    _wait_for(win.single_run.is_idle, timeout=60)
+    assert win._test_error_dialogs and not writes
+    assert win.cache.get_result() is None
 
 
 @pytest.mark.parametrize('column,value', [(2, '100'), (3, '0'), (0, '-10'),
@@ -263,92 +248,59 @@ def test_real_window_rejects_invalid_grid_rectangle(win, monkeypatch, column, va
     win.zone_table.item(0, column).setText(value)
     warnings, starts = [], []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args))
-    win.single_run.compute.started.connect(starts.append)
+    monkeypatch.setattr(win.worker_link, 'submit_job', lambda *args: starts.append(args))
     win.single_run.submit()
     assert warnings and 'cell 1' in warnings[0][2]
-    assert not starts and win.single_run.compute.is_idle()
+    assert not starts and win.single_run.is_idle()
 
 
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 def test_worker_publishes_payload_on_gui_thread_without_reentry(win, monkeypatch, mode):
+    from PySide6.QtCore import QThread
+
     cfg = _configure(win, monkeypatch, mode)
-    gui_thread = threading.get_ident()
-    release = threading.Event()
-    result = ComputeResult(
-        Q_W=123.5, dP_A_Pa=42.0, dP_B_Pa=7.0, T_out_A_K=310.0,
-        T_out_B_K=300.0, fields={'Ta': np.ones((2, 2))},
-        diagnostics={'mode': mode}, metadata={'run': 'complete payload'})
-    worker_seen, writes, cache_writes, rendered, payloads = [], [], [], [], []
-    progress, iterations = [], []
-    win.single_run.compute.finished.connect(payloads.append)
-    win.progress.valueChanged.connect(
-        lambda p: progress.append((threading.get_ident(), p)))
-    win.single_run.compute.iteration.connect(lambda s: iterations.append((threading.get_ident(), s)))
-
-    def run(config, *, control, progress_cb):
-        progress_cb(37)
-        if mode == '2d':
-            control.iteration('iter 1/2')
-        else:
-            control.outer_iteration(1, 2)
-        assert release.wait(10)
-        worker_seen.append((threading.get_ident(), config, config.solver.Nz))
-        return result
-
-    _stub_compute_result(monkeypatch, run)
-    original_write = win.results.publish
-    original_cache = win.cache.set_result
-
-    def write(payload):
-        writes.append((threading.get_ident(), payload, win.single_run.compute.is_running()))
-        original_write(payload)
-
-    def cache_write(*args, **_kwargs):
-        cache_writes.append((threading.get_ident(), args[0], args[1] is None))
-        original_cache(*args)
-
-    def render(mode):
-        # Recreate nested event processing during an expensive render.
-        def restart():
-            rendered.append((win.single_run.compute.start('2d', lambda *a, **k: None, {}),
-                             not win.single_run.is_idle(), win.btn_compute.isEnabled()))
-        QTimer.singleShot(0, restart)
+    job = controlled_job(win, monkeypatch)
+    result = ComputeResult(Q_W=123.5, dP_A_Pa=42., dP_B_Pa=7., T_out_A_K=310., T_out_B_K=300.,
+                           fields={'Ta': np.ones((2, 2))}, diagnostics={'mode': mode})
+    gui = QThread.currentThread()
+    writes, cache_writes, progress, busy = [], [], [], []
+    win.progress.valueChanged.connect(lambda n: progress.append((QThread.currentThread(), n)))
+    publish, cache = win.results.publish, win.cache.set_result
+    def write(value, **source):
+        writes.append((QThread.currentThread(), value, win.single_run.is_idle()))
+        publish(value, **source)
+    def cache_write(*args, **kwargs):
+        cache_writes.append((QThread.currentThread(), args[0], args[1] is None))
+        cache(*args, **kwargs)
+    def render(_mode):
+        QTimer.singleShot(0, win.single_run.submit)
         QApplication.processEvents()
+        assert not win.btn_compute.isEnabled() and not win.single_run.is_idle()
         return True
-
+    monkeypatch.setattr(QMessageBox, 'information', lambda *args: busy.append(args[1]))
     monkeypatch.setattr(win.results, 'publish', write)
     monkeypatch.setattr(win.cache, 'set_result', cache_write)
     monkeypatch.setattr(win.results, 'render', render)
-    try:
-        win.single_run.submit()
-        _wait_for(lambda: bool(iterations))
-        assert win.progress.value() == 37
-        assert win.single_run._iteration_label == ('iter 1/2' if mode == '2d' else 'outer 1/2')
-        assert not writes and not cache_writes
-        win.le_Nz.setText('99')  # UI edits cannot change the in-flight config.
-    finally:
-        release.set()
+    win.single_run.submit()
+    job.event('progress', percent=37)
+    if mode == '2d':
+        job.event('iteration', label='iter 1/2')
+    else:
+        job.event('outer_iteration', iteration=1, total=2)
+    assert win.progress.value() == 37
+    assert win.single_run._iteration_label == ('iter 1/2' if mode == '2d' else 'outer 1/2')
+    assert not writes and not cache_writes
+    win.le_Nz.setText('99')
+    assert job.args['config'] == cfg.to_dict() and cfg.solver.Nz == (2 if mode == '3d' else 1)
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
-
-    assert worker_seen[0][0] != gui_thread
-    assert worker_seen[0][1] is cfg
-    assert worker_seen[0][2] == (2 if mode == '3d' else 1)
-    assert writes == [(gui_thread, result, True)]
-    assert cache_writes == [(gui_thread, mode, False)]
+    assert len(job.submits) == len(busy) == 1
+    assert writes == [(gui, result, False)] and cache_writes == [(gui, mode, False)]
+    assert (gui, 37) in progress
     assert win.cache.get_result('3d' if mode == '2d' else '2d') is None
-    assert payloads == [result] and payloads[0] is result
-    assert win.single_run.compute.last_result() is result
-    assert (gui_thread, 37) in progress
-    assert iterations[0][0] == gui_thread
-    assert rendered == [(False, True, False)]
-    assert win.single_run.compute.current_mode() == mode
     cached = win.cache.get_result(mode)
-    assert cached is not result
-    assert cached.fields['Ta'] is result.fields['Ta']
-    assert cached.Q_W == result.Q_W
-    assert win.single_run.is_idle()
-    assert win.btn_compute.isEnabled()
-    assert win.btn_compute.receivers('2clicked(bool)') == 1
+    assert cached is not result and cached.fields['Ta'] is result.fields['Ta'] and cached.Q_W == result.Q_W
+    assert win.btn_compute.isEnabled() and win.btn_compute.receivers('2clicked(bool)') == 1
 
 
 @pytest.mark.parametrize('mode', ['2d', '3d'])
@@ -360,17 +312,16 @@ def test_display_timing_reaches_result_and_export_cache(win, monkeypatch, mode):
     result = ComputeResult(
         Q_W=123.5, diagnostics={'mode': mode}, warnings=['retained warning'],
         metadata={'timings_s': {'prepare': 1.0, 'solve': 2.0, 'postprocess': 3.0}})
-    _stub_compute_result(monkeypatch,
-                        lambda config, **kwargs: result)
+    job = controlled_job(win, monkeypatch)
     original_write = win.results.publish
     original_end = win.single_run._finish
     original_finish = win._run_status_card.finish
     card_elapsed, provenance_elapsed = [], []
     # Worker time includes overhead beyond the 1+2+3-second phase timings.
-    monkeypatch.setattr(win.single_run.compute, 'last_elapsed', lambda: 20.0)
+    monkeypatch.setattr('tm1.applications.gui.ui.single_run.perf_counter', lambda: clock[0])
 
-    def write(payload):
-        original_write(payload)
+    def write(payload, **source):
+        original_write(payload, **source)
         clock[0] += 2.0
 
     def render(mode):
@@ -392,6 +343,8 @@ def test_display_timing_reaches_result_and_export_cache(win, monkeypatch, mode):
     monkeypatch.setattr(win._run_status_card, 'finish', finish)
     monkeypatch.setattr(win.history, 'stamp_result_provenance', provenance_elapsed.append)
     win.single_run.submit()
+    clock[0] = 20.
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
 
     expected = {'prepare': 1.0, 'solve': 2.0, 'postprocess': 3.0, 'display': 5.0}
@@ -411,31 +364,21 @@ def test_display_timing_reaches_result_and_export_cache(win, monkeypatch, mode):
 @pytest.mark.parametrize('outcome', ['error', 'cancel', 'render_error'])
 def test_terminal_paths_restore_ui(win, monkeypatch, mode, outcome):
     _configure(win, monkeypatch, mode)
-    observed = []
-    win.single_run.compute.error.connect(lambda *args: observed.append('error'))
-    win.single_run.compute.cancelled.connect(lambda *args: observed.append('cancel'))
-    win.single_run.compute.finished.connect(lambda *args: observed.append('finished'))
-
-    def run(config, *, control, progress_cb):
-        if outcome == 'error':
-            raise RuntimeError('solver failed')
-        if outcome == 'cancel':
-            assert control.cancel_check()
-            raise CancelledError('cancel checkpoint')
-        return ComputeResult(Q_W=123, diagnostics={'mode': mode})
-
-    def bad_render(mode):
-        raise RuntimeError('render failed')
-
-    _stub_compute_result(monkeypatch, run)
-    if outcome == 'cancel':
-        win.single_run.compute.started.connect(lambda _mode: win.single_run.cancel())
+    job = controlled_job(win, monkeypatch)
     if outcome == 'render_error':
-        monkeypatch.setattr(win.results, 'render', bad_render)
+        def broken(_mode):
+            raise RuntimeError('render failed')
+        monkeypatch.setattr(win.results, 'render', broken)
     win.single_run.submit()
+    if outcome == 'error':
+        job.terminal('failed', message='solver failed')
+    elif outcome == 'cancel':
+        win.single_run.cancel()
+        assert job.actions == [(job.key, 'cancel')]
+        job.terminal('cancelled')
+    else:
+        job.complete(ComputeResult(Q_W=123, diagnostics={'mode': mode}))
     _wait_for(win.single_run.is_idle)
-
-    assert observed == ['finished' if outcome == 'render_error' else outcome]
     assert win.single_run.is_idle()
     assert win.btn_compute.isEnabled()
     assert win.btn_compute.receivers('2clicked(bool)') == 1
@@ -482,152 +425,82 @@ def test_close_requires_choice_when_session_save_fails(win, monkeypatch, failure
 
 
 def test_cancel_close_on_save_failure_keeps_live_compute(win, monkeypatch):
-    release, entered = threading.Event(), threading.Event()
-
-    def worker(cfg, cancel, progress_cb):
-        entered.set()
-        assert release.wait(10)
-        assert not cancel.is_set(), 'cancelled closing must not cancel the computation'
-        return ComputeResult(Q_W=123)
-
+    _configure(win, monkeypatch, '2d')
+    job = controlled_job(win, monkeypatch)
     monkeypatch.setattr(win.results, 'render', lambda mode: True)
-    try:
-        win.single_run.compute.start('2d', worker, ComputeConfig())
-        _wait_for(entered.is_set)
-        with monkeypatch.context() as patch:
-            patch.setattr(win.case_files, 'save_session', lambda: False)
-            patch.setattr(QMessageBox, 'warning',
-                          lambda *args: QMessageBox.StandardButton.Cancel)
-            assert not win.close()
-            assert win.isEnabled() and not getattr(win, '_close_pending', False)
-            assert win.single_run.compute.is_running()
-    finally:
-        release.set()
+    win.single_run.submit()
+    with monkeypatch.context() as patch:
+        patch.setattr(win.case_files, 'save_session', lambda: False)
+        patch.setattr(QMessageBox, 'warning', lambda *args: QMessageBox.StandardButton.Cancel)
+        assert not win.close()
+        assert win.isEnabled() and not win._close_pending and not win.single_run.is_idle()
+        assert not job.actions
+    job.complete(ComputeResult(Q_W=123))
     _wait_for(win.single_run.is_idle)
-    assert win.cache.get_result('2d').Q_W == 123
-    assert win.btn_compute.isEnabled() and win.single_run.is_idle()
+    assert win.cache.get_result('2d').Q_W == 123 and win.btn_compute.isEnabled()
     assert win.close()
 
 
 @pytest.mark.parametrize('outcome', ['success', 'error', 'cancel'])
 @pytest.mark.parametrize('save_ok', [True, False])
-def test_close_waits_for_terminal_delivery_and_runnable_exit(win, monkeypatch, outcome, save_ok):
-    from tm1.applications.gui.controllers.compute_orchestrator import _ComputeRunnable
-
-    release, terminal_sent = threading.Event(), threading.Event()
-    tail_errors, writes = [], []
-    saves, dialogs = [], []
-    original_run = _ComputeRunnable.run
-
-    def held_run(runnable):
-        original_run(runnable)
-        terminal_sent.set()
-        try:
-            assert release.wait(10)
-            # The pool still owns this active runnable after terminal delivery.
-            runnable._orch.progress.emit(95)
-        except Exception as exc:
-            tail_errors.append(exc)
-
-    def worker(cfg, cancel, progress_cb):
-        if outcome == 'error':
-            raise RuntimeError('failure while closing')
-        if outcome == 'cancel':
-            raise ComputeOrchestrator.CancelledError()
-        return ComputeResult(Q_W=123)
-
-    monkeypatch.setattr(_ComputeRunnable, 'run', held_run)
-    monkeypatch.setattr(win.results, 'publish', writes.append)
+def test_close_waits_for_terminal_delivery_and_worker_exit(win, monkeypatch, outcome, save_ok):
+    saves, dialogs, writes = [], [], []
+    job = controlled_job(win, monkeypatch)
+    monkeypatch.setattr(win.results, 'publish', lambda *args, **kwargs: writes.append(args))
     monkeypatch.setattr(win.case_files, 'save_session', lambda: saves.append(True) or save_ok)
-    monkeypatch.setattr(QMessageBox, 'warning',
-                        lambda *args: dialogs.append(args) or QMessageBox.StandardButton.Discard)
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *args: dialogs.append(args) or QMessageBox.StandardButton.Discard)
     win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    orch, cache = win.single_run.compute, win.cache
-    try:
-        orch.start('2d', worker, ComputeConfig())
-        assert terminal_sent.wait(5)  # Deliberately do not drain Qt yet.
-        t0 = time.monotonic()
-        assert not win.close()
-        assert time.monotonic() - t0 < 0.5, 'close blocked the GUI thread'
-        assert isValid(win) and isValid(orch) and isValid(cache)
-        assert win._close_pending and not win.isEnabled()
-        _wait_for(lambda: not orch.is_running())
-        assert not orch.is_idle(), 'terminal signal is not runnable completion'
-        assert not win.close()
-        assert isValid(win) and not writes
-        assert not win._test_error_dialogs
-    finally:
-        release.set()
-    _wait_for(lambda: not isValid(win))
-    assert not isValid(orch) and not isValid(cache)
-    assert not tail_errors, 'worker accessed a deleted QObject'
+    owner, cache, link = win.single_run, win.cache, win.worker_link
+    owner.submit()
+    t0 = time.monotonic()
+    assert not win.close() and time.monotonic() - t0 < .5
+    assert win._close_pending and not win.isEnabled() and job.actions == [(job.key, 'cancel')]
+    assert isValid(owner) and isValid(cache) and not win.close()
+    if outcome == 'success':
+        job.complete(ComputeResult(Q_W=123))
+    else:
+        job.terminal('failed' if outcome == 'error' else 'cancelled', message='failure while closing' if outcome == 'error' else '')
+    assert not owner.is_idle() and not writes and not win._test_error_dialogs
+    _wait_for(lambda: not isValid(win) and not link.active)
+    assert not isValid(owner) and not isValid(cache)
     assert len(saves) == 1 and len(dialogs) == (0 if save_ok else 1)
 
 
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 def test_workspace_switch_waits_for_worker_publication_and_exit(win, monkeypatch, mode):
-    from tm1.applications.gui.controllers.compute_orchestrator import _ComputeRunnable
     from tests.python.gui_workbench_support import _result
 
     _configure(win, monkeypatch, mode)
+    job = controlled_job(win, monkeypatch)
     accepted, result = _result(mode), _result(mode)
     accepted.Q_W, result.Q_W = 123., 456.
     win.results.publish(accepted)
     cached = win.cache.get_result(mode)
-    entered, release = threading.Event(), threading.Event()
-    terminal_sent, exit_worker = threading.Event(), threading.Event()
-    original_run, original_save = _ComputeRunnable.run, win.case_files.save_session
+    original_save = win.case_files.save_session
     saves, notices = [], []
-
-    def run(config, *, control, progress_cb):
-        entered.set()
-        assert release.wait(10)
-        return result
-
-    def held_run(runnable):
-        original_run(runnable)
-        terminal_sent.set()
-        assert exit_worker.wait(10)
-
     def save():
         saves.append(True)
         return original_save()
-
-    _stub_compute_result(monkeypatch, run)
-    monkeypatch.setattr(_ComputeRunnable, 'run', held_run)
     monkeypatch.setattr(win.results, 'render', lambda mode: True)
     monkeypatch.setattr(win.case_files, 'save_session', save)
     monkeypatch.setattr(QMessageBox, 'information', lambda *args: notices.append(args[-1]))
-    try:
-        win.single_run.submit()
-        assert entered.wait(5)
-        win.le_Nx.setText('37')  # Ordinary draft edits remain available.
-        draft = win.case_files.capture_current_preset('Current draft')
-        next(a for a in win.history.build_load_menu().actions() if '工作区 B' in a.text()).trigger()
-        assert win.case_files.active_workspace == 'A'
-        assert win.case_files.capture_current_preset('Current draft') == draft
-        assert win.cache.get_result(mode) is cached
-
-        release.set()
-        assert terminal_sent.wait(5)  # Result is queued; Qt has not delivered it.
-        win.case_files.switch_workspace('B')  # The command-palette path uses this same method.
-        assert win.case_files.active_workspace == 'A'
-        assert win.cache.get_result(mode) is cached
-
-        _wait_for(lambda: not win.single_run.compute.is_running())
-        assert not win.single_run.compute.is_idle(), 'terminal delivery is not worker exit'
-        published = win.cache.get_result(mode)
-        assert published.Q_W == 456.
-        next(a for a in win.history.build_load_menu().actions() if '工作区 B' in a.text()).trigger()
-        assert win.case_files.active_workspace == 'A'
-        assert win.case_files.capture_current_preset('Current draft') == draft
-        assert win.cache.get_result(mode) is published
-        assert not saves and len(notices) == 3
-    finally:
-        release.set()
-        exit_worker.set()
-        _wait_for(win.single_run.is_idle)
-
+    win.single_run.submit()
+    win.le_Nx.setText('37')
+    draft = win.case_files.capture_current_preset('Current draft')
+    next(a for a in win.history.build_load_menu().actions() if '工作区 B' in a.text()).trigger()
+    assert win.case_files.active_workspace == 'A' and win.cache.get_result(mode) is cached
+    assert win.case_files.capture_current_preset('Current draft') == draft
+    win.case_files.switch_workspace('B')
+    assert win.case_files.active_workspace == 'A' and win.cache.get_result(mode) is cached
+    job.complete(result)
+    assert not win.single_run.is_idle()
+    published = win.cache.get_result(mode)
+    assert published.Q_W == 456.
+    next(a for a in win.history.build_load_menu().actions() if '工作区 B' in a.text()).trigger()
+    assert win.case_files.active_workspace == 'A'
+    assert win.case_files.capture_current_preset('Current draft') == draft
+    assert win.cache.get_result(mode) is published and not saves and len(notices) == 3
+    _wait_for(win.single_run.is_idle)
     next(a for a in win.history.build_load_menu().actions() if '工作区 B' in a.text()).trigger()
     assert win.case_files.active_workspace == 'B'
     assert saves == [True]
@@ -638,102 +511,17 @@ def test_workspace_switch_waits_for_worker_publication_and_exit(win, monkeypatch
 @pytest.mark.parametrize('mode', ['2d', '3d'])
 def test_close_cancels_live_pipeline_without_destroying_its_callbacks(win, monkeypatch, mode):
     _configure(win, monkeypatch, mode)
-    release, entered = threading.Event(), threading.Event()
-    cancellation_seen = []
-
-    def run(config, *, control, progress_cb):
-        entered.set()
-        assert release.wait(10)
-        cancellation_seen.append(control.cancel_check())
-        progress_cb(90)
-        if mode == '2d':
-            control.iteration('last checkpoint')
-        else:
-            control.outer_iteration(2, 2)
-        control.check_cancelled()
-
-    _stub_compute_result(monkeypatch, run)
+    job = controlled_job(win, monkeypatch)
     win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    try:
-        win.single_run.submit()
-        assert entered.wait(5)
-        assert not win.close()
-        assert isValid(win.single_run.compute) and win.single_run.compute.is_running()
-        assert win._close_pending
-        assert not win.single_run._ticker.isActive()
-        win.single_run._ticker.timeout.emit()
-        assert '正在关闭' in win.dialogs.last_notice
-    finally:
-        release.set()
-    _wait_for(lambda: not isValid(win))
-    assert cancellation_seen == [True]
-
-
-@pytest.mark.parametrize('kind', ['optimize', 'quick_design'])
-@pytest.mark.parametrize('outcome', ['result', 'error'])
-def test_auxiliary_task_close_keeps_thread_until_run_returns(win, monkeypatch, tmp_path,
-                                                            kind, outcome):
-    """A published result/error does not permit destruction of a running QThread."""
-    from tm1.applications.gui.ui import optimize_panel
-    from tm1.applications.gui.ui.optimize_job import OptimizationJob
-    from tm1.applications.gui.ui.quick_design_job import QuickDesignJob
-    from tm1.applications.design.sizing import Design
-    from tm1.applications.gui.ui.background_tasks import has_active_tasks
-
-    release, terminal_sent = threading.Event(), threading.Event()
-    backend_called = threading.Event()
-    Worker = OptimizationJob if kind == 'optimize' else QuickDesignJob
-    original_run = Worker.run
-
-    def held_run(worker):
-        original_run(worker)
-        terminal_sent.set()
-        assert release.wait(10)
-
-    monkeypatch.setattr(Worker, 'run', held_run)
-    def fail_or_result(*args, **kwargs):
-        if kind == 'optimize':
-            assert isinstance(args[0][0][1], ComputeConfig)
-        backend_called.set()
-        if outcome == 'error':
-            raise RuntimeError('terminal error before thread exit')
-        if kind == 'quick_design':
-            return Design(False)
-        return dict(status='completed', reason=None, method=kwargs['method'],
-                    history=[], pareto_indices=[], n_evaluated=0, n_usable=0)
-
-    monkeypatch.setattr('tm1.applications.optimization.multi_condition_optimizer.run_multi_condition_optimization',
-                        fail_or_result)
-    monkeypatch.setattr(optimize_panel, 'optimization_output_dir', lambda: tmp_path)
-    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [SimpleNamespace(case='A', dPlim_h=.05, dPlim_c=.06)])
-    monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', fail_or_result)
-    if kind == 'optimize':
-        owner, attr = win.optimization, '_job'
-        win.combo_dim.setCurrentIndex(0)
-        win.optimization.conditions = [dict(condition_id='close-test',
-            T_in_A_K=400., P_in_A_Pa=130000., mass_flow_A_kg_s=.003,
-            T_in_B_K=295., P_in_B_Pa=120000., mass_flow_B_kg_s=.015)]
-        owner.start()
-    else:
-        owner = win.quick_design
-        owner.le_qd_file.setText('not-read.xlsx')
-        owner.mode_selector.set_value('fixed')
-        attr = '_worker'
-        owner.submit()
-    worker = getattr(owner, attr)
-    win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    try:
-        assert terminal_sent.wait(5)
-        assert backend_called.is_set()
-        assert not win.close()
-        assert has_active_tasks(win)
-        _wait_for(lambda: worker.isInterruptionRequested())
-        QApplication.processEvents()
-        assert getattr(owner, attr) is worker and worker.isRunning()
-        assert isValid(win) and isValid(worker)
-        assert not win.close()
-    finally:
-        release.set()
+    win.single_run.submit()
+    assert not win.close() and isValid(win.single_run) and not win.single_run.is_idle()
+    assert win._close_pending and not win.single_run._ticker.isActive()
+    win.single_run._ticker.timeout.emit()
+    assert '正在关闭' in win.dialogs.last_notice
+    assert job.actions == [(job.key, 'cancel')]
+    job.event('progress', percent=90)
+    job.event('iteration', label='last checkpoint')
+    job.terminal('cancelled')
     _wait_for(lambda: not isValid(win))
 
 

@@ -4,7 +4,6 @@ The exported controllers use Qt and load lazily. Headless result mapping
 belongs to applications.result_adapter.
 """
 _LAZY = {
-    'ComputeOrchestrator': '.compute_orchestrator',
     'ResultCache': '.result_cache',
     'SessionManager': '.session_manager',
     'SignalRouter': '.signal_router',
@@ -22,5 +21,5 @@ def __dir__():
     return sorted(list(globals()) + list(_LAZY))
 
 __all__ = [
-    'ComputeOrchestrator', 'ResultCache', 'SessionManager', 'SignalRouter',
+    'ResultCache', 'SessionManager', 'SignalRouter',
 ]

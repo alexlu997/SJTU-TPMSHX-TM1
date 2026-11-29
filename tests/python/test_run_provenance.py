@@ -7,10 +7,9 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidgetItem
 
-from tm1.run_control.cancellation import CancelledError
 from tm1.data_types.compute_result import ComputeResult
 from tm1.applications.gui.ui.field_results import FieldResults
-from tests.python.gui_worker_support import _stub_compute_result
+from tests.python.gui_worker_support import controlled_job
 from tests.python.gui_worker_support import win as win, _fill_inlets, _wait_for
 
 
@@ -145,9 +144,10 @@ def test_accepted_state_reaches_recent_menu_and_persisted_timeline(
                     qualification=deepcopy(qualification))
     result.metadata.update(source_result_id=expected['source_result_id'],
                            metric_status=statuses, metric_reasons=reasons, qualification=qualification)
-    _stub_compute_result(monkeypatch, lambda config, **kwargs: result)
+    job = controlled_job(win, monkeypatch)
     monkeypatch.setattr(win.results, 'render', lambda mode: True)
     win.single_run.submit()
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
 
     info_rejected = win.history.build_run_info_data(folder_path=None)
@@ -218,7 +218,7 @@ def test_legacy_history_keeps_unknown_state_without_rewriting_or_blocking_restor
     actions[0].trigger()
     assert win.le_Nx.text() == '37'
     assert not win.cache.has_any_results()
-    assert not win.single_run.compute.is_running()
+    assert win.single_run.is_idle()
 
 
 def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, monkeypatch):
@@ -244,17 +244,12 @@ def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, mon
         win.combo_grid.setCurrentIndex(win.combo_grid.findData(True))
         _fill_inlets(win)
         expected = original_capture('Run inputs')
-        release = threading.Event()
         keys = ('dx', 'dy', 'dz') if dim else ('dx_arr', 'dy_arr')
         sizes = (40, 34, 21) if dim else (27, 20)
         result = ComputeResult(Q_W=100 + dim, diagnostics={'mode': '3d' if dim else '2d'},
                                fields={k: np.ones(n) for k, n in zip(keys, sizes)})
 
-        def run(config, *, control, progress_cb):
-            assert release.wait(10)
-            return result
-
-        _stub_compute_result(monkeypatch, run)
+        job = controlled_job(win, monkeypatch)
         try:
             win.single_run.submit()
             # A busy click must not replace the accepted run's snapshot.
@@ -268,10 +263,10 @@ def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, mon
             draft = original_capture('draft')
             QApplication.processEvents()
         finally:
-            release.set()
+            job.complete(result)
         _wait_for(win.single_run.is_idle)
-        assert win.single_run.compute.last_result() is result, (
-            f"{win.single_run.compute.last_log()}\nGUI errors: {win._test_error_dialogs!r}")
+        assert win.cache.get_result().Q_W == result.Q_W, (
+            f"{win.single_run.last_log()}\nGUI errors: {win._test_error_dialogs!r}")
         assert original_capture('draft') == draft, 'completion overwrote editable inputs'
         entry = win.history.recent_runs[0]
         restored = deepcopy(entry['preset'])
@@ -290,7 +285,7 @@ def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, mon
         assert f'输入网格 {input_grid}' in tip_fields
         assert '实际网格 ' + '×'.join(map(str, sizes)) in tip_fields
         assert win.single_run.provenance is None
-        win.single_run.compute.finished.emit(result)  # duplicate terminal delivery is ignored
+        job.complete(result)  # duplicate terminal delivery is ignored
         assert len(win.history.recent_runs) == dim + 1
         win.history.load_recent_run(entry)
         assert original_capture('Run inputs') == expected
@@ -302,39 +297,31 @@ def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, mon
 def test_failed_or_rejected_run_cannot_record_or_leak(run_window, monkeypatch, outcome):
     win = run_window
     win.combo_dim.setCurrentIndex(0)
-    release = threading.Event()
-
-    def run(config, *, control, progress_cb):
-        assert release.wait(10)
-        if outcome == 'error':
-            raise RuntimeError('controlled failure')
-        if outcome == 'cancel':
-            raise CancelledError('controlled cancellation')
-        return ComputeResult(Q_W=99)
-
-    _stub_compute_result(monkeypatch, run)
-    original_start = win.single_run.compute.start
-    if outcome == 'reject':
-        monkeypatch.setattr(win.single_run.compute, 'start', lambda *args, **kwargs: False)
-    try:
+    job = controlled_job(win, monkeypatch)
+    with monkeypatch.context() as patch:
+        if outcome == 'reject':
+            patch.setattr(win.worker_link, 'submit_job',
+                          lambda key, *args: win.worker_link.job_error.emit(key, {'message': 'rejected'}))
         win.single_run.submit()
         if outcome == 'close':
             assert not win.close()
+            job.complete(ComputeResult(Q_W=99))
         elif outcome == 'cancel':
             win.single_run.cancel()
+            assert job.actions[-1] == (job.key, 'cancel')
+            job.terminal('cancelled')
+        elif outcome == 'error':
+            job.terminal('failed', message='controlled failure')
         win.le_Nx.setText('66')
-    finally:
-        release.set()
     _wait_for(win.single_run.is_idle)
     assert not win.history.recent_runs
     assert win.single_run.provenance is None
     if outcome == 'close':
         return
-    monkeypatch.setattr(win.single_run.compute, 'start', original_start)
-    _stub_compute_result(monkeypatch, lambda config, **kwargs: ComputeResult(Q_W=321))
     win.case_files.active_preset_name = 'recovery'
     _fill_inlets(win)
     win.single_run.submit()
+    job.complete(ComputeResult(Q_W=321))
     _wait_for(win.single_run.is_idle)
     assert len(win.history.recent_runs) == 1
     assert win.history.recent_runs[0]['input_grid'][0] == '66'
@@ -347,22 +334,14 @@ def test_snapshot_deepcopies_nested_preset_payload(run_window, monkeypatch):
     payload['zone_inputs']['pareto_x_decision'] = [6.0, 0.4]
     expected = deepcopy(payload)
     monkeypatch.setattr(win.case_files, 'capture_current_preset', lambda name: payload)
-    release = threading.Event()
-
-    def run(config, *, control, progress_cb):
-        assert release.wait(10)
-        return ComputeResult(Q_W=123)
-
-    _stub_compute_result(monkeypatch, run)
+    job = controlled_job(win, monkeypatch)
     win.combo_dim.setCurrentIndex(0)
-    try:
-        win.single_run.submit()
-        payload['zone_inputs']['pareto_x_decision'][0] = 99
-        payload['line_edits']['le_Nx'] = '99'
-    finally:
-        release.set()
+    win.single_run.submit()
+    payload['zone_inputs']['pareto_x_decision'][0] = 99
+    payload['line_edits']['le_Nx'] = '99'
+    job.complete(ComputeResult(Q_W=123))
     _wait_for(win.single_run.is_idle)
-    assert win.single_run.compute.last_result().metadata['run_provenance']['preset'] == expected
+    assert win.cache.get_result().metadata['run_provenance']['preset'] == expected
     assert win.history.recent_runs[0]['preset']['zone_inputs'] == expected['zone_inputs']
 
 
@@ -410,23 +389,19 @@ def test_started_signal_edits_happen_after_config_and_snapshot(run_window, monke
     win = run_window
     win.combo_dim.setCurrentIndex(dim)
     expected = win.case_files.capture_current_preset('Run inputs')
-    received = []
-
-    def edit_on_started(mode):
+    job = controlled_job(win, monkeypatch)
+    def edit_on_started():
+        if win.single_run.is_idle():
+            return
         win.le_Nx.setText('88')
         win.combo_dim.setCurrentIndex(1 - dim)
         QApplication.processEvents()
-
-    def run(config, *, control, progress_cb):
-        received.append(config.solver.Nx)
-        return ComputeResult(Q_W=42, diagnostics={'mode': '3d' if dim else '2d'})
-
-    _stub_compute_result(monkeypatch, run)
-    win.single_run.compute.started.connect(edit_on_started)
+    win.single_run.activity_changed.connect(edit_on_started)
     win.single_run.submit()
+    assert job.args['config']['solver']['Nx'] == 24
+    job.complete(ComputeResult(Q_W=42, diagnostics={'mode': '3d' if dim else '2d'}))
     _wait_for(win.single_run.is_idle)
-    assert received == [24]
-    assert win.single_run.compute.last_result().metadata['run_provenance']['preset'] == expected
+    assert win.cache.get_result().metadata['run_provenance']['preset'] == expected
     assert win.le_Nx.text() == '88'
     assert len(win.history.recent_runs) == 1
 
@@ -436,8 +411,9 @@ def test_footer_and_history_follow_each_successful_result(run_window, monkeypatc
     win.combo_dim.setCurrentIndex(0)
     for value in (100, 120, 180):
         _fill_inlets(win)
-        _stub_compute_result(monkeypatch, lambda config, **kwargs: ComputeResult(Q_W=value))
+        job = controlled_job(win, monkeypatch)
         win.single_run.submit()
+        job.complete(ComputeResult(Q_W=value))
         _wait_for(win.single_run.is_idle)
         items = win.readout_strip.items()
         assert f'{items[0].value} {items[0].unit}' == f'{value:.1f} W/m'
@@ -456,23 +432,18 @@ def test_nu_run_snapshot_history_and_export(run_window, monkeypatch, tmp_path, d
     win.case_files.set_sco2_nu_parameters(asdict(SYNTHETIC))
     win.combo_sco2_nu_mode.setCurrentIndex(1)
     win.combo_dim.setCurrentIndex(dim)
-    release = threading.Event()
+    from tm1.data_types.compute_config import ComputeConfig
+    job = controlled_job(win, monkeypatch)
     eos = {'algorithm': 'bicubic_iteration_heos_final_v1', 'sides': ['A', 'B']}
     resources = dict(cpu_thread_limit=8, requested_cpu_threads=8, policy='native_cpu_limit_v1')
-    def run(config, *, control, progress_cb):
-        assert config.sco2_nu == SYNTHETIC
-        assert release.wait(10)
-        return ComputeResult(Q_W=100., diagnostics={'mode': '3d' if dim else '2d'},
-            metadata={'sco2_nu': sco2_nu_metadata(config.sco2_nu),
-                      eos_key: eos, 'runtime_resources': resources,
-                      'darcy_forchheimer': {'mode': config.df_mode}})
-    _stub_compute_result(monkeypatch, run)
-    try:
-        win.single_run.submit()
-        win.combo_sco2_nu_mode.setCurrentIndex(0)
-        win.case_files.set_sco2_nu_parameters(asdict(replace(SYNTHETIC, alpha_D=1.3)))
-    finally:
-        release.set()
+    win.single_run.submit()
+    win.combo_sco2_nu_mode.setCurrentIndex(0)
+    win.case_files.set_sco2_nu_parameters(asdict(replace(SYNTHETIC, alpha_D=1.3)))
+    config = ComputeConfig.from_dict(job.args['config'])
+    assert config.sco2_nu == SYNTHETIC
+    job.complete(ComputeResult(Q_W=100., diagnostics={'mode': '3d' if dim else '2d'},
+        metadata={'sco2_nu': sco2_nu_metadata(config.sco2_nu), eos_key: eos, 'runtime_resources': resources,
+                  'darcy_forchheimer': {'mode': config.df_mode}}))
     _wait_for(win.single_run.is_idle)
     expected = sco2_nu_metadata(SYNTHETIC)
     assert win.history.recent_runs[0]['model_metadata']['sco2_nu'] == expected

@@ -31,7 +31,7 @@ def test_cpu_budget_updates_consumers_without_changing_case_or_result(win, tmp_p
 @pytest.mark.parametrize('kind', ['compute', 'optimize', 'quick_design'])
 def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         win, tmp_path, monkeypatch, kind):
-    from tm1.applications.gui.ui import optimize_panel, single_run
+    from tm1.applications.gui.ui import optimize_panel
     from tm1.applications.gui.ui.background_tasks import has_active_tasks
 
     library = tmp_path / 'solver-library'
@@ -51,9 +51,13 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
     if kind == 'compute':
         from tests.python.gui_worker_support import _accept_preflight
         _accept_preflight(win, monkeypatch)
-        monkeypatch.setattr(single_run, '_run_compute', held)
+        from tests.python.gui_worker_support import controlled_job
+        job = controlled_job(win, monkeypatch)
         win.single_run.submit()
-        cancel = win.single_run.compute.cancel
+        assert not job.args.get('control') and job.cpu_limit == 1
+        controls.append(replace(win.run_control, cpu_threads=job.cpu_limit))
+        entered.set()
+        cancel = win.single_run.cancel
     elif kind == 'optimize':
         monkeypatch.setattr(
             'tm1.applications.optimization.multi_condition_optimizer.run_multi_condition_optimization', held)
@@ -84,6 +88,9 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         assert not win.spin_cpu_cores.isEnabled()
     finally:
         release.set()
+        if kind == 'compute':
+            assert job.actions == [(job.key, 'cancel')]
+            job.terminal('cancelled')
         _wait_for(lambda: not has_active_tasks(win))
     _wait_for(win.spin_cpu_cores.isEnabled)
     assert controls[0].cpu_threads == 1

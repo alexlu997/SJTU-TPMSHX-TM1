@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/public/job.events",
+  "x-tm1-kind": "job-control",
+  "x-tm1-handler": "tm1.applications.worker.job_store.events",
+  "$defs": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "job_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "after_seq": {"type": "integer", "minimum": 0},
+        "until_seq": {"type": "integer", "minimum": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1000}
+      },
+      "required": ["job_id", "after_seq", "until_seq", "limit"],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "events": {"type": "array", "items": {"$ref": "tm1:protocol/1/public/job.event#/$defs/params"}},
+        "has_more": {"type": "boolean"}
+      },
+      "required": ["events", "has_more"],
+      "additionalProperties": false
+    }
+  }
+}

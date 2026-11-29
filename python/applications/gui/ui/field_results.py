@@ -296,7 +296,7 @@ class FieldResults:
             refresh_last_2d_thumbnail(window)
         return _finalize_ok
 
-    def present(self, result, *, mode, provenance, elapsed):
+    def present(self, result, *, mode, provenance, elapsed, result_file, source_result_id, available_fields):
         """Publish the accepted run before drawing. Keep it when drawing fails."""
         window = self.window
         started = perf_counter()
@@ -312,7 +312,8 @@ class FieldResults:
                         for key in axes
                     ]
                 result.metadata['run_provenance'] = recorded
-            self.publish(result)
+            self.publish(result, result_file=result_file, source_result_id=source_result_id,
+                         available_fields=available_fields)
             published = True
             if provenance is None or not provenance.get('resumed_from'):
                 for side, inlet in result.metadata.get('inlet_inputs', {}).items():
@@ -361,7 +362,7 @@ class FieldResults:
                     status_kind,
                     card_elapsed,
                     message='',
-                    log_available=bool((window.single_run.compute.last_log() or '').strip()),
+                    log_available=bool(window.single_run.last_log().strip()),
                     elapsed_label=card_label,
                 )
             window.workbench.update_tab_visibility()

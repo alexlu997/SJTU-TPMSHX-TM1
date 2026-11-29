@@ -1,5 +1,7 @@
 """Exchange framed requests with the window's worker process."""
 from collections import deque
+from dataclasses import dataclass, field
+import json
 from pathlib import Path
 import sys
 from uuid import uuid4
@@ -11,9 +13,27 @@ from tm1.applications.protocol.envelope import reply
 from tm1.applications.protocol.framing import FrameDecoder, ProtocolError, encode
 
 
+@dataclass
+class WatchedJob:
+    submit: dict
+    job_id: str | None = None
+    seq: int = 0
+    catching_up: bool = False
+    buffer: list = field(default_factory=list)
+    actions: list = field(default_factory=list)
+    sent_actions: set = field(default_factory=set)
+    terminal: bool = False
+    reclaim_poll: bool = False
+
+
 class WorkerLink(QObject):
     lost = Signal(str)
     stopped = Signal()
+    job_snapshot = Signal(str, object)
+    job_event = Signal(str, object)
+    job_error = Signal(str, object)
+    action_error = Signal(str, object)
+    reclaim_notice = Signal(object)
 
     def __init__(self, base_dir, control):
         # The link finishes shutdown even after the window is deleted.
@@ -30,6 +50,8 @@ class WorkerLink(QObject):
         self.dispatch_timer.timeout.connect(self._dispatch)
         self.kill_timer = QTimer(self, singleShot=True, interval=10000)
         self.kill_timer.timeout.connect(self.process.kill)
+        self.jobs = {}
+        self.job_keys = {}
         self.pending = {}
         self.waiting = []
         self.active = False
@@ -73,6 +95,13 @@ class WorkerLink(QObject):
         waiting, self.waiting = self.waiting, []
         for args in waiting:
             self._send(*args)
+        for key, job in list(self.jobs.items()):
+            if job.job_id is None:
+                self._submit(key, job)
+            else:
+                job.catching_up = True
+                self._job_call(key, 'job.status', dict(job_id=job.job_id),
+                               lambda value, k=key: self._catch_up(k, value))
 
     def call(self, method, params, on_reply, on_error):
         if self.closing:
@@ -97,7 +126,13 @@ class WorkerLink(QObject):
     def _read(self):
         try:
             frames = self.decoder.feed(bytes(self.process.readAllStandardOutput()))
-            self.inbox.extend(reply(message) for message in frames)
+            for message in frames:
+                if (isinstance(message, dict) and set(message) == {'jsonrpc', 'method', 'params'}
+                        and message['jsonrpc'] == '2.0' and message['method'] == 'job.event'
+                        and isinstance(message['params'], dict)):
+                    self.inbox.append((None, False, message['params']))
+                else:
+                    self.inbox.append(reply(message))
         except ProtocolError as exc:
             self._fail(str(exc))
             return
@@ -109,6 +144,9 @@ class WorkerLink(QObject):
         # A modal dialog can run the next callback before this one returns.
         if self.inbox:
             self.dispatch_timer.start()
+        if identifier is None:
+            self._live(value)
+            return
         callbacks = self.pending.pop(identifier, None)
         if callbacks and not self.closing:
             callbacks[failed](value)
@@ -142,8 +180,162 @@ class WorkerLink(QObject):
             return
         message = self.last_error or '计算服务已退出'
         self.lost.emit(message)
+        for job in self.jobs.values():
+            job.buffer.clear()
+            job.sent_actions.clear()
+            job.catching_up = job.job_id is not None
         for callback in callbacks:
             callback(dict(code='worker.disconnected', message=message, details={}))
+        if self.jobs:
+            if self.process.error() == QProcess.ProcessError.FailedToStart:
+                for key in list(self.jobs):
+                    self._job_failed(key, dict(code='worker.child_start_failed', message=message, details={}))
+            else:
+                QTimer.singleShot(0, self, self.start)
+
+    def submit_job(self, key, route, args, cpu_limit):
+        """Keep this submit until the worker confirms its durable job ID."""
+        from tm1.file_io.text_file import write_text
+        params = dict(route=route, idempotency_key=key, cpu_limit=cpu_limit, args=args)
+        message = dict(jsonrpc='2.0', id='0' * 32, method='job.submit', params=params)
+        serialized = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        if len(serialized.encode('utf-8', 'backslashreplace')) + 4 > 8 * 1024 * 1024:
+            path = self.store / 'inputs' / (key + '.json')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_text(path, json.dumps(params.pop('args'), ensure_ascii=False, allow_nan=False))
+            params['args_file'] = path.relative_to(self.store).as_posix()
+        job = WatchedJob(params)
+        self.jobs[key] = job
+        if self.ready:
+            self._submit(key, job)
+        else:
+            self.start()
+
+    def _job_call(self, key, method, params, receive):
+        self._send(method, params, receive, lambda error: self._job_failed(key, error))
+
+    def _job_failed(self, key, error):
+        if error['code'] == 'worker.disconnected':
+            return
+        job = self.jobs.pop(key, None)
+        if job is not None:
+            self.job_keys.pop(job.job_id, None)
+            self.job_error.emit(key, error)
+
+    def _submit(self, key, job):
+        def accepted(snapshot):
+            job.job_id = snapshot['job_id']
+            self.job_keys[job.job_id] = key
+            job.seq = snapshot['last_seq']
+            self._snapshot(key, job, snapshot)
+            self._send_actions(key, job)
+        self._job_call(key, 'job.submit', job.submit, accepted)
+
+    def job_action(self, key, action):
+        job = self.jobs.get(key)
+        if job is not None and not job.terminal:
+            if action not in job.actions:
+                job.actions.append(action)
+            self._send_actions(key, job)
+
+    def _send_actions(self, key, job):
+        if not self.ready or job.job_id is None or job.catching_up or job.terminal:
+            return
+        for action in list(job.actions):
+            if action in job.sent_actions:
+                continue
+            job.sent_actions.add(action)
+            def confirmed(snapshot, a=action):
+                job.actions.remove(a)
+                job.sent_actions.discard(a)
+            def rejected(error, a=action):
+                if error['code'] != 'worker.disconnected':
+                    job.actions.remove(a)
+                    job.sent_actions.discard(a)
+                    self.action_error.emit(key, error)
+            self._send('job.' + action, dict(job_id=job.job_id), confirmed, rejected)
+
+    def _snapshot(self, key, job, snapshot):
+        if snapshot['reclaim'] and snapshot['reclaim']['state'] == 'not_confirmed':
+            self.reclaim_notice.emit(snapshot['reclaim'])
+        if not job.terminal:
+            self.job_snapshot.emit(key, snapshot)
+        self._terminal(key, job, snapshot)
+
+    def _terminal(self, key, job, data):
+        if data.get('state') not in ('completed', 'paused', 'cancelled', 'failed', 'interrupted'):
+            return
+        job.terminal = True
+        error = data.get('error')
+        if error and error['code'] == 'worker.child_start_timeout' and not data.get('reclaim'):
+            if not job.reclaim_poll:
+                job.reclaim_poll = True
+                def refresh():
+                    job.reclaim_poll = False
+                    if self.ready and not job.catching_up and self.jobs.get(key) is job:
+                        self._job_call(key, 'job.status', dict(job_id=job.job_id),
+                                       lambda snapshot: self._snapshot(key, job, snapshot))
+                QTimer.singleShot(1000, self, refresh)
+            return
+        self.jobs.pop(key, None)
+        self.job_keys.pop(job.job_id, None)
+
+    def _apply(self, key, job, event):
+        if job.terminal:
+            return
+        if 'seq' in event:
+            if event['seq'] <= job.seq:
+                return
+            job.seq = event['seq']
+        elif event['after_seq'] < job.seq:
+            return
+        if event['type'] == 'state':
+            self._terminal(key, job, event['data'])
+        self.job_event.emit(key, event)
+
+    def _live(self, event):
+        key = self.job_keys.get(event['job_id'])
+        if key is None:
+            return
+        job = self.jobs[key]
+        if job.catching_up:
+            job.buffer.append(event)
+        elif 'seq' in event and event['seq'] > job.seq + 1:
+            job.buffer.append(event)
+            job.catching_up = True
+            self._job_call(key, 'job.status', dict(job_id=job.job_id),
+                           lambda snapshot: self._catch_up(key, snapshot))
+        else:
+            self._apply(key, job, event)
+
+    def _catch_up(self, key, snapshot):
+        job = self.jobs[key]
+        bound = snapshot['last_seq']
+
+        def next_page():
+            params = dict(job_id=job.job_id, after_seq=job.seq, until_seq=bound, limit=1000)
+            self._job_call(key, 'job.events', params, receive)
+
+        def receive(page):
+            for event in page['events']:
+                self._apply(key, job, event)
+            if page['has_more']:
+                next_page()
+            else:
+                finish()
+
+        def finish():
+            self._snapshot(key, job, snapshot)
+            pending, job.buffer = job.buffer, []
+            for event in pending:
+                self._apply(key, job, event)
+            job.catching_up = False
+            self._send_actions(key, job)
+
+        if job.seq < bound:
+            next_page()
+        else:
+            finish()
 
     def _send_shutdown(self):
         self._send('sys.shutdown', {}, lambda _: None, lambda _: None)

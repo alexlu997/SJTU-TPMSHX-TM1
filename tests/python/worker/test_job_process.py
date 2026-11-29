@@ -1,0 +1,205 @@
+"""Verify ownership, recovery and cancellation with real OS processes and private pipes."""
+from contextlib import contextmanager
+import subprocess
+import sys
+
+import pytest
+
+from tm1.applications.protocol.catalog import Catalog
+from tm1.applications.worker.job_store import TERMINAL
+from tm1.file_io.text_file import read_json
+from tm1.run_control.module_ports import RunControl, resolve_control
+from tests.python.gui_worker_support import win as win
+from .client import Client, worker
+from .job_probe import wait_file
+from .test_jobs import run_args
+
+
+@contextmanager
+def probe(store, mode, *extra):
+    command = [sys.executable, '-m', 'tests.python.worker.job_probe', 'serve', mode, str(store), *map(str, extra)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        try:
+            yield Client(process, Catalog())
+        finally:
+            for directory in store.glob('*/job.json'):
+                for gate in ('release-child', 'confirm-exit', 'continue-progress'):
+                    (directory.parent / gate).touch()
+            process.stdin.close()
+            process.wait(timeout=60)
+
+
+def submit_params(tmp_path, *, interval=True):
+    args = run_args(tmp_path / 'output')
+    if interval:
+        args['checkpoint_interval_s'] = 30
+    return dict(route='run.full', idempotency_key='run-one', cpu_limit=2, args=args)
+
+
+@pytest.mark.parametrize('cut', ['cut-record', 'cut-submitted', 'cut-spawned'])
+def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
+    store = tmp_path / 'jobs'
+    params = submit_params(tmp_path)
+    with probe(store, cut) as original:
+        # The native query handler is independent of job-control processing.
+        original.send('job.submit', params)
+        assert original.process.wait(timeout=60) == 71
+    job_file, = store.glob('*/job.json')
+    with worker(store) as replacement:
+        again = replacement.call('job.submit', params)
+        assert again['job_id'] == job_file.parent.name
+        state = replacement.wait_state(again['job_id'], TERMINAL)
+        assert state['state'] == 'interrupted'
+        assert state['error']['code'] == 'worker.child_not_started'
+        log = replacement.call('job.events', dict(job_id=again['job_id'], after_seq=0, until_seq=state['last_seq'], limit=100))
+        assert sum(e['data'].get('state') in TERMINAL for e in log['events']) == 1
+    assert not (job_file.parent / 'route-ran.json').exists()
+
+
+@pytest.mark.parametrize('point', ['before-lock', 'after-lock'])
+def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, point):
+    store = tmp_path / 'jobs'
+    with probe(store, point) as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(directory / 'stall')
+        (store / 'revoke').touch()
+        result = client.wait_state(job['job_id'], TERMINAL)
+        assert result['error']['code'] == 'worker.child_start_timeout' and result['reclaim'] is None
+        wait_file(directory / 'wait-returned')
+        assert client.call('job.status', dict(job_id=job['job_id']))['reclaim'] is None
+        (directory / 'confirm-exit').touch()
+        wait_file(directory / 'reclaim.json')
+        reclaim = client.call('job.status', dict(job_id=job['job_id']))['reclaim']
+        assert reclaim['state'] == 'confirmed' and reclaim['exit_code'] != 0
+        assert not (directory / 'route-ran.json').exists()
+
+
+@pytest.mark.parametrize('cut', ['crash-revoke-control', 'crash-revoke-terminal'])
+def test_replacement_leaves_revoked_child_for_manual_reclaim(tmp_path, cut):
+    store = tmp_path / 'jobs'
+    with probe(store, cut) as original:
+        job = original.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(directory / 'stall')
+        (store / 'revoke').touch()
+        assert original.process.wait(timeout=60) == 71
+        with worker(store) as replacement:
+            result = replacement.call('job.status', dict(job_id=job['job_id']))
+            assert result['error']['code'] == 'worker.child_start_timeout'
+            assert result['reclaim']['state'] == 'not_confirmed' and result['reclaim']['child_pid'] == job['child_pid']
+            page = replacement.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'], limit=100))
+            assert sum(e['data'].get('state') in TERMINAL for e in page['events']) == 1
+            assert not (directory / 'probe-exit').exists()
+            # Release this test's child after the replacement worker has made its decision.
+            (directory / 'release-child').touch()
+            wait_file(directory / 'probe-exit')
+        assert not (directory / 'route-ran.json').exists()
+
+
+@pytest.mark.parametrize('tables', [False, True])
+def test_child_uses_resolved_host_and_job_cpu_without_inline_arguments(tmp_path, tables):
+    store, library = tmp_path / 'jobs', tmp_path / 'library'
+    folder = tmp_path / 'tables' if tables else None
+    extra = ['--native-library', library]
+    if folder:
+        extra.extend(['--native-table-directory', folder])
+    expected = resolve_control(RunControl(native_library=str(library), native_table_directory=str(folder) if folder else None))
+    with probe(store, 'control', *extra) as client:
+        params = submit_params(tmp_path)
+        job = client.call('job.submit', params)
+        directory = store / job['job_id']
+        wait_file(directory / 'route-ran.json')
+        seen = read_json(directory / 'route-ran.json')
+        assert (seen['library'], seen['tables'], seen['cpu']) == (expected.native_library, expected.native_table_directory, 2)
+        client.call('job.cancel', dict(job_id=job['job_id']))
+        assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
+
+
+@pytest.mark.parametrize('stop', ['worker', 'gui'])
+def test_parent_loss_during_progress_pauses_without_a_pipe_failure(tmp_path, stop):
+    store = tmp_path / 'jobs'
+    with probe(store, 'progress') as original:
+        job = original.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(directory / 'progress-sent')
+        if stop == 'worker':
+            original.process.kill()
+            original.process.wait(timeout=60)
+        else:
+            original.process.stdin.close()
+        (directory / 'continue-progress').touch()
+        wait_file(directory / 'probe-exit')
+        if stop == 'gui':
+            assert original.process.wait(timeout=60) == 0
+        assert read_json(directory / 'terminal.json')['state'] == 'paused'
+        assert 'BrokenPipeError' not in (directory / 'child.log').read_text(encoding='utf-8')
+    with worker(store) as replacement:
+        assert replacement.wait_state(job['job_id'], TERMINAL)['state'] == 'paused'
+
+
+def test_file_submit_is_cancelled_at_first_route_boundary(tmp_path):
+    from tm1.file_io.text_file import write_json
+    store = tmp_path / 'jobs'
+    (store / 'inputs').mkdir(parents=True)
+    params = submit_params(tmp_path)
+    job_args = params.pop('args')
+    params['args_file'] = 'inputs/run-one.json'
+    write_json(store / params['args_file'], job_args)
+    with probe(store, 'first-boundary') as client:
+        job = client.call('job.submit', params)
+        directory = store / job['job_id']
+        wait_file(directory / 'stall')
+        client.call('job.pause', dict(job_id=job['job_id']))
+        requested = client.call('job.cancel', dict(job_id=job['job_id']))
+        assert requested['pause_requested'] and requested['cancel_requested']
+        (directory / 'release-child').touch()
+        assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
+        start = read_json(directory / 'start-frame.json')
+        assert set(start) == {'host', 'pause_requested', 'cancel_requested'}
+        assert start['cancel_requested'] and start['pause_requested']
+        assert not (tmp_path / 'output').exists()
+
+
+def test_killed_worker_and_child_recover_through_the_lock(tmp_path):
+    import os
+    import signal
+    store = tmp_path / 'jobs'
+    with probe(store, 'progress') as original:
+        job = original.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(directory / 'progress-sent')
+        original.process.kill()
+        original.process.wait(timeout=60)
+        # Stop the child of this test before it can publish the cooperative outcome.
+        # The gate in progress mode lets this test choose the two process ends.
+        os.kill(job['child_pid'], signal.SIGTERM)
+    with worker(store) as replacement:
+        state = replacement.wait_state(job['job_id'], TERMINAL)
+        assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
+
+
+def test_real_window_remains_open_after_its_job_child_crashes(win, monkeypatch):
+    import os
+    import signal
+    from PySide6.QtWidgets import QMessageBox
+    from shiboken6 import isValid
+    from tests.python.gui_worker_support import _configure, _wait_for
+
+    _configure(win, monkeypatch, '2d')
+    errors, children, running = [], [], []
+    monkeypatch.setattr(QMessageBox, 'critical', lambda *args: errors.append(args[-1]))
+    def snapshot(key, value):
+        if value['child_pid']:
+            children.append(value['child_pid'])
+    win.worker_link.job_snapshot.connect(snapshot)
+    win.worker_link.job_event.connect(lambda _, event: running.append(True)
+                                      if event['type'] == 'state' and event['data']['state'] == 'running' else None)
+    win.show()
+    win.single_run.submit()
+    _wait_for(lambda: children and running, timeout=60)
+    os.kill(children[0], signal.SIGTERM)
+    _wait_for(win.single_run.is_idle, timeout=60)
+    assert isValid(win) and win.isVisible() and win.worker_link.ready and win.btn_compute.isEnabled()
+    assert errors and 'terminal record' in errors[0] and win._run_status_card.state == 'error'
+    assert not win.cache.has_any_results()

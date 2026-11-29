@@ -101,7 +101,7 @@ class ShellDialogs:
 
     def show_solve_log(self) -> None:
         """Show a read-only viewer for the last captured solver stdout."""
-        text = self.window.single_run.compute.last_log() or ""
+        text = self.window.single_run.last_log() or ""
         if not text.strip():
             QMessageBox.information(
                 self.window,

@@ -15,7 +15,8 @@ def test_3d_field_delivery_keeps_the_result_and_defers_the_volume(win, monkeypat
 
     monkeypatch.setattr('tm1.applications.gui.ui.plot_2d_results.ensure_result_plot', draw)
     result = ComputeResult(Q_W=100., dP_A_Pa=50., diagnostics={'mode': '3d'})
-    success = win.results.present(result, mode='3d', provenance=None, elapsed=1.)
+    success = win.results.present(result, mode='3d', provenance=None, elapsed=1.,
+                               result_file='results.h5', source_result_id='test-result', available_fields=())
     assert success is (render_result is True)
     assert win.workbench.rendered_slices is success
     assert not win.workbench.volume_ready

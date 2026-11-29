@@ -745,7 +745,7 @@ class RunHistory:
                         )
                     )
 
-        has_log = bool((window.single_run.compute.last_log() or "").strip())
+        has_log = bool((window.single_run.last_log() or "").strip())
         has_diag = result is not None
         has_folder = folder_path is not None
         return RunInfoData(

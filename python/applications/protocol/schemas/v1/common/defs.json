@@ -27,6 +27,95 @@
         {"$ref": "tm1:protocol/1/common/defs#/$defs/details"}
       ]
     },
+    "outputs": {
+      "type": "object",
+      "patternProperties": {"^.+$": {"type": "string", "minLength": 1, "maxLength": 4096}},
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "converged": {"type": "boolean"},
+        "missing_metrics": {"type": "array", "items": {"type": "string", "minLength": 0, "maxLength": 4096}},
+        "design": {"type": "string", "minLength": 0, "maxLength": 4096}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "snapshot": {
+      "type": "object",
+      "properties": {
+        "job_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "route": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "cpu_limit": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+        "created_utc": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "state": {
+          "enum": ["submitted", "running", "lost", "completed", "paused", "cancelled", "failed", "interrupted"]
+        },
+        "started_utc": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 4096}, {"type": "null"}]},
+        "ended_utc": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 4096}, {"type": "null"}]},
+        "child_pid": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+        "exit_code": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "reclaim": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {"state": {"const": "confirmed"}, "exit_code": {"type": "integer"}},
+                  "required": ["state", "exit_code"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "state": {"const": "not_confirmed"},
+                    "child_pid": {"type": "integer", "minimum": 1},
+                    "reason": {"type": "string", "minLength": 0, "maxLength": 4096}
+                  },
+                  "required": ["state", "child_pid", "reason"],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            {"type": "null"}
+          ]
+        },
+        "supported_actions": {"type": "array", "items": {"enum": ["cancel", "pause"]}},
+        "pause_requested": {"type": "boolean"},
+        "cancel_requested": {"type": "boolean"},
+        "last_seq": {"type": "integer", "minimum": 1},
+        "outputs": {"$ref": "tm1:protocol/1/common/defs#/$defs/outputs"},
+        "summary": {"$ref": "tm1:protocol/1/common/defs#/$defs/summary"},
+        "error": {"anyOf": [{"$ref": "tm1:protocol/1/common/defs#/$defs/finding"}, {"type": "null"}]},
+        "latest": {
+          "type": "object",
+          "patternProperties": {"^.+$": {"$ref": "tm1:protocol/1/public/job.event#/$defs/params"}},
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "job_id",
+        "route",
+        "cpu_limit",
+        "created_utc",
+        "state",
+        "started_utc",
+        "ended_utc",
+        "child_pid",
+        "exit_code",
+        "reclaim",
+        "supported_actions",
+        "pause_requested",
+        "cancel_requested",
+        "last_seq",
+        "outputs",
+        "summary",
+        "error",
+        "latest"
+      ],
+      "additionalProperties": false
+    },
     "state": {
       "type": "object",
       "properties": {
@@ -34,7 +123,11 @@
           "enum": ["submitted", "running", "completed", "paused", "cancelled", "failed", "interrupted", "lost"]
         },
         "started_utc": {"type": "string", "maxLength": 4096},
-        "ended_utc": {"type": "string", "maxLength": 4096}
+        "ended_utc": {"type": "string", "maxLength": 4096},
+        "exit_code": {"type": ["integer", "null"]},
+        "outputs": {"$ref": "tm1:protocol/1/common/defs#/$defs/outputs"},
+        "summary": {"$ref": "tm1:protocol/1/common/defs#/$defs/summary"},
+        "error": {"anyOf": [{"$ref": "tm1:protocol/1/common/defs#/$defs/finding"}, {"type": "null"}]}
       },
       "required": ["state"],
       "additionalProperties": false

@@ -179,20 +179,18 @@ def test_complete_config_menu_roundtrip(tmp_path, monkeypatch, win,
     assert win._undo_last['le_L'] == '0.182'
     assert win._user_edited_grid
     # Exercise the real Compute entry point without starting numerical work.
-    from tm1.applications.gui.ui.single_run import _run_compute
-    calls = []
+    from tests.python.gui_worker_support import _accept_preflight, controlled_job
+    from tm1.data_types.compute_config import ComputeConfig
+    job = controlled_job(win, monkeypatch)
     monkeypatch.setattr(win.single_run, 'validate_inputs', lambda: True)
-    from tests.python.gui_worker_support import _accept_preflight
     _accept_preflight(win, monkeypatch)
     monkeypatch.setattr(win.single_run, '_preflight_3d', lambda config: (True, 8, 'test'))
-
-    def capture_start(mode, worker, *, cfg):
-        calls.append((mode, worker.func, asdict(cfg)))
-        return True
-
-    monkeypatch.setattr(win.single_run.compute, 'start', capture_start)
     win.single_run.submit()
-    assert calls == [('3d' if dim else '2d', _run_compute, before)]
+    assert job.route == 'run.full' and job.args['gui_provenance']['mode'] == ('3d' if dim else '2d')
+    assert asdict(ComputeConfig.from_dict(job.args['config'])) == before
+    job.terminal('cancelled')
+    from tests.python.gui_worker_support import _wait_for
+    _wait_for(win.single_run.is_idle)
 
 
 @pytest.mark.parametrize('shape', [1, 2])

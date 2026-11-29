@@ -1,13 +1,11 @@
 """The compute card reports worker evidence and preserves terminal outcomes."""
-import threading
 
 import pytest
 from PySide6.QtWidgets import QApplication, QBoxLayout
 
-from tm1.run_control.cancellation import CancelledError
 from tm1.data_types.compute_result import ComputeResult
 from tests.python.gui_worker_support import (
-    _configure, _stub_compute_result, _wait_for, win as win,
+    _configure, controlled_job, _wait_for, win as win,
 )
 from tm1.applications.gui.ui.responsive import ResponsiveRow
 from tm1.applications.gui.ui.run_status import RunStatusCard
@@ -27,46 +25,38 @@ def test_worker_lifecycle_keeps_cancel_logs_and_verdict(win, monkeypatch, tmp_pa
         return icon(name, color)
 
     monkeypatch.setattr('tm1.applications.gui.ui.single_run.icon', action_icon)
-    released = threading.Event()
-    callbacks_sent = threading.Event()
-
-    def run(config, *, control, progress_cb):
-        print('captured solver log')
-        control.iteration('SIMPLE A · 2')
-        callbacks_sent.set()
-        assert released.wait(10)
-        if outcome == 'error':
-            raise RuntimeError('controlled failure')
-        if outcome == 'cancelled':
-            assert control.cancel_check()
-            raise CancelledError('controlled cancellation')
-        return ComputeResult(Q_W=42, converged=outcome != 'unconverged',
-                             warnings=['domain notice'] if outcome == 'warning' else [])
-
-    _stub_compute_result(monkeypatch, run)
-    try:
-        win.single_run.submit()
-        _wait_for(callbacks_sent.is_set)
-        _wait_for(lambda: card.iteration.text() == 'SIMPLE A · 2')
-        assert card.state == 'running'
-        assert not card.isHidden(), 'a new run must reveal the focused-view cancel control'
-        assert action_icons[-1] == ('square', get_theme()['primary_fg'])
-        assert card.log_button.isHidden(), 'old logs must not appear during a fresh run'
-        win.le_Nx.setText('77')  # Parameters remain an editable next-run draft.
-        assert win.le_Nx.isEnabled()
-        if outcome == 'cancelled':
-            card.cancel_button.click()
-            assert card.state == 'cancelling'
-            assert not card.cancel_button.isEnabled()
-            win.single_run._ticker.timeout.emit()
-            assert win.btn_compute.text() == '正在取消…'
-    finally:
-        released.set()
+    job = controlled_job(win, monkeypatch)
+    win.single_run.submit()
+    log = win.worker_link.store / job.key / 'child.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text('captured solver log', encoding='utf-8')
+    job.event('iteration', label='SIMPLE A · 2')
+    assert card.iteration.text() == 'SIMPLE A · 2'
+    assert card.state == 'running'
+    assert not card.isHidden(), 'a new run must reveal the focused-view cancel control'
+    assert action_icons[-1] == ('square', get_theme()['primary_fg'])
+    assert card.log_button.isHidden(), 'old logs must not appear during a fresh run'
+    win.le_Nx.setText('77')  # Parameters remain an editable next-run draft.
+    assert win.le_Nx.isEnabled()
+    if outcome == 'cancelled':
+        card.cancel_button.click()
+        assert card.state == 'cancelling'
+        assert not card.cancel_button.isEnabled()
+        win.single_run._ticker.timeout.emit()
+        assert win.btn_compute.text() == '正在取消…'
+    if outcome == 'error':
+        job.terminal('failed', message='controlled failure')
+    elif outcome == 'cancelled':
+        assert job.actions == [(job.key, 'cancel')]
+        job.terminal('cancelled')
+    else:
+        job.complete(ComputeResult(Q_W=42, converged=outcome != 'unconverged',
+                                   warnings=['domain notice'] if outcome == 'warning' else []))
     _wait_for(win.single_run.is_idle)
     assert card.state == outcome
     assert card.cancel_button.isHidden()
     assert not card.log_button.isHidden()
-    assert 'captured solver log' in win.single_run.compute.last_log()
+    assert 'captured solver log' in win.single_run.last_log()
     assert card.iteration.text() == 'SIMPLE A · 2'
     assert win.le_Nx.text() == '77'
     assert win.btn_compute.isEnabled()
@@ -79,13 +69,14 @@ def test_worker_lifecycle_keeps_cancel_logs_and_verdict(win, monkeypatch, tmp_pa
 
 def test_plot_publication_failure_is_not_a_success_card(win, monkeypatch, tmp_path):
     _configure(win, monkeypatch, '2d')
-    _stub_compute_result(monkeypatch, lambda config, **kwargs: ComputeResult(Q_W=42))
+    job = controlled_job(win, monkeypatch)
 
     def broken_plot():
         raise RuntimeError('controlled rendering failure')
 
     monkeypatch.setattr(win.results, 'finalize_plots', broken_plot)
     win.single_run.submit()
+    job.complete(ComputeResult(Q_W=42))
     _wait_for(win.single_run.is_idle)
     assert win._run_status_card.state == 'error'
     assert '结果显示未完成' in win._run_status_card.note.text()
@@ -139,9 +130,10 @@ def test_3d_display_failure_preserves_result(win, monkeypatch, tmp_path, has_fie
     _configure(win, monkeypatch, '3d')
     result = _result('3d') if has_fields else ComputeResult(diagnostics={'mode': '3d'})
     result.Q_W = 42
-    _stub_compute_result(monkeypatch, lambda config, **kwargs: result)
+    job = controlled_job(win, monkeypatch)
     win.workbench.import_error = 'controlled missing view'
     win.single_run.submit()
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
     if has_fields:
         assert win._run_status_card.state == 'success'
