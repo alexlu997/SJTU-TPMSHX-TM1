@@ -137,6 +137,9 @@ def serve(mode, store, extra):
             # Hold the main thread until the start notice is in the queue. Then the deadline expires before
             # the main thread takes the notice.
             wait_file(store / ('ready-queued' if mode == 'late-ready' else 'exit-queued'))
+            queued = monotonic()
+            while monotonic() == queued:  # On Windows the clock step is approximately 16 ms.
+                sleep(.001)
             item, = service.children.values()
             item.deadline = monotonic()
             held.append(item)
