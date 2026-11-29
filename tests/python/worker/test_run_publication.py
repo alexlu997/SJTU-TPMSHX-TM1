@@ -11,12 +11,17 @@ import pytest
 from tm1.applications.cli import stages
 from tm1.applications.execution import recovery
 from tm1.applications.worker.job_child import RouteContext
+from tm1.file_io.result_io import load_result
 from tm1.file_io.text_file import write_json
 from tm1.run_control.module_ports import RunControl
+from tests.python.execution_tm1 import test_workflow_recovery
 from tests.python.io_tm1.io_support import sample_case
 from tests.python.postprocess_tm1.test_physical_balance import sample_result
 from tests.python.test_module_result_mapping import _synthetic_results
 from .test_jobs import run_args
+
+
+saved_stages = test_workflow_recovery.stages
 
 
 @pytest.fixture
@@ -133,3 +138,38 @@ def test_cli_holds_lock_when_worker_attempts_first_write(writers, monkeypatch):
             release.set()
         assert completed[0].result(timeout=10) in (0, 2)
     assert w.publications == ['B']
+
+
+@pytest.mark.parametrize('outcome', ['missing_metric', 'postprocess_error'])
+def test_saved_run_outcome_reaches_worker_and_cli(saved_stages, tmp_path, monkeypatch, capsys, outcome):
+    config, case, field, metrics, control, _ = saved_stages
+    error = ValueError('postprocess failed')
+    def evaluate(result):
+        assert result is field
+        if outcome == 'postprocess_error':
+            raise error
+        missing = replace(metrics.metrics['Q'], value=None, status='insufficient_data', reason='no heat duty')
+        return replace(metrics, metrics=dict(metrics.metrics, Q=missing))
+    monkeypatch.setattr('tm1.postprocess.api.evaluate', evaluate)
+    directory = tmp_path / 'worker'
+    args = dict(config=config.to_dict(), output_dir=str(directory), case_id=case.case_id, checkpoint_interval_s=30)
+    with ExitStack() as locks:
+        handled = recovery.full(args, RouteContext(control, None, None, locks))
+    source = tmp_path / 'config.json'
+    config.to_json(source)
+    command = ['run', str(source), str(tmp_path / 'cli'), '--case-id', case.case_id,
+               '--checkpoint-interval', '30', '--native-library', control.native_library]
+    if outcome == 'postprocess_error':
+        assert handled['state'] == 'failed' and handled['error']['message'] == str(error)
+        assert handled['outputs'] == {'run': str(directory / 'run.json'),
+                                      'failed_result': str(directory / 'failed-result.h5')}
+        assert (directory / 'run.json').is_file()
+        assert load_result(handled['outputs']['failed_result']).result_id == field.result_id
+        with pytest.raises(ValueError) as caught:
+            stages.main(command)
+        assert caught.value is error
+    else:
+        assert handled['state'] == 'completed' and handled['summary']['converged'], handled
+        assert handled['summary']['missing_metrics'] == ['Q']
+        assert stages.main(command) == 2
+        assert 'design = ' in capsys.readouterr().out
