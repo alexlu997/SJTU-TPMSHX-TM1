@@ -155,12 +155,13 @@ def test_rejected_applicability_outside_limit():
 
     # Native evaluate_qualification catch branches omit "checks" while evidence stays on metadata.
     for mutate in (
-        lambda ev: ev["final"][0].__setitem__("size", 0),
-        lambda ev: ev.__setitem__("version", "future"),
+        lambda meta: meta["applicability_evidence"]["final"][0].__setitem__("size", 0),
+        lambda meta: meta["applicability_evidence"].__setitem__("version", "future"),
+        lambda meta: meta.__setitem__("applicability_evidence", []),
     ):
         bad_field = _qualified_2d_true_h()
         bad_meta = mutable_data(bad_field.metadata)
-        mutate(bad_meta["applicability_evidence"])
+        mutate(bad_meta)
         bad_field = replace(bad_field, metadata=bad_meta)
         catch_qualification = evaluate_qualification(bad_field, required_metrics(2))
         assert "checks" not in catch_qualification["applicability"]
@@ -901,6 +902,8 @@ def test_experimental_validation_cannot_be_overridden_and_invalid_inputs_fail():
         claim_fields("run", {"design": {"status": "rejected"}})
     with pytest.raises(ValueError, match="unsupported applicability evidence version"):
         claim_fields("run", None, applicability_evidence={"version": "future"})
+    with pytest.raises(TypeError, match="applicability_evidence must be a mapping or None"):
+        claim_fields("run", qualification, applicability_evidence=[])
     with pytest.raises(ValueError, match="Step 5E"):
         claim_fields("quick_design_row", screening={"run_status": {"execution": "completed"}})
     with pytest.raises(ValueError, match="unsupported quick design range record code"):

@@ -463,10 +463,12 @@ def _study_from_acceptance(
 
 
 def _flatten_evidence(
-    applicability_evidence: Mapping[str, Any] | None,
+    applicability_evidence: Any,
 ) -> list[tuple[str, Mapping[str, Any]]]:
     if applicability_evidence is None:
         return []
+    if not isinstance(applicability_evidence, Mapping):
+        raise TypeError("applicability_evidence must be a mapping or None")
     if applicability_evidence.get("version") != "applicability_evidence_v1":
         raise ValueError(
             "unsupported applicability evidence version: "
@@ -687,8 +689,6 @@ def claim_fields(
         raise ValueError("screening applies only to quick_design_row claims")
     if qualification is not None and not isinstance(qualification, Mapping):
         raise TypeError("qualification must be a mapping or None")
-    if applicability_evidence is not None and not isinstance(applicability_evidence, Mapping):
-        raise TypeError("applicability_evidence must be a mapping or None")
     if study_acceptance is not None and not isinstance(study_acceptance, Mapping):
         raise TypeError("study_acceptance must be a mapping or None")
     if screening is not None and not isinstance(screening, Mapping):

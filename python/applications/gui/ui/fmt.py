@@ -113,7 +113,7 @@ def claim_reasons(claims) -> list[str]:
             status = row['status']
             if status in _PASSED_RANGE_STATUSES:
                 continue
-            label = _RANGE_PROBLEM_LABELS.get(status, '未核实')
+            label = _RANGE_PROBLEM_LABELS[status]
             text = f"{row['side']} 侧 {_format_range_source(row['source'])} {row['quantity']} {label}"
             obs_min = row['observed_min']
             obs_max = row['observed_max']
