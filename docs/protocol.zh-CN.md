@@ -10,11 +10,14 @@
 ## 连接
 
 每帧先写 4 字节无符号大端长度，再写相应字节数的 UTF-8 JSON。有效长度为 1 字节至 16 MiB，
-含两端。接收方可以分多次读取一帧。数值必须有限，JSON 指数转换为浮点数后也必须有限。
+含两端。接收方可以分多次读取一帧。每个 JSON 数值都必须能转换为有限的 64 位浮点数。解码器保留通过检查的整数精确值。
 
-GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。Windows 使用 Qt 默认的
-`CREATE_NO_WINDOW`。PySide6 6.12 的 QProcess 类型定义没有为 C++ 进程创建参数修改器提供 Python 绑定。
-工作进程在入口忽略 SIGINT。它复制输入、输出管道的描述符，将两个副本设为不可继承，
+GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 没有为 C++ 进程创建参数修改器提供 Python 绑定。
+在 Windows 上，仅当 GUI 没有控制台时，Qt 才设置 `CREATE_NO_WINDOW`。从带控制台的终端启动 GUI 时，
+工作进程与 GUI 共享控制台和进程组。工作进程从入口起忽略 SIGINT，包括在该控制台按下 Ctrl+C 时收到的信号。
+按下 Ctrl+Break 或关闭控制台可能会终止两个进程。[Qt 6.12 进程创建实现](https://github.com/qt/qtbase/blob/v6.12.0/src/corelib/io/qprocess_win.cpp#L563-L570)
+
+工作进程复制输入、输出管道的描述符，将两个副本设为不可继承，
 并在 Windows 上对副本启用二进制模式。随后将标准输入接到空设备，将标准输出和错误输出接到日志。
 在 Windows 上还会设置三个 Win32 标准句柄。CRT、Python 和原生库的日志都可写入日志文件，
 帧收发使用专用管道。
@@ -60,13 +63,14 @@ GUI 在事件循环中接收回复，表单在显示结果前核对版本。手�
 | --- | ---: | --- |
 | 空帧、超长帧或帧未收全 | -32600 | 返回 null ID 并关闭 |
 | UTF-8、JSON 语法或数值有限性错误 | -32700 | 返回 null ID 并关闭 |
-| 请求信封无效，含客户端通知 | -32600 | 返回 null ID 并关闭 |
-| 未知方法 | -32601 | 返回请求 ID，保持连接 |
+| 请求信封无效，含客户端通知 | -32600 | 返回 `protocol.bad_frame` 和 null ID，并关闭连接 |
+| 未知方法 | -32601 | 返回 `protocol.invalid_arguments` 和请求 ID，保持连接 |
 | 参数不符合模式 | -32602 | 返回含模式路径的 `protocol.invalid_arguments`，保持连接 |
 | 协议版本不匹配 | -32000 | 返回 `protocol.version_unsupported` 并关闭 |
 | 领域错误 | -32000 | 返回产生方诊断，保持连接 |
-| 未分类异常或回复超长 | -32603 | 返回 `internal.error`，保持连接 |
+| 处理函数出现未分类异常或回复超长 | -32603 | 返回 `internal.error`，保持连接 |
 
+GUI 待发送的请求超过 16 MiB 时，GUI 在发送前报告 `protocol.invalid_arguments`。
 单点查询将 `Sco2NuConfig.validate` 的输入拒绝映射为 `input.invalid`。预检将
 `InvalidGeometryError` 映射为同一代码。未分类的原生异常归为内部错误。既有异常文本可能包含主机路径。
 

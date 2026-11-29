@@ -204,6 +204,11 @@ jobs:
         with:
           name: test-reports-${{ matrix.os }}-py${{ matrix.python }}-integration
           path: .cache/ci-shards/integration
+      - uses: actions/download-artifact@v8
+        if: needs.scope.outputs.tier != 'docs'
+        with:
+          name: test-reports-${{ matrix.os }}-py${{ matrix.python }}-worker
+          path: .cache/ci-shards/worker
       - name: Require complete coverage and platform reports
         if: needs.scope.outputs.tier != 'docs'
         env:
@@ -221,6 +226,10 @@ jobs:
           fi
           python engineering/scripts/check_ci_shards.py "${shards[@]}" \
             --bo-report .cache/ci-shards/bo --integration-report .cache/ci-shards/integration
+          python - <<'PY'
+          from engineering.scripts.check_ci_shards import check_report
+          check_report('.cache/ci-shards/worker', 'worker')
+          PY
 
   result-build:
     needs: scope

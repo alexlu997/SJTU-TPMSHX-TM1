@@ -83,7 +83,7 @@ class WorkerLink(QObject):
         identifier = uuid4().hex
         try:
             frame = encode(dict(jsonrpc='2.0', id=identifier, method=method, params=params))
-        except (ValueError, UnicodeError) as error:
+        except ValueError as error:
             on_error(dict(code='protocol.invalid_arguments', message=str(error), details={}))
             return
         self.pending[identifier] = on_reply, on_error

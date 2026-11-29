@@ -11,12 +11,17 @@ diagnostics to `worker.log` there. The CLI calculation modes run in their own pr
 
 Each frame contains a four-byte unsigned big-endian length and that many bytes of UTF-8 JSON.
 The length range is 1 to 16 MiB (inclusive). Both ends can receive a frame in multiple reads.
-Numbers must be finite, including after the conversion of a JSON exponent to a float.
+Each JSON number must convert to a finite 64-bit float. The decoder keeps the exact value of each
+accepted integer.
 
-The GUI uses the standard output signal of a real PySide6 `QProcess`. On Windows it uses the
-Qt default (`CREATE_NO_WINDOW`). The PySide6 6.12 QProcess type definition has no Python binding
-for the C++ process creation modifier. The worker ignores SIGINT at entry. It duplicates its input
-and output pipe descriptors, makes both copies non-inheritable, and selects binary mode on Windows.
+The GUI uses the standard output signal of a PySide6 `QProcess`. PySide6 6.12 has no Python binding
+for the C++ process creation modifier. On Windows, Qt sets `CREATE_NO_WINDOW` only when the GUI has no console.
+When the GUI starts from a terminal with a console, the worker shares its console and process group.
+The worker ignores SIGINT at entry, including the signal from Ctrl+C in that console.
+Ctrl+Break or a console close can stop both processes. [Qt 6.12 process creation](https://github.com/qt/qtbase/blob/v6.12.0/src/corelib/io/qprocess_win.cpp#L563-L570)
+
+The worker duplicates its input and output pipe descriptors and makes both copies non-inheritable.
+On Windows, it selects binary mode for these descriptors.
 It connects standard input to the null device and both standard output streams to the log. On Windows
 it also sets the three Win32 standard handles. Thus CRT, Python and native log writes can share
 the log while the frame reader and writer have private pipes.
@@ -68,13 +73,14 @@ and `details`. A native diagnostic keeps the code and details of its producer.
 | --- | ---: | --- |
 | Empty, oversized or incomplete frame | -32600 | Return a null ID and close. |
 | Invalid UTF-8, JSON syntax or nonfinite number | -32700 | Return a null ID and close. |
-| Invalid request envelope, including a client notification | -32600 | Return a null ID and close. |
-| Unknown method | -32601 | Return the request ID and continue. |
+| Invalid request envelope, including a client notification | -32600 | Return `protocol.bad_frame` with a null ID and close. |
+| Unknown method | -32601 | Return `protocol.invalid_arguments` with the request ID and continue. |
 | Invalid parameters | -32602 | Return `protocol.invalid_arguments` with the schema path and continue. |
 | No common protocol version | -32000 | Return `protocol.version_unsupported` and close. |
 | Domain error | -32000 | Return the producer diagnostic and continue. |
-| Unexpected exception or oversized result | -32603 | Return `internal.error` and continue. |
+| Unexpected handler exception or oversized result | -32603 | Return `internal.error` and continue. |
 
+If an outgoing GUI request exceeds 16 MiB, the GUI reports `protocol.invalid_arguments` before transmission.
 The point query maps rejection by `Sco2NuConfig.validate` to `input.invalid`. Preflight maps
 `InvalidGeometryError` to the same code. An unclassified native exception gives an internal error.
 Existing exception text can contain host paths.

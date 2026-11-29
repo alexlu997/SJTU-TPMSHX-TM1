@@ -518,7 +518,9 @@ jobs:
         if: matrix.part == 'worker'
         shell: bash
         run: |
-          "$CI_PYTHON" -m pytest tests/python/worker -q --timeout=90 --junitxml=.cache/ci/worker/tests.xml
+          "$CI_PYTHON" -m pytest tests/python/worker -q --timeout=90 \
+            -p tests.python.ci_shard --ci-manifest=.cache/ci/worker/worker-manifest \
+            --junitxml=.cache/ci/worker/worker.xml
           "$CI_PYTHON" -m tests.python.worker.measure .cache/ci/worker/timing.json --ci-limits
       - name: Save worker results and times
         if: always() && matrix.part == 'worker'

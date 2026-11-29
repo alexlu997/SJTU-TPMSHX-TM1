@@ -41,7 +41,7 @@ def hello(catalog, args, client, protocols):
 
 def _read(reader, catalog, events):
     # The reader owns its descriptor. A Windows CRT close waits for a blocked read.
-    status, final_frame = 0, None
+    status, final_frame = 1, None
     try:
         with reader:
             for message in read_frames(reader):
@@ -59,13 +59,15 @@ def _read(reader, catalog, events):
                 if method == 'protocol.hello' and VERSION not in params['protocols']:
                     error = ProtocolError(-32000, 'protocol.version_unsupported', 'No common protocol version')
                     status, final_frame = 2, encode(error.reply(identifier))
-                    break
+                    return
                 events.put(('request', (identifier, method, params)))
+        status = 0
     except ProtocolError as exc:
         status, final_frame = 2, encode(exc.reply(None))
     except OSError:
-        pass
-    events.put(('eof', (status, final_frame)))
+        status = 0
+    finally:
+        events.put(('eof', (status, final_frame)))
 
 
 def _exception_reply(identifier, exc):

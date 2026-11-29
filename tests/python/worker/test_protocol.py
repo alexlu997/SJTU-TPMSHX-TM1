@@ -17,7 +17,9 @@ def test_fragmented_and_maximum_frame():
     assert len(frame) == MAX_FRAME + 4
     for chunk in (frame[:1], frame[1:3], frame[3:16]):
         assert list(decoder.feed(chunk)) == []
-    assert list(decoder.feed(frame[16:] + encode('水'))) == ['a' * (MAX_FRAME - 2), '水']
+    exact_integer = 2**53 + 1
+    assert list(decoder.feed(frame[16:] + encode('水') + encode(exact_integer))) == [
+        'a' * (MAX_FRAME - 2), '水', exact_integer]
     decoder.finish()
     with pytest.raises(ProtocolError):
         encode('x' * MAX_FRAME)
@@ -29,6 +31,7 @@ def test_fragmented_and_maximum_frame():
     (b'', -32600, 'protocol.bad_frame'), (MAX_FRAME + 1, -32600, 'protocol.frame_too_large'),
     (None, -32600, 'protocol.bad_frame'), (b'"\xff"', -32700, 'protocol.bad_frame'),
     (b'1e400', -32700, 'protocol.bad_frame'), (b'NaN', -32700, 'protocol.bad_frame'),
+    (b'1' + b'0' * 400, -32700, 'protocol.bad_frame'),
     (b'42', -32600, 'protocol.bad_frame'), (b'{"jsonrpc":"2.0","method":"sys.shutdown"}', -32600, 'protocol.bad_frame'),
 ])
 def test_client_channel_errors_close(tmp_path, payload, number, code):
@@ -54,6 +57,8 @@ def test_unknown_method_invalid_arguments_and_version(tmp_path):
             identifier = client.send(method, params)
             msg = client.validate(client.read_frame())
             assert msg['id'] == identifier and msg['error']['code'] == number
+            if number == -32601:
+                assert msg['error']['data']['code'] == 'protocol.invalid_arguments'
             if number == -32602:
                 assert msg['error']['data']['details']['path'].startswith('params')
         assert msg['error']['data']['code'] == 'protocol.version_unsupported'
