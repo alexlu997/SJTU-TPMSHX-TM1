@@ -1,13 +1,13 @@
 """Bind validated saved 3D inputs to the native run and capture lifecycle."""
 import ctypes as ct
-from math import prod
 import os
 from pathlib import Path
 
 import numpy as np
 
 from ._native_diagnostics import native_error
-from tm1.run_control.run_environment import run_environment
+from tm1.data_types.compute_config import validate_simple_velocity_relaxation
+from tm1.run_control.run_environment import require_f2_mode, run_environment
 
 from ._native_result_stage import Evidence, Input as Evaluation, record
 from .solver_library import stage_capture
@@ -32,7 +32,7 @@ from .solver_library._thermal_abi import (
     _full_enthalpy_defaults,
     _iteration_options,
 )
-from ._native_values import GridPort, grid_count, borrow_array as _array, borrow_text as _text, iteration_count
+from ._native_values import GridPort, geometry_topology, grid_count, borrow_array as _array, borrow_text as _text, iteration_count
 from .run_state import NativeRun
 
 __all__ = [
@@ -147,7 +147,7 @@ def require_saved_stage(library):
         raise ValueError(f'unsupported saved 3D capture ABI {abi}; expected 2')
 
 
-def pack_input(cfg, prepared, grid, design, shape, cell_mm, topology, sco2_multiplier, keepalive, *, mesh=None):
+def pack_input(cfg, prepared, grid, design, shape, cell_mm, nu, keepalive, *, mesh=None):
     """Borrow contiguous arrays. Convert only when the full solver layout requires it."""
     def view(value, expected=None):
         value = np.asarray(value, dtype=np.float64)
@@ -157,6 +157,9 @@ def pack_input(cfg, prepared, grid, design, shape, cell_mm, topology, sco2_multi
         keepalive.append(value)
         return _Array(value.ctypes.data_as(ct.POINTER(ct.c_double)), value.size)
     data = _Input()
+    topology = geometry_topology(cfg['tpms_type'])
+    if topology not in (0, 1):
+        raise ValueError(f"unsupported sCO2 Nu topology {cfg['tpms_type']!r} (code {topology})")
     data.topology = topology
     data.shape[:] = shape
     data.widths[:] = ([view(grid['d' + axis]) for axis in 'xyz'] if mesh is None else
@@ -190,18 +193,27 @@ def pack_input(cfg, prepared, grid, design, shape, cell_mm, topology, sco2_multi
         correction = (cfg.get('df_application') or {}).get(label, {})
         a.permeability_scale, a.forchheimer_scale = correction.get('scale_K', 1.), correction.get('scale_F', 1.)
         a.dispersion = cfg.get('disp_C_' + label, 0.)
-        a.sco2_nusselt_multiplier = sco2_multiplier
+        if s == 0 and nu.mode == 'experimental':
+            # Reject an unrepresentable saved coefficient before packing the remaining controls.
+            _D((nu.alpha_D, nu.alpha_G)[topology])
         a.heat_transfer_geometry[:] = thermal['side_geometry'][label] if data.asymmetric else (1., 1., 1., 1.)
     data.sources[:] = [view(cfg.get('mms_S_' + s + '_field', np.empty(0))) for s in ('A', 'B', 's')]
     return data
 
 
 def energy_request(cfg):
+    if 'enthalpy_algorithm' not in cfg and 'enthalpy_temperature_tol_K' not in cfg:
+        return None
     return _energy_options(cfg.get('enthalpy_algorithm', 'temperature_sou'),
                            cfg.get('enthalpy_temperature_tol_K', 1e-8))
 
 
-def model_h_request(cfg, strict):
+def model_h_request(cfg):
+    require_h = cfg.get('require_enthalpy_update_on_temperature', False)
+    if type(require_h) is not bool:
+        raise ValueError('require_enthalpy_update_on_temperature must be boolean')
+    strict = require_h or any(cfg.get(name) is not None for name in (
+        'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol'))
     options = _iteration_options(cfg)
     if options is not None and (strict or any(cfg.get(name) is not None for name in (
             'ltne_enthalpy_outer', 'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega', 'ltne_enthalpy_tol'))):
@@ -211,7 +223,8 @@ def model_h_request(cfg, strict):
 
 def _request(cfg, energy, model_h):
     request = _Request(2, ct.sizeof(_Request))
-    request.energy = ct.pointer(_EnergyOptions(energy.algorithm, energy.temperature_update_tolerance))
+    if energy is not None:
+        request.energy = ct.pointer(energy)
     if model_h is not None:
         request.model_h = model_h
     for target, source in (('energy_coupled_tolerance', 'ltne_enthalpy_coupled_energy_tol'),
@@ -223,7 +236,7 @@ def _request(cfg, energy, model_h):
     return request
 
 
-def pack_run_controls(request, cfg, prepared, shape, *, validate_velocity_relaxation):
+def pack_run_controls(request, cfg, prepared):
     outer = prepared['max_outer']
     if outer is not None:
         request.max_outer_ltne = _Size(1, iteration_count(outer))
@@ -236,37 +249,47 @@ def pack_run_controls(request, cfg, prepared, shape, *, validate_velocity_relaxa
         request.outer_tol_K = _Double(1, outer_tol)
     if 'ltne_alpha_T' in cfg:
         request.thermal_relaxation = _Double(1, cfg['ltne_alpha_T'])
-    request.pressure_shooting = _Uint(1, run_environment(cfg, 'TPMSHX_P_IN_SHOOT', '1') != '0')
+    shooting = run_environment(cfg, 'TPMSHX_P_IN_SHOOT')
+    if shooting is not None:
+        request.pressure_shooting = _Uint(1, shooting != '0')
     vrho = run_environment(cfg, 'TPMSHX_VAR_RHOCP')
-    request.variable_rho_cp = _Uint(1, vrho == '1' if vrho in ('0', '1') else bool(cfg.get('variable_rho_cp', True)))
-    for target, source, default in (
-            ('conservative', 'conservative_ltne', True), ('strict_mass_balance', 'strict_mass_balance', True),
-            ('force_cell_centered', 'force_cc_ltne', True), ('refined_port_energy', 'port_wall_refine', False),
-            ('coarse_bootstrap', 'use_coarse_bootstrap', False)):
-        setattr(request, target, _Uint(1, bool(cfg.get(source, default))))
-    request.sco2_local_pressure_a = _Uint(1, run_environment(
-        cfg, 'TPMSHX_SCO2_COMPRESSIBLE', '').lower() in ('1', 'true', 'yes'))
+    if vrho in ('0', '1'):
+        request.variable_rho_cp = _Uint(1, vrho == '1')
+    elif 'variable_rho_cp' in cfg:
+        request.variable_rho_cp = _Uint(1, bool(cfg['variable_rho_cp']))
+    for target, source in (
+            ('conservative', 'conservative_ltne'), ('strict_mass_balance', 'strict_mass_balance'),
+            ('force_cell_centered', 'force_cc_ltne'), ('refined_port_energy', 'port_wall_refine'),
+            ('coarse_bootstrap', 'use_coarse_bootstrap')):
+        if source in cfg:
+            setattr(request, target, _Uint(1, bool(cfg[source])))
+    local_pressure = run_environment(cfg, 'TPMSHX_SCO2_COMPRESSIBLE')
+    if local_pressure is not None:
+        request.sco2_local_pressure_a = _Uint(1, local_pressure.lower() in ('1', 'true', 'yes'))
     if 'coarse_bootstrap_max_iter' in cfg:
         request.coarse_iterations = _Size(1, iteration_count(cfg['coarse_bootstrap_max_iter']))
     request.roughness_mode = _Uint(1, ('baseline', 'norris_1a', 'bhatti_shah_1b').index(cfg['roughness_resolved']['mode']))
-    request.envelope_mode = _Uint(1, ('raise', 'warn', 'off').index(cfg.get('envelope_mode', 'raise')))
+    if 'envelope_mode' in cfg:
+        request.envelope_mode = _Uint(1, ('raise', 'warn', 'off').index(cfg['envelope_mode']))
     request.roughness_height_m = _Double(1, cfg['roughness_resolved']['eps_m'])
     solid = cfg.get('T_s_init')
     if solid is not None:
         request.solid_seed_K = _Double(1, solid or 0.)
     relaxation = cfg.get('simple_velocity_relaxation')
-    validate_velocity_relaxation(relaxation)
+    validate_simple_velocity_relaxation(relaxation)
     if relaxation is not None:
         request.simple_velocity_relaxation = _Double(1, relaxation)
-    request.adaptive_pressure_tolerance = _Uint(1, bool(cfg.get('use_adaptive_amg_tol', True)))
-    request.track_momentum = _Uint(1, bool(cfg.get('track_momentum_residual', False)))
-    threshold = int(os.environ.get('TPMSHX_PARALLEL_THRESHOLD', '200000'))
-    request.parallel_threshold = _Size(1, 1 if prod(shape) >= threshold else ct.c_size_t(-1).value)
+    for target, source in (('adaptive_pressure_tolerance', 'use_adaptive_amg_tol'),
+                           ('track_momentum', 'track_momentum_residual')):
+        if source in cfg:
+            setattr(request, target, _Uint(1, bool(cfg[source])))
+    threshold = os.environ.get('TPMSHX_PARALLEL_THRESHOLD')
+    if threshold is not None:
+        request.parallel_threshold = _Size(1, min(max(0, int(threshold)), _Z(-1).value))
     for name in ('mom_tol', 'mass_local_tol', 'mass_global_tol'):
         tolerance = cfg.get(name)
-        if tolerance:
-            setattr(request, name, _Double(1, tolerance))
-    request.convergence_mode = b'f2'
+        if tolerance is not None:
+            setattr(request, name, _Double(1, tolerance or 0.))
     for target, source in (('energy_iterations', 'ltne_enthalpy_outer'), ('energy_sweeps', 'ltne_enthalpy_nsweep')):
         if source in cfg:
             setattr(request, target, _Size(1, iteration_count(cfg[source], zero=target == 'energy_sweeps')))
@@ -606,8 +629,7 @@ def _detach(r, shape, settings, energy_settings, entry_version, *, emit_audit, c
 def run_saved(case, library, abi, table_directory, execution_query, *,
               mesh=None, native_cpu_threads,
               resume_state=None, checkpoint=None, checkpoint_due=None,
-              validate_case, check_cancelled, validate_energy, validate_flow,
-              select_nu, validate_velocity_relaxation,
+              validate_case, check_cancelled,
               cancel_check=None, report_progress=None, iteration=None, outer_iteration=None):
     """Run the saved 3D stage and detach every native output before release."""
     query_bootstrap = bootstrap_query(library)
@@ -619,25 +641,20 @@ def run_saved(case, library, abi, table_directory, execution_query, *,
     has_water = 'water' in (cfg['fluid_type_A'], cfg['fluid_type_B'])
     if cfg.get('enthalpy_algorithm', 'temperature_sou') != 'temperature_sou':
         _full_enthalpy_defaults(library, 3, energy.algorithm, has_water)
-    _, strict = validate_energy(cfg)
-    model_h = model_h_request(cfg, strict)
+    model_h = model_h_request(cfg)
     request = _request(cfg, energy, model_h)
-    def admit_flow(use_anderson):
-        request.use_anderson = use_anderson
-        admit = library.tpmshx_stage_run_3d_admit_flow_v1
-        admit.argtypes, admit.restype = [_U, ct.POINTER(ct.c_char), _Z], ct.c_int
-        error = ct.create_string_buffer(512)
-        status = admit(request.use_anderson, error, len(error))
-        if status:
-            raise native_error('solver', 'tpmshx_stage_run_3d_admit_flow_v1', status, error.value.decode())
-
-    validate_flow(cfg, admit_flow)
-    topology, sco2_multiplier = select_nu(cfg, nu)
+    request.convergence_mode = require_f2_mode(
+        cfg.get('convergence_mode') or run_environment(cfg, 'TPMSHX_CONV_MODE', 'f2')).encode()
+    request.use_anderson = bool(cfg.get('use_anderson', False))
+    admit = library.tpmshx_stage_run_3d_admit_flow_v1
+    admit.argtypes, admit.restype = [_U, ct.POINTER(ct.c_char), _Z], ct.c_int
+    error = ct.create_string_buffer(512)
+    status = admit(request.use_anderson, error, len(error))
+    if status:
+        raise native_error('solver', 'tpmshx_stage_run_3d_admit_flow_v1', status, error.value.decode())
     keepalive = []
-    data = pack_input(cfg, prepared, case.grid, case.design_fields, shape, cell_mm,
-                      topology, sco2_multiplier, keepalive, mesh=mesh)
-    pack_run_controls(request, cfg, prepared, shape,
-                      validate_velocity_relaxation=validate_velocity_relaxation)
+    data = pack_input(cfg, prepared, case.grid, case.design_fields, shape, cell_mm, nu, keepalive, mesh=mesh)
+    pack_run_controls(request, cfg, prepared)
     callbacks, errors = make_callbacks(
         cancel_check=cancel_check, report_progress=report_progress,
         iteration=iteration, outer_iteration=outer_iteration)
