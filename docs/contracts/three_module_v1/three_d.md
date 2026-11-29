@@ -83,6 +83,18 @@ All dimensional duties here are W and mass flows kg/s. No division by depth
 occurs. Numerical convergence stays independent from metric availability.
 Solid mass requires an explicit density. Conductivity cannot supply it.
 
+## Saved flow controls and warnings
+
+The saved 3D stage selects the sCO₂ Nu coefficient from the validated model and topology.
+Smooth CFD uses 1. Experimental mode uses the saved `alpha_D` for Diamond or `alpha_G` for Gyroid.
+The stage compares the physical cell count with the parallel threshold. Equality enables parallel flow updates.
+An absent or zero F2 tolerance selects the 3D default for that tolerance.
+Python reads the saved environment switches and the process value of `TPMSHX_PARALLEL_THRESHOLD`.
+
+The stage reports a final SIMPLE failure before a nonfinite-field warning.
+A successful final flow can still have a warning about a superseded initial solve.
+The result retains the failed solve labels and the original warning order through checkpoint recovery.
+
 ## Fixed thermal geometry and calibration
 
 `parameters.thermal_geometry` records uniform geometry and (for zoned cases)

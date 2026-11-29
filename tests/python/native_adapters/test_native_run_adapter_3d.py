@@ -198,7 +198,7 @@ def test_partial_stage_protocol_is_rejected_before_execution(missing, monkeypatc
 
 @pytest.mark.parametrize('extras,message', [
     ({'use_anderson': True, 'tpms_type': 'Primitive'}, 'use_anderson=True'),
-    ({'use_anderson': True, 'convergence_mode': 'legacy'}, "convergence_mode"),
+    ({'use_anderson': True, 'convergence_mode': 'legacy'}, "convergence_mode must be 'f2', got 'legacy'"),
     ({'use_anderson': True, 'require_enthalpy_update_on_temperature': 'yes'}, 'must be boolean'),
 ])
 def test_flow_admission_precedence(extras, message):
@@ -362,6 +362,13 @@ def test_selected_controls_models_and_ports(selection, monkeypatch, tmp_path):
     elif selection == 'experimental-nu':
         config.sco2_nu = replace(config.sco2_nu, mode='experimental', alpha_D=1.13, alpha_G=2.27,
             parameter_version='host-comparison', source='existing experimental selection', applicability='uniform geometry')
+        pack = full_3d_stage.pack_saved_case
+        def stale_multiplier(case, data, *args):
+            # The saved model owns Nu even if a raw kernel input carries a different coefficient.
+            data.sides[0].sco2_nusselt_multiplier = 8.
+            data.sides[1].sco2_nusselt_multiplier = 9.
+            return pack(case, data, *args)
+        monkeypatch.setattr(full_3d_stage, 'pack_saved_case', stale_multiplier)
     elif selection == 'refined-ports':
         config.flags.port_wall_refine = True
         config.solver.Nx, config.solver.Ny, config.solver.Nz = 30, 30, 10
@@ -382,7 +389,8 @@ def test_selected_controls_models_and_ports(selection, monkeypatch, tmp_path):
     parameters['_emit_audit'] = True
     if selection == 'model-controls':
         parameters['prepared']['design'] = {'K_ss': 111.}
-        monkeypatch.setenv('TPMSHX_PARALLEL_THRESHOLD', '1')
+        cells = parameters['prepared']['Nx'] * parameters['prepared']['Ny'] * parameters['prepared']['Nz']
+        monkeypatch.setenv('TPMSHX_PARALLEL_THRESHOLD', str(cells))
         parameters.update(outer_tol_K=.75, ltne_alpha_T=.65, simple_velocity_relaxation=.4,
             mom_tol=2e-4, mass_local_tol=3e-6, mass_global_tol=4e-6, T_s_init=335.,
             roughness_resolved=dict(mode='baseline', eps_m=80e-6), envelope_mode='off',
@@ -449,7 +457,8 @@ def _check_resolved_controls(state, case, selection):
         assert (value('control.coarse_bootstrap'), value('control.coarse_iterations')) == (1, 3)
     elif selection == 'experimental-nu':
         nu = cfg['sco2_nu']
-        assert value('input.a.sco2_nusselt_multiplier') == nu['alpha_D' if cfg['tpms_type'] == 'Diamond' else 'alpha_G']
+        for key in ('input.a.sco2_nusselt_multiplier', 'input.b.sco2_nusselt_multiplier'):
+            assert value(key) == nu['alpha_D' if cfg['tpms_type'] == 'Diamond' else 'alpha_G']
     elif selection == 'experimental-drag':
         assert value('input.a.permeability_scale') != 1. or value('input.a.forchheimer_scale') != 1.
 
@@ -461,7 +470,11 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
     case = _case()[1] if dimension == 2 else prepare_case(native_stage_support.volume_configuration(), case_id='f2')
     params = mutable_data(case.parameters)
     keys = ('mom_tol', 'mass_local_tol', 'mass_global_tol')
-    params.update(dict.fromkeys(keys, value))
+    if value is None:
+        for key in keys:
+            params.pop(key, None)
+    else:
+        params.update(dict.fromkeys(keys, value))
     if dimension == 3:
         params['use_anderson'] = False
         if value:
@@ -478,6 +491,8 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
     f2 = settings['flow']['f2']
     if value:
         assert [f2[name] for name in keys] == [value] * 3
+    elif dimension == 3:
+        assert [f2[name] for name in keys] == [1e-4, 1e-6, 1e-6]
     else:
         assert all(f2[name] > 0. for name in keys)
     assert settings['flow']['simple_velocity_relaxation'] == result.metadata['simple_velocity_relaxation']
@@ -695,6 +710,7 @@ def test_applicability_transfer_error_releases_without_fallback(dimension, monke
     ('nu_mode', 'Nu settings'), ('incomplete_nu', 'Nu settings'),
     ('reverse_wrap', 'reverse direction'),
     ('strict_gate_and_convergence', 'must be real number, not str'),
+    ('unpackable_nu_and_relaxation', 'must be real number, not NoneType'),
     ('retired_energy_and_mask', 'invalid native full enthalpy defaults request'),
     ('missing_fluid_and_convergence', 'fluid_type_B'),
 ])
@@ -729,6 +745,10 @@ def test_saved_v2_rejects_inconsistent_inputs(fault, message):
         params.update(model_h_max_iterations=None, model_h_temperature_tol_K=None, model_h_q_relative_tol=None,
                       ltne_enthalpy_coupled_energy_tol='bad', convergence_mode='legacy')
         error = TypeError
+    elif fault == 'unpackable_nu_and_relaxation':
+        params['sco2_nu'].update(mode='experimental', alpha_D=None, alpha_G=None)
+        params['simple_velocity_relaxation'] = 2.
+        error = TypeError
     elif fault == 'retired_energy_and_mask':
         params['enthalpy_algorithm'] = 'temperature_fou'
         params['prepared']['openings']['A']['inlet'].flat[0] = -.5
@@ -749,11 +769,9 @@ def test_saved_3d_rejects_topology_without_a_nu_multiplier(monkeypatch):
     config = native_stage_support.volume_configuration(('air', 'water'), 'uniform')
     config.sco2_nu = sco2_effective_nu_config()
     case = prepare_case(config, case_id='unsupported-topology')
-    params = dict(case.parameters, tpms_type='Primitive')
-    _, _, _, nu = full_3d.validate_saved_case(case)
     monkeypatch.setitem(TOPOLOGY_CODES, 'Primitive', 2)
-    with pytest.raises(ValueError, match='Primitive'):
-        full_3d.select_sco2_nu(params, nu)
+    with pytest.raises(ValueError, match=r"^unsupported sCO2 Nu topology 'Primitive' \(code 2\)$"):
+        run_case(replace(case, parameters=dict(case.parameters, tpms_type='Primitive')), _control())
 
 
 def test_saved_opening_preserves_solver_roundoff_tolerance():
