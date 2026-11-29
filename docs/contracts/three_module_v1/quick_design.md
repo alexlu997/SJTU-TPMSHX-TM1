@@ -116,13 +116,17 @@ of the flow direction against the arrangement and of the number of completed pas
 It decides the convergence of each pass. If the last pass stops before convergence, it gives the
 `quick.thermal_budget` notice with the stop, the pass and the iteration count.
 The host keeps the type and size checks of the saved values. It packs a flow direction only if uint32 holds the value without loss.
+A 0-d numeric value that equals 1 or 2 without loss is a valid scalar.
 It packs a ModelRef name, version or fluid value only if the value is text.
 For a value of a different type, the host gives the error that the native check gives for that field.
 It also rejects a saved case without ModelRefs, because the native stage uses its installed models when the model count is zero.
 
 If one saved case has two errors, the host structure and type checks come first.
 Then the native stage does a check of the ModelRefs in their order: the closure, then the hot fluid, then the cold fluid.
-This order is a coordinator-approved change in version 0.2. The message and type of each single error do not change.
+This order is a coordinator-approved change in version 0.2.
+Single structure, scalar ModelRef, and direction-mismatch errors keep their exception type and message.
+A malformed saved `dirB` (also a numeric array with one or more dimensions) fails and never becomes a valid direction.
+Its exact exception type and text are not a contract.
 
 Sizing gives each rejected candidate reason a record `{code, message, details}` from the shared diagnostic catalog.
 `Design.code` is the code of the first record, or `None` for a feasible design.
