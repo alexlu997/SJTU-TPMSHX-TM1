@@ -56,7 +56,7 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 单一查询线程负责原生查询和缓存预热，按请求到达顺序执行。扫描期间到达的短查询等待扫描结束。
 GUI 在事件循环中接收回复，表单在显示结果前核对版本。手动输入的网格数保留。
 预检令牌保留至最后一次确认。修改表单、取消或关闭窗口后，旧确认框不能启动该次计算。
-加载选中方案时，优化页确认主表单版本未变才应用结果。加载错误在优化页内显示；关闭窗口后丢弃回复。
+载入所选方案时，优化页确认主表单版本未变才应用结果。载入错误在优化页内显示；关闭窗口后丢弃回复。
 
 ## 错误和关闭
 
@@ -123,9 +123,9 @@ GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 
 
 ### 优化研究
 
-`optimization.study` 接收 `config`、`conditions`、`field_spec`、`method`、`n_init`、`n_iter`、`q_batch`、`seed`、`mass_requirements` 以及新的 `output_dir`。工况表为 null 时使用当前算例。质量要求为 null 时采用换热和压降目标。继续研究时，将 `optimization.json` 作为 `checkpoint_file` 交给 `optimization.resume`。重复研究时，将 `optimization-input.json` 作为 `input_file` 交给 `optimization.repeat`。两者均需新的 `output_dir`。三条路由均可提供正整数 `workers` 设置工况进程池大小，进程池遵守作业 CPU 上限。继续研究前，GUI 从不可变的输入文件读取方法、数量设置和维度。作业子进程执行优化器和 Torch 代码。超过 16 MiB 的工况表同样通过参数文件提交。
+`optimization.study` 接收 `config`、`conditions`、`field_spec`、`method`、`n_init`、`n_iter`、`q_batch`、`seed`、`mass_requirements` 以及新的 `output_dir`。工况表为 null 时使用当前算例。质量要求为 null 时采用换热和压降目标。继续研究时，将 `optimization.json` 作为 `checkpoint_file` 交给 `optimization.resume`。重复研究时，将 `optimization-input.json` 作为 `input_file` 交给 `optimization.repeat`。两者均需新的 `output_dir`。三条路由均可提供正整数 `workers` 设置工况进程池大小，进程池遵守作业 CPU 上限。继续研究前，GUI 从不可变的输入文件读取方法、工况数和维度。作业子进程执行优化器和 Torch 代码。超过 16 MiB 的工况表同样通过参数文件提交。
 
-只有创建目标目录的研究才能报告其中已保存的文件。目标目录已存在时返回 `job.output_exists`。已保存的 `optimization-input.json` 和 `optimization.json` 分别列于输出角色 `input` 和 `report`。首次保存前取消时没有报告。暂停必须有已保存的暂停记录。基准计算失败时返回 `optimization.failed`。优化 CLI 在完成、研究记录为失败、暂停和取消时分别返回 0、2、3 和 130。其他错误保留原异常。
+只有创建目标目录的研究才能报告其中已保存的文件。目标目录已存在时返回 `job.output_exists`。已保存的 `optimization-input.json` 和 `optimization.json` 分别列于输出角色 `input` 和 `report`。首次保存前取消时没有报告。暂停必须有已保存的暂停记录。研究记录的 `status` 为 `failed` 时返回 `optimization.failed`。优化 CLI 在完成、研究记录为失败、暂停和取消时分别返回 0、2、3 和 130。其他错误保留原异常。
 
 每次阶段改变时，子进程写入一份不可变报告。同一阶段内最多每秒写一份。这一秒内保留最新的更新，到时即使优化器没有再发送更新，也会发布该报告并发送新版本号。路由返回前取消待执行的计时器。每个 `update` 给出 `report_rev` 以及相对于作业目录的 `report_file`，即 `live/report-<rev>.json`。子进程保留最近三份报告，无法移除的旧文件可以暂存。计数和原因均来自写出该版本的回调。先取失败方案的原因，再依次取全部工况、基准和报告的原因。每个原因保留首次出现的位置，取去重后的最后 20 条，每条最多 240 个字符。相同版本的后续更新沿用这些计数和原因。耗时、预计剩余时间和可见工况取自当前回调。最多显示四行，依次优先选取活跃、停止或失败、等待、已完成的工况。更新中的工况标识最多 120 个字符，尚未开始时阶段可以为 null。
 

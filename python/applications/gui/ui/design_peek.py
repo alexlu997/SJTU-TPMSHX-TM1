@@ -890,7 +890,7 @@ class SelectedDesignPanel(QWidget):
             cgv.addWidget(gh)
 
             conds = list(d.conditions)
-            cols = 1 if n_cond == 1 else 2
+            cols = 1 if n_cond == 1 or any(c.detail_text for c in conds) else 2
             for start in range(0, n_cond, cols):
                 cgv.addWidget(_Hairline(t["border"]))
                 rw = QWidget()
@@ -910,7 +910,10 @@ class SelectedDesignPanel(QWidget):
                     cl.setSpacing(1)
                     if idx < n_cond:
                         c = conds[idx]
-                        cl.addWidget(_make_label(c.condition_id, 12.0, t["fg"], weight=600))
+                        name = _make_label(c.condition_id, 12.0, t["fg"], weight=600)
+                        name.setTextFormat(Qt.TextFormat.PlainText)
+                        name.setWordWrap(True)
+                        cl.addWidget(name)
                         detail = c.detail_text
                         if not detail:
                             ma = "—" if c.mass_flow_a_kg_s is None else f"{c.mass_flow_a_kg_s:.4f}"

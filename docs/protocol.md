@@ -226,14 +226,14 @@ case. Null mass requirements select the heat and pressure-drop objectives. To re
 `optimization.resume` the `checkpoint_file` (`optimization.json`). To repeat, give `optimization.repeat`
 the `input_file` (`optimization-input.json`). Both take a new `output_dir`. All three routes accept an
 optional positive integer `workers` for the condition pool. The pool respects the job CPU limit.
-The GUI reads the immutable input for the method, counts and dimension before it resumes a study.
+The GUI reads the method, condition count and dimension from the immutable input before it resumes a study.
 The job child runs the optimizer and its Torch code. A large condition table uses the same file-backed
 submit as other job arguments, even when it exceeds 16 MiB.
 
 Only the study that creates the destination can report its saved files. An existing destination gives
 `job.output_exists`. The output roles `input` and `report` identify `optimization-input.json` and
 `optimization.json` when present. Cancellation before the first save has no report. A pause requires a
-saved pause record. A failed baseline gives `optimization.failed`. The optimize CLI returns 0 for completion,
+saved pause record. A study record with `status = failed` gives `optimization.failed`. The optimize CLI returns 0 for completion,
 2 for a failed study record, 3 for pause and 130 for cancellation. Other errors keep the original exception.
 
 The child writes an immutable report on each stage change and at most once per second within that stage.

@@ -187,12 +187,15 @@ class LiveReports:
                                      for row in visible]))
 
 
-def _study(config, conditions, *, control, **settings):
+def _form_config(settings):
     from tm1.data_types.compute_config import _decode_canonical_settings
+    return ComputeConfig(**_decode_canonical_settings(ComputeConfig, settings, prepared_grid=False))
+
+
+def _study(config, conditions, *, control, **settings):
     from .multi_condition_optimizer import run_multi_condition_optimization
     # The condition table supplies the inlet flows for each design.
-    case = ComputeConfig(**_decode_canonical_settings(ComputeConfig, config, prepared_grid=False))
-    inputs = condition_inputs(case, conditions)
+    inputs = condition_inputs(_form_config(config), conditions)
     control.check_cancelled()
     return run_multi_condition_optimization(inputs, control=control, **settings)
 
@@ -290,7 +293,8 @@ def load_design(study_dir, design_index, current_config):
     directory = Path(study_dir)
     report = read_json(directory / 'optimization.json')
     index = design_index
-    current = ComputeConfig.from_dict(current_config)
+    # The saved case supplies the inlet speeds and continuous field on load.
+    current = _form_config(current_config)
     row = report['conditions'][0]
     source = ComputeConfig.from_dict(row['config'])
     geometry = current.geometry

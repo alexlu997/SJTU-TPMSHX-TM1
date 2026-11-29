@@ -598,6 +598,9 @@ def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_pa
                           lambda record, _: record['status'] == 'failed', persistent=True)
         # Deliver the terminal state before the GUI draws the last live update.
         monkeypatch.setattr(page._update_timer, 'start', lambda: None)
+        def fail_draw():
+            raise RuntimeError('injected retained plot failure')
+        monkeypatch.setattr(page.pareto_canvas, 'draw', fail_draw)
     page.conditions = [condition()]
     page.method.setCurrentIndex(page.method.findData('qlognehvi'))
     for key, value in dict(n_init=2, n_iter=1, q_batch=1).items():
@@ -609,6 +612,9 @@ def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_pa
     prop_notice = page.readout_spec()[1]
     assert prop_notice is not None and 'injected proposal failure' in prop_notice.detail
     assert 'injected proposal failure' in window.dialogs.last_notice
+    if save_failure:
+        assert 'injected retained plot failure' in prop_notice.detail
+        assert 'injected retained plot failure' in window.dialogs.last_notice
     assert page.report['n_usable'] == 2
     assert page.report['status'] == ('running' if save_failure else 'failed')
     assert page.export_pareto_button.isEnabled() is not save_failure
@@ -922,6 +928,12 @@ def test_pareto_keeps_relative_objectives_and_full_field_through_save_replay(win
         assert window.case_files.capture_current_preset('before-pick') == original
         assert window.cache.get_result(mode) is case_result
         assert page.load_button.isEnabled() and page.field_ready()
+        window.combo_inlet_modeA.setCurrentIndex(0)
+        window.le_uA.setText('0.001')
+        current = config_from_window(window, strict=True)
+        assert current.df_mode == 'experimental'
+        with pytest.raises(ValueError, match='experimental calibration unavailable for active side A'):
+            current.validate()
         page.load_button.click()
         _wait_for(lambda: window._continuous_field_spec is not None)
     assert window.cache.get_result(mode) is None
@@ -1328,7 +1340,8 @@ def test_mass_requirements_import_and_current_condition_reset(window, tmp_path, 
 
 
 def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_directories(window, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QLabel
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
     from tm1.applications.optimization.multi_condition import _optimization_acceptance
     from tm1.data_types.portable_data import mutable_data
     from tm1.file_io.result_io import save_result
@@ -1340,8 +1353,9 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
 
     page = window.optimization
     window.combo_dim.setCurrentIndex(0)
-    page.conditions = [condition()]
-    page.mass_requirements = dict(requirements(('one',)), allow_nu_re_extrapolation=True)
+    ids = ('hot_full_load_500K_case_A', 'cold_part_load_T<400K_case_B')
+    page.conditions = [condition(name) for name in ids]
+    page.mass_requirements = dict(requirements(ids), allow_nu_re_extrapolation=True)
     page.method.setCurrentIndex(page.method.findData('sobol'))
     monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path / 'study')
     job = controlled_job(window, monkeypatch)
@@ -1350,6 +1364,7 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     store.mkdir(parents=True)
     writer = job_input.LiveReports(store, lambda kind, data: job.event(kind, **data))
     study = report(window, status='running')
+    study['conditions'] = [dict(study['conditions'][0], condition_id=name) for name in ids]
     study.update(method='sobol', stage='evaluation', mass_requirements=page.mass_requirements, n_feasible=1)
     row, = study['history']
     row.update(feasible=True, objectives=dict(core_mass_kg=.25, heat_shortfall=-.5,
@@ -1371,8 +1386,8 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     qualification = evaluate_qualification(field, required_metrics(2))
     acceptance = _optimization_acceptance(field, qualification, allow_nu_re_extrapolation=True)
     write_json(design / 'batch.json', dict(status='completed', conditions=[dict(
-        condition_id='one', status='completed', result_file='results.h5', qualification=qualification,
-        acceptance=acceptance, mass_flow_A_kg_s=.003, mass_flow_B_kg_s=.015)]))
+        condition_id=name, status='completed', result_file='results.h5', qualification=qualification,
+        acceptance=acceptance, mass_flow_A_kg_s=.003, mass_flow_B_kg_s=.015) for name in ids]))
     study.update(stage='finished', status='completed')
     path = job.directory / 'optimization.json'
     write_json(path, study)
@@ -1390,14 +1405,31 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
             [minimum, 90., 220.], abs=1e-12, rel=0)
     window.workbench.switch_tab('pareto')
     page.select_design(0)
+    selected = page.selected_panel
+    scroll, = [s for s in window.inspector_drawer.findChildren(QScrollArea) if s.isAncestorOf(selected)]
+    original_size, original_font = window.size(), selected.font()
+    stretched = selected.font()
+    stretched.setStretch(115)
+    selected.setFont(stretched)
     window.show()
     try:
-        QApplication.processEvents()
-        label, = [item for item in page.selected_panel.findChildren(QLabel) if '严格资格未通过' in item.text()]
-        assert 'A 0.0030 · B 0.0150' in label.text() and '设计资格：不合格' in label.text()
-        assert '实际 85–200；允许 90–220' in label.text()
-        assert label.wordWrap() and label.height() >= label.heightForWidth(label.width()) > 42
+        for width in (1442, 1280):
+            window.resize(width, 900)
+            QApplication.processEvents()
+            assert selected.width() <= scroll.viewport().width()
+            labels = [item for item in selected.findChildren(QLabel) if item.isVisible()]
+            names = [label for label in labels if label.text() in ids]
+            assert {label.text() for label in names} == set(ids)
+            assert all(label.wordWrap() and label.textFormat() == Qt.TextFormat.PlainText for label in names)
+            evidence = [label for label in labels if '严格资格未通过' in label.text()]
+            assert len(evidence) == 2
+            for label in evidence:
+                assert 'A 0.0030 · B 0.0150' in label.text() and '设计资格：不合格' in label.text()
+                assert '实际 85–200；允许 90–220' in label.text()
+                assert label.wordWrap() and label.height() >= label.heightForWidth(label.width()) > 42
     finally:
+        selected.setFont(original_font)
+        window.resize(original_size)
         window.hide()
 
 
@@ -1441,6 +1473,7 @@ def test_mass_result_display_and_exports_keep_feasibility(window, tmp_path, feas
         canvas.callbacks.process('button_press_event', MouseEvent('button_press_event', canvas, px, py, button=1))
         assert page.selected_index == 0
         assert not page.load_button.isEnabled()
+        assert not page.export_geometry_button.isEnabled()
     assert '芯体质量' in page.pareto_canvas.figure.axes[0].get_ylabel()
     assert '[kg]' in page.pareto_canvas.figure.axes[0].get_ylabel()
     assert ('允许 Nu-Re 外推' in page.pareto_canvas.figure.axes[0].get_title(loc='right')) == allow_extrapolation

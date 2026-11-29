@@ -179,6 +179,10 @@ def test_sobol_pause_resume_and_independent_ntop_exports(tmp_path):
             assert {p.name for p in path.iterdir()} == {'Lfield.csv', 'tfield.csv', 'geometry.csv', 'controls.csv', 'provenance.json'}
         for name in ['geometry.csv', 'controls.csv', 'Lfield.csv', 'tfield.csv']:
             assert (paths[0]/name).read_bytes() == (paths[1]/name).read_bytes()
+        invalid = submit(client, 'optimization.export_ntop', dict(params, design_index=len(record['history'])))
+        rejected = client.wait_state(invalid, TERMINAL)
+        assert rejected['state'] == 'failed' and rejected['outputs'] == {}
+        assert 'Pareto' in rejected['error']['message'] and set(tmp_path.glob('ntop-design*')) == set(paths)
         for route, args in [('optimization.study', direct), ('optimization.resume', dict(
                 checkpoint_file=str(checkpoint), output_dir=str(checkpoint.parent)))]:
             denied = client.wait_state(submit(client, route, args), TERMINAL)

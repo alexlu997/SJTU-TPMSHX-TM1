@@ -124,7 +124,8 @@ def export_decision_vector(x_decision: np.ndarray,
                            Lz_domain_m: float | None = None,
                            Nz_export: int | None = None,
                            sampling: str = 'cell_centres',
-                           extra_metadata: Optional[dict] = None) -> dict:
+                           extra_metadata: Optional[dict] = None,
+                           create_directory=None) -> dict:
     """Export full XY or XYZ L/t scalar fields and their original controls.
 
     Returns a dict with the field summary statistics + paths so callers
@@ -156,7 +157,10 @@ def export_decision_vector(x_decision: np.ndarray,
                  for count, length in zip(counts, lengths))
     L_field, t_field = fc.evaluate_axes(*axes)
     axes_mm = tuple(points * 1000. for points in axes)
-    os.makedirs(out_dir, exist_ok=True)
+    if create_directory is None:
+        os.makedirs(out_dir, exist_ok=True)
+    else:
+        create_directory()
     xc_mm, yc_mm = axes_mm[:2]
     zc_mm = None if n_ctrl_z is None else axes_mm[2]
 
@@ -220,11 +224,14 @@ def export_ntop(args, context):
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     directory = Path(args['out_parent']).resolve() / f'ntop-design{index}-{stamp}-{uuid4().hex[:6]}'
     outputs = {}
-    try:
-        report = read_json(Path(args['study_dir']) / 'optimization.json')
+
+    def create_directory():
         directory.mkdir()
         outputs['directory'] = str(directory)
-        summary = export_study_design(report, index, directory, args['counts'])
+
+    try:
+        report = read_json(Path(args['study_dir']) / 'optimization.json')
+        summary = export_study_design(report, index, directory, args['counts'], create_directory=create_directory)
         outputs.update({key: summary[key] for key in ('csv_L', 'csv_t', 'csv_geometry', 'csv_controls')})
         outputs['provenance'] = str(directory / 'provenance.json')
     except Exception as error:
@@ -235,7 +242,7 @@ def export_ntop(args, context):
     return dict(state='completed', outputs=outputs, summary={}, error=None)
 
 
-def export_study_design(report, history_index, out_dir, counts):
+def export_study_design(report, history_index, out_dir, counts, *, create_directory=None):
     """Export one selected Pareto design from its frozen study configuration."""
     from tm1.data_types.compute_config import ComputeConfig
 
@@ -267,7 +274,7 @@ def export_study_design(report, history_index, out_dir, counts):
             raise ValueError('2D mass-design export requires the physical conversion depth')
         evidence['physical_depth_m'] = geom.Lz_m
     depth = {} if not cfg.is_3d else dict(Lz_domain_m=geom.Lz_m, Nz_export=counts[2])
-    return export_decision_vector(row['x_decision'], out_dir, **report['field_spec'],
+    return export_decision_vector(row['x_decision'], out_dir, **report['field_spec'], create_directory=create_directory,
         Nx_export=counts[0], Ny_export=counts[1], **depth, sampling='boundaries',
         L_domain_m=geom.L_dom_m, H_domain_m=geom.H_dom_m,
         tpms_type=geom.tpms, k_s=geom.k_s_W_mK,

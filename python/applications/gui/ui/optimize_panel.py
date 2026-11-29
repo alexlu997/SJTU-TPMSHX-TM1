@@ -1825,7 +1825,7 @@ class OptimizationPage(QWidget):
                 if error:
                     self._report_notice("建模坐标导出失败", error, kind="err")
                 else:
-                    self.status.setText(f"已导出方案 {index}：{data['outputs']['csv_geometry']}")
+                    self._report_notice(f"已导出方案 {index}", data['outputs']['csv_geometry'], kind="ok")
             self.activity_changed.emit()
             return
         if key != self._study_key:
@@ -1854,7 +1854,9 @@ class OptimizationPage(QWidget):
                     elif data['state'] == 'failed' and received_update:
                         # A failed final save can leave the last progress record from this study.
                         self.last_output_dir = Path(filename).parent
-                        self.show_pareto(saved, running=True)
+                        render_error = self.show_pareto(saved, running=True)
+                        if render_error:
+                            error = f"{error}\nPareto 绘图失败：{render_error}"
             self._terminal(report, error, directory)
         self._set_busy(False)
 
@@ -2068,7 +2070,7 @@ class OptimizationPage(QWidget):
         update_size()
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if dialog.exec() != QDialog.DialogCode.Accepted or self._form._close_pending:
             return
         target = QFileDialog.getExistingDirectory(self, "选择建模文件导出目录")
         if not target or self._form._close_pending:
@@ -2279,7 +2281,7 @@ class OptimizationPage(QWidget):
             objective_mode="mass_requirements" if constrained else "mean",
             imported_conditions=imported_conditions,
             can_load=can_load,
-            can_export=row.get("status") == "completed",
+            can_export=can_load,
         )
 
     def _populate_failed_card(self, baseline: dict[str, Any]) -> list[str]:
@@ -2475,7 +2477,7 @@ class OptimizationPage(QWidget):
         self.selected_index = pos
         on_front = pos in set(self.report.get("pareto_indices") or ())
         self.load_button.setEnabled(on_front)
-        self.export_geometry_button.setEnabled(True)
+        self.export_geometry_button.setEnabled(on_front)
         self.pareto_view.set_selected_index(int(row["index"]))
 
         l_range, t_range = self._preview_selected_design(row.get("x_decision"))

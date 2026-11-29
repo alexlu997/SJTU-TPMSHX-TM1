@@ -1,11 +1,9 @@
-"""Start TM1: the desktop GUI (default) or one command-line mode (see USAGE).
+"""Start the TM1 desktop GUI or a command-line mode (see USAGE).
 
-This file imports no Qt, VTK, Matplotlib or Torch. Each route imports its own
-modules after this file selects the mode. The GUI route imports Qt, VTK and
-Matplotlib. Torch loads only for a BO method: in the optimize route, or in the
-GUI process when the GUI runs a BO study.
-Spawned child processes import this file as ``__mp_main__``; the guard at the
-end keeps them from routing.
+Each mode imports its modules after dispatch. The GUI imports Qt, VTK and
+Matplotlib. A BO study loads Torch in the optimize CLI or in a worker job child.
+Spawned processes import this file as ``__mp_main__``. The main guard prevents
+them from starting the selected mode again.
 """
 import multiprocessing
 import sys
