@@ -53,9 +53,6 @@ def _quick_range_record(
     suffix = {
         "property.temperature_range": "_K",
         "nu.re_range": "",
-        "nu.pr_range": "",
-        "df.extrapolation": "_m_s",
-        "geometry.fit_range": "_mm",
     }[code]
     details = {
         "severity": "warning",
@@ -158,7 +155,7 @@ def test_rejected_applicability_outside_limit():
 
     # Native evaluate_qualification catch branches omit "checks" while evidence stays on metadata.
     for mutate in (
-        lambda ev: ev["final"][0].__setitem__("size", 999),
+        lambda ev: ev["final"][0].__setitem__("size", 0),
         lambda ev: ev.__setitem__("version", "future"),
     ):
         bad_field = _qualified_2d_true_h()
@@ -186,6 +183,38 @@ def test_rejected_applicability_outside_limit():
         }
         assert catch_claims["ranges"] == []
         assert catch_claims["extrapolated"] is False
+
+    # Full-solve geometry evidence keeps hard_bounds unrelaxed (5-10 mm rejects 10.5 mm).
+    geo_field = _qualified_2d_true_h()
+    geo_meta = mutable_data(geo_field.metadata)
+    geo_sample = _range_sample(
+        10.5,
+        10.5,
+        bounds=(5.0, 10.0),
+        size=1,
+        shape=(1,),
+        high=1,
+        side="AB",
+        source=("geometry", "Gyroid"),
+        quantity="cell length",
+        unit="mm",
+        constraint="hard_bounds",
+    )
+    geo_meta["applicability_evidence"]["inlet"].append(geo_sample)
+    geo_field = replace(geo_field, metadata=geo_meta)
+    geo_qualification = evaluate_qualification(geo_field, required_metrics(2))
+    geo_claims = claim_fields(
+        "run",
+        geo_qualification,
+        applicability_evidence=geo_field.metadata["applicability_evidence"],
+    )
+    _assert_json_safe_and_no_claim_level(geo_claims)
+    geo_row = [r for r in geo_claims["ranges"] if r["source"] == ["geometry", "Gyroid"]][0]
+    assert geo_row["status"] == "outside_limit"
+    assert geo_row["allowed_min"] == pytest.approx(5.0)
+    assert geo_row["allowed_max"] == pytest.approx(10.0)
+    assert geo_row["extrapolated"] is False
+    assert geo_claims["design"]["status"] == "rejected"
 
 
 def test_unverified_not_a_full_solve():
@@ -853,8 +882,19 @@ def test_experimental_validation_cannot_be_overridden_and_invalid_inputs_fail():
         claim_fields("run", qualification, study_acceptance={"passed": True})
     with pytest.raises(ValueError, match="screening"):
         claim_fields("run", qualification, screening={"feasible": True})
-    with pytest.raises(ValueError, match="eligible"):
+    with pytest.raises(ValueError, match="quick_design_row"):
+        claim_fields("quick_design_row")
+    with pytest.raises(ValueError, match="quick_design_row"):
         claim_fields("quick_design_row", qualification)
+    with pytest.raises(ValueError, match="quick_design_row"):
+        claim_fields(
+            "quick_design_row",
+            applicability_evidence=field.metadata["applicability_evidence"],
+        )
+    missing_checks = mutable_data(qualification)
+    del missing_checks["applicability"]["checks"]
+    with pytest.raises(ValueError, match="missing 'checks'"):
+        claim_fields("run", missing_checks)
     with pytest.raises(ValueError, match="unsupported qualification definition"):
         claim_fields("run", {"definition": "result_qualification_v9"})
     with pytest.raises(ValueError, match="unsupported qualification definition"):
@@ -863,3 +903,20 @@ def test_experimental_validation_cannot_be_overridden_and_invalid_inputs_fail():
         claim_fields("run", None, applicability_evidence={"version": "future"})
     with pytest.raises(ValueError, match="Step 5E"):
         claim_fields("quick_design_row", screening={"run_status": {"execution": "completed"}})
+    with pytest.raises(ValueError, match="unsupported quick design range record code"):
+        claim_fields(
+            "quick_design_row",
+            screening={
+                "code": None,
+                "details": (),
+                "percase": [
+                    {
+                        "run_status": {"execution": "completed", "converged": True},
+                        "acceptance_records": (),
+                        "warning_records": (
+                            {"code": "geometry.fit_range", "message": "", "details": {}},
+                        ),
+                    }
+                ],
+            },
+        )

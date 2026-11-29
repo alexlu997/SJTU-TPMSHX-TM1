@@ -20,7 +20,12 @@ _RANGE_SOURCE_LABELS = {
     'air': '空气',
 }
 _PASSED_RANGE_STATUSES = frozenset({'within_original', 'within_margin'})
-_FAILED_RANGE_STATUSES = frozenset({'outside_limit', 'invalid'})
+_RANGE_PROBLEM_LABELS = {
+    'outside_limit': '超范围',
+    'invalid': '样本无效',
+    'unavailable': '未核实',
+    'domain_rule_required': '未核实',
+}
 
 
 def preset_display(name):
@@ -108,8 +113,8 @@ def claim_reasons(claims) -> list[str]:
             status = row['status']
             if status in _PASSED_RANGE_STATUSES:
                 continue
-            text = f"{row['side']} 侧 {_format_range_source(row['source'])} {row['quantity']}"
-            text += ' 超范围' if status in _FAILED_RANGE_STATUSES else ' 未核实'
+            label = _RANGE_PROBLEM_LABELS.get(status, '未核实')
+            text = f"{row['side']} 侧 {_format_range_source(row['source'])} {row['quantity']} {label}"
             obs_min = row['observed_min']
             obs_max = row['observed_max']
             lo = row['allowed_min']
@@ -120,9 +125,10 @@ def claim_reasons(claims) -> list[str]:
             reasons.append(text)
             added = True
         if not added:
-            if design['gates']['applicability'] is None:
+            gate = design['gates']['applicability']
+            if gate is None:
                 reasons.append('关联式适用范围未核实')
-            else:
+            elif gate is False:
                 reasons.append(_GATE_REASON_LABELS[key])
     return list(dict.fromkeys(reasons))
 

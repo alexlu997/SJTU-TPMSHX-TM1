@@ -334,3 +334,79 @@ def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(wi
     assert '适用范围：通过（裕度内外推）' in win.results.diagnostic_text()
     assert win.readout_strip.notice().title == '外推提示'
     assert '裕度内外推' in win.readout_strip.notice().detail
+
+    unverified_q = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'unverified',
+            'eligible': None,
+            'requirements': {**gates, 'applicability': None},
+            'reasons': ['applicability'],
+        },
+        'optimization': {
+            'status': 'unverified',
+            'passed': None,
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+        'applicability': {
+            'status': 'unverified',
+            'passed': None,
+            'checks': [
+                {
+                    'passed': True,
+                    'status': 'within_original',
+                    'side': 'A',
+                    'source': ['nu', 'air', 'Gyroid'],
+                    'quantity': 'Re',
+                    'group': 'inlet',
+                }
+            ],
+        },
+    }
+    assert claim_reasons(claim_fields('run', unverified_q)) == ['关联式适用范围未核实']
+
+    invalid_sample = sample(100.0, 200.0, bounds=(100.0, 200.0), size=2)
+    invalid_sample.update(
+        side='A', source=('nu', 'air', 'Gyroid'), quantity='Re', unit='-', nonfinite=1
+    )
+    invalid_evidence = {
+        'version': 'applicability_evidence_v1',
+        'inlet_recorded': True,
+        'inlet': [],
+        'final': [invalid_sample],
+        'required': [],
+        'scope_notes': [],
+    }
+    invalid_q = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'rejected',
+            'eligible': False,
+            'requirements': {**gates, 'applicability': False},
+            'reasons': ['applicability'],
+        },
+        'optimization': {
+            'status': 'failed',
+            'passed': False,
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+        'applicability': {
+            'status': 'failed',
+            'passed': False,
+            'checks': [
+                {
+                    'passed': False,
+                    'status': 'invalid',
+                    'side': 'A',
+                    'source': ['nu', 'air', 'Gyroid'],
+                    'quantity': 'Re',
+                    'group': 'final',
+                }
+            ],
+        },
+    }
+    assert claim_reasons(
+        claim_fields('run', invalid_q, applicability_evidence=invalid_evidence)
+    ) == ['A 侧 Nu（计算输入） 空气 Gyroid Re 样本无效（实际 100–200；允许 90–220）']

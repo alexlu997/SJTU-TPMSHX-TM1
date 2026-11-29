@@ -19,7 +19,6 @@ DESIGN_GATES: tuple[str, ...] = (
 )
 DESIGN_STATUSES: tuple[str, ...] = ("eligible", "rejected", "unverified")
 OPTIMIZATION_STATUSES: tuple[str, ...] = ("passed", "failed", "unverified")
-STUDY_EXCEPTIONS: tuple[str, ...] = ("none", "nu_re_extrapolation")
 EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED = "not_established"
 _RANGE_GROUPS: tuple[str, ...] = ("inlet", "final")
 _RANGE_STATUSES: frozenset[str] = frozenset(
@@ -50,17 +49,20 @@ _QUICK_METRICS_FAILURE_CODES: frozenset[str] = frozenset(
         "quick.nonfinite_final",
     }
 )
-_RANGE_RECORD_SUFFIXES: dict[str, str] = {
+_QUICK_RANGE_RECORD_SUFFIXES: dict[str, str] = {
     "property.temperature_range": "_K",
     "nu.re_range": "",
-    "nu.pr_range": "",
-    "df.extrapolation": "_m_s",
-    "geometry.fit_range": "_mm",
 }
+_UNSUPPORTED_QUICK_RANGE_CODES: frozenset[str] = frozenset(
+    {
+        "geometry.fit_range",
+        "df.extrapolation",
+        "nu.pr_range",
+    }
+)
 _QUICK_RANGE_GROUPS: dict[str, str] = {
     "design-dp-inlet": "inlet",
     "design-inlet-pass": "inlet",
-    "quick_preparation": "inlet",
     "design-mean-pass": "final",
     "design-nu-representative-pr": "final",
 }
@@ -141,9 +143,7 @@ def _range_key(
     return (group, side, quantity, tuple(source))
 
 
-def _design_from_qualification(
-    qualification: Mapping[str, Any], *, quick_design: bool
-) -> dict[str, Any]:
+def _design_from_qualification(qualification: Mapping[str, Any]) -> dict[str, Any]:
     design_map = _require_mapping(qualification.get("design"), "qualification.design")
     requirements = _require_mapping(
         design_map.get("requirements"), "qualification.design.requirements"
@@ -158,9 +158,6 @@ def _design_from_qualification(
     status = design_map.get("status")
     if type(status) is not str or status not in DESIGN_STATUSES:
         raise ValueError(f"unsupported design qualification status: {status!r}")
-
-    if quick_design and (status == "eligible" or gates["full_solve"] is True):
-        raise ValueError("quick_design_row cannot carry an eligible full-solve qualification")
 
     reasons = _str_list(design_map.get("reasons"), "qualification.design.reasons")
     return {"status": status, "reasons": reasons, "gates": gates}
@@ -183,7 +180,7 @@ def _quick_range_entry(record: Mapping[str, Any], code: str) -> dict[str, Any]:
     if type(stage) is not str or stage not in _QUICK_RANGE_GROUPS:
         raise ValueError(f"unsupported quick design range stage: {stage!r}")
     group = _QUICK_RANGE_GROUPS[stage]
-    suffix = _RANGE_RECORD_SUFFIXES[code]
+    suffix = _QUICK_RANGE_RECORD_SUFFIXES[code]
 
     bounds_raw = _require_sequence(
         details.get("bounds" + suffix),
@@ -268,15 +265,8 @@ def _quick_range_entry(record: Mapping[str, Any], code: str) -> dict[str, Any]:
 
 
 def _quick_design_claims(
-    screening: Mapping[str, Any] | None,
+    screening: Mapping[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    if screening is None:
-        gates: dict[str, bool | None] = {gate: None for gate in DESIGN_GATES}
-        reasons = list(DESIGN_GATES)
-        design = {"status": "unverified", "reasons": reasons, "gates": gates}
-        optimization = {"status": "unverified", "reasons": list(reasons), "deferred": []}
-        return design, optimization, []
-
     for required in ("percase", "code", "details"):
         if required not in screening:
             raise ValueError(f"screening missing required Step 5E field {required!r}")
@@ -334,8 +324,10 @@ def _quick_design_claims(
             record = _require_mapping(rec, "screening.percase[].warning_records[]")
             code = _require_str(record.get("code"), "screening.percase[].warning_records[].code")
             record_codes.add(code)
-            if code in _RANGE_RECORD_SUFFIXES:
+            if code in _QUICK_RANGE_RECORD_SUFFIXES:
                 ranges.append(_quick_range_entry(record, code))
+            elif code in _UNSUPPORTED_QUICK_RANGE_CODES:
+                raise ValueError(f"unsupported quick design range record code: {code!r}")
 
     execution = (
         False if (record_codes & _QUICK_EXECUTION_FAILURE_CODES) else _all_known(exec_values)
@@ -607,8 +599,16 @@ def _build_ranges(
             qualification.get("applicability"), "qualification.applicability"
         )
         if "checks" not in app_section:
-            # Native evaluate_qualification omits "checks" when evidence evaluation fails.
-            return []
+            # Native evaluate_qualification omits "checks" only on its failed+reason catch path.
+            reason = app_section.get("reason")
+            if (
+                app_section.get("status") == "failed"
+                and app_section.get("passed") is False
+                and type(reason) is str
+                and bool(reason.strip())
+            ):
+                return []
+            raise ValueError("qualification.applicability missing 'checks'")
         raw_checks = _require_sequence(
             app_section["checks"], "qualification.applicability.checks"
         )
@@ -693,13 +693,15 @@ def claim_fields(
         raise TypeError("study_acceptance must be a mapping or None")
     if screening is not None and not isinstance(screening, Mapping):
         raise TypeError("screening must be a mapping or None")
-    if kind == "quick_design_row" and screening is not None:
-        if qualification:
-            raise ValueError("quick_design_row accepts either qualification or screening, not both")
-        if applicability_evidence is not None:
+    if kind == "quick_design_row":
+        if qualification is not None:
             raise ValueError(
-                "quick_design_row screening rows cannot also pass applicability_evidence"
+                "quick_design_row does not accept qualification; use kind='run' for field results"
             )
+        if applicability_evidence is not None:
+            raise ValueError("quick_design_row does not accept applicability_evidence")
+        if screening is None:
+            raise ValueError("quick_design_row requires a Step 5E screening row")
 
     if qualification and qualification.get("definition") != "result_qualification_v1":
         raise ValueError(
@@ -711,10 +713,11 @@ def claim_fields(
     if kind == "bo_condition":
         study, exception_keys = _study_from_acceptance(study_acceptance)
 
-    if kind == "quick_design_row" and not qualification:
+    if kind == "quick_design_row":
+        assert screening is not None
         design, optimization, ranges = _quick_design_claims(screening)
     elif qualification:
-        design = _design_from_qualification(qualification, quick_design=(kind == "quick_design_row"))
+        design = _design_from_qualification(qualification)
         optimization = _optimization_from_qualification(qualification)
         ranges = _build_ranges(
             kind=kind,
