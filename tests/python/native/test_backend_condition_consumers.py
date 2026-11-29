@@ -241,7 +241,7 @@ def test_native_mass_search_preserves_total_units_constraints_and_exports(
                 book.close()
     selected, = resumed['pareto_indices']
     export_study_design(resumed, selected, tmp_path / 'geometry', (3,)*dimension)
-    lengths = np.genfromtxt(tmp_path / 'geometry/Lfield.csv', delimiter=',', skip_header=1)[:, -1]
+    lengths = np.loadtxt(tmp_path / 'geometry/Lfield.csv', delimiter=',')[:, 3]
     np.testing.assert_array_equal(lengths, 7.)
     metadata = json.loads((tmp_path / 'geometry/provenance.json').read_text())
     if dimension == 2:

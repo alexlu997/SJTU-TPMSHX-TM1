@@ -54,8 +54,7 @@ def test_xyz_export_keeps_depth_variation_and_full_precision(tmp_path):
     for name, formula in [('L', lambda a, b, c: 6.5+.2*a+.3*b+.7*c),
                           ('t', lambda a, b, c: .4+.03*a+.05*c)]:
         path = tmp_path / f'{name}field.csv'
-        assert path.read_text().splitlines()[0] == f'x_mm,y_mm,z_mm,{name}_mm'
-        rows = np.loadtxt(path, delimiter=',', skiprows=1)
+        rows = np.loadtxt(path, delimiter=',')
         assert rows.shape == (5*4*6, 4)
         expected = formula(rows[:, 0]/182., rows[:, 1]/42., rows[:, 2]/42.)
         np.testing.assert_allclose(rows[:, 3], expected, rtol=2e-14, atol=2e-14)
@@ -72,6 +71,9 @@ def test_boundary_geometry_and_exact_controls_share_physical_coordinates(tmp_pat
         n_ctrl_z=3, symmetric_y=False, spline_order=3, L_domain_m=.182,
         H_domain_m=.042, Lz_domain_m=.06, Nx_export=1, Ny_export=4, Nz_export=5,
         sampling='boundaries')
+    for key in ('csv_geometry', 'csv_controls'):
+        with open(result[key]) as table:
+            assert next(table).strip() == 'x_mm,y_mm,z_mm,L_mm,t_mm'
     data = np.loadtxt(result['csv_geometry'], delimiter=',', skiprows=1)
     assert data.shape == (20, 5)
     assert np.all(data[:, 0] == 91.)
@@ -94,17 +96,20 @@ def test_invalid_or_oversized_export_is_rejected_before_field_allocation(tmp_pat
     assert not (tmp_path / 'unused').exists()
 
 
-def test_uniform_field_export_writes_three_files(tmp_path):
+def test_xy_export_writes_point_maps_and_named_tables(tmp_path):
     x = _uniform_decision_vector()
     out = tmp_path / 'export'
     export_decision_vector(x, str(out))
-    assert (out / 'Lfield.csv').exists()
-    assert (out / 'tfield.csv').exists()
     assert (out / 'provenance.json').exists()
-    # Default grid → header + Nx*Ny rows
-    L_lines = (out / 'Lfield.csv').read_text().splitlines()
-    assert len(L_lines) == 1 + DEFAULT_GRID_NX * DEFAULT_GRID_NY
-    assert L_lines[0] == 'x_mm,y_mm,L_mm'
+    for name in ('geometry.csv', 'controls.csv'):
+        with (out / name).open() as table:
+            assert next(table).strip() == 'x_mm,y_mm,L_mm,t_mm'
+    for name in ('Lfield.csv', 'tfield.csv'):
+        with (out / name).open(newline='') as source:
+            points = np.array([list(map(float, row)) for row in csv.reader(source)])
+        assert points.shape == (DEFAULT_GRID_NX * DEFAULT_GRID_NY, 4)
+        np.testing.assert_array_equal(points[:, 2], 0.)
+        np.testing.assert_allclose(points[:2, :2], [[.5, .5], [1.5, .5]])
 
 
 def test_uniform_field_csv_values_are_constant(tmp_path):
@@ -112,11 +117,11 @@ def test_uniform_field_csv_values_are_constant(tmp_path):
     x = _uniform_decision_vector()
     out = tmp_path / 'uniform'
     export_decision_vector(x, str(out), Nx_export=10, Ny_export=8)
-    L = np.loadtxt(out / 'Lfield.csv', delimiter=',', skiprows=1)
-    t = np.loadtxt(out / 'tfield.csv', delimiter=',', skiprows=1)
-    assert L.shape == (80, 3)
-    assert np.allclose(L[:, 2], 6.0, atol=1e-6)
-    assert np.allclose(t[:, 2], 0.4, atol=1e-6)
+    L = np.loadtxt(out / 'Lfield.csv', delimiter=',')
+    t = np.loadtxt(out / 'tfield.csv', delimiter=',')
+    assert L.shape == t.shape == (80, 4)
+    assert np.allclose(L[:, 3], 6.0, atol=1e-6)
+    assert np.allclose(t[:, 3], 0.4, atol=1e-6)
 
 
 def test_provenance_records_decision_and_summary(tmp_path):
@@ -150,7 +155,7 @@ def test_failed_reexport_preserves_complete_previous_export(tmp_path, monkeypatc
 
         def fail_second_csv(path, *args, **kwargs):
             if Path(path).name == failed_file:
-                Path(path).write_text('x_mm,y_mm,t_mm\npartial')
+                Path(path).write_text('0,0,0,')
                 raise OSError(message)
             return write_csv(path, *args, **kwargs)
 
@@ -176,12 +181,12 @@ def test_export_clamps_to_surrogate_window(tmp_path):
     x = encode_decision_vector(L_ctrl, t_ctrl, symmetric_y=True)
     out = tmp_path / 'clamp'
     export_decision_vector(x, str(out), Nx_export=20, Ny_export=10)
-    L = np.loadtxt(out / 'Lfield.csv', delimiter=',', skiprows=1)
-    t = np.loadtxt(out / 'tfield.csv', delimiter=',', skiprows=1)
-    assert L[:, 2].max() <= DEFAULT_L_BOUNDS[1] + 1e-9
-    assert L[:, 2].min() >= DEFAULT_L_BOUNDS[0] - 1e-9
-    assert t[:, 2].max() <= DEFAULT_T_BOUNDS[1] + 1e-9
-    assert t[:, 2].min() >= DEFAULT_T_BOUNDS[0] - 1e-9
+    L = np.loadtxt(out / 'Lfield.csv', delimiter=',')
+    t = np.loadtxt(out / 'tfield.csv', delimiter=',')
+    assert L[:, 3].max() <= DEFAULT_L_BOUNDS[1] + 1e-9
+    assert L[:, 3].min() >= DEFAULT_L_BOUNDS[0] - 1e-9
+    assert t[:, 3].max() <= DEFAULT_T_BOUNDS[1] + 1e-9
+    assert t[:, 3].min() >= DEFAULT_T_BOUNDS[0] - 1e-9
 
 
 # ─── export_pareto_row plumbing ─────────────────────────────────────

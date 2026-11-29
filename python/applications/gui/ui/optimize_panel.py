@@ -1825,7 +1825,7 @@ class OptimizationPage(QWidget):
                 if error:
                     self._report_notice("建模坐标导出失败", error, kind="err")
                 else:
-                    self._report_notice(f"已导出方案 {index}", data['outputs']['csv_geometry'], kind="ok")
+                    self._report_notice(f"已导出方案 {index}", data['outputs']['directory'], kind="ok")
             self.activity_changed.emit()
             return
         if key != self._study_key:
@@ -2040,7 +2040,8 @@ class OptimizationPage(QWidget):
         dialog = QDialog(self)
         dialog.setWindowTitle("导出所选方案的建模坐标")
         layout = QFormLayout(dialog)
-        layout.addRow(QLabel("各轴采样包含边界；单点取中面。坐标、L 和 t 均为 mm。"))
+        layout.addRow(QLabel("各轴采样包含边界，单点取中面。坐标、L 和 t 均为 mm。\n"
+                             "Lfield.csv 和 tfield.csv 可直接导入 nTop 标量点图。"))
         counts = []
         for axis, default in zip("xyz"[: report["dimension"]], (100, 50, 25)):
             edit = QSpinBox(dialog)

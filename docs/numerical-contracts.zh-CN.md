@@ -181,7 +181,9 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（二维保存�
 批次只使用 1 个工作进程时（例如只有 1 个 CPU 槽位时），调用进程按输入顺序逐个运行工况，不创建管理进程。
 `run_multi_condition_optimization` 支持 `qLogNEHVI`、`qLogNParEGO` 与 `Sobol` 基于完整合格批次最大化 `(heat_gain_percent, -pressure_ratio)`，或使用 `qLogNEI` 与 `Sobol` 结合 `mass_requirements`（含可选逐工况 `T_out`/`P_out` 限制与 `allow_nu_re_extrapolation`）执行约束最小芯体质量优化。
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
-nTop CSV 导出写出 XY 或 XYZ 坐标及完整控制点来源。
+nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。
+二维点图的 Z 为 0 mm，三维点图使用实际采样的 Z 坐标。数值最多保留 17 位有效数字（`%.17g`），
+数据行按 x 最快、随后 y、最后 z 排列。联合几何表和原始控制点表使用带列名的 XY 或 XYZ 坐标。
 
 <a id="ui-structure"></a>
 

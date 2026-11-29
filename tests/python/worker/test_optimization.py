@@ -6,6 +6,7 @@ import sys
 from time import monotonic, sleep
 from uuid import uuid4
 
+import numpy as np
 import pytest
 
 from tm1.applications.protocol.catalog import Catalog
@@ -189,6 +190,14 @@ def test_sobol_pause_resume_and_independent_ntop_exports(tmp_path):
             assert {p.name for p in path.iterdir()} == {'Lfield.csv', 'tfield.csv', 'geometry.csv', 'controls.csv', 'provenance.json'}
         for name in ['geometry.csv', 'controls.csv', 'Lfield.csv', 'tfield.csv']:
             assert (paths[0]/name).read_bytes() == (paths[1]/name).read_bytes()
+        outputs = exports[0]['outputs']
+        geometry = np.loadtxt(outputs['csv_geometry'], delimiter=',', skiprows=1)
+        for role, column in [('csv_L', 2), ('csv_t', 3)]:
+            points = np.loadtxt(outputs[role], delimiter=',')
+            assert points.shape == (6, 4)
+            np.testing.assert_array_equal(points[:, :2], geometry[:, :2])
+            np.testing.assert_array_equal(points[:, 2], 0.)
+            np.testing.assert_array_equal(points[:, 3], geometry[:, column])
         invalid = submit(client, 'optimization.export_ntop', dict(params, design_index=len(record['history'])))
         rejected = client.wait_state(invalid, TERMINAL)
         assert rejected['state'] == 'failed' and rejected['outputs'] == {}
