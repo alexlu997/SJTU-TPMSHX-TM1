@@ -93,7 +93,7 @@ Python reads the saved environment switches and the process value of `TPMSHX_PAR
 
 The stage reports a final SIMPLE failure before a nonfinite-field warning.
 A successful final flow can still have a warning about a superseded initial solve.
-The result retains the failed solve labels and the original warning order through checkpoint recovery.
+The result keeps the failed solve labels and the original warning order through checkpoint recovery.
 
 ## Fixed thermal geometry and calibration
 
