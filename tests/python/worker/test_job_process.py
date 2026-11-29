@@ -141,6 +141,21 @@ def test_notice_queued_before_the_start_deadline_decides_the_start(tmp_path, not
             assert result['error']['code'] == 'worker.child_not_started'
 
 
+def test_first_exit_at_the_start_deadline_after_the_last_check_revokes_the_start(tmp_path):
+    """The worker checks the deadline before it handles an exit that arrived at the deadline."""
+    store = tmp_path / 'jobs'
+    with probe(store, 'deadline-exit') as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        wait_file(store / 'exit-seen')  # No request comes before the exit in the queue.
+        result = client.wait_state(job['job_id'], TERMINAL)
+        assert (result['state'], result['error']['code']) == ('failed', 'worker.child_start_timeout')
+        assert result['reclaim'] == dict(state='confirmed', exit_code=9)
+        page = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'],
+                                              limit=100))
+        assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
+            'submitted', 'spawned', 'start_revoked', 'failed']
+
+
 def test_child_ready_after_a_failed_cancel_write_starts_nothing(tmp_path):
     """A failed job.cancel write closes the private input. A child.ready that the worker takes later is no start."""
     store = tmp_path / 'jobs'

@@ -445,6 +445,8 @@ def serve(reader, writer, args):
                 kind, value = events.get(timeout=0.1 if service.children or service.store.recovering else None)
             except Empty:
                 continue
+            # The previous check can come before the deadline, and the notice at or after it (section 3.3).
+            service.tick()
             if kind == 'eof':
                 service.final_status, frame = value
                 if frame is not None:
@@ -455,8 +457,6 @@ def serve(reader, writer, args):
             elif kind == 'drained':
                 service.child_drained(*value)
             elif kind == 'child':
-                if value[1] == 'child.ready':
-                    service.tick()
                 service.child_message(*value)
             elif kind == 'reply':
                 service.client(value)

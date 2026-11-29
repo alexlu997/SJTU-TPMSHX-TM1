@@ -29,7 +29,7 @@ def stall_candidate(cases, topo, l, t, *args, control, **kwargs):
 
 def child(mode, directory):
     from tm1.applications.execution import recovery
-    if mode == 'late-exit':
+    if mode in ('late-exit', 'deadline-exit'):
         os._exit(9)  # The child ends before child.ready.
     if mode == 'qd-pool':
         # Loky processes inherit this variable and import this module for stall_candidate.
@@ -122,11 +122,16 @@ def serve(mode, store, extra):
             if mode in ('before-lock', 'after-lock', 'ready-cancel'):
                 (directory / 'wait-returned').touch()
                 wait_file(directory / 'confirm-exit')
+            if mode == 'deadline-exit':
+                wait_file(store / 'deadline-reached')
             return code
         process.wait = observed_wait
         return process
 
     held = []
+    clock = [100.]
+    if mode == 'deadline-exit':
+        control.monotonic = lambda: clock[0]  # The worker clock stays still until the test moves it.
 
     def tick(service):
         if (store / 'revoke').exists():
@@ -143,6 +148,14 @@ def serve(mode, store, extra):
             item, = service.children.values()
             item.deadline = monotonic()
             held.append(item)
+        if mode == 'deadline-exit' and not held and service.children:
+            result = original_tick(service)  # The last check before the deadline.
+            item, = service.children.values()
+            held.append(item)
+            clock[0] = item.deadline
+            (store / 'deadline-reached').touch()
+            wait_file(store / 'exit-queued')  # The first exit arrives at the deadline, after the last check.
+            return result
         return original_tick(service)
 
     class NoticeQueue(control.Queue):
@@ -183,6 +196,8 @@ def serve(mode, store, extra):
         if mode in ('before-lock', 'after-lock'):
             # The reader stays before its drained notice until the test releases it.
             wait_file(store / 'release-reader')
+        if mode == 'deadline-exit':
+            wait_file(store / 'exit-queued')  # The exit is the first item after the last check.
 
     original_exited = control.Service.child_exited
 
