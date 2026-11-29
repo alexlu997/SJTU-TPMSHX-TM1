@@ -1,4 +1,5 @@
 """Function-scoped worker test window and its existing lifecycle helpers."""
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 import time
@@ -30,8 +31,9 @@ def _fill_inlets(window, sides='AB'):
     _wait_for(lambda: all(label.text() for label in labels))
 
 
-@pytest.fixture
-def win(tmp_path, monkeypatch):
+@contextmanager
+def configured_window(tmp_path, monkeypatch, control):
+    """Create a window with its session, host settings and complete worker shutdown."""
     from tm1.applications.gui.controllers.session_manager import SessionManager
     from tm1.applications.gui.ui.main_window import Main_Menu
 
@@ -40,32 +42,40 @@ def win(tmp_path, monkeypatch):
                         lambda self, parent=None: original_init(
                             self, base_dir=tmp_path, parent=parent))
     monkeypatch.setenv('TPMSHX_DISABLE_3D_PANEL', '1')
-    window = Main_Menu()
-    monkeypatch.setattr(window.single_run, 'validate_inputs', lambda: True)
-    _accept_preflight(window, monkeypatch)
-    monkeypatch.setattr(window.single_run, '_preflight_3d', lambda config: (True, 8, '2×2×2'))
-    monkeypatch.setattr(window.results, 'finalize_plots', lambda: None)
-    monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d',
-                        lambda _window: False)
-    window._test_error_dialogs = []
-    monkeypatch.setattr(QMessageBox, 'critical',
-                        lambda *args: window._test_error_dialogs.append(args))
+    window = Main_Menu(control=control)
     link = window.worker_link
-    yield window
-    if isValid(window):
-        window.single_run.cancel()
-        _wait_for(window.single_run.is_idle)
-        # Some tests intentionally leave invalid drafts (e.g. a short Pareto
-        # vector). Exercise saving, but discard those drafts during cleanup;
-        # close-confirmation behavior itself is asserted inside the tests.
-        with monkeypatch.context() as cleanup:
-            cleanup.setattr(QMessageBox, 'warning',
-                            lambda *args: QMessageBox.StandardButton.Discard)
-            window.close()
-    _wait_for(lambda: not link.active)
-    if isValid(window):
-        window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    try:
+        yield window
+    finally:
+        if isValid(window):
+            window.single_run.cancel()
+            _wait_for(window.single_run.is_idle)
+            # A test can leave an invalid draft. Discard it when closing the fixture.
+            with monkeypatch.context() as cleanup:
+                cleanup.setattr(QMessageBox, 'warning',
+                                lambda *args: QMessageBox.StandardButton.Discard)
+                window.close()
+        _wait_for(lambda: not link.active)
+        if isValid(window):
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def win(tmp_path, monkeypatch):
+    from tm1.run_control.module_ports import RunControl
+
+    with configured_window(tmp_path, monkeypatch, RunControl()) as window:
+        monkeypatch.setattr(window.single_run, 'validate_inputs', lambda: True)
+        _accept_preflight(window, monkeypatch)
+        monkeypatch.setattr(window.single_run, '_preflight_3d', lambda config: (True, 8, '2×2×2'))
+        monkeypatch.setattr(window.results, 'finalize_plots', lambda: None)
+        monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d',
+                            lambda _window: False)
+        window._test_error_dialogs = []
+        monkeypatch.setattr(QMessageBox, 'critical',
+                            lambda *args: window._test_error_dialogs.append(args))
+        yield window
 
 
 def _accept_preflight(win, monkeypatch):
