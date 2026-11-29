@@ -711,7 +711,7 @@ def test_applicability_transfer_error_releases_without_fallback(dimension, monke
     ('nu_mode', 'Nu settings'), ('incomplete_nu', 'Nu settings'),
     ('reverse_wrap', 'reverse direction'),
     ('strict_gate_and_convergence', 'must be real number, not str'),
-    ('unpackable_nu_and_relaxation', 'must be real number, not NoneType'),
+    ('unpackable_nu_and_iteration_count', 'must be real number, not NoneType'),
     ('retired_energy_and_mask', 'invalid native full enthalpy defaults request'),
     ('missing_fluid_and_convergence', 'fluid_type_B'),
 ])
@@ -746,9 +746,9 @@ def test_saved_v2_rejects_inconsistent_inputs(fault, message):
         params.update(model_h_max_iterations=None, model_h_temperature_tol_K=None, model_h_q_relative_tol=None,
                       ltne_enthalpy_coupled_energy_tol='bad', convergence_mode='legacy')
         error = TypeError
-    elif fault == 'unpackable_nu_and_relaxation':
+    elif fault == 'unpackable_nu_and_iteration_count':
         params['sco2_nu'].update(mode='experimental', alpha_D=None, alpha_G=None)
-        params['simple_velocity_relaxation'] = 2.
+        params['max_iter_simple'] = 0
         error = TypeError
     elif fault == 'retired_energy_and_mask':
         params['enthalpy_algorithm'] = 'temperature_fou'
