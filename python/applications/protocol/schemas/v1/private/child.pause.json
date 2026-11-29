@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/private/child.pause",
+  "x-tm1-kind": "notification",
+  "$defs": {"params": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}}
+}

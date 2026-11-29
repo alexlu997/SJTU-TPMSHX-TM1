@@ -808,19 +808,31 @@ def test_normalized_field_edit_records_undo_and_final_validation(win, typed, exp
 
 @pytest.mark.parametrize('refined,expected', [(False, (36, 17, 17)), (True, (50, 17, 17))])
 def test_geometry_grid_suggestion_uses_selected_scheme_and_preserves_edits(win, monkeypatch, refined, expected):
-    import tm1.applications.gui.ui.main_window as main_window
+    from tm1.applications.worker.query import suggest_grid
     win.combo_dim.setCurrentIndex(1)
     win.combo_grid.setCurrentIndex(win.combo_grid.findData(refined))
-    monkeypatch.setattr(main_window, 'tpms_geometry', lambda *a: dict(
-        epsilon=.7, A_0=100., D_h=.005, K_ss=3.))
+    def query(method, params, receive, error):
+        if method == 'model.tpms_geometry':
+            receive(dict(porosity_frac=.7, a_s_1_m=100., D_h_m=.005, K_ss_W_mK=3.))
+        else:
+            assert method == 'model.suggest_grid'
+            receive(suggest_grid(**params))
+    monkeypatch.setattr(win.worker_link, 'call', query)
     win._user_edited_grid = False
-    assert win.compute_tpms()
+    win.compute_tpms()
     assert tuple(int(getattr(win, 'le_N' + axis).text()) for axis in 'xyz') == expected
     for axis, count in zip('xyz', (111, 30, 20)):
         getattr(win, 'le_N' + axis).setText(str(count))
     win._mark_grid_edited()
-    assert win.compute_tpms()
+    win.compute_tpms()
     assert tuple(int(getattr(win, 'le_N' + axis).text()) for axis in 'xyz') == (111, 30, 20)
+    pending = []
+    monkeypatch.setattr(win.worker_link, 'call', lambda method, params, receive, error: pending.append(receive))
+    previous = win._v_eps.text()
+    win.compute_tpms()
+    win.le_Lcell.setText(str(float(win.le_Lcell.text()) + 1))
+    pending.pop()(dict(porosity_frac=.1, a_s_1_m=20., D_h_m=.003, K_ss_W_mK=2.))
+    assert win._v_eps.text() == previous
 
 
 @pytest.mark.parametrize('side', ['A', 'B'])
@@ -829,12 +841,14 @@ def test_auto_fill_uses_same_fluid_type_as_config(win, monkeypatch, side, index,
     from tm1.applications.gui.ui.window_config import config_from_window
     win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('cfd_smooth'))
     getattr(win, f'combo_fluid{side}').setCurrentIndex(index)
-    monkeypatch.setattr(win, 'compute_tpms', lambda: True)
+    monkeypatch.setattr(win, 'compute_tpms', lambda on_ready: on_ready())
+    getattr(win, 'combo_inlet_mode' + side).setCurrentIndex(0)
     observed = []
-    def compute(*args, **kwargs):
-        observed.append(kwargs['fluid_type'])
-        return dict(Re=1000., Nu=30., rho=10., dP_per_L=5.)
-    monkeypatch.setattr('tm1.applications.gui.ui.mixins.fluid_input.tpms_compute', compute)
+    def query(method, params, receive, error):
+        assert method == 'model.tpms_point'
+        observed.append(params['fluid'])
+        receive(dict(Re=1000., Nu=30., rho_kg_m3=10., dP_per_L_Pa_m=5., re_window=[400., 16000.]))
+    monkeypatch.setattr(win.worker_link, 'call', query)
     win._auto_fill_fluid(side)
     cfg = config_from_window(win)
     assert observed == [fluid_type]
@@ -852,3 +866,73 @@ def test_zone_expression_float_boundary_preserves_cell_validation(
     assert item.text() == expected
     assert item.data(Qt.ItemDataRole.UserRole + 1) == ('true' if invalid else 'false')
     assert item.toolTip() == ('Value must be > 0' if invalid else '')
+
+
+@pytest.mark.parametrize('action', ['edit', 'cancel_confirm', 'cancel_reject', 'reject'])
+def test_preflight_dialog_keeps_its_own_request(win, monkeypatch, action):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    requests, starts, busy = [], [], []
+    run = win.single_run
+    def capture(method, params, reply, error):
+        assert method == 'case.preflight'
+        requests.append((reply, error))
+    monkeypatch.setattr(win.worker_link, 'call', capture)
+    monkeypatch.setattr(run, '_start', lambda *args, **kwargs: starts.append(args[0]) or True)
+    monkeypatch.setattr(QMessageBox, 'information', lambda *args: busy.append(True))
+    run.submit()
+    original = requests[0][0]
+    warning = dict(errors=[], warnings=[dict(code=None, message='test warning', details={})], info=[])
+
+    def during_dialog():
+        box = QApplication.activeModalWidget()
+        run.submit()
+        run.resume()
+        if action == 'edit':
+            win.le_Nx.setText(str(int(win.le_Nx.text()) + 1))
+            win.le_Ny.setText(str(int(win.le_Ny.text()) + 1))
+        if action.startswith('cancel_'):
+            run.cancel()
+            run.submit()
+        button = QMessageBox.StandardButton.No if action.endswith('reject') else QMessageBox.StandardButton.Yes
+        box.done(int(button))
+
+    QTimer.singleShot(0, during_dialog)
+    original(warning)
+    assert not starts and len(busy) == 2
+    original(warning)  # A duplicate reply cannot consume the next request.
+    if action.startswith('cancel_'):
+        assert run._state == 'preflight'
+    else:
+        assert run.is_idle()
+        run.submit()
+    assert len(requests) == 2
+    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().done(int(QMessageBox.StandardButton.Yes)))
+    requests[1][0](warning)
+    requests[1][0](warning)
+    assert len(starts) == 1 and run.is_idle()
+
+
+@pytest.mark.parametrize('event', ['cancel', 'error', 'loss', 'edit', 'close'])
+def test_preflight_ends_before_a_late_reply(win, monkeypatch, event):
+    run = win.single_run
+    requests, starts = [], []
+    monkeypatch.setattr(win.worker_link, 'call', lambda method, params, reply, error: requests.append((reply, error)))
+    monkeypatch.setattr(run, '_start', lambda *args, **kwargs: starts.append(args))
+    run.submit()
+    reply, error = requests[0]
+    if event == 'cancel':
+        run.cancel()
+    elif event == 'error':
+        error(dict(code='input.invalid', details={}, message='test failure'))
+    elif event == 'loss':
+        win.worker_link.lost.emit('test worker loss')
+    elif event == 'edit':
+        win.le_Nx.setText(str(int(win.le_Nx.text()) + 1))
+    else:
+        win.show()
+        assert not win.close()
+        _wait_for(lambda: not win.isVisible())
+    reply(dict(errors=[], warnings=[], info=[]))
+    assert run.is_idle() and not starts

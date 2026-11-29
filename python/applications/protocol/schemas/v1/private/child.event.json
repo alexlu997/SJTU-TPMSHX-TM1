@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/private/child.event",
+  "x-tm1-kind": "notification",
+  "$defs": {
+    "params": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"type": {"const": "state"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/state"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "control"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/control"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "stage"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/stage"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "warning"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/warning"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "progress"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/progress"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "iteration"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/iteration"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "outer_iteration"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/outer_iteration"}
+          },
+          "required": ["type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "update"}, "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/update"}},
+          "required": ["type", "data"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

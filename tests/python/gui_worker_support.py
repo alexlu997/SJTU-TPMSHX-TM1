@@ -30,7 +30,7 @@ def win(tmp_path, monkeypatch):
     monkeypatch.setenv('TPMSHX_DISABLE_3D_PANEL', '1')
     window = Main_Menu()
     monkeypatch.setattr(window.single_run, 'validate_inputs', lambda: True)
-    monkeypatch.setattr(window.single_run, 'preflight_grid', lambda config: True)
+    _accept_preflight(window, monkeypatch)
     monkeypatch.setattr(window.single_run, '_preflight_3d', lambda config: (True, 8, '2×2×2'))
     monkeypatch.setattr(window.results, 'finalize_plots', lambda: None)
     monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d',
@@ -51,6 +51,19 @@ def win(tmp_path, monkeypatch):
             window.close()
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _accept_preflight(win, monkeypatch):
+    """Isolate the solve lifecycle from the separate preflight process."""
+    call = win.worker_link.call
+
+    def dispatch(method, params, receive, error):
+        if method == 'case.preflight':
+            receive(dict(errors=[], warnings=[], info=[]))
+        else:
+            call(method, params, receive, error)
+
+    monkeypatch.setattr(win.worker_link, 'call', dispatch)
 
 
 def _configure(win, monkeypatch, mode):

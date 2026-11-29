@@ -1,0 +1,118 @@
+import dataclasses
+from io import BytesIO
+import json
+import struct
+
+import pytest
+from tm1.applications.protocol.catalog import Catalog
+from tm1.applications.protocol.envelope import FROM_CHILD, TO_CHILD, notification, private_notifications
+from tm1.applications.protocol.framing import FrameDecoder, MAX_FRAME, ProtocolError, encode
+from tm1.data_types import compute_config as configs
+from .client import HELLO, ROOT, worker
+
+
+def test_fragmented_and_maximum_frame():
+    frame = encode('a' * (MAX_FRAME - 2))
+    decoder = FrameDecoder()
+    assert len(frame) == MAX_FRAME + 4
+    for chunk in (frame[:1], frame[1:3], frame[3:16]):
+        assert list(decoder.feed(chunk)) == []
+    assert list(decoder.feed(frame[16:] + encode('水'))) == ['a' * (MAX_FRAME - 2), '水']
+    decoder.finish()
+    with pytest.raises(ProtocolError):
+        encode('x' * MAX_FRAME)
+    with pytest.raises(ValueError):
+        encode(float('nan'))
+
+
+@pytest.mark.parametrize('payload,number,code', [
+    (b'', -32600, 'protocol.bad_frame'), (MAX_FRAME + 1, -32600, 'protocol.frame_too_large'),
+    (None, -32600, 'protocol.bad_frame'), (b'"\xff"', -32700, 'protocol.bad_frame'),
+    (b'1e400', -32700, 'protocol.bad_frame'), (b'NaN', -32700, 'protocol.bad_frame'),
+    (b'42', -32600, 'protocol.bad_frame'), (b'{"jsonrpc":"2.0","method":"sys.shutdown"}', -32600, 'protocol.bad_frame'),
+])
+def test_client_channel_errors_close(tmp_path, payload, number, code):
+    with worker(tmp_path) as client:
+        if payload is None:
+            data = b'\x00\x00\x00\x02x'
+        elif isinstance(payload, int):
+            data = struct.pack('>I', payload)
+        else:
+            data = struct.pack('>I', len(payload)) + payload
+        client.process.stdin.write(data)
+        client.process.stdin.close()
+        msg = client.validate(client.read_frame())
+        assert msg['id'] is None
+        assert (msg['error']['code'], msg['error']['data']['code']) == (number, code)
+        assert client.process.wait(timeout=10) == 2
+
+
+def test_unknown_method_invalid_arguments_and_version(tmp_path):
+    with worker(tmp_path) as client:
+        for method, params, number in [('child.ready', {}, -32601), ('protocol.hello', {'client': True}, -32602),
+                                       ('protocol.hello', dict(HELLO, protocols=['old']), -32000)]:
+            identifier = client.send(method, params)
+            msg = client.validate(client.read_frame())
+            assert msg['id'] == identifier and msg['error']['code'] == number
+            if number == -32602:
+                assert msg['error']['data']['details']['path'].startswith('params')
+        assert msg['error']['data']['code'] == 'protocol.version_unsupported'
+        assert client.process.wait(timeout=10) == 2
+
+
+def test_schema_files_and_config_mapping():
+    catalog = Catalog()
+    schema_dir = ROOT / 'python/applications/protocol/schemas/v1'
+    names = sorted(p.stem for p in (schema_dir / 'public').glob('*.json'))
+    assert names == sorted([*catalog.operations, 'job.event'])
+    assert set(catalog.operations) == {'protocol.hello', 'model.tpms_geometry', 'model.suggest_grid',
+                                       'model.tpms_point', 'case.resolve_inlet_flow', 'case.preflight',
+                                       'design.sensitivity_sweep'}
+    assert {p.stem for p in (schema_dir / 'private').glob('*.json')} == {'sys.shutdown', *TO_CHILD, *FROM_CHILD}
+    for method in catalog.operations:
+        assert callable(catalog.handler(method))
+    def check_units(node):
+        if isinstance(node, list):
+            for item in node:
+                check_units(item)
+        if isinstance(node, dict):
+            if node.get('type') == 'number':
+                assert node['x-unit']
+            for value in node.values():
+                check_units(value)
+    for file in schema_dir.glob('*/*.json'):
+        check_units(json.loads(file.read_text(encoding='utf-8')))
+    schema = json.loads((schema_dir / 'common/compute_config.json').read_text(encoding='utf-8'))
+    for cls in vars(configs).values():
+        if dataclasses.is_dataclass(cls) and isinstance(cls, type) and cls.__module__ == configs.__name__:
+            assert set(schema['$defs'][cls.__name__]['properties']) == {field.name for field in dataclasses.fields(cls)}
+    config = configs.ComputeConfig().to_dict()
+    catalog.validate('case.preflight', 'params', {'config': config})
+    config['solver']['outer_tol_K'] = True
+    with pytest.raises(ProtocolError):
+        catalog.validate('case.preflight', 'params', {'config': config})
+
+
+def test_private_and_event_examples():
+    catalog = Catalog()
+    examples = {
+        'child.start': dict(pause_requested=False, cancel_requested=False,
+                            host=dict(native_library='selected', native_table_directory=None)),
+        'child.pause': {}, 'child.cancel': {}, 'child.ready': {}, 'child.terminal': {},
+        'child.event': dict(type='progress', data={'percent': 2}),
+        'job.event': dict(job_id='a', seq=1, time_utc='2026-11-29T00:00:00Z', type='warning',
+                          data=dict(code=None, message='range', details={})),
+    }
+    for method, params in examples.items():
+        direction = {'job.event'} if method == 'job.event' else TO_CHILD if method in TO_CHILD else FROM_CHILD
+        message = dict(jsonrpc='2.0', method=method, params=params)
+        assert notification(message, direction, catalog) == (method, params)
+        with pytest.raises(ProtocolError):
+            notification(dict(message, params=dict(params, unexpected=True)), direction, catalog)
+    reader = BytesIO(encode(dict(jsonrpc='2.0', method='child.ready', params={})))
+    with pytest.raises(ProtocolError):
+        list(private_notifications(reader, TO_CHILD, catalog))
+    assert reader.closed
+    catalog.validate('sys.shutdown', 'params', {})
+    with pytest.raises(ProtocolError):
+        catalog.validate('sys.shutdown', 'params', {'unexpected': 1})

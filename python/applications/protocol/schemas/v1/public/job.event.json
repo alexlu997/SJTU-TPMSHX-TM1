@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/public/job.event",
+  "x-tm1-kind": "notification",
+  "$defs": {
+    "params": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "seq": {"type": "integer", "minimum": 1},
+            "type": {"const": "state"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/state"}
+          },
+          "required": ["job_id", "time_utc", "seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "seq": {"type": "integer", "minimum": 1},
+            "type": {"const": "control"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/control"}
+          },
+          "required": ["job_id", "time_utc", "seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "seq": {"type": "integer", "minimum": 1},
+            "type": {"const": "stage"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/stage"}
+          },
+          "required": ["job_id", "time_utc", "seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "seq": {"type": "integer", "minimum": 1},
+            "type": {"const": "warning"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/warning"}
+          },
+          "required": ["job_id", "time_utc", "seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "after_seq": {"type": "integer", "minimum": 0},
+            "type": {"const": "progress"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/progress"}
+          },
+          "required": ["job_id", "time_utc", "after_seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "after_seq": {"type": "integer", "minimum": 0},
+            "type": {"const": "iteration"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/iteration"}
+          },
+          "required": ["job_id", "time_utc", "after_seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "after_seq": {"type": "integer", "minimum": 0},
+            "type": {"const": "outer_iteration"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/outer_iteration"}
+          },
+          "required": ["job_id", "time_utc", "after_seq", "type", "data"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {"type": "string", "maxLength": 4096},
+            "time_utc": {"type": "string", "maxLength": 4096},
+            "after_seq": {"type": "integer", "minimum": 0},
+            "type": {"const": "update"},
+            "data": {"$ref": "tm1:protocol/1/common/defs#/$defs/update"}
+          },
+          "required": ["job_id", "time_utc", "after_seq", "type", "data"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

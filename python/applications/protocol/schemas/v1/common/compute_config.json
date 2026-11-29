@@ -1,0 +1,333 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/common/compute_config",
+  "$defs": {
+    "ComputeConfig": {
+      "type": "object",
+      "properties": {
+        "fluid_A": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/FluidConfig"},
+        "fluid_B": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/FluidConfig"},
+        "geometry": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/GeometryConfig"},
+        "solver": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/SolverConfig"},
+        "optimizer": {
+          "anyOf": [{"$ref": "tm1:protocol/1/common/compute_config#/$defs/OptimizerConfig"}, {"type": "null"}]
+        },
+        "bc_A": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/PartialBCConfig"},
+        "bc_B": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/PartialBCConfig"},
+        "zones": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ZoneInputConfig"},
+        "extrap": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ExtrapPolicy"},
+        "flags": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/FeatureFlags"},
+        "envelope_mode": {"type": "string"},
+        "df_mode": {"enum": ["cfd_smooth", "experimental"]},
+        "sco2_nu": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/Sco2NuConfig"}
+      },
+      "required": [
+        "fluid_A",
+        "fluid_B",
+        "geometry",
+        "solver",
+        "bc_A",
+        "bc_B",
+        "zones",
+        "extrap",
+        "flags",
+        "envelope_mode",
+        "df_mode",
+        "sco2_nu"
+      ],
+      "additionalProperties": false
+    },
+    "FluidConfig": {
+      "type": "object",
+      "properties": {
+        "type": {"enum": ["air", "water", "sco2", "co2"]},
+        "u_mps": {"type": "number", "x-unit": "m/s"},
+        "T_in_K": {"type": "number", "x-unit": "K"},
+        "P_in_Pa": {"type": "number", "x-unit": "Pa"},
+        "mass_flow_kg_s": {"anyOf": [{"type": "number", "x-unit": "kg/s"}, {"type": "null"}]}
+      },
+      "required": ["type", "u_mps", "T_in_K", "P_in_Pa", "mass_flow_kg_s"],
+      "additionalProperties": false
+    },
+    "GeometryConfig": {
+      "type": "object",
+      "properties": {
+        "tpms": {"enum": ["Diamond", "Gyroid"]},
+        "L_cell_mm": {"type": "number", "x-unit": "mm"},
+        "t_wall_mm": {"type": "number", "x-unit": "mm"},
+        "k_s_W_mK": {"type": "number", "x-unit": "W/(m·K)"},
+        "L_dom_m": {"type": "number", "x-unit": "m"},
+        "H_dom_m": {"type": "number", "x-unit": "m"},
+        "Lz_m": {"anyOf": [{"type": "number", "x-unit": "m"}, {"type": "null"}]},
+        "delta_levelset": {"type": "number", "x-unit": "1"}
+      },
+      "required": ["tpms", "L_cell_mm", "t_wall_mm", "k_s_W_mK", "L_dom_m", "H_dom_m", "Lz_m", "delta_levelset"],
+      "additionalProperties": false
+    },
+    "SolverConfig": {
+      "type": "object",
+      "properties": {
+        "max_outer_ltne": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "outer_tol_K": {"anyOf": [{"type": "number", "x-unit": "K"}, {"type": "null"}]},
+        "max_iter_simple": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "simple_velocity_relaxation": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "Nx": {"type": "integer"},
+        "Ny": {"type": "integer"},
+        "Nz": {"type": "integer"},
+        "T_s_init_K": {"anyOf": [{"type": "number", "x-unit": "K"}, {"type": "null"}]},
+        "convergence_mode": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "mom_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "mass_local_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "mass_global_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "enthalpy_algorithm": {"enum": ["legacy_h_fou", "temperature_fou", "temperature_sou"]},
+        "enthalpy_temperature_tol_K": {"type": "number", "x-unit": "K"},
+        "model_h_max_iterations": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "model_h_temperature_tol_K": {"anyOf": [{"type": "number", "x-unit": "K"}, {"type": "null"}]},
+        "model_h_q_relative_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "ltne_enthalpy_outer": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "ltne_enthalpy_nsweep": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "ltne_enthalpy_omega": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "ltne_enthalpy_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "ltne_enthalpy_coupled_energy_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "ltne_enthalpy_equation_energy_tol": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "require_enthalpy_update_on_temperature": {"type": "boolean"}
+      },
+      "required": [
+        "max_outer_ltne",
+        "outer_tol_K",
+        "max_iter_simple",
+        "simple_velocity_relaxation",
+        "Nx",
+        "Ny",
+        "Nz",
+        "T_s_init_K",
+        "convergence_mode",
+        "mom_tol",
+        "mass_local_tol",
+        "mass_global_tol",
+        "enthalpy_algorithm",
+        "enthalpy_temperature_tol_K",
+        "model_h_max_iterations",
+        "model_h_temperature_tol_K",
+        "model_h_q_relative_tol",
+        "ltne_enthalpy_outer",
+        "ltne_enthalpy_nsweep",
+        "ltne_enthalpy_omega",
+        "ltne_enthalpy_tol",
+        "ltne_enthalpy_coupled_energy_tol",
+        "ltne_enthalpy_equation_energy_tol",
+        "require_enthalpy_update_on_temperature"
+      ],
+      "additionalProperties": false
+    },
+    "OptimizerConfig": {
+      "type": "object",
+      "properties": {
+        "max_outer_ltne": {"type": "integer"},
+        "outer_tol_K": {"type": "number", "x-unit": "K"},
+        "max_iter_simple": {"type": "integer"},
+        "alpha_T": {"type": "number", "x-unit": "1"}
+      },
+      "required": ["max_outer_ltne", "outer_tol_K", "max_iter_simple", "alpha_T"],
+      "additionalProperties": false
+    },
+    "PartialBCConfig": {
+      "type": "object",
+      "properties": {
+        "dir": {"type": "integer"},
+        "in_ctr": {"type": "number", "x-unit": "m"},
+        "in_w": {"type": "number", "x-unit": "m"},
+        "out_ctr": {"type": "number", "x-unit": "m"},
+        "out_w": {"type": "number", "x-unit": "m"},
+        "in_z_ctr": {"anyOf": [{"type": "number", "x-unit": "m"}, {"type": "null"}]},
+        "in_z_w": {"anyOf": [{"type": "number", "x-unit": "m"}, {"type": "null"}]},
+        "out_z_ctr": {"anyOf": [{"type": "number", "x-unit": "m"}, {"type": "null"}]},
+        "out_z_w": {"anyOf": [{"type": "number", "x-unit": "m"}, {"type": "null"}]},
+        "uniform_inlet_2d": {"type": "boolean"}
+      },
+      "required": [
+        "dir",
+        "in_ctr",
+        "in_w",
+        "out_ctr",
+        "out_w",
+        "in_z_ctr",
+        "in_z_w",
+        "out_z_ctr",
+        "out_z_w",
+        "uniform_inlet_2d"
+      ],
+      "additionalProperties": false
+    },
+    "ZoneInputConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "axis": {"enum": ["x", "y", "grid", "continuous"]},
+        "grid": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cells": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "x0": {"type": "number", "x-unit": "1"},
+                      "x1": {"type": "number", "x-unit": "1"},
+                      "y0": {"type": "number", "x-unit": "1"},
+                      "y1": {"type": "number", "x-unit": "1"},
+                      "L": {"type": "number", "x-unit": "mm"},
+                      "t": {"type": "number", "x-unit": "mm"}
+                    },
+                    "required": ["x0", "x1", "y0", "y1", "L", "t"],
+                    "additionalProperties": false
+                  }
+                },
+                "tpms_type": {"enum": ["Diamond", "Gyroid"]},
+                "k_s": {"type": "number", "x-unit": "W/(m·K)"}
+              },
+              "required": ["cells"],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        },
+        "config": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "zones": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {"type": "string"},
+                          "y_frac_start": {"type": "number", "x-unit": "1"},
+                          "y_frac_end": {"type": "number", "x-unit": "1"},
+                          "L_mm": {"type": "number", "x-unit": "mm"},
+                          "t_mm": {"type": "number", "x-unit": "mm"},
+                          "props_A": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/zone_properties"},
+                          "props_B": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/zone_properties"}
+                        },
+                        "required": ["name", "y_frac_start", "y_frac_end", "L_mm", "t_mm"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "tpms_type": {"enum": ["Diamond", "Gyroid"]},
+                    "k_s": {"type": "number", "x-unit": "W/(m·K)"}
+                  },
+                  "required": ["zones"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "x_decision": {"type": "array", "items": {"type": "number", "x-unit": "mm"}},
+                    "n_ctrl_x": {"type": "integer"},
+                    "n_ctrl_y": {"type": "integer"},
+                    "n_ctrl_z": {"type": "integer"},
+                    "symmetric_y": {"type": "boolean"},
+                    "spline_order": {"type": "integer"},
+                    "L_bounds": {
+                      "type": "array",
+                      "items": {"type": "number", "x-unit": "mm"},
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "t_bounds": {
+                      "type": "array",
+                      "items": {"type": "number", "x-unit": "mm"},
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "required": [
+                    "x_decision",
+                    "n_ctrl_x",
+                    "n_ctrl_y",
+                    "symmetric_y",
+                    "spline_order",
+                    "L_bounds",
+                    "t_bounds"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            {"type": "null"}
+          ]
+        },
+        "pareto_x_decision": {"anyOf": [{"type": "array", "items": {"type": "number", "x-unit": "mm"}}, {"type": "null"}]},
+        "pareto_y_trans_inlet": {"type": "number", "x-unit": "1"},
+        "pareto_y_trans_outlet": {"type": "number", "x-unit": "1"}
+      },
+      "required": [
+        "enabled",
+        "axis",
+        "grid",
+        "config",
+        "pareto_x_decision",
+        "pareto_y_trans_inlet",
+        "pareto_y_trans_outlet"
+      ],
+      "additionalProperties": false
+    },
+    "ExtrapPolicy": {
+      "type": "object",
+      "properties": {"allow": {"type": "boolean"}},
+      "required": ["allow"],
+      "additionalProperties": false
+    },
+    "FeatureFlags": {
+      "type": "object",
+      "properties": {
+        "port_wall_refine": {"type": "boolean"},
+        "variable_rho_cp": {"type": "boolean"},
+        "temp_unit": {"enum": ["K", "C"]}
+      },
+      "required": ["port_wall_refine", "variable_rho_cp", "temp_unit"],
+      "additionalProperties": false
+    },
+    "Sco2NuConfig": {
+      "type": "object",
+      "properties": {
+        "mode": {"type": "string"},
+        "alpha_D": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "alpha_G": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "parameter_version": {"type": "string"},
+        "source": {"type": "string"},
+        "applicability": {"type": "string"}
+      },
+      "required": ["mode", "alpha_D", "alpha_G", "parameter_version", "source", "applicability"],
+      "additionalProperties": false
+    },
+    "zone_properties": {
+      "type": "object",
+      "properties": {
+        "epsilon": {"type": "number", "x-unit": "1"},
+        "epsilon_A": {"type": "number", "x-unit": "1"},
+        "epsilon_B": {"type": "number", "x-unit": "1"},
+        "A_0": {"type": "number", "x-unit": "1/m"},
+        "D_h": {"type": "number", "x-unit": "m"},
+        "K_ss": {"type": "number", "x-unit": "W/(m·K)"},
+        "Re": {"type": "number", "x-unit": "1"},
+        "Nu": {"type": "number", "x-unit": "1"},
+        "K_df": {"type": "number", "x-unit": "m²"},
+        "cF_df": {"type": "number", "x-unit": "1/m"},
+        "dP_per_L": {"type": "number", "x-unit": "Pa/m"},
+        "H_sf": {"type": "number", "x-unit": "W/(m²·K)"},
+        "K_ff": {"type": "number", "x-unit": "W/(m·K)"},
+        "rho": {"type": "number", "x-unit": "kg/m³"},
+        "mu": {"type": "number", "x-unit": "Pa·s"},
+        "k_f": {"type": "number", "x-unit": "W/(m·K)"}
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

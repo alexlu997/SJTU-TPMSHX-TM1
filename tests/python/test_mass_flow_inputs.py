@@ -105,7 +105,7 @@ def test_gui_mass_mode_autofill_save_and_single_condition_keep_target(mass_windo
     from PySide6.QtWidgets import QMessageBox
     from tm1.applications.gui.ui.window_config import config_from_window
     from tm1.applications.optimization.optimization_job import condition_inputs
-    from tm1.applications.gui.ui.mixins import fluid_input
+    from tests.python.gui_worker_support import _wait_for
 
     window = mass_window
     initial = config_from_window(window, strict=True)
@@ -121,12 +121,14 @@ def test_gui_mass_mode_autofill_save_and_single_condition_keep_target(mass_windo
     assert window.le_uA.isReadOnly() and not window.le_uB.isReadOnly()
     monkeypatch.setattr(QMessageBox, 'critical', lambda *args: pytest.fail(str(args)))
     calls = []
-    compute = fluid_input.tpms_compute
-    def capture(*args, **kwargs):
-        calls.append(args[3])
-        return compute(*args, **kwargs)
-    monkeypatch.setattr(fluid_input, 'tpms_compute', capture)
+    call = window.worker_link.call
+    def capture(method, params, received, error):
+        if method == 'model.tpms_point':
+            calls.append(params['u_mps'])
+        return call(method, params, received, error)
+    monkeypatch.setattr(window.worker_link, 'call', capture)
     window.auto_fill_fluid_a()
+    _wait_for(lambda: calls)
     assert calls[-1] == pytest.approx(initial.fluid_A.u_mps, rel=1e-14)
     assert float(window.le_uA.text()) == calls[-1]
     preset = window.case_files.capture_current_preset('mass input')

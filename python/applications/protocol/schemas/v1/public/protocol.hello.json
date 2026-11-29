@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/public/protocol.hello",
+  "x-tm1-kind": "query",
+  "x-tm1-handler": "tm1.applications.worker.control.hello",
+  "$defs": {
+    "params": {
+      "type": "object",
+      "properties": {"client": {"type": "string"}, "protocols": {"type": "array", "items": {"type": "string"}}},
+      "required": ["client", "protocols"],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "string"},
+        "package_version": {"type": "string"},
+        "operations": {"type": "array", "items": {"type": "string"}},
+        "routes": {"type": "array", "items": {"type": "string"}},
+        "native_libraries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"enum": ["solver", "geometry", "preparation", "result"]},
+              "abi_version": {"type": "integer"},
+              "source_commit": {
+                "anyOf": [{"type": "string"}, {"type": "null"}],
+                "description": "Null means that the selected library has no matching publish record."
+              }
+            },
+            "required": ["name", "abi_version", "source_commit"],
+            "additionalProperties": false
+          },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      },
+      "required": ["protocol", "package_version", "operations", "routes", "native_libraries"],
+      "additionalProperties": false
+    }
+  }
+}

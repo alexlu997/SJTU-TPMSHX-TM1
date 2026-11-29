@@ -68,6 +68,8 @@ def test_sensitivity_cell_loads_inputs_and_clears_prior_results(win):
     dialog = SensitivityDialog(win)
     dialog._le_steps.setText('3')
     dialog._btn_run.click()
+    from tests.python.gui_worker_support import _wait_for
+    _wait_for(lambda: dialog._grid_params is not None)
     x, y = dialog._grid_axes.transData.transform((4, 0.3))
     click = MouseEvent('button_press_event', dialog._canvas, x, y, button=1)
     dialog._canvas.callbacks.process(click.name, click)
@@ -83,7 +85,8 @@ def test_sweep_button_clears_prior_heatmap_for_unknown_fluid(win, monkeypatch):
     dialog = SensitivityDialog(win)
     dialog._le_steps.setText('3')
     dialog._btn_run.click()
-    assert dialog._grid_params is not None
+    from tests.python.gui_worker_support import _wait_for
+    _wait_for(lambda: dialog._grid_params is not None)
     prior_axes = dialog._grid_axes
 
     win.combo_fluidA.addItem('Helium')
@@ -101,7 +104,6 @@ def test_sweep_button_clears_prior_heatmap_for_unknown_fluid(win, monkeypatch):
 @pytest.mark.parametrize('preview', ['geometry', 'auto_fill'])
 def test_previews_reject_unknown_fluid_on_either_side(win, monkeypatch, co2_side, preview):
     from PySide6.QtWidgets import QMessageBox
-    from tm1.applications.gui.ui.mixins import fluid_input
 
     win.combo_dim.setCurrentIndex(0)
     for side in 'AB':
@@ -116,13 +118,12 @@ def test_previews_reject_unknown_fluid_on_either_side(win, monkeypatch, co2_side
     if preview == 'geometry':
         fields = [win._v_eps, win._v_A0, win._v_Dh, win._v_Kss]
         before = [field.text() for field in fields]
-        assert not win.compute_tpms()
+        win.compute_tpms()
     else:
         fields = [getattr(win, '_v_' + key + co2_side) for key in ('rho', 'Re', 'Nu', 'dPL')]
         before = [field.text() for field in fields]
-        monkeypatch.setattr(win, 'compute_tpms', lambda: True)
-        compute = Mock(wraps=fluid_input.tpms_compute)
-        monkeypatch.setattr(fluid_input, 'tpms_compute', compute)
+        compute = Mock()
+        monkeypatch.setattr(win.worker_link, 'call', compute)
         win._auto_fill_fluid(co2_side)
         compute.assert_not_called()
     error.assert_called_once()

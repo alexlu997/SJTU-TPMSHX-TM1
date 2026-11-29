@@ -70,7 +70,9 @@ def test_shanghai_recommended_grid_and_manual_preset_roundtrip(win):
         assert (cfg.solver.Nx, cfg.solver.Ny, cfg.solver.Nz) == counts
         assert cfg.flags.port_wall_refine
     win.le_Nx.setText('100')
-    win.compute_tpms()
+    completed = []
+    win.compute_tpms(on_ready=lambda: completed.append(True))
+    _wait_for(lambda: completed)
     assert win.le_Nx.text() == '100'
     saved = win.case_files.capture_current_preset('manual grid')
     win.case_files.load_named_preset('Shanghai (2D Gyroid)')
@@ -126,6 +128,7 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     win.single_run.compute.started.connect(started.append)
     try:
         win.single_run.submit()
+        _wait_for(lambda: started or errors)
         assert started, errors
         # Edit a new draft while the actual accepted run is in its worker.
         win.combo_dim.setCurrentIndex(0 if dimension == 3 else 1)

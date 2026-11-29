@@ -1,0 +1,100 @@
+from dataclasses import asdict
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tm1.applications.design.sensitivity import SCOPE_NOTE, sweep_axis, sweep_row
+from tm1.applications.worker import query
+from tm1.applications.protocol.framing import ProtocolError
+from tm1.cpp_interface import _native_geometry
+from tm1.cpp_interface.stage_libraries import preparation_library, result_library
+from tm1.data_types.compute_config import ComputeConfig, Sco2NuConfig
+from tm1.physical_models import co2_correlations, tpms_calc
+from tm1.physical_models.design_fluids import nu_re_window
+from tm1.physical_models.grid import suggest_grid_3d
+from tm1.preprocess.api import resolve_inlet_flow_config
+from tm1.preprocess.preflight import preflight_config
+from tm1.run_control.module_ports import RunControl, resolve_control
+from .client import HELLO, worker
+
+GEOMETRY = dict(topology='Gyroid', L_cell_mm=7., t_wall_mm=.6, k_s_W_mK=16., geometry_model='tpms')
+GRID = dict(dimension=2, L_dom_m=.182, H_dom_m=.042, D_h_m=.003, alpha=.4)
+POINT = dict(topology='Gyroid', L_cell_mm=7., t_wall_mm=.6, k_s_W_mK=16., u_mps=12., T_in_K=365.,
+             P_in_Pa=101325., fluid='air', sco2_nu=asdict(Sco2NuConfig()), co2_geometry=False, df_mode='cfd_smooth')
+SWEEP = dict(topology='Gyroid', fixed=dict(u_A_mps=12., T_in_K=365., P_in_Pa=101325.),
+             x_axis='L_cell_mm', y_axis='t_wall_mm', metric='ratio', steps=3)
+
+
+def test_hello_and_queries_match_the_owners(tmp_path):
+    cfg = ComputeConfig()
+    cfg.geometry.Lz_m = .042
+    cfg.fluid_A.mass_flow_kg_s = .001
+    with worker(tmp_path) as client:
+        answer = client.call('protocol.hello', HELLO)
+        assert answer['operations'] == client.catalog.operations and answer['routes'] == []
+        assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
+        paths = dict(geometry=_native_geometry._library_path(), preparation=preparation_library.path(),
+                     result=result_library.path(), solver=resolve_control(RunControl()).native_library)
+        versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=result_library.version)
+        for row in answer['native_libraries']:
+            name = row['name']
+            path = Path(paths[name])
+            record = path.with_name('build.json' if name == 'solver' else name + '-build.json')
+            revision = None
+            if record.exists():
+                source = json.loads(record.read_text(encoding='utf-8'))
+                if Path(source['target_library']).resolve() == path.resolve():
+                    revision = source['source_commit']
+            assert row == dict(name=name, abi_version=versions.pop(name), source_commit=revision)
+        assert not versions
+        for model in ('co2', 'tpms'):
+            params = dict(GEOMETRY, geometry_model=model)
+            direct = (co2_correlations if model == 'co2' else tpms_calc).geometry('Gyroid', 7., .6, 16.)
+            assert client.call('model.tpms_geometry', params) == {
+                'porosity_frac': direct['epsilon'], 'porosity_A_frac': direct['epsilon_A'],
+                'porosity_B_frac': direct['epsilon_B'], 'a_s_1_m': direct['A_0'],
+                'D_h_m': direct['D_h'], 'K_ss_W_mK': direct['K_ss']}
+        nx, ny = tpms_calc.adaptive_grid(.182, .042, .003, .4)
+        assert client.call('model.suggest_grid', GRID) == dict(Nx=nx, Ny=ny, Nz=1)
+        port = dict(dir=0, in_ctr=.021, in_w=.042, out_ctr=.021, out_w=.042)
+        wire_port = {(k if k == 'dir' else k + '_m'): v for k, v in port.items()}
+        grid3 = dict(dimension=3, L_dom_m=.182, H_dom_m=.042, Lz_m=.042, D_h_m=.003,
+                     ports=[wire_port, wire_port], port_wall_refine=True)
+        assert client.call('model.suggest_grid', grid3) == dict(zip(('Nx', 'Ny', 'Nz'),
+               suggest_grid_3d(.182, .042, .042, .003, ports=[port, port], port_wall_refine=True), strict=True))
+        direct = tpms_calc.compute('Gyroid', 7., .6, 12., 365., 101325., 16.)
+        result = client.call('model.tpms_point', POINT)
+        assert result.pop('re_window') == list(nu_re_window('air'))
+        assert result == {query.POINT_KEYS[key]: value for key, value in direct.items()}
+        flow = resolve_inlet_flow_config(cfg)
+        assert client.call('case.resolve_inlet_flow', {'config': cfg.to_dict()}) == dict(
+            u_A_mps=flow.fluid_A.u_mps, u_B_mps=flow.fluid_B.u_mps)
+        report = preflight_config(cfg)
+        assert client.call('case.preflight', {'config': cfg.to_dict()}) == {
+            name: [dict(code=None, message=text, details={}) for text in getattr(report, name)]
+            for name in ('errors', 'warnings', 'info')}
+        result = client.call('design.sensitivity_sweep', SWEEP)
+        fixed = dict(tpms='Gyroid', u_A=12., T_in=365., P_in=101325.)
+        xs, ys = sweep_axis('L_cell', 3), sweep_axis('t', 3)
+        expected = np.column_stack([sweep_row(fixed, 'L_cell', x, 't', ys, 'ratio')[0] for x in xs])
+        np.testing.assert_array_equal(np.asarray(result['grid']).view(np.uint64), expected.view(np.uint64))
+        assert (result['xs'], result['ys'], result['failure_count'], result['first_failure'], result['scope_note']) == (
+            list(xs), list(ys), 0, '', SCOPE_NOTE)
+        for method, params in [('model.tpms_geometry', GEOMETRY), ('model.suggest_grid', GRID),
+                               ('model.tpms_point', POINT), ('case.resolve_inlet_flow', {'config': cfg.to_dict()}),
+                               ('case.preflight', {'config': cfg.to_dict()}), ('design.sensitivity_sweep', SWEEP)]:
+            with pytest.raises(ProtocolError):
+                client.catalog.validate(method, 'params', dict(params, extra=True))
+        assert client.call('sys.shutdown', {}) == {}
+
+
+def test_warm_query_reuses_its_geometry_cache():
+    from tm1.physical_models.tpms_geometry import compute_geometry
+    compute_geometry.cache_clear()
+    query.warm_geometry()
+    warm = compute_geometry.cache_info()
+    query.geometry(**GEOMETRY)
+    after = compute_geometry.cache_info()
+    assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits

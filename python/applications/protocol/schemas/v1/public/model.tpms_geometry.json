@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/public/model.tpms_geometry",
+  "x-tm1-kind": "query",
+  "x-tm1-handler": "tm1.applications.worker.query.geometry",
+  "$defs": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "topology": {"enum": ["Diamond", "Gyroid"]},
+        "L_cell_mm": {"type": "number", "x-unit": "mm"},
+        "t_wall_mm": {"type": "number", "x-unit": "mm"},
+        "k_s_W_mK": {"type": "number", "x-unit": "W/(m·K)"},
+        "geometry_model": {"enum": ["tpms", "co2"]}
+      },
+      "required": ["topology", "L_cell_mm", "t_wall_mm", "k_s_W_mK", "geometry_model"],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "porosity_frac": {
+          "type": "number",
+          "x-unit": "1",
+          "description": "Total void volume divided by the total cell volume."
+        },
+        "porosity_A_frac": {
+          "type": "number",
+          "x-unit": "1",
+          "description": "Side A void volume divided by the total cell volume."
+        },
+        "porosity_B_frac": {
+          "type": "number",
+          "x-unit": "1",
+          "description": "Side B void volume divided by the total cell volume."
+        },
+        "a_s_1_m": {"type": "number", "x-unit": "1/m"},
+        "D_h_m": {"type": "number", "x-unit": "m"},
+        "K_ss_W_mK": {"type": "number", "x-unit": "W/(m·K)"}
+      },
+      "required": ["porosity_frac", "porosity_A_frac", "porosity_B_frac", "a_s_1_m", "D_h_m", "K_ss_W_mK"],
+      "additionalProperties": false
+    }
+  }
+}

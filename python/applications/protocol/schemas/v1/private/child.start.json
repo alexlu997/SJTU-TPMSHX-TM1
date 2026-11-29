@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/private/child.start",
+  "x-tm1-kind": "notification",
+  "$defs": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "pause_requested": {"type": "boolean"},
+        "cancel_requested": {"type": "boolean"},
+        "host": {
+          "type": "object",
+          "properties": {
+            "native_library": {"type": "string"},
+            "native_table_directory": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+          },
+          "required": ["native_library", "native_table_directory"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["pause_requested", "cancel_requested", "host"],
+      "additionalProperties": false
+    }
+  }
+}

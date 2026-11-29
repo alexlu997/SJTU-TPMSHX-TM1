@@ -136,9 +136,10 @@ def test_run_captures_once_for_preflight_advice_and_worker(win, monkeypatch, dim
     win.le_Nz.setText('4')
     observed = []
 
-    def grid(config):
-        observed.append(config)
-        return True
+    def grid(method, params, receive, error):
+        assert method == 'case.preflight'
+        observed.append(params['config'])
+        receive(dict(errors=[], warnings=[], info=[]))
 
     def advice(config):
         observed.append(config)
@@ -152,7 +153,7 @@ def test_run_captures_once_for_preflight_advice_and_worker(win, monkeypatch, dim
         observed.append(cfg)
         return True
 
-    monkeypatch.setattr(win.single_run, 'preflight_grid', grid)
+    monkeypatch.setattr(win.worker_link, 'call', grid)
     monkeypatch.setattr(win.single_run, '_preflight_3d', grid_3d)
     monkeypatch.setattr(win.single_run, '_maybe_highvel_notice', advice)
     monkeypatch.setattr(win.single_run.compute, 'start', start)
@@ -160,7 +161,8 @@ def test_run_captures_once_for_preflight_advice_and_worker(win, monkeypatch, dim
         win.single_run.submit()
     capture.assert_called_once_with(win, strict=True, force_3d=bool(dimension))
     assert len(observed) == 3 + dimension
-    assert all(config is observed[0] for config in observed)
+    assert observed[0] == observed[-1].to_dict()
+    assert all(config is observed[-1] for config in observed[1:])
 
 
 @pytest.mark.parametrize('dimension', [0, 1])
@@ -182,7 +184,8 @@ def test_grid_preflight_uses_captured_geometry_ports_and_temperatures(run, win, 
         return Preflight()
 
     monkeypatch.setattr('tm1.preprocess.preflight.compute_preflight', preflight)
-    assert run.preflight_grid(cfg)
+    from tm1.applications.worker.query import preflight as query
+    assert run._confirm_preflight(query(cfg.to_dict()))
     inputs = captured[0]
     assert (inputs['L'], inputs['H'], inputs['Lz']) == (
         cfg.geometry.L_dom_m, cfg.geometry.H_dom_m, cfg.geometry.Lz_m)
@@ -228,7 +231,8 @@ def test_zero_width_ports_use_prepared_full_face_geometry(run, win, monkeypatch,
         return Preflight()
 
     monkeypatch.setattr('tm1.preprocess.preflight.compute_preflight', preflight)
-    assert run.preflight_grid(cfg)
+    from tm1.applications.worker.query import preflight as query
+    assert run._confirm_preflight(query(cfg.to_dict()))
     report = captured['report']
     assert not report.errors, report.errors
     counts = (20, 22, 24) if is_3d else ((20, 22) if graded else (36, 38))
@@ -277,7 +281,8 @@ def test_mixed_zero_width_ports_still_block_preflight(run, win, is_3d, side, emp
         cfg.validate_static_inputs()
     with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Ok), \
          patch.object(QMessageBox, 'setText') as text:
-        assert not run.preflight_grid(cfg)
+        from tm1.applications.worker.query import preflight as query
+        assert not run._confirm_preflight(query(cfg.to_dict()))
     end_label = 'inlet' if empty_end == 'in' else 'outlet'
     assert f'Fluid {side} {end_label} covers 0 cells' in text.call_args.args[0]
 
@@ -287,6 +292,8 @@ def test_captured_invalid_geometry_still_blocks_grid_checks(run, monkeypatch):
     cfg.geometry.L_dom_m = -1.
     monkeypatch.setattr('tm1.preprocess.preflight.compute_preflight',
                         lambda **kwargs: pytest.fail('grid construction after invalid geometry'))
-    with patch.object(QMessageBox, 'critical') as error:
-        assert not run.preflight_grid(cfg)
-    assert error.call_args.args == (run.window, '几何输入不合法', 'L_dom must be > 0, got -1.0')
+    from tm1.applications.protocol.framing import ProtocolError
+    from tm1.applications.worker.query import preflight as query
+    with pytest.raises(ProtocolError, match='L_dom must be > 0, got -1.0') as error:
+        query(cfg.to_dict())
+    assert error.value.data['details'] == {'field': 'geometry'}
