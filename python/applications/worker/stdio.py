@@ -42,5 +42,5 @@ def main(argv):
     args.job_store.mkdir(parents=True, exist_ok=True)
     reader, writer = private_pipes(args.job_store / 'worker.log')
     from .control import serve
-    with reader, writer:
+    with writer:
         return serve(reader, writer, args)

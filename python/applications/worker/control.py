@@ -39,16 +39,33 @@ def hello(catalog, args, client, protocols):
                 routes=catalog.routes, native_libraries=libraries)
 
 
-def _read(reader, events):
+def _read(reader, catalog, events):
+    # The reader owns its descriptor. A Windows CRT close waits for a blocked read.
+    status, final_frame = 0, None
     try:
-        for message in read_frames(reader):
-            events.put(('request', message))
+        with reader:
+            for message in read_frames(reader):
+                identifier, method, params = request(message)
+                try:
+                    if method not in catalog.operations and method != 'sys.shutdown':
+                        raise ProtocolError(-32601, 'protocol.invalid_arguments', 'Unknown method', path='method')
+                    catalog.validate(method, 'params', params)
+                except ProtocolError as exc:
+                    events.put(('reply', encode(exc.reply(identifier))))
+                    continue
+                if method == 'sys.shutdown':
+                    final_frame = encode(dict(jsonrpc='2.0', id=identifier, result={}))
+                    break
+                if method == 'protocol.hello' and VERSION not in params['protocols']:
+                    error = ProtocolError(-32000, 'protocol.version_unsupported', 'No common protocol version')
+                    status, final_frame = 2, encode(error.reply(identifier))
+                    break
+                events.put(('request', (identifier, method, params)))
     except ProtocolError as exc:
-        events.put(('invalid', exc))
+        status, final_frame = 2, encode(exc.reply(None))
     except OSError:
         pass
-    finally:
-        events.put(('eof', None))
+    events.put(('eof', (status, final_frame)))
 
 
 def _exception_reply(identifier, exc):
@@ -95,38 +112,20 @@ def _write(writer, data):
 def serve(reader, writer, args):
     catalog = Catalog()
     events, queries = Queue(), Queue()
-    Thread(target=_read, args=(reader, events), name='client-reader', daemon=True).start()
+    Thread(target=_read, args=(reader, catalog, events), name='client-reader', daemon=True).start()
     Thread(target=_queries, args=(catalog, args, queries, events), name='query', daemon=True).start()
     try:
         while True:
             kind, value = events.get()
             if kind == 'eof':
-                return 0
-            if kind == 'invalid':
-                _write(writer, encode(value.reply(None)))
-                return 2
+                status, final_frame = value
+                if final_frame is not None:
+                    _write(writer, final_frame)
+                return status
             if kind == 'reply':
                 _write(writer, value)
-                continue
-            try:
-                identifier, method, params = request(value)
-            except ProtocolError as exc:
-                _write(writer, encode(exc.reply(None)))
-                return 2
-            try:
-                if method not in catalog.operations and method != 'sys.shutdown':
-                    raise ProtocolError(-32601, 'protocol.invalid_arguments', 'Unknown method', path='method')
-                catalog.validate(method, 'params', params)
-                if method == 'sys.shutdown':
-                    _write(writer, encode(dict(jsonrpc='2.0', id=identifier, result={})))
-                    return 0
-                if method == 'protocol.hello' and VERSION not in params['protocols']:
-                    raise ProtocolError(-32000, 'protocol.version_unsupported', 'No common protocol version')
-                queries.put((identifier, method, params))
-            except ProtocolError as exc:
-                _write(writer, encode(exc.reply(identifier)))
-                if exc.data['code'] == 'protocol.version_unsupported':
-                    return 2
+            else:
+                queries.put(value)
     except OSError:
         return 0
     finally:
