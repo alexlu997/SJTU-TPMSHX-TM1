@@ -1,4 +1,5 @@
 #include "execution_report.hpp"
+#include "tpmshx/diagnostic_codes.hpp"
 #include "tpmshx/preparation_df_data.hpp"
 #include "stage_entries.hpp"
 #include "stage_records.hpp"
@@ -112,6 +113,28 @@ public:
     tpmshx_stage_run_records_v1 records{};
     StageRangeRecords observed,last_observed;
     std::vector<const char*> transient_failures,final_failures;
+    Report::List solver_warnings() const {
+        Report::List warnings;
+        const auto simple_warning=[&](const char* code,const char* stage,const char* const* failures,size_t count) {
+            Report::List solves;
+            for(size_t i=0;i<count;++i)solves.emplace_back(failures[i]);
+            warnings.emplace_back(Report::Object{{"code",code},{"stage",stage},
+                {"source",Report::List{"SIMPLE"}},{"solves",std::move(solves)}});
+        };
+        if(!raw.simple_ok) {
+            if(final_failures.empty())
+                simple_warning(diagnostic::solver_simple_final,"final_flow",raw.simple_failures,raw.simple_failure_count);
+            else
+                simple_warning(diagnostic::solver_simple_final,"final_flow",final_failures.data(),final_failures.size());
+        } else if(!transient_failures.empty()) {
+            simple_warning(diagnostic::solver_simple_transient,"superseded_flow",transient_failures.data(),transient_failures.size());
+        }
+        if(!raw.finite_fields) {
+            warnings.emplace_back(Report::Object{{"code",diagnostic::solver_nonfinite_field},{"stage","final_fields"},
+                {"source",Report::List{"temperature","velocity"}},{"finite_fields",false}});
+        }
+        return warnings;
+    }
     tpmshx_stage_input_v3 evaluation{};
     std::vector<const void*> none_values;
     std::string result_id,table_directory;
@@ -604,6 +627,7 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_report_v1(
     return owner.report.read([&] {
         using namespace tpmshx::stages;
         auto report = execution_report(view->execution, owner.evidence);
+        report.emplace("solver_warnings", owner.solver_warnings());
         report.emplace("effective_settings", owner.settings_snapshot);
         report.emplace("cfd", Report::Object{{"cfd_campaign", tpmshx::preparation::df_data::cfd_campaign},
             {"cfd_scope", tpmshx::preparation::df_data::cfd_scope}});
