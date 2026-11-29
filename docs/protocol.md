@@ -237,6 +237,9 @@ saved pause record. A failed baseline gives `optimization.failed`. The optimize 
 2 for a failed study record, 3 for pause and 130 for cancellation. Other errors keep the original exception.
 
 The child writes an immutable report on each stage change and at most once per second within that stage.
+During that second, it keeps the most recent update. When the second ends, it publishes that report
+and sends its revision even if the optimizer has sent no further update. The route cancels any
+pending timer before it returns.
 Each `update` names its `report_rev` and its `report_file`, `live/report-<rev>.json` relative to the
 job directory. The child keeps the most recent three files and can leave an older file in place if it
 cannot remove it. Counts and reasons come from the callback that wrote the file. The child takes reasons
@@ -247,8 +250,9 @@ the current callback. It selects up to four rows, with active rows first, follow
 waiting and completed rows. A condition ID has at most 120 characters in the update. Its stage can be
 null before work starts.
 
-The GUI reads the file of the newest pending update and applies its text and plot together. If that
-file is gone, it drops the update. The `optimization_live` view keeps the objective axes and mass
+The GUI handles the newest pending update. For a new revision, it reads the file and applies the text
+and plot together. If that file is gone, it drops the update. Further samples for the displayed
+revision reuse the report and refresh the text. The `optimization_live` view keeps the objective axes and mass
 requirements. Each design has `batch.status = not_read_live`. Reading this view opens no batch or
 condition files. At the end, the GUI opens only the advertised `report`. It uses the study directory
 and the matching condition result to show the strict verdict, any study exception, and the inlet and

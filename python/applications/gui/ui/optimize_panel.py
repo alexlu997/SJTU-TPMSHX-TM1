@@ -1777,17 +1777,17 @@ class OptimizationPage(QWidget):
             return
         job_id, data = self._pending_update
         self._pending_update = None
-        path = self._form.worker_link.store / job_id / data['report_file']
-        try:
-            report = read_record(path)['body']
-        except FileNotFoundError:
-            return
-        self._awaiting_first_update = False
-        self.last_output_dir = self.active_directory
-        state = dict(data, report=report)
         if data['report_rev'] > self._last_drawn:
+            path = self._form.worker_link.store / job_id / data['report_file']
+            try:
+                report = read_record(path)['body']
+            except FileNotFoundError:
+                return
+            self._awaiting_first_update = False
+            self.last_output_dir = self.active_directory
             self.show_pareto(report, running=True)
             self._last_drawn = data['report_rev']
+        state = dict(data, report=self.report)
         self._live_update = (state, time.monotonic())
         self.show_live_update(state)
 

@@ -1,10 +1,12 @@
 """Inputs, recovery, and archived designs for a continuous-field study."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 import json
 from pathlib import Path
+from threading import Lock, Timer, current_thread
 from time import monotonic
 
 import numpy as np
@@ -97,38 +99,89 @@ class LiveReports:
         self.written = 0.
         self.stage = None
         self.summary = {}
+        self._lock = Lock()
+        self._timer = None
+        self._pending = None
+        self._error = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        with self._lock:
+            self._cancel_pending()
+            if self._error is not None and exc is not self._error:
+                if exc is None:
+                    raise self._error
+                exc.add_note(f'Could not publish the live report: {self._error!r}')
+
+    def _cancel_pending(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+            self._pending = None
 
     def __call__(self, update):
+        with self._lock:
+            if self._error is not None:
+                raise self._error
+            delay = self.written + 1 - monotonic()
+            if update['report']['stage'] != self.stage or delay <= 0:
+                self._cancel_pending()
+                self._write_report(update)
+            else:
+                # The optimizer gives each callback its own report and condition rows.
+                self._pending = update
+                if self._timer is None:
+                    self._timer = Timer(delay, self._publish_pending)
+                    self._timer.start()
+            self._send_update(update)
+
+    def _publish_pending(self):
+        with self._lock:
+            if self._timer is not current_thread():
+                return
+            update = self._pending
+            self._timer = self._pending = None
+            try:
+                self._write_report(update)
+                self._send_update(update)
+            except Exception as error:
+                # Report a timed write failure through the route on its next callback or exit.
+                self._error = error
+
+    def _write_report(self, update):
         report, conditions = update['report'], update['conditions']
-        stage = report['stage']
-        now = monotonic()
-        if self.stage != stage or now - self.written >= 1:
-            self.revision += 1
-            name = f'report-{self.revision}.json'
-            write_text(self.directory / name, json.dumps(report, ensure_ascii=False, allow_nan=False,
-                                                        separators=(',', ':')))
-            failed_rows = [row for row in report['history'] if row['status'] == 'failed']
-            reasons = [row['reason'] for row in (*failed_rows, *conditions) if row.get('reason')]
-            for row in (report['baseline'], report):
-                if row.get('reason'):
-                    reasons.append(row['reason'])
-            self.summary = dict(n_evaluated=report['n_evaluated'], design_budget=report['design_budget'],
-                                n_usable=report['n_usable'], n_failed=len(failed_rows),
-                                n_pareto=len(report['pareto_indices']),
-                                reasons=[reason[:240] for reason in list(dict.fromkeys(reasons))[-20:]],
-                                report_rev=self.revision, report_file='live/' + name)
-            self.stage, self.written = stage, now
-            for path in self.directory.glob('report-*.json'):
-                if int(path.stem.removeprefix('report-')) < self.revision - 2:
-                    try:
-                        path.unlink()
-                    except OSError:
-                        # A reader on Windows can still hold an older report open.
-                        pass
+        revision = self.revision + 1
+        name = f'report-{revision}.json'
+        write_text(self.directory / name, json.dumps(report, ensure_ascii=False, allow_nan=False,
+                                                    separators=(',', ':')))
+        self.revision = revision
+        self.stage, self.written = report['stage'], monotonic()
+        failed_rows = [row for row in report['history'] if row['status'] == 'failed']
+        reasons = [row['reason'] for row in (*failed_rows, *conditions) if row.get('reason')]
+        for row in (report['baseline'], report):
+            if row.get('reason'):
+                reasons.append(row['reason'])
+        self.summary = dict(n_evaluated=report['n_evaluated'], design_budget=report['design_budget'],
+                            n_usable=report['n_usable'], n_failed=len(failed_rows),
+                            n_pareto=len(report['pareto_indices']),
+                            reasons=[reason[:240] for reason in list(dict.fromkeys(reasons))[-20:]],
+                            report_rev=revision, report_file='live/' + name)
+        for path in self.directory.glob('report-*.json'):
+            if int(path.stem.removeprefix('report-')) < revision - 2:
+                try:
+                    path.unlink()
+                except OSError:
+                    # A reader on Windows can still hold an older report open.
+                    pass
+
+    def _send_update(self, update):
+        conditions = update['conditions']
         priority = {'running': 0, 'computed': 0, 'failed': 1, 'cancelled': 1, 'paused': 1,
                     'not_run': 2, 'completed': 3}
         visible = sorted(conditions, key=lambda row: priority[row['status']])[:4]
-        self.emit('update', dict(self.summary, stage=stage, elapsed_s=update['elapsed_s'], eta_s=update['eta_s'],
+        self.emit('update', dict(self.summary, stage=self.stage, elapsed_s=update['elapsed_s'], eta_s=update['eta_s'],
                                  conditions_total=len(conditions), conditions_visible=[
                                      dict(condition_id=row['condition_id'][:120], status=row['status'], stage=row['stage'])
                                      for row in visible]))
@@ -159,9 +212,9 @@ def _search(run, args, context):
         context.output_directory = path
 
     control = context.control
-    update = None
+    updates = nullcontext()
     if context.job_directory is not None:
-        update = LiveReports(context.job_directory, context.emit)
+        updates = LiveReports(context.job_directory, context.emit)
 
         def progress(percent):
             context.emit('progress', dict(percent=percent))
@@ -170,9 +223,10 @@ def _search(run, args, context):
         control = replace(control, progress=progress)
     try:
         try:
-            control.check_cancelled()
-            report = run(**args, control=control, pause_check=context.pause_check, on_update=update,
-                         on_output_created=output_created)
+            with updates as update:
+                control.check_cancelled()
+                report = run(**args, control=control, pause_check=context.pause_check, on_update=update,
+                             on_output_created=output_created)
         except (CancelledError, PausedRun) as stop:
             report = stopped_search(context.output_directory, stop)
         state = 'cancelled' if report is None else report['status']

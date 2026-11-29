@@ -38,6 +38,35 @@ def submit(client, route, args, cpu_limit=1):
                                          idempotency_key=uuid4().hex))['job_id']
 
 
+def test_last_study_update_is_published_without_another_callback(tmp_path):
+    from threading import Event
+    from tm1.applications.optimization.optimization_job import LiveReports
+
+    samples = []
+    published = Event()
+
+    def receive(kind, sample):
+        samples.append(sample)
+        if sample['report_rev'] == 2:
+            published.set()
+
+    report = dict(stage='initial', n_evaluated=0, n_usable=0, design_budget=2,
+                  pareto_indices=[], history=[], baseline={})
+    with LiveReports(tmp_path, receive) as writer:
+        started = monotonic()
+        writer(dict(report=report, conditions=[], elapsed_s=0., eta_s=None))
+        completed = dict(report, n_evaluated=1, n_usable=1, pareto_indices=[0],
+                         history=[dict(index=0, status='completed')])
+        writer(dict(report=completed, conditions=[], elapsed_s=.2, eta_s=2.))
+        assert [(s['report_rev'], s['n_usable']) for s in samples] == [(1, 0), (1, 0)]
+        assert published.wait(5), samples
+        assert monotonic() - started >= 1
+    last = samples[-1]
+    assert (last['report_file'], last['n_evaluated'], last['n_usable'], last['elapsed_s']) == (
+        'live/report-2.json', 1, 1, .2)
+    assert read_json(tmp_path / last['report_file']) == completed
+
+
 def test_large_report_stays_on_disk_and_each_sample_uses_its_revision(tmp_path):
     from tm1.applications.optimization import optimization_job as study
     from tm1.applications.protocol.framing import MAX_FRAME

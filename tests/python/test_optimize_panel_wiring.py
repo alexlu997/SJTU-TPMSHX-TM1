@@ -535,6 +535,10 @@ def test_live_status_keeps_active_later_conditions_visible(window, tmp_path, mon
         study['stage'] = stage
         study['history'][0]['objectives']['pressure_ratio'] += .01
         writer(update)
+    assert not (directory / samples[0]['report_file']).exists()
+    job.event('update', **dict(samples[0], elapsed_s=120.))
+    page._apply_update()
+    assert '已用时 2.0 min' in page.live_details.text() and page._last_drawn == 1
     assert not (directory / samples[1]['report_file']).exists()
     job.event('update', **samples[1])
     page._apply_update()
