@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/routes/optimization.study",
+  "x-tm1-kind": "route",
+  "x-tm1-handler": "tm1.applications.optimization.optimization_job.study",
+  "$defs": {
+    "args": {
+      "type": "object",
+      "properties": {
+        "config": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ComputeConfig"},
+        "conditions": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "tm1:protocol/1/routes/optimization.study#/$defs/condition"},
+              "minItems": 1
+            },
+            {"type": "null"}
+          ]
+        },
+        "field_spec": {
+          "type": "object",
+          "properties": {
+            "n_ctrl_x": {"type": "integer", "minimum": 1},
+            "n_ctrl_y": {"type": "integer", "minimum": 1},
+            "n_ctrl_z": {"type": "integer", "minimum": 1},
+            "symmetric_y": {"type": "boolean"},
+            "spline_order": {"type": "integer"},
+            "L_bounds": {
+              "type": "array",
+              "items": {"type": "number", "exclusiveMinimum": 0, "x-unit": "mm"},
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "t_bounds": {
+              "type": "array",
+              "items": {"type": "number", "exclusiveMinimum": 0, "x-unit": "mm"},
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "method": {
+          "enum": [
+            "qlognehvi",
+            "qlognparego",
+            "qlognei",
+            "sobol"
+          ]
+        },
+        "n_init": {"type": "integer", "minimum": 1},
+        "n_iter": {"type": "integer", "minimum": 0},
+        "q_batch": {"type": "integer", "minimum": 1},
+        "seed": {"type": "integer", "minimum": 0},
+        "mass_requirements": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "solid_density_kg_m3": {"type": "number", "exclusiveMinimum": 0, "x-unit": "kg/m³"},
+                "conditions": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "patternProperties": {
+                    ".": {"$ref": "tm1:protocol/1/routes/optimization.study#/$defs/limits"}
+                  },
+                  "additionalProperties": false
+                },
+                "allow_nu_re_extrapolation": {"type": "boolean"}
+              },
+              "required": [
+                "solid_density_kg_m3",
+                "conditions"
+              ],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        },
+        "output_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "workers": {"type": "integer", "minimum": 1}
+      },
+      "required": [
+        "config",
+        "conditions",
+        "field_spec",
+        "method",
+        "n_init",
+        "n_iter",
+        "q_batch",
+        "seed",
+        "mass_requirements",
+        "output_dir"
+      ],
+      "additionalProperties": false
+    },
+    "condition": {
+      "type": "object",
+      "properties": {
+        "condition_id": {"type": "string", "minLength": 1},
+        "T_in_A_K": {"type": "number", "exclusiveMinimum": 0, "x-unit": "K"},
+        "P_in_A_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "mass_flow_A_kg_s": {"type": "number", "exclusiveMinimum": 0, "x-unit": "kg/s"},
+        "T_in_B_K": {"type": "number", "exclusiveMinimum": 0, "x-unit": "K"},
+        "P_in_B_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "mass_flow_B_kg_s": {"type": "number", "exclusiveMinimum": 0, "x-unit": "kg/s"}
+      },
+      "required": [
+        "condition_id",
+        "T_in_A_K",
+        "P_in_A_Pa",
+        "mass_flow_A_kg_s",
+        "T_in_B_K",
+        "P_in_B_Pa",
+        "mass_flow_B_kg_s"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "Q_min_W": {"type": "number", "exclusiveMinimum": 0, "x-unit": "W"},
+        "dP_A_max_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "dP_B_max_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "T_out_A_min_K": {"type": "number", "exclusiveMinimum": 0, "x-unit": "K"},
+        "T_out_A_max_K": {"type": "number", "exclusiveMinimum": 0, "x-unit": "K"},
+        "P_out_A_min_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "P_out_A_max_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "T_out_B_min_K": {"type": "number", "exclusiveMinimum": 0, "x-unit": "K"},
+        "T_out_B_max_K": {"type": "number", "exclusiveMinimum": 0, "x-unit": "K"},
+        "P_out_B_min_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"},
+        "P_out_B_max_Pa": {"type": "number", "exclusiveMinimum": 0, "x-unit": "Pa"}
+      },
+      "required": [
+        "Q_min_W",
+        "dP_A_max_Pa",
+        "dP_B_max_Pa"
+      ],
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "input": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "report": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

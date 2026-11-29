@@ -282,7 +282,7 @@ def test_search_with_real_batches_resumes_moved_archive_like_uninterrupted_searc
 
 
 def test_optimize_route_continues_or_repeats_a_saved_search(tmp_path, monkeypatch, capsys):
-    from tm1.applications.optimization.cli import run
+    from tm1.applications.cli.optimize import run
     _fake_batches(monkeypatch)
     source = tmp_path / 'source'
     with pytest.raises(PausedRun):
@@ -296,6 +296,40 @@ def test_optimize_route_continues_or_repeats_a_saved_search(tmp_path, monkeypatc
         assert json.loads((tmp_path / target / 'optimization-input.json').read_text()) == frozen
     statuses = [line for line in capsys.readouterr().out.splitlines() if line.startswith('status = ')]
     assert statuses == ['status = completed'] * 2
+    with monkeypatch.context() as failed:
+        _fake_batches(failed, baseline_failure=True)
+        output = tmp_path / 'baseline-failed'
+        assert run([str(source / 'optimization-input.json'), str(output), '--workers', '1']) == 2
+        assert f"reason = {_manifest(output)['reason']}" in capsys.readouterr().out.splitlines()
+    with monkeypatch.context() as stopped:
+        from tm1.run_control.cancellation import CancelledError
+        def stop(**settings):
+            raise reason
+        stopped.setattr(search, 'repeat_multi_condition_optimization', stop)
+        output = tmp_path / 'before-save'
+        reason = CancelledError('before the first save')
+        assert run([str(source / 'optimization-input.json'), str(output)]) == 130
+        reason = PausedRun('no checkpoint')
+        with pytest.raises(ValueError, match='no saved checkpoint'):
+            run([str(source / 'optimization-input.json'), str(output)])
+        assert not output.exists()
+        # The other job publishes while this job is still preparing its conditions.
+        from contextlib import ExitStack
+        from tm1.applications.optimization import optimization_job
+        from tm1.applications.worker.job_child import RouteContext
+        from tests.python.optimization_support import condition
+        def other_job_wins(config, rows):
+            output.mkdir()
+            (output / 'optimization.json').write_text('{"status":"cancelled"}')
+            raise CancelledError('before directory creation')
+        stopped.setattr(optimization_job, 'condition_inputs', other_job_wins)
+        with ExitStack() as locks:
+            context = RouteContext(RunControl(), None, None, locks)
+            settings = optimization_job.study_arguments(_conditions()[0][1], [condition()], frozen['field_spec'],
+                                                       'sobol', 1, 0, 1, 0, None)
+            outcome = optimization_job.study(dict(settings, output_dir=str(output)), context)
+        assert outcome['state'] == 'cancelled' and outcome['outputs'] == {}
+        assert json.loads((output / 'optimization.json').read_text()) == {'status': 'cancelled'}
     # The saved search can hold a link to a fixed input elsewhere; a standalone input writes beside itself.
     for link in (False, True):
         if link:
@@ -313,7 +347,7 @@ def test_optimize_route_continues_or_repeats_a_saved_search(tmp_path, monkeypatc
 def test_optimize_route_reports_the_search_pause_only_after_it_is_saved(tmp_path, monkeypatch, capsys, saved):
     import signal
     from tests.python.optimization_support import _checkpoint_fault
-    from tm1.applications.optimization.cli import run
+    from tm1.applications.cli.optimize import run
     _fake_batches(monkeypatch)
     batch = search.evaluate_compact_condition_batch
 

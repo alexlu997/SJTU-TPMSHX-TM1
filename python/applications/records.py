@@ -1,5 +1,6 @@
 """Read the recorded identity, evidence and outputs of each supported application record."""
 from pathlib import Path
+import re
 from typing import TypedDict
 
 from tm1.data_types.portable_data import mutable_data
@@ -106,15 +107,17 @@ def _condition(directory, row):
     return dict(row, claims=claims)
 
 
-def _optimization(path):
+def _optimization(path, kind):
     data = read_json(path)
-    report = path.name == 'optimization.json'
+    report = kind != 'optimization_input'
     if (data.get('format') != 'optimization_v1' or ('history' in data) != report
             or report and 'status' not in data):
         raise ValueError('invalid optimization record for this entry file')
     body = dict(data)
     body['condition_count'] = len(data['conditions']) if 'conditions' in data else _missing()
-    if report:
+    if kind == 'optimization_live':
+        body['history'] = [dict(row, batch={'status': 'not_read_live'}) for row in data['history']]
+    elif report:
         designs = []
         for row in data['history']:
             directory = path.parent / row['directory']
@@ -126,7 +129,7 @@ def _optimization(path):
                 batch = dict(status='in_progress' if data['status'] == 'running' else 'not_recorded')
             designs.append(dict(row, batch=batch))
         body['history'] = designs
-    view = _view('optimization' if report else 'optimization_input', data['format'], body,
+    view = _view(kind, data['format'], body,
                  state=data.get('status', _missing()), record_id=data.get('study_id', _missing()),
                  created_utc=data.get('created_utc', _missing()), updated_utc=data.get('updated_utc', _missing()),
                  inputs=data.get('conditions', _missing()), provenance=data.get('software_versions', _missing()),
@@ -152,8 +155,12 @@ def read_record(path, *, metrics_file=None) -> RecordView:
         return _quick_design(path)
     if path.name in ('run.json', 'checkpoint.h5'):
         return _run(path)
-    if path.name in ('optimization.json', 'optimization-input.json'):
-        return _optimization(path)
+    if path.name == 'optimization.json':
+        return _optimization(path, 'optimization')
+    if path.name == 'optimization-input.json':
+        return _optimization(path, 'optimization_input')
+    if path.parent.name == 'live' and re.fullmatch(r'report-[1-9][0-9]*\.json', path.name):
+        return _optimization(path, 'optimization_live')
     if path.suffix == '.h5':
         return _field(path, metrics_file)
     raise ValueError(f'unsupported application record: {path.name}')

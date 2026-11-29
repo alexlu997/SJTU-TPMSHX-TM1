@@ -37,8 +37,8 @@ The handshake gives the selected protocol, the package version, the public opera
 with handlers, and four entries in `native_libraries`. Each entry contains the library name,
 its ABI version and `source_commit` from the matching library publication record. A null
 `source_commit` means that the selected library has no matching publication record. The
-handshake contains no library or store path. The worker advertises twelve operations and three routes:
-`run.full`, `run.resume` and `quick_design.search`.
+handshake contains no library or store path. The worker advertises thirteen operations and seven routes.
+The route table below gives the stop actions for each route.
 
 ## Operations
 
@@ -60,12 +60,15 @@ The normalized configuration uses the field names from `ComputeConfig.to_dict()`
 | `case.resolve_inlet_flow` | Normalized configuration | Both inlet speeds in m/s |
 | `case.preflight` | Normalized configuration | Errors, warnings and information. Each finding has a code, message and details. A text-only finding has a null code. |
 | `design.sensitivity_sweep` | Topology, fixed inputs, two different axes, screening metric and 3–25 steps | Axis values and a grid indexed by y, then x. A failed point is null. The response gives the failure count, first failure and scope note. |
+| `optimization.load_design` | `study_dir`, `design_index` and `current_config` | The saved continuous-field case in `config`, after the geometry, field and mass-flow checks. |
 
 One query thread owns native queries and cache warm-up. It processes requests in arrival order.
 A short query behind a sweep waits until the sweep finishes. The GUI receives replies in its
 event loop. Each form checks its revision before it displays a result. A manual grid keeps its
 counts. A run retains its preflight token until the last confirmation. An edit, a cancellation
 or a window close prevents an old confirmation from starting the run.
+The optimization page applies a selected design only if the main form still has the same revision.
+It shows load errors on the page. Closing the window discards the reply.
 
 ## Errors and shutdown
 
@@ -117,7 +120,7 @@ A repeated key with the same route, arguments and CPU limit returns the original
 The snapshot records the state, creation time, start time, end time, child PID and exit code.
 It includes supported actions, control requests, the last sequence number, outputs, summary, error, reclaim result and latest samples.
 Outputs map roles to file paths. The worker appends each `state`, `control`, `stage` and `warning` event to
-`events.jsonl` before delivery. A restart drops an incomplete last line. Progress and iteration samples
+`events.jsonl` before delivery. A restart drops an incomplete last line. Progress, iteration and study update samples
 are held in memory. Each sample records the preceding lifecycle sequence number in `after_seq`.
 Lifecycle events use consecutive sequence numbers starting at 1. The submit reply includes all events up
 to its `last_seq`. Later events arrive as `job.event` notifications. After reconnecting, the GUI reads
@@ -163,8 +166,8 @@ A replacement worker never signals a stored PID.
 | `run.full` without an interval | Yes | No | Cancel | None |
 | `run.resume` | Yes | Yes | Pause | New `run.resume` job |
 | `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
-| Planned `optimization.study`, `optimization.resume`, `optimization.repeat` | Yes | Yes | Pause | New `optimization.resume` job |
-| Planned `optimization.export_ntop` | No | No | Finish | None |
+| `optimization.study`, `optimization.resume`, `optimization.repeat` | Yes | Yes | Pause | New `optimization.resume` job |
+| `optimization.export_ntop` | No | No | Finish | None |
 
 Only advertised routes accept submits. For a submitted or running job the worker records a supported
 request once. The child checks it at a cooperative boundary. Cancel takes priority over pause. For a lost
@@ -214,3 +217,50 @@ The GUI copies `checkpoint.h5`, `run.json` and `case.h5`, in that order, to a ne
 The checkpoint count and other values that can change after a save have status `not_recorded`.
 The child resumes the same copy. Run provenance records the selected original path. The GUI loads the
 completed field header and metrics from the published output paths and reads fields on demand.
+
+### Optimization studies
+
+`optimization.study` takes `config`, `conditions`, `field_spec`, `method`, `n_init`, `n_iter`,
+`q_batch`, `seed`, `mass_requirements` and a new `output_dir`. A null condition table uses the current
+case. Null mass requirements select the heat and pressure-drop objectives. To resume, give
+`optimization.resume` the `checkpoint_file` (`optimization.json`). To repeat, give `optimization.repeat`
+the `input_file` (`optimization-input.json`). Both take a new `output_dir`. All three routes accept an
+optional positive integer `workers` for the condition pool. The pool respects the job CPU limit.
+The GUI reads the method, condition count and dimension from the immutable input before it resumes a study.
+The job child runs the optimizer and its Torch code. A large condition table uses the same file-backed
+submit as other job arguments, even when it exceeds 16 MiB.
+
+Only the study that creates the destination can report its saved files. An existing destination gives
+`job.output_exists`. The output roles `input` and `report` identify `optimization-input.json` and
+`optimization.json` when present. Cancellation before the first save has no report. A pause requires a
+saved pause record. A study record with `status = failed` gives `optimization.failed`. The optimize CLI returns 0 for completion,
+2 for a failed study record, 3 for pause and 130 for cancellation. Other errors keep the original exception.
+
+The child writes an immutable report on each stage change and at most once per second within that stage.
+During that second, it keeps the most recent update. When the second ends, it publishes that report
+and sends its revision even if the optimizer has sent no further update. The route cancels any
+pending timer before it returns.
+Each `update` names its `report_rev` and its `report_file`, `live/report-<rev>.json` relative to the
+job directory. The child keeps the most recent three files and can leave an older file in place if it
+cannot remove it. Counts and reasons come from the callback that wrote the file. The child takes reasons
+from failed designs, then all conditions, the baseline and the report. It keeps the first occurrence of
+each reason, selects the last 20 and cuts each to 240 characters. Later updates for the same revision
+repeat those counts and reasons. Elapsed time, estimated time remaining and visible conditions come from
+the current callback. It selects up to four rows, with active rows first, followed by stopped or failed,
+waiting and completed rows. A condition ID has at most 120 characters in the update. Its stage can be
+null before work starts.
+
+The GUI handles the newest pending update. For a new revision, it reads the file and applies the text
+and plot together. If that file is gone, it drops the update. Further samples for the displayed
+revision reuse the report and refresh the text. The `optimization_live` view keeps the objective axes and mass
+requirements. Each design has `batch.status = not_read_live`. Reading this view opens no batch or
+condition files. At the end, the GUI opens only the advertised `report`. It uses the study directory
+and the matching condition result to show the strict verdict, any study exception, and the inlet and
+final bounds. A terminal event without a report opens no file. If the last save failed after a
+study update, a saved report with status `running` shows the last saved progress. Its result controls stay disabled.
+
+`optimization.export_ntop` takes `study_dir`, `design_index`, `out_parent` and two or three sample
+`counts`. Each export creates `ntop-design<index>-<UTC time>-<6 hex digits>` under the selected parent.
+The `directory` role gives that folder. The roles `csv_L`, `csv_t`, `csv_geometry`, `csv_controls` and
+`provenance` give `Lfield.csv`, `tfield.csv`, `geometry.csv`, `controls.csv` and `provenance.json`,
+respectively. Cancelling a different study allows the export to finish.

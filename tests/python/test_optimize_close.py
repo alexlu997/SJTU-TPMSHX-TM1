@@ -1,59 +1,61 @@
-"""Keep the active page and its thread alive until the last callback returns."""
-import threading
+"""Keep the window alive until the optimization job reaches a terminal state."""
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 from shiboken6 import isValid
 
-from tm1.data_types.compute_config import ComputeConfig
-from tests.python.gui_worker_support import _wait_for, win as win
+from tm1.applications.gui.ui.background_tasks import has_active_tasks
+from tm1.file_io.text_file import read_json, write_json
+from tests.python.gui_worker_support import _wait_for, controlled_job, win as win
+from tests.python.optimization_support import condition, report
 
-@pytest.mark.parametrize('outcome', ['result', 'error'])
-def test_close_keeps_thread_until_run_returns(win, monkeypatch, tmp_path, outcome):
-    """A published result/error does not permit destruction of a running QThread."""
-    from tm1.applications.gui.ui import optimize_panel
-    from tm1.applications.gui.ui.optimize_job import OptimizationJob
-    from tm1.applications.gui.ui.background_tasks import has_active_tasks
 
-    release, terminal_sent = threading.Event(), threading.Event()
-    backend_called = threading.Event()
-    Worker = OptimizationJob
-    original_run = Worker.run
-
-    def held_run(worker):
-        original_run(worker)
-        terminal_sent.set()
-        assert release.wait(10)
-
-    monkeypatch.setattr(Worker, 'run', held_run)
-    def fail_or_result(*args, **kwargs):
-        assert isinstance(args[0][0][1], ComputeConfig)
-        backend_called.set()
-        if outcome == 'error':
-            raise RuntimeError('terminal error before thread exit')
-        return dict(status='completed', reason=None, method=kwargs['method'],
-                    history=[], pareto_indices=[], n_evaluated=0, n_usable=0)
-
-    monkeypatch.setattr('tm1.applications.optimization.multi_condition_optimizer.run_multi_condition_optimization', fail_or_result)
-    monkeypatch.setattr(optimize_panel, 'optimization_output_dir', lambda: tmp_path)
-    owner, attr = win.optimization, '_job'
+@pytest.mark.parametrize('outcome', ['completed', 'failed'])
+def test_close_waits_for_optimization_job(win, monkeypatch, tmp_path, outcome):
+    monkeypatch.setattr('tm1.applications.gui.ui.optimize_panel.optimization_output_dir', lambda: tmp_path)
     win.combo_dim.setCurrentIndex(0)
-    owner.conditions = [dict(condition_id='close-test', T_in_A_K=400., P_in_A_Pa=130000., mass_flow_A_kg_s=.003,
-                             T_in_B_K=295., P_in_B_Pa=120000., mass_flow_B_kg_s=.015)]
-    owner.start()
-    worker = getattr(owner, attr)
+    win.optimization.conditions = [condition()]
+    job = controlled_job(win, monkeypatch)
+    win.optimization.start()
+    assert job.route == 'optimization.study' and job.args['config']
     win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    try:
-        assert terminal_sent.wait(5)
-        assert backend_called.is_set()
-        assert not win.close()
-        assert has_active_tasks(win)
-        _wait_for(lambda: worker.isInterruptionRequested())
-        QApplication.processEvents()
-        assert getattr(owner, attr) is worker and worker.isRunning()
-        assert isValid(win) and isValid(worker)
-        assert not win.close()
-    finally:
-        release.set()
+    assert not win.close() and has_active_tasks(win)
+    _wait_for(lambda: (job.key, 'cancel') in job.actions)
+    QApplication.processEvents()
+    assert isValid(win) and not win.optimization.is_idle()
+    assert not win.close()
+    job.terminal(outcome, message='计算中止' if outcome == 'failed' else '')
     _wait_for(lambda: not isValid(win))
+
+
+def test_close_waits_for_ntop_export_without_cancelling_it(win, monkeypatch, tmp_path):
+    win.combo_dim.setCurrentIndex(0)
+    page = win.optimization
+    study = dict(format='optimization_v1', stage='finished', baseline=dict(status='completed'), **report(win))
+    directory = tmp_path / 'study'
+    directory.mkdir()
+    write_json(directory / 'optimization.json', study)
+    page.last_output_dir = directory
+    page.show_pareto(study)
+    page.select_design(0)
+    monkeypatch.setattr(QDialog, 'exec', lambda _dialog: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(tmp_path))
+    action = Mock(wraps=win.worker_link.job_action)
+    monkeypatch.setattr(win.worker_link, 'job_action', action)
+    store, cpu_limit = win.worker_link.store, win.run_control.cpu_threads
+    win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    page.export_geometry()
+    assert not page.is_idle() and not win.spin_cpu_cores.isEnabled()
+    assert not win.close() and isValid(win)
+    _wait_for(lambda: not isValid(win), timeout=60)
+    action.assert_not_called()
+    saved, = store.glob('*/job.json')
+    job = read_json(saved)
+    assert job['route'] == 'optimization.export_ntop' and job['cpu_limit'] == cpu_limit
+    assert job['args'] == dict(design_index=0, study_dir=str(directory), out_parent=str(tmp_path), counts=[100, 50])
+    terminal = read_json(saved.with_name('terminal.json'))
+    assert terminal['state'] == 'completed', terminal['error']
+    assert Path(terminal['outputs']['csv_geometry']).is_file()

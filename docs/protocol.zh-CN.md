@@ -31,7 +31,7 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 回复带有相同的 ID，以及 `result` 或 `error`。握手返回协议、软件包版本、已注册处理函数的
 公开操作和路由，以及 `native_libraries` 的四条记录。每条记录给出库名、ABI 版本和匹配发布记录的
 `source_commit`。值为 null 表示所选库缺少匹配的发布记录。握手字段不含库路径或存储路径。
-本版提供十二个公开操作和三条路由：`run.full`、`run.resume` 和 `quick_design.search`。
+本版提供十三个公开操作和七条路由。下方路由表列出各路由支持的停止操作。
 
 ## 操作
 
@@ -51,10 +51,12 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 | `case.resolve_inlet_flow` | 归一化配置 | 两侧入口速度，单位为 m/s |
 | `case.preflight` | 归一化配置 | 错误、警告和提示。每项含代码、消息和详情。仅有文本的项使用 null 代码。 |
 | `design.sensitivity_sweep` | 拓扑、固定参数、两个不同的扫描轴、评价指标及 3 至 25 个步数 | 坐标和先按 y 后按 x 索引的网格。失败点为 null，另附失败总数、首条错误及适用范围说明。 |
+| `optimization.load_design` | `study_dir`、`design_index` 和 `current_config` | 校核几何、连续场和质量流量后，在 `config` 中返回归档的连续场算例。 |
 
 单一查询线程负责原生查询和缓存预热，按请求到达顺序执行。扫描期间到达的短查询等待扫描结束。
 GUI 在事件循环中接收回复，表单在显示结果前核对版本。手动输入的网格数保留。
 预检令牌保留至最后一次确认。修改表单、取消或关闭窗口后，旧确认框不能启动该次计算。
+载入所选方案时，优化页确认主表单版本未变才应用结果。载入错误在优化页内显示；关闭窗口后丢弃回复。
 
 ## 错误和关闭
 
@@ -92,7 +94,7 @@ GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 
 
 GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先写入存储目录的 `inputs/<键>.json`，请求中发送该相对路径。工作进程按路由模式验证参数，然后一次性写入 `<作业 ID>/job.json`。格式为 `tm1_job_v1`，包含协议、ID、键、路由、参数、CPU 上限和创建时间。子进程从该文件读取参数。相同键、路由、参数和 CPU 上限会返回原作业，存在差异时返回 `job.idempotency_conflict`。重连后 GUI 重新提交未获确认的请求。
 
-快照包含状态、创建及起止时间、子进程 PID、退出码、支持的控制动作、已发请求、最近序号、输出、摘要、错误、回收结论和最近采样。输出按角色列出文件路径。工作进程先向 `events.jsonl` 追加状态（`state`）、控制（`control`）、阶段（`stage`）和警告（`warning`）事件，再发送这些事件。重启时会截去末尾的不完整行。进度和迭代采样仅保存在内存，`after_seq` 指向此前最近的生命周期事件。生命周期序号从 1 连续递增。提交快照反映截至 `last_seq` 的全部事件，之后通过 `job.event` 推送。重连后 GUI 读取状态，以当时的序号为固定上界分页补读，并按序处理缓冲事件。
+快照包含状态、创建及起止时间、子进程 PID、退出码、支持的控制动作、已发请求、最近序号、输出、摘要、错误、回收结论和最近采样。输出按角色列出文件路径。工作进程先向 `events.jsonl` 追加状态（`state`）、控制（`control`）、阶段（`stage`）和警告（`warning`）事件，再发送这些事件。重启时会截去末尾的不完整行。进度、迭代和研究更新采样仅保存在内存，`after_seq` 指向此前最近的生命周期事件。生命周期序号从 1 连续递增。提交快照反映截至 `last_seq` 的全部事件，之后通过 `job.event` 推送。重连后 GUI 读取状态，以当时的序号为固定上界分页补读，并按序处理缓冲事件。
 
 工作进程通过专用管道启动 `main.py worker --job-child JOB_DIR`。子进程持有 `child.lock`，启动控制读取线程，再发送 `child.ready`。工作进程先记录运行状态，再发送 `child.start`，其中包含控制标志、解析后的原生库与物性表目录。表目录为 null 时沿用原生驱动的默认设置。子进程从 `job.json` 取得 CPU 上限，null 表示自动分配。Windows 使用 `CREATE_NEW_PROCESS_GROUP` 和未命名的 Job Object。工作进程先创建 Job Object，只向子进程传递标准句柄和 Job Object 句柄，该句柄同时写入 `TM1_JOB_OBJECT`。venv 的 `python.exe` 可能是启动器，由它启动实际解释器。实际解释器的第一步是将自身加入该 Job Object 并关闭继承的句柄，因此它启动的所有进程都属于该 Job Object；加入失败时子进程在 `child.ready` 之前结束。启动后工作进程将启动器加入 Job Object 并记录 `spawned` 事件；加入失败时工作进程终止子进程，作业以 `worker.child_start_failed` 失败。子进程不会以挂起状态等待工作进程。POSIX 使用新会话。后代进程可能保持输出管道打开，因此工作进程根据进程本身判断子进程退出。子进程退出后，原工作进程终止组内剩余进程，使管道的所有副本关闭；随后读完管道，在子进程最后一个事件之后记录终态。退出同时取消启动期限；工作进程在退出之后读到的 `child.ready` 不启动任何作业。工作进程异常退出时，子进程可以在下一处安全边界保存。每个子进程写入自己的 `child.log`；GUI 最多读取最后 500,000 字节，跳过开头不完整的 UTF-8 延续字节，以替换字符显示无效文本。
 
@@ -106,8 +108,8 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 | 无检查点间隔的 `run.full` | 支持 | 不支持 | 取消 | 无 |
 | `run.resume` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
 | `quick_design.search` | 支持 | 不支持 | 取消并保留已完成的行 | 无 |
-| 后续 `optimization.study`、`optimization.resume`、`optimization.repeat` | 支持 | 支持 | 暂停 | 新建 `optimization.resume` |
-| 后续 `optimization.export_ntop` | 不支持 | 不支持 | 执行完毕 | 无 |
+| `optimization.study`、`optimization.resume`、`optimization.repeat` | 支持 | 支持 | 暂停 | 新建 `optimization.resume` |
+| `optimization.export_ntop` | 不支持 | 不支持 | 执行完毕 | 无 |
 
 仅可提交握手列出的路由。已提交或运行中的作业对支持的请求记录一次，子进程在安全边界处理，取消优先于暂停。已失联或终止的作业收到支持的取消请求时返回当前快照，收到暂停请求时返回 `job.state_conflict`。不支持的动作在任何状态都返回 `job.action_unsupported`。GUI 管道结束时工作进程关闭各子进程的控制管道，并等待它们完成父进程失联后的停止操作。
 
@@ -118,3 +120,15 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 `quick_design.json` 的格式为 `quick_design_record_v1`，路由模式的 `$defs/record` 描述其结构。文件包含算例文件路径、解析后的算例、搜索选项、终止原因（`completed`、`cancelled` 或 `failed`）、`partial`、`elapsed_s`、本次研究的源码快照、`physical_validation = not_established` 和 `screening = true`。每行对应一个已评估候选，按搜索顺序排列，也包括不可行和失败的候选。行内保留定尺结果的全部字段（名称带单位后缀）、失败代码及其有序记录，以及各算例的终验行及其验收记录和警告记录。浮点字段为 JSON 数字或文本 `NaN`、`Infinity`、`-Infinity`。读取算例之前失败或取消时不写记录，作业错误保留原异常类型和文本。读取算例之后失败或取消时写入部分记录，包含已完成的行（可以为零行）；研究取得源码快照之前，出处的状态为 `not_recorded`。`read_record` 以 `quick_design` 类型读取该文件，并为每行加入结论字段。GUI 由各行重建候选，并据此导出工作簿。
 
 GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 `resume-inputs/<UUID>/`。确认框使用 HDF5 副本内的构建标识和阶段。保存次数等可能在下一次保存时变化的字段标为 `not_recorded`。子进程从同一份副本继续计算，运行出处记录用户选择的原始路径。GUI 从发布的路径读取场头和指标，并按需加载场数据。
+
+### 优化研究
+
+`optimization.study` 接收 `config`、`conditions`、`field_spec`、`method`、`n_init`、`n_iter`、`q_batch`、`seed`、`mass_requirements` 以及新的 `output_dir`。工况表为 null 时使用当前算例。质量要求为 null 时采用换热和压降目标。继续研究时，将 `optimization.json` 作为 `checkpoint_file` 交给 `optimization.resume`。重复研究时，将 `optimization-input.json` 作为 `input_file` 交给 `optimization.repeat`。两者均需新的 `output_dir`。三条路由均可提供正整数 `workers` 设置工况进程池大小，进程池遵守作业 CPU 上限。继续研究前，GUI 从不可变的输入文件读取方法、工况数和维度。作业子进程执行优化器和 Torch 代码。超过 16 MiB 的工况表同样通过参数文件提交。
+
+只有创建目标目录的研究才能报告其中已保存的文件。目标目录已存在时返回 `job.output_exists`。已保存的 `optimization-input.json` 和 `optimization.json` 分别列于输出角色 `input` 和 `report`。首次保存前取消时没有报告。暂停必须有已保存的暂停记录。研究记录的 `status` 为 `failed` 时返回 `optimization.failed`。优化 CLI 在完成、研究记录为失败、暂停和取消时分别返回 0、2、3 和 130。其他错误保留原异常。
+
+每次阶段改变时，子进程写入一份不可变报告。同一阶段内最多每秒写一份。这一秒内保留最新的更新，到时即使优化器没有再发送更新，也会发布该报告并发送新版本号。路由返回前取消待执行的计时器。每个 `update` 给出 `report_rev` 以及相对于作业目录的 `report_file`，即 `live/report-<rev>.json`。子进程保留最近三份报告，无法移除的旧文件可以暂存。计数和原因均来自写出该版本的回调。先取失败方案的原因，再依次取全部工况、基准和报告的原因。每个原因保留首次出现的位置，取去重后的最后 20 条，每条最多 240 个字符。相同版本的后续更新沿用这些计数和原因。耗时、预计剩余时间和可见工况取自当前回调。最多显示四行，依次优先选取活跃、停止或失败、等待、已完成的工况。更新中的工况标识最多 120 个字符，尚未开始时阶段可以为 null。
+
+GUI 处理最新待处理的更新。遇到新版本时，读取该版本的报告文件，一起显示对应的文字和图。该文件已移除时丢弃整次更新。已显示版本的后续采样复用当前报告并刷新文字。`optimization_live` 视图保留目标轴和质量要求。各方案的 `batch.status` 为 `not_read_live`，读取实时视图无需打开批次或工况文件。作业终止时，GUI 只打开输出中列出的 `report`，从研究目录及与工况匹配的场结果读取严格判定、研究例外、入口和最终边界。终态没有报告时不打开文件。研究已发送更新但最后一次保存失败时，状态为 `running` 的报告显示最近保存的进度，结果操作保持禁用。
+
+`optimization.export_ntop` 接收 `study_dir`、`design_index`、`out_parent` 和含两项或三项采样数量的 `counts`。每次导出都在所选父目录内新建 `ntop-design<方案索引>-<UTC 时间>-<6 位十六进制数>`。`directory` 给出新目录，`csv_L`、`csv_t`、`csv_geometry`、`csv_controls` 和 `provenance` 依次对应 `Lfield.csv`、`tfield.csv`、`geometry.csv`、`controls.csv` 和 `provenance.json`。另一项研究取消时，导出仍可完成。

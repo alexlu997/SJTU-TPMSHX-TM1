@@ -1,13 +1,10 @@
 """Native resource controls preserve inputs and reach each desktop worker."""
 from dataclasses import asdict
-import threading
-
 import pytest
 
-from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl
 from tests.python.gui_workbench_support import _result
-from tests.python.gui_worker_support import _wait_for, configured_window
+from tests.python.gui_worker_support import _accept_preflight, _wait_for, configured_window, controlled_job
 from tm1.applications.gui.ui.window_config import config_from_window
 
 
@@ -53,61 +50,41 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
     library = tmp_path / 'solver-library'
     win.workbench.show_quick_design()
     win.spin_cpu_cores.setValue(1)
-    entered, release = threading.Event(), threading.Event()
-    controls = []
-
-    def held(*args, control, **kwargs):
-        assert control.backend == 'cpp'
-        controls.append((control.native_library, control.native_table_directory, control.cpu_threads))
-        entered.set()
-        assert release.wait(10)
-        raise CancelledError('test cancelled')
-
-    if kind in ('compute', 'quick_design'):
-        from tests.python.gui_worker_support import _accept_preflight
+    job = controlled_job(win, monkeypatch)
+    if kind == 'compute':
         _accept_preflight(win, monkeypatch)
-        from tests.python.gui_worker_support import controlled_job
-        job = controlled_job(win, monkeypatch)
-        if kind == 'compute':
-            win.single_run.submit()
-            cancel = win.single_run.cancel
-        else:
-            page = win.quick_design
-            page.le_qd_file.setText('not-read.xlsx')
-            page.mode_selector.set_value('fixed')
-            page.submit()
-            cancel = page.cancel
-            assert job.route == 'quick_design.search'
-        assert not job.args.get('control') and job.cpu_limit == 1
-        arguments = win.worker_link.process.arguments()
-        controls.append((arguments[arguments.index('--native-library') + 1],
-                         arguments[arguments.index('--native-table-directory') + 1], job.cpu_limit))
-        entered.set()
+        win.single_run.submit()
+        cancel = win.single_run.cancel
+        assert job.route == 'run.full'
     elif kind == 'optimize':
-        monkeypatch.setattr(
-            'tm1.applications.optimization.multi_condition_optimizer.run_multi_condition_optimization', held)
         monkeypatch.setattr(optimize_panel, 'optimization_output_dir', lambda: tmp_path)
         win.combo_dim.setCurrentIndex(0)
         win.optimization.conditions = [dict(condition_id='selector', T_in_A_K=400., P_in_A_Pa=130000.,
             mass_flow_A_kg_s=.003, T_in_B_K=295., P_in_B_Pa=120000., mass_flow_B_kg_s=.015)]
         win.optimization.start()
         cancel = win.optimization.cancel
+        assert job.route == 'optimization.study'
+    else:
+        page = win.quick_design
+        page.le_qd_file.setText('not-read.xlsx')
+        page.mode_selector.set_value('fixed')
+        page.submit()
+        cancel = page.cancel
+        assert job.route == 'quick_design.search'
     try:
-        assert entered.wait(5)
-        assert controls == [(str(library), str(tmp_path / 'tables'), 1)]
-        assert win.run_control.cpu_threads == 1
+        assert 'control' not in job.args and job.cpu_limit == win.run_control.cpu_threads == 1
+        arguments = win.worker_link.process.arguments()
+        assert arguments[arguments.index('--native-library') + 1] == str(library)
+        assert arguments[arguments.index('--native-table-directory') + 1] == str(tmp_path / 'tables')
         assert not win.spin_cpu_cores.isEnabled()
         assert has_active_tasks(win)
         win.spin_cpu_cores.setValue(0)
         assert win.run_control.cpu_threads == win.spin_cpu_cores.value() == 1
         cancel()
+        assert job.actions == [(job.key, 'cancel')]
         assert win.run_control.backend == 'cpp'
         assert not win.spin_cpu_cores.isEnabled()
     finally:
-        release.set()
-        if kind in ('compute', 'quick_design'):
-            assert job.actions == [(job.key, 'cancel')]
-            job.terminal('cancelled')
+        job.terminal('cancelled')
         _wait_for(lambda: not has_active_tasks(win))
     _wait_for(win.spin_cpu_cores.isEnabled)
-    assert controls[0][2] == 1

@@ -179,14 +179,33 @@ def _enable_tnum(widget: QWidget) -> None:
     widget.setFont(font)
 
 
+class _ConditionName(QLabel):
+    """Wrap a plain condition ID even when it has no spaces."""
+
+    _flags = Qt.TextFlag.TextWrapAnywhere | Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.fontMetrics().height())
+
+    def heightForWidth(self, width: int) -> int:
+        return self.fontMetrics().boundingRect(0, 0, max(1, width), 0, self._flags, self.text()).height()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        self.style().drawItemText(painter, self.contentsRect(), self._flags, self.palette(),
+                                  self.isEnabled(), self.text(), self.foregroundRole())
+
+
 def _make_label(
     text: str,
     size_px: float,
     color_hex: str,
     weight: int = 400,
     align: Qt.AlignmentFlag | None = None,
+    *,
+    label_type: type[QLabel] = QLabel,
 ) -> QLabel:
-    lab = QLabel(text)
+    lab = label_type(text)
     if "<" in text:
         lab.setTextFormat(Qt.TextFormat.RichText)
     if align is not None:
@@ -867,18 +886,14 @@ class SelectedDesignPanel(QWidget):
                 f"background: {t['sunken']}; border: none; "
                 "border-top-left-radius: 7px; border-top-right-radius: 7px;"
             )
-            gh.setFixedHeight(25)
+            gh.setMinimumHeight(25)
             ghl = QHBoxLayout(gh)
             ghl.setContentsMargins(10, 0, 10, 0)
-            ghl.addWidget(
-                _make_label(
-                    f"质量流量 {SYM['m_A']} / {SYM['m_B']} [kg/s]",
-                    11.0,
-                    t["sub"],
-                    weight=500,
-                )
+            flow_label = _make_label(
+                f"质量流量 {SYM['m_A']} / {SYM['m_B']} [kg/s]", 11.0, t["sub"], weight=500
             )
-            ghl.addStretch(1)
+            flow_label.setWordWrap(True)
+            ghl.addWidget(flow_label, 1)
             if d.objective_mode in ("mass", "mass_requirements"):
                 share_text = "逐项约束"
             elif n_cond > 1:
@@ -890,12 +905,12 @@ class SelectedDesignPanel(QWidget):
             cgv.addWidget(gh)
 
             conds = list(d.conditions)
-            cols = 1 if n_cond == 1 else 2
+            cols = 1 if n_cond == 1 or any(c.detail_text for c in conds) else 2
             for start in range(0, n_cond, cols):
                 cgv.addWidget(_Hairline(t["border"]))
                 rw = QWidget()
                 rw.setStyleSheet("background: transparent;")
-                rw.setFixedHeight(42)
+                rw.setMinimumHeight(42)
                 rl = QHBoxLayout(rw)
                 rl.setContentsMargins(0, 0, 0, 0)
                 rl.setSpacing(0)
@@ -910,13 +925,21 @@ class SelectedDesignPanel(QWidget):
                     cl.setSpacing(1)
                     if idx < n_cond:
                         c = conds[idx]
-                        cl.addWidget(_make_label(c.condition_id, 12.0, t["fg"], weight=600))
+                        name = _make_label(c.condition_id, 12.0, t["fg"], weight=600, label_type=_ConditionName)
+                        name.setTextFormat(Qt.TextFormat.PlainText)
+                        name.setWordWrap(True)
+                        name.setToolTip(c.condition_id)
+                        name.setAccessibleName(c.condition_id)
+                        cl.addWidget(name)
                         detail = c.detail_text
                         if not detail:
                             ma = "—" if c.mass_flow_a_kg_s is None else f"{c.mass_flow_a_kg_s:.4f}"
                             mb = "—" if c.mass_flow_b_kg_s is None else f"{c.mass_flow_b_kg_s:.4f}"
                             detail = f"A {ma} · B {mb}"
-                        cl.addWidget(_make_label(detail, 11.0, t["tert"], weight=400))
+                        detail_label = _make_label(detail, 11.0, t["tert"], weight=400)
+                        detail_label.setTextFormat(Qt.TextFormat.PlainText)
+                        detail_label.setWordWrap(True)
+                        cl.addWidget(detail_label)
                     rl.addWidget(cell, 1)
                 cgv.addWidget(rw)
 

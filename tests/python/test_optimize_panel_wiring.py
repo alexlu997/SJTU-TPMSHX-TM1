@@ -1,6 +1,7 @@
 """Native multi-condition GUI handoff, without running an optimization."""
 from copy import deepcopy
 from dataclasses import asdict, replace
+from pathlib import Path
 import json
 import types
 
@@ -8,12 +9,58 @@ import numpy as np
 import pytest
 
 from tm1.applications.gui.ui import optimize_panel as panel
-from tm1.applications.gui.ui.optimize_job import OptimizationJob
 from tm1.applications.gui.ui.theme import resolve_cmap
 from tm1.applications.optimization import optimization_job as job_input
 from tm1.run_control.module_ports import RunControl
 from tests.python.gui_io_support import win as win
-from tests.python.optimization_support import condition, report
+from tests.python.optimization_support import condition, report as display_report
+from tests.python.gui_worker_support import _wait_for, controlled_job
+
+
+def report(window, *, status='completed'):
+    return dict(format='optimization_v1', stage='finished', baseline=dict(status='completed'),
+                **display_report(window, status=status))
+
+
+@pytest.fixture
+def route_callbacks(window, monkeypatch):
+    """Execute the real route with the test's injected numerical callbacks."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import ExitStack
+    from threading import Event
+    from tm1.applications.protocol.catalog import Catalog
+    from tm1.applications.worker.job_child import RouteContext
+
+    link = window.worker_link
+    catalog = Catalog()
+    requests = {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        futures = []
+
+        def submit(key, route, args, cpu_limit):
+            values = deepcopy(args)
+            catalog.validate(route, 'args', values)
+            directory = link.store / key
+            directory.mkdir(parents=True)
+            cancel, pause = Event(), Event()
+            requests[key] = {'cancel': cancel, 'pause': pause}
+
+            def emit(kind, data):
+                link.job_event.emit(key, dict(job_id=key, type=kind, data=data))
+
+            def run():
+                with ExitStack() as stack:
+                    control = replace(window.run_control, cpu_threads=cpu_limit, cancel_check=cancel.is_set)
+                    context = RouteContext(control, pause.is_set, emit, stack, job_directory=directory)
+                    outcome = catalog.handler(route)(values, context)
+                emit('state', outcome)
+
+            futures.append(pool.submit(run))
+        monkeypatch.setattr(link, 'submit_job', submit)
+        monkeypatch.setattr(link, 'job_action', lambda key, action: requests[key][action].set())
+        yield
+        for future in futures:
+            future.result(timeout=10)
 
 
 @pytest.fixture
@@ -43,28 +90,25 @@ def test_worker_pause_requires_saved_terminal_status(window, tmp_path, monkeypat
     if save_failure:
         _checkpoint_fault(monkeypatch, search, 'optimization.json',
             lambda record, _: record['status'] == 'paused', persistent=True)
-    from tests.python.gui_worker_support import _wait_for
-
-    inputs = job_input.OptimizationInput(page.capture_case(), [condition()],
-        page.field_spec(), 'sobol', 1, 0, 1, 0)
-    terminal, settled = [], []
-    worker = OptimizationJob(inputs, tmp_path / 'paused', RunControl(),
-                             lambda report, error: terminal.append((report, error)))
-    worker.settled.connect(lambda: settled.append(True))
-    worker.request_pause()
-    worker.start()
-    _wait_for(lambda: bool(settled))
-    [(result, error)] = terminal
+    from contextlib import ExitStack
+    from tm1.applications.worker.job_child import RouteContext
+    args = job_input.study_arguments(page.capture_case(), [condition()], page.field_spec(),
+                                     'sobol', 1, 0, 1, 0, None)
+    directory = tmp_path / 'paused'
+    with ExitStack() as stack:
+        context = RouteContext(RunControl(), lambda: True, None, stack)
+        outcome = job_input.study(dict(args, output_dir=str(directory)), context)
     if save_failure:
-        assert result is None and 'checkpoint write failed' in error
+        assert outcome['state'] == 'failed' and 'checkpoint write failed' in str(outcome['error']['details'])
     else:
-        assert not error and result['status'] == 'paused'
-        assert panel._termination_label(result) == '已暂停'
-        assert (tmp_path / 'paused/optimization-input.json').is_file()
+        assert outcome['state'] == 'paused' and outcome['error'] is None
+        result = json.loads((directory / 'optimization.json').read_text())
+        assert result['status'] == 'paused' and panel._termination_label(result) == '已暂停'
+        assert (directory / 'optimization-input.json').is_file()
 
 
 @pytest.mark.parametrize('stale_speed', [False, True])
-def test_resume_button_uses_saved_input_and_restores_idle_controls(window, tmp_path, monkeypatch, stale_speed):
+def test_resume_button_uses_saved_input_and_restores_idle_controls(window, tmp_path, monkeypatch, stale_speed, route_callbacks):
     page = window.optimization
     from PySide6.QtWidgets import QFileDialog
     from tm1.applications.optimization import multi_condition_optimizer as search
@@ -117,6 +161,7 @@ def archive_candidate(window, study, output_dir):
         status='completed', case_id=case.case_id, case_file='condition_001/case.yaml',
         mass_flow_A_kg_s=row['mass_flow_A_kg_s'], mass_flow_B_kg_s=row['mass_flow_B_kg_s'])])
     (directory / 'batch.json').write_text(json.dumps(batch))
+    (output_dir / 'optimization.json').write_text(json.dumps(study))
     page.last_output_dir = output_dir
     return case, batch
 
@@ -384,19 +429,17 @@ def test_worker_passes_native_contract_and_reports_cancellation(window, tmp_path
     cfg = page.capture_case()
     rows = [condition()]
     conditions = job_input.condition_inputs(cfg, rows)
-    from tests.python.gui_worker_support import _wait_for
+    from contextlib import ExitStack
+    from tm1.applications.worker.job_child import RouteContext
     host_progress, requested = [], [False]
     host = RunControl(backend='cpp', native_library='/host/solver',
-        native_table_directory='/host/tables', progress=host_progress.append,
-        cancel_check=lambda: requested[0])
-    outputs, progress, updates, settled = [], [], [], []
-    inputs = job_input.OptimizationInput(cfg, rows, page.field_spec(), 'sobol', 2, 0, 1, 3)
-    worker = OptimizationJob(inputs, tmp_path, host, lambda result, error: outputs.append((result, error)))
+                      native_table_directory='/host/tables', progress=host_progress.append,
+                      cancel_check=lambda: requested[0])
+    args = job_input.study_arguments(cfg, rows, page.field_spec(), 'sobol', 2, 0, 1, 3, None)
     rows[0]['T_in_A_K'] = 500.
-    worker.progress.connect(progress.append)
-    worker.updated.connect(updates.append)
-    worker.settled.connect(lambda: settled.append(True))
     expected = report(window, status='cancelled')
+    events = []
+    directory = tmp_path / 'output'
     def run(actual, **kwargs):
         assert actual == conditions and actual is not conditions
         assert kwargs['method'] == 'sobol' and kwargs['field_spec']['n_ctrl_z'] == 3
@@ -406,18 +449,23 @@ def test_worker_passes_native_contract_and_reports_cancellation(window, tmp_path
         assert kwargs['control'].native_table_directory == host.native_table_directory
         kwargs['control'].report_progress(17)
         kwargs['on_update']({'report': expected, 'conditions': [], 'elapsed_s': 1., 'eta_s': None})
-        (tmp_path/'optimization.json').write_text(json.dumps(expected))
+        directory.mkdir()
+        kwargs['on_output_created'](directory)
+        (directory / 'optimization.json').write_text(json.dumps(expected))
         requested[0] = True
         kwargs['control'].check_cancelled()
     monkeypatch.setattr(native, 'run_multi_condition_optimization', run)
-    worker.start()
-    _wait_for(lambda: bool(settled))
-    assert progress == [17] and outputs == [(expected, '')]
-    assert host_progress == [17]
-    assert updates[0]['report'] == expected
+    with ExitStack() as stack:
+        context = RouteContext(host, None, lambda kind, data: events.append((kind, data)), stack, job_directory=tmp_path)
+        outcome = job_input.study(dict(args, output_dir=str(directory)), context)
+    assert outcome['state'] == 'cancelled' and outcome['error'] is None
+    assert host_progress == [17] and events[0] == ('progress', {'percent': 17})
+    assert events[1][0] == 'update'
+    assert json.loads((tmp_path / events[1][1]['report_file']).read_text()) == expected
+    assert json.loads((directory / 'optimization.json').read_text()) == expected
 
 
-def test_live_status_and_pareto_keep_run_page_and_cancel_request(window):
+def test_live_status_and_pareto_keep_run_page_and_cancel_request(window, tmp_path):
     page = window.optimization
     study = report(window, status='running')
     study.update(stage='proposal', iteration=1)
@@ -425,6 +473,9 @@ def test_live_status_and_pareto_keep_run_page_and_cancel_request(window):
     page.stack.setCurrentIndex(1)
     state = dict(report=study, elapsed_s=30., eta_s=90.,
         conditions=[dict(condition_id='hot', status='running', stage='prepare', reason=None)])
+    samples = []
+    job_input.LiveReports(tmp_path, lambda kind, data: samples.append(data))(state)
+    state = dict(samples[0], report=study)
     page.show_live_update(state)
     assert page.kpi_gen.text() == '1/4'
     assert '数值合格 1' in page.live_details.text()
@@ -439,14 +490,14 @@ def test_live_status_and_pareto_keep_run_page_and_cancel_request(window):
     page.show_live_update(state)
     assert '取消请求已收到' in page.status.text()
     terminal = {**study, 'status': 'failed', 'reason': 'save failed'}
-    page.show_live_update({**state, 'report': terminal, 'eta_s': None})
+    page.show_live_update({**state, 'report': terminal, 'eta_s': None, 'reasons': ['save failed']})
     assert page.status.text() == '失败'
     assert 'save failed' in page.live_details.text()
     fail_notice = page.readout_spec()[1]
     assert fail_notice is not None and 'save failed' in fail_notice.detail
 
 
-def test_live_status_keeps_active_later_conditions_visible(window):
+def test_live_status_keeps_active_later_conditions_visible(window, tmp_path, monkeypatch):
     page = window.optimization
     study = report(window, status='running')
     study.update(stage='evaluation', iteration=1)
@@ -455,15 +506,59 @@ def test_live_status_keeps_active_later_conditions_visible(window):
     conditions += [dict(condition_id='fifth', status='running', stage='solve', reason=None),
                    dict(condition_id='sixth', status='failed', stage='prepare', reason='bad input')]
     page._stop_requested = False
-    page.show_live_update(dict(report=study, elapsed_s=30., eta_s=None,
-                                        conditions=conditions))
+    job = controlled_job(window, monkeypatch)
+    monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path)
+    page.conditions = [condition()]
+    page.method.setCurrentIndex(page.method.findData('sobol'))
+    page.start()
+    assert job.submits, page.status.text()
+    directory = window.worker_link.store / job.key
+    directory.mkdir(parents=True)
+    samples = []
+    writer = job_input.LiveReports(directory, lambda kind, data: samples.append(data))
+    update = dict(report=study, elapsed_s=30., eta_s=None, conditions=conditions)
+    writer(update)
+    study['stage'] = 'proposal'
+    study['history'][0]['objectives']['pressure_ratio'] = .40
+    writer(update)
+    job.event('update', **samples[0])
+    _wait_for(lambda: page._last_drawn == 1)
     lines = page.live_details.text().splitlines()
     assert lines[2:4] == ['fifth：原生求解', 'sixth：失败']
     assert '另有 2 个工况' in lines and 'bad input' in lines
+    assert page.status.text() == '候选计算'
+    assert page.pareto_view._points[0].x == .25
+    assert page.report['history'][0]['batch'] == {'status': 'not_read_live'}
+    assert not (directory / 'live' / 'design_0000' / 'batch.json').exists()
+
+    for stage in ('evaluation', 'model_fit', 'proposal', 'evaluation'):
+        study['stage'] = stage
+        study['history'][0]['objectives']['pressure_ratio'] += .01
+        writer(update)
+    assert not (directory / samples[0]['report_file']).exists()
+    job.event('update', **dict(samples[0], elapsed_s=120.))
+    page._apply_update()
+    assert '已用时 2.0 min' in page.live_details.text() and page._last_drawn == 1
+    assert not (directory / samples[1]['report_file']).exists()
+    job.event('update', **samples[1])
+    page._apply_update()
+    assert page._last_drawn == 1 and page.pareto_view._points[0].x == .25
+    assert page.status.text() == '候选计算' and 'bad input' in page.live_details.text()
+    for sample in (samples[-2], samples[-1], samples[-2]):
+        job.event('update', **sample)
+    _wait_for(lambda: page._last_drawn == 6)
+    assert page.pareto_view._points[0].x == pytest.approx(.44)
+    job.event('update', **samples[-2])
+    page._apply_update()
+    assert page._last_drawn == 6 and page.status.text() == '候选计算'
+    page.cancel()
+    assert job.actions == [(job.key, 'cancel')]
+    job.terminal('cancelled')
+    assert page.is_idle() and '已取消' in page.status.text()
 
 
 @pytest.mark.parametrize('failure', ['cancelled', 'error'])
-def test_presearch_stop_preserves_previous_report_and_archive(window, tmp_path, monkeypatch, failure):
+def test_presearch_stop_preserves_previous_report_and_archive(window, tmp_path, monkeypatch, failure, route_callbacks):
     page = window.optimization
     from tm1.run_control.cancellation import CancelledError
     from tests.python.gui_worker_support import _wait_for
@@ -482,11 +577,12 @@ def test_presearch_stop_preserves_previous_report_and_archive(window, tmp_path, 
     assert page.last_output_dir == old_directory
     pick_front(page)
     page.load_button.click()
+    _wait_for(lambda: window._continuous_field_spec is not None)
     assert window._continuous_field_spec['x_decision'] == previous['history'][0]['x_decision']
 
 
 @pytest.mark.parametrize('save_failure', [False, True])
-def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_path, monkeypatch, save_failure):
+def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_path, monkeypatch, save_failure, route_callbacks):
     page = window.optimization
     from tm1.applications.optimization import multi_condition_optimizer as search
     from tests.python.gui_worker_support import _wait_for
@@ -500,6 +596,11 @@ def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_pa
     if save_failure:
         _checkpoint_fault(monkeypatch, search, 'optimization.json',
                           lambda record, _: record['status'] == 'failed', persistent=True)
+        # Deliver the terminal state before the GUI draws the last live update.
+        monkeypatch.setattr(page._update_timer, 'start', lambda: None)
+        def fail_draw():
+            raise RuntimeError('injected retained plot failure')
+        monkeypatch.setattr(page.pareto_canvas, 'draw', fail_draw)
     page.conditions = [condition()]
     page.method.setCurrentIndex(page.method.findData('qlognehvi'))
     for key, value in dict(n_init=2, n_iter=1, q_batch=1).items():
@@ -511,6 +612,9 @@ def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_pa
     prop_notice = page.readout_spec()[1]
     assert prop_notice is not None and 'injected proposal failure' in prop_notice.detail
     assert 'injected proposal failure' in window.dialogs.last_notice
+    if save_failure:
+        assert 'injected retained plot failure' in prop_notice.detail
+        assert 'injected retained plot failure' in window.dialogs.last_notice
     assert page.report['n_usable'] == 2
     assert page.report['status'] == ('running' if save_failure else 'failed')
     assert page.export_pareto_button.isEnabled() is not save_failure
@@ -520,7 +624,7 @@ def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_pa
 
 @pytest.mark.parametrize('cancel_during_prepare', [False, True])
 def test_single_condition_prepares_in_worker_and_can_cancel_before_checkpoint(
-        window, tmp_path, monkeypatch, cancel_during_prepare):
+        window, tmp_path, monkeypatch, cancel_during_prepare, route_callbacks):
     page = window.optimization
     import threading
     from PySide6.QtCore import QThread, QTimer
@@ -548,6 +652,10 @@ def test_single_condition_prepares_in_worker_and_can_cancel_before_checkpoint(
         np.testing.assert_allclose(conditions[0][2:],
             [cfg.fluid_A.mass_flow_kg_s, cfg.fluid_B.mass_flow_kg_s], rtol=1e-14)
         received.append(conditions)
+        directory = Path(kwargs['output_dir'])
+        directory.mkdir()
+        kwargs['on_output_created'](directory)
+        (directory / 'optimization.json').write_text(json.dumps(expected))
         return expected
 
     monkeypatch.setattr(api, 'prepare_case', held_prepare)
@@ -566,6 +674,7 @@ def test_single_condition_prepares_in_worker_and_can_cancel_before_checkpoint(
         # Editing the live widgets cannot alter the worker's captured input.
         window.le_TinA.setText('450')
         if cancel_during_prepare:
+            monkeypatch.setattr(panel, 'read_record', lambda *a: pytest.fail('cancel before first save opened a report'))
             page.cancel()
     finally:
         release.set()
@@ -583,32 +692,38 @@ def test_single_condition_prepares_in_worker_and_can_cancel_before_checkpoint(
         assert '完成' in page.status.text()
 
 
-@pytest.mark.parametrize('status,exit_first', [('completed', False), ('completed', True),
-                          ('failed', False), ('cancelled', False), ('error', False)])
-def test_thread_terminal_state_retained_until_actual_exit(window, tmp_path, monkeypatch, status, exit_first):
+@pytest.mark.parametrize('status', ['completed', 'failed', 'cancelled', 'error'])
+def test_job_stays_active_until_its_terminal_state(window, tmp_path, monkeypatch, status):
     page = window.optimization
-    import threading
-    from tm1.applications.optimization import multi_condition_optimizer as native
-    from tests.python.gui_worker_support import _wait_for
+    job = controlled_job(window, monkeypatch)
     page.conditions = [condition()]
-    release = threading.Event()
-    original = OptimizationJob.run
-    def held(worker):
-        if not exit_first:
-            original(worker)
-            assert release.wait(10)
-    monkeypatch.setattr(OptimizationJob, 'run', held)
     monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path)
     expected = report(window, status=status)
     if status == 'failed':
         expected.update(baseline=dict(status='failed', reason='One or more conditions failed',
                                       directory='baseline'), reason='Uniform baseline batch failed',
                         history=[], pareto_indices=[], n_evaluated=0, n_usable=0)
-    def run(*args, **kwargs):
-        kwargs['control'].report_progress(25)
-        if status == 'error': raise RuntimeError('test failure')
+    page.start()
+    key = job.key
+    job.event('progress', percent=25)
+    assert not page.is_idle() and not page.start_button.isEnabled() and not window._cpu_card.isEnabled()
+    assert page.progress_bar.value() == 25
+    page.start()
+    assert job.submits == [key]
+    if status == 'error':
+        previous = page.report
+        job.directory.mkdir()
+        (job.directory / 'optimization.json').write_text(json.dumps(report(window)))
+        monkeypatch.setattr(panel, 'read_record', lambda *a: pytest.fail('opened an older study on submit failure'))
+        job.event('state', state='failed', outputs={}, error=dict(code='job.output_exists',
+                  message='test failure: output directory exists', details={}))
+        assert page.report is previous
+    else:
+        job.directory.mkdir()
+        path = job.directory / 'optimization.json'
+        path.write_text(json.dumps(expected))
         if status == 'failed':
-            directory = kwargs['output_dir'] / 'baseline'
+            directory = job.directory / 'baseline'
             directory.mkdir(parents=True)
             (directory / 'batch.json').write_text(json.dumps(dict(conditions=[
                 dict(
@@ -623,55 +738,36 @@ def test_thread_terminal_state_retained_until_actual_exit(window, tmp_path, monk
                 ),
                 dict(condition_id='two', status='failed', stage='save_result', reason='disk full'),
             ])))
-        return expected
-    monkeypatch.setattr(native, 'run_multi_condition_optimization', run)
-    page.start()
-    worker = page._job
-    label = 'ERROR' if status == 'error' else panel._termination_label(expected)
-    if exit_first:
-        _wait_for(worker.isFinished)
-        assert not page.is_idle() and not window._cpu_card.isEnabled()
-        page.start()
-        assert page._job is worker
-        worker._terminal.emit(expected, '')
-        _wait_for(page.is_idle)
-        assert label in page.status.text() and page.start_button.isEnabled()
-        return
-    try:
-        _wait_for(lambda: label in page.status.text())
-        assert page._job is worker and worker.isRunning()
-        assert not page.start_button.isEnabled()
-        assert page.progress_bar.value() == 25
-        assert not page.is_idle() and not window._cpu_card.isEnabled()
-        if status == 'failed':
-            assert '均匀基准失败' in page.summary_banner.text()
-            assert 'one：inlet pressure outside range' in page.status.text()
-            assert page.status_badge_spec() == ('err', '失败 · 均匀基准未通过')
-            assert page._result_body_stack.currentWidget() is page._failed_card_host
-            assert 'one' in page._fail_cond_val.text() and 'two' in page._fail_cond_val.text()
-            assert '资格检查' in page._fail_stage_val.text() and '保存结果' in page._fail_stage_val.text()
-            assert 'Nu' in page._fail_reason_val.text() and 'disk full' in page._fail_reason_val.text()
-            assert not page.pareto_ready() and not page.load_button.isEnabled()
-        elif status == 'error':
-            err_notice = page.readout_spec()[1]
-            assert err_notice is not None and 'test failure' in err_notice.detail
-            assert 'test failure' in window.dialogs.last_notice
-    finally:
-        release.set()
-    _wait_for(page.is_idle)
-    assert page.start_button.isEnabled()
+        job.terminal(status, outputs=dict(report=str(path)), message=expected.get('reason') or '')
+    assert page.is_idle() and page.start_button.isEnabled()
+    assert ('ERROR' if status == 'error' else panel._termination_label(expected)) in page.status.text()
+    if status == 'failed':
+        assert '均匀基准失败' in page.summary_banner.text()
+        assert 'one：inlet pressure outside range' in page.status.text()
+        assert page.status_badge_spec() == ('err', '失败 · 均匀基准未通过')
+        assert page._result_body_stack.currentWidget() is page._failed_card_host
+        assert 'one' in page._fail_cond_val.text() and 'two' in page._fail_cond_val.text()
+        assert '资格检查' in page._fail_stage_val.text() and '保存结果' in page._fail_stage_val.text()
+        assert 'Nu' in page._fail_reason_val.text() and 'disk full' in page._fail_reason_val.text()
+        assert not page.pareto_ready() and not page.load_button.isEnabled()
+    elif status == 'error':
+        err_notice = page.readout_spec()[1]
+        assert err_notice is not None and 'test failure' in err_notice.detail
+        assert 'test failure' in window.dialogs.last_notice
 
 
 @pytest.mark.parametrize('entry,status', [('direct', 'completed'), ('worker', 'completed'),
                                          ('worker', 'cancelled'), ('worker', 'failed')])
 def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
-        window, tmp_path, monkeypatch, entry, status):
+        window, tmp_path, monkeypatch, entry, status, route_callbacks):
     page = window.optimization
     import sys
     from pathlib import Path
     from tm1.applications.optimization import multi_condition_optimizer as native
     from tests.python.gui_worker_support import _wait_for
     study = report(window, status=status)
+    if status == 'failed':
+        study['reason'] = 'too few usable designs'
     page.report = deepcopy(study)
     page.conditions = [condition()]
     page.show_pareto(study)
@@ -682,6 +778,7 @@ def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
     def result(*args, **kwargs):
         directory = Path(kwargs['output_dir'])
         directory.mkdir()
+        kwargs['on_output_created'](directory)
         (directory / 'optimization.json').write_text(json.dumps(study))
         return study
 
@@ -703,7 +800,8 @@ def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
             except RuntimeError as exc:
                 caught.append(exc)
     assert not caught
-    assert page.report == study
+    assert all(page.report[key] == value for key, value in study.items() if key != 'history')
+    assert [{key: value for key, value in row.items() if key != 'batch'} for row in page.report['history']] == study['history']
     label = panel._termination_label(study)
     assert page.kpi_gen.text() == label
     assert label in page.status.text() and '绘图失败' in page.status.text()
@@ -711,6 +809,8 @@ def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
     render_notice = page.readout_spec()[1]
     assert render_notice is not None and '绘图失败' in render_notice.title
     assert 'injected Pareto rendering failure' in render_notice.detail
+    if status == 'failed':
+        assert study['reason'] in render_notice.detail
     assert 'injected Pareto rendering failure' in window.dialogs.last_notice
     assert '绘图失败' in page.summary_banner.text()
     assert page.stack.currentIndex() == 2
@@ -728,7 +828,7 @@ def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
 
 
 @pytest.mark.parametrize('failure', ['invalid_json', 'unreadable'])
-def test_cancel_checkpoint_read_failure_reaches_error_terminal(window, tmp_path, monkeypatch, failure):
+def test_cancel_checkpoint_read_failure_reaches_error_terminal(window, tmp_path, monkeypatch, failure, route_callbacks):
     page = window.optimization
     import sys
     from pathlib import Path
@@ -746,6 +846,7 @@ def test_cancel_checkpoint_read_failure_reaches_error_terminal(window, tmp_path,
     def cancel(*args, **kwargs):
         directory = Path(kwargs['output_dir'])
         directory.mkdir()
+        kwargs['on_output_created'](directory)
         path = directory / 'optimization.json'
         path.write_text('{"truncated":' if failure == 'invalid_json'
                         else json.dumps(cancelled))
@@ -827,7 +928,14 @@ def test_pareto_keeps_relative_objectives_and_full_field_through_save_replay(win
         assert window.case_files.capture_current_preset('before-pick') == original
         assert window.cache.get_result(mode) is case_result
         assert page.load_button.isEnabled() and page.field_ready()
+        window.combo_inlet_modeA.setCurrentIndex(0)
+        window.le_uA.setText('0.001')
+        current = config_from_window(window, strict=True)
+        assert current.df_mode == 'experimental'
+        with pytest.raises(ValueError, match='experimental calibration unavailable for active side A'):
+            current.validate()
         page.load_button.click()
+        _wait_for(lambda: window._continuous_field_spec is not None)
     assert window.cache.get_result(mode) is None
     cfg = config_from_window(window, strict=True).validate()
     assert cfg.zones.axis == 'continuous', page.status.text()
@@ -861,14 +969,24 @@ def test_pareto_keeps_relative_objectives_and_full_field_through_save_replay(win
         window.case_files.validate_preset(bad, complete=True)
 
 
-def test_stale_result_cannot_be_loaded_into_other_geometry(window):
+def test_stale_result_cannot_be_loaded_into_other_geometry(window, tmp_path, monkeypatch):
     page = window.optimization
     page.report = report(window)
-    window.le_Nx.setText('16')
+    case, _ = archive_candidate(window, page.report, tmp_path)
     page.show_pareto(page.report)
     pick_front(page)
+    with monkeypatch.context() as patch:
+        queries = []
+        patch.setattr(window.worker_link, 'call', lambda method, params, apply, error: queries.append((method, apply)))
+        page.load_button.click()
+        [(method, apply)] = queries
+        assert method == 'optimization.load_design'
+        window.le_Nx.setText('16')
+        from tm1.data_types.portable_data import mutable_data
+        apply({'config': mutable_data(case.config_snapshot)})
+        assert window._continuous_field_spec is None
     page.load_button.click()
-    assert '原几何' in page.status.text()
+    _wait_for(lambda: '原几何' in page.status.text())
     assert '原几何' in window.dialogs.last_notice
     assert window._continuous_field_spec is None
 
@@ -1092,8 +1210,9 @@ def test_missing_or_mismatched_archive_keeps_current_design(window, tmp_path, mo
             changed_case = replace(case, config_snapshot=snapshot)
         save_case(changed_case, directory / 'condition_001/case.yaml')
         (directory / 'batch.json').write_text(json.dumps(changed))
+        page.status.clear()
         page.load_button.click()
-        assert '载入失败' in page.status.text(), damage
+        _wait_for(lambda: '载入失败' in page.status.text())
         assert '载入失败' in window.dialogs.last_notice, damage
         expected_reason = dict(missing='No such file', condition='归档工况', flow='归档工况',
                                case_id='归档算例', config='归档算例', vector='归档算例', speed='归档入口速度')
@@ -1117,7 +1236,7 @@ def test_bad_case_input_cannot_launch(window, field, label, value, monkeypatch, 
     getattr(window, field).setText(value)
     monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path)
     factory = Mock(side_effect=RuntimeError('invalid input launched'))
-    monkeypatch.setattr(panel, 'OptimizationJob', factory)
+    monkeypatch.setattr(window.worker_link, 'submit_job', factory)
     page.start()
     factory.assert_not_called()
     assert '启动失败' in page.status.text()
@@ -1144,7 +1263,7 @@ def test_imported_flows_defer_speed_validation_to_worker(window, monkeypatch, tm
     window.le_uA.setText('0.001')  # Outside the active experimental velocity window.
     page.conditions = [condition()] if imported else None
     factory = Mock(side_effect=RuntimeError('reached worker construction'))
-    monkeypatch.setattr(panel, 'OptimizationJob', factory)
+    monkeypatch.setattr(window.worker_link, 'submit_job', factory)
     monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path)
     page.start()
     if imported:
@@ -1157,7 +1276,7 @@ def test_imported_flows_defer_speed_validation_to_worker(window, monkeypatch, tm
 
 @pytest.mark.parametrize('failure', ['primary_error', 'stale_cancel', 'missing_cancel', 'stale_without_note'])
 def test_worker_checkpoint_error_keeps_cause_and_rejects_stale_results(
-        window, tmp_path, monkeypatch, failure):
+        window, tmp_path, monkeypatch, failure, route_callbacks):
     page = window.optimization
     from pathlib import Path
     from tm1.run_control.cancellation import CancelledError
@@ -1172,6 +1291,7 @@ def test_worker_checkpoint_error_keeps_cause_and_rejects_stale_results(
     def fail(*args, **kwargs):
         directory = Path(kwargs['output_dir'])
         directory.mkdir()
+        kwargs['on_output_created'](directory)
         paths.append(directory)
         if failure.startswith('stale'):
             (directory/'optimization.json').write_text(json.dumps(stale))
@@ -1219,6 +1339,112 @@ def test_mass_requirements_import_and_current_condition_reset(window, tmp_path, 
     assert page.method.currentData() == 'qlognehvi'
 
 
+def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_directories(window, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+    from tm1.applications.gui.ui import design_peek
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    from tm1.data_types.portable_data import mutable_data
+    from tm1.file_io.result_io import save_result
+    from tm1.file_io.text_file import write_json
+    from tm1.postprocess.api import evaluate_qualification
+    from tests.python.postprocess_tm1.test_claims import _qualified_2d_true_h
+    from tests.python.postprocess_tm1.test_qualification import required_metrics
+    from tests.python.test_mass_design import requirements
+
+    page = window.optimization
+    window.combo_dim.setCurrentIndex(0)
+    ids = ('hot_full_load_500K_case_A', 'cold_part_load_T<400K_case_B_at_minimum_recirculation_flow')
+    page.conditions = [condition(name) for name in ids]
+    page.mass_requirements = dict(requirements(ids), allow_nu_re_extrapolation=True)
+    page.method.setCurrentIndex(page.method.findData('sobol'))
+    monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path / 'study')
+    job = controlled_job(window, monkeypatch)
+    page.start()
+    store = window.worker_link.store / job.key
+    store.mkdir(parents=True)
+    writer = job_input.LiveReports(store, lambda kind, data: job.event(kind, **data))
+    study = report(window, status='running')
+    study['conditions'] = [dict(study['conditions'][0], condition_id=name) for name in ids]
+    study.update(method='sobol', stage='evaluation', mass_requirements=page.mass_requirements, n_feasible=1)
+    row, = study['history']
+    row.update(feasible=True, objectives=dict(core_mass_kg=.25, heat_shortfall=-.5,
+                                              pressure_excess_A=-.2, pressure_excess_B=-.4))
+    writer(dict(report=study, elapsed_s=1., eta_s=None, conditions=[]))
+    _wait_for(lambda: page._last_drawn == 1)
+    axis = page.pareto_canvas.figure.axes[0]
+    assert '芯体质量' in axis.get_ylabel() and '约束残差' in axis.get_xlabel()
+    assert (page.pareto_view._points[0].x, page.pareto_view._points[0].y) == (-20., .25)
+    assert page.report['history'][0]['batch'] == {'status': 'not_read_live'}
+
+    design = job.directory / row['directory']
+    design.mkdir(parents=True)
+    field = _qualified_2d_true_h()
+    metadata = mutable_data(field.metadata)
+    metadata['applicability_evidence']['final'][0].update(minimum=(85., (0,)), low=1)
+    field = replace(field, metadata=metadata)
+    save_result(field, design / 'results.h5')
+    qualification = evaluate_qualification(field, required_metrics(2))
+    acceptance = _optimization_acceptance(field, qualification, allow_nu_re_extrapolation=True)
+    write_json(design / 'batch.json', dict(status='completed', conditions=[dict(
+        condition_id=name, status='completed', result_file='results.h5', qualification=qualification,
+        acceptance=acceptance, mass_flow_A_kg_s=.003, mass_flow_B_kg_s=.015) for name in ids]))
+    study.update(stage='finished', status='completed')
+    path = job.directory / 'optimization.json'
+    write_json(path, study)
+    job.terminal('completed', outputs=dict(report=str(path)))
+    assert page.last_output_dir == job.directory and not job.directory.is_relative_to(store)
+    axis = page.pareto_canvas.figure.axes[0]
+    assert '芯体质量' in axis.get_ylabel() and '约束残差' in axis.get_xlabel()
+    assert (page.pareto_view._points[0].x, page.pareto_view._points[0].y) == (-20., .25)
+    claims = page.report['history'][0]['batch']['conditions'][0]['claims']
+    assert claims['design']['status'] == 'rejected'
+    assert claims['study']['accepted'] and claims['study']['strict_passed'] is False
+    assert [(r['group'], r['study_exception']) for r in claims['ranges']] == [('inlet', False), ('final', True)]
+    for evidence, minimum in zip(claims['ranges'], (100., 85.), strict=True):
+        assert [evidence[key] for key in ('observed_min', 'allowed_min', 'allowed_max')] == pytest.approx(
+            [minimum, 90., 220.], abs=1e-12, rel=0)
+    make_label = design_peek._make_label
+    def wide_label(*args, **kwargs):
+        label = make_label(*args, **kwargs)
+        font = label.font()
+        font.setStretch(115)
+        label.setFont(font)
+        return label
+    monkeypatch.setattr(design_peek, '_make_label', wide_label)
+    window.workbench.switch_tab('pareto')
+    page.select_design(0)
+    selected = page.selected_panel
+    scroll, = [s for s in window.inspector_drawer.findChildren(QScrollArea) if s.isAncestorOf(selected)]
+    original_size = window.size()
+    window.show()
+    try:
+        for width in (1442, 1280):
+            window.resize(width, 900)
+            QApplication.processEvents()
+            assert selected.width() <= scroll.viewport().width()
+            labels = [item for item in selected.findChildren(QLabel) if item.isVisible()]
+            names = [label for label in labels if label.text() in ids]
+            assert {label.text() for label in names} == set(ids)
+            assert all(label.wordWrap() and label.textFormat() == Qt.TextFormat.PlainText for label in names)
+            assert all(label.toolTip() == label.accessibleName() == label.text() for label in names)
+            long_name, = [label for label in names if label.text() == ids[1]]
+            assert long_name.fontMetrics().horizontalAdvance(ids[1]) > long_name.width()
+            assert long_name.height() >= long_name.heightForWidth(long_name.width()) > long_name.fontMetrics().height()
+            heading, = [label for label in labels if label.text().startswith('质量流量')]
+            assert '[kg/s]' in heading.text() and heading.height() >= heading.heightForWidth(heading.width()) > 0
+            evidence = [label for label in labels if '严格资格未通过' in label.text()]
+            assert len(evidence) == 2
+            assert all(label.font().stretch() == 115 for label in (*names, *evidence))
+            for label in evidence:
+                assert 'A 0.0030 · B 0.0150' in label.text() and '设计资格：不合格' in label.text()
+                assert '实际 85–200；允许 90–220' in label.text()
+                assert label.wordWrap() and label.height() >= label.heightForWidth(label.width()) > 42
+    finally:
+        window.resize(original_size)
+        window.hide()
+
+
 @pytest.mark.parametrize(('feasible', 'attained'), [(True, False), (True, True), (False, False)])
 @pytest.mark.parametrize('allow_extrapolation', [False, True])
 @pytest.mark.parametrize('outlet_limit', [False, True])
@@ -1259,6 +1485,7 @@ def test_mass_result_display_and_exports_keep_feasibility(window, tmp_path, feas
         canvas.callbacks.process('button_press_event', MouseEvent('button_press_event', canvas, px, py, button=1))
         assert page.selected_index == 0
         assert not page.load_button.isEnabled()
+        assert not page.export_geometry_button.isEnabled()
     assert '芯体质量' in page.pareto_canvas.figure.axes[0].get_ylabel()
     assert '[kg]' in page.pareto_canvas.figure.axes[0].get_ylabel()
     assert ('允许 Nu-Re 外推' in page.pareto_canvas.figure.axes[0].get_title(loc='right')) == allow_extrapolation

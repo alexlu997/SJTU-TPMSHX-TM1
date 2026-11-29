@@ -173,9 +173,7 @@ class ShellDialogs:
         if scope == "optimization":
             opt = getattr(window, "optimization", None)
             if opt is not None:
-                job = getattr(opt, "_job", None)
-                if job is not None:
-                    candidates.append(getattr(job, "output_dir", None))
+                candidates.append(opt.active_directory)
                 candidates.append(getattr(opt, "last_output_dir", None))
         elif scope == "accepted_result":
             result = window.cache.get_result()

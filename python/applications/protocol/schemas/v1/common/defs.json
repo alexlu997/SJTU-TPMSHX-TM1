@@ -181,7 +181,7 @@
             "properties": {
               "condition_id": {"type": "string", "maxLength": 120},
               "status": {"type": "string", "maxLength": 4096},
-              "stage": {"type": "string", "maxLength": 4096}
+              "stage": {"type": ["string", "null"], "maxLength": 4096}
             },
             "required": ["condition_id", "status", "stage"],
             "additionalProperties": false
@@ -190,8 +190,8 @@
         },
         "conditions_total": {"type": "integer"},
         "reasons": {"type": "array", "items": {"type": "string", "maxLength": 240}, "maxItems": 20},
-        "report_rev": {"type": "integer"},
-        "report_file": {"type": "string", "maxLength": 4096}
+        "report_rev": {"type": "integer", "minimum": 1},
+        "report_file": {"type": "string", "maxLength": 4096, "pattern": "^live/report-[1-9][0-9]*[.]json$"}
       },
       "required": [
         "stage",

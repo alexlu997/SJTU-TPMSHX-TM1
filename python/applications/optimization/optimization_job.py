@@ -1,14 +1,18 @@
 """Inputs, recovery, and archived designs for a continuous-field study."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import json
 from pathlib import Path
+from threading import Event, Lock, Thread
+from time import monotonic
 
 import numpy as np
 
 from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
+from tm1.file_io.text_file import read_json, write_text
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
 
@@ -66,68 +70,200 @@ def condition_inputs(cfg, rows):
     return [('current', cfg, *flows)]
 
 
-@dataclass
-class OptimizationInput:
-    """The configuration and search settings at launch."""
+def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, seed, mass_requirements):
+    """Make a portable submission from the settings on the study page."""
+    if rows is None:
+        config.validate()
+    else:
+        rows = validate_condition_table({'conditions': rows})
+    if mass_requirements is not None:
+        from .mass_design import validate_mass_requirements
+        ids = [row['condition_id'] for row in rows] if rows else ['current']
+        mass_requirements = validate_mass_requirements(mass_requirements, ids)
+        if method not in ('qlognei', 'sobol'):
+            raise ValueError('芯体减重请选择 qLogNEI 或 Sobol；导入的性能要求始终有效')
+    elif method == 'qlognei':
+        raise ValueError('请先导入含 mass_requirements 的工况 JSON，给出密度和每个工况的性能限值')
+    return dict(config=config.to_dict(), conditions=rows, field_spec=deepcopy(field_spec), method=method,
+                n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, mass_requirements=mass_requirements)
 
-    config: ComputeConfig
-    rows: list[dict] | None
-    field_spec: dict
-    method: str
-    n_init: int
-    n_iter: int
-    q_batch: int
-    seed: int
-    mass_requirements: dict | None = None
-    resume_file: Path | None = None
 
-    def validate(self):
-        if self.rows is None:
-            self.config.validate()
-        else:
-            validate_condition_table({'conditions': self.rows})
-        if self.mass_requirements is not None:
-            from .mass_design import validate_mass_requirements
+class LiveReports:
+    """Publish immutable reports and the samples that refer to them."""
 
-            self.mass_requirements = validate_mass_requirements(
-                self.mass_requirements, [row['condition_id'] for row in self.rows])
-            if self.method not in ('qlognei', 'sobol'):
-                raise ValueError('芯体减重请选择 qLogNEI 或 Sobol；导入的性能要求始终有效')
-        elif self.method == 'qlognei':
-            raise ValueError('请先导入含 mass_requirements 的工况 JSON，给出密度和每个工况的性能限值')
+    def __init__(self, job_directory, emit):
+        self.directory = job_directory / 'live'
+        self.directory.mkdir()
+        self.emit = emit
+        self.revision = 0
+        self.written = 0.
+        self.stage = None
+        self.summary = {}
+        self._lock = Lock()
+        self._timer_stop = None
+        self._pending = None
+        self._error = None
+
+    def __enter__(self):
         return self
 
-    @classmethod
-    def from_checkpoint(cls, filename):
-        from .multi_condition import saved_condition_config
+    def __exit__(self, exc_type, exc, traceback):
+        with self._lock:
+            self._cancel_pending()
+            if self._error is not None and exc is not self._error:
+                if exc is None:
+                    raise self._error
+                exc.add_note(f'Could not publish the live report: {self._error!r}')
 
-        checkpoint = Path(filename)
-        frozen = json.loads(checkpoint.with_name('optimization-input.json').read_text(encoding='utf-8'))
-        rows = frozen['conditions']
-        return cls(saved_condition_config(rows[0]), rows, frozen['field_spec'], frozen['method'],
-                   frozen['n_init'], frozen['n_iter'], frozen['q_batch'], frozen['seed'],
-                   frozen.get('mass_requirements'), checkpoint)
+    def _cancel_pending(self):
+        if self._timer_stop is not None:
+            self._timer_stop.set()
+            self._timer_stop = None
+            self._pending = None
 
-    def run(self, output_dir, control, on_update, pause_check):
-        from .multi_condition_optimizer import (
-            resume_multi_condition_optimization, run_multi_condition_optimization,
-        )
+    def __call__(self, update):
+        with self._lock:
+            if self._error is not None:
+                raise self._error
+            deadline = self.written + 1
+            if update['report']['stage'] != self.stage or monotonic() >= deadline:
+                self._cancel_pending()
+                self._write_report(update)
+            else:
+                # The optimizer gives each callback its own report and condition rows.
+                self._pending = update
+                if self._timer_stop is None:
+                    self._timer_stop = Event()
+                    Thread(target=self._publish_pending, args=(self._timer_stop, deadline)).start()
+            self._send_update(update)
 
+    def _publish_pending(self, stop, deadline):
+        # A timed wait can end before the monotonic deadline on Windows.
+        while (remaining := deadline - monotonic()) > 0:
+            if stop.wait(remaining):
+                return
+        with self._lock:
+            if self._timer_stop is not stop:
+                return
+            update = self._pending
+            self._timer_stop = self._pending = None
+            try:
+                self._write_report(update)
+                self._send_update(update)
+            except Exception as error:
+                # Report a timed write failure through the route on its next callback or exit.
+                self._error = error
+
+    def _write_report(self, update):
+        report, conditions = update['report'], update['conditions']
+        revision = self.revision + 1
+        name = f'report-{revision}.json'
+        write_text(self.directory / name, json.dumps(report, ensure_ascii=False, allow_nan=False,
+                                                    separators=(',', ':')))
+        self.revision = revision
+        self.stage, self.written = report['stage'], monotonic()
+        failed_rows = [row for row in report['history'] if row['status'] == 'failed']
+        reasons = [row['reason'] for row in (*failed_rows, *conditions) if row.get('reason')]
+        for row in (report['baseline'], report):
+            if row.get('reason'):
+                reasons.append(row['reason'])
+        self.summary = dict(n_evaluated=report['n_evaluated'], design_budget=report['design_budget'],
+                            n_usable=report['n_usable'], n_failed=len(failed_rows),
+                            n_pareto=len(report['pareto_indices']),
+                            reasons=[reason[:240] for reason in list(dict.fromkeys(reasons))[-20:]],
+                            report_rev=revision, report_file='live/' + name)
+        for path in self.directory.glob('report-*.json'):
+            if int(path.stem.removeprefix('report-')) < revision - 2:
+                try:
+                    path.unlink()
+                except OSError:
+                    # A reader on Windows can still hold an older report open.
+                    pass
+
+    def _send_update(self, update):
+        conditions = update['conditions']
+        priority = {'running': 0, 'computed': 0, 'failed': 1, 'cancelled': 1, 'paused': 1,
+                    'not_run': 2, 'completed': 3}
+        visible = sorted(conditions, key=lambda row: priority[row['status']])[:4]
+        self.emit('update', dict(self.summary, stage=self.stage, elapsed_s=update['elapsed_s'], eta_s=update['eta_s'],
+                                 conditions_total=len(conditions), conditions_visible=[
+                                     dict(condition_id=row['condition_id'][:120], status=row['status'], stage=row['stage'])
+                                     for row in visible]))
+
+
+def _form_config(settings):
+    from tm1.data_types.compute_config import _decode_canonical_settings
+    return ComputeConfig(**_decode_canonical_settings(ComputeConfig, settings, prepared_grid=False))
+
+
+def _study(config, conditions, *, control, **settings):
+    from .multi_condition_optimizer import run_multi_condition_optimization
+    # The condition table supplies the inlet flows for each design.
+    inputs = condition_inputs(_form_config(config), conditions)
+    control.check_cancelled()
+    return run_multi_condition_optimization(inputs, control=control, **settings)
+
+
+def failed_outcome(code, error, **details):
+    return dict(state='failed', outputs={}, summary={}, error=dict(code=code, message=str(error), details=details))
+
+
+def _search(run, args, context):
+    directory = Path(args['output_dir']).resolve()
+    if directory.exists() and not context.cli:
+        error = FileExistsError(f'The study output directory exists: {directory}')
+        context.cause = error
+        return failed_outcome('job.output_exists', error)
+
+    def output_created(path):
+        context.output_directory = path
+
+    control = context.control
+    updates = nullcontext()
+    if context.job_directory is not None:
+        updates = LiveReports(context.job_directory, context.emit)
+
+        def progress(percent):
+            context.emit('progress', dict(percent=percent))
+            context.control.report_progress(percent)
+
+        control = replace(control, progress=progress)
+    try:
         try:
-            control.check_cancelled()
-            if self.resume_file is not None:
-                return resume_multi_condition_optimization(
-                    self.resume_file, output_dir=output_dir, control=control,
-                    on_update=on_update, pause_check=pause_check)
-            conditions = condition_inputs(self.config, self.rows)
-            control.check_cancelled()
-            return run_multi_condition_optimization(
-                conditions, output_dir=output_dir, method=self.method, n_init=self.n_init,
-                n_iter=self.n_iter, q_batch=self.q_batch, seed=self.seed, field_spec=self.field_spec,
-                mass_requirements=self.mass_requirements, control=control,
-                on_update=on_update, pause_check=pause_check)
-        except (CancelledError, PausedRun) as exc:
-            return stopped_search(output_dir, exc)
+            with updates as update:
+                control.check_cancelled()
+                report = run(**args, control=control, pause_check=context.pause_check, on_update=update,
+                             on_output_created=output_created)
+        except (CancelledError, PausedRun) as stop:
+            report = stopped_search(context.output_directory, stop)
+        state = 'cancelled' if report is None else report['status']
+        outcome = dict(state=state, outputs={}, summary={}, error=None)
+        if state == 'failed':
+            outcome = failed_outcome('optimization.failed', report['reason'], reason=report['reason'])
+    except Exception as error:
+        context.cause = error
+        if isinstance(error, FileExistsError) and error.filename and Path(error.filename).resolve() == directory:
+            return failed_outcome('job.output_exists', error)
+        outcome = failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
+    if context.output_directory is not None:
+        outcome['outputs'] = {role: str(directory / name) for role, name in
+                              [('input', 'optimization-input.json'), ('report', 'optimization.json')]
+                              if (directory / name).is_file()}
+    return outcome
+
+
+def study(args, context):
+    return _search(_study, args, context)
+
+
+def resume(args, context):
+    from .multi_condition_optimizer import resume_multi_condition_optimization
+    return _search(resume_multi_condition_optimization, args, context)
+
+
+def repeat(args, context):
+    from .multi_condition_optimizer import repeat_multi_condition_optimization
+    return _search(repeat_multi_condition_optimization, args, context)
 
 
 def stopped_search(output_dir, exc):
@@ -139,8 +275,8 @@ def stopped_search(output_dir, exc):
     """
     if getattr(exc, '__notes__', None):
         raise exc
-    checkpoint = Path(output_dir) / 'optimization.json'
-    if not checkpoint.exists():
+    checkpoint = output_dir / 'optimization.json' if output_dir is not None else None
+    if checkpoint is None or not checkpoint.exists():
         if isinstance(exc, CancelledError):
             return None
         raise ValueError('Paused search has no saved checkpoint') from exc
@@ -152,12 +288,17 @@ def stopped_search(output_dir, exc):
     return report
 
 
-def archived_design(report, index, output_dir, current):
+def load_design(study_dir, design_index, current_config):
     """Read the selected input and verify its geometry, field, and mass flows."""
     from tm1.data_types.portable_data import mutable_data
     from tm1.file_io.case_io import load_case
     from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
 
+    directory = Path(study_dir)
+    report = read_json(directory / 'optimization.json')
+    index = design_index
+    # The saved case supplies the inlet speeds and continuous field on load.
+    current = _form_config(current_config)
     row = report['conditions'][0]
     source = ComputeConfig.from_dict(row['config'])
     geometry = current.geometry
@@ -174,9 +315,7 @@ def archived_design(report, index, output_dir, current):
     candidate = report['history'][index]
     spec = dict(deepcopy(report['field_spec']), x_decision=deepcopy(candidate['x_decision']))
     zones = ZoneInputConfig(enabled=True, axis='continuous', config=spec).validate()
-    if output_dir is None:
-        raise ValueError('缺少原始优化归档目录')
-    directory = Path(output_dir) / candidate['directory']
+    directory = directory / candidate['directory']
     with (directory / 'batch.json').open(encoding='utf-8') as saved:
         batch = json.load(saved)
     archived = batch['conditions'][0]
@@ -198,7 +337,7 @@ def archived_design(report, index, output_dir, current):
             case.design_fields, case.parameters, case.grid, side)
         if not np.isclose(prescribed, row[f'mass_flow_{side}_kg_s'], rtol=1e-12, atol=0.):
             raise ValueError(f'归档入口速度未保持工况 {side} 总质量流量')
-    return config
+    return {'config': config.to_dict()}
 
 
 def baseline_failure_details(baseline, output_dir):
