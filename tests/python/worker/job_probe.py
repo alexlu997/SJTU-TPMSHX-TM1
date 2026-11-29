@@ -68,6 +68,9 @@ def child(mode, directory):
             if monotonic() > deadline:
                 raise TimeoutError('The requested control did not arrive')
             sleep(.01)
+        if mode == 'control':
+            # The last frame before the exit. The worker reader stalls on it (see serve).
+            context.emit('warning', dict(code=None, message='probe warning before the exit', details={}))
         return dict(state='cancelled' if control.cancel_check() else 'paused',
                     outputs={}, summary={}, error=None)
 
@@ -134,6 +137,15 @@ def serve(mode, store, extra):
         if mode == 'cut-record' and path.name == 'job.json':
             os._exit(71)
 
+    original_notifications = control.private_notifications
+
+    def notifications(stream, methods, catalog):
+        for method, params in original_notifications(stream, methods, catalog):
+            if mode == 'control' and method == 'child.event' and params['type'] == 'warning':
+                sleep(2.8)  # The reader stalls after it checked the frame, while the child exits.
+            yield method, params
+
+    control.private_notifications = notifications
     control.subprocess.Popen = spawn
     control.Child.send = send
     control.Service.tick = tick

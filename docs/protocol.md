@@ -135,8 +135,10 @@ interpreter assigns itself to the Job Object and closes the inherited handle. Th
 starts belongs to the Job Object. If this assignment fails, the child ends before `child.ready`. After the
 start, the worker assigns the launcher and records the `spawned` event. If that assignment fails, the worker
 stops the child, and the job fails with `worker.child_start_failed`. No child waits suspended for the worker.
-The worker detects the child exit from the process. A descendant can keep the output pipe open, so the
-worker does not wait for the end of the pipe. On POSIX the child uses a new session. After the child exits, its original worker terminates any remaining group members. A worker crash leaves the child free
+On POSIX the child uses a new session. The worker detects the child exit from the process, because a
+descendant can keep the output pipe open. After the exit, the original worker terminates any remaining
+group members, so each copy of the pipe closes. Then it reads the pipe to its end and records the terminal
+state after the last event of the child. A worker crash leaves the child free
 to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 

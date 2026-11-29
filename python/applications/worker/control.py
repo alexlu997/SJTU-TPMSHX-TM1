@@ -172,6 +172,8 @@ class Child:
     process: subprocess.Popen
     group: WindowsJob | None
     deadline: float | None
+    exit_code: int | None = None
+    drained: bool = False
 
     def close_input(self):
         if not self.process.stdin.closed:
@@ -192,17 +194,17 @@ def _read_child(job_id, child, catalog, incoming):
             incoming.put(('child', (job_id, method, params)))
     except (OSError, ProtocolError):
         incoming.put(('child', (job_id, 'closed', {})))
+    finally:
+        incoming.put(('drained', (job_id,)))
 
 
-def _wait_child(job_id, child, reader, incoming):
+def _wait_child(job_id, child, incoming):
     """Report the exit of the child process, also while a descendant keeps its pipe open.
 
     On Windows the venv launcher leaves an inheritable copy of the pipe in the real interpreter, and loky
-    processes inherit it. The pipe then has no EOF until the Job Object stops them after this exit.
+    processes inherit it. The pipe then has no EOF until the worker stops the rest of the child's group.
     """
-    code = child.process.wait()
-    reader.join(timeout=2.)  # Usually the last frames arrive before the exit.
-    incoming.put(('exit', (job_id, code)))
+    incoming.put(('exited', (job_id, child.process.wait())))
 
 
 class Service:
@@ -271,18 +273,14 @@ class Service:
             child.deadline = None
         else:
             job.event('control', dict(action='spawned', child_pid=process.pid))
-        reader = Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
-                        name='job-reader-' + job.job_id, daemon=True)
-        reader.start()
-        Thread(target=_wait_child, args=(job.job_id, child, reader, self.incoming),
+        Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
+               name='job-reader-' + job.job_id, daemon=True).start()
+        Thread(target=_wait_child, args=(job.job_id, child, self.incoming),
                name='job-exit-' + job.job_id, daemon=True).start()
 
     def child_message(self, job_id, method, params):
         from .job_store import TERMINAL, utc_now
-        child = self.children.get(job_id)
-        if child is None:
-            return  # A frame that arrives after the observed exit.
-        job = self.store.get(job_id)
+        job, child = self.store.get(job_id), self.children[job_id]
         if method == 'closed':
             child.close_input()
         elif job.revoked or job.state in TERMINAL:
@@ -302,24 +300,37 @@ class Service:
             self.notify(job.event(params['type'], params['data']))
         # child.terminal is a notice. Only an observed exit commits the outcome.
 
-    def child_exit(self, job_id, code):
-        from .job_store import publish
-        child = self.children.pop(job_id)
+    def child_exited(self, job_id, code):
+        """Stop the rest of the child's group, so each copy of its pipe closes, then wait for the last frames."""
+        child = self.children[job_id]
+        child.exit_code = code
         child.close_input()
         if child.group:
-            try:
-                child.group.terminate(job_id)
-            finally:
-                child.group.close()
+            child.group.terminate(job_id)
         elif os.name != 'nt':
             try:
                 os.killpg(child.process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        if child.drained:
+            self.child_exit(job_id)
+
+    def child_drained(self, job_id):
+        child = self.children[job_id]
+        child.drained = True
+        if child.exit_code is not None:
+            self.child_exit(job_id)
+
+    def child_exit(self, job_id):
+        """Commit the terminal state after the exit and after each frame of the pipe."""
+        from .job_store import publish
+        child = self.children.pop(job_id)
+        if child.group:
+            child.group.close()
         job = self.store.get(job_id)
-        self.notify(job.settle(code))
+        self.notify(job.settle(child.exit_code))
         if job.revoked:
-            publish(job.directory / 'reclaim.json', dict(state='confirmed', exit_code=code))
+            publish(job.directory / 'reclaim.json', dict(state='confirmed', exit_code=child.exit_code))
 
     def tick(self):
         now = monotonic()
@@ -411,8 +422,10 @@ def serve(reader, writer, args):
                 if frame is not None:
                     service.client(frame)
                 service.close()
-            elif kind == 'exit':
-                service.child_exit(*value)
+            elif kind == 'exited':
+                service.child_exited(*value)
+            elif kind == 'drained':
+                service.child_drained(*value)
             elif kind == 'child':
                 if value[1] == 'child.ready':
                     service.tick()

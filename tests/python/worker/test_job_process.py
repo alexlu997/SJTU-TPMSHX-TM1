@@ -127,7 +127,14 @@ def test_child_uses_resolved_host_and_job_cpu_without_inline_arguments(tmp_path,
         seen = read_json(directory / 'route-ran.json')
         assert (seen['library'], seen['tables'], seen['cpu']) == (expected.native_library, expected.native_table_directory, 2)
         client.call('job.cancel', dict(job_id=job['job_id']))
-        assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
+        terminal = client.wait_state(job['job_id'], TERMINAL)
+        assert terminal['state'] == 'cancelled'
+        # The worker commits the terminal state after the last frame, also when its reader stalls.
+        log = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=terminal['last_seq'],
+                                             limit=100))['events']
+        assert [event['type'] for event in log][-2:] == ['warning', 'state']
+        assert log[-1]['data']['state'] == 'cancelled'
+        assert [event['type'] for event in client.events if event['job_id'] == job['job_id']].count('warning') == 1
 
 
 @pytest.mark.parametrize('stop', ['worker', 'gui'])
