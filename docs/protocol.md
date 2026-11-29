@@ -106,13 +106,13 @@ The CLI calls the same run handlers in its own process.
 The GUI makes one UUID key for each submit. Above 8 MiB it writes the arguments to
 `inputs/<key>.json` in the store and sends this relative path. The worker validates the arguments against
 the route schema. It writes them once to `<job_id>/job.json` in format `tm1_job_v1`. This file records
-the protocol, ID, key, route, CPU limit and creation time. The child reads these arguments from that file.
+the protocol, ID, key, route, arguments, CPU limit and creation time. The child reads the arguments from that file.
 A repeated key with the same route, arguments and CPU limit returns the original job. A difference gives
 `job.idempotency_conflict`. The GUI repeats an unconfirmed submit after reconnection.
 
-The snapshot records state, creation, start and end times, child PID, exit code, supported actions,
-control requests, last sequence number, outputs, summary, error, reclaim result and the latest samples.
-Outputs map roles to file paths. The worker appends each state, control and warning event to
+The snapshot records the state, creation time, start time, end time, child PID and exit code.
+It includes supported actions, control requests, the last sequence number, outputs, summary, error, reclaim result and latest samples.
+Outputs map roles to file paths. The worker appends each `state`, `control`, `stage` and `warning` event to
 `events.jsonl` before delivery. A restart drops an incomplete last line. Progress and iteration samples
 are held in memory. Each sample records the preceding lifecycle sequence number in `after_seq`.
 Lifecycle events use consecutive sequence numbers starting at 1. The submit reply includes all events up
