@@ -155,6 +155,9 @@ def test_saved_quick_text_reports_first_error(native_control, tmp_path, bad_prop
     ({'maxit': 2**64, 'chunk': 0}, 'iteration budget exceeds native size_t'),
     ({'chunk': 2**64, 'dirB': 3}, 'iteration budget exceeds native size_t'),
     ({'dirB': 3}, 'flow direction disagrees with arrangement'),
+    # The binding packs only a direction that uint32 holds without loss.
+    ({'dirB': 1.5}, 'flow direction disagrees with arrangement'),
+    ({'dirB': '1'}, 'flow direction disagrees with arrangement'),
 ])
 def test_saved_quick_control_errors_in_input_order(native_control, tmp_path, changes, reason):
     case = prepared('counter', 'const')
@@ -584,6 +587,7 @@ def test_quick_sco2_diagnostics_follow_each_pass_and_native_budget_notice(native
 @pytest.mark.parametrize('change,reason', [
     ('version', 'unknown model resource: fluid@0'),
     ('fluid', 'quick-design fluid resource disagrees with operating point'),
+    ('fluid_number', 'quick-design fluid resource disagrees with operating point'),
     ('closure', 'quick-design closure takes no fixed parameters'),
     ('count', 'quick-design model resources are incomplete'),
     ('empty', 'quick-design model resources are incomplete'),
@@ -595,6 +599,7 @@ def test_native_stage_rejects_changed_saved_models(native_control, change, reaso
     closure, hot, cold = case.model_refs
     refs = {'version': (closure, hot, replace(cold, version='0')),
             'fluid': (closure, hot, ModelRef('fluid', cold.version, {'fluid': 'air'})),
+            'fluid_number': (closure, hot, ModelRef('fluid', cold.version, {'fluid': 123})),
             'closure': (ModelRef(closure.name, closure.version, {'fluid': 'air'}), hot, cold),
             'count': (closure, hot), 'empty': ()}[change]
     progress = []
@@ -748,6 +753,7 @@ def test_parallel_selection_keeps_native_backend_and_infeasible_candidates(
         assert designs is completed and len(designs) == 2
         assert [design.feasible for design in designs] == [False, True]
         assert designs[0].reason == 'dP>lim@s_max' and best is designs[1]
+        assert designs[0].code == 'quick.pressure_at_max_span' and designs[1].code is None
         traces = [json.loads((log_directory / f'{l}.json').read_text()) for l in nodes['l']]
         assert not traces[0]['calls'] and traces[1]['calls']
         if n_jobs == 1:

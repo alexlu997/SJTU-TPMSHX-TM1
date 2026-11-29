@@ -133,9 +133,15 @@ def _saved_v2(shape, p, op, views, keepalive, read_controls):
     for i, side in enumerate('AB'):
         prepared.fractions[i] = real_scalar(p['inlet_pressure_fractions'][side], name='inlet_pressure_fractions')
     settings = read_controls(p, _check_iteration_size)
-    direction = int(settings['dirB'])
-    if not 0 <= direction <= 0xFFFFFFFF:
-        raise ValueError('quick-design flow direction exceeds native uint32')
+    value = settings['dirB']
+    try:
+        direction = int(value)
+    except (TypeError, ValueError, OverflowError):
+        direction = None
+    # Pack only a value that uint32 holds without loss. No such value can agree with an arrangement.
+    # The native stage compares a packed direction with the arrangement.
+    if isinstance(value, (str, bytes)) or direction is None or direction != value or not 0 <= direction <= 0xFFFFFFFF:
+        raise ValueError('quick-design flow direction disagrees with arrangement')
     c = prepared.controls
     c.dir_b, c.max_iterations, c.alpha = direction, settings['maxit'], settings['alpha']
     c.ny, c.nz = shape[1:]
@@ -204,9 +210,11 @@ class QuickSolver:
         call.restype = ct.c_int
         result_id = new_result_id()
         failure = _WaterFailure()
+        # A saved value that is not text cannot equal a model label. Its str() form
+        # keeps the message of the native model check.
         models = (_Model * len(model_refs))(*[
-            _Model(borrow_text(ref.name, keepalive), borrow_text(ref.version, keepalive),
-                   borrow_text(ref.parameters.get('fluid', ''), keepalive), len(ref.parameters))
+            _Model(*(borrow_text(value if isinstance(value, str) else str(value), keepalive)
+                     for value in (ref.name, ref.version, ref.parameters.get('fluid', ''))), len(ref.parameters))
             for ref in model_refs])
         stage_control = _StageControl(result_id.encode(), _Callbacks(cancelled, progress, None), ct.pointer(failure), models, len(models))
         output = _StageResult(abi_version=1, struct_size=ct.sizeof(_StageResult))
