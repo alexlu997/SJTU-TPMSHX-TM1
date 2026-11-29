@@ -252,7 +252,8 @@ file is gone, it drops the update. The `optimization_live` view keeps the object
 requirements. Each design has `batch.status = not_read_live`. Reading this view opens no batch or
 condition files. At the end, the GUI opens only the advertised `report`. It uses the study directory
 and the matching condition result to show the strict verdict, any study exception, and the inlet and
-final bounds. A terminal event without a report opens no file.
+final bounds. A terminal event without a report opens no file. If the last save failed after a
+study update, a saved report with status `running` shows the last saved progress. Its result controls stay disabled.
 
 `optimization.export_ntop` takes `study_dir`, `design_index`, `out_parent` and two or three sample
 `counts`. Each export creates `ntop-design<index>-<UTC time>-<6 hex digits>` under the selected parent.

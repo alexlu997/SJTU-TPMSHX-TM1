@@ -497,7 +497,7 @@ def test_live_status_and_pareto_keep_run_page_and_cancel_request(window, tmp_pat
     assert fail_notice is not None and 'save failed' in fail_notice.detail
 
 
-def test_live_status_keeps_active_later_conditions_visible(window, monkeypatch):
+def test_live_status_keeps_active_later_conditions_visible(window, tmp_path, monkeypatch):
     page = window.optimization
     study = report(window, status='running')
     study.update(stage='evaluation', iteration=1)
@@ -507,8 +507,11 @@ def test_live_status_keeps_active_later_conditions_visible(window, monkeypatch):
                    dict(condition_id='sixth', status='failed', stage='prepare', reason='bad input')]
     page._stop_requested = False
     job = controlled_job(window, monkeypatch)
+    monkeypatch.setattr(panel, 'optimization_output_dir', lambda: tmp_path)
     page.conditions = [condition()]
+    page.method.setCurrentIndex(page.method.findData('sobol'))
     page.start()
+    assert job.submits, page.status.text()
     directory = window.worker_link.store / job.key
     directory.mkdir(parents=True)
     samples = []
@@ -589,6 +592,8 @@ def test_proposal_error_restores_pareto_only_after_saved_terminal(window, tmp_pa
     if save_failure:
         _checkpoint_fault(monkeypatch, search, 'optimization.json',
                           lambda record, _: record['status'] == 'failed', persistent=True)
+        # Deliver the terminal state before the GUI draws the last live update.
+        monkeypatch.setattr(page._update_timer, 'start', lambda: None)
     page.conditions = [condition()]
     page.method.setCurrentIndex(page.method.findData('qlognehvi'))
     for key, value in dict(n_init=2, n_iter=1, q_batch=1).items():
@@ -751,6 +756,8 @@ def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
     from tm1.applications.optimization import multi_condition_optimizer as native
     from tests.python.gui_worker_support import _wait_for
     study = report(window, status=status)
+    if status == 'failed':
+        study['reason'] = 'too few usable designs'
     page.report = deepcopy(study)
     page.conditions = [condition()]
     page.show_pareto(study)
@@ -792,6 +799,8 @@ def test_pareto_render_failure_keeps_numerical_terminal_and_disables_half_plot(
     render_notice = page.readout_spec()[1]
     assert render_notice is not None and '绘图失败' in render_notice.title
     assert 'injected Pareto rendering failure' in render_notice.detail
+    if status == 'failed':
+        assert study['reason'] in render_notice.detail
     assert 'injected Pareto rendering failure' in window.dialogs.last_notice
     assert '绘图失败' in page.summary_banner.text()
     assert page.stack.currentIndex() == 2
@@ -1371,8 +1380,11 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     claims = page.report['history'][0]['batch']['conditions'][0]['claims']
     assert claims['design']['status'] == 'rejected'
     assert claims['study']['accepted'] and claims['study']['strict_passed'] is False
-    assert [(r['group'], r['observed_min'], r['allowed_min'], r['allowed_max'], r['study_exception'])
-            for r in claims['ranges']] == [('inlet', 100., 90., 220., False), ('final', 85., 90., 220., True)]
+    assert [(r['group'], r['study_exception']) for r in claims['ranges']] == [('inlet', False), ('final', True)]
+    for evidence, minimum in zip(claims['ranges'], (100., 85.), strict=True):
+        assert [evidence[key] for key in ('observed_min', 'allowed_min', 'allowed_max')] == pytest.approx(
+            [minimum, 90., 220.], abs=1e-12, rel=0)
+    window.workbench.switch_tab('pareto')
     page.select_design(0)
     window.show()
     try:

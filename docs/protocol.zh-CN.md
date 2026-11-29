@@ -129,6 +129,6 @@ GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 
 
 每次阶段改变时，子进程写入一份不可变报告。同一阶段内最多每秒写一份。每个 `update` 给出 `report_rev` 以及相对于作业目录的 `report_file`，即 `live/report-<rev>.json`。子进程保留最近三份报告，无法移除的旧文件可以暂存。计数和原因均来自写出该版本的回调。先取失败方案的原因，再依次取全部工况、基准和报告的原因。每个原因保留首次出现的位置，取去重后的最后 20 条，每条最多 240 个字符。相同版本的后续更新沿用这些计数和原因。耗时、预计剩余时间和可见工况取自当前回调。最多显示四行，依次优先选取活跃、停止或失败、等待、已完成的工况。更新中的工况标识最多 120 个字符，尚未开始时阶段可以为 null。
 
-GUI 读取最新待处理更新指定的文件，一起显示该版本的文字和图。文件已移除时丢弃整次更新。`optimization_live` 视图保留目标轴和质量要求。各方案的 `batch.status` 为 `not_read_live`，读取实时视图无需打开批次或工况文件。作业终止时，GUI 只打开输出中列出的 `report`，从研究目录及与工况匹配的场结果读取严格判定、研究例外、入口和最终边界。终态没有报告时不打开文件。
+GUI 读取最新待处理更新指定的文件，一起显示该版本的文字和图。文件已移除时丢弃整次更新。`optimization_live` 视图保留目标轴和质量要求。各方案的 `batch.status` 为 `not_read_live`，读取实时视图无需打开批次或工况文件。作业终止时，GUI 只打开输出中列出的 `report`，从研究目录及与工况匹配的场结果读取严格判定、研究例外、入口和最终边界。终态没有报告时不打开文件。研究已发送更新但最后一次保存失败时，状态为 `running` 的报告显示最近保存的进度，结果操作保持禁用。
 
 `optimization.export_ntop` 接收 `study_dir`、`design_index`、`out_parent` 和含两项或三项采样数量的 `counts`。每次导出都在所选父目录内新建 `ntop-design<方案索引>-<UTC 时间>-<6 位十六进制数>`。`directory` 给出新目录，`csv_L`、`csv_t`、`csv_geometry`、`csv_controls` 和 `provenance` 依次对应 `Lfield.csv`、`tfield.csv`、`geometry.csv`、`controls.csv` 和 `provenance.json`。另一项研究取消时，导出仍可完成。

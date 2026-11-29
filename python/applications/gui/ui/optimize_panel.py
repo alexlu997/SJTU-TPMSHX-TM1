@@ -1833,6 +1833,7 @@ class OptimizationPage(QWidget):
         self._study_key = None
         self._live_timer.stop()
         self._update_timer.stop()
+        received_update = self._pending_update is not None or self._last_drawn >= 0
         self._pending_update = None
         self._live_update = None
         self._awaiting_first_update = False
@@ -1850,6 +1851,10 @@ class OptimizationPage(QWidget):
                     if saved['status'] != 'running':
                         report = saved
                         directory = Path(filename).parent
+                    elif data['state'] == 'failed' and received_update:
+                        # A failed final save can leave the last progress record from this study.
+                        self.last_output_dir = Path(filename).parent
+                        self.show_pareto(saved, running=True)
             self._terminal(report, error, directory)
         self._set_busy(False)
 
@@ -1861,7 +1866,8 @@ class OptimizationPage(QWidget):
             self.status.setText(f"{self.summary_banner.text()}{detail} · {directory}")
             if error:
                 notice = f"{error}\n{render_error}" if render_error else error
-                self._action_notice = ReadoutNotice("运行中止", notice, kind="err")
+                title = "运行中止 · Pareto 绘图失败" if render_error else "运行中止"
+                self._action_notice = ReadoutNotice(title, notice, kind="err")
                 if self._shell_attached:
                     self._form.dialogs.notify(notice, kind="error")
                 self._notify_shell()
