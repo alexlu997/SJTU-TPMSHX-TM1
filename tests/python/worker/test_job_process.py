@@ -251,7 +251,7 @@ def test_worker_rejects_the_cli_workbook_form_before_it_registers_a_job(tmp_path
     assert not list(store.glob('*/job.json')) and workbook.read_bytes() == b'previous workbook'
 
 
-def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(tmp_path):
+def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(tmp_path, capsys):
     """A loky pool runs in the job child. A kill of that child stops the pool; another job stays usable."""
     import os
     import signal
@@ -260,7 +260,7 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
     store = tmp_path / 'jobs'
 
     def candidates(job, count):
-        deadline = monotonic() + 60
+        deadline = monotonic() + 20
         while len(found := sorted((store / job['job_id']).glob('candidate-*'))) < count:
             assert monotonic() < deadline, found
             sleep(.05)
@@ -274,13 +274,22 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
                        nodes=dict(topologies=['Diamond'], L_cell_mm=[4., 5., 6., 7.], t_wall_mm=[.4]))
     other_args = dict(pool_args, jobs=1, output_dir=str(tmp_path / 'other'))
     stage, seen = 'submit', {}
+    started = monotonic()
+
+    def note(text):
+        # The pytest timeout can end the run during the probe cleanup. The terminal keeps the evidence.
+        with capsys.disabled():
+            print(f'\n[pool-kill {monotonic() - started:6.2f} s] {text}', flush=True)
 
     def evidence():
         """Keep the failure stage, the PIDs and the durable job events before the probe cleanup."""
         facts = dict(stage=stage, **seen)
-        facts['running'] = {pid: _running(pid) for pid in seen.get('workers', ())}
+        facts['running'] = {pid: _running(pid) for pid in (*seen.get('workers', ()), *seen.get('interpreters', ()),
+                                                           *seen.get('launchers', ()))}
         for path in store.glob('*/events.jsonl'):
             facts[path.parent.name] = [line for line in path.read_text(encoding='utf-8').splitlines()]
+        for path in store.glob('*/child.log'):
+            facts[path.parent.name + '/child.log'] = path.read_text(encoding='utf-8', errors='replace')[-2000:]
         return facts
 
     with probe(store, 'qd-pool') as client:
@@ -290,26 +299,33 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
             other = client.call('job.submit', dict(route='quick_design.search', idempotency_key='other',
                                                    cpu_limit=1, args=other_args))
             stage = 'pool and serial candidates'
+            note(stage)
             workers = candidates(pool, 2)
             seen.update(launchers=(pool['child_pid'], other['child_pid']), workers=sorted(workers))
             seen.update(interpreters=(interpreter(pool), interpreter(other)))
             assert len(workers) == 2 and interpreter(pool) not in workers
             assert candidates(other, 1) == {interpreter(other)}
             stage = 'kill of the pool interpreter'
+            note(stage)
             os.kill(interpreter(pool), signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
-            state = client.wait_state(pool['job_id'], TERMINAL)
+            state = client.wait_state(pool['job_id'], TERMINAL, timeout=20)
             assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
             stage = 'exit of the pool processes'
+            note(stage)
             deadline = monotonic() + 20
             while any(_running(pid) for pid in workers):
                 assert monotonic() < deadline, [pid for pid in workers if _running(pid)]
                 sleep(.05)
             stage = 'query and cancel of the other job'
+            note(stage)
             assert client.call('job.status', dict(job_id=other['job_id']))['state'] == 'running'
             client.call('job.cancel', dict(job_id=other['job_id']))
-            state = client.wait_state(other['job_id'], TERMINAL)
+            state = client.wait_state(other['job_id'], TERMINAL, timeout=20)
             assert state['state'] == 'cancelled'
             assert read_json(state['outputs']['record'])['rows'] == []
             assert not (tmp_path / 'pool' / 'quick_design.json').exists()
+            note('passed')
         except Exception as error:
-            raise AssertionError(evidence()) from error
+            facts = evidence()
+            note(f'failed: {error!r}: {facts!r}')
+            raise AssertionError(facts) from error
