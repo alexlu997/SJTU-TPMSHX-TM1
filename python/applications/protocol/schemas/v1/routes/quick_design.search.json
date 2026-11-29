@@ -225,17 +225,7 @@
         "termination_reason": {"enum": ["completed", "cancelled", "failed"]},
         "partial": {"type": "boolean"},
         "elapsed_s": {"type": "number", "x-unit": "s"},
-        "provenance": {
-          "oneOf": [
-            {"type": "object", "required": ["code", "data"]},
-            {
-              "type": "object",
-              "properties": {"status": {"const": "not_recorded"}, "reason": {"type": "string", "minLength": 1}},
-              "required": ["status", "reason"],
-              "additionalProperties": false
-            }
-          ]
-        },
+        "provenance": {"oneOf": [{"$ref": "#/$defs/source"}, {"$ref": "#/$defs/not_recorded"}]},
         "physical_validation": {"const": "not_established"},
         "screening": {"const": true},
         "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}}
@@ -244,9 +234,74 @@
                    "physical_validation", "screening", "rows"],
       "additionalProperties": false,
       "oneOf": [
-        {"properties": {"termination_reason": {"const": "completed"}, "partial": {"const": false}}},
-        {"properties": {"termination_reason": {"enum": ["cancelled", "failed"]}, "partial": {"const": true}}}
+        {
+          "properties": {
+            "termination_reason": {"const": "completed"},
+            "partial": {"const": false},
+            "provenance": {"$ref": "#/$defs/source"}
+          }
+        },
+        {
+          "properties": {
+            "termination_reason": {"enum": ["cancelled", "failed"]},
+            "partial": {"const": true},
+            "provenance": {"$ref": "#/$defs/source"}
+          }
+        },
+        {
+          "properties": {
+            "termination_reason": {"enum": ["cancelled", "failed"]},
+            "partial": {"const": true},
+            "provenance": {"$ref": "#/$defs/not_recorded"},
+            "rows": {"maxItems": 0}
+          }
+        }
       ]
+    },
+    "revision": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": ["string", "null"]},
+        "tracked_changes": {"type": ["boolean", "null"]},
+        "status": {"enum": ["recorded", "unavailable"]}
+      },
+      "required": ["revision", "tracked_changes", "status"],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "object",
+          "properties": {
+            "package_version": {"type": "string", "minLength": 1},
+            "revision": {"type": ["string", "null"]},
+            "tracked_changes": {"type": ["boolean", "null"]},
+            "status": {"enum": ["recorded", "unavailable"]}
+          },
+          "required": ["package_version", "revision", "tracked_changes", "status"],
+          "additionalProperties": false
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "declared_revision": {"type": ["string", "null"]},
+            "raw_data_available": {"type": "boolean"},
+            "repository": {"$ref": "#/$defs/revision"},
+            "scope": {"type": "string", "minLength": 1}
+          },
+          "required": ["declared_revision", "raw_data_available", "repository", "scope"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["code", "data"],
+      "additionalProperties": false
+    },
+    "not_recorded": {
+      "type": "object",
+      "properties": {"status": {"const": "not_recorded"}, "reason": {"type": "string", "minLength": 1}},
+      "required": ["status", "reason"],
+      "additionalProperties": false
     }
   }
 }

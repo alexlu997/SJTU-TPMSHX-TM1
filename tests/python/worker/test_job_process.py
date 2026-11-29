@@ -273,24 +273,43 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
     pool_args = _route(tmp_path, jobs=2, output_dir=str(tmp_path / 'pool'),
                        nodes=dict(topologies=['Diamond'], L_cell_mm=[4., 5., 6., 7.], t_wall_mm=[.4]))
     other_args = dict(pool_args, jobs=1, output_dir=str(tmp_path / 'other'))
+    stage, seen = 'submit', {}
+
+    def evidence():
+        """Keep the failure stage, the PIDs and the durable job events before the probe cleanup."""
+        facts = dict(stage=stage, **seen)
+        facts['running'] = {pid: _running(pid) for pid in seen.get('workers', ())}
+        for path in store.glob('*/events.jsonl'):
+            facts[path.parent.name] = [line for line in path.read_text(encoding='utf-8').splitlines()]
+        return facts
+
     with probe(store, 'qd-pool') as client:
-        pool = client.call('job.submit', dict(route='quick_design.search', idempotency_key='pool', cpu_limit=2,
-                                              args=pool_args))
-        other = client.call('job.submit', dict(route='quick_design.search', idempotency_key='other', cpu_limit=1,
-                                               args=other_args))
-        workers = candidates(pool, 2)
-        assert len(workers) == 2 and interpreter(pool) not in workers
-        assert candidates(other, 1) == {interpreter(other)}
-        os.kill(interpreter(pool), signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
-        state = client.wait_state(pool['job_id'], TERMINAL)
-        assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
-        deadline = monotonic() + 30
-        while any(_running(pid) for pid in workers):
-            assert monotonic() < deadline, [pid for pid in workers if _running(pid)]
-            sleep(.05)
-        assert client.call('job.status', dict(job_id=other['job_id']))['state'] == 'running'
-        client.call('job.cancel', dict(job_id=other['job_id']))
-        state = client.wait_state(other['job_id'], TERMINAL)
-        assert state['state'] == 'cancelled'
-        assert read_json(state['outputs']['record'])['rows'] == []
-        assert not (tmp_path / 'pool' / 'quick_design.json').exists()
+        try:
+            pool = client.call('job.submit', dict(route='quick_design.search', idempotency_key='pool', cpu_limit=2,
+                                                  args=pool_args))
+            other = client.call('job.submit', dict(route='quick_design.search', idempotency_key='other',
+                                                   cpu_limit=1, args=other_args))
+            stage = 'pool and serial candidates'
+            workers = candidates(pool, 2)
+            seen.update(launchers=(pool['child_pid'], other['child_pid']), workers=sorted(workers))
+            seen.update(interpreters=(interpreter(pool), interpreter(other)))
+            assert len(workers) == 2 and interpreter(pool) not in workers
+            assert candidates(other, 1) == {interpreter(other)}
+            stage = 'kill of the pool interpreter'
+            os.kill(interpreter(pool), signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)
+            state = client.wait_state(pool['job_id'], TERMINAL)
+            assert state['state'] == 'failed' and state['error']['code'] == 'worker.child_crashed'
+            stage = 'exit of the pool processes'
+            deadline = monotonic() + 20
+            while any(_running(pid) for pid in workers):
+                assert monotonic() < deadline, [pid for pid in workers if _running(pid)]
+                sleep(.05)
+            stage = 'query and cancel of the other job'
+            assert client.call('job.status', dict(job_id=other['job_id']))['state'] == 'running'
+            client.call('job.cancel', dict(job_id=other['job_id']))
+            state = client.wait_state(other['job_id'], TERMINAL)
+            assert state['state'] == 'cancelled'
+            assert read_json(state['outputs']['record'])['rows'] == []
+            assert not (tmp_path / 'pool' / 'quick_design.json').exists()
+        except Exception as error:
+            raise AssertionError(evidence()) from error

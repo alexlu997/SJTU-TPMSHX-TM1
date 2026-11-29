@@ -245,19 +245,35 @@ def test_run_quick_design_malformed_node_list_gives_feedback_not_crash(make_page
     assert w.is_idle(), "worker launched on bad input"
 
 
-@pytest.mark.parametrize('failure', [OSError('inputs directory unavailable'), ValueError('Out of range float values')])
-def test_submit_failure_releases_the_page(make_page, monkeypatch, failure):
-    """A submit that the worker link rejects shows the error and leaves the page idle, so close can continue."""
-    w = make_page("fixed")
-    w.le_qd_file.setText('study.csv')
+def test_submit_failure_releases_the_page_and_is_not_replayed(win, monkeypatch, tmp_path):
+    """A store error before the worker starts releases the page. The next handshake sends only the retry."""
+    from tm1.file_io.text_file import read_json
+    source = tmp_path / 'cases.csv'
+    source.write_text(
+        'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
+        '1,air,500,200,0.1,water,300,200,0.1,10,0.1,0.05\n', encoding='utf-8')
+    link, page = win.worker_link, win.quick_design
+    # The idle worker of this test window ends; the link has no worker until the next submit.
+    if link.active:
+        link.process.kill()
+        _wait_for(lambda: not link.active)
+    blocked = tmp_path / 'store'
+    blocked.write_text('a file where the job store directory goes')
+    monkeypatch.setattr(link, 'store', blocked)
+    page.le_qd_file.setText(str(source))
+    page.mode_selector.set_value('auto')
+    page.le_qd_l.setText('')
+    page.submit()
+    assert page.is_idle() and page._qd_run_btn.isEnabled() and not page._qd_cancel_btn.isEnabled()
+    assert '错误' in page._qd_status.text() and link.jobs == {} and not link.active
 
-    def reject(*args):
-        raise failure
-
-    monkeypatch.setattr(w._window.worker_link, 'submit_job', reject)
-    w.submit()
-    assert w.is_idle() and w._qd_run_btn.isEnabled() and not w._qd_cancel_btn.isEnabled()
-    assert str(failure) in w._qd_status.text()
+    blocked.unlink()
+    page.submit()
+    retry = page._key
+    _wait_for(page.is_idle, timeout=60)
+    records = [read_json(path) for path in blocked.glob('*/job.json')]
+    assert [record['idempotency_key'] for record in records] == [retry]
+    assert page.last_result['all'] == []
 
 
 def test_run_quick_design_malformed_fixed_cell_gives_feedback(make_page):

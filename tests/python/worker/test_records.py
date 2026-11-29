@@ -119,6 +119,7 @@ def test_quick_design_record_codec_view_and_workbook(tmp_path):
     from tm1.applications.design.report import write_xlsx
     from tm1.applications.protocol.catalog import Catalog
     from tm1.file_io.text_file import read_json
+    from tm1.run_control.provenance import source_context
 
     designs = _quick_rows()
     case = DesignCase(1, 'air', 688.23, 1088700., .2855, 'water', 320., 200000., .5, 30000., .075, .05)
@@ -126,7 +127,7 @@ def test_quick_design_record_codec_view_and_workbook(tmp_path):
     options = dict(mode='auto', arrangement='cross', cell=None, nodes=None, refine=False, rho_s_kg_m3=7900.,
                    k_s_W_mK=16., prop_model='mean', height_m=None, jobs=None)
     record.write(path, cases_file='cases.csv', cases=[case], options=options, designs=designs,
-                 termination_reason='cancelled', elapsed_s=1.5, provenance=dict(status='not_recorded', reason='x'))
+                 termination_reason='cancelled', elapsed_s=1.5, provenance=source_context())
     saved = read_json(path)
     catalog = Catalog()
     catalog.validate('quick_design.search', 'record', saved)
@@ -142,7 +143,10 @@ def test_quick_design_record_codec_view_and_workbook(tmp_path):
     for wrong in (changed(lambda r: r['rows'][1]['percase'][0].pop('Q_W')),
                   changed(lambda r: r['rows'][0]['details'][0].update(code=None)),
                   changed(lambda r: r.update(partial=False)),
-                  changed(lambda r: r.update(provenance={}))):
+                  changed(lambda r: r.update(provenance={})),
+                  changed(lambda r: r.update(provenance=dict(code=None, data=None))),
+                  # Only a zero-row partial record, stopped before the snapshot, has no source snapshot.
+                  changed(lambda r: r.update(provenance=dict(status='not_recorded', reason='before snapshot')))):
         with pytest.raises(ProtocolError):
             catalog.validate('quick_design.search', 'record', wrong)
     failed_row = saved['rows'][0]

@@ -120,7 +120,11 @@ def _write(writer, data):
 
 
 class WindowsJob:
-    """Hold an unnamed Job Object. The job survives a worker crash."""
+    """Hold an unnamed Job Object. The job survives a worker crash.
+
+    The process starts suspended. It joins the job before it runs, so each process that it creates also
+    belongs to the job. On Windows the venv python.exe is a launcher that starts the real interpreter.
+    """
     def __init__(self, process):
         import ctypes
         from ctypes import wintypes
@@ -139,6 +143,12 @@ class WindowsJob:
             error = ctypes.WinError(ctypes.get_last_error())
             self.api.CloseHandle(self.handle)
             raise error
+        resume = ctypes.WinDLL('ntdll').NtResumeProcess
+        resume.argtypes, resume.restype = (wintypes.HANDLE,), ctypes.c_long
+        status = resume(int(process._handle))
+        if status:
+            self.api.CloseHandle(self.handle)
+            raise OSError(f'NtResumeProcess failed with NTSTATUS {status & 0xFFFFFFFF:#010x}')
 
     def terminate(self, job_id):
         import ctypes
@@ -216,7 +226,8 @@ class Service:
         from .job_store import failed, utc_now
         path = Path(__file__).resolve().parents[3] / 'main.py'
         command = [sys.executable, str(path), 'worker', '--job-child', str(job.directory)]
-        options = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        # CREATE_SUSPENDED (0x4): the child runs only after it joins its Windows Job Object.
+        options = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000004)
                    if os.name == 'nt' else dict(start_new_session=True))
         try:
             with (job.directory / 'child.log').open('ab') as log:
@@ -226,18 +237,19 @@ class Service:
             outcome = failed('failed', 'worker.child_start_failed', str(error))
             job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
             return
-        job.event('control', dict(action='spawned', child_pid=process.pid))
         child = Child(process, None, monotonic() + 30.)
         self.children[job.job_id] = child
-        if os.name == 'nt':
-            try:
+        try:
+            if os.name == 'nt':
                 child.group = WindowsJob(process)
-            except OSError as error:
-                outcome = failed('failed', 'worker.child_start_failed', str(error))
-                job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
-                process.kill()
-                child.close_input()
-                child.deadline = None
+        except OSError as error:
+            outcome = failed('failed', 'worker.child_start_failed', str(error))
+            job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
+            process.kill()
+            child.close_input()
+            child.deadline = None
+        else:
+            job.event('control', dict(action='spawned', child_pid=process.pid))
         Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
                name='job-reader-' + job.job_id, daemon=True).start()
 

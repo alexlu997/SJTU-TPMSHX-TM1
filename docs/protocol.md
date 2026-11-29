@@ -46,6 +46,8 @@ The [schema files](../python/applications/protocol/schemas/v1) specify the field
 Each operation file has `$defs/params` and `$defs/result`. The worker validates input with
 JSON Schema Draft 2020-12 and local references. The contract tests also validate responses.
 Each number schema gives its unit in `x-unit`. A count is an integer.
+An integer field accepts only a JSON integer without a decimal point or an exponent, for example `2`.
+The worker rejects `2.0`, `2e0` and `true` with `protocol.invalid_arguments`, but standard Draft 2020-12 accepts them.
 The normalized configuration uses the field names from `ComputeConfig.to_dict()`.
 
 | Operation | Input | Result |
@@ -125,8 +127,11 @@ The worker starts `main.py worker --job-child JOB_DIR` with private pipes. The c
 before sending `child.start`. That message contains the requested stop flags, the resolved native library
 and the resolved table folder. A null table folder preserves the native driver's default. The child reads
 the CPU limit from `job.json`. A null limit selects the automatic budget. On Windows the child uses
-`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. On POSIX it uses a new session. After the child
-exits, its original worker terminates any remaining group members. A worker crash leaves the child free
+`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. The worker starts the child suspended, assigns it to
+the Job Object and then resumes it. Thus each process that the child creates also belongs to the Job Object.
+This includes the real interpreter that the venv launcher starts. The worker records the `spawned` event
+after the assignment. If the assignment fails, the worker stops the suspended child, and the job fails with
+`worker.child_start_failed`. On POSIX the child uses a new session. After the child exits, its original worker terminates any remaining group members. A worker crash leaves the child free
 to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 
