@@ -1,4 +1,7 @@
 """Function-scoped worker test window and its existing lifecycle helpers."""
+from contextlib import contextmanager
+from copy import deepcopy
+from pathlib import Path
 import time
 
 import pytest
@@ -28,8 +31,9 @@ def _fill_inlets(window, sides='AB'):
     _wait_for(lambda: all(label.text() for label in labels))
 
 
-@pytest.fixture
-def win(tmp_path, monkeypatch):
+@contextmanager
+def configured_window(tmp_path, monkeypatch, control):
+    """Create a window with its session, host settings and complete worker shutdown."""
     from tm1.applications.gui.controllers.session_manager import SessionManager
     from tm1.applications.gui.ui.main_window import Main_Menu
 
@@ -38,32 +42,40 @@ def win(tmp_path, monkeypatch):
                         lambda self, parent=None: original_init(
                             self, base_dir=tmp_path, parent=parent))
     monkeypatch.setenv('TPMSHX_DISABLE_3D_PANEL', '1')
-    window = Main_Menu()
-    monkeypatch.setattr(window.single_run, 'validate_inputs', lambda: True)
-    _accept_preflight(window, monkeypatch)
-    monkeypatch.setattr(window.single_run, '_preflight_3d', lambda config: (True, 8, '2×2×2'))
-    monkeypatch.setattr(window.results, 'finalize_plots', lambda: None)
-    monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d',
-                        lambda _window: False)
-    window._test_error_dialogs = []
-    monkeypatch.setattr(QMessageBox, 'critical',
-                        lambda *args: window._test_error_dialogs.append(args))
+    window = Main_Menu(control=control)
     link = window.worker_link
-    yield window
-    if isValid(window):
-        window.single_run.compute.cancel()
-        _wait_for(window.single_run.is_idle)
-        # Some tests intentionally leave invalid drafts (e.g. a short Pareto
-        # vector). Exercise saving, but discard those drafts during cleanup;
-        # close-confirmation behavior itself is asserted inside the tests.
-        with monkeypatch.context() as cleanup:
-            cleanup.setattr(QMessageBox, 'warning',
-                            lambda *args: QMessageBox.StandardButton.Discard)
-            window.close()
-    _wait_for(lambda: not link.active)
-    if isValid(window):
-        window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    try:
+        yield window
+    finally:
+        if isValid(window):
+            window.single_run.cancel()
+            _wait_for(window.single_run.is_idle)
+            # A test can leave an invalid draft. Discard it when closing the fixture.
+            with monkeypatch.context() as cleanup:
+                cleanup.setattr(QMessageBox, 'warning',
+                                lambda *args: QMessageBox.StandardButton.Discard)
+                window.close()
+        _wait_for(lambda: not link.active)
+        if isValid(window):
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def win(tmp_path, monkeypatch):
+    from tm1.run_control.module_ports import RunControl
+
+    with configured_window(tmp_path, monkeypatch, RunControl()) as window:
+        monkeypatch.setattr(window.single_run, 'validate_inputs', lambda: True)
+        _accept_preflight(window, monkeypatch)
+        monkeypatch.setattr(window.single_run, '_preflight_3d', lambda config: (True, 8, '2×2×2'))
+        monkeypatch.setattr(window.results, 'finalize_plots', lambda: None)
+        monkeypatch.setattr('tm1.applications.gui.ui.plot_3d_results.finalize_plots_3d',
+                            lambda _window: False)
+        window._test_error_dialogs = []
+        monkeypatch.setattr(QMessageBox, 'critical',
+                            lambda *args: window._test_error_dialogs.append(args))
+        yield window
 
 
 def _accept_preflight(win, monkeypatch):
@@ -91,20 +103,63 @@ def _configure(win, monkeypatch, mode):
 def _stub_stages(monkeypatch, mode, prepare):
     """Keep the real workflow and display mapping; replace numerical stages."""
     from tests.python.test_module_result_mapping import _synthetic_results
-    from tm1.compute import compute
     native, performance = _synthetic_results(2 if mode == '2d' else 3)
-    monkeypatch.setattr('tm1.applications.execution.recovery.compute_run',
-                        lambda config, directory, *, control, progress_cb, **kwargs:
-                        compute(config, control=control, progress_cb=progress_cb))
     monkeypatch.setattr('tm1.preprocess.api.prepare_case', prepare)
     monkeypatch.setattr('tm1.solvers.api.run_case', lambda *a: native)
     monkeypatch.setattr('tm1.postprocess.api.evaluate', lambda *a: performance)
 
 
-def _stub_compute_result(monkeypatch, execute):
-    """Return a display fixture through the current saved-run boundary."""
-    def run(config, directory, *, control, progress_cb, **kwargs):
-        return None, execute(config, control=control, progress_cb=progress_cb), None
-    monkeypatch.setattr('tm1.applications.execution.recovery.compute_run', run)
-    monkeypatch.setattr('tm1.applications.result_adapter.to_compute_result',
-                        lambda display, performance: display)
+class ControlledJob:
+    """Deliver a chosen public job event to the real page and saved-result reader."""
+
+    def __init__(self, win, monkeypatch):
+        self.link = win.worker_link
+        self.results = {}
+        self.actions = []
+        self.submits = []
+        monkeypatch.setattr(self.link, 'submit_job', self.submit)
+        monkeypatch.setattr(self.link, 'job_action', lambda key, action: self.actions.append((key, action)))
+        monkeypatch.setattr('tm1.applications.gui.controllers.result_field_loader.build_saved_compute_result',
+                            self.read_result)
+        monkeypatch.setattr('tm1.applications.gui.controllers.result_field_loader.load_all_saved_display_fields',
+                            self.read_fields)
+        monkeypatch.setattr('tm1.applications.gui.controllers.result_cache.load_all_saved_display_fields',
+                            self.read_fields)
+
+    def submit(self, key, route, args, cpu_limit):
+        self.key = key
+        self.route = route
+        self.args = deepcopy(args)
+        self.cpu_limit = cpu_limit
+        self.directory = Path(args['output_dir'])
+        self.submits.append(key)
+        self.link.job_snapshot.emit(key, dict(job_id=key, state='submitted', latest={}))
+
+    def event(self, kind, **data):
+        self.link.job_event.emit(self.key, dict(job_id=self.key, type=kind, data=data))
+
+    def terminal(self, state, *, outputs=None, message=''):
+        self.event('state', state=state, outputs=outputs or {}, summary={},
+                   error=dict(code='internal.error', message=message, details={}) if message else None)
+
+    def complete(self, result):
+        path = self.directory / 'results.h5'
+        mode = result.diagnostics.get('mode', '2d')
+        self.results[path] = mode, result, self.key
+        self.terminal('completed', outputs=dict(result=str(path), metrics=str(path.with_name('metrics.json'))))
+
+    def read_result(self, path, *, metrics_file):
+        mode, display, identity = self.results[Path(path)]
+        assert Path(metrics_file) == Path(path).with_name('metrics.json')
+        return mode, display, identity, tuple(display.fields)
+
+    def read_fields(self, path, *, mode, expected_result_id):
+        actual_mode, display, identity = self.results[Path(path)]
+        assert (mode, expected_result_id) == (actual_mode, identity)
+        return display.fields
+
+
+def controlled_job(win, monkeypatch):
+    if not hasattr(win, '_test_jobs'):
+        monkeypatch.setattr(win, '_test_jobs', ControlledJob(win, monkeypatch), raising=False)
+    return win._test_jobs

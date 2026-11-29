@@ -15,9 +15,18 @@ from tm1.preprocess.api import prepare_case
 from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
 from tests.python.native import test_cpp_full_3d as native_3d
 from tests.python.native.test_native_execution import _config
-from tests.python.gui_io_support import win as win
+from tests.python.gui_worker_support import configured_window
 
 native_path = native_3d.native_path
+
+
+@pytest.fixture
+def win(native_path, tmp_path, monkeypatch):
+    control = native_3d.control(native_path, cpu_threads=1)
+    with configured_window(tmp_path, monkeypatch, control) as window:
+        yield window
+        arguments = window.worker_link.process.arguments()
+        assert arguments[arguments.index('--native-table-directory') + 1] == control.native_table_directory
 
 
 def test_gui_co2_mass_input_save_reopen_geometry_and_export(win, native_path, tmp_path, monkeypatch):
@@ -39,9 +48,6 @@ def test_gui_co2_mass_input_save_reopen_geometry_and_export(win, native_path, tm
     target = prepare_inlet_mass_capacities(config)['A'] * config.fluid_A.u_mps
     config.fluid_A.mass_flow_kg_s = target
     apply_config(win, config)
-    native = native_3d.control(native_path)
-    win.run_control = replace(win.run_control, native_library=native.native_library,
-                              native_table_directory=native.native_table_directory)
     assert win.run_control.backend == 'cpp'
     saved = tmp_path/'co2-config.json'
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a: (str(saved), 'JSON'))
@@ -53,7 +59,10 @@ def test_gui_co2_mass_input_save_reopen_geometry_and_export(win, native_path, tm
     reopened = config_from_window(win, strict=True)
     assert reopened.fluid_A.type == 'co2' and reopened.fluid_A.mass_flow_kg_s == target
     finished = []
-    win.single_run.compute.finished.connect(finished.append)
+    def record_completed():
+        if win.single_run.is_idle() and win.cache.get_result() is not None:
+            finished.append(win.cache.get_result())
+    win.single_run.activity_changed.connect(record_completed)
     try:
         for factor in (1., 2.):
             depth = config.geometry.Lz_m * factor
@@ -66,6 +75,8 @@ def test_gui_co2_mass_input_save_reopen_geometry_and_export(win, native_path, tm
             _wait_for(win.single_run.is_idle, timeout=180)
             assert len(finished) == int(factor), errors
             result = finished[-1]
+            run = json.loads((win.cache.result_file().parent / 'run.json').read_text(encoding='utf-8'))
+            assert run['native_source'] == str(native_path.resolve())
             assert result.converged and result.metadata['backend_id'] == 'cpp'
             assert result.metadata['co2']['pressure_multiplier'] == 2.5
             assert result.metadata['co2']['nu_multiplier'] == 1.28
@@ -79,9 +90,9 @@ def test_gui_co2_mass_input_save_reopen_geometry_and_export(win, native_path, tm
             win.result_export.export_results()
             assert output.is_file() and not errors
     finally:
-        win.single_run.compute.finished.disconnect(finished.append)
-        if not win.single_run.compute.is_idle():
-            win.single_run.compute.cancel()
+        win.single_run.activity_changed.disconnect(record_completed)
+        if not win.single_run.is_idle():
+            win.single_run.cancel()
             _wait_for(win.single_run.is_idle, timeout=30)
 
 
@@ -379,20 +390,25 @@ def test_gui_resumes_sou_and_exports_the_saved_result(win, native_path, tmp_path
             control=replace(control, iteration=lambda _: pause.set()), pause_check=pause.is_set)
     original = {name: (source / name).read_bytes() for name in ('case.h5', 'checkpoint.h5', 'run.json')}
     win.cache.clear()
-    win.run_control = control
     win.le_Nx.setText('99')
     finished = []
-    win.single_run.compute.finished.connect(finished.append)
+    def record_completed():
+        if win.single_run.is_idle() and win.cache.get_result() is not None:
+            finished.append(win.cache.get_result())
+    win.single_run.activity_changed.connect(record_completed)
     try:
+        monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
         win.single_run.resume(source / 'checkpoint.h5')
         _wait_for(win.single_run.is_idle, timeout=180)
     finally:
-        win.single_run.compute.finished.disconnect(finished.append)
-        if not win.single_run.compute.is_idle():
-            win.single_run.compute.cancel()
+        win.single_run.activity_changed.disconnect(record_completed)
+        if not win.single_run.is_idle():
+            win.single_run.cancel()
             _wait_for(win.single_run.is_idle, timeout=30)
     assert len(finished) == 1 and not errors
-    directory, = tmp_path.glob('run-*')
+    directory = win.cache.result_file().parent
+    run = json.loads((directory / 'run.json').read_text(encoding='utf-8'))
+    assert run['native_source'] == str(native_path.resolve())
     actual = load_result(directory / 'results.h5')
     metrics = load_metrics(directory / 'metrics.json')
     same_result(actual, expected, metrics, expected_metrics)
@@ -400,7 +416,7 @@ def test_gui_resumes_sou_and_exports_the_saved_result(win, native_path, tmp_path
     display = win.cache.get_result(f'{dimension}d')
     assert display.metadata['source_result_id'] == actual.result_id
     assert display.Q_W == metrics.metrics['Q'].value
-    assert display.fields['Ta'].shape == expected.fields['Ta'].shape
+    assert win.cache.read_field('Ta').shape == expected.fields['Ta'].shape
     assert win.le_Nx.text() == '99'
     assert {name: (source / name).read_bytes() for name in original} == original
     output = tmp_path / 'sou.csv'

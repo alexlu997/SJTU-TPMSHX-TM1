@@ -67,7 +67,6 @@ tests/python/solver_tm1/test_quick_design_controls.py
 tests/python/test_asym_geometry.py
 tests/python/test_camera_view_animation.py
 tests/python/test_compute_config.py
-tests/python/test_compute_orchestrator.py
 tests/python/test_field_unit_helpers.py
 tests/python/test_gui_restore_contract.py
 tests/python/test_icons.py

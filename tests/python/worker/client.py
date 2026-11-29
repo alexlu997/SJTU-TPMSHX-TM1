@@ -4,11 +4,12 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from time import monotonic, sleep
 from uuid import uuid4
 
 from tm1.applications.protocol import VERSION
 from tm1.applications.protocol.catalog import Catalog
-from tm1.applications.protocol.envelope import reply
+from tm1.applications.protocol.envelope import notification, reply
 from tm1.applications.protocol.framing import FrameDecoder, encode
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -20,6 +21,7 @@ class Client:
         self.process = process
         self.catalog = catalog
         self.methods = {}
+        self.events = []
 
     def send(self, method, params):
         identifier = uuid4().hex
@@ -38,7 +40,10 @@ class Client:
         return message
 
     def validate(self, message):
-        if message.get('id') is None:
+        if 'method' in message:
+            _, event = notification(message, {'job.event'}, self.catalog)
+            self.events.append(event)
+        elif message.get('id') is None:
             assert message.keys() == {'jsonrpc', 'id', 'error'} and message['jsonrpc'] == '2.0'
             assert type(message['error']['code']) is int
             data = message['error']['data']
@@ -49,20 +54,40 @@ class Client:
             method = self.methods.pop(identifier)
             if not failed:
                 self.catalog.validate(method, 'result', value)
+                if 'job_id' in value and 'route' in value:
+                    self.catalog.validate(value['route'], 'outputs', value['outputs'])
         return message
 
     def call(self, method, params):
         identifier = self.send(method, params)
-        message = self.validate(self.read_frame())
-        assert message['id'] == identifier and 'result' in message, message
+        message = self.response(identifier)
+        assert 'result' in message, message
         return message['result']
+
+    def response(self, identifier):
+        message = self.validate(self.read_frame())
+        while 'method' in message:
+            message = self.validate(self.read_frame())
+        assert message['id'] == identifier, message
+        return message
+
+    def wait_state(self, job_id, states, timeout=60):
+        deadline = monotonic() + timeout
+        while True:
+            snapshot = self.call('job.status', dict(job_id=job_id))
+            if snapshot['state'] in states:
+                return snapshot
+            assert monotonic() < deadline, snapshot
+            sleep(.025)
 
 
 @contextmanager
-def worker(store, *, catalog=None, native_library=None):
+def worker(store, *, catalog=None, native_library=None, native_table_directory=None):
     args = [sys.executable, str(ROOT / 'main.py'), 'worker', '--job-store', str(store)]
     if native_library:
         args.extend(('--native-library', str(native_library)))
+    if native_table_directory:
+        args.extend(('--native-table-directory', str(native_table_directory)))
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         client = Client(process, catalog or Catalog())
         try:

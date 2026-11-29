@@ -274,7 +274,7 @@ class _SettingsPopover(QFrame):
             self._appearance.set_reduced_motion,
         )
 
-        has_log = bool((window.single_run.compute.last_log() or "").strip())
+        has_log = bool((window.single_run.last_log() or "").strip())
         has_result = window.cache.has_any_results()
 
         self._add_separator()

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/routes/run.full",
+  "x-tm1-kind": "route",
+  "x-tm1-handler": "tm1.applications.execution.recovery.full",
+  "$defs": {
+    "args": {
+      "type": "object",
+      "properties": {
+        "config": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ComputeConfig"},
+        "output_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "case_id": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "checkpoint_interval_s": {"type": "number", "exclusiveMinimum": 0, "x-unit": "s"},
+        "gui_provenance": {
+          "type": "object",
+          "patternProperties": {"^.+$": {"$ref": "tm1:protocol/1/common/defs#/$defs/detail_value"}},
+          "additionalProperties": false
+        }
+      },
+      "required": ["config", "output_dir"],
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "case_manifest": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "case": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "result": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "metrics": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "run": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "checkpoint": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "failed_result": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

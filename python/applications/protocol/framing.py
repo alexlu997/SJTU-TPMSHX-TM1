@@ -33,6 +33,12 @@ def _integer(value):
     return int(value)
 
 
+def decode_json(payload):
+    """Read UTF-8 JSON and require finite numbers."""
+    return json.loads(payload.decode('utf-8'), parse_constant=_finite, parse_float=_finite,
+                      parse_int=_integer)
+
+
 def encode(message):
     data = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode(
         'utf-8', 'backslashreplace')
@@ -60,8 +66,7 @@ class FrameDecoder:
             payload = self.buffer[4:4 + length]
             del self.buffer[:4 + length]
             try:
-                yield json.loads(payload.decode('utf-8'), parse_constant=_finite, parse_float=_finite,
-                                 parse_int=_integer)
+                yield decode_json(payload)
             except (ValueError, RecursionError) as exc:
                 raise ProtocolError(-32700, 'protocol.bad_frame', str(exc)) from exc
 

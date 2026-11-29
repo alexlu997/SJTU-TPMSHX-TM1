@@ -63,7 +63,8 @@ def test_sensitivity_cell_loads_inputs_and_clears_prior_results(win):
     from tests.python.gui_workbench_support import _result
 
     win.combo_fluidA.setCurrentText('Air')
-    assert win.results.present(_result('2d'), mode='2d', provenance=None, elapsed=1)
+    assert win.results.present(_result('2d'), mode='2d', provenance=None, elapsed=1,
+                               result_file='results.h5', source_result_id='test-result', available_fields=())
     assert win.btn_tab_result.isEnabled() and win.btn_export.isEnabled()
     dialog = SensitivityDialog(win)
     dialog._le_steps.setText('3')

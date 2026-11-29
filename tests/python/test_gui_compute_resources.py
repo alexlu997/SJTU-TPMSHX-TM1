@@ -1,20 +1,37 @@
 """Native resource controls preserve inputs and reach each desktop worker."""
-from dataclasses import asdict, replace
+from dataclasses import asdict
 import threading
 from types import SimpleNamespace
 
 import pytest
 
 from tm1.run_control.cancellation import CancelledError
-from tests.python.gui_workbench_support import win as win, _result
-from tests.python.gui_worker_support import _wait_for
+from tm1.run_control.module_ports import RunControl
+from tests.python.gui_workbench_support import _result
+from tests.python.gui_worker_support import _wait_for, configured_window
 from tm1.applications.gui.ui.window_config import config_from_window
+
+
+@pytest.fixture
+def win(tmp_path, monkeypatch):
+    from PySide6.QtCore import QProcess
+    from tm1.applications.gui.controllers import user_storage
+
+    library = tmp_path / 'solver-library'
+    library.touch()
+    control = RunControl(native_library=str(library), native_table_directory=str(tmp_path / 'tables'))
+    def record_start(process, program, arguments):
+        process.setProgram(program)
+        process.setArguments(arguments)
+    monkeypatch.setattr(QProcess, 'start', record_start)
+    monkeypatch.setattr(user_storage, '_appearance_dir', lambda: tmp_path)
+    with configured_window(tmp_path, monkeypatch, control) as window:
+        window.showNormal()
+        yield window
 
 
 def test_cpu_budget_updates_consumers_without_changing_case_or_result(win, tmp_path):
     library = tmp_path / 'solver-library'
-    win.run_control = replace(win.run_control, native_library=str(library),
-                              native_table_directory=str(tmp_path / 'tables'))
     win.workbench.show_quick_design()
     win.results.publish(_result('2d'))
     accepted = win.cache.get_result('2d')
@@ -31,19 +48,18 @@ def test_cpu_budget_updates_consumers_without_changing_case_or_result(win, tmp_p
 @pytest.mark.parametrize('kind', ['compute', 'optimize', 'quick_design'])
 def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         win, tmp_path, monkeypatch, kind):
-    from tm1.applications.gui.ui import optimize_panel, single_run
+    from tm1.applications.gui.ui import optimize_panel
     from tm1.applications.gui.ui.background_tasks import has_active_tasks
 
     library = tmp_path / 'solver-library'
-    library.touch()
-    win.run_control = replace(win.run_control, native_library=str(library))
     win.workbench.show_quick_design()
     win.spin_cpu_cores.setValue(1)
     entered, release = threading.Event(), threading.Event()
     controls = []
 
     def held(*args, control, **kwargs):
-        controls.append(control)
+        assert control.backend == 'cpp'
+        controls.append((control.native_library, control.native_table_directory, control.cpu_threads))
         entered.set()
         assert release.wait(10)
         raise CancelledError('test cancelled')
@@ -51,9 +67,15 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
     if kind == 'compute':
         from tests.python.gui_worker_support import _accept_preflight
         _accept_preflight(win, monkeypatch)
-        monkeypatch.setattr(single_run, '_run_compute', held)
+        from tests.python.gui_worker_support import controlled_job
+        job = controlled_job(win, monkeypatch)
         win.single_run.submit()
-        cancel = win.single_run.compute.cancel
+        assert not job.args.get('control') and job.cpu_limit == 1
+        arguments = win.worker_link.process.arguments()
+        controls.append((arguments[arguments.index('--native-library') + 1],
+                         arguments[arguments.index('--native-table-directory') + 1], job.cpu_limit))
+        entered.set()
+        cancel = win.single_run.cancel
     elif kind == 'optimize':
         monkeypatch.setattr(
             'tm1.applications.optimization.multi_condition_optimizer.run_multi_condition_optimization', held)
@@ -73,8 +95,8 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         cancel = page.cancel
     try:
         assert entered.wait(5)
-        assert controls[0].backend == 'cpp' and controls[0].native_library == str(library)
-        assert controls[0].cpu_threads == win.run_control.cpu_threads == 1
+        assert controls == [(str(library), str(tmp_path / 'tables'), 1)]
+        assert win.run_control.cpu_threads == 1
         assert not win.spin_cpu_cores.isEnabled()
         assert has_active_tasks(win)
         win.spin_cpu_cores.setValue(0)
@@ -84,6 +106,9 @@ def test_native_control_reaches_workers_and_stays_locked_through_cancel(
         assert not win.spin_cpu_cores.isEnabled()
     finally:
         release.set()
+        if kind == 'compute':
+            assert job.actions == [(job.key, 'cancel')]
+            job.terminal('cancelled')
         _wait_for(lambda: not has_active_tasks(win))
     _wait_for(win.spin_cpu_cores.isEnabled)
-    assert controls[0].cpu_threads == 1
+    assert controls[0][2] == 1

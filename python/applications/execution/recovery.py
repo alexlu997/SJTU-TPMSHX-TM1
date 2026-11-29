@@ -1,4 +1,5 @@
 """Associate a native run with its input, checkpoints, runtime and results."""
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -18,6 +19,7 @@ from tm1.file_io.case_io import save_case
 from tm1.file_io.file_set import staged_files
 from tm1.file_io.file_snapshot import retain_runtime
 from tm1.file_io.metrics_io import save_metrics
+from tm1.file_io.output_lock import hold_output_dir, OutputDirectoryBusy, SavedRunDirectory
 from tm1.file_io.result_io import save_result
 from tm1.file_io.solver_checkpoint_io import (
     load_checkpoint_case, load_solver_checkpoint, save_solver_checkpoint,
@@ -47,12 +49,12 @@ def read_run_checkpoint(path):
 
 
 def compute_run(config, directory, *, checkpoint_interval_s, case_id=None,
-                control=RunControl(), progress_cb=None, pause_check=None, gui_provenance=None):
+                control=RunControl(), progress_cb=None, pause_check=None, gui_provenance=None, context=None):
     """Start a native calculation in a new directory and save safe boundaries."""
     control.check_cancelled()
     return _execute(config, directory, checkpoint_interval_s=checkpoint_interval_s,
         case_id=case_id or str(uuid4()), control=control, progress_cb=progress_cb,
-        pause_check=pause_check, gui_provenance=gui_provenance)
+        pause_check=pause_check, gui_provenance=gui_provenance, context=context)
 
 
 def compute_prepared_run(case, directory, *, checkpoint_interval_s,
@@ -65,30 +67,32 @@ def compute_prepared_run(case, directory, *, checkpoint_interval_s,
         pause_check=pause_check, gui_provenance=None, saved_case=case, evaluate=evaluate)
 
 
-def resume_run(checkpoint_file, directory, *, checkpoint_interval_s,
-               control=RunControl(), progress_cb=None, pause_check=None, evaluate=None):
+def resume_run(checkpoint_file, directory, *, checkpoint_interval_s=None, resumed_from=None,
+               control=RunControl(), progress_cb=None, pause_check=None, evaluate=None, context=None):
     """Continue the saved input in a new directory; retain the source run."""
     control.check_cancelled()
     saved, case, record = read_run_checkpoint(checkpoint_file)
     config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
     return resume_loaded_run(checkpoint_file, saved, case, config, directory,
-        checkpoint_interval_s=checkpoint_interval_s, gui_provenance=record.get('gui_provenance'),
+        checkpoint_interval_s=record['checkpoint_interval_s'] if checkpoint_interval_s is None else checkpoint_interval_s,
+        gui_provenance=record.get('gui_provenance'), resumed_from=resumed_from, context=context,
         control=control, progress_cb=progress_cb, pause_check=pause_check, evaluate=evaluate)
 
 
 def resume_loaded_run(checkpoint_file, saved, case, config, directory, *, checkpoint_interval_s,
-                      gui_provenance, control, progress_cb, pause_check, evaluate=None):
+                      gui_provenance, control, progress_cb, pause_check, evaluate=None,
+                      resumed_from=None, context=None):
     """Use the checkpoint and configuration already read from the selected run."""
     control.check_cancelled()
     return _execute(config, directory, checkpoint_interval_s=checkpoint_interval_s,
         case_id=case.case_id, control=control, progress_cb=progress_cb,
         pause_check=pause_check, gui_provenance=gui_provenance,
         saved_case=case, saved_state=saved.native_state,
-        resumed_from=str(Path(checkpoint_file).resolve()), evaluate=evaluate)
+        resumed_from=str(Path(resumed_from or checkpoint_file).resolve()), evaluate=evaluate, context=context)
 
 
 def _execute(config, directory, *, checkpoint_interval_s, case_id, control, progress_cb,
-             pause_check, gui_provenance, saved_case=None, saved_state=None, resumed_from=None, evaluate=None):
+             pause_check, gui_provenance, saved_case=None, saved_state=None, resumed_from=None, evaluate=None, context=None):
     if (isinstance(checkpoint_interval_s, bool) or not math.isfinite(checkpoint_interval_s)
             or checkpoint_interval_s <= 0.):
         raise ValueError('checkpoint interval must be finite and positive')
@@ -100,7 +104,25 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
     library = library.resolve(strict=True)
     config.validate()
     directory = Path(directory).resolve()
-    directory.mkdir(parents=True)
+    _make_output(directory, new=True)
+    with ExitStack() as direct:
+        if context is None:
+            direct.enter_context(hold_output_dir(directory, new=True))
+        else:
+            context.lock_output(directory, new=True)
+        return _execute_locked(config, directory, checkpoint_interval_s, case_id, control, progress_cb,
+                               pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library)
+
+
+def _make_output(directory, *, new):
+    try:
+        directory.mkdir(parents=True, exist_ok=not new)
+    except FileExistsError as error:
+        raise OutputDirectoryBusy(f'output directory is in use: {directory}') from error
+
+
+def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, progress_cb,
+                    pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library):
     checkpoint_file = directory / 'checkpoint.h5'
     record = dict(format='native_run_v1', run_id=str(uuid4()), case_id=case_id,
         created_utc=datetime.now(timezone.utc).isoformat(), state='running',
@@ -202,3 +224,112 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
         except Exception as save_error:
             error.add_note(f'Could not record run status: {save_error}')
         raise
+
+
+RUN_FILES = {'case_manifest': 'case.yaml', 'case': 'case.h5', 'result': 'results.h5', 'metrics': 'metrics.json',
+             'run': 'run.json', 'checkpoint': 'checkpoint.h5', 'failed_result': 'failed-result.h5'}
+CORE_METRICS = ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
+
+
+def _run_outputs(context, roles):
+    directory = context.output_directory
+    if directory is None:
+        return {}
+    return {role: str(directory / RUN_FILES[role]) for role in roles if (directory / RUN_FILES[role]).is_file()}
+
+
+def full(args, context):
+    return _run_route(args, context, resume=False)
+
+
+def resume(args, context):
+    return _run_route(args, context, resume=True)
+
+
+def _run_route(args, context, *, resume):
+    directory = Path(args['output_dir']).resolve()
+    emit = context.emit
+    progress = (lambda percent: emit('progress', dict(percent=percent))) if emit else None
+    options = dict(control=context.control, progress_cb=progress, pause_check=context.pause_check,
+                   checkpoint_interval_s=args.get('checkpoint_interval_s'), context=context)
+    try:
+        context.control.check_cancelled()
+        if resume:
+            _, result, performance = resume_run(Path(args['checkpoint_file']), directory,
+                                               resumed_from=args.get('resumed_from'), **options)
+        else:
+            try:
+                config = ComputeConfig.from_dict(args['config'])
+            except ValueError as error:
+                if not hasattr(error, 'diagnostic'):
+                    error.diagnostic = diagnostic_record('input.invalid', str(error), {})
+                raise
+            case_id = args.get('case_id')
+            if options['checkpoint_interval_s'] is not None:
+                _, result, performance = compute_run(config, directory, case_id=case_id,
+                    gui_provenance=args.get('gui_provenance'), **options)
+            else:
+                from tm1.compute import compute as plain_compute
+                _make_output(directory, new=not context.cli)
+                context.lock_output(directory, new=not context.cli)
+                case, result, performance = plain_compute(config, case_id=case_id, control=context.control,
+                                                         progress_cb=progress)
+                names = ('case.h5', 'case.yaml', 'results.h5', 'metrics.json')
+                with staged_files([directory / name for name in names]) as stage:
+                    save_case(case, stage / 'case.yaml')
+                    save_result(result, stage / 'results.h5')
+                    save_metrics(performance, stage / 'metrics.json')
+        context.control.check_cancelled()
+        summary = dict(converged=bool(result.run_status['converged']),
+                       missing_metrics=[name for name in CORE_METRICS if performance.metrics[name].status != 'available'],
+                       design=performance.qualification.get('design', {}).get('status', 'unverified'))
+        if emit:
+            for message in result.metadata['diagnostics']['warnings_list']:
+                emit('warning', dict(code=None, message=message, details={}))
+        return dict(state='completed', outputs=_run_outputs(context, RUN_FILES), summary=summary, error=None)
+    except (PausedRun, CancelledError) as error:
+        context.cause = error
+        return dict(state='paused' if isinstance(error, PausedRun) else 'cancelled',
+                    outputs=_run_outputs(context, RUN_FILES), summary={}, error=None)
+    except Exception as error:
+        context.cause = error
+        if isinstance(error, (OutputDirectoryBusy, SavedRunDirectory)):
+            diagnostic = dict(code='job.output_exists', message=str(error), details={})
+        elif hasattr(error, 'diagnostic'):
+            diagnostic = error.diagnostic
+        else:
+            diagnostic = dict(code='internal.error', message=str(error),
+                              details=dict(type=type(error).__name__, notes=getattr(error, '__notes__', [])))
+        return dict(state='failed', outputs=_run_outputs(context, ('run', 'failed_result')), summary={}, error=diagnostic)
+
+
+def read_run_record(path):
+    """Read the owner files. Take checkpoint identity and phase from its saved bytes."""
+    from tm1.file_io.case_io import load_case
+    from tm1.file_io.text_file import read_json
+    path = Path(path)
+    if path.name == 'checkpoint.h5':
+        saved, case, record = read_run_checkpoint(path)
+        changing = dict(status='not_recorded', reason='changes after each save; not in the checkpoint')
+        fields = {key: changing for key in ('checkpoint_count', 'checkpoint_seconds', 'state', 'result_id', 'converged')}
+        refs = [dict(name=ref.name, version=ref.version, applicability=ref.applicability,
+                     parameters=mutable_data(ref.parameters)) for ref in saved.model_refs]
+        fields.update(checkpoint_build=saved.native_state['build'], checkpoint_phase=int(saved.native_state['state.phase'][0]),
+                      state_format=saved.state_format, model_refs=refs)
+    else:
+        record = read_json(path)
+        if path.name != 'run.json' or record.get('format') != 'native_run_v1':
+            raise ValueError('unsupported saved run format')
+        manifest = path.parent / 'case.yaml'
+        case = load_case(manifest) if manifest.is_file() else None
+        if case is not None and record['case_id'] != case.case_id:
+            raise ValueError('saved run and prepared-case identity differ')
+        fields = {key: record[key] for key in ('checkpoint_count', 'checkpoint_seconds', 'checkpoint_build',
+                  'checkpoint_phase', 'state', 'result_id', 'converged') if key in record}
+    for key in ('format', 'run_id', 'created_utc', 'checkpoint_interval_s', 'resumed_from', 'native_source',
+                'native_file', 'gui_provenance', 'requested_cpu_threads', 'case_id'):
+        if key in record:
+            fields[key] = record[key]
+    if case is not None:
+        fields.update(dimension=case.grid['dimension'], config_snapshot=mutable_data(case.config_snapshot))
+    return record, fields

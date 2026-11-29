@@ -37,8 +37,7 @@ The handshake gives the selected protocol, the package version, the public opera
 with handlers, and four entries in `native_libraries`. Each entry contains the library name,
 its ABI version and `source_commit` from the matching library publication record. A null
 `source_commit` means that the selected library has no matching publication record. The
-handshake contains no library or store path. The worker has seven public operations and an empty
-route list in this version.
+handshake contains no library or store path. The worker advertises twelve operations and the two run routes.
 
 ## Operations
 
@@ -87,11 +86,91 @@ Existing exception text can contain host paths.
 
 The private request `sys.shutdown` takes an empty object and returns an empty object. The GUI
 sends it after active tasks stop. If the process is still running after 10 seconds, the GUI
-kills it. A lost connection fails pending queries. A later query can start a replacement worker
-in the same store after the previous process exits.
+kills it. A lost connection fails pending queries. If the GUI tracks a job, it starts a replacement worker
+in the same store when the ready worker exits. If a worker exits before the handshake completes,
+the GUI reports `worker.disconnected` for the watched jobs. With no jobs, a later query starts the worker.
 
-The public `job.event` and the private child notification schemas reserve the message formats
-for jobs. A lifecycle event uses `seq`. A sample uses `after_seq`. Each private direction
-accepts only its own notifications. An invalid private notification closes that channel.
-The current worker starts no job children. The design for step 7.4 specifies Python
-`Popen` with `CREATE_NEW_PROCESS_GROUP` for each Windows job child.
+## Jobs
+
+The worker handles job controls in its main loop. A native query can occupy the query thread while the
+main loop processes a cancel request. Each job uses a new child process and a new output directory.
+The CLI calls the same run handlers in its own process.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| `job.submit` | Route, idempotency key, CPU limit and either `args` or `args_file` | Current job snapshot |
+| `job.status` | Job ID | Current job snapshot |
+| `job.events` | Job ID, exclusive `after_seq`, inclusive `until_seq` and a limit of 1 to 1000 | Ordered events and `has_more` |
+| `job.pause`, `job.cancel` | Job ID | Snapshot with the recorded request |
+
+The GUI makes one UUID key for each submit. Above 8 MiB it writes the arguments to
+`inputs/<key>.json` in the store and sends this relative path. The worker validates the arguments against
+the route schema. It writes them once to `<job_id>/job.json` in format `tm1_job_v1`. This file records
+the protocol, ID, key, route, arguments, CPU limit and creation time. The child reads the arguments from that file.
+A repeated key with the same route, arguments and CPU limit returns the original job. A difference gives
+`job.idempotency_conflict`. The GUI repeats an unconfirmed submit after reconnection.
+
+The snapshot records the state, creation time, start time, end time, child PID and exit code.
+It includes supported actions, control requests, the last sequence number, outputs, summary, error, reclaim result and latest samples.
+Outputs map roles to file paths. The worker appends each `state`, `control`, `stage` and `warning` event to
+`events.jsonl` before delivery. A restart drops an incomplete last line. Progress and iteration samples
+are held in memory. Each sample records the preceding lifecycle sequence number in `after_seq`.
+Lifecycle events use consecutive sequence numbers starting at 1. The submit reply includes all events up
+to its `last_seq`. Later events arrive as `job.event` notifications. After reconnecting, the GUI reads
+status, pages the lifecycle log up to that fixed sequence number, then applies buffered events in order.
+
+The worker starts `main.py worker --job-child JOB_DIR` with private pipes. The child holds
+`child.lock`, starts its control reader and sends `child.ready`. The worker records the running state
+before sending `child.start`. That message contains the requested stop flags, the resolved native library
+and the resolved table folder. A null table folder preserves the native driver's default. The child reads
+the CPU limit from `job.json`. A null limit selects the automatic budget. On Windows the child uses
+`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. On POSIX it uses a new session. After the child
+exits, its original worker terminates any remaining group members. A worker crash leaves the child free
+to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
+500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
+
+The child publishes `terminal.json` after its route commits the outputs. The original worker waits for
+the child process. A replacement worker first records the lost state and waits until it can hold the
+child lock. Both use the same terminal record and verify that the listed outputs exist. A missing record
+after the route starts gives `worker.child_crashed`. An end before the start gives
+`worker.child_not_started`. A missing output gives `worker.output_missing`. A child that fails to
+become ready in 30 seconds gets one failed state with `worker.child_start_timeout`. The original worker
+records `start_revoked` before this state, ignores a late ready signal and stops its own child. After its
+wait returns it publishes `reclaim.json` with `confirmed` and the exit code. A replacement worker with a
+revoked start and no reclaim file publishes `not_confirmed` with the recorded PID and reason. It writes
+a diagnostic for manual handling. A null `reclaim` means that the file holds no conclusion yet.
+A replacement worker never signals a stored PID.
+
+### Routes and stop requests
+
+| Route | Cancel | Pause | Stop if the parent exits | Resume |
+| --- | --- | --- | --- | --- |
+| `run.full` with a checkpoint interval | Yes | Yes | Pause | New `run.resume` job |
+| `run.full` without an interval | Yes | No | Cancel | None |
+| `run.resume` | Yes | Yes | Pause | New `run.resume` job |
+| Planned `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
+| Planned `optimization.study`, `optimization.resume`, `optimization.repeat` | Yes | Yes | Pause | New `optimization.resume` job |
+| Planned `optimization.export_ntop` | No | No | Finish | None |
+
+Only advertised routes accept submits. For a submitted or running job the worker records a supported
+request once. The child checks it at a cooperative boundary. Cancel takes priority over pause. For a lost
+or terminal job a supported cancel returns its current snapshot. A pause gives `job.state_conflict`.
+An unsupported action gives `job.action_unsupported` in any state. Client EOF closes each child
+control pipe. The worker waits for the parent-loss stops before it exits.
+
+`run.full` accepts `config`, `output_dir` and optional `case_id`, `checkpoint_interval_s` and
+`gui_provenance`. `run.resume` accepts `checkpoint_file`, `output_dir` and optional
+`checkpoint_interval_s` and `resumed_from`. It uses the saved interval by default. New worker run
+directories and new CLI checkpoint directories can contain only `.tm1-writer.lock` when the writer
+acquires the lock. Readers ignore this file. All writers hold the same exclusive lock through publication. The plain CLI can reuse an idle output
+directory. The CLI checks for saved run markers again under the lock. A conflicting job receives
+`job.output_exists`. A completed solve publishes the case, field result and metrics. The summary gives
+convergence, missing core metrics and the design verdict. Nonconvergence or a missing core metric gives
+CLI exit 2. A complete result with available core metrics gives exit 0. Pause gives exit 3 and cancel
+gives exit 130. Other computation failures retain their original exceptions in the CLI.
+
+The GUI copies `checkpoint.h5`, `run.json` and `case.h5`, in that order, to a new
+`resume-inputs/<UUID>/` folder. The confirmation uses the build and phase in the copied HDF5 state.
+The checkpoint count and other values that can change after a save have status `not_recorded`.
+The child resumes the same copy. Run provenance records the selected original path. The GUI loads the
+completed field header and metrics from the published output paths and reads fields on demand.

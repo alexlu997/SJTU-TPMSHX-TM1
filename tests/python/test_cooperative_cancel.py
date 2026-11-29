@@ -2,7 +2,9 @@
 
 import pytest
 
-from tm1.applications.gui.controllers.compute_orchestrator import CancelToken
+from contextlib import ExitStack
+from threading import Event
+from tm1.applications.worker.job_child import RouteContext
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl
 from tm1.data_types.compute_config import (
@@ -28,30 +30,31 @@ def _cfg(nz=1, enthalpy=False):
 @pytest.mark.parametrize('error_type', [CancelledError, InterruptedError, ValueError])
 @pytest.mark.parametrize('requested', [False, True])
 def test_ui_adapter_only_classifies_explicit_cancellation(tmp_path, monkeypatch, error_type, requested):
-    from tm1.applications.gui.ui.single_run import _run_compute
-    token = CancelToken()
+    from tm1.applications.execution.recovery import full
+    token = Event()
     failure = error_type('solver stopped')
 
     def run(config, directory, **kwargs):
         if requested:
-            token.cancel()
+            token.set()
         raise failure
 
     monkeypatch.setattr('tm1.applications.execution.recovery.compute_run', run)
-    with pytest.raises(error_type) as caught:
-        _run_compute(_cfg(3), token, lambda *a: None, control=RunControl(), ui_hooks={},
-                     run_directory=tmp_path, checkpoint_interval_s=60.)
-    assert caught.value is failure
+    with ExitStack() as locks:
+        context = RouteContext(RunControl(cancel_check=token.is_set), None, None, locks)
+        outcome = full(dict(config=_cfg(3).to_dict(), output_dir=str(tmp_path), checkpoint_interval_s=60.), context)
+        assert context.cause is failure
+    assert outcome['state'] == ('cancelled' if error_type is CancelledError else 'failed')
 
 
 def test_cancel_during_finalize_does_not_return_result(monkeypatch):
     from tm1.data_types.compute_result import ComputeResult
-    token = CancelToken()
+    token = Event()
     progress = []
     from tm1.compute import compute
 
     def finalize(*args):
-        token.cancel()
+        token.set()
         return ComputeResult(Q_W=1.0)
 
     with pytest.raises(CancelledError):

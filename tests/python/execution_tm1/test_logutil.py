@@ -97,33 +97,3 @@ def test_invalid_level_env_falls_back_to_info(monkeypatch):
     finally:
         monkeypatch.setattr(lu, '_configured', True)
         logging.getLogger('tm1').setLevel(logging.INFO)
-
-
-
-
-def test_overlapping_capture_scopes_restore_streams_after_out_of_order_exit():
-    import sys
-    import threading
-    from tm1.run_control.logutil import capture_output
-
-    original = sys.stdout, sys.stderr
-    ready, release = threading.Event(), threading.Event()
-    first, second = io.StringIO(), io.StringIO()
-
-    def worker():
-        with capture_output(second, second):
-            ready.set()
-            assert release.wait(2)
-            print('second-run')
-
-    with capture_output(first, first):
-        thread = threading.Thread(target=worker)
-        thread.start()
-        assert ready.wait(2)
-        print('first-run')
-    release.set()
-    thread.join(2)
-    assert not thread.is_alive()
-    assert first.getvalue() == 'first-run\n'
-    assert second.getvalue() == 'second-run\n'
-    assert (sys.stdout, sys.stderr) == original

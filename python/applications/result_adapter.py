@@ -27,12 +27,10 @@ def compute_result(config: ComputeConfig, *, control: RunControl = RunControl(),
     return display
 
 
-def _assemble_compute_result(record, performance, fields):
-    """Build one ComputeResult from a validated FieldResult or ResultHeader and performance record."""
+def validate_result_metrics(record, performance):
+    """Check the saved source identity, heat unit and metric definition versions."""
     if performance.source_result_id != record.result_id:
         raise ValueError('performance belongs to another result')
-    if record.run_status.get('execution') != 'completed':
-        raise ValueError('application display requires a completed result')
     dimension = record.grid['dimension']
     unit = 'W/m' if dimension == 2 else 'W'
     consumed = _SUMMARY_METRICS + tuple(name for name in _RESIDUAL_METRICS
@@ -43,6 +41,15 @@ def _assemble_compute_result(record, performance, fields):
             raise ValueError(f'{name} heat-duty unit disagrees with the result dimension')
         if spec.definition_version != full_metric_version(name):
             raise ValueError(f're-evaluate native results before displaying the current {name} definition')
+    return unit
+
+
+def _assemble_compute_result(record, performance, fields):
+    """Build one ComputeResult from the field and performance records."""
+    if record.run_status.get('execution') != 'completed' and performance.source_result_id == record.result_id:
+        raise ValueError('application display requires a completed result')
+    unit = validate_result_metrics(record, performance)
+    dimension = record.grid['dimension']
     parameters = record.metadata['parameters']
     diagnostics = mutable_data(record.metadata['diagnostics'])
     application = mutable_data(record.metadata['application'])

@@ -36,7 +36,7 @@ LAYERS = {
     "df_surrogate": 2, "design": 2, "io": 2,
     "pipelines": 3, "optimization": 3, "workflows": 3, "compute": 3,
     "protocol": 0, "worker": 4, "controllers": 4,
-    "result_adapter": 4,
+    "result_adapter": 4, "records": 4,
     "ui": 5, "main": 5, "cli": 5,
 }
 FREE = {"validation", "runs", "tests", "poc"}       # may import anything
@@ -58,7 +58,7 @@ OWNERS = {
     "cpp_interface": "native_values",
     **{f"applications.gui.{name}": name for name in ("main", "ui", "controllers")},
     **{f"applications.{name}": name for name in (
-        "design", "optimization", "cli", "result_adapter", "protocol", "worker")},
+        "design", "optimization", "cli", "result_adapter", "records", "protocol", "worker")},
     "applications.execution": "workflows",
     **{f"development.{name}": name for name in ("tests", "validation", "runs")},
 }

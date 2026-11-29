@@ -31,7 +31,7 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 回复带有相同的 ID，以及 `result` 或 `error`。握手返回协议、软件包版本、已注册处理函数的
 公开操作和路由，以及 `native_libraries` 的四条记录。每条记录给出库名、ABI 版本和匹配发布记录的
 `source_commit`。值为 null 表示所选库缺少匹配的发布记录。握手字段不含库路径或存储路径。
-本版提供七个公开操作，路由列表为空。
+本版提供十二个公开操作和两条计算路由。
 
 ## 操作
 
@@ -75,8 +75,40 @@ GUI 待发送的请求超过 16 MiB 时，GUI 在发送前报告 `protocol.inval
 `InvalidGeometryError` 映射为同一代码。未分类的原生异常归为内部错误。既有异常文本可能包含主机路径。
 
 活动任务结束后，GUI 发送私有请求 `sys.shutdown`，参数和结果均为空对象。10 秒后进程仍在运行，
-GUI 将终止它。连接丢失时，尚未完成的查询返回错误。原进程退出后，后续查询可在同一存储目录启动替代进程。
+GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 GUI 仍在跟踪作业，已就绪的工作进程退出后，GUI 会在同一存储目录启动替代进程。工作进程在握手完成前退出时，GUI 会为正在跟踪的作业报告 `worker.disconnected`。没有作业时，后续查询启动工作进程。
 
-公开的 `job.event` 和私有子进程通知模式为作业预留消息格式。生命周期事件使用 `seq`，
-采样事件使用 `after_seq`。各私有通道仅接收相应方向的通知，通知无效时关闭该通道。本版尚无作业子进程。
-步骤 7.4 的设计规定，Windows 上每个作业子进程由 Python `Popen` 使用 `CREATE_NEW_PROCESS_GROUP` 创建。
+## 作业
+
+工作进程在主循环处理作业控制。查询线程执行原生计算时，主循环仍可处理取消请求。每个作业使用新的子进程和输出目录。CLI 在自己的进程内调用同一组计算处理函数。
+
+| 操作 | 输入 | 返回 |
+| --- | --- | --- |
+| `job.submit` | 路由、幂等键、CPU 上限，以及 `args` 或 `args_file` 中的一项 | 当前作业快照 |
+| `job.status` | 作业 ID | 当前作业快照 |
+| `job.events` | 作业 ID、起点 `after_seq`（不含）、终点 `until_seq`（含）及每页上限 1 至 1000 | 按序事件和 `has_more` |
+| `job.pause`、`job.cancel` | 作业 ID | 已记录请求的快照 |
+
+GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先写入存储目录的 `inputs/<键>.json`，请求中发送该相对路径。工作进程按路由模式验证参数，然后一次性写入 `<作业 ID>/job.json`。格式为 `tm1_job_v1`，包含协议、ID、键、路由、参数、CPU 上限和创建时间。子进程从该文件读取参数。相同键、路由、参数和 CPU 上限会返回原作业，存在差异时返回 `job.idempotency_conflict`。重连后 GUI 重新提交未获确认的请求。
+
+快照包含状态、创建及起止时间、子进程 PID、退出码、支持的控制动作、已发请求、最近序号、输出、摘要、错误、回收结论和最近采样。输出按角色列出文件路径。工作进程先向 `events.jsonl` 追加状态（`state`）、控制（`control`）、阶段（`stage`）和警告（`warning`）事件，再发送这些事件。重启时会截去末尾的不完整行。进度和迭代采样仅保存在内存，`after_seq` 指向此前最近的生命周期事件。生命周期序号从 1 连续递增。提交快照反映截至 `last_seq` 的全部事件，之后通过 `job.event` 推送。重连后 GUI 读取状态，以当时的序号为固定上界分页补读，并按序处理缓冲事件。
+
+工作进程通过专用管道启动 `main.py worker --job-child JOB_DIR`。子进程持有 `child.lock`，启动控制读取线程，再发送 `child.ready`。工作进程先记录运行状态，再发送 `child.start`，其中包含控制标志、解析后的原生库与物性表目录。表目录为 null 时沿用原生驱动的默认设置。子进程从 `job.json` 取得 CPU 上限，null 表示自动分配。Windows 使用 `CREATE_NEW_PROCESS_GROUP` 和未命名的 Job Object，POSIX 使用新会话。子进程退出后，原工作进程终止组内剩余进程。工作进程异常退出时，子进程可以在下一处安全边界保存。每个子进程写入自己的 `child.log`；GUI 最多读取最后 500,000 字节，跳过开头不完整的 UTF-8 延续字节，以替换字符显示无效文本。
+
+子进程提交输出后发布 `terminal.json`。原工作进程等待子进程退出，替代工作进程先记录失联状态，再等待可取得子进程锁。两者读取同一终态记录，并检查所列输出是否存在。已启动计算却缺少该记录时返回 `worker.child_crashed`，未启动时返回 `worker.child_not_started`，输出缺失时返回 `worker.output_missing`。30 秒内未就绪的子进程产生一次 `worker.child_start_timeout` 失败终态。原工作进程先记录 `start_revoked`，忽略迟到的就绪通知，再停止自己创建的子进程。确认进程退出后，它原子发布 `reclaim.json`，记录 `confirmed` 和退出码。替代工作进程发现已撤销启动且尚无回收文件时，发布 `not_confirmed`、原 PID 和原因，并写日志供手工处理。`reclaim` 为 null 表示尚无回收结论。替代工作进程不会向历史 PID 发送信号。
+
+### 路由与停止请求
+
+| 路由 | 取消 | 暂停 | 父进程退出时 | 继续 |
+| --- | --- | --- | --- | --- |
+| 设置检查点间隔的 `run.full` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
+| 无检查点间隔的 `run.full` | 支持 | 不支持 | 取消 | 无 |
+| `run.resume` | 支持 | 支持 | 暂停 | 新建 `run.resume` |
+| 后续 `quick_design.search` | 支持 | 不支持 | 取消并保留已完成的行 | 无 |
+| 后续 `optimization.study`、`optimization.resume`、`optimization.repeat` | 支持 | 支持 | 暂停 | 新建 `optimization.resume` |
+| 后续 `optimization.export_ntop` | 不支持 | 不支持 | 执行完毕 | 无 |
+
+仅可提交握手列出的路由。已提交或运行中的作业对支持的请求记录一次，子进程在安全边界处理，取消优先于暂停。已失联或终止的作业收到支持的取消请求时返回当前快照，收到暂停请求时返回 `job.state_conflict`。不支持的动作在任何状态都返回 `job.action_unsupported`。GUI 管道结束时工作进程关闭各子进程的控制管道，并等待它们完成父进程失联后的停止操作。
+
+`run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁时只能包含 `.tm1-writer.lock`。读取方忽略此文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
+
+GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 `resume-inputs/<UUID>/`。确认框使用 HDF5 副本内的构建标识和阶段。保存次数等可能在下一次保存时变化的字段标为 `not_recorded`。子进程从同一份副本继续计算，运行出处记录用户选择的原始路径。GUI 从发布的路径读取场头和指标，并按需加载场数据。

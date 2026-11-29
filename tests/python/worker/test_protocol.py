@@ -72,9 +72,11 @@ def test_schema_files_and_config_mapping():
     assert names == sorted([*catalog.operations, 'job.event'])
     assert set(catalog.operations) == {'protocol.hello', 'model.tpms_geometry', 'model.suggest_grid',
                                        'model.tpms_point', 'case.resolve_inlet_flow', 'case.preflight',
-                                       'design.sensitivity_sweep'}
+                                       'design.sensitivity_sweep', 'job.submit', 'job.status', 'job.events',
+                                       'job.pause', 'job.cancel'}
     assert {p.stem for p in (schema_dir / 'private').glob('*.json')} == {'sys.shutdown', *TO_CHILD, *FROM_CHILD}
-    for method in catalog.operations:
+    assert catalog.routes == ['run.full', 'run.resume']
+    for method in [*catalog.operations, *catalog.routes]:
         assert callable(catalog.handler(method))
     def check_units(node):
         if isinstance(node, list):
@@ -93,6 +95,20 @@ def test_schema_files_and_config_mapping():
             assert set(schema['$defs'][cls.__name__]['properties']) == {field.name for field in dataclasses.fields(cls)}
     config = configs.ComputeConfig().to_dict()
     catalog.validate('case.preflight', 'params', {'config': config})
+    for route, args in (('run.full', dict(config=config, output_dir='output')),
+                        ('run.resume', dict(checkpoint_file='checkpoint.h5', output_dir='next'))):
+        for part, example in [('args', args), ('outputs', {'result': 'results.h5'})]:
+            catalog.validate(route, part, example)
+            with pytest.raises(ProtocolError):
+                catalog.validate(route, part, dict(example, unexpected=True))
+    job = {'job_id': 'one'}
+    for method, params in (
+            ('job.submit', dict(route='run.full', idempotency_key='key', args={}, cpu_limit=None)),
+            ('job.events', dict(job, after_seq=0, until_seq=2, limit=100)),
+            ('job.status', job), ('job.pause', job), ('job.cancel', job)):
+        catalog.validate(method, 'params', params)
+        with pytest.raises(ProtocolError):
+            catalog.validate(method, 'params', dict(params, unexpected=True))
     config['solver']['outer_tol_K'] = True
     with pytest.raises(ProtocolError):
         catalog.validate('case.preflight', 'params', {'config': config})

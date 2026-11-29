@@ -414,7 +414,8 @@ def test_quick_design_keeps_its_page_and_valid_result_route(win):
 
     win.btn_quick_design.click()
     assert not win.btn_tab_result.isEnabled()
-    assert win.results.present(_result('2d'), mode='2d', provenance=None, elapsed=1)
+    assert win.results.present(_result('2d'), mode='2d', provenance=None, elapsed=1,
+                               result_file='results.h5', source_result_id='test-result', available_fields=())
     assert win.page_stack.currentWidget() is win.quick_design
     assert win.btn_tab_result.isEnabled()
 

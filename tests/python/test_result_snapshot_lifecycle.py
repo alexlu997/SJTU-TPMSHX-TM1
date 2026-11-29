@@ -2,14 +2,13 @@
 from copy import deepcopy
 import csv
 import json
-import threading
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from tests.python.gui_workbench_support import _result
-from tests.python.gui_worker_support import _stub_compute_result
+from tests.python.gui_worker_support import controlled_job
 from tests.python.gui_worker_support import (
     _configure, _wait_for, win as win,
 )
@@ -43,8 +42,9 @@ def _publish(win, monkeypatch, mode, marker):
     result.T_out_A_K, result.T_out_B_K = 350. + marker, 300. + marker
     result.fields['Ta'] += marker
     result.metadata['snapshot_marker'] = marker
-    _stub_compute_result(monkeypatch, lambda config, **kwargs: result)
+    job = controlled_job(win, monkeypatch)
     win.single_run.submit()
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
     return result
 
@@ -90,27 +90,17 @@ def test_failed_attempt_retains_one_complete_accepted_snapshot(
     _assert_export(win, monkeypatch, tmp_path / 'accepted.csv', accepted)
 
     _configure(win, monkeypatch, attempt_mode)
-    entered, release = threading.Event(), threading.Event()
-
-    def unfinished(config, *, control, progress_cb):
-        entered.set()
-        assert release.wait(10)
-        if outcome == 'error':
-            raise RuntimeError('new attempt failed before publication')
-        control.check_cancelled()
-        raise AssertionError('the cancelled run must not publish')
-
-    _stub_compute_result(monkeypatch, unfinished)
+    job = controlled_job(win, monkeypatch)
     win.case_files.active_preset_name = 'failed-draft'
-    try:
-        win.single_run.submit()
-        _wait_for(entered.is_set)
-        assert win.results.summary() == summary
-        assert win.cache.has_results(accepted_mode)
-        if outcome == 'cancel':
-            win.single_run.cancel()
-    finally:
-        release.set()
+    win.single_run.submit()
+    assert win.results.summary() == summary
+    assert win.cache.has_results(accepted_mode)
+    if outcome == 'cancel':
+        win.single_run.cancel()
+        assert job.actions[-1] == (job.key, 'cancel')
+        job.terminal('cancelled')
+    else:
+        job.terminal('failed', message='new attempt failed before publication')
     _wait_for(win.single_run.is_idle)
 
     assert win.results.summary() == summary
@@ -167,28 +157,18 @@ def test_export_keeps_clicked_snapshot_while_dialog_delivers_new_result(
     win = snapshot_window
     accepted = _publish(win, monkeypatch, accepted_mode, 111)
     _configure(win, monkeypatch, new_mode)
-    entered, release = threading.Event(), threading.Event()
+    job = controlled_job(win, monkeypatch)
     newer = _result(new_mode)
     newer.Q_W = 222.
     newer.metadata['snapshot_marker'] = 222
-    def finish_later(config, *, control, progress_cb):
-        entered.set()
-        assert release.wait(10)
-        return newer
-    _stub_compute_result(monkeypatch, finish_later)
     win.single_run.submit()
-    _wait_for(entered.is_set)
     path = tmp_path / 'clicked.csv'
     def file_dialog(*args):
-        release.set()
+        job.complete(newer)
         _wait_for(win.single_run.is_idle)
         return str(path), 'CSV (*.csv)'
     monkeypatch.setattr(result_export.QFileDialog, 'getSaveFileName', file_dialog)
-    try:
-        win.result_export.export_results()
-    finally:
-        release.set()
-        _wait_for(win.single_run.is_idle)
+    win.result_export.export_results()
     with path.open(newline='', encoding='utf-8') as stream:
         rows = dict(csv.reader(stream))
     assert float(rows['Q [W]' if accepted_mode == '3d' else 'Q [W/m]']) == 111.
@@ -210,8 +190,9 @@ def test_named_preset_source_reaches_accepted_result_and_export(snapshot_window,
     win.history.load_user_preset(preset)
     result = _result('2d')
     result.metadata['snapshot_marker'] = 444
-    _stub_compute_result(monkeypatch, lambda config, **kwargs: result)
+    job = controlled_job(win, monkeypatch)
     win.single_run.submit()
+    job.complete(result)
     _wait_for(win.single_run.is_idle)
     assert result.metadata['run_provenance']['preset_source'] == 'custom user design'
     _assert_export(win, monkeypatch, tmp_path / 'custom.csv', result)
