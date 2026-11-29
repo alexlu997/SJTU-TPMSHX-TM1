@@ -13,6 +13,7 @@ from tm1.model_configs.model_parameters import MODEL_VERSIONS, fixed_geometry_er
 from tm1.physical_models import fluid_props as registry, tpms_geometry
 from tm1.physical_models.df_surrogate.backend import resolve_method
 from tm1.run_control.run_environment import _resolve_chi_s, capture_environment
+from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.run_warnings import range_context, record_range
 
 
@@ -41,12 +42,18 @@ def _fluid_name(fluid):
     return name if name in _FLUIDS else registry.get(fluid).name
 
 
-def _record_inlet(state, fluid, pressure, replay_events):
+def _record_inlet(state, side, fluid, pressure, replay_events):
     events, limited, outlet_squared = pressure
     replay_events(events)
     if fluid == 'air' and limited:
-        from tm1.physical_models.df_surrogate.predict import _record_pressure_limit
+        from tm1.physical_models.df_surrogate.predict import _record_pressure_limit, pressure_limit_message
         _record_pressure_limit(state.topo, state.l, state.t, outlet_squared, state.strict)
+        # Both sides share one displayed notice. The typed record keeps the observation of each side.
+        state.records.append(diagnostic_record('df.pressure_limit', pressure_limit_message(
+            outlet_squared, state.strict), dict(
+            severity='warning', route='quick_design', stage='quick_preparation', source=('df_choke',),
+            side=side, topology=state.topo, L_cell_mm=float(state.l), t_wall_mm=float(state.t),
+            strict=state.strict, P_out_squared_Pa2=float(outlet_squared))))
 
 
 def _observe(state, warn, ranges, events, pressures, collect, replay_events):
@@ -63,8 +70,8 @@ def _observe(state, warn, ranges, events, pressures, collect, replay_events):
             warn(message, UserWarning)
     replay = partial(replay_events, warn=warn)
     replay(events)
-    for fluid, pressure in zip(state.fluids, pressures):
-        _record_inlet(state, fluid, pressure, replay)
+    for side, fluid, pressure in zip('AB', state.fluids, pressures):
+        _record_inlet(state, side, fluid, pressure, replay)
 
 
 def _operation(state, warn):
@@ -101,7 +108,7 @@ def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivi
               case.mdot_h, case.mdot_c, case.T_in_h, case.T_in_c, case.P_in_h, case.P_in_c)
     return SimpleNamespace(case=case, topo=topo, l=l, t=t, s=s, length=length, height=height,
         arrangement=arrangement, prop_model=prop_model, init=init, fluids=fluids, values=values,
-        chi=_resolve_chi_s(), strict=strict, df_options=df_options, full=full)
+        chi=_resolve_chi_s(), strict=strict, df_options=df_options, full=full, records=[])
 
 
 def prepare_values(case, topo, l, t, s, Lx, arrangement='cross', *, init=None,
@@ -161,4 +168,5 @@ def prepare_quick_design(case, topo, l, t, s, Lx, arrangement='cross', *,
         metadata=dict(mode='quick_design', model='plug_ltne_analytic_dp_v1',
                       quantity_basis='total', geometry_resolution=_Parameters['geometry_resolution'],
                       thermal_kernel=('2d_delegation' if fields['eps'].shape[2] == 1 else '3d'),
+                      diagnostic_records=tuple(state.records),
                       applicability='Sizing approximation; prescribed velocity, analytical inlet-state dP; not full SIMPLE or experimental validation.'))
