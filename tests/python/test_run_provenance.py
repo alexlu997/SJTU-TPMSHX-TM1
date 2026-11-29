@@ -223,6 +223,9 @@ def test_legacy_history_keeps_unknown_state_without_rewriting_or_blocking_restor
 
 def test_running_edits_recent_restore_and_consecutive_dimensions(run_window, monkeypatch):
     win = run_window
+    # The synthetic five-cell z grid uses prescribed speeds.
+    win.combo_inlet_modeA.setCurrentIndex(0)
+    win.combo_inlet_modeB.setCurrentIndex(0)
     gui_thread = threading.get_ident()
     original_capture = win.case_files.capture_current_preset
     captures = []

@@ -135,13 +135,13 @@ def test_autofill_cache_and_draft_warnings_are_isolated_from_worker(win, monkeyp
 @pytest.mark.parametrize('dimensions', [(0,), (1, 0, 1)])
 def test_real_window_config_preserves_explicit_pipeline_mode(win, monkeypatch, dimensions):
     """A hidden Nz survives switching to 2D; it must not select a 3D solve."""
-    win.le_Nz.setText('5')
     win.le_uA.clear()
     win.le_uB.clear()
     revision = win._form_revision
     _fill_inlets(win)
     assert float(win.le_uA.text()) > 0 and float(win.le_uB.text()) > 0
     assert win._form_revision == revision
+    win.le_Nz.setText('5')
     assert isValid(win.combo_df_mode)
     assert win.isAncestorOf(win.combo_df_mode)
     calls = []
@@ -972,16 +972,26 @@ def test_preflight_and_grid_replies_share_a_pipe_read(win, monkeypatch, event):
              + encode(dict(jsonrpc='2.0', id='model.suggest_grid', result=dict(Nx=99, Ny=31, Nz=23))))
     monkeypatch.setattr(link.process, 'readAllStandardOutput', lambda: chunk)
     during_dialog = []
-    def confirm():
-        during_dialog.append(win.le_Nx.text())
-        QApplication.activeModalWidget().done(int(QMessageBox.StandardButton.Yes))
     if event == 'exit':
         def finish_worker(report):
             link._finished()
             return True
         monkeypatch.setattr(run, '_confirm_preflight', finish_worker)
     else:
-        QTimer.singleShot(100, win, confirm)
+        dialog_exec = QMessageBox.exec
+        def wait_for_grid(dialog):
+            def confirm(count):
+                during_dialog.append(count)
+                dialog.done(int(QMessageBox.StandardButton.Yes))
+            win.le_Nx.textChanged.connect(confirm)
+            timeout = QTimer(dialog, singleShot=True, interval=1000)
+            timeout.timeout.connect(dialog.reject)
+            timeout.start()
+            try:
+                return dialog_exec(dialog)
+            finally:
+                win.le_Nx.textChanged.disconnect(confirm)
+        monkeypatch.setattr(QMessageBox, 'exec', wait_for_grid)
     link._read()
     if event == 'grid':
         assert during_dialog == ['99']
