@@ -75,7 +75,7 @@ GUI 待发送的请求超过 16 MiB 时，GUI 在发送前报告 `protocol.inval
 `InvalidGeometryError` 映射为同一代码。未分类的原生异常归为内部错误。既有异常文本可能包含主机路径。
 
 活动任务结束后，GUI 发送私有请求 `sys.shutdown`，参数和结果均为空对象。10 秒后进程仍在运行，
-GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 GUI 仍在跟踪作业，原进程退出后就会在同一存储目录启动替代进程。没有作业时，后续查询启动工作进程。
+GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 GUI 仍在跟踪作业，已就绪的工作进程退出后，GUI 会在同一存储目录启动替代进程。工作进程在握手完成前退出时，GUI 会为正在跟踪的作业报告 `worker.disconnected`。没有作业时，后续查询启动工作进程。
 
 ## 作业
 
@@ -109,6 +109,6 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 
 仅可提交握手列出的路由。已提交或运行中的作业对支持的请求记录一次，子进程在安全边界处理，取消优先于暂停。已失联或终止的作业收到支持的取消请求时返回当前快照，收到暂停请求时返回 `job.state_conflict`。不支持的动作在任何状态都返回 `job.action_unsupported`。GUI 管道结束时工作进程关闭各子进程的控制管道，并等待它们完成父进程失联后的停止操作。
 
-`run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁后仅可包含写入锁文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
+`run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁时只能包含 `.tm1-writer.lock`。读取方忽略此文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
 
 GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 `resume-inputs/<UUID>/`。确认框使用 HDF5 副本内的构建标识和阶段。保存次数等可能在下一次保存时变化的字段标为 `not_recorded`。子进程从同一份副本继续计算，运行出处记录用户选择的原始路径。GUI 从发布的路径读取场头和指标，并按需加载场数据。

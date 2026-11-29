@@ -153,7 +153,6 @@ class WorkerLink(QObject):
 
     def _fail(self, message):
         self.last_error = message
-        self.ready = False
         self.process.kill()
 
     def _process_error(self, error):
@@ -165,6 +164,7 @@ class WorkerLink(QObject):
         self.kill_timer.stop()
         self.dispatch_timer.stop()
         self.inbox.clear()
+        was_ready = self.ready
         self.ready = False
         self.active = False
         try:
@@ -187,11 +187,11 @@ class WorkerLink(QObject):
         for callback in callbacks:
             callback(dict(code='worker.disconnected', message=message, details={}))
         if self.jobs:
-            if self.process.error() == QProcess.ProcessError.FailedToStart:
-                for key in list(self.jobs):
-                    self._job_failed(key, dict(code='worker.child_start_failed', message=message, details={}))
-            else:
+            if was_ready:
                 QTimer.singleShot(0, self, self.start)
+            else:
+                for key in list(self.jobs):
+                    self._job_failed(key, dict(code='worker.disconnected', message=message, details={}))
 
     def submit_job(self, key, route, args, cpu_limit):
         """Keep this submit until the worker confirms its durable job ID."""
@@ -212,11 +212,12 @@ class WorkerLink(QObject):
             self.start()
 
     def _job_call(self, key, method, params, receive):
-        self._send(method, params, receive, lambda error: self._job_failed(key, error))
+        def failed(error):
+            if error['code'] != 'worker.disconnected':
+                self._job_failed(key, error)
+        self._send(method, params, receive, failed)
 
     def _job_failed(self, key, error):
-        if error['code'] == 'worker.disconnected':
-            return
         job = self.jobs.pop(key, None)
         if job is not None:
             self.job_keys.pop(job.job_id, None)

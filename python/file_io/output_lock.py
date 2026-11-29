@@ -36,7 +36,12 @@ def hold_lock(path):
             if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                 raise
             raise LockBusy(str(path)) from error
-        yield
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                stream.seek(0)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def check_saved_run(directory):

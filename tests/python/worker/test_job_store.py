@@ -164,3 +164,49 @@ def test_gui_recovers_unacknowledged_submit_then_replays_pages_in_order(tmp_path
     assert [s['state'] for s in snapshots] == ['submitted', 'running']
     assert applied[-1]['data']['state'] == 'completed' and not link.jobs
     link.shutdown()
+
+
+def test_watched_job_fails_when_the_replacement_exits_before_hello(tmp_path, monkeypatch):
+    from PySide6.QtCore import QCoreApplication
+    from tm1.applications.gui.controllers.worker_link import WatchedJob, WorkerLink
+    from tm1.run_control.module_ports import RunControl
+
+    link = WorkerLink(tmp_path, RunControl())
+    starts, errors, stopped = [], [], []
+    monkeypatch.setattr(link, 'start', lambda: starts.append(True))
+    link.job_error.connect(lambda key, error: errors.append((key, error['code'])))
+    link.stopped.connect(lambda: stopped.append(True))
+    link.jobs['key'] = WatchedJob({}, job_id='running')
+    link.job_keys['running'] = 'key'
+    link.ready = True
+    link._finished()
+    QCoreApplication.processEvents()
+    assert starts == [True] and not errors
+    link._finished()
+    QCoreApplication.processEvents()
+    assert starts == [True] and errors == [('key', 'worker.disconnected')]
+    assert not link.jobs and not link.job_keys
+    link.shutdown()
+    assert stopped == [True]
+
+
+def test_long_child_warning_and_terminal_error_fit_the_event_schema(tmp_path):
+    from io import BytesIO
+    from tm1.applications.protocol.catalog import Catalog
+    from tm1.applications.protocol.envelope import FROM_CHILD, private_notifications
+    from tm1.applications.worker.job_child import ChildChannel
+
+    catalog = Catalog()
+    job, _ = JobStore(tmp_path).accept('long', 'run.full', {}, None)
+    text = '水' * 5000
+    finding = dict(code='input.invalid', message=text, details={'notes': [text]})
+    stream = BytesIO()
+    ChildChannel(stream).emit('warning', finding)
+    stream.seek(0)
+    (_, params), = private_notifications(stream, FROM_CHILD, catalog)
+    warning = job.event(params['type'], params['data'])
+    terminal = job.event('state', dict(state='failed', outputs={}, summary={}, error=finding))
+    for event in (warning, terminal):
+        catalog.validate('job.event', 'params', event)
+    assert warning['data'] == terminal['data']['error'] == job.snapshot()['error']
+    assert warning['data']['message'] == warning['data']['details']['notes'][0] == text[:4096]

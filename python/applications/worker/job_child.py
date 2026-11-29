@@ -13,7 +13,7 @@ from tm1.applications.protocol.framing import encode, ProtocolError
 from tm1.file_io.output_lock import hold_lock, hold_output_dir, LockBusy
 from tm1.file_io.text_file import read_json
 from tm1.run_control.module_ports import RunControl
-from .job_store import SAMPLES, failed, publish, supported_actions
+from .job_store import SAMPLES, bounded_event_data, failed, publish, supported_actions
 
 
 @dataclass
@@ -62,6 +62,7 @@ class ChildChannel:
                 self.last[kind] = monotonic()
 
     def emit(self, kind, data):
+        data = bounded_event_data(data)
         if kind not in SAMPLES:
             self.send('child.event', dict(type=kind, data=data))
             return

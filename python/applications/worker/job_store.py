@@ -16,6 +16,17 @@ TERMINAL = {'completed', 'failed', 'paused', 'cancelled', 'interrupted'}
 SAMPLES = {'progress', 'iteration', 'outer_iteration', 'update'}
 
 
+def bounded_event_data(value):
+    """Limit each text value to the event schema's 4096 characters."""
+    if isinstance(value, str):
+        return value[:4096]
+    if isinstance(value, dict):
+        return {key: bounded_event_data(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [bounded_event_data(item) for item in value]
+    return value
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -92,7 +103,7 @@ class Job:
     def event(self, kind, data):
         if self.state in TERMINAL:
             return None
-        event = dict(job_id=self.job_id, time_utc=utc_now(), type=kind, data=data)
+        event = dict(job_id=self.job_id, time_utc=utc_now(), type=kind, data=bounded_event_data(data))
         if kind in SAMPLES:
             event['after_seq'] = len(self.log)
             self.latest[kind] = event

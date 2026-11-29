@@ -87,7 +87,8 @@ Existing exception text can contain host paths.
 The private request `sys.shutdown` takes an empty object and returns an empty object. The GUI
 sends it after active tasks stop. If the process is still running after 10 seconds, the GUI
 kills it. A lost connection fails pending queries. If the GUI tracks a job, it starts a replacement worker
-in the same store when the old worker exits. With no jobs, a later query starts the worker.
+in the same store when the ready worker exits. If a worker exits before the handshake completes,
+the GUI reports `worker.disconnected` for the watched jobs. With no jobs, a later query starts the worker.
 
 ## Jobs
 
@@ -160,8 +161,8 @@ control pipe. The worker waits for the parent-loss stops before it exits.
 `run.full` accepts `config`, `output_dir` and optional `case_id`, `checkpoint_interval_s` and
 `gui_provenance`. `run.resume` accepts `checkpoint_file`, `output_dir` and optional
 `checkpoint_interval_s` and `resumed_from`. It uses the saved interval by default. New worker run
-directories and new CLI checkpoint directories must be empty except for the writer lock after creation.
-All writers hold the same exclusive lock through publication. The plain CLI can reuse an idle output
+directories and new CLI checkpoint directories can contain only `.tm1-writer.lock` when the writer
+acquires the lock. Readers ignore this file. All writers hold the same exclusive lock through publication. The plain CLI can reuse an idle output
 directory. The CLI checks for saved run markers again under the lock. A conflicting job receives
 `job.output_exists`. A completed solve publishes the case, field result and metrics. The summary gives
 convergence, missing core metrics and the design verdict. Nonconvergence or a missing core metric gives

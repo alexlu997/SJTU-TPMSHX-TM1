@@ -140,10 +140,11 @@ class WindowsJob:
             self.api.CloseHandle(self.handle)
             raise error
 
-    def terminate(self):
+    def terminate(self, job_id):
         import ctypes
         if not self.api.TerminateJobObject(self.handle, 1):
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.WinError(ctypes.get_last_error())
+            print(f'{job_id}: could not stop the Windows Job Object: {error}', file=sys.stderr, flush=True)
 
     def close(self):
         self.api.CloseHandle(self.handle)
@@ -268,7 +269,7 @@ class Service:
         child.close_input()
         if child.group:
             try:
-                child.group.terminate()
+                child.group.terminate(job_id)
             finally:
                 child.group.close()
         elif os.name != 'nt':
@@ -292,7 +293,7 @@ class Service:
             self.notify(job.settle())
             child.process.kill()
             if child.group:
-                child.group.terminate()
+                child.group.terminate(job_id)
             child.close_input()
         if self.store.recovering and now >= self.next_recovery:
             for event in self.store.recover():
