@@ -3,7 +3,7 @@ import pytest
 
 
 @pytest.fixture(scope="module")
-def win(tmp_path_factory):
+def win(tmp_path_factory, request):
     from PySide6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication(
         ['pytest', '-platform', 'offscreen'])
@@ -15,6 +15,7 @@ def win(tmp_path_factory):
     from _pytest.monkeypatch import MonkeyPatch
     import tm1.applications.gui.controllers.session_manager as sm_mod
     mp = MonkeyPatch()
+    request.addfinalizer(mp.undo)
     session_dir = tmp_path_factory.mktemp('session')
     orig_init = sm_mod.SessionManager.__init__
 
@@ -25,11 +26,11 @@ def win(tmp_path_factory):
     mp.setattr(sm_mod.SessionManager, '__init__', _init)
     import tm1.applications.gui.ui.main_window as main_window
     w = main_window.Main_Menu()
+    link = w.worker_link
     yield w
     w.close()
-    from tests.python.gui_worker_support import _wait_for
-    _wait_for(lambda: not w.worker_link.active)
     w.deleteLater()
     from PySide6.QtCore import QCoreApplication, QEvent
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    mp.undo()
+    from tests.python.gui_worker_support import _wait_for
+    _wait_for(lambda: not link.active)
