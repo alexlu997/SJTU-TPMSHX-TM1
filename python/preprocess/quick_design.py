@@ -48,6 +48,8 @@ def _record_inlet(state, side, fluid, pressure, replay_events):
     if fluid == 'air' and limited:
         from tm1.physical_models.df_surrogate.predict import _record_pressure_limit, pressure_limit_message
         _record_pressure_limit(state.topo, state.l, state.t, outlet_squared, state.strict)
+        if not state.full:                              # The pressure-only query keeps no typed records.
+            return
         # Both sides share one displayed notice. The typed record keeps the observation of each side.
         state.records.append(diagnostic_record('df.pressure_limit', pressure_limit_message(
             outlet_squared, state.strict), dict(

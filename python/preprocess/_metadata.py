@@ -35,7 +35,7 @@ def prepare_quick_with_metadata(prepare, *args, **kwargs) -> CaseData:
     ranges = range_diagnostics({key: value for key, value in records.items() if isinstance(value, RangeRecord)},
                                'quick_design')
     return replace(case, metadata={**case.metadata, 'diagnostic_records': (
-        *ranges, *case.metadata.get('diagnostic_records', ()))})
+        *ranges, *case.metadata['diagnostic_records'])})
 
 
 def prepare_fixed_flow_with_metadata(prepare, config, targets, *, case_id) -> CaseData:
