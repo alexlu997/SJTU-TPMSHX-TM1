@@ -49,8 +49,6 @@ _FINAL_REASONS = {
     'quick.pressure_final': 'dP>lim@final',
 }
 _FINAL_WARNINGS = ('热Re↓外推', '热Re↑外推', '冷Re↓外推', '冷Re↑外推', '热dP退化', '冷dP退化')
-# Scope keys of the text notices that the solver also gives as typed records.
-_SOLVER_NOTICES = {'design-sco2-representative-pr': 'nu.representative_pr', 'quick-design': 'quick.thermal_budget'}
 
 
 def t_target(case) -> float:
@@ -235,24 +233,24 @@ def _rejected(topo, l, t, arrangement, record):
                   code=record['code'], details=(record,))
 
 
-def _warning_records(records, solver_records):
-    """Return one typed record for each final warning, in the order of the warning scope."""
+def _warning_records(records, typed_records):
+    """Return one typed record for each final warning message, in the order of the warning list.
+
+    forward gives each preparation and solver message again under a 'quick-design' key.
+    typed_records are the preparation and solver records of that forward run.
+    """
     produced = {}
-    for record in solver_records:
-        produced.setdefault(record['code'], record)
-    rows = []
+    for record in typed_records:
+        produced.setdefault(record['message'], record)
+    rows = {}
     for key, value in records.items():
         if isinstance(value, RangeRecord):
-            rows.extend(row for row in range_diagnostics({key: value}, 'quick_design')
-                        if row['details']['severity'] == 'warning')
-        elif key[0] == 'df_choke':
-            topology, cell, wall, strict = key[1:]
-            rows.append(diagnostic_record('df.pressure_limit', value, dict(
-                severity='warning', route='quick_design', stage='quick_preparation', source=('df_choke',),
-                topology=topology, L_cell_mm=cell, t_wall_mm=wall, strict=strict)))
-        else:
-            rows.append(produced[_SOLVER_NOTICES[key[0]]])
-    return tuple(rows)
+            for row in range_diagnostics({key: value}, 'quick_design'):
+                if row['details']['severity'] == 'warning':
+                    rows.setdefault(row['message'], row)
+        elif value not in rows:
+            rows[value] = produced[value]
+    return tuple(rows.values())
 
 
 def _final_evidence(code, result, case, target, exceeded, nonfinite):

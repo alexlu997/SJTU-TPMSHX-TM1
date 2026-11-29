@@ -139,5 +139,8 @@ The records are plain dictionaries and tuples. They cross the loky process bound
 
 The result library query `tpmshx_result_final_condition_v2` gives the final rejection codes.
 It also identifies each side above its pressure limit and each nonfinite metric.
-The D-F notice for an approximation without a positive outlet pressure has the code `df.pressure_limit`.
+The prepared CaseData metadata `diagnostic_records` holds the typed preparation records in the order of the preparation warnings.
+It has the range records of the preparation and one `df.pressure_limit` notice for each D-F approximation without a positive outlet pressure.
+`ForwardResult.diagnostic_records` holds the preparation records, then the solver records.
+`warning_records` uses the record with the same text as each warning.
 The workbook adds the columns `失败代码` (code of the candidate) and `终验代码` (codes of each final condition).

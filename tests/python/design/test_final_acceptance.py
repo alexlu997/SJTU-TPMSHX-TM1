@@ -177,16 +177,20 @@ def _water_error(message='design-inlet-pass thermal return B: water index=(0, 0,
 
 
 def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch):
-    from tm1.run_control.run_warnings import record_warning
+    from tm1.run_control.run_warnings import RangeRecord, record_sample, warning_messages
     cases = [DesignCase(i, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01,
                         100., .05, .05) for i in (1, 2)]
+    # An earlier range observation in the final scope stays with the failed condition.
+    key = ('property', 'water_cp', (), ('B', 'design-inlet-pass', 'scalar'))
+    sample = RangeRecord('water_cp', 'T', 'K', (273.15, 363.15), (380., ()), (380., ()), 0, 1, 1, 0)
+    notice, = warning_messages({key: sample})
     good = ForwardResult(340., 330., 600., 600., .01, .01, 1000., 1000.,
                          run_status={'converged': True})
     calls = []
     def final(case, *args, **kwargs):
         calls.append(case.case)
         if case.case == 1:
-            record_warning(('df_choke', 'Diamond', 6., .4, False), 'water notice')
+            record_sample(key, sample)
             raise _water_error()
         return good
     monkeypatch.setattr(sizing, 'solve_Lx', lambda *a, **kw: (.1, good))
@@ -195,8 +199,8 @@ def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
     # The workbook summary reads the warnings before the details sheet reads them again.
-    assert summary_rows([design], {})[0]['警告'] == '[算例 1] water notice'
-    assert detail_rows([design])[0]['警告'] == 'water notice'
+    assert summary_rows([design], {})[0]['警告'] == f'[算例 1] {notice}'
+    assert detail_rows([design])[0]['警告'] == notice
     # A parallel search returns each design from a loky worker process.
     design = pickle.loads(pickle.dumps(design))
     assert not design.feasible and calls == [1, 2]
@@ -204,7 +208,7 @@ def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch
     failed, good_row = detail_rows([design])
     assert math.isnan(failed['热侧换热量_W'])
     assert failed['数值收敛'] is False
-    assert 'index=(0, 0, 0)' in failed['终验'] and failed['警告'] == 'water notice'
+    assert 'index=(0, 0, 0)' in failed['终验'] and failed['警告'] == notice
     assert good_row['热侧换热量_W'] == 600.
     assert math.isnan(design.dP_hot_max)
     assert not pareto_tags([design])
@@ -216,7 +220,7 @@ def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch
         'inlet', 'B', (0, 0, 0), 500., 2e5)
     assert facts['causes'][0]['code'] == 'quick.water_field' and facts['condition_id'] == 1
     assert [(r['code'], r['message']) for r in design.percase[0]['warning_records']] == [
-        ('df.pressure_limit', 'water notice')]
+        ('property.temperature_range', notice)]
     assert design.percase[1]['acceptance_records'] == design.percase[1]['warning_records'] == ()
 
 

@@ -577,7 +577,7 @@ def test_quick_sco2_diagnostics_follow_each_pass_and_native_budget_notice(native
     assert notice['message'] == 'Quick-design thermal solve did not converge.'
     assert (notice['details']['stop'], notice['details']['pass'], notice['details']['iterations']) == (1, 'mean', 7)
     assert notice['details']['stop'] == result.metadata['effective_settings']['execution']['stop']
-    assert result.metadata['diagnostics']['warnings_list'] == (notice['message'],)
+    assert result.metadata['diagnostics']['warnings_list'].count(notice['message']) == 1
     assert [item['converged'] for item in result.run_status['passes']] == [False, False]
 
 

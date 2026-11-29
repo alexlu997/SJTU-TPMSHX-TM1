@@ -161,7 +161,7 @@ def _controlled_forward(monkeypatch, mode):
                     for side, suffix in (('A', 'h'), ('B', 'c'))}
         return field_result(case, dict(zip(('Ta', 'Tb', 'Ts'), fields)),
                             props, props, 1., 1., [{'converged': True}],
-                            pressure=pressure, backend_id='cpp', result_id='sizing-test',
+                            pressure=pressure, backend_id='cpp', result_id='sizing-test', diagnostic_records=[],
                             field_metadata={key: dict(unit='K', axes=('x', 'y', 'z'), location='cell',
                                 state='last quick-design thermal pass') for key in ('Ta', 'Tb', 'Ts')})
 

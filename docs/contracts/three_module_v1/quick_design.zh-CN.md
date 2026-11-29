@@ -82,5 +82,8 @@ FieldResult 保留原网格、`K_ss` 和 `eps` 的 dtype、质量流量及入口
 | `Q<target@final` | `quick.duty_below_target` | `Q_W` 和 `Q_target_W` |
 
 结果库查询 `tpmshx_result_final_condition_v2` 给出最终拒绝代码，并标出超过压降限值的各侧和各个非有限指标。
-D-F 近似没有正出口压力解时，其提示代码为 `df.pressure_limit`。
+准备态 CaseData 元数据 `diagnostic_records` 按准备警告的顺序保存类型化准备记录。
+它包含准备阶段的范围记录；D-F 近似每次没有正出口压力解时，另有一条 `df.pressure_limit` 提示。
+`ForwardResult.diagnostic_records` 先列准备记录，再列求解器记录。
+`warning_records` 为每条警告使用文本相同的记录。
 工作簿增加 `失败代码`（候选的代码）和 `终验代码`（各最终工况的代码）两列。

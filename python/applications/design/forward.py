@@ -56,4 +56,5 @@ def forward(case, topo: str, l: float, t: float, s: float, Lx: float,
     return ForwardResult(*values, fields=tuple(result.fields[name] for name in ('Ta', 'Tb', 'Ts')),
                          run_status=mutable_data(result.run_status), warnings=messages,
                          energy_imbalance=performance.metrics.get('energy_imbalance_rel'),
-                         diagnostic_records=record_value(result.metadata['diagnostic_records']))
+                         diagnostic_records=record_value((*prepared.metadata['diagnostic_records'],
+                                                          *result.metadata['diagnostic_records'])))
