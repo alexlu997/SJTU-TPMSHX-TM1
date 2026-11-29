@@ -13,8 +13,9 @@ from .test_queries import GEOMETRY
 
 
 def test_last_window_waits_for_worker_exit(tmp_path):
+    # The outer limit includes GUI startup. The probe starts its 30 s limit at close.
     subprocess.run([sys.executable, '-m', 'tests.python.worker.probe', 'close-window', str(tmp_path)],
-                   check=True, timeout=30)
+                   check=True, timeout=90)
 
 
 def test_qprocess_standard_handles_and_exit(tmp_path):

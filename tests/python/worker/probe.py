@@ -95,6 +95,7 @@ def main():
 
 def close_window(store):
     """Close the last visible window in its own application event loop."""
+    import faulthandler
     from pathlib import Path
     from unittest.mock import patch
     from PySide6.QtCore import QProcess
@@ -111,9 +112,17 @@ def close_window(store):
         window = Main_Menu()
         outcomes = []
         window.worker_link.process.finished.connect(lambda code, state: outcomes.append((code, state)))
+
+        def close():
+            faulthandler.dump_traceback_later(30, exit=True)
+            window.close()
+
         window.show()
-        window.compute_tpms(on_ready=window.close)
-        assert app.exec() == 0
+        window.compute_tpms(on_ready=close)
+        try:
+            assert app.exec() == 0
+        finally:
+            faulthandler.cancel_dump_traceback_later()
         assert outcomes == [(0, QProcess.ExitStatus.NormalExit)]
 
 
