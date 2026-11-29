@@ -160,7 +160,7 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
         problem = QuickDesignWaterFieldError(
             f'water-state-search-exhausted after {used} cold evaluations '
             f'in Lx=[{lo:g}, {hi:g}] m; no verified candidate: {last_error}')
-        problem.details = dict(cold_evaluations=used, Lx_bounds_m=(lo, hi))
+        problem.details = dict(condition_id=case.case, cold_evaluations=used, Lx_bounds_m=(lo, hi))
         raise problem from last_error
 
     try:
@@ -233,24 +233,17 @@ def _rejected(topo, l, t, arrangement, record):
                   code=record['code'], details=(record,))
 
 
-def _warning_records(records, typed_records):
-    """Return one typed record for each final warning message, in the order of the warning list.
+def _warning_records(records, typed_records, condition_id):
+    """Return the typed warning records of one final condition, in source order.
 
-    forward gives each preparation and solver message again under a 'quick-design' key.
-    typed_records are the preparation and solver records of that forward run.
+    records is the warning scope of the final forward run. typed_records are the preparation and
+    solver records of that run. One displayed warning text can have several records, for example
+    one for each side and pass. Each record gets the condition ID.
     """
-    produced = {}
-    for record in typed_records:
-        produced.setdefault(record['message'], record)
-    rows = {}
-    for key, value in records.items():
-        if isinstance(value, RangeRecord):
-            for row in range_diagnostics({key: value}, 'quick_design'):
-                if row['details']['severity'] == 'warning':
-                    rows.setdefault(row['message'], row)
-        elif value not in rows:
-            rows[value] = produced[value]
-    return tuple(rows.values())
+    ranges = range_diagnostics({key: value for key, value in records.items() if isinstance(value, RangeRecord)},
+                               'quick_design')
+    return tuple(dict(row, details=dict(row['details'], condition_id=condition_id))
+                 for row in (*ranges, *typed_records) if row['details']['severity'] == 'warning')
 
 
 def _final_evidence(code, result, case, target, exceeded, nonfinite):
@@ -275,14 +268,29 @@ def _cool_proxy(case) -> float:
     target = t_target(case) if _native_flow.cooling_proxy_needs_target(case.T_in_h, case.T_in_c) else 0.
     return _native_flow.cooling_proxy(case.T_in_h, case.T_in_c, target, case.mdot_h)
 
-def _maxnorm_dP_sides(cases, topo, l, t, s, Lx, arrangement, height=None) -> tuple[float, float]:
-    """全 K 工况分别取热/冷侧归一化 dP 最大值 (纯解析, 无 LTNE 解)。"""
-    hot = cold = 0.0
+def _maxnorm_dP_sides(cases, topo, l, t, s, Lx, arrangement, height=None) -> tuple[tuple, tuple]:
+    """全 K 工况分别取热/冷侧归一化 dP 最大值 (纯解析, 无 LTNE 解)。
+    Each side gives (maximum ratio, its condition, its pressure fraction); the condition is None below ratio 0."""
+    hot = cold = (0.0, None, None)
     for c in cases:
         dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height)
-        hot = max(hot, dh / c.dPlim_h)
-        cold = max(cold, dc / c.dPlim_c)
+        # The same comparison as max(): a later condition replaces the maximum only if its ratio is larger.
+        if dh / c.dPlim_h > hot[0]:
+            hot = (dh / c.dPlim_h, c, dh)
+        if dc / c.dPlim_c > cold[0]:
+            cold = (dc / c.dPlim_c, c, dc)
     return hot, cold
+
+
+def _pressure_evidence(Lx, hot, cold):
+    """Return the measured pressure evidence of one search sample, in catalog units."""
+    evidence = dict(Lx_m=Lx, limiting_sides=tuple(side for side, (ratio, _, _) in zip('AB', (hot, cold))
+                                                  if ratio > 1.0))
+    for name, (_, case, fraction) in (('hot', hot), ('cold', cold)):
+        if case is not None:
+            evidence.update({f'dP_{name}_frac': fraction, f'dP_{name}_limit_frac': getattr(
+                case, 'dPlim_h' if name == 'hot' else 'dPlim_c'), f'{name}_condition_id': case.case})
+    return evidence
 
 def _Lx_all(cases, topo, l, t, s, arrangement, k_s=K_STEEL, prop_model="const",
             seed=None, height=None, control=None):
@@ -301,40 +309,39 @@ def _Lx_all(cases, topo, l, t, s, arrangement, k_s=K_STEEL, prop_model="const",
         mx = max(mx, Lx)
     return mx, governing
 
-def _min_Lx_for_dP(cases, topo, l, t, s, arrangement, Lx_floor, height=None):
+def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None):
     """返回 ≥ Lx_floor 的最小 Lx ∈ [Lx_floor, LX_MAX] 使全K两侧归一化 dP ≤ 1
     (纯解析, 无 LTNE 解)。叉流: 冷侧 dP 随 Lx↓ (迎风 Lx·s 变大), 热侧 dP 随 Lx↑
     (流程变长)。对冷侧单独二分，再检查热侧，避免漏过窄交集。
-    逆流两侧均随 Lx↑，只需检查 floor。无可行 → None。"""
-    return _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height)[0]
-
-def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None):
-    """Return the _min_Lx_for_dP length and the sides that this search found above their limits."""
+    逆流两侧均随 Lx↑，只需检查 floor。无可行 → None。
+    Also return the pressure evidence of the sample that rejects the width, or {} if no sample rejects it."""
     if Lx_floor > LX_MAX:
-        return None, ()
+        return None, {}
     hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, Lx_floor, arrangement, height)
-    if hot > 1.0:
-        return None, ('A',)
-    if cold <= 1.0:
-        return Lx_floor, ()
+    if hot[0] > 1.0:
+        return None, _pressure_evidence(Lx_floor, hot, cold)
+    if cold[0] <= 1.0:
+        return Lx_floor, {}
     if arrangement != 'cross':
-        return None, ('B',)
+        return None, _pressure_evidence(Lx_floor, hot, cold)
     lo, hi = Lx_floor, LX_MAX
-    if _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height)[1] > 1.0:
-        return None, ('B',)
+    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height)
+    if cold[0] > 1.0:
+        return None, _pressure_evidence(hi, hot, cold)
     # Keep the cold-side feasible endpoint; final sizing uses the actual limit,
     # not a relaxed pressure ratio. Stop at adjacent floating-point lengths.
     while True:
         mid = (lo + hi) / 2.0
         if mid == lo or mid == hi:
             break
-        if _maxnorm_dP_sides(cases, topo, l, t, s, mid, arrangement, height)[1] > 1.0:
+        if _maxnorm_dP_sides(cases, topo, l, t, s, mid, arrangement, height)[1][0] > 1.0:
             lo = mid
         else:
             hi = mid
-    if _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height)[0] <= 1.0:
-        return hi, ()
-    return None, ('A',)
+    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height)
+    if hot[0] <= 1.0:
+        return hi, {}
+    return None, _pressure_evidence(hi, hot, cold)
 
 def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     k_s=K_STEEL, prop_model="const", height=None,
@@ -361,14 +368,16 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                    / c.dPlim_h for c in cases)
 
     # water_failure: (error, s) of the last bounded water search without a candidate.
-    # pressure_sides: the sides above their limits in the last width evaluation.
-    state = {"seed": None, "cooled": False, "water_failure": None, "pressure_sides": ()}
+    # pressure: the pressure evidence of the last width evaluation that pressure rejected.
+    state = {"seed": None, "cooled": False, "water_failure": None, "pressure": {}}
 
     def _eval_s(s):
         """该 s 的 (V, Lx); 不可行→(None,None)。热侧 dP 预筛 + governing 冷却 + 两侧 dP 定 Lx。"""
-        state["pressure_sides"] = ()
-        if _dh_min(s) > 1.0:                            # 热侧 dP 超限 (任何 Lx 不可行)
-            state["pressure_sides"] = ('A',)
+        state["pressure"] = {}
+        ratio = _dh_min(s)
+        if ratio > 1.0:                                 # 热侧 dP 超限 (任何 Lx 不可行)
+            # The hot-side screen at the shortest length decides alone; the cold side does not take part.
+            state["pressure"] = dict(Lx_m=lo_lx, limiting_sides=('A',), pressure_limit_ratio=ratio)
             return None, None
         try:
             Lx_cool, r = solve_Lx(cool_gov, topo, l, t, s, arrangement, k_s=k_s,
@@ -383,7 +392,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         state["cooled"] = True
         if r is not None:
             state["seed"] = r.fields                    # 携带场 (跨 s 平滑变)
-        Lx, state["pressure_sides"] = _pressure_length(cases, topo, l, t, s, arrangement, Lx_cool, height=height)
+        Lx, state["pressure"] = _pressure_length(cases, topo, l, t, s, arrangement, Lx_cool, height=height)
         if Lx is None:
             return None, None
         return _native_flow.volume(s, _sz(s), Lx), Lx
@@ -445,9 +454,10 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 topo, l, t, 'span_search', 'governing_condition', condition_id=cool_gov.case,
                 target_kind=_target_kind(cool_gov), Lx_bounds_m=(lo_lx, LX_MAX), span_bounds_m=span_bounds))
         else:
+            # The last width evaluation is at the span limit. Its rejection can also be the cooling search.
             record = diagnostic_record('quick.pressure_at_max_span', 'dP>lim@s_max', _candidate(
                 topo, l, t, 'span_search', 'pressure_length', arrangement=arrangement, span_m=s_hi,
-                limiting_sides=state["pressure_sides"]))
+                **{'limiting_sides': (), **state["pressure"]}))
         return _rejected(topo, l, t, arrangement, record)
     _, s_star, _ = best
     s_seed = state["seed"]
@@ -467,8 +477,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         all_condition["governing"] = governing
         if Lxf is None or Lxf > LX_MAX:
             return None, None
-        Lx, all_condition["limiting_sides"] = _pressure_length(cases, topo, l, t, s, arrangement, Lxf, height=height)
-        all_condition["Lx_m"] = Lxf
+        Lx, all_condition["pressure"] = _pressure_length(cases, topo, l, t, s, arrangement, Lxf, height=height)
         return Lxf, Lx
 
     def _all_condition_record(reason):
@@ -481,9 +490,9 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             return diagnostic_record('quick.cooling_unreachable', reason, dict(
                 details, condition_id=governing.case, target_kind=_target_kind(governing),
                 Lx_bounds_m=(lo_lx, LX_MAX), span_bounds_m=(s_star_search, s_hi)))
-        evidence = {key: all_condition[key] for key in ('Lx_m',) if key in all_condition}
+        # The safety branch can also follow a cooling rejection; it then has no pressure sample.
         return diagnostic_record('quick.pressure_final', reason, dict(
-            details, limiting_sides=all_condition.get("limiting_sides", ()), **evidence))
+            details, **{'limiting_sides': (), **all_condition.get("pressure", {})}))
 
     # s* 处全 K 终验。注意: s-搜索用 cooling-governing 代理, 其可行边界可能略低于全-K
     # 边界 (个别工况 dP 在更长全-K 冷却 Lx 下超限) → golden 可能精准落在该缝中。
@@ -552,7 +561,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 energy_imbalance_reason=str(exc), warnings=warning_messages(records),
                 run_status={'execution': 'failed', 'converged': False},
                 acceptance_reasons=[reason], acceptance_records=(record,),
-                warning_records=_warning_records(records, ())))
+                warning_records=_warning_records(records, (), c.case)))
             dPh = dPc = Tout_max = re_h_max = re_c_max = math.nan
             continue
         values = (r.T_out_hot, r.T_out_cold, r.Q_hot, r.Q_cold,
@@ -588,7 +597,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             Re_hot=r.Re_hot, Re_cold=r.Re_cold,
             warnings=list(dict.fromkeys((*warning_messages(records), *r.warnings))),
             run_status=r.run_status, acceptance_reasons=reasons, acceptance_records=records_final,
-            warning_records=_warning_records(records, r.diagnostic_records)))
+            warning_records=_warning_records(records, r.diagnostic_records, c.case)))
         dPh = max(dPh, r.dP_hot_frac); dPc = max(dPc, r.dP_cold_frac)
         Tout_max = max(Tout_max, r.T_out_hot)
         re_h_max = max(re_h_max, r.Re_hot); re_c_max = max(re_c_max, r.Re_cold)

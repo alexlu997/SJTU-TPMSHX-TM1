@@ -61,6 +61,40 @@ def test_width_endpoint_feasibility(monkeypatch, arrangement, n_cases, boundary)
             assert final_call == (case.case, design.s, design.Lx, None)
 
 
+@pytest.mark.parametrize('lengths,scale,code,stage,sample', [
+    # The hot screen at the shortest length rejects every width.
+    ((.02,), 100., 'quick.pressure_at_max_span', 'hot_pressure_screen', (.012, ('A',))),
+    # Counterflow: both sides are above their limits at the cooling length of the governing condition.
+    ((.1,), 1., 'quick.pressure_at_max_span', 'pressure_length', (.1, ('A', 'B'))),
+    # The governing condition fits; condition 2 needs a length where both sides are above their limits.
+    ((.02, .1), 1., 'quick.pressure_final', 'all_condition_bracket', (.1, ('A', 'B'))),
+])
+def test_search_pressure_records_keep_every_side_above_its_limit(monkeypatch, lengths, scale, code, stage, sample):
+    from tm1.applications.design import sizing
+    cases = [DesignCase(i, 'air', 400., 2e5, .01 / i, 'air', 300., 2e5, .01, None, .05, .05, dT=50.)
+             for i in range(1, len(lengths) + 1)]
+
+    def pressure(case, topo, l, t, s, length, arrangement, height=None):
+        # Condition 2 has the larger pressure ratio at each length.
+        ratio = scale * length / .05 * (1. if case.case == 1 else 1.1)
+        return ratio * case.dPlim_h, ratio * case.dPlim_c
+    monkeypatch.setattr(sizing, 'solve_Lx', lambda case, *a, **kw: (lengths[case.case - 1], None))
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', pressure)
+    design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4, arrangement='counter')
+    record, = design.details
+    facts = record['details']
+    assert (design.code, record['code'], facts['stage']) == (code, code, stage)
+    assert (facts['Lx_m'], facts['limiting_sides']) == sample
+    if stage == 'hot_pressure_screen':
+        assert facts['pressure_limit_ratio'] == pytest.approx(100. * .012 / .05)
+    else:
+        governing = len(lengths)
+        assert (facts['hot_condition_id'], facts['cold_condition_id']) == (governing, governing)
+        assert facts['dP_hot_frac'] == pytest.approx(cases[-1].dPlim_h * (.1 / .05) * (1.1 if governing == 2 else 1.))
+        assert facts['dP_cold_limit_frac'] == .05
+
+
 def test_all_case_water_failure_can_recover_at_another_width(monkeypatch):
     from tm1.applications.design import sizing
     from tm1.applications.design.forward import ForwardResult

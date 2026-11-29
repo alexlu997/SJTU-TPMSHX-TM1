@@ -36,6 +36,8 @@ _CANDIDATE = dict(phase='final', stage='final_forward', topology='Diamond', L_ce
     ({'dP_hot_frac': .06}, 'dP>lim', 'quick.pressure_final',
      dict(limiting_sides=('A',), dP_hot_frac=.06, dP_cold_frac=.01, dP_hot_limit_frac=.05, dP_cold_limit_frac=.05)),
     ({'dP_cold_frac': .06}, 'dP>lim', 'quick.pressure_final', dict(limiting_sides=('B',))),
+    ({'dP_hot_frac': .06, 'dP_cold_frac': .07}, 'dP>lim', 'quick.pressure_final',
+     dict(limiting_sides=('A', 'B'), dP_hot_frac=.06, dP_cold_frac=.07)),
     ({'Re_hot': float('nan')}, 'nonfinite', 'quick.nonfinite_final', dict(metric_names=('Re_hot',))),
 ])
 def test_final_case_controls_feasibility_and_report(monkeypatch, change, reason, code, evidence):
@@ -110,6 +112,11 @@ def test_duty_target_is_checked_against_final_duty(monkeypatch):
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     d = sizing.size_fixed_cell([condition], 'Diamond', 6., .4)
     assert not d.feasible and 'Q<target@final' in d.reason
+    record, = d.details
+    assert d.code == record['code'] == 'quick.duty_below_target'
+    assert d.percase[0]['acceptance_records'] == d.details
+    facts = record['details']
+    assert (facts['Q_W'], facts['Q_target_W'], facts['condition_id']) == (90., 100., 1)
 
 
 @pytest.mark.parametrize('diagnostic_state', ['available', 'unsupported', 'missing'])
@@ -219,8 +226,8 @@ def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch
     assert (facts['pass'], facts['side'], facts['cell_index'], facts['T_K'], facts['P_abs_Pa']) == (
         'inlet', 'B', (0, 0, 0), 500., 2e5)
     assert facts['causes'][0]['code'] == 'quick.water_field' and facts['condition_id'] == 1
-    assert [(r['code'], r['message']) for r in design.percase[0]['warning_records']] == [
-        ('property.temperature_range', notice)]
+    assert [(r['code'], r['message'], r['details']['condition_id'])
+            for r in design.percase[0]['warning_records']] == [('property.temperature_range', notice, 1)]
     assert design.percase[1]['acceptance_records'] == design.percase[1]['warning_records'] == ()
 
 
@@ -264,20 +271,27 @@ def test_ordered_causes_survive_pickle_loky_and_strict_json(monkeypatch):
     assert restored[2]['details']['causes'][0]['code'] == 'quick.water_field'
 
 
-def test_unresolved_water_candidate_keeps_identity_without_aborting_selection(monkeypatch):
+@pytest.mark.parametrize('phase,stage,failed', [
+    ('span_search', 'governing_condition', 1), ('all_condition', 'all_condition_bracket', 2)])
+def test_unresolved_water_candidate_keeps_identity_without_aborting_selection(monkeypatch, phase, stage, failed):
     from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
-    case = DesignCase(1, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01,
-                      100., .05, .05)
+    # Condition 1 has the larger hot flow, so it governs the width search.
+    cases = [DesignCase(i, 'air', 400., 2e5, .01 / i, 'water', 300., 2e5, .01, 100., .05, .05)
+             for i in ((1,) if failed == 1 else (1, 2))]
+    good = ForwardResult(340., 330., 600., 600., .01, .01, 1000., 1000., run_status={'converged': True})
     widths = []
-    def unresolved(*args, **kwargs):
-        widths.append(args[4])
+    def unresolved(case, *args, **kwargs):
+        if case.case != failed:
+            return .1, good
+        widths.append(args[3])
+        # solve_Lx gives the searched condition with the bounded search facts.
         problem = QuickDesignWaterFieldError('water-state-search-exhausted: controlled field failure')
-        problem.details = dict(cold_evaluations=64, Lx_bounds_m=(.012, .45))
+        problem.details = dict(condition_id=case.case, cold_evaluations=64, Lx_bounds_m=(.012, .45))
         raise problem from _water_error()
     monkeypatch.setattr(sizing, 'solve_Lx', unresolved)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
-    design = sizing.size_fixed_cell([case], 'Diamond', 6., .4)
+    design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
     assert not design.feasible and len(widths) > 1
     assert design.topo == 'Diamond' and design.l == 6. and design.t == .4
     assert 'water-state-search-exhausted' in design.reason
@@ -286,6 +300,7 @@ def test_unresolved_water_candidate_keeps_identity_without_aborting_selection(mo
     assert design.code == record['code'] == 'quick.water_search_exhausted'
     assert record['message'] == design.reason
     facts = record['details']
-    assert (facts['phase'], facts['stage'], facts['span_m']) == ('span_search', 'governing_condition', widths[-1])
+    assert (facts['phase'], facts['stage'], facts['span_m'], facts['condition_id']) == (
+        phase, stage, widths[-1], failed)
     assert (facts['cold_evaluations'], facts['Lx_bounds_m']) == (64, (.012, .45))
     assert facts['causes'][0]['code'] == 'quick.water_field'

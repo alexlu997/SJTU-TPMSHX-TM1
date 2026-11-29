@@ -44,8 +44,9 @@ def test_final_cases_isolated_from_search_and_previous_runs():
         assert parent == {('trial',): 'discarded search'}
         assert [pc['warnings'] for pc in d.percase] == [
             ['final case 1, cell 5.0'], ['final case 2, cell 5.0']]
-        assert [[(r['code'], r['message']) for r in pc['warning_records']] for pc in d.percase] == [
-            [('df.pressure_limit', 'final case 1, cell 5.0')], [('df.pressure_limit', 'final case 2, cell 5.0')]]
+        assert [[(r['code'], r['message'], r['details']['condition_id']) for r in pc['warning_records']]
+                for pc in d.percase] == [[('df.pressure_limit', 'final case 1, cell 5.0', 1)],
+                                         [('df.pressure_limit', 'final case 2, cell 5.0', 2)]]
         assert d.validity == '' and d.code is None and d.details == ()
 
 
@@ -160,11 +161,13 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
     assert [(r['code'], r['details']['stage'], r['details']['side']) for r in prepared_out
             if r['details']['severity'] == 'warning'] == [
         ('property.temperature_range', 'design-dp-inlet', 'A')] * 4
-    # Sizing gives one typed record for each final warning message, in the same order.
+    # Sizing keeps every typed warning record of the condition. Each displayed warning has a record with
+    # its text; the representative-Pr notice keeps one record for each pass.
     from tm1.applications.design.sizing import _warning_records
-    typed = _warning_records(records, result.diagnostic_records)
-    assert [r['message'] for r in typed] == list(dict.fromkeys((*warning_messages(records), *result.warnings)))
-    assert {r['code'] for r in typed} >= {'nu.representative_pr', 'property.temperature_range'}
+    typed = _warning_records(records, result.diagnostic_records, 3)
+    shown = list(dict.fromkeys((*warning_messages(records), *result.warnings)))
+    assert set(shown) == {r['message'] for r in typed} and {r['details']['condition_id'] for r in typed} == {3}
+    assert [r['details']['stage'] for r in typed if r['code'] == 'nu.representative_pr'] == stages
     assert 'side=A, stage=design-inlet-pass' in messages
     if passes == 2:
         assert 'side=A, stage=design-mean-pass' in messages
@@ -204,17 +207,23 @@ def test_quick_preparation_records_follow_warnings_and_saved_case(tmp_path):
     from tm1.file_io.case_io import load_case, save_case
     from tm1.preprocess.api import prepare_quick_design
     from tm1.run_control.run_warnings import warning_messages
-    c = DesignCase(1, 'air', 1200., 1e5, 20., 'air', 320., 9e6, .02, 100., .05, .05)
+    # Both air sides have no positive D-F outlet pressure; the cell sizes have more than two decimals.
+    c = DesignCase(1, 'air', 600., 1e5, 20., 'air', 310., 1e5, 20., 100., .05, .05)
     with warning_scope({}) as outer:
-        case = prepare_quick_design(c, 'Diamond', 7., .5, .084, 20., 'cross', case_id='prepared-records')
+        case = prepare_quick_design(c, 'Diamond', 7.006, .504, .084, .025, 'counter', case_id='prepared-records')
     assert warning_messages(outer) == []
     records = case.metadata['diagnostic_records']
-    # Each preparation warning has one typed record with the same text, in the same order.
-    assert [r['message'] for r in records if r['details']['severity'] == 'warning'] == list(case.metadata['warnings'])
-    codes = [r['code'] for r in records if r['details']['severity'] == 'warning']
-    assert 'property.temperature_range' in codes and codes[-1] == 'df.pressure_limit'
-    assert records[-1]['details'] == dict(severity='warning', route='quick_design', stage='quick_preparation',
-                                          source=('df_choke',), topology='Diamond', L_cell_mm=7., t_wall_mm=.5,
-                                          strict=False)
+    warned = [r for r in records if r['details']['severity'] == 'warning']
+    # Each preparation warning has a typed record with the same text. Both sides keep their own observation,
+    # though the display shows the shared notice once.
+    assert set(case.metadata['warnings']) <= {r['message'] for r in warned}
+    limits = [r for r in warned if r['code'] == 'df.pressure_limit']
+    assert list(records[-len(limits):]) == limits and [r['details']['side'] for r in limits] == ['A', 'B']
+    assert sum(r['message'] in case.metadata['warnings'] for r in limits) == 1
+    for record in limits:
+        facts = record['details']
+        assert (facts['topology'], facts['L_cell_mm'], facts['t_wall_mm'], facts['strict']) == (
+            'Diamond', 7.006, .504, False)
+        assert facts['P_out_squared_Pa2'] < 0. and f"{facts['P_out_squared_Pa2']:.3e}" in record['message']
     loaded = load_case(save_case(case, tmp_path / 'prepared.case.h5'))
     assert loaded.metadata['diagnostic_records'] == records

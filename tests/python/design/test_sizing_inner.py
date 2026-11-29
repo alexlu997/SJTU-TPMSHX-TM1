@@ -72,18 +72,19 @@ def test_length_search_respects_duty_temperature_and_explicit_target(
         assert result.T_out_hot <= (target if target is not None else 400. - dT)
 
 
-@pytest.mark.parametrize('arrangement,floor,cold_boundary,expected', [
-    ('cross', .014, .015, .015),
-    ('cross', .0155, .015, .0155),
-    ('cross', .015 * (1. - 5e-7), .015, .015),
-    ('cross', .017, .015, None),
-    ('cross', .451, .015, None),
-    ('cross', .014, .451, None),
-    ('counter', .014, .015, .014),
-    ('counter', .016, .015, None),
+@pytest.mark.parametrize('arrangement,floor,cold_boundary,expected,sample', [
+    ('cross', .014, .015, .015, None),
+    ('cross', .0155, .015, .0155, None),
+    ('cross', .015 * (1. - 5e-7), .015, .015, None),
+    ('cross', .017, .015, None, (.017, ('A',))),
+    ('cross', .451, .015, None, None),
+    ('cross', .014, .451, None, (.45, ('A', 'B'))),
+    ('counter', .014, .015, .014, None),
+    ('counter', .016, .015, None, (.016, ('B',))),
+    ('counter', .017, .015, None, (.017, ('A', 'B'))),
 ])
 def test_pressure_search_intersects_all_case_limits(
-        monkeypatch, arrangement, floor, cold_boundary, expected):
+        monkeypatch, arrangement, floor, cold_boundary, expected, sample):
     from tm1.applications.design import sizing
     cases = [_case(), replace(_case(), case=2)]
 
@@ -96,8 +97,15 @@ def test_pressure_search_intersects_all_case_limits(
         return hot * case.dPlim_h, cold * case.dPlim_c
 
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
-    length = sizing._min_Lx_for_dP(cases, 'Diamond', 7., .5, .084,
-                                   arrangement, floor, height=.06)
+    length, evidence = sizing._pressure_length(cases, 'Diamond', 7., .5, .084,
+                                               arrangement, floor, height=.06)
+    # The rejecting sample keeps every side above its limit and the condition that governs each side.
+    if sample is None:
+        assert evidence == {}
+    else:
+        assert (evidence['Lx_m'], evidence['limiting_sides']) == sample
+        assert (evidence['hot_condition_id'], evidence['cold_condition_id']) == (1, 2)
+        assert evidence['dP_cold_limit_frac'] == cases[1].dPlim_c
     if expected is None:
         assert length is None
     else:
@@ -111,15 +119,16 @@ def test_pressure_search_intersects_all_case_limits(
 
 @pytest.mark.parametrize('height', [None, .06])
 def test_pressure_search_finds_real_df_narrow_interval(height):
-    from tm1.applications.design.sizing import _min_Lx_for_dP
+    from tm1.applications.design.sizing import _pressure_length
     from tm1.preprocess.quick_design import pressure_fractions as dP_fracs
     case = _case()
     # Use actual geometry, fluid properties and D-F; only the limits are chosen.
     hot_limit = dP_fracs(case, 'Diamond', 7., .5, .084, .016, height=height)[0]
     cold_limit = dP_fracs(case, 'Diamond', 7., .5, .084, .015, height=height)[1]
     case = replace(case, dPlim_h=float(hot_limit), dPlim_c=float(cold_limit))
-    length = _min_Lx_for_dP([case], 'Diamond', 7., .5, .084, 'cross', .014,
-                            height=height)
+    length, evidence = _pressure_length([case], 'Diamond', 7., .5, .084, 'cross', .014,
+                                        height=height)
+    assert evidence == {}
     assert length is not None and .014 <= length <= .016
     assert length == pytest.approx(.015, abs=1e-12, rel=0.)
     hot, cold = dP_fracs(case, 'Diamond', 7., .5, .084, length, height=height)
