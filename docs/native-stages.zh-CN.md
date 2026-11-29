@@ -58,7 +58,7 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保�
 
 - `tpmshx_stage_run_{2d,3d}_records_v1`：物性采样、末次闭合范围、温度模型记录、能量关系、SIMPLE 停止原因及三维阻力汇总。
 - `tpmshx_stage_run_{2d,3d}_execution_view_v1`：实际热学控制、能量证据、更新尺度、model-h 记录及 sCO2 运行通知。
-- `tpmshx_stage_run_{2d,3d}_report_v1`：JSON 执行报告，包含解析网格、流体、执行状态、物性采样、`effective_settings`、model-h 平衡、二维 `solver_notices`，以及三维 `solver_warnings` 和 `cfd` 标签。
+- `tpmshx_stage_run_{2d,3d}_report_v1`：JSON 执行报告，包含解析网格、流体、执行状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。
 
 Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，写入 `scope_notes`。
 独立结果阶段决定指标可用性与资格结论。
@@ -237,7 +237,7 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 三个求解入口均在 `FieldResult.metadata.effective_settings` 中返回原生算法的数值设置，在 `diagnostic_records` 中记录来源观测。
 全场求解的 `thermal.main` 和二维的 `thermal.fine` 分别记录相应热求解实际使用的控制值。三维 `relaxation` 给出参与迭代的温度场松弛因子。固体采用不同值时，`solid_relaxation` 单独记录该值。
 检查点写入成功后，`run.json` 可保存部分 `effective_settings_v1`，其中包括 `status="partial"`、标量 `checkpoint_controls`、`main_thermal=null` 和 `reason="completed_thermal_report_unavailable"`。写入失败时保留上一个已发布检查点的设置。
-`tpmshx_quick_run_report_v1` 返回 `effective_settings`、`passes` 中的逐遍收敛结论与阶段 `notices`。其 `execution` 块记录已完成轮数和最终停止状态。
+`tpmshx_quick_run_report_v1` 返回 `effective_settings`、`passes` 中的逐遍收敛结论与阶段 `notices`。`effective_settings.execution.completed_passes` 与 `effective_settings.execution.stop` 记录已完成轮数和最终停止状态。
 
 准备宿主 `python/preprocess/quick_design.py` 组装算例并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 在释放原生结果前复制准备数组。Quick Design 求解宿主 `python/solvers/quick_design.py` 读取已保存的准备算例并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 在释放原生求解结果前复制输出。Quick Design 指标通过 Result ABI 3（`tpmshx_result_stage_query_v3`）计算。
 

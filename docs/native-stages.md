@@ -60,7 +60,7 @@ After a completed 2D or 3D stage run, copy evidence from the live result before 
 
 - `tpmshx_stage_run_{2d,3d}_records_v1`: property samples, last closure ranges, temperature model records, energy relations, SIMPLE stop reasons, and 3D drag summaries.
 - `tpmshx_stage_run_{2d,3d}_execution_view_v1`: applied thermal controls, energy evidence, update scale, model-h records, and sCO2 runtime notices.
-- `tpmshx_stage_run_{2d,3d}_report_v1`: JSON execution report with resolved grid, fluids, executed states, property samples, `effective_settings`, model-h balances, 2D `solver_notices`, and 3D `solver_warnings` and `cfd` labels.
+- `tpmshx_stage_run_{2d,3d}_report_v1`: JSON execution report with resolved grid, fluids, executed states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels.
 
 Python combines case notices and run `nu-evidence` warnings into `scope_notes` in order without duplicates.
 The independent result stage decides metric availability and qualification.
@@ -257,7 +257,7 @@ The caller owns this storage on failure.
 Each successful route exposes its native numerical choices through `FieldResult.metadata.effective_settings` and source observations through `diagnostic_records`.
 Full-stage `thermal.main` and the 2D `thermal.fine` report the controls for each completed thermal call. The 3D `relaxation` applies to the active temperature fields. A separate `solid_relaxation` records a different value for the solid.
 After a successful checkpoint write, `run.json` can contain partial `effective_settings_v1` with `status="partial"`, scalar `checkpoint_controls`, `main_thermal=null` and `reason="completed_thermal_report_unavailable"`. A failed write preserves the settings of the last published checkpoint.
-`tpmshx_quick_run_report_v1` gives `effective_settings`, per-pass convergence in `passes`, and stage `notices`. Its `execution` block records completed pass counts and the final stop.
+`tpmshx_quick_run_report_v1` gives `effective_settings`, per-pass convergence in `passes`, and stage `notices`. `effective_settings.execution.completed_passes` and `effective_settings.execution.stop` record the completed pass count and the final stop.
 The preparation host in `python/preprocess/quick_design.py` builds the case and supplies the sizing pressure query. The binding in `python/cpp_interface/quick_preparation.py` copies prepared arrays before release. The Quick Design host in `python/solvers/quick_design.py` reads the saved case and builds its `FieldResult`. The binding in `python/cpp_interface/quick_design.py` copies the native solver output before release. Quick Design metrics use Result ABI 3 (`tpmshx_result_stage_query_v3`).
 
 ## Installed public headers

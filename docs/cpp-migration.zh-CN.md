@@ -184,7 +184,7 @@ CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建�
 - **完整三维（`full_3d.hpp`、`stage_run_3d_c_api.h`）**：保存态 ABI 4（`tpmshx_run_saved_case_3d_v4`、`create_saved_v4`、`restore_saved_v4`）与捕获 ABI 2。拥有 XYZ SIMPLE、可选粗网格引导（`tpmshx_full_3d_get_bootstrap_trace_v1`）、热学优先外耦合及最终证书，主换热量单位为 W。
 - **Quick Design（`quick_design_driver.hpp`、`quick_design_stage_c_api.h`）**：`tpmshx_run_quick_design_v3` 在保存的准备场上执行定物性或平均物性扫描，保留固定解析压降分数与 `physical_validation=not_established`。
 - **原始结果查询（`full_2d_c_api.h`、`full_3d_c_api.h`）**：`tpmshx_full_{2,3}d_get_*_v1` 读取阶段结果所借用的 `raw` 结果；只释放阶段结果。已退役的直接求解与单驱动 C 入口记录于 [C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
-- **执行报告（`execution_report.cpp`）**：`tpmshx_stage_run_2d_report_v1` 与 `tpmshx_stage_run_3d_report_v1` 返回解析网格、流体、状态、物性采样、`effective_settings`、model-h 平衡、二维 `solver_notices`，以及三维 `solver_warnings` 和 `cfd` 标签。`tpmshx_quick_run_report_v1` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。
+- **执行报告（`execution_report.cpp`）**：`tpmshx_stage_run_2d_report_v1` 与 `tpmshx_stage_run_3d_report_v1` 返回解析网格、流体、状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。`tpmshx_quick_run_report_v1` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。
 
 所有权、检查点恢复与默认控制见[运行续算](native-stages.zh-CN.md#运行续算)和[原生三维执行](native-stages.zh-CN.md#原生三维执行)。
 
