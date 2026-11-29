@@ -184,7 +184,7 @@ The solver hosts in `python/solvers/full_2d.py`, `python/solvers/full_3d.py`, an
 - **Full 3D (`full_3d.hpp`, `stage_run_3d_c_api.h`)**: saved stage ABI 4 (`tpmshx_run_saved_case_3d_v4`, `create_saved_v4`, `restore_saved_v4`) and capture ABI 2. Owns XYZ SIMPLE, optional coarse bootstrap (`tpmshx_full_3d_get_bootstrap_trace_v1`), thermal-first outer coupling, and final certificates. Main heat duty uses W.
 - **Quick Design (`quick_design_driver.hpp`, `quick_design_stage_c_api.h`)**: `tpmshx_run_quick_design_v3` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
 - **Raw result queries (`full_2d_c_api.h`, `full_3d_c_api.h`)**: `tpmshx_full_{2,3}d_get_*_v1` read the `raw` result that a stage result borrows. Release only the stage result. The [C++ migration history](history/cpp-migration-history.md) records the retired direct-solve and per-driver C entries.
-- **Execution reports (`execution_report.cpp`)**: `tpmshx_stage_run_2d_report_v1` and `tpmshx_stage_run_3d_report_v1` publish resolved grids, fluids, states, property samples, and model-h balances.
+- **Execution reports (`execution_report.cpp`)**: `tpmshx_stage_run_2d_report_v1` and `tpmshx_stage_run_3d_report_v1` give resolved grids, fluids, states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels. `tpmshx_quick_run_report_v1` gives Quick `effective_settings`, `passes`, and `notices`.
 
 See [run continuation](native-stages.md#run-continuation) and [native 3D execution](native-stages.md#native-3d-execution) for exact ownership, checkpoint restoration, and control defaults.
 
