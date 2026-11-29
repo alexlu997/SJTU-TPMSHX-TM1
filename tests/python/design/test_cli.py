@@ -1,7 +1,7 @@
 import openpyxl
 import pytest
 from types import SimpleNamespace
-from tm1.applications.design.cli import run
+from tm1.applications.cli.design import main as run
 
 def _spec(path):
     wb = openpyxl.Workbook(); ws = wb.active
@@ -13,7 +13,7 @@ def _spec(path):
 
 @pytest.mark.parametrize('alias', [False, True])
 def test_output_cannot_replace_input_workbook(tmp_path, monkeypatch, capsys, alias):
-    from tm1.applications.design import cli
+    from tm1.applications.cli import design as cli
 
     source = tmp_path / 'spec.xlsx'
     _spec(source)
@@ -25,22 +25,23 @@ def test_output_cannot_replace_input_workbook(tmp_path, monkeypatch, capsys, ali
             output.symlink_to(source)
         except OSError:
             pytest.skip('symlinks unavailable')
-    monkeypatch.setattr(cli, 'load_cases', lambda *a: pytest.fail('input loaded before path check'))
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda *a: pytest.fail('input loaded before path check'))
     with pytest.raises(SystemExit) as caught:
-        cli.run(['--xlsx', str(source), '--out', str(output)])
+        cli.main(['--xlsx', str(source), '--out', str(output)])
     assert caught.value.code == 2
     assert 'overlaps input' in capsys.readouterr().err
     assert source.read_bytes() == previous
 
 def test_no_feasible_summary_preserves_actual_failure_reasons(monkeypatch, capsys):
-    from tm1.applications.design import cli, report, select
+    from tm1.applications.cli import design as cli
+    from tm1.applications.design import report, select
 
     designs = [SimpleNamespace(reason=reason) for reason in
                ['not-converged@final', 'Q<target@final', 'not-converged@final']]
-    monkeypatch.setattr(cli, 'load_cases', lambda _: [object()])
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda _: [object()])
     monkeypatch.setattr(select, 'enumerate_select', lambda *a, **kw: (designs, None))
     monkeypatch.setattr(report, 'write_xlsx', lambda *a: (3, 0, 3))
-    assert cli.run(['--xlsx', 'unused.xlsx', '--out', 'unused-out.xlsx']) == 0
+    assert cli.main(['--xlsx', 'unused.xlsx', '--out', 'unused-out.xlsx']) == 0
     message = capsys.readouterr().err
     assert 'not-converged@final (2)' in message
     assert 'Q<target@final (1)' in message
@@ -111,7 +112,8 @@ def test_partial_report_error_does_not_hide_computation_error(monkeypatch, tmp_p
 @pytest.mark.parametrize('explicit_backend', [False, True])
 def test_cli_control_reaches_fixed_enumeration_and_refinement(
         mode, explicit_backend, monkeypatch, tmp_path):
-    from tm1.applications.design import cli, optimize, select, sizing
+    from tm1.applications.cli import design as cli
+    from tm1.applications.design import optimize, select, sizing
     from tm1.run_control.module_ports import RunControl
 
     source, output = tmp_path / 'spec.xlsx', tmp_path / 'design.xlsx'
@@ -143,7 +145,7 @@ def test_cli_control_reaches_fixed_enumeration_and_refinement(
         arguments += ['--mode', 'fixed', '--cell', 'Diamond,8,0.4']
     elif mode == 'refine':
         arguments += ['--refine']
-    assert cli.run(arguments) == 0
+    assert cli.main(arguments) == 0
     expected = RunControl(
         native_library=str(library),
         native_table_directory=str(tables))

@@ -3,7 +3,7 @@ from importlib import import_module
 from importlib.resources import files
 import json
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
 from referencing import Registry, Resource
 
 from .framing import ProtocolError
@@ -11,6 +11,10 @@ from .framing import ProtocolError
 HANDLER_PACKAGES = tuple('tm1.' + name + '.' for name in (
     'applications.execution', 'applications.design', 'applications.optimization',
     'applications.worker', 'preprocess', 'physical_models'))
+
+# JSON Schema accepts 2.0 as an integer. The handlers need a Python int (joblib, RunControl, ranges).
+_Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    'integer', lambda checker, value: isinstance(value, int) and not isinstance(value, bool)))
 
 
 class Catalog:
@@ -37,7 +41,7 @@ class Catalog:
                         self.routes.append(name)
         registry = Registry().with_resources(resources)
         for identifier, resource in resources:
-            validator = Draft202012Validator(resource.contents, registry=registry)
+            validator = _Validator(resource.contents, registry=registry)
             name = identifier.rsplit('/', 1)[1]
             for part in resource.contents['$defs']:
                 self.validators[name, part] = validator.evolve(schema={'$ref': identifier + '#/$defs/' + part})

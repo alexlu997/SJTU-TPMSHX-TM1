@@ -110,7 +110,7 @@ $tm1Python = Get-Content .venv-path -TotalCount 1
 GUI 显示预检警告、扫描进度和热图。
 
 仍使用已退役模块路径的本地脚本需更新导入，或使用记录的原源码版本。
-使用根目录 [main.py](../main.py) 启动应用。它将 GUI 分派到 [applications/gui/main.py](applications/gui/main.py)，文件阶段分派到 [applications/cli/stages.py](applications/cli/stages.py)，`summary` 分派到 [applications/cli/main.py](applications/cli/main.py)，`design` 分派到 [applications/design/cli.py](applications/design/cli.py)，`optimize` 分派到 [applications/optimization/cli.py](applications/optimization/cli.py)。
+使用根目录 [main.py](../main.py) 启动应用。它将 GUI 分派到 [applications/gui/main.py](applications/gui/main.py)，文件阶段分派到 [applications/cli/stages.py](applications/cli/stages.py)，`summary` 分派到 [applications/cli/main.py](applications/cli/main.py)，`design` 分派到 [applications/cli/design.py](applications/cli/design.py)，`optimize` 分派到 [applications/optimization/cli.py](applications/optimization/cli.py)。
 计算代码直接调用上述四个入口。
 根 [engineering/](../engineering/) 保存构建与检查脚本、打包配置和依赖锁。
 [docs/contracts/](../docs/contracts/) 保存公共文件契约，`.github/workflows/` 保存 CI 配置，其他根目录职责见[仓库导航](../docs/README.md)。

@@ -37,7 +37,8 @@ The handshake gives the selected protocol, the package version, the public opera
 with handlers, and four entries in `native_libraries`. Each entry contains the library name,
 its ABI version and `source_commit` from the matching library publication record. A null
 `source_commit` means that the selected library has no matching publication record. The
-handshake contains no library or store path. The worker advertises twelve operations and the two run routes.
+handshake contains no library or store path. The worker advertises twelve operations and three routes:
+`run.full`, `run.resume` and `quick_design.search`.
 
 ## Operations
 
@@ -45,6 +46,9 @@ The [schema files](../python/applications/protocol/schemas/v1) specify the field
 Each operation file has `$defs/params` and `$defs/result`. The worker validates input with
 JSON Schema Draft 2020-12 and local references. The contract tests also validate responses.
 Each number schema gives its unit in `x-unit`. A count is an integer.
+An integer field accepts only a JSON integer without a decimal point or an exponent, for example `2`.
+The worker rejects `2.0`, `2e0` and `true` with `protocol.invalid_arguments`. Standard Draft 2020-12 accepts
+an integral number such as `2.0` or `2e0` as an integer, and it does not accept a boolean.
 The normalized configuration uses the field names from `ComputeConfig.to_dict()`.
 
 | Operation | Input | Result |
@@ -94,7 +98,7 @@ the GUI reports `worker.disconnected` for the watched jobs. With no jobs, a late
 
 The worker handles job controls in its main loop. A native query can occupy the query thread while the
 main loop processes a cancel request. Each job uses a new child process and a new output directory.
-The CLI calls the same run handlers in its own process.
+The CLI calls the same route handlers in its own process.
 
 | Operation | Input | Result |
 | --- | --- | --- |
@@ -124,8 +128,18 @@ The worker starts `main.py worker --job-child JOB_DIR` with private pipes. The c
 before sending `child.start`. That message contains the requested stop flags, the resolved native library
 and the resolved table folder. A null table folder preserves the native driver's default. The child reads
 the CPU limit from `job.json`. A null limit selects the automatic budget. On Windows the child uses
-`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. On POSIX it uses a new session. After the child
-exits, its original worker terminates any remaining group members. A worker crash leaves the child free
+`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. The worker creates the Job Object before the child.
+It gives the child only the standard handles and the Job Object handle, which is also in `TM1_JOB_OBJECT`.
+The venv `python.exe` can be a launcher that starts the real interpreter. As its first step, the real
+interpreter assigns itself to the Job Object and closes the inherited handle. Thus each process that it
+starts belongs to the Job Object. If this assignment fails, the child ends before `child.ready`. After the
+start, the worker assigns the launcher and records the `spawned` event. If that assignment fails, the worker
+stops the child, and the job fails with `worker.child_start_failed`. No child waits suspended for the worker.
+On POSIX the child uses a new session. The worker detects the child exit from the process, because a
+descendant can keep the output pipe open. After the exit, the original worker terminates any remaining
+group members, so each copy of the pipe closes. Then it reads the pipe to its end and records the terminal
+state after the last event of the child. The exit cancels the start deadline. A `child.ready` that the worker
+reads after the exit starts nothing. A worker crash leaves the child free
 to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 
@@ -148,7 +162,7 @@ A replacement worker never signals a stored PID.
 | `run.full` with a checkpoint interval | Yes | Yes | Pause | New `run.resume` job |
 | `run.full` without an interval | Yes | No | Cancel | None |
 | `run.resume` | Yes | Yes | Pause | New `run.resume` job |
-| Planned `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
+| `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
 | Planned `optimization.study`, `optimization.resume`, `optimization.repeat` | Yes | Yes | Pause | New `optimization.resume` job |
 | Planned `optimization.export_ntop` | No | No | Finish | None |
 
@@ -168,6 +182,32 @@ directory. The CLI checks for saved run markers again under the lock. A conflict
 convergence, missing core metrics and the design verdict. Nonconvergence or a missing core metric gives
 CLI exit 2. A complete result with available core metrics gives exit 0. Pause gives exit 3 and cancel
 gives exit 130. Other computation failures retain their original exceptions in the CLI.
+
+`quick_design.search` accepts `cases_file`, `mode`, `arrangement`, `cell`, `nodes`, `refine`, `rho_s_kg_m3`,
+`k_s_W_mK`, `prop_model`, `height_m` and `jobs`. It also needs exactly one of two outputs. A worker job gives
+`output_dir`. The CLI `design` gives `workbook_file`. A worker submit without `output_dir` gives
+`protocol.invalid_arguments`, and the worker registers no job. `jobs` is a nonzero joblib request: `-1` is all CPUs
+and `-2` is all but one. A null `jobs` requests the CPU budget. The budget B is the native thread limit of the job
+CPU limit. A search with two or more candidates uses W = min(request, B, candidates) loky processes. The
+`RunControl` of each candidate in a process gets the budget B // W. Other searches run serially in the route
+process with the budget B. These are W = 1, `jobs = 1`, fixed mode, and one or zero candidates. The Quick Design
+native call does not take a thread count, so the budget does not set native threads. The handler creates the new
+`output_dir`. An existing directory gives `job.output_exists` and no write. The worker form writes only
+`quick_design.json` in that directory, with the output role `record`. The CLI form writes only the workbook, with
+the role `workbook`. The summary is empty.
+
+`quick_design.json` has the format `quick_design_record_v1`. The route schema describes it under `$defs/record`. It
+contains the cases file path, the decoded cases, the search options and the termination reason (`completed`,
+`cancelled` or `failed`). It also contains `partial`, `elapsed_s`, the source snapshot of the study,
+`physical_validation = not_established` and `screening = true`. Each row is one evaluated candidate in search
+order, also an infeasible or failed candidate. A row keeps all fields of the sizing result with unit-suffixed
+names, and the failure code with its ordered records. It also keeps the final rows of each case with their
+acceptance and warning records. A float field holds a JSON number or the text `NaN`, `Infinity` or `-Infinity`. A
+failure or cancel before the cases are read writes no record, and the job error keeps the original exception type
+and text. A failure or cancel after the cases are read writes a partial record with the finished rows, also zero
+rows. Before the study takes its source snapshot, the provenance has status `not_recorded`. `read_record` reads the
+file as kind `quick_design` and adds the claim fields of each row. The GUI rebuilds the candidates from the rows
+and exports the workbook from them.
 
 The GUI copies `checkpoint.h5`, `run.json` and `case.h5`, in that order, to a new
 `resume-inputs/<UUID>/` folder. The confirmation uses the build and phase in the copied HDF5 state.

@@ -52,7 +52,7 @@ def main(argv=None):
         from tm1.applications.cli.main import main as run_summary
         return run_summary(args)
     if mode == 'design':
-        from tm1.applications.design.cli import run as run_design
+        from tm1.applications.cli.design import main as run_design
         return run_design(args)
     if mode == 'optimize':
         from tm1.applications.optimization.cli import run as run_optimization

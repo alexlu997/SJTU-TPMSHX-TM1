@@ -32,6 +32,27 @@ def private_pipes(log):
     return os.fdopen(reader, 'rb', buffering=0), os.fdopen(writer, 'wb', buffering=0)
 
 
+def join_job_object():
+    """Assign this job child to the Job Object of its worker, then close the inherited handle (Windows).
+
+    This is the first step of the child, before it starts a process. A failure ends the child before
+    child.ready, and the worker records worker.child_not_started.
+    """
+    import ctypes
+    from ctypes import wintypes
+    handle = int(os.environ.pop('TM1_JOB_OBJECT'))
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    api.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    api.AssignProcessToJobObject.restype = wintypes.BOOL
+    api.GetCurrentProcess.restype = wintypes.HANDLE
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    try:
+        if not api.AssignProcessToJobObject(handle, api.GetCurrentProcess()):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        api.CloseHandle(handle)
+
+
 def main(argv):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     parser = argparse.ArgumentParser(description='Start the TM1 worker.')
@@ -42,6 +63,8 @@ def main(argv):
     parser.add_argument('--native-table-directory')
     args = parser.parse_args(argv)
     if args.job_child is not None:
+        if os.name == 'nt':
+            join_job_object()
         reader, writer = private_pipes(args.job_child / 'child.log')
         from .job_child import run
         with writer:

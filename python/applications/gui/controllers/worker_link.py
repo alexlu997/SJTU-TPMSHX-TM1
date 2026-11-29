@@ -208,8 +208,13 @@ class WorkerLink(QObject):
         self.jobs[key] = job
         if self.ready:
             self._submit(key, job)
-        else:
+            return
+        try:
             self.start()
+        except OSError:
+            # The submit did not reach a worker. A later handshake must not send it.
+            del self.jobs[key]
+            raise
 
     def _job_call(self, key, method, params, receive):
         def failed(error):

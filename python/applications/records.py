@@ -135,8 +135,21 @@ def _optimization(path):
     return view
 
 
+def _quick_design(path):
+    from tm1.applications.design import record
+    data = record.read(path)
+    rows = [dict(row, claims=claim_fields('quick_design_row', screening=row)) for row in data['rows']]
+    view = _view('quick_design', data['format'], dict(data, rows=rows), state=data['termination_reason'],
+                 inputs=data['inputs'], provenance=data['provenance'],
+                 claims=_missing('each candidate row has its own claims'))
+    view['outputs'] = {'record': str(path)}
+    return view
+
+
 def read_record(path, *, metrics_file=None) -> RecordView:
     path = Path(path)
+    if path.name == 'quick_design.json':
+        return _quick_design(path)
     if path.name in ('run.json', 'checkpoint.h5'):
         return _run(path)
     if path.name in ('optimization.json', 'optimization-input.json'):

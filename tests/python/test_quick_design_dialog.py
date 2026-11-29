@@ -1,4 +1,6 @@
 """Check visible Quick Design controls and workbook export."""
+from types import SimpleNamespace
+
 import pytest
 
 from PySide6.QtCore import QCoreApplication, QEvent
@@ -6,14 +8,17 @@ from PySide6.QtWidgets import QWidget
 
 from tm1.applications.gui.ui.quick_design_panel import QuickDesignPage
 from tm1.run_control.module_ports import RunControl
-from tests.python.gui_worker_support import _wait_for
+from tests.python.gui_worker_support import InProcessJobs, _wait_for
 
 
 @pytest.fixture
-def make_page():
+def make_page(tmp_path):
     window = QWidget()
     window.run_control = RunControl()
     window._close_pending = False
+    window.case_files = SimpleNamespace(store=SimpleNamespace(base_dir=tmp_path))
+    # The page submits through this link. The real handler runs in a thread of the test process.
+    window.worker_link = InProcessJobs()
     pages = []
 
     def make(mode='auto'):
@@ -78,7 +83,7 @@ def test_export_preserves_accepted_input_after_file_draft_changes(make_page, tmp
         return Design(True, topo='Diamond', l=7., t=.5, V=.001)
 
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', candidate)
-    # Actual buttons, QThread, input loader and XLSX writer; only numerical
+    # Actual buttons, route handler, input loader and XLSX writer; only numerical
     # sizing and the headless file chooser's selected path are substituted.
     page = make_page()
     assert not page._qd_export_btn.isEnabled()
