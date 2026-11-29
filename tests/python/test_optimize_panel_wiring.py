@@ -1342,6 +1342,7 @@ def test_mass_requirements_import_and_current_condition_reset(window, tmp_path, 
 def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_directories(window, tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+    from tm1.applications.gui.ui import design_peek
     from tm1.applications.optimization.multi_condition import _optimization_acceptance
     from tm1.data_types.portable_data import mutable_data
     from tm1.file_io.result_io import save_result
@@ -1403,14 +1404,19 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     for evidence, minimum in zip(claims['ranges'], (100., 85.), strict=True):
         assert [evidence[key] for key in ('observed_min', 'allowed_min', 'allowed_max')] == pytest.approx(
             [minimum, 90., 220.], abs=1e-12, rel=0)
+    make_label = design_peek._make_label
+    def wide_label(*args, **kwargs):
+        label = make_label(*args, **kwargs)
+        font = label.font()
+        font.setStretch(115)
+        label.setFont(font)
+        return label
+    monkeypatch.setattr(design_peek, '_make_label', wide_label)
     window.workbench.switch_tab('pareto')
     page.select_design(0)
     selected = page.selected_panel
     scroll, = [s for s in window.inspector_drawer.findChildren(QScrollArea) if s.isAncestorOf(selected)]
-    original_size, original_font = window.size(), selected.font()
-    stretched = selected.font()
-    stretched.setStretch(115)
-    selected.setFont(stretched)
+    original_size = window.size()
     window.show()
     try:
         for width in (1442, 1280):
@@ -1423,12 +1429,12 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
             assert all(label.wordWrap() and label.textFormat() == Qt.TextFormat.PlainText for label in names)
             evidence = [label for label in labels if '严格资格未通过' in label.text()]
             assert len(evidence) == 2
+            assert all(label.font().stretch() == 115 for label in (*names, *evidence))
             for label in evidence:
                 assert 'A 0.0030 · B 0.0150' in label.text() and '设计资格：不合格' in label.text()
                 assert '实际 85–200；允许 90–220' in label.text()
                 assert label.wordWrap() and label.height() >= label.heightForWidth(label.width()) > 42
     finally:
-        selected.setFont(original_font)
         window.resize(original_size)
         window.hide()
 
