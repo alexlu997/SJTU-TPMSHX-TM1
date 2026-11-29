@@ -587,7 +587,11 @@ def test_quick_sco2_diagnostics_follow_each_pass_and_native_budget_notice(native
 @pytest.mark.parametrize('change,reason', [
     ('version', 'unknown model resource: fluid@0'),
     ('fluid', 'quick-design fluid resource disagrees with operating point'),
+    # A value that is not text never gets a valid resource identity.
     ('fluid_number', 'quick-design fluid resource disagrees with operating point'),
+    ('fluid_array', 'quick-design fluid resource disagrees with operating point'),
+    ('name_path', 'quick-design fluid resource disagrees with operating point'),
+    ('version_path', 'unknown model resource: fluid@0'),
     ('closure', 'quick-design closure takes no fixed parameters'),
     ('count', 'quick-design model resources are incomplete'),
     ('empty', 'quick-design model resources are incomplete'),
@@ -600,6 +604,9 @@ def test_native_stage_rejects_changed_saved_models(native_control, change, reaso
     refs = {'version': (closure, hot, replace(cold, version='0')),
             'fluid': (closure, hot, ModelRef('fluid', cold.version, {'fluid': 'air'})),
             'fluid_number': (closure, hot, ModelRef('fluid', cold.version, {'fluid': 123})),
+            'fluid_array': (closure, replace(hot, parameters={'fluid': np.array([214, 215])}), cold),
+            'name_path': (closure, replace(hot, name=Path('fluid')), cold),
+            'version_path': (closure, replace(hot, version=Path('0')), cold),
             'closure': (ModelRef(closure.name, closure.version, {'fluid': 'air'}), hot, cold),
             'count': (closure, hot), 'empty': ()}[change]
     progress = []

@@ -14,6 +14,27 @@ from .solver_library.stage_capture import _stage_array, closure_records, complet
 _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c', 'T_in_h', 'T_in_c', 'P_in_h', 'P_in_c')
 
 
+def _model_text(refs, index, field, value):
+    """Return the text of one saved ModelRef field.
+
+    A value that is not text cannot identify a model. It gets the error that the native
+    model check gives for a wrong resource at the same position.
+    """
+    if isinstance(value, str):
+        return value
+    from tm1.run_control.diagnostics import diagnosed
+
+    if len(refs) != 3 or (index == 0 and field == 'name'):
+        message = 'quick-design model resources are incomplete'
+    elif index == 0 and field == 'fluid':
+        message = 'quick-design closure takes no fixed parameters'
+    elif field == 'version':
+        message = f"unknown model resource: {'fluid' if index else 'quick_design'}@{value}"
+    else:
+        message = 'quick-design fluid resource disagrees with operating point'
+    raise diagnosed(ValueError(message), 'stage.invalid_input')
+
+
 class _PassSide(ct.Structure):
     _fields_ = [(name, ct.c_double) for name in
                 ('evaluation_temperature', 'rho', 'mu', 'k', 'cp', 'pr',
@@ -210,12 +231,11 @@ class QuickSolver:
         call.restype = ct.c_int
         result_id = new_result_id()
         failure = _WaterFailure()
-        # A saved value that is not text cannot equal a model label. Its str() form
-        # keeps the message of the native model check.
         models = (_Model * len(model_refs))(*[
-            _Model(*(borrow_text(value if isinstance(value, str) else str(value), keepalive)
-                     for value in (ref.name, ref.version, ref.parameters.get('fluid', ''))), len(ref.parameters))
-            for ref in model_refs])
+            _Model(*(borrow_text(_model_text(model_refs, index, field, value), keepalive)
+                     for field, value in (('name', ref.name), ('version', ref.version),
+                                          ('fluid', ref.parameters.get('fluid', '')))), len(ref.parameters))
+            for index, ref in enumerate(model_refs)])
         stage_control = _StageControl(result_id.encode(), _Callbacks(cancelled, progress, None), ct.pointer(failure), models, len(models))
         output = _StageResult(abi_version=1, struct_size=ct.sizeof(_StageResult))
         error = ct.create_string_buffer(1024)
