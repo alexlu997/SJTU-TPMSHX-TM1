@@ -35,9 +35,9 @@ def _saved(case):
         packing=entries['packing'], port_windows_fit=entries['port_windows_fit'])
     prepared['solver_mesh'] = checked
     saved, _, keepalive = stage.pack_saved(case, cfg, prepared, experiment)
-    request, energy = stage._request(cfg, driver.library, full_2d.request_controls)
+    request = stage.pack_request(cfg)
     control = stage._Control(b'offset-run', None, 2)
-    return saved, request, control, (keepalive, energy)
+    return saved, request, control, keepalive
 
 
 def _report(case, result):

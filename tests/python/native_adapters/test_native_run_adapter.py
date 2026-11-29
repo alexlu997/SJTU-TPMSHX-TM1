@@ -405,10 +405,14 @@ def test_application_input_error_stays_after_native_execution(property_name):
     assert any(row[0] == 'outer' for row in events)
 
 
-@pytest.mark.parametrize('spatial,algorithm', list(product((False, True), ('temperature_fou', 'legacy_h_fou'))))
-def test_model_h_controls_keep_retired_algorithm_rejection(spatial, algorithm):
+@pytest.mark.parametrize('spatial,algorithm,budget', [
+    *((spatial, algorithm, 9) for spatial, algorithm in product((False, True), ('temperature_fou', 'legacy_h_fou'))),
+    (False, 'temperature_fou', ct.c_size_t(-1).value + 1),
+])
+def test_model_h_controls_keep_retired_algorithm_rejection(spatial, algorithm, budget):
     config, _ = _case(spatial)
     config.solver.enthalpy_algorithm = algorithm
+    config.solver.model_h_max_iterations = budget
     case = prepare_case(config, case_id='model-h-rejection')
     events = []
     with pytest.raises(ValueError, match='^invalid native full enthalpy defaults request$'):

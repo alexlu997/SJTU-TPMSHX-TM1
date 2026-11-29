@@ -8,11 +8,7 @@ import numpy as np
 
 from tm1.cpp_interface import full_2d_stage
 from tm1.data_types.case_data import resolved_input_record
-from tm1.data_types.compute_config import (
-    ComputeConfig,
-    _checked_saved_2d_settings,
-    validate_simple_velocity_relaxation,
-)
+from tm1.data_types.compute_config import ComputeConfig, _checked_saved_2d_settings
 from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.persistence_validation import validate_grid, validate_thermal_geometry
 from tm1.data_types.portable_data import mutable_data
@@ -20,7 +16,6 @@ from tm1.physical_models.zone_config import Zone, ZoneConfig
 from tm1.physical_models.zone_units import _legacy_zone_units
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl
-from tm1.run_control.run_environment import require_f2_mode, run_environment
 from tm1.run_control.run_warnings import (
     current_warnings,
     merge_warnings,
@@ -29,7 +24,7 @@ from tm1.run_control.run_warnings import (
     warning_scope,
 )
 from .physical_ledger import ports_complete
-from .stage_execution import closure_diagnostics, link_execution, stage_notice
+from .stage_execution import closure_diagnostics, link_execution
 
 _TOPOLOGIES = ('Diamond', 'Gyroid')
 
@@ -130,33 +125,6 @@ def saved_inputs(case, shape, *, port_windows_fit, checked_geometry=False, packi
             zone = _zone_objects(zone)
         cfg['zone_config'] = zone
         return cfg, dict(energy_dx=case.grid['dx'], energy_dy=case.grid['dy']), experiment_spec
-
-
-def convergence_controls(cfg, solver_config):
-    """Read the convergence mode and caller-supplied tolerances."""
-    def knob(name, default):
-        value = getattr(solver_config, name, None)
-        if value is None:
-            value = cfg.get(name)
-        return default if value is None else value
-
-    mode = require_f2_mode(run_environment(
-        cfg, 'TPMSHX_CONV_MODE', knob('convergence_mode', 'f2')))
-    tolerances = {}
-    for name in ('mom_tol', 'mass_local_tol', 'mass_global_tol'):
-        value = knob(name, None)
-        if value is not None:
-            tolerances[name] = float(value)
-    return mode, tolerances
-
-
-def request_controls(cfg, solver_config):
-    """Resolve convergence, relaxation, shooting, and envelope controls for the 2D request."""
-    mode, tolerances = convergence_controls(cfg, solver_config)
-    validate_simple_velocity_relaxation(solver_config.simple_velocity_relaxation)
-    pressure_shooting = cfg.get('p_in_shooting', run_environment(cfg, 'TPMSHX_P_IN_SHOOT', '1') == '1')
-    envelope_mode = cfg.get('envelope_mode', 'raise')
-    return mode, tolerances, pressure_shooting, envelope_mode
 
 
 def zone_result(cfg, prepared, temperature, *, solver_library=None):
@@ -277,16 +245,8 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
         replay_sco2_notices(native['sco2_notices'], '2D main-hv')
     merge_warnings(current_warnings(), [notices])
     warnings.extend(warning_messages(notices))
-    if not native['outer_converged']:
-        last = native['outer_history'][-1]
-        rho, temperature = last['relative_density_change'], last['temperature_change']
-        warnings.append(
-            f"Velocity-temperature coupling: not converged after {native['iterations']} iters "
-            f"(drho_A={rho[0]:.4f}, drho_B={rho[1]:.4f}, "
-            f"dT_A={temperature[0]:.2f}K, dT_B={temperature[1]:.2f}K)")
-        records.append(stage_notice('solver.outer_coupling', warnings[-1], 'full_2d', 'outer',
-            ('outer_history',), iterations=native['iterations'], relative_density_change=rho,
-            temperature_change_K=temperature))
+    records.extend(native['solver_notices'])
+    warnings.extend(row['message'] for row in native['solver_notices'])
     pressure_states, pressure_evidence = {}, {}
     evidence = dict(zip(('Ta', 'Tb', 'Ts'), main['temperature']))
     evidence.update(fine=_fine_evidence(fine, fine_balance),
@@ -311,36 +271,16 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
             'rho_cp_' + label: None if mode in ('true_h', 'conservative_energy') else main['rho_cp'][side],
             'mass_flux_' + label: mass,
         })
-        result = flow['result']
-        if not result['converged']:
-            warnings.append(
-                f"SIMPLE (Fluid {label}): not converged after {result['iterations']} iters "
-                f"(exit={result['exit_reason']}, mom={result['momentum']['maximum']}, "
-                f"mass_local={result['mass']['local_residual']}, "
-                f"mass_global={result['mass']['global_residual']})")
-            records.append(stage_notice('solver.simple_final', warnings[-1], 'full_2d', 'final_flow',
-                ('SIMPLE',), side=label, iterations=result['iterations'], reason=result['exit_reason'],
-                momentum=result['momentum']['maximum'], local_mass=result['mass']['local_residual'],
-                global_mass=result['mass']['global_residual']))
     evidence['pressure'] = pressure_evidence
     evidence['physical_ledger'] = main.get('physical_ledger')
-    if fine is not None and not native['fine_extrapolated']:
-        source = '主网格值' if capture_scalars['have_finite_duty'] else ('不可用值' if mode == 'model_h' or 'temperature_evidence' in main else '1D 最后兜底值')
-        warnings.append(
-            f"Richardson 细解或外推未通过，换热量使用{source}，未外推 "
-            f"(converged={fine_info['converged']}, iterations={fine_info['iterations']}, "
-            f"residual={fine_info['residual']:.3e})")
-        records.append(stage_notice('solver.richardson', warnings[-1], 'full_2d', 'refined_thermal',
-            ('Richardson',), iterations=fine_info['iterations'], residual=fine_info['residual'],
-            converged=fine_info['converged'], duty_source=source))
-    detail = dict(inlet_pressure=pressure_states, outer_converged=bool(native['outer_converged']),
-        outer_iters=int(native['iterations']), outer_hit_cap=not native['outer_converged'],
-        simple_ok=bool(native['simple_ok']), ltne_ok=bool(native['thermal_ok']),
-        richardson_ok=None if fine is None else bool(fine_info['converged'] and native['fine_extrapolated']),
+    gates = native['convergence_gates']
+    detail = dict(inlet_pressure=pressure_states, outer_converged=gates['outer_converged'],
+        outer_iters=int(native['iterations']), outer_hit_cap=not gates['outer_converged'],
+        simple_ok=gates['simple_ok'], ltne_ok=gates['ltne_ok'], richardson_ok=gates['richardson_ok'],
         ltne_iterations=int(main['iterations']), ltne_residual=float(main['residual']),
         enthalpy_balance_ok=bool(native['pair_balance_ok']),
         model_h_balance_ok=bool(native['model_balance_ok']) if mode == 'model_h' else None,
-        envelope_ok=bool(native['envelope_ok']))
+        envelope_ok=gates['envelope_ok'])
     diagnostics = dict(
         sco2_nu_observations=native['sco2_nu_observations'],
         T_out_A_K=native['outlet_temperature'][0], T_out_B_K=native['outlet_temperature'][1],
@@ -461,7 +401,6 @@ def run_case(case, control=RunControl(), *, resume_state=None, checkpoint=None, 
     prepared['solver_mesh'] = checked
     native, stage_fields, report, application_hv = full_2d_stage.run_stage(
         driver, case, cfg, prepared, control, entries, experiment_spec,
-        resolve_controls=request_controls,
         resume_state=resume_state, checkpoint=checkpoint, checkpoint_due=checkpoint_due)
     cfg['_input_resolution'] = resolved_input_record(case, **report['input'])
     native['execution_facts'] = link_execution(report, case, native['main']['true_h'])
