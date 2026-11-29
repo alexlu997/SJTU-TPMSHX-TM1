@@ -116,7 +116,8 @@ of the flow direction against the arrangement and of the number of completed pas
 It decides the convergence of each pass. If the last pass stops before convergence, it gives the
 `quick.thermal_budget` notice with the stop, the pass and the iteration count.
 The host keeps the type and size checks of the saved values. It packs a flow direction only if uint32 holds the value without loss.
-It packs a ModelRef value that is not text as its `str()` form, which cannot equal a model label.
+It packs a ModelRef name, version or fluid value only if the value is text.
+For a value of a different type, the host gives the error that the native check gives for that field.
 It also rejects a saved case without ModelRefs, because the native stage uses its installed models when the model count is zero.
 
 If one saved case has two errors, the host structure and type checks come first.
@@ -133,8 +134,13 @@ Each record has `details.condition_id` when it applies to one condition.
 The records are plain dictionaries and tuples. They cross the loky process boundary and encode as strict JSON.
 
 A pressure record of the search keeps the evidence of the search sample that rejects the width.
-The evidence has the sample length `Lx_m`, each side above its limit, and for each side the governing condition,
-its pressure fraction and its limit.
+The evidence has the sample length `Lx_m` and each side above its limit. For each side that the sample measures,
+it also has the governing condition, its pressure fraction and its limit. A measured zero is also evidence.
+A record of the span search also has the sample width `sample_span_m`.
+The hot-side screen at the shortest length measures only side A. Its record also has `pressure_limit_ratio`.
+If the span search finds no width, `span_limit_pressure` tells if a pressure sample rejected the span limit
+(`rejected`) or if the span limit had no pressure check (`not_checked`).
+For `not_checked`, the record keeps the last pressure sample of a narrower width, if one exists.
 
 | Reason text | Code | Main details |
 | --- | --- | --- |
