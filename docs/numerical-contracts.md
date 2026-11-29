@@ -181,7 +181,10 @@ When a batch uses one worker, as with one CPU slot, the calling process runs one
 `run_multi_condition_optimization` supports `qLogNEHVI`, `qLogNParEGO`, and `Sobol` to maximize `(heat_gain_percent, -pressure_ratio)` from complete accepted batches.
 With `mass_requirements`, it runs `qLogNEI` or `Sobol` for constrained core-mass minimization, including optional per-condition `T_out`/`P_out` limits and `allow_nu_re_extrapolation`.
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
-nTop CSV export writes XY or XYZ coordinates with full control provenance.
+Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.
+Coordinates and the scalar value use mm. XY maps use Z = 0 mm. XYZ maps use the sampled Z.
+The export writes up to 17 significant digits (`%.17g`), with x varying fastest, then y and z.
+The combined geometry table and the original control table retain their named XY or XYZ columns.
 
 <a id="ui-structure"></a>
 

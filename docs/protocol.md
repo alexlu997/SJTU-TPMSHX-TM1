@@ -263,4 +263,6 @@ study update, a saved report with status `running` shows the last saved progress
 `counts`. Each export creates `ntop-design<index>-<UTC time>-<6 hex digits>` under the selected parent.
 The `directory` role gives that folder. The roles `csv_L`, `csv_t`, `csv_geometry`, `csv_controls` and
 `provenance` give `Lfield.csv`, `tfield.csv`, `geometry.csv`, `controls.csv` and `provenance.json`,
-respectively. Cancelling a different study allows the export to finish.
+respectively. The first two CSV files are nTop scalar point maps. Each row contains
+`X,Y,Z,S` in mm without a header. XY studies use Z = 0 mm. XYZ studies use the sampled Z.
+The geometry and control tables have column headers. Cancelling a different study allows the export to finish.

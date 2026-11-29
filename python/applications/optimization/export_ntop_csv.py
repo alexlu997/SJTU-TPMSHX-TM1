@@ -1,17 +1,16 @@
 """
 Export a selected design's XY or XYZ parameter samples and original controls.
 
-The CSV files have headers and use mm. nTop Import Scalar Point Map requires
-headerless X,Y,Z,S rows. Convert the samples for that input before use.
+Import Lfield.csv and tfield.csv directly with nTop Import Scalar Point Map.
+Each row contains X,Y,Z,S without a header. Select mm for the point coordinates.
+S is the cell size L or the wall thickness t in mm.
 A parameter field does not define a cell-map phase or a complete TPMS body.
 Check the resulting solid, both fluid networks, and selective port seals.
 
 Geometric assumptions (must match the optimizer cfg):
   * Coordinates use the solver's physical Cartesian frame with the origin
-    at the HX corner. XY designs have no depth variation; XYZ designs retain
-    their independently varying z controls and export all three coordinates.
-  * Output coordinates in **millimeters** so nTop's default mm units consume
-    them natively
+    at the HX corner. XY point maps use Z = 0 mm. XYZ point maps use the
+    sampled z coordinates.
   * L/t values use the archived bounds. Equal bounds fix that field.
   * XY samples require an explicit depth when constructing a 3D body.
 
@@ -30,9 +29,9 @@ Or invoke the function programmatically::
     export_decision_vector(x_decision, out_dir='nTop_inputs/best_Q',
                            Nx_export=100, Ny_export=50)
 
-The output directory will contain ``Lfield.csv``, ``tfield.csv``, and a
-``provenance.json`` recording the decision vector, cfg, and field statistics
-for traceability back to the source Pareto solution.
+The export also includes two tables with headers. ``geometry.csv`` contains
+both sampled fields. ``controls.csv`` contains their original controls.
+``provenance.json`` records the decision vector, configuration, and field statistics.
 """
 
 from __future__ import annotations
@@ -79,20 +78,15 @@ FIELD_CONFIG_KEYS = ('tpms_type', 'k_s', 'L_domain', 'H_domain', 'n_ctrl_x',
 # ─── Core conversion ────────────────────────────────────────────────
 
 
-def _write_scalar_field_csv(path: str,
-                             xc_mm: np.ndarray,
-                             yc_mm: np.ndarray,
-                             field: np.ndarray,
-                             value_name: str, *, zc_mm: np.ndarray | None = None) -> None:
-    """Write coordinates and scalar value, with x varying fastest, then y/z."""
-    axes = (xc_mm, yc_mm) if zc_mm is None else (xc_mm, yc_mm, zc_mm)
-    if field.shape != tuple(axis.size for axis in axes):
+def _write_scalar_field_csv(path: Path, axes_mm: tuple[np.ndarray, ...], field: np.ndarray) -> None:
+    """Write X,Y,Z,S rows with x varying fastest, then y and z."""
+    if field.shape != tuple(axis.size for axis in axes_mm):
         raise ValueError('field shape must match its physical export coordinates')
-    coordinates = np.meshgrid(*axes, indexing='ij')
+    if len(axes_mm) == 2:
+        axes_mm = (*axes_mm, np.array([0.0]))
+    coordinates = np.meshgrid(*axes_mm, indexing='ij')
     arr = np.column_stack([value.ravel(order='F') for value in (*coordinates, field)])
-    header = 'x_mm,y_mm,' if zc_mm is None else 'x_mm,y_mm,z_mm,'
-    np.savetxt(path, arr, delimiter=',',
-               header=header + value_name, comments='', fmt='%.17g')
+    np.savetxt(path, arr, delimiter=',', fmt='%.17g')
 
 
 def _write_geometry_csv(path, axes, L, t):
@@ -161,9 +155,6 @@ def export_decision_vector(x_decision: np.ndarray,
         os.makedirs(out_dir, exist_ok=True)
     else:
         create_directory()
-    xc_mm, yc_mm = axes_mm[:2]
-    zc_mm = None if n_ctrl_z is None else axes_mm[2]
-
     L_path = os.path.join(out_dir, 'Lfield.csv')
     t_path = os.path.join(out_dir, 'tfield.csv')
     provenance_path = os.path.join(out_dir, 'provenance.json')
@@ -201,10 +192,8 @@ def export_decision_vector(x_decision: np.ndarray,
         summary.update(Nz_export=Nz_export, Lz_domain_mm=Lz_domain_m*1000.)
 
     with staged_files([L_path, t_path, geometry_path, controls_path, provenance_path]) as stage:
-        _write_scalar_field_csv(stage / 'Lfield.csv', xc_mm, yc_mm, L_field,
-                                value_name='L_mm', zc_mm=zc_mm)
-        _write_scalar_field_csv(stage / 'tfield.csv', xc_mm, yc_mm, t_field,
-                                value_name='t_mm', zc_mm=zc_mm)
+        _write_scalar_field_csv(stage / 'Lfield.csv', axes_mm, L_field)
+        _write_scalar_field_csv(stage / 'tfield.csv', axes_mm, t_field)
         _write_geometry_csv(stage / 'geometry.csv', axes_mm, L_field, t_field)
         controls = (fc.ctrl_x, fc.ctrl_y) + (() if fc.ctrl_z is None else (fc.ctrl_z,))
         _write_geometry_csv(stage / 'controls.csv', tuple(axis * 1000. for axis in controls),
@@ -349,7 +338,7 @@ def export_pareto_row(pareto_csv_path: str,
 def _build_argparser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog='export_ntop_csv',
-        description='Export Pareto Pareto-pick to nTop ScalarField CSVs.')
+        description='Export a Pareto design as nTop scalar point maps.')
     p.add_argument('--pareto', required=True,
                    help='path to pareto_final.csv or history.csv')
     p.add_argument('--row', type=int, default=0,

@@ -163,14 +163,18 @@ One control makes that axis constant; two controls use linear interpolation.
 The interface shows the decision count. Sobol initialization rejects more than 21201 variables.
 Export Pareto Data writes CSV or XLSX with usable points, original design IDs,
 front membership, and run status. Select a front point to export modeling coordinates.
-The export includes `geometry.csv`, original `controls.csv`, `Lfield.csv`,
-`tfield.csv`, and provenance. All coordinates and L/t values use mm.
-Rows vary x first, then y and z. Modeling samples include domain boundaries;
-a single sample uses the midplane. The limit is one million sample points.
-Export uses the archived design configuration, including after later input edits.
-The API keeps cell-center sampling as its default.
-The CSV files have headers. [nTop Import Scalar Point Map](https://support.ntop.com/hc/en-us/articles/1500008558501-How-to-import-and-use-a-Point-Map) requires headerless X,Y,Z,S rows.
-Convert the archived samples for that input. XY fields require an explicit depth to construct a 3D body.
+In nTop, open **Import Scalar Point Map** and select `Lfield.csv` for cell size or
+`tfield.csv` for wall thickness. Set the point units to mm. Each file starts with
+data and contains four comma-separated numbers per row (`X,Y,Z,S`). The coordinates
+and the scalar value are in mm. XY studies use Z = 0 mm. XYZ studies use the sampled
+Z coordinate. [nTop point map instructions](https://support.ntop.com/hc/en-us/articles/1500008558501-How-to-import-and-use-a-Point-Map)
+
+`geometry.csv` contains both sampled fields. `controls.csv` contains the original
+control points. Both tables have column headers. `provenance.json` records the source.
+Rows vary x first, then y and z. The GUI samples the domain boundaries and uses
+the midplane for an axis with one sample. The limit is one million sample points.
+Export uses the archived design configuration. The API samples cell centers by default.
+When you use an XY field to construct a 3D body, specify its physical depth.
 The fields do not define a complete TPMS body. Specify the cell-map phase, thickness meaning, outer trim, and selective port seals.
 Check solid connectivity, both fluid networks, and actual wall thickness on the constructed body.
 

@@ -163,7 +163,11 @@ Previous air/air `optimizer_qnehvi`, multi-seed runners, frozen-B 3D recalculati
 
 Historical `pareto_*.csv` and `history*.csv` can still export geometry through `export_ntop_csv`. The original `config.json` is required. Named decision columns are restored in numerical order. Missing, duplicate, or nonfinite columns fail explicitly. Failure states in matching `*_status.json` stay in export metadata.
 
-Geometry export does not reevaluate the previous model. The public nTop API/CLI stages and publishes `Lfield.csv`, `tfield.csv`, and `provenance.json` as a group. Write failure keeps the previous complete geometry. Numerical precision, coordinates, and original control provenance stay unchanged.
+Geometry export uses the saved design. The API and CLI publish five files together.
+Import `Lfield.csv` and `tfield.csv` directly with nTop Import Scalar Point Map.
+Each row contains `X,Y,Z,S` in mm without a header. XY maps use Z = 0 mm.
+`geometry.csv` and `controls.csv` have column headers. `provenance.json` records the source.
+If a write fails, the previous complete export stays available.
 
 <a id="数据与研究工具"></a>
 

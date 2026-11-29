@@ -131,4 +131,6 @@ GUI 将 `checkpoint.h5`、`run.json`、`case.h5` 按此顺序复制到新建的 
 
 GUI 处理最新待处理的更新。遇到新版本时，读取该版本的报告文件，一起显示对应的文字和图。该文件已移除时丢弃整次更新。已显示版本的后续采样复用当前报告并刷新文字。`optimization_live` 视图保留目标轴和质量要求。各方案的 `batch.status` 为 `not_read_live`，读取实时视图无需打开批次或工况文件。作业终止时，GUI 只打开输出中列出的 `report`，从研究目录及与工况匹配的场结果读取严格判定、研究例外、入口和最终边界。终态没有报告时不打开文件。研究已发送更新但最后一次保存失败时，状态为 `running` 的报告显示最近保存的进度，结果操作保持禁用。
 
-`optimization.export_ntop` 接收 `study_dir`、`design_index`、`out_parent` 和含两项或三项采样数量的 `counts`。每次导出都在所选父目录内新建 `ntop-design<方案索引>-<UTC 时间>-<6 位十六进制数>`。`directory` 给出新目录，`csv_L`、`csv_t`、`csv_geometry`、`csv_controls` 和 `provenance` 依次对应 `Lfield.csv`、`tfield.csv`、`geometry.csv`、`controls.csv` 和 `provenance.json`。另一项研究取消时，导出仍可完成。
+`optimization.export_ntop` 接收 `study_dir`、`design_index`、`out_parent` 和含两项或三项采样数量的 `counts`。每次导出都在所选父目录内新建 `ntop-design<方案索引>-<UTC 时间>-<6 位十六进制数>`。`directory` 给出新目录，`csv_L`、`csv_t`、`csv_geometry`、`csv_controls` 和 `provenance` 依次对应 `Lfield.csv`、`tfield.csv`、`geometry.csv`、`controls.csv` 和 `provenance.json`。
+前两个 CSV 文件是 nTop 标量点图，无表头，每行是以 mm 计的 `X,Y,Z,S`。
+二维研究的 Z 为 0 mm，三维研究使用实际采样的 Z 坐标。几何表和控制点表有列名。另一项研究取消时，导出仍可完成。
