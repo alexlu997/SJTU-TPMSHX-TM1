@@ -23,6 +23,7 @@ typedef struct {
     tpmshx_stage_size_option_v1 max_iter_simple,max_outer_ltne,thermal_iterations;
     tpmshx_stage_size_option_v1 coarse_iterations,parallel_threshold;
     tpmshx_stage_double_option_v1 outer_tol_K,thermal_relaxation,simple_velocity_relaxation;
+    /* For mom_tol, mass_local_tol and mass_global_tol, present=1 with value=0 selects the 3D default. */
     tpmshx_stage_double_option_v1 mom_tol,mass_local_tol,mass_global_tol,solid_seed_K,roughness_height_m;
     tpmshx_stage_uint_option_v1 pressure_shooting,variable_rho_cp,conservative;
     tpmshx_stage_uint_option_v1 strict_mass_balance,force_cell_centered,refined_port_energy;

@@ -35,6 +35,10 @@ size_t count(tpmshx_stage_size_option_v1 option,size_t fallback) {
 double number(tpmshx_stage_double_option_v1 option,double fallback) {
     flag(option.present);return option.present?option.value:fallback;
 }
+double f2_tolerance(tpmshx_stage_double_option_v1 option,double fallback) {
+    const double value=number(option,fallback);
+    return value==0. ? fallback : value;
+}
 uint32_t choice(tpmshx_stage_uint_option_v1 option,uint32_t fallback,uint32_t maximum=1) {
     flag(option.present);
     if(option.present && option.value>maximum)throw std::invalid_argument("invalid 3D stage resolved mode");
@@ -162,10 +166,12 @@ void validate_saved_3d(const tpmshx_stage_saved_case_3d_v4& saved,tpmshx_full3d_
             throw std::invalid_argument(std::string("prepared ")+"xyz"[axis]+" grid does not cover the physical domain");
     }
     if (saved.df_mode>1) throw std::invalid_argument("unknown saved D-F mode");
+    if(input.topology>1)throw std::invalid_argument("unsupported saved 3D topology");
     tpmshx::stages::validate_saved_models(saved.models,saved.sco2_nu,saved.resource_nu,
         saved.resource_fluids,saved.resource_topology,{input.sides[0].fluid,input.sides[1].fluid},input.topology,true);
     for(size_t s=0;s<2;++s) {
         const auto& axes=saved.axes[s];auto& side=input.sides[s];
+        side.sco2_nusselt_multiplier=saved.sco2_nu.mode ? saved.sco2_nu.alpha[input.topology] : 1.;
         const auto label=std::string("prepared fluid ")+(s?"B":"A");
         const auto direction=axes.port.direction;
         flag(axes.port.active);
@@ -289,7 +295,7 @@ struct Controls3D {
             tpmshx::model_coefficients::envelope_r_air,.05,1,1,0,
             choice(r.adaptive_pressure_tolerance,1),choice(r.track_momentum,0),
             cells>=count(r.parallel_threshold,200000)?1u:0u,
-            {number(r.mom_tol,1e-4),number(r.mass_local_tol,1e-6),number(r.mass_global_tol,1e-6),.01,1e-4,1e-3,2,5,60}};
+            {f2_tolerance(r.mom_tol,1e-4),f2_tolerance(r.mass_local_tol,1e-6),f2_tolerance(r.mass_global_tol,1e-6),.01,1e-4,1e-3,2,5,60}};
         c.enthalpy_iterations=count(r.energy_iterations,defaults.max_iterations);
         c.enthalpy_sweeps=count(r.energy_sweeps,defaults.sweeps);c.enthalpy_omega=number(r.energy_omega,defaults.omega);
         c.enthalpy_update_tolerance=number(r.energy_update_tolerance,defaults.update_tolerance);

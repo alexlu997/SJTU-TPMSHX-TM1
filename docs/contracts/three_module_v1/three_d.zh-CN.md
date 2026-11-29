@@ -26,6 +26,17 @@ FieldResult 包含最后一次原始热状态温度和输入换热系数，并�
 
 此处所有有量纲热负荷为 W，质量流量为 kg/s，不除以深度。数值收敛与指标可用性彼此独立。固体质量要求显式密度，不能由导热率提供。
 
+<a id="saved-flow-controls-and-warnings"></a>
+
+## 已保存的流动控制与告警
+
+三维阶段从验证后的模型和拓扑中选取 sCO₂ Nu 系数。光滑壁面 CFD 模式取 1，实验模式对 Diamond 取保存的 `alpha_D`，对 Gyroid 取 `alpha_G`。
+物理网格单元数达到或超过并行阈值时，SIMPLE 预测步采用红黑排序。F2 的每项容差在缺失或为零时采用对应的三维默认值。
+Python 读取工况保存的环境开关，并从当前进程读取 `TPMSHX_PARALLEL_THRESHOLD`。
+
+最终 SIMPLE 求解失败的告警先于非有限场告警。最终流场收敛时仍可报告被后续求解替代的初始失败。
+从检查点恢复后，结果保留各次失败的求解标签及原始告警顺序。
+
 <a id="fixed-thermal-geometry-and-calibration"></a>
 
 ## 固定热几何与标定
