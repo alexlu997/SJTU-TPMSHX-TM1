@@ -56,6 +56,20 @@ def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
     assert not (job_file.parent / 'route-ran.json').exists()
 
 
+def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
+    """A worker that ends before it assigns or records its new child leaves a running child that stops."""
+    from time import monotonic, sleep
+    store = tmp_path / 'jobs'
+    with probe(store, 'cut-created') as original:
+        original.send('job.submit', submit_params(tmp_path))
+        assert original.process.wait(timeout=60) == 71
+    pid = int((store / 'created-pid').read_text())
+    deadline = monotonic() + 30
+    while _running(pid):
+        assert monotonic() < deadline, f'the child {pid} of the ended worker still runs'
+        sleep(.05)
+
+
 @pytest.mark.parametrize('point', ['before-lock', 'after-lock'])
 def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, point):
     store = tmp_path / 'jobs'
@@ -301,10 +315,11 @@ def test_killed_quick_design_child_leaves_no_pool_process_and_other_jobs_answer(
             stage = 'pool and serial candidates'
             note(stage)
             workers = candidates(pool, 2)
+            serial = candidates(other, 1)  # The serial candidate runs after its interpreter wrote its PID.
             seen.update(launchers=(pool['child_pid'], other['child_pid']), workers=sorted(workers))
             seen.update(interpreters=(interpreter(pool), interpreter(other)))
             assert len(workers) == 2 and interpreter(pool) not in workers
-            assert candidates(other, 1) == {interpreter(other)}
+            assert serial == {interpreter(other)}
             stage = 'kill of the pool interpreter'
             note(stage)
             os.kill(interpreter(pool), signal.SIGKILL if os.name != 'nt' else signal.SIGTERM)

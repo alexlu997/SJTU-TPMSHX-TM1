@@ -47,7 +47,8 @@ Each operation file has `$defs/params` and `$defs/result`. The worker validates 
 JSON Schema Draft 2020-12 and local references. The contract tests also validate responses.
 Each number schema gives its unit in `x-unit`. A count is an integer.
 An integer field accepts only a JSON integer without a decimal point or an exponent, for example `2`.
-The worker rejects `2.0`, `2e0` and `true` with `protocol.invalid_arguments`, but standard Draft 2020-12 accepts them.
+The worker rejects `2.0`, `2e0` and `true` with `protocol.invalid_arguments`. Standard Draft 2020-12 accepts
+an integral number such as `2.0` or `2e0` as an integer, and it does not accept a boolean.
 The normalized configuration uses the field names from `ComputeConfig.to_dict()`.
 
 | Operation | Input | Result |
@@ -127,11 +128,15 @@ The worker starts `main.py worker --job-child JOB_DIR` with private pipes. The c
 before sending `child.start`. That message contains the requested stop flags, the resolved native library
 and the resolved table folder. A null table folder preserves the native driver's default. The child reads
 the CPU limit from `job.json`. A null limit selects the automatic budget. On Windows the child uses
-`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. The worker starts the child suspended, assigns it to
-the Job Object and then resumes it. Thus each process that the child creates also belongs to the Job Object.
-This includes the real interpreter that the venv launcher starts. The worker records the `spawned` event
-after the assignment. If the assignment fails, the worker stops the suspended child, and the job fails with
-`worker.child_start_failed`. On POSIX the child uses a new session. After the child exits, its original worker terminates any remaining group members. A worker crash leaves the child free
+`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. The worker creates the Job Object before the child.
+It gives the child only the standard handles and the Job Object handle, which is also in `TM1_JOB_OBJECT`.
+The venv `python.exe` can be a launcher that starts the real interpreter. As its first step, the real
+interpreter assigns itself to the Job Object and closes the inherited handle. Thus each process that it
+starts belongs to the Job Object. If this assignment fails, the child ends before `child.ready`. After the
+start, the worker assigns the launcher and records the `spawned` event. If that assignment fails, the worker
+stops the child, and the job fails with `worker.child_start_failed`. No child waits suspended for the worker.
+The worker detects the child exit from the process. A descendant can keep the output pipe open, so the
+worker does not wait for the end of the pipe. On POSIX the child uses a new session. After the child exits, its original worker terminates any remaining group members. A worker crash leaves the child free
 to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 

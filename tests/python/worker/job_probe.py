@@ -98,6 +98,10 @@ def serve(mode, store, extra):
         directory = Path(command[-1])
         child_mode = 'after-lock' if mode.startswith('crash-revoke') else mode
         process = original_spawn([sys.executable, '-m', __spec__.name, 'child', child_mode, str(directory)], **options)
+        if mode == 'cut-created':
+            # End the worker before it assigns or records the new child.
+            (store / 'created-pid').write_text(str(process.pid))
+            os._exit(71)
         wait = process.wait
         def observed_wait():
             code = wait()
