@@ -1354,7 +1354,7 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
 
     page = window.optimization
     window.combo_dim.setCurrentIndex(0)
-    ids = ('hot_full_load_500K_case_A', 'cold_part_load_T<400K_case_B')
+    ids = ('hot_full_load_500K_case_A', 'cold_part_load_T<400K_case_B_at_minimum_recirculation_flow')
     page.conditions = [condition(name) for name in ids]
     page.mass_requirements = dict(requirements(ids), allow_nu_re_extrapolation=True)
     page.method.setCurrentIndex(page.method.findData('sobol'))
@@ -1427,6 +1427,12 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
             names = [label for label in labels if label.text() in ids]
             assert {label.text() for label in names} == set(ids)
             assert all(label.wordWrap() and label.textFormat() == Qt.TextFormat.PlainText for label in names)
+            assert all(label.toolTip() == label.accessibleName() == label.text() for label in names)
+            long_name, = [label for label in names if label.text() == ids[1]]
+            assert long_name.fontMetrics().horizontalAdvance(ids[1]) > long_name.width()
+            assert long_name.height() >= long_name.heightForWidth(long_name.width()) > long_name.fontMetrics().height()
+            heading, = [label for label in labels if label.text().startswith('质量流量')]
+            assert '[kg/s]' in heading.text() and heading.height() >= heading.heightForWidth(heading.width()) > 0
             evidence = [label for label in labels if '严格资格未通过' in label.text()]
             assert len(evidence) == 2
             assert all(label.font().stretch() == 115 for label in (*names, *evidence))
