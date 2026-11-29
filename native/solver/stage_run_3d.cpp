@@ -87,10 +87,10 @@ void input_storage(const Storage& storage,const tpmshx_full3d_input_v1* input) {
         for(const auto value:{side.inlet_opening,side.outlet_opening})storage(value.data,value.size);
     for(const auto value:input->sources)storage(value.data,value.size);
 }
-void saved_storage(const Storage& storage,const tpmshx_stage_saved_case_3d_v3* saved) {
+void saved_storage(const Storage& storage,const tpmshx_stage_saved_case_3d_v4* saved) {
     storage(saved,1);
     if(saved->abi_version!=TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION || saved->struct_size!=sizeof(*saved))
-        throw std::invalid_argument("saved 3D stage v3 ABI version or struct size is invalid");
+        throw std::invalid_argument("saved 3D stage v4 ABI version or struct size is invalid");
     input_storage(storage,saved->input);storage(saved->wall_thickness_m.data,saved->wall_thickness_m.size);
     evidence_storage(storage,saved->preparation);notices_storage(storage,saved->notices,saved->notice_count);
     flag(saved->inlet_recorded);
@@ -98,7 +98,7 @@ void saved_storage(const Storage& storage,const tpmshx_stage_saved_case_3d_v3* s
         storage(saved->range_captured,saved->preparation.range_count);
         for(size_t i=0;i<saved->preparation.range_count;++i)flag(saved->range_captured[i]);
     }
-    for(const auto& ref:saved->models){storage.text(ref.name);storage.text(ref.version);}
+    for(const auto& ref:saved->models){storage.text(ref.name);storage.text(ref.version);storage.text(ref.side);}
     for(const auto fluid:saved->resource_fluids)storage.text(fluid);
     storage.text(saved->resource_topology);
     for(const auto* nu:{&saved->sco2_nu,&saved->resource_nu[0],&saved->resource_nu[1]}) {
@@ -116,8 +116,8 @@ void state_storage(const Storage& storage,const tpmshx_run_state_field_v1* field
             boundary::product(field.count,field.type<=TPMSHX_RUN_STATE_I64?8:1));
     }
 }
-void preflight(const tpmshx_stage_saved_case_3d_v3* saved,
-    const tpmshx_stage_run_request_3d_v1* request,const tpmshx_stage_run_control_3d_v1* control,
+void preflight(const tpmshx_stage_saved_case_3d_v4* saved,
+    const tpmshx_stage_run_request_3d_v2* request,const tpmshx_stage_run_control_3d_v1* control,
     const Storage& storage,const tpmshx_run_state_field_v1* fields=nullptr,size_t count=0) {
     if(overlaps(storage.output,storage.output_size,storage.error,storage.capacity))
         throw std::invalid_argument("3D stage error storage overlaps output");
@@ -125,7 +125,7 @@ void preflight(const tpmshx_stage_saved_case_3d_v3* saved,
     storage(control,1);storage.text(control->result_id);storage.text(control->table_directory);
     if(request) {
         storage(request,1);
-        if(request->abi_version!=TPMSHX_STAGE_RUN_3D_ABI_VERSION || request->struct_size!=sizeof(*request))
+        if(request->abi_version!=TPMSHX_STAGE_RUN_3D_REQUEST_ABI_VERSION || request->struct_size!=sizeof(*request))
             throw std::invalid_argument("3D stage request ABI version or struct size is invalid");
         storage.text(request->convergence_mode);
         if(request->energy)storage(request->energy,1);
@@ -145,7 +145,7 @@ grid::Port port(const tpmshx_grid_port_v1& source) {
     }
     return result;
 }
-void validate_saved_3d(const tpmshx_stage_saved_case_3d_v3& saved,tpmshx_full3d_input_v1& input) {
+void validate_saved_3d(const tpmshx_stage_saved_case_3d_v4& saved,tpmshx_full3d_input_v1& input) {
     const auto cells=boundary::product(boundary::product(input.shape[0],input.shape[1]),input.shape[2]);
     if(!cells)throw std::invalid_argument("saved 3D grid requires positive counts");
     for(size_t axis=0;axis<3;++axis) {
@@ -161,6 +161,7 @@ void validate_saved_3d(const tpmshx_stage_saved_case_3d_v3& saved,tpmshx_full3d_
         if(!std::isfinite(target) || !std::isfinite(length) || std::abs(length-target)>1e-15+1e-12*std::abs(target))
             throw std::invalid_argument(std::string("prepared ")+"xyz"[axis]+" grid does not cover the physical domain");
     }
+    if (saved.df_mode>1) throw std::invalid_argument("unknown saved D-F mode");
     tpmshx::stages::validate_saved_models(saved.models,saved.sco2_nu,saved.resource_nu,
         saved.resource_fluids,saved.resource_topology,{input.sides[0].fluid,input.sides[1].fluid},input.topology,true);
     for(size_t s=0;s<2;++s) {
@@ -230,21 +231,26 @@ void validate_saved_3d(const tpmshx_stage_saved_case_3d_v3& saved,tpmshx_full3d_
 
 struct Packed3D {
     tpmshx_full3d_input_v1 input{};
-    tpmshx_stage_saved_case_3d_v3 saved{};
-    explicit Packed3D(const tpmshx_stage_saved_case_3d_v3& source) {
+    tpmshx_stage_saved_case_3d_v4 saved{};
+    explicit Packed3D(const tpmshx_stage_saved_case_3d_v4& source) {
         saved=source;input=*saved.input;saved.input=&input;
         validate_saved_3d(source,input);
     }
 };
+void admit_flow(uint32_t use_anderson) {
+    flag(use_anderson);
+    if(use_anderson)
+        throw std::invalid_argument("use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson");
+}
 struct Controls3D {
     tpmshx_full3d_control_v1 values{};
     tpmshx_energy_options_v2 energy{};
     const tpmshx_energy_options_v2* energy_pointer=nullptr;
     tpmshx_model_h_iteration_options_v1 model_h{};
     const tpmshx_model_h_iteration_options_v1* model_h_pointer=nullptr;
-    Controls3D(const tpmshx_stage_run_request_3d_v1* request,const tpmshx_stage_run_control_3d_v1& host,
+    Controls3D(const tpmshx_stage_run_request_3d_v2* request,const tpmshx_stage_run_control_3d_v1& host,
         const tpmshx_full3d_input_v1& input) {
-        const tpmshx_stage_run_request_3d_v1 empty{};const auto& r=request?*request:empty;
+        const tpmshx_stage_run_request_3d_v2 empty{};const auto& r=request?*request:empty;
         const auto selected=r.energy ? *r.energy : tpmshx::default_stage_energy_options();
         tpmshx_energy_effective_settings_v1 defaults{};
         if(tpmshx_full_enthalpy_defaults_v1(3,selected.algorithm,
@@ -263,6 +269,7 @@ struct Controls3D {
         }
         if(r.convergence_mode && std::strcmp(r.convergence_mode,"f2"))
             throw std::invalid_argument("convergence_mode must be 'f2'; the legacy mass/velocity exit has been retired");
+        admit_flow(r.use_anderson);
         auto& c=values;
         c.max_outer=count(r.max_outer_ltne,12);c.initial_simple_iterations=count(r.max_iter_simple,2000);
         c.warm_simple_iterations=count(r.max_iter_simple,600);c.thermal_iterations=count(r.thermal_iterations,20000);
@@ -296,12 +303,12 @@ struct Controls3D {
     }
 };
 struct StageRun3D {
-    const tpmshx_stage_saved_case_3d_v3* source=nullptr;
+    const tpmshx_stage_saved_case_3d_v4* source=nullptr;
     std::unique_ptr<Packed3D> packed;
     tpmshx_full3d_control_v1 resolved;
     std::string result_id,table_directory;
     void* run=nullptr;
-    StageRun3D(const tpmshx_stage_saved_case_3d_v3* original,std::unique_ptr<Packed3D> p,const tpmshx_full3d_control_v1& controls,const char* id)
+    StageRun3D(const tpmshx_stage_saved_case_3d_v4* original,std::unique_ptr<Packed3D> p,const tpmshx_full3d_control_v1& controls,const char* id)
         :source(original),packed(std::move(p)),resolved(controls),result_id(id),table_directory(controls.table_directory?controls.table_directory:"") {
         resolved.table_directory=controls.table_directory?table_directory.c_str():nullptr;
     }
@@ -326,7 +333,7 @@ template<class Function> int guarded(char* error,size_t capacity,Function functi
     catch(const std::exception& failure) {if(report_safe)boundary::message(error,capacity,failure.what());return 4;}
     catch(...) {if(report_safe)boundary::message(error,capacity,"unknown native 3D stage failure");return 4;}
 }
-int create(const tpmshx_stage_saved_case_3d_v3* source,const tpmshx_stage_run_request_3d_v1* request,
+int create(const tpmshx_stage_saved_case_3d_v4* source,const tpmshx_stage_run_request_3d_v2* request,
     const tpmshx_stage_run_control_3d_v1* control,const tpmshx_run_state_field_v1* fields,size_t count,
     bool restore,void** output,char* error,size_t capacity) {
     return guarded(error,capacity,[&](bool& report_safe) {
@@ -349,7 +356,7 @@ void empty_result(const tpmshx_stage_run_result_3d_v1& result) {
     if(result.abi_version!=TPMSHX_STAGE_RUN_3D_ABI_VERSION || result.struct_size!=sizeof(result) || result.owner)
         throw std::invalid_argument("3D stage result must be an initialized empty owner");
 }
-int run_complete(const tpmshx_stage_saved_case_3d_v3* source,const tpmshx_stage_run_request_3d_v1* request,
+int run_complete(const tpmshx_stage_saved_case_3d_v4* source,const tpmshx_stage_run_request_3d_v2* request,
     const tpmshx_stage_run_control_3d_v1* control,tpmshx_stage_run_result_3d_v1* result,
     char* error,size_t capacity) {
     return guarded(error,capacity,[&](bool& report_safe) {
@@ -368,16 +375,23 @@ int run_complete(const tpmshx_stage_saved_case_3d_v3* source,const tpmshx_stage_
 }  // namespace
 
 extern "C" {
+int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_admit_flow_v1(uint32_t use_anderson,char* error,size_t capacity) {
+    return guarded(error,capacity,[&](bool& report_safe) {
+        report_safe=true;
+        admit_flow(use_anderson);
+        return 0;
+    });
+}
 uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_abi_version(void) {
     return TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION;
 }
-int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_create_saved_v3(const tpmshx_stage_saved_case_3d_v3* saved,
-    const tpmshx_stage_run_request_3d_v1* request,const tpmshx_stage_run_control_3d_v1* control,
+int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_create_saved_v4(const tpmshx_stage_saved_case_3d_v4* saved,
+    const tpmshx_stage_run_request_3d_v2* request,const tpmshx_stage_run_control_3d_v1* control,
     void** output,char* error,size_t capacity) {
     return create(saved,request,control,nullptr,0,false,output,error,capacity);
 }
-int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_restore_saved_v3(const tpmshx_stage_saved_case_3d_v3* saved,
-    const tpmshx_stage_run_request_3d_v1* request,const tpmshx_stage_run_control_3d_v1* control,
+int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_restore_saved_v4(const tpmshx_stage_saved_case_3d_v4* saved,
+    const tpmshx_stage_run_request_3d_v2* request,const tpmshx_stage_run_control_3d_v1* control,
     const tpmshx_run_state_field_v1* fields,size_t count,void** output,char* error,size_t capacity) {
     return create(saved,request,control,fields,count,true,output,error,capacity);
 }
@@ -388,16 +402,18 @@ int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_advance_step_v1(void* run,uint32_t* 
         return tpmshx_full_3d_run_advance_step_v1(owner->run,phase,error,capacity);
     });
 }
-int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_finish_v1(void* run,char* error,size_t capacity) {
+int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_drive_v1(void* run,tpmshx_checkpoint_due_v1 due,void* context,char* error,size_t capacity) {
     return guarded(error,capacity,[&](bool& report_safe) {
         auto* owner=static_cast<StageRun3D*>(run);
         lifecycle_storage(owner,{nullptr,0,error,capacity});report_safe=true;
-        uint32_t phase=0;
-        int status=tpmshx_full_3d_run_phase_v1(owner->run,&phase);
-        while(!status && phase!=TPMSHX_FULL3D_COMPLETED && phase!=TPMSHX_FULL3D_CANCELLED)
-            status=tpmshx_full_3d_run_advance_step_v1(owner->run,&phase,error,capacity);
-        return status;
+        error[0]=0;
+        return tpmshx::stages::drive(owner->run,tpmshx_full_3d_run_phase_v1,tpmshx_full_3d_run_advance_step_v1,
+            TPMSHX_FULL3D_POST_B,4,due,context,error,capacity);
     });
+}
+int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_finish_v1(void* run,char* error,size_t capacity) {
+    const int status=tpmshx_stage_run_3d_drive_v1(run,nullptr,nullptr,error,capacity);
+    return status==TPMSHX_DRIVE_CANCELLED ? 0 : status;
 }
 int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_phase_v1(const void* run,uint32_t* phase) {
     try {
@@ -440,8 +456,8 @@ void TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_release_v1(tpmshx_stage_run_result_
     if(!result)return;
     tpmshx::stages::release_capture_3d(static_cast<tpmshx::stages::Capture3D*>(result->owner));*result={};
 }
-int TPMSHX_THERMAL_CALL tpmshx_run_saved_case_3d_v3(const tpmshx_stage_saved_case_3d_v3* saved,
-    const tpmshx_stage_run_request_3d_v1* request,const tpmshx_stage_run_control_3d_v1* control,
+int TPMSHX_THERMAL_CALL tpmshx_run_saved_case_3d_v4(const tpmshx_stage_saved_case_3d_v4* saved,
+    const tpmshx_stage_run_request_3d_v2* request,const tpmshx_stage_run_control_3d_v1* control,
     tpmshx_stage_run_result_3d_v1* result,char* error,size_t capacity) {
     return run_complete(saved,request,control,result,error,capacity);
 }

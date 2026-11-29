@@ -56,6 +56,10 @@ CONSUMERS = (
     ((UI + 'main_window.py', UI + 'workbench.py', UI + 'mixins/*.py', UI + 'panel_vis_3d.py',
       UI + 'plot_3d_results.py', UI + 'volume_*.py', UI + 'vis3d_*.py'),
      (CLOSE,)),
+    (('python/cpp_interface/full_2d_stage.py', 'python/cpp_interface/_native_diagnostics.py',
+      'python/model_configs/diagnostic_codes_v1.json'),
+     ('tests/python/native_adapters/test_native_run_ownership.py::test_saved_error_uses_operation_registry',
+      'tests/python/native_adapters/test_native_run_ownership.py::test_native_experiment_cause_chain_survives_pickle')),
 )
 # Verified-light test files (checked like the consumer nodes). Only these files and the
 # consumer nodes run. Every other selected node is "pending heavy".

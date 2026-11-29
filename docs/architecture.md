@@ -27,7 +27,7 @@ Four independent C++ shared libraries own all production numerical work:
 | --- | --- | --- |
 | `tpmshx_geometry_shared` | [native/geometry/](../native/geometry/) | Geometry ABI 2 and field ABI 3: TPMS cell geometry, chi/Kss, grids, ports, splines, sigmoid fields, LUTs, and zones. |
 | `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3. Properties, Nu, fixed D-F, 2D/3D preparation, inlet queries and shared inlet, sigmoid, scalar geometry and EOS caches. |
-| `tpmshx_solver_shared` | [native/solver/](../native/solver/) | Saved 2D ABI 5, saved 3D ABI 3 (capture ABI 2), and Quick Design run v2: SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
+| `tpmshx_solver_shared` | [native/solver/](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4 (capture ABI 2), and Quick Design run v3: SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
 | `tpmshx_result_shared` | [native/postprocess/](../native/postprocess/) | Result ABI 3 (`float64` arrays and `int32` zone labels): metrics, physical balances, applicability checks, zone statistics, and qualification. |
 
 Shared coefficients, bounds, and defaults come from [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json).

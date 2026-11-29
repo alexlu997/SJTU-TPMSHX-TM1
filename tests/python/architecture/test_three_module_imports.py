@@ -181,7 +181,7 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
     ('physical_models/probe.py', 'from tm1 import df_surrogate', 'models -> df_surrogate', 0),
     ('solvers/full_3d.py',
      'from tm1.physical_models.df_surrogate import CFD_CAMPAIGN, CFD_SCOPE',
-     'solvers -> df_surrogate (1x):', 0),
+     'solvers (L1) -> df_surrogate (L2) (1x): UPWARD import', 1),
     ('solvers/full_3d.py',
      'from tm1.physical_models.df_surrogate import CFD_CAMPAIGN, CFD_SCOPE, predict',
      'solvers (L1) -> df_surrogate (L2) (1x): UPWARD import', 1),
@@ -192,7 +192,7 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
     ('solvers/full_3d.py',
      'from tm1.physical_models.df_surrogate import CFD_CAMPAIGN, CFD_SCOPE\n'
      'from tm1.physical_models.df_surrogate import predict',
-     'solvers (L1) -> df_surrogate (L2) (1x): UPWARD import', 1),
+     'solvers (L1) -> df_surrogate (L2) (2x): UPWARD import', 1),
     ('cpp_interface/full_3d_stage.py',
      'from tm1.physical_models.df_surrogate import CFD_CAMPAIGN, CFD_SCOPE',
      'full 3D solve boundary -> tm1.physical_models.df_surrogate', 1),
@@ -473,8 +473,10 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
      'full 2D solve boundary -> tm1.cpp_interface.solver_library', 1),
     ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage\n'
      'full_2d_stage.StageDriver()\nfull_2d_stage.borrow_mesh()\nfull_2d_stage.stage_entries()\n'
-     'full_2d_stage.check_experiment()\nfull_2d_stage.run_stage()\nfull_2d_stage.zone_temperatures()',
+     'full_2d_stage.run_stage()\nfull_2d_stage.zone_temperatures()',
      None, 0),
+    ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage\nfull_2d_stage.check_experiment()',
+     'full 2D solve boundary -> tm1.cpp_interface.full_2d_stage.check_experiment', 1),
     ('cpp_interface/run_state.py', 'from ..physical_models.fluid_props import WaterStateError',
      'native binding boundary -> tm1.physical_models', 1),
     ('cpp_interface/run_state.py', 'import ctypes\nimport numpy', None, 0),

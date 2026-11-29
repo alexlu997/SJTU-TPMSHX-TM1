@@ -13,16 +13,10 @@ from tm1.data_types.model_refs import freeze_value
 from tm1.data_types.persistence_validation import (
     grid_axes, validate_axis_permutation, validate_grid, validate_thermal_geometry,
 )
-from tm1.physical_models.df_surrogate import CFD_CAMPAIGN, CFD_SCOPE
-from tm1.physical_models.fluid_props import WaterStateError
 from tm1.physical_models.nu_correlations import sco2_nu_parameters
 from tm1.run_control.run_environment import require_f2_mode, run_environment
 from tm1.run_control.run_warnings import current_warnings, merge_warnings, replay_sco2_notices
-from .stage_execution import link_execution
-
-_DOMAIN_ERRORS = {1: ValueError, 2: WaterStateError, 3: FloatingPointError}
-_CHECKPOINT_PHASES = (1, 2, 6, 7, 8, 9, 10)
-
+from .stage_execution import closure_diagnostics, link_execution, stage_notice
 
 def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_due=None):
     """Validate a saved 3D case, execute the native stage, and build FieldResult."""
@@ -47,8 +41,6 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
         case, library, abi, table_directory, query,
         mesh=checked, native_cpu_threads=control.native_cpu_threads,
         resume_state=resume_state, checkpoint=checkpoint, checkpoint_due=checkpoint_due,
-        checkpoint_phases=_CHECKPOINT_PHASES,
-        error_types=_DOMAIN_ERRORS,
         validate_case=validate_saved_case,
         check_cancelled=control.check_cancelled,
         validate_energy=validate_energy_controls,
@@ -65,7 +57,7 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
     detached = output['detached']
     report = output['report']
     detached.update({name: report[name] for name in
-                     ('property_sampling', 'enthalpy_update_normalization', 'model_h_iterations')})
+                     ('effective_settings', 'property_sampling', 'enthalpy_update_normalization', 'model_h_iterations')})
     add_run_evidence(detached, output['resolved'], output['entry_version'], control, output['cpu_threads'], resume_state)
     if 'temperature_evidence' in output:
         detached['temperature_evidence'] = output['temperature_evidence']
@@ -79,6 +71,8 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
     if 'physical_ledger' in output:
         detached['physical_ledger'] = output['physical_ledger']
     detached.update(capture_scalars=output['summary'], bootstrap_trace=output['bootstrap'])
+    detached['diagnostic_records'] = closure_diagnostics('full_3d', output['closure_warnings'], output['sco2_notices'],
+                                                         '3D h_v property refresh')
     merge_warnings(current_warnings(), [output['closure_warnings']])
     replay_sco2_notices(output['sco2_notices'], '3D h_v property refresh')
     control.check_cancelled()
@@ -148,9 +142,11 @@ def validate_energy_controls(cfg):
     return require_h, strict
 
 
-def validate_flow_options(cfg):
+def validate_flow_options(cfg, admit):
     require_f2_mode(cfg.get('convergence_mode') or run_environment(cfg, 'TPMSHX_CONV_MODE', 'f2'))
-    if cfg.get('use_anderson', False):
+    use_anderson = bool(cfg.get('use_anderson', False))
+    admit(use_anderson)
+    if use_anderson:
         raise ValueError('use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson')
 
 
@@ -174,7 +170,7 @@ def diagnostics(raw, config, design):
         if mode == 'experimental':
             row = dict((config.get('df_application') or {}).get(side, {}))
         else:
-            row = dict(scale_K=1., scale_F=1., campaign=CFD_CAMPAIGN, scope=CFD_SCOPE)
+            row = dict(scale_K=1., scale_F=1., campaign=raw['cfd_campaign'], scope=raw['cfd_scope'])
         summary[side] = dict(row, base_K=base_k, base_cF=base_cf, applied_K=applied_k, applied_cF=applied_cf)
     return dict(df_metadata=summary, strict_ratios=ratios, history_converged=raw['history_converged'],
                 transient=raw['transient'], final=raw['final'])
@@ -264,18 +260,25 @@ def capture_result(case, cfg, p, r, abi):
         return dict(**{key: last[key] for key in ('exit_reason', 'final_res', 'res_norm_ref', 'final_res_mom',
             'final_res_mass_local', 'final_res_mass_global', 'outlet_backflow_frac')}, convergence_mode='f2', iterations=len(f['legacy']))
 
+    records = r['diagnostic_records']
     transient, final = captured['transient'], captured['final']
     if not r['simple_ok']:
         diagnostics_map['envelope_warnings'].append('SIMPLE momentum solve did not converge in the FINAL solve: '
             + ', '.join(final or r['simple_failures'])
             + ' — the reported velocity/pressure field is not converged (inspect the F2 residuals and iteration budget).')
+        records.append(stage_notice('solver.simple_final', diagnostics_map['envelope_warnings'][-1],
+            'full_3d', 'final_flow', ('SIMPLE',), solves=final or r['simple_failures']))
     elif transient:
         diagnostics_map['envelope_warnings'].append('SIMPLE momentum solve stalled in a TRANSIENT (superseded) solve: '
             + ', '.join(transient) + ' — the cold-start field was re-solved by the outer loop and the '
             'reported field DID converge, so this is informational. It does flag a hard cold start (typically high u).')
+        records.append(stage_notice('solver.simple_transient', diagnostics_map['envelope_warnings'][-1],
+            'full_3d', 'superseded_flow', ('SIMPLE',), solves=transient))
     if not r['finite_fields']:
         diagnostics_map['envelope_warnings'].append('Non-finite (NaN/inf) cells in the converged temperature or '
             'velocity field — the result is not physical; solver_converged is forced False.')
+        records.append(stage_notice('solver.nonfinite_field', diagnostics_map['envelope_warnings'][-1],
+            'full_3d', 'final_fields', ('temperature', 'velocity'), finite_fields=False))
     diagnostics_map['envelope_warnings'] = list(dict.fromkeys(diagnostics_map['envelope_warnings']))
     diagnostics_map['convergence_detail'] = dict(inlet_pressure=pressure_states,
         simple_A=simple_detail(r['flow'][0]), simple_B=simple_detail(r['flow'][1]), simple_nonconv=r['simple_failures'],
@@ -323,7 +326,7 @@ def capture_result(case, cfg, p, r, abi):
         input_resolution=r['_input_resolution'], property_sampling=r['property_sampling'],
         enthalpy_update_normalization=r['enthalpy_update_normalization'],
         simple_velocity_relaxation=r['simple_velocity_relaxation'],
-        model_h_iterations=r['model_h_iterations'],
+        model_h_iterations=r['model_h_iterations'], diagnostic_records=tuple(records), effective_settings=r['effective_settings'],
         design_mode=case.metadata['design_mode'], model_metadata=model_metadata, notices=case.metadata['notices'],
         application=dict(coeffs=dict(K_ffA=r['final_conductivity'][0], K_ffB=r['final_conductivity'][1],
             K_ss=fields['K_ss'] if emit_audit else None),

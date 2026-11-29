@@ -78,9 +78,8 @@ def saved_2d_inputs(case):
     entries = full_2d_stage.stage_entries(driver.library)
     cfg, prepared, _ = full_2d.saved_inputs(
         case, full_2d.execution_grid(case),
-        check_experiment=lambda spec: full_2d_stage.check_experiment(entries, spec, full_2d._ERROR_TYPES),
-        port_windows_fit=entries['port_windows_fit'])
-    return cfg, prepared, full_2d._run_settings(cfg)
+        packing=entries['packing'], port_windows_fit=entries['port_windows_fit'])
+    return cfg, prepared, cfg['compute_cfg']
 
 
 class _Paused(Exception):

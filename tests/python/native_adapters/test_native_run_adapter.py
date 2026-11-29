@@ -94,6 +94,13 @@ def _compare(case, tmp_path, monkeypatch):
     _same(stored_case.grid, case.grid, 'case.grid')
     _same(stored_case.design_fields, _hdf_scalars(case.design_fields), 'case.design_fields')
     stored = load_result(tmp_path / 'stage.h5')
+    settings = result.metadata['effective_settings']
+    assert settings['version'] == 'effective_settings_v1' and settings['route'] == 'full_2d'
+    assert settings['flow']['simple_velocity_relaxation'] == result.metadata['simple_velocity_relaxation']
+    for side, flow in result.metadata['simple_flow'].items():
+        assert settings['flow']['simple_flow'][side] == flow['algorithm']
+    assert stored.metadata['effective_settings'] == settings
+    assert stored.metadata['diagnostic_records'] == result.metadata['diagnostic_records']
     save_result(stored, tmp_path / 'stage-again.h5')
     _same(load_result(tmp_path / 'stage-again.h5'), stored, 'saved stage readback')
     for name in ('fields', 'boundary_fluxes', 'pressure_evidence', 'run_status'):
@@ -326,7 +333,7 @@ def test_saved_stage_cancellation_and_checkpoint_error():
 
 
 @pytest.mark.parametrize('mode', ['cfd_smooth', 'experimental'])
-def test_unpacked_saved_settings_use_saved_v4(mode, monkeypatch):
+def test_unpacked_saved_settings_use_current_descriptor(mode, monkeypatch):
     """Saved settings that the native experiment record cannot hold keep a defined route."""
     _, case = _case()
     parameters = mutable_data(case.parameters)
@@ -360,8 +367,8 @@ def test_unpacked_saved_settings_use_saved_v4(mode, monkeypatch):
 
 
 @pytest.mark.parametrize('missing', ['tpmshx_stage_run_2d_abi_version', 'tpmshx_stage_run_2d_release_v1',
-    'tpmshx_stage_run_2d_get_capture_v1', 'tpmshx_run_saved_case_2d_v5',
-    'tpmshx_stage_run_2d_check_experiment_v4', 'tpmshx_stage_port_windows_fit_2d_v1'])
+    'tpmshx_stage_run_2d_get_capture_v1', 'tpmshx_run_saved_case_2d_v6',
+    'tpmshx_stage_run_2d_admit_experiment_v1', 'tpmshx_stage_port_windows_fit_2d_v1'])
 def test_incomplete_stage_protocol_is_rejected(monkeypatch, missing):
     original = full_2d_stage.StageDriver
     _, case = _case()
@@ -551,3 +558,54 @@ def test_saved_grid_direction_matches_actual_solver_direction():
     changed = replace(case, parameters={**case.parameters, 'dir_A': case.parameters['dir_A'] ^ 1})
     with pytest.raises(ValueError, match='direction disagrees with the solver direction'):
         full_2d.run_case(changed, _control([]))
+
+def test_hx_velocity_and_packing_error_preserve_preparation_and_solver_priority():
+    from tests.python.test_experimental_df_v3 import _experimental_hx_cfg
+    config = _experimental_hx_cfg('air', 'air', nz=1)
+    prepared = prepare_case(config, case_id='velocity-admission')
+    config.fluid_A = replace(config.fluid_A, u_mps=100.)
+    with pytest.raises(ValueError, match='HX experiment calibration requires') as prep:
+        prepare_case(config, case_id='bad-velocity')
+    parameters = mutable_data(prepared.parameters)
+    parameters['run_settings']['fluid_A']['u_mps'] = 100.
+    fields = {**prepared.design_fields, 'K_ss_arr': np.zeros((1, 1))}
+    invalid = replace(prepared, parameters=parameters)
+    for case in (invalid, replace(invalid, design_fields=fields)):
+        with pytest.raises(ValueError) as caught:
+            full_2d.run_case(case, _control([]))
+        problem = caught.value
+        assert str(problem) == str(prep.value)
+        assert str(problem.__cause__) == str(prep.value.__cause__)
+        assert str(problem.__cause__.__cause__) == 'HX velocity outside application window'
+        assert problem.diagnostic['code'] == 'df.velocity_outside_application'
+    # Grid and missing-side admission precede the experiment. A later packing fault
+    # stays the original exception when the experiment is valid.
+    with pytest.raises(ValueError, match='prepared flow inputs require both physical sides'):
+        full_2d.run_case(replace(invalid, parameters={**parameters, 'flow_inputs': {}}), _control([]))
+    with pytest.raises(ValueError, match='prepared design field K_ss_arr') as host:
+        full_2d.run_case(replace(prepared, design_fields=fields), _control([]))
+    assert not hasattr(host.value, 'diagnostic')
+
+
+@pytest.mark.parametrize('interrupt', ['cancel', 'keyboard'])
+def test_experimental_packing_propagates_user_interrupt(interrupt, monkeypatch):
+    from tm1.run_control.cancellation import CancelledError
+    from tests.python.test_experimental_df_v3 import _experimental_hx_cfg
+
+    case = prepare_case(_experimental_hx_cfg('air', 'air', nz=1), case_id='cancel-experiment')
+    params = mutable_data(case.parameters)
+    params['run_settings']['fluid_A']['u_mps'] = 100.
+    failure = CancelledError('user cancellation') if interrupt == 'cancel' else KeyboardInterrupt('interrupted')
+
+    def stop(*args):
+        raise failure
+
+    control = _control([])
+    if interrupt == 'cancel':
+        checks = iter((lambda: False, stop))
+        control = replace(control, cancel_check=lambda: next(checks)())
+    else:
+        monkeypatch.setattr(full_2d_stage, 'pack_saved', stop)
+    with pytest.raises(type(failure)) as caught:
+        full_2d.run_case(replace(case, parameters=params), control)
+    assert caught.value is failure

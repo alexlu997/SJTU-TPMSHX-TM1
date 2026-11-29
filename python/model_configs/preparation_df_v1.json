@@ -1,6 +1,8 @@
 {
   "schema_version": "tm1_preparation_df_v1",
   "method": "cfd_full_core_3cell_fixed_v2",
+  "cfd_campaign": "water-sco2-cfd-fixed-v2",
+  "cfd_scope": "CFD-smooth-wall",
   "domain": {
     "L_nodes_mm": [
       4.0,

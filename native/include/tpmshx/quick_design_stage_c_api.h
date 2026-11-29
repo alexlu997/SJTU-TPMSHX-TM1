@@ -40,10 +40,29 @@ typedef struct {
     tpmshx_qd_config_v1 resolved;
     tpmshx_preparation_df_pressure_v1 inlet_pressure[2];
 } tpmshx_quick_prepared_v1;
+/* On status 3, phase is 0 for a warm start, 1 for the inlet pass, or 2 for the mean pass.
+ * Each preceding pass and the failing thermal pass have two side samples in A,B order. */
+typedef struct tpmshx_quick_water_failure_v1 {
+    uint32_t phase,side,eos_failure;
+    size_t index[3];
+    double temperature_K,pressure_Pa;
+    double evaluation_K[2][2],reynolds[2][2];
+    char cause[2048];
+} tpmshx_quick_water_failure_v1;
+typedef struct {
+    tpmshx_preparation_text_v1 name,version,fluid;
+    size_t parameter_count;
+} tpmshx_quick_model_v1;
 typedef struct {
     const char* result_id;
     tpmshx_callbacks_v1 callbacks;
-} tpmshx_quick_run_control_v1;
+    /* Optional caller-owned storage. Keep it disjoint from all other arguments. */
+    tpmshx_quick_water_failure_v1* water_failure;
+    /* A saved case supplies the closure, fluid A and fluid B in that order.
+     * A native prepared call uses the installed resources with count zero. */
+    const tpmshx_quick_model_v1* models;
+    size_t model_count;
+} tpmshx_quick_run_control_v2;
 typedef struct {
     uint32_t abi_version;
     size_t struct_size;
@@ -132,13 +151,16 @@ extern "C" {
  * matching input labels. The input and prepared views stay valid until this
  * call returns.
  */
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_run_quick_design_v2(
+TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_run_quick_design_v3(
     const tpmshx_quick_input_v2*,const tpmshx_quick_prepared_v2*,
-    const tpmshx_quick_run_control_v1*,tpmshx_quick_run_result_v1*,char*,size_t);
+    const tpmshx_quick_run_control_v2*,tpmshx_quick_run_result_v1*,char*,size_t);
 typedef struct {
     const tpmshx_stage_range_record_v1* data;
     size_t count;
 } tpmshx_quick_ranges_v2;
+/* The returned report belongs to the live result. It includes the consumed numerical settings. */
+TPMSHX_THERMAL_API const char* TPMSHX_THERMAL_CALL tpmshx_quick_run_report_v1(
+    const tpmshx_quick_run_result_v1*,char*,size_t);
 /* These pass and side records belong to the live run result. */
 TPMSHX_THERMAL_API tpmshx_quick_ranges_v2 TPMSHX_THERMAL_CALL tpmshx_quick_run_ranges_v2(
     const tpmshx_quick_run_result_v1*,size_t pass,size_t side);

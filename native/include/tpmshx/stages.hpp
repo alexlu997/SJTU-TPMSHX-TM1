@@ -143,8 +143,8 @@ struct RunRequest2D : tpmshx_stage_run_request_2d_v4 {
         abi_version=TPMSHX_STAGE_RUN_ABI_VERSION_V4;struct_size=sizeof(tpmshx_stage_run_request_2d_v4);
     }
 };
-struct RunControl : tpmshx_stage_run_control_v1 {
-    RunControl():tpmshx_stage_run_control_v1{} {
+struct RunControl : tpmshx_stage_run_control_v2 {
+    RunControl():tpmshx_stage_run_control_v2{} {
         cpu_threads = detail::default_cpu_threads();
     }
 };
@@ -160,30 +160,30 @@ inline tpmshx_preparation_text_v1 topology_text(uint32_t topology) {
     return text(topology?"Gyroid":"Diamond");
 }
 }
-/* Flat saved v5 descriptor for one prepared 2D owner. The descriptor borrows the
+/* Flat saved v6 descriptor for one prepared 2D owner. The descriptor borrows the
  * prepared arrays. It owns a copy of the prepared view without outlet fractions
  * (computed by the saved run) and the reversed stream widths. Keep the prepared
  * owner alive and unchanged until result transfer or run release. The descriptor
  * cannot move because it points into its own storage. */
-class SavedCase2D : public tpmshx_stage_saved_case_2d_v5 {
+class SavedCase2D : public tpmshx_stage_saved_case_2d_v6 {
 public:
-    explicit SavedCase2D(const PreparedUniformCase2D& prepared):tpmshx_stage_saved_case_2d_v5{} {
+    explicit SavedCase2D(const PreparedUniformCase2D& prepared):tpmshx_stage_saved_case_2d_v6{} {
         const auto& value=prepared.view();
         fill(value.prepared,{},{},nullptr,&value.thermal);
     }
-    explicit SavedCase2D(const PreparedZonedFlowCase2D& prepared):tpmshx_stage_saved_case_2d_v5{} {
+    explicit SavedCase2D(const PreparedZonedFlowCase2D& prepared):tpmshx_stage_saved_case_2d_v6{} {
         const auto& value=prepared.view();
         fill(value.prepared,value.area_density_per_m,value.hydraulic_diameter_m,value.fluid_conductivity,&value.thermal);
     }
-    explicit SavedCase2D(const PreparedSigmoidFlowCase2D& prepared):tpmshx_stage_saved_case_2d_v5{} {
+    explicit SavedCase2D(const PreparedSigmoidFlowCase2D& prepared):tpmshx_stage_saved_case_2d_v6{} {
         const auto& value=prepared.view();
         fill(value.prepared,value.area_density_per_m,value.hydraulic_diameter_m,value.fluid_conductivity,&value.thermal);
     }
-    explicit SavedCase2D(const PreparedStripeCase2D& prepared):tpmshx_stage_saved_case_2d_v5{} {
+    explicit SavedCase2D(const PreparedStripeCase2D& prepared):tpmshx_stage_saved_case_2d_v6{} {
         const auto& value=prepared.view();
         fill(value.prepared,value.area_density_per_m,value.hydraulic_diameter_m,value.fluid_conductivity,&value.thermal);
     }
-    explicit SavedCase2D(const PreparedContinuousCase2D& prepared):tpmshx_stage_saved_case_2d_v5{} {
+    explicit SavedCase2D(const PreparedContinuousCase2D& prepared):tpmshx_stage_saved_case_2d_v6{} {
         const auto& value=prepared.view();
         fill(value.prepared,value.area_density_per_m,value.hydraulic_diameter_m,value.fluid_conductivity,nullptr);
     }
@@ -202,7 +202,7 @@ private:
         const tpmshx_preparation_thermal_sides_2d_v10* thermal) {
         prepared_=source;
         for(auto& side:prepared_.sides)side.outlet_u_fraction={};
-        abi_version=TPMSHX_STAGE_RUN_ABI_VERSION_V5;struct_size=sizeof(tpmshx_stage_saved_case_2d_v5);
+        abi_version=TPMSHX_STAGE_RUN_ABI_VERSION_V6;struct_size=sizeof(tpmshx_stage_saved_case_2d_v6);
         prepared=&prepared_;
         inlet_recorded=1;
         area_density_per_m=area;hydraulic_diameter_m=diameter;
@@ -275,9 +275,9 @@ inline auto capture_summary(Source&& source,bool include_audit)
 }
 
 class SavedPreparedCase3D;
-struct SavedCase3D : tpmshx_stage_saved_case_3d_v3 {
-    SavedCase3D():tpmshx_stage_saved_case_3d_v3{} {
-        abi_version=TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION;struct_size=sizeof(tpmshx_stage_saved_case_3d_v3);
+struct SavedCase3D : tpmshx_stage_saved_case_3d_v4 {
+    SavedCase3D():tpmshx_stage_saved_case_3d_v4{} {
+        abi_version=TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION;struct_size=sizeof(tpmshx_stage_saved_case_3d_v4);
         inlet_recorded=1;
     }
     // A copy of a prepared descriptor still points into the original descriptor.
@@ -288,9 +288,9 @@ struct SavedCase3D : tpmshx_stage_saved_case_3d_v3 {
     template<class Source, std::enable_if_t<!std::is_same_v<Source, SavedCase3D>, int> = 0>
     SavedCase3D& operator=(const Source&&)=delete;
 };
-struct RunRequest3D : tpmshx_stage_run_request_3d_v1 {
-    RunRequest3D():tpmshx_stage_run_request_3d_v1{} {
-        abi_version=TPMSHX_STAGE_RUN_3D_ABI_VERSION;struct_size=sizeof(tpmshx_stage_run_request_3d_v1);
+struct RunRequest3D : tpmshx_stage_run_request_3d_v2 {
+    RunRequest3D():tpmshx_stage_run_request_3d_v2{} {
+        abi_version=TPMSHX_STAGE_RUN_3D_REQUEST_ABI_VERSION;struct_size=sizeof(tpmshx_stage_run_request_3d_v2);
     }
 };
 struct RunControl3D : tpmshx_stage_run_control_3d_v1 {
@@ -303,7 +303,7 @@ namespace detail {
 inline double nominal_mm(double value) {return value;}
 inline tpmshx_full3d_array_v1 view(tpmshx_preparation_array_v1 value) {return {value.data,value.size};}
 }
-/* Flat saved v3 descriptor for one prepared 3D owner. It copies the solver input
+/* Flat saved v4 descriptor for one prepared 3D owner. It copies the solver input
  * and borrows all prepared arrays and texts. Keep the prepared owner alive and
  * unchanged until result transfer or run release. The descriptor cannot move
  * because it points into its own storage. */
@@ -382,22 +382,22 @@ private:
         preparation=p.evidence;notices=p.notices;notice_count=p.notice_count;
         design_mode=mode;have_z_controls=have_z;
         std::copy_n(p.models,4,models);
-        resource_topology=detail::topology_text(p.input.topology);sco2_nu=p.input.sco2_nu;
+        df_mode=p.input.df_mode;resource_topology=detail::topology_text(p.input.topology);sco2_nu=p.input.sco2_nu;
     }
     tpmshx_full3d_input_v1 input_{};
 };
 // Keep the saved descriptor and its prepared owner alive and unchanged until take_result or release.
 class Run3D {
 public:
-    Run3D(const tpmshx_stage_saved_case_3d_v3& saved,const RunControl3D& control,const RunRequest3D& request={},
+    Run3D(const tpmshx_stage_saved_case_3d_v4& saved,const RunControl3D& control,const RunRequest3D& request={},
         const RunState* state=nullptr) {
         char error[4096]{};
-        const auto status=state?tpmshx_stage_run_3d_restore_saved_v3(&saved,&request,&control,
+        const auto status=state?tpmshx_stage_run_3d_restore_saved_v4(&saved,&request,&control,
             state->view().fields,state->view().count,&run_,error,sizeof(error)):
-            tpmshx_stage_run_3d_create_saved_v3(&saved,&request,&control,&run_,error,sizeof(error));
+            tpmshx_stage_run_3d_create_saved_v4(&saved,&request,&control,&run_,error,sizeof(error));
         detail::check(status,error);
     }
-    Run3D(const tpmshx_stage_saved_case_3d_v3&&,const RunControl3D&,const RunRequest3D& = {},
+    Run3D(const tpmshx_stage_saved_case_3d_v4&&,const RunControl3D&,const RunRequest3D& = {},
         const RunState* = nullptr)=delete;
     template<class Source>
     Run3D(const Source&&,const RunControl3D&,const RunRequest3D& = {},const RunState* = nullptr)=delete;
@@ -416,6 +416,12 @@ public:
     uint32_t advance_step() {
         uint32_t value=0;char error[4096]{};
         detail::check(tpmshx_stage_run_3d_advance_step_v1(run_,&value,error,sizeof(error)),error);return value;
+    }
+    int drive(tpmshx_checkpoint_due_v1 due=nullptr,void* context=nullptr) {
+        char error[4096]{};
+        const int outcome=tpmshx_stage_run_3d_drive_v1(run_,due,context,error,sizeof(error));
+        if(outcome>0)detail::check(outcome,error);
+        return outcome;
     }
     void finish() {
         char error[4096]{};
@@ -437,15 +443,15 @@ private:
 // Keep the saved descriptor and its prepared owner alive and unchanged until take_result or release.
 class Run2D {
 public:
-    Run2D(const tpmshx_stage_saved_case_2d_v5& saved,const RunControl& control,const RunRequest2D& request={},
+    Run2D(const tpmshx_stage_saved_case_2d_v6& saved,const RunControl& control,const RunRequest2D& request={},
         const RunState* state=nullptr) {
         char error[4096]{};
-        const auto status=state?tpmshx_stage_run_2d_restore_saved_v5(&saved,&request,&control,
+        const auto status=state?tpmshx_stage_run_2d_restore_saved_v6(&saved,&request,&control,
             state->view().fields,state->view().count,&run_,error,sizeof(error)):
-            tpmshx_stage_run_2d_create_saved_v5(&saved,&request,&control,&run_,error,sizeof(error));
+            tpmshx_stage_run_2d_create_saved_v6(&saved,&request,&control,&run_,error,sizeof(error));
         detail::check(status,error);
     }
-    Run2D(const tpmshx_stage_saved_case_2d_v5&&,const RunControl&,const RunRequest2D& = {},
+    Run2D(const tpmshx_stage_saved_case_2d_v6&&,const RunControl&,const RunRequest2D& = {},
         const RunState* = nullptr)=delete;
     template<class Source>
     Run2D(const Source&&,const RunControl&,const RunRequest2D& = {},const RunState* = nullptr)=delete;
@@ -464,6 +470,12 @@ public:
     uint32_t advance_step() {
         uint32_t value=0;char error[4096]{};
         detail::check(tpmshx_stage_run_2d_advance_step_v1(run_,&value,error,sizeof(error)),error);return value;
+    }
+    int drive(tpmshx_checkpoint_due_v1 due=nullptr,void* context=nullptr) {
+        char error[4096]{};
+        const int outcome=tpmshx_stage_run_2d_drive_v1(run_,due,context,error,sizeof(error));
+        if(outcome>0)detail::check(outcome,error);
+        return outcome;
     }
     void finish() {
         char error[4096]{};
@@ -663,10 +675,10 @@ inline SavedPreparedCase3D saved_case(const PreparedSpatialCase3D&&)=delete;
 inline SavedPreparedCase3D saved_case(const PreparedContinuousCase3D&&)=delete;
 template<class Source> void saved_case(const Source&&)=delete;
 // Each result owns its copied storage. The prepared owner can be released afterwards.
-inline RunResult2D run_case(const tpmshx_stage_saved_case_2d_v5& saved,const RunControl& control,
+inline RunResult2D run_case(const tpmshx_stage_saved_case_2d_v6& saved,const RunControl& control,
     const RunRequest2D& request={}) {
     auto output=detail::versioned<tpmshx_stage_run_result_2d_v1>(TPMSHX_STAGE_RUN_ABI_VERSION);char error[4096]{};
-    detail::check(tpmshx_run_saved_case_2d_v5(&saved,&request,&control,&output,error,sizeof(error)),error);
+    detail::check(tpmshx_run_saved_case_2d_v6(&saved,&request,&control,&output,error,sizeof(error)),error);
     return RunResult2D(output);
 }
 inline RunResult2D run_case(const PreparedUniformCase2D& prepared,const RunControl& control,const RunRequest2D& request={}) {
@@ -684,10 +696,10 @@ inline RunResult2D run_case(const PreparedContinuousCase2D& prepared,const RunCo
 inline RunResult2D run_case(const PreparedStripeCase2D& prepared,const RunControl& control,const RunRequest2D& request={}) {
     return run_case(saved_case(prepared),control,request);
 }
-inline RunResult3D run_case(const tpmshx_stage_saved_case_3d_v3& saved,const RunControl3D& control,
+inline RunResult3D run_case(const tpmshx_stage_saved_case_3d_v4& saved,const RunControl3D& control,
     const RunRequest3D& request={}) {
     auto output=detail::versioned<tpmshx_stage_run_result_3d_v1>(TPMSHX_STAGE_RUN_3D_ABI_VERSION);char error[4096]{};
-    detail::check(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&output,error,sizeof(error)),error);
+    detail::check(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&output,error,sizeof(error)),error);
     return RunResult3D(output);
 }
 inline RunResult3D run_case(const PreparedSpatialCase3D& prepared,const RunControl3D& control,const RunRequest3D& request={}) {
@@ -730,11 +742,11 @@ inline tpmshx_quick_pressure_v2 pressure_fractions(const QuickDesignInputV2& inp
     return output;
 }
 inline RunResultQuickDesign run_case(const QuickDesignInputV2& input,const PreparedQuickDesignV2& prepared,
-                                    const tpmshx_quick_run_control_v1& control) {
+                                    const tpmshx_quick_run_control_v2& control) {
     tpmshx_quick_run_result_v1 output{};
     output.abi_version=TPMSHX_QUICK_DESIGN_STAGE_ABI_VERSION;output.struct_size=sizeof(output);
     char error[4096]{};
-    detail::check(tpmshx_run_quick_design_v2(&input,&prepared.view(),&control,&output,error,sizeof(error)),error);
+    detail::check(tpmshx_run_quick_design_v3(&input,&prepared.view(),&control,&output,error,sizeof(error)),error);
     return RunResultQuickDesign(output);
 }
 inline Evaluation evaluate(const RunResultQuickDesign& result,const tpmshx_stage_metric_spec_v1* metric=nullptr) {

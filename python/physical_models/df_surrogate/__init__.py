@@ -1,4 +1,7 @@
 """Runtime Darcy-Forchheimer model queries and campaign labels."""
 
-CFD_CAMPAIGN = "water-sco2-cfd-fixed-v2"
-CFD_SCOPE = "CFD-smooth-wall"
+from tm1.model_configs.model_parameters import load_preparation_df_parameters
+
+_resource = load_preparation_df_parameters()
+CFD_CAMPAIGN = _resource['cfd_campaign']
+CFD_SCOPE = _resource['cfd_scope']

@@ -181,6 +181,8 @@ def df_header(csv_path=None):
     lines = ['// Generated from fixed preparation resources. Do not edit.', '#pragma once',
              '#include <array>', '', 'namespace tpmshx::preparation::df_data {',
              f'inline constexpr char method[] = "{data["method"]}";',
+             'inline constexpr char cfd_campaign[] = ' + json.dumps(data['cfd_campaign']) + ';',
+             'inline constexpr char cfd_scope[] = ' + json.dumps(data['cfd_scope']) + ';',
              array('df_L_nodes', lengths), array('df_t_nodes', walls),
              'inline constexpr char case_geometry_limits[] = ' + json.dumps(df_geometry_limits(data['domain'], ', ')) + ';',
              'inline constexpr char fixed_geometry_limits[] = ' + json.dumps(df_geometry_limits(data['domain'], ' and ')) + ';',

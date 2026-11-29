@@ -30,7 +30,7 @@ Four independent C++ shared libraries own all production numerical calculations:
 | --- | --- | --- |
 | Geometry | [geometry](../native/geometry/) | Geometry ABI 2 and field ABI 3: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
 | Preparation | [preprocess](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
-| Solver | [solver](../native/solver/) | Saved 2D ABI 5, saved 3D ABI 3, capture ABI 2, and Quick Design run v2. |
+| Solver | [solver](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4, capture ABI 2, and Quick Design run v3. |
 | Result | [postprocess](../native/postprocess/) | Result ABI 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
 
 All active C++ stage interfaces normalize numeric buffers to `float64` and zone labels to `int32`.
@@ -180,9 +180,9 @@ The saved stage-run lifecycle is the only solver execution interface for Python 
 The native bindings in `python/cpp_interface/` are `full_2d_stage.py`, `full_3d_stage.py`, and `quick_design.py`.
 The solver hosts in `python/solvers/full_2d.py`, `python/solvers/full_3d.py`, and `python/solvers/quick_design.py` validate saved cases and build the public `FieldResult`.
 
-- **Full 2D (`full_2d.hpp`, `stage_run_c_api.h`)**: saved stage ABI 5 (`tpmshx_run_saved_case_2d_v5`, `create_saved_v5`, `restore_saved_v5`). Owns SIMPLE with fixed-density Anderson, inlet pressure shooting, property/thermal coupling, Richardson refinement, and final certificates. Main heat duty uses W/m.
-- **Full 3D (`full_3d.hpp`, `stage_run_3d_c_api.h`)**: saved stage ABI 3 (`tpmshx_run_saved_case_3d_v3`, `create_saved_v3`, `restore_saved_v3`) and capture ABI 2. Owns XYZ SIMPLE, optional coarse bootstrap (`tpmshx_full_3d_get_bootstrap_trace_v1`), thermal-first outer coupling, and final certificates. Main heat duty uses W.
-- **Quick Design (`quick_design_driver.hpp`, `quick_design_stage_c_api.h`)**: `tpmshx_run_quick_design_v2` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
+- **Full 2D (`full_2d.hpp`, `stage_run_c_api.h`)**: saved stage ABI 6 (`tpmshx_run_saved_case_2d_v6`, `create_saved_v6`, `restore_saved_v6`). Owns SIMPLE with fixed-density Anderson, inlet pressure shooting, property/thermal coupling, Richardson refinement, and final certificates. Main heat duty uses W/m.
+- **Full 3D (`full_3d.hpp`, `stage_run_3d_c_api.h`)**: saved stage ABI 4 (`tpmshx_run_saved_case_3d_v4`, `create_saved_v4`, `restore_saved_v4`) and capture ABI 2. Owns XYZ SIMPLE, optional coarse bootstrap (`tpmshx_full_3d_get_bootstrap_trace_v1`), thermal-first outer coupling, and final certificates. Main heat duty uses W.
+- **Quick Design (`quick_design_driver.hpp`, `quick_design_stage_c_api.h`)**: `tpmshx_run_quick_design_v3` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
 - **Raw result queries (`full_2d_c_api.h`, `full_3d_c_api.h`)**: `tpmshx_full_{2,3}d_get_*_v1` read the `raw` result that a stage result borrows. Release only the stage result. The [C++ migration history](history/cpp-migration-history.md) records the retired direct-solve and per-driver C entries.
 - **Execution reports (`execution_report.cpp`)**: `tpmshx_stage_run_2d_report_v1` and `tpmshx_stage_run_3d_report_v1` publish resolved grids, fluids, states, property samples, and model-h balances.
 

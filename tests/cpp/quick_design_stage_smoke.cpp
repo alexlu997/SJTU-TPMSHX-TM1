@@ -124,21 +124,42 @@ void failures() {
     require(tpmshx_prepare_quick_design_v3(&source,nullptr,&failure,reinterpret_cast<char*>(&source),sizeof(source))==1,
         "aliased preparation error storage accepted");
     auto prepared=prepare_quick_design(source);
+    {
+        auto warm=source;
+        warm.warm_start=1;
+        std::array<std::vector<double>,3> fields;
+        for(size_t i=0;i<3;++i) {
+            warm.initial_shape[i]=prepared.view().shape[i];
+            fields[i].assign(prepared.view().epsilon.size,source.values[TPMSHX_QUICK_TEMPERATURE_B]);
+            warm.initial[i]={fields[i].data(),fields[i].size()};
+        }
+        fields[1][1]=500.;
+        auto seeded=prepare_quick_design(warm);
+        tpmshx_quick_water_failure_v1 failure{};
+        tpmshx_quick_run_control_v2 control{};control.result_id="water-field";control.water_failure=&failure;
+        tpmshx_quick_run_result_v1 empty{};empty.abi_version=1;empty.struct_size=sizeof(empty);
+        require(tpmshx_run_quick_design_v3(&warm,&seeded.view(),&control,&empty,error,sizeof(error))==TPMSHX_WATER_FIELD,
+            "saved Quick water status changed");
+        require(!empty.owner && failure.phase==0 && failure.side==1 &&
+            failure.index[0]==0 && failure.index[1]==1 && failure.index[2]==0 &&
+            failure.temperature_K==500. && failure.pressure_Pa==source.values[TPMSHX_QUICK_PRESSURE_B] && failure.cause[0],
+            "saved Quick failure lost its source fields");
+    }
     tpmshx_quick_run_result_v1 run{};run.abi_version=1;run.struct_size=sizeof(run);run.raw.completed_passes=91;
-    const auto before=run;tpmshx_quick_run_control_v1 control{};control.result_id="quick-boundary";
+    const auto before=run;tpmshx_quick_run_control_v2 control{};control.result_id="quick-boundary";
     size_t callback_calls=0;control.callbacks={count_cancel,count_progress,&callback_calls};
-    const auto run_v2=[&](const tpmshx_quick_prepared_v2* prepared_input,const tpmshx_quick_run_control_v1* control_input,
+    const auto run_v2=[&](const tpmshx_quick_prepared_v2* prepared_input,const tpmshx_quick_run_control_v2* control_input,
                           char* message,size_t capacity) {
-        return tpmshx_run_quick_design_v2(&source,prepared_input,control_input,&run,message,capacity);
+        return tpmshx_run_quick_design_v3(&source,prepared_input,control_input,&run,message,capacity);
     };
     const auto reject_alias=[&](const tpmshx_quick_prepared_v2* prepared_input,
-            const tpmshx_quick_run_control_v1* control_input) {
+            const tpmshx_quick_run_control_v2* control_input) {
         require(run_v2(prepared_input,control_input,error,sizeof(error))==TPMSHX_INVALID_ARGUMENT,"aliased run input accepted");
         require(std::memcmp(&run,&before,sizeof(run))==0,"aliased input changed output");
         require(callback_calls==0,"aliased input called a callback");
     };
-    reject_alias(&prepared.view(),reinterpret_cast<const tpmshx_quick_run_control_v1*>(&run));
-    reject_alias(&prepared.view(),reinterpret_cast<const tpmshx_quick_run_control_v1*>(&run.raw));
+    reject_alias(&prepared.view(),reinterpret_cast<const tpmshx_quick_run_control_v2*>(&run));
+    reject_alias(&prepared.view(),reinterpret_cast<const tpmshx_quick_run_control_v2*>(&run.raw));
     reject_alias(reinterpret_cast<const tpmshx_quick_prepared_v2*>(&run),&control);
     control.result_id=reinterpret_cast<const char*>(&run);
     reject_alias(&prepared.view(),&control);control.result_id="quick-boundary";
@@ -208,7 +229,7 @@ int main(int argc,char** argv) {
             for(size_t i=0;i<TPMSHX_QUICK_VALUE_COUNT;++i)source.values[i]=scalars[i];
             source.topology={"Diamond",7};source.arrangement={"counter",7};source.property_mode={"const",5};
             source.fluids[0]={"air",3};source.fluids[1]={"air",3};source.have_height=1;
-            tpmshx_quick_run_control_v1 control{};control.result_id="saved-quick-v2";
+            tpmshx_quick_run_control_v2 control{};control.result_id="saved-quick-v2";
             auto result=[&] {
                 auto prepared=prepare_quick_design(source);
                 auto output=run_case(source,prepared,control);
@@ -216,7 +237,7 @@ int main(int argc,char** argv) {
                 char error[128]="preserve";
                 alias.arrangement={error,7};
                 tpmshx_quick_run_result_v1 empty{};empty.abi_version=1;empty.struct_size=sizeof(empty);
-                require(tpmshx_run_quick_design_v2(&alias,&prepared.view(),&control,&empty,error,sizeof(error))==1 &&
+                require(tpmshx_run_quick_design_v3(&alias,&prepared.view(),&control,&empty,error,sizeof(error))==1 &&
                     !empty.owner && std::strcmp(error,"preserve")==0,"v2 run changed overlapping storage");
                 return output;
             }();
@@ -248,7 +269,7 @@ int main(int argc,char** argv) {
                     source.initial[side]={point.seeds[side].data(),point.seeds[side].size()};
                 }
             }
-            std::vector<unsigned> events;tpmshx_quick_run_control_v1 control{};
+            std::vector<unsigned> events;tpmshx_quick_run_control_v2 control{};
             control.result_id=names[sample];control.callbacks={nullptr,progress,&events};
             const auto directory=argc>1?std::filesystem::path(argv[1])/names[sample]:std::filesystem::path();
             auto run=[&] {

@@ -330,8 +330,8 @@ def test_interrupt_after_native_return_releases_owner(native_path, monkeypatch):
     released = tracked_release(monkeypatch)
     require_completed = full_3d_stage.require_completed
 
-    def interrupted(result, traces):
-        require_completed(result, traces)
+    def interrupted(result, traces, operation):
+        require_completed(result, traces, operation)
         raise KeyboardInterrupt('native-return')
     monkeypatch.setattr(full_3d_stage, 'require_completed', interrupted)
     with pytest.raises(KeyboardInterrupt, match='native-return'):
@@ -391,11 +391,11 @@ def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, 
     if dimension == 2:
         driver = full_2d_stage.StageDriver(native_path, table_directory=table)
         monkeypatch.setattr(full_2d_stage, 'StageDriver', lambda *args, **kwargs: driver)
-        library, symbol = driver.library, 'tpmshx_run_saved_case_2d_v5'
+        library, symbol = driver.library, 'tpmshx_run_saved_case_2d_v6'
     else:
         runtime = full_3d_stage.open_library(native_path, table)
         monkeypatch.setattr(full_3d_stage, 'open_library', lambda *_: runtime)
-        library, symbol = runtime[1], 'tpmshx_run_saved_case_3d_v3'
+        library, symbol = runtime[1], 'tpmshx_run_saved_case_3d_v4'
     complete = getattr(library, symbol)
 
     def observe_saved(*args):
@@ -807,13 +807,17 @@ def test_integral_temperature_delegate_receives_model_h_controls(native_path, nz
                           conservative_ltne=False, force_cc_ltne=True, model_h_max_iterations=17,
                           model_h_temperature_tol_K=1e-5, model_h_q_relative_tol=1e-8,
                           prepared_values=dict(max_outer=2))
-    raw = native_run(prepared, control(native_path))
-    calls = raw['model_h_iterations']['records']
+    stage = run_stage(prepared, control(native_path))
+    calls = stage.native['model_h_iterations']['records']
     assert len(calls) == 2
     assert all(row['settings']['max_iterations'] == 17
                and row['settings']['chunk_iterations'] == (500 if nz == 1 else 250)
                and row['settings']['temperature_update_tolerance_K'] == 1e-5
                and row['settings']['q_relative_tolerance'] == 1e-8 for row in calls)
+    main = dict(stage.result.metadata['effective_settings']['thermal']['main'])
+    if nz > 1:
+        assert main.pop('relaxation') == .7
+    assert main == calls[-1]['settings']
 
 
 class _PauseCheckpoint(Exception):

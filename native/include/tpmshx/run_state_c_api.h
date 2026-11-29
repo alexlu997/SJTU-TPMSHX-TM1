@@ -5,6 +5,13 @@
 extern "C" {
 #endif
 
+/* The host returns 1 to publish, 0 to continue, or -1 on a callback error. */
+typedef int (TPMSHX_THERMAL_CALL *tpmshx_checkpoint_due_v1)(void* context);
+/* All positive drive returns are errors from the saved stage. */
+enum {
+    TPMSHX_DRIVE_COMPLETED=0, TPMSHX_DRIVE_CHECKPOINT=-1, TPMSHX_DRIVE_CANCELLED=-2
+};
+
 enum {
     TPMSHX_RUN_STATE_F64=0,TPMSHX_RUN_STATE_U64=1,TPMSHX_RUN_STATE_I64=2,
     TPMSHX_RUN_STATE_U8=3,TPMSHX_RUN_STATE_UTF8=4

@@ -1,5 +1,6 @@
 """Run a saved full 2D case and assemble its portable FieldResult."""
 from collections.abc import Mapping
+from contextlib import nullcontext
 from copy import deepcopy
 from uuid import uuid4
 
@@ -15,8 +16,6 @@ from tm1.data_types.compute_config import (
 from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.persistence_validation import validate_grid, validate_thermal_geometry
 from tm1.data_types.portable_data import mutable_data
-from tm1.physical_models.envelope import ChokedFlowError
-from tm1.physical_models.fluid_props import WaterStateError
 from tm1.physical_models.zone_config import Zone, ZoneConfig
 from tm1.physical_models.zone_units import _legacy_zone_units
 from tm1.run_control.cancellation import CancelledError
@@ -30,21 +29,9 @@ from tm1.run_control.run_warnings import (
     warning_scope,
 )
 from .physical_ledger import ports_complete
-from .stage_execution import link_execution
+from .stage_execution import closure_diagnostics, link_execution, stage_notice
 
 _TOPOLOGIES = ('Diamond', 'Gyroid')
-_ERROR_TYPES = {
-    1: ValueError,
-    2: WaterStateError,
-    3: FloatingPointError,
-    4: ChokedFlowError,
-    6: CancelledError,
-}
-
-
-def _run_settings(cfg):
-    settings = cfg['compute_cfg']
-    return settings if isinstance(settings, dict) else vars(settings)
 
 
 def execution_grid(case, checked_shape=None):
@@ -96,7 +83,7 @@ def _plain_zone(zone):
     ])
 
 
-def saved_inputs(case, shape, *, check_experiment, port_windows_fit, checked_geometry=False):
+def saved_inputs(case, shape, *, port_windows_fit, checked_geometry=False, packing=nullcontext):
     cfg = dict(case.parameters)
     if not checked_geometry:
         validate_thermal_geometry(cfg['thermal_geometry'], shape)
@@ -112,37 +99,37 @@ def saved_inputs(case, shape, *, check_experiment, port_windows_fit, checked_geo
         values = cfg['compute_cfg'] = _checked_saved_2d_settings(settings, port_windows_fit=port_windows_fit)
         if values['df_mode'] == 'experimental':
             experiment_spec = values
-            check_experiment(experiment_spec)
     else:
-        cfg['compute_cfg'] = ComputeConfig.from_dict(settings, prepared_grid=True)
-        if cfg['compute_cfg'].df_mode == 'experimental':
+        cfg['compute_cfg'] = vars(ComputeConfig.from_dict(settings, prepared_grid=True))
+        if cfg['compute_cfg']['df_mode'] == 'experimental':
             raise ValueError('saved experimental 2D settings lack the fields that the experiment check requires; '
                              'prepare the original configuration again')
-    cfg['Lcell'], cfg['t_wall'] = cfg['L_cell_m'] * 1e3, cfg['t_wall_m'] * 1e3
-    design = case.design_fields
-    if case.metadata['design_mode'] == 'uniform':
-        cfg['za'] = None
-        properties = cfg['static_properties']
-        solid = np.asarray(design['K_ss_arr'])
-        if solid.shape != shape:
-            raise ValueError('prepared design field K_ss_arr does not match the physical grid')
-        cfg['static_properties'] = {**properties, 'geometry': {**properties['geometry'], 'K_ss': float(solid[0, 0])}}
-    else:
-        for name in ('L_field', 't_field'):
-            if np.shape(design.get(name + '_m')) != shape:
-                raise ValueError(f'prepared zoned 2D case requires a positive {name}; '
+    with packing(experiment_spec):
+        cfg['Lcell'], cfg['t_wall'] = cfg['L_cell_m'] * 1e3, cfg['t_wall_m'] * 1e3
+        design = case.design_fields
+        if case.metadata['design_mode'] == 'uniform':
+            cfg['za'] = None
+            properties = cfg['static_properties']
+            solid = np.asarray(design['K_ss_arr'])
+            if solid.shape != shape:
+                raise ValueError('prepared design field K_ss_arr does not match the physical grid')
+            cfg['static_properties'] = {**properties, 'geometry': {**properties['geometry'], 'K_ss': float(solid[0, 0])}}
+        else:
+            for name in ('L_field', 't_field'):
+                if np.shape(design.get(name + '_m')) != shape:
+                    raise ValueError(f'prepared zoned 2D case requires a positive {name}; '
+                                     'prepare the original configuration again')
+            if cfg['thermal_geometry']['fields'] is None:
+                raise ValueError('prepared zoned 2D case requires per-cell thermal geometry; '
                                  'prepare the original configuration again')
-        if cfg['thermal_geometry']['fields'] is None:
-            raise ValueError('prepared zoned 2D case requires per-cell thermal geometry; '
-                             'prepare the original configuration again')
-        cfg['za'] = dict(design)
-        if 'grid_cells' in design:
-            cfg['za'].update(_legacy_zone_units({'grid_cells': mutable_data(design['grid_cells'])}))
-    zone = _legacy_zone_units(mutable_data(cfg['zone_config']))
-    if isinstance(zone, dict) and (not packed or not _plain_zone(zone)):
-        zone = _zone_objects(zone)
-    cfg['zone_config'] = zone
-    return cfg, dict(energy_dx=case.grid['dx'], energy_dy=case.grid['dy']), experiment_spec
+            cfg['za'] = dict(design)
+            if 'grid_cells' in design:
+                cfg['za'].update(_legacy_zone_units({'grid_cells': mutable_data(design['grid_cells'])}))
+        zone = _legacy_zone_units(mutable_data(cfg['zone_config']))
+        if isinstance(zone, dict) and (not packed or not _plain_zone(zone)):
+            zone = _zone_objects(zone)
+        cfg['zone_config'] = zone
+        return cfg, dict(energy_dx=case.grid['dx'], energy_dy=case.grid['dy']), experiment_spec
 
 
 def convergence_controls(cfg, solver_config):
@@ -246,7 +233,7 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
     """Capture a completed native return without re-entering Python solvers."""
     if native['cancelled']:
         raise CancelledError('compute cancelled by user')
-    settings = _run_settings(cfg)
+    settings = cfg['compute_cfg']
     main, fine = native['main'], native['fine']
     capture_scalars = native['capture_scalars']
     mode = main['mode']
@@ -281,6 +268,7 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
             'coupled_energy_balance', 'equation_energy_balance', 'energy_algorithm',
             'energy_algorithm_version', 'temperature_update_K') if key in true_h_info})
 
+    records = closure_diagnostics('full_2d', native['range_warnings'], native['sco2_notices'], '2D main-hv')
     warnings = list(cfg['warnings_list'])
     merge_warnings(current_warnings(), [native['range_warnings']])
     warnings.extend(warning_messages(native['range_warnings']))
@@ -296,6 +284,9 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
             f"Velocity-temperature coupling: not converged after {native['iterations']} iters "
             f"(drho_A={rho[0]:.4f}, drho_B={rho[1]:.4f}, "
             f"dT_A={temperature[0]:.2f}K, dT_B={temperature[1]:.2f}K)")
+        records.append(stage_notice('solver.outer_coupling', warnings[-1], 'full_2d', 'outer',
+            ('outer_history',), iterations=native['iterations'], relative_density_change=rho,
+            temperature_change_K=temperature))
     pressure_states, pressure_evidence = {}, {}
     evidence = dict(zip(('Ta', 'Tb', 'Ts'), main['temperature']))
     evidence.update(fine=_fine_evidence(fine, fine_balance),
@@ -327,6 +318,10 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
                 f"(exit={result['exit_reason']}, mom={result['momentum']['maximum']}, "
                 f"mass_local={result['mass']['local_residual']}, "
                 f"mass_global={result['mass']['global_residual']})")
+            records.append(stage_notice('solver.simple_final', warnings[-1], 'full_2d', 'final_flow',
+                ('SIMPLE',), side=label, iterations=result['iterations'], reason=result['exit_reason'],
+                momentum=result['momentum']['maximum'], local_mass=result['mass']['local_residual'],
+                global_mass=result['mass']['global_residual']))
     evidence['pressure'] = pressure_evidence
     evidence['physical_ledger'] = main.get('physical_ledger')
     if fine is not None and not native['fine_extrapolated']:
@@ -335,6 +330,9 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
             f"Richardson 细解或外推未通过，换热量使用{source}，未外推 "
             f"(converged={fine_info['converged']}, iterations={fine_info['iterations']}, "
             f"residual={fine_info['residual']:.3e})")
+        records.append(stage_notice('solver.richardson', warnings[-1], 'full_2d', 'refined_thermal',
+            ('Richardson',), iterations=fine_info['iterations'], residual=fine_info['residual'],
+            converged=fine_info['converged'], duty_source=source))
     detail = dict(inlet_pressure=pressure_states, outer_converged=bool(native['outer_converged']),
         outer_iters=int(native['iterations']), outer_hit_cap=not native['outer_converged'],
         simple_ok=bool(native['simple_ok']), ltne_ok=bool(native['thermal_ok']),
@@ -383,7 +381,7 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
              if key in native}
     if 'native_metadata' in native:
         audit['native'] = native['native_metadata']
-    audit.update(_last_closure_ranges=native['last_closure_ranges'],
+    audit.update(diagnostic_records=tuple(records), effective_settings=native['effective_settings'], _last_closure_ranges=native['last_closure_ranges'],
                  enthalpy_update_normalization=native['enthalpy_update_normalization'],
                  simple_velocity_relaxation=native['simple_velocity_relaxation'], simple_flow=native['simple_flow'],
                  model_h_iterations=native['model_h_iterations'])
@@ -458,12 +456,12 @@ def run_case(case, control=RunControl(), *, resume_state=None, checkpoint=None, 
     entries = full_2d_stage.stage_entries(driver.library)
     cfg, prepared, experiment_spec = saved_inputs(
         case, shape, checked_geometry=checked is not None,
-        check_experiment=lambda spec: full_2d_stage.check_experiment(entries, spec, _ERROR_TYPES),
+        packing=entries['packing'],
         port_windows_fit=entries['port_windows_fit'])
     prepared['solver_mesh'] = checked
     native, stage_fields, report, application_hv = full_2d_stage.run_stage(
         driver, case, cfg, prepared, control, entries, experiment_spec,
-        resolve_controls=request_controls, error_types=_ERROR_TYPES,
+        resolve_controls=request_controls,
         resume_state=resume_state, checkpoint=checkpoint, checkpoint_due=checkpoint_due)
     cfg['_input_resolution'] = resolved_input_record(case, **report['input'])
     native['execution_facts'] = link_execution(report, case, native['main']['true_h'])

@@ -1,4 +1,5 @@
 #include "execution_report.hpp"
+#include "tpmshx/preparation_df_data.hpp"
 #include "stage_entries.hpp"
 #include "stage_records.hpp"
 #include "tpmshx/simple_convergence.hpp"
@@ -59,6 +60,7 @@ bool final_stage(const std::string& value) {
 class Capture3D {
 public:
     ExecutionReport report;
+    Report settings_snapshot;
     tpmshx_full3d_result_v1 raw{};
     tpmshx_stage_capture_3d_v1 summary{};
     std::array<uint32_t,2> fluid{};
@@ -332,7 +334,7 @@ public:
             executed.red_black=resolved.red_black_energy;
         } else executed.algorithm=true_h.energy_algorithm;
     }
-    void prepared_ranges(const tpmshx_stage_saved_case_3d_v3& saved) {
+    void prepared_ranges(const tpmshx_stage_saved_case_3d_v4& saved) {
         const auto& p=saved.preparation;
         fields::c_api::require_buffer(p.ranges,p.range_count);
         if(saved.range_captured)fields::c_api::require_buffer(saved.range_captured,p.range_count);
@@ -400,7 +402,7 @@ public:
         applicability.final_state=final_ranges.data();applicability.final_count=final_ranges.size();
         applicability.required=required.data();applicability.required_count=required.size();
     }
-    void scope_notes(const tpmshx_stage_saved_case_3d_v3& saved) {
+    void scope_notes(const tpmshx_stage_saved_case_3d_v4& saved) {
         fields::c_api::require_buffer(saved.notices,saved.notice_count);
         for(size_t i=0;i<saved.notice_count;++i)add_scope_notice(notices,text(saved.notices[i]));
         constexpr auto absent=std::numeric_limits<size_t>::max();
@@ -436,7 +438,7 @@ public:
             if(indices[i]!=absent)execution_view.execution.sco2_notices[i]=notice_views[indices[i]];
         applicability.scope_notes=notice_views.data();applicability.scope_note_count=notice_views.size();
     }
-    void populate(const tpmshx_stage_saved_case_3d_v3& saved) {
+    void populate(const tpmshx_stage_saved_case_3d_v4& saved) {
         fields::c_api::require_buffer(saved.input,1);const auto& input=*saved.input;
         if(raw.stop>1 || raw.thermal_mode>2)throw std::runtime_error("native full 3D returned an invalid completed state");
         if(raw.thermal_outer_index>static_cast<size_t>(std::numeric_limits<int>::max()))
@@ -541,13 +543,16 @@ public:
     }
 };
 
-Capture3D* capture_3d(const tpmshx_stage_saved_case_3d_v3& saved,tpmshx_full3d_result_v1& raw,
+Capture3D* capture_3d(const tpmshx_stage_saved_case_3d_v4& saved,tpmshx_full3d_result_v1& raw,
     const tpmshx_full3d_control_v1& resolved,const char* result_id) {
     auto owner=std::make_unique<Capture3D>();owner->raw=raw;raw={};owner->resolved=resolved;
     if(!result_id)throw std::invalid_argument("3D capture requires a result identifier");
     owner->result_id=result_id;
     if(resolved.table_directory) {owner->table_directory=resolved.table_directory;owner->resolved.table_directory=owner->table_directory.c_str();}
-    if(owner->raw.stop!=2) {owner->populate(saved);owner->capture_scalars(*saved.input);}
+    if(owner->raw.stop!=2) {
+        owner->populate(saved);owner->capture_scalars(*saved.input);
+        owner->settings_snapshot=effective_settings(saved,stage_view(*owner),owner->execution_view);
+    }
     return owner.release();
 }
 tpmshx_stage_run_result_3d_v1 stage_view(Capture3D& owner) {
@@ -599,6 +604,9 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_report_v1(
     return owner.report.read([&] {
         using namespace tpmshx::stages;
         auto report = execution_report(view->execution, owner.evidence);
+        report.emplace("effective_settings", owner.settings_snapshot);
+        report.emplace("cfd", Report::Object{{"cfd_campaign", tpmshx::preparation::df_data::cfd_campaign},
+            {"cfd_scope", tpmshx::preparation::df_data::cfd_scope}});
         Report::List levels;
         const size_t cells = owner.summary.model_h_cell_count;
         levels.push_back(owner.raw.has_model_h ? volume_balance(owner.raw.model_h, cells) : Report());

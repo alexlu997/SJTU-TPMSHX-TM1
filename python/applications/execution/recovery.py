@@ -8,6 +8,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from tm1.run_control.cancellation import CancelledError
+from tm1.run_control.diagnostics import diagnostic_record, record_value
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.run_control.module_ports import RunControl
 from tm1.run_control.paused_run import PausedRun
@@ -110,7 +111,7 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
 
     def publish_status(state, **changes):
         record.update(state=state, updated_utc=datetime.now(timezone.utc).isoformat(), **changes)
-        write_text(directory / 'run.json', json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
+        write_text(directory / 'run.json', json.dumps(record_value(record), ensure_ascii=False, allow_nan=False, indent=2) + '\n')
 
     next_save = 0.
     completed_result = None
@@ -133,7 +134,15 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
             started = perf_counter()
             saved = SolverCheckpoint(str(directory / 'case.h5'), case.case_id, case.model_refs,
                 state, f"full_{case.grid['dimension']}d_continuation_v1")
+            # The checkpoint stores numerical controls resolved by the native owner.
+            controls = {name.removeprefix('control.'): value if isinstance(value, str) else value.item()
+                        for name, value in state.items() if name.startswith('control.') and
+                        (isinstance(value, str) or value.size == 1)}
             save_solver_checkpoint(saved, checkpoint_file)
+            if controls:
+                record['effective_settings'] = dict(version='effective_settings_v1',
+                    route=f"full_{case.grid['dimension']}d", status='partial', checkpoint_controls=controls,
+                    main_thermal=None, reason='completed_thermal_report_unavailable')
             record.update(checkpoint_count=record['checkpoint_count'] + 1,
                 checkpoint_seconds=record['checkpoint_seconds'] + perf_counter() - started,
                 checkpoint_build=state['build'], checkpoint_phase=int(state['state.phase'][0]))
@@ -144,6 +153,9 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
                 raise PausedRun(checkpoint_file)
         completed_result = run_case(case, solver_control, resume_state=saved_state,
                                     checkpoint=checkpoint, checkpoint_due=due)
+        settings = completed_result.metadata.get('effective_settings')
+        if settings is not None:
+            record['effective_settings'] = settings
         return completed_result
 
     try:
@@ -177,8 +189,16 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
         state = ('paused' if isinstance(error, PausedRun) else
                  'cancelled' if isinstance(error, CancelledError) else 'failed')
         try:
-            publish_status(state, error=dict(type=type(error).__name__, message=str(error),
-                                            notes=getattr(error, '__notes__', [])))
+            description = dict(type=type(error).__name__, message=str(error), notes=getattr(error, '__notes__', []))
+            diagnostic = getattr(error, 'diagnostic', None)
+            if diagnostic is None:
+                code = {'paused': 'run.paused', 'cancelled': 'run.cancelled', 'failed': 'internal.error'}[state]
+                diagnostic = diagnostic_record(code, str(error), dict(type=description['type'], notes=description['notes']))
+            if 'effective_settings' not in record:
+                record['effective_settings'] = getattr(error, 'effective_settings', None)
+                if record['effective_settings'] is None:
+                    record['effective_settings_status'] = 'no_completed_thermal_settings'
+            publish_status(state, error=description, diagnostic=diagnostic)
         except Exception as save_error:
             error.add_note(f'Could not record run status: {save_error}')
         raise

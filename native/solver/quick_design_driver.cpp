@@ -65,15 +65,28 @@ void finite_fields(const GridView& grid, TemperatureStateView state, const std::
 
 void water_fields(PropertyEvaluator& evaluator, const GridView& grid,
                   const std::array<QuickDesignSide,2>& sides, TemperatureStateView state,
-                  const std::string& where) {
+                  const std::string& where,unsigned phase,const QuickDesignResult& result) {
     const std::array<ArrayView<double>,2> fields{state.a,state.b};
     for (std::size_t side = 0; side < 2; ++side) {
         if (sides[side].fluid != Fluid::water) continue;
         for (std::size_t p = 0; p < fields[side].size; ++p)
             try { evaluator.check_water(fields[side][p],sides[side].inlet_pressure); }
             catch (const WaterStateError& error) {
-                throw QuickDesignWaterFieldError(location(grid,p,fields[side][p],
-                    sides[side].inlet_pressure,where+(side == 0 ? " A" : " B"))+error.what());
+                QuickDesignWaterFieldError failure(location(grid,p,fields[side][p],
+                    sides[side].inlet_pressure,where+(side == 0 ? " A" : " B"))+error.what(),error.eos_failure);
+                failure.phase=phase;
+                failure.side=static_cast<unsigned>(side);
+                failure.index={p/(grid.ny*grid.nz),(p/grid.nz)%grid.ny,p%grid.nz};
+                failure.temperature=fields[side][p];
+                failure.pressure=sides[side].inlet_pressure;
+                failure.cause=error.what();
+                for(size_t pass=0;pass<phase;++pass)
+                    for(size_t s=0;s<2;++s) {
+                        const auto& sample=result.passes[pass].sides[s];
+                        failure.evaluation[pass][s]=sample.evaluation_temperature;
+                        failure.reynolds[pass][s]=sample.reynolds;
+                    }
+                throw failure;
             }
     }
 }
@@ -161,7 +174,7 @@ QuickDesignResult solve_quick_design(
     }
     if (control.warm_start) {
         finite_fields(grid,state,"design external warm start");
-        water_fields(evaluator,grid,sides,state,"design external warm start");
+        water_fields(evaluator,grid,sides,state,"design external warm start",0,result);
     }
     const std::size_t passes = property_mode == QuickDesignProperties::mean ? 2 : 1;
     const bool cross = arrangement == QuickDesignArrangement::cross;
@@ -206,7 +219,7 @@ QuickDesignResult solve_quick_design(
         pass.thermal = solve_temperature(scheme,grid,fa,fb,geometry.k_ss,state,thermal);
         if (pass.thermal.stop == TemperatureStop::cancelled) return result;
         finite_fields(grid,state,"design thermal return");
-        water_fields(evaluator,grid,sides,state,stage+" thermal return");
+        water_fields(evaluator,grid,sides,state,stage+" thermal return",static_cast<unsigned>(index+1),result);
         ++result.completed_passes;
         evaluation = {.5*(a.inlet_temperature+outlet_mean(state.a,grid,0)),
                       .5*(b.inlet_temperature+outlet_mean(state.b,grid,cross ? 2 : 1))};

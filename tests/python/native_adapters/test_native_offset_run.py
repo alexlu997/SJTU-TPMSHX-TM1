@@ -26,14 +26,13 @@ def _case(monkeypatch, tmp_path, mode='uniform', pair=('air', 'air'), delta=.1):
 
 
 def _saved(case):
-    """Pack the saved v5 case as the production run does."""
+    """Pack the saved v6 case as the production run does."""
     driver = stage.StageDriver(adapter.library_path())
     checked = stage.borrow_mesh(case, driver.library)
     shape = full_2d.execution_grid(case, None if checked is None else checked.shape)
     entries = stage.stage_entries(driver.library)
     cfg, prepared, experiment = full_2d.saved_inputs(case, shape, checked_geometry=checked is not None,
-        check_experiment=lambda spec: stage.check_experiment(entries, spec, full_2d._ERROR_TYPES),
-        port_windows_fit=entries['port_windows_fit'])
+        packing=entries['packing'], port_windows_fit=entries['port_windows_fit'])
     prepared['solver_mesh'] = checked
     saved, _, keepalive = stage.pack_saved(case, cfg, prepared, experiment)
     request, energy = stage._request(cfg, driver.library, full_2d.request_controls)
@@ -107,7 +106,7 @@ def test_offset_snapshot_restore_keeps_exact_inputs(monkeypatch, tmp_path, mode)
 
 
 @pytest.mark.parametrize('failure', ['abi', 'size', 'flag', 'mode', 'missing-sides', 'bad-side', 'cell-extent'])
-def test_saved_v5_rejects_invalid_descriptor(monkeypatch, tmp_path, failure):
+def test_saved_v6_rejects_invalid_descriptor(monkeypatch, tmp_path, failure):
     case = _case(monkeypatch, tmp_path, 'grid')
     saved, request, control, keepalive = _saved(case)
     if failure == 'abi':
@@ -126,18 +125,18 @@ def test_saved_v5_rejects_invalid_descriptor(monkeypatch, tmp_path, failure):
         saved.prepared.contents.cell_length.size -= 1
     library = ct.CDLL(str(adapter.library_path()))
     with pytest.raises(ValueError):
-        stage._Run(library, saved, request, control, [], None, full_2d._ERROR_TYPES)
+        stage._Run(library, saved, request, control, [], None)
     del keepalive
 
 
 @pytest.mark.parametrize('operation', ['create', 'restore'])
 @pytest.mark.parametrize('target', ['descriptor', 'side-geometry', 'field'])
 @pytest.mark.parametrize('output_alias', [False, True])
-def test_saved_v5_diagnostic_and_output_aliases(monkeypatch, tmp_path, operation, target, output_alias):
+def test_saved_v6_diagnostic_and_output_aliases(monkeypatch, tmp_path, operation, target, output_alias):
     case = _case(monkeypatch, tmp_path, 'grid')
     saved, request, control, keepalive = _saved(case)
     library = ct.CDLL(str(adapter.library_path()))
-    function = getattr(library, 'tpmshx_stage_run_2d_' + operation + '_saved_v5')
+    function = getattr(library, 'tpmshx_stage_run_2d_' + operation + '_saved_v6')
     from tm1.cpp_interface.run_state import _Field
     common = [ct.POINTER(stage._Saved), ct.POINTER(stage._Request), ct.POINTER(stage._Control)]
     if operation == 'restore':
@@ -164,11 +163,11 @@ def test_saved_v5_diagnostic_and_output_aliases(monkeypatch, tmp_path, operation
     del keepalive
 
 
-def test_saved_v5_transfer_protects_side_geometry(monkeypatch, tmp_path):
+def test_saved_v6_transfer_protects_side_geometry(monkeypatch, tmp_path):
     case = _case(monkeypatch, tmp_path)
     saved, request, control, keepalive = _saved(case)
     library = ct.CDLL(str(adapter.library_path()))
-    with stage._Run(library, saved, request, control, [], None, full_2d._ERROR_TYPES) as run:
+    with stage._Run(library, saved, request, control, [], None) as run:
         result = stage._StageResult()
         before, empty = bytes(saved), bytes(result)
         error = ct.cast(saved.side_geometry, ct.POINTER(ct.c_char))

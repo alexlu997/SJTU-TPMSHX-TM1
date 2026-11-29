@@ -1,5 +1,6 @@
 #include "tpmshx/quick_design_stage_c_api.h"
 #include "stage_entries.hpp"
+#include "execution_report.hpp"
 #include "tpmshx/quick_design_driver.hpp"
 #include "tpmshx/temperature_driver_c_api.h"
 #include "../preprocess/preparation_c_boundary.hpp"
@@ -61,6 +62,8 @@ struct PassRanges {
 };
 struct Owner {
     std::string result_id;
+    tpmshx::stages::ExecutionReport report;
+    tpmshx::stages::Report settings;
     std::array<size_t,3> shape;
     std::array<std::vector<double>,3> widths;
     std::array<std::vector<double>,15> fields;
@@ -135,7 +138,7 @@ struct Owner {
 }
 
 static int run_quick_design(
-    const tpmshx_quick_prepared_v1* prepared,const tpmshx_quick_run_control_v1* control,
+    const tpmshx_quick_prepared_v1* prepared,const tpmshx_quick_run_control_v2* control,
     tpmshx_quick_run_result_v1* result,char* error,size_t capacity) {
     if(!boundary::error_buffer_valid(error,capacity))return TPMSHX_INVALID_ARGUMENT;
     bool report_safe=false;
@@ -160,12 +163,13 @@ static int run_quick_design(
         if(!control->result_id)throw std::invalid_argument("quick-design run requires a result label");
         auto owner=std::make_unique<Owner>(*prepared,control->result_id);
         auto& o=*owner;
+        auto models=tpmshx::stages::quick_models(*control,prepared->resolved);
         std::array<std::vector<double>*,9> values{&o.widths[0],&o.widths[1],&o.widths[2],&o.fields[14],
             &o.epsilon_a,&o.fields[11],&o.fields[0],&o.fields[1],&o.fields[2]};
         std::array<double*,9> arrays;std::array<size_t,9> sizes;
         for(size_t i=0;i<values.size();++i) {arrays[i]=values[i]->data();sizes[i]=values[i]->size();}
-        const auto status=tpmshx_solve_quick_design_v1(o.shape.data(),arrays.data(),sizes.data(),
-            &prepared->resolved,&control->callbacks,&o.value.raw,error,capacity);
+        const auto status=tpmshx::stages::solve_quick(o.shape.data(),arrays.data(),sizes.data(),
+            &prepared->resolved,&control->callbacks,&o.value.raw,control->water_failure,error,capacity);
         if(status)return status;
         const auto& raw=o.value.raw;
         if(raw.stop==TPMSHX_CANCELLED) {
@@ -177,7 +181,10 @@ static int run_quick_design(
         for(size_t pass=0;pass<raw.completed_passes;++pass)
             for(size_t side=0;side<2;++side)
                 o.ranges[pass][side].capture(prepared->resolved,raw.passes[pass],pass,side);
-        o.capture(prepared->resolved);*result=o.value;owner.release();boundary::message(error,capacity,"");return TPMSHX_OK;
+        o.capture(prepared->resolved);
+        o.settings=tpmshx::stages::effective_settings(*prepared,o.value,
+            tpmshx_quick_run_temperature_algorithm_v1(&o.value),std::move(models));
+        *result=o.value;owner.release();boundary::message(error,capacity,"");return TPMSHX_OK;
     } catch(const std::invalid_argument& failure) {
         if(report_safe)boundary::message(error,capacity,failure.what());return TPMSHX_INVALID_ARGUMENT;
     } catch(const std::exception& failure) {
@@ -185,6 +192,16 @@ static int run_quick_design(
     } catch(...) {
         if(report_safe)boundary::message(error,capacity,"unknown quick-design stage failure");return TPMSHX_NATIVE_ERROR;
     }
+}
+extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_quick_run_report_v1(
+    const tpmshx_quick_run_result_v1* result,char* error,size_t capacity) {
+    if (!result || result->abi_version!=TPMSHX_QUICK_DESIGN_STAGE_ABI_VERSION ||
+        result->struct_size!=sizeof(*result) || !result->owner) {
+        boundary::message(error,capacity,"native Quick Design returned no completed report");
+        return nullptr;
+    }
+    auto& owner=*static_cast<Owner*>(result->owner);
+    return owner.report.read([&] {return tpmshx::stages::Report::Object{{"effective_settings",owner.settings}};},error,capacity);
 }
 extern "C" tpmshx_quick_ranges_v2 TPMSHX_THERMAL_CALL tpmshx_quick_run_ranges_v2(
     const tpmshx_quick_run_result_v1* result,size_t pass,size_t side) {
@@ -202,20 +219,33 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_quick_run_temperature_algorith
     return tpmshx_temperature_algorithm_v1(scheme==tpmshx::TemperatureScheme::cell_centered_2d
         ? TPMSHX_TEMPERATURE_CC_2D : TPMSHX_TEMPERATURE_CC_3D);
 }
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_run_quick_design_v2(
+extern "C" int TPMSHX_THERMAL_CALL tpmshx_run_quick_design_v3(
     const tpmshx_quick_input_v2* input,const tpmshx_quick_prepared_v2* prepared,
-    const tpmshx_quick_run_control_v1* control,tpmshx_quick_run_result_v1* result,char* error,size_t capacity) {
+    const tpmshx_quick_run_control_v2* control,tpmshx_quick_run_result_v1* result,char* error,size_t capacity) {
     if(!boundary::error_buffer_valid(error,capacity))return TPMSHX_INVALID_ARGUMENT;
     bool report_safe=false;
     try {
         require_disjoint(error,capacity,result,result?1:0);
+        boundary::require_buffer(control,1);
+        require_disjoint(control,1,result,result?1:0);
+        require_disjoint(control,1,error,capacity);
+        auto* failure=control->water_failure;
+        const size_t have_failure=failure?1:0;
+        boundary::require_buffer(failure,have_failure);
+        require_disjoint(failure,have_failure,error,capacity);
+        require_disjoint(failure,have_failure,result,result?1:0);
         const auto storage=[&](const auto* pointer,size_t count) {
             boundary::require_buffer(pointer,count);
+            require_disjoint(failure,have_failure,pointer,count);
             require_disjoint(error,capacity,pointer,count);
             require_disjoint(result,result?1:0,pointer,count);
         };
         storage(input,1);storage(prepared,1);storage(control,1);
         version(input,2);version(prepared,2);
+        storage(control->models,control->model_count);
+        for(size_t i=0;i<control->model_count;++i)
+            for(const auto name:{control->models[i].name,control->models[i].version,control->models[i].fluid})
+                storage(name.data,name.size);
         if(control->result_id) {
             storage(control->result_id,1);
             storage(control->result_id,std::strlen(control->result_id)+1);
@@ -268,6 +298,7 @@ extern "C" int TPMSHX_THERMAL_CALL tpmshx_run_quick_design_v2(
                 throw std::invalid_argument("quick-design warm start disagrees with prepared grid");
         const auto tol=input->values[TPMSHX_QUICK_TOLERANCE];
         if(!std::isfinite(tol) || tol<=0.)throw std::invalid_argument("quick-design tol must be finite and positive");
+        view.tolerance=tol;
         const bool plane=prepared->shape[2]==1;
         c.q_relative_tolerance=settings.have_q_relative_tolerance?settings.q_relative_tolerance:
             (plane?std::min(tol*2e-3,1e-3):std::max(tol*10.,1e-4));

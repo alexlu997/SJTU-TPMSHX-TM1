@@ -4,7 +4,7 @@
 
 ## 现行 C ABI
 
-Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v2、二维保存态阶段 ABI 5、三维保存态阶段 ABI 3 与 Result ABI 3 定义了现行 C 阶段接口。
+Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保存态阶段 ABI 6、三维保存态阶段 ABI 4 与 Result ABI 3 定义了现行 C 阶段接口。
 所有准备与保存态运行描述符均为扁平结构体，仅含顶层 `(abi_version, struct_size)` 字段头，不含嵌套 `values` 链。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
 各共享库不再导出这些阶段操作的旧版本入口。
@@ -14,11 +14,11 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v2、二维保�
 | 二维准备（ABI 5） | `tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`、`tpmshx_preparation_2d_stripe_prepare_case_v1`、`tpmshx_query_inlet_properties_v2`、`tpmshx_preparation_cached_inlet_v1`、`tpmshx_preparation_cached_inlet_release_v1`、`tpmshx_preparation_sigmoid_lut_{create,release}_v7`、`tpmshx_preparation_sigmoid_{table,sample}_v1`、`tpmshx_preparation_df_experiment_scope_v1`、`tpmshx_preparation_collect_range_v1` |
 | 三维准备（ABI 5） | `tpmshx_preparation_3d_{continuous,spatial}_{capacities,resolve_flow,prepare_case}_v1` |
 | Quick Design 准备 | `tpmshx_prepare_quick_design_v3`、`tpmshx_quick_pressure_fractions_v3`、`tpmshx_quick_prepared_release_v2` |
-| 二维阶段运行（保存态 ABI 5） | `tpmshx_stage_run_2d_abi_version`、`tpmshx_run_saved_case_2d_v5`、`tpmshx_stage_run_2d_{create,restore}_saved_v5`、`tpmshx_stage_run_2d_{advance_step,finish,phase,snapshot,take_result,release_run,release}_v1`、`tpmshx_stage_run_2d_{records,execution_view,get_capture,zone_temperatures,report}_v1`、`tpmshx_stage_borrow_mesh_v1`、`tpmshx_stage_port_windows_fit_2d_v1`、`tpmshx_stage_run_2d_check_experiment_v4` |
-| 三维阶段运行（保存态 ABI 3，捕获 ABI 2） | `tpmshx_stage_run_3d_abi_version`、`tpmshx_stage_capture_3d_abi_version`、`tpmshx_run_saved_case_3d_v3`、`tpmshx_stage_run_3d_{create,restore}_saved_v3`、`tpmshx_stage_run_3d_{advance_step,finish,phase,snapshot,take_result,release_run,release}_v1`、`tpmshx_stage_run_3d_{records,execution_view,get_capture,report}_v1` |
+| 二维阶段运行（保存态 ABI 6） | `tpmshx_stage_run_2d_abi_version`、`tpmshx_run_saved_case_2d_v6`、`tpmshx_stage_run_2d_{create,restore}_saved_v6`、`tpmshx_stage_run_2d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`、`tpmshx_stage_run_2d_{records,execution_view,get_capture,zone_temperatures,report}_v1`、`tpmshx_stage_borrow_mesh_v1`、`tpmshx_stage_port_windows_fit_2d_v1`、`tpmshx_stage_run_2d_admit_experiment_v1` |
+| 三维阶段运行（保存态 ABI 4，捕获 ABI 2） | `tpmshx_stage_run_3d_abi_version`、`tpmshx_stage_capture_3d_abi_version`、`tpmshx_run_saved_case_3d_v4`、`tpmshx_stage_run_3d_{create,restore}_saved_v4`、`tpmshx_stage_run_3d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`、`tpmshx_stage_run_3d_{admit_flow,records,execution_view,get_capture,report}_v1` |
 | 阶段原始结果查询 | `tpmshx_full_{2,3}d_abi_version`、`tpmshx_full_2d_get_{energy_evidence,energy_update_scale,energy_effective_settings,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,flow_methods}_v1`、`tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`、`tpmshx_run_state_release_v1` |
 | 算法标识与默认值 | `tpmshx_temperature_algorithm_v1`、`tpmshx_model_h_algorithm_v1`、`tpmshx_energy_algorithm_version_v1`、`tpmshx_full_enthalpy_defaults_v1` |
-| Quick Design 运行 | `tpmshx_solver_abi_version`、`tpmshx_run_quick_design_v2`、`tpmshx_quick_run_ranges_v2`、`tpmshx_quick_run_temperature_algorithm_v1`、`tpmshx_quick_run_release_v1` |
+| Quick Design 运行 | `tpmshx_solver_abi_version`、`tpmshx_run_quick_design_v3`、`tpmshx_quick_run_ranges_v2`、`tpmshx_quick_run_temperature_algorithm_v1`、`tpmshx_quick_run_report_v1`、`tpmshx_quick_run_release_v1` |
 | 结果阶段（ABI 3） | `tpmshx_result_stage_query_v3`、`tpmshx_result_stage_{evaluate,applicability,physical_balance,qualification,release}_v1` |
 
 每个准备族同时导出对应的 `*_flow_release_v1` 与 `*_case_release_v1` 释放函数。
@@ -172,27 +172,31 @@ SDK 示例传入私有表，读取原生入口缓存统计。[空间准备示例
 
 ## 运行续算
 
-`stage_run_c_api.h` 将扁平的 `SavedCase2D`（`tpmshx_stage_saved_case_2d_v5`，ABI 5）与 `RunRequest2D`（`tpmshx_stage_run_request_2d_v4`）接入 `Full2DRun`。
-调用任何二维保存态阶段入口前，先校验 `tpmshx_stage_run_2d_abi_version() == 5`。
+二维和三维的驱动入口持续推进到完成或请求的检查点，仅在当前工作已汇合的安全阶段调用可选判词。
+返回 0 表示完成，−1 表示到达检查点，−2 表示取消，正数表示失败。
+宿主可以在再次进入驱动前分离并写入快照。取消三维求解时可保留已执行的粗网格引导轨迹。
+
+`stage_run_c_api.h` 将扁平的 `SavedCase2D`（`tpmshx_stage_saved_case_2d_v6`，ABI 6）与 `RunRequest2D`（`tpmshx_stage_run_request_2d_v4`）接入 `Full2DRun`。
+调用任何二维保存态阶段入口前，先校验 `tpmshx_stage_run_2d_abi_version() == 6`。
 `SavedCase2D` 借用已校验的准备视图、流场网格、设计场、模型引用、名义热侧元组和实验设置，不重复执行前处理。
 
-- **一次性运行**：`tpmshx_run_saved_case_2d_v5` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_2d_v1`（使用 `tpmshx_stage_run_2d_release_v1` 释放）。
-- **分步与检查点生命周期**：`tpmshx_stage_run_2d_create_saved_v5`、`restore_saved_v5`、`advance_step_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。快照（`tpmshx_run_state_v1`，使用 `tpmshx_run_state_release_v1` 释放）拥有独立存储。恢复要求完全相同的构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
-- **校验与捕获辅助**：`tpmshx_stage_borrow_mesh_v1` 校验并借用对齐的 `float64` 宽度与热学几何；`tpmshx_stage_port_windows_fit_2d_v1` 检查横向端口窗口；`tpmshx_stage_run_2d_check_experiment_v4` 检查实验 D-F 适用性；`tpmshx_stage_run_2d_get_capture_v1`（`capture_summary`）返回复制后的热学、Nu、热负荷与压力截断标量；`tpmshx_stage_run_2d_zone_temperatures_v1` 在不加载结果库的情况下汇总主网格分区温度。
+- **一次性运行**：`tpmshx_run_saved_case_2d_v6` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_2d_v1`（使用 `tpmshx_stage_run_2d_release_v1` 释放）。
+- **分步与检查点生命周期**：`tpmshx_stage_run_2d_create_saved_v6`、`restore_saved_v6`、`advance_step_v1`、`drive_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。快照（`tpmshx_run_state_v1`，使用 `tpmshx_run_state_release_v1` 释放）拥有独立存储。恢复要求完全相同的构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
+- **校验与捕获辅助**：`tpmshx_stage_borrow_mesh_v1` 校验并借用对齐的 `float64` 宽度与热学几何；`tpmshx_stage_port_windows_fit_2d_v1` 检查横向端口窗口；`tpmshx_stage_run_2d_admit_experiment_v1` 检查实验 D-F 适用性；`tpmshx_stage_run_2d_get_capture_v1`（`capture_summary`）返回复制后的热学、Nu、热负荷与压力截断标量；`tpmshx_stage_run_2d_zone_temperatures_v1` 在不加载结果库的情况下汇总主网格分区温度。
 
 `RunRequest2D` 中 `energy` 为空时默认选择 T-SOU 配方（`temperature_sou`，`1e-8 K`，来自 `model_parameters_v1.json`）。
 可选能量控制不得与 `explicit_energy` 或启用的 `model_h` 控制同时设置。
 取消返回状态 6 且不发布成功阶段结果；状态 4 表示求解器包线失败。
-Python 完整二维执行在 `python/solvers/full_2d.py` 中校验保存工况、解析运行控制并组装 `FieldResult`；`python/cpp_interface/full_2d_stage.py` 仅绑定该生命周期并在释放前复制原生输出，共享捕获读取器位于 `python/cpp_interface/solver_library/stage_capture.py`。各求解宿主向 `python/cpp_interface/run_state.py` 提供各自的领域错误映射。
+Python 完整二维执行在 `python/solvers/full_2d.py` 中校验保存工况、解析运行控制并组装 `FieldResult`；`python/cpp_interface/full_2d_stage.py` 仅绑定该生命周期并在释放前复制原生输出，共享捕获读取器位于 `python/cpp_interface/solver_library/stage_capture.py`。绑定按原生操作、状态与原因从诊断目录选取公开异常。
 
 ## 原生三维执行
 
-`stage_run_3d_c_api.h` 将扁平的 `SavedCase3D`（`tpmshx_stage_saved_case_3d_v3`，ABI 3）与 `RunRequest3D`（`tpmshx_stage_run_request_3d_v1`）接入 `Full3DRun`。
-调用任何三维保存态阶段入口前，先校验 `tpmshx_stage_run_3d_abi_version() == 3` 与 `tpmshx_stage_capture_3d_abi_version() == 2`。
+`stage_run_3d_c_api.h` 将扁平的 `SavedCase3D`（`tpmshx_stage_saved_case_3d_v4`，ABI 4）与 `RunRequest3D`（`tpmshx_stage_run_request_3d_v2`）接入 `Full3DRun`。
+调用任何三维保存态阶段入口前，先校验 `tpmshx_stage_run_3d_abi_version() == 4` 与 `tpmshx_stage_capture_3d_abi_version() == 2`。
 `SavedCase3D` 在首步迭代前校验物理域长、轴映射、端口掩码、模型资源与单元设计场，不调用原始准备流程。
 
-- **一次性运行**：`tpmshx_run_saved_case_3d_v3` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_3d_v1`（使用 `tpmshx_stage_run_3d_release_v1` 释放）。
-- **分步与检查点生命周期**：`tpmshx_stage_run_3d_create_saved_v3`、`restore_saved_v3`、`advance_step_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。安全检查点阶段为热学优先顺序中的 1、2、6、7、8、9、10。恢复要求同一构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
+- **一次性运行**：`tpmshx_run_saved_case_3d_v4` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_3d_v1`（使用 `tpmshx_stage_run_3d_release_v1` 释放）。
+- **分步与检查点生命周期**：`tpmshx_stage_run_3d_create_saved_v4`、`restore_saved_v4`、`advance_step_v1`、`drive_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。安全检查点阶段为热学优先顺序中的 1、2、6、7、8、9、10。恢复要求同一构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
 - **默认控制**：初次与热启动 SIMPLE 预算默认为 2,000 与 600，热学预算默认为 20,000。显式提供 SIMPLE 预算会同时覆盖两项流动预算（例如完整验证使用的 50,000）。Model-h 与 EOS 控制冲突在流动前被拒绝。
 - **结果所有权与评估**：转移后的结果拥有 `raw`、通用 `evidence` 与 `evaluation`（`tpmshx_stage_input_v3`），可直接传入 `tpmshx_result_stage_query_v3`。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。`tpmshx_stage_run_3d_get_capture_v1`（`capture_summary(result, include_audit)`）返回单元数、热源和、压力截断数、Nu 统计及可选审计出口数组。
   显式传入 `include_audit` 时，请使用三维结果左值，并在使用 `audit_outlet` 数组视图期间保留结果的存储空间。
@@ -204,7 +208,7 @@ Python 完整三维执行在 `python/solvers/full_3d.py` 中校验保存工况�
 
 ## Quick Design 阶段
 
-`quick_design_stage_c_api.h` 提供扁平 `float64` 布局的 Quick Design 准备 v3 与运行 v2 接口。
+`quick_design_stage_c_api.h` 提供扁平 `float64` 布局的 Quick Design 准备 v3 与运行 v3 接口。
 Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=not_established`），并非 SIMPLE 求解。
 
 ### 准备 v3 与压降查询
@@ -224,10 +228,16 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 
 ### 准备态执行与评估
 
-`tpmshx_run_quick_design_v2` 在传入的准备场上执行定物性（一次扫描）或平均物性（两次扫描）热学迭代，并保持解析压降分数不变。
+`tpmshx_run_quick_design_v3` 在传入的准备场上执行定物性（一次扫描）或平均物性（两次扫描）热学迭代，并保持解析压降分数不变。
 返回的 `tpmshx_quick_run_result_v1`（使用 `tpmshx_quick_run_release_v1` 释放）拥有全部 15 个场、物理网格宽度、压降证据、末次扫描标量及扫描范围记录（`tpmshx_quick_run_ranges_v2`）。
 `tpmshx_quick_run_temperature_algorithm_v1` 返回实际执行的温度配方名。
 取消返回状态 6 且不发布结果。
+保存态 Quick Design 在水状态错误时把物性轮次、侧别、网格索引、温度 K、绝压 Pa 与原始水状态原因写入调用方的存储。
+三个求解入口均在 `FieldResult.metadata.effective_settings` 中返回原生算法的数值设置，在 `diagnostic_records` 中记录来源观测。
+全场求解的 `thermal.main` 和二维的 `thermal.fine` 分别记录相应热求解实际使用的控制值。三维 `relaxation` 给出参与迭代的温度场松弛因子。固体采用不同值时，`solid_relaxation` 单独记录该值。
+检查点写入成功后，`run.json` 可保存部分 `effective_settings_v1`，其中包括 `status="partial"`、标量 `checkpoint_controls`、`main_thermal=null` 和 `reason="completed_thermal_report_unavailable"`。写入失败时保留上一个已发布检查点的设置。
+Quick Design 的实际轮数及最终停止状态单独记录。
+
 准备宿主 `python/preprocess/quick_design.py` 组装算例并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 在释放原生结果前复制准备数组。Quick Design 求解宿主 `python/solvers/quick_design.py` 读取已保存的准备算例并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 在释放原生求解结果前复制输出。Quick Design 指标通过 Result ABI 3（`tpmshx_result_stage_query_v3`）计算。
 
 ## 安装的公共头文件

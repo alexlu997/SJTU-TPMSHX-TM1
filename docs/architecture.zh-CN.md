@@ -29,7 +29,7 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 | --- | --- | --- |
 | `tpmshx_geometry_shared` | [native/geometry/](../native/geometry/) | geometry ABI 2 与 field ABI 3：TPMS 单元几何、chi/Kss、网格、端口、样条、sigmoid 场、LUT 与分区。 |
 | `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | preparation ABI 5 与 Quick Design 准备 v3。负责物性、Nu、固定 D-F、二维／三维准备、入口查询及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
-| `tpmshx_solver_shared` | [native/solver/](../native/solver/) | 二维保存态 ABI 5、三维保存态 ABI 3（捕获 ABI 2）与 Quick Design 运行 v2：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
+| `tpmshx_solver_shared` | [native/solver/](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4（捕获 ABI 2）与 Quick Design 运行 v3：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
 | `tpmshx_result_shared` | [native/postprocess/](../native/postprocess/) | result ABI 3（`float64` 数组与 `int32` 分区标签）：工程指标、物理平衡、适用性检查、分区统计与资格判断。 |
 
 共享系数、范围与默认值统一来自 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) 与 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json)。

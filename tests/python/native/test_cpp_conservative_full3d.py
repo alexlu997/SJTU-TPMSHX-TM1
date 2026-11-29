@@ -373,7 +373,7 @@ def test_unsupported_saved_stage_abi_is_rejected_before_flow(native_path, monkey
     case = candidate(ALGORITHMS[0], cap=2)
     partial_library(monkeypatch, tpmshx_stage_run_3d_abi_version=lambda: 2)
     progress = []
-    with pytest.raises(ValueError, match='unsupported saved 3D stage ABI 2; expected 3'):
+    with pytest.raises(ValueError, match='unsupported saved 3D stage ABI 2; expected 4'):
         run_case(case, control(native_path, progress=progress.append))
     assert not progress
 
@@ -506,8 +506,8 @@ def test_interrupt_after_candidate_native_return_releases_owner(native_path, mon
     released = tracked_release(monkeypatch)
     require_completed = full_3d_stage.require_completed
 
-    def interrupted(result, traces):
-        require_completed(result, traces)
+    def interrupted(result, traces, operation):
+        require_completed(result, traces, operation)
         raise KeyboardInterrupt('candidate native-return')
     monkeypatch.setattr(full_3d_stage, 'require_completed', interrupted)
     with pytest.raises(KeyboardInterrupt, match='candidate native-return'):

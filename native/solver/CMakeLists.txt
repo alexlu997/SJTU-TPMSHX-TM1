@@ -138,7 +138,7 @@ add_library(tpmshx_capture_math STATIC
     "${TPMSHX_ROOT}/native/postprocess/result_arithmetic.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_metrics.cpp"
     "${TPMSHX_ROOT}/native/postprocess/result_balance.cpp")
-target_include_directories(tpmshx_capture_math PUBLIC "${TPMSHX_ROOT}/native/include")
+target_include_directories(tpmshx_capture_math PUBLIC "${TPMSHX_ROOT}/native/include" PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")
 set_target_properties(tpmshx_capture_math PROPERTIES CXX_VISIBILITY_PRESET hidden
     C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 if(MSVC)

@@ -5,14 +5,15 @@
 
 #define REQUIRE(value) do {if(!(value)){fprintf(stderr,"3D C stage check failed at %d: %s\n",__LINE__,error);return 1;}} while(0)
 static int TPMSHX_THERMAL_CALL cancel(void* context) {(void)context;return 1;}
+static int TPMSHX_THERMAL_CALL due(void* context) {return *(const int*)context;}
 static tpmshx_full3d_array_v1 field(tpmshx_preparation_array_v1 source) {
     tpmshx_full3d_array_v1 view={source.data,source.size};
     return view;
 }
 
-/* Pack the flat saved v3 descriptor from a uniform 3D spatial preparation.
+/* Pack the flat saved v4 descriptor from a uniform 3D spatial preparation.
    Uniform geometry uses one area density and one hydraulic diameter. */
-static void pack_saved(const tpmshx_preparation_case_3d_v1* p,tpmshx_stage_saved_case_3d_v3* saved,
+static void pack_saved(const tpmshx_preparation_case_3d_v1* p,tpmshx_stage_saved_case_3d_v4* saved,
         tpmshx_full3d_input_v1* raw) {
     size_t i,s;
     memset(saved,0,sizeof(*saved));memset(raw,0,sizeof(*raw));
@@ -25,7 +26,7 @@ static void pack_saved(const tpmshx_preparation_case_3d_v1* p,tpmshx_stage_saved
     raw->reference_hydraulic_diameter=p->geometry.hydraulic_diameter_m;
     raw->reference_cell_length=p->input.cell_length_mm*1e-3;
     saved->abi_version=TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION;saved->struct_size=sizeof(*saved);
-    saved->input=raw;saved->nominal_cell_length_mm=p->input.cell_length_mm;
+    saved->input=raw;saved->df_mode=p->input.df_mode;saved->nominal_cell_length_mm=p->input.cell_length_mm;
     saved->nominal_wall_thickness_mm=p->input.wall_thickness_mm;
     saved->nominal_porosity=p->geometry.epsilon;saved->wall_thickness_m=p->wall_thickness;
     saved->preparation=p->evidence;saved->inlet_recorded=1;
@@ -83,8 +84,8 @@ int main(void) {
     tpmshx_preparation_case_input_3d_v1 input={0};
     tpmshx_preparation_case_options_v1 options={0};
     tpmshx_preparation_3d_spatial_case_v1 prepared={0};
-    tpmshx_stage_saved_case_3d_v3 saved;tpmshx_full3d_input_v1 raw;
-    tpmshx_stage_run_request_3d_v1 request={0};
+    tpmshx_stage_saved_case_3d_v4 saved;tpmshx_full3d_input_v1 raw;
+    tpmshx_stage_run_request_3d_v2 request={0};
     tpmshx_stage_run_control_3d_v1 control={0};
     tpmshx_stage_run_result_3d_v1 result={0},before;
     tpmshx_run_state_v1 snapshot={0};
@@ -107,28 +108,60 @@ int main(void) {
     REQUIRE(prepare(&input,&options,&prepared,error,sizeof(error))==0);
     REQUIRE(prepared.prepared.cell_length.size==120 && !prepared.cell_count);
     pack_saved(&prepared.prepared,&saved,&raw);
-    request.abi_version=1;request.struct_size=sizeof(request);
+    request.abi_version=TPMSHX_STAGE_RUN_3D_REQUEST_ABI_VERSION;request.struct_size=sizeof(request);
     request.max_iter_simple.present=request.max_outer_ltne.present=1;
     request.max_iter_simple.value=12;request.max_outer_ltne.value=2;
     request.model_h.max_iterations=9;request.model_h.temperature_tolerance=.5;request.model_h.q_relative_tolerance=1e-3;
     control.result_id="plain-C-3d";control.cpu_threads=12;
-    REQUIRE(tpmshx_stage_run_3d_create_saved_v3(&saved,&request,&control,&run,(char*)&saved,sizeof(saved))==1);
-    REQUIRE(!run && saved.abi_version==3);
+    REQUIRE(tpmshx_stage_run_3d_create_saved_v4(&saved,&request,&control,&run,(char*)&saved,sizeof(saved))==1);
+    REQUIRE(!run && saved.abi_version==TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION);
     result.abi_version=1;result.struct_size=sizeof(result);before=result;
-    REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,(char*)&saved,sizeof(saved))==1);
+    REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,(char*)&saved,sizeof(saved))==1);
     REQUIRE(memcmp(&result,&before,sizeof(result))==0);
-    REQUIRE(tpmshx_stage_run_3d_create_saved_v3(&saved,&request,&control,&run,error,sizeof(error))==0);
+    request.use_anderson=1;
+    REQUIRE(tpmshx_stage_run_3d_create_saved_v4(&saved,&request,&control,&run,error,sizeof(error))==1);
+    REQUIRE(run==NULL && strcmp(error,"use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson")==0);
+    REQUIRE(tpmshx_stage_run_3d_admit_flow_v1(1,error,sizeof(error))==1);
+    REQUIRE(strcmp(error,"use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson")==0);
+    REQUIRE(tpmshx_stage_run_3d_admit_flow_v1(2,error,sizeof(error))==1);
+    REQUIRE(strcmp(error,"3D stage option flags require 0 or 1")==0);
+    request.convergence_mode="legacy";
+    REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1);
+    REQUIRE(strstr(error,"convergence_mode") && !result.owner);
+    request.convergence_mode=NULL;request.use_anderson=0;
+    REQUIRE(tpmshx_stage_run_3d_admit_flow_v1(0,error,sizeof(error))==0);
+    REQUIRE(tpmshx_stage_run_3d_create_saved_v4(&saved,&request,&control,&run,error,sizeof(error))==0);
     REQUIRE(tpmshx_stage_run_3d_take_result_v1(run,&result,error,sizeof(error))!=0);
     REQUIRE(memcmp(&result,&before,sizeof(result))==0);
-    REQUIRE(tpmshx_stage_run_3d_advance_step_v1(run,&phase,error,sizeof(error))==0);
+    int publish=1;
+    REQUIRE(tpmshx_stage_run_3d_drive_v1(run,due,&publish,error,sizeof(error))==TPMSHX_DRIVE_CHECKPOINT);
+    REQUIRE(tpmshx_stage_run_3d_phase_v1(run,&phase)==0);
     REQUIRE(tpmshx_stage_run_3d_snapshot_v1(run,&snapshot,error,sizeof(error))==0);
     tpmshx_stage_run_3d_release_run_v1(&run);REQUIRE(run==NULL);
     control.cpu_threads=9;
-    REQUIRE(tpmshx_stage_run_3d_restore_saved_v3(&saved,&request,&control,
+    {
+        tpmshx_stage_saved_case_3d_v4 invalid=saved;
+        tpmshx_stage_run_control_3d_v1 invalid_control=control;
+        const char* side_data[]={error,NULL};
+        invalid_control.cpu_threads=0;
+        for(i=0;i<2;++i) {
+            invalid.models[1].side.data=side_data[i];invalid.models[1].side.size=1;
+            strcpy(error,"preserve-side-storage");
+            REQUIRE(tpmshx_stage_run_3d_create_saved_v4(&invalid,&request,&invalid_control,&run,error,sizeof(error))==1);
+            REQUIRE(!run && strcmp(error,"preserve-side-storage")==0);
+            REQUIRE(tpmshx_stage_run_3d_restore_saved_v4(&invalid,&request,&invalid_control,snapshot.fields,
+                snapshot.count,&restored,error,sizeof(error))==1);
+            REQUIRE(!restored && strcmp(error,"preserve-side-storage")==0);
+        }
+    }
+    REQUIRE(tpmshx_stage_run_3d_restore_saved_v4(&saved,&request,&control,
         snapshot.fields,snapshot.count,&restored,error,sizeof(error))==0);
     REQUIRE(tpmshx_stage_run_3d_phase_v1(restored,&restored_phase)==0 && restored_phase==phase);
     tpmshx_run_state_release_v1(&snapshot);
-    REQUIRE(tpmshx_stage_run_3d_finish_v1(restored,error,sizeof(error))==0);
+    publish=0;
+    REQUIRE(tpmshx_stage_run_3d_drive_v1(restored,due,&publish,error,sizeof(error))==TPMSHX_DRIVE_COMPLETED);
+    publish=-1;
+    REQUIRE(tpmshx_stage_run_3d_drive_v1(restored,due,&publish,error,sizeof(error))==TPMSHX_DRIVE_COMPLETED);
     REQUIRE(tpmshx_stage_run_3d_phase_v1(restored,&phase)==0 && phase==TPMSHX_FULL3D_COMPLETED);
     REQUIRE(tpmshx_stage_run_3d_take_result_v1(restored,&result,error,sizeof(error))==0);
     tpmshx_stage_run_3d_release_run_v1(&restored);
@@ -212,7 +245,7 @@ int main(void) {
     request.variable_rho_cp.present=request.thermal_iterations.present=1;
     request.variable_rho_cp.value=0;request.thermal_iterations.value=9;
     result.abi_version=1;result.struct_size=sizeof(result);
-    REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==0);
+    REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==0);
     REQUIRE(result.evaluation.none_count==2);
     report.struct_size=sizeof(report);
     REQUIRE(query(&result.evaluation,&report,&diagnostics,&token,error,sizeof(error))==0);
@@ -222,10 +255,10 @@ int main(void) {
     result.abi_version=1;result.struct_size=sizeof(result);control.callbacks.cancel=cancel;
     /* Explicit strict EOS controls must reject non-EOS routes before cancellation. */
     request.require_enthalpy_update_on_temperature=1;before=result;
-    REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1);
+    REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1);
     REQUIRE(memcmp(&result,&before,sizeof(result))==0 && error[0]!='\0');
     request.require_enthalpy_update_on_temperature=0;
-    REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==0);
+    REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==0);
     REQUIRE(result.raw.stop==2 && result.evidence.abi_version==0);
     REQUIRE(tpmshx_stage_run_3d_records_v1(&result)==NULL);
     REQUIRE(tpmshx_stage_run_3d_execution_view_v1(&result)==NULL);
@@ -240,7 +273,7 @@ int main(void) {
     }
     REQUIRE(prepare(&input,&options,&prepared,error,sizeof(error))==0);
     pack_saved(&prepared.prepared,&saved,&raw);
-    memset(&request,0,sizeof(request));request.abi_version=1;request.struct_size=sizeof(request);
+    memset(&request,0,sizeof(request));request.abi_version=TPMSHX_STAGE_RUN_3D_REQUEST_ABI_VERSION;request.struct_size=sizeof(request);
     request.max_outer_ltne.present=request.envelope_mode.present=1;
     request.max_outer_ltne.value=1;request.envelope_mode.value=1;
     {
@@ -249,35 +282,35 @@ int main(void) {
         tpmshx_energy_options_v1 valid_energy={TPMSHX_ENERGY_TEMPERATURE_SOU,1e-8};
         memset(&result,0,sizeof(result));result.abi_version=1;result.struct_size=sizeof(result);before=result;
         raw.solve_b=0;request.energy=&valid_energy;request.require_enthalpy_update_on_temperature=1;
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1
             && memcmp(&result,&before,sizeof(result))==0);
         raw.solve_b=1;
         for(i=0;i<sizeof(invalid_energy)/sizeof(invalid_energy[0]);++i) {
             error[0]='\0';request.energy=&invalid_energy[i];
-            REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1
+            REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1
                 && memcmp(&result,&before,sizeof(result))==0 && error[0]!='\0');
         }
         request.energy=&valid_energy;
         request.energy_coupled_tolerance.present=1;request.energy_coupled_tolerance.value=0.;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.energy_coupled_tolerance.value=(double)NAN;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.energy_coupled_tolerance.value=1e-5;
         request.energy_equation_tolerance.present=1;request.energy_equation_tolerance.value=0.;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.energy_equation_tolerance.value=(double)INFINITY;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.energy_equation_tolerance.value=1e-5;
         request.require_enthalpy_update_on_temperature=2;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.require_enthalpy_update_on_temperature=1;
         request.energy_update_tolerance.present=1;request.energy_update_tolerance.value=(double)NAN;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.energy_update_tolerance.value=1e-6;
         request.energy_iterations.present=1;request.energy_iterations.value=0;error[0]='\0';
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==1 && !result.owner && error[0]!='\0');
         request.energy_iterations.value=1000;
-        REQUIRE(tpmshx_run_saved_case_3d_v3(&saved,&request,&control,&result,error,sizeof(error))==0
+        REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==0
             && result.raw.stop==2 && result.owner && !result.raw.converged);
         REQUIRE(tpmshx_full_3d_get_energy_effective_settings_v1(&result.raw,&settings_ev)==0
             && !settings_ev.resolved.available && !settings_ev.last.available && !settings_ev.outer_count);

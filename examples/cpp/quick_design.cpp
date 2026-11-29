@@ -11,7 +11,7 @@ int main() {
         input.topology={"Diamond",7};input.arrangement={"cross",5};input.property_mode={"const",5};
         input.fluids[0]={"air",3};input.fluids[1]={"water",5};input.have_height=1;
         auto prepared=prepare_quick_design(input);
-        tpmshx_quick_run_control_v1 control{};control.result_id="quick-design-example";
+        tpmshx_quick_run_control_v2 control{};control.result_id="quick-design-example";
         auto result=run_case(input,prepared,control);
         auto performance=evaluate(result);
         std::cout<<performance.view().json<<'\n';

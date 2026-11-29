@@ -375,6 +375,7 @@ def pack_saved_resources(case, models, nu, saved, settings, keepalive):
         model.name, model.version = borrow_text(ref.name, keepalive), borrow_text(ref.version, keepalive)
         params = ref.parameters
         if index < 2:
+            model.side = borrow_text('AB'[index], keepalive)
             if set(params) - {'fluid', 'sco2_nu'} or 'fluid' not in params:
                 raise ValueError('fluid model requires fluid and optional sco2_nu parameters')
             fluid = params['fluid']

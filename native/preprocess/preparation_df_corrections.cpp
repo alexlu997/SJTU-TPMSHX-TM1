@@ -7,7 +7,6 @@
 #include <iomanip>
 #include <locale>
 #include <sstream>
-#include <string_view>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -15,6 +14,9 @@
 namespace tpmshx::preparation {
 namespace {
 namespace data = df_data;
+struct VelocityOutsideWindow : std::invalid_argument {
+    VelocityOutsideWindow():std::invalid_argument("HX velocity outside application window") {}
+};
 constexpr const char* fluid_names[] = {"air", "water", "sco2"};
 bool at_geometry(ArrayView<const double> values, double target) {
     for (std::size_t i = 0; i < values.size; ++i) {
@@ -132,7 +134,7 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
         const double speed = velocity[i];
         if (!transfer && (speed < selected.application_u[0] - data::hx_velocity_absolute_tolerance
                        || speed > selected.application_u[1] + data::hx_velocity_absolute_tolerance))
-            throw std::invalid_argument("HX velocity outside application window");
+            throw VelocityOutsideWindow();
         if (speed < selected.runtime_u[0] || speed > selected.runtime_u[1]) selected.flags |= 2u;
     }
     return selected;
@@ -166,13 +168,13 @@ std::pair<DfSelection,DfPair> df_experiment_side(std::uint32_t topology,std::uin
         const auto selected=df_select(topology,fluid,transfer,{&cell,1},{&wall,1},{&speed,1},true);
         if (selected.branch) return {selected,{selected.scale_K,selected.scale_F}};
         return {selected,df_scales(topology,selected,{&cell,1},{&wall,1}).front()};
-    } catch (const std::invalid_argument& error) {
-        if (std::string_view(error.what())!="HX velocity outside application window")
-            throw DfExperimentError(error.what(),false);
+    } catch (const VelocityOutsideWindow&) {
         const auto& window=data::application_u[fluid][topology];
         throw DfExperimentError(std::string(fluid_names[fluid])+" HX experiment calibration requires "+
             significant(window[0],6)+"<=u<="+significant(window[1],6)+" m/s for "+
             (topology?"Gyroid":"Diamond")+"; got "+decimal(speed),true);
+    } catch (const std::invalid_argument& error) {
+        throw DfExperimentError(error.what(),false);
     }
 }
 
