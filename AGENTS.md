@@ -62,9 +62,10 @@ Codex, Claude, and Antigravity use these rules. The [collaboration guide](docs/c
   smoke tools in `python/development/runs/smokes/`. They start and operate the GUI. Only these smoke tools and their tests import them.
 - Only the stage packages in [directory owners](docs/architecture.md#directory-owners) produce new stage data.
   `python/file_io/` can restore stage data. Other modules can copy it with changed metadata.
-- Each stage keeps its internal steps in its package. It gives its binding the model caches and the warning,
-  progress, and cancellation callbacks that the binding uses. Standalone model queries and their caches
-  stay in `python/physical_models/`.
+- Each stage keeps its internal steps in its package. It gives its binding the warning, progress, and
+  cancellation callbacks that the binding uses. Standalone model queries stay in `python/physical_models/`.
+  That package also reads and writes sigmoid NPZ files. The native preparation image (`native/preprocess/`)
+  owns the shared scalar geometry, inlet, sigmoid table, and CO2/sCO2 property caches.
 - `python/cpp_interface/` owns native image loading, C signatures, input packing, C callbacks, status
   translation, and resource release. Keep each callback and its input storage alive during the native call.
   Before native release, copy or detach each output that stays in use after release.
