@@ -7,6 +7,7 @@
 #include "closure_evidence_c_views.hpp"
 #include "closure_ranges.hpp"
 #include "stage_records.hpp"
+#include "tpmshx/diagnostic_codes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -63,7 +64,7 @@ struct PassRanges {
 struct Owner {
     std::string result_id;
     tpmshx::stages::ExecutionReport report;
-    tpmshx::stages::Report settings;
+    tpmshx::stages::Report settings,passes,notices;
     std::array<size_t,3> shape;
     std::array<std::vector<double>,3> widths;
     std::array<std::vector<double>,15> fields;
@@ -94,6 +95,23 @@ struct Owner {
         copy(fields[14],prepared.epsilon,cells);copy(epsilon_a,prepared.epsilon_a,cells);
         copy(fields[11],prepared.solid_conductivity,cells);
         value.abi_version=TPMSHX_QUICK_DESIGN_STAGE_ABI_VERSION;value.struct_size=sizeof(value);value.owner=this;
+    }
+    // The saved stage decides the convergence of each pass and the final budget notice.
+    void decide() {
+        using Object=tpmshx::stages::Report::Object;
+        using List=tpmshx::stages::Report::List;
+        const auto& raw=value.raw;
+        List rows,found;
+        for(size_t i=0;i<raw.completed_passes;++i)
+            rows.emplace_back(Object{{"pass",i?"mean":"inlet"},{"converged",raw.passes[i].stop==TPMSHX_CONVERGED},
+                {"delegated_to_2d",shape[2]==1}});
+        if(raw.stop!=TPMSHX_CONVERGED) {
+            const auto& last=raw.passes[raw.completed_passes-1];
+            found.emplace_back(Object{{"code",tpmshx::diagnostic::quick_thermal_budget},{"stage","final_thermal"},
+                {"source",List{"thermal_pass"}},{"pass",raw.completed_passes>1?"mean":"inlet"},
+                {"stop",raw.stop},{"iterations",last.iterations}});
+        }
+        passes=std::move(rows);notices=std::move(found);
     }
     Array array(const std::vector<double>& data,size_t rank,const size_t* dimensions) {
         return {data.data(),rank,dimensions};
@@ -184,6 +202,7 @@ static int run_quick_design(
         o.capture(prepared->resolved);
         o.settings=tpmshx::stages::effective_settings(*prepared,o.value,
             tpmshx_quick_run_temperature_algorithm_v1(&o.value),std::move(models));
+        o.decide();
         *result=o.value;owner.release();boundary::message(error,capacity,"");return TPMSHX_OK;
     } catch(const std::invalid_argument& failure) {
         if(report_safe)boundary::message(error,capacity,failure.what());return TPMSHX_INVALID_ARGUMENT;
@@ -201,7 +220,8 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_quick_run_report_v1(
         return nullptr;
     }
     auto& owner=*static_cast<Owner*>(result->owner);
-    return owner.report.read([&] {return tpmshx::stages::Report::Object{{"effective_settings",owner.settings}};},error,capacity);
+    return owner.report.read([&] {return tpmshx::stages::Report::Object{
+        {"effective_settings",owner.settings},{"passes",owner.passes},{"notices",owner.notices}};},error,capacity);
 }
 extern "C" tpmshx_quick_ranges_v2 TPMSHX_THERMAL_CALL tpmshx_quick_run_ranges_v2(
     const tpmshx_quick_run_result_v1* result,size_t pass,size_t side) {

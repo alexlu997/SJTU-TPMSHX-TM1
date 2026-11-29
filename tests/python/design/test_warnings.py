@@ -22,7 +22,7 @@ def _sized_with_notices(cases, topo, l, t, arrangement='cross', **kwargs):
         record_warning(('trial',), 'discarded search')
         return .1, None
     def final(c, *args, **kw):
-        record_warning(('source',), f'final case {c.case}, cell {l}')
+        record_warning(('df_choke', topo, l, t, False), f'final case {c.case}, cell {l}')
         return ForwardResult(400., 350., 10., 10., .01, .01, 1000., 1000.,
                              run_status={'converged': True})
     with patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .5}), \
@@ -39,7 +39,9 @@ def test_final_cases_isolated_from_search_and_previous_runs():
         assert parent == {('trial',): 'discarded search'}
         assert [pc['warnings'] for pc in d.percase] == [
             ['final case 1, cell 5.0'], ['final case 2, cell 5.0']]
-        assert d.validity == ''
+        assert [[(r['code'], r['message']) for r in pc['warning_records']] for pc in d.percase] == [
+            [('df.pressure_limit', 'final case 1, cell 5.0')], [('df.pressure_limit', 'final case 2, cell 5.0')]]
+        assert d.validity == '' and d.code is None and d.details == ()
 
 
 def test_serial_loky_and_refine_keep_selected_cases(monkeypatch):
@@ -97,7 +99,6 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
     from tm1.run_control.run_warnings import warning_messages
     solves, diagnostics, inlets = [], [], []
     evaluate, native_run = postprocess.evaluate, execution.run_case
-    record_native = execution._record_pass
 
     def evaluated(*args, **kwargs):
         performance = evaluate(*args, **kwargs)
@@ -112,19 +113,12 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
         diagnostics.append(metrics.get('energy_imbalance_rel'))
         return replace(performance, metrics=metrics)
 
-    nu_contexts = set()
-
-    def evidence(records):
-        record_native(records)
-        nu_contexts.update(key[-1][:2] for key in execution.current_warnings() if key[0] == 'nu')
-
     def solve(case, control):
         inlets.extend(case.metadata['applicability_inputs'])
         result = native_run(case, control)
         solves.append(result)
         return result
 
-    monkeypatch.setattr(execution, '_record_pass', evidence)
     monkeypatch.setattr(execution, 'run_case', solve)
     monkeypatch.setattr(postprocess, 'evaluate', evaluated)
     c = replace(_case(), hot_fluid='water', cold_fluid='sco2',
@@ -148,7 +142,14 @@ def test_forward_labels_without_extra_property_or_thermal_calls(
     assert all(r['minimum'][0] == r['maximum'][0] == 500. for r in inlets)
     assert 'side=A, stage=design-dp-inlet' in messages
     stages = ['design-inlet-pass', 'design-mean-pass'][:passes]
-    assert {(side, stage) for side in ('A', 'B') for stage in stages} <= nu_contexts
+    # The actual pass records keep one Reynolds sample for each pass and side, in pass order.
+    records_out = solves[0].metadata['diagnostic_records']
+    assert [(r['details']['stage'], r['details']['side']) for r in records_out if r['code'] == 'nu.re_range'] == [
+        (stage, side) for stage in stages for side in 'AB']
+    representative = [r['details'] for r in records_out if r['code'] == 'nu.representative_pr']
+    assert [(d['stage'], d['side'], d['T_K'], d['P_abs_Pa']) for d in representative] == [
+        (stage, 'B', 480., 9e6) for stage in stages]
+    assert result.diagnostic_records == records_out
     assert 'side=A, stage=design-inlet-pass' in messages
     if passes == 2:
         assert 'side=A, stage=design-mean-pass' in messages

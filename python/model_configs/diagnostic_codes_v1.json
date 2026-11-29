@@ -108,6 +108,7 @@
     "nu.re_range": {"class": "warning", "required": ["range", "bounds", "minimum", "maximum"]},
     "nu.pr_range": {"class": "warning", "required": ["range", "bounds", "minimum", "maximum"]},
     "df.extrapolation": {"class": "warning", "required": ["range", "bounds_m_s", "minimum_m_s", "maximum_m_s"]},
+    "df.pressure_limit": {"class": "warning", "required": ["stage_context"]},
     "geometry.fit_range": {"class": "warning", "required": ["range", "bounds_mm", "minimum_mm", "maximum_mm"]},
     "nu.scope": {"class": "warning", "required": ["stage_context"]},
     "nu.representative_pr": {"class": "warning", "required": ["stage_context"]},

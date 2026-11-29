@@ -6,6 +6,7 @@ inline constexpr char capability_unsupported[] = "capability.unsupported";
 inline constexpr char contract_unknown_status[] = "contract.unknown_status";
 inline constexpr char df_experiment_unavailable[] = "df.experiment_unavailable";
 inline constexpr char df_extrapolation[] = "df.extrapolation";
+inline constexpr char df_pressure_limit[] = "df.pressure_limit";
 inline constexpr char df_velocity_outside_application[] = "df.velocity_outside_application";
 inline constexpr char flow_choked[] = "flow.choked";
 inline constexpr char fluid_co2_state[] = "fluid.co2_state";

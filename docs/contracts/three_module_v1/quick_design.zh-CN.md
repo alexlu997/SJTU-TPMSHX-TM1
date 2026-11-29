@@ -54,3 +54,33 @@ FieldResult 保留原网格、`K_ss` 和 `eps` 的 dtype、质量流量及入口
 能量比较为 |Q_hot−Q_cold| / max(|Q_hot|, |Q_cold|, 1e-30)。ForwardResult 将该诊断的值、状态和原因与必需的前向指标分别保存。最终逐工况记录、GUI 诊断页和 Excel 保留两侧热负荷及该诊断，包括最终验收失败的工况。诊断缺失时保持不可用，不能填零。此展示不增加能量平衡验收阈值，也不改变尺寸设计可行性；数值收敛和物理验证仍然独立。此模式明确不支持质量和完整边界质量不平衡指标。
 
 执行／收敛、各阶段原生信息和尚未建立的物理验证保持区分。已完成但未收敛的求解，其有限指标仍可用，同时保留原运行状态。ForwardResult 增加 run_status 和 warnings；尺寸设计最终逐工况记录和报告保留它们。来源消息还进入活动的原有警告作用域。消息作为数据返回，不在每次独立搜索的中间评估中重复发出。非有限热返回值仍在出口、热负荷或压力报告前抛出异常。
+
+<a id="native-decisions-and-candidate-records"></a>
+
+## 原生决策与候选记录
+
+原生阶段负责保存态 Quick 工况的决策。它检查保存的闭合关系与流体 ModelRef、流向与布置是否一致，以及已完成阶段数。
+它判定每个阶段是否收敛。如果最后阶段在收敛前停止，它给出 `quick.thermal_budget` 提示，并记录停止状态、阶段和迭代数。
+宿主保留保存值的类型和大小检查。宿主还拒绝没有 ModelRef 的保存工况，因为模型数为零时原生阶段使用已安装模型。
+
+尺寸设计为每个被拒绝的候选原因给出共享诊断目录中的记录 `{code, message, details}`。
+`Design.code` 是第一条记录的代码；可行设计为 `None`。
+`Design.details` 是全部记录的有序元组。原有 `Design.reason` 文本不变。
+每个最终工况行增加 `acceptance_records`（顺序同 `acceptance_reasons`）和 `warning_records`（顺序同 `warnings`）。适用于单个工况的记录带有 `details.condition_id`。
+记录只含普通字典和元组，可跨 loky 进程边界传递，并可编码为严格 JSON。
+
+| 原因文本 | 代码 | 主要详情 |
+| --- | --- | --- |
+| `dP>lim@s_max` | `quick.pressure_at_max_span` | 宽度上限、布置、搜索阶段，以及搜索发现超过限值的各侧 |
+| `cooling-unreachable` | `quick.cooling_unreachable` | 工况、目标类型、已测试的 Lx 与宽度范围 |
+| `water-state-search-exhausted ...` | `quick.water_search_exhausted` | 冷启动评估次数、Lx 范围和最后的 `quick.water_field` 原因 |
+| `dP>lim@final` | `quick.pressure_final` | 超限侧。最终前向校核还记录两侧压降比例和限值 |
+| `water-state-invalid@final: ...` | `quick.water_invalid_final` | 阶段、侧、单元索引、`T_K`、`P_abs_Pa` 和 `quick.water_field` 原因 |
+| `not-converged@final` | `quick.not_converged_final` | 原生停止状态、阶段和迭代数 |
+| `nonfinite@final` | `quick.nonfinite_final` | 非有限指标的名称 |
+| `T_out>target@final` | `quick.outlet_above_target` | `T_out_hot_K` 和 `T_target_K` |
+| `Q<target@final` | `quick.duty_below_target` | `Q_W` 和 `Q_target_W` |
+
+结果库查询 `tpmshx_result_final_condition_v2` 给出最终拒绝代码，并标出超过压降限值的各侧和各个非有限指标。
+D-F 近似没有正出口压力解时，其提示代码为 `df.pressure_limit`。
+工作簿增加 `失败代码`（候选的代码）和 `终验代码`（各最终工况的代码）两列。

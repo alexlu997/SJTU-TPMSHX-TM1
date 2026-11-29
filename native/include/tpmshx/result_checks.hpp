@@ -22,7 +22,7 @@ tpmshx_result_array_check_values_v1 array_checks(const Array&);
 tpmshx_result_phase2a_values_v1 phase2a(bool active_b, const std::array<std::optional<double>,4>& ratios,
     double source_a, double source_b, const std::function<bool()>& coupling_zero,
     const std::function<bool()>& ledger_complete);
-tpmshx_result_condition_values_v1 final_condition(const tpmshx_result_condition_v1&);
+tpmshx_result_condition_values_v2 final_condition(const tpmshx_result_condition_v1&);
 bool energy_ratio(double ratio, double tolerance);
 double pressure_square(double inlet);
 double outlet_pressure_squared(double square, double gas_constant, double temperature, double drag, double length);

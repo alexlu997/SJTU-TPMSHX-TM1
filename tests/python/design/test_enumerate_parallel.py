@@ -23,6 +23,11 @@ def test_parallel_matches_serial():
     feas_p, best_p = enumerate_select(cs, "counter", nodes, n_jobs=2)
 
     assert len(feas_s) == len(feas_p)
+    # Typed reasons and warnings cross the loky process boundary unchanged and in order.
+    def records(designs):
+        return [(d.code, d.details, [(pc['acceptance_records'], pc['warning_records']) for pc in d.percase])
+                for d in designs]
+    assert records(feas_p) == records(feas_s)
     vs = sorted(d.V for d in feas_s)
     vp = sorted(d.V for d in feas_p)
     assert all(abs(a - b) < 1e-9 for a, b in zip(vs, vp))

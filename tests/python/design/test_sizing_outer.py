@@ -39,6 +39,15 @@ def test_width_endpoint_feasibility(monkeypatch, arrangement, n_cases, boundary)
                                     arrangement=arrangement)
     if boundary > sizing.S_MAX:
         assert not design.feasible and design.reason == 'cooling-unreachable'
+        record, = design.details
+        assert design.code == record['code'] == 'quick.cooling_unreachable'
+        facts = record['details']
+        # Two conditions: the governing condition cools, and the all-condition check finds condition 2.
+        expected = (('span_search', 'governing_condition', 1) if n_cases == 1 else
+                    ('all_condition', 'all_condition_bracket', 2))
+        assert (facts['phase'], facts['stage'], facts['condition_id'], facts['target_kind']) == (
+            *expected, 'outlet_temperature')
+        assert facts['span_bounds_m'][1] == sizing.S_MAX and facts['Lx_bounds_m'][1] == sizing.LX_MAX
     else:
         assert design.feasible, design.reason
         assert boundary <= design.s <= sizing.S_MAX
@@ -102,6 +111,7 @@ def test_infeasible_carries_identity():
     assert d.topo == "Gyroid" and d.l == 8.0 and d.t == 0.6   # 身份保留
     assert d.arrangement == "counter"          # 布置非默认 cross
     assert d.reason                            # 有失败原因
+    assert d.code == d.details[0]['code'] and d.details[0]['message'] == d.reason
 
 
 def test_golden_finds_feasible_min_v():

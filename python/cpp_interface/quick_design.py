@@ -133,8 +133,11 @@ def _saved_v2(shape, p, op, views, keepalive, read_controls):
     for i, side in enumerate('AB'):
         prepared.fractions[i] = real_scalar(p['inlet_pressure_fractions'][side], name='inlet_pressure_fractions')
     settings = read_controls(p, _check_iteration_size)
+    direction = int(settings['dirB'])
+    if not 0 <= direction <= 0xFFFFFFFF:
+        raise ValueError('quick-design flow direction exceeds native uint32')
     c = prepared.controls
-    c.dir_b, c.max_iterations, c.alpha = int(settings['dirB']), settings['maxit'], settings['alpha']
+    c.dir_b, c.max_iterations, c.alpha = direction, settings['maxit'], settings['alpha']
     c.ny, c.nz = shape[1:]
     c.have_chunk_iterations, c.have_q_relative_tolerance = settings['chunk'] is not None, settings['qtol'] is not None
     c.chunk_iterations, c.q_relative_tolerance = settings['chunk'] or 0, settings['qtol'] or 0.
@@ -166,8 +169,8 @@ class QuickSolver:
         self.abi = abi
 
     def run(self, shape, p, op, widths, fixed, state, *, read_controls, retained_fields, new_result_id, cancel,
-            report_progress, expected_passes, range_output, model_refs):
-        """Return owned field data, declarations and pass evidence."""
+            report_progress, range_output, model_refs):
+        """Return owned field data, declarations, pass evidence and the native pass decisions."""
         library, call, recipe = self._library, self._call, self._recipe
         recipe.argtypes, recipe.restype = [ct.POINTER(_StageResult)], ct.c_char_p
         release = library.tpmshx_quick_run_release_v1
@@ -219,9 +222,6 @@ class QuickSolver:
                 raise RuntimeError('native Quick Design returned no temperature algorithm')
             algorithm = name.decode('ascii')
             raw = output.raw
-            pass_count = expected_passes()
-            if raw.stop not in (0, 1) or raw.completed_passes != pass_count:
-                raise RuntimeError('native Quick Design returned an invalid pass/status contract')
             passes = tuple(_copy_pass(row) for row in raw.passes[:raw.completed_passes])
             pressure = tuple((side.inlet, side.outlet, bool(side.choked)) for side in raw.pressure)
             ranges = range_output()
@@ -235,8 +235,10 @@ class QuickSolver:
                 fields[key] = retained_fields[key] if key in retained_fields else _stage_array(item.value, shape)
             declarations = tuple((item.name.decode(), item.unit.decode(), item.state.decode())
                                  for item in output.evidence.field_metadata[:output.evidence.field_metadata_count])
+            report = completed_report(library, output, quick=True)
             return SimpleNamespace(result_id=result_id, algorithm=algorithm, passes=passes,
-                                   ranges=observed, settings=completed_report(library, output, quick=True)['effective_settings'],
+                                   ranges=observed, settings=report['effective_settings'],
+                                   decisions=tuple(report['passes']), notices=tuple(report['notices']),
                                    pressure=pressure, fields=fields, declarations=declarations)
         finally:
             release(ct.byref(output))

@@ -108,3 +108,36 @@ messages also enter any active legacy warning scope.
 
 They are returned as data
 rather than emitted again for each intermediate standalone search evaluation. Nonfinite thermal returns still raise before outlet/duty/pressure reporting.
+
+## Native decisions and candidate records
+
+The native stage owns the decisions of a saved Quick case. It checks the saved closure and fluid ModelRefs,
+the flow direction against the arrangement and the number of completed passes.
+It decides the convergence of each pass. If the last pass stops before convergence, it gives the
+`quick.thermal_budget` notice with the stop, the pass and the iteration count.
+The host keeps the type and size checks of the saved values. It also rejects a saved case without ModelRefs,
+because the native stage uses its installed models when the model count is zero.
+
+Sizing gives each rejected candidate reason a record `{code, message, details}` from the shared diagnostic catalog.
+`Design.code` is the code of the first record, or `None` for a feasible design.
+`Design.details` is the ordered tuple of all records. The original `Design.reason` text does not change.
+Each final condition row adds `acceptance_records` in the order of `acceptance_reasons`,
+and `warning_records` in the order of `warnings`. Each record has `details.condition_id` when it applies to one condition.
+The records are plain dictionaries and tuples. They cross the loky process boundary and encode as strict JSON.
+
+| Reason text | Code | Main details |
+| --- | --- | --- |
+| `dP>lim@s_max` | `quick.pressure_at_max_span` | Span limit, arrangement, search stage and the sides that the search found above their limits |
+| `cooling-unreachable` | `quick.cooling_unreachable` | Condition, target kind, tested Lx and span bounds |
+| `water-state-search-exhausted ...` | `quick.water_search_exhausted` | Cold evaluations, Lx bounds and the last `quick.water_field` cause |
+| `dP>lim@final` | `quick.pressure_final` | Limiting sides. The final forward check also records both pressure fractions and limits |
+| `water-state-invalid@final: ...` | `quick.water_invalid_final` | Pass, side, cell index, `T_K`, `P_abs_Pa` and the `quick.water_field` cause |
+| `not-converged@final` | `quick.not_converged_final` | Native stop, pass and iterations |
+| `nonfinite@final` | `quick.nonfinite_final` | Names of the nonfinite metrics |
+| `T_out>target@final` | `quick.outlet_above_target` | `T_out_hot_K` and `T_target_K` |
+| `Q<target@final` | `quick.duty_below_target` | `Q_W` and `Q_target_W` |
+
+The result library query `tpmshx_result_final_condition_v2` gives the final rejection codes.
+It also identifies each side above its pressure limit and each nonfinite metric.
+The D-F notice for an approximation without a positive outlet pressure has the code `df.pressure_limit`.
+The workbook adds the columns `失败代码` (code of the candidate) and `终验代码` (codes of each final condition).

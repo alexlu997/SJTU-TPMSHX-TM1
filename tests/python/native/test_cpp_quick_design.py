@@ -559,27 +559,51 @@ def test_water_error_preserves_a_truncated_native_cause():
     assert str(error.__cause__) == 'water state \ufffd'
 
 
-def test_quick_sco2_diagnostics_follow_each_pass_and_keep_unobserved_stop(native_control, monkeypatch):
-    from tm1.solvers import quick_design
-
+def test_quick_sco2_diagnostics_follow_each_pass_and_native_budget_notice(native_control):
     case = prepared('counter', 'mean', 'sco2_sco2')
     case = replace(case, parameters={**case.parameters,
         'controls': {**case.parameters['controls'], 'maxit': 7, 'chunk': 5}})
-    field_result = quick_design.field_result
-
-    def without_settings(*args, **kwargs):
-        kwargs.pop('effective_settings')
-        return field_result(*args, **kwargs)
-
-    monkeypatch.setattr(quick_design, 'field_result', without_settings)
-    records = run_case(case, native_control).metadata['diagnostic_records']
+    result = run_case(case, native_control)
+    records = result.metadata['diagnostic_records']
     for stage in ('design-inlet-pass', 'design-mean-pass'):
         for side in 'AB':
             codes = [row['code'] for row in records if row['details'].get('stage') == stage
                      and row['details'].get('side') == side and row['code'] in ('nu.representative_pr', 'nu.re_range')]
             assert codes == ['nu.representative_pr', 'nu.re_range']
-    assert records[-1]['code'] == 'quick.thermal_budget'
-    assert records[-1]['details']['stop'] is None and records[-1]['details']['stop_status'] == 'not_recorded'
+    # The native stage gives the notice with the stop and pass of the last thermal pass.
+    assert [row['code'] for row in records].count('quick.thermal_budget') == 1
+    notice = records[-1]
+    assert notice['code'] == 'quick.thermal_budget'
+    assert notice['message'] == 'Quick-design thermal solve did not converge.'
+    assert (notice['details']['stop'], notice['details']['pass'], notice['details']['iterations']) == (1, 'mean', 7)
+    assert notice['details']['stop'] == result.metadata['effective_settings']['execution']['stop']
+    assert result.metadata['diagnostics']['warnings_list'] == (notice['message'],)
+    assert [item['converged'] for item in result.run_status['passes']] == [False, False]
+
+
+@pytest.mark.parametrize('change,reason', [
+    ('version', 'unknown model resource: fluid@0'),
+    ('fluid', 'quick-design fluid resource disagrees with operating point'),
+    ('closure', 'quick-design closure takes no fixed parameters'),
+    ('count', 'quick-design model resources are incomplete'),
+    ('empty', 'quick-design model resources are incomplete'),
+])
+def test_native_stage_rejects_changed_saved_models(native_control, change, reason):
+    from tm1.data_types.model_refs import ModelRef
+
+    case = prepared('cross', 'const')
+    closure, hot, cold = case.model_refs
+    refs = {'version': (closure, hot, replace(cold, version='0')),
+            'fluid': (closure, hot, ModelRef('fluid', cold.version, {'fluid': 'air'})),
+            'closure': (ModelRef(closure.name, closure.version, {'fluid': 'air'}), hot, cold),
+            'count': (closure, hot), 'empty': ()}[change]
+    progress = []
+    with pytest.raises(ValueError) as caught:
+        run_case(replace(case, model_refs=refs), replace(native_control, progress=progress.append))
+    assert str(caught.value) == reason and progress == []
+    if change != 'empty':
+        # Only the saved-case host keeps the empty list check: native count zero selects installed models.
+        assert caught.value.diagnostic['code'] == 'stage.invalid_input'
 
 
 def test_two_runs_cancel_only_one(native_control, quick_design_native):
