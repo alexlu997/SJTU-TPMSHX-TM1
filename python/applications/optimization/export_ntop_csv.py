@@ -38,9 +38,12 @@ for traceability back to the source Pareto solution.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 import numpy as np
 
@@ -206,6 +209,30 @@ def export_decision_vector(x_decision: np.ndarray,
             json.dump(summary, f, indent=2)
 
     return summary
+
+
+def export_ntop(args, context):
+    """Write the five files for a saved design to a new export directory."""
+    from .optimization_job import failed_outcome
+    from tm1.file_io.text_file import read_json
+
+    index = args['design_index']
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    directory = Path(args['out_parent']).resolve() / f'ntop-design{index}-{stamp}-{uuid4().hex[:6]}'
+    outputs = {}
+    try:
+        report = read_json(Path(args['study_dir']) / 'optimization.json')
+        directory.mkdir()
+        outputs['directory'] = str(directory)
+        summary = export_study_design(report, index, directory, args['counts'])
+        outputs.update({key: summary[key] for key in ('csv_L', 'csv_t', 'csv_geometry', 'csv_controls')})
+        outputs['provenance'] = str(directory / 'provenance.json')
+    except Exception as error:
+        context.cause = error
+        outcome = failed_outcome('job.output_exists' if isinstance(error, FileExistsError) else 'internal.error', error)
+        outcome['outputs'] = outputs
+        return outcome
+    return dict(state='completed', outputs=outputs, summary={}, error=None)
 
 
 def export_study_design(report, history_index, out_dir, counts):

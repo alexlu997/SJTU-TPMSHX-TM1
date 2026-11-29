@@ -176,13 +176,13 @@ def _check_saved_search(record, frozen, designs, lower, upper):
 def run_multi_condition_optimization(
     conditions, *, output_dir, method='qlognehvi', n_init=16, n_iter=8,
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
-    pause_check=None, mass_requirements=None,
+    pause_check=None, mass_requirements=None, on_output_created=None,
 ) -> dict:
     """Start a search and retain its fixed input for recovery in a new directory."""
     return _run_multi_condition_optimization(conditions, output_dir=output_dir, method=method,
         n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, field_spec=field_spec,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
-        mass_requirements=mass_requirements)
+        mass_requirements=mass_requirements, on_output_created=on_output_created)
 
 
 _FIXED_SETTINGS = ('method', 'n_init', 'n_iter', 'q_batch', 'seed', 'field_spec')
@@ -210,7 +210,7 @@ def _saved_conditions(frozen):
 
 
 def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=RunControl(),
-                                        workers=None, on_update=None, pause_check=None):
+                                        workers=None, on_update=None, pause_check=None, on_output_created=None):
     """Validate and continue a saved search without changing its source directory."""
     source = Path(checkpoint_file).resolve(strict=True)
     if source.name != 'optimization.json':
@@ -226,10 +226,11 @@ def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=
     return _run_multi_condition_optimization(_saved_conditions(frozen), output_dir=destination,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
         resume_from=(source.parent, record, frozen), mass_requirements=frozen.get('mass_requirements'),
+        on_output_created=on_output_created,
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
 
-def repeat_multi_condition_optimization(input_file, *, output_dir, control=RunControl(),
+def repeat_multi_condition_optimization(input_file, *, output_dir, on_output_created, control=RunControl(),
                                         workers=None, on_update=None, pause_check=None):
     """Start a new search with the fixed input of a saved search.
 
@@ -248,12 +249,12 @@ def repeat_multi_condition_optimization(input_file, *, output_dir, control=RunCo
     frozen = _fixed_input(source)
     return _run_multi_condition_optimization(_saved_conditions(frozen), output_dir=destination,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
-        mass_requirements=frozen.get('mass_requirements'),
+        mass_requirements=frozen.get('mass_requirements'), on_output_created=on_output_created,
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
 
 def _run_multi_condition_optimization(
-    conditions, *, output_dir, method='qlognehvi', n_init=16, n_iter=8,
+    conditions, *, output_dir, on_output_created, method='qlognehvi', n_init=16, n_iter=8,
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
     pause_check=None, resume_from=None, mass_requirements=None,
 ) -> dict:
@@ -390,10 +391,21 @@ def _run_multi_condition_optimization(
         _check_saved_search(saved, frozen, designs, lower, upper)
         # Keep all pending evidence local before a second pause can occur.
         from tm1.file_io.file_snapshot import copy_saved_file
-        shutil.copytree(source_root, root, copy_function=copy_saved_file, ignore=lambda directory, names:
+
+        def copy_archive_file(source, target):
+            nonlocal on_output_created
+            if on_output_created is not None:
+                # copytree has created the destination before it calls the first copy.
+                on_output_created(root)
+                on_output_created = None
+            return copy_saved_file(source, target)
+
+        shutil.copytree(source_root, root, copy_function=copy_archive_file, ignore=lambda directory, names:
             {'optimization.json'} if Path(directory) == source_root else set())
     else:
         root.mkdir(parents=True, exist_ok=False)
+        if on_output_created is not None:
+            on_output_created(root)
         write_text(root / 'optimization-input.json',
             json.dumps(frozen, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
     history = []

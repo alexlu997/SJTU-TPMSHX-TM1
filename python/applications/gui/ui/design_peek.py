@@ -895,7 +895,7 @@ class SelectedDesignPanel(QWidget):
                 cgv.addWidget(_Hairline(t["border"]))
                 rw = QWidget()
                 rw.setStyleSheet("background: transparent;")
-                rw.setFixedHeight(42)
+                rw.setMinimumHeight(42)
                 rl = QHBoxLayout(rw)
                 rl.setContentsMargins(0, 0, 0, 0)
                 rl.setSpacing(0)
@@ -916,7 +916,10 @@ class SelectedDesignPanel(QWidget):
                             ma = "—" if c.mass_flow_a_kg_s is None else f"{c.mass_flow_a_kg_s:.4f}"
                             mb = "—" if c.mass_flow_b_kg_s is None else f"{c.mass_flow_b_kg_s:.4f}"
                             detail = f"A {ma} · B {mb}"
-                        cl.addWidget(_make_label(detail, 11.0, t["tert"], weight=400))
+                        detail_label = _make_label(detail, 11.0, t["tert"], weight=400)
+                        detail_label.setTextFormat(Qt.TextFormat.PlainText)
+                        detail_label.setWordWrap(True)
+                        cl.addWidget(detail_label)
                     rl.addWidget(cell, 1)
                 cgv.addWidget(rw)
 

@@ -90,6 +90,8 @@ GUI_NATIVE_OWNERS = {
 
 def _worker_boundary(path, unit, names):
     for name in names:
+        if unit in {'ui', 'controllers', 'main'} and name.split('.')[0] in {'torch', 'botorch', 'gpytorch'}:
+            return f'{path.name}: GUI imports a BO runtime {name}'
         if unit in {'worker', 'protocol'} and (
                 name.split('.')[0] in {'PySide6', 'PyQt6', 'qtpy', 'vtk', 'matplotlib', 'torch'}
                 or name == 'tm1.applications.gui' or name.startswith('tm1.applications.gui.')):
@@ -97,6 +99,9 @@ def _worker_boundary(path, unit, names):
         if unit not in {'ui', 'controllers', 'main'} or not name.startswith('tm1.'):
             continue
         target = name.removeprefix('tm1.')
+        if '.'.join(target.split('.')[:3]) in {
+                'applications.optimization.multi_condition', 'applications.optimization.multi_condition_optimizer'}:
+            return f'{path.name}: GUI imports a BO execution module {name}'
         owners = ('physical_models', 'cpp_interface', 'preprocess', 'data_types.compute_config', 'postprocess.claims')
         if any(target == owner or target.startswith(owner + '.') for owner in owners):
             allowed = GUI_NATIVE_OWNERS.get(path.stem, ()) if path.parent == PKG / 'applications/gui/ui' else ()

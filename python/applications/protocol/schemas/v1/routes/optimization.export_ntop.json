@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/routes/optimization.export_ntop",
+  "x-tm1-kind": "route",
+  "x-tm1-handler": "tm1.applications.optimization.export_ntop_csv.export_ntop",
+  "$defs": {
+    "args": {
+      "type": "object",
+      "properties": {
+        "study_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "design_index": {"type": "integer", "minimum": 0},
+        "out_parent": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "counts": {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 1},
+          "minItems": 2,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "study_dir",
+        "design_index",
+        "out_parent",
+        "counts"
+      ],
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "directory": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "csv_L": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "csv_t": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "csv_geometry": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "csv_controls": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "provenance": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

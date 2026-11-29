@@ -14,15 +14,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import signal
-import threading
 
-from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
-from tm1.run_control.cancellation import CancelledError
-from tm1.run_control.paused_run import PausedRun
+from tm1.applications.cli.cli_options import add_run_control_arguments
 
 
-def run(argv=None) -> int:
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         prog='main.py optimize',
         description='Continue a saved continuous-field search, or start a new search '
@@ -36,33 +32,4 @@ def run(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.input.name not in ('optimization.json', 'optimization-input.json'):
         parser.error('select optimization.json or optimization-input.json')
-    control = run_control_from_args(args)
-    from .multi_condition_optimizer import (
-        repeat_multi_condition_optimization, resume_multi_condition_optimization,
-    )
-    from .optimization_job import stopped_search
-    search = (resume_multi_condition_optimization if args.input.name == 'optimization.json'
-              else repeat_multi_condition_optimization)
-    pause = threading.Event()
-
-    def request_pause(signum, frame):
-        pause.set()
-        print('Pause requested; waiting for a saved search boundary.', flush=True)
-
-    previous = signal.signal(signal.SIGINT, request_pause)
-    try:
-        record = search(args.input, output_dir=args.output, control=control,
-                        workers=args.workers, pause_check=pause.is_set)
-    except (CancelledError, PausedRun) as stop:
-        report = stopped_search(args.output, stop)
-        if report is None or report['status'] == 'cancelled':
-            return 130
-        print(f"paused = {args.output.resolve() / 'optimization.json'}")
-        return 3
-    finally:
-        signal.signal(signal.SIGINT, previous)
-    print(f"status = {record['status']}")
-    if record['status'] != 'completed':
-        print(f"reason = {record['reason']}")
-        return 2
-    return 0
+    return args

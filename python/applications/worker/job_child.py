@@ -23,6 +23,7 @@ class RouteContext:
     emit: Callable[[str, dict], None] | None
     locks: ExitStack
     cli: bool = False
+    job_directory: Path | None = None
     output_directory: Path | None = field(default=None, init=False)
     cause: Exception | None = field(default=None, init=False)
 
@@ -145,7 +146,7 @@ def run(reader, writer, directory):
         control = RunControl(**host, cpu_threads=job['cpu_limit'], cancel_check=cancelled)
         control = replace(control, iteration=lambda label: channel.emit('iteration', dict(label=label)),
                           outer_iteration=lambda i, n: channel.emit('outer_iteration', dict(iteration=i, total=n)))
-        context = RouteContext(control, paused, channel.emit, lifecycle)
+        context = RouteContext(control, paused, channel.emit, lifecycle, job_directory=directory)
         try:
             outcome = catalog.handler(job['route'])(job['args'], context)
             if outcome['state'] == 'failed' and context.cause is not None:

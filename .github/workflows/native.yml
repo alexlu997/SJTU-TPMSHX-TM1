@@ -264,7 +264,8 @@ jobs:
         with:
           name: &test-runtime ${{ inputs.reuse && 'trusted-native' || 'native-build' }}-${{ inputs.os }}
           path: .cache/ci-native-build
-      - name: Restore native runtime files
+      - &restore-full-runtime
+        name: Restore native runtime files
         shell: bash
         run: |
           "$CI_PYTHON" - <<'PY'
@@ -518,7 +519,7 @@ jobs:
         if: matrix.part == 'worker'
         shell: bash
         run: |
-          "$CI_PYTHON" -m pytest tests/python/worker -q --timeout=90 \
+          "$CI_PYTHON" -m pytest tests/python/worker -k "not locked_bo" -q --timeout=90 \
             -p tests.python.ci_shard --ci-manifest=.cache/ci/worker/worker-manifest \
             --junitxml=.cache/ci/worker/worker.xml
           "$CI_PYTHON" -m tests.python.worker.measure .cache/ci/worker/timing.json --ci-limits
@@ -578,7 +579,7 @@ jobs:
         python: ${{ fromJSON(inputs.os == 'macos-15' && '["3.13"]' || '["3.12","3.13"]') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 30
-    env:
+    env: &bo-environment
       BO_LOCK: ${{ inputs.os == 'macos-15' && 'engineering/requirements/bo-macos.txt' || 'engineering/requirements/bo-windows.txt' }}
       PYTHONHASHSEED: "0"
       MPLCONFIGDIR: .cache/matplotlib
@@ -591,14 +592,16 @@ jobs:
       NUMEXPR_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - &setup-bo-python
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: |
             engineering/requirements/base.txt
             ${{ env.BO_LOCK }}
-      - name: Create isolated BO environment
+      - &create-bo-environment
+        name: Create isolated BO environment
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/sjtu-bo-ci-venv"
@@ -610,16 +613,20 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
               output.write(f'CI_PYTHON={interpreter.as_posix()}\n')
           PY
-      - name: Install locked BO dependencies
+      - &install-bo-lock
+        name: Install locked BO dependencies
         shell: bash
         run: '"$CI_PYTHON" -m pip install -r "${{ env.BO_LOCK }}"'
-      - name: Check exact BO dependency lock
+      - &check-bo-lock
+        name: Check exact BO dependency lock
         shell: bash
         run: '"$CI_PYTHON" -m tm1.development.runs.tools.check_locked_environment "${{ env.BO_LOCK }}"'
-      - name: Check dependency compatibility
+      - &check-bo-packages
+        name: Check dependency compatibility
         shell: bash
         run: '"$CI_PYTHON" -m pip check'
-      - uses: actions/download-artifact@v8
+      - &download-bo-runtime
+        uses: actions/download-artifact@v8
         with:
           name: *test-runtime
           path: .cache/ci-native-build
@@ -670,5 +677,46 @@ jobs:
           name: bo-test-reports-${{ inputs.os }}-py${{ matrix.python }}
           path: .cache/ci/
           include-hidden-files: true
+          retention-days: 7
+          overwrite: true
+
+  bo-worker:
+    needs: native-build
+    if: ${{ !cancelled() && inputs.os == 'windows-2022' && (inputs.reuse || needs.native-build.result == 'success') }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        python: ['3.13']
+    env: *bo-environment
+    steps:
+      - uses: actions/checkout@v7
+      - *setup-bo-python
+      - *create-bo-environment
+      - *install-bo-lock
+      - *check-bo-lock
+      - *check-bo-packages
+      - *download-bo-runtime
+      - *restore-full-runtime
+      - name: Check the BO routes and child process pool
+        shell: bash
+        run: >-
+          "$CI_PYTHON" -m pytest tests/python/worker/test_optimization.py -k locked_bo
+          -q -ra --timeout=240 --timeout-method=thread
+          -p tests.python.ci_shard --ci-manifest=.cache/ci/bo-worker/bo-worker-manifest
+          --junitxml=.cache/ci/bo-worker/bo-worker.xml
+      - name: Require the complete BO worker report
+        shell: bash
+        run: >-
+          "$CI_PYTHON" -c "from engineering.scripts.check_ci_shards import check_report;
+          check_report('.cache/ci/bo-worker', 'bo-worker')"
+      - name: Save the BO worker results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows-2022-py3.13-bo-worker
+          path: .cache/ci/bo-worker/
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
           overwrite: true

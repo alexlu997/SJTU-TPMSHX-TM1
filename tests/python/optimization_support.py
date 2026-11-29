@@ -45,6 +45,13 @@ def _fake_batches(monkeypatch, *, fail_indices=(), baseline_failure=False, cance
         reused = previous is not None and previous['status'] == 'completed'
         if not reused:
             calls.append((conditions, baseline, directory))
+
+        def save_batch(status, reason=None, objectives=None):
+            rows = [dict(condition_id=name, mass_flow_A_kg_s=a, mass_flow_B_kg_s=b,
+                         status=status, reason=reason) for name, _, a, b in conditions]
+            saved.write_text(json.dumps(dict(format='condition_batch_v1', backend=control.backend,
+                                             status=status, reason=reason, conditions=rows, objectives=objectives)))
+
         (directory / 'native-evidence.txt').write_text('test evaluator evidence; no physical solve')
         control.report_progress(0)
         # A new numerical phase can restart its local percentage.
@@ -55,7 +62,7 @@ def _fake_batches(monkeypatch, *, fail_indices=(), baseline_failure=False, cance
                        for name, *_ in conditions])
         if pause_check is not None and pause_check():
             from tm1.run_control.paused_run import PausedRun
-            (directory / 'batch.json').write_text(json.dumps(dict(status='paused')))
+            save_batch('paused')
             raise PausedRun(directory / 'batch.json')
         if baseline is None:
             assert all(not cfg.zones.enabled for _, cfg, _, _ in conditions)
@@ -70,7 +77,7 @@ def _fake_batches(monkeypatch, *, fail_indices=(), baseline_failure=False, cance
         else:
             assert baseline is baseline_token
             if index == cancel_index:
-                (directory / 'batch.json').write_text(json.dumps(dict(status='cancelled')))
+                save_batch('cancelled')
                 raise CancelledError('injected batch cancellation')
             failed = index in fail_indices
             # Deliberately retain negative gain and sub-unity pressure cost.
@@ -78,7 +85,7 @@ def _fake_batches(monkeypatch, *, fail_indices=(), baseline_failure=False, cance
                           reason='one condition failed' if failed else None,
                           objectives={'heat_gain_percent': -20.+index, 'pressure_ratio': .7+.02*index},
                           summaries={})
-        (directory / 'batch.json').write_text(json.dumps({k: v for k, v in result.items() if k != 'summaries'}))
+        save_batch(result['status'], result['reason'], result['objectives'])
         control.report_progress(100)
         return result
 

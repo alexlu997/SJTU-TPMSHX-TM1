@@ -274,7 +274,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         from tm1.applications.gui.ui.builders_fluids import refresh_fluid_model_visibility
         refresh_fluid_model_visibility(self)
 
-    def _form_query(self, method, params, apply, *, title="输入错误"):
+    def _form_query(self, method, params, apply, *, title="输入错误", on_error=None):
         from shiboken6 import isValid
         revision = self._form_revision
 
@@ -287,7 +287,10 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
 
         def failed(error):
             if current():
-                QMessageBox.critical(self, title, error['message'])
+                if on_error is None:
+                    QMessageBox.critical(self, title, error['message'])
+                else:
+                    on_error(error)
 
         self.worker_link.call(method, params, receive, failed)
 

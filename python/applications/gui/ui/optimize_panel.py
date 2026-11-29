@@ -8,6 +8,7 @@ from math import isfinite
 from pathlib import Path
 import time
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer, Signal, Slot
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from tm1.applications.gui.controllers.user_storage import optimization_output_dir
 from tm1.applications.optimization import optimization_job as study
+from tm1.applications.records import read_record
 from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
 from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
 from tm1.run_control.logutil import get_logger
@@ -52,7 +54,7 @@ from .field_factory import UnitLineEdit
 from .icons import icon
 from .inspector_drawer import BandHeader
 from .matplotlib_canvas import MatplotlibCanvas
-from .optimize_job import OptimizationJob
+from .fmt import claim_reasons
 from .pareto_view import ParetoPoint, ParetoView
 from .readout_strip import ReadoutItem, ReadoutNotice
 from .sparkline import Sparkline
@@ -220,7 +222,10 @@ class OptimizationPage(QWidget):
         self._volume_ready = False
         self._volume_loading = False
         self._volume_ranges: dict[str, Any] = {}
-        self._job = None
+        self._study_key = None
+        self.active_directory = None
+        self._exports = {}
+        self._pending_update = None
         self._launching = False
         self._awaiting_first_update = False
         self._action_notice: ReadoutNotice | None = None
@@ -234,6 +239,13 @@ class OptimizationPage(QWidget):
         self._rule_a_grids: list[QGridLayout] = []
         self._rule_a_fields: list[QWidget] = []
         self._pair_containers: list[tuple[QWidget, tuple[QWidget, ...]]] = []
+        link = form.worker_link
+        link.job_event.connect(self._job_event)
+        link.job_snapshot.connect(self._job_snapshot)
+        link.job_error.connect(self._job_error)
+        link.action_error.connect(self._action_error)
+        self._update_timer = QTimer(self, singleShot=True, interval=0)
+        self._update_timer.timeout.connect(self._apply_update)
         self._live_timer = QTimer(self)
         self._live_timer.setInterval(1000)
         self._live_timer.timeout.connect(self._draw_live)
@@ -311,7 +323,7 @@ class OptimizationPage(QWidget):
         if self._awaiting_first_update or self._launching:
             return [], None
 
-        if not self.is_idle() and self._live_update is not None:
+        if self._study_key is not None and self._live_update is not None:
             rep = self._live_update[0]["report"]
         else:
             rep = self.report
@@ -1597,7 +1609,7 @@ class OptimizationPage(QWidget):
         self.fit_requested.emit()
 
     def is_idle(self) -> bool:
-        return self._job is None and not self._launching
+        return self._study_key is None and not self._exports and not self._launching
 
     def _set_busy(self, busy: bool) -> None:
         self.start_button.setEnabled(not busy)
@@ -1625,39 +1637,42 @@ class OptimizationPage(QWidget):
         self.kpi_eta.setText(str(eta))
 
     def _capture_input(self):
-        return study.OptimizationInput(
+        return study.study_arguments(
             self.capture_case(),
             self.conditions,
             self.field_spec(),
             self.method.currentData(),
             **{key: edit.value() for key, edit in self.parameters.items()},
             mass_requirements=self.mass_requirements,
-        ).validate()
+        )
 
     @Slot()
     def start(self, *, resume_file=None):
-        if self._form._close_pending or not self.is_idle():
+        if self._form._close_pending or self._study_key is not None or self._launching:
             return
         self._launching = True
         self._awaiting_first_update = True
         self._action_notice = None
         self._set_busy(True)
         try:
-            inputs = (
-                self._capture_input()
-                if resume_file is None
-                else study.OptimizationInput.from_checkpoint(resume_file)
-            )
+            if resume_file is None:
+                route = 'optimization.study'
+                args = self._capture_input()
+                method = args['method']
+                count = len(args['conditions']) if args['conditions'] else 1
+                dimension = 3 if 'n_ctrl_z' in args['field_spec'] else 2
+            else:
+                route = 'optimization.resume'
+                saved = read_record(Path(resume_file).with_name('optimization-input.json'))['body']
+                method, count, dimension = saved['method'], saved['condition_count'], saved['dimension']
+                args = dict(checkpoint_file=str(resume_file))
             if self._form._close_pending:
                 return
-            name = f'{inputs.method}_{time.strftime("%Y%m%d_%H%M%S")}_{time.time_ns() % 1000000:06d}'
-            output_dir = optimization_output_dir() / name
-            self._job = OptimizationJob(
-                inputs, output_dir, self._form.run_control, self._terminal, self
-            )
-            self._job.progress.connect(self._progress)
-            self._job.updated.connect(self._update)
-            self._job.settled.connect(self._settled)
+            name = f'{method}_{time.strftime("%Y%m%d_%H%M%S")}_{uuid4().hex[:6]}'
+            self.active_directory = optimization_output_dir() / name
+            args['output_dir'] = str(self.active_directory)
+            self._study_key = uuid4().hex
+            self._pending_update = None
             self._stop_requested = self._pause_requested = False
             self._last_drawn = -1
             self._live_update = None
@@ -1674,43 +1689,40 @@ class OptimizationPage(QWidget):
             self._status_kind = "run"
             self._status_short = "搜索中…"
             self.status.setText(
-                f"{inputs.method} · {len(inputs.rows) if inputs.rows else 1} 个工况 · "
-                f"{'3D' if inputs.config.is_3d else '2D'}"
+                f"{method} · {count} 个工况 · {dimension}D"
             )
-            self._job.start()
+            self._form.worker_link.submit_job(self._study_key, route, args, self._form.run_control.cpu_threads)
         except Exception as exc:
-            if self._job is not None:
-                self._job.deleteLater()
-                self._job = None
+            self._study_key = None
+            self.active_directory = None
             self._awaiting_first_update = False
             self._status_kind = "err"
             self._status_short = "启动失败"
             self._report_notice("启动失败", str(exc), kind="err")
             self.set_stage("running", "idle")
             self.set_stage("config", "active")
-        else:
-            self._live_timer.start()
         finally:
             self._launching = False
-            if self.is_idle():
+            if self._study_key is None:
                 self._awaiting_first_update = False
                 self._set_busy(False)
             else:
+                self._live_timer.start()
                 self._notify_shell()
 
     def cancel(self):
-        if self._job is not None:
+        if self._study_key is not None:
             self._stop_requested = True
-            self._job.requestInterruption()
+            self._form.worker_link.job_action(self._study_key, 'cancel')
             self._status_kind = "warn"
             self._status_short = "正在取消"
             self.status.setText("正在取消；等待当前数值步骤结束并保存记录")
             self._notify_shell()
 
     def pause(self):
-        if self._job is not None:
+        if self._study_key is not None:
             self._pause_requested = True
-            self._job.request_pause()
+            self._form.worker_link.job_action(self._study_key, 'pause')
             self.pause_button.setEnabled(False)
             self._status_kind = "warn"
             self._status_short = "正在暂停"
@@ -1735,59 +1747,123 @@ class OptimizationPage(QWidget):
             self.progress_bar.setValue(percent)
             self.sparkline.push(percent)
 
-    @Slot(object)
-    def _update(self, state) -> None:
-        if self._form._close_pending:
+    @Slot(str, object)
+    def _job_snapshot(self, key, snapshot):
+        if key != self._study_key and key not in self._exports:
+            return
+        if snapshot['state'] in ('submitted', 'starting', 'running'):
+            for event in snapshot['latest'].values():
+                self._job_event(key, event)
+        else:
+            self._job_state(key, snapshot)
+
+    @Slot(str, object)
+    def _job_event(self, key, event):
+        if key == self._study_key and event['type'] == 'progress':
+            self._progress(event['data']['percent'])
+        elif key == self._study_key and event['type'] == 'update':
+            data = event['data']
+            if self._form._close_pending or data['report_rev'] < self._last_drawn:
+                return
+            if self._pending_update is None or data['report_rev'] >= self._pending_update[1]['report_rev']:
+                self._pending_update = (event['job_id'], data)
+                self._update_timer.start()
+        elif event['type'] == 'state' and (key == self._study_key or key in self._exports):
+            self._job_state(key, event['data'])
+
+    @Slot()
+    def _apply_update(self):
+        if self._pending_update is None or self._form._close_pending:
+            return
+        job_id, data = self._pending_update
+        self._pending_update = None
+        path = self._form.worker_link.store / job_id / data['report_file']
+        try:
+            report = read_record(path)['body']
+        except FileNotFoundError:
             return
         self._awaiting_first_update = False
-        report = state["report"]
-        self.last_output_dir = self._job.output_dir
-        if self._live_update is None:
+        self.last_output_dir = self.active_directory
+        state = dict(data, report=report)
+        if data['report_rev'] > self._last_drawn:
             self.show_pareto(report, running=True)
-            self._last_drawn = report["n_usable"]
+            self._last_drawn = data['report_rev']
         self._live_update = (state, time.monotonic())
         self.show_live_update(state)
-        self._notify_shell()
 
-    def _draw_live(self) -> None:
+    def _draw_live(self):
         if self._form._close_pending or self._live_update is None:
             return
         state, received = self._live_update
-        report = state["report"]
-        if report["status"] != "running":
-            return
-        delta = time.monotonic() - received
-        eta = state["eta_s"]
-        self.show_live_update(
-            {
-                **state,
-                "elapsed_s": state["elapsed_s"] + delta,
-                "eta_s": max(0.0, eta - delta) if eta is not None else None,
-            }
-        )
-        if report["n_usable"] != self._last_drawn:
-            self.show_pareto(report, running=True)
-            self._last_drawn = report["n_usable"]
+        if state['report']['status'] == 'running':
+            delta = time.monotonic() - received
+            eta = state['eta_s']
+            self.show_live_update(dict(state, elapsed_s=state['elapsed_s'] + delta,
+                                       eta_s=max(0., eta - delta) if eta is not None else None))
 
-    def _terminal(self, report, error: str) -> None:
-        self._live_timer.stop()
-        self._awaiting_first_update = False
-        if self._form._close_pending:
+    @Slot(str, object)
+    def _action_error(self, key, error):
+        if key == self._study_key and not self._form._close_pending:
+            self._report_notice("优化控制失败", error['message'], kind="err")
+
+    @Slot(str, object)
+    def _job_error(self, key, error):
+        self._job_state(key, dict(state='failed', error=error, outputs={}))
+
+    def _job_state(self, key, data):
+        if data['state'] not in ('completed', 'failed', 'paused', 'cancelled', 'interrupted'):
             return
-        directory = self._job.output_dir
-        if error and self._live_update is not None:
-            published = self._live_update[0]["report"]
-            if published["status"] != "running":
-                report = published
+        problem = data['error']
+        error = ''
+        if problem is not None:
+            details = problem['details']
+            message = f"{details['type']}: {problem['message']}" if 'type' in details else problem['message']
+            error = '\n'.join((message, *details.get('notes', ())))
+        if key in self._exports:
+            index = self._exports.pop(key)
+            if not self._form._close_pending:
+                if error:
+                    self._report_notice("建模坐标导出失败", error, kind="err")
+                else:
+                    self.status.setText(f"已导出方案 {index}：{data['outputs']['csv_geometry']}")
+            self.activity_changed.emit()
+            return
+        if key != self._study_key:
+            return
+        self._study_key = None
+        self._live_timer.stop()
+        self._update_timer.stop()
+        self._pending_update = None
+        self._live_update = None
+        self._awaiting_first_update = False
+        directory = self.active_directory
+        self.active_directory = None
+        if not self._form._close_pending:
+            report = None
+            if filename := data['outputs'].get('report'):
+                try:
+                    saved = read_record(filename)['body']
+                except (OSError, ValueError, KeyError) as failure:
+                    read_error = f"读取优化记录失败：{type(failure).__name__}: {failure}"
+                    error = '\n'.join(filter(None, (error, read_error)))
+                else:
+                    if saved['status'] != 'running':
+                        report = saved
+                        directory = Path(filename).parent
+            self._terminal(report, error, directory)
+        self._set_busy(False)
+
+    def _terminal(self, report, error, directory):
         if report is not None:
             self.last_output_dir = directory
-            self.show_pareto(report)
+            render_error = self.show_pareto(report)
             detail = f" · {error}" if error else ""
             self.status.setText(f"{self.summary_banner.text()}{detail} · {directory}")
             if error:
-                self._action_notice = ReadoutNotice("运行中止", str(error), kind="err")
+                notice = f"{error}\n{render_error}" if render_error else error
+                self._action_notice = ReadoutNotice("运行中止", notice, kind="err")
                 if self._shell_attached:
-                    self._form.dialogs.notify(str(error), kind="error")
+                    self._form.dialogs.notify(notice, kind="error")
                 self._notify_shell()
         else:
             label = "ERROR" if error else "已取消"
@@ -1811,12 +1887,6 @@ class OptimizationPage(QWidget):
             if self._shell_attached and error:
                 self._form.dialogs.notify(text, kind="error")
             self._notify_shell()
-
-    @Slot()
-    def _settled(self) -> None:
-        self._awaiting_first_update = False
-        self._job = None
-        self._set_busy(False)
 
     def _objective_kpis(self, report, rows):
         constrained = "mass_requirements" in report
@@ -1864,7 +1934,6 @@ class OptimizationPage(QWidget):
             stage = "暂停请求已收到；等待保存检查点 · " + stage
         self.status.setText(stage)
         usable = [row for row in report["history"] if row["status"] == "completed"]
-        failed = [row for row in report["history"] if row["status"] == "failed"]
         eta = update["eta_s"]
         self._set_kpi(
             gen=f'{report["n_evaluated"]}/{report["design_budget"]}',
@@ -1891,35 +1960,20 @@ class OptimizationPage(QWidget):
             "paused": "已暂停",
             "not_run": "等待",
         }
-        conditions = update["conditions"]
-        priority = {
-            "running": 0,
-            "computed": 0,
-            "failed": 1,
-            "cancelled": 1,
-            "paused": 1,
-            "not_run": 2,
-            "completed": 3,
-        }
-        visible = sorted(conditions, key=lambda row: priority[row["status"]])[:4]
+        visible = update["conditions_visible"]
         lines = [
             f'已评估 {report["n_evaluated"]}/{report["design_budget"]} · '
-            f'数值合格 {len(usable)} · 失败 {len(failed)} · Pareto {len(report["pareto_indices"])}',
+            f'数值合格 {update["n_usable"]} · 失败 {update["n_failed"]} · Pareto {update["n_pareto"]}',
             f'已用时 {update["elapsed_s"] / 60:.1f} min · 时间估算依据已完成的工况批次与提案',
         ]
         lines.extend(
             f'{row["condition_id"]}：' + states.get(row["status"], phases.get(row["stage"], row["stage"]))
             for row in visible
         )
-        if len(conditions) > 4:
-            lines.append(f"另有 {len(conditions) - 4} 个工况")
-        reasons = [row["reason"] for row in (*failed, *conditions) if row.get("reason")]
-        if report.get("baseline", {}).get("reason"):
-            reasons.append(report["baseline"]["reason"])
-        if report.get("reason"):
-            reasons.append(report["reason"])
-        reasons = list(dict.fromkeys(reasons))
-        lines.extend(reason[:240] for reason in reasons[-2:])
+        if update["conditions_total"] > len(visible):
+            lines.append(f'另有 {update["conditions_total"] - len(visible)} 个工况')
+        reasons = update["reasons"]
+        lines.extend(reasons[-2:])
         self.live_details.setText("\n".join(lines))
         self.live_details.setToolTip("\n".join(reasons))
         self.fit_requested.emit()
@@ -1960,18 +2014,20 @@ class OptimizationPage(QWidget):
             QFileDialog,
             QFormLayout,
             QLabel,
-            QMessageBox,
             QSpinBox,
         )
-        from tm1.applications.optimization.export_ntop_csv import (
-            MAX_EXPORT_POINTS,
-            export_study_design,
-        )
+        from tm1.applications.optimization.export_ntop_csv import MAX_EXPORT_POINTS
 
         report = self.report
         index = self.selected_index
+        if self._form._close_pending:
+            return
         if report is None or index is None:
             self.status.setText("请先在 Pareto 图中选择一个方案。")
+            return
+        study_directory = self.last_output_dir
+        if study_directory is None:
+            self._report_notice("建模坐标导出失败", "缺少原始优化归档目录", kind="err")
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("导出所选方案的建模坐标")
@@ -2009,18 +2065,19 @@ class OptimizationPage(QWidget):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         target = QFileDialog.getExistingDirectory(self, "选择建模文件导出目录")
-        if not target:
+        if not target or self._form._close_pending:
             return
+        key = uuid4().hex
+        self._exports[key] = report['history'][index]['index']
+        args = dict(study_dir=str(study_directory), design_index=index, out_parent=target,
+                    counts=[edit.value() for edit in counts])
+        self.activity_changed.emit()
         try:
-            summary = export_study_design(
-                report, index, target, tuple(edit.value() for edit in counts)
-            )
-        except (ValueError, TypeError, KeyError, OSError) as error:
-            QMessageBox.warning(self, "建模坐标导出失败", str(error))
-            return
-        self.status.setText(
-            f'已导出方案 {report["history"][index]["index"]}：{summary["csv_geometry"]}'
-        )
+            self._form.worker_link.submit_job(key, 'optimization.export_ntop', args, self._form.run_control.cpu_threads)
+        except (OSError, ValueError) as error:
+            self._exports.pop(key)
+            self.activity_changed.emit()
+            self._report_notice("建模坐标导出失败", str(error), kind="err")
 
     def pareto_ready(self) -> bool:
         return self._plotted_count > 0
@@ -2179,6 +2236,16 @@ class OptimizationPage(QWidget):
                 )
 
         report_conds = report.get("conditions") or ()
+        recorded = {}
+        for condition in row.get("batch", {}).get("conditions", ()):
+            claims = condition["claims"]
+            status = {"eligible": "合格", "rejected": "不合格", "unverified": "未核实"}[claims["design"]["status"]]
+            lines = [f"A {condition['mass_flow_A_kg_s']:.4f} · B {condition['mass_flow_B_kg_s']:.4f}",
+                     f"设计资格：{status}"]
+            lines.extend(claim_reasons(claims))
+            if claims["study"]["exception"] == "nu_re_extrapolation":
+                lines.append("研究按 Nu-Re 外推例外接纳；严格资格未通过")
+            recorded[condition["condition_id"]] = "\n".join(lines)
         cond_cells = tuple(
             ConditionCell(
                 condition_id=(
@@ -2186,6 +2253,7 @@ class OptimizationPage(QWidget):
                 ),
                 mass_flow_a_kg_s=c.get("mass_flow_A_kg_s"),
                 mass_flow_b_kg_s=c.get("mass_flow_B_kg_s"),
+                detail_text=recorded.get(c["condition_id"], ""),
             )
             for c in report_conds
         )
@@ -2424,36 +2492,46 @@ class OptimizationPage(QWidget):
         form = self._form
         try:
             current = config_from_window(form, strict=True)
-            config = study.archived_design(
-                self.report, self.selected_index, self.last_output_dir, current
-            )
+            index = self.selected_index
+            row = self.report["conditions"][0]
+            design_id = self.report["history"][index]["index"]
+            if self.last_output_dir is None:
+                raise ValueError("缺少原始优化归档目录")
+            args = dict(study_dir=str(self.last_output_dir), design_index=index, current_config=current.to_dict())
         except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
             self._report_notice("连续场载入失败", str(exc), kind="err")
             return
+        form._form_query('optimization.load_design', args,
+                         lambda result: self._apply_design(result, row, design_id),
+                         on_error=lambda error: self._report_notice("连续场载入失败", error['message'], kind="err"))
+
+    def _apply_design(self, result, row, design_id):
+        form = self._form
+        config = result['config']
+        is_3d = config['solver']['Nz'] >= 2
         self._action_notice = None
-        row = self.report["conditions"][0]
-        form._continuous_field_spec = config.zones.config
+        form._continuous_field_spec = config['zones']['config']
         form._pareto_x_decision = None
         form.chk_zones.setChecked(True)
         for side in "AB":
-            fluid = getattr(config, f"fluid_{side}")
-            if config.is_3d:
+            fluid = config[f"fluid_{side}"]
+            if is_3d:
                 getattr(form, "le_mass_flow" + side).setText(
                     format(row[f"mass_flow_{side}_kg_s"], ".17g")
                 )
                 getattr(form, "combo_inlet_mode" + side).setCurrentIndex(1)
-            form._set_temp_K(getattr(form, f"le_Tin{side}"), fluid.T_in_K)
-            getattr(form, f"le_Pin{side}").setText(format(fluid.P_in_Pa, ".17g"))
-            getattr(form, f"le_u{side}").setText(format(fluid.u_mps, ".17g"))
+            form._set_temp_K(getattr(form, f"le_Tin{side}"), fluid['T_in_K'])
+            getattr(form, f"le_Pin{side}").setText(format(fluid['P_in_Pa'], ".17g"))
+            getattr(form, f"le_u{side}").setText(format(fluid['u_mps'], ".17g"))
         form.case_files.invalidate_results_for_preset_load()
         form.case_files.resync_undo_baseline()
         self.refresh_setup()
         self.status.setText(
-            f'已载入完整 {"XYZ" if config.is_3d else "XY"} 连续场 · '
+            f'已载入完整 {"XYZ" if is_3d else "XY"} 连续场 · '
             f'工况 {row["condition_id"]} · 总质量流量保持不变'
         )
         form.dialogs.notify(
-            f'已载入方案 #{self.report["history"][self.selected_index]["index"]} 到算例计算',
+            f'已载入方案 #{design_id} 到算例计算',
             kind="success",
             duration_ms=3500,
         )
