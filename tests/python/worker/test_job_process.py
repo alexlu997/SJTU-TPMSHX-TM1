@@ -89,6 +89,30 @@ def test_original_worker_stops_revoked_child_and_confirms_its_exit(tmp_path, poi
         assert not (directory / 'route-ran.json').exists()
 
 
+@pytest.mark.parametrize('deadline', [False, True])
+def test_child_ready_after_the_observed_exit_starts_nothing(tmp_path, deadline):
+    """A child.ready that the worker reads after the child exit, also after a start deadline, is no start."""
+    from time import sleep
+    store = tmp_path / 'jobs'
+    with probe(store, 'ready-exit') as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        wait_file(store / 'ready-held')
+        wait_file(store / 'exit-seen')
+        if deadline:
+            (store / 'revoke').touch()  # The probe tick sets each remaining start deadline to now.
+            sleep(.5)
+        (store / 'release-ready').touch()
+        result = client.wait_state(job['job_id'], TERMINAL)
+        assert (result['state'], result['error']['code']) == ('interrupted', 'worker.child_not_started')
+        assert result['started_utc'] is None and result['reclaim'] is None
+        page = client.call('job.events', dict(job_id=job['job_id'], after_seq=0, until_seq=result['last_seq'],
+                                              limit=100))
+        assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
+            'submitted', 'spawned', 'interrupted']
+        assert not (directory / 'reclaim.json').exists() and not (directory / 'route-ran.json').exists()
+
+
 @pytest.mark.parametrize('cut', ['crash-revoke-control', 'crash-revoke-terminal'])
 def test_replacement_leaves_revoked_child_for_manual_reclaim(tmp_path, cut):
     store = tmp_path / 'jobs'

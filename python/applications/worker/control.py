@@ -286,7 +286,8 @@ class Service:
         elif job.revoked or job.state in TERMINAL:
             return
         elif method == 'child.ready':
-            if job.state != 'submitted' or self.closing:
+            # A ready frame read after the observed exit starts nothing: no child can receive child.start.
+            if job.state != 'submitted' or self.closing or child.exit_code is not None:
                 child.close_input()
                 return
             child.deadline = None
@@ -304,6 +305,7 @@ class Service:
         """Stop the rest of the child's group, so each copy of its pipe closes, then wait for the last frames."""
         child = self.children[job_id]
         child.exit_code = code
+        child.deadline = None  # An exited child cannot reach a revoked start.
         child.close_input()
         if child.group:
             child.group.terminate(job_id)

@@ -138,7 +138,8 @@ stops the child, and the job fails with `worker.child_start_failed`. No child wa
 On POSIX the child uses a new session. The worker detects the child exit from the process, because a
 descendant can keep the output pipe open. After the exit, the original worker terminates any remaining
 group members, so each copy of the pipe closes. Then it reads the pipe to its end and records the terminal
-state after the last event of the child. A worker crash leaves the child free
+state after the last event of the child. The exit cancels the start deadline. A `child.ready` that the worker
+reads after the exit starts nothing. A worker crash leaves the child free
 to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 

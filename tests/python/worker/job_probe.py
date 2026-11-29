@@ -41,6 +41,15 @@ def child(mode, directory):
     from tm1.applications.worker import job_child
     from tm1.file_io.text_file import write_json
     original = job_child.hold_lock
+    if mode == 'ready-exit':
+        send = job_child.ChildChannel.send
+
+        def send_then_exit(channel, method, params):
+            send(channel, method, params)
+            if method == 'child.ready':
+                os._exit(9)  # The child ends after child.ready and before child.start.
+
+        job_child.ChildChannel.send = send_then_exit
 
     @contextmanager
     def hold(path):
@@ -143,9 +152,20 @@ def serve(mode, store, extra):
         for method, params in original_notifications(stream, methods, catalog):
             if mode == 'control' and method == 'child.event' and params['type'] == 'warning':
                 sleep(2.8)  # The reader stalls after it checked the frame, while the child exits.
+            if mode == 'ready-exit' and method == 'child.ready':
+                # The reader holds child.ready until the worker has handled the exit and a deadline.
+                (store / 'ready-held').touch()
+                wait_file(store / 'release-ready')
             yield method, params
 
+    original_exited = control.Service.child_exited
+
+    def exited(service, job_id, code):
+        original_exited(service, job_id, code)
+        (store / 'exit-seen').touch()
+
     control.private_notifications = notifications
+    control.Service.child_exited = exited
     control.subprocess.Popen = spawn
     control.Child.send = send
     control.Service.tick = tick
