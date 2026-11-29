@@ -149,7 +149,7 @@ def field_result(case, fields, props_a, props_b, u_a, u_b, pass_info, *,
         messages.append(message)
         if diagnostic_records is not None:
             diagnostic_records.append(stage_notice(notice['code'], message, 'quick_design', notice['stage'],
-                tuple(notice['source']), iterations=pass_info[-1]['iterations'],
+                tuple(notice['source']), iterations=notice['iterations'],
                 residual=pass_info[-1]['residual'], stop=notice['stop'], **{'pass': notice['pass']}))
     return FieldResult(
         result_id=result_id, case_id=case.case_id, backend_id=backend_id,

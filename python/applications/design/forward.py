@@ -24,7 +24,7 @@ class ForwardResult:
     run_status: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     energy_imbalance: MetricValue | None = None
-    # Typed solver records {code, message, details} in their native order.
+    # Typed records {code, message, details}: the preparation records, then the solver records.
     diagnostic_records: tuple = ()
 
 def forward(case, topo: str, l: float, t: float, s: float, Lx: float,
