@@ -115,7 +115,30 @@ def test_accepted_state_reaches_recent_menu_and_persisted_timeline(
         result.T_out_B_K = float('nan')
         statuses['T_out_B'] = 'insufficient_data'
     reasons = {} if q_status == 'available' else {'Q': 'native heat evidence missing'}
-    qualification = {'design': {'status': 'rejected', 'eligible': False}}
+    qualification = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'rejected',
+            'eligible': False,
+            'requirements': {
+                'execution': True,
+                'convergence': converged,
+                'physical': True,
+                'applicability': False,
+                'metrics': q_status == 'available',
+                'model_scope': True,
+                'full_solve': True,
+            },
+            'reasons': ['applicability'],
+        },
+        'optimization': {
+            'status': 'failed',
+            'passed': False,
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+        'applicability': {'passed': False, 'checks': []},
+    }
     label += ' · 设计不合格'
     expected = dict(converged=converged, source_result_id='accepted-' + mode,
                     metric_status=dict(statuses), metric_reasons=dict(reasons),
@@ -127,6 +150,9 @@ def test_accepted_state_reaches_recent_menu_and_persisted_timeline(
     win.single_run.submit()
     _wait_for(win.single_run.is_idle)
 
+    info_rejected = win.history.build_run_info_data(folder_path=None)
+    assert any(row.label == '设计资格' and row.value == '未通过' for row in info_rejected.status_rows)
+
     entry = win.history.recent_runs[0]
     timeline = win.case_files.store.base_dir / '.session_timeline.jsonl'
     persisted = json.loads(timeline.read_text().splitlines()[-1])
@@ -136,7 +162,12 @@ def test_accepted_state_reaches_recent_menu_and_persisted_timeline(
     cached.metadata['source_result_id'] = 'later-result'
     cached.metadata['metric_status']['Q'] = 'unsupported'
     cached.metadata['metric_reasons']['Q'] = 'later reason'
+    cached.metadata['qualification']['design']['status'] = 'eligible'
     cached.metadata['qualification']['design']['eligible'] = True
+    cached.metadata['qualification']['design']['reasons'] = []
+    cached.metadata['qualification']['design']['requirements']['applicability'] = True
+    info_eligible = win.history.build_run_info_data(folder_path=None)
+    assert any(row.label == '设计资格' and row.value == '合格' for row in info_eligible.status_rows)
     for record in (entry, persisted):
         assert {key: record[key] for key in expected} == expected
         assert record['Q'] == (f'{123.:.{2 if mode == "3d" else 1}f}'

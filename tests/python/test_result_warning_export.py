@@ -94,9 +94,11 @@ def test_converged_outside_range_result_keeps_design_rejection_in_gui_and_export
     assert win._sb_labels['design'].text() == '未通过 ⚠'
     assert win._sb_labels['design_reason'].text()
     assert '超范围' in win._sb_labels['design'].toolTip()
-    assert '允许' in win.results.diagnostic_text()
+    assert '（实际 89–200；允许 90–220）' in win.results.diagnostic_text()
     assert win._sb_labels['extrap'].text() == '未通过 ⚠'
     assert '设计资格：不合格' in win.results.diagnostic_text()
+    assert win.results.summary()['claims']['design']['status'] == 'rejected'
+    assert win.results.summary()['claims']['ranges'][-1]['status'] == 'outside_limit'
     path = tmp_path / 'range-rejected.csv'
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a: (str(path), 'CSV'))
     win.result_export.export_results()

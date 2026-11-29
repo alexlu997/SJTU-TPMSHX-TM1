@@ -24,6 +24,7 @@ from tm1.applications.gui.ui.theme import (
     get_theme,
 )
 from tm1.applications.gui.ui.ui_constants import TOAST_MS_SHORT
+from tm1.postprocess.claims import claim_fields
 from tm1.run_control.provenance import SOURCE_ROOT, repository_revision
 
 
@@ -62,11 +63,13 @@ def _history_status(entry) -> tuple[str, str]:
             if converged is None and not statuses
             else label + " · 指标状态未知"
         )
-    qualification = entry.get("qualification", {})
-    design = qualification.get("design", {})
-    label += " · 设计" + {"eligible": "合格", "rejected": "不合格"}.get(
-        design.get("status"), "未核实"
-    )
+    claims = claim_fields("run", entry.get("qualification"))
+    design_status = claims["design"]["status"]
+    label += " · 设计" + {
+        "eligible": "合格",
+        "rejected": "不合格",
+        "unverified": "未核实",
+    }[design_status]
     details = [label, f"结果 ID：{entry.get('source_result_id') or '未知'}"]
     for key in unavailable:
         reason = reasons.get(key)
@@ -716,11 +719,12 @@ class RunHistory:
         else:
             status_kind, status_text = evaluate_result_status(result, summary)
             if result is not None:
-                qualification = summary.get("qualification", {})
-                design_ok = qualification.get("design", {}).get("eligible")
+                claims = summary["claims"]
+                design_status = claims["design"]["status"]
+                gates = claims["design"]["gates"]
                 rel = summary.get("closure_rel")
                 if isinstance(rel, (int, float)) and rel == rel:
-                    phys_ok = qualification.get("physical", {}).get("passed")
+                    phys_ok = gates["physical"]
                     status_rows.append(
                         RunInfoRow(
                             "能量闭合",
@@ -731,7 +735,8 @@ class RunHistory:
                 iters = (summary.get("iters") or {}).get("iter_outer")
                 if iters is not None:
                     status_rows.append(RunInfoRow("外迭代", str(iters)))
-                if design_ok is not None:
+                if design_status != "unverified":
+                    design_ok = design_status == "eligible"
                     status_rows.append(
                         RunInfoRow(
                             "设计资格",

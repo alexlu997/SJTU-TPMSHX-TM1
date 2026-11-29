@@ -1,7 +1,6 @@
 """Map recorded qualification, range, study, and screening evidence to claim fields."""
 from __future__ import annotations
 
-from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 import math
 from typing import Any
@@ -23,6 +22,48 @@ OPTIMIZATION_STATUSES: tuple[str, ...] = ("passed", "failed", "unverified")
 STUDY_EXCEPTIONS: tuple[str, ...] = ("none", "nu_re_extrapolation")
 EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED = "not_established"
 _RANGE_GROUPS: tuple[str, ...] = ("inlet", "final")
+_RANGE_STATUSES: frozenset[str] = frozenset(
+    {
+        "within_original",
+        "within_margin",
+        "outside_limit",
+        "invalid",
+        "unavailable",
+        "domain_rule_required",
+    }
+)
+_QUICK_EXECUTION_FAILURE_CODES: frozenset[str] = frozenset(
+    {
+        "quick.water_invalid_final",
+        "quick.water_search_exhausted",
+    }
+)
+_QUICK_CONVERGENCE_FAILURE_CODES: frozenset[str] = frozenset(
+    {
+        "quick.not_converged_final",
+        "quick.water_invalid_final",
+        "quick.thermal_budget",
+    }
+)
+_QUICK_METRICS_FAILURE_CODES: frozenset[str] = frozenset(
+    {
+        "quick.nonfinite_final",
+    }
+)
+_RANGE_RECORD_SUFFIXES: dict[str, str] = {
+    "property.temperature_range": "_K",
+    "nu.re_range": "",
+    "nu.pr_range": "",
+    "df.extrapolation": "_m_s",
+    "geometry.fit_range": "_mm",
+}
+_QUICK_RANGE_GROUPS: dict[str, str] = {
+    "design-dp-inlet": "inlet",
+    "design-inlet-pass": "inlet",
+    "quick_preparation": "inlet",
+    "design-mean-pass": "final",
+    "design-nu-representative-pr": "final",
+}
 
 
 def _optional_bool(value: Any, name: str) -> bool | None:
@@ -31,6 +72,41 @@ def _optional_bool(value: Any, name: str) -> bool | None:
     if type(value) is bool:
         return value
     raise ValueError(f"{name} must be a boolean or None")
+
+
+def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{name} must be a mapping")
+    return value
+
+
+def _require_sequence(value: Any, name: str) -> Sequence[Any]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ValueError(f"{name} must be a sequence")
+    return value
+
+
+def _require_str(value: Any, name: str) -> str:
+    if type(value) is not str:
+        raise ValueError(f"{name} must be a string")
+    return value
+
+
+def _require_int(value: Any, name: str) -> int:
+    if type(value) is not int:
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+
+def _require_real(value: Any, name: str) -> float:
+    if type(value) is bool or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a real number")
+    return float(value)
+
+
+def _str_list(raw: Any, name: str) -> list[str]:
+    items = _require_sequence(raw, name)
+    return [_require_str(item, f"{name}[]") for item in items]
 
 
 def _all_known(values: Sequence[bool | None]) -> bool | None:
@@ -43,177 +119,303 @@ def _all_known(values: Sequence[bool | None]) -> bool | None:
     return True
 
 
-def _finite_float(value: Any) -> float | None:
-    if value is None or type(value) is bool:
+def _finite_float(value: Any, name: str) -> float | None:
+    if value is None:
         return None
-    number = float(value)
+    number = _require_real(value, name)
     return number if math.isfinite(number) else None
 
 
-def _extrema_value(raw: Any) -> float | None:
+def _extrema_value(raw: Any, name: str) -> float | None:
     if raw is None:
         return None
-    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
-        if not raw:
-            return None
-        return _finite_float(raw[0])
-    return _finite_float(raw)
+    pair = _require_sequence(raw, name)
+    if len(pair) != 2:
+        raise ValueError(f"{name} must be a (value, index) pair or None")
+    return _finite_float(pair[0], f"{name}[0]")
 
 
-def _source_list(raw: Any, name: str) -> list[str]:
-    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
-        raise ValueError(f"{name} must be a sequence of strings")
-    return [str(part) for part in raw]
-
-
-def _range_key(group: str, side: str, quantity: str, source: Sequence[str]) -> tuple[str, str, str, tuple[str, ...]]:
+def _range_key(
+    group: str, side: str, quantity: str, source: Sequence[str]
+) -> tuple[str, str, str, tuple[str, ...]]:
     return (group, side, quantity, tuple(source))
 
 
 def _design_from_qualification(
     qualification: Mapping[str, Any], *, quick_design: bool
 ) -> dict[str, Any]:
-    design_raw = qualification.get("design")
-    design_map = design_raw if isinstance(design_raw, Mapping) else {}
-    req_raw = design_map.get("requirements")
-    requirements = req_raw if isinstance(req_raw, Mapping) else None
+    design_map = _require_mapping(qualification.get("design"), "qualification.design")
+    requirements = _require_mapping(
+        design_map.get("requirements"), "qualification.design.requirements"
+    )
 
     gates: dict[str, bool | None] = {}
     for gate in DESIGN_GATES:
-        if requirements is not None and gate in requirements:
-            raw_gate = requirements[gate]
-        elif gate != "full_solve" and isinstance(qualification.get(gate), Mapping):
-            raw_gate = qualification[gate].get("passed")
-        else:
-            raw_gate = None
-        gates[gate] = _optional_bool(raw_gate, f"design.gates.{gate}")
+        if gate not in requirements:
+            raise ValueError(f"qualification.design.requirements missing gate {gate!r}")
+        gates[gate] = _optional_bool(requirements[gate], f"design.gates.{gate}")
 
-    if "status" in design_map and design_map["status"] is not None:
-        status = str(design_map["status"])
-        if status not in DESIGN_STATUSES:
-            raise ValueError(f"unsupported design qualification status: {status!r}")
-    elif "eligible" in design_map:
-        eligible = _optional_bool(design_map["eligible"], "design.eligible")
-        status = "eligible" if eligible is True else "rejected" if eligible is False else "unverified"
-    else:
-        status = "unverified"
+    status = design_map.get("status")
+    if type(status) is not str or status not in DESIGN_STATUSES:
+        raise ValueError(f"unsupported design qualification status: {status!r}")
 
     if quick_design and (status == "eligible" or gates["full_solve"] is True):
         raise ValueError("quick_design_row cannot carry an eligible full-solve qualification")
 
-    raw_reasons = design_map.get("reasons")
-    if isinstance(raw_reasons, Sequence) and not isinstance(raw_reasons, (str, bytes)):
-        reasons = [str(reason) for reason in raw_reasons]
-    else:
-        reasons = [gate for gate in DESIGN_GATES if gates[gate] is not True]
-
+    reasons = _str_list(design_map.get("reasons"), "qualification.design.reasons")
     return {"status": status, "reasons": reasons, "gates": gates}
 
 
 def _optimization_from_qualification(qualification: Mapping[str, Any]) -> dict[str, Any]:
-    opt_raw = qualification.get("optimization")
-    if not isinstance(opt_raw, Mapping):
-        return {"status": "unverified", "reasons": [], "deferred": []}
+    opt_map = _require_mapping(qualification.get("optimization"), "qualification.optimization")
+    status = opt_map.get("status")
+    if type(status) is not str or status not in OPTIMIZATION_STATUSES:
+        raise ValueError(f"unsupported optimization qualification status: {status!r}")
 
-    if "status" in opt_raw and opt_raw["status"] is not None:
-        status = str(opt_raw["status"])
-        if status not in OPTIMIZATION_STATUSES:
-            raise ValueError(f"unsupported optimization qualification status: {status!r}")
-    elif "passed" in opt_raw:
-        passed = _optional_bool(opt_raw["passed"], "optimization.passed")
-        status = "passed" if passed is True else "failed" if passed is False else "unverified"
-    else:
-        status = "unverified"
-
-    raw_reasons = opt_raw.get("reasons", ())
-    raw_deferred = opt_raw.get("deferred", ())
-    reasons = [str(item) for item in raw_reasons] if isinstance(raw_reasons, Sequence) and not isinstance(raw_reasons, (str, bytes)) else []
-    deferred = [str(item) for item in raw_deferred] if isinstance(raw_deferred, Sequence) and not isinstance(raw_deferred, (str, bytes)) else []
+    reasons = _str_list(opt_map.get("reasons"), "qualification.optimization.reasons")
+    deferred = _str_list(opt_map.get("deferred"), "qualification.optimization.deferred")
     return {"status": status, "reasons": reasons, "deferred": deferred}
 
 
-def _extract_quick_statuses(screening: Mapping[str, Any] | None) -> list[Mapping[str, Any] | None]:
+def _quick_range_entry(record: Mapping[str, Any], code: str) -> dict[str, Any]:
+    details = _require_mapping(record.get("details"), f"warning_records[{code}].details")
+    stage = details.get("stage")
+    if type(stage) is not str or stage not in _QUICK_RANGE_GROUPS:
+        raise ValueError(f"unsupported quick design range stage: {stage!r}")
+    group = _QUICK_RANGE_GROUPS[stage]
+    suffix = _RANGE_RECORD_SUFFIXES[code]
+
+    bounds_raw = _require_sequence(
+        details.get("bounds" + suffix),
+        f"warning_records[{code}].details.bounds{suffix}",
+    )
+    if len(bounds_raw) != 2:
+        raise ValueError(
+            f"warning_records[{code}].details.bounds{suffix} must have 2 elements"
+        )
+    bounds = (
+        _require_real(bounds_raw[0], f"warning_records[{code}].details.bounds{suffix}[0]"),
+        _require_real(bounds_raw[1], f"warning_records[{code}].details.bounds{suffix}[1]"),
+    )
+
+    side = _require_str(details.get("side"), f"warning_records[{code}].details.side")
+    quantity = _require_str(details.get("quantity"), f"warning_records[{code}].details.quantity")
+    unit = _require_str(details.get("unit"), f"warning_records[{code}].details.unit")
+    source = _str_list(details.get("source"), f"warning_records[{code}].details.source")
+    shape = tuple(
+        _require_int(dim, f"warning_records[{code}].details.shape[]")
+        for dim in _require_sequence(
+            details.get("shape"), f"warning_records[{code}].details.shape"
+        )
+    )
+
+    min_key = "minimum" + suffix
+    max_key = "maximum" + suffix
+    if min_key not in details or max_key not in details:
+        raise ValueError(f"warning_records[{code}].details missing {min_key!r} or {max_key!r}")
+    raw_min = details[min_key]
+    raw_max = details[max_key]
+    if raw_min is None:
+        minimum = None
+    else:
+        min_idx = tuple(
+            _require_int(i, f"warning_records[{code}].details.minimum_index[]")
+            for i in _require_sequence(
+                details.get("minimum_index"), f"warning_records[{code}].details.minimum_index"
+            )
+        )
+        minimum = (_require_real(raw_min, f"warning_records[{code}].details.{min_key}"), min_idx)
+    if raw_max is None:
+        maximum = None
+    else:
+        max_idx = tuple(
+            _require_int(i, f"warning_records[{code}].details.maximum_index[]")
+            for i in _require_sequence(
+                details.get("maximum_index"), f"warning_records[{code}].details.maximum_index"
+            )
+        )
+        maximum = (_require_real(raw_max, f"warning_records[{code}].details.{max_key}"), max_idx)
+
+    sample: dict[str, Any] = {
+        "captured": True,
+        "side": side,
+        "source": source,
+        "quantity": quantity,
+        "unit": unit,
+        "shape": shape,
+        "bounds": bounds,
+        "minimum": minimum,
+        "maximum": maximum,
+        "low": _require_int(details.get("low"), f"warning_records[{code}].details.low"),
+        "high": _require_int(details.get("high"), f"warning_records[{code}].details.high"),
+        "size": _require_int(details.get("size"), f"warning_records[{code}].details.size"),
+        "nonfinite": _require_int(
+            details.get("nonfinite"), f"warning_records[{code}].details.nonfinite"
+        ),
+    }
+    assessed = assess_range(sample)
+    return _build_range_entry(
+        kind="quick_design_row",
+        group=group,
+        side=side,
+        quantity=quantity,
+        source=source,
+        status=str(assessed["status"]),
+        sample=sample,
+        assessed=assessed,
+        exception_keys=set(),
+    )
+
+
+def _quick_design_claims(
+    screening: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     if screening is None:
-        return []
-    if "percase" in screening:
-        percase = screening["percase"]
-        if isinstance(percase, (str, bytes)) or not isinstance(percase, Sequence):
-            raise TypeError("screening.percase must be a sequence")
-        statuses: list[Mapping[str, Any] | None] = []
-        for entry in percase:
-            if isinstance(entry, Mapping):
-                run_status = entry.get("run_status")
-                statuses.append(run_status if isinstance(run_status, Mapping) else None)
-            else:
-                statuses.append(None)
-        return statuses
-    if "run_status" in screening:
-        run_status = screening["run_status"]
-        return [run_status] if isinstance(run_status, Mapping) else [None]
-    if "execution" in screening or "converged" in screening:
-        return [screening]
-    return []
+        gates: dict[str, bool | None] = {gate: None for gate in DESIGN_GATES}
+        reasons = list(DESIGN_GATES)
+        design = {"status": "unverified", "reasons": reasons, "gates": gates}
+        optimization = {"status": "unverified", "reasons": list(reasons), "deferred": []}
+        return design, optimization, []
 
+    for required in ("percase", "code", "details"):
+        if required not in screening:
+            raise ValueError(f"screening missing required Step 5E field {required!r}")
 
-def _quick_design_verdicts(screening: Mapping[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
-    statuses = _extract_quick_statuses(screening)
+    candidate_code = screening["code"]
+    if candidate_code is not None and type(candidate_code) is not str:
+        raise ValueError("screening.code must be a string or None")
+
+    record_codes: set[str] = set()
+    if candidate_code is not None:
+        record_codes.add(candidate_code)
+
+    for rec in _require_sequence(screening["details"], "screening.details"):
+        record = _require_mapping(rec, "screening.details[]")
+        record_codes.add(_require_str(record.get("code"), "screening.details[].code"))
+
+    percase = _require_sequence(screening["percase"], "screening.percase")
     exec_values: list[bool | None] = []
     conv_values: list[bool | None] = []
-    for status in statuses:
-        if status is None:
-            exec_values.append(None)
-            conv_values.append(None)
-            continue
-        raw_exec = status.get("execution")
+    ranges: list[dict[str, Any]] = []
+
+    for entry_raw in percase:
+        entry = _require_mapping(entry_raw, "screening.percase[]")
+        for required in ("run_status", "acceptance_records", "warning_records"):
+            if required not in entry:
+                raise ValueError(
+                    f"screening.percase[] missing required Step 5E field {required!r}"
+                )
+
+        run_status = _require_mapping(entry["run_status"], "screening.percase[].run_status")
+        raw_exec = run_status.get("execution")
         if raw_exec is None:
             exec_values.append(None)
-        elif isinstance(raw_exec, str):
+        elif type(raw_exec) is str:
             exec_values.append(raw_exec == "completed")
         else:
-            raise ValueError("quick design run_status.execution must be a string or None")
-        conv_values.append(_optional_bool(status.get("converged"), "quick design run_status.converged"))
+            raise ValueError("screening.percase[].run_status.execution must be a string or None")
+        conv_values.append(
+            _optional_bool(
+                run_status.get("converged"), "screening.percase[].run_status.converged"
+            )
+        )
 
-    gates: dict[str, bool | None] = {
-        "execution": _all_known(exec_values),
-        "convergence": _all_known(conv_values),
+        for rec in _require_sequence(
+            entry["acceptance_records"], "screening.percase[].acceptance_records"
+        ):
+            record = _require_mapping(rec, "screening.percase[].acceptance_records[]")
+            record_codes.add(
+                _require_str(record.get("code"), "screening.percase[].acceptance_records[].code")
+            )
+
+        for rec in _require_sequence(
+            entry["warning_records"], "screening.percase[].warning_records"
+        ):
+            record = _require_mapping(rec, "screening.percase[].warning_records[]")
+            code = _require_str(record.get("code"), "screening.percase[].warning_records[].code")
+            record_codes.add(code)
+            if code in _RANGE_RECORD_SUFFIXES:
+                ranges.append(_quick_range_entry(record, code))
+
+    execution = (
+        False if (record_codes & _QUICK_EXECUTION_FAILURE_CODES) else _all_known(exec_values)
+    )
+    convergence = (
+        False if (record_codes & _QUICK_CONVERGENCE_FAILURE_CODES) else _all_known(conv_values)
+    )
+    applicability: bool | None = (
+        False if any(row["status"] in ("outside_limit", "invalid") for row in ranges) else None
+    )
+    metrics: bool | None = False if (record_codes & _QUICK_METRICS_FAILURE_CODES) else None
+
+    gates = {
+        "execution": execution,
+        "convergence": convergence,
         "physical": None,
-        "applicability": None,
-        "metrics": None,
+        "applicability": applicability,
+        "metrics": metrics,
         "model_scope": None,
         "full_solve": None,
     }
     reasons = [gate for gate in DESIGN_GATES if gates[gate] is not True]
     design = {"status": "unverified", "reasons": reasons, "gates": gates}
     optimization = {"status": "unverified", "reasons": list(reasons), "deferred": []}
-    return design, optimization
+    return design, optimization, ranges
 
 
-def _normalize_study_check(row: Mapping[str, Any]) -> dict[str, Any]:
-    group = str(row["group"])
-    side = str(row["side"])
-    quantity = str(row["quantity"])
-    source = _source_list(row["source"], "study_acceptance.extrapolation_checks.source")
-    status = str(row["status"]) if row.get("status") is not None else None
-    unit = str(row["unit"]) if row.get("unit") is not None else None
+def _normalize_study_check(row_raw: Any) -> dict[str, Any]:
+    row = _require_mapping(row_raw, "study_acceptance.extrapolation_checks[]")
+    for required in (
+        "group",
+        "side",
+        "quantity",
+        "source",
+        "status",
+        "minimum",
+        "maximum",
+        "allowed_bounds",
+    ):
+        if required not in row:
+            raise ValueError(f"study_acceptance.extrapolation_checks[] missing {required!r}")
 
-    observed_min = _extrema_value(row["minimum"]) if "minimum" in row else _finite_float(row.get("observed_min"))
-    observed_max = _extrema_value(row["maximum"]) if "maximum" in row else _finite_float(row.get("observed_max"))
+    group = _require_str(row["group"], "study_acceptance.extrapolation_checks[].group")
+    if group not in _RANGE_GROUPS:
+        raise ValueError(f"unsupported range group: {group!r}")
+    side = _require_str(row["side"], "study_acceptance.extrapolation_checks[].side")
+    quantity = _require_str(row["quantity"], "study_acceptance.extrapolation_checks[].quantity")
+    source = _str_list(row["source"], "study_acceptance.extrapolation_checks[].source")
+    status = _require_str(row["status"], "study_acceptance.extrapolation_checks[].status")
+    if status not in _RANGE_STATUSES:
+        raise ValueError(f"unsupported range status: {status!r}")
+    raw_unit = row.get("unit")
+    if raw_unit is not None and type(raw_unit) is not str:
+        raise ValueError("study_acceptance.extrapolation_checks[].unit must be a string or None")
 
-    allowed_min: float | None = None
-    allowed_max: float | None = None
-    allowed_bounds = row.get("allowed_bounds")
-    if isinstance(allowed_bounds, Sequence) and not isinstance(allowed_bounds, (str, bytes)) and len(allowed_bounds) == 2:
-        allowed_min = _finite_float(allowed_bounds[0])
-        allowed_max = _finite_float(allowed_bounds[1])
-    elif "allowed_min" in row or "allowed_max" in row:
-        allowed_min = _finite_float(row.get("allowed_min"))
-        allowed_max = _finite_float(row.get("allowed_max"))
-    elif "bounds" in row and "captured" in row:
-        assessed = assess_range(row)
-        bounds = assessed.get("allowed_bounds")
-        if bounds is not None:
-            allowed_min = _finite_float(bounds[0])
-            allowed_max = _finite_float(bounds[1])
+    observed_min = _extrema_value(
+        row["minimum"], "study_acceptance.extrapolation_checks[].minimum"
+    )
+    observed_max = _extrema_value(
+        row["maximum"], "study_acceptance.extrapolation_checks[].maximum"
+    )
+
+    allowed_bounds = row["allowed_bounds"]
+    if allowed_bounds is None:
+        allowed_min = None
+        allowed_max = None
+    else:
+        pair = _require_sequence(
+            allowed_bounds, "study_acceptance.extrapolation_checks[].allowed_bounds"
+        )
+        if len(pair) != 2:
+            raise ValueError(
+                "study_acceptance.extrapolation_checks[].allowed_bounds must have 2 elements"
+            )
+        allowed_min = _finite_float(
+            pair[0], "study_acceptance.extrapolation_checks[].allowed_bounds[0]"
+        )
+        allowed_max = _finite_float(
+            pair[1], "study_acceptance.extrapolation_checks[].allowed_bounds[1]"
+        )
 
     return {
         "group": group,
@@ -225,7 +427,7 @@ def _normalize_study_check(row: Mapping[str, Any]) -> dict[str, Any]:
         "observed_max": observed_max,
         "allowed_min": allowed_min,
         "allowed_max": allowed_max,
-        "unit": unit,
+        "unit": raw_unit,
     }
 
 
@@ -235,17 +437,23 @@ def _study_from_acceptance(
     if study_acceptance is None:
         return {"accepted": None, "strict_passed": None, "exception": "none", "checks": []}, set()
 
-    accepted = _optional_bool(study_acceptance.get("passed"), "study_acceptance.passed")
-    strict_passed = _optional_bool(study_acceptance.get("strict_passed"), "study_acceptance.strict_passed")
+    for required in ("passed", "strict_passed", "nu_re_extrapolated", "extrapolation_checks"):
+        if required not in study_acceptance:
+            raise ValueError(f"study_acceptance missing required field {required!r}")
+
+    accepted = _optional_bool(study_acceptance["passed"], "study_acceptance.passed")
+    strict_passed = _optional_bool(
+        study_acceptance["strict_passed"], "study_acceptance.strict_passed"
+    )
     extrapolated = _optional_bool(
-        study_acceptance.get("nu_re_extrapolated", False),
+        study_acceptance["nu_re_extrapolated"],
         "study_acceptance.nu_re_extrapolated",
     )
     exception = "nu_re_extrapolation" if extrapolated is True else "none"
 
-    raw_checks = study_acceptance.get("extrapolation_checks", ())
-    if isinstance(raw_checks, (str, bytes)) or not isinstance(raw_checks, Sequence):
-        raise TypeError("study_acceptance.extrapolation_checks must be a sequence")
+    raw_checks = _require_sequence(
+        study_acceptance["extrapolation_checks"], "study_acceptance.extrapolation_checks"
+    )
     checks = [_normalize_study_check(row) for row in raw_checks]
 
     exception_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
@@ -269,68 +477,49 @@ def _flatten_evidence(
         return []
     rows: list[tuple[str, Mapping[str, Any]]] = []
     for group in _RANGE_GROUPS:
-        entries = applicability_evidence.get(group, ())
-        if isinstance(entries, (str, bytes)) or not isinstance(entries, Sequence):
-            raise TypeError(f"applicability_evidence.{group} must be a sequence")
+        if group not in applicability_evidence:
+            raise ValueError(f"applicability_evidence missing group {group!r}")
+        entries = _require_sequence(
+            applicability_evidence[group], f"applicability_evidence.{group}"
+        )
         for sample in entries:
-            if not isinstance(sample, Mapping):
-                raise TypeError(f"applicability_evidence.{group} entries must be mappings")
-            rows.append((group, sample))
+            rows.append((group, _require_mapping(sample, f"applicability_evidence.{group}[]")))
     return rows
 
 
 def _pair_checks_and_evidence(
     checks: Sequence[Mapping[str, Any]],
     evidence_rows: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    has_evidence: bool,
 ) -> list[tuple[Mapping[str, Any], Mapping[str, Any] | None]]:
-    if not evidence_rows:
+    if not has_evidence:
         return [(check, None) for check in checks]
 
-    if len(evidence_rows) == len(checks) and all(
-        str(check["group"]) == group
-        and str(check["side"]) == str(sample.get("side"))
-        and str(check["quantity"]) == str(sample.get("quantity"))
-        and tuple(_source_list(check["source"], "qualification.applicability.checks.source"))
-        == tuple(_source_list(sample["source"], "applicability_evidence.source"))
-        for check, (group, sample) in zip(checks, evidence_rows)
-    ):
-        return [(check, sample) for check, (_, sample) in zip(checks, evidence_rows)]
-
-    by_key: dict[tuple[str, str, str, tuple[str, ...]], deque[Mapping[str, Any]]] = defaultdict(deque)
-    for group, sample in evidence_rows:
-        key = _range_key(
-            group,
-            str(sample["side"]),
-            str(sample["quantity"]),
-            _source_list(sample["source"], "applicability_evidence.source"),
+    if len(evidence_rows) != len(checks):
+        raise ValueError(
+            "applicability_evidence length does not match qualification.applicability.checks"
         )
-        by_key[key].append(sample)
 
     paired: list[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = []
-    for check in checks:
-        key = _range_key(
-            str(check["group"]),
-            str(check["side"]),
-            str(check["quantity"]),
-            _source_list(check["source"], "qualification.applicability.checks.source"),
+    for check, (group, sample) in zip(checks, evidence_rows, strict=True):
+        check_key = _range_key(
+            _require_str(check.get("group"), "qualification.applicability.checks[].group"),
+            _require_str(check.get("side"), "qualification.applicability.checks[].side"),
+            _require_str(check.get("quantity"), "qualification.applicability.checks[].quantity"),
+            _str_list(check.get("source"), "qualification.applicability.checks[].source"),
         )
-        queue = by_key.get(key)
-        if not queue:
-            paired.append((check, None))
-            continue
-        if len(queue) == 1:
-            paired.append((check, queue.popleft()))
-            continue
-        target_status = str(check["status"])
-        chosen: Mapping[str, Any] | None = None
-        for index, candidate in enumerate(queue):
-            if assess_range(candidate)["status"] == target_status:
-                del queue[index]
-                chosen = candidate
-                break
-        if chosen is None:
-            chosen = queue.popleft()
-        paired.append((check, chosen))
+        sample_key = _range_key(
+            group,
+            _require_str(sample.get("side"), "applicability_evidence.side"),
+            _require_str(sample.get("quantity"), "applicability_evidence.quantity"),
+            _str_list(sample.get("source"), "applicability_evidence.source"),
+        )
+        if check_key != sample_key:
+            raise ValueError(
+                "applicability_evidence does not match qualification.applicability.checks"
+            )
+        paired.append((check, sample))
     return paired
 
 
@@ -346,6 +535,11 @@ def _build_range_entry(
     assessed: Mapping[str, Any] | None,
     exception_keys: set[tuple[str, str, str, tuple[str, ...]]],
 ) -> dict[str, Any]:
+    if group not in _RANGE_GROUPS:
+        raise ValueError(f"unsupported range group: {group!r}")
+    if status not in _RANGE_STATUSES:
+        raise ValueError(f"unsupported range status: {status!r}")
+
     observed_min: float | None = None
     observed_max: float | None = None
     allowed_min: float | None = None
@@ -358,15 +552,17 @@ def _build_range_entry(
         if assessed is None:
             assessed = assess_range(sample)
         raw_unit = sample.get("unit")
-        unit = str(raw_unit) if raw_unit is not None else None
+        if raw_unit is not None and type(raw_unit) is not str:
+            raise ValueError("applicability_evidence.unit must be a string or None")
+        unit = raw_unit
         if sample.get("captured") is True:
             bounds_status = "recorded"
-            observed_min = _extrema_value(sample.get("minimum"))
-            observed_max = _extrema_value(sample.get("maximum"))
+            observed_min = _extrema_value(sample.get("minimum"), "applicability_evidence.minimum")
+            observed_max = _extrema_value(sample.get("maximum"), "applicability_evidence.maximum")
             allowed_bounds = assessed.get("allowed_bounds")
             if allowed_bounds is not None:
-                allowed_min = _finite_float(allowed_bounds[0])
-                allowed_max = _finite_float(allowed_bounds[1])
+                allowed_min = _finite_float(allowed_bounds[0], "allowed_bounds[0]")
+                allowed_max = _finite_float(allowed_bounds[1], "allowed_bounds[1]")
         else:
             bounds_status = "unavailable"
 
@@ -401,20 +597,40 @@ def _build_ranges(
     applicability_evidence: Mapping[str, Any] | None,
     exception_keys: set[tuple[str, str, str, tuple[str, ...]]],
 ) -> list[dict[str, Any]]:
+    has_evidence = applicability_evidence is not None
     evidence_rows = _flatten_evidence(applicability_evidence)
-    app_section = qualification.get("applicability") if qualification else None
-    raw_checks = app_section.get("checks") if isinstance(app_section, Mapping) else None
 
-    if isinstance(raw_checks, Sequence) and not isinstance(raw_checks, (str, bytes)) and raw_checks:
-        paired = _pair_checks_and_evidence(raw_checks, evidence_rows)
+    if qualification:
+        app_section = _require_mapping(
+            qualification.get("applicability"), "qualification.applicability"
+        )
+        if "checks" not in app_section:
+            if evidence_rows:
+                raise ValueError(
+                    "applicability_evidence was provided but qualification.applicability has no checks"
+                )
+            return []
+        raw_checks = _require_sequence(
+            app_section["checks"], "qualification.applicability.checks"
+        )
+        checks = [
+            _require_mapping(row, "qualification.applicability.checks[]") for row in raw_checks
+        ]
+        paired = _pair_checks_and_evidence(checks, evidence_rows, has_evidence=has_evidence)
         return [
             _build_range_entry(
                 kind=kind,
-                group=str(check["group"]),
-                side=str(check["side"]),
-                quantity=str(check["quantity"]),
-                source=_source_list(check["source"], "qualification.applicability.checks.source"),
-                status=str(check["status"]),
+                group=_require_str(check.get("group"), "qualification.applicability.checks[].group"),
+                side=_require_str(check.get("side"), "qualification.applicability.checks[].side"),
+                quantity=_require_str(
+                    check.get("quantity"), "qualification.applicability.checks[].quantity"
+                ),
+                source=_str_list(
+                    check.get("source"), "qualification.applicability.checks[].source"
+                ),
+                status=_require_str(
+                    check.get("status"), "qualification.applicability.checks[].status"
+                ),
                 sample=sample,
                 assessed=None,
                 exception_keys=exception_keys,
@@ -430,9 +646,11 @@ def _build_ranges(
                 _build_range_entry(
                     kind=kind,
                     group=group,
-                    side=str(sample["side"]),
-                    quantity=str(sample["quantity"]),
-                    source=_source_list(sample["source"], "applicability_evidence.source"),
+                    side=_require_str(sample.get("side"), "applicability_evidence.side"),
+                    quantity=_require_str(
+                        sample.get("quantity"), "applicability_evidence.quantity"
+                    ),
+                    source=_str_list(sample.get("source"), "applicability_evidence.source"),
                     status=str(assessed["status"]),
                     sample=sample,
                     assessed=assessed,
@@ -472,23 +690,42 @@ def claim_fields(
         raise TypeError("study_acceptance must be a mapping or None")
     if screening is not None and not isinstance(screening, Mapping):
         raise TypeError("screening must be a mapping or None")
+    if kind == "quick_design_row" and screening is not None:
+        if qualification:
+            raise ValueError("quick_design_row accepts either qualification or screening, not both")
+        if applicability_evidence is not None:
+            raise ValueError(
+                "quick_design_row screening rows cannot also pass applicability_evidence"
+            )
 
-    if qualification and "definition" in qualification and qualification["definition"] != "result_qualification_v1":
-        raise ValueError(f"unsupported qualification definition: {qualification['definition']!r}")
+    if qualification and qualification.get("definition") != "result_qualification_v1":
+        raise ValueError(
+            f"unsupported qualification definition: {qualification.get('definition')!r}"
+        )
     if (
-        applicability_evidence
-        and "version" in applicability_evidence
-        and applicability_evidence["version"] != "applicability_evidence_v1"
+        applicability_evidence is not None
+        and applicability_evidence.get("version") != "applicability_evidence_v1"
     ):
         raise ValueError(
-            f"unsupported applicability evidence version: {applicability_evidence['version']!r}"
+            f"unsupported applicability evidence version: {applicability_evidence.get('version')!r}"
         )
 
+    exception_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
+    study: dict[str, Any] | None = None
+    if kind == "bo_condition":
+        study, exception_keys = _study_from_acceptance(study_acceptance)
+
     if kind == "quick_design_row" and not qualification:
-        design, optimization = _quick_design_verdicts(screening)
+        design, optimization, ranges = _quick_design_claims(screening)
     elif qualification:
         design = _design_from_qualification(qualification, quick_design=(kind == "quick_design_row"))
         optimization = _optimization_from_qualification(qualification)
+        ranges = _build_ranges(
+            kind=kind,
+            qualification=qualification,
+            applicability_evidence=applicability_evidence,
+            exception_keys=exception_keys,
+        )
     else:
         design = {
             "status": "unverified",
@@ -496,18 +733,12 @@ def claim_fields(
             "gates": {gate: None for gate in DESIGN_GATES},
         }
         optimization = {"status": "unverified", "reasons": [], "deferred": []}
-
-    exception_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
-    study: dict[str, Any] | None = None
-    if kind == "bo_condition":
-        study, exception_keys = _study_from_acceptance(study_acceptance)
-
-    ranges = _build_ranges(
-        kind=kind,
-        qualification=qualification,
-        applicability_evidence=applicability_evidence,
-        exception_keys=exception_keys,
-    )
+        ranges = _build_ranges(
+            kind=kind,
+            qualification=None,
+            applicability_evidence=applicability_evidence,
+            exception_keys=exception_keys,
+        )
 
     output: dict[str, Any] = {
         "design": design,

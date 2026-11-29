@@ -35,6 +35,55 @@ def _qualified_2d_true_h():
     return replace(field, metadata=metadata)
 
 
+def _quick_range_record(
+    code: str,
+    *,
+    stage: str,
+    side: str,
+    source: tuple[str, ...],
+    quantity: str,
+    unit: str,
+    bounds: tuple[float, float],
+    value: float | None,
+    low: int = 0,
+    high: int = 0,
+    nonfinite: int = 0,
+    condition_id: int = 1,
+) -> dict:
+    suffix = {
+        "property.temperature_range": "_K",
+        "nu.re_range": "",
+        "nu.pr_range": "",
+        "df.extrapolation": "_m_s",
+        "geometry.fit_range": "_mm",
+    }[code]
+    details = {
+        "severity": "warning",
+        "route": "quick_design",
+        "stage": stage,
+        "side": side,
+        "layout": "scalar",
+        "source": list(source),
+        "shape": [],
+        "quantity": quantity,
+        "unit": unit,
+        "low": low,
+        "high": high,
+        "size": 1,
+        "nonfinite": nonfinite,
+        "minimum" + suffix: value,
+        "maximum" + suffix: value,
+        "minimum_index": None if value is None else [],
+        "maximum_index": None if value is None else [],
+        "bounds" + suffix: list(bounds),
+        "finite_status": "available" if value is not None else "no_finite_samples",
+        "last": None,
+        "last_status": "not_recorded",
+        "condition_id": condition_id,
+    }
+    return {"code": code, "message": "", "details": details}
+
+
 def _assert_json_safe_and_no_claim_level(claims: dict) -> None:
     assert "claim_level" not in claims
     assert claims["experimental_validation"] == "not_established"
@@ -114,7 +163,11 @@ def test_unverified_not_a_full_solve():
         case_id="case-1",
         backend_id="cpp",
         backend_version="quick_design_v1",
-        fields={"Ta": np.full((2, 2, 1), 400.0), "Tb": np.full((2, 2, 1), 350.0), "Ts": np.full((2, 2, 1), 375.0)},
+        fields={
+            "Ta": np.full((2, 2, 1), 400.0),
+            "Tb": np.full((2, 2, 1), 350.0),
+            "Ts": np.full((2, 2, 1), 375.0),
+        },
         boundary_fluxes={
             side: {"mass_flow_kg_s": 0.1, "cp_J_kgK": 1000.0, "inlet_temperature_K": tin}
             for side, tin in (("A", 500.0), ("B", 300.0))
@@ -252,8 +305,12 @@ def test_same_side_and_quantity_keep_distinct_inlet_and_final_groups():
     field = _qualified_2d_true_h()
     metadata = mutable_data(field.metadata)
     source = ("nu", "air", "Gyroid")
-    inlet_row = _range_sample(420.0, 420.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-")
-    final_row = _range_sample(380.0, 2000.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-")
+    inlet_row = _range_sample(
+        420.0, 420.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-"
+    )
+    final_row = _range_sample(
+        380.0, 2000.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-"
+    )
     metadata["applicability_evidence"] = {
         "version": "applicability_evidence_v1",
         "inlet_recorded": True,
@@ -292,8 +349,12 @@ def test_bo_condition_strict_failure_with_study_permission_on_one_group_only():
     field = _qualified_2d_true_h()
     metadata = mutable_data(field.metadata)
     source = ("nu", "air", "Gyroid")
-    inlet_row = _range_sample(200.0, 200.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-")
-    final_row = _range_sample(300.0, 2000.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-")
+    inlet_row = _range_sample(
+        200.0, 200.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-"
+    )
+    final_row = _range_sample(
+        300.0, 2000.0, bounds=(400.0, 16000.0), source=source, side="A", quantity="Re", unit="-"
+    )
     metadata["applicability_evidence"] = {
         "version": "applicability_evidence_v1",
         "inlet_recorded": True,
@@ -385,37 +446,123 @@ def test_bo_condition_without_applicability_evidence_marks_bounds_not_recorded()
 
 
 @pytest.mark.parametrize(
-    ("row", "expected_execution", "expected_convergence"),
+    ("row", "expected_gates"),
     [
         (
             {
                 "feasible": False,
-                "reason": "case 1: water-state-invalid@final: liquid water required",
+                "reason": "",  # Contradictory display text must be ignored.
+                "code": "quick.water_invalid_final",
+                "details": (
+                    {
+                        "code": "quick.water_invalid_final",
+                        "message": "water-state-invalid@final",
+                        "details": {"condition_id": 1},
+                    },
+                ),
                 "percase": [
                     {
                         "case": 1,
                         "run_status": {"execution": "failed", "converged": False},
-                        "acceptance_reasons": ["water-state-invalid@final: liquid water required"],
+                        "acceptance_records": (
+                            {
+                                "code": "quick.water_invalid_final",
+                                "message": "water-state-invalid@final",
+                                "details": {"condition_id": 1},
+                            },
+                        ),
+                        "warning_records": (),
                     }
                 ],
             },
-            False,
-            False,
+            {"execution": False, "convergence": False, "metrics": None, "applicability": None},
         ),
         (
             {
                 "feasible": False,
                 "reason": "dP>lim@s_max",
+                "code": "quick.pressure_at_max_span",
+                "details": (
+                    {
+                        "code": "quick.pressure_at_max_span",
+                        "message": "dP>lim@s_max",
+                        "details": {"arrangement": "cross"},
+                    },
+                ),
                 "percase": [],
             },
-            None,
-            None,
+            {"execution": None, "convergence": None, "metrics": None, "applicability": None},
+        ),
+        (
+            {
+                "feasible": False,
+                "reason": "",
+                "code": "quick.water_search_exhausted",
+                "details": (
+                    {
+                        "code": "quick.water_search_exhausted",
+                        "message": "water-state-search-exhausted",
+                        "details": {"condition_id": 1},
+                    },
+                ),
+                "percase": [],
+            },
+            {"execution": False, "convergence": None, "metrics": None, "applicability": None},
+        ),
+        (
+            {
+                "feasible": False,
+                "reason": "",
+                "code": "quick.not_converged_final",
+                "details": (
+                    {
+                        "code": "quick.not_converged_final",
+                        "message": "not-converged@final",
+                        "details": {"condition_id": 1},
+                    },
+                    {
+                        "code": "quick.nonfinite_final",
+                        "message": "nonfinite@final",
+                        "details": {"condition_id": 1, "metric_names": ["Q_cold_W"]},
+                    },
+                ),
+                "percase": [
+                    {
+                        "case": 1,
+                        "run_status": {},
+                        "acceptance_records": (
+                            {
+                                "code": "quick.not_converged_final",
+                                "message": "not-converged@final",
+                                "details": {"condition_id": 1},
+                            },
+                            {
+                                "code": "quick.nonfinite_final",
+                                "message": "nonfinite@final",
+                                "details": {"condition_id": 1, "metric_names": ["Q_cold_W"]},
+                            },
+                        ),
+                        "warning_records": (
+                            {
+                                "code": "quick.thermal_budget",
+                                "message": "Quick-design thermal solve did not converge.",
+                                "details": {"severity": "warning", "condition_id": 1},
+                            },
+                        ),
+                    }
+                ],
+            },
+            {"execution": None, "convergence": False, "metrics": False, "applicability": None},
         ),
     ],
+    ids=[
+        "water-invalid-final",
+        "pressure-at-max-span",
+        "water-search-exhausted",
+        "not-converged-and-nonfinite-final",
+    ],
 )
-def test_quick_design_failed_row_without_full_run_status(
-    row, expected_execution, expected_convergence
-):
+def test_quick_design_failed_row_reads_5e_records_without_full_run_status(row, expected_gates):
     claims = claim_fields("quick_design_row", screening=row)
 
     _assert_json_safe_and_no_claim_level(claims)
@@ -423,8 +570,8 @@ def test_quick_design_failed_row_without_full_run_status(
     assert claims["screening"] is True
     assert claims["design"]["status"] == "unverified"
     assert "execution" in claims["design"]["reasons"]
-    assert claims["design"]["gates"]["execution"] is expected_execution
-    assert claims["design"]["gates"]["convergence"] is expected_convergence
+    for gate, value in expected_gates.items():
+        assert claims["design"]["gates"][gate] is value
     assert claims["design"]["gates"]["full_solve"] is None
     assert claims["optimization"]["status"] == "unverified"
     assert "execution" in claims["optimization"]["reasons"]
@@ -432,11 +579,13 @@ def test_quick_design_failed_row_without_full_run_status(
     assert claims["extrapolated"] is False
 
 
-def test_quick_design_feasible_row_is_screening_and_never_eligible():
-    row = {
+def test_quick_design_feasible_row_reads_5e_warning_records_and_never_eligible():
+    clean_row = {
         "feasible": True,
-        "reason": "",
-        "validity": "",
+        "reason": "water-state-invalid@final",  # Ignored display text.
+        "validity": "热Re↑外推",  # Ignored display text.
+        "code": None,
+        "details": (),
         "percase": [
             {
                 "case": 1,
@@ -447,19 +596,24 @@ def test_quick_design_feasible_row_is_screening_and_never_eligible():
                     "physical_validation": "not_established",
                     "passes": [{"converged": True, "iterations": 12, "residual": 1e-12}],
                 },
-                "acceptance_reasons": [],
-                "warnings": [],
+                "acceptance_records": (),
+                "warning_records": (
+                    {
+                        "code": "nu.representative_pr",
+                        "message": "representative Pr notice",
+                        "details": {"severity": "warning", "condition_id": 1},
+                    },
+                ),
             }
         ],
     }
 
-    claims = claim_fields("quick_design_row", screening=row)
-
-    _assert_json_safe_and_no_claim_level(claims)
-    assert "study" not in claims
-    assert claims["screening"] is True
-    assert claims["design"]["status"] == "unverified"
-    assert claims["design"]["gates"] == {
+    clean = claim_fields("quick_design_row", screening=clean_row)
+    _assert_json_safe_and_no_claim_level(clean)
+    assert "study" not in clean
+    assert clean["screening"] is True
+    assert clean["design"]["status"] == "unverified"
+    assert clean["design"]["gates"] == {
         "execution": True,
         "convergence": True,
         "physical": None,
@@ -468,22 +622,108 @@ def test_quick_design_feasible_row_is_screening_and_never_eligible():
         "model_scope": None,
         "full_solve": None,
     }
-    assert claims["design"]["reasons"] == [
+    assert clean["design"]["reasons"] == [
         "physical",
         "applicability",
         "metrics",
         "model_scope",
         "full_solve",
     ]
-    assert claims["optimization"]["status"] == "unverified"
-    assert claims["ranges"] == []
-    assert claims["extrapolated"] is False
+    assert clean["optimization"]["status"] == "unverified"
+    assert clean["ranges"] == []
+    assert clean["extrapolated"] is False
+
+    margin_warning = _quick_range_record(
+        "nu.re_range",
+        stage="design-inlet-pass",
+        side="A",
+        source=("nu", "air", "Diamond"),
+        quantity="Re",
+        unit="1",
+        bounds=(400.0, 16000.0),
+        value=17000.0,
+        high=1,
+    )
+    outside_warning = _quick_range_record(
+        "property.temperature_range",
+        stage="design-dp-inlet",
+        side="B",
+        source=("property", "water_cp"),
+        quantity="T",
+        unit="K",
+        bounds=(273.15, 363.15),
+        value=500.0,
+        high=1,
+    )
+    mean_outside = _quick_range_record(
+        "nu.re_range",
+        stage="design-mean-pass",
+        side="A",
+        source=("nu", "air", "Diamond"),
+        quantity="Re",
+        unit="1",
+        bounds=(400.0, 16000.0),
+        value=22000.0,
+        high=1,
+    )
+
+    margin_row = {
+        **clean_row,
+        "percase": [{**clean_row["percase"][0], "warning_records": (margin_warning,)}],
+    }
+    margin = claim_fields("quick_design_row", screening=margin_row)
+    _assert_json_safe_and_no_claim_level(margin)
+    assert margin["extrapolated"] is True
+    assert margin["design"]["gates"]["applicability"] is None
+    assert len(margin["ranges"]) == 1
+    assert margin["ranges"][0]["group"] == "inlet"
+    assert margin["ranges"][0]["status"] == "within_margin"
+    assert margin["ranges"][0]["observed_min"] == pytest.approx(17000.0)
+    assert margin["ranges"][0]["allowed_min"] == pytest.approx(360.0)
+    assert margin["ranges"][0]["allowed_max"] == pytest.approx(17600.0)
+    assert margin["ranges"][0]["extrapolated"] is True
+
+    outside_row = {
+        **clean_row,
+        "percase": [
+            {
+                **clean_row["percase"][0],
+                "warning_records": (outside_warning, margin_warning, mean_outside),
+            }
+        ],
+    }
+    outside = claim_fields("quick_design_row", screening=outside_row)
+    _assert_json_safe_and_no_claim_level(outside)
+    assert outside["design"]["status"] == "unverified"
+    assert outside["design"]["gates"]["applicability"] is False
+    assert outside["extrapolated"] is True
+    assert [(r["group"], r["quantity"], r["status"]) for r in outside["ranges"]] == [
+        ("inlet", "T", "outside_limit"),
+        ("inlet", "Re", "within_margin"),
+        ("final", "Re", "outside_limit"),
+    ]
 
 
-def test_duplicate_group_keys_pair_positionally_with_distinct_extrema():
+def test_duplicate_group_keys_pair_positionally_and_mismatches_fail():
     source = ("nu", "co2", "Diamond")
-    preflight = _range_sample(1200.0, 1200.0, bounds=(1000.0, 5000.0), source=source, side="A", quantity="Re", stage="inlet-preflight")
-    bulk = _range_sample(1250.0, 1250.0, bounds=(1000.0, 5000.0), source=source, side="A", quantity="Re", stage="inlet")
+    preflight = _range_sample(
+        1200.0,
+        1200.0,
+        bounds=(1000.0, 5000.0),
+        source=source,
+        side="A",
+        quantity="Re",
+        stage="inlet-preflight",
+    )
+    bulk = _range_sample(
+        1250.0,
+        1250.0,
+        bounds=(1000.0, 5000.0),
+        source=source,
+        side="A",
+        quantity="Re",
+        stage="inlet",
+    )
     qualification = {
         "definition": "result_qualification_v1",
         "design": {
@@ -496,8 +736,22 @@ def test_duplicate_group_keys_pair_positionally_with_distinct_extrema():
         "applicability": {
             "passed": True,
             "checks": [
-                {"group": "inlet", "side": "A", "source": list(source), "quantity": "Re", "status": "within_original", "passed": True},
-                {"group": "inlet", "side": "A", "source": list(source), "quantity": "Re", "status": "within_original", "passed": True},
+                {
+                    "group": "inlet",
+                    "side": "A",
+                    "source": list(source),
+                    "quantity": "Re",
+                    "status": "within_original",
+                    "passed": True,
+                },
+                {
+                    "group": "inlet",
+                    "side": "A",
+                    "source": list(source),
+                    "quantity": "Re",
+                    "status": "within_original",
+                    "passed": True,
+                },
             ],
         },
     }
@@ -511,14 +765,22 @@ def test_duplicate_group_keys_pair_positionally_with_distinct_extrema():
     }
 
     claims = claim_fields("run", qualification, applicability_evidence=evidence)
-
     _assert_json_safe_and_no_claim_level(claims)
-    assert [row["observed_min"] for row in claims["ranges"]] == [pytest.approx(1200.0), pytest.approx(1250.0)]
+    assert [row["observed_min"] for row in claims["ranges"]] == [
+        pytest.approx(1200.0),
+        pytest.approx(1250.0),
+    ]
+
+    truncated = {**evidence, "inlet": [preflight]}
+    with pytest.raises(ValueError, match="applicability_evidence"):
+        claim_fields("run", qualification, applicability_evidence=truncated)
 
 
 def test_missing_qualification_and_unavailable_or_signed_range_samples():
     uncaptured = _range_sample(100.0, 200.0, captured=False, minimum=None, maximum=None)
-    signed = _range_sample(-0.01, 0.3, bounds=(0.0, 1.0), source=("property", "signed_test"), quantity="x")
+    signed = _range_sample(
+        -0.01, 0.3, bounds=(0.0, 1.0), source=("property", "signed_test"), quantity="x"
+    )
     evidence = {
         "version": "applicability_evidence_v1",
         "inlet_recorded": True,
@@ -549,7 +811,9 @@ def test_experimental_validation_cannot_be_overridden_and_invalid_inputs_fail():
     field = _qualified_2d_true_h()
     qualification = evaluate_qualification(field, required_metrics(2))
     rogue = dict(qualification, experimental_validation="validated")
-    claims = claim_fields("run", rogue, applicability_evidence=field.metadata["applicability_evidence"])
+    claims = claim_fields(
+        "run", rogue, applicability_evidence=field.metadata["applicability_evidence"]
+    )
     assert claims["experimental_validation"] == "not_established"
 
     with pytest.raises(ValueError, match="unsupported claim kind"):
@@ -562,5 +826,9 @@ def test_experimental_validation_cannot_be_overridden_and_invalid_inputs_fail():
         claim_fields("quick_design_row", qualification)
     with pytest.raises(ValueError, match="unsupported qualification definition"):
         claim_fields("run", {"definition": "result_qualification_v9"})
+    with pytest.raises(ValueError, match="unsupported qualification definition"):
+        claim_fields("run", {"design": {"status": "rejected"}})
     with pytest.raises(ValueError, match="unsupported applicability evidence version"):
         claim_fields("run", None, applicability_evidence={"version": "future"})
+    with pytest.raises(ValueError, match="Step 5E"):
+        claim_fields("quick_design_row", screening={"run_status": {"execution": "completed"}})
