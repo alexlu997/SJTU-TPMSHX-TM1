@@ -335,10 +335,6 @@ def pack_request(cfg):
     def size_option(name, value):
         return _Size(1, bounded_index(value, _S(-1).value, f'{name} is outside native size_t bounds'))
 
-    for name in ('max_iter_simple', 'max_outer_ltne'):
-        value = getattr(solver, name)
-        if value is not None:
-            setattr(request, name, size_option(name, value))
     if solver.outer_tol_K is not None:
         request.outer_tol_K = _Double(1, solver.outer_tol_K)
 
@@ -361,17 +357,27 @@ def pack_request(cfg):
     pressure = run_environment(cfg, 'TPMSHX_P_IN_SHOOT')
     if 'p_in_shooting' in cfg or pressure is not None:
         request.have_pressure_shooting = 1
-        request.pressure_shooting = cfg.get('p_in_shooting', pressure == '1')
+        shooting = cfg.get('p_in_shooting', pressure == '1')
+        request.pressure_shooting = shooting
+        if request.pressure_shooting != shooting:
+            raise ValueError('stage run option flags require 0 or 1')
     if 'envelope_mode' in cfg:
         request.envelope_mode = cfg['envelope_mode'].encode()
 
     energy = _energy_options(solver.enthalpy_algorithm, solver.enthalpy_temperature_tol_K)
-    model_h = _iteration_options(vars(solver))
-    if model_h is not None:
-        request.model_h = model_h
-    # The model-h arm has no algorithm field. Forward any non-default selector for native admission.
-    if model_h is None or solver.enthalpy_algorithm != 'temperature_sou':
+    # V4 has no algorithm field in its model-h arm. Native admission of a historical selector comes first.
+    if solver.enthalpy_algorithm != 'temperature_sou':
         request.energy = ct.pointer(energy)
+        return request
+    for name in ('max_iter_simple', 'max_outer_ltne'):
+        value = getattr(solver, name)
+        if value is not None:
+            setattr(request, name, size_option(name, value))
+    model_h = _iteration_options(vars(solver))
+    if model_h is None:
+        request.energy = ct.pointer(energy)
+    else:
+        request.model_h = model_h
     for name, target in (('ltne_enthalpy_outer', 'energy_iterations'), ('ltne_enthalpy_nsweep', 'energy_sweeps')):
         value = getattr(solver, name)
         if value is not None:

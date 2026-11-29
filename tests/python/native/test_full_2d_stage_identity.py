@@ -58,6 +58,9 @@ def test_saved_request_preserves_presence_and_environment_precedence(monkeypatch
     assert explicit.energy_sweeps.present and explicit.energy_sweeps.value == 0
     cfg['p_in_shooting'] = True
     assert pack_request(cfg).pressure_shooting == 1
+    cfg['p_in_shooting'] = 2**32 + 1
+    with pytest.raises(ValueError, match='stage run option flags require 0 or 1'):
+        pack_request(cfg)
 
 
 def test_saved_request_rejects_a_count_that_cannot_fit_size_t():

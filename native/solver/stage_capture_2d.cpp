@@ -335,7 +335,7 @@ public:
                     << ", dT_A=" << std::setprecision(2) << delta[0] << "K, dT_B=" << delta[1] << "K)";
             add(solver_outer_coupling, message.str(), "outer", "outer_history", {{"iterations", raw.iterations},
                 {"relative_density_change", Report::List{number(rho[0]), number(rho[1])}},
-                {"temperature_change_K", Report::List{number(delta[0]), number(delta[1])}}});
+                {"temperature_change_K", Report::List{number(delta[0]), number(delta[1]), number(delta[2])}}});
         }
         for (size_t side = 0; side < 2; ++side) {
             const auto& flow = raw.flow[side].result;
