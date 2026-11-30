@@ -609,3 +609,21 @@ def test_warning_filter_retry_uses_the_same_evidence_and_repeats_permanent_error
     invalid = replace(field, metadata=dict(field.metadata, mode='unsupported mode'))
     first, second = (observe(lambda: api.evaluate(invalid, spec)) for _ in range(2))
     assert first == second and first[0][0:2] == ('error', ValueError)
+
+
+@pytest.mark.parametrize('token,cause', [(0, 99), (17, 4)])
+def test_query_reports_unknown_cause_or_host_token(monkeypatch, token, cause):
+    from types import SimpleNamespace
+
+    module = SimpleNamespace(saved_gate_names=(), query=lambda *args:
+        (None, [(2, 3, False)], 4, cause, 0, token, 'failed input'))
+    monkeypatch.setattr(core.extensions, 'load', lambda stage: SimpleNamespace(module=module))
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter('always')
+        with pytest.raises(Exception) as caught:
+            api.evaluate(result_fixture(2))
+    if token:
+        assert f'unknown host token {token}' in str(caught.value) and not emitted
+    else:
+        assert 'invalid numerical cause' in str(caught.value)
+        assert [item.filename for item in emitted] == [api.__file__]

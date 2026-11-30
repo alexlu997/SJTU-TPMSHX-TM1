@@ -281,3 +281,59 @@ def test_wire_fp_events_precede_the_terminal_numeric_cause(monkeypatch):
             native.call('pressure_square', 3.)
     assert [str(item.message) for item in emitted] == [
         'overflow encountered in multiply', 'invalid value encountered in multiply']
+
+
+@pytest.mark.parametrize('status,cause,number,kind', [
+    (1, 0, 0, ValueError), (2, 0, 0, MemoryError), (4, 1, 0, ZeroDivisionError),
+    (4, 2, 34, OverflowError), (4, 4, 0, TypeError), (4, 5, 0, IndexError),
+    (4, 99, 0, RuntimeError), (99, 0, 0, RuntimeError)])
+def test_primitive_status_preserves_the_python_exception(status, cause, number, kind):
+    with pytest.raises(kind) as caught:
+        native.check(status, cause, number, 'terminal cause')
+    if number:
+        assert caught.value.args == (number, os.strerror(number))
+
+
+@pytest.mark.parametrize('entry', ['array_checks', 'zone_temperatures', 'query'])
+def test_python_thread_runs_during_long_native_calculations(entry):
+    from threading import Event, Thread
+    from dataclasses import replace
+    from tm1.cpp_interface import _native_result_stage as stage, result_evaluation
+    from tm1.postprocess.evaluation import _declaration_dimension, _raw_field_names
+    from tests.python.postprocess_tm1.test_qualification import qualified_result
+
+    module = extensions.load('result').module
+    data = np.ones((640, 640))
+    if entry == 'array_checks':
+        args = (data,)
+    elif entry == 'zone_temperatures':
+        args = ([np.ones(n) for n in data.shape], [data] * 3, np.zeros(data.shape, dtype=np.int32),
+                1, 1., 1., np.empty(0), np.empty(0))
+    else:
+        field = qualified_result(3)
+        field = replace(field, fields=dict(field.fields, extra=data))
+        packed = stage._Evidence()
+        tree = packed.pack(field, result_evaluation.QUALIFICATION, _declaration_dimension, _raw_field_names,
+                           module.saved_gate_names)
+        args = (tree, stage._Fault, result_evaluation.QUALIFICATION, None, {}, lambda events: None)
+    function = getattr(module, entry)
+    ready, go, ran = Event(), Event(), Event()
+
+    def advance():
+        ready.set()
+        go.wait()
+        ran.set()
+
+    worker = Thread(target=advance)
+    worker.start()
+    ready.wait()
+    interval = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(10.)
+        go.set()
+        result = function(*args)
+        advanced = ran.is_set()
+    finally:
+        sys.setswitchinterval(interval)
+        worker.join()
+    assert advanced and result[2] == 0

@@ -64,6 +64,63 @@ void signed_balances() {
     require(std::isnan(metrics::duty_magnitude(std::numeric_limits<double>::quiet_NaN())), "NaN duty");
 }
 
+void physical_ports() {
+    for (std::size_t dimension : {2u, 3u}) {
+        const std::vector<std::size_t> sizes = dimension == 2 ? std::vector<std::size_t>{2, 3}
+                                                              : std::vector<std::size_t>{2, 3, 4};
+        for (std::uint32_t direction = 0; direction < 2 * dimension; ++direction) {
+            const auto axis = direction / 2;
+            auto cross = sizes;
+            cross.erase(cross.begin() + axis);
+            Tensor opened(cross), closed(cross);
+            std::size_t sample = 0;
+            for (auto n : cross) sample = sample * n + n - 2;
+            opened.values[sample] = 1.;
+            std::vector<Tensor> mass;
+            std::vector<RawArray> faces;
+            for (std::size_t a = 0; a < dimension; ++a) {
+                auto shape = sizes;
+                ++shape[a];
+                mass.emplace_back(shape);
+            }
+            for (const auto& field : mass) faces.push_back(field.raw());
+            auto query = [&](const Tensor& inlet, const Tensor& outlet) {
+                const std::array<RawArray, 2> masks{inlet.raw(), outlet.raw()};
+                return balance::ports_complete(faces.data(), dimension, direction, masks.data());
+            };
+            auto set_flow = [&](double value) {
+                for (std::size_t along = 0; along < mass[axis].shape[axis]; ++along) {
+                    std::size_t index = 0;
+                    for (std::size_t i = 0; i < dimension; ++i)
+                        index = index * mass[axis].shape[i] + (i == axis ? along : sizes[i] - 2);
+                    mass[axis].values[index] = value;
+                }
+            };
+            const double sign = direction % 2 ? -1. : 1.;
+            set_flow(sign);
+            require(query(opened, opened) && !query(closed, opened) && !query(opened, closed),
+                    "flow must pass both prescribed ports");
+            set_flow(-sign);
+            require(!query(opened, opened), "flow must have the prescribed sign");
+            set_flow(std::numeric_limits<double>::quiet_NaN());
+            require(query(opened, opened) && !query(closed, opened), "nonzero flow at reserved ports");
+            set_flow(-0.);
+            require(query(closed, closed), "zero flux at closed ports");
+            auto wrong = cross;
+            wrong.push_back(1);
+            try {
+                query(Tensor(wrong), opened);
+                throw std::logic_error("missing physical port mask shape error");
+            } catch (const std::invalid_argument& e) {
+                require(std::string(e.what()) == "physical port mask shape disagrees with mass faces",
+                        "physical port mask shape reason");
+            }
+            mass[(axis + 1) % dimension].values[0] = std::numeric_limits<double>::quiet_NaN();
+            require(!query(opened, opened), "off-axis faces are impermeable");
+        }
+    }
+}
+
 void partial_ports() {
     Diagnostics d{};
     const auto eps = tensor({}, {.35});
@@ -161,6 +218,7 @@ int main() {
         return 5;
     } catch (const std::invalid_argument&) {
     }
+    physical_ports();
     signed_balances();
     partial_ports();
     mass_broadcast();

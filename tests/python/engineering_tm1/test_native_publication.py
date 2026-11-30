@@ -13,7 +13,7 @@ GEOMETRY_LIBRARY = "libtpmshx_geometry_shared.dylib"
 GEOMETRY_RECORD = "geometry-build.json"
 PREPARATION_LIBRARY = "libtpmshx_preparation_shared.dylib"
 PREPARATION_RECORD = "preparation-build.json"
-RESULT_LIBRARY = "libtpmshx_result_shared.dylib"
+RESULT_LIBRARY = "_tm1_result.abi3.so"
 RESULT_RECORD = "result-build.json"
 PUBLISHED = (SOLVER_LIBRARY, SOLVER_RECORD, GEOMETRY_LIBRARY, GEOMETRY_RECORD,
              PREPARATION_LIBRARY, PREPARATION_RECORD, RESULT_LIBRARY, RESULT_RECORD)
@@ -109,9 +109,9 @@ def publication(tmp_path, monkeypatch):
             (directory / name).write_bytes(f"new verified {build} {name}".encode())
     target = tmp_path / "native/lib/macos-arm64" / SOLVER_LIBRARY
     target.parent.mkdir(parents=True)
-    for name in PUBLISHED:
+    for index, name in enumerate(PUBLISHED):
         target.with_name(name).write_bytes(
-            f'{{"source_commit": "previous {name}"}}\n'.encode() if name.endswith(".json")
+            json.dumps(dict(source_commit=f"previous {name}", target_library=str(target.with_name(PUBLISHED[index - 1])))).encode() if name.endswith(".json")
             else f"previous qualified {name}".encode())
     return cache, cache / "build/pilot-macos-arm64" / SOLVER_LIBRARY, target, events
 
@@ -147,7 +147,7 @@ def test_publish_rebuilds_verifies_and_preserves_previous_library(publication):
         name for name, spec in native.LOCK['sources'].items()
         if name == 'coolprop' or 'cpm-name' in spec}
     result = records["result"]
-    assert result['component'] == 'result' and result['dependencies'] == {}
+    assert result['component'] == 'result' and result['dependencies'] == {'nanobind': {key: native.LOCK['archives']['nanobind'][key] for key in ('version', 'sha256')}}
     assert 'coolprop_build' not in result
     assert result['result_build']['toolchains'][0]['compiler']['id'] == 'ActualCompiler'
     # A second publication must not replace the first qualified backup.
@@ -225,7 +225,7 @@ def test_interrupt_after_real_replace_restores_all_libraries(publication, monkey
 
     def interrupt_after_replace(path, destination):
         result = replace(path, destination)
-        if path.name == f"libtpmshx_{component}_shared.dylib":
+        if path.name == native.image_name("macos-arm64", component) and path.parent.name != "previous":
             raise KeyboardInterrupt("interrupted after replacement")
         return result
 
@@ -295,3 +295,37 @@ def test_failed_rollback_retains_recovery_files_and_restores_other_records(publi
     for path, contents in before.items():
         if path != target:
             assert path.read_bytes() == contents
+
+
+@pytest.mark.parametrize('outcome', ['success', 'unavailable absolute path', 'promotion failure'])
+def test_first_result_rename_uses_only_the_old_pair_in_this_worktree(publication, monkeypatch, outcome):
+    cache, _, solver, _ = publication
+    current = solver.parent
+    old_name = native.shared_library_name('macos-arm64', 'result')
+    old = (current / RESULT_LIBRARY).rename(current / old_name)
+    foreign = current.parents[2] / 'second-worktree' / 'native/lib/macos-arm64' / old_name
+    if outcome != 'unavailable absolute path':
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'other working result image')
+    receipt = current / RESULT_RECORD
+    receipt.write_text(json.dumps(dict(target_library=str(foreign), source_commit='previous')))
+    saved = old.read_bytes(), receipt.read_bytes()
+    if outcome == 'promotion failure':
+        _fail_replace(monkeypatch, RESULT_LIBRARY, PermissionError('promotion interrupted'))
+        with pytest.raises(PermissionError, match='promotion interrupted'):
+            _publish(cache, 'result')
+        assert (old.read_bytes(), receipt.read_bytes()) == saved
+        assert not (current / RESULT_LIBRARY).exists() and not (current / 'previous').exists()
+    else:
+        new = _publish(cache, 'result')
+        backup = current / 'previous'
+        assert (backup / old_name).read_bytes() == saved[0] and (backup / RESULT_RECORD).read_bytes() == saved[1]
+        assert new.name == RESULT_LIBRARY and not old.exists()
+        # Publish a distinct next generation. The backup now contains only the preceding module and its record.
+        first = new.read_bytes(), receipt.read_bytes()
+        (cache / 'build/result-macos-arm64' / RESULT_LIBRARY).write_bytes(b'second qualified module')
+        _publish(cache, 'result')
+        assert set(backup.iterdir()) == {backup / RESULT_LIBRARY, backup / RESULT_RECORD}
+        assert ((backup / RESULT_LIBRARY).read_bytes(), (backup / RESULT_RECORD).read_bytes()) == first
+    if outcome != 'unavailable absolute path':
+        assert foreign.read_bytes() == b'other working result image'

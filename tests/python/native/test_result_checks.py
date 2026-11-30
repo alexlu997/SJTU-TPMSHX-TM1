@@ -7,7 +7,6 @@ import warnings
 import numpy as np
 import pytest
 
-from tests.python.result_balance_reference import assert_physical_ports
 from tests.python import result_envelope_reference as original_envelope
 from tests.python import result_range_reference as original_range
 from tm1.cpp_interface import _native_result_checks as checks
@@ -24,12 +23,6 @@ def test_public_pressure_queries_check_boolean_values_before_conversion():
         envelope.predict_outlet_p_sq(True, 2., 3., 1.)
     with pytest.raises(TypeError, match='bool'):
         pressure_face_values([[True, 2.], [3., 4.]], [1., 1.])
-
-
-@pytest.mark.parametrize('dimension,direction', [(d, side) for d in (2, 3) for side in range(2*d)])
-def test_ports_use_independent_result_image(dimension, direction, monkeypatch):
-    monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_LIBRARY', '/missing/solver')
-    assert_physical_ports(checks.ports_complete, dimension, direction)
 
 
 @pytest.mark.parametrize('temperature', [True, False])
@@ -356,3 +349,48 @@ def test_raw_scalar_conversion_and_typed_module_array_boundary():
     for bad in ([1.], np.ones(2, dtype=np.float32), np.ones(4)[::2]):
         with pytest.raises(TypeError):
             module.array_checks(bad)
+
+
+@pytest.mark.parametrize('function,args', [
+    (checks.pressure_square, (True,)),
+    (checks.outlet_pressure_squared, (1., 2., 3., 4., True)),
+    (checks.sound_speed, (1., True, 3.)),
+    (checks.mach_from_sound, (1., True)),
+    (checks.collect_range, ([1.], True, 2.)),
+    (checks.scalar_samples, ([1.], 0., True)),
+    (checks.parameter_bounds, (True, 2.)),
+    (checks.source_bounds, (1., True)),
+    (checks.range_values, (0., 1., True, 2., False)),
+    (checks.field_sound_speed, ([300.], 1.4, True)),
+    (checks.phase2a, (True, (None, True, None, None), 1., 1., None, 1)),
+])
+def test_raw_wrappers_reject_boolean_numeric_inputs(function, args):
+    with pytest.raises(TypeError, match='bool'):
+        function(*args)
+
+
+def test_final_condition_rejects_a_boolean_pressure_limit():
+    with pytest.raises(TypeError, match='bool'):
+        checks.final_condition([1.] * 8, converged=True, temperature_target=None, duty_target=1.,
+                               pressure_limits=(1., True), re_bounds=((1., 2.), (1., 2.)), degeneration=.1)
+
+
+def test_module_requires_typed_labels_count_and_writable_output():
+    from tm1.cpp_interface.extensions import load
+
+    module = load('result').module
+    data = np.ones((1, 1))
+    widths = [np.ones(1), np.ones(1)]
+    for labels, count in ((np.ones((1, 1), dtype=np.int64), 1), (np.zeros((1, 1), dtype=np.int32), 1.0)):
+        with pytest.raises(TypeError):
+            module.zone_temperatures(widths, [data] * 3, labels, count, 1., 1., np.empty(0), np.empty(0))
+    out = np.empty_like(data)
+    out.setflags(write=False)
+    with pytest.raises(TypeError):
+        module.zone_power_two(data, out)
+
+
+def test_zero_dimensional_field_returns_a_writable_view():
+    result = checks.field_temperature_floor(np.array(320.))
+    assert result.shape == () and result.flags.writeable and not result.flags.owndata
+    assert result.base.flags.owndata and result[()] == 320.

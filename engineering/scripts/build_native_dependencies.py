@@ -257,6 +257,7 @@ def fetch(cache: Path, host: str) -> None:
              cache / "downloads" / f"scipy-{superlu['scipy-version']}-superlu-README")
     apply_lu_patch(cache)
     fetch_cmake(cache, host)
+    fetch_nanobind(cache)
 
 
 def fetch_cmake(cache: Path, host: str) -> None:
