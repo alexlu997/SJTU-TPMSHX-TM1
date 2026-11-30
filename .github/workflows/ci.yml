@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      reference_run:
+        description: Earlier ci run with the macOS files and Linux reference results
+        required: false
+        type: string
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -301,10 +306,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  minimal-postprocess:
+  minimal-postprocess-run:
     needs: [scope, native-macos, result-build]
-    if: always()
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled() && needs.scope.outputs.tier != 'docs' &&
+      needs.native-macos.result == 'success' && needs.result-build.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -319,16 +330,10 @@ jobs:
       TPMSHX_RESULT_LIBRARY: ${{ github.workspace }}/native/lib/linux-x86_64/libtpmshx_result_shared.so
     steps:
       - uses: actions/checkout@v7
-      - name: Require the expected native result
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: python engineering/scripts/ci_scope.py gate --tier '${{ needs.scope.outputs.tier }}' --stage minimal
       - uses: actions/setup-python@v7
-        if: needs.scope.outputs.tier != 'docs'
         with:
           python-version: '3.13'
       - name: Require one artifact for each name in the run
-        if: needs.scope.outputs.tier != 'docs'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -343,53 +348,105 @@ jobs:
             exit 1
           fi
       - uses: actions/download-artifact@v8
-        if: needs.scope.outputs.tier != 'docs'
         with:
-          name: result-build-linux-x86_64-ubuntu-24.04
+          name: result-build-linux-x86_64-${{ matrix.os }}
           path: native/lib/linux-x86_64
       - uses: actions/download-artifact@v8
-        if: needs.scope.outputs.tier != 'docs'
         with:
           name: real-file-handoff
           path: .cache/real-file-handoff
       - uses: actions/download-artifact@v8
-        if: needs.scope.outputs.tier != 'docs'
         with:
           name: python-distributions-macos-15
           path: .cache/python-distributions
       - name: Create isolated minimal environment
-        if: needs.scope.outputs.tier != 'docs'
         run: |
           python -m venv "$RUNNER_TEMP/tm1-postprocess"
           echo "CI_PYTHON=$RUNNER_TEMP/tm1-postprocess/bin/python" >> "$GITHUB_ENV"
       - name: Install exact minimal dependencies
-        if: needs.scope.outputs.tier != 'docs'
         run: '"$CI_PYTHON" -m pip install -r engineering/requirements/postprocess.txt'
       - name: Check minimal environment
-        if: needs.scope.outputs.tier != 'docs'
         run: |
           "$CI_PYTHON" -m tm1.development.runs.tools.check_locked_environment engineering/requirements/postprocess.txt
           "$CI_PYTHON" -m pip check
           "$CI_PYTHON" -m tm1.development.runs.tools.check_three_module_environment
       - name: Run file and offline metric checks from source
-        if: needs.scope.outputs.tier != 'docs'
         run: '"$CI_PYTHON" -m pytest tests/python/io_tm1 tests/python/postprocess_tm1 -q'
       - name: Evaluate real files from source and installed wheels in the minimal environment
-        if: needs.scope.outputs.tier != 'docs'
         run: '"$CI_PYTHON" -m pytest tests/python/integration_tm1/test_minimal_install.py -q'
-      - name: Compare two Linux evaluations of the CI macOS handoff files
-        if: needs.scope.outputs.tier != 'docs'
+      - uses: actions/download-artifact@v8
+        if: inputs.reference_run != ''
+        with:
+          name: real-file-handoff
+          run-id: ${{ inputs.reference_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/base-files
+      - uses: actions/download-artifact@v8
+        if: inputs.reference_run != ''
+        with:
+          name: linux-reference-handoff-${{ matrix.os }}
+          run-id: ${{ inputs.reference_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/baseline
+      - name: Compare source and installed wheel results
+        env:
+          REFERENCE_RUN: ${{ inputs.reference_run }}
         run: |
           shopt -s globstar
-          for run in first second; do
-            "$CI_PYTHON" -m engineering.scripts.restructure_reference handoff "$RUNNER_TEMP/reference/$run" "${TPMSHX_RESULT_LIBRARY%/*}" "$TM1_REAL_HANDOFF_DIR"/**/handoff/results.h5
+          script="$GITHUB_WORKSPACE/engineering/scripts/restructure_reference.py"
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          wheel_python="$RUNNER_TEMP/wheel-env/bin/python"
+          "$wheel_python" -m pip install -r engineering/requirements/postprocess.txt
+          "$wheel_python" -m pip install --no-deps "$TM1_WHEEL_DIR"/wheel-direct/*.whl
+          mkdir "$RUNNER_TEMP/wheel-work"
+          cd "$RUNNER_TEMP/wheel-work"
+          "$wheel_python" -I -c 'import pathlib, sys, tm1; print(tm1.__file__); assert pathlib.Path(tm1.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())'
+          inputs=("$GITHUB_WORKSPACE/$TM1_REAL_HANDOFF_DIR")
+          if [[ -n "$REFERENCE_RUN" ]]; then inputs+=("$RUNNER_TEMP/base-files"); fi
+          for input in "${inputs[@]}"; do
+            output="$RUNNER_TEMP/reference/${input##*/}"
+            files=("$input"/**/handoff/results.h5)
+            (cd "$GITHUB_WORKSPACE" && "$CI_PYTHON" -m engineering.scripts.restructure_reference handoff "$output/source" "${TPMSHX_RESULT_LIBRARY%/*}" "${files[@]}")
+            "$wheel_python" -I "$script" handoff "$output/wheel" "${TPMSHX_RESULT_LIBRARY%/*}" "${files[@]}"
+            "$wheel_python" -I "$script" compare "$output/source" "$output/wheel"
+            if [[ "$input" == "$GITHUB_WORKSPACE/$TM1_REAL_HANDOFF_DIR" ]]; then
+              "$wheel_python" -I "$script" handoff "$output/repeat" "${TPMSHX_RESULT_LIBRARY%/*}" "${files[@]}"
+              "$wheel_python" -I "$script" compare "$output/wheel" "$output/repeat"
+            else
+              for route in source wheel; do
+                "$wheel_python" -I "$script" compare "$RUNNER_TEMP/baseline" "$output/$route"
+              done
+            fi
           done
-          "$CI_PYTHON" -m engineering.scripts.restructure_reference compare "$RUNNER_TEMP/reference/first" "$RUNNER_TEMP/reference/second"
       - uses: actions/upload-artifact@v7
-        if: needs.scope.outputs.tier != 'docs'
+        id: reference
         with:
-          name: linux-reference-handoff
-          path: ${{ runner.temp }}/reference/first
+          name: linux-reference-handoff-${{ matrix.os }}
+          path: ${{ runner.temp }}/reference/real-file-handoff/source
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
           overwrite: true
+      - name: Record the Linux reference inputs and output
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTPUT_ID: ${{ steps.reference.outputs.artifact-id }}
+          REFERENCE_RUN: ${{ inputs.reference_run }}
+        run: |
+          {
+            echo "Commit $(git rev-parse HEAD), run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
+            echo "Runner $ImageOS $ImageVersion, $("$CI_PYTHON" --version)"
+            echo "Linux reference artifact $OUTPUT_ID, comparison run ${REFERENCE_RUN:-none}"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --jq '.artifacts[] | select(.name == "real-file-handoff") | "macOS handoff artifact \(.id)"'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  minimal-postprocess:
+    needs: [scope, minimal-postprocess-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Require the expected Linux results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python engineering/scripts/ci_scope.py gate --tier '${{ needs.scope.outputs.tier }}' --stage minimal

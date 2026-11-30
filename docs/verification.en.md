@@ -157,11 +157,18 @@ Local timing does not promise CI speedups. Acceptance skips keep specific reason
 Minimal-postprocess CI uses separate `engineering/requirements/postprocess.txt` and real 2D/3D files from another complete environment.
 The independent `result-build` matrix runs on Ubuntu 24.04 and 26.04.
 Each job fetches the locked CMake, builds the result library, checks the installed SDK, and runs independent numerical references.
-Both builds must pass before the Ubuntu 24.04 `minimal-postprocess` job can run its file checks.
-That job uses `result-build-linux-x86_64-ubuntu-24.04`; the Ubuntu 26.04 artifact remains separate.
-The macOS integration step also supplies two public-example results and their metrics as `real-file-handoff` to that Linux minimal environment.
-Both handoffs remain available for seven days and contain no private data.
-The minimal job uses the prebuilt result library to read and evaluate real files from source and installed wheels.
+After both builds pass, each `minimal-postprocess-run` job uses the result library from its Ubuntu version.
+The macOS integration job supplies the public 2D and 3D files in `real-file-handoff`.
+Each Linux job checks macOS metrics with relative and absolute tolerances of 1e-10.
+It compares the source and wheel evaluations bit for bit and repeats the wheel evaluation in a fresh process.
+The wheel runs in a clean folder with its own environment. The log records its imported package path.
+The protected `minimal-postprocess` gate requires the matrix to pass on the application and full tiers and to skip on the docs tier.
+
+The workflow keeps `real-file-handoff` and each `linux-reference-handoff-<os>` for 30 days.
+Each Linux job summary gives the commit, run ID and attempt, artifact IDs, runner image and Python version.
+To check a candidate against a base run, dispatch `ci` on the candidate with the base run ID in `reference_run`.
+Each Linux job evaluates the base files from source and from the candidate wheel and compares both with its base Linux result.
+Keep the base artifacts until acceptance. If they expire or the runner image changes, run the base commit again and compare the candidate on the same image.
 
 Configuration alone does not show a CI pass.
 

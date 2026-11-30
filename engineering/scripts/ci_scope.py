@@ -69,11 +69,12 @@ def require_jobs(tier, needs, stage):
     if tier not in TIERS or stage not in {'summary', 'minimal'}:
         raise ValueError('Unknown CI tier or gate')
     result = 'skipped' if tier == 'docs' else 'success'
-    expected = {'scope': 'success', 'native-macos': result}
+    expected = {'scope': 'success'}
     if stage == 'summary':
+        expected['native-macos'] = result
         expected['native-windows'] = result
     else:
-        expected['result-build'] = result
+        expected['minimal-postprocess-run'] = result
     actual = {name: job['result'] for name, job in needs.items()}
     if actual != expected:
         raise ValueError(f'Expected CI jobs {expected}; got {actual}')

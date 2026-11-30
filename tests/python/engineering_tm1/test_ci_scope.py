@@ -61,11 +61,12 @@ def test_pre_push_selects_light_consumers_and_defers_heavy_and_ci_items(paths, d
 @pytest.mark.parametrize('stage', ['summary', 'minimal'])
 def test_gate_requires_exact_jobs_and_results(tier, stage):
     native = {'result': 'skipped' if tier == 'docs' else 'success'}
-    needs = {'scope': {'result': 'success'}, 'native-macos': native}
+    needs = {'scope': {'result': 'success'}}
     if stage == 'summary':
+        needs['native-macos'] = native
         needs['native-windows'] = native
     else:
-        needs['result-build'] = native
+        needs['minimal-postprocess-run'] = native
     require_jobs(tier, needs, stage)
     for name in needs:
         missing = {key: value for key, value in needs.items() if key != name}
