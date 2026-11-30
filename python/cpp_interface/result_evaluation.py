@@ -35,7 +35,7 @@ def query_result(result, query, declaration_dimension, raw_field_names, *, metri
 
         def emit(events):
             try:
-                core.notify(events, stacklevel=5)
+                core.notify(events, stacklevel=6)
             except BaseException as error:
                 return packed.fault(error)
             return None

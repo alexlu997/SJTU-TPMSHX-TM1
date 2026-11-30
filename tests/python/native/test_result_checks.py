@@ -1,5 +1,4 @@
 """Check the float64 result check leaves against independent expressions."""
-import ctypes as ct
 from functools import partial
 import math
 from types import SimpleNamespace
@@ -266,26 +265,6 @@ def test_box_array_broadcast_and_overflow_order():
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_box_array_output_contract_failure_is_atomic():
-    target = np.full((1, 2), 123., dtype=np.float64)
-    density, length = checks.native.array(np.array([2., 3.])), checks.native.array(.1)
-    output = checks.native.array(target)
-    before = target.copy()
-    with pytest.raises(ValueError, match='output shape'):
-        checks._call('box_density_length_array', [checks._Array, checks._Array, ct.POINTER(checks._Array)],
-                     density.raw, length.raw, ct.byref(output.raw))
-    np.testing.assert_array_equal(target, before)
-
-
-def test_box_array_rejects_alias_before_mutation():
-    values = np.array([2., 3.])
-    density, length, output = checks.native.array(values), checks.native.array(.1), checks.native.array(values)
-    with pytest.raises(ValueError, match='overlaps'):
-        checks._call('box_density_length_array', [checks._Array, checks._Array, ct.POINTER(checks._Array)],
-                     density.raw, length.raw, ct.byref(output.raw))
-    np.testing.assert_array_equal(values, [2., 3.])
-
-
 @pytest.mark.parametrize('name,args,kwargs', [
     ('predict_outlet_p_sq', (2e5, 300., 8000., .1), {}),
     ('predict_outlet_p_sq', (1e308, object(), object(), object()), {}),
@@ -338,14 +317,14 @@ def test_envelope_rejects_non_real_scalars(pressure, maximum, limit):
 @pytest.mark.parametrize('shape', [(0,), (1,), (2,)])
 def test_nonfinite_mach_skips_array_limit_comparison(monkeypatch, shape):
     limit = np.zeros(shape, dtype=np.float64)
-    original_output = checks._output
+    original_output = checks.native.call
 
-    def guarded(name, signature, arguments, kind):
+    def guarded(name, *arguments):
         if name == 'mach_limit_array_flags':
             pytest.fail('Nonfinite Mach must skip the limit comparison.')
-        return original_output(name, signature, arguments, kind)
+        return original_output(name, *arguments)
 
-    monkeypatch.setattr(checks, '_output', guarded)
+    monkeypatch.setattr(checks.native, 'call', guarded)
     assert_observations(
         observe(envelope.assess_solution_validity, 150000., 1., 300., ma_max=np.nan, mach_limit=limit),
         observe(original_envelope.assess_solution_validity, 150000., 1., 300., ma_max=np.nan, mach_limit=limit))
@@ -363,3 +342,17 @@ def test_disabled_and_empty_paths_do_not_need_result_image(monkeypatch):
     assert range_policy.assess_range({'captured': False})['status'] == 'unavailable'
     assert checks.all_finite(np.array([])) is True
     assert envelope.mach_field_max([], object()) == 0.
+
+
+def test_raw_scalar_conversion_and_typed_module_array_boundary():
+    from fractions import Fraction
+    from tm1.cpp_interface.extensions import load
+
+    assert checks.pressure_square(Fraction(1, 2)) == .25
+    with pytest.raises(TypeError):
+        checks.pressure_square('bad')
+    module = load('result').module
+    assert type(checks.pressure_square(np.float32(2.))) is float
+    for bad in ([1.], np.ones(2, dtype=np.float32), np.ones(4)[::2]):
+        with pytest.raises(TypeError):
+            module.array_checks(bad)

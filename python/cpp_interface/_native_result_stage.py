@@ -480,7 +480,7 @@ def _absent_records(metadata, flux):
 
 
 def _zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, *, stacklevel=4):
-    rows, x, y = core.call('zone_temperatures', tuple(map(core.array, widths)), tuple(map(core.array, temperatures)),
+    rows, x, y = core.call('zone_temperatures', [core.array(value) for value in widths], [core.array(value) for value in temperatures],
         core.labels(zone_id), len(zones), *(reject_boolean(value) for value in lengths),
         *(core.array(axis) for axis in fractions), stacklevel=stacklevel)
     return core.zone_report(zones, rows, x, y)

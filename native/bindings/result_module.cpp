@@ -65,8 +65,11 @@ void bind_checks(nb::module_& module) {
             return nb::make_tuple(nb::make_tuple(row.lower, row.upper), bool(row.positive), row.allowance_fraction);
         });
     });
-    module.def("range_values", [](double lower, double upper, double low, double high, bool hard) {
-        return primitive([&](r::Diagnostics&) { return c::range_values(lower, upper, low, high, hard); },
+    module.def("range_values", [](double lower, double upper, double low, double high, std::uint32_t hard) {
+        return primitive([&](r::Diagnostics&) {
+            if (hard > 1) throw std::invalid_argument("result flag must be zero or one");
+            return c::range_values(lower, upper, low, high, hard != 0);
+        },
             [](const auto& row) { return nb::make_tuple(row.relative_extrapolation, row.numerical_case, row.relative_present); });
     });
     module.def("collect_range", [](const Input& a, double lower, double upper) {
@@ -84,9 +87,10 @@ void bind_checks(nb::module_& module) {
         return primitive([&](r::Diagnostics&) { return c::array_checks(View(a)); },
             [](const auto& s) { return nb::make_tuple(bool(s.all_finite), bool(s.all_zero)); });
     }, "values"_a.noconvert());
-    module.def("phase2a", [](bool active_b, const std::array<std::optional<double>, 4>& ratios,
+    module.def("phase2a", [](std::uint32_t active_b, const std::array<std::optional<double>, 4>& ratios,
                              double source_a, double source_b, const Input& coupling, int ledger) {
         return primitive([&](r::Diagnostics&) {
+            if (active_b > 1) throw std::invalid_argument("result flag must be zero or one");
             if (ledger < -1 || ledger > 1) throw std::invalid_argument("invalid physical ledger completeness");
             std::function<bool()> complete;
             if (ledger >= 0) complete = [&] { return ledger == 1; };

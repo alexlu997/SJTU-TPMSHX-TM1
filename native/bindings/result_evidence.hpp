@@ -256,7 +256,7 @@ struct Reader {
     }
     TruthEvidence equality(nb::handle pair) const {
         auto out = declared(nb::cast<int>(pair[0]));
-        out.equals_false = pair[1].is_none() ? out.equals_false : Recorded<bool>(error(pair[1]));
+        if (!pair[1].is_none()) out.equals_false = Recorded<bool>(error(pair[1]));
         return out;
     }
     void qualification(ResultEvidence& out, const Row& row) const {

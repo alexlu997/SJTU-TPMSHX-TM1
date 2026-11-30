@@ -1,5 +1,6 @@
 """Adapt numerical checks to the native result module."""
 import math
+import operator
 from typing import NamedTuple
 
 import numpy as np
@@ -60,7 +61,7 @@ def source_bounds(lower, upper):
 
 def range_values(lower, upper, minimum, maximum, hard):
     return _RangeDecision(*native.call('range_values', *(reject_boolean(value) for value in
-                       (lower, upper, minimum, maximum)), bool(hard)))
+                       (lower, upper, minimum, maximum)), int(hard) & 0xffffffff))
 
 
 def array_checks(values):
@@ -81,7 +82,7 @@ def phase2a(active_b, ratios, source_a, source_b, coupling_b, ledger_complete):
         coupling_error = error
         coupling = native.array(())
     gates, epsilon, residual, normalization, checked = native.call(
-        'phase2a', bool(active_b), ratios, reject_boolean(source_a), reject_boolean(source_b),
+        'phase2a', operator.index(active_b) & 0xffffffff, ratios, reject_boolean(source_a), reject_boolean(source_b),
         coupling, ledger_complete)
     if checked:
         if coupling_error is not None:
