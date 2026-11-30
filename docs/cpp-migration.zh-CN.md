@@ -168,7 +168,7 @@ CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建�
 ## 求解核心与执行接口
 
 [solver](../native/solver/) 中的求解库实现完整二维、完整三维、Quick Design、SIMPLE 流动、model-h、温度及 T-SOU 保守能量驱动。
-保存态阶段运行生命周期是 Python 及 C／C++ 调用方唯一的求解执行接口。
+保存态阶段运行生命周期是唯一的求解执行接口，仅由 Python 绑定调用。
 原生绑定位于 `python/cpp_interface/` 下的 `full_2d_stage.py`、`full_3d_stage.py` 和 `quick_design.py`。
 求解宿主 `python/solvers/full_2d.py`、`python/solvers/full_3d.py` 与 `python/solvers/quick_design.py` 校验保存工况并组装公共 `FieldResult`。
 
@@ -261,8 +261,7 @@ nmake /f engineering\native_build\Makefile.msvc check
 
 直接配置原生组件时，`TPMSHX_BUILD_QUALIFICATION` 默认为 `ON`。
 它启用该组件的测试程序。求解器还会构建 Python 测试库，并生成记录 model-h 迭代历史的测试目标。
-原生依赖构建启用资格测试。顶层 SDK 为每个组件关闭资格测试，复用已经配置过的构建目录时也会关闭。
-`check-stages` 在所选缓存的 `build/stages-<host>/` 下使用独立的 SDK 组件构建目录。
+原生依赖构建启用资格测试。
 
 通过环境检查后，使用 `.venv-path` 指定的解释器运行：
 

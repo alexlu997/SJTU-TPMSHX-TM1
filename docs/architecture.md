@@ -34,7 +34,7 @@ Geometry, preparation and solver use C interfaces. The result stage uses a CPyth
 
 Shared coefficients, bounds, and defaults come from [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json).
 `engineering/scripts/generate_native_model_coefficients.py` generates native C++ headers from these files with the Python standard library only.
-See [native/include/tpmshx/](../native/include/tpmshx/), [tests/cpp/](../tests/cpp/), [C++ integration](cpp-migration.md#cpp-core-scope), [native stage SDK](native-stages.md), and [C++ migration history](history/cpp-migration-history.md).
+See [native/include/tpmshx/](../native/include/tpmshx/), [tests/cpp/](../tests/cpp/), [C++ integration](cpp-migration.md#cpp-core-scope), [native stage interfaces](native-stages.md), and [C++ migration history](history/cpp-migration-history.md).
 
 ## Source, import, and native library name map
 

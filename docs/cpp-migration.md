@@ -172,7 +172,7 @@ The `minimal-postprocess` gate checks the matrix result.
 ## Solver cores and execution interfaces
 
 The solver library in [solver](../native/solver/) implements full 2D, full 3D, Quick Design, SIMPLE flow, model-h, temperature, and T-SOU conservative energy drivers.
-The saved stage-run lifecycle is the only solver execution interface for Python and for C and C++ callers.
+The saved stage-run lifecycle is the only solver execution interface. Only the Python bindings call it.
 The native bindings in `python/cpp_interface/` are `full_2d_stage.py`, `full_3d_stage.py`, and `quick_design.py`.
 The solver hosts in `python/solvers/full_2d.py`, `python/solvers/full_3d.py`, and `python/solvers/quick_design.py` validate saved cases and build the public `FieldResult`.
 
@@ -268,8 +268,7 @@ This builds `.cache/native/libtpmshx_thermal.a` (or `tpmshx_thermal.lib`) with `
 
 When you configure a native component directly, `TPMSHX_BUILD_QUALIFICATION` defaults to `ON`.
 It enables the component's test callers. The solver also builds Python test libraries, including the libraries that record model-h history.
-The native dependency build enables qualification. The top-level SDK disables it for each component, including previously configured build directories.
-`check-stages` uses separate SDK component directories under `build/stages-<host>/` in the selected cache.
+The native dependency build enables qualification.
 
 Use the interpreter from `.venv-path` after passing environment checks:
 

@@ -39,7 +39,7 @@ reader/resolver. Callbacks belong exclusively to `RunControl`, never to files.
 
 Each record has a stable string `code`, its original `message`, and a `details` mapping.
 The installed `tm1.model_configs/diagnostic_codes_v1.json` defines the codes, required details, and native status mappings.
-The SDK provides the same identifiers in `tpmshx/diagnostic_codes.hpp`.
+The native libraries use the same identifiers from `native/include/tpmshx/diagnostic_codes.hpp`.
 
 Native failures identify the image, versioned operation, raw status, and applicable kind, cause, or stop.
 The binding copies the evidence and ordered causes before release.

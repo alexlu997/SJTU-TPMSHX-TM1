@@ -20,7 +20,7 @@ Use the [first run instructions](first-run.en.md) to run the application.
 | System map, package names, and cross-directory C++ edges | [Architecture](architecture.md) |
 | Detailed numerical, runtime, UI, and physical contracts | [Numerical and runtime contracts](numerical-contracts.md) |
 | C++ numerical backend, native ABI and builds | [C++ integration](cpp-migration.md) |
-| Independent C++ stage SDK and installed examples | [C++ stages](native-stages.md) |
+| Native stage C interfaces that the Python bindings call | [Native stage interfaces](native-stages.md) |
 | Authorized steady single-phase solver design and task nodes | [Unified solver design](unified-solver.md) |
 | macOS/Windows project folders and optional packaging | [Desktop operation](desktop.en.md) |
 | CaseData, FieldResult, metrics and file transport | [Public data contract](contracts/three_module_v1/README.md) |

@@ -77,7 +77,7 @@ Git 操作使用[任务持续授权](../AGENTS.md#1-task-scope-and-authority)。
 ### 重任务名额
 
 重任务指原生构建、完整测试运行或重数值计算。
-原生构建包括 `build_native_dependencies.py` 的 `build`、`publish` 和 `check-stages` 命令。
+原生构建包括 `build_native_dependencies.py` 的 `build` 和 `publish` 命令。
 重数值计算包括求解、基准测试和字节比对运行。
 按测试实际启动的工作判断其类别。启动原生求解或原生子进程的定向 pytest 文件属于重任务。
 不启动重任务的定向 pytest 文件、`ruff`、`audit_import_graph`、`check_docs.py` 和[轻量推送前检查](#轻量推送前检查)

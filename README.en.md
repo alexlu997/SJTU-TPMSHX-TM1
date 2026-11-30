@@ -20,7 +20,7 @@ flowchart LR
     prep --> q --> result
 ```
 
-Start with the [2D air example](examples/cpp/air_2d.cpp#L32-L34) to see the three calls in order. Python applications can run a full case with [compute](python/compute.py#L15).
+Start with [compute](python/compute.py#L48-L58) to see the three stage calls in order. Python applications run a full case with this function.
 
 | Stage | C++ source | Python entry |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ Full computation and the GUI support macOS arm64 (Python 3.13) and Windows x64 (
 | --- | --- |
 | Run a first case<a id="first-run-on-macos--windows"></a><a id="首次运行macos--windows"></a><a id="run-small-examples"></a><a id="跑通小算例"></a><a id="c-candidate-library-in-the-macos-project-folder"></a><a id="macos-项目文件夹中的-c-候选库"></a> | [Install and build from source](docs/first-run.en.md) · [2D and 3D CLI examples](docs/first-run.en.md#examples) |
 | <a id="gui-use"></a>Use the GUI<a id="common-gui-workflow"></a><a id="gui-常用流程"></a> | [Load a case, run it and view results](docs/gui-guide.en.md) · [Quick Design](docs/gui-guide.en.md#quick-design) · [Optimization](docs/gui-guide.en.md#optimization) |
-| Call TM1 from another program<a id="three-modules"></a><a id="三个模块"></a> | [Python and CLI stage calls](docs/first-run.en.md#stage-api) · [C++ preparation and solver SDK](docs/native-stages.md) · [Data contracts](docs/contracts/three_module_v1/README.md) |
+| Call TM1 from another program<a id="three-modules"></a><a id="三个模块"></a> | [Python and CLI stage calls](docs/first-run.en.md#stage-api) · [Data contracts](docs/contracts/three_module_v1/README.md) |
 | <a id="环境与检查"></a>Develop or verify a change<a id="environment-and-checks"></a><a id="collaboration-and-merge"></a><a id="协作与合并"></a> | [Contributor extension guide](docs/extending.md) ([fluid or Nu](docs/extending.md#new-fluid-or-nu-closure), [GUI panel](docs/extending.md#new-gui-panel-or-dialog), [topology](docs/extending.md#third-tpms-topology)) · [Local checks and CI](docs/verification.en.md) · [Collaboration](docs/collaboration.md) |
 | Check physical scope or evidence<a id="connected-capabilities-and-boundaries"></a><a id="已接线能力与边界"></a><a id="data-and-historical-evidence"></a><a id="数据与历史证据"></a> | [Capabilities and limits](docs/capabilities.en.md) · [Model sources](docs/model-resources.en.md) · [Historical results](docs/history/README.en.md) |
 
