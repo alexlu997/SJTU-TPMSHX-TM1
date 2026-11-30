@@ -201,17 +201,77 @@ class _ConditionName(QLabel):
                                   self.isEnabled(), self.text(), self.foregroundRole())
 
 
-def _align_columns(columns: Sequence[Sequence[QWidget]], minimums: Sequence[int]) -> None:
-    """Give each widget in a column the widest text width of that column.
+def _align_columns(columns: Sequence[Sequence[QWidget]], minimums: Sequence[int]) -> list[int]:
+    """Give each widget in a column the widest text width of that column, and return the widths.
 
     Call this after the widgets are in the panel, so that their style sheet fonts apply.
     """
+    widths = []
     for widgets, minimum in zip(columns, minimums, strict=True):
         for widget in widgets:
             widget.ensurePolished()
         width = max((minimum, *(widget.sizeHint().width() for widget in widgets)))
         for widget in widgets:
             widget.setMinimumWidth(width)
+        widths.append(width)
+    return widths
+
+
+def _add_spec_rows(
+    panel_layout: QVBoxLayout, rows: Sequence[SpecRow], field_w: int, tokens: Mapping[str, Any]
+) -> None:
+    """Add the key-value rows with one aligned value column under Alignment Rule A.
+
+    A status row can show a long message, for example a list of validity warnings.
+    Its message wraps in the value column and its row becomes taller.
+    The other values set the width of the value column.
+    """
+    t = tokens
+    spec_block = QWidget()
+    spec_block.setStyleSheet("background: transparent;")
+    sv = QVBoxLayout(spec_block)
+    sv.setContentsMargins(0, 0, 0, 0)
+    sv.setSpacing(0)
+    holders: list[QWidget] = []
+    wrapped: list[QWidget] = []
+    for idx, row in enumerate(rows):
+        if idx:
+            sv.addWidget(_inset_hairline(t["border"], left=16, right=0))
+        wrap = row.status_kind is not None
+        rw = QWidget()
+        rw.setStyleSheet("background: transparent;")
+        rl = QHBoxLayout(rw)
+        if wrap:
+            rw.setMinimumHeight(28)
+            rl.setContentsMargins(16, 5, 16, 5)
+        else:
+            rw.setFixedHeight(28)
+            rl.setContentsMargins(16, 0, 16, 0)
+        rl.setSpacing(8)
+        rl.addWidget(_make_label(row.label, 12.5, t["sub"], weight=400), 1)
+
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(8, 0, 0, 0)
+        hl.setSpacing(6)
+        val_color = t.get(row.tone, t["fg"])
+        value = _make_label(row.value, 12.5, val_color, weight=500 if wrap else 400)
+        if wrap:
+            hl.addWidget(_status_mark(row.status_kind, t, size=6.5))
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            hl.addWidget(value, 1)
+        else:
+            hl.addWidget(value)
+            hl.addStretch(1)
+        rl.addWidget(holder)
+        (wrapped if wrap else holders).append(holder)
+        sv.addWidget(rw)
+    panel_layout.addWidget(spec_block)
+    width, = _align_columns((holders,), (field_w,))
+    for holder in wrapped:
+        holder.setFixedWidth(width)
 
 
 def _make_label(
@@ -808,39 +868,7 @@ class SelectedDesignPanel(QWidget):
         # 3. Specification rows under Alignment Rule A.
         field_w = _FIELD_WIDTH_COMPACT if self._compact else _FIELD_WIDTH_DESKTOP
         if d.spec_rows:
-            spec_block = QWidget()
-            spec_block.setStyleSheet("background: transparent;")
-            sv = QVBoxLayout(spec_block)
-            sv.setContentsMargins(0, 0, 0, 0)
-            sv.setSpacing(0)
-            holders: list[QWidget] = []
-            for idx, row in enumerate(d.spec_rows):
-                if idx:
-                    sv.addWidget(_inset_hairline(t["border"], left=16, right=0))
-                rw = QWidget()
-                rw.setStyleSheet("background: transparent;")
-                rw.setFixedHeight(28)
-                rl = QHBoxLayout(rw)
-                rl.setContentsMargins(16, 0, 16, 0)
-                rl.setSpacing(8)
-                rl.addWidget(_make_label(row.label, 12.5, t["sub"], weight=400), 1)
-
-                holder = QWidget()
-                holder.setStyleSheet("background: transparent;")
-                hl = QHBoxLayout(holder)
-                hl.setContentsMargins(8, 0, 0, 0)
-                hl.setSpacing(6)
-                if row.status_kind is not None:
-                    hl.addWidget(_status_mark(row.status_kind, t, size=6.5))
-                val_color = t.get(row.tone, t["fg"])
-                weight = 500 if row.status_kind is not None else 400
-                hl.addWidget(_make_label(row.value, 12.5, val_color, weight=weight))
-                hl.addStretch(1)
-                rl.addWidget(holder)
-                holders.append(holder)
-                sv.addWidget(rw)
-            self._layout.addWidget(spec_block)
-            _align_columns((holders,), (field_w,))
+            _add_spec_rows(self._layout, d.spec_rows, field_w, t)
 
         # 4. Dot-track front list.
         if d.front_items:
@@ -1074,39 +1102,7 @@ class SelectedQuickDesignPanel(QWidget):
 
         field_w = _FIELD_WIDTH_COMPACT if self._compact else _FIELD_WIDTH_DESKTOP
         if d.spec_rows:
-            spec_block = QWidget()
-            spec_block.setStyleSheet("background: transparent;")
-            sv = QVBoxLayout(spec_block)
-            sv.setContentsMargins(0, 0, 0, 0)
-            sv.setSpacing(0)
-            holders: list[QWidget] = []
-            for idx, row in enumerate(d.spec_rows):
-                if idx:
-                    sv.addWidget(_inset_hairline(t["border"], left=16, right=0))
-                rw = QWidget()
-                rw.setStyleSheet("background: transparent;")
-                rw.setFixedHeight(28)
-                rl = QHBoxLayout(rw)
-                rl.setContentsMargins(16, 0, 16, 0)
-                rl.setSpacing(8)
-                rl.addWidget(_make_label(row.label, 12.5, t["sub"], weight=400), 1)
-
-                holder = QWidget()
-                holder.setStyleSheet("background: transparent;")
-                hl = QHBoxLayout(holder)
-                hl.setContentsMargins(8, 0, 0, 0)
-                hl.setSpacing(6)
-                if row.status_kind is not None:
-                    hl.addWidget(_status_mark(row.status_kind, t, size=6.5))
-                val_color = t.get(row.tone, t["fg"])
-                weight = 500 if row.status_kind is not None else 400
-                hl.addWidget(_make_label(row.value, 12.5, val_color, weight=weight))
-                hl.addStretch(1)
-                rl.addWidget(holder)
-                holders.append(holder)
-                sv.addWidget(rw)
-            self._layout.addWidget(spec_block)
-            _align_columns((holders,), (field_w,))
+            _add_spec_rows(self._layout, d.spec_rows, field_w, t)
 
         if d.case_rows:
             self._layout.addWidget(_band_header("逐工况记录", t, count=len(d.case_rows)))

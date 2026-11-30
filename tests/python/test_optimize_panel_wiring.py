@@ -1417,11 +1417,13 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     page.select_design(0)
     selected = page.selected_panel
     wide_range = rng('0.300', '0.600', 'mm')
-    wide_front = (design_peek.FrontListItem(128, .3, '0.300', val_unit('+123.456', '%')),
-                  design_peek.FrontListItem(255, .35, '0.350', val_unit('-20.00', '%')))
+    # The selected row uses the heavier font. It has the widest real formats: a four-digit ID
+    # inside the evaluation budget, a four-decimal primary value, and a long signed percentage.
+    wide_front = (design_peek.FrontListItem(1855, .3, '1.2345', val_unit('+123.456', '%')),
+                  design_peek.FrontListItem(1024, .35, '0.1234', val_unit('-20.00', '%')))
     spec_rows = tuple(replace(row, value=wide_range) if row.label.startswith('壁厚') else row
                       for row in selected._data.spec_rows)
-    selected.set_data(replace(selected._data, spec_rows=spec_rows,
+    selected.set_data(replace(selected._data, index=1855, spec_rows=spec_rows,
                               front_items=(*selected._data.front_items, *wide_front)))
     scroll, = [s for s in window.inspector_drawer.findChildren(QScrollArea) if s.isAncestorOf(selected)]
     original_size = window.size()
@@ -1431,7 +1433,10 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
             window.resize(width, 900)
             QApplication.processEvents()
             sections = [selected.layout().itemAt(i).widget() for i in range(selected.layout().count())]
-            assert selected.width() <= scroll.viewport().width(), [item.minimumSizeHint().width() for item in sections]
+            front = [row.findChildren(QLabel) for row in selected.findChildren(design_peek._FrontRow)]
+            assert selected.width() <= scroll.viewport().width(), (
+                [item.minimumSizeHint().width() for item in sections],
+                [(label.text(), label.sizeHint().width()) for row in front for label in row])
             labels = [item for item in selected.findChildren(QLabel) if item.isVisible()]
             names = [label for label in labels if label.text() in ids]
             assert {label.text() for label in names} == set(ids)
@@ -1442,12 +1447,13 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
             assert long_name.height() >= long_name.heightForWidth(long_name.width()) > long_name.fontMetrics().height()
             heading, = [label for label in labels if label.text().startswith('质量流量')]
             assert '[kg/s]' in heading.text() and heading.height() >= heading.heightForWidth(heading.width()) > 0
-            rows = selected.findChildren(design_peek._FrontRow)
-            assert [row.columns[0].text() for row in rows] == ['#0', '#128', '#255']
+            assert [[label.text() for label in row] for row in front][1:] == [
+                ['#1855', '1.2345', val_unit('+123.456', '%')], ['#1024', '0.1234', val_unit('-20.00', '%')]]
+            assert front[1][0].font().weight() > front[2][0].font().weight()
             spec_value, = [label for label in labels if label.text() == wide_range]
-            for column in zip(*(row.columns for row in rows)):
+            for column in zip(*front):
                 assert len({label.width() for label in column}) == 1
-            for label in (spec_value, *(label for row in rows for label in row.columns)):
+            for label in (spec_value, *(label for row in front for label in row)):
                 assert label.font().stretch() == 115
                 assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width()
             evidence = [label for label in labels if '严格资格未通过' in label.text()]

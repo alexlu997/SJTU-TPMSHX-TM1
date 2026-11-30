@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from tm1.applications.design.cases import DesignCase
+from tm1.applications.gui.ui.symbols import val_unit
 from tm1.run_control.module_ports import RunControl
 from tests.python.gui_workbench_support import win as win
 from tests.python.gui_worker_support import InProcessJobs, _wait_for
@@ -305,6 +306,52 @@ def test_thread_result_warnings_reach_table(make_page, monkeypatch):
     assert cell.toolTip() == '[算例 2] final-source'
     from tm1.applications.gui.ui.theme import get_theme
     assert cell.foreground().color().name() == get_theme()['warn'].lower()
+
+
+def test_all_validity_warnings_wrap_in_the_compact_selected_design_drawer(win, monkeypatch):
+    """A long validity message wraps in the aligned value column and keeps the drawer width."""
+    from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+    from tm1.applications.design.sizing import _FINAL_WARNINGS, Design
+    from tm1.applications.gui.ui import design_peek
+
+    make_label = design_peek._make_label
+    def wide_label(*args, **kwargs):
+        label = make_label(*args, **kwargs)
+        font = label.font()
+        font.setStretch(115)
+        label.setFont(font)
+        return label
+    monkeypatch.setattr(design_peek, '_make_label', wide_label)
+    validity = ';'.join(sorted(_FINAL_WARNINGS))
+    d = Design(True, topo='Diamond', l=5., t=.5, s=.1, Lx=.1, V=.001, validity=validity,
+               percase=[_condition(case=2, warnings=['final-source'])])
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
+    monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', lambda *a, **kw: d)
+    InProcessJobs(win.worker_link, monkeypatch)
+    page = win.quick_design
+    win.btn_quick_design.click()
+    page.le_qd_file.setText('study.csv')
+    page.mode_selector.set_value('fixed')
+    page._qd_run_btn.click()
+    _wait_for(page.is_idle)
+    page._open_selected_details(0)
+    selected = page.selected_panel
+    scroll, = [s for s in win.inspector_drawer.findChildren(QScrollArea) if s.isAncestorOf(selected)]
+    original_size = win.size()
+    win.show()
+    try:
+        win.resize(1280, 900)
+        QApplication.processEvents()
+        assert selected.width() <= scroll.viewport().width()
+        labels = selected.findChildren(QLabel)
+        message, = [label for label in labels if label.text() == f'{validity};有警告']
+        assert message.wordWrap() and message.font().stretch() == 115
+        assert message.height() >= message.heightForWidth(message.width()) > 2 * message.fontMetrics().height()
+        flow_length, = [label for label in labels if label.text() == val_unit('100.0', 'mm')]
+        assert message.parentWidget().width() == flow_length.parentWidget().width()
+    finally:
+        win.resize(original_size)
+        win.hide()
 
 
 def test_completed_energy_diagnostics_include_all_cases_without_changing_feasibility(make_page, monkeypatch):
