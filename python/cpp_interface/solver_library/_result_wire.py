@@ -4,7 +4,7 @@ import ctypes as ct
 import numpy as np
 
 from .. import _native_result as core
-from .._native_values import PackedArray, _Array, _Diagnostics, _Labels
+from .._native_values import PackedArray, PackedLabels, _Array, _Diagnostics, _Labels, _OPERATIONS
 
 P = ct.POINTER
 S, I, Z, D = ct.c_char_p, ct.c_int, ct.c_size_t, ct.c_double
@@ -81,14 +81,31 @@ Input = record('Input', [('abi_version', ct.c_uint32), ('struct_size', Z), ('evi
     ('context', ct.c_void_p), ('events', Events)])
 
 
+def _call(library, name, types, *arguments, stacklevel=4):
+    function = library[name]
+    function.argtypes = [*types, P(_Diagnostics), P(ct.c_char), Z]
+    function.restype = I
+    diagnostics, error = _Diagnostics(), ct.create_string_buffer(4096)
+    status = function(*arguments, ct.byref(diagnostics), error, len(error))
+    if diagnostics.reserved or diagnostics.event_count > 64:
+        raise RuntimeError('native result returned invalid diagnostics')
+    events = []
+    for event in diagnostics.events[:diagnostics.event_count]:
+        if event.reserved or event.flags > 15 or event.scalar > 1 or event.operation not in _OPERATIONS:
+            raise RuntimeError('native result returned an invalid floating-point event')
+        events.append((event.flags, event.operation, event.scalar))
+    core.notify(events, stacklevel=stacklevel)
+    core.check(status, diagnostics.python_cause, diagnostics.error_number, error.value.decode('utf-8', errors='replace'))
+
+
 def ports_complete(mass, direction, inlet, outlet, *, solver_library):
     """Read port completeness from the selected solver."""
     faces = [PackedArray(value) for value in mass]
     masks = [PackedArray(np.asarray(value, dtype=np.float64)) for value in (inlet, outlet)]
     complete = ct.c_uint32()
-    core.call('tpmshx_stage_ports_complete_v1', [ct.POINTER(_Array), Z, ct.c_uint32, ct.POINTER(_Array), ct.POINTER(ct.c_uint32)],
+    _call(solver_library, 'tpmshx_stage_ports_complete_v1', [ct.POINTER(_Array), Z, ct.c_uint32, ct.POINTER(_Array), ct.POINTER(ct.c_uint32)],
                 (_Array * len(faces))(*(face.raw for face in faces)), len(faces), direction,
-                (_Array * 2)(*(mask.raw for mask in masks)), ct.byref(complete), library=solver_library)
+                (_Array * 2)(*(mask.raw for mask in masks)), ct.byref(complete))
     return bool(complete.value)
 
 
@@ -97,29 +114,18 @@ _ZoneTemperatures = record('ZoneTemperatures', [('cells', Z), ('mean', D * 3),
 
 
 def zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, *,
-                      symbol, library, stacklevel):
+                      library, stacklevel):
     """Read the native area-weighted summary for each saved zone."""
-    widths = [core.array(value) for value in widths]
-    fields = [core.array(value) for value in temperatures]
-    labels = core.labels(zone_id)
+    widths = [PackedArray(value) for value in widths]
+    fields = [PackedArray(value) for value in temperatures]
+    labels = PackedLabels(zone_id)
     output = (_ZoneTemperatures * len(zones))()
     boundaries = [(D * len(axis))(*axis) for axis in fractions]
     positions = [(D * len(axis))() for axis in fractions]
-    core.call(symbol, [AP, LP, AP, Z, P(_ZoneTemperatures), D, D, P(D), Z, P(D), P(D), Z, P(D)],
+    _call(library, 'tpmshx_stage_run_2d_zone_temperatures_v1', [AP, LP, AP, Z, P(_ZoneTemperatures), D, D, P(D), Z, P(D), P(D), Z, P(D)],
               (_Array * 2)(*[value.raw for value in widths]), ct.byref(labels.raw),
               (_Array * 3)(*[value.raw for value in fields]), len(zones), output, *lengths,
               boundaries[0], len(boundaries[0]), positions[0], boundaries[1], len(boundaries[1]), positions[1],
-              stacklevel=stacklevel, library=library)
-    stats = []
-    for (name, length, wall), row in zip(zones, output):
-        item = dict(name=name, n_cells=row.cells)
-        if row.cells:
-            item.update(L_mm=length, t_mm=wall)
-            for phase, name in enumerate(('Ta', 'Tb', 'Ts')):
-                item[name + '_mean'] = row.mean[phase]
-                item[name + '_std'] = row.deviation[phase]
-                if phase < 2:
-                    item[name + '_min'] = row.minimum[phase]
-                    item[name + '_max'] = row.maximum[phase]
-        stats.append(item)
-    return stats, list(positions[0]), list(positions[1])
+              stacklevel=stacklevel)
+    rows = ((row.cells, row.mean, row.deviation, row.minimum, row.maximum) for row in output)
+    return core.zone_report(zones, rows, *positions)

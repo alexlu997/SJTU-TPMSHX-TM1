@@ -195,8 +195,7 @@ def test_modified_saved_inputs(change, tmp_path, monkeypatch):
     native_ranges, native_reports = [], []
     query_view = full_2d_stage.executed_view
     def inspect_result(query, result):
-        view = ct.cast(ct.pointer(result.evidence), ct.POINTER(result_stage_fixture.Evidence)).contents
-        native_reports.append(native_stage_support.evaluate_evidence(view))
+        native_reports.append(native_stage_support.evaluate_evidence(result.evidence))
         applicability = result.evidence.applicability.contents
         native_ranges.append((bool(applicability.inlet_recorded),
             [bool(applicability.inlet[i].captured) for i in range(len(metadata.get('applicability_inputs', ())))]))

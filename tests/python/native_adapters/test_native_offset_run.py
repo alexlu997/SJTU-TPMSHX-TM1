@@ -65,8 +65,7 @@ def test_complete_offset_and_discrete_result(monkeypatch, tmp_path, mode, pair, 
     reports = []
     query_view = stage.executed_view
     def capture(query, result):
-        evidence = ct.cast(ct.pointer(result.evidence), ct.POINTER(result_stage_fixture.Evidence)).contents
-        reports.append(native_stage_support.evaluate_evidence(evidence))
+        reports.append(native_stage_support.evaluate_evidence(result.evidence))
         assert result.evidence.thermal_mode == b'temperature'
         assert result.evidence.temperature_transport == b'model_enthalpy_temperature_v1'
         assert not result.evidence.thermal.model_h

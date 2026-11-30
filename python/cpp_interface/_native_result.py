@@ -1,23 +1,14 @@
-"""Call independent result primitives with contiguous float64 arrays and int32 labels."""
-import ctypes as ct
+"""Normalize result inputs and translate native numerical events and errors."""
 import os
 import warnings
 
 import numpy as np
 
-from .stage_libraries import result_library
-from ._native_values import _Diagnostics, _OPERATIONS, PackedArray, PackedLabels
+from . import extensions
+from ._native_values import _OPERATIONS, _normalize_float64 as array, _normalize_int32 as labels
 
 
-_Size, _UInt = ct.c_size_t, ct.c_uint32
-
-
-def array(value):
-    return PackedArray(value)
-
-
-def labels(value):
-    return PackedLabels(value)
+__all__ = ['array', 'labels', 'scalar', 'notify', 'check', 'call']
 
 
 def scalar(value):
@@ -34,45 +25,56 @@ def scalar(value):
     raise TypeError(f'native result scalar requires a real number, got {type(value).__name__}')
 
 
-def notify(diagnostics, *, stacklevel=4):
-    """Emit RuntimeWarning for divide, overflow, and invalid events; ignore underflow."""
-    if diagnostics.reserved or diagnostics.event_count > 64:
-        raise RuntimeError('native result returned invalid diagnostics')
+def notify(events, *, stacklevel=4):
+    """Emit the recorded RuntimeWarnings in operation order."""
     categories = ((1, 'divide by zero'), (2, 'overflow'), (8, 'invalid value'))
-    for event in diagnostics.events[:diagnostics.event_count]:
-        if event.reserved or event.flags > 15 or event.scalar > 1 or event.operation not in _OPERATIONS:
-            raise RuntimeError('native result returned an invalid floating-point event')
-        operation = _OPERATIONS[event.operation]
-        if event.scalar and event.operation in (1, 2, 3, 4, 5, 8):
-            operation = 'scalar ' + operation
+    for flags, operation, scalar_event in events:
+        name = _OPERATIONS[operation]
+        if scalar_event and operation in (1, 2, 3, 4, 5, 8):
+            name = 'scalar ' + name
         for flag, label in categories:
-            if event.flags & flag:
-                warnings.warn(f'{label} encountered in {operation}', RuntimeWarning, stacklevel=stacklevel)
+            if flags & flag:
+                warnings.warn(f'{label} encountered in {name}', RuntimeWarning, stacklevel=stacklevel)
 
 
-def call(name, argtypes, *arguments, stacklevel=4, library=None):
-    types = [*argtypes, ct.POINTER(_Diagnostics), ct.POINTER(ct.c_char), _Size]
-    if library is None:
-        function = result_library.get().bind(name, types)
-    else:
-        function = library[name]
-        function.argtypes, function.restype = types, ct.c_int
-    diagnostics, error = _Diagnostics(), ct.create_string_buffer(4096)
-    status = function(*arguments, ct.byref(diagnostics), error, len(error))
-    notify(diagnostics, stacklevel=stacklevel)
+def check(status, cause, error_number, message):
     if not status:
         return
-    text = error.value.decode('utf-8', errors='replace') or f'native result failed with status {status}'
+    text = message or f'native result failed with status {status}'
     if status == 1:
         raise ValueError(text)
     if status == 2:
         raise MemoryError(text)
     if status == 4:
         exception = {1: ZeroDivisionError, 2: OverflowError, 3: ValueError, 4: TypeError, 5: IndexError}.get(
-            diagnostics.python_cause)
+            cause)
         if exception is None:
             raise RuntimeError('native result returned an invalid numerical cause')
-        if diagnostics.error_number and exception is OverflowError:
-            raise OverflowError(diagnostics.error_number, os.strerror(diagnostics.error_number))
+        if error_number and exception is OverflowError:
+            raise OverflowError(error_number, os.strerror(error_number))
         raise exception(text)
     raise RuntimeError(text)
+
+
+def call(name, *arguments, stacklevel=4):
+    function = getattr(extensions.load('result').module, name)
+    value, events, status, cause, error_number, _, message = function(*arguments)
+    notify(events, stacklevel=stacklevel)
+    check(status, cause, error_number, message)
+    return value
+
+
+def zone_report(zones, rows, x, y):
+    stats = []
+    for (name, length, wall), (cells, mean, deviation, minimum, maximum) in zip(zones, rows):
+        item = dict(name=name, n_cells=cells)
+        if cells:
+            item.update(L_mm=length, t_mm=wall)
+            for phase, name in enumerate(('Ta', 'Tb', 'Ts')):
+                item[name + '_mean'] = mean[phase]
+                item[name + '_std'] = deviation[phase]
+                if phase < 2:
+                    item[name + '_min'] = minimum[phase]
+                    item[name + '_max'] = maximum[phase]
+        stats.append(item)
+    return stats, list(x), list(y)

@@ -147,7 +147,7 @@ def zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, 
         return _zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, stacklevel=5)
     return _result_wire.zone_temperatures(
         widths, temperatures, zone_id, zones, lengths, fractions,
-        symbol='tpmshx_stage_run_2d_zone_temperatures_v1', library=solver_library, stacklevel=5)
+        library=solver_library, stacklevel=5)
 
 
 def pack_saved_design(case, uniform, saved, keepalive):
