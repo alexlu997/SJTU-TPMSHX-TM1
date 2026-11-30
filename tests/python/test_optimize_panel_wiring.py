@@ -1343,6 +1343,7 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
     from tm1.applications.gui.ui import design_peek
+    from tm1.applications.gui.ui.symbols import rng, val_unit
     from tm1.applications.optimization.multi_condition import _optimization_acceptance
     from tm1.data_types.portable_data import mutable_data
     from tm1.file_io.result_io import save_result
@@ -1415,6 +1416,13 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
     window.workbench.switch_tab('pareto')
     page.select_design(0)
     selected = page.selected_panel
+    wide_range = rng('0.300', '0.600', 'mm')
+    wide_front = (design_peek.FrontListItem(128, .3, '0.300', val_unit('+123.456', '%')),
+                  design_peek.FrontListItem(255, .35, '0.350', val_unit('-20.00', '%')))
+    spec_rows = tuple(replace(row, value=wide_range) if row.label.startswith('壁厚') else row
+                      for row in selected._data.spec_rows)
+    selected.set_data(replace(selected._data, spec_rows=spec_rows,
+                              front_items=(*selected._data.front_items, *wide_front)))
     scroll, = [s for s in window.inspector_drawer.findChildren(QScrollArea) if s.isAncestorOf(selected)]
     original_size = window.size()
     window.show()
@@ -1433,6 +1441,14 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
             assert long_name.height() >= long_name.heightForWidth(long_name.width()) > long_name.fontMetrics().height()
             heading, = [label for label in labels if label.text().startswith('质量流量')]
             assert '[kg/s]' in heading.text() and heading.height() >= heading.heightForWidth(heading.width()) > 0
+            rows = selected.findChildren(design_peek._FrontRow)
+            assert [row.columns[0].text() for row in rows] == ['#0', '#128', '#255']
+            spec_value, = [label for label in labels if label.text() == wide_range]
+            for column in zip(*(row.columns for row in rows)):
+                assert len({label.width() for label in column}) == 1
+            for label in (spec_value, *(label for row in rows for label in row.columns)):
+                assert label.font().stretch() == 115
+                assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width()
             evidence = [label for label in labels if '严格资格未通过' in label.text()]
             assert len(evidence) == 2
             assert all(label.font().stretch() == 115 for label in (*names, *evidence))

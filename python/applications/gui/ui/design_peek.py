@@ -21,8 +21,11 @@ from PySide6.QtWidgets import (
 from tm1.applications.gui.ui.symbols import SYM, val_unit
 from tm1.applications.gui.ui.theme import get_theme
 
+# Minimum widths of the Rule A value column. The text sets a larger width when it needs more space.
 _FIELD_WIDTH_DESKTOP = 168
 _FIELD_WIDTH_COMPACT = 150
+# Minimum widths of the front-list ID, primary, and secondary columns.
+_FRONT_COLUMN_WIDTHS = (28, 60, 72)
 
 _STATUS_COLOR_KEY: dict[str, str] = {
     "ok": "ok",
@@ -194,6 +197,19 @@ class _ConditionName(QLabel):
         painter = QPainter(self)
         self.style().drawItemText(painter, self.contentsRect(), self._flags, self.palette(),
                                   self.isEnabled(), self.text(), self.foregroundRole())
+
+
+def _align_columns(columns: Sequence[Sequence[QWidget]], minimums: Sequence[int]) -> None:
+    """Give each widget in a column the widest text width of that column.
+
+    Call this after the widgets are in the panel, so that their style sheet fonts apply.
+    """
+    for widgets, minimum in zip(columns, minimums, strict=True):
+        for widget in widgets:
+            widget.ensurePolished()
+        width = max((minimum, *(widget.sizeHint().width() for widget in widgets)))
+        for widget in widgets:
+            widget.setMinimumWidth(width)
 
 
 def _make_label(
@@ -419,7 +435,6 @@ class _FrontRow(QFrame):
             tokens["accent_fg"] if selected else tokens["fg"],
             weight=600 if selected else 400,
         )
-        id_lab.setFixedWidth(28)
         lay.addWidget(id_lab)
 
         lay.addWidget(
@@ -434,7 +449,6 @@ class _FrontRow(QFrame):
             weight=600 if selected else 400,
             align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
-        primary_lab.setFixedWidth(60)
         lay.addWidget(primary_lab)
 
         sec_color = tokens.get(item.secondary_tone, tokens["sub"])
@@ -445,8 +459,8 @@ class _FrontRow(QFrame):
             weight=600 if selected else 400,
             align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
-        secondary_lab.setFixedWidth(72)
         lay.addWidget(secondary_lab)
+        self.columns = (id_lab, primary_lab, secondary_lab)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -788,6 +802,7 @@ class SelectedDesignPanel(QWidget):
             sv = QVBoxLayout(spec_block)
             sv.setContentsMargins(0, 0, 0, 0)
             sv.setSpacing(0)
+            holders: list[QWidget] = []
             for idx, row in enumerate(d.spec_rows):
                 if idx:
                     sv.addWidget(_inset_hairline(t["border"], left=16, right=0))
@@ -801,7 +816,6 @@ class SelectedDesignPanel(QWidget):
 
                 holder = QWidget()
                 holder.setStyleSheet("background: transparent;")
-                holder.setFixedWidth(field_w)
                 hl = QHBoxLayout(holder)
                 hl.setContentsMargins(8, 0, 0, 0)
                 hl.setSpacing(6)
@@ -812,8 +826,10 @@ class SelectedDesignPanel(QWidget):
                 hl.addWidget(_make_label(row.value, 12.5, val_color, weight=weight))
                 hl.addStretch(1)
                 rl.addWidget(holder)
+                holders.append(holder)
                 sv.addWidget(rw)
             self._layout.addWidget(spec_block)
+            _align_columns((holders,), (field_w,))
 
         # 4. Dot-track front list.
         if d.front_items:
@@ -836,6 +852,7 @@ class SelectedDesignPanel(QWidget):
             fl.setContentsMargins(8, 6, 8, 8)
             fl.setSpacing(0)
             items = list(d.front_items)
+            rows: list[_FrontRow] = []
             for pos, item in enumerate(items):
                 selected = item.index == d.index
                 frac = 0.5 if v_hi == v_lo else (item.primary_value - v_lo) / span
@@ -847,6 +864,7 @@ class SelectedDesignPanel(QWidget):
                     tokens=t,
                 )
                 row_widget.clicked.connect(self.front_item_selected.emit)
+                rows.append(row_widget)
                 fl.addWidget(row_widget)
                 if (
                     pos < len(items) - 1
@@ -855,6 +873,7 @@ class SelectedDesignPanel(QWidget):
                 ):
                     fl.addWidget(_inset_hairline(t["border"], left=8, right=8))
             self._layout.addWidget(fwrap)
+            _align_columns(tuple(zip(*(row.columns for row in rows))), _FRONT_COLUMN_WIDTHS)
 
         # 5. Condition grid with locked mass-flow header and objective wording.
         if d.conditions:
@@ -1049,6 +1068,7 @@ class SelectedQuickDesignPanel(QWidget):
             sv = QVBoxLayout(spec_block)
             sv.setContentsMargins(0, 0, 0, 0)
             sv.setSpacing(0)
+            holders: list[QWidget] = []
             for idx, row in enumerate(d.spec_rows):
                 if idx:
                     sv.addWidget(_inset_hairline(t["border"], left=16, right=0))
@@ -1062,7 +1082,6 @@ class SelectedQuickDesignPanel(QWidget):
 
                 holder = QWidget()
                 holder.setStyleSheet("background: transparent;")
-                holder.setFixedWidth(field_w)
                 hl = QHBoxLayout(holder)
                 hl.setContentsMargins(8, 0, 0, 0)
                 hl.setSpacing(6)
@@ -1073,8 +1092,10 @@ class SelectedQuickDesignPanel(QWidget):
                 hl.addWidget(_make_label(row.value, 12.5, val_color, weight=weight))
                 hl.addStretch(1)
                 rl.addWidget(holder)
+                holders.append(holder)
                 sv.addWidget(rw)
             self._layout.addWidget(spec_block)
+            _align_columns((holders,), (field_w,))
 
         if d.case_rows:
             self._layout.addWidget(_band_header("逐工况记录", t, count=len(d.case_rows)))
