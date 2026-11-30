@@ -30,14 +30,14 @@ See [capabilities](../docs/capabilities.en.md) for approximation modes and exten
 
 ### Active native stage bindings
 
-All four computation stages call the active post-consolidation C ABIs directly, with no fallback to retired Python numerical paths:
+Geometry, preparation and solver use C interfaces. Result evaluation uses a nanobind extension.
 
 - **Preparation (`native/preprocess/`, ABI 5)**: `python/cpp_interface/native_preparation.py` and `python/cpp_interface/preparation_host.py` bind the flat 2D and 3D `v1` family entries with unified `tpmshx_preparation_callbacks_v3`. `python/preprocess/two_d/preparation.py` builds the immutable 2D `CaseData` from arrays and metadata that the binding copies before release. `python/preprocess/three_d/preparation.py` builds the immutable 3D `CaseData` from arrays and metadata that the binding copies before release. `python/physical_models/zone_units.py` owns saved zone-unit conversion.
 - **Inlet-property queries** use two entries in `python/cpp_interface/inlet_properties.py`. Standalone `physical_models.tpms_calc.compute` uses `tpmshx_preparation_cached_inlet_v1`. Queries with supplied geometry use `tpmshx_query_inlet_properties_v2`. The preparation image owns the shared caches. Python selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings. See [inlet-property query](../docs/native-stages.md#inlet-property-query).
 - **Full 2D and 3D execution (`native/solver/`)**: The solver hosts in `python/solvers/full_2d.py` and `python/solvers/full_3d.py` validate saved cases, replay warnings, and build `FieldResult`. `python/cpp_interface/full_2d_stage.py` (saved 2D ABI 6) and `python/cpp_interface/full_3d_stage.py` (saved 3D ABI 4, capture ABI 2) pack saved inputs, options, and environment switches. The native stages in `stage_run.cpp` and `stage_run_3d.cpp` validate saved models and select model parameters, defaults, and run controls. One-shot runs call `tpmshx_run_saved_case_2d_v6` or `tpmshx_run_saved_case_3d_v4` directly. Checkpoint and resume runs create, restore, and drive a `NativeRun` through `python/cpp_interface/run_state.py`. Both branches select exceptions from the shared diagnostic catalog and copy native outputs before release. Both require `execution_view_v1`, `records_v1`, `report_v1`, and `get_capture_v1`; a library without these entries fails as a deployment error.
 - **Execution and applicability records**: Saved 2D/3D runs copy applicability groups and required records before native release. `python/cpp_interface/solver_library/stage_capture.py` copies native capture views, closure records, ledgers, and applicability selections. `python/solvers/stage_execution.py` links native reports to portable model roles, and `python/data_types/field_result.py` publishes `execution_record` (`full_execution_v1`) and `applicability_evidence` with `scope_notes`. `python/solvers/execution_record.py` assembles `full_execution_v1` only when a non-stage or test `FieldResult` omits it.
 - **Quick Design (`quick_design_prepare_v2.cpp`, `quick_design_run.cpp`)**: The preparation host in `python/preprocess/quick_design.py` builds `CaseData` and supplies the sizing pressure query. The binding in `python/cpp_interface/quick_preparation.py` calls `tpmshx_prepare_quick_design_v3` and `tpmshx_quick_pressure_fractions_v3`. The solver host in `python/solvers/quick_design.py` validates the saved case structure and builds `FieldResult`. The binding in `python/cpp_interface/quick_design.py` calls `tpmshx_run_quick_design_v3` and `tpmshx_quick_run_report_v1`, and copies fields, pass decisions, and notices before release. Defaults come from `python/model_configs/model_parameters_v1.json` and generated C++ constants.
-- **Result evaluation (`native/postprocess/`, Result ABI 3)** uses `python/postprocess/api.py` for full 2D, full 3D, and Quick Design results. `python/cpp_interface/result_evaluation.py` calls `tpmshx_result_stage_query_v3` with `float64` evidence and `int32` labels. It reports native `RuntimeWarning` diagnostics and copies the output before release. `python/postprocess/evaluation.py` builds the metrics and public reports. `python/postprocess/export.py` exports results.
+- **Result evaluation** uses `python/postprocess/api.py` for full 2D, full 3D and Quick Design. The Python host passes recorded evidence to `_tm1_result.query` and issues the floating-point warnings. `python/postprocess/evaluation.py` builds the metrics and public reports. `python/postprocess/export.py` exports results.
 
 See the [native stage SDK](../docs/native-stages.md) for C and C++ callers outside Python.
 See [C++ migration history](../docs/history/cpp-migration-history.md) for retired `v1`–`v11` entries and direct Python drivers.
@@ -64,13 +64,13 @@ Use this table to find the C++ owner of a numerical rule.
 
 Geometry uses geometry ABI 2 and field ABI 3.
 Preparation uses preparation ABI 5 and Quick Design preparation v3.
-Results use result ABI 3.
+Results use extension interface 3.
 See [C++ interfaces](../docs/cpp-migration.md) for solver internals and [kept Python responsibilities](../docs/architecture.md#retained-python-responsibilities) for the Python boundary.
 
 ### Rebuild after a change
 
 After changing C++ code or compiled model data, pass the [current environment checks](../docs/verification.en.md).
-Rebuild and publish the four libraries from the repository root, then restart the process.
+Rebuild and publish the four images from the repository root, then restart the process.
 If `.venv-path` selects a BO environment, replace `base.txt` with `bo-macos.txt` or `bo-windows.txt` from `engineering/requirements/`.
 For a new build cache, run `fetch` from [First run](../docs/first-run.en.md#examples) first and reuse that cache below.
 

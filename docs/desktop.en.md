@@ -15,13 +15,13 @@ See [C++ scope and delivery records](cpp-migration.md#cpp-core-scope) for librar
 
 ## Run from a project folder
 
-Work from the repository root. Make sure that `.venv-path` starts with an existing absolute interpreter path on this host. Then run the [environment checks](verification.en.md). Solver, geometry, preparation and result libraries must match current adapters and headers. The source repository does not include local compiled outputs. See [C++ instructions](cpp-migration.md) for native dependency builds.
+Work from the repository root. Make sure that `.venv-path` starts with an existing absolute interpreter path on this host. Then run the [environment checks](verification.en.md). The solver, geometry and preparation libraries and the result extension must match current adapters and headers. The source repository does not include local compiled outputs. See [C++ instructions](cpp-migration.md) for native dependency builds.
 
 Keep these items in the project folder:
 
 - The complete repository source, including `python/model_configs/*.json`, `python/physical_models/df_surrogate/_prebuilt/*.csv`, and interface resources.
 - This host's `.venv-path`, the corresponding `engineering/requirements/*.txt`, usage examples, and operation instructions.
-- Solver, geometry, preparation and result libraries that match the source revision, platform, and their respective ABIs.
+- The solver, geometry and preparation libraries and the result extension that match the source revision, platform, and their respective ABIs.
   Include `native/include/`, `engineering/native_build/dependencies-lock.toml`, `engineering/native_build/licenses/THIRD_PARTY_NOTICES.md`, and `engineering/native_build/licenses/`.
 - Writable model-table and runtime-cache directories. Table files must stay outside dynamic-library and read-only resource directories.
 
@@ -40,7 +40,7 @@ To use a library outside the default directory:
 ```sh
 export TPMSHX_GEOMETRY_LIBRARY="$PWD/.cache/native-deps/build/pilot-macos-arm64/libtpmshx_geometry_shared.dylib"
 export TPMSHX_PREPARATION_LIBRARY="$PWD/.cache/native-deps/build/preparation-macos-arm64/libtpmshx_preparation_shared.dylib"
-export TPMSHX_RESULT_LIBRARY="$PWD/.cache/native-deps/build/result-macos-arm64/libtpmshx_result_shared.dylib"
+export TPMSHX_RESULT_EXTENSION="$PWD/.cache/native-deps/build/result-macos-arm64/_tm1_result.abi3.so"
 "$tm1_python" main.py --backend cpp \
   --native-library "$PWD/.cache/native-deps/build/pilot-macos-arm64/libtpmshx_solver_shared.dylib" \
   --native-table-directory "$PWD/.cache/native-deps/tables"
@@ -60,7 +60,7 @@ To select the existing build output explicitly:
 ```powershell
 $env:TPMSHX_GEOMETRY_LIBRARY = Join-Path $PWD '.cache/native-deps/build/pilot-windows-x64/tpmshx_geometry_shared.dll'
 $env:TPMSHX_PREPARATION_LIBRARY = Join-Path $PWD '.cache/native-deps/build/preparation-windows-x64/tpmshx_preparation_shared.dll'
-$env:TPMSHX_RESULT_LIBRARY = Join-Path $PWD '.cache/native-deps/build/result-windows-x64/tpmshx_result_shared.dll'
+$env:TPMSHX_RESULT_EXTENSION = Join-Path $PWD '.cache/native-deps/build/result-windows-x64/_tm1_result.pyd'
 $tm1Library = Join-Path $PWD '.cache/native-deps/build/pilot-windows-x64/tpmshx_solver_shared.dll'
 $tm1Tables = Join-Path $PWD '.cache/native-deps/tables'
 & $tm1Python main.py --backend cpp --native-library $tm1Library --native-table-directory $tm1Tables
@@ -83,11 +83,11 @@ Preparation uses ABI 5. Geometry uses geometry ABI 2 and field ABI 3.
 Its name is `libtpmshx_preparation_shared.dylib` on macOS and `tpmshx_preparation_shared.dll` on Windows.
 `TPMSHX_PREPARATION_LIBRARY` overrides its runtime path. `--native-library` still selects only the solver.
 Historical result reading and independent postprocessing do not load preparation.
-See the [native preparation core](cpp-migration.md#native-preparation-core) for separate preparation publication and the four-library transaction.
+See the [native preparation core](cpp-migration.md#native-preparation-core) for separate preparation publication and the four-image transaction.
 
-The result library loads on demand from the same platform directory and uses result ABI 3.
-Its name is `libtpmshx_result_shared.dylib` on macOS and `tpmshx_result_shared.dll` on Windows.
-`TPMSHX_RESULT_LIBRARY` overrides its runtime path. Pure HDF/JSON reading does not load it. Actual metric arithmetic needs it.
+The result extension loads on demand from the same platform directory. Its interface version is 3.
+Its name is `_tm1_result.abi3.so` on macOS and `_tm1_result.pyd` on Windows.
+`TPMSHX_RESULT_EXTENSION` overrides its runtime path. Pure HDF/JSON reading does not load it. Actual metric arithmetic needs it.
 See the [native result core](cpp-migration.md#native-result-core) for separate publication and the Linux minimal-postprocessing CI scope.
 Full computation and desktop packaging remain limited to macOS arm64 and Windows x64.
 
@@ -99,14 +99,14 @@ The root `main.py` is the frozen entry. It starts the existing GUI and public th
 
 Frozen Quick Design uses serial candidate search in one process to prevent child processes from starting another GUI. Source operation keeps its existing parallel path. The interface reports the actual execution mode.
 
-The spec requires prebuilt solver, geometry, preparation and result libraries.
-macOS uses `libtpmshx_solver_shared.dylib`, `libtpmshx_geometry_shared.dylib`, `libtpmshx_preparation_shared.dylib` and `libtpmshx_result_shared.dylib`.
-Windows uses `tpmshx_solver_shared.dll`, `tpmshx_geometry_shared.dll`, `tpmshx_preparation_shared.dll` and `tpmshx_result_shared.dll`.
-All four libraries go under `native/` in the package.
+The spec requires prebuilt solver, geometry and preparation libraries and the result extension.
+macOS uses `libtpmshx_solver_shared.dylib`, `libtpmshx_geometry_shared.dylib`, `libtpmshx_preparation_shared.dylib` and `_tm1_result.abi3.so`.
+Windows uses `tpmshx_solver_shared.dll`, `tpmshx_geometry_shared.dll`, `tpmshx_preparation_shared.dll` and `_tm1_result.pyd`.
+All four images go under `native/` in the package.
 Notices, native dependency lock, and complete licenses go under `licenses/native/`.
 Packaging downloads no dependencies and invokes no C/C++ compiler.
 
-First build all four native libraries through the existing native process. Complete their numerical qualification before packaging.
+First build all four native images through the existing native process. Complete their numerical qualification before packaging.
 
 3D code uses targeted `vtkmodules` imports. Packaging excludes the former aggregate `vtk` entry, which loads all optional VTK modules. It keeps actual dependencies for PyVista, volume rendering, picking, transparency, and exports. After a VTK/PyVista version change, validate the import closure again. Do tests of 3D display and image/VTK export. Binary size alone is not a reason to delete a dependency.
 
@@ -152,15 +152,15 @@ python -m pip check
 python -m PyInstaller --noconfirm --clean --distpath .cache/desktop-build/dist --workpath .cache/desktop-build/work engineering/packaging/desktop.spec
 ```
 
-Before the build, set `TPMSHX_NATIVE_SOLVER_LIBRARY`, `TPMSHX_NATIVE_GEOMETRY_LIBRARY`, `TPMSHX_NATIVE_PREPARATION_LIBRARY` and `TPMSHX_NATIVE_RESULT_LIBRARY`.
-Use absolute paths to the target platform's prebuilt solver, geometry, preparation and result libraries.
+Before the build, set `TPMSHX_NATIVE_SOLVER_LIBRARY`, `TPMSHX_NATIVE_GEOMETRY_LIBRARY`, `TPMSHX_NATIVE_PREPARATION_LIBRARY` and `TPMSHX_NATIVE_RESULT_EXTENSION`.
+Use absolute paths to the target platform's prebuilt solver, geometry and preparation libraries and the result extension.
 The build fails if any setting is absent:
 
 ```sh
 export TPMSHX_NATIVE_SOLVER_LIBRARY="/absolute/path/libtpmshx_solver_shared.dylib"
 export TPMSHX_NATIVE_GEOMETRY_LIBRARY="/absolute/path/libtpmshx_geometry_shared.dylib"
 export TPMSHX_NATIVE_PREPARATION_LIBRARY="/absolute/path/libtpmshx_preparation_shared.dylib"
-export TPMSHX_NATIVE_RESULT_LIBRARY="/absolute/path/libtpmshx_result_shared.dylib"
+export TPMSHX_NATIVE_RESULT_EXTENSION="/absolute/path/_tm1_result.abi3.so"
 ```
 
 On Windows PowerShell:
@@ -169,11 +169,11 @@ On Windows PowerShell:
 $env:TPMSHX_NATIVE_SOLVER_LIBRARY = 'C:\absolute\path\tpmshx_solver_shared.dll'
 $env:TPMSHX_NATIVE_GEOMETRY_LIBRARY = 'C:\absolute\path\tpmshx_geometry_shared.dll'
 $env:TPMSHX_NATIVE_PREPARATION_LIBRARY = 'C:\absolute\path\tpmshx_preparation_shared.dll'
-$env:TPMSHX_NATIVE_RESULT_LIBRARY = 'C:\absolute\path\tpmshx_result_shared.dll'
+$env:TPMSHX_NATIVE_RESULT_EXTENSION = 'C:\absolute\path\_tm1_result.pyd'
 ```
 
 Then run the same PyInstaller command. A missing or empty explicit file, or an incorrect platform library name, fails the build.
-No library is silently omitted. Only these four prebuilt libraries and their actual runtime dependencies are collected.
+No library is silently omitted. Only these four prebuilt images and their actual runtime dependencies are collected.
 Compilers, source trees, build directories, and property-table caches from `.cache/native-deps` are excluded.
 
 Replace each example `python` with the absolute interpreter in the build pointer. The root `main.py` calls `multiprocessing.freeze_support()` first. The GUI route sets the Matplotlib and general user-cache directories before it imports Matplotlib.
@@ -189,7 +189,7 @@ Without `--native-library`, a frozen program locates the solver library under it
 An explicit path always takes precedence.
 The geometry library also defaults to packaged `native/`. The runtime setting `TPMSHX_GEOMETRY_LIBRARY` can override it.
 Preparation defaults to the same `native/` directory. The runtime setting `TPMSHX_PREPARATION_LIBRARY` can override it.
-Result ABI 3 loads its library from the same directory on demand. `TPMSHX_RESULT_LIBRARY` can override it. Pure file reads do not load it.
+The result stage loads its extension from the same directory on demand. `TPMSHX_RESULT_EXTENSION` can override it. Pure file reads do not load it.
 For source operation, use the host default or explicit paths described above.
 No development-cache search, compilation, or backend substitution occurs.
 
@@ -204,7 +204,7 @@ For example, run the packaged macOS executable directly:
   --native-table-directory "/absolute/writable/path/native-eos-tables"
 ```
 
-The same executable's `run ...` and `solve ...` modes accept these three host options. `--native-table-directory` is kept for explicitly selected historical libraries that need BICUBIC tables. For those libraries, use a writable absolute path outside the package. Current T-SOU execution does not read this option or create tables. Double-click startup uses the packaged C++ solver, geometry, preparation and result libraries.
+The same executable's `run ...` and `solve ...` modes accept these three host options. `--native-table-directory` is kept for explicitly selected historical libraries that need BICUBIC tables. For those libraries, use a writable absolute path outside the package. Current T-SOU execution does not read this option or create tables. Double-click startup uses the packaged C++ solver, geometry and preparation libraries and the result extension.
 
 <a id="文件与状态"></a>
 

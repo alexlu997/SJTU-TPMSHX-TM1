@@ -14,7 +14,7 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 导入分层检查将源码路径映射到各自依赖所有者并强制上述边界。
 
 - **公共计算入口**：`compute`（[python/compute.py](../python/compute.py)）编排 `prepare_case`、`run_case` 与 `evaluate`，管理进度、取消、阶段耗时与警告。`applications/result_adapter.compute_result` 与 `to_compute_result` 为 GUI、CLI 和验证工具映射 `FieldResult` 与 `PerformanceResult`。
-- **输入规范化与缓存**：`python/cpp_interface/` 按需加载四个原生库，将实数输入规范化为 `float64`、标签规范化为 `int32`，并发出固定的 `RuntimeWarning` 诊断。准备库拥有 32,768 项标量几何缓存，CO₂ 和 sCO₂ 物性缓存各有 4,096 项。准备库也管理 4,096 项入口缓存及 sigmoid 表。每次调用按当前材料导热率和 chi 计算。
+- **输入规范化与缓存**：`python/cpp_interface/` 按需加载四个原生镜像。结果数值输入在转换前拒绝布尔值，包括列表或元组中的布尔值。绑定将实数输入规范化为 `float64`、标签规范化为 `int32`，并发出固定的 `RuntimeWarning` 诊断。准备库拥有 32,768 项标量几何缓存，CO₂ 和 sCO₂ 物性缓存各有 4,096 项。准备库也管理 4,096 项入口缓存及 sigmoid 表。每次调用按当前材料导热率和 chi 计算。
 - **配置、I/O 与模型资源**：`python/data_types/` 拥有 `ComputeConfig`、`CaseData`、`FieldResult`、`PerformanceResult` 与 `metric_spec`。`python/file_io/` 拥有 YAML、HDF5、JSON、VTK 与检查点读写。`python/physical_models/` 与 `python/model_configs/` 拥有模型查询、`zone_units.py` 与带版本资源。
 - **守恒条件**由结果库按既定顺序为 `compute_phase2a` 与资格评估判定。原始压降查询保留在 `python/postprocess/result_math.py`。
 - **物理端口检查**在结果采集时使用本次运行选定的求解库。独立评估可用结果库检查相同的边界面。
@@ -78,7 +78,7 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（二维保存�
 | 严格 fullCC 温度 | 空气／水完整二维与完整三维 `Nz = 1`（`model_h_tface_sou_fou_strict_v3`）及完整三维 `Nz > 1`（`model_h_tface_sou_sou_strict_v3`）复用严格 model-h 驱动（完整边界账本比例 `<= 1e-7`）。见[共享有限体积使用方](cpp-migration.zh-CN.md#shared-finite-volume-temperature-consumers)。 |
 | Quick Design | 规定流量 LTNE 尺寸近似（`quick_design_prepare_v2.cpp`、`quick_design_run.cpp`），保留固定解析入口压降分数、定物性单次或均物性两次扫描及每次扫描后的液态水检查。长度搜索（`solve_Lx`）仅接受冷启动收敛的可行候选。 |
 
-- **结果评估（`native/postprocess/result_stage.cpp`）**：`python/postprocess/api.py` 将完整二维／三维与 Quick Design 的评估、适用性、物理平衡和资格查询全部路由至 `tpmshx_result_stage_query_v3`。后处理仅读取已记录证据，永不重跑求解器。
+- **结果评估（`native/postprocess/result_stage.cpp`）**：`python/postprocess/api.py` 将完整二维／三维与 Quick Design 的评估、适用性、物理平衡和资格查询全部路由至 `_tm1_result.query`。后处理仅读取已记录证据，永不重跑求解器。
 
 <a id="completed-execution-records"></a>
 

@@ -21,16 +21,19 @@ applications -> preprocess.api -> CaseData -> solvers.api -> FieldResult
 Quick Design、保存态工况运行、离线评估和运行恢复分别从对应阶段进入。
 缺少原生库、ABI 不匹配或缺少现行符号时显式报错，不提供数值回退。
 
-## 四个原生共享库
+<a id="四个原生共享库"></a>
 
-四个独立的 C++ 共享库承担全部生产数值计算：
+## 四个原生镜像
 
-| 共享库 | 源码目录 | 现行 ABI 与职责 |
+几何、前处理和求解使用 C 接口，结果阶段使用 CPython 扩展。
+
+| 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | `tpmshx_geometry_shared` | [native/geometry/](../native/geometry/) | geometry ABI 2 与 field ABI 3：TPMS 单元几何、chi/Kss、网格、端口、样条、sigmoid 场、LUT 与分区。 |
-| `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | preparation ABI 5 与 Quick Design 准备 v3。负责物性、Nu、固定 D-F、二维／三维准备、入口查询及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
+| `tpmshx_preparation_shared` | [native/bindings/](../native/bindings/) | CPython 扩展接口。每个进程只加载一个结果构建。字节相同的副本复用该模块，切换构建须启动新进程。 |
+| [native/preprocess/](../native/preprocess/) | preparation ABI 5 与 Quick Design 准备 v3。负责物性、Nu、固定 D-F、二维／三维准备、入口查询及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
 | `tpmshx_solver_shared` | [native/solver/](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4（捕获 ABI 2）与 Quick Design 运行 v3：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
-| `tpmshx_result_shared` | [native/postprocess/](../native/postprocess/) | result ABI 3（`float64` 数组与 `int32` 分区标签）：工程指标、物理平衡、适用性检查、分区统计与资格判断。 |
+| `_tm1_result` | [native/postprocess/](../native/postprocess/) | 结果接口 3（`float64` 数组与 `int32` 分区标签）：工程指标、物理平衡、适用性检查、分区统计与资格判断。 |
 
 共享系数、范围与默认值统一来自 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) 与 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json)。
 `engineering/scripts/generate_native_model_coefficients.py` 仅用 Python 标准库由上述文件生成 C++ 头文件。
@@ -45,7 +48,7 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 | 应用启动入口 [main.py](../main.py) | 唯一的应用启动入口，也是冻结包入口；在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design`、`optimize` 和 `worker`。命令行模式以 UTF-8 写入标准输出和标准错误。 |
 | 检出加载器 [tm1.py](../tm1.py) | 从仓库根目录执行命令时，将 `python/__init__.py` 作为 `tm1` 加载；源码检出中的 `main.py`、`tm1` 工具的模块命令和 pytest 使用它。 |
 | 安装态 wheel 布局 `tm1/` | 打包 Python 模块及 `pyproject.toml` 声明的 JSON、CSV 与图标资源，不含原生库。[check_types.py](../engineering/scripts/check_types.py) 通过 [python_source.py](../engineering/packaging/python_source.py) 构建相同目录树供 `mypy` 检查。 |
-| 现行原生库目录 `native/lib/<host>/` | 被 Git 忽略的目录，由 [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) 为源码运行发布四个原生库。`provenance.py` 定义 `PUBLISHED_LIBRARY_DIR`，`module_ports.py`、`stage_libraries.py` 与 `_native_geometry.py` 读取该目录；冻结桌面包从 `native/` 加载。使用 `.venv-path` 解释器运行 `build_native_dependencies.py verify-published` 执行[已发布原生库检查](verification.md#published-native-images)；该命令将已发布导出符号与几何、准备、求解和结果库的 `.exports` 清单比对，并输出各库构建记录（`build.json` 与 `*-build.json`）。 |
+| 现行原生库目录 `native/lib/<host>/` | 被 Git 忽略的目录，由 [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) 为源码运行发布四个原生镜像。`provenance.py` 定义 `PUBLISHED_LIBRARY_DIR`，`extensions.py`、`module_ports.py`、`stage_libraries.py` 与 `_native_geometry.py` 读取该目录；冻结桌面包从 `native/` 加载。使用 `.venv-path` 解释器运行 `build_native_dependencies.py verify-published` 执行[已发布原生库检查](verification.md#published-native-images)；该命令将已发布导出符号与几何、准备、求解和结果库的 `.exports` 清单比对，并输出各库构建记录（`build.json` 与 `*-build.json`）。 |
 
 <a id="directory-owners"></a>
 
@@ -56,6 +59,7 @@ Python 目录的职责见 [Python 分层所有者](#python-分层所有者)表�
 
 | 路径 | 内容 |
 | --- | --- |
+| [native/bindings/](../native/bindings/) | CPython 扩展接口。每个进程只加载一个结果构建。字节相同的副本复用该模块，切换构建须启动新进程。 |
 | [native/preprocess/](../native/preprocess/)、[native/solver/](../native/solver/)、[native/postprocess/](../native/postprocess/) | C++ 前处理、求解与评估。 |
 | [native/geometry/](../native/geometry/) | C++ 几何。 |
 | [native/numerics/](../native/numerics/) | 通用数值函数。 |
@@ -104,7 +108,7 @@ GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window
 | --- | --- | --- |
 | 公共入口与应用 | [compute.py](../python/compute.py)、[applications/](../python/applications/) | 运行三个计算阶段；拥有 GUI、CLI、Quick Design 尺寸搜索、灵敏度筛选、多工况 BO、`result_adapter` 与运行恢复。 |
 | 阶段 API | [preprocess/](../python/preprocess/)、[solvers/](../python/solvers/)、[postprocess/](../python/postprocess/) | 定义 `prepare_case`、`run_case` 与 `evaluate`，以及预检、离线拟合、`physical_ledger`、`result_math`、`result_display` 与导出。 |
-| 原生绑定 | [cpp_interface/](../python/cpp_interface/) | 按需加载四个原生库，将实数规范化为 `float64`、标签规范化为 `int32`，并发出固定 `RuntimeWarning` 诊断。 |
+| 原生绑定 | [cpp_interface/](../python/cpp_interface/) | 按需加载四个原生镜像，将实数规范化为 `float64`、标签规范化为 `int32`，并发出固定 `RuntimeWarning` 诊断。 |
 | 模型与资源 | [physical_models/](../python/physical_models/)、[model_configs/](../python/model_configs/) | 拥有模型查询、`zone_units.py` 与带版本 JSON／CSV 模型资源。 |
 | 数据、I/O 与控制 | [data_types/](../python/data_types/)、[file_io/](../python/file_io/)、[run_control/](../python/run_control/) | 拥有 `ComputeConfig`、`CaseData`、`FieldResult`、`PerformanceResult`、`metric_spec`、文件 I/O、取消与来源记录。 |
 | 验证与参考实现 | [development/](../python/development/)、[tests/python/](../tests/python/) | 拥有验证与运行工具；纯公式测试参考实现留在运行 wheel 之外。 |
@@ -113,15 +117,16 @@ GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window
 
 ## 跨目录 C++ 依赖边
 
-交付的四个共享库之间不存在共享库链接环。
+交付的四个原生镜像之间没有链接环。
 每个 CMake 作用域独立构建库文件。
 仅 `native/preprocess/` 与 `native/solver/` 链接各自隔离的 CoolProp 静态归档；`native/geometry/` 与 `native/postprocess/` 不链接 CoolProp。
-以下六类编译期源码与头文件边跨目录存在：
+跨目录的编译期依赖如下。
 
 | 依赖边 | 源码或头文件位置 | 原因 |
 | --- | --- | --- |
+| `native/bindings/` -> `native/postprocess/` | `result_module.cpp` 和 `result_evidence.hpp` 调用静态结果内核。 | nanobind 扩展管理 Python 对象，在原生计算期间释放 GIL。 |
 | `native/preprocess/` <-> `native/numerics/` | `native/preprocess/preparation_properties.hpp` 包含 `../numerics/property_kernels.hpp`。`native/numerics/df_summary.cpp` 包含 `tpmshx/preparation_df.hpp`。 | `native/preprocess/preparation_property_points.cpp` 定义六个前处理适配函数。`native/numerics/fluid_properties.cpp` 定义共用的物性内核。前处理和求解器的构建都使用同一个 D-F 汇总函数。 |
-| `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` 将 `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` 编译进隐藏静态目标 `tpmshx_capture_math`；`native/solver/stage_capture_2d.cpp` 包含 `../postprocess/result_zone_capture.hpp`。 | 在求解捕获阶段复用精确结果算术，同时保持 `tpmshx_result_shared` 独立部署而不依赖求解库。 |
+| `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` 将 `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` 编译进隐藏静态目标 `tpmshx_capture_math`；`native/solver/stage_capture_2d.cpp` 包含 `../postprocess/result_zone_capture.hpp`。 | 在求解捕获阶段复用精确结果算术，同时保持 `_tm1_result` 独立部署而不依赖求解库。 |
 | `native/solver/` -> `native/preprocess/` | `native/solver/CMakeLists.txt` 编译 `native/preprocess/preparation_{df_corrections,flow}.cpp`；`native/solver/stage_saved_models.hpp` 包含 `../preprocess/preparation_nu.hpp`；`native/solver/quick_design_run.cpp` 包含 `../preprocess/preparation_c_boundary.hpp`。 | 复用 D-F 修正、`closure_geometry_ratio`、Nu 路线与 C 边界规则，无需链接 `tpmshx_preparation_shared`，使静态 CoolProp 注册表保持隔离。 |
 | `native/preprocess/`、`native/solver/` -> `native/geometry/` | 两个 CMake 工程均以子目录方式引入 `native/geometry/`；`native/preprocess/preparation_case.cpp` 包含 `../geometry/field_{continuous,lut,sigmoid}.hpp`；五个前处理与求解文件包含 `../geometry/field_c_boundary.hpp`。 | 将网格、端口、设计场与 C 边界辅助代码静态编入各自隔离的阶段构建。 |
 | `native/geometry/` <-> `native/numerics/` | `native/include/tpmshx/geometry.hpp` 为 `Topology` 包含 `tpmshx/fluid_properties.hpp`；`native/geometry/{grid,zones}.cpp` 包含 `../numerics/contiguous_sum.hpp`；`native/include/tpmshx/pressure_reference.hpp` 包含 `tpmshx/ports.hpp`，`pressure-reference.cmake` 直接链接 `tpmshx_grid`，`models.cmake` 传递链接 `tpmshx_grid`。 | 在几何与压力基准目标之间共享拓扑枚举、确定性求和辅助函数与物理端口分数计算。 |

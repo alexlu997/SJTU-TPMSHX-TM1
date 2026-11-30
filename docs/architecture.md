@@ -19,16 +19,19 @@ applications -> preprocess.api -> CaseData -> solvers.api -> FieldResult
 Quick Design, saved-case runs, offline evaluation, and run recovery enter at their matching stage.
 Missing native libraries, ABI mismatches, or missing active symbols fail explicitly with no numerical fallback.
 
-## Four native libraries
+<a id="four-native-libraries"></a>
 
-Four independent C++ shared libraries own all production numerical work:
+## Four native images
 
-| Library | Source | Active ABI and role |
+Geometry, preparation and solver use C interfaces. The result stage uses a CPython extension.
+
+| Native image | Source | Interface and role |
 | --- | --- | --- |
 | `tpmshx_geometry_shared` | [native/geometry/](../native/geometry/) | Geometry ABI 2 and field ABI 3: TPMS cell geometry, chi/Kss, grids, ports, splines, sigmoid fields, LUTs, and zones. |
-| `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3. Properties, Nu, fixed D-F, 2D/3D preparation, inlet queries and shared inlet, sigmoid, scalar geometry and EOS caches. |
+| `tpmshx_preparation_shared` | [native/bindings/](../native/bindings/) | CPython extension interfaces. The result loader accepts one build per process. A byte-identical copy selects the loaded module. Start a new process to use a different build. |
+| [native/preprocess/](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3. Properties, Nu, fixed D-F, 2D/3D preparation, inlet queries and shared inlet, sigmoid, scalar geometry and EOS caches. |
 | `tpmshx_solver_shared` | [native/solver/](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4 (capture ABI 2), and Quick Design run v3: SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
-| `tpmshx_result_shared` | [native/postprocess/](../native/postprocess/) | Result ABI 3 (`float64` arrays and `int32` zone labels): metrics, physical balances, applicability checks, zone statistics, and qualification. |
+| `_tm1_result` | [native/postprocess/](../native/postprocess/) | Result interface 3 (`float64` arrays and `int32` zone labels): metrics, physical balances, applicability checks, zone statistics, and qualification. |
 
 Shared coefficients, bounds, and defaults come from [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json).
 `engineering/scripts/generate_native_model_coefficients.py` generates native C++ headers from these files with the Python standard library only.
@@ -43,7 +46,7 @@ See [native/include/tpmshx/](../native/include/tpmshx/), [tests/cpp/](../tests/c
 | Application start [main.py](../main.py) | The only application start, also the frozen entry. It routes `gui` (default), the CLI stages, `summary`, `design`, `optimize` and `worker` before a route imports Qt, VTK, Matplotlib or Torch. The command-line modes write UTF-8 text to standard output and standard error. |
 | Checkout loader [tm1.py](../tm1.py) | Loads `python/__init__.py` as `tm1` when commands run from the repository root. `main.py`, the module commands of the `tm1` tools and pytest use it in a source checkout. |
 | Installed wheel layout `tm1/` | Packs Python modules and declared JSON, CSV, and icon resources from `pyproject.toml`, without native libraries. [check_types.py](../engineering/scripts/check_types.py) builds the same tree through [python_source.py](../engineering/packaging/python_source.py) for `mypy`. |
-| Live library directory `native/lib/<host>/` | Git-ignored path where [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) publishes the four libraries for source runs. `provenance.py` defines `PUBLISHED_LIBRARY_DIR`; `module_ports.py`, `stage_libraries.py`, and `_native_geometry.py` read it. Frozen desktop builds load `native/`. Run `build_native_dependencies.py verify-published` with the `.venv-path` interpreter for the [published native image check](verification.en.md#published-native-images). It compares published exports against the geometry, preparation, solver, and result manifests and prints each build record (`build.json` and `*-build.json`). |
+| Live library directory `native/lib/<host>/` | Git-ignored path where [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) publishes the four images for source runs. `provenance.py` defines `PUBLISHED_LIBRARY_DIR`; `extensions.py`, `module_ports.py`, `stage_libraries.py` and `_native_geometry.py` read it. Frozen desktop builds load `native/`. Run `build_native_dependencies.py verify-published` with the `.venv-path` interpreter for the [published native image check](verification.en.md#published-native-images). It compares published exports against the geometry, preparation, solver, and result manifests and prints each build record (`build.json` and `*-build.json`). |
 
 ## Directory owners
 
@@ -52,6 +55,7 @@ The [Python layer owners](#python-layer-owners) table gives the responsibilities
 
 | Path | Contents |
 | --- | --- |
+| [native/bindings/](../native/bindings/) | CPython extension interfaces. The result loader accepts one build per process. A byte-identical copy selects the loaded module. Start a new process to use a different build. |
 | [native/preprocess/](../native/preprocess/), [native/solver/](../native/solver/), [native/postprocess/](../native/postprocess/) | C++ preparation, solving, and evaluation. |
 | [native/geometry/](../native/geometry/) | C++ geometry. |
 | [native/numerics/](../native/numerics/) | Common numerical functions. |
@@ -98,7 +102,7 @@ The window creates `SingleRun`, `OptimizationPage` and `QuickDesignPage`. Each o
 | --- | --- | --- |
 | Public entries and apps | [compute.py](../python/compute.py), [applications/](../python/applications/) | Runs the three stages. Owns GUI, CLI, Quick Design sizing, sensitivity screening, multi-condition BO, `result_adapter`, and run recovery. |
 | Stage APIs | [preprocess/](../python/preprocess/), [solvers/](../python/solvers/), [postprocess/](../python/postprocess/) | Defines `prepare_case`, `run_case`, and `evaluate`, plus preflight, offline fitting, `physical_ledger`, `result_math`, `result_display`, and export. |
-| Native bindings | [cpp_interface/](../python/cpp_interface/) | Loads the four native libraries on demand, normalizes `float64`/`int32` buffers, and emits fixed `RuntimeWarning` diagnostics. |
+| Native bindings | [cpp_interface/](../python/cpp_interface/) | Loads the four native images on demand, normalizes `float64`/`int32` buffers, and emits fixed `RuntimeWarning` diagnostics. |
 | Models and resources | [physical_models/](../python/physical_models/), [model_configs/](../python/model_configs/) | Owns model queries, `zone_units.py`, and versioned JSON and CSV resources. |
 | Data, I/O, and controls | [data_types/](../python/data_types/), [file_io/](../python/file_io/), [run_control/](../python/run_control/) | Owns `ComputeConfig`, `CaseData`, `FieldResult`, `PerformanceResult`, `metric_spec`, file I/O, cancellation, and provenance. |
 | Validation and oracles | [development/](../python/development/), [tests/python/](../tests/python/) | Owns validation and run tools. Keeps pure-formula test oracles outside runtime wheels. |
@@ -107,15 +111,16 @@ See [kept Python responsibilities](numerical-contracts.md#retained-python-respon
 
 ## Cross-directory C++ edges
 
-The four shipped shared libraries have no shared-library link cycle.
+The four shipped native images have no link cycle.
 Each CMake scope builds an independent image.
 Only `native/preprocess/` and `native/solver/` link separate static CoolProp archives; `native/geometry/` and `native/postprocess/` link no CoolProp.
-Six compile-time source and header edges cross C++ directories:
+The following compile-time dependencies cross C++ directories.
 
 | Edge | Source or header sites | Reason |
 | --- | --- | --- |
+| `native/bindings/` -> `native/postprocess/` | `result_module.cpp` and `result_evidence.hpp` call the static result core. | The nanobind module owns Python objects and releases the GIL for native calculations. |
 | `native/preprocess/` <-> `native/numerics/` | `native/preprocess/preparation_properties.hpp` includes `../numerics/property_kernels.hpp`. `native/numerics/df_summary.cpp` includes `tpmshx/preparation_df.hpp`. | `native/preprocess/preparation_property_points.cpp` defines the six preparation adapter functions. `native/numerics/fluid_properties.cpp` defines the shared property kernels. The preparation and solver builds use the same D-F summary function. |
-| `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` compiles `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` into hidden static target `tpmshx_capture_math`. `native/solver/stage_capture_2d.cpp` includes `../postprocess/result_zone_capture.hpp`. | Reuses exact result arithmetic during solver capture and keeps `tpmshx_result_shared` standalone with no solver dependency. |
+| `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` compiles `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` into hidden static target `tpmshx_capture_math`. `native/solver/stage_capture_2d.cpp` includes `../postprocess/result_zone_capture.hpp`. | Reuses exact result arithmetic during solver capture and keeps `_tm1_result` standalone with no solver dependency. |
 | `native/solver/` -> `native/preprocess/` | `native/solver/CMakeLists.txt` compiles `native/preprocess/preparation_{df_corrections,flow}.cpp`. `native/solver/stage_saved_models.hpp` includes `../preprocess/preparation_nu.hpp`. `native/solver/quick_design_run.cpp` includes `../preprocess/preparation_c_boundary.hpp`. | Reuses D-F correction, `closure_geometry_ratio`, Nu-route, and C-boundary rules without linking `tpmshx_preparation_shared`, so static CoolProp registries stay separate. |
 | `native/preprocess/`, `native/solver/` -> `native/geometry/` | Both CMake files add `native/geometry/` as a subdirectory. `native/preprocess/preparation_case.cpp` includes `../geometry/field_{continuous,lut,sigmoid}.hpp`. Five preparation and solver files include `../geometry/field_c_boundary.hpp`. | Compiles grid, port, field, and C-boundary helpers statically into each isolated stage build. |
 | `native/geometry/` <-> `native/numerics/` | `native/include/tpmshx/geometry.hpp` includes `tpmshx/fluid_properties.hpp` for `Topology`. `native/geometry/{grid,zones}.cpp` include `../numerics/contiguous_sum.hpp`. `native/include/tpmshx/pressure_reference.hpp` includes `tpmshx/ports.hpp`; `pressure-reference.cmake` links `tpmshx_grid` directly and `models.cmake` links it transitively. | Shares the topology enum, deterministic summation helper, and physical port-fraction code across geometry and pressure-reference targets. |

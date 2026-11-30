@@ -24,14 +24,14 @@ See [C++ migration history](history/cpp-migration-history.md) for version 0.1–
 
 ## C++ core scope
 
-Four independent C++ shared libraries own all production numerical calculations:
+Three shared libraries and a CPython result extension run the production numerical calculations.
 
-| Library | Source directory | Active ABI and role |
+| Native image | Source directory | Interface and role |
 | --- | --- | --- |
 | Geometry | [geometry](../native/geometry/) | Geometry ABI 2 and field ABI 3: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
 | Preparation | [preprocess](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
 | Solver | [solver](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4, capture ABI 2, and Quick Design run v3. |
-| Result | [postprocess](../native/postprocess/) | Result ABI 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
+| Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
 
 All active C++ stage interfaces normalize numeric buffers to `float64` and zone labels to `int32`.
 The [source map](../python/README.en.md) lists C++ edit locations by responsibility.
@@ -84,14 +84,14 @@ Select `bo-macos.txt` or `bo-windows.txt` when `.venv-path` points to a BO envir
 Use `build --component geometry` and `verify --component geometry` to run steps separately with the same `--cache`.
 Standalone builds write to `.cache/native-deps/build/geometry-<host>` by default.
 Geometry-only publication updates `geometry-build.json` and keeps previous differing libraries under `previous/`.
-Default full publication builds and validates all four libraries before one transaction publishes them together.
+Default full publication builds and validates all four images before one transaction publishes them together.
 Each library writes its own build record (`build.json`, `geometry-build.json`, `preparation-build.json`, `result-build.json`) with `source_commit` and `source_changes`.
 Failed replacement rolls back staged files and reports recovery paths.
 Old solver checkpoints still require their exact kept solver runtime, prepared inputs, and controls.
 
-Full and application CI tiers build all four libraries and publish them as artifacts for downstream native and BO jobs.
+Full and application CI tiers build all four images and publish them as artifacts for downstream native and BO jobs.
 The Python wheel includes Python modules and model resources, without native libraries.
-Desktop packaging requires all four prebuilt libraries; see [desktop builds](desktop.en.md#可选冻结打包).
+Desktop packaging requires all four prebuilt images; see [desktop builds](desktop.en.md#可选冻结打包).
 
 <a id="native-preparation-core"></a>
 
@@ -148,30 +148,25 @@ Use `engineering/scripts/check_distributions.py --output-dir .cache/<dir>` to bu
 
 ## Native result core
 
-The independent result core in [postprocess](../native/postprocess/) implements Result ABI 3.
-It calculates engineering metrics, signed physical balances, zone statistics, applicability checks, and qualification verdicts in `float64` with `int32` zone labels.
-The standalone `native/postprocess/` project uses only C++17 and system libraries.
-It links no solver, preparation, geometry, CoolProp, Qt, or model-resource files.
-See [native/postprocess/sources.md](../native/postprocess/sources.md) for buffer layouts, error codes, and notices.
+The C++17 result core calculates metrics, physical balances, zone statistics, applicability and qualification.
+Its numerical target uses the system libraries. The nanobind extension uses CPython's 3.12 stable ABI.
+The core accepts `float64` arrays and `int32` labels. The Python host calls `_tm1_result.query` with recorded
+evidence and emits `RuntimeWarning` for divide-by-zero, overflow and invalid operations. File reads are independent
+of the extension. [Numerical sources and notices](../native/postprocess/sources.md)
 
-The query in `python/cpp_interface/result_evaluation.py` loads the result library on demand through `_native_result.py`.
-Pure Python imports and HDF5/JSON reads stay native-free.
-`tpmshx_result_stage_query_v3` accepts flat `tpmshx_stage_input_v3` with borrowed `float64` arrays, `int32` labels, and raw C-string mode/unit labels.
-Floating-point events emit fixed `RuntimeWarning` diagnostics for divide-by-zero, overflow, and invalid values.
-
-The runtime image is `libtpmshx_result_shared.dylib` (macOS), `tpmshx_result_shared.dll` (Windows), or `libtpmshx_result_shared.so` (Linux x86_64).
-Set `TPMSHX_RESULT_LIBRARY` to select an alternate absolute path.
-Linux x86_64 permits `fetch-cmake`, `build`, `verify`, and `publish` with `--component result` only.
+Select an absolute extension path with `TPMSHX_RESULT_EXTENSION`. Use `_tm1_result.abi3.so` on macOS or Linux x86_64
+and `_tm1_result.pyd` on Windows. Each process loads one result build. Linux supports the result component.
 In a minimal postprocessing environment recorded in `.venv-path`:
 
 ```sh
 tm1_python="$(sed -n '1p' .venv-path)"
 "$tm1_python" engineering/scripts/build_native_dependencies.py fetch-cmake --component result
+"$tm1_python" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result
 "$tm1_python" engineering/scripts/build_native_dependencies.py publish --component result --python-lock engineering/requirements/postprocess.txt
 ```
 
-CI builds and tests the result library on Ubuntu 24.04 and 26.04 alongside full macOS/Windows builds.
-Each `minimal-postprocess-run` job reads the saved 2D and 3D files from macOS with the result library for its Ubuntu version.
+CI builds and tests the result extension on Ubuntu 24.04 and 26.04 alongside full macOS/Windows builds.
+Each `minimal-postprocess-run` job reads the saved 2D and 3D files from macOS with the result extension for its Ubuntu version.
 The `minimal-postprocess` gate checks the matrix result.
 
 ## Solver cores and execution interfaces

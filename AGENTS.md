@@ -67,7 +67,10 @@ Codex, Claude, and Antigravity use these rules. The [collaboration guide](docs/c
   That package also reads and writes sigmoid NPZ files. The native preparation image (`native/preprocess/`)
   owns the shared scalar geometry, inlet, sigmoid table, and CO2/sCO2 property caches.
 - `python/cpp_interface/` owns native image loading, C signatures, input packing, C callbacks, status
-  translation, and resource release. Keep each callback and its input storage alive during the native call.
+  translation, and resource release. Load the published result extension with `extensions.py`. Use one build
+  of each extension per process. Put nanobind adapters in `native/bindings/` and numerical code in its stage.
+  Hold the GIL to access Python objects or call Python. Release it during long native calculations.
+  Keep each callback and its input storage alive during the native call.
   Before native release, copy or detach each output that stays in use after release.
 - Bindings obey the [binding import limits](docs/architecture.md#binding-import-limits). The only run-time
   import of a stage data type is `ModelRef` in `preparation_host.py`, for the check of a saved model reference.
