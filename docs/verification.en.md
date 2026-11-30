@@ -46,7 +46,7 @@ Current macOS CI uses the `macos-15` arm64 image. GitHub [retired macOS 14 image
 The protected summary check keeps its name, `tests (macos-14, 3.13)`. It still requires the current macOS jobs and all existing checks.
 Branch protection and the required check set stay unchanged.
 
-GitHub workflows use checkout v7, setup-python v7, upload-artifact v7, and download-artifact v8 for shard gates. Action runtimes do not change solver Python environments. The `minimal-postprocess` job in `ci` validates real files from a complete environment in a separate minimal environment. Base and separate BO runs cover macOS/Python 3.13 and Windows/Python 3.12 and 3.13. The `bo-tests` job runs on Windows for all runtime tiers and on macOS for the `application` tier. For the `full` tier on macOS, the `fast-0` test part runs BO first in its own environment. That step occurs before the part restores the solver library, and it keeps the BO environment variables local to the step. The macOS `full` tier starts three native shards and two test parts when its runtime is ready. BO runs install platform-specific locks, validate environments, and explicitly import Torch/BoTorch/GPyTorch.
+GitHub workflows use checkout v7, setup-python v7, upload-artifact v7, and download-artifact v8 for shard gates. Action runtimes do not change solver Python environments. Each `minimal-postprocess-run` job in `ci` validates real files from a complete environment in a separate minimal environment. Base and separate BO runs cover macOS/Python 3.13 and Windows/Python 3.12 and 3.13. The `bo-tests` job runs on Windows for all runtime tiers and on macOS for the `application` tier. For the `full` tier on macOS, the `fast-0` test part runs BO first in its own environment. That step occurs before the part restores the solver library, and it keeps the BO environment variables local to the step. The macOS `full` tier starts three native shards and two test parts when its runtime is ready. BO runs install platform-specific locks, validate environments, and explicitly import Torch/BoTorch/GPyTorch.
 
 They run multi-condition optimizer tests, including both real Log acquisition functions. Base jobs keep the lock without BO and test missing-optional-dependency behavior. BO uploads JUnit reports and full collection manifests for 7 days, without solve data or environments.
 
@@ -136,7 +136,7 @@ BO restores geometry, preparation and result libraries from the selected platfor
 
 Build logs use `native-build-logs-<platform>`. Each shard uploads `native-dependencies-<platform>-py<version>-shard-<number>` with JUnit and `native-manifest`. Shard numbers are 0–2 on macOS and 0–5 on Windows. These artifacts are retained for 7 days. Log artifacts keep each run attempt.
 
-Later jobs download the build, wheel, shard, test-report and handoff artifacts by name or pattern. download-artifact selects the highest artifact ID for each name, and that ID does not always come from the latest run attempt. These uploads therefore use `overwrite: true`, so a rerun tries to delete the artifact of the same name from the earlier attempt. If that delete fails, the upload continues. The `tests` and `minimal-postprocess` jobs then fail when an artifact name of the run, other than a log artifact, has more than one artifact. To recover, start a new run.
+Later jobs download the build, wheel, shard, test-report and handoff artifacts by name or pattern. download-artifact selects the highest artifact ID for each name, and that ID does not always come from the latest run attempt. These uploads therefore use `overwrite: true`, so a rerun tries to delete the artifact of the same name from the earlier attempt. If that delete fails, the upload continues. The `tests` and `minimal-postprocess-run` jobs then fail when an artifact name of the run, other than a log artifact, has more than one artifact. To recover, start a new run.
 
 Pass all shard manifests in numeric order to the same set checker. It verifies complete and disjoint selection and requires both `gw0` and `gw1` records per shard. Use `--serial` only for local serial tests with `controller` records. Native logs keep the 20 slowest tests and skip reasons.
 
@@ -167,6 +167,7 @@ The protected `minimal-postprocess` gate requires the matrix to pass on the appl
 The workflow keeps `real-file-handoff` and each `linux-reference-handoff-<os>` for 30 days.
 Each Linux job summary gives the commit, run ID and attempt, artifact IDs, runner image and Python version.
 To check a candidate against a base run, dispatch `ci` on the candidate with the base run ID in `reference_run`.
+The base must be a successful `ci` run with one available artifact for each required name. The job summary records its head commit, attempt and selected artifact IDs.
 Each Linux job evaluates the base files from source and from the candidate wheel and compares both with its base Linux result.
 Keep the base artifacts until acceptance. If they expire or the runner image changes, run the base commit again and compare the candidate on the same image.
 

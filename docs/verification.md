@@ -56,7 +56,7 @@ macOS arm64 托管机若检测到 `Apple Software Renderer`，该像素检查明
 
 GitHub workflow 使用 checkout v7、setup-python v7、upload-artifact v7，
 分片门使用 download-artifact v8。这些 Action 的运行时不改变求解器的 Python 环境；
-`ci` 内的 `minimal-postprocess` 验证完整环境到最小后处理环境的真实文件交接。
+`ci` 内的每个 `minimal-postprocess-run` 作业验证完整环境到最小后处理环境的真实文件交接。
 `ci` 的基础和独立 BO 运行均覆盖 macOS / Python 3.13，以及 Windows / Python
 3.12、3.13。`bo-tests` 作业在 Windows 的全部运行层级和 macOS 的 `application` 层级运行。
 macOS `full` 层级由 `fast-0` 测试片先在独立环境中运行 BO；该步骤在恢复求解库之前执行，BO 环境变量只在该步骤内设置。
@@ -175,7 +175,7 @@ CoolProp 精确缓存键绑定平台、架构、Python 3.13、托管工具链镜
 后续作业按名称或模式下载构建、wheel、分片、测试报告和交接 artifact。
 download-artifact 对同名 artifact 选择 ID 最大者，该 ID 不一定来自最新一次运行尝试（attempt）。
 因此这些上传使用 `overwrite: true`，重跑会尝试删除较早 attempt 的同名 artifact。删除失败时上传仍继续。
-当本次运行中任一非日志 artifact 名称对应多个 artifact 时，`tests` 和 `minimal-postprocess` 失败。
+当本次运行中任一非日志 artifact 名称对应多个 artifact 时，`tests` 和 `minimal-postprocess-run` 失败。
 恢复方法：启动新的运行。
 日志 artifact 保留每次 attempt。
 原生日志保留最慢 20 项和 skip 原因。
@@ -205,7 +205,8 @@ wheel 在独立环境和干净目录中运行，日志记录实际导入的包�
 
 `real-file-handoff` 和各 `linux-reference-handoff-<os>` 保留 30 天。
 各 Linux 作业摘要记录提交、运行 ID、尝试次数、产物 ID、运行器镜像和 Python 版本。
-在候选提交上手动触发 `ci`，将基线运行 ID 填入 `reference_run`。每个 Linux 作业从候选源码和 wheel 分别评估基线文件，逐位对照相应 Ubuntu 版本的基线结果。
+在候选提交上手动触发 `ci`，将基线运行 ID 填入 `reference_run`。基线必须是成功的 `ci` 运行，每个所需名称须恰有一份未过期产物。作业摘要记录基线运行的 head 提交、尝试次数和所选产物 ID。
+每个 Linux 作业从候选源码和 wheel 分别评估基线文件，逐位对照相应 Ubuntu 版本的基线结果。
 基线产物需保留到验收完成。若产物过期或运行器镜像变化，重新运行基线提交，再用同一镜像验证候选提交。
 配置不等于实际 CI 通过。
 

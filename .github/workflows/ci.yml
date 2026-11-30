@@ -374,17 +374,43 @@ jobs:
         run: '"$CI_PYTHON" -m pytest tests/python/io_tm1 tests/python/postprocess_tm1 -q'
       - name: Evaluate real files from source and installed wheels in the minimal environment
         run: '"$CI_PYTHON" -m pytest tests/python/integration_tm1/test_minimal_install.py -q'
+      - name: Select artifacts from the successful reference run
+        id: base
+        if: inputs.reference_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REFERENCE_RUN: ${{ inputs.reference_run }}
+          LINUX_NAME: linux-reference-handoff-${{ matrix.os }}
+        run: |
+          set -o pipefail
+          [[ "$REFERENCE_RUN" =~ ^[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$REFERENCE_RUN"
+          gh api "$api" | jq -er '
+            select(.path == ".github/workflows/ci.yml" and .conclusion == "success")
+            | "Reference run \(.id), head \(.head_sha), attempt \(.run_attempt), status \(.conclusion)"
+          ' >> "$GITHUB_STEP_SUMMARY"
+          artifacts=$(gh api --paginate --slurp "$api/artifacts?per_page=100")
+          for name in real-file-handoff "$LINUX_NAME"; do
+            id=$(jq -er --arg name "$name" '
+              [.[].artifacts[] | select(.name == $name and (.expired | not)) | .id] | unique
+              | if length == 1 then .[0] else error("Expected one available artifact: " + $name) end
+            ' <<< "$artifacts")
+            echo "$name=$id" >> "$GITHUB_OUTPUT"
+            echo "Reference artifact $name: $id" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/download-artifact@v8
         if: inputs.reference_run != ''
         with:
-          name: real-file-handoff
+          artifact-ids: ${{ steps.base.outputs.real-file-handoff }}
+          merge-multiple: true
           run-id: ${{ inputs.reference_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/base-files
       - uses: actions/download-artifact@v8
         if: inputs.reference_run != ''
         with:
-          name: linux-reference-handoff-${{ matrix.os }}
+          artifact-ids: ${{ steps.base.outputs[format('linux-reference-handoff-{0}', matrix.os)] }}
+          merge-multiple: true
           run-id: ${{ inputs.reference_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/baseline
@@ -443,6 +469,9 @@ jobs:
   minimal-postprocess:
     needs: [scope, minimal-postprocess-run]
     if: always()
+    timeout-minutes: 5
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

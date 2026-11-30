@@ -171,7 +171,8 @@ tm1_python="$(sed -n '1p' .venv-path)"
 ```
 
 CI builds and tests the result library on Ubuntu 24.04 and 26.04 alongside full macOS/Windows builds.
-The `minimal-postprocess` job runs on Ubuntu 24.04 with `result-build-linux-x86_64-ubuntu-24.04` and saved real 2D/3D handoff files from macOS.
+Each `minimal-postprocess-run` job reads the saved 2D and 3D files from macOS with the result library for its Ubuntu version.
+The `minimal-postprocess` gate checks the matrix result.
 
 ## Solver cores and execution interfaces
 
