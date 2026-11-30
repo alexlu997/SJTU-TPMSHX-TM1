@@ -1430,7 +1430,8 @@ def test_mass_study_reads_live_axes_and_terminal_evidence_from_separate_director
         for width in (1442, 1280):
             window.resize(width, 900)
             QApplication.processEvents()
-            assert selected.width() <= scroll.viewport().width()
+            sections = [selected.layout().itemAt(i).widget() for i in range(selected.layout().count())]
+            assert selected.width() <= scroll.viewport().width(), [item.minimumSizeHint().width() for item in sections]
             labels = [item for item in selected.findChildren(QLabel) if item.isVisible()]
             names = [label for label in labels if label.text() in ids]
             assert {label.text() for label in names} == set(ids)

@@ -26,6 +26,8 @@ _FIELD_WIDTH_DESKTOP = 168
 _FIELD_WIDTH_COMPACT = 150
 # Minimum widths of the front-list ID, primary, and secondary columns.
 _FRONT_COLUMN_WIDTHS = (28, 60, 72)
+# The dot track becomes narrower to this width when the front-list text needs the space.
+_TRACK_MIN_WIDTH = 16
 
 _STATUS_COLOR_KEY: dict[str, str] = {
     "ok": "ok",
@@ -351,7 +353,10 @@ def _tag_chip(text: str, tokens: Mapping[str, Any], *, accent: bool = False) -> 
 
 
 class MinimalDotTrack(QWidget):
-    """Compact horizontal position track with a single dot marker."""
+    """Compact horizontal position track with a single dot marker.
+
+    ``width`` is the preferred width. The track becomes narrower when its row needs the space for text.
+    """
 
     def __init__(
         self,
@@ -368,7 +373,13 @@ class MinimalDotTrack(QWidget):
             self._tokens.update(tokens)
         self._fraction = max(0.0, min(1.0, float(fraction)))
         self._active = active
-        self.setFixedSize(width, 16)
+        self._width = width
+        self.setFixedHeight(16)
+        self.setMinimumWidth(min(width, _TRACK_MIN_WIDTH))
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._width, 16)
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
         """Update track and dot colors from Style P2 theme tokens."""
