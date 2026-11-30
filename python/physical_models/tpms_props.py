@@ -23,7 +23,7 @@ from .tpms_geometry import compute_geometry as _tpms_geom
 from .tpms_geometry import compute_geometry_fields as _tpms_geom_fields
 from tm1.cpp_interface import _native_geometry
 from tm1.cpp_interface import _native_properties
-from tm1.cpp_interface._native_values import reject_boolean
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.cpp_interface._native_result_checks import record_range
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.model_configs.units import CELSIUS_ZERO_K

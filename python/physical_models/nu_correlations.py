@@ -40,7 +40,8 @@ from tm1.run_control.run_warnings import record_warning
 import numpy as np
 from tm1.cpp_interface import _native_properties
 from tm1.cpp_interface._native_result_checks import record_range
-from tm1.cpp_interface._native_values import TOPOLOGY_CODES, geometry_topology, reject_boolean
+from tm1.cpp_interface._native_values import TOPOLOGY_CODES, geometry_topology
+from tm1.data_types.numeric_inputs import reject_boolean
 
 # ── Constants ────────────────────────────────────────────────────────────
 

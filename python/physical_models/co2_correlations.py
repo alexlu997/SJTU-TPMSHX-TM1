@@ -8,7 +8,7 @@ import warnings
 
 import numpy as np
 
-from tm1.cpp_interface._native_values import reject_boolean
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.cpp_interface import _native_df, _native_geometry
 
 from tm1.model_configs.model_parameters import (

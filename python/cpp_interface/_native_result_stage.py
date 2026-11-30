@@ -6,9 +6,10 @@ from typing import Any
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
+
 from . import _native_result as core
 from ._native_diagnostics import result_host_causes
-from ._native_values import reject_boolean
 
 _ERRORS = (TypeError, ValueError, OverflowError, KeyError, IndexError, AttributeError)
 _MISSING = object()

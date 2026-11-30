@@ -18,7 +18,7 @@ from numpy.typing import ArrayLike
 
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.cpp_interface import _native_result_checks
-from tm1.cpp_interface._native_values import non_boolean_float, reject_boolean
+from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.run_control.diagnostics import ChokedFlowError
 
 _MODEL_PARAMETERS = load_model_parameters()

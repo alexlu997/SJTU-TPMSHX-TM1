@@ -5,10 +5,10 @@ from typing import NamedTuple
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control import run_warnings
 
 from . import _native_result as native
-from ._native_values import reject_boolean
 
 
 class _RangeSample(NamedTuple):

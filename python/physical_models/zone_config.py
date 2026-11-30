@@ -278,7 +278,7 @@ def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones,
     -------
     list of dicts, one per zone.
     """
-    from tm1.cpp_interface._native_values import reject_boolean
+    from tm1.data_types.numeric_inputs import reject_boolean
     from tm1.cpp_interface import _native_result_balance as native
     Ta_flat = np.ravel(reject_boolean(Ta))
     Tb_flat = np.ravel(reject_boolean(Tb))

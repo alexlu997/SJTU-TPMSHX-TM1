@@ -2,7 +2,7 @@
 from math import prod
 
 from tm1.cpp_interface import _native_result_checks
-from tm1.cpp_interface._native_values import non_boolean_float
+from tm1.data_types.numeric_inputs import non_boolean_float
 
 
 def parameter_bounds(bounds):

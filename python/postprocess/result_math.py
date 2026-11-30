@@ -1,7 +1,7 @@
 """Raw result queries and the public conservation certificate."""
 import numpy as np
 
-from tm1.cpp_interface._native_values import non_boolean_float, reject_boolean
+from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 
 from tm1.cpp_interface import _native_result_metrics as native
 from tm1.cpp_interface import _native_result_checks as checks
