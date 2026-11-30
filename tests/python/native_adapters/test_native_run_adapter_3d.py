@@ -197,7 +197,8 @@ def test_partial_stage_protocol_is_rejected_before_execution(missing, monkeypatc
 
 
 @pytest.mark.parametrize('extras,message', [
-    ({'use_anderson': True, 'tpms_type': 'Primitive'}, 'use_anderson=True'),
+    ({'use_anderson': True, 'tpms_type': 'Primitive'},
+     '^use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson$'),
     ({'use_anderson': True, 'convergence_mode': 'legacy'}, "convergence_mode must be 'f2', got 'legacy'"),
     ({'use_anderson': True, 'require_enthalpy_update_on_temperature': 'yes'}, 'must be boolean'),
 ])
@@ -205,6 +206,84 @@ def test_flow_admission_precedence(extras, message):
     case = prepare_case(native_stage_support.volume_configuration(), case_id='flow-admission')
     with pytest.raises(ValueError, match=message):
         run_case(replace(case, parameters={**case.parameters, **extras}), _control())
+
+
+def test_flow_admission_accepts_only_boolean_flags():
+    _, library, _, _ = full_3d_stage.open_library(library_path(), None)
+    admit = library.tpmshx_stage_run_3d_admit_flow_v1
+    admit.argtypes, admit.restype = [ct.c_uint32, ct.POINTER(ct.c_char), ct.c_size_t], ct.c_int
+    error = ct.create_string_buffer(512)
+    assert admit(2, error, len(error)) == 1 and error.value == b'3D stage option flags require 0 or 1'
+
+
+def test_saved_stage_records_agree_with_the_solver_result(monkeypatch):
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='saved-records')
+    case = replace(case, parameters={**case.parameters, '_emit_audit': True})
+    outputs, run_saved = [], full_3d_stage.run_saved
+    def keep(*args, **kwargs):
+        outputs.append(run_saved(*args, **kwargs))
+        return outputs[-1]
+    monkeypatch.setattr(full_3d_stage, 'run_saved', keep)
+    run_case(case, _control())
+    output, = outputs
+    records = output['raw_diagnostics']
+    base, applied = records['base_drag'][0], records['applied_drag'][0][0]
+    scale = (case.parameters.get('df_application') or {}).get('A', {}).get('scale_K', 1.)
+    assert 0. < base['minimum'] == base['maximum'] and applied['minimum'] == base['minimum'] * scale
+    assert len(records['transient']) + len(records['final']) == len(output['detached']['simple_failures'])
+    assert output['summary']['model_h_cell_count'] == 120 and output['summary']['audit_outlet'][0].size == 20
+
+
+@pytest.mark.parametrize('fault', [None, 'temperature-route', 'solve_b', 'algorithm=0', 'algorithm=1', 'algorithm=3',
+                                   'temperature_update_tolerance=0', 'temperature_update_tolerance=nan',
+                                   'energy_coupled_tolerance=0', 'energy_coupled_tolerance=nan',
+                                   'energy_equation_tolerance=0', 'energy_equation_tolerance=inf',
+                                   'require_enthalpy_update_on_temperature=2', 'energy_update_tolerance=nan',
+                                   'energy_iterations=0'])
+def test_saved_strict_eos_request_bounds(fault, monkeypatch):
+    """The native stage checks the strict EOS energy options before any solver work."""
+    pair = ('air', 'water') if fault == 'temperature-route' else ('sco2', 'sco2')
+    case = prepare_case(native_stage_support.volume_configuration(pair), case_id='strict-eos-bounds')
+    parameters = mutable_data(case.parameters)
+    parameters.update(require_enthalpy_update_on_temperature=True, envelope_mode='warn')
+    parameters['prepared']['max_outer'] = 1
+    if fault == 'temperature-route':
+        parameters.update(model_h_max_iterations=None, model_h_temperature_tol_K=None, model_h_q_relative_tol=None)
+    else:
+        parameters.update(enthalpy_algorithm='temperature_sou', enthalpy_temperature_tol_K=1e-8,
+                          ltne_enthalpy_coupled_energy_tol=1e-5, ltne_enthalpy_equation_energy_tol=1e-5,
+                          ltne_enthalpy_tol=1e-6, ltne_enthalpy_outer=1000)
+    case = replace(case, parameters=parameters)
+    if fault == 'solve_b':
+        pack_saved = full_3d_stage.pack_saved_case
+        def one_side(case, data, *args):
+            data.solve_b = 0
+            return pack_saved(case, data, *args)
+        monkeypatch.setattr(full_3d_stage, 'pack_saved_case', one_side)
+    elif fault not in (None, 'temperature-route'):
+        name, value = fault.split('=')
+        pack_controls = full_3d_stage.pack_run_controls
+        def changed(request, cfg, prepared):
+            pack_controls(request, cfg, prepared)
+            if name in ('algorithm', 'temperature_update_tolerance'):
+                setattr(request.energy.contents, name, int(value) if name == 'algorithm' else float(value))
+            elif name == 'require_enthalpy_update_on_temperature':
+                request.require_enthalpy_update_on_temperature = int(value)
+            elif name == 'energy_iterations':
+                request.energy_iterations = full_3d_stage._Size(1, int(value))
+            else:
+                setattr(request, name, full_3d_stage._Double(1, float(value)))
+        monkeypatch.setattr(full_3d_stage, 'pack_run_controls', changed)
+    progress = []
+    control = _control(progress=progress.append, cancel_check=lambda: bool(progress))
+    if fault is None:
+        # Cancellation after the first progress report shows that the native stage accepted the request.
+        with pytest.raises(CancelledError):
+            run_case(case, control)
+        return
+    with pytest.raises(ValueError) as caught:
+        run_case(case, control)
+    assert caught.value.diagnostic['details']['status'] == 1 and str(caught.value) and not progress
 
 
 @pytest.mark.parametrize('callback', ['progress', 'iteration', 'outer_iteration', 'cancel_check', 'checkpoint', 'checkpoint_due'])
