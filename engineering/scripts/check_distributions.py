@@ -65,7 +65,7 @@ def source_files(root: Path, directory: str) -> set[str]:
 
 
 def expected_source_files(root: Path) -> set[str]:
-    expected = {"CMakeLists.txt", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "requirements.txt"}
+    expected = {"pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "requirements.txt"}
     expected.update(("main.py", "tm1.py"))
     for directory in (*NATIVE_SOURCES, "python", str(TESTS), "engineering", "docs", "examples"):
         expected.update(source_files(root, directory))
@@ -117,7 +117,7 @@ def check_native_closure(root: Path) -> dict:
                 raise ValueError(f"Source distribution omitted local include {include} required by {path.relative_to(root)}")
             checked += 1
     cmake_inputs = set()
-    build_files = [root / "CMakeLists.txt", *inputs, *(root / "engineering/native_build/cmake").glob("*.cmake")]
+    build_files = [*inputs, *(root / "engineering/native_build/cmake").glob("*.cmake")]
     for path in build_files:
         if not path.is_file() or not (path.name == "CMakeLists.txt" or path.suffix == ".cmake"):
             continue

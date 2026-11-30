@@ -110,8 +110,6 @@ def test_rename_from_code_to_docs_still_requires_full_ci(tmp_path, event, monkey
     shutil.copytree(root / '.github/workflows', workflows, dirs_exist_ok=True)
     (tmp_path / 'native/solver').mkdir(parents=True)
     (tmp_path / 'native/solver/model.cpp').write_text('unchanged content\n', encoding='utf-8')
-    for path in ('docs/native-stages.md', 'docs/native-stages.zh-CN.md'):
-        assert select_scope(event, [path]) == 'full'
     git('add', '.')
     git('commit', '-qm', 'Add source')
     base = git('rev-parse', 'HEAD')

@@ -318,17 +318,6 @@ def cmake_path(cache: Path, host: str) -> Path:
     return executable
 
 
-def check_model_h_history_input(solver_build: Path, *, qualification: bool) -> None:
-    """Check whether the solver configuration loaded the model-h history script."""
-    reply = solver_build / ".cmake/api/v1/reply"
-    index = json.loads(max(reply.glob("index-*.json")).read_text(encoding="utf-8"))
-    inputs_file = reply / index["reply"]["cmakeFiles-v1"]["jsonFile"]
-    inputs = json.loads(inputs_file.read_text(encoding="utf-8"))["inputs"]
-    observed = any(Path(item["path"]).name == "model_h_history.cmake" for item in inputs)
-    if observed != qualification:
-        raise RuntimeError(f"Expected model-h history input={qualification} in {solver_build}, got {observed}")
-
-
 def check_environment(cache: Path, python: Path, lock: Path) -> None:
     log = cache / "logs" / "environment.log"
     run([python, "-m", "tm1.development.runs.tools.check_locked_environment", lock], log)
@@ -877,101 +866,10 @@ def verify_published(directory: Path, host: str, component: str, log: Path) -> N
     print(f"PASS: {host} published images agree with the export manifests", flush=True)
 
 
-def verify_installed_sdk_headers(include_root: Path) -> None:
-    """Check the files visible to SDK consumers against both public header tables."""
-    installed = {path.relative_to(include_root).as_posix() for path in include_root.rglob("*")
-                 if not path.is_dir() or path.is_symlink()}
-
-    for name in ("native-stages.md", "native-stages.zh-CN.md"):
-        guide = (ROOT / "docs" / name).read_text(encoding="utf-8")
-        table = guide.partition('<a id="sdk-public-headers"></a>')[2].lstrip().split("\n\n", 1)[0]
-        documented = {f"tpmshx/{header}" for header in re.findall(r"`([^`]+)`", table)}
-        if not documented:
-            raise RuntimeError(f"Missing public SDK header table in {name}")
-        missing = sorted(header for header in documented if not (include_root / header).is_file())
-        extra = sorted(installed - documented)
-        if missing or extra:
-            raise RuntimeError(f"Installed SDK headers differ from {name}: "
-                               f"missing regular files={missing}, extra={extra}")
-
-
-def check_stages(cache: Path, host: str, python: Path, lock: Path, component: str) -> None:
-    """Build the installed public SDK and run callers outside the source tree."""
-    require_component(host, component)
-    if component != "all" or host == "linux-x86_64":
-        raise ValueError("check-stages requires --component all on macOS or Windows")
-    check_environment(cache, python, lock)
-    cmake = cmake_path(cache, host)
-    stage_build = cache / "build" / f"stages-{host}"
-    solver_build = stage_build / "solver"
-    log = cache / "logs" / f"check-stages-{host}.log"
-    components = ["geometry", "preparation", "solver"]
-    options = [f"-DTPMSHX_COMPONENTS={';'.join(components)}",
-               f"-DTPMSHX_NATIVE_DEPS_ROOT={cache}", f"-DTPMSHX_MODEL_INCLUDE_DIR={cache / 'generated'}"]
-    for name in components:
-        options.append(f"-DTPMSHX_{name.upper()}_BUILD_DIR={stage_build / name}")
-    query = solver_build / ".cmake/api/v1/query"
-    query.mkdir(parents=True, exist_ok=True)
-    (query / "cmakeFiles-v1").touch()
-    for role in ("solver", "preparation"):
-        coolprop_build_record(cache, host, role)
-        options.append(f"-DTPMSHX_{role.upper()}_COOLPROP_LIBRARY={coolprop_library(cache, host, role)}")
-    generator = ["-G", LOCK["cmake"][host]["generator"]]
-    if host == "windows-x64":
-        generator += ["-A", "x64"]
-    run([cmake, "-S", ROOT, "-B", stage_build,
-         *generator, *options], log)
-    # A direct qualification configure can reuse an SDK component build directory.
-    run([cmake, "--build", stage_build, "--config", "Release", "--target", "tpmshx_solver_build-configure"], log)
-    check_model_h_history_input(solver_build, qualification=False)
-    run([cmake, "-S", ROOT / "native/solver", "-B", solver_build, "-DTPMSHX_BUILD_QUALIFICATION=ON"], log)
-    check_model_h_history_input(solver_build, qualification=True)
-    run([cmake, "--build", stage_build, "--config", "Release", "--parallel", "1"], log)
-    check_model_h_history_input(solver_build, qualification=False)
-    ctest = cmake.with_name("ctest.exe" if host == "windows-x64" else "ctest")
-    with tempfile.TemporaryDirectory(prefix="tpmshx-stage-sdk-") as temporary:
-        independent = Path(temporary)
-        prefix = independent / "sdk"
-        run([cmake, "--install", stage_build, "--config", "Release", "--prefix", prefix], log)
-        package_config, = (path for path in prefix.rglob("tpmshxConfig.cmake") if path.is_file())
-        include_query = independent / "sdk-include-root.cmake"
-        include_query.write_text(
-            'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/sdk-include-root.txt"\n'
-            '    CONTENT "$<TARGET_PROPERTY:tpmshx::preparation,INTERFACE_INCLUDE_DIRECTORIES>")\n',
-            encoding="utf-8")
-        shutil.copytree(ROOT / "examples/cpp", independent / "examples")
-        sources = [("examples", [f"-DCMAKE_PROJECT_INCLUDE={include_query}"])]
-        tests = independent / "tests"
-        shutil.copytree(ROOT / "tests/cpp/stages", tests / "stages")
-        for smoke in ("stage_run_smoke.cpp", "quick_design_stage_smoke.cpp",
-                      "stage_run_3d_smoke.c", "geometry_c_smoke.c"):
-            shutil.copy2(ROOT / "tests/cpp" / smoke, tests)
-        sources.append(("tests/stages", []))
-        env = {key: value for key, value in os.environ.items()
-               if key not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"} and not key.startswith("TPMSHX_")}
-        env["PATH"] = os.defpath
-        for source, consumer_options in sources:
-            build_dir = independent / (source.replace("/", "-") + "-build")
-            run([cmake, "-S", independent / source, "-B", build_dir, *generator,
-                 f"-DCMAKE_PREFIX_PATH={prefix}", f"-Dtpmshx_DIR={package_config.parent}", *consumer_options],
-                log, cwd=independent)
-            if source == "examples":
-                include_root = (build_dir / "sdk-include-root.txt").read_text(encoding="utf-8")
-                verify_installed_sdk_headers(Path(include_root))
-            run([cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"],
-                log, cwd=independent)
-            run([ctest, "--test-dir", build_dir, "-C", "Release", "--output-on-failure", "--no-tests=error"],
-                log, cwd=independent, env=env)
-            if source == "tests/stages":
-                for name in ("stage-result", "quick-design-stage-result"):
-                    shutil.copytree(build_dir / name, cache / "build" / name, dirs_exist_ok=True)
-    print(f"PASS: {host} installed SDK and independent C++ stage callers", flush=True)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("fetch", "fetch-cmake", "fetch-nanobind", "fetch-eigen", "build", "verify", "publish",
-                                           "check-stages", "verify-published"))
+                                           "verify-published"))
     parser.add_argument("--cache", type=Path, default=ROOT / ".cache/native-deps")
     parser.add_argument("--python-lock", type=Path, default=ROOT / "engineering/requirements/base.txt")
     parser.add_argument("--component", choices=("all", "coolprop", "pilot", "geometry", "preparation", "result"), default="all")
@@ -986,9 +884,9 @@ def main() -> None:
     if not cache.is_relative_to(ROOT / ".cache"):
         raise RuntimeError("Native dependency outputs must remain under this worktree's .cache/")
     require_component(host, args.component)
-    if host == "linux-x86_64" and args.action not in {"fetch-cmake", "fetch-nanobind", "build", "verify", "publish", "check-stages",
+    if host == "linux-x86_64" and args.action not in {"fetch-cmake", "fetch-nanobind", "build", "verify", "publish",
                                                       "verify-published"}:
-        raise RuntimeError("Linux result builds allow only fetch-cmake, fetch-nanobind, build, verify, publish, check-stages, "
+        raise RuntimeError("Linux result builds allow only fetch-cmake, fetch-nanobind, build, verify, publish, "
                            "or verify-published")
     if args.action == "fetch":
         fetch(cache, host)
@@ -1000,8 +898,6 @@ def main() -> None:
         fetch_eigen(cache)
     elif args.action == "build":
         build(cache, host, python, args.python_lock.resolve(), args.component)
-    elif args.action == "check-stages":
-        check_stages(cache, host, python, args.python_lock.resolve(), args.component)
     elif args.action == "publish":
         publish(cache, host, python, args.python_lock.resolve(), args.component)
     elif args.action == "verify-published":
