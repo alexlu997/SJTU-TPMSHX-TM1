@@ -77,7 +77,7 @@ def report(destination):
 def runtime_environment():
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(('TPMSHX_', 'DYLD_', 'PYTHON', 'QT_'))}
-    env['PATH'] = (os.pathsep.join(str(Path(env['SystemRoot']) / part)
+    env['PATH'] = (os.pathsep.join(str(Path(env['SYSTEMROOT']) / part)
                                   for part in ('System32', '')) if os.name == 'nt' else os.defpath)
     env['QT_QPA_PLATFORM'] = 'offscreen'
     env['PYTHONDONTWRITEBYTECODE'] = '1'

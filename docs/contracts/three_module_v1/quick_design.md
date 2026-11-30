@@ -167,7 +167,7 @@ For `not_checked`, the record keeps the last pressure sample of a narrower width
 | `T_out>target@final` | `quick.outlet_above_target` | `T_out_hot_K` and `T_target_K` |
 | `Q<target@final` | `quick.duty_below_target` | `Q_W` and `Q_target_W` |
 
-The result library query `tpmshx_result_final_condition_v2` gives the final rejection codes.
+The result extension query `_tm1_result.final_condition` gives the final rejection codes.
 It also identifies each side above its pressure limit and each nonfinite metric.
 The prepared CaseData metadata `diagnostic_records` holds the typed preparation records.
 First come the range records of the preparation warning scope. Then comes one `df.pressure_limit` notice for each side without a positive D-F outlet pressure.

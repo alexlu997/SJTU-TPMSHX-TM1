@@ -17,7 +17,7 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 - **输入规范化与缓存**：`python/cpp_interface/` 按需加载四个原生镜像。结果数值输入在转换前拒绝布尔值，包括列表或元组中的布尔值。绑定将实数输入规范化为 `float64`、标签规范化为 `int32`，并发出固定的 `RuntimeWarning` 诊断。准备库拥有 32,768 项标量几何缓存，CO₂ 和 sCO₂ 物性缓存各有 4,096 项。准备库也管理 4,096 项入口缓存及 sigmoid 表。每次调用按当前材料导热率和 chi 计算。
 - **配置、I/O 与模型资源**：`python/data_types/` 拥有 `ComputeConfig`、`CaseData`、`FieldResult`、`PerformanceResult` 与 `metric_spec`。`python/file_io/` 拥有 YAML、HDF5、JSON、VTK 与检查点读写。`python/physical_models/` 与 `python/model_configs/` 拥有模型查询、`zone_units.py` 与带版本资源。
 - **守恒条件**由结果库按既定顺序为 `compute_phase2a` 与资格评估判定。原始压降查询保留在 `python/postprocess/result_math.py`。
-- **物理端口检查**在结果采集时使用本次运行选定的求解库。独立评估可用结果库检查相同的边界面。
+- **物理端口检查**在结果采集时使用本次运行选定的求解库。
 - **应用与研究工具**：`python/applications/` 拥有 GUI、CLI、Quick Design 尺寸搜索、多工况 BO 及运行恢复。`python/preprocess/offline/` 与 `python/development/` 拥有显式离线拟合、验证与诊断工具。
 - **独立测试参考实现**：纯公式参考实现（如 `tests/python/water_nu_reference.py`、`geometry_reference.py`、`preparation_flow_reference.py`）保留在 [tests/python](../tests/python/) 下，不包含在运行 wheel 中。
 
