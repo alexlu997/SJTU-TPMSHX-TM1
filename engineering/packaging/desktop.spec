@@ -72,13 +72,13 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
     if not preparation_library.is_file() or preparation_library.name != preparation_name:
         raise ValueError(f'Expected the prebuilt {preparation_name} for this desktop target: {preparation_library}')
     binaries.append((str(preparation_library), 'native'))
-    result_input = os.environ.get('TPMSHX_NATIVE_RESULT_LIBRARY')
+    result_input = os.environ.get('TPMSHX_NATIVE_RESULT_EXTENSION')
     if not result_input or not result_input.strip():
-        raise ValueError('TPMSHX_NATIVE_RESULT_LIBRARY must name a prebuilt result library')
+        raise ValueError('TPMSHX_NATIVE_RESULT_EXTENSION must name a prebuilt result extension')
     result_library = Path(result_input).expanduser().resolve(strict=True)
     result_name = {
-        'darwin': 'libtpmshx_result_shared.dylib',
-        'win32': 'tpmshx_result_shared.dll',
+        'darwin': '_tm1_result.abi3.so',
+        'win32': '_tm1_result.pyd',
     }[sys.platform]
     if not result_library.is_file() or result_library.name != result_name:
         raise ValueError(f'Expected the prebuilt {result_name} for this desktop target: {result_library}')

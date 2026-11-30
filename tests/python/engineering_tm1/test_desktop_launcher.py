@@ -193,14 +193,14 @@ def desktop_spec_prefix(monkeypatch):
 @pytest.fixture(params=['darwin', 'win32'])
 def desktop_prebuilt(request, tmp_path, monkeypatch):
     names = {
-        'darwin': ('libtpmshx_solver_shared.dylib', 'libtpmshx_geometry_shared.dylib', 'libtpmshx_preparation_shared.dylib', 'libtpmshx_result_shared.dylib'),
-        'win32': ('tpmshx_solver_shared.dll', 'tpmshx_geometry_shared.dll', 'tpmshx_preparation_shared.dll', 'tpmshx_result_shared.dll'),
+        'darwin': ('libtpmshx_solver_shared.dylib', 'libtpmshx_geometry_shared.dylib', 'libtpmshx_preparation_shared.dylib', '_tm1_result.abi3.so'),
+        'win32': ('tpmshx_solver_shared.dll', 'tpmshx_geometry_shared.dll', 'tpmshx_preparation_shared.dll', '_tm1_result.pyd'),
     }[request.param]
     libraries = {}
     for component, name in zip(('SOLVER', 'GEOMETRY', 'PREPARATION', 'RESULT'), names):
         path = tmp_path / name
         path.write_bytes(b'prebuilt library placeholder')
-        variable = 'TPMSHX_NATIVE_' + component + '_LIBRARY'
+        variable = f'TPMSHX_NATIVE_{component}_' + ('EXTENSION' if component == 'RESULT' else 'LIBRARY')
         monkeypatch.setenv(variable, str(path))
         libraries[variable] = path
     return request.param, libraries
@@ -243,7 +243,7 @@ def test_bundle_rejects_invalid_prebuilt_input(desktop_spec_prefix, desktop_preb
                                               monkeypatch, tmp_path, component, fault):
     _, evaluate = desktop_spec_prefix
     platform, libraries = desktop_prebuilt
-    variable = 'TPMSHX_NATIVE_' + component + '_LIBRARY'
+    variable = f'TPMSHX_NATIVE_{component}_' + ('EXTENSION' if component == 'RESULT' else 'LIBRARY')
     original = libraries[variable]
     expected = ValueError
     message = variable

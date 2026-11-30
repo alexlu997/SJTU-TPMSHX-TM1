@@ -260,12 +260,12 @@ jobs:
           echo "$RUNNER_TEMP/tm1-result/bin/python" > .venv-path
           echo "CI_PYTHON=$RUNNER_TEMP/tm1-result/bin/python" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/tm1-result/bin/python" -m pip install -r engineering/requirements/postprocess.txt
-      - name: Fetch only the locked CMake tool
+      - name: Fetch the locked CMake tool
         run: '"$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch-cmake --component result'
-      - name: Build, verify and publish the standard-only result image
+      - name: Fetch the locked nanobind source
+        run: '"$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result'
+      - name: Build, verify and publish the result extension
         run: '"$CI_PYTHON" engineering/scripts/build_native_dependencies.py publish --component result --python-lock engineering/requirements/postprocess.txt'
-      - name: Check the installed independent result SDK
-        run: '"$CI_PYTHON" engineering/scripts/build_native_dependencies.py check-stages --component result --python-lock engineering/requirements/postprocess.txt'
       - name: Check result numerical contracts before publication of the artifact
         run: >-
           "$CI_PYTHON" -m pytest -q --junitxml=.cache/native-deps/logs/result-contracts.xml
@@ -327,7 +327,7 @@ jobs:
       OMP_NUM_THREADS: "1"
       TM1_REAL_HANDOFF_DIR: .cache/real-file-handoff
       TM1_WHEEL_DIR: .cache/python-distributions
-      TPMSHX_RESULT_LIBRARY: ${{ github.workspace }}/native/lib/linux-x86_64/libtpmshx_result_shared.so
+      TPMSHX_RESULT_EXTENSION: ${{ github.workspace }}/native/lib/linux-x86_64/_tm1_result.abi3.so
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -432,11 +432,11 @@ jobs:
           for input in "${inputs[@]}"; do
             output="$RUNNER_TEMP/reference/${input##*/}"
             files=("$input"/**/handoff/results.h5)
-            (cd "$GITHUB_WORKSPACE" && "$CI_PYTHON" -m engineering.scripts.restructure_reference handoff "$output/source" "${TPMSHX_RESULT_LIBRARY%/*}" "${files[@]}")
-            "$wheel_python" -I "$script" handoff "$output/wheel" "${TPMSHX_RESULT_LIBRARY%/*}" "${files[@]}"
+            (cd "$GITHUB_WORKSPACE" && "$CI_PYTHON" -m engineering.scripts.restructure_reference handoff "$output/source" "${TPMSHX_RESULT_EXTENSION%/*}" "${files[@]}")
+            "$wheel_python" -I "$script" handoff "$output/wheel" "${TPMSHX_RESULT_EXTENSION%/*}" "${files[@]}"
             "$wheel_python" -I "$script" compare "$output/source" "$output/wheel"
             if [[ "$input" == "$GITHUB_WORKSPACE/$TM1_REAL_HANDOFF_DIR" ]]; then
-              "$wheel_python" -I "$script" handoff "$output/repeat" "${TPMSHX_RESULT_LIBRARY%/*}" "${files[@]}"
+              "$wheel_python" -I "$script" handoff "$output/repeat" "${TPMSHX_RESULT_EXTENSION%/*}" "${files[@]}"
               "$wheel_python" -I "$script" compare "$output/wheel" "$output/repeat"
             else
               for route in source wheel; do
