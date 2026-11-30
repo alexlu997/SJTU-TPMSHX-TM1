@@ -529,7 +529,7 @@ def result_build_record(cache: Path, host: str) -> dict:
 
 
 def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) -> None:
-    """Verify each image's C exports and dynamic library boundary."""
+    """Verify each image's exported symbols and dynamic library dependencies."""
     folder = {'preparation': 'preprocess', 'result': 'bindings'}.get(component, component)
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
     valid = (expected == {'_PyInit__tm1_result'} if component == 'result'
@@ -576,6 +576,10 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         if component == 'solver':
             # These original macOS C hooks were never DLL exports on Windows.
             expected = {name for name in expected if not name.startswith('_tpmshx_superlu_')}
+        elif component == 'result':
+            runtime_exports = ROOT / 'native/bindings/nanobind-windows.exports'
+            expected.update('_' + name for name in runtime_exports.read_text(encoding='utf-8').splitlines()
+                            if name and not name.startswith('#'))
         dependencies = run(['dumpbin', '/NOLOGO', '/DEPENDENTS', library], log)
         imported = re.findall(r'^\s+([^\s]+\.dll)\s*$', dependencies, re.MULTILINE | re.IGNORECASE)
         if any(re.search(r'(?:coolprop|tpmshx_(?:preparation|solver|geometry))', name, re.IGNORECASE)
@@ -586,7 +590,7 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
                 r'api-ms-win-[A-Za-z0-9-]+)\.dll', name, re.IGNORECASE) for name in imported)):
             raise RuntimeError(f'{component} has a non-system dynamic dependency: {imported}')
     if actual != expected:
-        raise RuntimeError(f'{component} C exports differ: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}')
+        raise RuntimeError(f'{component} exports differ: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}')
 
 
 def verify(cache: Path, host: str, component: str = "all") -> None:

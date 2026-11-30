@@ -119,6 +119,9 @@ GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window
 
 交付的四个原生镜像之间没有链接环。
 每个 CMake 作用域独立构建库文件。
+macOS 和 Linux 的结果镜像只导出 `PyInit__tm1_result`。Windows 的结果镜像导出该初始化函数和静态
+nanobind 3.1.0 运行时异常类的 19 个符号。这个集合不含 TM1 阶段函数。Windows 的各绑定阶段共用同一份
+[nanobind 导出清单](../native/bindings/nanobind-windows.exports)。
 仅 `native/preprocess/` 与 `native/solver/` 链接各自隔离的 CoolProp 静态归档；`native/geometry/` 与 `native/postprocess/` 不链接 CoolProp。
 跨目录的编译期依赖如下。
 

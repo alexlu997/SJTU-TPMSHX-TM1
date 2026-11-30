@@ -113,6 +113,9 @@ See [kept Python responsibilities](numerical-contracts.md#retained-python-respon
 
 The four shipped native images have no link cycle.
 Each CMake scope builds an independent image.
+The macOS and Linux result images export only `PyInit__tm1_result`. The Windows result image exports that
+initializer and exactly 19 symbols for the exception classes of the static nanobind 3.1.0 runtime.
+This set has no TM1 stage functions. Windows binding stages use the same [nanobind export list](../native/bindings/nanobind-windows.exports).
 Only `native/preprocess/` and `native/solver/` link separate static CoolProp archives; `native/geometry/` and `native/postprocess/` link no CoolProp.
 The following compile-time dependencies cross C++ directories.
 

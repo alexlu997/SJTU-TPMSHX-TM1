@@ -235,16 +235,21 @@ def test_result_metadata_rejects_unexpected_target_languages_or_missing_options(
     assert not (build/'result-toolchain.json').exists()
 
 
+@pytest.fixture
+def result_exports(host):
+    symbols = ['PyInit__tm1_result']
+    if host == 'windows-x64':
+        manifest = native.ROOT / 'native/bindings/nanobind-windows.exports'
+        symbols.extend(line for line in manifest.read_text().splitlines() if line and not line.startswith('#'))
+    return symbols
+
+
 @pytest.mark.parametrize('host', HOSTS)
 @pytest.mark.parametrize('fault', [None, 'extra-export', 'missing-export', 'private-import', 'foreign-runtime'])
-def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypatch, host, fault):
-    root = tmp_path/'project'
-    manifest = root/'native/bindings/result.exports'
-    manifest.parent.mkdir(parents=True)
-    symbol = 'PyInit__tm1_result'
-    manifest.write_text('_'+symbol+'\n')
-    monkeypatch.setattr(native, 'ROOT', root)
-    exported = [] if fault == 'missing-export' else [symbol]
+def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypatch, host, fault, result_exports):
+    exported = result_exports
+    if fault == 'missing-export':
+        exported.remove('PyInit__tm1_result')
     if fault == 'extra-export':
         exported.append('_ZN6tpmshx6result7privateEv')
 
@@ -280,19 +285,12 @@ def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('host', ['windows-x64', 'linux-x86_64'])
-def test_result_verifier_requires_an_actual_dependency_listing(tmp_path, monkeypatch, host):
-    root = tmp_path/'project'
-    manifest = root/'native/bindings/result.exports'
-    manifest.parent.mkdir(parents=True)
-    symbol = 'PyInit__tm1_result'
-    manifest.write_text('_'+symbol+'\n')
-    monkeypatch.setattr(native, 'ROOT', root)
-
+def test_result_verifier_requires_an_actual_dependency_listing(tmp_path, monkeypatch, host, result_exports):
     def run(command, log):
         if '/EXPORTS' in command:
-            return ' 1 0 00000100 '+symbol+'\n'
+            return ''.join(f' {i+1} {i:X} 00000100 {name}\n' for i, name in enumerate(result_exports))
         if command[:3] == ['nm', '-D', '--defined-only']:
-            return '0000000000000100 T '+symbol+'\n'
+            return '0000000000000100 T PyInit__tm1_result\n'
         return ''
 
     monkeypatch.setattr(native, 'run', run)

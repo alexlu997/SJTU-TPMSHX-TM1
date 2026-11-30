@@ -13,11 +13,15 @@ MANIFESTS = {
     'preparation': ('native/preprocess/preparation.exports', ['_tpmshx_preparation_abi_version_v1']),
     'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),
 }
+WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
 
 
 def exported_names(host, kind):
-    return [name[1:] for name in MANIFESTS[kind][1]
-            if not (host == 'windows-x64' and kind == 'solver' and name.startswith('_tpmshx_superlu_'))]
+    symbols = [name[1:] for name in MANIFESTS[kind][1]
+               if not (host == 'windows-x64' and kind == 'solver' and name.startswith('_tpmshx_superlu_'))]
+    if host == 'windows-x64' and kind == 'result':
+        symbols.append(WINDOWS_EXCEPTION)
+    return symbols
 
 
 def publish_fixture(tmp_path, monkeypatch, host, *, exports=None, record=None, absent=()):
@@ -26,6 +30,7 @@ def publish_fixture(tmp_path, monkeypatch, host, *, exports=None, record=None, a
     for path, symbols in MANIFESTS.values():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text('\n'.join(symbols) + '\n')
+    (root / 'native/bindings/nanobind-windows.exports').write_text(WINDOWS_EXCEPTION + '\n')
     monkeypatch.setattr(native, 'ROOT', root)
     directory = tmp_path / 'published'
     directory.mkdir()
@@ -97,6 +102,14 @@ def test_an_extra_or_missing_export_fails(tmp_path, monkeypatch, capsys, host, k
     assert expected in output
     # The check continues and reports the other images.
     assert output.count('exports: agree with the manifest') == 3
+
+
+@pytest.mark.parametrize('runtime', [[], [WINDOWS_EXCEPTION, WINDOWS_EXCEPTION + 'Z']])
+def test_windows_result_requires_the_exact_exception_exports(tmp_path, monkeypatch, runtime):
+    directory, _ = publish_fixture(tmp_path, monkeypatch, 'windows-x64',
+                                   exports={'result': ['PyInit__tm1_result', *runtime]})
+    with pytest.raises(RuntimeError, match='check failed for: result$'):
+        native.verify_published(directory, 'windows-x64', 'result', tmp_path / 'check.log')
 
 
 def test_windows_solver_keeps_the_superlu_hook_exception(tmp_path, monkeypatch):

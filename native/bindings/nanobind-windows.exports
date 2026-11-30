@@ -1,0 +1,23 @@
+# Windows x64 exports from dumpbin /EXPORTS for the static nanobind 3.1.0 runtime.
+# nb_types.h:12 and nb_error.h:35,99 declare its exception classes with NB_EXPORT.
+# nb_defs.h:27 sets NB_EXPORT to __declspec(dllexport) on Windows, including NB_STATIC builds.
+# These symbols belong to the nanobind runtime. TM1 stage exports use their own manifests.
+??0builtin_exception@abi1@nanobind@@QEAA@$$QEAV012@@Z
+??0builtin_exception@abi1@nanobind@@QEAA@AEBV012@@Z
+??0builtin_exception@abi1@nanobind@@QEAA@W4exception_type@2@PEBD@Z
+??0python_error@abi1@nanobind@@QEAA@$$QEAV012@@Z
+??0python_error@abi1@nanobind@@QEAA@AEBV012@@Z
+??0python_error@abi1@nanobind@@QEAA@XZ
+??1builtin_exception@abi1@nanobind@@UEAA@XZ
+??1python_error@abi1@nanobind@@UEAA@XZ
+??_7builtin_exception@abi1@nanobind@@6B@
+??_7python_error@abi1@nanobind@@6B@
+?discard_as_unraisable@python_error@abi1@nanobind@@QEAAXPEBD@Z
+?discard_as_unraisable@python_error@abi1@nanobind@@QEAAXVhandle@3@@Z
+?matches@python_error@abi1@nanobind@@QEBA_NVhandle@3@@Z
+?restore@python_error@abi1@nanobind@@QEAAXXZ
+?traceback@python_error@abi1@nanobind@@QEBA?AVobject@3@XZ
+?type@builtin_exception@abi1@nanobind@@QEBA?AW4exception_type@3@XZ
+?type@python_error@abi1@nanobind@@QEBA?AVhandle@3@XZ
+?value@python_error@abi1@nanobind@@QEBA?AVhandle@3@XZ
+?what@python_error@abi1@nanobind@@UEBAPEBDXZ
