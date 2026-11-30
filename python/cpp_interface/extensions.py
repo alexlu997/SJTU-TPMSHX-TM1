@@ -99,6 +99,7 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
                 raise RuntimeError(f'unsupported {stage} interface {actual} in {selected}; expected {version}')
             published = _record(stage, selected, digest)
         finally:
+            current: _Identity | None
             try:
                 current = _identity(selected)
             except FileNotFoundError:

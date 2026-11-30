@@ -2,6 +2,7 @@
 from collections.abc import Mapping
 import math
 import operator
+from typing import Any
 
 import numpy as np
 
@@ -15,6 +16,11 @@ _REQUIRED = object()
 
 
 class _Fault:
+    cause: int
+    message: str
+    token: int
+    shape: tuple[int, ...]
+
     def __init__(self, error):
         self.error = error
 
@@ -226,7 +232,7 @@ class _Evidence:
         return output
 
     def thermal(self, value, model_certificate=None):
-        output = dict(sides=[])
+        output: dict[str, Any] = dict(sides=[])
         for side in 'AB':
             mass = _read(value, 'mass_' + side, _MISSING)
             report = _read(_read(value, 'report', {}), side, {})
@@ -383,7 +389,7 @@ class _Evidence:
                 continue
             value = detail[name]
             flag, error = _equality_flag(value)
-            recorded = None
+            recorded: int | float | str | None = None
             if type(value) is int and -(1 << 63) <= value < (1 << 63):
                 recorded = value
             elif type(value) is float and not math.isnan(value):
@@ -457,7 +463,7 @@ def _double(value):
 
 
 def _absent_records(metadata, flux):
-    paths = ('metadata.parameters', 'metadata.properties', 'metadata.design_fields', 'metadata.diagnostics',
+    paths: tuple[str, ...] = ('metadata.parameters', 'metadata.properties', 'metadata.design_fields', 'metadata.diagnostics',
              'metadata.diagnostics.richardson_info', 'metadata.diagnostics.convergence_detail',
              'metadata.diagnostics.model_h_balance', 'metadata.parameters.boundary_openings',
              'metadata.parameters.boundary_openings.A', 'metadata.parameters.boundary_openings.B',
