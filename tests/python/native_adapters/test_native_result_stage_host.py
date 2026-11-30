@@ -133,7 +133,7 @@ def test_result_callback_rethrows_the_host_object(monkeypatch):
     marker.add_note('caller note')
 
     def observe_events(diagnostics, *, stacklevel):
-        if diagnostics.event_count:
+        if diagnostics:
             raise marker from cause
 
     monkeypatch.setattr(core, 'notify', observe_events)
@@ -260,21 +260,19 @@ def test_raw_field_finite_protocol_keeps_original_error(query, value):
 
 
 def test_raw_and_display_fields_keep_distinct_errors(monkeypatch):
-    import ctypes as ct
-
     result = qualified_result()
     invalid = 'invalid temperature'
     result = replace(result, fields=dict(result.fields, Ta=invalid, Ta_display=invalid))
     errors = []
-    pack_array = stage._Packed.array
+    pack_array = stage._Evidence.array
 
     def record_error(packed, value, *, finite_protocol=False):
         pointer = pack_array(packed, value, finite_protocol=finite_protocol)
         if isinstance(value, str) and value == invalid:
-            errors.append(packed.array_errors[ct.addressof(pointer.contents)].args)
+            errors.append(packed.exceptions[pointer.token].args)
         return pointer
 
-    monkeypatch.setattr(stage._Packed, 'array', record_error)
+    monkeypatch.setattr(stage._Evidence, 'array', record_error)
     with pytest.raises(TypeError) as finite:
         np.isfinite(np.asarray(invalid))
     with pytest.raises(TypeError) as conversion:
@@ -303,14 +301,12 @@ def test_nested_record_error_is_read_at_its_original_boundary(name):
 
 @pytest.mark.parametrize('query', ['evaluate', 'applicability', 'physical_balance', 'qualification'])
 def test_missing_stage_symbol_is_a_deployment_error(monkeypatch, query):
-    from tests.python.native_adapters.test_native_result_loader import LibraryStub
-    handle = LibraryStub(tpmshx_result_abi_version_v1=lambda: 3)
-    monkeypatch.setattr(core.ct, 'CDLL', lambda _: handle)
-    library = core.result_library.open('historical-result-image')
-    monkeypatch.setattr(core.result_library, 'get', lambda: library)
+    from types import SimpleNamespace
+    monkeypatch.setattr(core.extensions, 'load', lambda _:
+                        SimpleNamespace(module=SimpleNamespace(saved_gate_names=())))
     function = getattr(api, 'evaluate' if query == 'evaluate' else 'evaluate_' + query)
     arguments = (sample_result(2), {}) if query == 'qualification' else (sample_result(2),)
-    with pytest.raises(RuntimeError, match='lacks tpmshx_result_stage_query_v3'):
+    with pytest.raises(AttributeError, match='query'):
         function(*arguments)
 
 
@@ -357,22 +353,12 @@ def test_gate_comparison_keeps_raw_values_and_short_circuit_order(value, earlier
      [('simple_ok', True), ('envelope_ok', False)]),
     ({'additional_gate': False}, []),
 ])
-def test_qualification_uses_present_saved_gates_in_contract_order(detail, expected, monkeypatch):
+def test_qualification_uses_present_saved_gates_in_contract_order(detail, expected):
     result = qualified_result()
     metadata = mutable_data(result.metadata)
     metadata['diagnostics']['convergence_detail'] = detail
     result = replace(result, metadata=metadata)
-    sent = []
-    sequence = stage._Packed.sequence
-
-    def record_gates(packed, kind, values):
-        if kind is stage.Gate:
-            sent.append([gate.name.decode('utf-8') for gate in values])
-        return sequence(packed, kind, values)
-
-    monkeypatch.setattr(stage._Packed, 'sequence', record_gates)
     convergence = api.evaluate_qualification(result, required_metrics())['convergence']
-    assert sent == [[name for name, _ in expected]]
     assert list(convergence['gates'].items()) == expected
 
 
@@ -384,39 +370,18 @@ def test_qualification_uses_present_saved_gates_in_contract_order(detail, expect
                                                 id='negative_nan_payload'),
                                    pytest.param(2**80, id='outside_int64'),
                                    pytest.param('a\0b', id='embedded_nul')])
-def test_gate_scalar_wire_and_native_report(value, monkeypatch):
+def test_gate_preserves_the_recorded_value_and_type(value):
     result = qualified_result()
     metadata = mutable_data(result.metadata)
     metadata['diagnostics']['convergence_detail'] = {'simple_ok': value}
     result = replace(result, metadata=metadata)
-    seen = []
-    sequence = stage._Packed.sequence
-
-    def inspect(packed, kind, rows):
-        if kind is stage.Gate:
-            gate, = rows
-            seen.append((gate.recorded_integer[0] if gate.recorded_integer else None,
-                         gate.recorded_number[0] if gate.recorded_number else None, gate.recorded_text,
-                         packed.borrowed_gates.copy()))
-        return sequence(packed, kind, rows)
-
-    monkeypatch.setattr(stage._Packed, 'sequence', inspect)
     gates = api.evaluate_qualification(result, required_metrics())['convergence']['gates']
     assert_values(gates, {'simple_ok': value})
     if type(value) is float:
         assert type(gates['simple_ok']) is float
         assert struct.pack('>d', gates['simple_ok']) == struct.pack('>d', value)
-    if value == 2**80 or value == 'a\0b' or (type(value) is float and math.isnan(value)):
-        expected = (None, None, None, {'simple_ok': value})
-    elif type(value) is int:
-        expected = (value, None, None, {})
-    elif type(value) is float:
-        expected = (None, value, None, {})
-    elif type(value) is str:
-        expected = (None, None, value.encode('utf-8'), {})
     else:
-        expected = (None, None, None, {})
-    assert seen == [expected]
+        assert type(gates['simple_ok']) is type(value) and gates['simple_ok'] == value
 
 
 @pytest.mark.parametrize('where,value', [
@@ -490,15 +455,6 @@ def test_true_h_certificate_preserves_the_first_missing_key(key):
                        observe(lambda: reference.evaluate_qualification(result, {})))
 
 
-def test_host_calls_keep_their_signature_after_an_independent_c_wire_call():
-    from tests.python.result_stage_fixture import native_report
-    result = result_fixture(3)
-    expected = performance(reference.evaluate(result))
-    assert_values(performance(api.evaluate(result)), expected)
-    native_report(result, core.result_library.get().library)
-    assert_values(performance(api.evaluate(result)), expected)
-
-
 # Every version type runs in full mode. The current version runs with each invalid
 # sides record and in quick-design mode.
 @pytest.mark.parametrize('mode,version,sides', [
@@ -542,82 +498,33 @@ def test_query_releases_borrowed_fields_without_collection(without_cyclic_collec
     assert all(reference() is None for reference in references)
 
 
-@pytest.mark.parametrize('status', [b'available', b'invalid-status'])
-def test_public_report_owns_native_metric_and_text_buffers(monkeypatch, status):
-    import ctypes as ct
-    from types import SimpleNamespace
-    from tm1.cpp_interface._native_result_stage import Metric, Spec
-
-    report = (b'{"qualification":{"definition":"result_qualification_v1","source_result_id":"saved-2d",'
-              b'"convergence":{"gates":{"simple_ok":null}},"execution":{},'
-              b'"physical":{},"applicability":{},"label":"original"}}')
-    buffers = [ct.create_string_buffer(text) for text in
-               (b'dP_A', b'dP', b'Pa', b'pressure_face_v1', b'pressure change', status, b'captured', report)]
-    name, kind, unit, version, description, state, reason, encoded = [
-        ct.cast(buffer, ct.c_char_p) for buffer in buffers]
-    metrics = (Metric * 1)(Metric(name, Spec(kind, unit, version, description), 1, -0.0, state, reason))
-    releases = []
-
-    def query(inputs, mode, selected, supplied, count, output, *diagnostics):
-        owner = output._obj
-        owner.owner, owner.json = 1, encoded
-        owner.metrics, owner.metric_count = metrics, 1
-        return 0
-
-    def release(output):
-        releases.append(output._obj.owner)
-        for buffer in buffers:
-            buffer.value = b'x'
-        metrics[0].value = 42.
-        output._obj.owner = None
-
-    functions = {'tpmshx_result_stage_query_v3': query, 'tpmshx_result_stage_release_v1': release,
-                 'tpmshx_result_saved_gate_name_v1': lambda index: (b'simple_ok', b'ltne_ok', None)[index]}
-    library = SimpleNamespace(bind=lambda name, *signature: functions[name])
-    monkeypatch.setattr(core.result_library, 'get', lambda: library)
+def test_report_and_metric_text_survive_the_next_query():
     field = result_fixture(2)
-    metadata = mutable_data(field.metadata)
-    metadata['diagnostics']['convergence_detail'] = {'simple_ok': 2**80, 'ltne_ok': 'a\0b'}
-    field = replace(field, result_id='saved-2d', metadata=metadata)
-    if status == b'available':
-        performance = api.evaluate(field)
-        metric = performance.metrics['dP_A']
-        assert metric.spec == MetricSpec('dP', 'Pa', 'pressure_face_v1', 'pressure change')
-        assert metric.status == 'available' and metric.reason == 'captured'
-        assert metric.value == 0. and np.signbit(metric.value)
-        assert performance.qualification['label'] == 'original'
-        assert performance.qualification['convergence']['gates'] == {'simple_ok': 2**80}
-    else:
-        with pytest.raises(ValueError, match='unsupported metric status: invalid-status'):
-            api.evaluate(field)
-    assert releases == [1]
+    saved = api.evaluate(field)
+    expected = performance(reference.evaluate(field))
+    api.evaluate(result_fixture(3))
+    assert_values(performance(saved), expected)
 
 
 @pytest.mark.parametrize('kind', [3, 'quick'])
-@pytest.mark.parametrize('missing', ['library', 'query', 'release'])
+@pytest.mark.parametrize('missing', ['library', 'query'])
 def test_binding_failure_releases_borrowed_fields(without_cyclic_collection, monkeypatch, kind, missing):
-    library = core.result_library.get()
+    from types import SimpleNamespace
 
-    class MissingSymbol:
-        def bind(self, name, *arguments):
-            if missing in name:
-                raise RuntimeError('missing ' + missing)
-            return library.bind(name, *arguments)
-
-    def load():
+    def load(name):
         if missing == 'library':
             raise RuntimeError('missing library')
-        return MissingSymbol()
+        return SimpleNamespace(module=SimpleNamespace(saved_gate_names=()))
 
-    monkeypatch.setattr(core.result_library, 'get', load)
+    monkeypatch.setattr(core.extensions, 'load', load)
 
     def exercise():
         field = _lifetime_result(kind)
         references = weakref.ref(field), weakref.ref(field.fields['Ta'])
         try:
             api.evaluate(field)
-        except RuntimeError as error:
-            assert str(error) == 'missing ' + missing
+        except (RuntimeError, AttributeError) as error:
+            assert missing in str(error)
         else:
             pytest.fail('the selected binding must fail')
         return references
@@ -674,8 +581,8 @@ def test_deferred_exception_relations_keep_cycles_and_group_identity():
     group = ExceptionGroup('recorded group', [first, second])
     first.__cause__, first.__context__ = second, group
     second.__context__ = first
-    from tm1.cpp_interface._native_result_stage import _Packed
-    packed = _Packed()
+    from tm1.cpp_interface._native_result_stage import _Evidence
+    packed = _Evidence()
     token = packed.token(group)
     assert packed.exceptions[token] is group
     assert group.exceptions == (first, second)
@@ -683,3 +590,22 @@ def test_deferred_exception_relations_keep_cycles_and_group_identity():
     assert second.__context__ is first
     assert first.errno == 7 and first.args == (7, 'first')
     assert second.args == ('second',)
+
+
+def test_warning_filter_retry_uses_the_same_evidence_and_repeats_permanent_errors():
+    field = result_fixture(3)
+    pressure = mutable_data(field.pressure_evidence)
+    pressure['A'].update(P=np.full((2, 2, 2), np.finfo(float).max),
+        dx=np.ones(2), dy=np.ones(2), dz=np.ones(2),
+        inlet_frac=np.ones((2, 2)), outlet_frac=np.ones((2, 2)))
+    field = replace(field, pressure_evidence=pressure)
+    spec = MetricSpec('dP', 'Pa', 'pressure_face_v1')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        with pytest.raises(RuntimeWarning, match='overflow'):
+            api.evaluate(field, spec)
+    assert_observation(observe(lambda: performance(api.evaluate(field, spec))),
+                       observe(lambda: performance(reference.evaluate(field, spec))))
+    invalid = replace(field, metadata=dict(field.metadata, mode='unsupported mode'))
+    first, second = (observe(lambda: api.evaluate(invalid, spec)) for _ in range(2))
+    assert first == second and first[0][0:2] == ('error', ValueError)

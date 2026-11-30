@@ -121,7 +121,7 @@ def test_live_port_capture_keeps_solver_handle_and_checks_b_after_false_a(monkey
 
     def inject(case, cfg, prepared, native, **options):
         # Force the archived-ledger branch after the selected solver ran.
-        monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', '/missing/result')
+        monkeypatch.setenv('TPMSHX_RESULT_EXTENSION', '/missing/result')
         masses = [[np.zeros_like(face) for face in side] for side in native['thermal_mass']]
         options_without_handle = dict(options, solver_library=None)
         def captured(flag, source=case, **kwargs):
@@ -154,7 +154,7 @@ def test_spatial_sco2_notice_normalizes_saved_scalars_to_float64(tmp_path, monke
         parameters[name] = np.asarray(parameters[name], dtype=np.float16)
     case = replace(case, parameters=parameters)
     validate_case(case)
-    monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', str(tmp_path / 'missing-result'))
+    monkeypatch.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result'))
     result = run_case(case, _control([]))
     notice = next(text for text in result.metadata['applicability_evidence']['scope_notes']
                   if text.startswith('[sCO2 Nu evidence] 2D main-hv'))

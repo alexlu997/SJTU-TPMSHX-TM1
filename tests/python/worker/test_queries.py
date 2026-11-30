@@ -9,7 +9,8 @@ from tm1.applications.design.sensitivity import SCOPE_NOTE, sweep_axis, sweep_ro
 from tm1.applications.worker import query
 from tm1.applications.protocol.framing import ProtocolError
 from tm1.cpp_interface import _native_geometry
-from tm1.cpp_interface.stage_libraries import preparation_library, result_library
+from tm1.cpp_interface import extensions
+from tm1.cpp_interface.stage_libraries import preparation_library
 from tm1.data_types.compute_config import ComputeConfig, Sco2NuConfig
 from tm1.physical_models import co2_correlations, tpms_calc
 from tm1.physical_models.design_fluids import nu_re_window
@@ -36,15 +37,18 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert answer['operations'] == client.catalog.operations and 'optimization.load_design' in answer['operations']
         assert answer['routes'] == client.catalog.routes
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
+        result = extensions.load('result')
         paths = dict(geometry=_native_geometry._library_path(), preparation=preparation_library.path(),
-                     result=result_library.path(), solver=resolve_control(RunControl()).native_library)
-        versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=result_library.version)
+                     result=result.path, solver=resolve_control(RunControl()).native_library)
+        versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=result.module.INTERFACE_VERSION)
         for row in answer['native_libraries']:
             name = row['name']
             path = Path(paths[name])
             record = path.with_name('build.json' if name == 'solver' else name + '-build.json')
             revision = None
-            if record.exists():
+            if name == 'result':
+                revision = (result.published or {}).get('source_commit')
+            elif record.exists():
                 source = json.loads(record.read_text(encoding='utf-8'))
                 if Path(source['target_library']).resolve() == path.resolve():
                     revision = source['source_commit']
@@ -99,3 +103,51 @@ def test_warm_query_reuses_its_geometry_cache():
     query.geometry(**GEOMETRY)
     after = compute_geometry.cache_info()
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
+
+
+def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    selected = extensions.load('result')
+    image = tmp_path / selected.path.name
+    shutil.copy2(selected.path, image)
+    record = image.with_name('result-build.json')
+    record.write_text(json.dumps(dict(sha256=selected.sha256, source_commit='a' * 40)), encoding='utf-8')
+    subprocess.run([sys.executable, '-c', '''
+import json, os, sys
+from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
+from tm1.applications.protocol.catalog import Catalog
+from tm1.applications.protocol.framing import FrameDecoder
+from tm1.applications.worker.control import _queries
+from tests.python.worker.client import HELLO
+image = Path(sys.argv[1])
+os.environ['TPMSHX_RESULT_EXTENSION'] = str(image)
+def hello():
+    requests, responses = Queue(), Queue()
+    requests.put(('hello', 'protocol.hello', HELLO))
+    requests.put(None)
+    _queries(Catalog(), SimpleNamespace(native_library=None, native_table_directory=None), requests, responses)
+    kind, frame = responses.get_nowait()
+    assert kind == 'reply'
+    response, = FrameDecoder().feed(frame)
+    return response
+def commit():
+    return next(row for row in hello()['result']['native_libraries'] if row['name'] == 'result')['source_commit']
+assert commit() == 'a' * 40
+record = image.with_name('result-build.json')
+new = json.loads(record.read_text(encoding='utf-8'))
+record.write_text(json.dumps(dict(new, source_commit='b' * 40)), encoding='utf-8')
+assert commit() == 'a' * 40
+other = image.with_name('new-' + image.name)
+other.write_bytes(b'different published image')
+if os.name == 'nt':
+    os.environ['TPMSHX_RESULT_EXTENSION'] = str(other)
+else:
+    other.replace(image)
+reply = hello()
+assert 'new process' in reply['error']['message'] and 'result' not in reply
+''', image], check=True)

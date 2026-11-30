@@ -12,7 +12,10 @@ from tm1.run_control.module_ports import RunControl
 from tm1.solvers.api import run_case
 from tests.python import native_stage_support
 from tests.python.native.shared_library import library_path
-from tests.python.result_stage_fixture import record
+
+def record(name, fields):
+    return type(name, (ct.Structure,), {'_fields_': fields})
+
 
 _U, _Z, _D = ct.c_uint32, ct.c_size_t, ct.c_double
 _Application = record('CaptureApplication', [

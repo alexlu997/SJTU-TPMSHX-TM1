@@ -166,7 +166,7 @@ def test_full_2d_capture_detaches_before_release_and_survives_second_solve(monke
 def test_fake_owner_mutation_on_release_leaves_detached_capture_intact():
     import numpy as np
     from tm1.cpp_interface._native_values import _Array
-    from tm1.cpp_interface import _native_result_stage as wire
+    from tm1.cpp_interface.solver_library import _result_wire as wire
     from tm1.cpp_interface.solver_library import stage_capture
 
     buf = (ct.c_double * 4)(10.5, 20.25, 30.75, 40.125)
@@ -310,7 +310,10 @@ def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkey
         stage_capture.copy_applicability(FakePointer(), ())
     assert caught.value is sentinel
 
-    monkeypatch.setattr(core, 'array', lambda *args, **kwargs: (_ for _ in ()).throw(sentinel))
+    def interrupted(*args):
+        raise sentinel
+
+    monkeypatch.setattr(core, 'array', interrupted)
     with pytest.raises(StopIteration) as caught:
         wire._zone_temperatures(([1.], [1.]), ([300.], [300.], [300.]), [[0]], [('z0', 7., .6)], (1., 1.), ((), ()))
     assert caught.value is sentinel
@@ -359,12 +362,9 @@ def test_zone_result_warning_stacklevel_and_solver_only_image_isolation(monkeypa
     from tests.python.native_preparation_abi import _configuration_fluids
 
     # Pin floating-point RuntimeWarning provenance across the zone_temperatures wrapper.
-    def fake_call(name, argtypes, *arguments, stacklevel=4, library=None):
-        diagnostics = core._Diagnostics()
-        diagnostics.event_count = 1
-        diagnostics.events[0].flags = 1
-        diagnostics.events[0].operation = 4
-        core.notify(diagnostics, stacklevel=stacklevel)
+    def fake_call(name, widths, temperatures, labels, count, *boundaries, stacklevel):
+        core.notify([(1, 4, False)], stacklevel=stacklevel)
+        return ([(0, (), (), (), ())] * count, [], [])
 
     monkeypatch.setattr(core, 'call', fake_call)
     widths = (np.array([1., 1.]), np.array([1., 1.]))
@@ -408,7 +408,7 @@ def test_zone_result_warning_stacklevel_and_solver_only_image_isolation(monkeypa
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
     with monkeypatch.context() as isolated:
         isolated.setenv('TPMSHX_PREPARATION_LIBRARY', str(tmp_path / 'missing-prep'))
-        isolated.setenv('TPMSHX_RESULT_LIBRARY', str(tmp_path / 'missing-result'))
+        isolated.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result'))
         isolated.setenv('TPMSHX_GEOMETRY_LIBRARY', str(tmp_path / 'missing-geom'))
         r_disc = run_case(discrete_case, control)
         r_cont = run_case(cont_case, control)
