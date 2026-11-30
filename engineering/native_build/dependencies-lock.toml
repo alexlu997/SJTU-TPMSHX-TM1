@@ -28,6 +28,13 @@ sha256 = "e5bb807f7728cb60cd8b27ebc97a2edb469b68655f21e844a600c3575b76f5bb"
 executable = "cmake-4.4.4-linux-x86_64/bin/cmake"
 generator = "Unix Makefiles"
 
+[archives.nanobind]
+version = "3.1.0"
+url = "https://files.pythonhosted.org/packages/c7/1f/e28fae715401e8f57400e72aeaff4fde12046d31828164f34f61f0816da8/nanobind-3.1.0.tar.gz"
+sha256 = "6661e3dc1434d78781ccf7913442d90361dab395c3424efadb63bbb6ddea7ea3"
+license = "BSD-3-Clause"
+bundled-license = "robin-map: MIT"
+
 [sources.coolprop]
 version = "8.0.0"
 repository = "https://github.com/CoolProp/CoolProp.git"

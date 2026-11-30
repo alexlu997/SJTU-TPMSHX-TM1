@@ -40,7 +40,7 @@ desktop-build = ["pyinstaller==6.22.3"]
 
 [tool.tpmshx.native-dependencies]
 # Explicit native builds; Python package installation does not provision these dependencies.
-requirements = ["CMake==4.4.4", "CoolProp==8.0.0", "SuperLU==7.0.1", "AMGCL==1.5.0"]
+requirements = ["CMake==4.4.4", "nanobind==3.1.0", "CoolProp==8.0.0", "SuperLU==7.0.1", "AMGCL==1.5.0"]
 lock-file = "engineering/native_build/dependencies-lock.toml"
 build-script = "engineering/scripts/build_native_dependencies.py"
 cache-dir = ".cache/native-deps"
@@ -94,6 +94,7 @@ files = [
     "tm1/postprocess/api.py",
     "tm1/postprocess/evaluation.py",
     "tm1/cpp_interface/result_evaluation.py",
+    "tm1/cpp_interface/extensions.py",
     "tm1/cpp_interface/_native_result_stage.py",
     "tm1/cpp_interface/solver_library/stage_capture.py",
 ]
@@ -113,6 +114,7 @@ module = [
     "tm1.postprocess.api",
     "tm1.postprocess.evaluation",
     "tm1.cpp_interface.result_evaluation",
+    "tm1.cpp_interface.extensions",
     "tm1.cpp_interface._native_result_stage",
     "tm1.cpp_interface.solver_library.stage_capture",
 ]
