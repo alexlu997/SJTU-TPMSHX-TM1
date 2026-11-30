@@ -718,6 +718,11 @@ template<class Source,class Result,class Function> int flow_boundary(
         } catch (const p::PropertyError& problem) {
             const auto& value=problem.failure;staged_failure.kind=problem.status==3?3u:1u;staged_failure.have_property=1;
             staged_failure.property=p::failure_record(value);
+            if (problem.cause_offset!=std::string::npos) {
+                staged_failure.cause_count=1;staged_failure.causes[0].kind=1;
+                tpmshx::fields::c_api::message(staged_failure.causes[0].message,sizeof(staged_failure.causes[0].message),
+                    problem.what()+problem.cause_offset);
+            }
             throw p::c_api::StateError(problem.status,problem.what());
         } catch (const std::invalid_argument&) {staged_failure.kind=1;throw;}
         catch (...) {staged_failure.kind=3;throw;}

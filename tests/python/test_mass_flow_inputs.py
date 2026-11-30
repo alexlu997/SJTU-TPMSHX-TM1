@@ -19,6 +19,17 @@ def _config():
         fluid_B=FluidConfig(type='water', u_mps=.05, T_in_K=300., P_in_Pa=150000.))
 
 
+def test_saturated_co2_inlet_capacity_preserves_cause_in_both_dimensions():
+    cfg = _config()
+    cfg.fluid_A = replace(cfg.fluid_A, type='co2', T_in_K=300., P_in_Pa=6713078.06290996)
+    for nz in (1, 3):
+        with pytest.raises(ValueError, match='single-phase PT state') as caught:
+            prepare_inlet_mass_capacities(replace(cfg, solver=replace(cfg.solver, Nz=nz)))
+        cause = caught.value.__cause__
+        assert type(cause) is ValueError
+        assert str(cause) == 'No outputs were able to be calculated'
+
+
 @pytest.mark.parametrize('side', ['A', 'B'])
 def test_mixed_flow_input_resolves_before_speed_validation_and_replays(tmp_path, side):
     from tm1.file_io.case_io import load_case, save_case
