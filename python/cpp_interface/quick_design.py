@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from ._native_preparation_case import _Text, _QuickInputV2 as _InputV2, _QuickPreparedV2 as _PreparedV2
 from ._native_diagnostics import native_error
-from ._native_result_stage import Evidence
+from .solver_library._result_wire import Evidence
 from ._native_values import borrow_array, borrow_text, real_scalar
 from .solver_library._stage_capture_abi import RangeRecordView
 from .solver_library.stage_capture import _stage_array, closure_records, completed_report

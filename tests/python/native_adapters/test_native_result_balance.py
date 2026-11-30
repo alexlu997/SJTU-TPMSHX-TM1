@@ -12,6 +12,7 @@ from tests.python.postprocess_tm1.test_physical_balance import sample_result
 from tm1.postprocess import api as physical_balance
 from tm1.data_types.field_result import FieldResult
 from tm1.cpp_interface import _native_result as core
+from tm1.cpp_interface._native_values import _Array
 from tests.python import result_primitive_wire as native
 from tm1.data_types.portable_data import mutable_data
 
@@ -191,7 +192,7 @@ def test_norm_c_boundary_rejects_without_output_writes(damage):
     original = values.copy()
     with pytest.raises(ValueError):
         core.call('tpmshx_result_balance_norms_v1',
-                  [ct.POINTER(core._Array), ct.POINTER(native._Norms)], pointer, result)
+                  [ct.POINTER(_Array), ct.POINTER(native._Norms)], pointer, result)
     np.testing.assert_array_equal(values, original)
     assert native.norm_record(output) == dict(signed_sum=-123., l1=-456., cell_max=-789., cell_count=912)
 
@@ -201,6 +202,6 @@ def test_zero_weights_keep_raw_scalar_output_unchanged():
     output = ct.c_double(9876.5)
     with pytest.raises(ZeroDivisionError, match='Weights sum to zero'):
         core.call('tpmshx_result_zone_mean_v1',
-                  [ct.POINTER(core._Array), ct.POINTER(core._Array), core._UInt, ct.POINTER(ct.c_double)],
+                  [ct.POINTER(_Array), ct.POINTER(_Array), core._UInt, ct.POINTER(ct.c_double)],
                   ct.byref(values.raw), ct.byref(weights.raw), 1, ct.byref(output))
     assert output.value == 9876.5

@@ -5,8 +5,9 @@ from itertools import zip_longest
 import numpy as np
 
 from . import _native_result as native
+from ._native_values import _Array
 
-_AP = ct.POINTER(native._Array)
+_AP = ct.POINTER(_Array)
 _DP = ct.POINTER(ct.c_double)
 
 
@@ -16,7 +17,7 @@ def _call(name, types, *args):
 
 def _packed(values):
     owners = [native.array(value) for value in values]
-    return owners, (native._Array * len(owners))(*(item.raw for item in owners))
+    return owners, (_Array * len(owners))(*(item.raw for item in owners))
 
 
 def _shape(*owners):

@@ -9,7 +9,7 @@ from ._native_diagnostics import native_error
 from tm1.data_types.compute_config import validate_simple_velocity_relaxation
 from tm1.run_control.run_environment import require_f2_mode, run_environment
 
-from ._native_result_stage import Evidence, Input as Evaluation, record
+from .solver_library._result_wire import Evidence, Input as Evaluation, record
 from .solver_library import stage_capture
 from tm1.cpp_interface._native_preparation_case import _Array as PreparedArray, _Evidence, _Text, _Model, _Nu
 from .preparation_host import borrow_ranges as _ranges, borrow_solver_mesh, pack_saved_resources

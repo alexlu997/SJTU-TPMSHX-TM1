@@ -146,3 +146,72 @@ class _Diagnostics(ct.Structure):
 _OPERATIONS = {1: 'add', 2: 'subtract', 3: 'multiply', 4: 'divide', 5: 'power', 6: 'log',
                7: 'exp', 8: 'cast', 9: 'log10', 10: 'sqrt', 11: 'reduce', 12: 'absolute',
                13: 'maximum', 14: 'minimum', 15: 'square'}
+
+
+_Size = ct.c_size_t
+_SizeP = ct.POINTER(_Size)
+_FLOAT64 = np.dtype(np.float64)
+_INT32 = np.dtype(np.int32)
+_INT32_INFO = np.iinfo(np.int32)
+
+
+class _Array(ct.Structure):
+    _fields_ = [('data', ct.c_void_p), ('rank', _Size), ('shape', _SizeP)]
+
+
+class _Labels(ct.Structure):
+    _fields_ = [('data', ct.c_void_p), ('rank', _Size), ('shape', _SizeP)]
+
+
+def _normalize_float64(value):
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError('native result buffers require real numeric data, got bool')
+    if isinstance(value, (int, float)):
+        return np.array(float(value), dtype=_FLOAT64)
+    arr = np.asarray(value)
+    if arr.dtype.kind not in ('i', 'u', 'f'):
+        raise TypeError(f'native result buffers require real numeric data, got {arr.dtype}')
+    if (type(arr) is np.ndarray and arr.dtype == _FLOAT64 and arr.dtype.isnative
+            and arr.flags['C_CONTIGUOUS'] and arr.flags['ALIGNED']):
+        return arr
+    return np.array(arr, dtype=_FLOAT64, order='C', copy=True, subok=False)
+
+
+def _normalize_int32(value):
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError('native result labels require integer data, got bool')
+    if isinstance(value, int):
+        if not _INT32_INFO.min <= value <= _INT32_INFO.max:
+            raise ValueError('native result labels must fit in int32')
+        return np.array(value, dtype=_INT32)
+    arr = np.asarray(value)
+    if arr.dtype.kind not in ('i', 'u'):
+        raise TypeError(f'native result labels require integer data, got {arr.dtype}')
+    if arr.size:
+        if arr.dtype.kind == 'u':
+            if int(arr.max()) > _INT32_INFO.max:
+                raise ValueError('native result labels must fit in int32')
+        elif int(arr.min()) < _INT32_INFO.min or int(arr.max()) > _INT32_INFO.max:
+            raise ValueError('native result labels must fit in int32')
+    if (type(arr) is np.ndarray and arr.dtype == _INT32 and arr.dtype.isnative
+            and arr.flags['C_CONTIGUOUS'] and arr.flags['ALIGNED']):
+        return arr
+    return np.array(arr, dtype=_INT32, order='C', copy=True, subok=False)
+
+
+class PackedArray:
+    def __init__(self, value):
+        self.owner = _normalize_float64(value)
+        shape = self.owner.shape
+        self.shape = (_Size * len(shape))(*shape)
+        pointer = self.owner.ctypes.data if self.owner.size else None
+        self.raw = _Array(pointer, len(shape), self.shape if shape else None)
+
+
+class PackedLabels:
+    def __init__(self, value):
+        self.owner = _normalize_int32(value)
+        shape = self.owner.shape
+        self.shape = (_Size * len(shape))(*shape)
+        pointer = self.owner.ctypes.data if self.owner.size else None
+        self.raw = _Labels(pointer, len(shape), self.shape if shape else None)

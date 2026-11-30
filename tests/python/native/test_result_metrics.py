@@ -18,6 +18,7 @@ from tests.python import result_primitive_wire as raw
 from tm1.postprocess import result_math
 from tm1.cpp_interface import _native_result_metrics as native
 from tm1.cpp_interface import _native_result as wire
+from tm1.cpp_interface._native_values import _Array
 from tm1.data_types.field_result import FieldResult
 from tm1.data_types.metric_spec import MetricSpec
 
@@ -190,7 +191,7 @@ def test_pressure_array_abi_rejects_input_output_alias_without_mutation():
     first, second = np.array([1., 2.]), np.array([3., 4.])
     source, adjacent, target = wire.array(first), wire.array(second), wire.array(first)
     old = first.copy()
-    pointer = ct.POINTER(wire._Array)
+    pointer = ct.POINTER(_Array)
     with pytest.raises(ValueError):
         wire.call('tpmshx_result_pressure_ratio_v1', [pointer] * 3,
                   ct.byref(source.raw), ct.byref(adjacent.raw), ct.byref(target.raw))
@@ -203,7 +204,7 @@ def test_port_weights_abi_does_not_publish_first_output_before_second_shape_chec
     first = np.full((2, 3), 17., dtype=np.float64)
     second = np.full((2, 4), 19., dtype=np.float64)
     outputs = [wire.array(value) for value in (first, second)]
-    pointer = ct.POINTER(wire._Array)
+    pointer = ct.POINTER(_Array)
     with pytest.raises(ValueError, match='output shape'):
         wire.call('tpmshx_result_port_weights_v1', [pointer] * 6,
                   *(ct.byref(item.raw) for item in inputs + outputs))
@@ -271,9 +272,10 @@ def test_solid_mass_scalar_c_abi_returns_without_a_process_crash():
 import ctypes as ct
 import numpy as np
 from tm1.cpp_interface import _native_result as wire
+from tm1.cpp_interface._native_values import _Array
 owners = [wire.array(value) for value in (np.array(.5), 1., np.ones(2), np.ones(3))]
 output = ct.c_double(17.)
-pointer = ct.POINTER(wire._Array)
+pointer = ct.POINTER(_Array)
 wire.call('tpmshx_result_solid_mass_2d_v1', [pointer] * 4 + [ct.POINTER(ct.c_double)],
           *(ct.byref(owner.raw) for owner in owners), ct.byref(output))
 assert output.value == 3.

@@ -4,11 +4,12 @@ import ctypes as ct
 import numpy as np
 
 from . import _native_result as core
+from ._native_values import _Array
 
 
 _D = ct.c_double
 _DP = ct.POINTER(_D)
-_AP = ct.POINTER(core._Array)
+_AP = ct.POINTER(_Array)
 
 
 def _call(name, argtypes, *arguments):

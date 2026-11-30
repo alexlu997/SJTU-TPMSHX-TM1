@@ -6,9 +6,11 @@ import weakref
 from . import _native_result as core
 from ._native_diagnostics import native_code, native_error
 from ._native_result_stage import (
-    Events, HostError, Input, InputError, Metric, Output, P, Spec, Z,
+    Metric, Output, P, Spec, Z,
     _Evidence, _cause, _text,
 )
+
+from .solver_library._result_wire import Events, HostError, Input, InputError
 
 __all__ = ['query_result', 'METRICS', 'APPLICABILITY', 'PHYSICAL_BALANCE', 'QUALIFICATION']
 

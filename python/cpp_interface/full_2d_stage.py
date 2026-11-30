@@ -11,10 +11,11 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.module_ports import RunControl, resolve_control
 from tm1.run_control.run_environment import require_f2_mode, run_environment
-from . import _native_result_checks
+from .solver_library import _result_wire
 from ._native_diagnostics import native_error
 from ._native_preparation_case import _Array, _Failure, _Nu, _Result as _PreparedCase2D, _Text
-from ._native_result_stage import Evidence, _zone_temperatures, record
+from ._native_result_stage import _zone_temperatures
+from .solver_library._result_wire import Evidence, record
 from ._native_values import TOPOLOGIES, borrow_array, borrow_text, bounded_index, real_scalar
 from .preparation_host import borrow_ranges, borrow_solver_mesh, pack_saved_resources
 from .run_state import NativeRun
@@ -137,14 +138,16 @@ def ports_complete(mass, direction, inlet, outlet, *, solver_library=None):
             solver_library = resolve_control(RunControl()).native_library
     if isinstance(solver_library, (str, os.PathLike)):
         solver_library = StageDriver(Path(solver_library).expanduser().resolve()).library
-    return _native_result_checks.ports_complete(mass, direction, inlet, outlet, solver_library=solver_library)
+    return _result_wire.ports_complete(mass, direction, inlet, outlet, solver_library=solver_library)
 
 
 def zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, *, solver_library=None):
     """Query native 2D zone temperature statistics while keeping caller warning provenance."""
-    return _zone_temperatures(
+    if solver_library is None:
+        return _zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, stacklevel=5)
+    return _result_wire.zone_temperatures(
         widths, temperatures, zone_id, zones, lengths, fractions,
-        solver_library=solver_library, stacklevel=5)
+        symbol='tpmshx_stage_run_2d_zone_temperatures_v1', library=solver_library, stacklevel=5)
 
 
 def pack_saved_design(case, uniform, saved, keepalive):

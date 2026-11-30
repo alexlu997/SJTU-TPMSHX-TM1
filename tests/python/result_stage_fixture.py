@@ -4,17 +4,18 @@ import json
 from dataclasses import asdict
 
 from tm1.cpp_interface import _native_result as core
+from tm1.cpp_interface._native_values import _Array
 
 P = ct.POINTER
 S, I, Z, D = ct.c_char_p, ct.c_int, ct.c_size_t, ct.c_double
-AP, DP = P(core._Array), P(D)
+AP, DP = P(_Array), P(D)
 
 
 def record(name, fields):
     return type(name, (ct.Structure,), {'_fields_': fields})
 
 
-Named = record('Named', [('name', S), ('value', core._Array)])
+Named = record('Named', [('name', S), ('value', _Array)])
 Gate = record('Gate', [('name', S), ('value', I), ('recorded_number', DP), ('recorded_integer', P(ct.c_int64)), ('recorded_text', S)])
 Grid = record('Grid', [('widths', AP * 3)])
 Declaration = record('Declaration', [('name', S), ('unit', S), ('state', S)])
@@ -227,7 +228,7 @@ class PackedEvidence:
     def array_sequence(self, values):
         owners = [core.array(v) for v in values]
         self.keep.extend(owners)
-        return self.sequence(core._Array, [v.raw for v in owners])
+        return self.sequence(_Array, [v.raw for v in owners])
 
     def named(self, values):
         values = values or {}

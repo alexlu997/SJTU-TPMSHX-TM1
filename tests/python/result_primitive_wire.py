@@ -4,9 +4,10 @@ import ctypes as ct
 import numpy as np
 
 from tm1.cpp_interface import _native_result as core
+from tm1.cpp_interface._native_values import _Array
 
 _D = ct.c_double
-_AP = ct.POINTER(core._Array)
+_AP = ct.POINTER(_Array)
 _DP = ct.POINTER(_D)
 
 
@@ -16,7 +17,7 @@ def _call(name, argtypes, *arguments):
 
 def _packed(values):
     owners = [core.array(value) for value in values]
-    return owners, (core._Array * len(owners))(*(item.raw for item in owners))
+    return owners, (_Array * len(owners))(*(item.raw for item in owners))
 
 
 def boundary_mass(faces, dimension):
@@ -61,7 +62,7 @@ def norms(value):
 
 def plane_sums(planes):
     owners = [core.array(plane) for plane in planes]
-    inputs = (core._Array * len(owners))(*(owner.raw for owner in owners))
+    inputs = (_Array * len(owners))(*(owner.raw for owner in owners))
     output = _Planes()
     _call('balance_planes', [_AP, core._Size, ct.POINTER(_Planes)], inputs, len(owners), ct.byref(output))
     return output

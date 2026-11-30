@@ -165,13 +165,13 @@ def test_full_2d_capture_detaches_before_release_and_survives_second_solve(monke
 
 def test_fake_owner_mutation_on_release_leaves_detached_capture_intact():
     import numpy as np
-    from tm1.cpp_interface import _native_result as core
+    from tm1.cpp_interface._native_values import _Array
     from tm1.cpp_interface import _native_result_stage as wire
     from tm1.cpp_interface.solver_library import stage_capture
 
     buf = (ct.c_double * 4)(10.5, 20.25, 30.75, 40.125)
     shape = (ct.c_size_t * 2)(2, 2)
-    raw_array = core._Array(ct.addressof(buf), 2, shape)
+    raw_array = _Array(ct.addressof(buf), 2, shape)
     name_a = ct.create_string_buffer(b'Ta')
     name_disp = ct.create_string_buffer(b'Ta_display')
     unit_k = ct.create_string_buffer(b'K')

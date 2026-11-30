@@ -7,8 +7,8 @@ import numpy as np
 from tm1.run_control import run_warnings
 
 from . import _native_result as native
+from ._native_values import _Array
 
-_Array = native._Array
 _Size, _UInt = native._Size, native._UInt
 _Double = ct.c_double
 _DoubleP = ct.POINTER(_Double)
@@ -88,15 +88,14 @@ def saved_gate_names(library):
     return library.saved_gate_names
 
 
-def ports_complete(mass, direction, inlet, outlet, *, solver_library=None):
+def ports_complete(mass, direction, inlet, outlet):
     """Read port completeness from the selected image."""
     faces = [native.array(value) for value in mass]
     masks = [native.array(np.asarray(value, dtype=np.float64)) for value in (inlet, outlet)]
     complete = _UInt()
-    symbol = 'tpmshx_result_ports_complete_v1' if solver_library is None else 'tpmshx_stage_ports_complete_v1'
-    native.call(symbol, [ct.POINTER(_Array), _Size, _UInt, ct.POINTER(_Array), ct.POINTER(_UInt)],
+    native.call('tpmshx_result_ports_complete_v1', [ct.POINTER(_Array), _Size, _UInt, ct.POINTER(_Array), ct.POINTER(_UInt)],
                 (_Array * len(faces))(*(face.raw for face in faces)), len(faces), direction,
-                (_Array * 2)(*(mask.raw for mask in masks)), ct.byref(complete), library=solver_library)
+                (_Array * 2)(*(mask.raw for mask in masks)), ct.byref(complete))
     return bool(complete.value)
 
 
