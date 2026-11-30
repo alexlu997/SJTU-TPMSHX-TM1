@@ -177,7 +177,7 @@ def test_full_verify_uses_independent_preparation_programs(preparation_build, mo
     result = cache/'build'/f'result-{host}'
     assert ((result, 'result') in exports) is (component == 'all')
     assert {path.stem for path in programs if path.parent == result} == (
-        {'result_c_static', 'result_c_shared', 'result_kernel_smoke', 'result_stage_smoke'} if component == 'all' else set())
+        {'result_kernel_smoke', 'result_stage_smoke'} if component == 'all' else set())
 
 
 @pytest.mark.parametrize('host,role', [('macos-arm64', 'preparation'), ('windows-x64', 'solver')])

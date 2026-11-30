@@ -2,6 +2,7 @@
 #include "tpmshx/result_balance.hpp"
 #include "tpmshx/result_checks.hpp"
 #include "tpmshx/result_metrics.hpp"
+#include "result_zone_capture.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,14 @@
 #include <string_view>
 
 namespace tpmshx::result::stage {
+int capture_zone_temperatures(const RawArray* widths, const RawLabels* labels, const RawArray* fields,
+    std::size_t zones, tpmshx_result_zone_temperatures_v1* rows, double length, double height,
+    const double* x, std::size_t nx, double* x_positions, const double* y, std::size_t ny, double* y_positions,
+    Diagnostics* diagnostics, char* error, std::size_t capacity) {
+    return c_api::capture_zone_temperatures_2d(widths, labels, fields, zones, rows, length, height,
+        x, nx, x_positions, y, ny, y_positions, diagnostics, error, capacity);
+}
+
 namespace {
 using Object = Report::Object;
 using List = Report::List;

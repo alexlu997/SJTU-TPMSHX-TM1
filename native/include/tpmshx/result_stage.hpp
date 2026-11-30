@@ -2,6 +2,7 @@
 #include "tpmshx/diagnostic_codes.hpp"
 #include "tpmshx/recorded_report.hpp"
 #include "tpmshx/result_arithmetic.hpp"
+#include "tpmshx/result_balance_c_api.h"
 #include <array>
 #include <algorithm>
 #include <string_view>
@@ -15,6 +16,11 @@
 #include <vector>
 
 namespace tpmshx::result::stage {
+int capture_zone_temperatures(const RawArray* widths, const RawLabels* labels, const RawArray* fields,
+    std::size_t zones, tpmshx_result_zone_temperatures_v1* rows, double length, double height,
+    const double* x, std::size_t nx, double* x_positions, const double* y, std::size_t ny, double* y_positions,
+    Diagnostics* diagnostics, char* error, std::size_t capacity);
+
 enum HostCause : std::uint32_t {
     key_error = diagnostic::result_cause::input_key_error,
     not_implemented = diagnostic::result_cause::capability_unsupported,
