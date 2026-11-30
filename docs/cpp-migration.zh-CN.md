@@ -171,7 +171,8 @@ tm1_python="$(sed -n '1p' .venv-path)"
 ```
 
 CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建并验证结果库。
-`minimal-postprocess` 任务在 Ubuntu 24.04 上使用 `result-build-linux-x86_64-ubuntu-24.04` 及来自 macOS 的真实二维／三维保存文件执行测试。
+每个 `minimal-postprocess-run` 作业使用对应 Ubuntu 版本的结果库读取 macOS 保存的二维和三维文件。
+`minimal-postprocess` 门禁检查矩阵的运行结果。
 
 ## 求解核心与执行接口
 
