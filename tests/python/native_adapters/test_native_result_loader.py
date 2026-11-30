@@ -169,6 +169,13 @@ def test_int32_labels_reject_non_integer_types(value):
         native.labels(value)
 
 
+@pytest.mark.parametrize('boolean', [True, np.bool_(True), np.array(True)])
+@pytest.mark.parametrize('normalize', [native.array, native.labels])
+def test_numeric_buffers_reject_boolean_elements_before_promotion(boolean, normalize):
+    with pytest.raises(TypeError, match='bool'):
+        normalize(([0, boolean],))
+
+
 @pytest.mark.parametrize('value,expected', [
     (1.25, 1.25), (3, 3.0), (np.float32(1.5), 1.5), (np.int64(-7), -7.0),
     (np.array(2.25), 2.25), (float('inf'), float('inf')),

@@ -163,9 +163,23 @@ class _Labels(ct.Structure):
     _fields_ = [('data', ct.c_void_p), ('rank', _Size), ('shape', _SizeP)]
 
 
+def reject_boolean(value):
+    """Keep real inputs unchanged and reject Boolean values before numeric conversion."""
+    if isinstance(value, (bool, np.bool_)) or (isinstance(value, np.ndarray) and value.dtype.kind == 'b'):
+        raise TypeError('native result numeric input does not accept bool')
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            reject_boolean(item)
+    return value
+
+
+def non_boolean_float(value):
+    """Convert to float after the result input type check."""
+    return float(reject_boolean(value))
+
+
 def _normalize_float64(value):
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError('native result buffers require real numeric data, got bool')
+    reject_boolean(value)
     if isinstance(value, (int, float)):
         return np.array(float(value), dtype=_FLOAT64)
     arr = np.asarray(value)
@@ -178,8 +192,7 @@ def _normalize_float64(value):
 
 
 def _normalize_int32(value):
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError('native result labels require integer data, got bool')
+    reject_boolean(value)
     if isinstance(value, int):
         if not _INT32_INFO.min <= value <= _INT32_INFO.max:
             raise ValueError('native result labels must fit in int32')

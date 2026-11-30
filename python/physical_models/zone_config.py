@@ -278,12 +278,13 @@ def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones,
     -------
     list of dicts, one per zone.
     """
+    from tm1.cpp_interface._native_values import reject_boolean
     from tm1.cpp_interface import _native_result_balance as native
-    Ta_flat = np.ravel(Ta)
-    Tb_flat = np.ravel(Tb)
-    Ts_flat = np.ravel(Ts)
-    zid_flat = np.ravel(zone_id)
-    w_flat = np.ravel(cell_area) if cell_area is not None else None
+    Ta_flat = np.ravel(reject_boolean(Ta))
+    Tb_flat = np.ravel(reject_boolean(Tb))
+    Ts_flat = np.ravel(reject_boolean(Ts))
+    zid_flat = np.ravel(reject_boolean(zone_id))
+    w_flat = np.ravel(reject_boolean(cell_area)) if cell_area is not None else None
 
     def _wmean(arr, w):
         return float(native.zone_mean(arr, w))
@@ -327,8 +328,8 @@ def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones,
         }
 
         if u is not None and v is not None:
-            u_flat = np.ravel(u)
-            v_flat = np.ravel(v)
+            u_flat = np.ravel(reject_boolean(u))
+            v_flat = np.ravel(reject_boolean(v))
             u_squared = native.zone_power_two(u_flat[mask])
             v_squared = native.zone_power_two(v_flat[mask])
             umag = native.zone_speed_from_squared(u_squared, v_squared)
@@ -339,7 +340,7 @@ def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones,
             s['umag_cv'] = native.zone_cv(deviation, mean)
 
         if P is not None:
-            P_flat = np.ravel(P)
+            P_flat = np.ravel(reject_boolean(P))
             s['P_mean']    = _wmean(P_flat[mask], w)
             s['P_min']     = _minimum(P_flat[mask])
             s['P_max']     = _maximum(P_flat[mask])

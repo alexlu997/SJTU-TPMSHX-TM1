@@ -17,6 +17,16 @@ from tm1.run_control import run_warnings
 from tm1.physical_models import envelope
 
 
+def test_public_pressure_queries_check_boolean_values_before_conversion():
+    from tm1.postprocess.result_math import pressure_face_values
+
+    assert envelope.predict_outlet_p_sq('10', '2', '3', '1', R='1') == 88.
+    with pytest.raises(TypeError, match='bool'):
+        envelope.predict_outlet_p_sq(True, 2., 3., 1.)
+    with pytest.raises(TypeError, match='bool'):
+        pressure_face_values([[True, 2.], [3., 4.]], [1., 1.])
+
+
 @pytest.mark.parametrize('dimension,direction', [(d, side) for d in (2, 3) for side in range(2*d)])
 def test_ports_use_independent_result_image(dimension, direction, monkeypatch):
     monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_LIBRARY', '/missing/solver')
