@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.31.8)
 project(tpmshx_stage_consumer LANGUAGES CXX)
 enable_testing()
-find_package(tpmshx CONFIG REQUIRED COMPONENTS geometry preparation solver result)
+find_package(tpmshx CONFIG REQUIRED COMPONENTS geometry preparation solver)
 foreach(smoke IN ITEMS stage_run_smoke quick_design_stage_smoke)
     add_executable(${smoke} ../${smoke}.cpp)
     target_compile_features(${smoke} PRIVATE cxx_std_17)
-    target_link_libraries(${smoke} PRIVATE tpmshx::preparation tpmshx::solver tpmshx::result)
+    target_link_libraries(${smoke} PRIVATE tpmshx::preparation tpmshx::solver)
     if(WIN32)
-        foreach(component IN ITEMS preparation solver result)
+        foreach(component IN ITEMS preparation solver)
             add_custom_command(TARGET ${smoke} POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                     "$<TARGET_FILE:tpmshx::${component}>" "$<TARGET_FILE_DIR:${smoke}>")
@@ -34,9 +34,9 @@ add_test(NAME geometry_c_shared COMMAND geometry_c_shared)
 
 add_executable(stage_run_3d_smoke ../stage_run_3d_smoke.c)
 target_compile_features(stage_run_3d_smoke PRIVATE c_std_11)
-target_link_libraries(stage_run_3d_smoke PRIVATE tpmshx::preparation tpmshx::solver tpmshx::result)
+target_link_libraries(stage_run_3d_smoke PRIVATE tpmshx::preparation tpmshx::solver)
 if(WIN32)
-    foreach(component IN ITEMS preparation solver result)
+    foreach(component IN ITEMS preparation solver)
         add_custom_command(TARGET stage_run_3d_smoke POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "$<TARGET_FILE:tpmshx::${component}>" "$<TARGET_FILE_DIR:stage_run_3d_smoke>")

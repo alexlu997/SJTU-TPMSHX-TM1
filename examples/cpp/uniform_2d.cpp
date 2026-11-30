@@ -15,8 +15,7 @@ int main() {
         input.sides[1].port.direction=3;
         RunControl control;control.result_id="native-uniform-2d";control.cpu_threads=2;
         auto result=[&] {auto prepared=prepare_case(input);return run_case(prepared,control);}();
-        auto performance=evaluate(result);
-        std::cout<<performance.view().json<<'\n';
+
         return result.view().raw.converged?0:2;
     } catch(const std::exception& error) {
         std::cerr<<error.what()<<'\n';return 1;

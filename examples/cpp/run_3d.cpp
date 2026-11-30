@@ -29,8 +29,7 @@ int main() {
         }();
         const auto capture=capture_summary(result,true);
         if(!capture.model_h_cell_count || !capture.audit_outlet[0].size)return 1;
-        auto report=evaluate(result);
-        std::cout<<report.view().json<<'\n';
+
         // This small iteration budget can give an ineligible result.
         return result.view().raw.stop>1 || result.view().evidence.dimension!=3;
     } catch(const std::exception& error) {

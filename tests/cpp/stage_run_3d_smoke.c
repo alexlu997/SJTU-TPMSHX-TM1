@@ -63,11 +63,6 @@ static void pack_saved(const tpmshx_preparation_case_3d_v1* p,tpmshx_stage_saved
         }
     }
 }
-/* Full-result hosts call v3 directly with the captured input. */
-static int query(const tpmshx_stage_input_v3* input,tpmshx_stage_output_v1* report,
-        tpmshx_result_diagnostics_v1* diagnostics,uint64_t* token,char* error,size_t capacity) {
-    return tpmshx_result_stage_query_v3(input,0,NULL,NULL,0,report,diagnostics,token,error,capacity);
-}
 static int prepare(const tpmshx_preparation_case_input_3d_v1* input,const tpmshx_preparation_case_options_v1* options,
         tpmshx_preparation_3d_spatial_case_v1* prepared,char* error,size_t capacity) {
     tpmshx_preparation_3d_spatial_input_v1 spatial={0};
@@ -90,8 +85,6 @@ int main(void) {
     tpmshx_stage_run_result_3d_v1 result={0},before;
     tpmshx_run_state_v1 snapshot={0};
     tpmshx_stage_capture_3d_v1 capture={0};
-    tpmshx_stage_output_v1 report={0};
-    tpmshx_result_diagnostics_v1 diagnostics={0};uint64_t token=0;
     void* run=NULL;void* restored=NULL;uint32_t phase=0,restored_phase=0;size_t i;
     REQUIRE(tpmshx_stage_run_3d_abi_version()==TPMSHX_STAGE_RUN_3D_SAVED_ABI_VERSION);
     REQUIRE(tpmshx_stage_capture_3d_abi_version()==2);
@@ -224,10 +217,7 @@ int main(void) {
     REQUIRE(tpmshx_full_3d_get_energy_evidence_v1(&result.raw,NULL)==1);
     REQUIRE(tpmshx_full_3d_get_model_enthalpy_evidence_v1(&result.raw,NULL)==1);
     REQUIRE(tpmshx_full_3d_get_physical_heat_ledger_v1(&result.raw,NULL)==1);
-    report.struct_size=sizeof(report);
-    REQUIRE(query(&result.evaluation,&report,&diagnostics,&token,error,sizeof(error))==0);
-    REQUIRE(report.json && report.metric_count==15);
-    tpmshx_result_stage_release_v1(&report);tpmshx_stage_run_3d_release_v1(&result);
+    tpmshx_stage_run_3d_release_v1(&result);
     REQUIRE(!result.owner);tpmshx_stage_run_3d_release_v1(&result);
     REQUIRE(tpmshx_full_3d_get_bootstrap_trace_v1(&result.raw,0,&trace)==1 && trace.selected==99);
     REQUIRE(tpmshx_full_3d_get_property_sampling_v1(&result.raw,&sampling)==1 && sampling.count==123);
@@ -247,11 +237,7 @@ int main(void) {
     result.abi_version=1;result.struct_size=sizeof(result);
     REQUIRE(tpmshx_run_saved_case_3d_v4(&saved,&request,&control,&result,error,sizeof(error))==0);
     REQUIRE(result.evaluation.none_count==2);
-    report.struct_size=sizeof(report);
-    REQUIRE(query(&result.evaluation,&report,&diagnostics,&token,error,sizeof(error))==0);
-    for(i=0;i<report.metric_count;++i)if(!strcmp(report.metrics[i].name,"T_out_A"))break;
-    REQUIRE(i<report.metric_count && !strcmp(report.metrics[i].reason,"missing or incomplete evidence: 'native boundary faces'"));
-    tpmshx_result_stage_release_v1(&report);tpmshx_stage_run_3d_release_v1(&result);
+    tpmshx_stage_run_3d_release_v1(&result);
     result.abi_version=1;result.struct_size=sizeof(result);control.callbacks.cancel=cancel;
     /* Explicit strict EOS controls must reject non-EOS routes before cancellation. */
     request.require_enthalpy_update_on_temperature=1;before=result;

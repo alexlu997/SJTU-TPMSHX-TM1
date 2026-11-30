@@ -28,8 +28,7 @@ template<class Input> void execute(const Input& input,const char* name) {
     if (!prepared.view().thermal.have_side_geometry)
         throw std::runtime_error("offset thermal sides are missing");
     auto result=run_case(prepared,control);
-    auto performance=evaluate(result);
-    std::cout<<name<<": "<<performance.view().json<<'\n';
+
     if (!result.view().raw.converged) throw std::runtime_error("offset run did not converge");
 }
 }

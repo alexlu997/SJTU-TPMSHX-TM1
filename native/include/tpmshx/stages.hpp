@@ -61,7 +61,6 @@ using PreparedSpatialCase3D=detail::Owned<tpmshx_preparation_3d_spatial_case_v1,
 using RunResult2D=detail::Owned<tpmshx_stage_run_result_2d_v1,tpmshx_stage_run_2d_release_v1>;
 using RunResult3D=detail::Owned<tpmshx_stage_run_result_3d_v1,tpmshx_stage_run_3d_release_v1>;
 using RunState=detail::Owned<tpmshx_run_state_v1,tpmshx_run_state_release_v1>;
-using Evaluation=detail::Owned<tpmshx_stage_output_v1,tpmshx_result_stage_release_v1>;
 
 inline bool solver_ports_complete(const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
                                   const tpmshx_result_array_v2 openings[2]) {
@@ -708,20 +707,6 @@ inline RunResult3D run_case(const PreparedSpatialCase3D& prepared,const RunContr
 inline RunResult3D run_case(const PreparedContinuousCase3D& prepared,const RunControl3D& control,const RunRequest3D& request={}) {
     return run_case(saved_case(prepared),control,request);
 }
-// Full-result queries pass the captured v3 host input directly.
-inline Evaluation evaluate(const RunResult3D& result,const tpmshx_stage_metric_spec_v1* metric=nullptr) {
-    tpmshx_stage_output_v1 output{};output.struct_size=sizeof(output);char error[4096]{};
-    tpmshx_result_diagnostics_v1 diagnostics{};uint64_t token=0;
-    detail::check(tpmshx_result_stage_query_v3(&result.view().evaluation,0,metric,nullptr,0,
-        &output,&diagnostics,&token,error,sizeof(error)),error);
-    return Evaluation(output);
-}
-inline Evaluation evaluate(const RunResult2D& result,const tpmshx_stage_metric_spec_v1* metric=nullptr) {
-    tpmshx_stage_output_v1 output{};output.struct_size=sizeof(output);
-    char error[4096]{};
-    detail::check(tpmshx_result_stage_evaluate_v1(&result.view().evidence,metric,&output,error,sizeof(error)),error);
-    return Evaluation(output);
-}
 using RunResultQuickDesign=detail::Owned<tpmshx_quick_run_result_v1,tpmshx_quick_run_release_v1>;
 using PreparedQuickDesignV2=detail::Owned<tpmshx_quick_prepared_v2,tpmshx_quick_prepared_release_v2>;
 struct QuickDesignInputV2 : tpmshx_quick_input_v2 {
@@ -748,11 +733,5 @@ inline RunResultQuickDesign run_case(const QuickDesignInputV2& input,const Prepa
     char error[4096]{};
     detail::check(tpmshx_run_quick_design_v3(&input,&prepared.view(),&control,&output,error,sizeof(error)),error);
     return RunResultQuickDesign(output);
-}
-inline Evaluation evaluate(const RunResultQuickDesign& result,const tpmshx_stage_metric_spec_v1* metric=nullptr) {
-    tpmshx_stage_output_v1 output{};output.struct_size=sizeof(output);
-    char error[4096]{};
-    detail::check(tpmshx_result_stage_evaluate_v1(&result.view().evidence,metric,&output,error,sizeof(error)),error);
-    return Evaluation(output);
 }
 }  // namespace tpmshx::stages

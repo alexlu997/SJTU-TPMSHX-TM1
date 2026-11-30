@@ -7,7 +7,6 @@ include(CMakePackageConfigHelpers)
 
 set(TPMSHX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(component_preparation preprocess)
-set(component_result postprocess)
 set(component_solver solver)
 set(component_geometry geometry)
 set(TPMSHX_NATIVE_DEPS_ROOT "${TPMSHX_ROOT}/.cache/native-deps" CACHE PATH "Locked dependency cache")
@@ -15,21 +14,16 @@ set(TPMSHX_MODEL_INCLUDE_DIR "${TPMSHX_NATIVE_DEPS_ROOT}/generated" CACHE PATH "
 set(TPMSHX_SOLVER_COOLPROP_LIBRARY "" CACHE FILEPATH "Locked solver CoolProp archive")
 set(TPMSHX_PREPARATION_COOLPROP_LIBRARY "" CACHE FILEPATH "Locked preparation CoolProp archive")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(default_components result)
-else()
-    set(default_components geometry preparation solver result)
+    message(FATAL_ERROR "The installed C++ SDK requires macOS or Windows")
 endif()
-set(TPMSHX_COMPONENTS "${default_components}" CACHE STRING "Native components to build and install")
+set(TPMSHX_COMPONENTS "geometry;preparation;solver" CACHE STRING "Native components to build and install")
 
 if(NOT TPMSHX_COMPONENTS)
     message(FATAL_ERROR "Select at least one native component")
 endif()
 foreach(component IN LISTS TPMSHX_COMPONENTS)
-    if(NOT component MATCHES "^(geometry|preparation|solver|result)$")
+    if(NOT component MATCHES "^(geometry|preparation|solver)$")
         message(FATAL_ERROR "Unknown native component: ${component}")
-    endif()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT component STREQUAL "result")
-        message(FATAL_ERROR "Linux supports only the result component")
     endif()
     set(source "${TPMSHX_ROOT}/native/${component_${component}}")
     set(options "-DTPMSHX_NATIVE_DEPS_ROOT:PATH=${TPMSHX_NATIVE_DEPS_ROOT}"
@@ -95,8 +89,6 @@ set(sdk_headers
     quick_design_stage_c_api.h
     result_balance_c_api.h
     result_c_api.h
-    result_checks_c_api.h
-    result_metrics_c_api.h
     result_stage_c_api.h
     run_state_c_api.h
     simple_2d_c_api.h
