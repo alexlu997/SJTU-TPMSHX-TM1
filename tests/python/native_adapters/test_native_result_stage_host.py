@@ -498,6 +498,21 @@ def test_query_releases_borrowed_fields_without_collection(without_cyclic_collec
     assert all(reference() is None for reference in references)
 
 
+def test_collection_releases_a_cyclic_array_after_the_native_call(without_cyclic_collection):
+    class CyclicArray(np.ndarray):
+        pass
+
+    values = np.ones(2).view(CyclicArray)
+    values.cycle = values
+    reference = weakref.ref(values)
+    flags = core.call('array_checks', values)
+    del values
+    assert reference() is not None
+    gc.collect()
+    assert reference() is None
+    assert flags == (True, False)
+
+
 def test_report_and_metric_text_survive_the_next_query():
     field = result_fixture(2)
     saved = api.evaluate(field)

@@ -291,7 +291,7 @@ def test_field_envelope_keeps_fixed_warning_events(speed, temperature, kwargs):
 
 @pytest.mark.parametrize('pressure,maximum,limit', [
     (150e3, .02, 1.), (1e3, 1., 1.), (np.nan, np.inf, 1.),
-    (150e3, np.nan, object()),
+    (150e3, np.nan, object()), (150e3, '0.5', 1.),
 ])
 def test_envelope_keeps_validity_reason_order(pressure, maximum, limit):
     actual = envelope.assess_solution_validity(pressure, object(), object(), ma_max=maximum, mach_limit=limit)
@@ -300,7 +300,7 @@ def test_envelope_keeps_validity_reason_order(pressure, maximum, limit):
 
 
 @pytest.mark.parametrize('pressure,maximum,limit', [
-    (1. + 2.j, .02, 1.), (150e3, .02, 1. + 2.j), (True, .02, 1.),
+    (1. + 2.j, .02, 1.), (150e3, .02, 1. + 2.j), (True, .02, 1.), (150e3, True, 1.),
 ])
 def test_envelope_rejects_non_real_scalars(pressure, maximum, limit):
     with pytest.raises(TypeError):

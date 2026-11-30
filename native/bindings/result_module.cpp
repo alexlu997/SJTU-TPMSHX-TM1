@@ -201,5 +201,6 @@ void bind_result(nb::module_& module) {
 }  // namespace tpmshx::bindings
 
 NB_MODULE(_tm1_result, module) {
+    nanobind::set_leak_warnings(false);
     tpmshx::bindings::bind_result(module);
 }

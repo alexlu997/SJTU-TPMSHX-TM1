@@ -109,8 +109,7 @@ def assess_solution_validity(P_abs_min: float, vmax: float, T_ref: float, *,
             f"pressure clipped to the {PRESSURE_FLOOR_PA:.0f} Pa floor "
             f"(min absolute P = {float(P_abs_min):.1f} Pa) — the solve left "
             "the compressible envelope")
-    Ma = float(ma_max) if ma_max is not None else mach(vmax, T_ref, R=R,
-                                                       gamma=gamma)
+    Ma = non_boolean_float(ma_max) if ma_max is not None else mach(vmax, T_ref, R=R, gamma=gamma)
     mach_state = _native_result_checks.mach_limit_flags(Ma, mach_limit)
     if mach_state == 1:
         reasons.append(
