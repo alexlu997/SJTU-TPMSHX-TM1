@@ -342,7 +342,10 @@ def test_all_validity_warnings_wrap_in_the_compact_selected_design_drawer(win, m
     try:
         win.resize(1280, 900)
         QApplication.processEvents()
-        assert selected.width() <= scroll.viewport().width()
+        sections = [selected.layout().itemAt(i).widget() for i in range(selected.layout().count())]
+        assert selected.width() <= scroll.viewport().width(), [
+            [(label.text()[:12], label.minimumSizeHint().width()) for label in item.findChildren(QLabel)]
+            for item in sections]
         labels = selected.findChildren(QLabel)
         message, = [label for label in labels if label.text() == f'{validity};有警告']
         assert message.wordWrap() and message.font().stretch() == 115

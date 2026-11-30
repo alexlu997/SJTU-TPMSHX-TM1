@@ -27,7 +27,9 @@ _FIELD_WIDTH_COMPACT = 150
 # Minimum widths of the front-list ID, primary, and secondary columns.
 _FRONT_COLUMN_WIDTHS = (28, 60, 72)
 # The dot track becomes narrower to this width when the front-list text needs the space.
-_TRACK_MIN_WIDTH = 16
+_TRACK_MIN_WIDTH = 12
+# A width that is larger than any single line in the drawer.
+_ONE_LINE_PROBE = 4096
 
 _STATUS_COLOR_KEY: dict[str, str] = {
     "ok": "ok",
@@ -201,6 +203,30 @@ class _ConditionName(QLabel):
                                   self.isEnabled(), self.text(), self.foregroundRole())
 
 
+class _WrapLabel(QLabel):
+    """Word-wrapped label that keeps its text on one line when the layout gives it the space."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self._line_hint: tuple[tuple[str, str], QSize] | None = None
+
+    def sizeHint(self) -> QSize:
+        key = (self.text(), self.font().key())
+        if self._line_hint is None or self._line_hint[0] != key:
+            # Find the smallest width that keeps the text on the lines of an unlimited width.
+            lines = self.heightForWidth(_ONE_LINE_PROBE)
+            lo, hi = max(1, self.minimumSizeHint().width()), _ONE_LINE_PROBE
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if self.heightForWidth(mid) <= lines:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            self._line_hint = (key, QSize(lo, lines))
+        return self._line_hint[1]
+
+
 def _align_columns(columns: Sequence[Sequence[QWidget]], minimums: Sequence[int]) -> list[int]:
     """Give each widget in a column the widest text width of that column, and return the widths.
 
@@ -223,8 +249,8 @@ def _add_spec_rows(
     """Add the key-value rows with one aligned value column under Alignment Rule A.
 
     A status row can show a long message, for example a list of validity warnings.
-    Its message wraps in the value column and its row becomes taller.
-    The other values set the width of the value column.
+    Its message wraps in the value column. The other values set the width of the value column.
+    A field label wraps when the row is too narrow. A row with wrapped text becomes taller.
     """
     t = tokens
     spec_block = QWidget()
@@ -240,15 +266,11 @@ def _add_spec_rows(
         wrap = row.status_kind is not None
         rw = QWidget()
         rw.setStyleSheet("background: transparent;")
+        rw.setMinimumHeight(28)
         rl = QHBoxLayout(rw)
-        if wrap:
-            rw.setMinimumHeight(28)
-            rl.setContentsMargins(16, 5, 16, 5)
-        else:
-            rw.setFixedHeight(28)
-            rl.setContentsMargins(16, 0, 16, 0)
+        rl.setContentsMargins(16, 5, 16, 5)
         rl.setSpacing(8)
-        rl.addWidget(_make_label(row.label, 12.5, t["sub"], weight=400), 1)
+        rl.addWidget(_make_label(row.label, 12.5, t["sub"], weight=400, label_type=_WrapLabel), 1)
 
         holder = QWidget()
         holder.setStyleSheet("background: transparent;")
@@ -256,14 +278,13 @@ def _add_spec_rows(
         hl.setContentsMargins(8, 0, 0, 0)
         hl.setSpacing(6)
         val_color = t.get(row.tone, t["fg"])
-        value = _make_label(row.value, 12.5, val_color, weight=500 if wrap else 400)
         if wrap:
             hl.addWidget(_status_mark(row.status_kind, t, size=6.5))
+            value = _make_label(row.value, 12.5, val_color, weight=500, label_type=_WrapLabel)
             value.setTextFormat(Qt.TextFormat.PlainText)
-            value.setWordWrap(True)
             hl.addWidget(value, 1)
         else:
-            hl.addWidget(value)
+            hl.addWidget(_make_label(row.value, 12.5, val_color, weight=400))
             hl.addStretch(1)
         rl.addWidget(holder)
         (wrapped if wrap else holders).append(holder)
@@ -497,7 +518,7 @@ class _FrontRow(QFrame):
             )
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 0, 8, 0)
+        lay.setContentsMargins(6, 0, 6, 0)
         lay.setSpacing(6)
 
         id_lab = _make_label(
@@ -563,13 +584,14 @@ def _band_header(
 
     bar = QFrame()
     bar.setObjectName("designBandBar")
-    bar.setFixedHeight(31)
+    bar.setMinimumHeight(31)
     bar.setStyleSheet(f"QFrame#designBandBar {{ background: {tokens['sunken']}; border: none; }}")
     hl = QHBoxLayout(bar)
-    hl.setContentsMargins(16, 0, 12, 0)
+    hl.setContentsMargins(16, 4, 12, 4)
     hl.setSpacing(6)
 
-    hl.addWidget(_make_label(title, 11.5, tokens["sub"], weight=600))
+    # The title wraps when the band is too narrow, and the band becomes taller.
+    hl.addWidget(_make_label(title, 11.5, tokens["sub"], weight=600, label_type=_WrapLabel))
     if count is not None:
         hl.addWidget(_make_label(str(count), 11.5, tokens["tert"], weight=500))
     if tag:
