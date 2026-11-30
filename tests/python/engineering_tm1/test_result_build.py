@@ -1,6 +1,5 @@
-"""Result builds need only a locked tool and the standard C++ runtime."""
+"""Build and qualify the independent result extension from its locked inputs."""
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -23,7 +22,7 @@ def result_build(request, tmp_path, monkeypatch):
     cmake.write_bytes(b'locked tool placeholder')
     generator = 'Visual Studio 17 2022' if host == 'windows-x64' else 'Unix Makefiles'
     monkeypatch.setattr(native, 'ROOT', root)
-    monkeypatch.setattr(native, 'LOCK', {'cmake': {'version': '4.4.4', host: {
+    monkeypatch.setattr(native, 'LOCK', {'archives': native.LOCK['archives'], 'cmake': {'version': '4.4.4', host: {
         'generator': generator, 'executable': cmake.relative_to(cache/'tools').as_posix()}}})
     commands, records = [], []
 
@@ -58,6 +57,8 @@ def test_result_build_has_no_source_or_model_generation_step(result_build):
                and 'NATIVE_DEPS_ROOT' not in value and 'MODEL_INCLUDE_DIR' not in value
                for command in commands for value in command)
     assert not (cache/'src').exists() and not (cache/'generated').exists()
+    assert f'-DPython_EXECUTABLE={python}' in configure
+    assert f"-Dnanobind_DIR={cache/'src'/('nanobind-' + native.LOCK['archives']['nanobind']['version'])/'cmake'}" in configure
     assert records == [host]
     query = cache/'build'/f'result-{host}/.cmake/api/v1/query'
     assert {path.name for path in query.iterdir()} == {'codemodel-v2', 'toolchains-v1'}
@@ -88,11 +89,11 @@ def test_result_verification_runs_all_independent_callers(result_build, monkeypa
     suffix = '.exe' if host == 'windows-x64' else ''
     build = cache/'build'/f'result-{host}'
     assert commands == [(str(cmake), '--version')] + [(str(build/(name+suffix)),)
-        for name in ('result_c_static', 'result_c_shared', 'result_kernel_smoke', 'result_stage_smoke')]
+        for name in ('result_kernel_smoke', 'result_stage_smoke')]
     assert exported == [(build, host, 'result')] and metadata == [(cache, host)]
 
 
-@pytest.mark.parametrize('action', ['fetch-cmake', 'build', 'verify', 'publish', 'check-stages'])
+@pytest.mark.parametrize('action', ['fetch-cmake', 'fetch-nanobind', 'build', 'verify', 'publish'])
 def test_linux_cli_allows_only_result_actions(tmp_path, monkeypatch, action):
     cache = tmp_path/'.cache/native-deps'
     monkeypatch.setattr(native, 'ROOT', tmp_path)
@@ -100,12 +101,12 @@ def test_linux_cli_allows_only_result_actions(tmp_path, monkeypatch, action):
     monkeypatch.setattr(native, 'platform_name', lambda: 'linux-x86_64')
     monkeypatch.setattr(native, 'check_environment', lambda *args: None)
     calls = []
-    for name in ('fetch_cmake', 'build', 'verify', 'publish', 'check_stages'):
+    for name in ('fetch_cmake', 'fetch_nanobind', 'build', 'verify', 'publish'):
         monkeypatch.setattr(native, name, lambda *args, name=name: calls.append((name, args)))
     monkeypatch.setattr(sys, 'argv', ['native-build', action, '--cache', str(cache), '--component', 'result'])
     native.main()
     assert [name for name, _ in calls] == [action.replace('-', '_')]
-    assert calls[0][1][:2] == (cache, 'linux-x86_64')
+    assert calls[0][1][:2] == ((cache,) if action == 'fetch-nanobind' else (cache, 'linux-x86_64'))
 
 
 @pytest.mark.parametrize('action,component', [('fetch', 'result'), ('fetch-eigen', 'result'),
@@ -151,9 +152,9 @@ def test_all_build_adds_result_without_changing_pilot_scope(tmp_path, monkeypatc
     monkeypatch.setattr(native, '_record_coolprop_build', lambda *args: None)
     monkeypatch.setattr(native, 'coolprop_build_record', lambda *args: {})
     monkeypatch.setattr(native, 'run', lambda *args, **kwargs: '')
-    monkeypatch.setattr(native, 'build_result', lambda cache, host: selected.append((cache, host)))
+    monkeypatch.setattr(native, 'build_result', lambda cache, host, python: selected.append((cache, host, python)))
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'all')
-    assert selected == [(tmp_path, host)]
+    assert selected == [(tmp_path, host, Path('/python'))]
     selected.clear()
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'pilot')
     assert selected == []
@@ -163,14 +164,14 @@ def test_all_build_adds_result_without_changing_pilot_scope(tmp_path, monkeypatc
 def result_metadata(request, tmp_path):
     host = request.param
     build = tmp_path/'build'/f'result-{host}'
-    image = build/native.shared_library_name(host, 'result')
+    image = build/native.image_name(host, 'result')
     image.parent.mkdir(parents=True)
     image.write_bytes(b'actual result image')
     reply = build/'.cmake/api/v1/reply'
     reply.mkdir(parents=True)
     (reply/'index-current.json').write_text(json.dumps(dict(objects=[
         dict(kind=kind, jsonFile=kind+'.json') for kind in ('codemodel', 'toolchains')])))
-    names = ('tpmshx_result', 'tpmshx_result_c', 'tpmshx_result_shared')
+    names = ('tpmshx_result', '_tm1_result')
     (reply/'codemodel.json').write_text(json.dumps(dict(configurations=[dict(name='Release',
         targets=[dict(name=name, jsonFile=name+'.json') for name in names])])) )
     compiler = dict(path='/actual/cxx', id='ActualCompiler', version='21.0')
@@ -184,12 +185,15 @@ def result_metadata(request, tmp_path):
     for name in names:
         sources = [dict(path='src/actual.cpp')]
         groups = [dict(language='CXX', compileCommandFragments=[dict(fragment='actual optimized strict CXX options')])]
+        if name == '_tm1_result':
+            sources[0]['compileGroupIndex'] = 0
+            groups[0]['defines'] = [dict(define='Py_LIMITED_API=0x030C0000')]
         (reply/(name+'.json')).write_text(json.dumps(dict(artifacts=[dict(path=image.name)],
             sources=sources, compileGroups=groups, link=dict(language='CXX'))))
     (build/'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS_RELEASE:STRING=actual release options\n'
         f'CMAKE_OSX_SYSROOT:STRING={sdk}\nCMAKE_SYSTEM_VERSION:STRING=actual-system-version\n')
     if host == 'windows-x64':
-        (build/'tpmshx_result_shared.vcxproj').write_text('<Project><PropertyGroup>'
+        (build/'_tm1_result.vcxproj').write_text('<Project><PropertyGroup>'
             '<WindowsTargetPlatformVersion>10.0.1</WindowsTargetPlatformVersion></PropertyGroup></Project>')
     return tmp_path, host, build, reply, compiler, sdk
 
@@ -199,7 +203,7 @@ def test_result_metadata_records_actual_targets_and_toolchain(result_metadata):
     native.record_result_build(cache, host)
     record = native.result_build_record(cache, host)
     assert record['toolchains'][0]['compiler'] == compiler
-    assert set(record['targets']) == {'tpmshx_result', 'tpmshx_result_c', 'tpmshx_result_shared'}
+    assert set(record['targets']) == {'tpmshx_result', '_tm1_result'}
     assert record['targets']['tpmshx_result']['sources'] == [dict(path='src/actual.cpp')]
     for target in record['targets'].values():
         assert {group['language'] for group in target['compile_groups']} == {'CXX'}
@@ -231,16 +235,21 @@ def test_result_metadata_rejects_unexpected_target_languages_or_missing_options(
     assert not (build/'result-toolchain.json').exists()
 
 
+@pytest.fixture
+def result_exports(host):
+    symbols = ['PyInit__tm1_result']
+    if host == 'windows-x64':
+        manifest = native.ROOT / 'native/bindings/nanobind-windows.exports'
+        symbols.extend(line for line in manifest.read_text().splitlines() if line and not line.startswith('#'))
+    return symbols
+
+
 @pytest.mark.parametrize('host', HOSTS)
 @pytest.mark.parametrize('fault', [None, 'extra-export', 'missing-export', 'private-import', 'foreign-runtime'])
-def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypatch, host, fault):
-    root = tmp_path/'project'
-    manifest = root/'native/postprocess/result.exports'
-    manifest.parent.mkdir(parents=True)
-    symbol = 'tpmshx_result_abi_version_v1'
-    manifest.write_text('_'+symbol+'\n')
-    monkeypatch.setattr(native, 'ROOT', root)
-    exported = [] if fault == 'missing-export' else [symbol]
+def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypatch, host, fault, result_exports):
+    exported = result_exports
+    if fault == 'missing-export':
+        exported.remove('PyInit__tm1_result')
     if fault == 'extra-export':
         exported.append('_ZN6tpmshx6result7privateEv')
 
@@ -251,7 +260,8 @@ def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypa
             return 'U _ZN6tpmshx6result7privateEv\n' if fault == 'private-import' else 'U _malloc\n'
         if command[0] == 'otool':
             dependency = '/tmp/foreign.dylib' if fault == 'foreign-runtime' else '/usr/lib/libSystem.B.dylib'
-            return f'library:\n\t@rpath/library (compatibility version 0.0.0)\n\t{dependency} (compatibility version 1.0.0)\n'
+            assert command[1] == '-l'
+            return f'Load command 3\n  cmd LC_LOAD_DYLIB\n  cmdsize 64\n  name {dependency} (offset 24)\n'
         if command[:3] == ['nm', '-D', '--defined-only']:
             return ''.join('0000000000000100 T '+name+'\n' for name in exported)
         if command[:3] == ['nm', '-D', '--undefined-only']:
@@ -264,7 +274,7 @@ def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypa
         assert '/DEPENDENTS' in command
         dependency = ('foreign.dll' if fault == 'foreign-runtime' else 'tpmshx_solver_shared.dll'
                       if fault == 'private-import' else 'VCRUNTIME140.dll')
-        return 'Dump of file result.dll\n\n    KERNEL32.dll\n    '+dependency+'\n'
+        return 'Dump of file result.dll\n\n    python3.dll\n    KERNEL32.dll\n    '+dependency+'\n'
 
     monkeypatch.setattr(native, 'run', run)
     if fault is None:
@@ -275,19 +285,12 @@ def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('host', ['windows-x64', 'linux-x86_64'])
-def test_result_verifier_requires_an_actual_dependency_listing(tmp_path, monkeypatch, host):
-    root = tmp_path/'project'
-    manifest = root/'native/postprocess/result.exports'
-    manifest.parent.mkdir(parents=True)
-    symbol = 'tpmshx_result_abi_version_v1'
-    manifest.write_text('_'+symbol+'\n')
-    monkeypatch.setattr(native, 'ROOT', root)
-
+def test_result_verifier_requires_an_actual_dependency_listing(tmp_path, monkeypatch, host, result_exports):
     def run(command, log):
         if '/EXPORTS' in command:
-            return ' 1 0 00000100 '+symbol+'\n'
+            return ''.join(f' {i+1} {i:X} 00000100 {name}\n' for i, name in enumerate(result_exports))
         if command[:3] == ['nm', '-D', '--defined-only']:
-            return '0000000000000100 T '+symbol+'\n'
+            return '0000000000000100 T PyInit__tm1_result\n'
         return ''
 
     monkeypatch.setattr(native, 'run', run)
@@ -298,7 +301,7 @@ def test_result_verifier_requires_an_actual_dependency_listing(tmp_path, monkeyp
 def test_result_publication_uses_its_platform_image_without_eos_records(result_build, monkeypatch):
     host, root, cache, python, lock, _, _, _ = result_build
     (root / '.git').write_text('gitdir: mock-worktree\n', encoding='utf-8')
-    name = native.shared_library_name(host, 'result')
+    name = native.image_name(host, 'result')
     source = cache/'build'/f'result-{host}'/name
     source.parent.mkdir(parents=True)
     source.write_bytes(b'new verified result image')
@@ -306,7 +309,7 @@ def test_result_publication_uses_its_platform_image_without_eos_records(result_b
     target.parent.mkdir(parents=True)
     target.write_bytes(b'previous result image')
     record = target.with_name('result-build.json')
-    record.write_text('{"source_commit":"previous-result"}\n')
+    record.write_text(json.dumps(dict(source_commit="previous-result", target_library=str(target))))
     events = []
     monkeypatch.setattr(native, 'build', lambda *args: events.append(('build', args[-1])))
     monkeypatch.setattr(native, 'verify', lambda *args: events.append(('verify', args[-1])))
@@ -316,7 +319,7 @@ def test_result_publication_uses_its_platform_image_without_eos_records(result_b
     assert events == [('build', 'result'), ('verify', 'result')]
     assert target.read_bytes() == source.read_bytes()
     metadata = json.loads(record.read_text())
-    assert metadata['component'] == 'result' and metadata['dependencies'] == {}
+    assert metadata['component'] == 'result' and metadata['dependencies'] == {'nanobind': {key: native.LOCK['archives']['nanobind'][key] for key in ('version', 'sha256')}}
     assert metadata['source_commit'] == 'actual-commit' and 'coolprop_build' not in metadata
     assert metadata['target_library'] == str(target) and metadata['source_library'] == str(source)
     assert (target.parent/'previous'/name).read_bytes() == b'previous result image'
@@ -325,57 +328,47 @@ def test_result_publication_uses_its_platform_image_without_eos_records(result_b
                    for path in target.parent.iterdir())
 
 
-def test_installed_result_stage_has_no_eos_or_python_runtime(result_build, monkeypatch):
-    host, root, cache, python, lock, cmake, commands, _ = result_build
-    examples = root / 'examples/cpp'
-    examples.mkdir(parents=True)
-    (examples / 'CMakeLists.txt').write_text('project(test)\n')
-    foreign_sdk = root / 'foreign-sdk'
-    foreign_sdk.mkdir()
-    (foreign_sdk / 'tpmshxConfig.cmake').write_text('message(FATAL_ERROR "Selected the foreign SDK")\n')
-    monkeypatch.setenv('tpmshx_ROOT', str(foreign_sdk))
-    package_subdir = Path('usr/lib/cmake/tpmshx')
-    runs = []
-    original = native.run
+def test_installed_sdk_consumers_use_the_selected_prefix_outside_the_checkout(tmp_path, monkeypatch):
+    cache = tmp_path / 'cache'
+    cmake = tmp_path / 'cmake'
+    monkeypatch.setattr(native, 'check_environment', lambda *args: None)
+    monkeypatch.setattr(native, 'cmake_path', lambda *args: cmake)
+    monkeypatch.setattr(native, 'coolprop_build_record', lambda *args: None)
+    monkeypatch.setattr(native, 'check_model_h_history_input', lambda *args, **kwargs: None)
+    monkeypatch.setenv('tpmshx_ROOT', str(tmp_path / 'foreign-sdk'))
+    monkeypatch.setenv('PYTHONPATH', 'foreign-python')
+    checked_headers, tests = [], []
+    monkeypatch.setattr(native, 'verify_installed_sdk_headers', checked_headers.append)
+    installed = None
 
-    def record(command, *args, **kwargs):
-        parts = tuple(map(str, command))
-        runs.append((parts, kwargs))
-        if '--install' in parts:
-            package_dir = Path(parts[parts.index('--prefix') + 1]) / package_subdir
-            package_dir.mkdir(parents=True)
-            (package_dir / 'tpmshxConfig.cmake').touch()
-        if any(part.startswith('-DCMAKE_PROJECT_INCLUDE=') for part in parts):
-            build_dir = Path(parts[parts.index('-B') + 1])
-            build_dir.mkdir(parents=True)
-            prefix, = (part.removeprefix('-DCMAKE_PREFIX_PATH=') for part in parts
-                       if part.startswith('-DCMAKE_PREFIX_PATH='))
-            selected = next((part.removeprefix('-Dtpmshx_DIR=') for part in parts
-                             if part.startswith('-Dtpmshx_DIR=')), os.environ['tpmshx_ROOT'])
-            assert Path(selected) == Path(prefix) / package_subdir
-            (build_dir / 'sdk-include-root.txt').write_text(str(Path(prefix) / 'custom/include'))
-        return original(command, *args, **kwargs)
+    def run(command, log, **options):
+        nonlocal installed
+        args = list(map(str, command))
+        if '--install' in args:
+            installed = Path(args[args.index('--prefix') + 1])
+            config = installed / 'usr/lib/cmake/tpmshx/tpmshxConfig.cmake'
+            config.parent.mkdir(parents=True)
+            config.touch()
+        if any(arg.startswith('-DCMAKE_PREFIX_PATH=') for arg in args):
+            assert f'-Dtpmshx_DIR={installed / "usr/lib/cmake/tpmshx"}' in args
+            build = Path(args[args.index('-B') + 1])
+            build.mkdir()
+            if any(arg.startswith('-DCMAKE_PROJECT_INCLUDE=') for arg in args):
+                (build / 'sdk-include-root.txt').write_text(str(installed / 'custom/include'))
+        if '--test-dir' in args:
+            build = Path(args[args.index('--test-dir') + 1])
+            tests.append(build.name)
+            assert '--no-tests=error' in args and not options['cwd'].is_relative_to(native.ROOT)
+            assert 'PYTHONPATH' not in options['env'] and 'VIRTUAL_ENV' not in options['env']
+            if build.name == 'tests-stages-build':
+                for sample in ('stage-result', 'quick-design-stage-result'):
+                    (build / sample).mkdir()
+        return ''
 
-    checked_include_roots = []
-    monkeypatch.setattr(native, 'verify_installed_sdk_headers', checked_include_roots.append)
-    monkeypatch.setattr(native, 'run', record)
-    monkeypatch.setenv('PYTHONPATH', '/must-not-reach-native-caller')
-    monkeypatch.setenv('VIRTUAL_ENV', '/must-not-reach-native-caller')
-    native.check_stages(cache, host, python, lock, 'result')
-    install, = (command for command in commands if '--install' in command)
-    assert checked_include_roots == [Path(install[install.index('--prefix') + 1]) / 'custom/include']
-    configure = next(command for command in commands if '-DTPMSHX_COMPONENTS=result' in command)
-    stage_build = cache / 'build' / f'stages-{host}'
-    assert f'-DTPMSHX_RESULT_BUILD_DIR={stage_build / "result"}' in configure
-    assert not any('COOLPROP' in part for command in commands for part in command)
-    checks, = [(command, options) for command, options in runs if '--test-dir' in command]
-    assert '--no-tests=error' in checks[0]
-    consumer_build = checks[0][checks[0].index('--test-dir') + 1]
-    consumer, = [command for command in commands
-                 if '--build' in command and command[command.index('--build') + 1] == consumer_build]
-    assert '--target' not in consumer
-    assert not checks[1]['cwd'].is_relative_to(root)
-    assert 'PYTHONPATH' not in checks[1]['env'] and 'VIRTUAL_ENV' not in checks[1]['env']
+    monkeypatch.setattr(native, 'run', run)
+    native.check_stages(cache, 'macos-arm64', tmp_path / 'python', tmp_path / 'lock', 'all')
+    assert checked_headers == [installed / 'custom/include']
+    assert tests == ['examples-build', 'tests-stages-build']
 
 
 @pytest.fixture
@@ -426,3 +419,17 @@ def test_sdk_header_check_requires_regular_files(sdk_include_root, kind):
         target.unlink()
     with pytest.raises(RuntimeError, match='tpmshx/zones_c_api[.]h'):
         native.verify_installed_sdk_headers(sdk_include_root)
+
+
+@pytest.mark.parametrize('definition', [None, 'Py_LIMITED_API=0x030D0000'])
+def test_each_module_source_requires_the_python_312_stable_abi(result_metadata, definition):
+    cache, host, build, reply, _, _ = result_metadata
+    path = reply / '_tm1_result.json'
+    target = json.loads(path.read_text())
+    target['sources'].append(dict(path='src/second.cpp', compileGroupIndex=1))
+    group = dict(target['compileGroups'][0], defines=[] if definition is None else [dict(define=definition)])
+    target['compileGroups'].append(group)
+    path.write_text(json.dumps(target))
+    with pytest.raises(RuntimeError, match='stable ABI for src/second.cpp'):
+        native.record_result_build(cache, host)
+    assert not (build / 'result-toolchain.json').exists()

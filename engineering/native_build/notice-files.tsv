@@ -5,6 +5,8 @@ engineering/native_build/licenses/AMGCL.txt	licenses/AMGCL.txt
 engineering/native_build/licenses/classical-amg-sources.md	licenses/classical-amg-sources.md
 engineering/native_build/licenses/CoolProp-bundled.txt	licenses/CoolProp-bundled.txt
 engineering/native_build/licenses/CoolProp.txt	licenses/CoolProp.txt
+engineering/native_build/licenses/nanobind.txt	licenses/nanobind.txt
+engineering/native_build/licenses/robin-map.txt	licenses/robin-map.txt
 engineering/native_build/licenses/ndimage-LICENSE.txt	licenses/ndimage-LICENSE.txt
 engineering/native_build/licenses/numpy-LICENSE.txt	licenses/numpy-LICENSE.txt
 engineering/native_build/licenses/pyamg-v5.3.0-LICENSE.txt	licenses/pyamg-v5.3.0-LICENSE.txt

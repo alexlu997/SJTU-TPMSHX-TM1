@@ -71,7 +71,7 @@ void prepared_files(const std::filesystem::path& directory,const QuickDesignInpu
     require(scalars.good(),"could not write Quick Design prepared scalars");
 }
 void result_files(const std::filesystem::path& directory,const tpmshx_quick_run_result_v1& value,
-                  const Evaluation& performance,const std::vector<unsigned>& events) {
+                  const std::vector<unsigned>& events) {
     std::ofstream index(directory/"fields.tsv"),metadata(directory/"metadata.tsv");
     const auto& e=value.evidence;
     for(size_t i=0;i<e.field_count;++i) {
@@ -98,9 +98,8 @@ void result_files(const std::filesystem::path& directory,const tpmshx_quick_run_
         const double values[]{pass.rho,pass.mu,pass.k,pass.cp,pass.pr,pass.speed};
         for(size_t i=0;i<6;++i)scalars<<names[i]<<'_'<<label<<'\t'<<values[i]<<'\n';
     }
-    std::ofstream report(directory/"metrics.json");report<<performance.view().json<<'\n';
     std::ofstream progress_file(directory/"progress.tsv");for(auto percent:events)progress_file<<percent<<'\n';
-    require(index.good() && metadata.good() && scalars.good() && report.good() && progress_file.good(),
+    require(index.good() && metadata.good() && scalars.good() && progress_file.good(),
         "could not write Quick Design evidence");
 }
 void failures() {
@@ -241,8 +240,8 @@ int main(int argc,char** argv) {
                     !empty.owner && std::strcmp(error,"preserve")==0,"v2 run changed overlapping storage");
                 return output;
             }();
-            require(result.view().evidence.field_count==15 && evaluate(result).view().metric_count==14,
-                    "v2 run lost detached fields or metrics");
+            require(result.view().evidence.field_count==15,
+                    "v2 run lost detached fields");
         }
         const char* names[]{"cross-const","cross-mean","counter-const","cross-warm","counter-mean","water-air","sco2-sco2"};
         for(size_t sample=0;sample<7;++sample) {
@@ -289,11 +288,10 @@ int main(int argc,char** argv) {
             const auto scheme=sample==2 || sample==4?TPMSHX_TEMPERATURE_CC_3D:TPMSHX_TEMPERATURE_CC_2D;
             require(algorithm && std::strcmp(algorithm,tpmshx_temperature_algorithm_v1(scheme))==0,
                 "Quick Design result has the wrong temperature recipe");
-            auto performance=evaluate(run);
             require(run.view().raw.stop==TPMSHX_CONVERGED,"Quick Design sample did not converge");
-            require(run.view().evidence.field_count==15 && performance.view().metric_count==14,"Quick Design result set changed");
-            if(argc>1)result_files(directory,run.view(),performance,events);
+            require(run.view().evidence.field_count==15,"Quick Design result set changed");
+            if(argc>1)result_files(directory,run.view(),events);
         }
-        std::cout<<"PASS: Quick Design prepare/run/evaluate, warm start, cancellation and detached ownership\n";return 0;
+        std::cout<<"PASS: Quick Design prepare/run, warm start, cancellation and detached ownership\n";return 0;
     } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
 }

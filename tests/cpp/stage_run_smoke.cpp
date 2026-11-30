@@ -486,14 +486,9 @@ int main(int argc,char** argv) {
                 && tpmshx_full_2d_get_physical_heat_ledger_v1(&raw,nullptr)==1
                 && tpmshx_full_2d_get_model_h_iterations_v1(&raw,nullptr)==1,
                 "2D raw query accepted a null output pointer");
-        auto performance=evaluate(run);
         require(run.view().raw.converged,"baseline stage solve did not converge");
-        require(performance.view().metric_count==17,"stage metric set changed");
-        if(argc>1) {
-            write(argv[1],run.view());std::ofstream report(std::filesystem::path(argv[1])/"metrics.json");
-            report<<performance.view().json<<'\n';require(report.good(),"could not write stage metrics");
-        }
-        std::cout<<"PASS: native prepare/run/evaluate, cancellation and independent result lifetime\n";
+        if(argc>1) write(argv[1],run.view());
+        std::cout<<"PASS: native prepare/run, cancellation and independent result lifetime\n";
         return 0;
     } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
 }

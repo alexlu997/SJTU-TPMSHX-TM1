@@ -1,6 +1,7 @@
 # Independent result core: sources and interfaces
 
-The standalone CMake project builds `tpmshx_result_shared` with C++17 and system libraries.
+The standalone CMake project builds the C++17 numerical core and the `_tm1_result` CPython extension.
+The extension uses the locked nanobind source and CPython development files.
 It does not use solver state, geometry, preparation, CoolProp, Eigen, SuperLU or AMGCL.
 It needs no generated model headers. Linux x86_64 support applies to this component only.
 The full application retains its macOS arm64 and Windows x64 platforms.
@@ -16,8 +17,8 @@ The full application retains its macOS arm64 and Windows x64 platforms.
 | `native/postprocess/result_checks.cpp` | Range observations, qualification predicates, envelope helpers and physical mass bounds. |
 | `native/numerics/scalar_range_samples.hpp` | Select scalar observations and collect extrema and bound counts. Preparation uses the same code. |
 | `native/postprocess/result_stage.cpp` | Full metric selection, definitions, statuses, applicability, physical balances and qualification. |
-| `native/postprocess/result_stage_c_api.cpp` | Owned stage reports, borrowed evidence and versioned host event/error control. |
-| `native/postprocess/result_c_api.cpp` and family C interfaces | Versioned C functions with checked buffers and ordered floating-point diagnostics. |
+| `native/bindings/result_evidence.hpp` | Reads borrowed evidence, restores host exceptions and returns stage reports. |
+| `native/bindings/result_module.cpp` and `common/` | Bind numerical operations, check typed buffers and collect floating-point diagnostics. |
 
 `scalar_range_samples.hpp` is a private source dependency.
 Preparation and result compile it separately; preparation does not link the result library.
@@ -50,43 +51,22 @@ It does not link or call NumPy or the Python runtime.
 Keep these source records and complete notices with binary distributions.
 The source distributions also retain the CMake project, export lists, headers and independent callers.
 
-## C interface and ownership
+## Python interface and ownership
 
-Result ABI 3 is separate from the solver, geometry, field and preparation ABIs.
-The query function keeps its `_v1` query signature and returns `3`.
-The adapter rejects earlier library ABIs before binding numerical calls.
-Its declarations are in `native/include/tpmshx/result_c_api.h` and the family and stage headers.
-Only the symbols in `result.exports` and `result.map` are public.
-There is no public arithmetic opcode evaluator or callback that supplies complete metrics.
+The nanobind extension exports `PyInit__tm1_result` and reports `INTERFACE_VERSION = 3`.
+`python/cpp_interface/extensions.py` loads it on the first result calculation. The loader records the path,
+SHA-256 and a matching build record when present. Byte-identical copies share the loaded module.
+Use a new process to select a different build.
 
-Arrays borrow contiguous `float64` buffers (`tpmshx_result_array_v2`: `data`, `rank`, `shape`) for one call.
-Zone labels borrow contiguous `int32` buffers (`tpmshx_result_labels_v1`: `data`, `rank`, `shape`).
-Callers own input and output storage. Kernels use contiguous `float64` temporary arrays.
-Failure does not commit numerical outputs. Writable buffers must not overlap other call buffers.
-Readonly input views can share storage.
-`NaN` and `Inf` remain valid input values so historical `.h5` results can be evaluated.
+The Python host checks numeric inputs before conversions. Boolean scalars, Boolean arrays and Boolean elements
+of a numeric list or tuple raise `TypeError`. The native kernel reads contiguous `float64` arrays and `int32`
+zone labels. NumPy owns the output buffers. Kernels accept nonfinite values and retain their floating-point
+environment. The extension holds the GIL for Python objects and callbacks and releases it for long native work.
 
-`tpmshx_result_stage_query_v3` uses the flattened `tpmshx_stage_input_v3` descriptor with explicit `abi_version` and `struct_size` checks.
-Quick Design operands and labels are passed by `float64` pointers and C strings; there are no per-operation Quick callbacks.
-Deferred conversion errors and floating-point event callbacks are consumed at the original metric or qualification boundary.
-Uncaught host exceptions return their original token. Stage outputs are released through their originating library.
-Host callbacks do not own query state. Query exit clears deferred error references, including errors from input packing.
-Deferred errors retain their exception objects, cause/context links and group members, without their earlier tracebacks.
-Stage calls reject a wrong output size or an owner that was not released.
-Those rejected calls leave borrowed inputs, the old output, error text and host diagnostics unchanged.
-
-Status 1 means invalid C input, 2 means allocation failure, and 3 means runtime failure.
-Status 4 carries the original numerical exception cause.
-Ordered floating-point events precede a later numerical exception when the original expression did so.
-The Python adapter emits `RuntimeWarning` for divide-by-zero, overflow and invalid-value events, and ignores underflow.
-Missing files, symbols or a wrong ABI remain deployment errors.
-There is no numerical fallback or runtime compilation.
-
-`python/cpp_interface/_native_result.py` loads the image only when a numerical call needs it.
-Public imports and pure HDF/JSON reads do not load it.
-Full evaluation and independent result queries require the current stage image, including queries with missing evidence.
-A missing stage symbol is a deployment error. Missing physical evidence retains its original result status and reason.
-`python/cpp_interface/_native_result.py` rejects non-real arrays and booleans at the boundary before native execution.
+The stage query reads recorded evidence, including deferred faults. A host failure returns its original exception
+before post-call warnings and catalog errors. The host restores borrowed gate values that occur in the report.
+Primitives issue their ordered divide-by-zero, overflow and invalid-value warnings before mapping a numerical
+failure to its Python exception. File reads are independent of the extension.
 
 ## Build and verification
 
@@ -96,19 +76,20 @@ Use the absolute interpreter recorded in `.venv-path` with its exact environment
 tm1_python="$(sed -n '1p' .venv-path)"
 tm1_lock=engineering/requirements/postprocess.txt
 "$tm1_python" engineering/scripts/build_native_dependencies.py fetch-cmake --component result
+"$tm1_python" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result
 "$tm1_python" engineering/scripts/build_native_dependencies.py publish --component result --python-lock "$tm1_lock"
 ```
 
 Select the base or platform BO lock when that is the configured environment.
-The build is offline after the fixed CMake tool is present.
-Separate publication runs C static, C shared and C++ kernel callers, then checks exports and dynamic dependencies.
-It writes `result-build.json` and retains a changed previous library with its matching record.
+The build is offline after the fixed CMake tool and nanobind source are present.
+Separate publication runs the C++ kernel and stage smoke tests, then checks exports and dynamic dependencies.
+It writes `result-build.json` and retains a changed previous image with its matching record.
 It does not build the solver or change a solver checkpoint identity.
 
 Default source runtime paths are `native/lib/<host>/` under the repository root.
-macOS uses `libtpmshx_result_shared.dylib`, Windows uses `tpmshx_result_shared.dll`, and Linux uses `libtpmshx_result_shared.so`.
+macOS and Linux use `_tm1_result.abi3.so`. Windows uses `_tm1_result.pyd`.
 Frozen applications use their `native/` directory.
-`TPMSHX_RESULT_LIBRARY` can select an absolute prebuilt file.
+`TPMSHX_RESULT_EXTENSION` can select an absolute prebuilt file.
 Rebuild and restart the process after a C++ change.
 
 Local builds, platform CI, original numerical comparisons, desktop operation and experimental validation are separate evidence.

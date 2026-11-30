@@ -2,11 +2,12 @@
 from math import prod
 
 from tm1.cpp_interface import _native_result_checks
+from tm1.data_types.numeric_inputs import non_boolean_float
 
 
 def parameter_bounds(bounds):
     """Return the 10 percent envelope for positive original bounds."""
-    lower, upper = map(float, bounds)
+    lower, upper = map(non_boolean_float, bounds)
     return _native_result_checks.parameter_bounds(lower, upper)
 
 
@@ -17,7 +18,7 @@ def assess_range(sample):
         raise ValueError('range evidence requires an explicit capture flag')
     if not sample['captured']:
         return dict(row, status='unavailable', within_limit=None)
-    lower, upper = map(float, sample['bounds'])
+    lower, upper = map(non_boolean_float, sample['bounds'])
     allowed, positive, allowance = _native_result_checks.source_bounds(lower, upper)
     size = sample['size']
     if size <= 0 or size != prod(sample['shape']) or any(
@@ -32,7 +33,7 @@ def assess_range(sample):
     row.update(allowed_bounds=allowed, allowance_fraction=0. if hard else allowance if positive else None)
     if sample['nonfinite'] or sample['minimum'] is None or sample['maximum'] is None:
         return dict(row, status='invalid', within_limit=False, reason='sample contains nonfinite values')
-    minimum, maximum = (float(sample[key][0]) for key in ('minimum', 'maximum'))
+    minimum, maximum = (non_boolean_float(sample[key][0]) for key in ('minimum', 'maximum'))
     decision = _native_result_checks.range_values(lower, upper, minimum, maximum, hard)
     if decision.numerical_case == 1:
         return dict(row, status='within_original', within_limit=True,

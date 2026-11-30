@@ -96,9 +96,9 @@ def test_installed_wheel_evaluates_real_archives(kind):
     if wheels is None or archives is None:
         pytest.skip('requires wheels, real producer files and the minimal environment')
     wheel, = (Path(wheels).resolve() / kind).glob('*.whl')
-    library = Path(os.environ['TPMSHX_RESULT_LIBRARY']).resolve(strict=True)
+    library = Path(os.environ['TPMSHX_RESULT_EXTENSION']).resolve(strict=True)
     env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
-    env['TPMSHX_RESULT_LIBRARY'] = str(library)
+    env['TPMSHX_RESULT_EXTENSION'] = str(library)
     program = """
 from pathlib import Path
 import runpy

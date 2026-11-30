@@ -151,7 +151,7 @@ TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_run_3d_snapshot_v1(
 /* Transfer a completed or cancelled result once. Initialize abi_version=1,
  * struct_size and owner=NULL. raw.stop=2 retains cancellation diagnostics but
  * evidence.abi_version=0: no completed evaluation evidence is published.
- * Use evaluation with result_stage_query_v3 for complete status and reasons.
+ * evaluation retains the complete capture, including explicitly absent faces.
  * The v1 evidence view cannot represent an explicitly absent mass-face record.
  * evaluation and all its views share this result owner.
  * All raw evidence queries use this library. raw is borrowed; never release it

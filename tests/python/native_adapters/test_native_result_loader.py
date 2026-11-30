@@ -1,5 +1,4 @@
 """Check lazy result loading, float64/int32 normalization, and fixed warning rules."""
-import ctypes as ct
 import os
 from pathlib import Path
 import subprocess
@@ -11,15 +10,10 @@ import numpy as np
 import pytest
 
 from tm1.cpp_interface import _native_result as native
-from tm1.cpp_interface import stage_libraries
+from tm1.cpp_interface import extensions
 
 
 ROOT = Path(__file__).resolve().parents[3]
-
-
-class LibraryStub(SimpleNamespace):
-    def __getitem__(self, name):
-        return getattr(self, name)
 
 
 def test_cold_import_and_archived_result_read_do_not_load_native_code(tmp_path):
@@ -34,7 +28,7 @@ def test_cold_import_and_archived_result_read_do_not_load_native_code(tmp_path):
         field_metadata={'Ta': dict(unit='K', axes=('x', 'y'), location='cell', state='raw last return')},
         run_status={'execution': 'completed', 'converged': False}, metadata={'dimension': 2})
     path = save_result(result, tmp_path / 'archived.h5')
-    environment = dict(os.environ, TPMSHX_RESULT_LIBRARY=str(tmp_path / 'absent-result-image'))
+    environment = dict(os.environ, TPMSHX_RESULT_EXTENSION=str(tmp_path / 'absent-result-image'))
     child = subprocess.run([sys.executable, '-c', r'''
 import ctypes
 import sys
@@ -54,7 +48,8 @@ result = load_result(sys.argv[1])
 assert result.result_id == 'archived-result'
 assert result.fields['Ta'][0, 0] == 310.
 assert result.run_status['converged'] is False
-assert native.result_library.load.cache_info().currsize == 0
+from tm1.cpp_interface import extensions
+assert not extensions._loaded and 'tm1.cpp_interface._tm1_result' not in sys.modules
 for prefix in ('tm1.solvers', 'tm1.preprocess',
                'CoolProp', 'PySide6', 'PyQt5', 'PyQt6'):
     assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), prefix
@@ -63,81 +58,143 @@ for prefix in ('tm1.solvers', 'tm1.preprocess',
 
 
 @pytest.mark.parametrize('system,machine,host,name', [
-    ('darwin', 'arm64', 'macos-arm64', 'libtpmshx_result_shared.dylib'),
-    ('win32', 'AMD64', 'windows-x64', 'tpmshx_result_shared.dll'),
-    ('linux', 'x86_64', 'linux-x86_64', 'libtpmshx_result_shared.so'),
+    ('darwin', 'arm64', 'macos-arm64', '_tm1_result.abi3.so'),
+    ('win32', 'AMD64', 'windows-x64', '_tm1_result.pyd'),
+    ('linux', 'x86_64', 'linux-x86_64', '_tm1_result.abi3.so'),
 ])
 def test_default_and_frozen_paths_use_only_the_result_image(tmp_path, monkeypatch, system, machine, host, name):
-    monkeypatch.delenv('TPMSHX_RESULT_LIBRARY', raising=False)
-    monkeypatch.setattr(stage_libraries.sys, 'platform', system)
-    monkeypatch.setattr(stage_libraries.platform, 'machine', lambda: machine)
-    monkeypatch.setattr(stage_libraries, 'PUBLISHED_LIBRARY_DIR', tmp_path / 'native/lib')
-    monkeypatch.setattr(stage_libraries.sys, 'frozen', False, raising=False)
+    monkeypatch.delenv('TPMSHX_RESULT_EXTENSION', raising=False)
+    monkeypatch.setattr(extensions.sys, 'platform', system)
+    monkeypatch.setattr(extensions.platform, 'machine', lambda: machine)
+    monkeypatch.setattr(extensions, 'PUBLISHED_LIBRARY_DIR', tmp_path / 'native/lib')
+    monkeypatch.setattr(extensions.sys, 'frozen', False, raising=False)
     selected = tmp_path / 'native/lib' / host / name
     selected.parent.mkdir(parents=True)
     selected.write_bytes(b'path-selection fixture')
-    assert native.result_library.path() == str(selected.resolve())
+    assert extensions._path('result', None) == selected.resolve()
     frozen = tmp_path / 'bundle/native' / name
     frozen.parent.mkdir(parents=True)
     frozen.write_bytes(b'path-selection fixture')
-    monkeypatch.setattr(stage_libraries.sys, 'frozen', True, raising=False)
-    monkeypatch.setattr(stage_libraries.sys, '_MEIPASS', str(frozen.parent.parent), raising=False)
-    assert native.result_library.path() == str(frozen.resolve())
+    monkeypatch.setattr(extensions.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(extensions.sys, '_MEIPASS', str(frozen.parent.parent), raising=False)
+    assert extensions._path('result', None) == frozen.resolve()
 
 
-def test_missing_or_empty_override_is_a_deployment_error(tmp_path, monkeypatch):
-    monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', str(tmp_path / 'absent'))
-    with pytest.raises(OSError, match='prebuilt native result library is missing'):
-        native.result_library.get()
-    monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', ' ')
-    with pytest.raises(RuntimeError, match='must name a prebuilt result library'):
-        native.result_library.get()
+def test_selection_failures_and_two_builds_in_separate_processes(tmp_path):
+    import shutil
+
+    selected = extensions.load('result').path
+    original = tmp_path / 'A' / selected.name
+    retained = tmp_path / 'retained' / selected.name
+    second = tmp_path / 'B' / selected.name
+    for target in (original, retained, second):
+        target.parent.mkdir()
+        shutil.copy2(selected, target)
+    # Give the second loadable image distinct bytes without changing the numerical code.
+    if sys.platform == 'darwin':
+        subprocess.run(['codesign', '--force', '--sign', '-', '--identifier', 'tm1.test.second', second], check=True)
+    else:
+        with second.open('ab') as stream:
+            stream.write(b'TM1 loader qualification')
+    assert original.read_bytes() != second.read_bytes()
+    child = """
+import os, sys
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from tm1.cpp_interface import extensions
+a, retained, b = map(Path, sys.argv[1:])
+os.environ['TPMSHX_RESULT_EXTENSION'] = ' '
+try:
+    extensions.load('result')
+except RuntimeError as exc:
+    assert 'must name a prebuilt result extension' in str(exc)
+else:
+    raise AssertionError('empty override')
+for missing in (b.with_name('missing'), b.with_name('invalid' + b.suffix)):
+    if 'invalid' in missing.name:
+        missing.write_bytes(b'invalid result image')
+    try:
+        extensions.load('result', missing)
+    except (OSError, ImportError):
+        assert 'tm1.cpp_interface._tm1_result' not in sys.modules
+    else:
+        raise AssertionError(missing)
+with ThreadPoolExecutor(max_workers=4) as pool:
+    builds = list(pool.map(lambda _: extensions.load('result', a), range(8)))
+first = builds[0]
+assert all(build is first for build in builds)
+assert first.module is sys.modules['tm1.cpp_interface._tm1_result']
+assert extensions.load('result', retained).module is first.module
+if os.name != 'nt':
+    b.replace(a)
+    b = a
+try:
+    extensions.load('result', b)
+except RuntimeError as exc:
+    assert str(a) in str(exc) and str(b) in str(exc) and 'new process' in str(exc)
+else:
+    raise AssertionError('a second image loaded')
+"""
+    subprocess.run([sys.executable, '-c', child, original, retained, second], cwd=ROOT, check=True)
+    path = second if os.name == 'nt' else original
+    subprocess.run([sys.executable, '-c',
+        "from tm1.cpp_interface.extensions import load; import sys; "
+        "assert load('result', sys.argv[1]).module.INTERFACE_VERSION == 3", path], cwd=ROOT, check=True)
 
 
-@pytest.mark.parametrize('version', [0, 1, 2, 4])
-def test_abi_mismatch_is_a_runtime_error(monkeypatch, version):
-    handle = LibraryStub(tpmshx_result_abi_version_v1=lambda: version)
-    monkeypatch.setattr(native.ct, 'CDLL', lambda path: handle)
-    with pytest.raises(RuntimeError, match='unsupported native result ABI'):
-        native.result_library.open('/prebuilt-result')
+@pytest.mark.parametrize('fault', ['version', 'initialization', 'replacement'])
+def test_first_load_error_retention(fault, monkeypatch, tmp_path):
+    from importlib.machinery import ModuleSpec
+    from types import ModuleType
 
+    path = tmp_path / '_tm1_result.abi3.so'
+    path.write_bytes(b'first image')
+    monkeypatch.setattr(extensions, '_loaded', {})
+    monkeypatch.setattr(extensions, '_changed', {})
+    monkeypatch.delitem(sys.modules, 'tm1.cpp_interface._tm1_result', raising=False)
+    attempts = []
 
-def test_missing_symbol_and_load_failure_are_deployment_errors(monkeypatch):
-    monkeypatch.setattr(native.ct, 'CDLL', lambda path: LibraryStub())
-    with pytest.raises(RuntimeError, match='lacks tpmshx_result_abi_version_v1'):
-        native.result_library.open('/prebuilt-result')
-    handle = LibraryStub(tpmshx_result_abi_version_v1=lambda: 3)
-    monkeypatch.setattr(native.ct, 'CDLL', lambda path: handle)
-    owner = native.result_library.open('/prebuilt-result')
-    with pytest.raises(RuntimeError, match='lacks a_required_result_symbol'):
-        owner.bind('a_required_result_symbol', [])
+    class Loader:
+        def create_module(self, spec):
+            attempts.append(spec.name)
+            if len(attempts) == 1 and fault == 'initialization':
+                raise ImportError('PyInit failed')
+            return ModuleType(spec.name)
 
-    def fail(path):
-        raise OSError('wrong architecture')
+        def exec_module(self, module):
+            module.INTERFACE_VERSION = 0 if len(attempts) == 1 and fault == 'version' else 3
+            if fault == 'replacement':
+                path.write_bytes(b'replaced during first load')
 
-    monkeypatch.setattr(native.ct, 'CDLL', fail)
-    with pytest.raises(OSError, match='cannot load prebuilt native result library /prebuilt-result: wrong architecture'):
-        native.result_library.open('/prebuilt-result')
+    monkeypatch.setattr(extensions.importlib.util, 'spec_from_file_location',
+                        lambda name, path: ModuleSpec(name, Loader()))
+    with pytest.raises((RuntimeError, ImportError)) as first:
+        extensions.load('result', path)
+    assert not extensions._loaded and 'tm1.cpp_interface._tm1_result' not in sys.modules
+    if fault == 'replacement':
+        with pytest.raises(RuntimeError) as second:
+            extensions.load('result', path)
+        assert str(first.value) == str(second.value) and len(attempts) == 1
+    else:
+        assert extensions.load('result', path).module.INTERFACE_VERSION == 3 and len(attempts) == 2
 
 
 def test_float64_array_normalization_preserves_shape_and_nonfinite_values():
     native_source = np.array([[1.25, np.nan], [np.inf, -np.inf]], dtype=np.float64)
     packed = native.array(native_source)
-    assert np.shares_memory(packed.owner, native_source)
-    assert packed.raw.rank == 2 and tuple(packed.raw.shape[:2]) == (2, 2)
-    restored = np.frombuffer(ct.string_at(packed.raw.data, native_source.nbytes), dtype=np.float64).reshape(2, 2)
-    np.testing.assert_array_equal(restored, native_source)
+    assert np.shares_memory(packed, native_source) and packed.shape == (2, 2)
+    np.testing.assert_array_equal(packed, native_source)
 
     strided = np.arange(24, dtype='>f4').reshape(4, 6)[::-1, ::2]
     packed_strided = native.array(strided)
-    assert packed_strided.owner.dtype == np.float64 and packed_strided.owner.flags['C_CONTIGUOUS']
-    np.testing.assert_array_equal(packed_strided.owner, strided.astype(np.float64))
+    assert packed_strided.dtype == np.float64 and packed_strided.flags['C_CONTIGUOUS']
+    np.testing.assert_array_equal(packed_strided, strided.astype(np.float64))
 
     scalar_array = native.array(3.5)
-    assert scalar_array.raw.rank == 0 and scalar_array.owner.shape == () and scalar_array.owner[()] == 3.5
+    assert scalar_array.ndim == 0 and scalar_array.shape == () and scalar_array[()] == 3.5
 
     empty = native.array(np.empty((0, 3), dtype=np.float32))
-    assert empty.raw.data is None and empty.raw.rank == 2 and tuple(empty.raw.shape[:2]) == (0, 3)
+    assert empty.size == 0 and empty.shape == (0, 3)
 
 
 @pytest.mark.parametrize('value', [True, np.bool_(False), np.array([True, False]),
@@ -151,11 +208,11 @@ def test_float64_array_rejects_non_real_types(value):
 def test_int32_labels_normalization_and_bounds():
     source = np.array([[0, 2], [-1, 5]], dtype=np.int32)
     packed = native.labels(source)
-    assert np.shares_memory(packed.owner, source)
-    assert packed.raw.rank == 2 and tuple(packed.raw.shape[:2]) == (2, 2)
+    assert np.shares_memory(packed, source)
+    assert packed.shape == (2, 2)
     packed_i64 = native.labels(np.array([0, 1, 2], dtype=np.int64)[::-1])
-    assert packed_i64.owner.dtype == np.int32 and packed_i64.owner.flags['C_CONTIGUOUS']
-    np.testing.assert_array_equal(packed_i64.owner, [2, 1, 0])
+    assert packed_i64.dtype == np.int32 and packed_i64.flags['C_CONTIGUOUS']
+    np.testing.assert_array_equal(packed_i64, [2, 1, 0])
     with pytest.raises(ValueError, match='int32'):
         native.labels(np.array([2**31], dtype=np.int64))
     with pytest.raises(ValueError, match='int32'):
@@ -167,6 +224,13 @@ def test_int32_labels_normalization_and_bounds():
 def test_int32_labels_reject_non_integer_types(value):
     with pytest.raises(TypeError):
         native.labels(value)
+
+
+@pytest.mark.parametrize('boolean', [True, np.bool_(True), np.array(True)])
+@pytest.mark.parametrize('normalize', [native.array, native.labels])
+def test_numeric_buffers_reject_boolean_elements_before_promotion(boolean, normalize):
+    with pytest.raises(TypeError, match='bool'):
+        normalize(([0, boolean],))
 
 
 @pytest.mark.parametrize('value,expected', [
@@ -186,10 +250,7 @@ def test_scalar_allows_nan_and_rejects_invalid_types():
 
 
 def test_fixed_warning_rule_ignores_numpy_errstate_and_underflow():
-    diagnostics = native._Diagnostics()
-    diagnostics.event_count = 2
-    diagnostics.events[0].flags, diagnostics.events[0].operation, diagnostics.events[0].scalar = 15, 4, 0
-    diagnostics.events[1].flags, diagnostics.events[1].operation, diagnostics.events[1].scalar = 6, 3, 1
+    events = [(15, 4, False), (6, 3, True)]
 
     calls = []
     previous_handler = np.geterrcall()
@@ -197,7 +258,7 @@ def test_fixed_warning_rule_ignores_numpy_errstate_and_underflow():
     try:
         with warnings.catch_warnings(record=True) as emitted, np.errstate(all='raise'):
             warnings.simplefilter('always')
-            native.notify(diagnostics, stacklevel=2)
+            native.notify(events, stacklevel=2)
     finally:
         np.seterrcall(previous_handler)
 
@@ -212,22 +273,67 @@ def test_fixed_warning_rule_ignores_numpy_errstate_and_underflow():
 
 
 def test_wire_fp_events_precede_the_terminal_numeric_cause(monkeypatch):
-    class Owner:
-        def bind(self, name, signature):
-            def fail(*arguments):
-                diagnostics = ct.cast(arguments[-3], ct.POINTER(native._Diagnostics)).contents
-                diagnostics.event_count = 1
-                diagnostics.events[0].flags, diagnostics.events[0].operation = 10, 3
-                diagnostics.python_cause = 3
-                arguments[-2].value = b'later numerical cause'
-                return 4
-
-            return fail
-
-    monkeypatch.setattr(native.result_library, 'get', lambda: Owner())
+    module = SimpleNamespace(pressure_square=lambda value: (None, [(10, 3, False)], 4, 3, 0, 0, 'later numerical cause'))
+    monkeypatch.setattr(extensions, 'load', lambda stage: SimpleNamespace(module=module))
     with warnings.catch_warnings(record=True) as emitted, np.errstate(all='raise'):
         warnings.simplefilter('always')
         with pytest.raises(ValueError, match='later numerical cause'):
-            native.call('named_test_leaf', [])
+            native.call('pressure_square', 3.)
     assert [str(item.message) for item in emitted] == [
         'overflow encountered in multiply', 'invalid value encountered in multiply']
+
+
+@pytest.mark.parametrize('status,cause,number,kind', [
+    (1, 0, 0, ValueError), (2, 0, 0, MemoryError), (4, 1, 0, ZeroDivisionError),
+    (4, 2, 34, OverflowError), (4, 4, 0, TypeError), (4, 5, 0, IndexError),
+    (4, 99, 0, RuntimeError), (99, 0, 0, RuntimeError)])
+def test_primitive_status_preserves_the_python_exception(status, cause, number, kind):
+    with pytest.raises(kind) as caught:
+        native.check(status, cause, number, 'terminal cause')
+    if number:
+        assert caught.value.args == (number, os.strerror(number))
+
+
+@pytest.mark.parametrize('entry', ['array_checks', 'zone_temperatures', 'query'])
+def test_python_thread_runs_during_long_native_calculations(entry):
+    from threading import Event, Thread
+    from dataclasses import replace
+    from tm1.cpp_interface import _native_result_stage as stage, result_evaluation
+    from tm1.postprocess.evaluation import _declaration_dimension, _raw_field_names
+    from tests.python.postprocess_tm1.test_qualification import qualified_result
+
+    module = extensions.load('result').module
+    data = np.ones((640, 640))
+    if entry == 'array_checks':
+        args = (data,)
+    elif entry == 'zone_temperatures':
+        args = ([np.ones(n) for n in data.shape], [data] * 3, np.zeros(data.shape, dtype=np.int32),
+                1, 1., 1., np.empty(0), np.empty(0))
+    else:
+        field = qualified_result(3)
+        field = replace(field, fields=dict(field.fields, extra=data))
+        packed = stage._Evidence()
+        tree = packed.pack(field, result_evaluation.QUALIFICATION, _declaration_dimension, _raw_field_names,
+                           module.saved_gate_names)
+        args = (tree, stage._Fault, result_evaluation.QUALIFICATION, None, {}, lambda events: None)
+    function = getattr(module, entry)
+    ready, go, ran = Event(), Event(), Event()
+
+    def advance():
+        ready.set()
+        go.wait()
+        ran.set()
+
+    worker = Thread(target=advance)
+    worker.start()
+    ready.wait()
+    interval = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(10.)
+        go.set()
+        result = function(*args)
+        advanced = ran.is_set()
+    finally:
+        sys.setswitchinterval(interval)
+        worker.join()
+    assert advanced and result[2] == 0

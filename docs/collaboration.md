@@ -51,14 +51,15 @@ A new worktree has no published native libraries. It can have no `.venv-path`:
 3. If the task does not change native code, use the matching libraries of the primary checkout.
    Select them for each use as follows:
    - For geometry, preparation, and result code, set `TPMSHX_GEOMETRY_LIBRARY`, `TPMSHX_PREPARATION_LIBRARY`,
-     and `TPMSHX_RESULT_LIBRARY`.
+     and `TPMSHX_RESULT_EXTENSION`.
    - For a source solve from the CLI or GUI, give `--native-library` and `--native-table-directory`.
      In Python, set `native_library` and `native_table_directory` in `RunControl`.
      `TPMSHX_NATIVE_SOLVER_LIBRARY` does not select the solver for a source solve.
    - For the native tests that use `tests/python/native/shared_library.py` or read the variable directly,
      set `TPMSHX_NATIVE_SOLVER_LIBRARY`.
    - For `tests/python/native/test_cpp_quick_design.py`, set `TPMSHX_SOLVER_LIBRARY`.
-   - For independent result evaluation on Linux x86_64, set only `TPMSHX_RESULT_LIBRARY`.
+   - For independent result evaluation on Linux x86_64, set only `TPMSHX_RESULT_EXTENSION`.
+     Use a new process to load a different extension build.
 4. Do not add a symbolic link to the native library directory in the worktree.
 
 ## Multi-agent work

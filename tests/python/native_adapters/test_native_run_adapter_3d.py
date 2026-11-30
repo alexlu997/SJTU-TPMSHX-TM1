@@ -411,6 +411,12 @@ def test_selected_controls_models_and_ports(selection, monkeypatch, tmp_path):
     raw, actual, events, *_ = _run(case, checkpoint=lambda state: states or states.append(state))
     assert any(row[0] == 'outer' for row in events) and events[-1] == ('progress', 100)
     _check_resolved_controls(states[0], case, selection)
+    if selection == 'temperature':
+        from tm1.postprocess.api import evaluate
+        metrics = evaluate(actual).metrics
+        assert len(metrics) == 15
+        assert metrics['T_out_A'].status == 'insufficient_data'
+        assert metrics['T_out_A'].reason == "missing or incomplete evidence: 'native boundary faces'"
     np.testing.assert_array_equal(actual.metadata['application']['coeffs']['K_ss'], actual.fields['K_ss'])
     save_result(actual, tmp_path / 'result.h5')
     _same(_normalized(load_result(tmp_path / 'result.h5')), _hdf_scalars(_normalized(actual)), selection + ' saved result')
@@ -860,7 +866,7 @@ assert result.fields['Ta'].shape == result.fields['K_ss'].shape
     env = dict(
         os.environ,
         TPMSHX_PREPARATION_LIBRARY=missing,
-        TPMSHX_RESULT_LIBRARY=missing,
+        TPMSHX_RESULT_EXTENSION=missing,
         TPMSHX_GEOMETRY_LIBRARY=missing,
     )
     process = subprocess.run(

@@ -5,20 +5,11 @@
 #include <stdint.h>
 
 #if defined(_WIN32)
-#  if defined(TPMSHX_RESULT_BUILD_SHARED)
-#    define TPMSHX_RESULT_API __declspec(dllexport)
-#  elif defined(TPMSHX_RESULT_USE_SHARED)
-#    define TPMSHX_RESULT_API __declspec(dllimport)
-#  else
-#    define TPMSHX_RESULT_API
-#  endif
 #  define TPMSHX_RESULT_CALL __cdecl
 #else
-#  define TPMSHX_RESULT_API __attribute__((visibility("default")))
 #  define TPMSHX_RESULT_CALL
 #endif
 
-#define TPMSHX_RESULT_ABI_VERSION 3u
 #define TPMSHX_RESULT_FP_EVENT_COUNT 64u
 
 enum tpmshx_result_status_v1 {
@@ -74,17 +65,4 @@ typedef struct {
     tpmshx_result_fp_event_v1 events[TPMSHX_RESULT_FP_EVENT_COUNT];
 } tpmshx_result_diagnostics_v1;
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/* Borrowed inputs may alias. Output, diagnostic and error storage must be
- * disjoint from each other and from all borrowed data and metadata.
- * Calls need nonempty bounded error storage. No C++ exception crosses this ABI.
- */
-TPMSHX_RESULT_API uint32_t TPMSHX_RESULT_CALL tpmshx_result_abi_version_v1(void);
-
-#ifdef __cplusplus
-}
-#endif
 #endif

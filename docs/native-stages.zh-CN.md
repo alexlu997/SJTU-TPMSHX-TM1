@@ -4,7 +4,7 @@
 
 ## 现行 C ABI
 
-Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保存态阶段 ABI 6、三维保存态阶段 ABI 4 与 Result ABI 3 定义了现行 C 阶段接口。
+Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保存态阶段 ABI 6 和三维保存态阶段 ABI 4 定义现行 C 阶段接口。独立结果扩展使用接口版本 3。
 所有准备与保存态运行描述符均为扁平结构体，仅含顶层 `(abi_version, struct_size)` 字段头，不含嵌套 `values` 链。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
 各共享库不再导出这些阶段操作的旧版本入口。
@@ -19,7 +19,6 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保�
 | 阶段原始结果查询 | `tpmshx_full_{2,3}d_abi_version`、`tpmshx_full_2d_get_{energy_evidence,energy_update_scale,energy_effective_settings,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,flow_methods}_v1`、`tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`、`tpmshx_run_state_release_v1` |
 | 算法标识与默认值 | `tpmshx_temperature_algorithm_v1`、`tpmshx_model_h_algorithm_v1`、`tpmshx_energy_algorithm_version_v1`、`tpmshx_full_enthalpy_defaults_v1` |
 | Quick Design 运行 | `tpmshx_solver_abi_version`、`tpmshx_run_quick_design_v3`、`tpmshx_quick_run_ranges_v2`、`tpmshx_quick_run_temperature_algorithm_v1`、`tpmshx_quick_run_report_v1`、`tpmshx_quick_run_release_v1` |
-| 结果阶段（ABI 3） | `tpmshx_result_stage_query_v3`、`tpmshx_result_stage_{evaluate,applicability,physical_balance,qualification,release}_v1`、`tpmshx_result_ports_complete_v1`、`tpmshx_result_saved_gate_name_v1`、`tpmshx_result_phase2a_v1`、`tpmshx_result_final_condition_v2` |
 
 每个准备族同时导出对应的 `*_flow_release_v1` 与 `*_case_release_v1` 释放函数。
 缺少必需现行入口的共享库属于部署错误；Python 不会选择归档运行库或回退路线。
@@ -30,8 +29,8 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保�
 
 ## 阶段主线、所有权与单位
 
-`native/include/tpmshx/stages.hpp` 中的 C++ 调用顺序为 `prepare_case`、`run_case` 与 `evaluate`。
-准备库计算物理网格、端口、场与模型证据；求解库运行准备态；结果库独立评估已记录证据。
+`native/include/tpmshx/stages.hpp` 中的 C++ SDK 提供 `prepare_case` 和 `run_case`。
+准备库计算物理网格、端口、场与模型证据；求解库运行准备态；结果扩展独立评估已记录证据。
 
 调用 `saved_case`、`SavedCase2D` 或 `SavedPreparedCase3D` 前，先用变量保存准备所有者。
 用 `const auto saved = saved_case(prepared);` 保存完整的描述符。
@@ -51,8 +50,8 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保�
 - **数组布局**：请求网格数与实际网格数分开保存。二维物理场为 `(nx, ny)` C 序，三维物理场为 `(nx, ny, nz)` C 序，各侧流场为 `(cross, stream)` 序。
 - **单一所有者释放**：每个拥有动态存储的输出仅有一个外层 `owner` 指针，嵌套视图的 `owner` 为空。最后一次使用后须通过创建该对象的库释放。纯标量查询（`tpmshx_query_inlet_properties_v2`、`tpmshx_quick_pressure_fractions_v3`）按值返回，无需释放。
 - **互斥缓冲区**：输出、失败、诊断与错误缓冲区不得与输入、回调或任何存活结果的视图重叠。重叠调用返回无效状态，且不修改结果与诊断缓冲区。
-- **库边界**：准备库与求解库各自链接锁定的 CoolProp 静态库；结果库不链接准备库、求解库、CoolProp 或 Qt。
-- **Result ABI 3 查询**：`tpmshx_result_stage_query_v3` 接收扁平的 `tpmshx_stage_input_v3`，包含借用的 `float64` 数组、`int32` 标签以及原始 C 字符串模式／单位标签。接口返回前同步传递浮点事件，Python 适配器对除零、溢出和无效值发出 `RuntimeWarning`。
+- **库边界**：准备库与求解库各自链接锁定的 CoolProp 静态库；结果扩展不链接准备库、求解库、CoolProp 或 Qt。
+- Python 宿主将记录的证据与回调传给 `_tm1_result.query`。扩展读取 `float64` 数组和 `int32` 标签。宿主对除零、溢出和无效运算发出 `RuntimeWarning`。
 
 二维或三维阶段运行完成后，在释放结果前复制以下视图：
 
@@ -63,16 +62,12 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保�
 Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，写入 `scope_notes`。
 独立结果阶段决定指标可用性与资格结论。
 
-物理面质量流量可通过求解库的 `tpmshx_stage_ports_complete_v1` 或独立结果库的 `tpmshx_result_ports_complete_v1` 检查。
+使用求解库的 `tpmshx_stage_ports_complete_v1` 检查物理面质量流量。
 交错面数组按物理轴顺序传入，入口和出口开度按横向物理轴顺序排列。
 二维运行采集使用已加载的求解库。独立采集按 `TPMSHX_NATIVE_SOLVER_LIBRARY` 选择求解库，变量缺省时使用发布路径。
 已保存结果的未知边界状态继续保持未知。
 
-`tpmshx_result_saved_gate_name_v1` 按判定顺序返回已保存收敛条件的名称。
-宿主通过已有整数、数值和文本指针传递可无损表示的值。若结果包含某条件，宿主可对 ABI 无法表示的值恢复原值。
-`tpmshx_result_phase2a_v1` 返回有序守恒判定、源项残差绝对值、归一化尺度及相对残差。
-`tpmshx_result_final_condition_v2` 返回 Quick 终验的有序拒绝原因，以及两侧独立的雷诺数和压降警告。
-压降拒绝时，它还标出超过限值的各侧。它也标出各个非有限指标。
+结果扩展按判定顺序提供 `saved_gate_names`。报告包含相应条件时，Python 宿主恢复借用的原始条件值。`phase2a` 返回守恒条件、源项残差绝对值、归一化尺度和相对残差。`final_condition` 返回有序的 Quick 拒绝原因、雷诺数和压力警告、超过压力限值的侧及非有限指标。
 
 ## 入口物性查询
 
@@ -150,7 +145,7 @@ SDK 示例传入私有表，读取原生入口缓存统计。[空间准备示例
 
 当 `delta_levelset != 0` 时，N128 非对称几何核心计算 `split_a`，并填充 `thermal.have_side_geometry = 1` 与两组四元 `side_geometry` 元组：侧比表面积、侧水力直径及对应名义参考值。
 名义热侧几何与设计孔隙率、固体导热率及单元热学场分开保存；阶段不会按分区分别计算新偏移模型。
-[偏移几何示例](../examples/cpp/offset_2d.cpp)端到端准备、运行并评估均匀、条带、矩形和 sigmoid 偏移算例。
+[偏移几何示例](../examples/cpp/offset_2d.cpp)准备并运行均匀、条带、矩形和 sigmoid 偏移算例。
 
 ## 均匀三维准备
 
@@ -199,7 +194,7 @@ Python 完整二维执行在 `python/solvers/full_2d.py` 中校验保存工况�
 - **一次性运行**：`tpmshx_run_saved_case_3d_v4` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_3d_v1`（使用 `tpmshx_stage_run_3d_release_v1` 释放）。
 - **分步与检查点生命周期**：`tpmshx_stage_run_3d_create_saved_v4`、`restore_saved_v4`、`advance_step_v1`、`drive_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。安全检查点阶段为热学优先顺序中的 1、2、6、7、8、9、10。恢复要求同一构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
 - **默认控制**：初次与热启动 SIMPLE 预算默认为 2,000 与 600，热学预算默认为 20,000。显式提供 SIMPLE 预算会同时覆盖两项流动预算（例如完整验证使用的 50,000）。Model-h 与 EOS 控制冲突在流动前被拒绝。
-- **结果所有权与评估**：转移后的结果拥有 `raw`、通用 `evidence` 与 `evaluation`（`tpmshx_stage_input_v3`），可直接传入 `tpmshx_result_stage_query_v3`。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。`tpmshx_stage_run_3d_get_capture_v1`（`capture_summary(result, include_audit)`）返回单元数、热源和、压力截断数、Nu 统计及可选审计出口数组。
+- **结果所有权与评估**：转移后的结果拥有 `raw`、通用 `evidence` 与 `evaluation`（`tpmshx_stage_input_v3`），由求解绑定在释放前读取。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。`tpmshx_stage_run_3d_get_capture_v1`（`capture_summary(result, include_audit)`）返回单元数、热源和、压力截断数、Nu 统计及可选审计出口数组。
   显式传入 `include_audit` 时，请使用三维结果左值，并在使用 `audit_outlet` 数组视图期间保留结果的存储空间。
   临时三维结果须用单参数调用 `capture_summary(result)` 取得标量，即使显式传入 `false` 也会编译失败。
 
@@ -239,7 +234,7 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 检查点写入成功后，`run.json` 可保存部分 `effective_settings_v1`，其中包括 `status="partial"`、标量 `checkpoint_controls`、`main_thermal=null` 和 `reason="completed_thermal_report_unavailable"`。写入失败时保留上一个已发布检查点的设置。
 `tpmshx_quick_run_report_v1` 返回 `effective_settings`、`passes` 中的逐遍收敛结论与阶段 `notices`。`effective_settings.execution.completed_passes` 与 `effective_settings.execution.stop` 记录已完成轮数和最终停止状态。
 
-准备宿主 `python/preprocess/quick_design.py` 组装算例并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 在释放原生结果前复制准备数组。Quick Design 求解宿主 `python/solvers/quick_design.py` 读取已保存的准备算例并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 在释放原生求解结果前复制输出。Quick Design 指标通过 Result ABI 3（`tpmshx_result_stage_query_v3`）计算。
+准备宿主 `python/preprocess/quick_design.py` 组装算例并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 在释放原生结果前复制准备数组。Quick Design 求解宿主 `python/solvers/quick_design.py` 读取已保存的准备算例并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 在释放原生求解结果前复制输出。Quick Design 指标通过 `_tm1_result.query` 计算。
 
 ## 安装的公共头文件
 
@@ -258,7 +253,7 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 | 求解器与流动 | `solver_c_api.h`、`full_2d_c_api.h`、`full_2d_run_c_api.h`、`full_3d_c_api.h`、`full_3d_run_c_api.h`、`simple_c_api_types.h`、`simple_2d_c_api.h`、`simple_3d_c_api.h` |
 | 热学模型 | `thermal_c_api.h`、`enthalpy_driver_c_api.h`、`model_h_c_api.h`、`temperature_driver_c_api.h` |
 | 物理与数值证据 | `closure_evidence_c_api.h`、`physical_ledger_c_api.h`、`property_sampling_c_api.h`、`temperature_evidence_c_api.h` |
-| 结果评估 | `result_c_api.h`、`result_balance_c_api.h`、`result_checks_c_api.h`、`result_metrics_c_api.h`、`result_stage_c_api.h` |
+| 求解捕获数据类型 | `result_c_api.h`、`result_balance_c_api.h`、`result_stage_c_api.h` |
 
 ## 构建、安装与 SDK 示例
 
@@ -284,15 +279,14 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 "$CMAKE" --install .cache/stages-sdk/build --config Release
 ```
 
-指定 `-DTPMSHX_COMPONENTS=result` 可单独构建结果 SDK（Linux x86_64 仅支持此组件）。
 外部 C++ 工程通过 CMake 引入已安装包：
 
 ```cmake
-find_package(tpmshx CONFIG REQUIRED COMPONENTS result)
-target_link_libraries(my_program PRIVATE tpmshx::result)
+find_package(tpmshx CONFIG REQUIRED COMPONENTS preparation)
+target_link_libraries(my_program PRIVATE tpmshx::preparation)
 ```
 
-构建并运行 `examples/cpp/` 下的安装后 SDK 示例（`air_2d.cpp`、`uniform_2d.cpp`、`continuous_2d.cpp`、`offset_2d.cpp`、`resume_2d.cpp`、`prepare_spatial_cache_2d.cpp`、`run_3d.cpp`、`prepare_continuous_3d.cpp`、`prepare_spatial_3d.cpp`、`quick_design.cpp`、`prepare_quick_design.cpp`、`result_client.cpp`）：
+构建并运行 `examples/cpp/` 下的安装后 SDK 示例（`air_2d.cpp`、`uniform_2d.cpp`、`continuous_2d.cpp`、`offset_2d.cpp`、`resume_2d.cpp`、`prepare_spatial_cache_2d.cpp`、`run_3d.cpp`、`prepare_continuous_3d.cpp`、`prepare_spatial_3d.cpp`、`quick_design.cpp`、`prepare_quick_design.cpp`）：
 
 ```sh
 "$CMAKE" -S examples/cpp -B .cache/stages-sdk/examples \
@@ -307,5 +301,5 @@ target_link_libraries(my_program PRIVATE tpmshx::result)
 "$PYTHON" engineering/scripts/build_native_dependencies.py check-stages
 ```
 
-BO 环境需附带对应的 `--python-lock`；Linux 需加上 `--component result --python-lock engineering/requirements/postprocess.txt`。
+BO 环境需指定对应的 `--python-lock`。
 SDK 检查仅校验安装后的 C/C++ 接口；Python 集成、检查点恢复、单元上限附近内存检查、真实三维 BO 和桌面验收仍为独立门槛。

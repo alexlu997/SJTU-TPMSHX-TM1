@@ -108,6 +108,12 @@ def shared_library_name(host: str, component: str) -> str:
     return f"libtpmshx_{component}_shared{suffix}"
 
 
+def image_name(host: str, component: str) -> str:
+    if component == "result":
+        return "_tm1_result.pyd" if host == "windows-x64" else "_tm1_result.abi3.so"
+    return shared_library_name(host, component)
+
+
 def configured_python() -> Path:
     lines = (ROOT / ".venv-path").read_text(encoding="utf-8-sig").splitlines()
     python = Path(lines[0].strip()) if lines else Path()
@@ -251,6 +257,7 @@ def fetch(cache: Path, host: str) -> None:
              cache / "downloads" / f"scipy-{superlu['scipy-version']}-superlu-README")
     apply_lu_patch(cache)
     fetch_cmake(cache, host)
+    fetch_nanobind(cache)
 
 
 def fetch_cmake(cache: Path, host: str) -> None:
@@ -274,6 +281,34 @@ def fetch_cmake(cache: Path, host: str) -> None:
         else:
             with tarfile.open(archive) as bundle:
                 bundle.extractall(tools, filter="data")
+
+
+def fetch_nanobind(cache: Path) -> None:
+    """Check the source archive before extraction into the native build cache."""
+    spec = LOCK["archives"]["nanobind"]
+    archive = cache / "downloads" / spec["url"].rsplit("/", 1)[1]
+    download(spec["url"], archive)
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != spec["sha256"]:
+            raise RuntimeError(f"nanobind archive differs from its locked SHA-256: {archive}")
+    directory = "nanobind-" + spec["version"]
+    sources = cache / "src"
+    sources.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive) as bundle:
+        members = bundle.getmembers()
+        files = {Path(item.name) for item in members if item.isfile()}
+        if any(not Path(item.name).is_relative_to(directory) or ".." in Path(item.name).parts
+               for item in members):
+            raise RuntimeError("Unexpected path in the nanobind source archive")
+        if any(path.suffix.lower() in {".so", ".pyd", ".dll", ".dylib", ".a", ".lib"} for path in files):
+            raise RuntimeError("Compiled binary in the nanobind source archive")
+        for required in ("LICENSE", "ext/robin_map/LICENSE", "cmake/nanobind-config.cmake"):
+            if Path(directory, required) not in files:
+                raise RuntimeError(f"Missing nanobind source or license file: {required}")
+        if not (sources / directory).is_dir():
+            with tempfile.TemporaryDirectory(dir=sources) as temporary:
+                bundle.extractall(temporary, filter="data")
+                (Path(temporary) / directory).replace(sources / directory)
 
 
 def cmake_path(cache: Path, host: str) -> Path:
@@ -324,7 +359,7 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
     require_component(host, component)
     check_environment(cache, python, lock)
     if component == "result":
-        build_result(cache, host)
+        build_result(cache, host, python)
         return
     if component == "geometry":
         cmake = cmake_path(cache, host)
@@ -382,14 +417,16 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
                 command += ["--target", *PREPARATION_CALLERS]
             run(command, cache / "logs" / f"build-{build_name}-{host}.log")
     if component == "all":
-        build_result(cache, host)
+        build_result(cache, host, python)
 
 
-def build_result(cache: Path, host: str) -> None:
+def build_result(cache: Path, host: str, python: Path) -> None:
     cmake = cmake_path(cache, host)
     build_dir = cache / "build" / f"result-{host}"
     generator = ["-G", LOCK["cmake"][host]["generator"]]
-    options = ["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DTPMSHX_BUILD_QUALIFICATION=ON"]
+    nanobind = cache / "src" / ("nanobind-" + LOCK["archives"]["nanobind"]["version"]) / "cmake"
+    options = ["-DCMAKE_BUILD_TYPE=Release", "-DTPMSHX_BUILD_QUALIFICATION=ON",
+               f"-DPython_EXECUTABLE={python}", f"-Dnanobind_DIR={nanobind}"]
     if host == "windows-x64":
         generator += ["-A", "x64"]
     elif host == "macos-arm64":
@@ -405,7 +442,7 @@ def build_result(cache: Path, host: str) -> None:
 def record_result_build(cache: Path, host: str) -> None:
     """Record the compiler, options and artifacts from the actual result build."""
     build_dir = cache / "build" / f"result-{host}"
-    library = build_dir / shared_library_name(host, "result")
+    library = build_dir / image_name(host, "result")
     if not library.is_file():
         raise RuntimeError(f"Result build did not produce {library}")
     reply = build_dir / ".cmake/api/v1/reply"
@@ -420,7 +457,7 @@ def record_result_build(cache: Path, host: str) -> None:
         objects[kind] = json.loads((reply / descriptor["jsonFile"]).read_text(encoding="utf-8"))
     configuration, = (item for item in objects["codemodel"]["configurations"] if item["name"] == "Release")
     targets = {}
-    for name in ("tpmshx_result", "tpmshx_result_c", "tpmshx_result_shared"):
+    for name in ("tpmshx_result", "_tm1_result"):
         reference, = (item for item in configuration["targets"] if item["name"] == name)
         target = json.loads((reply / reference["jsonFile"]).read_text(encoding="utf-8"))
         groups = target["compileGroups"]
@@ -428,10 +465,20 @@ def record_result_build(cache: Path, host: str) -> None:
         if {item["language"] for item in groups} != languages or any(
                 not item.get("compileCommandFragments") for item in groups):
             raise RuntimeError(f"Result metadata omitted required compilation options or languages for {name}: {sorted(languages)}")
+        if name == "_tm1_result":
+            for source in target["sources"]:
+                if "compileGroupIndex" not in source:
+                    if source.get("isGenerated") and not Path(source["path"]).suffix.lower() in {".c", ".cpp", ".cxx", ".cc"}:
+                        continue
+                    raise RuntimeError(f"Missing compile group for {source['path']}")
+                definitions = {item["define"] for item in groups[source["compileGroupIndex"]].get("defines", [])}
+                limited = {item for item in definitions if item.startswith("Py_LIMITED_API=")}
+                if limited != {"Py_LIMITED_API=0x030C0000"}:
+                    raise RuntimeError(f"Missing Python 3.12 stable ABI for {source['path']}: {limited}")
         targets[name] = dict(compile_groups=groups, sources=target["sources"],
                              artifacts=target["artifacts"], link=target.get("link"))
     if not any((build_dir / item["path"]).resolve() == library.resolve()
-               for item in targets["tpmshx_result_shared"]["artifacts"]):
+               for item in targets["_tm1_result"]["artifacts"]):
         raise RuntimeError("Result CMake artifact differs from the built image")
     cache_values = {}
     for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
@@ -454,7 +501,7 @@ def record_result_build(cache: Path, host: str) -> None:
                                          "canonical_name": data.get("CanonicalName")})
         sdk["sdk_settings"] = settings
     elif host == "windows-x64":
-        project = build_dir / "tpmshx_result_shared.vcxproj"
+        project = build_dir / "_tm1_result.vcxproj"
         tree = ET.parse(project)
         sdk.update(visual_studio_project=str(project), windows_target_platform_versions=[
             item.text for item in tree.iter() if item.tag.rsplit("}", 1)[-1] == "WindowsTargetPlatformVersion"])
@@ -467,7 +514,7 @@ def record_result_build(cache: Path, host: str) -> None:
 
 def result_build_record(cache: Path, host: str) -> dict:
     build_dir = cache / "build" / f"result-{host}"
-    library = build_dir / shared_library_name(host, "result")
+    library = build_dir / image_name(host, "result")
     record_path = build_dir / "result-toolchain.json"
     if not library.is_file() or not record_path.is_file():
         raise RuntimeError(f"Build the result image and actual toolchain metadata first: {record_path}")
@@ -476,36 +523,41 @@ def result_build_record(cache: Path, host: str) -> dict:
             host, str(library.resolve()), "Release"):
         raise RuntimeError(f"Result build record differs from the selected image: {record_path}")
     if not record["toolchains"] or not record["sdk"] or set(record["targets"]) != {
-            "tpmshx_result", "tpmshx_result_c", "tpmshx_result_shared"}:
+            "tpmshx_result", "_tm1_result"}:
         raise RuntimeError(f"Result build record omitted actual toolchain evidence: {record_path}")
     return dict(record, record_source=str(record_path))
 
 
 def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) -> None:
-    """Verify each image's C exports and dynamic library boundary."""
-    folder = {'preparation': 'preprocess', 'result': 'postprocess'}.get(component, component)
+    """Verify each image's exported symbols and dynamic library dependencies."""
+    folder = {'preparation': 'preprocess', 'result': 'bindings'}.get(component, component)
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
-    if not expected or any(not name.startswith('_tpmshx_') for name in expected):
+    valid = (expected == {'_PyInit__tm1_result'} if component == 'result'
+             else bool(expected) and all(name.startswith('_tpmshx_') for name in expected))
+    if not valid:
         raise RuntimeError(f'Invalid {component} C export list')
     if host == 'macos-arm64':
-        library = build_dir / shared_library_name(host, component)
+        library = build_dir / image_name(host, component)
         symbols = run(['nm', '-gU', library], log)
         actual = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
         undefined = run(['nm', '-gu', library], log)
         if re.search(r'_Z\S*(?:8CoolProp|6tpmshx)', undefined) or (
                 component == 'result' and re.search(r'\b_tpmshx_', undefined)):
             raise RuntimeError(f'{component} imports private model symbols from another image')
-        dependencies = run(['otool', '-L', library], log)
-        imported = []
-        for line in dependencies.splitlines()[2:]:
-            dependency = line.strip().split(' (', 1)[0]
-            imported.append(dependency)
+        if component == 'result':
+            commands = run(['otool', '-l', library], log)
+            imported = re.findall(r'^\s*cmd LC_(?:LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD)_DYLIB\s*\n'
+                                  r'\s*cmdsize \d+\s*\n\s*name (.+?) \(offset \d+\)', commands, re.MULTILINE)
+        else:
+            dependencies = run(['otool', '-L', library], log)
+            imported = [line.strip().split(' (', 1)[0] for line in dependencies.splitlines()[2:]]
+        for dependency in imported:
             if not dependency.startswith(('/usr/lib/', '/System/Library/')):
                 raise RuntimeError(f'{component} has a non-system dynamic dependency: {dependency}')
         if component == 'result' and not imported:
             raise RuntimeError(f'{component} has no actual system dynamic dependency listing')
     elif host == 'linux-x86_64':
-        library = build_dir / shared_library_name(host, component)
+        library = build_dir / image_name(host, component)
         symbols = run(['nm', '-D', '--defined-only', library], log)
         actual = {'_' + line.split()[-1] for line in symbols.splitlines() if line.strip()}
         undefined = run(['nm', '-D', '--undefined-only', library], log)
@@ -517,24 +569,28 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         if not imported or any(name not in system for name in imported):
             raise RuntimeError(f'{component} has a non-system dynamic dependency: {imported}')
     else:
-        library = build_dir / shared_library_name(host, component)
+        library = build_dir / image_name(host, component)
         symbols = run(['dumpbin', '/NOLOGO', '/EXPORTS', library], log)
         actual = {'_' + match for match in re.findall(
             r'^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)', symbols, re.MULTILINE)}
         if component == 'solver':
             # These original macOS C hooks were never DLL exports on Windows.
             expected = {name for name in expected if not name.startswith('_tpmshx_superlu_')}
+        elif component == 'result':
+            runtime_exports = ROOT / 'native/bindings/nanobind-windows.exports'
+            expected.update('_' + name for name in runtime_exports.read_text(encoding='utf-8').splitlines()
+                            if name and not name.startswith('#'))
         dependencies = run(['dumpbin', '/NOLOGO', '/DEPENDENTS', library], log)
         imported = re.findall(r'^\s+([^\s]+\.dll)\s*$', dependencies, re.MULTILINE | re.IGNORECASE)
         if any(re.search(r'(?:coolprop|tpmshx_(?:preparation|solver|geometry))', name, re.IGNORECASE)
                for name in imported):
             raise RuntimeError(f'{component} imports another numerical library image')
-        if component == 'result' and (not imported or any(not re.fullmatch(
-                r'(?:KERNEL32|MSVCP140(?:_\d+)?|VCRUNTIME140(?:_\d+)?|ucrtbase|'
+        if component == 'result' and ('python3.dll' not in {name.lower() for name in imported} or any(not re.fullmatch(
+                r'(?:python3|KERNEL32|MSVCP140(?:_\d+)?|VCRUNTIME140(?:_\d+)?|ucrtbase|'
                 r'api-ms-win-[A-Za-z0-9-]+)\.dll', name, re.IGNORECASE) for name in imported)):
             raise RuntimeError(f'{component} has a non-system dynamic dependency: {imported}')
     if actual != expected:
-        raise RuntimeError(f'{component} C exports differ: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}')
+        raise RuntimeError(f'{component} exports differ: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}')
 
 
 def verify(cache: Path, host: str, component: str = "all") -> None:
@@ -556,7 +612,7 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
     suffix = ".exe" if host == "windows-x64" else ""
     if result_only or component == "all":
         result_dir = cache / "build" / f"result-{host}"
-        for caller in ("result_c_static", "result_c_shared", "result_kernel_smoke", "result_stage_smoke"):
+        for caller in ("result_kernel_smoke", "result_stage_smoke"):
             run([result_dir / f"{caller}{suffix}"], log)
         verify_model_exports(result_dir, host, "result", log)
         result_build_record(cache, host)
@@ -620,6 +676,18 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
           flush=True)
 
 
+def _recorded_image(record: Path, host: str, component: str) -> Path:
+    """Resolve the recorded file name only inside the selected publication directory."""
+    data = json.loads(record.read_text(encoding="utf-8"))
+    name = Path(data.get("target_library", "")).name
+    if name not in {image_name(host, component), shared_library_name(host, component)}:
+        raise ValueError(f"Unexpected {component} image name in {record}: {name}")
+    image = record.with_name(name)
+    if not image.is_file():
+        raise FileNotFoundError(f"Local image from {record} is missing: {image}")
+    return image
+
+
 def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "all") -> Path:
     """Validate all selected libraries before replacement; retain their previous files."""
     require_component(host, component)
@@ -660,7 +728,7 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
             build_name = kind if kind in {"preparation", "result"} else (
                 "geometry" if selected_component == "geometry" else "pilot")
             build_dir = cache / "build" / f"{build_name}-{host}"
-            name = shared_library_name(host, kind)
+            name = image_name(host, kind)
             source, target = build_dir / name, destination / name
             metadata = destination / metadata_name
             record = dict(common, component=kind, source_library=str(source), target_library=str(target),
@@ -668,52 +736,81 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
                                         {name: spec for name, spec in LOCK["sources"].items()
                                          if kind == "solver" or name == "coolprop" or "cpm-name" in spec}),
                           verification=("independent geometry callers and kernel smoke passed" if kind == "geometry"
-                                        else "independent result callers, exact C exports and system-only image passed" if kind == "result"
+                                        else "result kernels, stable ABI and platform dependency checks passed" if kind == "result"
                                         else "independent preparation callers passed" if kind == "preparation"
                                         else "independent native callers and SuperLU error boundary passed"))
             if kind == "result":
+                archive = LOCK["archives"]["nanobind"]
+                record["dependencies"]["nanobind"] = {key: archive[key] for key in ("version", "sha256")}
                 record["result_build"] = result_build_record(cache, host)
             elif kind != "geometry":
                 record["coolprop_build"] = coolprop_build_record(
                     cache, host, "preparation" if kind == "preparation" else "solver")
+            with source.open("rb") as stream:
+                record["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             shutil.copy2(source, staged / name)
             (staged / metadata_name).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-            for current in (target, metadata):
-                if current.is_file():
-                    shutil.copy2(current, staged / ("old-" + current.name))
-            selected.append((name, metadata_name, target, metadata))
-        for name, metadata_name, target, metadata in selected:
-            if target.is_file() and not filecmp.cmp(staged / name, target, shallow=False):
-                previous = destination / "previous"
-                previous.mkdir(exist_ok=True)
-                shutil.copy2(target, previous / name)
+            selected.append((kind, target, metadata))
+
+        previous = destination / "previous"
+        archived = staged / "previous"
+        archived.mkdir()
+        changes: list[tuple[Path | None, Path]] = []
+        for kind, target, metadata in selected:
+            old = _recorded_image(metadata, host, kind) if metadata.is_file() else target
+            if old.is_file() and (old != target or not filecmp.cmp(staged / target.name, old, shallow=False)):
+                old_record = previous / metadata.name
+                if old_record.is_file():
+                    older = _recorded_image(old_record, host, kind)
+                    if older.name != old.name:
+                        changes.append((None, older))
+                shutil.copy2(old, archived / old.name)
                 if metadata.is_file():
-                    shutil.copy2(metadata, previous / metadata_name)
+                    shutil.copy2(metadata, archived / metadata.name)
                 else:
-                    (previous / metadata_name).write_text(
-                        '{"provenance": "existing library without a build record"}\n', encoding="utf-8")
+                    unknown = {"provenance": "existing library without a build record", "target_library": str(old)}
+                    (archived / metadata.name).write_text(json.dumps(unknown) + "\n", encoding="utf-8")
+                changes.extend([(archived / old.name, previous / old.name),
+                                (archived / metadata.name, old_record)])
+                if old != target:
+                    changes.append((None, old))
+            changes.extend([(staged / metadata.name, metadata), (staged / target.name, target)])
+
+        backups = {}
+        for _, current in changes:
+            if current.is_file():
+                folder = archived if current.parent == previous else staged
+                backup = folder / ("old-" + current.name)
+                shutil.copy2(current, backup)
+                backups[current] = backup
+        made_previous = not previous.exists() and any(path.parent == previous for _, path in changes)
         replaced = []
         try:
-            for name, metadata_name, target, metadata in selected:
-                for staged_name, current in ((metadata_name, metadata), (name, target)):
-                    replaced.append(current)
-                    try:
-                        (staged / staged_name).replace(current)
-                    except OSError:
-                        replaced.pop()
-                        raise
+            if made_previous:
+                previous.mkdir()
+            for candidate, current in changes:
+                replaced.append(current)
+                try:
+                    if candidate is None:
+                        current.unlink()
+                    else:
+                        candidate.replace(current)
+                except OSError:
+                    replaced.pop()
+                    raise
         except BaseException as error:
             preserve_staged = True
             rollback_errors = []
             for current in reversed(replaced):
-                original = staged / ("old-" + current.name)
                 try:
-                    if original.is_file():
-                        original.replace(current)
+                    if current in backups:
+                        backups[current].replace(current)
                     else:
                         current.unlink(missing_ok=True)
                 except OSError as rollback_error:
                     rollback_errors.append(f"{current}: {rollback_error}")
+            if made_previous and previous.is_dir() and not any(previous.iterdir()):
+                previous.rmdir()
             if rollback_errors:
                 raise RuntimeError(f"Publication rollback failed; recovery files remain at {staged}: "
                                    + "; ".join(rollback_errors)) from error
@@ -724,9 +821,9 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
             print(f"Publication recovery files retained: {staged}", file=sys.stderr, flush=True)
         else:
             shutil.rmtree(staged)
-    for _, _, target, metadata in selected:
+    for _, target, metadata in selected:
         print(f"Published verified library: {target}\nBuild record: {metadata}", flush=True)
-    return selected[0][2]
+    return selected[0][1]
 
 
 def verify_published(directory: Path, host: str, component: str, log: Path) -> None:
@@ -740,7 +837,7 @@ def verify_published(directory: Path, host: str, component: str, log: Path) -> N
     print(f"Published directory: {directory}", flush=True)
     failures = []
     for kind, metadata_name in libraries:
-        library = directory / shared_library_name(host, kind)
+        library = directory / image_name(host, kind)
         metadata = directory / metadata_name
         print(f"{kind}: {library}", flush=True)
         record = None
@@ -801,39 +898,36 @@ def verify_installed_sdk_headers(include_root: Path) -> None:
 def check_stages(cache: Path, host: str, python: Path, lock: Path, component: str) -> None:
     """Build the installed public SDK and run callers outside the source tree."""
     require_component(host, component)
-    if component not in {"all", "result"}:
-        raise ValueError("check-stages supports only --component all or result")
+    if component != "all" or host == "linux-x86_64":
+        raise ValueError("check-stages requires --component all on macOS or Windows")
     check_environment(cache, python, lock)
     cmake = cmake_path(cache, host)
     stage_build = cache / "build" / f"stages-{host}"
     solver_build = stage_build / "solver"
     log = cache / "logs" / f"check-stages-{host}.log"
-    components = ["result"] if component == "result" else ["geometry", "preparation", "solver", "result"]
+    components = ["geometry", "preparation", "solver"]
     options = [f"-DTPMSHX_COMPONENTS={';'.join(components)}",
                f"-DTPMSHX_NATIVE_DEPS_ROOT={cache}", f"-DTPMSHX_MODEL_INCLUDE_DIR={cache / 'generated'}"]
     for name in components:
         options.append(f"-DTPMSHX_{name.upper()}_BUILD_DIR={stage_build / name}")
-    if component == "all":
-        query = solver_build / ".cmake/api/v1/query"
-        query.mkdir(parents=True, exist_ok=True)
-        (query / "cmakeFiles-v1").touch()
-        for role in ("solver", "preparation"):
-            coolprop_build_record(cache, host, role)
-            options.append(f"-DTPMSHX_{role.upper()}_COOLPROP_LIBRARY={coolprop_library(cache, host, role)}")
+    query = solver_build / ".cmake/api/v1/query"
+    query.mkdir(parents=True, exist_ok=True)
+    (query / "cmakeFiles-v1").touch()
+    for role in ("solver", "preparation"):
+        coolprop_build_record(cache, host, role)
+        options.append(f"-DTPMSHX_{role.upper()}_COOLPROP_LIBRARY={coolprop_library(cache, host, role)}")
     generator = ["-G", LOCK["cmake"][host]["generator"]]
     if host == "windows-x64":
         generator += ["-A", "x64"]
     run([cmake, "-S", ROOT, "-B", stage_build,
          *generator, *options], log)
-    if component == "all":
-        # A direct qualification configure can reuse an SDK component build directory.
-        run([cmake, "--build", stage_build, "--config", "Release", "--target", "tpmshx_solver_build-configure"], log)
-        check_model_h_history_input(solver_build, qualification=False)
-        run([cmake, "-S", ROOT / "native/solver", "-B", solver_build, "-DTPMSHX_BUILD_QUALIFICATION=ON"], log)
-        check_model_h_history_input(solver_build, qualification=True)
+    # A direct qualification configure can reuse an SDK component build directory.
+    run([cmake, "--build", stage_build, "--config", "Release", "--target", "tpmshx_solver_build-configure"], log)
+    check_model_h_history_input(solver_build, qualification=False)
+    run([cmake, "-S", ROOT / "native/solver", "-B", solver_build, "-DTPMSHX_BUILD_QUALIFICATION=ON"], log)
+    check_model_h_history_input(solver_build, qualification=True)
     run([cmake, "--build", stage_build, "--config", "Release", "--parallel", "1"], log)
-    if component == "all":
-        check_model_h_history_input(solver_build, qualification=False)
+    check_model_h_history_input(solver_build, qualification=False)
     ctest = cmake.with_name("ctest.exe" if host == "windows-x64" else "ctest")
     with tempfile.TemporaryDirectory(prefix="tpmshx-stage-sdk-") as temporary:
         independent = Path(temporary)
@@ -843,17 +937,16 @@ def check_stages(cache: Path, host: str, python: Path, lock: Path, component: st
         include_query = independent / "sdk-include-root.cmake"
         include_query.write_text(
             'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/sdk-include-root.txt"\n'
-            '    CONTENT "$<TARGET_PROPERTY:tpmshx::result,INTERFACE_INCLUDE_DIRECTORIES>")\n',
+            '    CONTENT "$<TARGET_PROPERTY:tpmshx::preparation,INTERFACE_INCLUDE_DIRECTORIES>")\n',
             encoding="utf-8")
         shutil.copytree(ROOT / "examples/cpp", independent / "examples")
         sources = [("examples", [f"-DCMAKE_PROJECT_INCLUDE={include_query}"])]
-        if component == "all":
-            tests = independent / "tests"
-            shutil.copytree(ROOT / "tests/cpp/stages", tests / "stages")
-            for smoke in ("stage_run_smoke.cpp", "quick_design_stage_smoke.cpp",
-                          "stage_run_3d_smoke.c", "geometry_c_smoke.c"):
-                shutil.copy2(ROOT / "tests/cpp" / smoke, tests)
-            sources.append(("tests/stages", []))
+        tests = independent / "tests"
+        shutil.copytree(ROOT / "tests/cpp/stages", tests / "stages")
+        for smoke in ("stage_run_smoke.cpp", "quick_design_stage_smoke.cpp",
+                      "stage_run_3d_smoke.c", "geometry_c_smoke.c"):
+            shutil.copy2(ROOT / "tests/cpp" / smoke, tests)
+        sources.append(("tests/stages", []))
         env = {key: value for key, value in os.environ.items()
                if key not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"} and not key.startswith("TPMSHX_")}
         env["PATH"] = os.defpath
@@ -877,7 +970,7 @@ def check_stages(cache: Path, host: str, python: Path, lock: Path, component: st
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("fetch", "fetch-cmake", "fetch-eigen", "build", "verify", "publish",
+    parser.add_argument("action", choices=("fetch", "fetch-cmake", "fetch-nanobind", "fetch-eigen", "build", "verify", "publish",
                                            "check-stages", "verify-published"))
     parser.add_argument("--cache", type=Path, default=ROOT / ".cache/native-deps")
     parser.add_argument("--python-lock", type=Path, default=ROOT / "engineering/requirements/base.txt")
@@ -893,14 +986,16 @@ def main() -> None:
     if not cache.is_relative_to(ROOT / ".cache"):
         raise RuntimeError("Native dependency outputs must remain under this worktree's .cache/")
     require_component(host, args.component)
-    if host == "linux-x86_64" and args.action not in {"fetch-cmake", "build", "verify", "publish", "check-stages",
+    if host == "linux-x86_64" and args.action not in {"fetch-cmake", "fetch-nanobind", "build", "verify", "publish", "check-stages",
                                                       "verify-published"}:
-        raise RuntimeError("Linux result builds allow only fetch-cmake, build, verify, publish, check-stages, "
+        raise RuntimeError("Linux result builds allow only fetch-cmake, fetch-nanobind, build, verify, publish, check-stages, "
                            "or verify-published")
     if args.action == "fetch":
         fetch(cache, host)
     elif args.action == "fetch-cmake":
         fetch_cmake(cache, host)
+    elif args.action == "fetch-nanobind":
+        fetch_nanobind(cache)
     elif args.action == "fetch-eigen":
         fetch_eigen(cache)
     elif args.action == "build":

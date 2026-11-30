@@ -13,8 +13,7 @@ int main() {
         auto prepared=prepare_quick_design(input);
         tpmshx_quick_run_control_v2 control{};control.result_id="quick-design-example";
         auto result=run_case(input,prepared,control);
-        auto performance=evaluate(result);
-        std::cout<<performance.view().json<<'\n';
+
         return result.view().raw.stop==TPMSHX_CONVERGED?0:2;
     } catch(const std::exception& error) {std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -8,6 +8,7 @@ import warnings
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.cpp_interface import _native_df, _native_geometry
 
 from tm1.model_configs.model_parameters import (
@@ -52,7 +53,8 @@ def _calibration_notice(quantity, bounds):
 def nusselt(tpms, Re, Pr, L_mm, Dh_mm):
     """Fixed 1.28 times exp(b0+b1*x+b2*y+b3*z+b4*x*x)."""
     re, pr, cell, dh = np.broadcast_arrays(
-        *(np.asarray(v, dtype=float) for v in (Re, Pr, L_mm, Dh_mm)))
+        np.asarray(reject_boolean(Re), dtype=float), np.asarray(reject_boolean(Pr), dtype=float),
+        np.asarray(L_mm, dtype=float), np.asarray(Dh_mm, dtype=float))
     from tm1.cpp_interface import _native_properties
     prepared, _ = _native_properties.nu_inputs(4, re, pr=pr, cell=cell, diameter=dh)
     _observe(tpms, 'Re', re, RE_RANGE)

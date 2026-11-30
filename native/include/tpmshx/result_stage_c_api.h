@@ -161,22 +161,6 @@ typedef struct {
     size_t absent_record_count;
     const char* model_certificate_error;
 } tpmshx_result_evidence_v1;
-typedef struct { const char *name, *unit, *definition_version, *description; } tpmshx_stage_metric_spec_v1;
-typedef struct {
-    const char* name;
-    tpmshx_stage_metric_spec_v1 spec;
-    int has_value;
-    double value;
-    const char *status, *reason;
-} tpmshx_stage_metric_value_v1;
-typedef struct {
-    size_t struct_size;
-    void* owner;
-    const char* json;
-    const tpmshx_stage_metric_value_v1* metrics;
-    size_t metric_count;
-    tpmshx_result_diagnostics_v1 diagnostics;
-} tpmshx_stage_output_v1;
 /* Host queries keep input conversion failures lazy and emit floating-point notices
  * in operation order. A fault points to its borrowed evidence field.
  * Callback failure codes use result numerical causes, plus 6: KeyError,
@@ -216,38 +200,4 @@ typedef struct {
     tpmshx_stage_events_v2 events;
 } tpmshx_stage_input_v3;
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-/* Output storage is set only on success. Release it in the creating library.
- * A wrong output size or a nonempty owner leaves diagnostic storage unchanged.
- */
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_stage_evaluate_v1(
-    const tpmshx_result_evidence_v1*, const tpmshx_stage_metric_spec_v1*,
-    tpmshx_stage_output_v1*, char*, size_t);
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_stage_applicability_v1(
-    const tpmshx_result_evidence_v1*, tpmshx_stage_output_v1*, char*, size_t);
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_stage_physical_balance_v1(
-    const tpmshx_result_evidence_v1*, tpmshx_stage_output_v1*, char*, size_t);
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_stage_qualification_v1(
-    const tpmshx_result_evidence_v1*, const tpmshx_stage_metric_value_v1*, size_t,
-    tpmshx_stage_output_v1*, char*, size_t);
-/* query: 0 evaluate, 1 applicability, 2 physical balance, 3 qualification.
- * Set abi_version to 3 and struct_size to sizeof(tpmshx_stage_input_v3).
- * A host may omit report-only gate values and restore them after this call.
- * Gate truth declarations and deferred comparisons still control native policy.
- * Diagnostic and cause storage is independent of the success-only output.
- * For status 4, cause 6 and token 0, error contains the raw UTF-8 key.
- * A zero-length key sets the first byte to zero. A host token identifies the original exception.
- * All input storage must be disjoint from writable output, diagnostic, token,
- * and error storage.
- */
-TPMSHX_RESULT_API int TPMSHX_RESULT_CALL tpmshx_result_stage_query_v3(
-    const tpmshx_stage_input_v3*, uint32_t,
-    const tpmshx_stage_metric_spec_v1*, const tpmshx_stage_metric_value_v1*, size_t,
-    tpmshx_stage_output_v1*, tpmshx_result_diagnostics_v1*, uint64_t*, char*, size_t);
-TPMSHX_RESULT_API void TPMSHX_RESULT_CALL tpmshx_result_stage_release_v1(tpmshx_stage_output_v1*);
-#ifdef __cplusplus
-}
-#endif
 #endif

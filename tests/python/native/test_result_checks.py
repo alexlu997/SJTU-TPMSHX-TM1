@@ -1,5 +1,4 @@
 """Check the float64 result check leaves against independent expressions."""
-import ctypes as ct
 from functools import partial
 import math
 from types import SimpleNamespace
@@ -8,7 +7,6 @@ import warnings
 import numpy as np
 import pytest
 
-from tests.python.result_balance_reference import assert_physical_ports
 from tests.python import result_envelope_reference as original_envelope
 from tests.python import result_range_reference as original_range
 from tm1.cpp_interface import _native_result_checks as checks
@@ -17,10 +15,14 @@ from tm1.run_control import run_warnings
 from tm1.physical_models import envelope
 
 
-@pytest.mark.parametrize('dimension,direction', [(d, side) for d in (2, 3) for side in range(2*d)])
-def test_ports_use_independent_result_image(dimension, direction, monkeypatch):
-    monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_LIBRARY', '/missing/solver')
-    assert_physical_ports(checks.ports_complete, dimension, direction)
+def test_public_pressure_queries_check_boolean_values_before_conversion():
+    from tm1.postprocess.result_math import pressure_face_values
+
+    assert envelope.predict_outlet_p_sq('10', '2', '3', '1', R='1') == 88.
+    with pytest.raises(TypeError, match='bool'):
+        envelope.predict_outlet_p_sq(True, 2., 3., 1.)
+    with pytest.raises(TypeError, match='bool'):
+        pressure_face_values([[True, 2.], [3., 4.]], [1., 1.])
 
 
 @pytest.mark.parametrize('temperature', [True, False])
@@ -256,26 +258,6 @@ def test_box_array_broadcast_and_overflow_order():
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_box_array_output_contract_failure_is_atomic():
-    target = np.full((1, 2), 123., dtype=np.float64)
-    density, length = checks.native.array(np.array([2., 3.])), checks.native.array(.1)
-    output = checks.native.array(target)
-    before = target.copy()
-    with pytest.raises(ValueError, match='output shape'):
-        checks._call('box_density_length_array', [checks._Array, checks._Array, ct.POINTER(checks._Array)],
-                     density.raw, length.raw, ct.byref(output.raw))
-    np.testing.assert_array_equal(target, before)
-
-
-def test_box_array_rejects_alias_before_mutation():
-    values = np.array([2., 3.])
-    density, length, output = checks.native.array(values), checks.native.array(.1), checks.native.array(values)
-    with pytest.raises(ValueError, match='overlaps'):
-        checks._call('box_density_length_array', [checks._Array, checks._Array, ct.POINTER(checks._Array)],
-                     density.raw, length.raw, ct.byref(output.raw))
-    np.testing.assert_array_equal(values, [2., 3.])
-
-
 @pytest.mark.parametrize('name,args,kwargs', [
     ('predict_outlet_p_sq', (2e5, 300., 8000., .1), {}),
     ('predict_outlet_p_sq', (1e308, object(), object(), object()), {}),
@@ -309,7 +291,7 @@ def test_field_envelope_keeps_fixed_warning_events(speed, temperature, kwargs):
 
 @pytest.mark.parametrize('pressure,maximum,limit', [
     (150e3, .02, 1.), (1e3, 1., 1.), (np.nan, np.inf, 1.),
-    (150e3, np.nan, object()),
+    (150e3, np.nan, object()), (150e3, '0.5', 1.),
 ])
 def test_envelope_keeps_validity_reason_order(pressure, maximum, limit):
     actual = envelope.assess_solution_validity(pressure, object(), object(), ma_max=maximum, mach_limit=limit)
@@ -318,7 +300,7 @@ def test_envelope_keeps_validity_reason_order(pressure, maximum, limit):
 
 
 @pytest.mark.parametrize('pressure,maximum,limit', [
-    (1. + 2.j, .02, 1.), (150e3, .02, 1. + 2.j), (True, .02, 1.),
+    (1. + 2.j, .02, 1.), (150e3, .02, 1. + 2.j), (True, .02, 1.), (150e3, True, 1.),
 ])
 def test_envelope_rejects_non_real_scalars(pressure, maximum, limit):
     with pytest.raises(TypeError):
@@ -328,14 +310,14 @@ def test_envelope_rejects_non_real_scalars(pressure, maximum, limit):
 @pytest.mark.parametrize('shape', [(0,), (1,), (2,)])
 def test_nonfinite_mach_skips_array_limit_comparison(monkeypatch, shape):
     limit = np.zeros(shape, dtype=np.float64)
-    original_output = checks._output
+    original_output = checks.native.call
 
-    def guarded(name, signature, arguments, kind):
+    def guarded(name, *arguments):
         if name == 'mach_limit_array_flags':
             pytest.fail('Nonfinite Mach must skip the limit comparison.')
-        return original_output(name, signature, arguments, kind)
+        return original_output(name, *arguments)
 
-    monkeypatch.setattr(checks, '_output', guarded)
+    monkeypatch.setattr(checks.native, 'call', guarded)
     assert_observations(
         observe(envelope.assess_solution_validity, 150000., 1., 300., ma_max=np.nan, mach_limit=limit),
         observe(original_envelope.assess_solution_validity, 150000., 1., 300., ma_max=np.nan, mach_limit=limit))
@@ -353,3 +335,62 @@ def test_disabled_and_empty_paths_do_not_need_result_image(monkeypatch):
     assert range_policy.assess_range({'captured': False})['status'] == 'unavailable'
     assert checks.all_finite(np.array([])) is True
     assert envelope.mach_field_max([], object()) == 0.
+
+
+def test_raw_scalar_conversion_and_typed_module_array_boundary():
+    from fractions import Fraction
+    from tm1.cpp_interface.extensions import load
+
+    assert checks.pressure_square(Fraction(1, 2)) == .25
+    with pytest.raises(TypeError):
+        checks.pressure_square('bad')
+    module = load('result').module
+    assert type(checks.pressure_square(np.float32(2.))) is float
+    for bad in ([1.], np.ones(2, dtype=np.float32), np.ones(4)[::2]):
+        with pytest.raises(TypeError):
+            module.array_checks(bad)
+
+
+@pytest.mark.parametrize('function,args', [
+    (checks.pressure_square, (True,)),
+    (checks.outlet_pressure_squared, (1., 2., 3., 4., True)),
+    (checks.sound_speed, (1., True, 3.)),
+    (checks.mach_from_sound, (1., True)),
+    (checks.collect_range, ([1.], True, 2.)),
+    (checks.scalar_samples, ([1.], 0., True)),
+    (checks.parameter_bounds, (True, 2.)),
+    (checks.source_bounds, (1., True)),
+    (checks.range_values, (0., 1., True, 2., False)),
+    (checks.field_sound_speed, ([300.], 1.4, True)),
+    (checks.phase2a, (True, (None, True, None, None), 1., 1., None, 1)),
+])
+def test_raw_wrappers_reject_boolean_numeric_inputs(function, args):
+    with pytest.raises(TypeError, match='bool'):
+        function(*args)
+
+
+def test_final_condition_rejects_a_boolean_pressure_limit():
+    with pytest.raises(TypeError, match='bool'):
+        checks.final_condition([1.] * 8, converged=True, temperature_target=None, duty_target=1.,
+                               pressure_limits=(1., True), re_bounds=((1., 2.), (1., 2.)), degeneration=.1)
+
+
+def test_module_requires_typed_labels_count_and_writable_output():
+    from tm1.cpp_interface.extensions import load
+
+    module = load('result').module
+    data = np.ones((1, 1))
+    widths = [np.ones(1), np.ones(1)]
+    for labels, count in ((np.ones((1, 1), dtype=np.int64), 1), (np.zeros((1, 1), dtype=np.int32), 1.0)):
+        with pytest.raises(TypeError):
+            module.zone_temperatures(widths, [data] * 3, labels, count, 1., 1., np.empty(0), np.empty(0))
+    out = np.empty_like(data)
+    out.setflags(write=False)
+    with pytest.raises(TypeError):
+        module.zone_power_two(data, out)
+
+
+def test_zero_dimensional_field_returns_a_writable_view():
+    result = checks.field_temperature_floor(np.array(320.))
+    assert result.shape == () and result.flags.writeable and not result.flags.owndata
+    assert result.base.flags.owndata and result[()] == 320.

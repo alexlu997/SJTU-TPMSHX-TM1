@@ -1,5 +1,4 @@
 """The isolated stage retains complete reports from current and stored evidence."""
-import ctypes as ct
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -8,7 +7,6 @@ import sys
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import _native_result as core
 from tm1.data_types.metric_spec import MetricSpec
 from tm1.data_types.portable_data import mutable_data
 from tm1.file_io.result_io import load_result, save_result
@@ -17,16 +15,8 @@ from tests.python.postprocess_tm1.test_conservative_energy_results import result
 from tests.python.postprocess_tm1.test_temperature_face_results import temperature_fixture
 
 
-@pytest.fixture(scope='module')
-def stage_library():
-    selected = os.environ.get('TPMSHX_RESULT_STAGE_LIBRARY')
-    library = ct.CDLL(selected) if selected else core.result_library.get().library
-    assert hasattr(library, 'tpmshx_result_stage_evaluate_v1'), 'build the current independent result library'
-    return library
-
-
-def assert_same(result, library, request=None):
-    actual = native_report(result, library, request=request)
+def assert_same(result, request=None):
+    actual = native_report(result, request=request)
     expected = python_report(result, request)
     assert actual == expected
     return actual
@@ -53,7 +43,7 @@ def real_result(request):
 
 
 @pytest.mark.parametrize('query', ['evaluate', 'applicability', 'physical_balance', 'qualification'])
-def test_real_2d_3d_all_queries_exact(stage_library, real_result, query, tmp_path):
+def test_real_2d_3d_all_queries_exact(real_result, query, tmp_path):
     from tests.python.native.result_reference import api
     result = load_result(save_result(real_result, tmp_path / 'result.h5'))
     metrics = api.evaluate(result).metrics
@@ -63,18 +53,18 @@ def test_real_2d_3d_all_queries_exact(stage_library, real_result, query, tmp_pat
         expected = thaw(api.evaluate_qualification(result, metrics))
     else:
         expected = thaw(getattr(api, 'evaluate_' + query)(result))
-    assert native_report(result, stage_library, query, metrics=metrics) == expected
+    assert native_report(result, query, metrics=metrics) == expected
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('algorithm,version', [('temperature_fou', 1), ('temperature_sou', 1), ('temperature_sou', 2)])
-def test_conservative_reports_exact(stage_library, dimension, algorithm, version):
-    assert_same(result_fixture(dimension, algorithm, version), stage_library)
+def test_conservative_reports_exact(dimension, algorithm, version):
+    assert_same(result_fixture(dimension, algorithm, version))
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
-def test_temperature_reports_exact(stage_library, dimension):
-    assert_same(temperature_fixture(dimension), stage_library)
+def test_temperature_reports_exact(dimension):
+    assert_same(temperature_fixture(dimension))
 
 
 @pytest.mark.parametrize('module,name', [
@@ -83,19 +73,19 @@ def test_temperature_reports_exact(stage_library, dimension):
     ('test_three_d', 'test_three_d_outlet_ignores_reverse_flow_and_uses_native_enthalpy'),
     ('test_quick_design', 'test_quick_native_duty_pressure_and_unconverged_state'),
 ])
-def test_existing_hand_references_match_complete_stage(stage_library, monkeypatch, module, name):
+def test_existing_hand_references_match_complete_stage(monkeypatch, module, name):
     import importlib
     module = importlib.import_module('tests.python.postprocess_tm1.' + module)
     original = module.evaluate
     def checked(result, metric_spec=None):
-        assert_same(result, stage_library, metric_spec)
+        assert_same(result, metric_spec)
         return original(result, metric_spec)
     monkeypatch.setattr(module, 'evaluate', checked)
     getattr(module, name)()
 
 
 @pytest.mark.parametrize('container', ['parameters', 'dir_A', 'diagnostics', 'design_fields', 'boundary_openings'])
-def test_missing_original_containers_keep_first_reason(stage_library, container):
+def test_missing_original_containers_keep_first_reason(container):
     result = result_fixture(2)
     metadata = mutable_data(result.metadata)
     metadata.update(solid_density_kg_m3=7800., design_fields={'eps_arr': np.full((2, 3), .7)})
@@ -105,13 +95,13 @@ def test_missing_original_containers_keep_first_reason(stage_library, container)
         del metadata['parameters'][container]
     else:
         del metadata[container]
-    assert_same(replace(result, fields=fields, metadata=metadata), stage_library)
+    assert_same(replace(result, fields=fields, metadata=metadata))
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('defect', ['missing_complete', 'truthy_complete', 'float_version', 'bool_version',
                                   'missing_power', 'missing_side', 'missing_face', 'nan', 'units'])
-def test_invalid_conservative_evidence_retains_status_and_reason(stage_library, dimension, defect):
+def test_invalid_conservative_evidence_retains_status_and_reason(dimension, defect):
     result = result_fixture(dimension)
     flux = mutable_data(result.boundary_fluxes)
     evidence = flux['true_h']
@@ -124,13 +114,13 @@ def test_invalid_conservative_evidence_retains_status_and_reason(stage_library, 
     elif defect == 'missing_face': del evidence['boundary_power']['A']['x-']
     elif defect == 'nan': evidence['boundary_power']['A']['x-'][0, 0] = np.nan
     else: evidence['boundary_power_units'] = 'invalid'
-    assert_same(replace(result, boundary_fluxes=flux), stage_library)
+    assert_same(replace(result, boundary_fluxes=flux))
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('fine', [None, {}])
 @pytest.mark.parametrize('mode', ['true_h', 'conservative_energy', 'model_h'])
-def test_qualification_keeps_route_and_empty_fine_evidence(stage_library, dimension, fine, mode):
+def test_qualification_keeps_route_and_empty_fine_evidence(dimension, fine, mode):
     from tests.python.postprocess_tm1.test_qualification import qualified_result, required_metrics
     from tests.python.native.result_reference.api import evaluate_qualification
     result = qualified_result(dimension)
@@ -146,18 +136,18 @@ def test_qualification_keeps_route_and_empty_fine_evidence(stage_library, dimens
     diagnostics['convergence_detail']['richardson_ok'] = True
     result = replace(result, metadata=metadata, boundary_fluxes={**result.boundary_fluxes, 'fine': fine})
     metrics = required_metrics(dimension)
-    assert native_report(result, stage_library, 'qualification', metrics=metrics) == thaw(evaluate_qualification(result, metrics))
+    assert native_report(result, 'qualification', metrics=metrics) == thaw(evaluate_qualification(result, metrics))
 
 
 @pytest.mark.parametrize('selection', [MetricSpec('Q', 'W/m'), MetricSpec('dP', 'Pa', 'pressure_face_v1'),
                                      MetricSpec('unknown', '1', 'future')])
-def test_metric_selection_retains_versions_and_unknown_reasons(stage_library, selection):
-    assert_same(result_fixture(2), stage_library, selection)
+def test_metric_selection_retains_versions_and_unknown_reasons(selection):
+    assert_same(result_fixture(2), selection)
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('damage', ['complete_type', 'residual_shape', 'source_shape', 'nan', 'missing_mass'])
-def test_physical_query_preserves_invalid_or_missing_evidence(stage_library, dimension, damage):
+def test_physical_query_preserves_invalid_or_missing_evidence(dimension, damage):
     from tests.python.postprocess_tm1.test_physical_balance import sample_result
     from tests.python.native.result_reference.api import evaluate_physical_balance
     result = sample_result(dimension)
@@ -172,14 +162,14 @@ def test_physical_query_preserves_invalid_or_missing_evidence(stage_library, dim
         expected = thaw(evaluate_physical_balance(result))
     except ValueError as error:
         with pytest.raises(ValueError) as actual:
-            native_report(result, stage_library, 'physical_balance')
+            native_report(result, 'physical_balance')
         assert str(actual.value) == str(error)
     else:
-        assert native_report(result, stage_library, 'physical_balance') == expected
+        assert native_report(result, 'physical_balance') == expected
 
 
 @pytest.mark.parametrize('damage', ['missing', 'captured_type', 'nonfinite', 'counts', 'hard_bounds'])
-def test_independent_applicability_and_qualification_share_original_policy(stage_library, damage):
+def test_independent_applicability_and_qualification_share_original_policy(damage):
     from tests.python.postprocess_tm1.test_applicability import result_with_evidence
     from tests.python.native.result_reference.api import evaluate_applicability
     result = result_with_evidence()
@@ -197,33 +187,33 @@ def test_independent_applicability_and_qualification_share_original_policy(stage
         expected = thaw(evaluate_applicability(result))
     except ValueError as error:
         with pytest.raises(ValueError) as actual:
-            native_report(result, stage_library, 'applicability')
+            native_report(result, 'applicability')
         assert str(actual.value) == str(error)
     else:
-        assert native_report(result, stage_library, 'applicability') == expected
-    assert_same(result, stage_library)
+        assert native_report(result, 'applicability') == expected
+    assert_same(result)
 
 
-def test_stored_result_stage_imports_no_solver_eos_or_qt(stage_library, tmp_path):
+def test_stored_result_stage_imports_no_solver_eos_or_qt(tmp_path):
     import subprocess
     path = save_result(result_fixture(3), tmp_path / 'independent-result.h5')
     code = '''
-import ctypes as ct, sys
+import sys
 from tm1.file_io.result_io import load_result
 from tests.python.result_stage_fixture import native_report
-value = native_report(load_result(sys.argv[1]), ct.CDLL(sys.argv[2]))
-assert value['metrics']['Q_A']['value'] == float(sys.argv[3])
+value = native_report(load_result(sys.argv[1]))
+assert value['metrics']['Q_A']['value'] == float(sys.argv[2])
 for prefix in ('tm1.solvers', 'tm1.preprocess', 'CoolProp', 'numba', 'PySide6'):
     assert not any(key == prefix or key.startswith(prefix + '.') for key in sys.modules), prefix
 '''
     expected = python_report(load_result(path))['metrics']['Q_A']['value']
-    run = subprocess.run([sys.executable, '-c', code, str(path), stage_library._name, repr(expected)], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([sys.executable, '-c', code, str(path), repr(expected)], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.parametrize('value', [None, False, True, 0, 1, 2, 0.0, 1.0, '', 'recorded'])
 @pytest.mark.parametrize('field', ['converged', 'simple_ok', 'ltne_ok', 'true_h_converged', 'solved_air', 'solved_sco2'])
-def test_qualification_preserves_boolean_identity_and_false_equality(stage_library, field, value):
+def test_qualification_preserves_boolean_identity_and_false_equality(field, value):
     from tests.python.postprocess_tm1.test_qualification import qualified_result, required_metrics
     from tests.python.native.result_reference.api import evaluate_qualification
     result = qualified_result(3)
@@ -246,7 +236,7 @@ def test_qualification_preserves_boolean_identity_and_false_equality(stage_libra
     result = replace(result, metadata=metadata, run_status=status)
     metrics = required_metrics(3)
     expected = thaw(evaluate_qualification(result, metrics))
-    actual = native_report(result, stage_library, 'qualification', metrics=metrics)
+    actual = native_report(result, 'qualification', metrics=metrics)
     assert actual == expected
     if field in ('simple_ok', 'ltne_ok'):
         assert type(actual['convergence']['gates'][field]) is type(value)

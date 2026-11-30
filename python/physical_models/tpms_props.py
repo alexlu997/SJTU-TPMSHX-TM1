@@ -23,6 +23,7 @@ from .tpms_geometry import compute_geometry as _tpms_geom
 from .tpms_geometry import compute_geometry_fields as _tpms_geom_fields
 from tm1.cpp_interface import _native_geometry
 from tm1.cpp_interface import _native_properties
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.cpp_interface._native_result_checks import record_range
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.model_configs.units import CELSIUS_ZERO_K
@@ -87,7 +88,7 @@ def _warn_range_once(name: str, T, lo: float, hi: float) -> None:
     """Emit a single UserWarning per (name) key when T goes outside the
     fitted validity range. Keeps logs readable when coupled solvers
     call these functions millions of times per run."""
-    T_arr = np.asarray(T, dtype=float)
+    T_arr = np.asarray(reject_boolean(T), dtype=float)
     if T_arr.size == 0:
         return
     if record_range(('property', name), T_arr, (lo, hi),

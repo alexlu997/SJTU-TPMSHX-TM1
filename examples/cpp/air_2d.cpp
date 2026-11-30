@@ -31,9 +31,7 @@ int main() {
 
         auto prepared = prepare_case(input);
         auto result = run_case(prepared, control);
-        auto performance = evaluate(result);
 
-        std::cout << performance.view().json << '\n';
         return result.view().raw.converged ? 0 : 2;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

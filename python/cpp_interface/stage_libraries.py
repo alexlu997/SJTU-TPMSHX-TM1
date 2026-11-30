@@ -1,4 +1,4 @@
-"""Select and bind the independently deployed preparation and result libraries."""
+"""Select and bind a deployed native C library."""
 import ctypes as ct
 from functools import lru_cache
 import os
@@ -27,8 +27,6 @@ class StageLibrary:
                 host, filename = 'macos-arm64', f'libtpmshx_{self.name}_shared.dylib'
             elif sys.platform == 'win32' and machine in ('amd64', 'x86_64'):
                 host, filename = 'windows-x64', f'tpmshx_{self.name}_shared.dll'
-            elif self.name == 'result' and sys.platform == 'linux' and machine in ('amd64', 'x86_64'):
-                host, filename = 'linux-x86_64', 'libtpmshx_result_shared.so'
             else:
                 label = 'native preparation' if self.name == 'preparation' else self.name
                 raise RuntimeError(f'no default {label} library for {sys.platform}/{machine}; '
@@ -74,4 +72,3 @@ class BoundLibrary:
 
 
 preparation_library = StageLibrary('preparation', 5, ValueError)
-result_library = StageLibrary('result', 3, RuntimeError)

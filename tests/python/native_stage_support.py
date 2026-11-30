@@ -4,8 +4,8 @@ import json
 
 import numpy as np
 
-from tm1.cpp_interface import _native_result
-from tests.python import result_stage_fixture as report
+from tm1.cpp_interface.solver_library._result_wire import Evidence
+from tests.python.native.shared_library import HOST, PREFIX, ROOT, SUFFIX, _required
 from tests.python.native_preparation_abi import (
     _configuration_3d, _configuration_continuous, _configuration_continuous_3d, _configuration_fluids,
     _configuration_spatial_3d,
@@ -63,22 +63,17 @@ def volume_configuration(pair=('air', 'water'), layout='uniform'):
 
 
 def evaluate_evidence(evidence):
-    """Evaluate stage evidence through the independent result library."""
-    library = _native_result.result_library.get().library
-    function = library.tpmshx_result_stage_evaluate_v1
-    function.argtypes = [ct.POINTER(report.Evidence), ct.POINTER(report.Spec),
-        ct.POINTER(report.Output), ct.POINTER(ct.c_char), ct.c_size_t]
+    """Read the saved 2D solver evidence through the qualification bridge."""
+    path = ROOT / '.cache/native-deps/build' / f'result-{HOST}' / f'{PREFIX}result_evidence_bridge{SUFFIX}'
+    library = ct.CDLL(str(_required(path)))
+    receive = ct.CFUNCTYPE(None, ct.c_char_p)
+    function = library.tm1_test_evaluate_2d
+    function.argtypes = [ct.POINTER(Evidence), receive, ct.POINTER(ct.c_char), ct.c_size_t]
     function.restype = ct.c_int
-    output, error = report.Output(struct_size=ct.sizeof(report.Output)), ct.create_string_buffer(4096)
-    status = function(ct.byref(evidence), None, ct.byref(output), error, len(error))
+    reports, error = [], ct.create_string_buffer(4096)
+    status = function(ct.byref(evidence), receive(reports.append), error, len(error))
     assert status == 0, error.value.decode()
-    try:
-        return json.loads(output.json)
-    finally:
-        release = library.tpmshx_result_stage_release_v1
-        release.argtypes = [ct.POINTER(report.Output)]
-        release.restype = None
-        release(ct.byref(output))
+    return json.loads(reports[0])
 
 
 def plane_state_equal(actual, expected):

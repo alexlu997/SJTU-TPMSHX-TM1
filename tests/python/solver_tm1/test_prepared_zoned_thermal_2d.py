@@ -200,7 +200,7 @@ def test_discrete_zone_capture_uses_only_the_solver(monkeypatch, tmp_path, mode)
 
     case = prepare_case(_config(mode), case_id='solver-zone-capture')
     with monkeypatch.context() as isolated:
-        isolated.setenv('TPMSHX_RESULT_LIBRARY', str(tmp_path / 'missing-result-library'))
+        isolated.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result-library'))
         result = run_case(case, RunControl(native_library=str(library_path()), cpu_threads=1))
 
     assert result.run_status['execution'] == 'completed'
@@ -260,7 +260,7 @@ def test_sigmoid_saved_execution_keeps_row_drag(monkeypatch, tmp_path):
         for key, values in case.parameters['thermal_geometry']['fields'].items():
             np.testing.assert_array_equal(cfg['thermal_geometry']['fields'][key], values)
         with monkeypatch.context() as isolated:
-            isolated.setenv('TPMSHX_RESULT_LIBRARY', str(tmp_path / 'missing-result-library'))
+            isolated.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result-library'))
             result = run_case(prepared, RunControl(native_library=library, cpu_threads=1))
         assert result.run_status['execution'] == 'completed'
         assert result.metadata['design_mode'] == 'continuous'

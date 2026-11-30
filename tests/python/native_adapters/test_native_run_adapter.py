@@ -121,7 +121,7 @@ def test_live_port_capture_keeps_solver_handle_and_checks_b_after_false_a(monkey
 
     def inject(case, cfg, prepared, native, **options):
         # Force the archived-ledger branch after the selected solver ran.
-        monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', '/missing/result')
+        monkeypatch.setenv('TPMSHX_RESULT_EXTENSION', '/missing/result')
         masses = [[np.zeros_like(face) for face in side] for side in native['thermal_mass']]
         options_without_handle = dict(options, solver_library=None)
         def captured(flag, source=case, **kwargs):
@@ -154,7 +154,7 @@ def test_spatial_sco2_notice_normalizes_saved_scalars_to_float64(tmp_path, monke
         parameters[name] = np.asarray(parameters[name], dtype=np.float16)
     case = replace(case, parameters=parameters)
     validate_case(case)
-    monkeypatch.setenv('TPMSHX_RESULT_LIBRARY', str(tmp_path / 'missing-result'))
+    monkeypatch.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result'))
     result = run_case(case, _control([]))
     notice = next(text for text in result.metadata['applicability_evidence']['scope_notes']
                   if text.startswith('[sCO2 Nu evidence] 2D main-hv'))
@@ -195,8 +195,7 @@ def test_modified_saved_inputs(change, tmp_path, monkeypatch):
     native_ranges, native_reports = [], []
     query_view = full_2d_stage.executed_view
     def inspect_result(query, result):
-        view = ct.cast(ct.pointer(result.evidence), ct.POINTER(result_stage_fixture.Evidence)).contents
-        native_reports.append(native_stage_support.evaluate_evidence(view))
+        native_reports.append(native_stage_support.evaluate_evidence(result.evidence))
         applicability = result.evidence.applicability.contents
         native_ranges.append((bool(applicability.inlet_recorded),
             [bool(applicability.inlet[i].captured) for i in range(len(metadata.get('applicability_inputs', ())))]))

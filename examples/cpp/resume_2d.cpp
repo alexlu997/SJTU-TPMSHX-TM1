@@ -37,8 +37,7 @@ int main() {
         if(!summary.model_h_available[0] || !summary.model_h_available[1]
             || summary.model_h_area_m2[0]<=0. || summary.application_hv[0]<=0.)
             throw std::runtime_error("native 2D capture summary is incomplete");
-        auto performance=evaluate(result);
-        std::cout<<performance.view().json<<'\n';
+
         return result.view().raw.converged?0:2;
     } catch(const std::exception& error) {
         std::cerr<<error.what()<<'\n';return 1;

@@ -55,7 +55,7 @@ They run multi-condition optimizer tests, including both real Log acquisition fu
 ### Published native image check
 
 Python loads the native images from `native/lib/<platform>/` in the current checkout.
-A `TPMSHX_*_LIBRARY` variable can select another geometry, preparation, or result file.
+Select another geometry or preparation library with its `TPMSHX_*_LIBRARY` variable. Select a result extension with `TPMSHX_RESULT_EXTENSION`.
 `RunControl(native_library=...)` or CLI `--native-library` can select another solver file.
 This check does not examine such a file.
 To compare the published images with the export manifests, run one of these commands from the repository root:
@@ -72,9 +72,9 @@ For each image, the check prints the inspected path, `source_commit`, and the nu
 A `WARNING: dirty build` line identifies an image that was built from a checkout with tracked changes.
 A different source commit, a dirty build, or a missing or unreadable build record does not cause a failure.
 
-The check fails when an image is missing or when its C exports differ from the manifest.
+The check fails when an image is missing or when its exports differ from the manifest.
 It also applies the import and dynamic dependency checks of the build verifier.
-The manifests are `native/geometry/geometry.exports`, `native/preprocess/preparation.exports`, `native/solver/solver.exports`, and `native/postprocess/result.exports`.
+The manifests are `native/geometry/geometry.exports`, `native/preprocess/preparation.exports`, `native/solver/solver.exports`, and `native/bindings/result.exports`.
 The Windows solver image does not export the six macOS SuperLU hooks. The check applies this exception.
 Use `--component geometry`, `preparation`, or `result` to check one image. On Linux, use `--component result`.
 
@@ -87,13 +87,13 @@ PRs and main pushes select checks through an [explicit path list](../engineering
 - `full`: Solver, model, public interface, dependency, workflow, and all unlisted paths. Run the full matrix.
 
 Only documentation changes can use the `docs` tier on main. Manual runs use `full`. Renames check both old and new paths. Unknown or empty change lists use the full matrix.
-The full matrix has 27 jobs, including the independent Linux result-library builds.
+The full matrix includes independent Linux result-extension builds and three frozen desktop probes.
 Use full CI for timing comparisons and the relevant numerical studies for research acceptance.
 Physical changes still require their extended numerical studies. Normal CI does not replace that evidence.
 
-The `[tool.mypy].files` setting in `pyproject.toml` lists 21 files. These files cover configuration, controllers, the CLI, the common workflow, the envelope, stage contracts and APIs, and result evaluation. Deleted forwarding modules are excluded.
+The `[tool.mypy].files` setting in `pyproject.toml` lists 23 files. These files cover configuration, controllers, the CLI, the common workflow, the envelope, stage contracts and APIs, and result evaluation. Deleted forwarding modules are excluded.
 Mypy checks function bodies without annotations in the envelope, the three stage APIs, and the `_metadata` module that the preparation API imports.
-The same check covers the result evaluation host, native query, and evidence packer.
+The same check covers the result evaluation host, extension loader, native query and solver capture.
 
 The `scope` job in `.github/workflows/ci.yml` runs `ruff check .`, `engineering.scripts.check_types` with `--platform darwin` and `--platform win32`, and `audit_import_graph --fail-on-violations` one time for each change that is not in the `docs` tier. The audit also rejects import cycles in the `ui` and `solvers` owners and prints the cycle path. The pytest shards do not run ruff or mypy. Use the commands above for local checks. Before review and push, run the [light pre-push check](collaboration.md#synchronize-and-review).
 
@@ -119,7 +119,7 @@ Native jobs set `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1`. Missing required libraries
 
 Independent formulas, discrete energy balances, manufactured solutions, component replay and fixed historical references replace Python solver comparisons. Retired iterators are not retained as a second solver.
 
-Each platform calls the [native workflow](../.github/workflows/native.yml). It builds native libraries once with Python 3.13 and runs independent C/C++ callers. The native libraries do not link to a Python runtime. Python 3.12 and 3.13 use the same Windows build.
+Each platform calls the [native workflow](../.github/workflows/native.yml). It builds native libraries once with Python 3.13 and runs independent C/C++ callers. The result extension uses the CPython 3.12 stable ABI. Python 3.12 and 3.13 use the same Windows build.
 Native, fast, integration, and BO tests can use runtime archives from any matching `main` push in the same repository.
 Its CI run must pass, and its commit must be an ancestor of the base commit.
 CI selects one run with matching native inputs, build steps, and hosted toolchains for both platforms.
@@ -128,11 +128,12 @@ If inputs change or an archive is missing or expired, tests wait for their platf
 The archive preserves executable permissions and includes runtime libraries, callers, and license notices. An exact CoolProp cache key binds platform, architecture, Python 3.13, toolchain image, the CoolProp inputs of the native dependency lock and `engineering/scripts/build_coolprop.py`. `build_coolprop.py cache-key --host <host>` prints the SHA-256 of the CMake version, generator, CoolProp pin, and host options. The digest also includes the CPM dependency pins and their patch files. SuperLU and AMGCL changes keep the cached archives. Project C++ and model coefficients rebuild on every run. Cache hits still require independent caller checks.
 
 The `application` and `full` tiers both run the complete pilot build.
-Archives include solver, geometry, preparation and result libraries and SDK comparison samples.
-The separate `build --component result` step builds the result library before complete verification with the other libraries.
-The full SDK check builds all C++ examples. It runs representative preparation, solve, resume, and postprocessing paths.
-Linux minimal postprocessing starts when the macOS results and wheels and the Linux result libraries are ready. It can run in parallel with Windows qualification.
-BO restores geometry, preparation and result libraries from the selected platform archive. It does not restore the solver library. It runs in parallel with that platform's other regression tests.
+The archive includes the three C libraries, the result extension, its matching build record, the 2D evidence test bridge and SDK samples.
+The `publish --component result` step builds the result extension and verifies its exports.
+The full SDK check builds the installed examples for preparation, solving and resume.
+The `frozen-load` jobs use macOS with Python 3.13 and the same Windows extension with Python 3.12 and 3.13. Each probe compares source and relocated 2D and 3D reports, checks the loaded path and verifies the macOS signature. A changed native fingerprint uses the new build. A matching fingerprint can use the verified archive.
+Linux minimal postprocessing starts when the macOS results and wheels and the Linux result extensions are ready. It can run in parallel with Windows qualification.
+BO restores the geometry and preparation libraries and the result extension from the selected platform archive. It does not restore the solver library. It runs in parallel with that platform's other regression tests.
 
 Build logs use `native-build-logs-<platform>`. Each shard uploads `native-dependencies-<platform>-py<version>-shard-<number>` with JUnit and `native-manifest`. Shard numbers are 0–2 on macOS and 0–5 on Windows. These artifacts are retained for 7 days. Log artifacts keep each run attempt.
 
@@ -156,8 +157,8 @@ Compare fast, integration, and full-job speed separately with same-platform base
 Local timing does not promise CI speedups. Acceptance skips keep specific reasons. Skipped capabilities are not passed.
 Minimal-postprocess CI uses separate `engineering/requirements/postprocess.txt` and real 2D/3D files from another complete environment.
 The independent `result-build` matrix runs on Ubuntu 24.04 and 26.04.
-Each job fetches the locked CMake, builds the result library, checks the installed SDK, and runs independent numerical references.
-After both builds pass, each `minimal-postprocess-run` job uses the result library from its Ubuntu version.
+Each job fetches the locked CMake and nanobind sources, publishes the result extension and runs independent numerical references.
+After both builds pass, each `minimal-postprocess-run` job uses the result extension from its Ubuntu version.
 The macOS integration job supplies the public 2D and 3D files in `real-file-handoff`.
 Each Linux job checks macOS metrics with relative and absolute tolerances of 1e-10.
 It compares the source and wheel evaluations bit for bit and repeats the wheel evaluation in a fresh process.

@@ -64,7 +64,7 @@ def test_native_identity_selects_type_independently_of_text(image, operation, st
 def test_budget_stop_and_operation_specific_overflow():
     assert native_code('solver', 'tpmshx_solve_quick_design_v1', 0, stop=1) is None
     assert native_code('solver', 'tpmshx_run_saved_case_3d_v4', 0, stop=1) is None
-    result = _result_error(4, 2, b'overflow message')
+    result = _result_error(4, 2, 'overflow message')
     property_error = native_error('preparation', 'tpmshx_preparation_water_pt_v1', 3, 'different text', cause=2)
     assert type(result) is type(property_error) is OverflowError
     assert result.args == ('overflow message',)
@@ -111,7 +111,7 @@ def test_unknown_preparation_identity_keeps_raw_status_and_kind(status, kind):
 
 
 def test_result_unknown_numerical_cause_keeps_public_message():
-    problem = _result_error(4, 8, b'buffer text')
+    problem = _result_error(4, 8, 'buffer text')
     assert type(problem) is RuntimeError
     assert problem.args == ('native result stage returned an invalid numerical cause',)
     assert problem.diagnostic['code'] == 'contract.unknown_status'

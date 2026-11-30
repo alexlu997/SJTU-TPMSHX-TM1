@@ -70,14 +70,12 @@ tests/python/test_compute_config.py
 tests/python/test_field_unit_helpers.py
 tests/python/test_gui_restore_contract.py
 tests/python/test_icons.py
-tests/python/postprocess_tm1/test_inlet_duty_2d.py
 tests/python/preprocess/test_inlet_stretched_grid.py
 tests/python/test_io_actions.py
 tests/python/test_lazy_result_plots.py
 tests/python/test_module_result_mapping.py
 tests/python/test_nonuniform_probe.py
 tests/python/test_orch_finished_3d_state.py
-tests/python/postprocess_tm1/test_outlet_temperature_2d.py
 tests/python/test_partial_config_import.py
 tests/python/test_pipeline_ui_hooks.py
 tests/python/test_quick_design_dialog.py

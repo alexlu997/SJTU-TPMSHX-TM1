@@ -1,5 +1,6 @@
 """Compare the selected published images with the export manifests (A2-2)."""
 import json
+from pathlib import Path
 import sys
 
 import pytest
@@ -10,13 +11,17 @@ MANIFESTS = {
     'solver': ('native/solver/solver.exports', ['_tpmshx_solver_abi_version_v1', '_tpmshx_superlu_solve_v1']),
     'geometry': ('native/geometry/geometry.exports', ['_tpmshx_geometry_abi_version_v1', '_tpmshx_field_abi_version_v1']),
     'preparation': ('native/preprocess/preparation.exports', ['_tpmshx_preparation_abi_version_v1']),
-    'result': ('native/postprocess/result.exports', ['_tpmshx_result_abi_version_v1']),
+    'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),
 }
+WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
 
 
 def exported_names(host, kind):
-    return [name[1:] for name in MANIFESTS[kind][1]
-            if not (host == 'windows-x64' and kind == 'solver' and name.startswith('_tpmshx_superlu_'))]
+    symbols = [name[1:] for name in MANIFESTS[kind][1]
+               if not (host == 'windows-x64' and kind == 'solver' and name.startswith('_tpmshx_superlu_'))]
+    if host == 'windows-x64' and kind == 'result':
+        symbols.append(WINDOWS_EXCEPTION)
+    return symbols
 
 
 def publish_fixture(tmp_path, monkeypatch, host, *, exports=None, record=None, absent=()):
@@ -25,19 +30,20 @@ def publish_fixture(tmp_path, monkeypatch, host, *, exports=None, record=None, a
     for path, symbols in MANIFESTS.values():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text('\n'.join(symbols) + '\n')
+    (root / 'native/bindings/nanobind-windows.exports').write_text(WINDOWS_EXCEPTION + '\n')
     monkeypatch.setattr(native, 'ROOT', root)
     directory = tmp_path / 'published'
     directory.mkdir()
     for kind, metadata_name in native.PUBLISHED_LIBRARIES:
         if kind not in absent:
-            (directory / native.shared_library_name(host, kind)).write_bytes(b'image placeholder')
+            (directory / native.image_name(host, kind)).write_bytes(b'image placeholder')
         (directory / metadata_name).write_text(json.dumps(record or {
             'component': kind, 'source_commit': 'a' * 40, 'source_changes': []}))
     exports = exports or {}
     commands = []
 
     def symbols(command):
-        name = next(kind for kind in MANIFESTS if f'tpmshx_{kind}_shared' in str(command[-1]))
+        name = next(kind for kind in MANIFESTS if native.image_name(host, kind) == Path(command[-1]).name)
         return exports.get(name, exported_names(host, name))
 
     def run(command, log):
@@ -46,6 +52,8 @@ def publish_fixture(tmp_path, monkeypatch, host, *, exports=None, record=None, a
             return ''.join(f'0000000000000100 T _{symbol}\n' for symbol in symbols(command))
         if command[:2] == ['nm', '-gu']:
             return 'U _malloc\n'
+        if command[:2] == ['otool', '-l']:
+            return 'Load command 2\n  cmd LC_LOAD_DYLIB\n  cmdsize 64\n  name /usr/lib/libSystem.B.dylib (offset 24)\n'
         if command[0] == 'otool':
             return ('library:\n\t@rpath/library (compatibility version 0.0.0)\n'
                     '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n')
@@ -53,7 +61,7 @@ def publish_fixture(tmp_path, monkeypatch, host, *, exports=None, record=None, a
             return ''.join(f'          {index + 1}    {index:X} 00000100 {symbol}\n'
                            for index, symbol in enumerate(symbols(command)))
         assert '/DEPENDENTS' in command
-        return 'Dump of file image.dll\n\n    KERNEL32.dll\n    VCRUNTIME140.dll\n'
+        return 'Dump of file image.dll\n\n    KERNEL32.dll\n    VCRUNTIME140.dll\n    python3.dll\n'
 
     monkeypatch.setattr(native, 'run', run)
     return directory, commands
@@ -70,7 +78,7 @@ def test_matching_published_images_pass_and_report_the_build_record(tmp_path, mo
     assert 'WARNING' not in output
     assert f'PASS: {host} published images' in output
     inspected = {command[-1] for command in commands}
-    assert inspected == {str(directory / native.shared_library_name(host, kind))
+    assert inspected == {str(directory / native.image_name(host, kind))
                          for kind in MANIFESTS}
 
 
@@ -94,6 +102,14 @@ def test_an_extra_or_missing_export_fails(tmp_path, monkeypatch, capsys, host, k
     assert expected in output
     # The check continues and reports the other images.
     assert output.count('exports: agree with the manifest') == 3
+
+
+@pytest.mark.parametrize('runtime', [[], [WINDOWS_EXCEPTION, WINDOWS_EXCEPTION + 'Z']])
+def test_windows_result_requires_the_exact_exception_exports(tmp_path, monkeypatch, runtime):
+    directory, _ = publish_fixture(tmp_path, monkeypatch, 'windows-x64',
+                                   exports={'result': ['PyInit__tm1_result', *runtime]})
+    with pytest.raises(RuntimeError, match='check failed for: result$'):
+        native.verify_published(directory, 'windows-x64', 'result', tmp_path / 'check.log')
 
 
 def test_windows_solver_keeps_the_superlu_hook_exception(tmp_path, monkeypatch):
@@ -122,7 +138,7 @@ def test_a_missing_image_fails_and_one_component_checks_only_that_image(tmp_path
     commands.clear()
     native.verify_published(directory, 'macos-arm64', 'result', tmp_path / 'check.log')
     assert {command[-1] for command in commands} == {
-        str(directory / native.shared_library_name('macos-arm64', 'result'))}
+        str(directory / native.image_name('macos-arm64', 'result'))}
 
 
 def test_command_selects_the_host_directory_by_default(tmp_path, monkeypatch):

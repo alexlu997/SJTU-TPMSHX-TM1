@@ -18,6 +18,7 @@ from numpy.typing import ArrayLike
 
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.cpp_interface import _native_result_checks
+from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.run_control.diagnostics import ChokedFlowError
 
 _MODEL_PARAMETERS = load_model_parameters()
@@ -40,8 +41,9 @@ def predict_outlet_p_sq(P_in: float, T_in: float, C_est: float, L: float,
     ``G = rho*u`` (mass flux, constant along the pipe). Returns a float that is
     nonpositive when that isothermal 1D model has no positive outlet state.
     """
-    square = _native_result_checks.pressure_square(float(P_in))
-    return _native_result_checks.outlet_pressure_squared(square, float(R), float(T_in), float(C_est), float(L))
+    square = _native_result_checks.pressure_square(non_boolean_float(P_in))
+    return _native_result_checks.outlet_pressure_squared(
+        square, non_boolean_float(R), non_boolean_float(T_in), non_boolean_float(C_est), non_boolean_float(L))
 
 
 
@@ -49,8 +51,9 @@ def predict_outlet_p_sq(P_in: float, T_in: float, C_est: float, L: float,
 def mach(vmax: float, T_ref: float, *, R: float = R_AIR_DEFAULT,
          gamma: float = GAMMA_AIR) -> float:
     """Mach number of speed ``vmax`` against the local sound speed at T_ref."""
-    c = _native_result_checks.sound_speed(float(gamma), float(R), float(T_ref))
-    return _native_result_checks.mach_from_sound(float(vmax), c)
+    c = _native_result_checks.sound_speed(
+        non_boolean_float(gamma), non_boolean_float(R), non_boolean_float(T_ref))
+    return _native_result_checks.mach_from_sound(non_boolean_float(vmax), c)
 
 
 def mach_field_max(vmag: ArrayLike, T_field: ArrayLike, *, R: float = R_AIR_DEFAULT,
@@ -63,11 +66,13 @@ def mach_field_max(vmag: ArrayLike, T_field: ArrayLike, *, R: float = R_AIR_DEFA
     colder than the inlet — a colder cell has a lower sound speed and thus a
     HIGHER Mach, which a single hot-inlet sound speed would under-estimate.
     """
+    if not (isinstance(vmag, np.ndarray) and vmag.size == 0):
+        reject_boolean(vmag)
     v = np.asarray(vmag, dtype=np.float64)
     if v.size == 0:
         return 0.0
-    T = _native_result_checks.field_temperature_floor(np.asarray(T_field, dtype=np.float64))
-    c = _native_result_checks.field_sound_speed(T, float(gamma), float(R))
+    T = _native_result_checks.field_temperature_floor(np.asarray(reject_boolean(T_field), dtype=np.float64))
+    c = _native_result_checks.field_sound_speed(T, non_boolean_float(gamma), non_boolean_float(R))
     try:
         v, c = np.broadcast_arrays(v, c)
     except ValueError:
@@ -104,8 +109,7 @@ def assess_solution_validity(P_abs_min: float, vmax: float, T_ref: float, *,
             f"pressure clipped to the {PRESSURE_FLOOR_PA:.0f} Pa floor "
             f"(min absolute P = {float(P_abs_min):.1f} Pa) — the solve left "
             "the compressible envelope")
-    Ma = float(ma_max) if ma_max is not None else mach(vmax, T_ref, R=R,
-                                                       gamma=gamma)
+    Ma = non_boolean_float(ma_max) if ma_max is not None else mach(vmax, T_ref, R=R, gamma=gamma)
     mach_state = _native_result_checks.mach_limit_flags(Ma, mach_limit)
     if mach_state == 1:
         reasons.append(

@@ -1,9 +1,14 @@
 """Preparation library selection remains explicit and lazy."""
-from tests.python.native_adapters.test_native_result_loader import LibraryStub
+from types import SimpleNamespace
 
 import pytest
 
 from tm1.cpp_interface import stage_libraries as native
+
+
+class LibraryStub(SimpleNamespace):
+    def __getitem__(self, name):
+        return getattr(self, name)
 
 
 @pytest.mark.parametrize('system,machine,host,name', [

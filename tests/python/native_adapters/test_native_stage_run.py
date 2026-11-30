@@ -1,5 +1,4 @@
 """Compare the independent native stage caller with the existing workflow."""
-from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -10,12 +9,11 @@ import pytest
 from tm1.compute import compute
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.run_control.module_ports import RunControl
-from tm1.data_types.portable_data import mutable_data
 from tests.python.native.shared_library import library_path
 
 
 @pytest.mark.slow
-def test_independent_stage_fields_metrics_and_qualification():
+def test_independent_stage_fields():
     root = Path(__file__).resolve().parents[3]
     evidence = Path(os.environ.get('TPMSHX_STAGE_RESULT_DIR', root / '.cache/native-deps/build/stage-result'))
     if not (evidence / 'fields.tsv').is_file():
@@ -23,7 +21,7 @@ def test_independent_stage_fields_metrics_and_qualification():
             pytest.fail('Run build_native_dependencies.py check-stages before this test')
         pytest.skip('the installed stage caller has not run')
     config = ComputeConfig.from_dict(json.loads((root / 'examples/three_module/air_2d.json').read_text()))
-    _, result, performance = compute(config, control=RunControl(cpu_threads=2, native_library=str(library_path())))
+    _, result, _ = compute(config, control=RunControl(cpu_threads=2, native_library=str(library_path())))
     records = [line.split('\t') for line in (evidence / 'fields.tsv').read_text().splitlines()]
     assert len(records) == len(result.fields)
     assert {name for name, _, _ in records} == set(result.fields)
@@ -31,13 +29,6 @@ def test_independent_stage_fields_metrics_and_qualification():
         actual = np.fromfile(evidence / (name + '.bin')).reshape(int(nx), int(ny))
         expected = np.asarray(result.fields[name])
         np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64), err_msg=name)
-    report = json.loads((evidence / 'metrics.json').read_text())
-    assert report['metrics'] == {name: asdict(value) for name, value in performance.metrics.items()}
-    qualification = mutable_data(performance.qualification)
-    assert qualification['source_result_id'] == result.result_id
-    assert report['qualification']['source_result_id'] == report['source_result_id']
-    qualification['source_result_id'] = report['source_result_id']
-    assert report['qualification'] == qualification
 
 
 @pytest.mark.slow
@@ -47,7 +38,6 @@ def test_independent_quick_design_stage(sample):
     from dataclasses import replace
     from tm1.applications.design.cases import DesignCase
     from tm1.preprocess.api import prepare_quick_design
-    from tm1.postprocess.api import evaluate
     from tm1.solvers.api import run_case
 
     root = Path(__file__).resolve().parents[3]
@@ -112,7 +102,6 @@ def test_independent_quick_design_stage(sample):
     events = []
     result = run_case(case, RunControl(cpu_threads=2, progress=events.append,
                                        native_library=str(library_path())))
-    performance = evaluate(result)
     assert events == [int(value) for value in (directory / 'progress.tsv').read_text().splitlines()]
     records = [line.split('\t') for line in (directory / 'fields.tsv').read_text().splitlines()]
     assert {name for name, *_ in records} == set(result.fields)
@@ -135,8 +124,3 @@ def test_independent_quick_design_stage(sample):
     assert actual.keys() == expected.keys()
     for name, value in expected.items():
         exact(np.float64(actual[name]), np.float64(value), name)
-    report = json.loads((directory / 'metrics.json').read_text())
-    assert report['metrics'] == {name: asdict(value) for name, value in performance.metrics.items()}
-    qualification = mutable_data(performance.qualification)
-    qualification['source_result_id'] = report['source_result_id']
-    assert report['qualification'] == qualification

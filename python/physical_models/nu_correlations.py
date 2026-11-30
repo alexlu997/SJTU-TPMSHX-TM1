@@ -41,6 +41,7 @@ import numpy as np
 from tm1.cpp_interface import _native_properties
 from tm1.cpp_interface._native_result_checks import record_range
 from tm1.cpp_interface._native_values import TOPOLOGY_CODES, geometry_topology
+from tm1.data_types.numeric_inputs import reject_boolean
 
 # ── Constants ────────────────────────────────────────────────────────────
 
@@ -98,7 +99,7 @@ def _extrap_notices(tpms_type, Re_min, Re_max):
 
 def record_air_nu_scalar_ranges(tpms_type, raw_Re):
     """Record a C-order scalar sequence without computing unused Nu values."""
-    values = np.asarray(raw_Re, dtype=np.float64).ravel()
+    values = np.asarray(reject_boolean(raw_Re), dtype=np.float64).ravel()
     if not values.size:
         return
     from tm1.cpp_interface import _native_result_checks
@@ -119,7 +120,7 @@ def nu_from_Re(tpms_type, Re, eps_f, L_mm, D_h_mm, *, Pr=Pr_AIR):
     This entry applies no Re floor or laminar Nu floor. eps_f is unused.
     """
     del eps_f
-    Re_arr = np.asarray(Re, dtype=np.float64)
+    Re_arr = np.asarray(reject_boolean(Re), dtype=np.float64)
     prepared, extrema = _native_properties.nu_inputs(0, Re)
     if Re_arr.ndim == 0:
         _warn_extrap(tpms_type, float(Re_arr), float(Re_arr), Re_arr)

@@ -189,7 +189,8 @@ def runtime(directory, components, locks):
     for component in components:
         record = read(directory / ('build.json' if component == 'solver' else f'{component}-build.json'))
         image = directory / Path(record['target_library']).name
-        os.environ[f'TPMSHX_{component.upper()}_LIBRARY'] = str(image)
+        suffix = 'EXTENSION' if component == 'result' else 'LIBRARY'
+        os.environ[f'TPMSHX_{component.upper()}_{suffix}'] = str(image)
         native[component] = {'image': image.name, 'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
                              'build': record}
     lock_paths = [ROOT / 'engineering/requirements' / name for name in locks]

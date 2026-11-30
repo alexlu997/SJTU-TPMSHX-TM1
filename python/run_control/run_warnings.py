@@ -7,6 +7,8 @@ import warnings
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
+
 from .diagnostics import diagnostic_record
 
 
@@ -60,7 +62,7 @@ def record_range(source, values, bounds, *, label, quantity, unit, collect):
     records, cached = _current.get(), _cache_records.get()
     if records is None and cached is None:
         return False
-    array = np.asarray(values, dtype=float)
+    array = np.asarray(reject_boolean(values), dtype=float)
     if not array.size:
         return records is not None
     lo, hi = bounds

@@ -14,10 +14,10 @@ Numerical code stays free of Qt; GUI code lives only in `python/applications/gui
 The import-layering check maps source modules to their dependency owners and enforces these boundaries.
 
 - **Public entry points**: `compute` ([python/compute.py](../python/compute.py)) runs `prepare_case`, `run_case`, and `evaluate`, and manages progress, cancellation, stage timings, and warnings. `applications/result_adapter.compute_result` and `to_compute_result` map `FieldResult` and `PerformanceResult` for GUI, CLI, and validation tools.
-- **Input normalization and caches**: `python/cpp_interface/` loads the four native libraries on demand. It normalizes real inputs to `float64` and labels to `int32`, and emits fixed `RuntimeWarning` diagnostics. The preparation library owns 32,768 scalar geometry entries and 4,096 entries each for CO₂ and sCO₂ properties. The same library owns 4,096 inlet entries and the sigmoid tables. Each call applies its current material conductivity and chi.
+- **Input normalization and caches**: `python/cpp_interface/` loads the four native images on demand. Result numeric inputs reject Boolean values before conversion, including values in a list or tuple. It normalizes real inputs to `float64` and labels to `int32`, and emits fixed `RuntimeWarning` diagnostics. The preparation library owns 32,768 scalar geometry entries and 4,096 entries each for CO₂ and sCO₂ properties. The same library owns 4,096 inlet entries and the sigmoid tables. Each call applies its current material conductivity and chi.
 - **Configuration, I/O, and models**: `python/data_types/` owns `ComputeConfig`, `CaseData`, `FieldResult`, `PerformanceResult`, and `metric_spec`. `python/file_io/` owns YAML, HDF5, JSON, VTK, and checkpoint I/O. `python/physical_models/` and `python/model_configs/` own model queries, `zone_units.py`, and versioned resources.
 - **Conservation gates** use the result image for both `compute_phase2a` and qualification. The raw pressure query stays in `python/postprocess/result_math.py`.
-- **Physical port checks** use the selected solver image during capture. Independent callers can use the result image to assess the same faces.
+- **Physical port checks** use the selected solver image during capture.
 - **Applications and research**: `python/applications/` owns GUI, CLI, Quick Design sizing, multi-condition BO, and run recovery. `python/preprocess/offline/` and `python/development/` own explicit offline fitting, validation, and diagnostic tools.
 - **Independent test oracles**: pure-formula references (such as `tests/python/water_nu_reference.py`, `geometry_reference.py`, and `preparation_flow_reference.py`) stay under [tests/python](../tests/python/) and are excluded from runtime wheels.
 
@@ -80,7 +80,7 @@ Before native release, they copy captured fields, records, execution views, and 
 | Strict fullCC temperature | Air/water full 2D and full 3D `Nz = 1` (`model_h_tface_sou_fou_strict_v3`) and `Nz > 1` (`model_h_tface_sou_sou_strict_v3`) reuse strict model-h drivers (`<= 1e-7` complete-boundary ledgers). See [shared finite-volume consumers](cpp-migration.md#shared-finite-volume-temperature-consumers). |
 | Quick Design | Prescribed-flow LTNE approximation (`quick_design_prepare_v2.cpp`, `quick_design_run.cpp`) with fixed analytical inlet pressure fractions, one const pass or two mean passes, and liquid-water guards after each pass. Length search (`solve_Lx`) accepts only cold-start converged feasible candidates. |
 
-- **Result evaluation (`native/postprocess/result_stage.cpp`)**: `python/postprocess/api.py` routes full 2D/3D and Quick Design evaluation, applicability, physical balance, and qualification queries to `tpmshx_result_stage_query_v3`. Postprocessing reads only recorded evidence and never reruns a solver.
+- **Result evaluation (`native/postprocess/result_stage.cpp`)**: `python/postprocess/api.py` routes full 2D/3D and Quick Design evaluation, applicability, physical balance, and qualification queries to `_tm1_result.query`. Postprocessing reads only recorded evidence and never reruns a solver.
 
 ### Completed execution records
 

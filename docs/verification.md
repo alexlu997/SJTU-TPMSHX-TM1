@@ -70,7 +70,7 @@ BO 作业上传 JUnit 与完整收集 manifest，保留 7 天，不上传求解�
 ### 已发布原生镜像检查
 
 Python 从当前 checkout 的 `native/lib/<platform>/` 加载原生镜像。
-`TPMSHX_*_LIBRARY` 变量可以选择其他几何、准备或结果库文件；
+使用相应的 `TPMSHX_*_LIBRARY` 变量选择几何或准备库，用 `TPMSHX_RESULT_EXTENSION` 选择结果扩展。
 `RunControl(native_library=...)` 或 CLI `--native-library` 可以选择其他求解器库文件。本检查不检查这类文件。
 要把已发布镜像与导出清单比较，在仓库根运行以下任一命令：
 
@@ -86,8 +86,8 @@ Windows 使用 `dumpbin`，须在 Visual Studio 开发者 shell 中运行。
 `WARNING: dirty build` 行表示该镜像构建时源 checkout 有已跟踪的修改。
 源提交不同、脏构建、构建记录缺失或无法读取，都不会使检查失败。
 
-镜像缺失或其 C 导出与清单不同时，检查失败；它也执行构建验证中的导入和动态依赖检查。清单为 `native/geometry/geometry.exports`、`native/preprocess/preparation.exports`、
-`native/solver/solver.exports` 和 `native/postprocess/result.exports`。
+镜像缺失或其导出与清单不同时，检查失败；它也执行构建验证中的导入和动态依赖检查。清单为 `native/geometry/geometry.exports`、`native/preprocess/preparation.exports`、
+`native/solver/solver.exports` 和 `native/bindings/result.exports`。
 Windows 求解器镜像不导出 6 个 macOS SuperLU 钩子，检查沿用这一例外。
 用 `--component geometry`、`preparation` 或 `result` 只检查一个镜像；Linux 上使用 `--component result`。
 
@@ -100,12 +100,12 @@ PR 和 main 推送按 [明确的路径清单](../engineering/scripts/ci_scope.py
 - `full`：求解器、模型、公共接口、依赖、工作流和所有未列出的路径。运行完整矩阵。
 
 main 推送中仅纯文档变更使用 `docs`，手动触发始终使用 `full`。重命名同时检查旧、新路径，未知或空的变更集合使用完整矩阵。
-完整矩阵有 27 个作业，包含独立 Linux 结果库构建。较轻层级不能作为完整 CI 耗时或数值研究验收。
+完整矩阵包括两个 Linux 结果扩展构建和三个冻结桌面探针。较轻层级的结果仅覆盖各自运行的检查。
 物理变更仍须完成其要求的扩展数值研究；常规 CI 不替代该证据。
 
-`pyproject.toml` 的 `[tool.mypy].files` 列出 21 个类型检查文件，覆盖配置、控制器、CLI、统一工作流、envelope、阶段数据契约与 API，以及结果评估。已删除的转发模块不再列入。
+`pyproject.toml` 的 `[tool.mypy].files` 列出 23 个类型检查文件，覆盖配置、控制器、CLI、统一工作流、envelope、阶段数据契约与 API，以及结果评估。已删除的转发模块不再列入。
 mypy 检查 envelope、三个阶段 API 及前处理 API 导入的 `_metadata` 模块中的无注解函数体。
-结果评估宿主、原生查询和证据打包模块也使用这项检查。
+结果评估宿主、扩展加载器、原生查询及求解捕获模块也使用这项检查。
 `.github/workflows/ci.yml` 的 `scope` 作业对每个非 `docs` 层级的变更执行一次 `ruff check .`，
 以 `--platform darwin` 和 `--platform win32` 执行 `engineering.scripts.check_types`，
 并执行 `audit_import_graph --fail-on-violations`。该审计也拒绝 `ui` 和 `solvers` 归属内的导入环，并输出环路径。
@@ -155,12 +155,13 @@ Python 数值对照迁移为独立公式／离散账本、制造解、组件重�
 不保留已退役迭代器作为第二套求解实现。
 
 每个平台调用 [原生工作流](../.github/workflows/native.yml)，用 Python 3.13 构建一次原生库并运行独立 C/C++ 调用程序。
-application 和 full tier 均构建完整 pilot。归档包含求解库、几何库、准备库、结果库和 SDK 对照样本。
-结果库通过独立 `build --component result` 构建，再与其余库一起执行完整验证。
-完整 SDK 检查编译全部 C++ 示例，执行有代表性的前处理、求解、续算和后处理路径。
-Linux 最小后处理在 macOS 的结果和 wheel 及 Linux 结果库就绪后启动，与 Windows 资格检查并行。
-BO 从所选平台归档中恢复几何库、准备库和结果库，不恢复求解库，与该平台的其他回归并行。
-原生库不链接 Python 运行时。Windows 两个 Python 版本测试同一构建。
+application 和 full tier 均构建完整 pilot。归档含三个 C 库、结果扩展及其匹配的构建记录、二维证据测试桥接库和 SDK 样本。
+独立的 `publish --component result` 步骤构建结果扩展并核验导出。
+完整 SDK 检查编译已安装接口的示例，覆盖前处理、求解和续算。
+`frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一个扩展。各探针对比源码与迁移后冻结包的二维和三维报告，检查加载路径，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。
+Linux 最小后处理在 macOS 的结果和 wheel 及 Linux 结果扩展就绪后启动，与 Windows 资格检查并行。
+BO 从所选平台归档中恢复几何库、准备库和结果扩展，不恢复求解库，与该平台的其他回归并行。
+结果扩展使用 CPython 3.12 稳定 ABI。Windows 两个 Python 版本测试同一构建。
 原生、快测、集成和 BO 测试可复用同一仓库中任一次符合条件的 `main` 推送生成的运行库归档。
 该推送的 CI 必须通过，且其提交必须是基线提交的祖先。CI 选择一次原生输入、构建步骤和两个平台的托管工具链都匹配的运行。
 CI 按 ID 下载每个归档并核对摘要。
@@ -196,8 +197,8 @@ BO 不允许跳过测试；集成允许已记录的单项跳过，但全跳过�
 完整验收的 skip 须保留具体原因，不能当作被跳过能力已经通过。最小后处理 CI 使用独立的
 `engineering/requirements/postprocess.txt` 环境，并消费另一完整环境生成的真实 2D/3D
 结果文件。独立 `result-build` 矩阵在 Ubuntu 24.04 和 26.04 上运行。
-每个作业只获取锁定 CMake，随后构建结果库、验证 SDK 并运行独立数值参考。
-两项构建通过后，每个 `minimal-postprocess-run` 作业使用对应 Ubuntu 版本的结果库。
+每个作业获取锁定的 CMake 与 nanobind 源码，发布结果扩展并运行独立数值参考。
+两项构建通过后，每个 `minimal-postprocess-run` 作业使用对应 Ubuntu 版本的结果扩展。
 macOS 集成作业通过 `real-file-handoff` 提供公开算例的二维和三维结果。
 每个 Linux 作业用 1e-10 的相对和绝对容差核对 macOS 指标，逐位比较源码与 wheel 的评估结果，并启动新进程重复 wheel 评估。
 wheel 在独立环境和干净目录中运行，日志记录实际导入的包路径。

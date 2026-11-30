@@ -24,14 +24,14 @@ Linux x86_64 仅支持独立结果评估。
 
 ## C++ 核心范围
 
-四个独立的 C++ 共享库拥有全部生产数值计算：
+三个共享库和一个 CPython 结果扩展承担生产数值计算。
 
-| 共享库 | 源码目录 | 现行 ABI 与职责 |
+| 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | 几何库 | [geometry](../native/geometry/) | Geometry ABI 2 与 Field ABI 3：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
 | 准备库 | [preprocess](../native/preprocess/) | Preparation ABI 5 与 Quick Design 准备 v3：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
 | 求解库 | [solver](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4、捕获 ABI 2 及 Quick Design 运行 v3。 |
-| 结果库 | [postprocess](../native/postprocess/) | Result ABI 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
+| 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
 
 所有现行 C++ 阶段接口均将数值缓冲区规范化为 `float64`，分区标签规范化为 `int32`。
 按职责查找 C++ 修改入口见[源码地图](../python/README.md)。
@@ -84,12 +84,12 @@ $tm1Lock = 'engineering/requirements/base.txt'
 如需分步执行，可使用同一 `--cache` 运行 `build --component geometry` 和 `verify --component geometry`。
 独立几何构建默认输出至 `.cache/native-deps/build/geometry-<host>`。
 单独发布几何库仅更新 `geometry-build.json`，并将先前不同版本的库保留在 `previous/` 下。
-默认完整发布在构建并验证全部四个库后，以单次事务同步发布。
+默认完整发布在构建并验证全部四个镜像后，以单次事务同步发布。
 每个库写入各自的构建记录（`build.json`、`geometry-build.json`、`preparation-build.json`、`result-build.json`），记录 `source_commit` 与 `source_changes`。
 替换失败时自动回滚暂存文件并报告恢复路径。
 旧求解检查点仍要求精确匹配的保留求解库、准备输入与控制项。
 
-完整与应用级 CI 均构建全部四个库，并作为制品供后续原生和 BO 任务使用。
+完整与应用级 CI 均构建全部四个镜像，并作为制品供后续原生和 BO 任务使用。
 Python wheel 仅包含 Python 模块与模型资源，不含原生库。
 桌面打包需要全部四个预构建库，见[桌面部署](desktop.md#可选冻结打包)。
 
@@ -148,30 +148,21 @@ Windows 两个角色共用同一个锁定的 `Release/CoolProp.lib`。
 
 ## 原生结果核心
 
-[postprocess](../native/postprocess/) 中的独立结果核心实现 Result ABI 3。
-它以 `float64` 数值与 `int32` 分区标签计算工程指标、有符号物理平衡、分区统计、适用性检查和资格结论。
-独立的 `native/postprocess/` 工程仅依赖 C++17 与系统库。
-它不链接求解库、准备库、几何库、CoolProp、Qt 或模型资源文件。
-缓冲区布局、错误码与通知规则见 [native/postprocess/sources.md](../native/postprocess/sources.md)。
+C++17 结果内核计算指标、物理平衡、分区统计、适用性和资格结论。数值目标依赖系统库，nanobind 扩展使用 CPython 3.12 稳定 ABI。
+内核读取 `float64` 数组和 `int32` 标签。Python 宿主将记录的证据传给 `_tm1_result.query`，对除零、溢出与无效运算发出 `RuntimeWarning`。读取文件独立于结果扩展。[数值源码与许可证](../native/postprocess/sources.md)
 
-`python/cpp_interface/result_evaluation.py` 中的查询通过 `_native_result.py` 按需加载结果库。
-纯 Python 导入和 HDF5/JSON 读取不依赖原生库。
-`tpmshx_result_stage_query_v3` 接收扁平的 `tpmshx_stage_input_v3`，包含借用的 `float64` 数组、`int32` 标签以及原始 C 字符串模式／单位标签。
-浮点事件会针对除零、溢出和无效值发出固定的 `RuntimeWarning` 诊断。
-
-运行库镜像在 macOS 为 `libtpmshx_result_shared.dylib`，Windows 为 `tpmshx_result_shared.dll`，Linux x86_64 为 `libtpmshx_result_shared.so`。
-可通过 `TPMSHX_RESULT_LIBRARY` 指定绝对替代路径。
-Linux x86_64 仅允许带 `--component result` 的 `fetch-cmake`、`build`、`verify` 与 `publish`。
+用 `TPMSHX_RESULT_EXTENSION` 指定扩展绝对路径。macOS 和 Linux x86_64 使用 `_tm1_result.abi3.so`，Windows 使用 `_tm1_result.pyd`。每个进程加载一个结果构建。Linux 支持结果组件。
 在 `.venv-path` 指向最小后处理环境时运行：
 
 ```sh
 tm1_python="$(sed -n '1p' .venv-path)"
 "$tm1_python" engineering/scripts/build_native_dependencies.py fetch-cmake --component result
+"$tm1_python" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result
 "$tm1_python" engineering/scripts/build_native_dependencies.py publish --component result --python-lock engineering/requirements/postprocess.txt
 ```
 
-CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建并验证结果库。
-每个 `minimal-postprocess-run` 作业使用对应 Ubuntu 版本的结果库读取 macOS 保存的二维和三维文件。
+CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建并验证结果扩展。
+每个 `minimal-postprocess-run` 作业使用对应 Ubuntu 版本的结果扩展读取 macOS 保存的二维和三维文件。
 `minimal-postprocess` 门禁检查矩阵的运行结果。
 
 ## 求解核心与执行接口

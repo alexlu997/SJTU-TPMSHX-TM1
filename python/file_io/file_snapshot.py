@@ -30,7 +30,7 @@ def copy_snapshot(source, target):
 
 def copy_saved_file(source, target):
     """Share binary snapshots during recovery; keep editable text independent."""
-    if Path(source).suffix.lower() in ('.h5', '.dylib', '.dll', '.so'):
+    if Path(source).suffix.lower() in ('.h5', '.dylib', '.dll', '.so', '.pyd'):
         return copy_snapshot(source, target)
     return shutil.copy2(source, target)
 

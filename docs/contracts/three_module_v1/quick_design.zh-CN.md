@@ -109,7 +109,7 @@ W = min(请求进程数, B, 候选数) 个 loky 进程。每个进程内各候�
 | `T_out>target@final` | `quick.outlet_above_target` | `T_out_hot_K` 和 `T_target_K` |
 | `Q<target@final` | `quick.duty_below_target` | `Q_W` 和 `Q_target_W` |
 
-结果库查询 `tpmshx_result_final_condition_v2` 给出最终拒绝代码，并标出超过压降限值的各侧和各个非有限指标。
+结果扩展查询 `_tm1_result.final_condition` 给出最终拒绝代码，并标出超过压降限值的各侧和各个非有限指标。
 准备态 CaseData 元数据 `diagnostic_records` 保存类型化准备记录。
 先列准备警告作用域中的范围记录；随后每一侧没有正的 D-F 出口压力解时，各有一条 `df.pressure_limit` 提示。
 每条提示记录侧、实际晶胞尺寸和壁厚（mm）、严格模式和 `P_out_squared_Pa2`。

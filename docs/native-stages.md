@@ -5,7 +5,7 @@
 ## Active C ABI
 
 Preparation ABI 5, Quick Design preparation v3, Quick Design run v3, 2D saved stage ABI 6, and 3D saved stage ABI 4 define the active computation C interfaces.
-Result ABI 3 defines the independent evaluation interface.
+The independent result extension uses interface version 3.
 All preparation and saved-run descriptors are flat structs with one top-level `(abi_version, struct_size)` header and no nested `values` chain.
 All stage numeric buffers use `float64`, and zone labels use `int32`.
 The libraries export no earlier version of these stage operations.
@@ -20,7 +20,6 @@ The libraries export no earlier version of these stage operations.
 | Raw stage-result queries | `tpmshx_full_{2,3}d_abi_version`, `tpmshx_full_2d_get_{energy_evidence,energy_update_scale,energy_effective_settings,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,flow_methods}_v1`, `tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`, `tpmshx_run_state_release_v1` |
 | Recipe identity and defaults | `tpmshx_temperature_algorithm_v1`, `tpmshx_model_h_algorithm_v1`, `tpmshx_energy_algorithm_version_v1`, `tpmshx_full_enthalpy_defaults_v1` |
 | Quick Design run | `tpmshx_solver_abi_version`, `tpmshx_run_quick_design_v3`, `tpmshx_quick_run_ranges_v2`, `tpmshx_quick_run_temperature_algorithm_v1`, `tpmshx_quick_run_report_v1`, `tpmshx_quick_run_release_v1` |
-| Result stage (ABI 3) | `tpmshx_result_stage_query_v3`, `tpmshx_result_stage_{evaluate,applicability,physical_balance,qualification,release}_v1`, `tpmshx_result_ports_complete_v1`, `tpmshx_result_saved_gate_name_v1`, `tpmshx_result_phase2a_v1`, `tpmshx_result_final_condition_v2` |
 
 Each preparation family also exports its matching `*_flow_release_v1` and `*_case_release_v1` functions.
 A library missing a required active entry is a deployment error; Python does not select an archived runtime or fallback route.
@@ -31,9 +30,9 @@ See [C++ migration history](history/cpp-migration-history.md) for retired `v1`â€
 
 ## Stage pipeline, ownership, and units
 
-The C++ call sequence in `native/include/tpmshx/stages.hpp` is `prepare_case`, `run_case`, then `evaluate`.
+The C++ SDK in `native/include/tpmshx/stages.hpp` provides `prepare_case` and `run_case`.
 Preparation computes physical grids, ports, fields, and model evidence.
-The solver runs that prepared state, and the result library evaluates recorded evidence independently.
+The solver runs that prepared state, and the result extension evaluates recorded evidence independently.
 
 Store the prepared owner in a variable before you pass it to `saved_case`, `SavedCase2D`, or `SavedPreparedCase3D`.
 Use `const auto saved = saved_case(prepared);` to keep the complete descriptor.
@@ -53,8 +52,8 @@ You can set a positive `cpu_threads` value, including a value above eight, when 
 - **Array layout**: requested and actual grid counts stay distinct fields. Physical 2D fields use shape `(nx, ny)` in C order; 3D fields use `(nx, ny, nz)` in C order; flow fields use `(cross, stream)` order per side.
 - **Single-owner release**: every owned output has one outer `owner` pointer; nested views have null owners. Release each owned result through the library that created it after the last view use. Scalar-only queries (`tpmshx_query_inlet_properties_v2`, `tpmshx_quick_pressure_fractions_v3`) return values and need no release.
 - **Disjoint buffers**: output, failure, diagnostic, and error buffers must not overlap inputs, callbacks, or any live view owned by a result. Overlapping calls return invalid status without mutating result or diagnostic storage.
-- **Library boundaries**: preparation and solver link their separate locked CoolProp static libraries; the result library links no preparation, solver, CoolProp, or Qt code.
-- **Result ABI 3 queries**: `tpmshx_result_stage_query_v3` accepts flat `tpmshx_stage_input_v3` with borrowed `float64` arrays, `int32` labels, and raw C-string mode/unit labels. It delivers floating-point events before returning, and the Python adapter emits `RuntimeWarning` for divide-by-zero, overflow, and invalid values.
+- **Library boundaries**: preparation and solver link their separate locked CoolProp static libraries; the result extension links no preparation, solver, CoolProp, or Qt code.
+- The Python host passes recorded evidence and callbacks to `_tm1_result.query`. The extension reads `float64` arrays and `int32` labels. The host issues `RuntimeWarning` for divide-by-zero, overflow and invalid operations.
 
 After a completed 2D or 3D stage run, copy evidence from the live result before releasing it:
 
@@ -65,17 +64,15 @@ After a completed 2D or 3D stage run, copy evidence from the live result before 
 Python combines case notices and run `nu-evidence` warnings into `scope_notes` in order without duplicates.
 The independent result stage decides metric availability and qualification.
 
-For mass on physical faces, use `tpmshx_stage_ports_complete_v1` in the solver or `tpmshx_result_ports_complete_v1` in the independent result library.
+For mass on physical faces, use `tpmshx_stage_ports_complete_v1` in the solver.
 Supply the staggered arrays in physical axis order and both opening masks in transverse axis order.
 Live 2D capture uses the loaded solver. A standalone capture uses `TPMSHX_NATIVE_SOLVER_LIBRARY`, then the published solver path if the variable is absent.
 Saved results retain an unknown boundary status.
 
-`tpmshx_result_saved_gate_name_v1` gives the saved convergence gate names in evaluation order.
-The host uses the recorded integer, number and text pointers for values that fit.
-It can restore a value that the ABI cannot represent when the result includes that gate.
-`tpmshx_result_phase2a_v1` returns the ordered conservation gates, absolute source residual, normalization and relative residual.
-`tpmshx_result_final_condition_v2` returns ordered Quick rejection codes and independent Reynolds number and pressure warnings for each side.
-For a pressure rejection, it also identifies each side that is above its limit. It also identifies each nonfinite metric.
+The extension supplies `saved_gate_names` in evaluation order. The Python host restores borrowed gate values
+when the report includes the corresponding gate. The `phase2a` function returns conservation gates, the
+absolute source residual, its normalization and the relative residual. The `final_condition` function returns
+ordered Quick rejection codes, Reynolds number and pressure warnings, sides over the pressure limit and nonfinite metrics.
 
 ## Inlet-property query
 
@@ -163,7 +160,7 @@ Continuous fields, CO2/sCO2 fluids, experimental D-F models, capacity queries, a
 When `delta_levelset != 0`, the N128 asymmetric geometry core computes `split_a` and sets `thermal.have_side_geometry = 1`.
 It fills two four-value `side_geometry` tuples: side area density, side hydraulic diameter, and their nominal reference values.
 Nominal thermal-side geometry stays separate from design porosity, solid conductivity, and cell thermal fields; the stage does not calculate a separate offset model per zone.
-The [offset example](../examples/cpp/offset_2d.cpp) prepares, runs, and evaluates uniform, stripe, rectangle, and sigmoid offset cases end to end.
+The [offset example](../examples/cpp/offset_2d.cpp) prepares and runs uniform, stripe, rectangle, and sigmoid offset cases end to end.
 
 ## Uniform 3D preparation
 
@@ -215,7 +212,7 @@ Confirm `tpmshx_stage_run_3d_abi_version() == 4` and `tpmshx_stage_capture_3d_ab
 - **One-shot run**: `tpmshx_run_saved_case_3d_v4` advances to completion in C++ and transfers an owned `tpmshx_stage_run_result_3d_v1` (release with `tpmshx_stage_run_3d_release_v1`).
 - **Step and checkpoint lifecycle**: `tpmshx_stage_run_3d_create_saved_v4`, `restore_saved_v4`, `advance_step_v1`, `drive_v1`, `finish_v1`, `phase_v1`, `snapshot_v1`, `take_result_v1`, and `release_run_v1`. Safe checkpoint phases are 1, 2, 6, 7, 8, 9, and 10 in thermal-first order. Restore requires the same build, prepared inputs, and numerical controls; positive `cpu_threads` can change.
 - **Control defaults**: initial and warm SIMPLE budgets default to 2,000 and 600; thermal budget defaults to 20,000. Supply an explicit SIMPLE budget to override both flow budgets (for example 50,000 for full validation). Model-h and EOS control conflicts are rejected before flow.
-- **Result ownership and evaluation**: the transferred result owns `raw`, generic `evidence`, and `evaluation` (`tpmshx_stage_input_v3`), which passes directly to `tpmshx_result_stage_query_v3`. Final SIMPLE fields supply pressure and display; the last completed thermal state supplies mass, thermal pressure, and energy (W and kg/s). `tpmshx_stage_run_3d_get_capture_v1` (`capture_summary(result, include_audit)`) returns cell counts, heat-source sum, pressure-clip count, Nu statistics, and optional audit outlet arrays.
+- **Result ownership and evaluation**: the transferred result owns `raw`, generic `evidence`, and `evaluation` (`tpmshx_stage_input_v3`), which the solver binding reads before release. Final SIMPLE fields supply pressure and display; the last completed thermal state supplies mass, thermal pressure, and energy (W and kg/s). `tpmshx_stage_run_3d_get_capture_v1` (`capture_summary(result, include_audit)`) returns cell counts, heat-source sum, pressure-clip count, Nu statistics, and optional audit outlet arrays.
   With an explicit `include_audit` flag, use a 3D result lvalue whose storage stays valid while you use the `audit_outlet` spans.
   A temporary 3D result requires the scalar call `capture_summary(result)` because even an explicit `false` flag causes a compile error.
 
@@ -258,7 +255,7 @@ Each successful route exposes its native numerical choices through `FieldResult.
 Full-stage `thermal.main` and the 2D `thermal.fine` report the controls for each completed thermal call. The 3D `relaxation` applies to the active temperature fields. A separate `solid_relaxation` records a different value for the solid.
 After a successful checkpoint write, `run.json` can contain partial `effective_settings_v1` with `status="partial"`, scalar `checkpoint_controls`, `main_thermal=null` and `reason="completed_thermal_report_unavailable"`. A failed write preserves the settings of the last published checkpoint.
 `tpmshx_quick_run_report_v1` gives `effective_settings`, per-pass convergence in `passes`, and stage `notices`. `effective_settings.execution.completed_passes` and `effective_settings.execution.stop` record the completed pass count and the final stop.
-The preparation host in `python/preprocess/quick_design.py` builds the case and supplies the sizing pressure query. The binding in `python/cpp_interface/quick_preparation.py` copies prepared arrays before release. The Quick Design host in `python/solvers/quick_design.py` reads the saved case and builds its `FieldResult`. The binding in `python/cpp_interface/quick_design.py` copies the native solver output before release. Quick Design metrics use Result ABI 3 (`tpmshx_result_stage_query_v3`).
+The preparation host in `python/preprocess/quick_design.py` builds the case and supplies the sizing pressure query. The binding in `python/cpp_interface/quick_preparation.py` copies prepared arrays before release. The Quick Design host in `python/solvers/quick_design.py` reads the saved case and builds its `FieldResult`. The binding in `python/cpp_interface/quick_design.py` copies the native solver output before release. Quick Design metrics use `_tm1_result.query`.
 
 ## Installed public headers
 
@@ -277,7 +274,7 @@ Use an empty installation prefix for this exact set. CMake keeps files from prev
 | Solver and flow | `solver_c_api.h`, `full_2d_c_api.h`, `full_2d_run_c_api.h`, `full_3d_c_api.h`, `full_3d_run_c_api.h`, `simple_c_api_types.h`, `simple_2d_c_api.h`, `simple_3d_c_api.h` |
 | Thermal models | `thermal_c_api.h`, `enthalpy_driver_c_api.h`, `model_h_c_api.h`, `temperature_driver_c_api.h` |
 | Physical and numerical evidence | `closure_evidence_c_api.h`, `physical_ledger_c_api.h`, `property_sampling_c_api.h`, `temperature_evidence_c_api.h` |
-| Result evaluation | `result_c_api.h`, `result_balance_c_api.h`, `result_checks_c_api.h`, `result_metrics_c_api.h`, `result_stage_c_api.h` |
+| Solver capture types | `result_c_api.h`, `result_balance_c_api.h`, `result_stage_c_api.h` |
 
 ## Build, install, and SDK examples
 
@@ -303,15 +300,14 @@ Configure, build, and install with locked CMake on macOS (use `-A x64` and `Rele
 "$CMAKE" --install .cache/stages-sdk/build --config Release
 ```
 
-Pass `-DTPMSHX_COMPONENTS=result` for an independent result-only SDK (the only supported component on Linux x86_64).
 External C++ projects consume the installed package with CMake:
 
 ```cmake
-find_package(tpmshx CONFIG REQUIRED COMPONENTS result)
-target_link_libraries(my_program PRIVATE tpmshx::result)
+find_package(tpmshx CONFIG REQUIRED COMPONENTS preparation)
+target_link_libraries(my_program PRIVATE tpmshx::preparation)
 ```
 
-Build and test the installed SDK examples under `examples/cpp/` (`air_2d.cpp`, `uniform_2d.cpp`, `continuous_2d.cpp`, `offset_2d.cpp`, `resume_2d.cpp`, `prepare_spatial_cache_2d.cpp`, `run_3d.cpp`, `prepare_continuous_3d.cpp`, `prepare_spatial_3d.cpp`, `quick_design.cpp`, `prepare_quick_design.cpp`, `result_client.cpp`):
+Build and test the installed SDK examples under `examples/cpp/` (`air_2d.cpp`, `uniform_2d.cpp`, `continuous_2d.cpp`, `offset_2d.cpp`, `resume_2d.cpp`, `prepare_spatial_cache_2d.cpp`, `run_3d.cpp`, `prepare_continuous_3d.cpp`, `prepare_spatial_3d.cpp`, `quick_design.cpp`, `prepare_quick_design.cpp`):
 
 ```sh
 "$CMAKE" -S examples/cpp -B .cache/stages-sdk/examples \
@@ -326,5 +322,5 @@ To run the automated out-of-tree SDK check after a dependency build:
 "$PYTHON" engineering/scripts/build_native_dependencies.py check-stages
 ```
 
-Add `--python-lock` for BO environments, or `--component result --python-lock engineering/requirements/postprocess.txt` on Linux.
+Add the matching `--python-lock` for a BO environment.
 The SDK check validates installed C/C++ interfaces; Python integration, checkpoint recovery, cell-cap memory checks, real 3D BO, and desktop acceptance remain separate gates.

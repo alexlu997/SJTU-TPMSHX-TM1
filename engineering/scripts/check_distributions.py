@@ -22,12 +22,12 @@ from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "tm1"
-NATIVE_SOURCES = ("native/preprocess", "native/solver", "native/postprocess",
+NATIVE_SOURCES = ("native/bindings", "native/preprocess", "native/solver", "native/postprocess",
                   "native/geometry", "native/numerics", "native/include", "tests/cpp")
 RUNTIME = PurePosixPath("native/lib")
 TESTS = PurePosixPath("tests")
 FORBIDDEN_PARTS = {".cache", ".git", ".venv", "__pycache__", ".pytest_cache", "_out", "opt_runs", "nTop_inputs", ".agents", "build", "dist"}
-FORBIDDEN_SUFFIXES = {".xlsx", ".xlsm", ".pyc", ".pyo", ".nbi", ".nbc", ".a", ".lib", ".dylib", ".dll", ".so",
+FORBIDDEN_SUFFIXES = {".xlsx", ".xlsm", ".pyc", ".pyo", ".nbi", ".nbc", ".a", ".lib", ".dylib", ".dll", ".so", ".pyd",
                       ".o", ".obj", ".pdb", ".exe", ".h5", ".hdf5", ".npz", ".npy", ".checkpoint", ".ckpt"}
 PRIVATE_FILES = {".venv-path", ".last_session.json", ".session_timeline.jsonl", ".first_run_done"}
 GENERATED_HEADERS = {"native_state_build.hpp", "tpmshx/model_coefficients.hpp", "tpmshx/preparation_df_data.hpp"}
