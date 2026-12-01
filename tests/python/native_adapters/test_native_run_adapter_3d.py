@@ -299,24 +299,27 @@ def test_saved_strict_eos_request_bounds(fault, monkeypatch):
         monkeypatch.setattr(full_3d_stage, 'pack_run_controls', changed)
     progress = []
     control = _control(progress=progress.append)
+    # A cancellation is pending at the native stage. An invalid request must still report its input error.
+    make_callbacks = full_3d_stage.make_callbacks
+    monkeypatch.setattr(full_3d_stage, 'make_callbacks',
+                        lambda **options: make_callbacks(**{**options, 'cancel_check': lambda: True}))
     if fault is None:
         # The native stage accepts the request and cancels at its first cancellation check.
-        make_callbacks, release, cancelled = full_3d_stage.make_callbacks, full_3d_stage.release_result, []
-        monkeypatch.setattr(full_3d_stage, 'make_callbacks',
-                            lambda **options: make_callbacks(**{**options, 'cancel_check': lambda: True}))
+        release, cancelled = full_3d_stage.release_result, []
         def observe(library, result):
             query = library.tpmshx_full_3d_get_energy_effective_settings_v1
             query.argtypes = [ct.POINTER(type(result.raw)), ct.POINTER(_FullEnergyEffectiveSettings)]
             query.restype = ct.c_int
             settings = _FullEnergyEffectiveSettings()
-            cancelled.append((result.raw.stop, result.raw.converged, query(ct.byref(result.raw), ct.byref(settings)),
+            cancelled.append((bool(result.owner), result.raw.stop, result.raw.converged,
+                              query(ct.byref(result.raw), ct.byref(settings)),
                               settings.resolved.available, settings.last.available, settings.outer_count))
             release(library, result)
         monkeypatch.setattr(full_3d_stage, 'release_result', observe)
         with pytest.raises(CancelledError):
             run_case(case, control)
         # A cancelled result reports no executed energy call.
-        assert cancelled == [(2, 0, 0, 0, 0, 0)]
+        assert cancelled == [(True, 2, 0, 0, 0, 0, 0)]
         return
     with pytest.raises(ValueError) as caught:
         run_case(case, control)

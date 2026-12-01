@@ -247,7 +247,8 @@ def test_stage_preserves_saved_grid_types_and_owned_output(native_control, monke
                                       shape=(view.widths[0].size,)), case.grid['dx'])
         status = call(*args)
         output = quick_design.ct.cast(args[3], quick_design.ct.POINTER(quick_design._StageResult)).contents
-        assert status == 0 and output.owner
+        # The native evidence table holds exactly the 15 public fields.
+        assert status == 0 and output.owner and output.evidence.field_count == 15
         observed.append(output.evidence.result_id.decode())
         return status
 
@@ -531,11 +532,14 @@ def test_failed_run_then_success_and_warm_input_preserved(native_control, failur
             'external_warm_start', 'B', (0, 1, 0), 500.)
         assert details['P_abs_Pa'] == p['operating_point']['P_in_c']
         assert details['causes'][0]['code'] == 'fluid.water_state'
-        assert details['causes'][0]['message'] == str(caught.value.__cause__)
+        assert details['causes'][0]['message'] and details['causes'][0]['message'] == str(caught.value.__cause__)
         assert loads(dumps(caught.value)).details == details
     for actual, expected in zip(bad.parameters['initial_fields'], saved):
         np.testing.assert_array_equal(actual, expected)
-    assert run_case(case, native_control).run_status['converged']
+    # A valid external warm start (hot, cold, and mean solid temperatures) converges after the failure.
+    hot, cold = p['operating_point']['T_in_h'], p['operating_point']['T_in_c']
+    warm = tuple(np.full(shape, t) for t in (hot, cold, (hot + cold) / 2.))
+    assert run_case(replace(case, parameters={**p, 'initial_fields': warm}), native_control).run_status['converged']
 
 
 def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path):
