@@ -141,16 +141,23 @@ void check_fields() {
     const std::vector<tpmshx::zones::Bounds> rows{{0., 1., 0., 1.}};
     const auto ids = tpmshx::zones::assign(1, 2, 2, 1, 1., rows, nullptr, nullptr);
     check(ids == std::vector<std::int32_t>(4, 0), "single rectangle zone ids changed");
+    // Each row gives cross1, stream, cross2, the solver-to-real permutation and the reverse flag.
+    const std::array<std::array<std::int32_t, 7>, 6> axis_rows{{
+        {1, 0, 2, 1, 0, 2, 0}, {1, 0, 2, 1, 0, 2, 1}, {0, 1, 2, 0, 1, 2, 0},
+        {0, 1, 2, 0, 1, 2, 1}, {0, 2, 1, 0, 2, 1, 0}, {0, 2, 1, 0, 2, 1, 1}}};
+    for (std::int32_t direction = 0; direction < 6; ++direction)
+        check(tpmshx::grid::axis_map(direction) == axis_rows[direction], "port axis map changed");
 
     const std::vector<double> axes{0., 1.}, values(4, 2.);
     const f::XYFit fit(axes.data(), 2, axes.data(), 2, values.data(), values.size(), 1, 1);
-    check(all_equal(fit.sample(values.data(), values.size(), axes.data(), 2, axes.data(), 2, 1., 3.), 2.),
+    const std::vector<double> constant(4, 2.);
+    check(fit.sample(values.data(), values.size(), axes.data(), 2, axes.data(), 2, 1., 3.) == constant,
           "constant XY fit changed");
     const double midpoint = .5;
     const std::array<std::size_t, 2> counts{1, 2}, samples{2, 2};
     const std::array<const double*, 2> controls{&midpoint, axes.data()}, points{axes.data(), axes.data()};
-    check(all_equal(f::sample_tensor(2, counts.data(), controls.data(), values.data(), 2, 3, samples.data(),
-                                     points.data(), 1., 3.), 2.), "constant tensor sample changed");
+    check(f::sample_tensor(2, counts.data(), controls.data(), values.data(), 2, 3, samples.data(),
+                           points.data(), 1., 3.) == constant, "constant tensor sample changed");
 
     const std::vector<double> table{0., 2., 1., 3.};
     f::validate_lut_axes(axes.data(), 2, axes.data(), 2);
@@ -281,9 +288,17 @@ void check_sides(const g::PhiIndex& index) {
     check(prepared.sides.has_value() && prepared.split_a > .5 && prepared.split_a == raw.split_a,
           "indexed and raw side preparation differ");
     check(a::split_from_index(index, diamond, 7., .4, .3) == prepared.split_a, "indexed split differs");
+    // Each side holds the voxel area and the marching-cubes diameter at the offset and at zero offset.
+    const auto mc_diameter = a::dh_sides(view(phi), shape, offset, .007, 32., 1.553, true);
+    const auto reference_area = a::a0_sides(view(phi), shape, reference, .007, 32., 1.553);
+    const auto reference_diameter = a::dh_sides(view(phi), shape, reference, .007, 32., 1.553, true);
+    check(mc_diameter[0] != diameter[0] && reference_area[0] != area[0], "side reference values are not distinct");
     for (std::size_t side = 0; side < 2; ++side) {
         const auto& left = (*prepared.sides)[side];
         const auto& right = (*raw.sides)[side];
+        check(right.area == area[side] && right.diameter == mc_diameter[side]
+              && right.reference_area == reference_area[side]
+              && right.reference_diameter == reference_diameter[side], "raw side field columns changed");
         check(left.area == right.area && left.diameter == right.diameter && left.reference_area == right.reference_area
               && left.reference_diameter == right.reference_diameter, "indexed and raw side fields differ");
     }
