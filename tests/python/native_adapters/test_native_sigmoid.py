@@ -22,13 +22,11 @@ _BOUNDARY_DTYPES = (np.float16, np.float64)
 @pytest.fixture
 def native():
     try:
-        geometry._library_path()
+        geometry._module()
     except (FileNotFoundError, RuntimeError) as error:
         if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1':
             pytest.fail(str(error))
         pytest.skip(str(error))
-    geometry._library()
-    _native_sigmoid._current()
     return sigmoid_field
 
 
@@ -265,12 +263,10 @@ def test_lut_owner_keeps_creating_binding_after_loader_cache_eviction(native, tm
     pinned = sigmoid_field.GeometryLUT('Gyroid', n_L=3, n_t=4, N=1, cache_dir=tmp_path)
     binding_ref = weakref.ref(lut._native_lut.binding)
     _native_lut._bindings.cache_clear()
-    geometry._load_library.cache_clear()
     gc.collect()
     assert binding_ref() is lut._native_lut.binding
     def forbidden(*args, **kwargs):
         pytest.fail('existing LUT reloaded a library for its query')
-    monkeypatch.setattr(geometry, '_library', forbidden)
     monkeypatch.setattr(_native_lut, '_bindings', forbidden)
     _query(lut, old)
     _query(pinned, old)

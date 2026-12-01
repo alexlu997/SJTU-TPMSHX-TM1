@@ -51,6 +51,7 @@ from tm1.applications.gui.ui.volume_toolbar import (
     DISPLAY_MODES,
     VolumeToolbar,
 )
+from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.physical_models.tpms_geometry import lattice_cell_size
 from tm1.postprocess.result_display import PANEL_FIELD_SPECS
 
@@ -356,7 +357,7 @@ class ThreeDVisPanel(QWidget):
         if self._field_loader is not None:
             try:
                 self._ensure_field_for_display(field_key)
-            except (OSError, ValueError, KeyError) as exc:
+            except (OSError, ValueError, KeyError, TypeError) as exc:
                 self._show_field_load_error(exc)
                 return False
         elif field_key not in self._arrays:
@@ -429,7 +430,7 @@ class ThreeDVisPanel(QWidget):
             if self._field_loader is not None and self._field is not None:
                 try:
                     self._ensure_field_for_display(self._field)
-                except (OSError, ValueError, KeyError) as exc:
+                except (OSError, ValueError, KeyError, TypeError) as exc:
                     self._show_field_load_error(exc)
                     return
             if self._arrays:
@@ -449,7 +450,7 @@ class ThreeDVisPanel(QWidget):
             return self._arrays[field_key]
         if self._field_loader is None or field_key not in self._available_fields:
             raise KeyError(field_key)
-        arr = np.ascontiguousarray(self._field_loader(field_key), dtype=np.float64)
+        arr = np.ascontiguousarray(reject_boolean(self._field_loader(field_key)), dtype=np.float64)
         if self._widths_m is None:
             raise RuntimeError("set_field_source: grid is not initialized")
         expected = tuple(axis.size for axis in self._widths_m)
@@ -483,9 +484,9 @@ class ThreeDVisPanel(QWidget):
         self._watermark_text = None
         self._watermark_label.hide()
 
-        dx_m = np.asarray(dx, dtype=np.float64)
-        dy_m = np.asarray(dy, dtype=np.float64)
-        dz_m = np.asarray(dz, dtype=np.float64)
+        dx_m = np.asarray(reject_boolean(dx), dtype=np.float64)
+        dy_m = np.asarray(reject_boolean(dy), dtype=np.float64)
+        dz_m = np.asarray(reject_boolean(dz), dtype=np.float64)
         self._widths_m = (dx_m, dy_m, dz_m)
         self._dx_mm = dx_m * 1000.0
         self._dy_mm = dy_m * 1000.0
@@ -630,7 +631,7 @@ class ThreeDVisPanel(QWidget):
             "t_mm": t_mm,
         }
         self._arrays = {
-            k: np.ascontiguousarray(v, dtype=np.float64)
+            k: np.ascontiguousarray(reject_boolean(v), dtype=np.float64)
             for k, v in candidate.items()
             if v is not None
         }
@@ -643,9 +644,9 @@ class ThreeDVisPanel(QWidget):
             if arr.shape != field_shape:
                 raise ValueError(f"set_fields: {key} shape {arr.shape} != {field_shape}")
 
-        dx_m = np.asarray(dx, dtype=np.float64)
-        dy_m = np.asarray(dy, dtype=np.float64)
-        dz_m = np.asarray(dz, dtype=np.float64)
+        dx_m = np.asarray(reject_boolean(dx), dtype=np.float64)
+        dy_m = np.asarray(reject_boolean(dy), dtype=np.float64)
+        dz_m = np.asarray(reject_boolean(dz), dtype=np.float64)
         if field_shape != (dx_m.size, dy_m.size, dz_m.size):
             raise ValueError(
                 f"set_fields: field shape {field_shape} != grid ({dx_m.size}, {dy_m.size}, {dz_m.size})"
@@ -677,7 +678,7 @@ class ThreeDVisPanel(QWidget):
         if reason:
             self._reset_lattice(_GRADED_L_REASON)
             return
-        self._lattice_source = (topology, float(delta_levelset), result_id)
+        self._lattice_source = (topology, non_boolean_float(delta_levelset), result_id)
         self.toolbar.set_lattice_enabled(True)
 
     def geometry_mode(self) -> str:
@@ -1742,20 +1743,27 @@ class ThreeDVisPanel(QWidget):
         phase = _LATTICE_PHASE[PANEL_FIELD_SPECS[self._field].phase]
         dx, dy, dz = self._widths_m
         detail = self.toolbar.detail_level()
-        request = LatticeRequest(
-            result_id=result_id,
-            field_name=self._field,
-            topology=topology,
-            phase=phase,
-            dx=dx,
-            dy=dy,
-            dz=dz,
-            field=self._ensure_field(self._field),
-            L_mm=self._ensure_field("L_mm"),
-            t_mm=self._ensure_field("t_mm"),
-            delta=delta,
-            detail=detail,
-        )
+        try:
+            request = LatticeRequest(
+                result_id=result_id,
+                field_name=self._field,
+                topology=topology,
+                phase=phase,
+                dx=dx,
+                dy=dy,
+                dz=dz,
+                field=self._ensure_field(self._field),
+                L_mm=self._ensure_field("L_mm"),
+                t_mm=self._ensure_field("t_mm"),
+                delta=delta,
+                detail=detail,
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # A deferred field can fail before submission. Keep the toolbar on the scene that is shown.
+            self._lattice.cancel()
+            self._restore_shown_lattice()
+            self._show_field_load_error(exc)
+            return
         self._lattice_pending = (self._lattice.submit(request), phase, detail, self._field)
 
     def _on_lattice_progress(self, generation: int, step: int, stage: str) -> None:

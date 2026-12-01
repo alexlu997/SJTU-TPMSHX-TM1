@@ -4,6 +4,7 @@ import math
 import numpy as np
 
 from tm1.cpp_interface import _native_grid
+from tm1.data_types.numeric_inputs import reject_boolean
 
 SHANGHAI_GRID_2D = (84, 24, 1)
 SHANGHAI_GRID_3D = (92, 14, 10)
@@ -29,7 +30,8 @@ def suggest_grid_3d(L_dom: float, H_dom: float, Lz_dom: float,
 
     Hydraulic-diameter spacing is a heuristic. It is not an accuracy guarantee.
     """
-    lengths = (L_dom, H_dom, Lz_dom)
+    lengths = reject_boolean((L_dom, H_dom, Lz_dom))
+    reject_boolean((D_h, max_cells))
     for name, value in zip(('L_dom', 'H_dom', 'Lz_dom', 'D_h'), (*lengths, D_h)):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f'{name} must be finite and > 0, got {value}')

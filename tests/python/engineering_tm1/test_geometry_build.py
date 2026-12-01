@@ -19,7 +19,7 @@ def geometry_build(request, tmp_path, monkeypatch):
     cmake.write_bytes(b'locked tool placeholder')
     generator = 'Visual Studio 17 2022' if host == 'windows-x64' else 'Unix Makefiles'
     monkeypatch.setattr(native, 'ROOT', root)
-    monkeypatch.setattr(native, 'LOCK', {'cmake': {
+    monkeypatch.setattr(native, 'LOCK', {'archives': native.LOCK['archives'], 'cmake': {
         'version': '4.4.4', host: {'generator': generator,
             'executable': cmake.relative_to(cache / 'tools').as_posix(),
             'url': 'https://example.invalid/locked-cmake.zip'}}})
@@ -30,6 +30,8 @@ def geometry_build(request, tmp_path, monkeypatch):
     for name in ('verify_sources', 'apply_lu_patch', 'verify_lu_patch', 'fetch_source'):
         monkeypatch.setattr(native, name, forbidden)
     monkeypatch.setattr(native, 'verify_model_exports', Mock())
+    monkeypatch.setattr(native, 'extension_build_record', Mock())
+    monkeypatch.setattr(native, 'record_extension_build', Mock())
     commands = []
 
     def run(command, *args, **kwargs):
@@ -55,6 +57,10 @@ def test_geometry_build_uses_role_lock_and_standalone_source(geometry_build):
     assert configure[configure.index('-S') + 1] == str(root / 'native/geometry')
     assert configure[configure.index('-B') + 1] == str(cache / 'build' / ('geometry-' + host))
     assert not any('COOLPROP' in arg or 'dependency-pilot' in arg for arg in configure)
+    nanobind = cache/'src'/('nanobind-' + native.LOCK['archives']['nanobind']['version'])/'cmake'
+    assert {f'-DPython_EXECUTABLE={python}', f'-Dnanobind_DIR={nanobind}',
+            f"-DTPMSHX_MODEL_INCLUDE_DIR={cache/'generated'}"} <= set(configure)
+    native.record_extension_build.assert_called_once_with(cache, host, 'geometry')
     build, = (command for command in commands if '--build' in command)
     assert build[build.index('--build') + 1] == str(cache / 'build' / ('geometry-' + host))
     assert not (cache / 'src').exists()
@@ -79,16 +85,16 @@ def test_failed_geometry_environment_check_stops_before_generation(geometry_buil
     assert not any('engineering.scripts.generate_native_model_coefficients' in command for command in commands)
 
 
-def test_geometry_verify_checks_the_callers_and_image(geometry_build):
+def test_geometry_verify_checks_the_kernel_smoke_and_extension(geometry_build):
     host, _, cache, _, _, cmake, commands = geometry_build
     native.verify(cache, host, 'geometry')
     suffix = '.exe' if host == 'windows-x64' else ''
     build = cache / 'build' / ('geometry-' + host)
     assert commands[0] == (str(cmake), '--version')
-    assert set(commands[1:]) == {(str(build / (name + suffix)),) for name in (
-        'geometry_c_static', 'geometry_c_shared', 'geometry_kernel_smoke')}
+    assert commands[1:] == [(str(build / ('geometry_kernel_smoke' + suffix)),)]
     native.verify_model_exports.assert_called_once_with(
         build, host, 'geometry', cache / 'logs' / f'verify-geometry-{host}.log')
+    native.extension_build_record.assert_called_once_with(cache, host, 'geometry')
 
 
 def test_geometry_verify_cli_checks_the_selected_lock_first(geometry_build, monkeypatch):

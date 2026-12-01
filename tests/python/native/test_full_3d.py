@@ -354,9 +354,9 @@ def audit_full(actual, cfg, p):
 
 
 def outflow_case(shape, direction):
-    from tm1.cpp_interface import _native_grid
+    from tests.python.field_coordinates_reference import axis_map
     widths = [np.linspace(.7, 1.6, n) for n in shape]
-    cross1, stream, cross2, *_ = _native_grid.axis_map(direction)
+    cross1, stream, cross2, *_ = axis_map(direction)
     axes = [cross1, stream, cross2]
     solver_shape = [shape[axis] for axis in axes]
     faces = []

@@ -35,7 +35,7 @@ def test_public_class_identity():
 
 
 @pytest.mark.parametrize('image,operation,status,extra,code,cls', [
-    ('geometry', 'tpmshx_geometry_counts_v1', 2, {}, 'numeric.zero_division', ZeroDivisionError),
+    ('geometry', 'tpmshx_geometry_standard_batch_v1', 2, {}, 'numeric.zero_division', ZeroDivisionError),
     ('geometry', 'tpmshx_field_clip_v1', 2, {}, 'native.allocation', MemoryError),
     ('solver', 'tpmshx_run_saved_case_2d_v6', 4, {}, 'flow.choked', diagnostics.ChokedFlowError),
     ('solver', 'tpmshx_run_saved_case_2d_v6', 8, {}, 'df.velocity_outside_application', ValueError),

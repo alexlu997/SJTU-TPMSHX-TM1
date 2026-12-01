@@ -24,11 +24,11 @@ Linux x86_64 仅支持独立结果评估。
 
 ## C++ 核心范围
 
-三个共享库和一个 CPython 结果扩展承担生产数值计算。
+两个共享库和两个 CPython 扩展承担生产数值计算。
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
-| 几何库 | [geometry](../native/geometry/) | Geometry ABI 2 与 Field ABI 3：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
+| 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 2：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
 | 准备库 | [preprocess](../native/preprocess/) | Preparation ABI 5 与 Quick Design 准备 v3：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
 | 求解库 | [solver](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4、捕获 ABI 2 及 Quick Design 运行 v3。 |
 | 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
@@ -45,29 +45,31 @@ PR CI、合并主分支 CI、桌面交付、单元上限附近内存检查、真
 
 [geometry](../native/geometry/) 中的独立几何核心负责标准、CO2 与非对称单元几何，以及 chi 和固体导热率计算。
 同一核心还负责网格、端口、六方向轴映射、连续 XY/XYZ 样条、sigmoid 场、线性 LUT、离散分区与高斯滤波。
-单个共享库文件（`tpmshx_geometry_shared`）提供以上全部计算。
+单个 CPython 扩展（`_tm1_geometry`）提供以上全部计算。
 它仅依赖 C++ 标准库、marching-cubes 移植代码与受限的 C17 FITPACK 子集。
 它不链接 CoolProp、SuperLU、AMGCL、Eigen 或求解器运行库。
 网格与设计场归属见[架构说明](architecture.zh-CN.md#native-grids-and-design-fields)，固定源码与 BSD 声明见 [fields-sources.md](../native/geometry/fields-sources.md)。
 
-`python/cpp_interface/_native_geometry.py` 通过 ctypes 按需加载 `tpmshx_geometry_shared`。
-几何、网格与分区接口使用 geometry ABI 2，状态 2 表示定义域错误。
-连续场、sigmoid 与 LUT 接口使用 field ABI 3，状态 2 表示内存分配失败。
-调用缓冲区均按显式元素计数借用，调用失败时保持调用方输出不变。
-XY 样条句柄与 LUT 对象在释放前保留对其创建库的引用。
+`python/cpp_interface/_native_geometry.py` 通过 `extensions.py` 按需加载 `_tm1_geometry`。
+几何、网格与分区接口使用几何状态族，状态 2 表示定义域错误。
+连续场、sigmoid 与 LUT 接口使用设计场状态族，状态 2 表示内存分配失败。
+Python 分配各输出数组，扩展在内核调用期间释放 GIL 并填充该数组。
+XY 样条对象与 LUT 对象在释放前保留其捕获的输入。
 
-macOS arm64 使用 `libtpmshx_geometry_shared.dylib`，Windows x64 使用 `tpmshx_geometry_shared.dll`。
+macOS arm64 使用 `_tm1_geometry.abi3.so`，Windows x64 使用 `_tm1_geometry.pyd`。
 源码检出默认读取 `native/lib/<host>/`，冻结桌面包读取 `native/`。
-可通过 `TPMSHX_GEOMETRY_LIBRARY` 指定绝对预构建路径以切换几何库。
-历史结果读取与离线后处理不加载该库。
-修改 C++ 函数或编入库的模型数据后，必须重新构建受影响的库并重启进程。
+可通过 `TPMSHX_GEOMETRY_EXTENSION` 指定绝对预构建路径以切换几何扩展。
+每个进程只加载一个几何构建，切换构建须启动新进程。
+历史结果读取与离线后处理不加载该扩展。
+修改 C++ 函数或编入镜像的模型数据后，必须重新构建受影响的镜像并重启进程。
 
-在 macOS 上获取锁定 CMake 并单独发布几何库：
+在 macOS 上获取锁定 CMake 与 nanobind 源码，并单独发布几何扩展：
 
 ```sh
 tm1_python="$(sed -n '1p' .venv-path)"
 tm1_lock=engineering/requirements/base.txt
 "$tm1_python" engineering/scripts/build_native_dependencies.py fetch-cmake
+"$tm1_python" engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 "$tm1_python" engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock "$tm1_lock"
 ```
 
@@ -77,13 +79,14 @@ tm1_lock=engineering/requirements/base.txt
 $tm1Python = Get-Content .venv-path -TotalCount 1
 $tm1Lock = 'engineering/requirements/base.txt'
 & $tm1Python engineering/scripts/build_native_dependencies.py fetch-cmake
+& $tm1Python engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 & $tm1Python engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock $tm1Lock
 ```
 
 若 `.venv-path` 指向 BO 环境，请改用 `bo-macos.txt` 或 `bo-windows.txt`。
 如需分步执行，可使用同一 `--cache` 运行 `build --component geometry` 和 `verify --component geometry`。
 独立几何构建默认输出至 `.cache/native-deps/build/geometry-<host>`。
-单独发布几何库仅更新 `geometry-build.json`，并将先前不同版本的库保留在 `previous/` 下。
+单独发布几何扩展仅更新 `geometry-build.json`，并将先前不同版本的镜像保留在 `previous/` 下。
 默认完整发布在构建并验证全部四个镜像后，以单次事务同步发布。
 每个库写入各自的构建记录（`build.json`、`geometry-build.json`、`preparation-build.json`、`result-build.json`），记录 `source_commit` 与 `source_changes`。
 替换失败时自动回滚暂存文件并报告恢复路径。

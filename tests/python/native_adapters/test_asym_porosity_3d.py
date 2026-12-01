@@ -9,7 +9,6 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import _native_geometry
 from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 from tests.python.cases_3d import air_air_config
@@ -17,16 +16,6 @@ from tm1.development.runs.cfd_asym import kappa_asym
 
 
 # ── split + per-side void fraction ───────────────────────────────────────────
-
-def test_split_delta0_is_exactly_half():
-    assert _native_geometry.split_from_index('Gyroid', 7.0, 0.6, 0.) == 0.5
-
-
-@pytest.mark.parametrize("tpms", ["Gyroid", "Diamond"])
-def test_split_positive_delta_grows_A(tpms):
-    s = _native_geometry.split_from_index(tpms, 7.0, 0.6, .6)
-    assert 0.5 < s < 1.0
-
 
 def test_eps_sides_delta0_bit_identity():
     case = prepare_case(air_air_config(), case_id='split-zero')

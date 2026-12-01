@@ -684,14 +684,18 @@ def capture(event, args):
     if event == 'ctypes.dlopen' and args[0] and 'tpmshx_' in Path(args[0]).name.lower():
         images.append(Path(args[0]).resolve())
 sys.addaudithook(capture)
-missing = str(Path(sys.argv[1]).parent / 'absent-library')
-with patch.dict(os.environ, {f'TPMSHX_{stage}_LIBRARY': missing for stage in ('RESULT', 'PREPARATION', 'GEOMETRY')}):
+missing = str(Path(sys.argv[1]).parent / 'absent-image')
+with patch.dict(os.environ, {'TPMSHX_PREPARATION_LIBRARY': missing, 'TPMSHX_GEOMETRY_EXTENSION': missing,
+                             'TPMSHX_RESULT_EXTENSION': missing}):
     from tm1.file_io.case_io import load_case
     from tm1.run_control.module_ports import RunControl
     from tm1.solvers.api import run_case
     result = run_case(load_case(sys.argv[1]), RunControl(backend='cpp', native_library=sys.argv[3]))
 if images != [Path(sys.argv[3]).resolve()]:
     raise AssertionError(images)
+extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
+if extensions:
+    raise AssertionError(extensions)
 from tm1.file_io.result_io import save_result
 from tm1.postprocess.api import evaluate
 assert result.run_status['converged'] and evaluate(result).metrics['Q'].status == 'available'

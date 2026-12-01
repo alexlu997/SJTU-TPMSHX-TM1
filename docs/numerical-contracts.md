@@ -14,7 +14,7 @@ Numerical code stays free of Qt; GUI code lives only in `python/applications/gui
 The import-layering check maps source modules to their dependency owners and enforces these boundaries.
 
 - **Public entry points**: `compute` ([python/compute.py](../python/compute.py)) runs `prepare_case`, `run_case`, and `evaluate`, and manages progress, cancellation, stage timings, and warnings. `applications/result_adapter.compute_result` and `to_compute_result` map `FieldResult` and `PerformanceResult` for GUI, CLI, and validation tools.
-- **Input normalization and caches**: `python/cpp_interface/` loads the four native images on demand. Result numeric inputs reject Boolean values before conversion, including values in a list or tuple. It normalizes real inputs to `float64` and labels to `int32`, and emits fixed `RuntimeWarning` diagnostics. The preparation library owns 32,768 scalar geometry entries and 4,096 entries each for CO₂ and sCO₂ properties. The same library owns 4,096 inlet entries and the sigmoid tables. Each call applies its current material conductivity and chi.
+- **Input normalization and caches**: `python/cpp_interface/` loads the four native images on demand. Geometry and result numeric inputs reject Boolean values before conversion, including values in a list or tuple. It normalizes real inputs to `float64` and labels to `int32`, and emits fixed `RuntimeWarning` diagnostics. The preparation library owns 32,768 scalar geometry entries and 4,096 entries each for CO₂ and sCO₂ properties. The same library owns 4,096 inlet entries and the sigmoid tables. Each call applies its current material conductivity and chi.
 - **Configuration, I/O, and models**: `python/data_types/` owns `ComputeConfig`, `CaseData`, `FieldResult`, `PerformanceResult`, and `metric_spec`. `python/file_io/` owns YAML, HDF5, JSON, VTK, and checkpoint I/O. `python/physical_models/` and `python/model_configs/` own model queries, `zone_units.py`, and versioned resources.
 - **Conservation gates** use the result image for both `compute_phase2a` and qualification. The raw pressure query stays in `python/postprocess/result_math.py`.
 - **Physical port checks** use the selected solver image during capture.
@@ -27,7 +27,7 @@ Missing native libraries, ABI mismatches, or missing active symbols fail explici
 
 ## Native grids and design fields
 
-The geometry library (`tpmshx_geometry_shared`) owns grid generation, physical ports, level-set cell geometry, and spatial design fields.
+The geometry extension (`_tm1_geometry`) owns grid generation, physical ports, level-set cell geometry, and spatial design fields.
 See [geometry build and deployment](cpp-migration.md#native-geometry-core) for build paths and publication, and [fields-sources.md](../native/geometry/fields-sources.md) for fixed sources and BSD notices.
 
 | Owner | Numerical contract |
@@ -38,12 +38,12 @@ See [geometry build and deployment](cpp-migration.md#native-geometry-core) for b
 | `field_sigmoid.cpp`, `field_lut.cpp` | Ordered sigmoid blending, final clipping, and linear LUT interpolation (not a spline route). |
 | `zones.cpp` | Ordered discrete zone assignment and `sigma = 2`, `radius = 8`, reflect Gaussian filtering in grid-index units. |
 
-The geometry library exports geometry ABI 2 and field ABI 3 with distinct status codes:
+Each bound geometry operation returns one status. The geometry and field families use distinct status codes:
 
 | Protocol | Status 1 | Status 2 | Status 3 |
 | --- | --- | --- | --- |
-| Geometry, grids, and zones (ABI 2) | Invalid input | Domain error (`ZeroDivisionError`) | Runtime error |
-| Continuous splines, sigmoid, and LUT (ABI 3) | Invalid input | Allocation failure (`MemoryError`) | Numerical or runtime error |
+| Geometry, grids, and zones | Invalid input | Domain error (`ZeroDivisionError`) | Runtime error |
+| Continuous splines, sigmoid, and LUT | Invalid input | Allocation failure (`MemoryError`) | Numerical or runtime error |
 
 - **Level-set count index**: `geometry.cpp` and `asym_geometry.cpp` build an exact sorted-`|phi|` voxel and exposed-face count index. The cache holds two topology/resolution pairs (32 MiB plus 16 MiB `phi` grid at `N = 128`). Standard symmetric fields batch L/t arrays through the same formulas as scalar queries. Solid conductivity resolves explicit `chi`, then `TPMSHX_CHI_S`, then the native fit on each call.
 - **Continuous fields (`zones.axis = "continuous"`)**: accept `x_decision` (`L` controls then `t` controls in mm), `n_ctrl_x`, `n_ctrl_y`, and optional `n_ctrl_z` (3D only). They also accept `symmetric_y`, `spline_order` (1–3), `L_bounds`, and `t_bounds` within `L = 4..8 mm`, `t = 0.3..0.6 mm`. XY controls in 3D extrude along z. Splines sample final physical cell centres without Gaussian smoothing. Continuous fields require symmetric channels (`delta = 0`). Both fluid sides consume full local K/cF arrays in SIMPLE coordinates.

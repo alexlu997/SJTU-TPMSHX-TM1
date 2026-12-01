@@ -47,6 +47,12 @@ PREPARATION_CALLERS = (
 # Published images and their build records, in publication order.
 PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.json"),
                        ("preparation", "preparation-build.json"), ("result", "result-build.json"))
+# Each nanobind extension stage has its source folder and the languages of its recorded targets.
+EXTENSIONS = {
+    "geometry": ("native/geometry", {"tpmshx_grid": {"CXX"}, "tpmshx_xy_fitpack": {"C"}, "tpmshx_fields": {"CXX"},
+                                     "tpmshx_geometry": {"CXX"}, "_tm1_geometry": {"CXX"}}),
+    "result": ("native/postprocess", {"tpmshx_result": {"CXX"}, "_tm1_result": {"CXX"}}),
+}
 
 
 def run(command: list[str | Path], log: Path, *, cwd: Path = ROOT,
@@ -109,8 +115,8 @@ def shared_library_name(host: str, component: str) -> str:
 
 
 def image_name(host: str, component: str) -> str:
-    if component == "result":
-        return "_tm1_result.pyd" if host == "windows-x64" else "_tm1_result.abi3.so"
+    if component in EXTENSIONS:
+        return f"_tm1_{component}" + (".pyd" if host == "windows-x64" else ".abi3.so")
     return shared_library_name(host, component)
 
 
@@ -347,26 +353,8 @@ def coolprop_build_record(cache: Path, host: str, role: str) -> dict:
 def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> None:
     require_component(host, component)
     check_environment(cache, python, lock)
-    if component == "result":
-        build_result(cache, host, python)
-        return
-    if component == "geometry":
-        cmake = cmake_path(cache, host)
-        generated = cache / "generated"
-        run([python, "-m", "engineering.scripts.generate_native_model_coefficients", "--output",
-             generated / "tpmshx/model_coefficients.hpp"], cache / "logs" / "generate-model-coefficients.log")
-        generator = ["-G", LOCK["cmake"][host]["generator"]]
-        options = [f"-DTPMSHX_MODEL_INCLUDE_DIR={generated}", "-DCMAKE_BUILD_TYPE=Release",
-                   "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DTPMSHX_BUILD_QUALIFICATION=ON"]
-        if host == "windows-x64":
-            generator += ["-A", "x64"]
-        else:
-            options += ["-DCMAKE_OSX_ARCHITECTURES=arm64"]
-        build_dir = cache / "build" / f"geometry-{host}"
-        run([cmake, "-S", ROOT / "native/geometry", "-B", build_dir,
-             *generator, *options], cache / "logs" / f"configure-geometry-{host}.log")
-        run([cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"],
-            cache / "logs" / f"build-geometry-{host}.log")
+    if component in EXTENSIONS:
+        build_extension(cache, host, python, component)
         return
     if component == "preparation":
         verify_sources(cache, models_only=True)
@@ -402,42 +390,49 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
                  *generator, *options], cache / "logs" / f"configure-{build_name}-{host}.log")
             command = [cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"]
             if build_name == "preparation" and component != "preparation":
-                # The solver build supplies the independent geometry callers.
                 command += ["--target", *PREPARATION_CALLERS]
             run(command, cache / "logs" / f"build-{build_name}-{host}.log")
     if component == "all":
-        build_result(cache, host, python)
+        for stage in EXTENSIONS:
+            build_extension(cache, host, python, stage)
 
 
-def build_result(cache: Path, host: str, python: Path) -> None:
+def build_extension(cache: Path, host: str, python: Path, stage: str) -> None:
+    """Build one nanobind extension stage in its own build folder."""
     cmake = cmake_path(cache, host)
-    build_dir = cache / "build" / f"result-{host}"
+    build_dir = cache / "build" / f"{stage}-{host}"
     generator = ["-G", LOCK["cmake"][host]["generator"]]
     nanobind = cache / "src" / ("nanobind-" + LOCK["archives"]["nanobind"]["version"]) / "cmake"
     options = ["-DCMAKE_BUILD_TYPE=Release", "-DTPMSHX_BUILD_QUALIFICATION=ON",
                f"-DPython_EXECUTABLE={python}", f"-Dnanobind_DIR={nanobind}"]
+    if stage == "geometry":
+        generated = cache / "generated"
+        run([python, "-m", "engineering.scripts.generate_native_model_coefficients", "--output",
+             generated / "tpmshx/model_coefficients.hpp"], cache / "logs" / "generate-model-coefficients.log")
+        options += [f"-DTPMSHX_MODEL_INCLUDE_DIR={generated}", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
     if host == "windows-x64":
         generator += ["-A", "x64"]
     elif host == "macos-arm64":
         options += ["-DCMAKE_OSX_ARCHITECTURES=arm64"]
     _request_build_metadata(build_dir)
-    run([cmake, "-S", ROOT / "native/postprocess", "-B", build_dir,
-         *generator, *options], cache / "logs" / f"configure-result-{host}.log")
+    run([cmake, "-S", ROOT / EXTENSIONS[stage][0], "-B", build_dir,
+         *generator, *options], cache / "logs" / f"configure-{stage}-{host}.log")
     run([cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"],
-        cache / "logs" / f"build-result-{host}.log")
-    record_result_build(cache, host)
+        cache / "logs" / f"build-{stage}-{host}.log")
+    record_extension_build(cache, host, stage)
 
 
-def record_result_build(cache: Path, host: str) -> None:
-    """Record the compiler, options and artifacts from the actual result build."""
-    build_dir = cache / "build" / f"result-{host}"
-    library = build_dir / image_name(host, "result")
+def record_extension_build(cache: Path, host: str, stage: str) -> None:
+    """Record the compiler, options and artifacts from the actual extension build."""
+    build_dir = cache / "build" / f"{stage}-{host}"
+    library = build_dir / image_name(host, stage)
+    module = f"_tm1_{stage}"
     if not library.is_file():
-        raise RuntimeError(f"Result build did not produce {library}")
+        raise RuntimeError(f"{stage} build did not produce {library}")
     reply = build_dir / ".cmake/api/v1/reply"
     indices = list(reply.glob("index-*.json"))
     if not indices:
-        raise RuntimeError(f"Missing actual result CMake metadata: {reply}")
+        raise RuntimeError(f"Missing actual {stage} CMake metadata: {reply}")
     index_path = max(indices, key=lambda path: path.stat().st_mtime_ns)
     index = json.loads(index_path.read_text(encoding="utf-8"))
     objects = {}
@@ -446,15 +441,14 @@ def record_result_build(cache: Path, host: str) -> None:
         objects[kind] = json.loads((reply / descriptor["jsonFile"]).read_text(encoding="utf-8"))
     configuration, = (item for item in objects["codemodel"]["configurations"] if item["name"] == "Release")
     targets = {}
-    for name in ("tpmshx_result", "_tm1_result"):
+    for name, languages in EXTENSIONS[stage][1].items():
         reference, = (item for item in configuration["targets"] if item["name"] == name)
         target = json.loads((reply / reference["jsonFile"]).read_text(encoding="utf-8"))
         groups = target["compileGroups"]
-        languages = {"CXX"}
         if {item["language"] for item in groups} != languages or any(
                 not item.get("compileCommandFragments") for item in groups):
-            raise RuntimeError(f"Result metadata omitted required compilation options or languages for {name}: {sorted(languages)}")
-        if name == "_tm1_result":
+            raise RuntimeError(f"{stage} metadata omitted required compilation options or languages for {name}: {sorted(languages)}")
+        if name == module:
             for source in target["sources"]:
                 if "compileGroupIndex" not in source:
                     if source.get("isGenerated") and not Path(source["path"]).suffix.lower() in {".c", ".cpp", ".cxx", ".cc"}:
@@ -467,8 +461,8 @@ def record_result_build(cache: Path, host: str) -> None:
         targets[name] = dict(compile_groups=groups, sources=target["sources"],
                              artifacts=target["artifacts"], link=target.get("link"))
     if not any((build_dir / item["path"]).resolve() == library.resolve()
-               for item in targets["_tm1_result"]["artifacts"]):
-        raise RuntimeError("Result CMake artifact differs from the built image")
+               for item in targets[module]["artifacts"]):
+        raise RuntimeError(f"{stage} CMake artifact differs from the built image")
     cache_values = {}
     for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
         match = re.fullmatch(r"(CMAKE_[A-Z0-9_]+):[^=]+=(.*)", line)
@@ -490,7 +484,7 @@ def record_result_build(cache: Path, host: str) -> None:
                                          "canonical_name": data.get("CanonicalName")})
         sdk["sdk_settings"] = settings
     elif host == "windows-x64":
-        project = build_dir / "_tm1_result.vcxproj"
+        project = build_dir / f"{module}.vcxproj"
         tree = ET.parse(project)
         sdk.update(visual_studio_project=str(project), windows_target_platform_versions=[
             item.text for item in tree.iter() if item.tag.rsplit("}", 1)[-1] == "WindowsTargetPlatformVersion"])
@@ -498,30 +492,30 @@ def record_result_build(cache: Path, host: str) -> None:
                   recorded_at=datetime.now(timezone.utc).isoformat(), targets=targets,
                   toolchains=objects["toolchains"]["toolchains"], sdk=sdk,
                   evidence=dict(index=str(index_path), cache=str(build_dir / "CMakeCache.txt")))
-    (build_dir / "result-toolchain.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    (build_dir / f"{stage}-toolchain.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
-def result_build_record(cache: Path, host: str) -> dict:
-    build_dir = cache / "build" / f"result-{host}"
-    library = build_dir / image_name(host, "result")
-    record_path = build_dir / "result-toolchain.json"
+def extension_build_record(cache: Path, host: str, stage: str) -> dict:
+    build_dir = cache / "build" / f"{stage}-{host}"
+    library = build_dir / image_name(host, stage)
+    record_path = build_dir / f"{stage}-toolchain.json"
     if not library.is_file() or not record_path.is_file():
-        raise RuntimeError(f"Build the result image and actual toolchain metadata first: {record_path}")
+        raise RuntimeError(f"Build the {stage} image and actual toolchain metadata first: {record_path}")
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if (record["platform"], record["library"], record["configuration"]) != (
             host, str(library.resolve()), "Release"):
-        raise RuntimeError(f"Result build record differs from the selected image: {record_path}")
-    if not record["toolchains"] or not record["sdk"] or set(record["targets"]) != {
-            "tpmshx_result", "_tm1_result"}:
-        raise RuntimeError(f"Result build record omitted actual toolchain evidence: {record_path}")
+        raise RuntimeError(f"{stage} build record differs from the selected image: {record_path}")
+    if not record["toolchains"] or not record["sdk"] or set(record["targets"]) != set(EXTENSIONS[stage][1]):
+        raise RuntimeError(f"{stage} build record omitted actual toolchain evidence: {record_path}")
     return dict(record, record_source=str(record_path))
 
 
 def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) -> None:
     """Verify each image's exported symbols and dynamic library dependencies."""
-    folder = {'preparation': 'preprocess', 'result': 'bindings'}.get(component, component)
+    extension = component in EXTENSIONS
+    folder = 'bindings' if extension else {'preparation': 'preprocess'}.get(component, component)
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
-    valid = (expected == {'_PyInit__tm1_result'} if component == 'result'
+    valid = (expected == {f'_PyInit__tm1_{component}'} if extension
              else bool(expected) and all(name.startswith('_tpmshx_') for name in expected))
     if not valid:
         raise RuntimeError(f'Invalid {component} C export list')
@@ -531,9 +525,9 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         actual = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
         undefined = run(['nm', '-gu', library], log)
         if re.search(r'_Z\S*(?:8CoolProp|6tpmshx)', undefined) or (
-                component == 'result' and re.search(r'\b_tpmshx_', undefined)):
+                extension and re.search(r'\b_tpmshx_', undefined)):
             raise RuntimeError(f'{component} imports private model symbols from another image')
-        if component == 'result':
+        if extension:
             commands = run(['otool', '-l', library], log)
             imported = re.findall(r'^\s*cmd LC_(?:LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD)_DYLIB\s*\n'
                                   r'\s*cmdsize \d+\s*\n\s*name (.+?) \(offset \d+\)', commands, re.MULTILINE)
@@ -543,7 +537,7 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         for dependency in imported:
             if not dependency.startswith(('/usr/lib/', '/System/Library/')):
                 raise RuntimeError(f'{component} has a non-system dynamic dependency: {dependency}')
-        if component == 'result' and not imported:
+        if extension and not imported:
             raise RuntimeError(f'{component} has no actual system dynamic dependency listing')
     elif host == 'linux-x86_64':
         library = build_dir / image_name(host, component)
@@ -565,7 +559,7 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         if component == 'solver':
             # These original macOS C hooks were never DLL exports on Windows.
             expected = {name for name in expected if not name.startswith('_tpmshx_superlu_')}
-        elif component == 'result':
+        elif extension:
             runtime_exports = ROOT / 'native/bindings/nanobind-windows.exports'
             expected.update('_' + name for name in runtime_exports.read_text(encoding='utf-8').splitlines()
                             if name and not name.startswith('#'))
@@ -574,7 +568,7 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         if any(re.search(r'(?:coolprop|tpmshx_(?:preparation|solver|geometry))', name, re.IGNORECASE)
                for name in imported):
             raise RuntimeError(f'{component} imports another numerical library image')
-        if component == 'result' and ('python3.dll' not in {name.lower() for name in imported} or any(not re.fullmatch(
+        if extension and ('python3.dll' not in {name.lower() for name in imported} or any(not re.fullmatch(
                 r'(?:python3|KERNEL32|MSVCP140(?:_\d+)?|VCRUNTIME140(?:_\d+)?|ucrtbase|'
                 r'api-ms-win-[A-Za-z0-9-]+)\.dll', name, re.IGNORECASE) for name in imported)):
             raise RuntimeError(f'{component} has a non-system dynamic dependency: {imported}')
@@ -604,16 +598,18 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
         for caller in ("result_kernel_smoke", "result_stage_smoke"):
             run([result_dir / f"{caller}{suffix}"], log)
         verify_model_exports(result_dir, host, "result", log)
-        result_build_record(cache, host)
+        extension_build_record(cache, host, "result")
         if result_only:
             print(f"PASS: {host} locked CMake, independent result callers and system-only image", flush=True)
             return
-    for caller in ("geometry_c_static", "geometry_c_shared", "geometry_kernel_smoke"):
-        run([build_dir / f"{caller}{suffix}"], log)
-    verify_model_exports(build_dir, host, "geometry", log)
-    if geometry_only:
-        print(f"PASS: {host} locked CMake, independent geometry callers and geometry exports", flush=True)
-        return
+    if geometry_only or component == "all":
+        geometry_dir = cache / "build" / f"geometry-{host}"
+        run([geometry_dir / f"geometry_kernel_smoke{suffix}"], log)
+        verify_model_exports(geometry_dir, host, "geometry", log)
+        extension_build_record(cache, host, "geometry")
+        if geometry_only:
+            print(f"PASS: {host} locked CMake, geometry kernel smoke and system-only image", flush=True)
+            return
     preparation_dir = cache / "build" / f"preparation-{host}"
     for caller in PREPARATION_CALLERS:
         run([preparation_dir / f"{caller}{suffix}"], log)
@@ -630,7 +626,7 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
         raise RuntimeError('Preparation compiled CoolProp version/commit differs from the lock')
     verify_model_exports(preparation_dir, host, 'preparation', log)
     if preparation_only:
-        print(f"PASS: {host} locked model inputs and independent preparation/geometry callers", flush=True)
+        print(f"PASS: {host} locked model inputs and independent preparation callers", flush=True)
         return
     verify_model_exports(build_dir, host, 'solver', log)
     eos = build_dir / f"eos_smoke{suffix}"
@@ -714,25 +710,24 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
     preserve_staged = False
     try:
         for kind, metadata_name in libraries:
-            build_name = kind if kind in {"preparation", "result"} else (
-                "geometry" if selected_component == "geometry" else "pilot")
+            build_name = "pilot" if kind == "solver" else kind
             build_dir = cache / "build" / f"{build_name}-{host}"
             name = image_name(host, kind)
             source, target = build_dir / name, destination / name
             metadata = destination / metadata_name
             record = dict(common, component=kind, source_library=str(source), target_library=str(target),
-                          dependencies=({} if kind in {"geometry", "result"} else
+                          dependencies=({} if kind in EXTENSIONS else
                                         {name: spec for name, spec in LOCK["sources"].items()
                                          if kind == "solver" or name == "coolprop" or "cpm-name" in spec}),
-                          verification=("independent geometry callers and kernel smoke passed" if kind == "geometry"
+                          verification=("geometry kernels, stable ABI and platform dependency checks passed" if kind == "geometry"
                                         else "result kernels, stable ABI and platform dependency checks passed" if kind == "result"
                                         else "independent preparation callers passed" if kind == "preparation"
                                         else "independent native callers and SuperLU error boundary passed"))
-            if kind == "result":
+            if kind in EXTENSIONS:
                 archive = LOCK["archives"]["nanobind"]
                 record["dependencies"]["nanobind"] = {key: archive[key] for key in ("version", "sha256")}
-                record["result_build"] = result_build_record(cache, host)
-            elif kind != "geometry":
+                record[f"{kind}_build"] = extension_build_record(cache, host, kind)
+            else:
                 record["coolprop_build"] = coolprop_build_record(
                     cache, host, "preparation" if kind == "preparation" else "solver")
             with source.open("rb") as stream:

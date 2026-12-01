@@ -554,8 +554,8 @@ def test_public_and_pressure_floating_warnings_keep_their_repeat_counts(monkeypa
 
 
 def test_prepare_and_pressure_observe_ranges_without_result_or_solver(monkeypatch, tmp_path):
-    for name in ('RESULT', 'GEOMETRY', 'NATIVE_SOLVER', 'SOLVER'):
-        monkeypatch.setenv(f'TPMSHX_{name}_LIBRARY', str(tmp_path / 'absent'))
+    for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_LIBRARY', 'SOLVER_LIBRARY'):
+        monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / 'absent'))
     code = '''
 from pathlib import Path
 import sys
@@ -587,5 +587,8 @@ for fluid in (_case(T_in_h=1200.), _case(hot_fluid='sco2', T_in_c=1200.),
         raise SystemExit('range observations differ')
 if set(images) != {Path(sys.argv[1]).resolve()}:
     raise SystemExit(str(images))
+extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
+if extensions:
+    raise SystemExit(str(extensions))
 '''
     subprocess.run([sys.executable, '-c', code, wire.preparation_library.path()], check=True, timeout=60)

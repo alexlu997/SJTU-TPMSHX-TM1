@@ -35,8 +35,8 @@ def test_prepared_geometry_fields_use_only_preparation_library(monkeypatch, tmp_
               if mode == 'continuous' else native_preparation_abi._configuration_spatial(mode))
     if mode == 'y':
         config.geometry.delta_levelset = .15
-    for stage in ('GEOMETRY', 'NATIVE_SOLVER', 'SOLVER', 'RESULT'):
-        monkeypatch.setenv(f'TPMSHX_{stage}_LIBRARY', str(tmp_path / f'missing-{stage}'))
+    for name in ('GEOMETRY_EXTENSION', 'NATIVE_SOLVER_LIBRARY', 'SOLVER_LIBRARY', 'RESULT_EXTENSION'):
+        monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / f'missing-{name}'))
     case = api.prepare_case(config, case_id=mode)
     restored = load_case(save_case(case, tmp_path / 'case.yaml'))
 
@@ -83,7 +83,7 @@ def test_conflicting_spatial_material_keeps_public_rejection(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize('mode', ['x', 'y', 'grid', 'sigmoid'])
 def test_spatial_host_does_not_reenter_python_preparation(monkeypatch, tmp_path, mode):
-    from tm1.cpp_interface import _native_df, _native_geometry
+    from tm1.cpp_interface import _native_df
     from tm1.physical_models.zone_config import ZoneConfig
     config = configuration(monkeypatch, tmp_path, mode)
 
@@ -91,7 +91,6 @@ def test_spatial_host_does_not_reenter_python_preparation(monkeypatch, tmp_path,
         pytest.fail('native host reentered a Python numerical workflow')
 
     monkeypatch.setattr(_native_df, 'project_rows', forbidden)
-    monkeypatch.setattr(_native_geometry, 'prepare_sides', forbidden)
     for name in ('compute_properties', 'build_structured_arrays', 'build_structured_geometry',
                  'build_grid_arrays', 'build_grid_geometry'):
         monkeypatch.setattr(ZoneConfig, name, forbidden)

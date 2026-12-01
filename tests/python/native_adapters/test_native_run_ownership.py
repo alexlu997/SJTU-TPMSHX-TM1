@@ -409,7 +409,7 @@ def test_zone_result_warning_stacklevel_and_solver_only_image_isolation(monkeypa
     with monkeypatch.context() as isolated:
         isolated.setenv('TPMSHX_PREPARATION_LIBRARY', str(tmp_path / 'missing-prep'))
         isolated.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result'))
-        isolated.setenv('TPMSHX_GEOMETRY_LIBRARY', str(tmp_path / 'missing-geom'))
+        isolated.setenv('TPMSHX_GEOMETRY_EXTENSION', str(tmp_path / 'missing-geom'))
         r_disc = run_case(discrete_case, control)
         r_cont = run_case(cont_case, control)
         r_exp = run_case(exp_case, control)

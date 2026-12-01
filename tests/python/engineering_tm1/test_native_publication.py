@@ -9,7 +9,7 @@ from engineering.scripts import build_native_dependencies as native
 
 SOLVER_LIBRARY = "libtpmshx_solver_shared.dylib"
 SOLVER_RECORD = "build.json"
-GEOMETRY_LIBRARY = "libtpmshx_geometry_shared.dylib"
+GEOMETRY_LIBRARY = "_tm1_geometry.abi3.so"
 GEOMETRY_RECORD = "geometry-build.json"
 PREPARATION_LIBRARY = "libtpmshx_preparation_shared.dylib"
 PREPARATION_RECORD = "preparation-build.json"
@@ -95,11 +95,11 @@ def publication(tmp_path, monkeypatch):
             fragment="-Os -DNDEBUG" if role == "preparation" else "-O3 -DNDEBUG")])],
         toolchains=[dict(language="CXX", compiler=dict(id="ActualCompiler", version="21.0"))],
         sdk=dict(cmake_cache={"CMAKE_OSX_SYSROOT": "/actual/SDK"})))
-    monkeypatch.setattr(native, "result_build_record", lambda cache, host: dict(
-        platform=host, toolchains=[dict(language='CXX', compiler=dict(id='ActualCompiler', version='21.0'))],
+    monkeypatch.setattr(native, "extension_build_record", lambda cache, host, stage: dict(
+        platform=host, stage=stage, toolchains=[dict(language='CXX', compiler=dict(id='ActualCompiler', version='21.0'))],
         sdk=dict(cmake_cache={'CMAKE_OSX_SYSROOT': '/actual/SDK'})))
     cache = tmp_path / ".cache/native-deps"
-    builds = {"pilot": (SOLVER_LIBRARY, GEOMETRY_LIBRARY, PREPARATION_LIBRARY),
+    builds = {"pilot": (SOLVER_LIBRARY, PREPARATION_LIBRARY), "geometry": (GEOMETRY_LIBRARY,),
               "preparation": (PREPARATION_LIBRARY,), "result": (RESULT_LIBRARY,)}
     for build, names in builds.items():
         directory = cache / f"build/{build}-macos-arm64"
@@ -122,7 +122,7 @@ def test_publish_rebuilds_verifies_and_preserves_previous_library(publication):
     assert _publish(cache) == target
     assert events == ["build", "verify"]
     backup = target.parent / "previous"
-    sources = {SOLVER_LIBRARY: source, GEOMETRY_LIBRARY: source.with_name(GEOMETRY_LIBRARY),
+    sources = {SOLVER_LIBRARY: source, GEOMETRY_LIBRARY: cache / "build/geometry-macos-arm64" / GEOMETRY_LIBRARY,
                PREPARATION_LIBRARY: cache / "build/preparation-macos-arm64" / PREPARATION_LIBRARY,
                RESULT_LIBRARY: cache / "build/result-macos-arm64" / RESULT_LIBRARY}
     records = {}
@@ -137,7 +137,10 @@ def test_publish_rebuilds_verifies_and_preserves_previous_library(publication):
         assert record["target_library"] == str(published)
         assert record["source_library"] == str(sources[library])
     assert records["solver"]["configuration"] == "Release"
-    assert records["geometry"]["component"] == "geometry" and records["geometry"]["dependencies"] == {}
+    nanobind = {'nanobind': {key: native.LOCK['archives']['nanobind'][key] for key in ('version', 'sha256')}}
+    for stage in ('geometry', 'result'):
+        assert records[stage]['component'] == stage and records[stage]['dependencies'] == nanobind
+        assert 'coolprop_build' not in records[stage] and records[stage][f'{stage}_build']['stage'] == stage
     preparation = records["preparation"]
     assert preparation["component"] == "preparation"
     assert preparation["coolprop_build"]["role"] == "preparation"
@@ -146,10 +149,7 @@ def test_publish_rebuilds_verifies_and_preserves_previous_library(publication):
     assert set(preparation["dependencies"]) == {
         name for name, spec in native.LOCK['sources'].items()
         if name == 'coolprop' or 'cpm-name' in spec}
-    result = records["result"]
-    assert result['component'] == 'result' and result['dependencies'] == {'nanobind': {key: native.LOCK['archives']['nanobind'][key] for key in ('version', 'sha256')}}
-    assert 'coolprop_build' not in result
-    assert result['result_build']['toolchains'][0]['compiler']['id'] == 'ActualCompiler'
+    assert records['result']['result_build']['toolchains'][0]['compiler']['id'] == 'ActualCompiler'
     # A second publication must not replace the first qualified backup.
     _publish(cache)
     assert (backup / SOLVER_LIBRARY).read_bytes() == before[target]
@@ -182,7 +182,7 @@ def test_failed_publication_keeps_current_libraries_and_records(publication, mon
         raise RuntimeError("publication failure")
 
     if stage == "missing-geometry":
-        source.with_name(GEOMETRY_LIBRARY).unlink()
+        (cache / "build/geometry-macos-arm64" / GEOMETRY_LIBRARY).unlink()
     elif stage == "missing-result":
         (cache / "build/result-macos-arm64" / RESULT_LIBRARY).unlink()
     elif stage == "copy":
@@ -255,9 +255,9 @@ def test_component_publication_preserves_other_components_and_run_state(
                                    target.with_name("run-state.checkpoint"))
                  if path.name not in {library, record_name}]
     before = {path: path.read_bytes() for path in protected}
-    if component == "result":
+    if component in {"geometry", "result"}:
         monkeypatch.setattr(native, "coolprop_build_record",
-                            lambda *args: pytest.fail("result publication requested CoolProp build metadata"))
+                            lambda *args: pytest.fail(f"{component} publication requested CoolProp build metadata"))
 
     actual = _publish(cache, component)
 

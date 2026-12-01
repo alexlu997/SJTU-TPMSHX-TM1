@@ -107,3 +107,9 @@ def _solver_staggered_to_real(solver, axis_map, real_shape):
     assert vf_real.shape == (Nx, Ny+1, Nz), f"vf {vf_real.shape} != ({Nx},{Ny+1},{Nz})"
     assert wf_real.shape == (Nx, Ny, Nz+1), f"wf {wf_real.shape} != ({Nx},{Ny},{Nz+1})"
     return uf_real, vf_real, wf_real
+
+
+def axis_map(direction):
+    """Return cross1, stream, cross2, the solver-to-real permutation and the reverse flag of a port."""
+    axes = {0: (1, 0, 2), 1: (1, 0, 2), 2: (0, 1, 2), 3: (0, 1, 2), 4: (0, 2, 1), 5: (0, 2, 1)}[direction]
+    return (*axes, *axes, int(direction in (1, 3, 5)))

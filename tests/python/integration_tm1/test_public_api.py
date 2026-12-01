@@ -106,11 +106,11 @@ def test_real_application_mapping_and_offline_readback(monkeypatch, tmp_path, di
     def forbidden_geometry(*args, **kwargs):
         raise AssertionError('execution rebuilt prepared thermal geometry')
     geometry_call = _native_geometry._call
-    def prepared_call(function, *args):
+    def prepared_call(name, *args):
         # Port validation shares the status helper, not fixed TPMS geometry.
-        if not getattr(function, '__name__', '').startswith('tpmshx_geometry_grid_'):
+        if not name.startswith('grid_'):
             forbidden_geometry()
-        return geometry_call(function, *args)
+        return geometry_call(name, *args)
     with monkeypatch.context() as geometry_guard:
         geometry_guard.setattr(_native_geometry, '_call', prepared_call)
         with pytest.raises(AssertionError, match='execution rebuilt prepared thermal geometry'):
@@ -118,7 +118,7 @@ def test_real_application_mapping_and_offline_readback(monkeypatch, tmp_path, di
         geometry_guard.setattr(tpms_props, 'geometry', forbidden_geometry)
         geometry_guard.setattr(tpms_calc, 'geometry', forbidden_geometry)
         geometry_guard.setattr(tpms_geometry, '_phi_grid', forbidden_geometry)
-        for name in ('phi_grid', 'standard_scalar', 'standard_fields', 'raw_fields', 'co2_fields', 'prepare_sides'):
+        for name in ('phi_grid', 'standard_fields', 'co2_fields'):
             geometry_guard.setattr(_native_geometry, name, forbidden_geometry)
         result = run_case(case, RunControl())
     performance = evaluate(result)

@@ -1,4 +1,4 @@
-"""Build and run the relocated desktop result probe on its target platform."""
+"""Build and run the relocated desktop extension probe on its target platform."""
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from importlib import import_module
@@ -47,6 +47,15 @@ def portable(value):
     return value.hex() if isinstance(value, float) else value
 
 
+def geometry_report():
+    import numpy as np
+    from tm1.cpp_interface import _native_geometry
+
+    cells, walls = np.array([[4., 5.], [6., 7.]]), np.array([[.5, .6], [.7, .8]])
+    return {topology: portable({key: value.tolist() for key, value in _native_geometry.standard_fields(
+        topology, cells, walls, 15., N=24).items()}) for topology in ('Diamond', 'Gyroid')}
+
+
 def report(destination):
     from PySide6.QtWidgets import QApplication, QWidget
     from tm1.cpp_interface.extensions import load
@@ -63,14 +72,18 @@ def report(destination):
         result = evaluate(field_result(dimension))
         records[str(dimension)] = portable(dict(source_result_id=result.source_result_id,
             metrics=result.metrics, qualification=result.qualification))
-    module = load('result').module
-    path = Path(module.__file__).resolve(strict=True)
-    if getattr(sys, 'frozen', False):
-        native = (Path(sys._MEIPASS) / 'native').resolve(strict=True)
-        if path.parent != native:
-            raise RuntimeError(f'Expected the result extension in {native}, got {path}')
-    destination.write_text(json.dumps(dict(module=str(path), build=module.BUILD_ID,
-        reports=records), sort_keys=True, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+    records['geometry'] = geometry_report()
+    modules = {}
+    for stage in ('result', 'geometry'):
+        module = load(stage).module
+        path = Path(module.__file__).resolve(strict=True)
+        if getattr(sys, 'frozen', False):
+            native = (Path(sys._MEIPASS) / 'native').resolve(strict=True)
+            if path.parent != native:
+                raise RuntimeError(f'Expected the {stage} extension in {native}, got {path}')
+        modules[stage] = dict(module=str(path), build=module.BUILD_ID)
+    destination.write_text(json.dumps(dict(modules=modules, reports=records), sort_keys=True, indent=2,
+                                      allow_nan=False) + '\n', encoding='utf-8')
     widget.close()
 
 
@@ -84,7 +97,8 @@ def runtime_environment():
     return env
 
 
-def build(module, output):
+def build(modules, output):
+    """Compare source and relocated frozen reports for the result and geometry extensions."""
     root = Path(__file__).resolve().parents[2]
     output.mkdir(parents=True, exist_ok=True)
     source = output / 'source'
@@ -94,14 +108,15 @@ def build(module, output):
     entry = source / 'result_probe.py'
     shutil.copy2(__file__, entry)
     env = runtime_environment()
+    selected = {f'TPMSHX_{stage.upper()}_EXTENSION': str(path) for stage, path in modules.items()}
     subprocess.run([sys.executable, entry, 'report', output / 'source.json'], cwd=source,
-                   env={**env, 'TPMSHX_RESULT_EXTENSION': str(module)}, check=True)
-    name = 'ResultProbe'
+                   env={**env, **selected}, check=True)
+    name = 'ExtensionProbe'
     dist = output / 'dist'
     build_env = {**os.environ, 'PYINSTALLER_CONFIG_DIR': str(output / 'pyinstaller')}
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--name', name, '--onedir', '--windowed',
         '--paths', source, '--workpath', output / 'work', '--distpath', dist, '--specpath', output,
-        '--add-binary', f'{module}:native', '--add-data', f'{source / "tm1/model_configs"}:tm1/model_configs',
+        *(value for path in modules.values() for value in ('--add-binary', f'{path}:native')), '--add-data', f'{source / "tm1/model_configs"}:tm1/model_configs',
         '--exclude-module', 'pytest', '--exclude-module', 'tests', '--exclude-module', 'scipy',
         '--exclude-module', 'matplotlib', '--exclude-module', 'IPython', entry], cwd=source, env=build_env, check=True)
     relocated = output / 'relocated app'
@@ -116,15 +131,18 @@ def build(module, output):
     subprocess.run([program, 'report', output / 'frozen.json'], cwd=relocated, env=env, check=True)
     reference, frozen = (json.loads((output / filename).read_text(encoding='utf-8'))
                          for filename in ('source.json', 'frozen.json'))
-    if frozen['reports'] != reference['reports'] or frozen['build'] != reference['build']:
-        raise RuntimeError('The relocated application produced a different result report or build ID')
-    print(f"Verified {frozen['module']}, build {frozen['build']}")
+    builds = [{stage: item['build'] for stage, item in report['modules'].items()} for report in (reference, frozen)]
+    if frozen['reports'] != reference['reports'] or builds[0] != builds[1]:
+        raise RuntimeError('The relocated application produced a different report or build ID')
+    for item in frozen['modules'].values():
+        print(f"Verified {item['module']}, build {item['build']}")
 
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == 'report':
         report(Path(sys.argv[2]))
-    elif len(sys.argv) == 3:
-        build(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve())
+    elif len(sys.argv) == 4:
+        build(dict(result=Path(sys.argv[1]).resolve(strict=True), geometry=Path(sys.argv[2]).resolve(strict=True)),
+              Path(sys.argv[3]).resolve())
     else:
-        raise SystemExit('Usage: frozen_extension_probe.py EXTENSION OUTPUT_DIRECTORY')
+        raise SystemExit('Usage: frozen_extension_probe.py RESULT_EXTENSION GEOMETRY_EXTENSION OUTPUT_DIRECTORY')

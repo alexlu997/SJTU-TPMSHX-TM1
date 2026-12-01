@@ -30,7 +30,7 @@ See [capabilities](../docs/capabilities.en.md) for approximation modes and exten
 
 ### Active native stage bindings
 
-Geometry, preparation and solver use C interfaces. Result evaluation uses a nanobind extension.
+Preparation and solver use C interfaces. Geometry calculations and result evaluation use nanobind extensions.
 
 - **Preparation (`native/preprocess/`, ABI 5)**: `python/cpp_interface/native_preparation.py` and `python/cpp_interface/preparation_host.py` bind the flat 2D and 3D `v1` family entries with unified `tpmshx_preparation_callbacks_v3`. `python/preprocess/two_d/preparation.py` builds the immutable 2D `CaseData` from arrays and metadata that the binding copies before release. `python/preprocess/three_d/preparation.py` builds the immutable 3D `CaseData` from arrays and metadata that the binding copies before release. `python/physical_models/zone_units.py` owns saved zone-unit conversion.
 - **Inlet-property queries** use two entries in `python/cpp_interface/inlet_properties.py`. Standalone `physical_models.tpms_calc.compute` uses `tpmshx_preparation_cached_inlet_v1`. Queries with supplied geometry use `tpmshx_query_inlet_properties_v2`. The preparation image owns the shared caches. Python selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings. See [inlet-property query](../docs/native-stages.md#inlet-property-query).
@@ -61,7 +61,7 @@ Use this table to find the C++ owner of a numerical rule.
 | Quick Design stage preparation and execution | [quick_design_prepare_v2.cpp](../native/preprocess/quick_design_prepare_v2.cpp): `tpmshx_prepare_quick_design_v3`, `tpmshx_quick_pressure_fractions_v3`; [quick_design_run.cpp](../native/solver/quick_design_run.cpp): `tpmshx_run_quick_design_v3`, `tpmshx_quick_run_report_v1` |
 | Stage evaluation and qualification | [result_stage.cpp](../native/postprocess/result_stage.cpp): `evaluate`, `evaluate_applicability`, `evaluate_physical_balance`, `evaluate_qualification` |
 
-Geometry uses geometry ABI 2 and field ABI 3.
+Geometry uses extension interface 2.
 Preparation uses preparation ABI 5 and Quick Design preparation v3.
 Results use extension interface 3.
 See [C++ interfaces](../docs/cpp-migration.md) for solver internals and [kept Python responsibilities](../docs/architecture.md#retained-python-responsibilities) for the Python boundary.

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import List
 from tm1.physical_models import tpms_calc
 from tm1.cpp_interface import _native_geometry, _native_zones
+from tm1.data_types.numeric_inputs import reject_boolean
 
 from tm1.run_control.logutil import get_logger
 
@@ -76,6 +77,7 @@ class ZoneConfig:
         if not self.zones:
             raise ValueError("At least one zone is required")
         for zone in self.zones:
+            reject_boolean((zone.y_frac_start, zone.y_frac_end, zone.L_mm, zone.t_mm))
             if not (np.isfinite(zone.y_frac_start) and np.isfinite(zone.y_frac_end)):
                 raise ValueError(f"Zone '{zone.name}': endpoints must be finite")
 
@@ -278,7 +280,6 @@ def compute_zone_statistics(Ta, Tb, Ts, zone_id, zones,
     -------
     list of dicts, one per zone.
     """
-    from tm1.data_types.numeric_inputs import reject_boolean
     from tm1.cpp_interface import _native_result_balance as native
     Ta_flat = np.ravel(reject_boolean(Ta))
     Tb_flat = np.ravel(reject_boolean(Tb))

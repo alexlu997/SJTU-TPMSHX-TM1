@@ -1,4 +1,4 @@
-"""Build and qualify the independent result extension from its locked inputs."""
+"""Build and qualify the independent extension stages from their locked inputs."""
 import json
 from pathlib import Path
 import sys
@@ -37,8 +37,8 @@ def result_build(request, tmp_path, monkeypatch):
         monkeypatch.setattr(native, name, forbidden)
     monkeypatch.setattr(native.ct, 'CDLL', forbidden)
     monkeypatch.setattr(native, 'run', run)
-    monkeypatch.setattr(native, 'record_result_build', lambda cache, host: records.append(host))
-    monkeypatch.setattr(native, 'result_build_record', lambda *args: {})
+    monkeypatch.setattr(native, 'record_extension_build', lambda cache, host, stage: records.append((host, stage)))
+    monkeypatch.setattr(native, 'extension_build_record', lambda *args: {})
     monkeypatch.setattr(native, 'verify_model_exports', lambda *args: None)
     return host, root, cache, python, lock, cmake, commands, records
 
@@ -59,7 +59,7 @@ def test_result_build_has_no_source_or_model_generation_step(result_build):
     assert not (cache/'src').exists() and not (cache/'generated').exists()
     assert f'-DPython_EXECUTABLE={python}' in configure
     assert f"-Dnanobind_DIR={cache/'src'/('nanobind-' + native.LOCK['archives']['nanobind']['version'])/'cmake'}" in configure
-    assert records == [host]
+    assert records == [(host, 'result')]
     query = cache/'build'/f'result-{host}/.cmake/api/v1/query'
     assert {path.name for path in query.iterdir()} == {'codemodel-v2', 'toolchains-v1'}
 
@@ -84,13 +84,13 @@ def test_result_verification_runs_all_independent_callers(result_build, monkeypa
     host, _, cache, _, _, cmake, commands, _ = result_build
     exported, metadata = [], []
     monkeypatch.setattr(native, 'verify_model_exports', lambda *args: exported.append(args[:3]))
-    monkeypatch.setattr(native, 'result_build_record', lambda *args: metadata.append(args))
+    monkeypatch.setattr(native, 'extension_build_record', lambda *args: metadata.append(args))
     native.verify(cache, host, 'result')
     suffix = '.exe' if host == 'windows-x64' else ''
     build = cache/'build'/f'result-{host}'
     assert commands == [(str(cmake), '--version')] + [(str(build/(name+suffix)),)
         for name in ('result_kernel_smoke', 'result_stage_smoke')]
-    assert exported == [(build, host, 'result')] and metadata == [(cache, host)]
+    assert exported == [(build, host, 'result')] and metadata == [(cache, host, 'result')]
 
 
 @pytest.mark.parametrize('action', ['fetch-cmake', 'fetch-nanobind', 'build', 'verify', 'publish'])
@@ -142,7 +142,7 @@ def test_linux_direct_full_solver_calls_stop_before_environment(tmp_path, monkey
 
 
 @pytest.mark.parametrize('host', ['macos-arm64', 'windows-x64'])
-def test_all_build_adds_result_without_changing_pilot_scope(tmp_path, monkeypatch, host):
+def test_all_build_adds_the_extensions_without_changing_pilot_scope(tmp_path, monkeypatch, host):
     selected = []
     monkeypatch.setattr(native, 'check_environment', lambda *args: None)
     monkeypatch.setattr(native, 'verify_sources', lambda *args: None)
@@ -152,26 +152,26 @@ def test_all_build_adds_result_without_changing_pilot_scope(tmp_path, monkeypatc
     monkeypatch.setattr(native, '_record_coolprop_build', lambda *args: None)
     monkeypatch.setattr(native, 'coolprop_build_record', lambda *args: {})
     monkeypatch.setattr(native, 'run', lambda *args, **kwargs: '')
-    monkeypatch.setattr(native, 'build_result', lambda cache, host, python: selected.append((cache, host, python)))
+    monkeypatch.setattr(native, 'build_extension', lambda *args: selected.append(args))
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'all')
-    assert selected == [(tmp_path, host, Path('/python'))]
+    assert selected == [(tmp_path, host, Path('/python'), stage) for stage in ('geometry', 'result')]
     selected.clear()
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'pilot')
     assert selected == []
 
 
-@pytest.fixture(params=HOSTS)
-def result_metadata(request, tmp_path):
-    host = request.param
-    build = tmp_path/'build'/f'result-{host}'
-    image = build/native.image_name(host, 'result')
+def write_metadata(tmp_path, host, stage):
+    """Write the CMake File API reply of one actual extension build."""
+    build = tmp_path/'build'/f'{stage}-{host}'
+    image = build/native.image_name(host, stage)
     image.parent.mkdir(parents=True)
     image.write_bytes(b'actual result image')
     reply = build/'.cmake/api/v1/reply'
     reply.mkdir(parents=True)
     (reply/'index-current.json').write_text(json.dumps(dict(objects=[
         dict(kind=kind, jsonFile=kind+'.json') for kind in ('codemodel', 'toolchains')])))
-    names = ('tpmshx_result', '_tm1_result')
+    languages = native.EXTENSIONS[stage][1]
+    names = tuple(languages)
     (reply/'codemodel.json').write_text(json.dumps(dict(configurations=[dict(name='Release',
         targets=[dict(name=name, jsonFile=name+'.json') for name in names])])) )
     compiler = dict(path='/actual/cxx', id='ActualCompiler', version='21.0')
@@ -180,28 +180,34 @@ def result_metadata(request, tmp_path):
     (sdk/'SDKSettings.json').write_text('{"Version":"27.0","CanonicalName":"macosx27.0"}')
     if host == 'macos-arm64':
         compiler['implicit'] = dict(includeDirectories=[(sdk/'usr/include').as_posix()])
-    toolchains = [dict(language='CXX', compiler=compiler)]
+    toolchains = [dict(language=language, compiler=compiler) for language in sorted(set().union(*languages.values()))]
     (reply/'toolchains.json').write_text(json.dumps(dict(toolchains=toolchains)))
     for name in names:
         sources = [dict(path='src/actual.cpp')]
-        groups = [dict(language='CXX', compileCommandFragments=[dict(fragment='actual optimized strict CXX options')])]
-        if name == '_tm1_result':
+        groups = [dict(language=language, compileCommandFragments=[dict(fragment=f'actual strict {language} options')])
+                  for language in languages[name]]
+        if name == f'_tm1_{stage}':
             sources[0]['compileGroupIndex'] = 0
             groups[0]['defines'] = [dict(define='Py_LIMITED_API=0x030C0000')]
         (reply/(name+'.json')).write_text(json.dumps(dict(artifacts=[dict(path=image.name)],
-            sources=sources, compileGroups=groups, link=dict(language='CXX'))))
+            sources=sources, compileGroups=groups, link=dict(language=sorted(languages[name])[-1]))))
     (build/'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS_RELEASE:STRING=actual release options\n'
         f'CMAKE_OSX_SYSROOT:STRING={sdk}\nCMAKE_SYSTEM_VERSION:STRING=actual-system-version\n')
     if host == 'windows-x64':
-        (build/'_tm1_result.vcxproj').write_text('<Project><PropertyGroup>'
+        (build/f'_tm1_{stage}.vcxproj').write_text('<Project><PropertyGroup>'
             '<WindowsTargetPlatformVersion>10.0.1</WindowsTargetPlatformVersion></PropertyGroup></Project>')
     return tmp_path, host, build, reply, compiler, sdk
 
 
+@pytest.fixture(params=HOSTS)
+def result_metadata(request, tmp_path):
+    return write_metadata(tmp_path, request.param, 'result')
+
+
 def test_result_metadata_records_actual_targets_and_toolchain(result_metadata):
     cache, host, _, _, compiler, sdk = result_metadata
-    native.record_result_build(cache, host)
-    record = native.result_build_record(cache, host)
+    native.record_extension_build(cache, host, 'result')
+    record = native.extension_build_record(cache, host, 'result')
     assert record['toolchains'][0]['compiler'] == compiler
     assert set(record['targets']) == {'tpmshx_result', '_tm1_result'}
     assert record['targets']['tpmshx_result']['sources'] == [dict(path='src/actual.cpp')]
@@ -214,6 +220,14 @@ def test_result_metadata_records_actual_targets_and_toolchain(result_metadata):
     assert 'coolprop_build' not in record
     if host == 'windows-x64':
         assert record['sdk']['windows_target_platform_versions'] == ['10.0.1']
+
+
+def test_geometry_metadata_records_the_c_fitting_target(tmp_path):
+    cache, host, *_ = write_metadata(tmp_path, 'macos-arm64', 'geometry')
+    native.record_extension_build(cache, host, 'geometry')
+    record = native.extension_build_record(cache, host, 'geometry')
+    assert {name: {group['language'] for group in target['compile_groups']}
+            for name, target in record['targets'].items()} == native.EXTENSIONS['geometry'][1]
 
 
 @pytest.mark.parametrize('fault', ['missing-language', 'unexpected-c', 'extra-language', 'missing-options'])
@@ -231,7 +245,7 @@ def test_result_metadata_rejects_unexpected_target_languages_or_missing_options(
         groups[-1].pop('compileCommandFragments')
     path.write_text(json.dumps(target))
     with pytest.raises(RuntimeError, match='required compilation options or languages'):
-        native.record_result_build(cache, host)
+        native.record_extension_build(cache, host, 'result')
     assert not (build/'result-toolchain.json').exists()
 
 
@@ -314,7 +328,7 @@ def test_result_publication_uses_its_platform_image_without_eos_records(result_b
     monkeypatch.setattr(native, 'build', lambda *args: events.append(('build', args[-1])))
     monkeypatch.setattr(native, 'verify', lambda *args: events.append(('verify', args[-1])))
     monkeypatch.setattr(native, 'run', lambda command, *args, **kwargs: 'actual-commit\n' if 'rev-parse' in command else '')
-    monkeypatch.setattr(native, 'result_build_record', lambda *args: dict(toolchains=[dict(language='CXX')]))
+    monkeypatch.setattr(native, 'extension_build_record', lambda *args: dict(toolchains=[dict(language='CXX')]))
     assert native.publish(cache, host, python, lock, 'result') == target
     assert events == [('build', 'result'), ('verify', 'result')]
     assert target.read_bytes() == source.read_bytes()
@@ -338,5 +352,5 @@ def test_each_module_source_requires_the_python_312_stable_abi(result_metadata, 
     target['compileGroups'].append(group)
     path.write_text(json.dumps(target))
     with pytest.raises(RuntimeError, match='stable ABI for src/second.cpp'):
-        native.record_result_build(cache, host)
+        native.record_extension_build(cache, host, 'result')
     assert not (build / 'result-toolchain.json').exists()

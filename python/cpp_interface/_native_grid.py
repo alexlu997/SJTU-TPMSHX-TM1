@@ -1,51 +1,12 @@
-"""Adapt grid data for the native geometry library."""
-import ctypes as ct
-from functools import lru_cache
-
+"""Adapt grid data for the native geometry module."""
 import numpy as np
 
 from tm1.cpp_interface import _native_geometry as _geometry
+from tm1.data_types.numeric_inputs import reject_boolean
 
-from ._native_values import GridPort as _Port, count as _index, grid_count as _count, real_scalar
+from ._native_values import count as _index, grid_count as _count, real_scalar
 
-_DoubleP = ct.POINTER(ct.c_double)
-_Size = ct.c_size_t
-_Uint = ct.c_uint32
-_SizeP = ct.POINTER(_Size)
-_IntP = ct.POINTER(ct.c_int32)
-_ByteP = ct.POINTER(ct.c_uint8)
-
-
-_port = _Port.from_mapping
-
-
-class _WallSpec(ct.Structure):
-    _fields_ = [('layers', _Size), ('minimum', _Size),
-                ('first', ct.c_double), ('growth', ct.c_double)]
-
-
-_D = ct.c_double
-_PortP = ct.POINTER(_Port)
-_SIGNATURES = {
-    'uniform': [_Size, _D, _DoubleP, _Size],
-    'adaptive': [_DoubleP, _D, _D, _DoubleP, _Size],
-    'aligned_filter': [_D, _DoubleP, _Size, _ByteP, _Size],
-    'aligned': [_Size, _DoubleP, _Size, _DoubleP, _Size],
-    'wall': [_D, _Size, _Size, _D, _D, _DoubleP, _Size],
-    'port_edges': [_DoubleP, _Size, _PortP, _Size, _Size, _DoubleP, _Size, _SizeP],
-    'breaks_2d': [_DoubleP, _PortP, _Size, _Size, _DoubleP, _Size, _SizeP],
-    'wall_spec': [_Size, _Size, ct.POINTER(_WallSpec)],
-    'port_wall_axis': [_Size, _Size, _Size, _DoubleP, _Size, _DoubleP, _Size, _DoubleP, _Size],
-    'suggest': [_DoubleP, _D, _Size, _SizeP, _SizeP, _Size],
-    'axis_map': [ct.c_int32, _IntP, _Size],
-    'rectangles': [_PortP, _D, _DoubleP, _Size],
-    'overlap': [_DoubleP, _Size, _D, _D, _Uint, _DoubleP, _Size],
-    'fractions': [_DoubleP, _Size, _D, _D, _Uint, _DoubleP, _DoubleP, _Size],
-    'partial': [_PortP, _DoubleP, _Size, _DoubleP, _Size, _Uint, _Size,
-                _DoubleP, _DoubleP, _Size],
-    'continuous_centres': [_Size, _D, _DoubleP, _Size, _Uint, _DoubleP, _Size],
-    'sigmoid_centres': [_Size, _D, _DoubleP, _Size, _Uint, _DoubleP, _Size],
-}
+_WINDOWS = tuple(tuple(f'{end}_{name}' for name in ('ctr', 'w', 'z_ctr', 'z_w')) for end in ('in', 'out'))
 
 
 def _scalar(value):
@@ -53,11 +14,12 @@ def _scalar(value):
 
 
 def _scalars(values):
-    values = tuple(values)
-    return (_D * len(values))(*(_scalar(value) for value in values))
+    return [_scalar(value) for value in values]
 
 
 def _widths(values):
+    if not isinstance(values, np.ndarray):
+        reject_boolean(values)
     array = np.asarray(values)
     if array.ndim != 1:
         raise ValueError('grid widths must be one-dimensional')
@@ -66,116 +28,73 @@ def _widths(values):
     return np.ascontiguousarray(array, dtype=np.float64)
 
 
-def _ports(configs):
-    configs = tuple(configs)
-    return (_Port * len(configs))(*(_port(config) for config in configs))
+def _port(config):
+    """Return the direction, active flag and optional window values of one port."""
+    if config is None:
+        return 0, False, ((None,) * 4,) * 2
+    windows = tuple(tuple(None if config.get(key) is None else real_scalar(config.get(key), name=key,
+                                                                             allow_nonfinite=True)
+                          for key in row) for row in _WINDOWS)
+    return _index(config.get('dir', 0), name='dir'), True, windows
 
 
-def _pointer(array):
-    return array.ctypes.data_as(_DoubleP)
-
-
-@lru_cache(maxsize=1)
-def _functions(owner):
-    return {name: owner._bind(f'grid_{name}', signature)
-            for name, signature in _SIGNATURES.items()}
-
-
-def _function(name):
-    return _functions(_geometry._library())[name]
-
-
-def uniform(count, length):
-    count = _count(count)
-    result = np.empty(count, dtype=np.float64)
-    _geometry._call(_function('uniform'), count, _scalar(length), _pointer(result), result.size)
-    return result
+def _call(name, *arguments):
+    return _geometry._call('grid_' + name, *arguments)
 
 
 def adaptive(length, height, diameter, alpha):
-    result = np.empty(2, dtype=np.float64)
-    _geometry._call(_function('adaptive'), _scalars((length, height)), _scalar(diameter),
-                    _scalar(alpha), _pointer(result), result.size)
+    result = _call('adaptive', _scalars((length, height)), _scalar(diameter), _scalar(alpha))
     return tuple(int(value) for value in result)
 
 
 def aligned_bounds(length, breakpoints):
-    points = tuple(_scalar(value) for value in breakpoints)
+    points = _scalars(breakpoints)
     length = _scalar(length)
-    values = (_D * len(points))(*points)
-    keep = np.empty(len(points), dtype=np.uint8)
-    _geometry._call(_function('aligned_filter'), length, values, len(values),
-                    keep.ctypes.data_as(_ByteP), keep.size)
+    keep = _call('aligned_filter', length, points)
     return sorted(set([0.] + [value for value, selected in zip(points, keep) if selected] + [length]))
 
 
 def aligned(count, bounds):
     count = _count(count)
-    values = _scalars(bounds)
     result = np.empty(count, dtype=np.float64)
-    _geometry._call(_function('aligned'), count, values, len(values), _pointer(result), result.size)
+    _call('aligned', count, _scalars(bounds), result)
     return result
 
 
 def wall(length, bulk, layers, first, growth):
     bulk, layers = _count(bulk), _count(layers)
     result = np.empty(bulk + 2 * layers, dtype=np.float64)
-    _geometry._call(_function('wall'), _scalar(length), bulk, layers, _scalar(first), _scalar(growth),
-                    _pointer(result), result.size)
+    _call('wall', _scalar(length), bulk, layers, _scalar(first), _scalar(growth), result)
     return result
 
 
-def _edges(name, lengths, ports, axis):
-    lengths, ports = _scalars(lengths), _ports(ports)
-    result = (_D * (4 * len(ports)))()
-    actual = _Size()
-    arguments = [lengths, len(lengths)] if name == 'port_edges' else [lengths]
-    _geometry._call(_function(name), *arguments, ports, len(ports), _count(axis),
-                    result, len(result), ct.byref(actual))
-    return [result[i] for i in range(actual.value)]
-
-
 def port_edges(lengths, ports, axis):
-    return _edges('port_edges', lengths, ports, axis)
+    return _call('port_edges', _scalars(lengths), [_port(port) for port in ports], _count(axis))
 
 
 def breaks_2d(lengths, ports, axis):
-    return _edges('breaks_2d', lengths, ports, axis)
+    return _call('breaks_2d', _scalars(lengths), [_port(port) for port in ports], _count(axis))
 
 
 def wall_spec(dimensions, knots):
-    result = _WallSpec()
-    _geometry._call(_function('wall_spec'), _count(dimensions), _count(knots), ct.byref(result))
-    return result.layers, result.first, result.growth, result.minimum
+    return _call('wall_spec', _count(dimensions), _count(knots))
 
 
 def port_wall_axis(dimensions, axis, count, bounds, bulk_bounds):
     count = _count(count)
-    outer, bulk = _scalars(bounds), _scalars(bulk_bounds)
     result = np.empty(count, dtype=np.float64)
-    _geometry._call(_function('port_wall_axis'), _count(dimensions), _count(axis), count,
-                    outer, len(outer), bulk, len(bulk), _pointer(result), result.size)
+    _call('port_wall_axis', _count(dimensions), _count(axis), count, _scalars(bounds), _scalars(bulk_bounds),
+          result)
     return result
 
 
 def suggest(lengths, diameter, budget, minimum):
-    lengths = _scalars(lengths)
-    floor = (_Size * 3)(*(_count(value) for value in minimum))
-    result = (_Size * 3)()
-    _geometry._call(_function('suggest'), lengths, _scalar(diameter), _count(budget), floor, result, 3)
-    return tuple(result)
-
-
-def axis_map(direction):
-    result = (ct.c_int32 * 7)()
-    _geometry._call(_function('axis_map'), _index(direction, name='direction'), result, 7)
-    return tuple(result)
+    floor = [_count(value) for value in minimum]
+    return tuple(_call('suggest', _scalars(lengths), _scalar(diameter), _count(budget), floor))
 
 
 def rectangles(port, cross2_length):
-    config, result = _port(port), (_D * 8)()
-    _geometry._call(_function('rectangles'), ct.byref(config), _scalar(cross2_length), result, 8)
-    values = tuple(result)
+    values = tuple(_call('rectangles', _port(port), _scalar(cross2_length)))
     return {'inlet_rect': values[:4], 'outlet_rect': values[4:]}
 
 
@@ -184,8 +103,7 @@ def overlap(widths, lower, upper, *, staggered=False):
     if not values.size:
         raise IndexError('index -1 is out of bounds for axis 0 with size 0')
     result = np.empty(values.size + bool(staggered), dtype=np.float64)
-    _geometry._call(_function('overlap'), _pointer(values), values.size,
-                    _scalar(lower), _scalar(upper), bool(staggered), _pointer(result), result.size)
+    _call('overlap', values, _scalar(lower), _scalar(upper), bool(staggered), result)
     return result
 
 
@@ -194,37 +112,32 @@ def fractions(widths, lower, upper, *, uniform=False):
     if not values.size:
         raise IndexError('index -1 is out of bounds for axis 0 with size 0')
     raw, profile = np.empty_like(values), np.empty_like(values)
-    _geometry._call(_function('fractions'), _pointer(values), values.size,
-                    _scalar(lower), _scalar(upper), bool(uniform), _pointer(raw), _pointer(profile), raw.size)
+    _call('fractions', values, _scalar(lower), _scalar(upper), bool(uniform), raw, profile)
     return raw, profile
 
 
 def partial_masks(port, cross1, cross2, n_cross2):
     config = _port(port)
     first = _widths(cross1)
-    second = np.empty(0, dtype=np.float64) if cross2 is None else _widths(cross2)
+    second = None if cross2 is None else _widths(cross2)
     shape = (len(first), _count(n_cross2))
     inlet, outlet = np.empty(shape, dtype=np.float64), np.empty(shape, dtype=np.float64)
-    _geometry._call(_function('partial'), ct.byref(config), _pointer(first), first.size,
-                    _pointer(second), second.size, cross2 is not None, shape[1],
-                    _pointer(inlet), _pointer(outlet), inlet.size)
+    _call('partial', config, first, second, shape[1], inlet, outlet)
     return inlet, outlet
 
 
 def continuous_centres(count, length, widths=None):
     span = _scalar(length)
     count = _count(count)
-    values = np.empty(0, dtype=np.float64) if widths is None else _widths(widths)
+    values = None if widths is None else _widths(widths)
     result = np.empty(count, dtype=np.float64)
-    _geometry._call(_function('continuous_centres'), count, span, _pointer(values),
-                    values.size, widths is not None, _pointer(result), result.size)
+    _call('continuous_centres', count, span, values, result)
     return result
 
 
 def sigmoid_centres(count, length, widths=None):
     count = _count(count)
-    values = np.empty(0, dtype=np.float64) if widths is None else _widths(widths)
-    result = np.empty(count if widths is None else values.size, dtype=np.float64)
-    _geometry._call(_function('sigmoid_centres'), count, _scalar(length), _pointer(values),
-                    values.size, widths is not None, _pointer(result), result.size)
+    values = None if widths is None else _widths(widths)
+    result = np.empty(count if values is None else values.size, dtype=np.float64)
+    _call('sigmoid_centres', count, _scalar(length), values, result)
     return result

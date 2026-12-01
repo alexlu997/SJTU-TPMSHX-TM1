@@ -61,7 +61,7 @@ CO₂ interpolation tables are separated by CoolProp version. Python defaults to
 
 ## Run the 2D and 3D examples
 
-The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. First build geometry, preparation, solver and result libraries with the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Record build and initial property-table times separately from solve time.
+The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry and result extensions and the preparation and solver libraries first. Record build and initial property-table times separately from solve time.
 
 On macOS:
 
@@ -181,7 +181,7 @@ Windows (PowerShell):
 Use the same `--cache` directory for later explicit `build`, `verify` and `publish` commands.
 A fresh clone can use the default cache above.
 
-The command builds and verifies solver, geometry, preparation and result libraries offline. It replaces all four host files in one transaction.
+The command builds and verifies the solver and preparation libraries and the geometry and result extensions offline. It replaces all four host files in one transaction.
 Missing dependencies or failed verification stop publication.
 Before replacing different contents, it saves each old library and matching record under `previous/`.
 Republishing identical contents keeps that backup. The solver uses `build.json`, geometry uses `geometry-build.json`, preparation uses `preparation-build.json`, and result uses `result-build.json`.
@@ -193,10 +193,11 @@ Stop related programs before rollback. Restore the selected library and its matc
 Restore the matching source, Python environment and property version too.
 Publication checks do not replace numerical regressions or desktop acceptance. Daily startup performs no build, installation or download.
 
-For geometry alone, use the locked CMake tool and independent geometry target. The environment lock must match the configured interpreter:
+For geometry alone, use the locked CMake tool, the locked nanobind source and the independent geometry target. The environment lock must match the configured interpreter:
 
 ```sh
 "$PYTHON" engineering/scripts/build_native_dependencies.py fetch-cmake
+"$PYTHON" engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 "$PYTHON" engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock engineering/requirements/base.txt
 ```
 
@@ -204,12 +205,13 @@ On Windows PowerShell:
 
 ```powershell
 & $tm1Python engineering/scripts/build_native_dependencies.py fetch-cmake
+& $tm1Python engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 & $tm1Python engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock engineering/requirements/base.txt
 ```
 
 Use the matching BO lock for a BO environment. Separate `build` and `verify` commands also accept `--component geometry`.
 Geometry-only publication does not build or replace solver/run_state. Old checkpoints still need their exact retained solver runtime.
-Use `TPMSHX_GEOMETRY_LIBRARY` to select a geometry file outside the default directory.
+Use `TPMSHX_GEOMETRY_EXTENSION` to select a geometry extension outside the default directory.
 Historical result reading and independent postprocessing do not load geometry.
 Preparation can also be published independently. First build locked CoolProp in the same cache. Then use `publish --component preparation`.
 This command builds no solver or run_state. It publishes only preparation and `preparation-build.json`.

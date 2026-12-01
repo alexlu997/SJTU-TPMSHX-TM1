@@ -19,19 +19,22 @@ from tm1.applications.protocol.framing import ProtocolError, decode_json, encode
 
 
 def hello(catalog, args, client, protocols):
-    from tm1.cpp_interface import _native_geometry, extensions
+    from tm1.cpp_interface import extensions
     from tm1.cpp_interface.quick_design import QuickSolver
     from tm1.cpp_interface.stage_libraries import preparation_library
     from tm1.run_control.module_ports import RunControl, resolve_control
 
-    geometry = _native_geometry._library()
     solver_path = resolve_control(RunControl(native_library=args.native_library,
                                              native_table_directory=args.native_table_directory)).native_library
-    images = [('geometry', geometry.path, geometry.library.tpmshx_geometry_abi_version_v1()),
-              ('solver', solver_path, QuickSolver(solver_path).abi)]
+    images = [('solver', solver_path, QuickSolver(solver_path).abi)]
     preparation = preparation_library.get()
     images.append((preparation_library.name, preparation.path, preparation_library.version))
-    libraries = []
+    def extension(name):
+        loaded = extensions.load(name)
+        return dict(name=name, abi_version=loaded.module.INTERFACE_VERSION,
+                    source_commit=(loaded.published or {}).get('source_commit'))
+
+    libraries = [extension('geometry')]
     for name, path, abi in images:
         record = Path(path).with_name('build.json' if name == 'solver' else name + '-build.json')
         revision = None
@@ -40,9 +43,7 @@ def hello(catalog, args, client, protocols):
             if Path(published['target_library']).resolve() == Path(path).resolve():
                 revision = published['source_commit']
         libraries.append(dict(name=name, abi_version=abi, source_commit=revision))
-    result = extensions.load('result')
-    libraries.append(dict(name='result', abi_version=result.module.INTERFACE_VERSION,
-                          source_commit=(result.published or {}).get('source_commit')))
+    libraries.append(extension('result'))
     return dict(protocol=VERSION, package_version=__version__, operations=catalog.operations,
                 routes=catalog.routes, native_libraries=libraries)
 

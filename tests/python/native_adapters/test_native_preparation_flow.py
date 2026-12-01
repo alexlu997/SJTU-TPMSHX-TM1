@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from tm1.cpp_interface import _native_flow as native
-from tm1.cpp_interface import _native_grid
 from tests.python import float64_oracle as oracle
 from tests.python import preparation_flow_reference as reference
 
@@ -175,13 +174,6 @@ def test_delta_target_does_not_query_unused_properties(monkeypatch):
         pytest.fail('the delta branch did not query heat capacity')
     monkeypatch.setattr(sizing, 'fluid_props', forbidden)
     assert sizing.t_target(SimpleNamespace(T_in_h=400., dT=30.)) == 370.
-
-
-@pytest.mark.parametrize('dtype', [float, np.float16, np.float32, np.float64])
-def test_quick_design_uniform_grid_promotes_to_float64(dtype):
-    length = dtype(.047)
-    expected = np.full(17, float(length) / 17, dtype=np.float64)
-    np.testing.assert_array_equal(_native_grid.uniform(17, length), expected, strict=True)
 
 
 def test_legacy_air_builder_keeps_its_two_sides_and_floor10(monkeypatch):

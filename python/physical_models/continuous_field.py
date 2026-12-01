@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 from tm1.cpp_interface import _native_continuous
+from tm1.data_types.numeric_inputs import reject_boolean
 
 # ─── Default decision-vector layout ─────────────────────────────────
 
@@ -63,6 +64,8 @@ def decision_bounds(n_ctrl_x: int = DEFAULT_N_CTRL_X,
                     ) -> Tuple[np.ndarray, np.ndarray]:
     """Return (lb, ub) numpy arrays of length decision_dim(...)."""
     n_per_field = decision_dim(n_ctrl_x, n_ctrl_y, symmetric_y, n_ctrl_z=n_ctrl_z) // 2
+    reject_boolean(L_bounds)
+    reject_boolean(t_bounds)
     lb = np.concatenate([np.full(n_per_field, L_bounds[0]),
                          np.full(n_per_field, t_bounds[0])])
     ub = np.concatenate([np.full(n_per_field, L_bounds[1]),
@@ -82,7 +85,7 @@ def decode_decision_vector(x: np.ndarray,
     half is the first ⌈My/2⌉ rows along y; the remaining rows are mirrored
     in place from the half (excluding the seam row when My is odd).
     """
-    x = np.asarray(x, dtype=np.float64)
+    x = np.asarray(reject_boolean(x), dtype=np.float64)
     if x.ndim != 1 or not np.all(np.isfinite(x)):
         raise ValueError('decision vector must be one-dimensional and finite')
     My_eff = (n_ctrl_y + 1) // 2 if symmetric_y else n_ctrl_y
@@ -122,8 +125,8 @@ def encode_decision_vector(L_ctrl: np.ndarray,
     enforce symmetry of the input (caller's responsibility). Use a symmetric
     seed if you want symmetric_y=True to round-trip exactly.
     """
-    L_ctrl = np.asarray(L_ctrl, dtype=np.float64)
-    t_ctrl = np.asarray(t_ctrl, dtype=np.float64)
+    L_ctrl = np.asarray(reject_boolean(L_ctrl), dtype=np.float64)
+    t_ctrl = np.asarray(reject_boolean(t_ctrl), dtype=np.float64)
     if (L_ctrl.ndim not in (2, 3) or L_ctrl.shape != t_ctrl.shape
             or not np.all(np.isfinite(L_ctrl)) or not np.all(np.isfinite(t_ctrl))):
         raise ValueError('L/t controls must be finite, matching two- or three-dimensional grids')
@@ -146,10 +149,11 @@ def encode_decision_vector(L_ctrl: np.ndarray,
 def _cell_centres(count, length, widths):
     if isinstance(count, (bool, np.bool_)) or not isinstance(count, (int, np.integer)) or count < 1:
         raise ValueError('grid counts must be positive integers')
+    reject_boolean(length)
     if widths is None:
         from tm1.cpp_interface._native_grid import continuous_centres
         return continuous_centres(count, length, None)
-    widths = np.asarray(widths, dtype=np.float64)
+    widths = np.asarray(reject_boolean(widths), dtype=np.float64)
     if (widths.shape != (count,) or not np.all(np.isfinite(widths) & (widths > 0))
             or not np.isclose(widths.sum(), length, rtol=1e-12, atol=0.)):
         raise ValueError('cell widths must be finite, positive and cover the field domain')
@@ -200,6 +204,9 @@ class ContinuousFieldConfig:
     Lz_domain: float | None = None
 
     def __post_init__(self):
+        for value in (self.ctrl_x, self.ctrl_y, self.L_ctrl, self.t_ctrl, self.ctrl_z, self.L_domain,
+                      self.H_domain, self.Lz_domain, self.L_bounds, self.t_bounds):
+            reject_boolean(value)
         self.ctrl_x = np.array(self.ctrl_x, dtype=np.float64, copy=True)
         self.ctrl_y = np.array(self.ctrl_y, dtype=np.float64, copy=True)
         self.L_ctrl = np.array(self.L_ctrl, dtype=np.float64, copy=True)
@@ -280,7 +287,7 @@ class ContinuousFieldConfig:
         lengths = (self.L_domain, self.H_domain) + (() if self.ctrl_z is None else (self.Lz_domain,))
         if len(coordinates) != len(nodes):
             raise ValueError('sampling axes must match the field dimension')
-        coordinates = tuple(np.asarray(points, dtype=float) for points in coordinates)
+        coordinates = tuple(np.asarray(reject_boolean(points), dtype=float) for points in coordinates)
         for points, length in zip(coordinates, lengths):
             if (points.ndim != 1 or not points.size or not np.all(np.isfinite(points))
                     or np.any(np.diff(points) <= 0) or points[0] < 0 or points[-1] > length):
@@ -348,8 +355,8 @@ def uniform_field(L_mm: float, t_mm: float,
                   n_ctrl_x: int = DEFAULT_N_CTRL_X,
                   n_ctrl_y: int = DEFAULT_N_CTRL_Y) -> ContinuousFieldConfig:
     """Build a uniform-field config (useful for sanity checks vs single-zone)."""
-    L_ctrl = np.full((n_ctrl_x, n_ctrl_y), L_mm, dtype=np.float64)
-    t_ctrl = np.full((n_ctrl_x, n_ctrl_y), t_mm, dtype=np.float64)
+    L_ctrl = np.full((n_ctrl_x, n_ctrl_y), reject_boolean(L_mm), dtype=np.float64)
+    t_ctrl = np.full((n_ctrl_x, n_ctrl_y), reject_boolean(t_mm), dtype=np.float64)
     ctrl_x = control_axis(n_ctrl_x, L_domain)
     ctrl_y = control_axis(n_ctrl_y, H_domain)
     return ContinuousFieldConfig(

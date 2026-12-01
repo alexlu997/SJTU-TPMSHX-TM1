@@ -58,24 +58,7 @@ set_target_properties(tpmshx_geometry PROPERTIES
     CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 
-set(TPMSHX_GEOMETRY_C_SOURCES
-    "${TPMSHX_ROOT}/native/geometry/geometry_c_api.cpp"
-    "${TPMSHX_ROOT}/native/geometry/grid_c_api.cpp"
-    "${TPMSHX_ROOT}/native/geometry/field_lut_c_api.cpp"
-    "${TPMSHX_ROOT}/native/geometry/field_sigmoid_c_api.cpp"
-    "${TPMSHX_ROOT}/native/geometry/field_continuous_c_api.cpp")
-add_library(tpmshx_geometry_c STATIC ${TPMSHX_GEOMETRY_C_SOURCES})
-add_library(tpmshx_geometry_shared SHARED ${TPMSHX_GEOMETRY_C_SOURCES})
-target_compile_definitions(tpmshx_geometry_shared PRIVATE TPMSHX_GEOMETRY_BUILD_SHARED)
-target_compile_definitions(tpmshx_geometry_shared PRIVATE TPMSHX_FIELD_BUILD_SHARED)
-foreach(target IN ITEMS tpmshx_geometry_c tpmshx_geometry_shared)
-    target_link_libraries(${target} PUBLIC tpmshx_geometry)
-    set_target_properties(${target} PROPERTIES
-        CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON
-        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
-endforeach()
-
-foreach(target IN ITEMS tpmshx_grid tpmshx_fields tpmshx_geometry tpmshx_geometry_c tpmshx_geometry_shared)
+foreach(target IN ITEMS tpmshx_grid tpmshx_fields tpmshx_geometry)
     set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
     if(MSVC)
@@ -87,27 +70,16 @@ foreach(target IN ITEMS tpmshx_grid tpmshx_fields tpmshx_geometry tpmshx_geometr
 endforeach()
 set_target_properties(tpmshx_xy_fitpack PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 
+# The preparation and solver builds use only the static geometry targets.
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    return()
+endif()
+include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
+tpmshx_bind_stage(geometry)
+
 if(NOT TPMSHX_BUILD_QUALIFICATION)
     return()
 endif()
-
-foreach(kind IN ITEMS static shared)
-    add_executable(geometry_c_${kind} "${TPMSHX_ROOT}/tests/cpp/geometry_c_smoke.c")
-    target_compile_features(geometry_c_${kind} PRIVATE c_std_11)
-    set_target_properties(geometry_c_${kind} PROPERTIES LINKER_LANGUAGE CXX C_EXTENSIONS OFF)
-    if(kind STREQUAL static)
-        target_link_libraries(geometry_c_${kind} PRIVATE tpmshx_geometry_c)
-    else()
-        target_link_libraries(geometry_c_${kind} PRIVATE tpmshx_geometry_shared)
-        target_compile_definitions(geometry_c_${kind} PRIVATE TPMSHX_GEOMETRY_USE_SHARED)
-    endif()
-    if(APPLE)
-        set_target_properties(geometry_c_${kind} PROPERTIES BUILD_RPATH "@loader_path")
-    elseif(UNIX)
-        set_target_properties(geometry_c_${kind} PROPERTIES BUILD_RPATH_USE_ORIGIN YES)
-    endif()
-    add_test(NAME geometry_c_${kind} COMMAND geometry_c_${kind})
-endforeach()
 
 add_executable(geometry_kernel_smoke "${TPMSHX_ROOT}/tests/cpp/geometry_kernel_smoke.cpp")
 target_include_directories(geometry_kernel_smoke PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")

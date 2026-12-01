@@ -24,11 +24,11 @@ See [C++ migration history](history/cpp-migration-history.md) for version 0.1–
 
 ## C++ core scope
 
-Three shared libraries and a CPython result extension run the production numerical calculations.
+Two shared libraries and two CPython extensions run the production numerical calculations.
 
 | Native image | Source directory | Interface and role |
 | --- | --- | --- |
-| Geometry | [geometry](../native/geometry/) | Geometry ABI 2 and field ABI 3: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
+| Geometry | [geometry](../native/geometry/) | Geometry extension interface 2: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
 | Preparation | [preprocess](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
 | Solver | [solver](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4, capture ABI 2, and Quick Design run v3. |
 | Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
@@ -45,29 +45,31 @@ PR CI, merged-main CI, desktop delivery, cell-cap memory checks, real 3D BO, per
 
 The independent geometry core in [geometry](../native/geometry/) calculates standard, CO2, and asymmetric cell geometry, plus chi and solid conductivity.
 It also calculates grids, ports, six-direction axis maps, continuous XY/XYZ splines, sigmoid fields, linear LUTs, discrete zones, and Gaussian filtering.
-One shared file (`tpmshx_geometry_shared`) provides all of these operations.
+One CPython extension (`_tm1_geometry`) provides all of these operations.
 It uses only the C++ standard library, the marching-cubes port, and a restricted C17 FITPACK subset.
 It does not link CoolProp, SuperLU, AMGCL, Eigen, or the solver runtime.
 See [architecture](architecture.md#native-grids-and-design-fields) for grid and field ownership, and [fields-sources.md](../native/geometry/fields-sources.md) for provenance and BSD notices.
 
-`python/cpp_interface/_native_geometry.py` loads `tpmshx_geometry_shared` on demand through ctypes.
-Geometry, grid, and zone calls use geometry ABI 2, where status 2 reports a domain error.
-Continuous, sigmoid, and LUT calls use field ABI 3, where status 2 reports an allocation failure.
-Call buffers are borrowed with explicit element counts, and failure leaves caller outputs unchanged.
-XY spline handles and LUT objects keep a reference to their creating library until release.
+`python/cpp_interface/_native_geometry.py` loads `_tm1_geometry` on demand through `extensions.py`.
+Geometry, grid, and zone calls use the geometry status family, where status 2 reports a domain error.
+Continuous, sigmoid, and LUT calls use the field status family, where status 2 reports an allocation failure.
+Python allocates each output array. The module fills it and releases the GIL during the kernel call.
+XY spline objects and LUT objects keep their captured inputs until release.
 
-Use `libtpmshx_geometry_shared.dylib` on macOS arm64 or `tpmshx_geometry_shared.dll` on Windows x64.
+Use `_tm1_geometry.abi3.so` on macOS arm64 or `_tm1_geometry.pyd` on Windows x64.
 Source checkouts load from `native/lib/<host>/`, and frozen desktop packages load from `native/`.
-Set `TPMSHX_GEOMETRY_LIBRARY` to an absolute prebuilt path to select another geometry library.
-Historical result reading and offline postprocessing do not load this library.
-After any C++ or compiled model-data edit, rebuild the affected libraries and restart the process.
+Set `TPMSHX_GEOMETRY_EXTENSION` to an absolute prebuilt path to select another geometry extension.
+Each process loads one geometry build. Start a new process to use a different build.
+Historical result reading and offline postprocessing do not load this extension.
+After any C++ or compiled model-data edit, rebuild the affected images and restart the process.
 
-To fetch the locked CMake tool and publish geometry alone on macOS:
+To fetch the locked CMake tool and nanobind source and publish geometry alone on macOS:
 
 ```sh
 tm1_python="$(sed -n '1p' .venv-path)"
 tm1_lock=engineering/requirements/base.txt
 "$tm1_python" engineering/scripts/build_native_dependencies.py fetch-cmake
+"$tm1_python" engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 "$tm1_python" engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock "$tm1_lock"
 ```
 
@@ -77,13 +79,14 @@ On Windows PowerShell:
 $tm1Python = Get-Content .venv-path -TotalCount 1
 $tm1Lock = 'engineering/requirements/base.txt'
 & $tm1Python engineering/scripts/build_native_dependencies.py fetch-cmake
+& $tm1Python engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 & $tm1Python engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock $tm1Lock
 ```
 
 Select `bo-macos.txt` or `bo-windows.txt` when `.venv-path` points to a BO environment.
 Use `build --component geometry` and `verify --component geometry` to run steps separately with the same `--cache`.
 Standalone builds write to `.cache/native-deps/build/geometry-<host>` by default.
-Geometry-only publication updates `geometry-build.json` and keeps previous differing libraries under `previous/`.
+Geometry-only publication updates `geometry-build.json` and keeps previous differing images under `previous/`.
 Default full publication builds and validates all four images before one transaction publishes them together.
 Each library writes its own build record (`build.json`, `geometry-build.json`, `preparation-build.json`, `result-build.json`) with `source_commit` and `source_changes`.
 Failed replacement rolls back staged files and reports recovery paths.

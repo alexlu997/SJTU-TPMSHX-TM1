@@ -986,7 +986,7 @@ assert result.fields['Ta'].shape == result.fields['K_ss'].shape
         os.environ,
         TPMSHX_PREPARATION_LIBRARY=missing,
         TPMSHX_RESULT_EXTENSION=missing,
-        TPMSHX_GEOMETRY_LIBRARY=missing,
+        TPMSHX_GEOMETRY_EXTENSION=missing,
     )
     process = subprocess.run(
         [sys.executable, '-c', script, str(case_path), str(library_path())],
