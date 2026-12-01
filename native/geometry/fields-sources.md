@@ -50,15 +50,15 @@ Existing raw spline `1e-13` and physical-polynomial `3e-14` checks do not establ
 [native/geometry/field_sigmoid.cpp](field_sigmoid.cpp) keeps the project sigmoid and ordered layer blending in `float64`.
 It normalizes all real inputs to `float64` and uses `std::exp` on the clipped [-50, 50] domain.
 It does not replace the sequence with normalized layer weights.
-Field ABI 3 exposes the `float64` sigmoid functions without a float32 dispatch flag.
-Geometry ABI 2 uses `float64` geometry inputs and outputs.
+The geometry extension exposes the `float64` sigmoid functions without a float32 dispatch flag.
+Its geometry entries use `float64` inputs and outputs.
 The Python adapter keeps the supported exp warning policy and original call order.
 It does not emulate every NumPy ufunc error mode.
 
 [native/geometry/field_lut.cpp](field_lut.cpp) implements the two-table linear query in the original corner order.
 Each table keeps its own fast64/general path, selected before double-buffer conversion.
 Current dtype, byte order and writability affect that choice.
-The Python DTO captures axes/table references and retains its creating library.
+The preparation image binds this query. The Python DTO captures axes/table references and retains that preparation image.
 In-place data changes remain visible. Attribute rebinding does not replace the captured references.
 NPZ validation and cache I/O remain in Python. The native query adds no parameter clipping or fitted correction.
 

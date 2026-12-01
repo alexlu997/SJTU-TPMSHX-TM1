@@ -1,4 +1,4 @@
-"""TPMS geometry entry points backed by the native geometry and preparation libraries.
+"""TPMS geometry entry points backed by the native geometry extension and preparation library.
 
 Cell length and full wall thickness use mm. Area density uses 1/m.
 Hydraulic diameter uses m. The default voxel resolution remains N=128.

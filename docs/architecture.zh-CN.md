@@ -29,8 +29,8 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
-| `_tm1_geometry` | [native/bindings/](../native/bindings/) 与 [native/geometry/](../native/geometry/) | 几何接口 2：TPMS 单元几何、chi/Kss、网格、端口、样条、sigmoid 场、LUT 与分区。 |
-| `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | preparation ABI 5 与 Quick Design 准备 v3。负责物性、Nu、固定 D-F、二维／三维准备、入口查询及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
+| `_tm1_geometry` | [native/bindings/](../native/bindings/) 与 [native/geometry/](../native/geometry/) | 几何接口 2：TPMS 单元几何、chi/Kss、由 LUT 孔隙率与面积计算的材料值、网格、端口、样条、sigmoid 场与分区。 |
+| `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | preparation ABI 5 与 Quick Design 准备 v3。负责物性、Nu、固定 D-F、二维／三维准备、入口查询、sigmoid 表插值及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
 | `tpmshx_solver_shared` | [native/solver/](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4（捕获 ABI 2）与 Quick Design 运行 v3：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
 | `_tm1_result` | [native/bindings/](../native/bindings/) 与 [native/postprocess/](../native/postprocess/) | 结果接口 3（`float64` 数组与 `int32` 分区标签）：工程指标、物理平衡、适用性检查、分区统计与资格判断。 |
 

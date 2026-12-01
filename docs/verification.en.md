@@ -119,7 +119,7 @@ Native jobs set `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1`. Missing required libraries
 
 Independent formulas, discrete energy balances, manufactured solutions, component replay and fixed historical references replace Python solver comparisons. Retired iterators are not retained as a second solver.
 
-Each platform calls the [native workflow](../.github/workflows/native.yml). It builds native libraries once with Python 3.13 and runs independent C/C++ callers. The result extension uses the CPython 3.12 stable ABI. Python 3.12 and 3.13 use the same Windows build.
+Each platform calls the [native workflow](../.github/workflows/native.yml). It builds native libraries once with Python 3.13 and runs independent C/C++ callers. The geometry and result extensions use the CPython 3.12 stable ABI. Python 3.12 and 3.13 use the same Windows build.
 Native, fast, integration, and BO tests can use runtime archives from any matching `main` push in the same repository.
 Its CI run must pass, and its commit must be an ancestor of the base commit.
 CI selects one run with matching native inputs, build steps, and hosted toolchains for both platforms.

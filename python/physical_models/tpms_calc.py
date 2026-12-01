@@ -6,7 +6,7 @@ computes geometry and closure parameters for prepared solver inputs:
   epsilon, A_0, D_h, Re, Nu, dP/L, H_sf, K_ff, K_ss, rho, mu, k_f
 
 Includes:
-  - Geometry and material queries through the native geometry library
+  - Geometry and material queries through the native geometry extension
   - One native query for properties, Nu and fixed CFD Darcy-Forchheimer drag
   - Detached scalar values and warning records for the Python caller
 

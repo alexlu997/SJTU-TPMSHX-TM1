@@ -96,7 +96,7 @@ The geometry mapper raises `ZeroDivisionError` for status 2. The field mapper ra
 Python allocates each output array. The module accepts only C-contiguous arrays of the expected type and checks each element count.
 Outputs remain unchanged on failure. No C++ exception crosses the module boundary. Each call returns a status and a message.
 An `XYFit` object owns its fitted coefficients until Python releases it.
-LUT objects retain captured axes, table references and the creating binding; they do not own persistent native table handles.
+LUT objects come from the preparation image. They retain captured axes, table references and that image. They do not own persistent native table handles.
 In-place table changes remain visible. Attribute rebinding does not retarget a constructed LUT.
 Each query selects each table's arithmetic path from its current dtype, byte order and writability before buffer conversion.
 Returned arrays do not borrow native temporary storage.
@@ -105,7 +105,7 @@ See [field sources and local changes](fields-sources.md) for algorithms, fusion 
 The separate [preparation core](https://github.com/alexlu997/SJTU-TPMSHX-TM1/blob/main/docs/cpp-migration.md#native-preparation-core) calculates properties, DF and preparation values.
 It uses preparation ABI 5 and its own error mapping.
 The independent [result core](https://github.com/alexlu997/SJTU-TPMSHX-TM1/blob/main/docs/cpp-migration.md#native-result-core) calculates metrics, balances, zone statistics and numerical checks.
-It uses result ABI 3 and does not link geometry.
+It uses result interface 3 and does not link geometry.
 See [scope and delivery records](https://github.com/alexlu997/SJTU-TPMSHX-TM1/blob/main/docs/cpp-migration.md#cpp-core-scope).
 Desktop operation and experimental validation remain separate checks.
 
@@ -146,6 +146,7 @@ The field and filter subsets use SciPy **1.18.1** sources.
 The [field source record](fields-sources.md) lists fixed FITPACK, basis, LUT and ndimage references and local changes.
 Retain [scipy-LICENSE.txt](../../engineering/native_build/licenses/scipy-LICENSE.txt) and [ndimage-LICENSE.txt](../../engineering/native_build/licenses/ndimage-LICENSE.txt) unchanged with the NumPy notice.
 These BSD-3-Clause notices also apply when only the geometry/design-field extension is distributed.
+A binary distribution of `_tm1_geometry` must also provide [nanobind.txt](../../engineering/native_build/licenses/nanobind.txt) and [robin-map.txt](../../engineering/native_build/licenses/robin-map.txt).
 
 ## Local changes and numerical rules
 

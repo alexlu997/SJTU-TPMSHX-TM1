@@ -72,7 +72,7 @@ CO₂ 插值表按 CoolProp 版本隔离。Python 默认写入 `XDG_CACHE_HOME/c
 
 仓库自带 [air_2d.json](../examples/three_module/air_2d.json) 和
 [air_3d.json](../examples/three_module/air_3d.json)，使用随源码提供的模型资源，
-不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、准备库、求解库与结果库：使用 macOS C++
+不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、结果扩展、准备库与求解库：使用 macOS C++
 工具链，或 Windows x64 的 MSVC 开发者终端。构建和物性表首次生成的耗时与求解耗时分开。
 
 macOS：
