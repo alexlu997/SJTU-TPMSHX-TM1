@@ -16,9 +16,9 @@ import zipfile
 
 TIERS = ('docs', 'application', 'full')
 PLATFORMS = ('macos-15', 'windows-2022')
-# The build, installed SDK, generated headers, independent callers, and runtime notices.
+# The build, generated headers, independent callers, and runtime notices.
 NATIVE_INPUTS = (
-    '.gitattributes', 'CMakeLists.txt', 'LICENSE', 'native', 'tests/cpp', 'examples/cpp',
+    '.gitattributes', 'LICENSE', 'native', 'tests/cpp',
     'engineering/native_build', 'engineering/requirements/base.txt',
     'engineering/__init__.py', 'engineering/scripts/__init__.py',
     'engineering/scripts/build_coolprop.py', 'engineering/scripts/build_native_dependencies.py',
@@ -28,7 +28,6 @@ NATIVE_INPUTS = (
     'python/physical_models/df_surrogate/_prebuilt', 'python/development/__init__.py',
     'python/development/runs/__init__.py', 'python/development/runs/tools/__init__.py',
     'python/development/runs/tools/check_locked_environment.py',
-    'docs/native-stages.md', 'docs/native-stages.zh-CN.md',
 )
 DISPLAY_FILES = {
     'python/applications/gui/ui/' + name for name in (
@@ -48,7 +47,6 @@ DISPLAY_FILES = {
 def document(path):
     return (path in {'README.md', 'README.en.md', 'AGENTS.md'}
             or path.startswith('docs/') and not path.startswith('docs/contracts/')
-            and path not in NATIVE_INPUTS
             and path.endswith('.md'))
 
 

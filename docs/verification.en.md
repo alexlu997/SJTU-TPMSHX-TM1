@@ -82,7 +82,7 @@ Use `--component geometry`, `preparation`, or `result` to check one image. On Li
 
 PRs and main pushes select checks through an [explicit path list](../engineering/scripts/ci_scope.py).
 
-- `docs` applies to root README files, AGENTS, and Markdown files under `docs/` outside `docs/contracts/`, except for the two native SDK guides used by the build. Check local links, anchors, and project module commands.
+- `docs` applies to root README files, AGENTS, and Markdown files under `docs/` outside `docs/contracts/`. Check local links, anchors, and project module commands.
 - `application` applies only to PRs with listed display and layout modules, icons, their tests, and optional documents. Run both platform builds, application tests, integration, BO, and real-file postprocessing.
 - `full`: Solver, model, public interface, dependency, workflow, and all unlisted paths. Run the full matrix.
 
@@ -128,9 +128,8 @@ If inputs change or an archive is missing or expired, tests wait for their platf
 The archive preserves executable permissions and includes runtime libraries, callers, and license notices. An exact CoolProp cache key binds platform, architecture, Python 3.13, toolchain image, the CoolProp inputs of the native dependency lock and `engineering/scripts/build_coolprop.py`. `build_coolprop.py cache-key --host <host>` prints the SHA-256 of the CMake version, generator, CoolProp pin, and host options. The digest also includes the CPM dependency pins and their patch files. SuperLU and AMGCL changes keep the cached archives. Project C++ and model coefficients rebuild on every run. Cache hits still require independent caller checks.
 
 The `application` and `full` tiers both run the complete pilot build.
-The archive includes the three C libraries, the result extension, its matching build record, the 2D evidence test bridge and SDK samples.
+The archive includes the three C libraries, the result extension, its matching build record and the 2D evidence test bridge.
 The `publish --component result` step builds the result extension and verifies its exports.
-The full SDK check builds the installed examples for preparation, solving and resume.
 The `frozen-load` jobs use macOS with Python 3.13 and the same Windows extension with Python 3.12 and 3.13. Each probe compares source and relocated 2D and 3D reports, checks the loaded path and verifies the macOS signature. A changed native fingerprint uses the new build. A matching fingerprint can use the verified archive.
 Linux minimal postprocessing starts when the macOS results and wheels and the Linux result extensions are ready. It can run in parallel with Windows qualification.
 BO restores the geometry and preparation libraries and the result extension from the selected platform archive. It does not restore the solver library. It runs in parallel with that platform's other regression tests.

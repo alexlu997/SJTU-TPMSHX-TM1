@@ -99,7 +99,7 @@ Use this section when a coordinator runs two or more workers, for example in an 
 ### Heavy-job slot
 
 A heavy job is a native build, a full test run, or a heavy numerical run.
-Native builds include the `build`, `publish`, and `check-stages` commands of `build_native_dependencies.py`.
+Native builds include the `build` and `publish` commands of `build_native_dependencies.py`.
 Heavy numerical runs include solves, benchmarks, and byte comparison runs.
 Classify a test run by the work that it starts.
 A targeted pytest file that starts native solves or native subprocesses is a heavy job.

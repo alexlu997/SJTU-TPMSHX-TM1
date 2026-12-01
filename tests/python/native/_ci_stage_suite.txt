@@ -7,7 +7,6 @@ tests/python/native_adapters/test_native_prepare_spatial_adapter.py
 tests/python/native_adapters/test_native_prepare_offset.py
 tests/python/native_adapters/test_native_preparation_cache.py
 tests/python/native_adapters/test_native_preparation_spatial_host_boundary.py
-tests/python/native_adapters/test_native_stage_run.py
 tests/python/native_adapters/test_native_stage_capture.py
 tests/python/native_adapters/test_native_run_adapter_3d.py
 tests/python/native_adapters/test_native_run_ownership.py

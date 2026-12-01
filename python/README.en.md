@@ -39,7 +39,6 @@ Geometry, preparation and solver use C interfaces. Result evaluation uses a nano
 - **Quick Design (`quick_design_prepare_v2.cpp`, `quick_design_run.cpp`)**: The preparation host in `python/preprocess/quick_design.py` builds `CaseData` and supplies the sizing pressure query. The binding in `python/cpp_interface/quick_preparation.py` calls `tpmshx_prepare_quick_design_v3` and `tpmshx_quick_pressure_fractions_v3`. The solver host in `python/solvers/quick_design.py` validates the saved case structure and builds `FieldResult`. The binding in `python/cpp_interface/quick_design.py` calls `tpmshx_run_quick_design_v3` and `tpmshx_quick_run_report_v1`, and copies fields, pass decisions, and notices before release. Defaults come from `python/model_configs/model_parameters_v1.json` and generated C++ constants.
 - **Result evaluation** uses `python/postprocess/api.py` for full 2D, full 3D and Quick Design. The Python host passes recorded evidence to `_tm1_result.query` and issues the floating-point warnings. `python/postprocess/evaluation.py` builds the metrics and public reports. `python/postprocess/export.py` exports results.
 
-See the [native stage SDK](../docs/native-stages.md) for C and C++ callers outside Python.
 See [C++ migration history](../docs/history/cpp-migration-history.md) for retired `v1`–`v11` entries and direct Python drivers.
 
 ## Edit numerical functions

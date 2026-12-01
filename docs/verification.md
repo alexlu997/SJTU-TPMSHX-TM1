@@ -95,7 +95,7 @@ Windows 求解器镜像不导出 6 个 macOS SuperLU 钩子，检查沿用这一
 
 PR 和 main 推送按 [明确的路径清单](../engineering/scripts/ci_scope.py) 选择检查层级：
 
-- `docs`：仅根目录 README、AGENTS 和 `docs/` 下的非契约 Markdown，构建使用的两份原生 SDK 指南除外。检查本地链接、锚点和具体项目模块命令。
+- `docs`：仅根目录 README、AGENTS 和 `docs/` 下的非契约 Markdown。检查本地链接、锚点和具体项目模块命令。
 - `application`：仅用于 PR，覆盖指定界面显示、布局模块、图标及对应测试，可包含文档。保留两平台构建、应用、集成、BO 与真实文件后处理检查。
 - `full`：求解器、模型、公共接口、依赖、工作流和所有未列出的路径。运行完整矩阵。
 
@@ -155,9 +155,8 @@ Python 数值对照迁移为独立公式／离散账本、制造解、组件重�
 不保留已退役迭代器作为第二套求解实现。
 
 每个平台调用 [原生工作流](../.github/workflows/native.yml)，用 Python 3.13 构建一次原生库并运行独立 C/C++ 调用程序。
-application 和 full tier 均构建完整 pilot。归档含三个 C 库、结果扩展及其匹配的构建记录、二维证据测试桥接库和 SDK 样本。
+application 和 full tier 均构建完整 pilot。归档含三个 C 库、结果扩展及其匹配的构建记录和二维证据测试桥接库。
 独立的 `publish --component result` 步骤构建结果扩展并核验导出。
-完整 SDK 检查编译已安装接口的示例，覆盖前处理、求解和续算。
 `frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一个扩展。各探针对比源码与迁移后冻结包的二维和三维报告，检查加载路径，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。
 Linux 最小后处理在 macOS 的结果和 wheel 及 Linux 结果扩展就绪后启动，与 Windows 资格检查并行。
 BO 从所选平台归档中恢复几何库、准备库和结果扩展，不恢复求解库，与该平台的其他回归并行。

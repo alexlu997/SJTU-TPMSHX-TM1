@@ -22,7 +22,7 @@
 
 每条记录包含稳定的字符串 `code`、原始 `message` 和映射 `details`。
 安装包中的 `tm1.model_configs/diagnostic_codes_v1.json` 定义代码、必填明细和原生状态映射。
-SDK 在 `tpmshx/diagnostic_codes.hpp` 中提供相同的标识符。
+原生库使用 `native/include/tpmshx/diagnostic_codes.hpp` 中的相同标识符。
 
 原生错误记录包含库、带版本的操作名、原始状态，以及适用的错误类别、原因或停止码。
 绑定在释放内存前复制证据，并保留原因的顺序。对于已知的宿主异常标记，返回原 Python 异常、参数、原因和备注。

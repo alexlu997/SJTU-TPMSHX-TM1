@@ -119,7 +119,7 @@ def test_linux_cli_rejects_full_solver_scope_before_actions(tmp_path, monkeypatc
     def forbidden(*args, **kwargs):
         pytest.fail('unsupported Linux action reached execution')
 
-    for name in ('fetch', 'fetch_eigen', 'fetch_cmake', 'build', 'verify', 'publish', 'check_stages', 'check_environment'):
+    for name in ('fetch', 'fetch_eigen', 'fetch_cmake', 'build', 'verify', 'publish', 'check_environment'):
         monkeypatch.setattr(native, name, forbidden)
     monkeypatch.setattr(sys, 'argv', ['native-build', action, '--cache', str(tmp_path/'.cache/native-deps'),
                                     '--component', component])
@@ -127,7 +127,7 @@ def test_linux_cli_rejects_full_solver_scope_before_actions(tmp_path, monkeypatc
         native.main()
 
 
-@pytest.mark.parametrize('operation', ['fetch', 'build', 'verify', 'publish', 'check_stages'])
+@pytest.mark.parametrize('operation', ['fetch', 'build', 'verify', 'publish'])
 def test_linux_direct_full_solver_calls_stop_before_environment(tmp_path, monkeypatch, operation):
     def forbidden(*args, **kwargs):
         pytest.fail('unsupported Linux component reached a build or source operation')
@@ -135,7 +135,7 @@ def test_linux_direct_full_solver_calls_stop_before_environment(tmp_path, monkey
     monkeypatch.setattr(native, 'fetch_source', forbidden)
     function = getattr(native, operation)
     args = (tmp_path, 'linux-x86_64')
-    if operation in {'build', 'publish', 'check_stages'}:
+    if operation in {'build', 'publish'}:
         args += (Path('/python'), Path('/lock'), 'all')
     with pytest.raises(RuntimeError, match='only --component result'):
         function(*args)
@@ -326,99 +326,6 @@ def test_result_publication_uses_its_platform_image_without_eos_records(result_b
     assert json.loads((target.parent/'previous/result-build.json').read_text())['source_commit'] == 'previous-result'
     assert not any('solver' in path.name or 'preparation' in path.name or 'geometry' in path.name
                    for path in target.parent.iterdir())
-
-
-def test_installed_sdk_consumers_use_the_selected_prefix_outside_the_checkout(tmp_path, monkeypatch):
-    cache = tmp_path / 'cache'
-    cmake = tmp_path / 'cmake'
-    monkeypatch.setattr(native, 'check_environment', lambda *args: None)
-    monkeypatch.setattr(native, 'cmake_path', lambda *args: cmake)
-    monkeypatch.setattr(native, 'coolprop_build_record', lambda *args: None)
-    monkeypatch.setattr(native, 'check_model_h_history_input', lambda *args, **kwargs: None)
-    monkeypatch.setenv('tpmshx_ROOT', str(tmp_path / 'foreign-sdk'))
-    monkeypatch.setenv('PYTHONPATH', 'foreign-python')
-    checked_headers, tests = [], []
-    monkeypatch.setattr(native, 'verify_installed_sdk_headers', checked_headers.append)
-    installed = None
-
-    def run(command, log, **options):
-        nonlocal installed
-        args = list(map(str, command))
-        if '--install' in args:
-            installed = Path(args[args.index('--prefix') + 1])
-            config = installed / 'usr/lib/cmake/tpmshx/tpmshxConfig.cmake'
-            config.parent.mkdir(parents=True)
-            config.touch()
-        if any(arg.startswith('-DCMAKE_PREFIX_PATH=') for arg in args):
-            assert f'-Dtpmshx_DIR={installed / "usr/lib/cmake/tpmshx"}' in args
-            build = Path(args[args.index('-B') + 1])
-            build.mkdir()
-            if any(arg.startswith('-DCMAKE_PROJECT_INCLUDE=') for arg in args):
-                (build / 'sdk-include-root.txt').write_text(str(installed / 'custom/include'))
-        if '--test-dir' in args:
-            build = Path(args[args.index('--test-dir') + 1])
-            tests.append(build.name)
-            assert '--no-tests=error' in args and not options['cwd'].is_relative_to(native.ROOT)
-            assert 'PYTHONPATH' not in options['env'] and 'VIRTUAL_ENV' not in options['env']
-            if build.name == 'tests-stages-build':
-                for sample in ('stage-result', 'quick-design-stage-result'):
-                    (build / sample).mkdir()
-        return ''
-
-    monkeypatch.setattr(native, 'run', run)
-    native.check_stages(cache, 'macos-arm64', tmp_path / 'python', tmp_path / 'lock', 'all')
-    assert checked_headers == [installed / 'custom/include']
-    assert tests == ['examples-build', 'tests-stages-build']
-
-
-@pytest.fixture
-def sdk_include_root(tmp_path, monkeypatch):
-    docs = tmp_path / 'docs'
-    docs.mkdir()
-    for guide in ('native-stages.md', 'native-stages.zh-CN.md'):
-        (docs / guide).write_text(
-            '<a id="sdk-public-headers"></a>\n\n| Headers |\n| --- |\n| `stages.hpp`, `zones_c_api.h` |\n',
-            encoding='utf-8')
-    monkeypatch.setattr(native, 'ROOT', tmp_path)
-    include_root = tmp_path / 'sdk/custom/include'
-    public = include_root / 'tpmshx'
-    public.mkdir(parents=True)
-    (public / 'stages.hpp').touch()
-    (public / 'zones_c_api.h').touch()
-    native.verify_installed_sdk_headers(include_root)
-    return include_root
-
-
-@pytest.mark.parametrize('extra', ['superlu_solve.h', 'tpmshx/private_probe.hh',
-                                   'tpmshx/detail/stages.hpp', 'tpmshx/detail/private_probe'])
-def test_sdk_header_check_rejects_unlisted_files(sdk_include_root, extra):
-    unexpected = sdk_include_root / extra
-    unexpected.parent.mkdir(exist_ok=True)
-    unexpected.touch()
-    with pytest.raises(RuntimeError) as failure:
-        native.verify_installed_sdk_headers(sdk_include_root)
-    assert f"extra=['{extra}']" in str(failure.value)
-
-
-@pytest.mark.parametrize('kind', ['directory', 'broken link'])
-def test_sdk_header_check_requires_regular_files(sdk_include_root, kind):
-    zones = sdk_include_root / 'tpmshx/zones_c_api.h'
-    zones.unlink()
-    if kind == 'directory':
-        zones.mkdir()
-    else:
-        target = sdk_include_root.parent / 'zones-source.h'
-        target.touch()
-        try:
-            zones.symlink_to(target)
-        except OSError as error:
-            if sys.platform == 'win32' and error.winerror == 1314:
-                pytest.skip('Windows requires a privilege to create a symbolic link')
-            raise
-        native.verify_installed_sdk_headers(sdk_include_root)
-        target.unlink()
-    with pytest.raises(RuntimeError, match='tpmshx/zones_c_api[.]h'):
-        native.verify_installed_sdk_headers(sdk_include_root)
 
 
 @pytest.mark.parametrize('definition', [None, 'Py_LIMITED_API=0x030D0000'])

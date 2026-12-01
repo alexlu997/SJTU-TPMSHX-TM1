@@ -36,7 +36,7 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 
 共享系数、范围与默认值统一来自 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) 与 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json)。
 `engineering/scripts/generate_native_model_coefficients.py` 仅用 Python 标准库由上述文件生成 C++ 头文件。
-另见 [native/include/tpmshx/](../native/include/tpmshx/)、[tests/cpp/](../tests/cpp/)、[C++ 接入说明](cpp-migration.zh-CN.md#cpp-core-scope)、[原生阶段 SDK](native-stages.zh-CN.md)与[C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
+另见 [native/include/tpmshx/](../native/include/tpmshx/)、[tests/cpp/](../tests/cpp/)、[C++ 接入说明](cpp-migration.zh-CN.md#cpp-core-scope)、[原生阶段接口](native-stages.zh-CN.md)与[C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
 
 ## 源码、导入名与原生库路径映射
 

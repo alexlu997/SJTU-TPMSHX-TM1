@@ -1,5 +1,4 @@
 include LICENSE README.md README.en.md pyproject.toml requirements.txt
-include CMakeLists.txt
 graft native
 graft tests/cpp
 include main.py tm1.py tests/__init__.py

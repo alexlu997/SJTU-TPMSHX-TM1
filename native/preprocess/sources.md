@@ -38,7 +38,6 @@ No physical model, coefficient source or external numerical dependency is added.
 Final preparation keeps the physical grid, spatial geometry and per-call cache, with the original requested-grid observations.
 Discrete design smoothing, sigmoid LUT geometry, thermal geometry and row D-F keep their separate owners and operation order.
 `native/preprocess/preparation_case_c_api.cpp` exposes the v10 inputs and owned views. The v8 and v9 input layouts stay nested in them.
-The [external spatial cache caller](../../examples/cpp/prepare_spatial_cache_2d.cpp) uses installed headers and only the preparation library.
 
 ## Preparation caches
 
@@ -48,7 +47,6 @@ Each caller applies its own material and binds the saved source records to its w
 The preparation image owns sigmoid tables and both interpolation flags.
 Each table key contains the topology, both axes and the voxel resolution.
 At a default-table miss, Python can load an NPZ and resume the retained preparation prefix.
-The SDK can supply both grids directly. [Spatial preparation example](../../examples/cpp/prepare_spatial_cache_2d.cpp)
 
 ## Existing offset geometry
 
@@ -58,7 +56,6 @@ It runs at the original thermal checkpoint and keeps nominal sides separate from
 The owned complete result adds two thermal-side tuples and retains the existing split fraction.
 Capacity and fixed-flow entries keep their previous delta rejection and validation order.
 Earlier C layouts and scopes stay unchanged. No physical model is added.
-The [external offset caller](../../examples/cpp/offset_2d.cpp) prepares, runs and evaluates the existing modes through installed headers.
 
 ## 3D preparation
 

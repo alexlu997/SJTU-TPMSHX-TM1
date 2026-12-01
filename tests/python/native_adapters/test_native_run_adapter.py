@@ -276,6 +276,21 @@ def test_saved_stage_states_and_resume(spatial, pair):
             full_2d.run_case(case, runtime, resume_state=saved)
 
 
+# Each fault changes the packed experiment record only: (field, index, value) changes, reason, status.
+_EXPERIMENT_FAULTS = [
+    ([('velocity_m_s', 0, 100.)], 'HX experiment calibration requires', 8),
+    ([('velocity_m_s', 0, float('nan'))], 'invalid saved experimental inlet velocity', 1),
+    ([('velocity_m_s', 0, 0.)], 'invalid saved experimental inlet velocity', 1),
+    ([('geometry_mode', None, 2)], 'experimental calibration currently requires uniform', 1),
+    ([('fluids', 0, 3), ('fluids', 1, 3)], 'fluids disagree', 1),
+    # A configured mass flow does not skip the side check when the prepared case is known.
+    ([('domain_m', 0, .180), ('configured_flow', 0, 1), ('configured_flow', 1, 1)], 'side A is HX-effective', 1),
+    # Water side B accepts only the campaign geometry (1e-12 mm). The nominal geometry check is stricter.
+    ([('wall_thickness_mm', None, .6 + 5e-13)], 'nominal geometry disagrees', 1),
+    ([('domain_m', 0, float('nan'))], 'invalid saved experimental settings', 1),
+]
+
+
 def test_experimental_saved_scope_is_checked_for_new_run_and_restore(tmp_path, monkeypatch):
     from tm1.applications.execution.recovery import compute_run, read_run_checkpoint
     from tm1.solvers.api import run_case
@@ -299,6 +314,65 @@ def test_experimental_saved_scope_is_checked_for_new_run_and_restore(tmp_path, m
     for resume_state in (None, saved.native_state):
         with pytest.raises(ValueError, match='experimental calibration side A is HX-effective'):
             run_case(changed, control, resume_state=resume_state)
+
+    pack = full_2d_stage.pack_saved
+    for changes, reason, status in _EXPERIMENT_FAULTS:
+        def altered(*args):
+            packed, uniform, keepalive = pack(*args)
+            for name, index, value in changes:
+                if index is None:
+                    setattr(packed.experiment, name, value)
+                else:
+                    getattr(packed.experiment, name)[index] = value
+            return packed, uniform, keepalive
+        monkeypatch.setattr(full_2d_stage, 'pack_saved', altered)
+        for resume_state in (None, saved.native_state):
+            with pytest.raises(ValueError, match=reason) as caught:
+                run_case(case, control, resume_state=resume_state)
+            assert caught.value.diagnostic['details']['status'] == status
+
+
+_MODEL_H = [(5000, 0., 0.), (0, .001, 0.), (0, 0., .001)]
+
+
+@pytest.mark.parametrize('model_h,energy,message', [
+    *((option, None, None) for option in _MODEL_H),
+    *((option, 'options', 'model-h iteration controls cannot be combined with energy options') for option in _MODEL_H),
+    *((option, 'partial', r'model-h iteration controls require an integral h\(T\) route') for option in _MODEL_H),
+    ((0, 0., 0.), 'explicit-partial', 'conflicting full energy options'),
+])
+def test_saved_request_model_h_and_energy_conflicts(model_h, energy, message, monkeypatch):
+    """Each model-h control alone accepts the implicit energy defaults and rejects explicit energy options."""
+    from tm1.cpp_interface.solver_library._full_2d_abi import _EnergyControl
+    from tm1.cpp_interface.solver_library._thermal_abi import _EnergyOptionsV2, _IterationOptions, _energy_options
+    from tm1.run_control.cancellation import CancelledError
+    _, case = _case()
+    sou = _energy_options('temperature_sou', 1e-8)
+    pack = full_2d_stage.pack_request
+    def conflicting(cfg):
+        request = pack(cfg)
+        request.model_h = _IterationOptions(*model_h)
+        if energy == 'options':
+            request.energy = ct.pointer(sou)
+        elif energy is not None:
+            request.energy_iterations = full_2d_stage._Size(1, 3)
+        if energy == 'explicit-partial':
+            request.explicit_energy = ct.pointer(_EnergyControl(
+                20, 1, .5, 1e-6, _EnergyOptionsV2(sou.algorithm, 1e-8, 1e-6, 1e-6, 0)))
+        return request
+    monkeypatch.setattr(full_2d_stage, 'pack_request', conflicting)
+    outer = []
+    control = replace(_control([]), cancel_check=lambda: bool(outer),
+                      outer_iteration=lambda *args: outer.append(args))
+    if energy is None:
+        # Cancellation after the first outer iteration shows that the native stage accepted the request.
+        with pytest.raises(CancelledError) as cancelled:
+            full_2d.run_case(case, control)
+        assert cancelled.value.diagnostic['details']['status'] == 6
+        return
+    with pytest.raises(ValueError, match=message) as caught:
+        full_2d.run_case(case, control)
+    assert caught.value.diagnostic['details']['status'] == 1 and not outer
 
 
 @pytest.mark.parametrize('callback', ['progress', 'iteration', 'outer_iteration', 'residual'])
@@ -363,6 +437,40 @@ def test_unpacked_saved_settings_use_current_descriptor(mode, monkeypatch):
     assert list(actual.fields) == list(expected.fields)
     for name, values in expected.fields.items():
         np.testing.assert_array_equal(actual.fields[name], values, err_msg=name)
+
+
+@pytest.mark.parametrize('side,window,fits', [
+    ('A', (.021, .042, .021, .042), True),   # +x flow: both windows end on the 0.042 m cross edge.
+    ('A', (.021, .042, .035, .02), False),   # The outlet window ends 3 mm beyond the 0.042 m cross axis.
+    ('B', (.1, .05, .1, .05), True),         # -y flow: the 0.182 m cross axis holds a window that 0.042 m does not.
+])
+def test_saved_port_windows_use_the_physical_cross_axis(side, window, fits, monkeypatch):
+    _, case = _case()
+    parameters = mutable_data(case.parameters)
+    settings = parameters['run_settings']
+    bc = settings['bc_' + side]
+    bc['in_ctr'], bc['in_w'], bc['out_ctr'], bc['out_w'] = window
+    cross = settings['geometry']['H_dom_m' if bc['dir'] < 2 else 'L_dom_m']
+    calls = []
+
+    class Fitted(Exception):
+        pass
+
+    entries = full_2d_stage.stage_entries
+    def observed(library):
+        found = entries(library)
+        query = found['port_windows_fit']
+        def fit(*values):
+            calls.append((values, query(*values)))
+            # Stop before the solve when the native query accepts the tested window.
+            if values[1:] == window and calls[-1][1]:
+                raise Fitted
+            return calls[-1][1]
+        return {**found, 'port_windows_fit': fit}
+    monkeypatch.setattr(full_2d_stage, 'stage_entries', observed)
+    with pytest.raises(Fitted if fits else ValueError, match=None if fits else f'ComputeConfig.bc_{side} is invalid'):
+        full_2d.run_case(replace(case, parameters=parameters), _control([]))
+    assert [(values, result) for values, result in calls if values[1:] == window] == [((cross, *window), int(fits))]
 
 
 @pytest.mark.parametrize('missing', ['tpmshx_stage_run_2d_abi_version', 'tpmshx_stage_run_2d_release_v1',

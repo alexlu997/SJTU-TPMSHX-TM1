@@ -18,7 +18,7 @@ from engineering.scripts import check_distributions as distributions
 def project(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
-    for name in ("LICENSE", "README.md", "README.en.md", "requirements.txt", "MANIFEST.in", "CMakeLists.txt"):
+    for name in ("LICENSE", "README.md", "README.en.md", "requirements.txt", "MANIFEST.in"):
         (root / name).write_text("source input\n")
     (root / "pyproject.toml").write_text(
         '[project]\ndependencies = ["h5py>=3.16"]\n'

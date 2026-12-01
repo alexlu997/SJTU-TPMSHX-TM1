@@ -37,7 +37,6 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 - **Quick Design（`quick_design_prepare_v2.cpp`、`quick_design_run.cpp`）**：准备宿主 `python/preprocess/quick_design.py` 组装 `CaseData` 并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 调用 `tpmshx_prepare_quick_design_v3` 和 `tpmshx_quick_pressure_fractions_v3`。求解宿主 `python/solvers/quick_design.py` 校验已保存准备算例的结构并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 调用 `tpmshx_run_quick_design_v3` 和 `tpmshx_quick_run_report_v1`，在释放原生结果前复制场、逐遍收敛结论与通知。默认值统一来自 `python/model_configs/model_parameters_v1.json` 及生成的 C++ 常量。
 - **结果评估**通过 `python/postprocess/api.py` 处理完整二维、完整三维和 Quick Design。Python 宿主将记录的证据传给 `_tm1_result.query` 并发出浮点警告。`python/postprocess/evaluation.py` 组装指标和公开报告，`python/postprocess/export.py` 负责导出。
 
-Python 之外的 C/C++ 调用流程见[原生阶段 SDK](../docs/native-stages.zh-CN.md)。
 已退役的 `v1`–`v11` 入口和直接 Python 驱动见[C++ 迁移与 ABI 演进历史](../docs/history/cpp-migration-history.zh-CN.md)。
 
 ## 修改数值函数
