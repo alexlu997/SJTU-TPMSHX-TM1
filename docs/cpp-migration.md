@@ -24,7 +24,7 @@ See [C++ migration history](history/cpp-migration-history.md) for version 0.1–
 
 ## C++ core scope
 
-Two shared libraries and two CPython extensions run the production numerical calculations.
+One shared library and three CPython extensions run the production numerical calculations.
 
 | Native image | Source directory | Interface and role |
 | --- | --- | --- |

@@ -1,4 +1,5 @@
 from dataclasses import asdict
+import hashlib
 import json
 from pathlib import Path
 
@@ -36,15 +37,21 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert answer['operations'] == client.catalog.operations and 'optimization.load_design' in answer['operations']
         assert answer['routes'] == client.catalog.routes
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
-        loaded = {name: extensions.load(name) for name in ('geometry', 'result')}
-        loaded['solver'] = extensions.load('solver', resolve_control(RunControl()).native_library)
+        paths = {name: extensions._path(name, None) for name in ('geometry', 'result')}
+        paths['solver'] = Path(resolve_control(RunControl()).native_library)
         preparation = Path(preparation_library.path())
         versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=3)
         for row in answer['native_libraries']:
             name = row['name']
             revision = None
-            if name in loaded:
-                revision = (loaded[name].published or {}).get('source_commit')
+            if name in paths:
+                path = paths[name]
+                record = path.with_name('build.json' if name == 'solver' else name + '-build.json')
+                if record.is_file():
+                    source = json.loads(record.read_text(encoding='utf-8'))
+                    with path.open('rb') as stream:
+                        if source.get('sha256') == hashlib.file_digest(stream, 'sha256').hexdigest():
+                            revision = source.get('source_commit')
             elif (record := preparation.with_name('preparation-build.json')).exists():
                 source = json.loads(record.read_text(encoding='utf-8'))
                 if Path(source['target_library']).resolve() == preparation.resolve():

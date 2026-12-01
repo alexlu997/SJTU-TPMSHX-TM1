@@ -72,7 +72,7 @@ Ordinary computation, Quick Design and optimization use C++. The GUI retains the
 
 The geometry extension defaults to the same platform directory. Its interface version is 2.
 Its name is `_tm1_geometry.abi3.so` on macOS and `_tm1_geometry.pyd` on Windows.
-At runtime, `TPMSHX_GEOMETRY_EXTENSION` overrides its path. `--native-library` selects the solver extension.
+At runtime, `TPMSHX_GEOMETRY_EXTENSION` overrides its path. `--native-library` selects only the solver extension.
 The geometry extension loads on demand. No numerical fallback is available.
 Historical result reading and independent postprocessing do not load the geometry extension.
 After changing C++ functions or compiled model data, rebuild and restart the process.

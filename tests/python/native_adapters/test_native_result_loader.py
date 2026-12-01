@@ -128,11 +128,20 @@ assert all(build is first for build in builds)
 assert first.module is sys.modules[f'tm1.cpp_interface._tm1_{stage}']
 assert extensions.load(stage, retained) is first
 if stage == 'solver':
+    import ctypes
     from tm1.cpp_interface import full_2d_stage, full_3d_stage
     from tm1.cpp_interface.quick_design import QuickSolver
     assert QuickSolver(retained).module is first.module
     assert full_2d_stage.StageDriver(retained, table_directory=None).library is first.cdll
     assert full_3d_stage.open_library(retained, None)[1] is first.cdll
+    if os.name == 'nt':
+        get_handle = ctypes.windll.kernel32.GetModuleHandleW
+        get_handle.argtypes = [ctypes.c_wchar_p]
+        get_handle.restype = ctypes.c_void_p
+        module_handle = get_handle(first.module.__file__)
+    else:
+        module_handle = ctypes.CDLL(first.module.__file__, mode=os.RTLD_NOLOAD)._handle
+    assert first.cdll._handle == module_handle
 if os.name != 'nt':
     b.replace(a)
     b = a

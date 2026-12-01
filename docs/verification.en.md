@@ -46,7 +46,7 @@ Current macOS CI uses the `macos-15` arm64 image. GitHub [retired macOS 14 image
 The protected summary check keeps its name, `tests (macos-14, 3.13)`. It still requires the current macOS jobs and all existing checks.
 Branch protection and the required check set stay unchanged.
 
-GitHub workflows use checkout v7, setup-python v7, upload-artifact v7, and download-artifact v8 for shard gates. Action runtimes do not change solver Python environments. Each `minimal-postprocess-run` job in `ci` validates real files from a complete environment in a separate minimal environment. Base and separate BO runs cover macOS/Python 3.13 and Windows/Python 3.12 and 3.13. The `bo-tests` job runs on Windows for all runtime tiers and on macOS for the `application` tier. For the `full` tier on macOS, the `fast-0` test part runs BO first in its own environment. That step occurs before the part restores the solver library, and it keeps the BO environment variables local to the step. The macOS `full` tier starts three native shards and two test parts when its runtime is ready. BO runs install platform-specific locks, validate environments, and explicitly import Torch/BoTorch/GPyTorch.
+GitHub workflows use checkout v7, setup-python v7, upload-artifact v7, and download-artifact v8 for shard gates. Action runtimes do not change solver Python environments. Each `minimal-postprocess-run` job in `ci` validates real files from a complete environment in a separate minimal environment. Base and separate BO runs cover macOS/Python 3.13 and Windows/Python 3.12 and 3.13. The `bo-tests` job runs on Windows for all runtime tiers and on macOS for the `application` tier. For the `full` tier on macOS, the `fast-0` test part runs BO first in its own environment. That step occurs before the part restores the solver extension, and it keeps the BO environment variables local to the step. The macOS `full` tier starts three native shards and two test parts when its runtime is ready. BO runs install platform-specific locks, validate environments, and explicitly import Torch/BoTorch/GPyTorch.
 
 They run multi-condition optimizer tests, including both real Log acquisition functions. Base jobs keep the lock without BO and test missing-optional-dependency behavior. BO uploads JUnit reports and full collection manifests for 7 days, without solve data or environments.
 
@@ -56,7 +56,7 @@ They run multi-condition optimizer tests, including both real Log acquisition fu
 
 Python loads the native images from `native/lib/<platform>/` in the current checkout.
 Select another preparation library with `TPMSHX_PREPARATION_LIBRARY`. Select a geometry or result extension with `TPMSHX_GEOMETRY_EXTENSION` or `TPMSHX_RESULT_EXTENSION`.
-`RunControl(native_library=...)` or CLI `--native-library` can select another solver file.
+`RunControl(native_library=...)` or CLI `--native-library` can select another solver extension.
 This check does not examine such a file.
 To compare the published images with the export manifests, run one of these commands from the repository root:
 
@@ -132,7 +132,7 @@ The archive includes the preparation library, the geometry, solver, and result e
 The `publish --component result` and `publish --component geometry` steps build each extension and verify its exports.
 The `frozen-load` jobs use macOS with Python 3.13 and the same Windows extensions with Python 3.12 and 3.13. Each probe compares source and relocated 2D and 3D result reports, geometry fields, and Quick Design results from two loky child processes. It checks the loaded paths and build identities in each process and verifies the macOS signature. A changed native fingerprint uses the new build. A matching fingerprint can use the verified archive.
 Linux minimal postprocessing starts when the macOS results and wheels and the Linux result extensions are ready. It can run in parallel with Windows qualification.
-BO restores the preparation library and the geometry and result extensions from the selected platform archive. It does not restore the solver library. It runs in parallel with that platform's other regression tests.
+The optimizer and acquisition tests restore the preparation library and the geometry and result extensions from the platform archive. The Windows BO worker job restores all four images for its child processes.
 
 Build logs use `native-build-logs-<platform>`. Each shard uploads `native-dependencies-<platform>-py<version>-shard-<number>` with JUnit and `native-manifest`. Shard numbers are 0–2 on macOS and 0–5 on Windows. These artifacts are retained for 7 days. Log artifacts keep each run attempt.
 

@@ -200,7 +200,7 @@ def desktop_prebuilt(request, tmp_path, monkeypatch):
     for component, name in zip(('SOLVER', 'GEOMETRY', 'PREPARATION', 'RESULT'), names):
         path = tmp_path / name
         path.write_bytes(b'prebuilt library placeholder')
-        variable = f'TPMSHX_NATIVE_{component}_' + ('EXTENSION' if component in {'GEOMETRY', 'RESULT'} else 'LIBRARY')
+        variable = f'TPMSHX_NATIVE_{component}_' + ('LIBRARY' if component == 'PREPARATION' else 'EXTENSION')
         monkeypatch.setenv(variable, str(path))
         libraries[variable] = path
     return request.param, libraries
@@ -243,7 +243,7 @@ def test_bundle_rejects_invalid_prebuilt_input(desktop_spec_prefix, desktop_preb
                                               monkeypatch, tmp_path, component, fault):
     _, evaluate = desktop_spec_prefix
     platform, libraries = desktop_prebuilt
-    variable = f'TPMSHX_NATIVE_{component}_' + ('EXTENSION' if component in {'GEOMETRY', 'RESULT'} else 'LIBRARY')
+    variable = f'TPMSHX_NATIVE_{component}_' + ('LIBRARY' if component == 'PREPARATION' else 'EXTENSION')
     original = libraries[variable]
     expected = ValueError
     message = variable

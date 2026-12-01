@@ -1,4 +1,6 @@
 """Load one verified extension build for each native stage in this process."""
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 import ctypes
 import hashlib

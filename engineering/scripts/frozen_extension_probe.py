@@ -185,7 +185,11 @@ def build(modules, preparation, output):
     else:
         folder = (dist / name).rename(relocated / name)
         program = folder / (name + '.exe')
-    subprocess.run([program, 'report', output / 'frozen.json'], cwd=relocated, env=env, check=True)
+    process = subprocess.run([program, 'report', output / 'frozen.json'], cwd=relocated, env=env)
+    if process.returncode:
+        for log in sorted(relocated.glob('probe-*.log')):
+            print(log.read_text(encoding='utf-8'), file=sys.stderr)
+        process.check_returncode()
     reference, frozen = (json.loads((output / filename).read_text(encoding='utf-8'))
                          for filename in ('source.json', 'frozen.json'))
     builds = [{stage: item['build'] for stage, item in report['modules'].items()} for report in (reference, frozen)]
@@ -221,7 +225,7 @@ def frozen_child():
     multiprocessing.freeze_support()
 
 
-if __name__ == '__main__':
+def main():
     if getattr(sys, 'frozen', False):
         frozen_child()
     if len(sys.argv) == 3 and sys.argv[1] == 'prepare':
@@ -233,3 +237,18 @@ if __name__ == '__main__':
         build(dict(zip(('result', 'geometry', 'solver'), paths[:3])), paths[3], Path(sys.argv[5]).resolve())
     else:
         raise SystemExit('Usage: frozen_extension_probe.py RESULT GEOMETRY SOLVER PREPARATION OUTPUT_DIRECTORY')
+
+
+if __name__ == '__main__':
+    if getattr(sys, 'frozen', False) and sys.stderr is None:
+        # A windowed Windows process has no stderr. The loky workers need its file descriptor for faulthandler.
+        import traceback
+
+        sys.stderr = Path(f'probe-{os.getpid()}.log').open('w', encoding='utf-8', buffering=1)
+        try:
+            main()
+        except Exception:
+            traceback.print_exc()
+            raise SystemExit(1)
+    else:
+        main()

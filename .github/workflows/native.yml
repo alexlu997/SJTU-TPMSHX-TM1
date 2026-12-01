@@ -138,9 +138,12 @@ jobs:
         shell: bash
         run: |
           "$CI_PYTHON" - <<'PY'
+          import hashlib
+          import json
           import os
           from pathlib import Path
           import tarfile
+          from tm1.run_control.provenance import repository_revision
           host = 'windows-x64' if os.name == 'nt' else 'macos-arm64'
           build = Path('.cache/native-deps/build') / ('pilot-' + host)
           preparation = build.with_name('preparation-' + host)
@@ -163,7 +166,16 @@ jobs:
           executable_suffix = '.exe' if os.name == 'nt' else ''
           files = [build / (prefix + name + suffix) for name in libraries]
           files += [build / (name + executable_suffix) for name in callers]
-          files += [build / ('_tm1_solver' + extension), build / 'solver-toolchain.json', preparation / (prefix + 'tpmshx_preparation_shared' + suffix)]
+          solver = build / ('_tm1_solver' + extension)
+          source = repository_revision(Path.cwd())
+          assert source['revision'] and source['tracked_changes'] is False, source
+          with solver.open('rb') as stream:
+              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+          record = dict(component='solver', platform=host, target_library=str(solver.resolve()),
+                        source_commit=source['revision'], source_changes=[], sha256=digest)
+          (build / 'build.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+          files += [solver, build / 'build.json', build / 'solver-toolchain.json',
+                    preparation / (prefix + 'tpmshx_preparation_shared' + suffix)]
           files += [result / ('_tm1_result' + extension), result / (prefix + 'result_evidence_bridge' + suffix),
                     geometry / ('_tm1_geometry' + extension)]
           files += [build.parent / ('coolprop-' + host) / 'coolprop-build.json']
@@ -287,7 +299,8 @@ jobs:
           for stage in ('result', 'geometry'):
               for name in (stage + '-build.json', '_tm1_' + stage + ('.pyd' if os.name == 'nt' else '.abi3.so')):
                   shutil.copy2(Path('.cache/native-deps/build') / (stage + '-' + host) / name, target / name)
-          for folder, name in (('pilot', '_tm1_solver' + ('.pyd' if os.name == 'nt' else '.abi3.so')),
+          for folder, name in (('pilot', 'build.json'),
+                               ('pilot', '_tm1_solver' + ('.pyd' if os.name == 'nt' else '.abi3.so')),
                                ('preparation', prefix + 'tpmshx_preparation_shared' + suffix)):
               shutil.copy2(Path('.cache/native-deps/build') / (folder + '-' + host) / name, target / name)
           PY
@@ -375,8 +388,8 @@ jobs:
         with:
           name: *test-runtime
           path: .cache/ci-native-build
-      # The full macOS tier runs BO here, before the solver library exists in this checkout.
-      # The package discovers a published solver library without environment variables.
+      # The full macOS tier runs BO here, before the solver extension exists in this checkout.
+      # The package discovers the published solver extension without environment variables.
       - name: Restore geometry, preparation and result images for BO
         if: runner.os == 'macOS' && inputs.tier == 'full' && matrix.part == 'fast-0'
         shell: bash
@@ -395,7 +408,7 @@ jobs:
                   target.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(Path('.cache/native-deps/build') / member, target / name)
           solver = target / '_tm1_solver.abi3.so'
-          assert not solver.exists(), f'BO tests must run without the solver library: {solver}'
+          assert not solver.exists(), f'BO tests must run without the solver extension: {solver}'
           PY
       - name: Run optimizer and real acquisition tests in an isolated BO environment
         if: runner.os == 'macOS' && inputs.tier == 'full' && matrix.part == 'fast-0'

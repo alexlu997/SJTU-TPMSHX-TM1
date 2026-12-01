@@ -59,7 +59,7 @@ GitHub workflow 使用 checkout v7、setup-python v7、upload-artifact v7，
 `ci` 内的每个 `minimal-postprocess-run` 作业验证完整环境到最小后处理环境的真实文件交接。
 `ci` 的基础和独立 BO 运行均覆盖 macOS / Python 3.13，以及 Windows / Python
 3.12、3.13。`bo-tests` 作业在 Windows 的全部运行层级和 macOS 的 `application` 层级运行。
-macOS `full` 层级由 `fast-0` 测试片先在独立环境中运行 BO；该步骤在恢复求解库之前执行，BO 环境变量只在该步骤内设置。
+macOS `full` 层级由 `fast-0` 测试片先在独立环境中运行 BO；该步骤在恢复求解扩展之前执行，BO 环境变量只在该步骤内设置。
 因此 macOS `full` 层级在运行库就绪后启动五个作业：三个原生分片和两个测试片。BO 运行分别安装对应平台的 BO 锁，严格检查环境后
 显式导入 Torch / BoTorch / GPyTorch，并运行多工况优化器测试（含两种真实 Log
 采集函数）。基础作业仍使用不含 BO 的锁，覆盖可选依赖缺失时的行为。
@@ -71,7 +71,7 @@ BO 作业上传 JUnit 与完整收集 manifest，保留 7 天，不上传求解�
 
 Python 从当前 checkout 的 `native/lib/<platform>/` 加载原生镜像。
 用 `TPMSHX_PREPARATION_LIBRARY` 选择准备库，用 `TPMSHX_GEOMETRY_EXTENSION` 或 `TPMSHX_RESULT_EXTENSION` 选择几何或结果扩展。
-`RunControl(native_library=...)` 或 CLI `--native-library` 可以选择其他求解器库文件。本检查不检查这类文件。
+`RunControl(native_library=...)` 或 CLI `--native-library` 可以选择其他求解扩展。本检查不检查这类文件。
 要把已发布镜像与导出清单比较，在仓库根运行以下任一命令：
 
 ```bash
@@ -159,7 +159,7 @@ application 和 full tier 均构建完整 pilot。归档含准备库、几何、
 独立的 `publish --component result` 和 `publish --component geometry` 步骤分别构建各扩展并核验导出。
 `frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一组扩展。各探针对比源码与迁移后冻结包的二维、三维结果报告、几何场及两个 loky 子进程的 Quick Design 结果，核对各进程的加载路径和构建标识，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。
 Linux 最小后处理在 macOS 的结果和 wheel 及 Linux 结果扩展就绪后启动，与 Windows 资格检查并行。
-BO 从所选平台归档中恢复准备库、几何扩展和结果扩展，不恢复求解库，与该平台的其他回归并行。
+优化器和采集函数测试从平台归档恢复准备库、几何扩展和结果扩展。Windows BO worker 作业为子进程恢复全部四个镜像。
 几何、求解与结果扩展使用 CPython 3.12 稳定 ABI。Windows 两个 Python 版本测试同一构建。
 原生、快测、集成和 BO 测试可复用同一仓库中任一次符合条件的 `main` 推送生成的运行库归档。
 该推送的 CI 必须通过，且其提交必须是基线提交的祖先。CI 选择一次原生输入、构建步骤和两个平台的托管工具链都匹配的运行。

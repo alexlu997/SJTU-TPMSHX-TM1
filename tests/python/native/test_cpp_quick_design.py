@@ -230,6 +230,78 @@ def test_module_requires_typed_widths_fields_and_counts(native_control, monkeypa
     assert run_case(case, native_control).run_status['converged']
 
 
+def test_python_thread_runs_during_native_quick_solve(native_control, monkeypatch):
+    from threading import Event, Thread
+    from tm1.cpp_interface import extensions
+
+    case = prepared('counter', 'const')
+    module = extensions.load('solver', native_control.native_library).module
+    solve = module.run_quick
+    ready, go, advanced = Event(), Event(), Event()
+
+    def advance():
+        ready.set()
+        go.wait()
+        advanced.set()
+
+    def observed(*args):
+        interval = sys.getswitchinterval()
+        try:
+            sys.setswitchinterval(10.)
+            go.set()
+            run = solve(*args[:-2], lambda: False, lambda percent: None)
+            assert advanced.is_set() and run.status == 0
+            return run
+        finally:
+            sys.setswitchinterval(interval)
+
+    monkeypatch.setattr(module, 'run_quick', observed)
+    thread = Thread(target=advance)
+    thread.start()
+    try:
+        ready.wait()
+        run_case(case, native_control)
+    finally:
+        go.set()
+        thread.join()
+
+
+def test_quick_run_releases_its_python_objects(native_control, monkeypatch):
+    import gc
+    import weakref
+    from tm1.cpp_interface import extensions
+
+    case = prepared('counter', 'const')
+    module = extensions.load('solver', native_control.native_library).module
+    solve = module.run_quick
+    class CyclicWidth(np.ndarray):
+        pass
+
+    widths_in_use, references = [], []
+
+    def observed(labels, widths, *args):
+        width = widths[0].copy().view(CyclicWidth)
+
+        def cancelled():
+            return False
+
+        def progress(percent):
+            pass
+
+        references.extend(weakref.ref(obj) for obj in (width, cancelled, progress))
+        run = solve(labels, (width, *widths[1:]), *args[:-2], cancelled, progress)
+        width.owners = (width, run, cancelled, progress)
+        widths_in_use.append(width)
+        return run
+
+    monkeypatch.setattr(module, 'run_quick', observed)
+    assert run_case(case, native_control).run_status['converged']
+    assert len(widths_in_use) == 1 and all(ref() is not None for ref in references)
+    widths_in_use.clear()
+    gc.collect()
+    assert all(ref() is None for ref in references)
+
+
 def test_pressure_evidence_copies_native_output(native_control, monkeypatch):
     from tm1.cpp_interface import extensions
 
@@ -856,7 +928,7 @@ stop = Event()
 def report(percent):
     progress.append(percent)
     # Enter a real native numerical chunk before requesting cancellation or
-    # raising through the ctypes callback error boundary.
+    # raising an exception from the nanobind progress callback.
     if percent > 0:
         if termination == 'host_cancel':
             stop.set()

@@ -716,7 +716,7 @@ def test_3d_preparation_loads_only_preparation_library(monkeypatch, tmp_path):
     import sys
     from tm1.cpp_interface.stage_libraries import preparation_library
 
-    for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_LIBRARY', 'SOLVER_LIBRARY'):
+    for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_EXTENSION', 'SOLVER_EXTENSION'):
         monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / 'absent'))
     fixtures = json.dumps([(mode, asdict(_configuration(mode)))
                            for mode in ('uniform', 'xy', 'xyz', 'grid', 'offset')])

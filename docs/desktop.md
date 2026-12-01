@@ -81,14 +81,14 @@ CLI、独立 C 调用和 CI 通过不代替两平台可见桌面验收。
 
 几何扩展默认位于同一平台目录，接口版本为 2。macOS 名称为 `_tm1_geometry.abi3.so`，
 Windows 名称为 `_tm1_geometry.pyd`。运行时用 `TPMSHX_GEOMETRY_EXTENSION`
-覆盖几何扩展路径；`--native-library` 只选择求解库。几何扩展按需加载，没有数值回退。
+覆盖几何扩展路径；`--native-library` 只选择求解扩展。几何扩展按需加载，没有数值回退。
 历史结果回读和独立后处理不加载几何扩展。修改 C++ 函数或编译时模型数据后，
 必须重新构建并重启进程。旧检查点仍须保留精确匹配的求解运行库。
 
 准备库在同一平台目录按需加载。GUI 预热、独立标量几何查询和算例准备共用其中的缓存。
 准备库使用 preparation ABI 5。
 macOS 名称为 `libtpmshx_preparation_shared.dylib`，Windows 为 `tpmshx_preparation_shared.dll`。
-`TPMSHX_PREPARATION_LIBRARY` 覆盖其运行路径；`--native-library` 仍只选择求解库。
+`TPMSHX_PREPARATION_LIBRARY` 覆盖其运行路径；`--native-library` 仍只选择求解扩展。
 历史结果回读和独立后处理不加载准备库。独立准备库发布及四个镜像的发布事务见[原生准备核心](cpp-migration.zh-CN.md#native-preparation-core)。
 
 结果扩展在同一平台目录按需加载，接口版本为 3。

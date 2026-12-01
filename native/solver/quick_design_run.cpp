@@ -145,6 +145,8 @@ void QuickRun::run(SavedQuickCase& input) {
         fail(1, problem.what());
     } catch (const std::exception& problem) {
         fail(5, problem.what());
+    } catch (...) {
+        fail(5, "unknown quick-design stage failure");
     }
 }
 }  // namespace tpmshx::stages
