@@ -2,6 +2,7 @@
 from dataclasses import replace
 import math
 import pickle
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,8 +179,10 @@ def test_energy_diagnostic_is_reported_without_a_new_feasibility_gate(
 
 def _water_error(message='design-inlet-pass thermal return B: water index=(0, 0, 0), T=500 K'):
     """Return the binding's typed water-field error for a failed inlet pass."""
-    from tm1.cpp_interface.quick_design import _quick_error, _WaterFailure
-    failure = _WaterFailure(phase=1, side=1, temperature_K=500., pressure_Pa=2e5, cause=b'liquid water is required')
+    from tm1.cpp_interface.quick_design import _quick_error
+    failure = SimpleNamespace(phase=1, side=1, index=(0, 0, 0), temperature_K=500., pressure_Pa=2e5,
+                              eos_failure=False, evaluation_K=((0., 0.),), reynolds=((0., 0.),),
+                              cause=b'liquid water is required')
     return _quick_error(3, message, failure, (4, 3, 1))
 
 

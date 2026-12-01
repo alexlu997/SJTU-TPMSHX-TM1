@@ -1,4 +1,5 @@
 #include "execution_report.hpp"
+#include "quick_design_stage.hpp"
 #include "full_3d_thermal_controls.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include <cmath>
@@ -248,46 +249,44 @@ Report effective_settings(const tpmshx_stage_saved_case_3d_v4& saved, const tpms
          {"post_flow_after_last_thermal", bool(raw.post_after_last_thermal)}, {"duty_unit", "W"}});
 }
 
-Report quick_models(const tpmshx_quick_run_control_v2& host, const tpmshx_qd_config_v1& c) {
+Report quick_models(const SavedQuickCase& input) {
     constexpr const char* fluid_names[]{"air", "water", "sco2"};
-    if (host.model_count && host.model_count != 3)
+    if (input.models.size() != 3)
         throw std::invalid_argument("quick-design model resources are incomplete");
     List refs;
     for (size_t i=0; i<3; ++i) {
         const std::string name=i ? "fluid" : "quick_design";
         const std::string version=i ? model_coefficients::fluid_version : model_coefficients::quick_design_version;
-        const std::string fluid=i ? fluid_names[c.sides[i-1].fluid] : "";
-        if (host.model_count) {
-            const auto& ref=host.models[i];
-            if (!i && label(ref.name)!=name) throw std::invalid_argument("quick-design model resources are incomplete");
-            if (!i && ref.parameter_count) throw std::invalid_argument("quick-design closure takes no fixed parameters");
-            if (i && (label(ref.name)!=name || ref.parameter_count!=1 || label(ref.fluid)!=fluid))
-                throw std::invalid_argument("quick-design fluid resource disagrees with operating point");
-            if (label(ref.version)!=version) throw std::invalid_argument("unknown model resource: "+name+"@"+label(ref.version));
-        }
+        const std::string fluid=i ? fluid_names[static_cast<unsigned>(input.sides[i-1].fluid)] : "";
+        const auto& ref=input.models[i];
+        if (!i && ref.name!=name) throw std::invalid_argument("quick-design model resources are incomplete");
+        if (!i && ref.parameter_count) throw std::invalid_argument("quick-design closure takes no fixed parameters");
+        if (i && (ref.name!=name || ref.parameter_count!=1 || ref.fluid!=fluid))
+            throw std::invalid_argument("quick-design fluid resource disagrees with operating point");
+        if (ref.version!=version) throw std::invalid_argument("unknown model resource: "+name+"@"+ref.version);
         Object row{{"name", name}, {"version", version}};
         if (i) {row.emplace("side", sides[i-1]); row.emplace("fluid", fluid);}
         refs.emplace_back(std::move(row));
     }
     return refs;
 }
-Report effective_settings(const tpmshx_quick_prepared_v1& p, const tpmshx_quick_run_result_v1& result,
-                          const char* algorithm, Report models) {
-    const auto& c=p.resolved;
+Report effective_settings(const SavedQuickCase& input, const QuickRun& result, Report models) {
+    const auto& c=input.control;
+    const size_t shape[]{input.grid.nx,input.grid.ny,input.grid.nz};
     const auto& raw=result.raw;
     List passes;
     for (size_t i=0; i<raw.completed_passes; ++i)
-        passes.emplace_back(Object{{"pass", i ? "mean" : "inlet"}, {"stop", raw.passes[i].stop},
-            {"iterations", raw.passes[i].iterations}});
+        passes.emplace_back(Object{{"pass", i ? "mean" : "inlet"}, {"stop", static_cast<unsigned>(raw.passes[i].thermal.stop)},
+            {"iterations", raw.passes[i].thermal.iterations}});
     auto report=numerical("quick_design", std::move(models),
-        {{"pressure_model", "inlet_state_analytic_df"}, {"arrangement", result.evidence.arrangement},
-         {"direction_B", c.arrangement==TPMSHX_CROSS ? "+y" : "-x"}, {"topology", c.topology ? "Gyroid" : "Diamond"}},
-        {{"algorithm", algorithm}, {"shape", values(p.shape)},
-         {"delegated_to_2d", p.shape[2]==1}, {"prop_model", c.property_mode==TPMSHX_MEAN ? "mean" : "const"},
-         {"tol", p.tolerance}, {"chunk_iterations", c.chunk_iterations}, {"q_relative_tolerance", c.q_relative_tolerance},
+        {{"pressure_model", "inlet_state_analytic_df"}, {"arrangement", input.arrangement},
+         {"direction_B", input.arrangement=="cross" ? "+y" : "-x"}, {"topology", input.topology}},
+        {{"algorithm", result.algorithm}, {"shape", values(shape)},
+         {"delegated_to_2d", shape[2]==1}, {"prop_model", input.property_mode},
+         {"tol", input.tolerance}, {"chunk_iterations", c.chunk_iterations}, {"q_relative_tolerance", c.q_relative_tolerance},
          {"relaxation", c.alpha}, {"max_iterations", c.max_iterations}, {"warm_start", bool(c.warm_start)},
          {"duty_unit", "W"}});
-    report.emplace("execution", Object{{"completed_passes", raw.completed_passes}, {"passes", std::move(passes)}, {"stop", raw.stop}});
+    report.emplace("execution", Object{{"completed_passes", raw.completed_passes}, {"passes", std::move(passes)}, {"stop", static_cast<unsigned>(raw.stop)}});
     return report;
 }
 

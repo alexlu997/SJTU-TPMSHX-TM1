@@ -193,8 +193,8 @@ def desktop_spec_prefix(monkeypatch):
 @pytest.fixture(params=['darwin', 'win32'])
 def desktop_prebuilt(request, tmp_path, monkeypatch):
     names = {
-        'darwin': ('libtpmshx_solver_shared.dylib', '_tm1_geometry.abi3.so', 'libtpmshx_preparation_shared.dylib', '_tm1_result.abi3.so'),
-        'win32': ('tpmshx_solver_shared.dll', '_tm1_geometry.pyd', 'tpmshx_preparation_shared.dll', '_tm1_result.pyd'),
+        'darwin': ('_tm1_solver.abi3.so', '_tm1_geometry.abi3.so', 'libtpmshx_preparation_shared.dylib', '_tm1_result.abi3.so'),
+        'win32': ('_tm1_solver.pyd', '_tm1_geometry.pyd', 'tpmshx_preparation_shared.dll', '_tm1_result.pyd'),
     }[request.param]
     libraries = {}
     for component, name in zip(('SOLVER', 'GEOMETRY', 'PREPARATION', 'RESULT'), names):

@@ -149,7 +149,7 @@ jobs:
           extension = '.pyd' if os.name == 'nt' else '.abi3.so'
           prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
           libraries = (
-              'tpmshx_solver_shared', 'model_h_2d_test',
+              'model_h_2d_test',
               'model_h_3d_test', 'model_h_2d_history_test', 'model_h_3d_history_test',
               'temperature_staggered_test', 'full_3d_test',
               'refinement_2d_test', 'full_2d_test', 'enthalpy_driver_test',
@@ -163,7 +163,7 @@ jobs:
           executable_suffix = '.exe' if os.name == 'nt' else ''
           files = [build / (prefix + name + suffix) for name in libraries]
           files += [build / (name + executable_suffix) for name in callers]
-          files += [preparation / (prefix + 'tpmshx_preparation_shared' + suffix)]
+          files += [build / ('_tm1_solver' + extension), build / 'solver-toolchain.json', preparation / (prefix + 'tpmshx_preparation_shared' + suffix)]
           files += [result / ('_tm1_result' + extension), result / (prefix + 'result_evidence_bridge' + suffix),
                     geometry / ('_tm1_geometry' + extension)]
           files += [build.parent / ('coolprop-' + host) / 'coolprop-build.json']
@@ -287,9 +287,8 @@ jobs:
           for stage in ('result', 'geometry'):
               for name in (stage + '-build.json', '_tm1_' + stage + ('.pyd' if os.name == 'nt' else '.abi3.so')):
                   shutil.copy2(Path('.cache/native-deps/build') / (stage + '-' + host) / name, target / name)
-          for component in ('solver', 'preparation'):
-              name = prefix + 'tpmshx_' + component + '_shared' + suffix
-              folder = component if component == 'preparation' else 'pilot'
+          for folder, name in (('pilot', '_tm1_solver' + ('.pyd' if os.name == 'nt' else '.abi3.so')),
+                               ('preparation', prefix + 'tpmshx_preparation_shared' + suffix)):
               shutil.copy2(Path('.cache/native-deps/build') / (folder + '-' + host) / name, target / name)
           PY
       - name: Require explicit native libraries for thermal evidence tests
@@ -302,7 +301,7 @@ jobs:
           prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
           build = Path('.cache/native-deps/build') / ('pilot-' + host)
           libraries = {
-              'TPMSHX_NATIVE_SOLVER_LIBRARY': build / (prefix + 'tpmshx_solver_shared' + suffix),
+              'TPMSHX_NATIVE_SOLVER_EXTENSION': build / ('_tm1_solver.pyd' if os.name == 'nt' else '_tm1_solver.abi3.so'),
               'TPMSHX_GEOMETRY_EXTENSION': build.with_name('geometry-' + host) / ('_tm1_geometry.pyd' if os.name == 'nt' else '_tm1_geometry.abi3.so'),
               'TPMSHX_PREPARATION_LIBRARY': build.with_name('preparation-' + host) / (prefix + 'tpmshx_preparation_shared' + suffix),
               'TPMSHX_RESULT_EXTENSION': build.with_name('result-' + host) / ('_tm1_result.pyd' if os.name == 'nt' else '_tm1_result.abi3.so'),
@@ -395,7 +394,7 @@ jobs:
                   archive.extract(archive.getmember(member), '.cache/native-deps/build', filter='data')
                   target.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(Path('.cache/native-deps/build') / member, target / name)
-          solver = target / 'libtpmshx_solver_shared.dylib'
+          solver = target / '_tm1_solver.abi3.so'
           assert not solver.exists(), f'BO tests must run without the solver library: {solver}'
           PY
       - name: Run optimizer and real acquisition tests in an isolated BO environment
@@ -462,7 +461,7 @@ jobs:
           prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
           build = Path('.cache/native-deps/build') / ('pilot-' + host)
           libraries = {
-              'TPMSHX_NATIVE_SOLVER_LIBRARY': build / (prefix + 'tpmshx_solver_shared' + suffix),
+              'TPMSHX_NATIVE_SOLVER_EXTENSION': build / ('_tm1_solver.pyd' if os.name == 'nt' else '_tm1_solver.abi3.so'),
               'TPMSHX_GEOMETRY_EXTENSION': build.with_name('geometry-' + host) / ('_tm1_geometry.pyd' if os.name == 'nt' else '_tm1_geometry.abi3.so'),
               'TPMSHX_PREPARATION_LIBRARY': build.with_name('preparation-' + host) / (prefix + 'tpmshx_preparation_shared' + suffix),
               'TPMSHX_RESULT_EXTENSION': build.with_name('result-' + host) / ('_tm1_result.pyd' if os.name == 'nt' else '_tm1_result.abi3.so'),
@@ -752,7 +751,7 @@ jobs:
           "$interpreter" -m pip install --no-compile -r engineering/requirements/desktop.txt
           "$interpreter" -m tm1.development.runs.tools.check_locked_environment engineering/requirements/desktop.txt
           "$interpreter" -m pip check
-      - name: Compare source and frozen result and geometry reports after relocation
+      - name: Compare source and frozen stage reports and run two Quick Design workers
         shell: bash
         run: |
           "$CI_PYTHON" - <<'PY'
@@ -764,6 +763,9 @@ jobs:
           host, suffix = ('windows-x64', '.pyd') if os.name == 'nt' else ('macos-arm64', '.abi3.so')
           work = Path('.cache/frozen-load')
           members = [stage + '-' + host + '/_tm1_' + stage + suffix for stage in ('result', 'geometry')]
+          members.append('pilot-' + host + '/_tm1_solver' + suffix)
+          prep = 'tpmshx_preparation_shared.dll' if os.name == 'nt' else 'libtpmshx_preparation_shared.dylib'
+          members.append('preparation-' + host + '/' + prep)
           with tarfile.open('.cache/ci-native-build/native-binaries.tar') as archive:
               for member in members:
                   archive.extract(member, work, filter='data')

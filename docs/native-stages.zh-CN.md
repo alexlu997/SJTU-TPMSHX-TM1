@@ -4,7 +4,7 @@
 
 ## 现行 C ABI
 
-Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保存态阶段 ABI 6 和三维保存态阶段 ABI 4 定义现行 C 阶段接口。独立结果扩展使用接口版本 3。
+Preparation ABI 5、Quick Design 准备 v3、二维保存态阶段 ABI 6 和三维保存态阶段 ABI 4 定义现行 C 阶段接口。Quick Design 使用求解扩展接口 1，结果扩展使用接口 3。
 所有准备与保存态运行描述符均为扁平结构体，仅含顶层 `(abi_version, struct_size)` 字段头，不含嵌套 `values` 链。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
 各共享库不再导出这些阶段操作的旧版本入口。
@@ -18,7 +18,6 @@ Preparation ABI 5、Quick Design 准备 v3、Quick Design 运行 v3、二维保�
 | 三维阶段运行（保存态 ABI 4，捕获 ABI 2） | `tpmshx_stage_run_3d_abi_version`、`tpmshx_stage_capture_3d_abi_version`、`tpmshx_run_saved_case_3d_v4`、`tpmshx_stage_run_3d_{create,restore}_saved_v4`、`tpmshx_stage_run_3d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`、`tpmshx_stage_run_3d_{admit_flow,records,execution_view,get_capture,report}_v1` |
 | 阶段原始结果查询 | `tpmshx_full_{2,3}d_abi_version`、`tpmshx_full_2d_get_{energy_evidence,energy_update_scale,energy_effective_settings,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,flow_methods}_v1`、`tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`、`tpmshx_run_state_release_v1` |
 | 算法标识与默认值 | `tpmshx_temperature_algorithm_v1`、`tpmshx_model_h_algorithm_v1`、`tpmshx_energy_algorithm_version_v1`、`tpmshx_full_enthalpy_defaults_v1` |
-| Quick Design 运行 | `tpmshx_solver_abi_version`、`tpmshx_run_quick_design_v3`、`tpmshx_quick_run_ranges_v2`、`tpmshx_quick_run_temperature_algorithm_v1`、`tpmshx_quick_run_report_v1`、`tpmshx_quick_run_release_v1` |
 
 每个准备族同时导出对应的 `*_flow_release_v1` 与 `*_case_release_v1` 释放函数。
 缺少必需现行入口的共享库属于部署错误；Python 不会选择归档运行库或回退路线。
@@ -53,7 +52,7 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 
 使用求解库的 `tpmshx_stage_ports_complete_v1` 检查物理面质量流量。
 交错面数组按物理轴顺序传入，入口和出口开度按横向物理轴顺序排列。
-二维运行采集使用已加载的求解库。独立采集按 `TPMSHX_NATIVE_SOLVER_LIBRARY` 选择求解库，变量缺省时使用发布路径。
+二维运行采集使用已加载的求解库。独立采集按 `TPMSHX_NATIVE_SOLVER_EXTENSION` 选择求解库，变量缺省时使用发布路径。
 已保存结果的未知边界状态继续保持未知。
 
 结果扩展按判定顺序提供 `saved_gate_names`。报告包含相应条件时，Python 宿主恢复借用的原始条件值。`phase2a` 返回守恒条件、源项残差绝对值、归一化尺度和相对残差。`final_condition` 返回有序的 Quick 拒绝原因、雷诺数和压力警告、超过压力限值的侧及非有限指标。
@@ -189,7 +188,7 @@ Python 完整三维执行在 `python/solvers/full_3d.py` 中校验保存工况�
 
 ## Quick Design 阶段
 
-`quick_design_stage_c_api.h` 提供扁平 `float64` 布局的 Quick Design 准备 v3 与运行 v3 接口。
+`quick_design_stage_c_api.h` 提供扁平 `float64` 布局的 Quick Design 准备 v3 的 C 接口。
 Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=not_established`），并非 SIMPLE 求解。
 
 ### 准备 v3 与压降查询
@@ -209,14 +208,12 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 
 ### 准备态执行与评估
 
-`tpmshx_run_quick_design_v3` 在传入的准备场上执行定物性（一次扫描）或平均物性（两次扫描）热学迭代，并保持解析压降分数不变。
-返回的 `tpmshx_quick_run_result_v1`（使用 `tpmshx_quick_run_release_v1` 释放）拥有全部 15 个场、物理网格宽度、压降证据、末次扫描标量及扫描范围记录（`tpmshx_quick_run_ranges_v2`）。
-`tpmshx_quick_run_temperature_algorithm_v1` 返回实际执行的温度配方名。
-取消返回状态 6 且不发布结果。
-保存态 Quick Design 在水状态错误时把物性轮次、侧别、网格索引、温度 K、绝压 Pa 与原始水状态原因写入调用方的存储。
+`_tm1_solver.run_quick` 在保存的场上执行定物性（一次）或平均物性（两次）热学迭代，并保持解析压降分数不变。
+返回的 `QuickRun` 拥有计算场、压力证据、逐次迭代数据、温度算法名、范围记录与执行报告。绑定复制计算结果并保留保存工况的 `K_ss` 和 `eps` 数组。
+取消操作抛出 `CancelledError`，回调异常保留其原始对象。水状态错误保留物性轮次、侧别、网格索引、温度（K）、绝压（Pa）及原始原因。诊断目录使用操作标识 `tpmshx_run_quick_design_v3`。
 三个求解入口均在 `FieldResult.metadata.effective_settings` 中返回原生算法的数值设置，在 `diagnostic_records` 中记录来源观测。
 全场求解的 `thermal.main` 和二维的 `thermal.fine` 分别记录相应热求解实际使用的控制值。三维 `relaxation` 给出参与迭代的温度场松弛因子。固体采用不同值时，`solid_relaxation` 单独记录该值。
 检查点写入成功后，`run.json` 可保存部分 `effective_settings_v1`，其中包括 `status="partial"`、标量 `checkpoint_controls`、`main_thermal=null` 和 `reason="completed_thermal_report_unavailable"`。写入失败时保留上一个已发布检查点的设置。
-`tpmshx_quick_run_report_v1` 返回 `effective_settings`、`passes` 中的逐遍收敛结论与阶段 `notices`。`effective_settings.execution.completed_passes` 与 `effective_settings.execution.stop` 记录已完成轮数和最终停止状态。
+`QuickRun.report` 返回 `effective_settings`、`passes` 中的逐遍收敛结论与阶段 `notices`。`effective_settings.execution.completed_passes` 与 `effective_settings.execution.stop` 记录已完成轮数和最终停止状态。
 
 准备宿主 `python/preprocess/quick_design.py` 组装算例并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 在释放原生结果前复制准备数组。Quick Design 求解宿主 `python/solvers/quick_design.py` 读取已保存的准备算例并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 在释放原生求解结果前复制输出。Quick Design 指标通过 `_tm1_result.query` 计算。

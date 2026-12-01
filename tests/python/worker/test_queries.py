@@ -37,16 +37,17 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert answer['routes'] == client.catalog.routes
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
         loaded = {name: extensions.load(name) for name in ('geometry', 'result')}
-        paths = dict(preparation=preparation_library.path(), solver=resolve_control(RunControl()).native_library)
+        loaded['solver'] = extensions.load('solver', resolve_control(RunControl()).native_library)
+        preparation = Path(preparation_library.path())
         versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=3)
         for row in answer['native_libraries']:
             name = row['name']
             revision = None
             if name in loaded:
                 revision = (loaded[name].published or {}).get('source_commit')
-            elif (record := Path(paths[name]).with_name('build.json' if name == 'solver' else name + '-build.json')).exists():
+            elif (record := preparation.with_name('preparation-build.json')).exists():
                 source = json.loads(record.read_text(encoding='utf-8'))
-                if Path(source['target_library']).resolve() == Path(paths[name]).resolve():
+                if Path(source['target_library']).resolve() == preparation.resolve():
                     revision = source['source_commit']
             assert row == dict(name=name, abi_version=versions.pop(name), source_commit=revision)
         assert not versions
@@ -101,15 +102,16 @@ def test_warm_query_reuses_its_geometry_cache():
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
 
 
-def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path):
+@pytest.mark.parametrize('stage', ['result', 'solver'])
+def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path, stage):
     import shutil
     import subprocess
     import sys
 
-    selected = extensions.load('result')
+    selected = extensions.load(stage, resolve_control(RunControl()).native_library if stage == 'solver' else None)
     image = tmp_path / selected.path.name
     shutil.copy2(selected.path, image)
-    record = image.with_name('result-build.json')
+    record = image.with_name('build.json' if stage == 'solver' else 'result-build.json')
     record.write_text(json.dumps(dict(sha256=selected.sha256, source_commit='a' * 40)), encoding='utf-8')
     subprocess.run([sys.executable, '-c', '''
 import json, os, sys
@@ -120,30 +122,35 @@ from tm1.applications.protocol.catalog import Catalog
 from tm1.applications.protocol.framing import FrameDecoder
 from tm1.applications.worker.control import _queries
 from tests.python.worker.client import HELLO
-image = Path(sys.argv[1])
-os.environ['TPMSHX_RESULT_EXTENSION'] = str(image)
+image, stage = Path(sys.argv[1]), sys.argv[2]
+def select(path):
+    global solver
+    solver = str(path) if stage == 'solver' else None
+    if stage == 'result':
+        os.environ['TPMSHX_RESULT_EXTENSION'] = str(path)
+select(image)
 def hello():
     requests, responses = Queue(), Queue()
     requests.put(('hello', 'protocol.hello', HELLO))
     requests.put(None)
-    _queries(Catalog(), SimpleNamespace(native_library=None, native_table_directory=None), requests, responses)
+    _queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), requests, responses)
     kind, frame = responses.get_nowait()
     assert kind == 'reply'
     response, = FrameDecoder().feed(frame)
     return response
 def commit():
-    return next(row for row in hello()['result']['native_libraries'] if row['name'] == 'result')['source_commit']
+    return next(row for row in hello()['result']['native_libraries'] if row['name'] == stage)['source_commit']
 assert commit() == 'a' * 40
-record = image.with_name('result-build.json')
+record = image.with_name('build.json' if stage == 'solver' else 'result-build.json')
 new = json.loads(record.read_text(encoding='utf-8'))
 record.write_text(json.dumps(dict(new, source_commit='b' * 40)), encoding='utf-8')
 assert commit() == 'a' * 40
 other = image.with_name('new-' + image.name)
 other.write_bytes(b'different published image')
 if os.name == 'nt':
-    os.environ['TPMSHX_RESULT_EXTENSION'] = str(other)
+    select(other)
 else:
     other.replace(image)
 reply = hello()
 assert 'new process' in reply['error']['message'] and 'result' not in reply
-''', image], check=True)
+''', image, stage], check=True)

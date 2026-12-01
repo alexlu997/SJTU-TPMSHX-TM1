@@ -4,8 +4,8 @@
 
 ## Active C ABI
 
-Preparation ABI 5, Quick Design preparation v3, Quick Design run v3, 2D saved stage ABI 6, and 3D saved stage ABI 4 define the active computation C interfaces.
-The independent result extension uses interface version 3.
+Preparation ABI 5, Quick Design preparation v3, 2D saved stage ABI 6, and 3D saved stage ABI 4 define the active computation C interfaces.
+Quick Design uses solver extension interface 1. The result extension uses interface 3.
 All preparation and saved-run descriptors are flat structs with one top-level `(abi_version, struct_size)` header and no nested `values` chain.
 All stage numeric buffers use `float64`, and zone labels use `int32`.
 The libraries export no earlier version of these stage operations.
@@ -19,7 +19,6 @@ The libraries export no earlier version of these stage operations.
 | 3D stage run (saved ABI 4, capture ABI 2) | `tpmshx_stage_run_3d_abi_version`, `tpmshx_stage_capture_3d_abi_version`, `tpmshx_run_saved_case_3d_v4`, `tpmshx_stage_run_3d_{create,restore}_saved_v4`, `tpmshx_stage_run_3d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`, `tpmshx_stage_run_3d_{admit_flow,records,execution_view,get_capture,report}_v1` |
 | Raw stage-result queries | `tpmshx_full_{2,3}d_abi_version`, `tpmshx_full_2d_get_{energy_evidence,energy_update_scale,energy_effective_settings,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,flow_methods}_v1`, `tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`, `tpmshx_run_state_release_v1` |
 | Recipe identity and defaults | `tpmshx_temperature_algorithm_v1`, `tpmshx_model_h_algorithm_v1`, `tpmshx_energy_algorithm_version_v1`, `tpmshx_full_enthalpy_defaults_v1` |
-| Quick Design run | `tpmshx_solver_abi_version`, `tpmshx_run_quick_design_v3`, `tpmshx_quick_run_ranges_v2`, `tpmshx_quick_run_temperature_algorithm_v1`, `tpmshx_quick_run_report_v1`, `tpmshx_quick_run_release_v1` |
 
 Each preparation family also exports its matching `*_flow_release_v1` and `*_case_release_v1` functions.
 A library missing a required active entry is a deployment error; Python does not select an archived runtime or fallback route.
@@ -55,7 +54,7 @@ The independent result stage decides metric availability and qualification.
 
 For mass on physical faces, use `tpmshx_stage_ports_complete_v1` in the solver.
 Supply the staggered arrays in physical axis order and both opening masks in transverse axis order.
-Live 2D capture uses the loaded solver. A standalone capture uses `TPMSHX_NATIVE_SOLVER_LIBRARY`, then the published solver path if the variable is absent.
+Live 2D capture uses the loaded solver. A standalone capture uses `TPMSHX_NATIVE_SOLVER_EXTENSION`, then the published solver path if the variable is absent.
 Saved results retain an unknown boundary status.
 
 The extension supplies `saved_gate_names` in evaluation order. The Python host restores borrowed gate values
@@ -208,7 +207,7 @@ Python full 3D execution validates saved cases and builds `FieldResult` in `pyth
 
 ## Quick Design stage
 
-`quick_design_stage_c_api.h` has Quick Design preparation v3 and run v3 as flat `float64` C interfaces.
+`quick_design_stage_c_api.h` defines the flat `float64` C interface for Quick Design preparation v3.
 Quick Design is a prescribed-flow LTNE sizing approximation (`physical_validation=not_established`), not a SIMPLE solve.
 
 ### Preparation v3 and pressure query
@@ -230,14 +229,12 @@ Absent counterflow `q_relative_tolerance` and `chunk_iterations` stay marked abs
 
 ### Prepared execution and evaluation
 
-`tpmshx_run_quick_design_v3` runs const (one pass) or mean (two passes) thermal iterations on supplied prepared fields with fixed analytical pressure fractions.
-The returned `tpmshx_quick_run_result_v1` (release with `tpmshx_quick_run_release_v1`) owns all 15 fields, physical grid widths, pressure evidence, final-pass scalars, and pass range records (`tpmshx_quick_run_ranges_v2`).
-`tpmshx_quick_run_temperature_algorithm_v1` returns the executed temperature recipe name.
-Cancellation returns status 6 and publishes no result.
-On a water-field error the saved caller receives the pass, side, cell index, K, Pa and the original water-state error.
-The caller owns this storage on failure.
+`_tm1_solver.run_quick` runs one const-property pass or two mean-property passes on saved fields with fixed analytical pressure fractions.
+Its `QuickRun` owns the computed fields, pressure evidence, pass data, temperature algorithm name, range records, and execution report.
+The binding detaches the output and retains the saved `K_ss` and `eps` arrays. A cancellation raises `CancelledError`. A callback exception retains its original identity.
+A water-field error gives the pass, side, cell index, temperature (K), absolute pressure (Pa), and original cause. The diagnostic catalog uses the operation ID `tpmshx_run_quick_design_v3`.
 Each successful route exposes its native numerical choices through `FieldResult.metadata.effective_settings` and source observations through `diagnostic_records`.
 Full-stage `thermal.main` and the 2D `thermal.fine` report the controls for each completed thermal call. The 3D `relaxation` applies to the active temperature fields. A separate `solid_relaxation` records a different value for the solid.
 After a successful checkpoint write, `run.json` can contain partial `effective_settings_v1` with `status="partial"`, scalar `checkpoint_controls`, `main_thermal=null` and `reason="completed_thermal_report_unavailable"`. A failed write preserves the settings of the last published checkpoint.
-`tpmshx_quick_run_report_v1` gives `effective_settings`, per-pass convergence in `passes`, and stage `notices`. `effective_settings.execution.completed_passes` and `effective_settings.execution.stop` record the completed pass count and the final stop.
+`QuickRun.report` gives `effective_settings`, per-pass convergence in `passes`, and stage `notices`. `effective_settings.execution.completed_passes` and `effective_settings.execution.stop` record the completed pass count and the final stop.
 The preparation host in `python/preprocess/quick_design.py` builds the case and supplies the sizing pressure query. The binding in `python/cpp_interface/quick_preparation.py` copies prepared arrays before release. The Quick Design host in `python/solvers/quick_design.py` reads the saved case and builds its `FieldResult`. The binding in `python/cpp_interface/quick_design.py` copies the native solver output before release. Quick Design metrics use `_tm1_result.query`.

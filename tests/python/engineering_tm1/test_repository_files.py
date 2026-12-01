@@ -35,8 +35,8 @@ def test_worktree_include_copies_only_the_root_interpreter_pointer(tmp_path):
 
 def test_native_runtime_assets_stay_local_and_source_stays_tracked():
     runtimes = [
-        'native/lib/macos-arm64/libtpmshx_solver_shared.dylib',
-        'native/lib/windows-x64/tpmshx_solver_shared.dll',
+        'native/lib/macos-arm64/_tm1_solver.abi3.so',
+        'native/lib/windows-x64/_tm1_solver.pyd',
         'native/lib/macos-arm64/previous/build.json',
     ]
     paths = [*runtimes, 'native/solver/full_2d.cpp']

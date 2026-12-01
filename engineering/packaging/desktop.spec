@@ -39,13 +39,13 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
     data += [(str(root / 'LICENSE'), 'licenses')]
 
     # Packaging requires the prebuilt library for the target platform.
-    native_input = os.environ.get('TPMSHX_NATIVE_SOLVER_LIBRARY')
+    native_input = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION')
     if not native_input or not native_input.strip():
-        raise ValueError('TPMSHX_NATIVE_SOLVER_LIBRARY must name a prebuilt solver library')
+        raise ValueError('TPMSHX_NATIVE_SOLVER_EXTENSION must name a prebuilt solver extension')
     library = Path(native_input).expanduser().resolve(strict=True)
     expected_name = {
-        'darwin': 'libtpmshx_solver_shared.dylib',
-        'win32': 'tpmshx_solver_shared.dll',
+        'darwin': '_tm1_solver.abi3.so',
+        'win32': '_tm1_solver.pyd',
     }[sys.platform]
     if not library.is_file() or library.name != expected_name:
         raise ValueError(f'Expected the prebuilt {expected_name} for this desktop target: {library}')
