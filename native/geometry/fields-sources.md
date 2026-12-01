@@ -1,8 +1,8 @@
 # Grid and design-field sources
 
-The geometry library contains these numerical subsets. This is a source and modification record, not a platform acceptance report.
+The geometry extension contains these numerical subsets. This is a source and modification record, not a platform acceptance report.
 The [build record](README.md) defines targets, interfaces and runtime delivery.
-The library does not link Python, NumPy, SciPy, Fortran, LAPACK or BLAS for these calculations.
+These calculations do not use Python, NumPy, SciPy, Fortran, LAPACK or BLAS.
 
 ## Fixed upstream sources
 

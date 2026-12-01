@@ -27,7 +27,7 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 
 ## 原生网格与设计场
 
-几何库（`tpmshx_geometry_shared`）负责网格生成、物理端口、水平集单元几何与空间设计场。
+几何扩展（`_tm1_geometry`）负责网格生成、物理端口、水平集单元几何与空间设计场。
 构建路径与发布见[几何构建与交付](cpp-migration.zh-CN.md#native-geometry-core)，固定源码与 BSD 声明见 [fields-sources.md](../native/geometry/fields-sources.md)。
 
 | 所有者 | 数值契约 |
@@ -38,12 +38,12 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 | `field_sigmoid.cpp`、`field_lut.cpp` | 有序 sigmoid 混合、末段截断与线性 LUT 插值（不属于样条路线）。 |
 | `zones.cpp` | 有序离散分区赋值，以及网格索引单位下的 `sigma = 2`、`radius = 8` 反射高斯滤波。 |
 
-几何库导出 geometry ABI 2 与 field ABI 3，两者状态码各自独立：
+每个几何绑定操作返回一个状态码。几何族与设计场族的状态码各自独立：
 
 | 协议 | 状态 1 | 状态 2 | 状态 3 |
 | --- | --- | --- | --- |
-| 几何、网格与分区（ABI 2） | 输入无效 | 定义域错误（`ZeroDivisionError`） | 运行时错误 |
-| 连续样条、sigmoid 与 LUT（ABI 3） | 输入无效 | 分配失败（`MemoryError`） | 数值或运行时错误 |
+| 几何、网格与分区 | 输入无效 | 定义域错误（`ZeroDivisionError`） | 运行时错误 |
+| 连续样条、sigmoid 与 LUT | 输入无效 | 分配失败（`MemoryError`） | 数值或运行时错误 |
 
 - **水平集计数索引**：`geometry.cpp` 与 `asym_geometry.cpp` 构建精确的有序 `|phi|` 体素与暴露面计数索引（缓存两组拓扑／分辨率；`N = 128` 时占 32 MiB 索引加 16 MiB `phi` 网格）。标准对称场对 `L`/`t` 数组批量应用与标量相同的公式。固体导热率每次调用按显式 `chi`、`TPMSHX_CHI_S`、原生拟合的顺序解析。
 - **连续场（`zones.axis = "continuous"`）**：接受 `x_decision`（先 `L` 控制点后 `t` 控制点，单位 mm）、`n_ctrl_x`、`n_ctrl_y`、可选 `n_ctrl_z`（仅三维；三维仅给 XY 时沿 z 挤出）、`symmetric_y`、`spline_order`（1–3）及位于 `L = 4..8 mm`、`t = 0.3..0.6 mm` 内的 `L_bounds` 与 `t_bounds`。样条在最终物理单元中心采样，不做高斯滤波。连续场要求对称通道（`delta = 0`）。双侧流体在 SIMPLE 坐标系下消费完整局部 K/cF 数组。

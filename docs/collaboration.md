@@ -50,7 +50,7 @@ A new worktree has no published native libraries. It can have no `.venv-path`:
 2. If the task changes native code, build and publish the new libraries before you use them as evidence.
 3. If the task does not change native code, use the matching libraries of the primary checkout.
    Select them for each use as follows:
-   - For geometry, preparation, and result code, set `TPMSHX_GEOMETRY_LIBRARY`, `TPMSHX_PREPARATION_LIBRARY`,
+   - For geometry, preparation, and result code, set `TPMSHX_GEOMETRY_EXTENSION`, `TPMSHX_PREPARATION_LIBRARY`,
      and `TPMSHX_RESULT_EXTENSION`.
    - For a source solve from the CLI or GUI, give `--native-library` and `--native-table-directory`.
      In Python, set `native_library` and `native_table_directory` in `RunControl`.

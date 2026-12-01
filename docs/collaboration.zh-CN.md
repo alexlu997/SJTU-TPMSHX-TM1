@@ -36,7 +36,7 @@ Git 操作使用[任务持续授权](../AGENTS.md#1-task-scope-and-authority)。
 1. 若缺少 `.venv-path`，将其指向符合本任务依赖锁的已验收共享解释器。若已存在，按同一依赖锁核验。
 2. 任务修改原生代码时，先构建并发布新库，再用其取证。
 3. 任务不修改原生代码时，使用主检出中匹配的库，并按用途选择：
-   - 几何、前处理和结果代码：设置 `TPMSHX_GEOMETRY_LIBRARY`、`TPMSHX_PREPARATION_LIBRARY` 和 `TPMSHX_RESULT_EXTENSION`。
+   - 几何、前处理和结果代码：设置 `TPMSHX_GEOMETRY_EXTENSION`、`TPMSHX_PREPARATION_LIBRARY` 和 `TPMSHX_RESULT_EXTENSION`。
    - 从 CLI 或 GUI 进行源码求解：传入 `--native-library` 和 `--native-table-directory`。
      在 Python 中，设置 `RunControl` 的 `native_library` 和 `native_table_directory`。
      `TPMSHX_NATIVE_SOLVER_LIBRARY` 不选择源码求解所用的求解库。

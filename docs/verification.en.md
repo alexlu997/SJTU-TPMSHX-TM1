@@ -55,7 +55,7 @@ They run multi-condition optimizer tests, including both real Log acquisition fu
 ### Published native image check
 
 Python loads the native images from `native/lib/<platform>/` in the current checkout.
-Select another geometry or preparation library with its `TPMSHX_*_LIBRARY` variable. Select a result extension with `TPMSHX_RESULT_EXTENSION`.
+Select another preparation library with `TPMSHX_PREPARATION_LIBRARY`. Select a geometry or result extension with `TPMSHX_GEOMETRY_EXTENSION` or `TPMSHX_RESULT_EXTENSION`.
 `RunControl(native_library=...)` or CLI `--native-library` can select another solver file.
 This check does not examine such a file.
 To compare the published images with the export manifests, run one of these commands from the repository root:
@@ -74,7 +74,7 @@ A different source commit, a dirty build, or a missing or unreadable build recor
 
 The check fails when an image is missing or when its exports differ from the manifest.
 It also applies the import and dynamic dependency checks of the build verifier.
-The manifests are `native/geometry/geometry.exports`, `native/preprocess/preparation.exports`, `native/solver/solver.exports`, and `native/bindings/result.exports`.
+The manifests are `native/bindings/geometry.exports`, `native/preprocess/preparation.exports`, `native/solver/solver.exports`, and `native/bindings/result.exports`.
 The Windows solver image does not export the six macOS SuperLU hooks. The check applies this exception.
 Use `--component geometry`, `preparation`, or `result` to check one image. On Linux, use `--component result`.
 
@@ -128,11 +128,11 @@ If inputs change or an archive is missing or expired, tests wait for their platf
 The archive preserves executable permissions and includes runtime libraries, callers, and license notices. An exact CoolProp cache key binds platform, architecture, Python 3.13, toolchain image, the CoolProp inputs of the native dependency lock and `engineering/scripts/build_coolprop.py`. `build_coolprop.py cache-key --host <host>` prints the SHA-256 of the CMake version, generator, CoolProp pin, and host options. The digest also includes the CPM dependency pins and their patch files. SuperLU and AMGCL changes keep the cached archives. Project C++ and model coefficients rebuild on every run. Cache hits still require independent caller checks.
 
 The `application` and `full` tiers both run the complete pilot build.
-The archive includes the three C libraries, the result extension, its matching build record and the 2D evidence test bridge.
-The `publish --component result` step builds the result extension and verifies its exports.
-The `frozen-load` jobs use macOS with Python 3.13 and the same Windows extension with Python 3.12 and 3.13. Each probe compares source and relocated 2D and 3D reports, checks the loaded path and verifies the macOS signature. A changed native fingerprint uses the new build. A matching fingerprint can use the verified archive.
+The archive includes the two C libraries, the geometry and result extensions, their matching build records and the 2D evidence test bridge.
+The `publish --component result` and `publish --component geometry` steps build each extension and verify its exports.
+The `frozen-load` jobs use macOS with Python 3.13 and the same Windows extensions with Python 3.12 and 3.13. Each probe compares source and relocated 2D and 3D result reports and geometry fields, checks each loaded path and verifies the macOS signature. A changed native fingerprint uses the new build. A matching fingerprint can use the verified archive.
 Linux minimal postprocessing starts when the macOS results and wheels and the Linux result extensions are ready. It can run in parallel with Windows qualification.
-BO restores the geometry and preparation libraries and the result extension from the selected platform archive. It does not restore the solver library. It runs in parallel with that platform's other regression tests.
+BO restores the preparation library and the geometry and result extensions from the selected platform archive. It does not restore the solver library. It runs in parallel with that platform's other regression tests.
 
 Build logs use `native-build-logs-<platform>`. Each shard uploads `native-dependencies-<platform>-py<version>-shard-<number>` with JUnit and `native-manifest`. Shard numbers are 0–2 on macOS and 0–5 on Windows. These artifacts are retained for 7 days. Log artifacts keep each run attempt.
 

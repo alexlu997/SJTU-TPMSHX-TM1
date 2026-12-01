@@ -70,7 +70,7 @@ BO 作业上传 JUnit 与完整收集 manifest，保留 7 天，不上传求解�
 ### 已发布原生镜像检查
 
 Python 从当前 checkout 的 `native/lib/<platform>/` 加载原生镜像。
-使用相应的 `TPMSHX_*_LIBRARY` 变量选择几何或准备库，用 `TPMSHX_RESULT_EXTENSION` 选择结果扩展。
+用 `TPMSHX_PREPARATION_LIBRARY` 选择准备库，用 `TPMSHX_GEOMETRY_EXTENSION` 或 `TPMSHX_RESULT_EXTENSION` 选择几何或结果扩展。
 `RunControl(native_library=...)` 或 CLI `--native-library` 可以选择其他求解器库文件。本检查不检查这类文件。
 要把已发布镜像与导出清单比较，在仓库根运行以下任一命令：
 
@@ -86,7 +86,7 @@ Windows 使用 `dumpbin`，须在 Visual Studio 开发者 shell 中运行。
 `WARNING: dirty build` 行表示该镜像构建时源 checkout 有已跟踪的修改。
 源提交不同、脏构建、构建记录缺失或无法读取，都不会使检查失败。
 
-镜像缺失或其导出与清单不同时，检查失败；它也执行构建验证中的导入和动态依赖检查。清单为 `native/geometry/geometry.exports`、`native/preprocess/preparation.exports`、
+镜像缺失或其导出与清单不同时，检查失败；它也执行构建验证中的导入和动态依赖检查。清单为 `native/bindings/geometry.exports`、`native/preprocess/preparation.exports`、
 `native/solver/solver.exports` 和 `native/bindings/result.exports`。
 Windows 求解器镜像不导出 6 个 macOS SuperLU 钩子，检查沿用这一例外。
 用 `--component geometry`、`preparation` 或 `result` 只检查一个镜像；Linux 上使用 `--component result`。
@@ -155,11 +155,11 @@ Python 数值对照迁移为独立公式／离散账本、制造解、组件重�
 不保留已退役迭代器作为第二套求解实现。
 
 每个平台调用 [原生工作流](../.github/workflows/native.yml)，用 Python 3.13 构建一次原生库并运行独立 C/C++ 调用程序。
-application 和 full tier 均构建完整 pilot。归档含三个 C 库、结果扩展及其匹配的构建记录和二维证据测试桥接库。
-独立的 `publish --component result` 步骤构建结果扩展并核验导出。
-`frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一个扩展。各探针对比源码与迁移后冻结包的二维和三维报告，检查加载路径，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。
+application 和 full tier 均构建完整 pilot。归档含两个 C 库、几何与结果扩展及其匹配的构建记录和二维证据测试桥接库。
+独立的 `publish --component result` 和 `publish --component geometry` 步骤分别构建各扩展并核验导出。
+`frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一组扩展。各探针对比源码与迁移后冻结包的二维和三维结果报告及几何场，检查各加载路径，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。
 Linux 最小后处理在 macOS 的结果和 wheel 及 Linux 结果扩展就绪后启动，与 Windows 资格检查并行。
-BO 从所选平台归档中恢复几何库、准备库和结果扩展，不恢复求解库，与该平台的其他回归并行。
+BO 从所选平台归档中恢复准备库、几何扩展和结果扩展，不恢复求解库，与该平台的其他回归并行。
 结果扩展使用 CPython 3.12 稳定 ABI。Windows 两个 Python 版本测试同一构建。
 原生、快测、集成和 BO 测试可复用同一仓库中任一次符合条件的 `main` 推送生成的运行库归档。
 该推送的 CI 必须通过，且其提交必须是基线提交的祖先。CI 选择一次原生输入、构建步骤和两个平台的托管工具链都匹配的运行。

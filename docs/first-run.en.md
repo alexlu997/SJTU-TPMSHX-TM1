@@ -193,10 +193,11 @@ Stop related programs before rollback. Restore the selected library and its matc
 Restore the matching source, Python environment and property version too.
 Publication checks do not replace numerical regressions or desktop acceptance. Daily startup performs no build, installation or download.
 
-For geometry alone, use the locked CMake tool and independent geometry target. The environment lock must match the configured interpreter:
+For geometry alone, use the locked CMake tool, the locked nanobind source and the independent geometry target. The environment lock must match the configured interpreter:
 
 ```sh
 "$PYTHON" engineering/scripts/build_native_dependencies.py fetch-cmake
+"$PYTHON" engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 "$PYTHON" engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock engineering/requirements/base.txt
 ```
 
@@ -204,12 +205,13 @@ On Windows PowerShell:
 
 ```powershell
 & $tm1Python engineering/scripts/build_native_dependencies.py fetch-cmake
+& $tm1Python engineering/scripts/build_native_dependencies.py fetch-nanobind --component geometry
 & $tm1Python engineering/scripts/build_native_dependencies.py publish --component geometry --python-lock engineering/requirements/base.txt
 ```
 
 Use the matching BO lock for a BO environment. Separate `build` and `verify` commands also accept `--component geometry`.
 Geometry-only publication does not build or replace solver/run_state. Old checkpoints still need their exact retained solver runtime.
-Use `TPMSHX_GEOMETRY_LIBRARY` to select a geometry file outside the default directory.
+Use `TPMSHX_GEOMETRY_EXTENSION` to select a geometry extension outside the default directory.
 Historical result reading and independent postprocessing do not load geometry.
 Preparation can also be published independently. First build locked CoolProp in the same cache. Then use `publish --component preparation`.
 This command builds no solver or run_state. It publishes only preparation and `preparation-build.json`.
