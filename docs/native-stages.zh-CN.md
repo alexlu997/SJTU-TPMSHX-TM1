@@ -96,7 +96,7 @@ Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`z
 - **均匀几何（`tpmshx_preparation_2d_uniform_input_v1`）**：支持两种拓扑与全部 16 组空气／水／sCO2／CO2 有序流体配对，以及 CFD 或符合条件的实验 D-F。
 - **连续 XY 场（`tpmshx_preparation_2d_continuous_input_v1`）**：样条控制（`n_ctrl_x`、`n_ctrl_y`、1–3 阶、`symmetric_y`、边界及 mm 单位的 `L`/`t` 决策向量）在物理单元中心采样，返回孔隙率、比表面积、水力直径、流体导热率及完整局部 `(cross, stream)` K/cF 场。CFD 模式支持全部 16 组流体；实验模式支持 CO2/CO2 固定因子及上海 Gyroid 空气 A／水 B 连续迁移。
 - **离散分区（`tpmshx_preparation_2d_zoned_input_v1`）**：支持 CFD 阻力下的空气／空气条带（`axis = 0` 或 `1`，按区间排序）与矩形（`axis = 2`，保留输入顺序）。先按横向物理宽度投影原始 `L`/`t` 再预测行 D-F；对设计孔隙率、固体导热率、流体导热率与体积换热场施加高斯滤波（`sigma = 2`、`radius = 8`、反射边界），原始热学几何不做平滑。
-- **Sigmoid 场（`tpmshx_preparation_2d_sigmoid_input_v1`）**：支持 CFD 阻力下的空气／空气 36 项交错 `L`/`t` 控制及进出口过渡参数，不做高斯滤波。`tpmshx_preparation_sigmoid_lut_create_v7`（使用 `tpmshx_preparation_sigmoid_lut_release_v7` 释放）获取共享 sigmoid LUT。调用方显式提供拓扑、单元节点数、壁厚节点数和体素分辨率。若这组参数的表已发布，则直接返回该表；该表可来自文件或几何内核。否则从原始几何构建表并发布。设置 `load_default_lut` 时，前处理路径使用 41 个单元节点、31 个壁厚节点和体素分辨率 256。
+- **Sigmoid 场（`tpmshx_preparation_2d_sigmoid_input_v1`）**：支持 CFD 阻力下的空气／空气 36 项交错 `L`/`t` 控制及进出口过渡参数，不做高斯滤波。`tpmshx_preparation_sigmoid_lut_create_v7`（使用 `tpmshx_preparation_sigmoid_lut_release_v7` 释放）获取共享 sigmoid LUT。调用方显式提供拓扑、单元节点数、壁厚节点数和体素分辨率。查询按节点数生成训练区间的两条坐标轴。只有拓扑、分辨率和两轴坐标都相同的已发布表才匹配。若有匹配的表，则返回该表；该表可来自文件或几何内核。若没有匹配的表，则从原始几何构建表并发布。设置 `load_default_lut` 时，前处理路径使用 41 个单元节点、31 个壁厚节点和体素分辨率 256。
 
 总质量流量目标单位为 kg/s，且要求正的物理深度（m）；二维求解场仍保持单位深度基准。
 `capacities` 积分入口设计孔隙率、开口分布、物理宽度、入口密度与物理深度，不评估过时速度或 Nu。
