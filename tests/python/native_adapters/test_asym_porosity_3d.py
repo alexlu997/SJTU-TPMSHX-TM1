@@ -55,6 +55,7 @@ def test_kappa_table_applies_and_clears():
 
 def test_delta0_explicit_matches_baseline_bit_identical():
     config = air_air_config()
+    config.solver = replace(config.solver, Nx=9, Ny=9, Nz=9)
     baseline = run_case(prepare_case(config, case_id='asym-default')).metadata['diagnostics']
     config.geometry.delta_levelset = 0.
     explicit = run_case(prepare_case(config, case_id='asym-zero')).metadata['diagnostics']
