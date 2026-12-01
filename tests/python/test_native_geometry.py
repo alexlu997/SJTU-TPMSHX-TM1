@@ -479,7 +479,9 @@ def test_public_scalar_cache_does_not_cache_the_current_material_setting(geometr
      'tpmshx_geometry_area_sides_v1'),
     (lambda: _native_grid.overlap(np.zeros(33, np.uint8)[1:].view(np.float64), 0., 1.), ValueError,
      'stage.invalid_input', 'tpmshx_geometry_grid_overlap_v1'),
-], ids=['invalid', 'domain', 'runtime', 'field', 'area-method', 'unaligned'])
+    (lambda: native.dh_sides(np.zeros((2, 2, 2)), .1, 0., 1e-3, 2, 1., mc=np.uint64(2**64 - 1)), ValueError,
+     'stage.invalid_input', 'tpmshx_geometry_dh_sides_v1'),
+], ids=['invalid', 'domain', 'runtime', 'field', 'area-method', 'unaligned', 'wide-area-method'])
 def test_native_status_selects_the_catalog_exception(geometry, call, exception, code, operation):
     with pytest.raises(exception) as caught:
         call()
@@ -516,6 +518,9 @@ def test_raw_adapters_keep_real_conversion_and_scalar_types(geometry):
     sample = _native_continuous.tensor_sample([[0., 1.]] * 3, np.full(8, 2.), 1, [[.5]] * 3, (Fraction(1, 2), 3))
     assert sample.tolist() == [[[2.]]]
     phi = geometry.phi_grid('Diamond', 8)
+    # The selector keeps its 32-bit conversion: 2**32 selects the voxel area.
+    np.testing.assert_array_equal(geometry.area_sides(phi, .3, 0., 1e-3, 8, 1., mc=2**32),
+                                  geometry.area_sides(phi, .3, 0., 1e-3, 8, 1., mc=0))
     assert type(geometry.wall_thickness(phi, .3, 0., 1e-3, 8, 1.)) is np.float64
     assert type(geometry.wall_from_sides(.7, 1000., 2000.)) is np.float64
 
@@ -526,6 +531,14 @@ def test_module_counts_accept_only_exact_integers(geometry):
     for value in (True, np.int64(4), 4.):
         with pytest.raises(TypeError):
             module.grid_aligned(value, [0., 1.], out)
+    assert module.grid_suggest([1., 1., 1.], 1., 64, (1, 1, 1))[0] == 0
+    for budget, minimum in ((True, (1, 1, 1)), (64, (True, 1, 1))):
+        with pytest.raises(TypeError):
+            module.grid_suggest([1., 1., 1.], 1., budget, minimum)
+    window = (.5, .4, .5, .2)
+    assert module.grid_port_edges([1., 1., 1.], [(1, True, (window, window))], 1)[0] == 0
+    with pytest.raises(TypeError):
+        module.grid_port_edges([1., 1., 1.], [(True, True, (window, window))], 1)
 
 
 def test_lattice_request_rejects_boolean_fields(lattice_request):

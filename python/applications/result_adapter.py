@@ -6,6 +6,7 @@ import numpy as np
 
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.compute_result import ComputeResult
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control.module_ports import RunControl
 from tm1.data_types.metric_spec import METRIC_KINDS, full_metric_version
 from tm1.data_types.portable_data import mutable_data
@@ -164,8 +165,8 @@ def extract_display_fields(result):
     elif dimension == 3:
         fields.update({name: mutable_data(f.get(name)) for name in ('wcA', 'wcB', 'vmag_A', 'vmag_B')})
         fields.update(
-            L_mm=result.metadata['design_fields']['L_field_m'] * 1e3,
-            t_mm=result.metadata['design_fields']['t_field_m'] * 1e3,
+            L_mm=reject_boolean(result.metadata['design_fields']['L_field_m']) * 1e3,
+            t_mm=reject_boolean(result.metadata['design_fields']['t_field_m']) * 1e3,
             h_vA_field=mutable_data(f['h_vA']),
             h_vB_field=mutable_data(f['h_vB']),
         )

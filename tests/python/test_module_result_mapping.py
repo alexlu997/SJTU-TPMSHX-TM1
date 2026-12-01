@@ -140,6 +140,15 @@ def test_synthetic_3d_mapping_preserves_full_geometry_and_report_pressure():
         assert shown[f'ports_{side}'] is not expected
 
 
+def test_display_mapping_rejects_boolean_design_fields_before_unit_conversion():
+    native, performance = _synthetic_results()
+    design = dict(native.metadata['design_fields'])
+    design['t_field_m'] = np.full(np.shape(design['t_field_m']), True)
+    native = replace(native, metadata={**native.metadata, 'design_fields': design})
+    with pytest.raises(TypeError, match='does not accept bool'):
+        to_compute_result(native, performance)
+
+
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_saved_display_aliases_do_not_replace_original_cells(tmp_path, dimension):
     from tm1.file_io.result_io import load_result, save_result

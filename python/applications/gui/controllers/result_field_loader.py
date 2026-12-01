@@ -8,6 +8,7 @@ import numpy as np
 
 from tm1.applications.result_adapter import extract_display_fields, to_compute_result_header
 from tm1.data_types.compute_result import ComputeResult
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.result_io import (
     load_result,
@@ -103,9 +104,9 @@ def read_saved_display_field(
         v = _read_checked(load_result_field, result_file, 'vcB', expected_result_id)
         return np.hypot(u, v)
     if field_key == 'L_mm':
-        return _read_checked(load_result_design_field, result_file, 'L_field_m', expected_result_id) * 1e3
+        return reject_boolean(_read_checked(load_result_design_field, result_file, 'L_field_m', expected_result_id)) * 1e3
     if field_key == 't_mm':
-        return _read_checked(load_result_design_field, result_file, 't_field_m', expected_result_id) * 1e3
+        return reject_boolean(_read_checked(load_result_design_field, result_file, 't_field_m', expected_result_id)) * 1e3
     raise KeyError(field_key)
 
 

@@ -207,7 +207,9 @@ def _sides(name, phi, C, delta, length_m, N, area_correction, mc):
     values = _phi3(phi)
     levels = _raw_levels(C, delta)
     result = np.empty(2, dtype=np.float64)
-    _call(name, values, *levels, _scalar(length_m), _scalar(N), _scalar(area_correction), int(mc), result)
+    # Keep the 32-bit selector conversion of the earlier C boundary. The module accepts only 0 and 1.
+    _call(name, values, *levels, _scalar(length_m), _scalar(N), _scalar(area_correction), int(mc) & 0xFFFFFFFF,
+          result)
     return result
 
 

@@ -356,11 +356,11 @@ void bind_grid(nb::module_& module) {
     module.def("grid_port_edges", [](const std::vector<double>& lengths, const std::vector<PortValue>& values,
                                      std::size_t axis) {
         return call<Family::geometry>([&] { return grid::port_edges(lengths, ports(values), axis); });
-    }, "lengths"_a, "ports"_a, "axis"_a.noconvert());
+    }, "lengths"_a, "ports"_a.noconvert(), "axis"_a.noconvert());
     module.def("grid_breaks_2d", [](const std::vector<double>& lengths, const std::vector<PortValue>& values,
                                     std::size_t axis) {
         return call<Family::geometry>([&] { return grid::breaks_2d(lengths, ports(values), axis); });
-    }, "lengths"_a, "ports"_a, "axis"_a.noconvert());
+    }, "lengths"_a, "ports"_a.noconvert(), "axis"_a.noconvert());
     module.def("grid_wall_spec", [](std::size_t dimensions, std::size_t knots) {
         return call<Family::geometry>([&] {
             const auto value = grid::wall_spec(dimensions, knots);
@@ -375,11 +375,14 @@ void bind_grid(nb::module_& module) {
             fill(grid::port_wall_axis(dimensions, count, bounds, bulk, minimum, axis), out);
         });
     }, "dimensions"_a.noconvert(), "axis"_a.noconvert(), "count"_a.noconvert(), "bounds"_a, "bulk"_a, "out"_a.noconvert());
-    geometry_entry<const std::vector<double>&, double, std::size_t, std::array<std::size_t, 3>>(
-        module, "grid_suggest", grid::suggest_grid);
+    module.def("grid_suggest", [](const std::vector<double>& lengths, double diameter, std::size_t budget,
+                                  const std::array<std::size_t, 3>& minimum) {
+        return call<Family::geometry>([&] { return grid::suggest_grid(lengths, diameter, budget, minimum); });
+    }, "lengths"_a, "diameter"_a, "budget"_a.noconvert(), "minimum"_a.noconvert());
+    // The port direction is an integer label. The active flag stays a true Boolean value.
     module.def("grid_rectangles", [](const PortValue& value, double length) {
         return call<Family::geometry>([&] { return grid::rectangles(port(value), length); });
-    });
+    }, "port"_a.noconvert(), "length"_a);
     module.def("grid_overlap", [](const Input& widths, double lower, double upper, bool staggered,
                                   const Output& out) {
         return call<Family::geometry>([&] {
@@ -406,7 +409,7 @@ void bind_grid(nb::module_& module) {
             fill(data[0], inlet);
             fill(data[1], outlet);
         });
-    }, "port"_a, "cross1"_a.noconvert(), "cross2"_a.noconvert().none(), "n_cross2"_a.noconvert(),
+    }, "port"_a.noconvert(), "cross1"_a.noconvert(), "cross2"_a.noconvert().none(), "n_cross2"_a.noconvert(),
        "inlet"_a.noconvert(), "outlet"_a.noconvert());
     for (const auto name : {"grid_continuous_centres", "grid_sigmoid_centres"}) {
         const bool sigmoid = std::string(name) == "grid_sigmoid_centres";

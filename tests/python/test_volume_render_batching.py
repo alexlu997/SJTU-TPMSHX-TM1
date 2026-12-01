@@ -386,6 +386,20 @@ def test_three_orthogonal_slices_snap_to_actual_cells_and_batch_render(scale_mod
         panel.colorbar.deleteLater()
 
 
+@pytest.mark.parametrize('change', [dict(t_mm=np.full((2, 2, 2), True)), dict(dx=[.003, True])],
+                         ids=['wall-field', 'width'])
+def test_lattice_geometry_inputs_reject_boolean_values(change):
+    panel = _make_stub_panel()
+    try:
+        shape, widths = (2, 2, 2), np.array([.003, .004])
+        inputs = dict(Ta=np.full(shape, 300.), L_mm=np.full(shape, 7.), t_mm=np.full(shape, .5),
+                      dx=widths, dy=widths, dz=widths)
+        with pytest.raises(TypeError, match='does not accept bool'):
+            ThreeDVisPanel.set_fields(panel, **(inputs | change))
+    finally:
+        panel.colorbar.deleteLater()
+
+
 def test_lattice_follows_field_phase_and_keeps_the_shown_scene_until_ready():
     panel = _make_stub_panel()
     try:
