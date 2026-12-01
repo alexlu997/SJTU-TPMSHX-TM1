@@ -1,4 +1,6 @@
 """Geometry and production-compute cache isolation guards."""
+import os
+
 import pytest
 
 
@@ -222,6 +224,52 @@ def test_concurrent_table_publishers_return_complete_tables(tmp_path):
             for field in ('eps_table', 'A0_table'):
                 np.testing.assert_array_equal(saved[field], getattr(expected[name], field))
                 np.testing.assert_array_equal(getattr(table, field), saved[field])
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='an open handle blocks a replace only on Windows')
+@pytest.mark.parametrize('released', (False, True))
+def test_blocked_publisher_accepts_only_a_table_with_equal_types_and_bytes(tmp_path, monkeypatch, released):
+    import numpy as np
+    from tm1.physical_models import sigmoid_field
+
+    axes = np.array([4., 8.]), np.array([.3, .6])
+    path = tmp_path / 'lut.npz'
+    disk = np.full((2, 2), .5), np.full((2, 2), 9007199254740992.)
+    requested = np.full((2, 2), .5, np.float32), np.full((2, 2), 9007199254740993, np.uint64)
+    sigmoid_field._write_table(path, 'Gyroid', 16, axes, disk)
+    holder = open(path, 'rb')
+    waits = []
+
+    def wait(_):
+        waits.append(1)
+        if released:
+            holder.close()
+
+    monkeypatch.setattr(sigmoid_field.time, 'sleep', wait)
+    try:
+        if released:
+            sigmoid_field._write_table(path, 'Gyroid', 16, axes, requested)
+        else:
+            with pytest.raises(PermissionError):
+                sigmoid_field._write_table(path, 'Gyroid', 16, axes, requested)
+    finally:
+        holder.close()
+    expected = requested if released else disk
+    assert len(waits) == (1 if released else sigmoid_field._REPLACE_ATTEMPTS - 1)
+    with np.load(path, allow_pickle=False) as saved:
+        for field, table in zip(('eps_table', 'A0_table'), expected):
+            assert saved[field].dtype == table.dtype and saved[field].tobytes() == table.tobytes()
+
+
+def test_geometry_table_rejects_a_fractional_resolution(tmp_path):
+    import numpy as np
+    from tm1.physical_models import sigmoid_field
+
+    axes = np.array([4., 8.]), np.array([.3, .6])
+    path = tmp_path / 'lut.npz'
+    np.savez_compressed(path, L_vals=axes[0], t_vals=axes[1], eps_table=np.full((2, 2), .5),
+                        A0_table=np.full((2, 2), 900.), tpms_type=['Gyroid'], N=[16.5])
+    assert sigmoid_field._read_table(path, 'Gyroid', 16, axes) is None
 
 
 def test_native_table_readers_keep_the_first_complete_publication_across_clear():

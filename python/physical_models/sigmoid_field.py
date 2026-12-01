@@ -98,7 +98,7 @@ def _read_table(path, topology, resolution, axes):
         # Own the file handle so that it closes before return, also for a corrupt NPZ.
         # On Windows, an open handle blocks the replace of the published file.
         with open(path, 'rb') as stream, np.load(stream, allow_pickle=False) as data:
-            if (str(data['tpms_type'][0]) != topology or int(data['N'][0]) != resolution
+            if (str(data['tpms_type'][0]) != topology or data['N'].tolist() != [resolution]
                     or not np.array_equal(data['L_vals'], axes[0])
                     or not np.array_equal(data['t_vals'], axes[1])):
                 return None
@@ -130,8 +130,10 @@ def _replace_table(temporary, path, topology, resolution, axes, tables):
             if getattr(error, 'winerror', None) not in _REPLACE_BLOCKED:
                 raise
             published = _read_table(path, topology, resolution, axes)
-            if published is not None and all(np.array_equal(a, b) for a, b in zip(published, tables)):
-                # Another publisher wrote the same complete table.
+            if published is not None and all(
+                    a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+                    for a, b in zip(published, tables)):
+                # The target already holds the requested complete table, with the same types and bytes.
                 return
             if attempt == _REPLACE_ATTEMPTS - 1:
                 raise
