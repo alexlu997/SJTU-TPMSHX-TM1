@@ -83,7 +83,7 @@ def test_conflicting_spatial_material_keeps_public_rejection(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize('mode', ['x', 'y', 'grid', 'sigmoid'])
 def test_spatial_host_does_not_reenter_python_preparation(monkeypatch, tmp_path, mode):
-    from tm1.cpp_interface import _native_df, _native_geometry
+    from tm1.cpp_interface import _native_df
     from tm1.physical_models.zone_config import ZoneConfig
     config = configuration(monkeypatch, tmp_path, mode)
 
@@ -91,7 +91,6 @@ def test_spatial_host_does_not_reenter_python_preparation(monkeypatch, tmp_path,
         pytest.fail('native host reentered a Python numerical workflow')
 
     monkeypatch.setattr(_native_df, 'project_rows', forbidden)
-    monkeypatch.setattr(_native_geometry, 'prepare_sides', forbidden)
     for name in ('compute_properties', 'build_structured_arrays', 'build_structured_geometry',
                  'build_grid_arrays', 'build_grid_geometry'):
         monkeypatch.setattr(ZoneConfig, name, forbidden)

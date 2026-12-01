@@ -8,7 +8,6 @@ import pytest
 from tm1.applications.design.sensitivity import SCOPE_NOTE, sweep_axis, sweep_row
 from tm1.applications.worker import query
 from tm1.applications.protocol.framing import ProtocolError
-from tm1.cpp_interface import _native_geometry
 from tm1.cpp_interface import extensions
 from tm1.cpp_interface.stage_libraries import preparation_library
 from tm1.data_types.compute_config import ComputeConfig, Sco2NuConfig
@@ -37,20 +36,17 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert answer['operations'] == client.catalog.operations and 'optimization.load_design' in answer['operations']
         assert answer['routes'] == client.catalog.routes
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
-        result = extensions.load('result')
-        paths = dict(geometry=_native_geometry._library_path(), preparation=preparation_library.path(),
-                     result=result.path, solver=resolve_control(RunControl()).native_library)
-        versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=result.module.INTERFACE_VERSION)
+        loaded = {name: extensions.load(name) for name in ('geometry', 'result')}
+        paths = dict(preparation=preparation_library.path(), solver=resolve_control(RunControl()).native_library)
+        versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=3)
         for row in answer['native_libraries']:
             name = row['name']
-            path = Path(paths[name])
-            record = path.with_name('build.json' if name == 'solver' else name + '-build.json')
             revision = None
-            if name == 'result':
-                revision = (result.published or {}).get('source_commit')
-            elif record.exists():
+            if name in loaded:
+                revision = (loaded[name].published or {}).get('source_commit')
+            elif (record := Path(paths[name]).with_name('build.json' if name == 'solver' else name + '-build.json')).exists():
                 source = json.loads(record.read_text(encoding='utf-8'))
-                if Path(source['target_library']).resolve() == path.resolve():
+                if Path(source['target_library']).resolve() == Path(paths[name]).resolve():
                     revision = source['source_commit']
             assert row == dict(name=name, abi_version=versions.pop(name), source_commit=revision)
         assert not versions

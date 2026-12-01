@@ -1,4 +1,4 @@
-"""Keep the pre-port zone formulas and the independent SciPy filter.
+"""Keep the pre-port zone formulas.
 
 These bodies were read on 2026-11-10, before the batch-3 replacement.
 Sources: shared/models/zone_config.py and shared/models/grid_3d.py.
@@ -10,7 +10,6 @@ They were not a public output of the old 3D builder.
 """
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
 
 
 def stripe_ids(nx, ny, rows, *, axis=1, domain=1., dx=None, dy=None):
@@ -87,27 +86,3 @@ def assign(kind, nx, ny, rows, *, axis=1, domain=1., dx=None, dy=None):
         return rectangle_ids_3d(nx, ny, rows, dx=dx, dy=dy)
     raise ValueError('unknown reference zone kind')
 
-
-def rectangle_fields_3d(rows, dx, dy, default_length, default_wall):
-    """Keep the old L/t overwrite, float conversion and smoothing order.
-
-    Rows contain x0, x1, y0, y1, L_mm and t_mm.
-    Geometry evaluation is outside this assignment reference.
-    """
-    dx, dy = np.asarray(dx), np.asarray(dy)
-    nx, ny = len(dx), len(dy)
-    xf = (np.cumsum(dx) - dx / 2.) / dx.sum()
-    yf = (np.cumsum(dy) - dy / 2.) / dy.sum()
-    length = np.full((nx, ny), float(default_length), dtype=np.float64)
-    wall = np.full((nx, ny), float(default_wall), dtype=np.float64)
-    for row in rows:
-        selected = np.ix_((row[0] <= xf) & (xf < row[1]),
-                          (row[2] <= yf) & (yf < row[3]))
-        length[selected] = float(row[4])
-        wall[selected] = float(row[5])
-    return gaussian_filter(length, sigma=2.0), gaussian_filter(wall, sigma=2.0)
-
-
-def gaussian(values):
-    """Use the old SciPy sigma=2 default filter as the reference."""
-    return gaussian_filter(values, sigma=2.0)

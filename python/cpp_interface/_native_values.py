@@ -59,6 +59,8 @@ def real_scalar(value, *, name='value', allow_nonfinite=False):
 
 def real_array(value, *, name='values', allow_nonfinite=False):
     """Return a C-contiguous float64 copy of a real array."""
+    if not isinstance(value, np.ndarray):
+        reject_boolean(value)
     array = np.asarray(value)
     if array.dtype.kind not in 'fiu':
         raise TypeError(f'{name} must contain real numbers, got {array.dtype}')

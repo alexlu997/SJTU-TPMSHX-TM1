@@ -10,6 +10,7 @@ import numpy as np
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.cpp_interface import _native_geometry, _native_properties
 from tm1.cpp_interface._native_values import TOPOLOGIES, real_array
+from tm1.data_types.numeric_inputs import reject_boolean
 
 
 _GEOMETRY_KEYS = ('epsilon', 'epsilon_A', 'epsilon_B', 'A_0', 'D_h')
@@ -84,8 +85,8 @@ def compute_geometry_fields(tpms_type: str, L_field_mm, t_field_mm,
     """Return independent writable C-order float64 geometry arrays."""
     if tpms_type not in TOPOLOGIES:
         raise ValueError(f"tpms_type must be 'Diamond' or 'Gyroid', got '{tpms_type}'")
-    length = np.asarray(L_field_mm, dtype=np.float64)
-    wall = np.asarray(t_field_mm, dtype=np.float64)
+    length = np.asarray(reject_boolean(L_field_mm), dtype=np.float64)
+    wall = np.asarray(reject_boolean(t_field_mm), dtype=np.float64)
     if length.ndim == 0 or wall.ndim == 0 or length.shape != wall.shape:
         raise ValueError('L/t fields must have the same array shape')
     if not np.all(np.isfinite(length) & np.isfinite(wall)):

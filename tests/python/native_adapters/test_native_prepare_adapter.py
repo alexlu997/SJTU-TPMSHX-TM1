@@ -237,11 +237,8 @@ def test_nominal_grid_warns_once_per_axis(prepare, flow):
 
 
 def test_nonzero_delta_uses_native_thermal_geometry(monkeypatch):
-    from tm1.cpp_interface import _native_geometry
     config = native_preparation_abi._configuration_mass_flow()
     config.geometry.delta_levelset = .1
-    monkeypatch.setattr(_native_geometry, 'prepare_sides',
-                        lambda *args, **kwargs: pytest.fail('native stage reentered Python thermal geometry'))
     case, _, _, _ = _capture(monkeypatch, api, 'full', config)
     assert case.parameters['thermal_geometry']['split_A'] > .5
     assert case.parameters['thermal_geometry']['side_geometry'] is not None

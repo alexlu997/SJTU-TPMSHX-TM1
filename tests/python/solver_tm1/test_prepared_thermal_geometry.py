@@ -36,11 +36,11 @@ def test_prepared_geometry_and_roughness_are_consumed(monkeypatch, mode):
     from tm1.physical_models import tpms_props, tpms_geometry
     from tm1.cpp_interface import _native_geometry
     geometry_call = _native_geometry._call
-    def prepared_call(function, *args):
+    def prepared_call(name, *args):
         # Port validation shares the status helper, not fixed TPMS geometry.
-        if not getattr(function, '__name__', '').startswith('tpmshx_geometry_grid_'):
+        if not name.startswith('grid_'):
             forbidden()
-        return geometry_call(function, *args)
+        return geometry_call(name, *args)
     monkeypatch.setattr(_native_geometry, '_call', prepared_call)
     with pytest.raises(AssertionError, match='execution queried fixed geometry'):
         _native_geometry.threshold('Gyroid', .1)

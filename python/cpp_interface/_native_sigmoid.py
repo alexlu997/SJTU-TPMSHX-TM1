@@ -1,58 +1,11 @@
-"""Pack float64 sigmoid inputs for the field entries in the geometry library."""
-import ctypes as ct
-from functools import lru_cache
+"""Pack float64 sigmoid inputs for the field entries in the geometry module."""
 import warnings
 
 import numpy as np
 
-from . import _native_geometry
-from ._native_continuous import _call, _pointer
+from ._native_continuous import _call
 from ._native_values import real_scalar
-
-
-_D = ct.c_double
-_DP = ct.POINTER(_D)
-_UP = ct.POINTER(ct.c_uint32)
-_ERROR = [ct.POINTER(ct.c_char), ct.c_size_t]
-_SIGNATURES = {
-    'sigmoid_values': [_DP, ct.c_size_t, _D, _D, _DP, ct.c_size_t, _UP, ct.c_size_t],
-    'sigmoid_blend': [_DP, ct.c_size_t, _DP, ct.c_size_t, _DP, ct.c_size_t, ct.c_size_t, _D,
-                      _DP, ct.c_size_t, _UP, ct.c_size_t],
-    'sigmoid_field': [_DP, _DP, ct.c_size_t, _DP, ct.c_size_t, _DP, ct.c_size_t, _D,
-                      _DP, ct.c_size_t, _D, _D, _DP, ct.c_size_t, _UP, ct.c_size_t],
-    'clip': [_DP, ct.c_size_t, _D, _D, _DP, ct.c_size_t],
-}
-
-
-class _Bindings:
-    def __init__(self, path):
-        self.geometry = _native_geometry._load_library(path)
-        self.library, self.path = self.geometry.library, path
-        version = self._bind('abi_version', [], ct.c_uint32)
-        abi = version()
-        if abi != 3:
-            raise ValueError(f'unsupported native field ABI {abi} in {path}; expected 3')
-        for name, arguments in _SIGNATURES.items():
-            setattr(self, name, self._bind(name, [*arguments, *_ERROR], ct.c_int))
-
-    def _bind(self, name, arguments, result):
-        version = 2 if name.startswith('sigmoid_') else 1
-        symbol = f'tpmshx_field_{name}_v{version}'
-        try:
-            function = getattr(self.library, symbol)
-        except AttributeError as failure:
-            raise ValueError(f'prebuilt geometry library {self.path} lacks field symbol {symbol}') from failure
-        function.argtypes, function.restype = arguments, result
-        return function
-
-
-@lru_cache(maxsize=1)
-def _bindings(path):
-    return _Bindings(path)
-
-
-def _current():
-    return _bindings(_native_geometry._library().path)
+from tm1.data_types.numeric_inputs import reject_boolean
 
 
 def _scalar(value):
@@ -60,11 +13,12 @@ def _scalar(value):
 
 
 def _scalars(values):
-    values = tuple(values)
-    return (_D * len(values))(*(_scalar(value) for value in values))
+    return [_scalar(value) for value in values]
 
 
 def _array(value):
+    if not isinstance(value, np.ndarray):
+        reject_boolean(value)
     values = np.asarray(value)
     if values.dtype.kind not in 'fiu':
         raise TypeError(f'sigmoid fields require real coordinates and layers, got {values.dtype}')
@@ -89,9 +43,8 @@ def _output(result, shape):
 
 def values(x, center, width):
     source = _array(x)
-    result, flags = np.empty(source.size), (ct.c_uint32 * 1)()
-    _call(_current().sigmoid_values, _pointer(source), source.size, _scalar(center), _scalar(width),
-          _pointer(result), result.size, flags, len(flags))
+    result = np.empty(source.size)
+    flags = _call('sigmoid_values', source, _scalar(center), _scalar(width), result)
     _exp_warnings(flags)
     return _output(result, source.shape)
 
@@ -108,12 +61,8 @@ def blend(x, boundaries, layers, width):
     inputs = np.broadcast_arrays(original_x, *arrays)
     source = np.ascontiguousarray(inputs[0])
     packed = np.stack([np.ascontiguousarray(value).ravel() for value in inputs[1:]])
-    bounds = _scalars(boundaries)
     result = np.empty(source.size)
-    flags = (ct.c_uint32 * len(boundaries))()
-    _call(_current().sigmoid_blend, _pointer(source), source.size, bounds, len(bounds),
-          _pointer(packed), packed.size, len(layers), _scalar(width), _pointer(result), result.size,
-          flags, len(flags))
+    flags = _call('sigmoid_blend', source, _scalars(boundaries), packed, _scalar(width), result)
     _exp_warnings(flags)
     if not source.size and original_x.size:
         for boundary in boundaries:
@@ -128,11 +77,9 @@ def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
             for value in np.broadcast_arrays(original_x, original_y))
     inlet = _scalars(inlet[row][column] for row in range(3) for column in range(3))
     outlet = _scalars(outlet[row][column] for row in range(3) for column in range(3))
-    bounds = _scalars(boundaries)
-    result, flags = np.empty(x.size), (ct.c_uint32 * 8)()
-    _call(_current().sigmoid_field, _pointer(x), _pointer(y), x.size,
-          inlet, len(inlet), outlet, len(outlet), _scalar(uniform), bounds, len(bounds),
-          _scalar(width_x), _scalar(width_y), _pointer(result), result.size, flags, len(flags))
+    result = np.empty(x.size)
+    flags = _call('sigmoid_field', x, y, inlet, outlet, _scalar(uniform), _scalars(boundaries),
+                  _scalar(width_x), _scalar(width_y), result)
     _exp_warnings(flags)
     # The original exp inputs can be nonempty when the final broadcast is empty.
     if not x.size:
@@ -148,6 +95,5 @@ def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
 def clip(values, lower, upper):
     source = _array(values)
     result = np.empty(source.size)
-    _call(_current().clip, _pointer(source), source.size, _scalar(lower), _scalar(upper),
-          _pointer(result), result.size)
+    _call('clip', source, _scalar(lower), _scalar(upper), result)
     return _output(result, source.shape)

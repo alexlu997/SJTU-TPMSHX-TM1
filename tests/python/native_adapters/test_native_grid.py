@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from tests.python import grid_centres_reference as centres
+from tests.python.field_coordinates_reference import axis_map
 from tests.python import grid_ports_reference as coordinates
 from tests.python import grid_source_reference as reference
 from tm1.cpp_interface import _native_grid as native
@@ -98,11 +99,10 @@ def _matching(actual, expected):
 
 @pytest.mark.parametrize('kind,count', [
     *[(float, count) for count in (1, 3, 13, 37)], (np.float16, 13)])
-def test_uniform_and_centres_keep_scalar_intermediates(kind, count):
+def test_centres_keep_scalar_intermediates(kind, count):
     length = kind(.182)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
-        _exact(native.uniform(count, length), np.full(count, float(length) / count, dtype=np.float64))
         _exact(native.continuous_centres(count, length), centres.continuous_centres(count, float(length), None))
         _exact(native.sigmoid_centres(count, length), centres.sigmoid_centres(count, float(length), None))
 
@@ -153,7 +153,6 @@ def test_continuous_integer_length_and_count_keep_float64_true_division(length_k
 def test_integer_configuration_scalars_keep_float_grid_arithmetic(kind):
     length, height = kind(1), kind(2)
     count = kind(13)
-    _exact(native.uniform(count, length), np.full(count, length / count, dtype=np.float64))
     _exact(native.continuous_centres(count, length), centres.continuous_centres(count, length, None))
     ports = [dict(dir=0, in_ctr=height / 2, out_ctr=height / 2, in_w=height, out_w=height),
              dict(dir=3, in_ctr=length / 2, out_ctr=length / 2, in_w=length, out_w=length)]
@@ -323,13 +322,11 @@ def test_rectangles_and_partial_masks_keep_physical_edges(kind):
     (2, (0, 1, 2), (0, 1, 2), False), (3, (0, 1, 2), (0, 1, 2), True),
     (4, (0, 2, 1), (0, 2, 1), False), (5, (0, 2, 1), (0, 2, 1), True),
 ])
-def test_axis_map_borrows_widths_and_keeps_direction(direction, axes, permutation, reverse):
+def test_axis_data_borrows_widths_and_keeps_direction(direction, axes, permutation, reverse):
     lengths = (np.float16(.182), np.float32(.042), .035)
     counts = (7, 5, 3)
-    widths = tuple(native.uniform(count, length) for count, length in zip(counts, lengths))
-    for actual, length, count in zip(widths[:3], lengths, counts):
-        _exact(actual, np.full(count, float(length) / count, dtype=np.float64))
-    mapping = _axis_data(native.axis_map(direction), widths, lengths)
+    widths = tuple(np.full(count, float(length) / count) for count, length in zip(counts, lengths))
+    mapping = _axis_data(axis_map(direction), widths, lengths)
     assert mapping['solver_to_real_perm'] == permutation
     assert mapping['is_reverse'] is reverse
     for key, axis in zip(('cross1', 'stream', 'cross2'), axes):
@@ -337,35 +334,6 @@ def test_axis_map_borrows_widths_and_keeps_direction(direction, axes, permutatio
         assert mapping[f'd{key}'] is widths[axis]
         assert mapping[f'N_{key}'] is counts[axis]
         assert mapping[f'L_{key}'] is lengths[axis]
-
-
-@pytest.mark.parametrize('operation', ['overlap', 'fractions', 'partial'])
-def test_grid_c_boundary_failure_keeps_all_caller_outputs(operation):
-    import ctypes as ct
-
-    first, second = np.full(4, -731.25), np.full(4, 918.5)
-    first_before, second_before = first.copy(), second.copy()
-    widths = np.full(4, .01)
-    error = ct.create_string_buffer(512)
-    if operation == 'overlap':
-        status = native._function('overlap')(
-            native._pointer(widths), 4, 0., .04, 2,
-            native._pointer(first), first.size, error, len(error))
-    elif operation == 'fractions':
-        status = native._function('fractions')(
-            native._pointer(widths), 4, 0., .04, 2,
-            native._pointer(first), native._pointer(second), first.size, error, len(error))
-    else:
-        widths = np.full(4, .01)
-        # The outlet fails after the inlet range has already been calculated.
-        config = native._port(dict(in_ctr=.02, in_w=.02, out_ctr=.09, out_w=.01))
-        status = native._function('partial')(
-            ct.byref(config), native._pointer(widths), 4, native._pointer(np.empty(0)),
-            0, 0, 1, native._pointer(first), native._pointer(second), 4, error, len(error))
-    assert status == 1
-    assert error.value
-    _exact(first, first_before)
-    _exact(second, second_before)
 
 
 @pytest.mark.parametrize('kind,staggered', [(np.float64, False), (np.float64, True), (np.float16, True)])
@@ -398,13 +366,6 @@ def test_empty_raw_fraction_keeps_original_index_error():
     with pytest.raises(IndexError) as actual:
         grid._port_fractions_1d(widths, 0., 1.)
     assert str(actual.value) == str(expected.value)
-
-
-@pytest.mark.parametrize('bad_direction', [True, False, np.bool_(True), 1.5, 1j, '0'])
-def test_axis_map_rejects_bool_and_non_integer_directions(bad_direction):
-    with pytest.raises(TypeError):
-        native.axis_map(bad_direction)
-    assert native.axis_map(np.int32(2)) == native.axis_map(2)
 
 
 @pytest.mark.parametrize('bad_widths,exc', [

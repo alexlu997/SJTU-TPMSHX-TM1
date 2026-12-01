@@ -10,7 +10,6 @@ import pytest
 from skimage import measure
 
 from tests.python import geometry_reference
-from tm1.cpp_interface import _native_geometry
 from tm1.physical_models import asym_geometry, tpms_geometry
 
 
@@ -185,23 +184,3 @@ def test_raw_array_and_scalar_precision_combinations(dtype, C_type, delta_type):
     C, delta = C_type(.5 + 1e-10), delta_type(.125 + 1e-10)
     _compare_voxel(phi, C, delta)
     _compare_sides(phi, C, delta, .007, 13.5, 'array-scalar-precision')
-    epsilon, areas, _, _ = _reference_voxel(phi, C, delta, .007, 13.5)
-    _, diameters = _reference_sides(phi, C, delta, .007, 13.5)
-    _, reference_areas, _, _ = _reference_voxel(phi, C, 0., .007, 13.5)
-    _, reference_diameters = _reference_sides(phi, C, 0., .007, 13.5)
-    expected_split = epsilon[0] / (epsilon[0] + epsilon[1])
-    assert _native_geometry.split_a(phi, C, delta) == expected_split
-    prepared = _native_geometry.prepare_raw_sides(
-        phi, C, delta, .007, 13.5, tpms_geometry._AREA_CORRECTION)
-    assert prepared['split_A'] == expected_split
-    for number, side in enumerate(('A', 'B')):
-        np.testing.assert_array_equal(prepared['side_geometry'][side],
-                                      (areas[number], diameters[number],
-                                       reference_areas[number], reference_diameters[number]))
-
-
-@pytest.mark.parametrize('scalar_type', [float, np.float16])
-def test_raw_zero_delta_has_no_side_geometry(scalar_type):
-    prepared = _native_geometry.prepare_raw_sides(
-        np.empty((0, 0, 0), dtype=np.float32), scalar_type(.5), scalar_type(0.), 0., 0., 0.)
-    assert prepared == {'split_A': .5, 'side_geometry': None}

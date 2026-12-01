@@ -1,7 +1,7 @@
-"""Check native zones against frozen NumPy and SciPy bodies.
+"""Check native zones against frozen NumPy bodies.
 
-IDs are exact. The Gaussian gate remains rtol=0, atol=1e-13.
-No production zone body supplies an expected value.
+IDs are exact. No production zone body supplies an expected value.
+tests/cpp/geometry_kernel_smoke.cpp compares the Gaussian filter with an independent body.
 
 Keep the connected preparation checks in the existing suites:
 test_zone_geometry, test_zone_input_errors, and solver_tm1 tests for
@@ -12,7 +12,6 @@ Those checks must also cover scalar geometry before 2D scatter and the
 distinct 3D float conversion. These kernel tests do not replace them.
 """
 
-import ctypes as ct
 import os
 
 import numpy as np
@@ -34,12 +33,11 @@ _BOUND_TYPES = (
 @pytest.fixture
 def zones():
     try:
-        _native_geometry._library_path()
+        _native_geometry._module()
     except (FileNotFoundError, RuntimeError) as error:
         if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1':
             pytest.fail(str(error))
         pytest.skip(str(error))
-    _native_geometry._library()
     return _native_zones
 
 
@@ -200,127 +198,6 @@ def test_raw_comparison_with_nan_does_not_select_a_rectangle(zones, kind, nan_in
     np.testing.assert_array_equal(ids, np.full((2, 2), 0 if kind == 1 else -1, dtype=np.int32))
 
 
-@pytest.mark.parametrize('shape', ((1, 1), (1, 2), (2, 1), (2, 3), (7, 5), (17, 19), (33, 21)))
-@pytest.mark.parametrize('pattern', ('constant', 'impulse', 'asymmetric'))
-def test_fixed_gaussian_keeps_short_axes_and_both_filter_passes(zones, shape, pattern):
-    rng = np.random.default_rng(20261110)
-    if pattern == 'constant':
-        values = np.full(shape, .37)
-    elif pattern == 'impulse':
-        values = np.zeros(shape)
-        values[0, -1] = 1.
-    else:
-        values = rng.normal(size=shape) + np.arange(shape[0])[:, None] * .17
-    before = values.copy()
-    expected = frozen.gaussian(values)
-    actual = zones.gaussian(values)
-    np.testing.assert_allclose(actual, expected, rtol=0., atol=1e-13)
-    np.testing.assert_array_equal(values, before)
-    assert actual.shape == shape and actual.dtype == np.float64
-    assert actual.flags.c_contiguous and actual.flags.writeable
-    assert not np.shares_memory(actual, values)
-    again = zones.gaussian(values)
-    np.testing.assert_array_equal(actual, again)
-    assert not np.shares_memory(actual, again)
-
-
-@pytest.mark.parametrize('layout', ('fortran', 'strided', 'readonly'))
-def test_gaussian_owns_outputs_for_nonstandard_input_storage(zones, layout):
-    values = np.arange(63., dtype=np.float64).reshape(9, 7)
-    if layout == 'fortran':
-        values = np.asfortranarray(values)
-    elif layout == 'strided':
-        values = values[::2, ::2]
-    else:
-        values.flags.writeable = False
-    expected = frozen.gaussian(values)
-    actual = zones.gaussian(values)
-    np.testing.assert_allclose(actual, expected, rtol=0., atol=1e-13)
-    assert actual.flags.c_contiguous and actual.flags.writeable
-    assert not np.shares_memory(actual, values)
-
-
-def test_3d_assignment_smooths_L_and_t_before_z_extrusion(zones):
+def test_3d_assignment_keeps_physical_width_rectangles(zones):
     dx, dy = np.array([.01, .02, .03]), np.array([.003, .007, .02])
-    rows = [[0., .5, 0., 1., np.float32(4.), np.float16(.3)],
-            [0., 1., 0., .2, np.float16(8.), np.float32(.5)]]
-    bounds = [row[:4] for row in rows]
-    ids = _check(zones, 2, 3, 3, bounds, dx=dx, dy=dy)
-    raw_length, raw_wall = np.full((3, 3), 6.), np.full((3, 3), .4)
-    for index, row in enumerate(rows):
-        raw_length[ids == index] = float(row[4])
-        raw_wall[ids == index] = float(row[5])
-    expected = frozen.rectangle_fields_3d(rows, dx, dy, 6., .4)
-    actual = zones.gaussian(raw_length), zones.gaussian(raw_wall)
-    for field, reference in zip(actual, expected):
-        np.testing.assert_allclose(field, reference, rtol=0., atol=1e-13)
-        np.testing.assert_allclose(np.repeat(field[:, :, None], 3, axis=2),
-                                   np.repeat(reference[:, :, None], 3, axis=2),
-                                   rtol=0., atol=1e-13)
-
-
-def _pointer(values, dtype):
-    return values.ctypes.data_as(ct.POINTER(dtype))
-
-
-@pytest.fixture
-def raw_api(zones):
-    # Keep test argtypes separate from the cached application function objects.
-    library = ct.CDLL(_native_geometry._library().path)
-    size, doublep = ct.c_size_t, ct.POINTER(ct.c_double)
-    intp, errorp = ct.POINTER(ct.c_int32), ct.POINTER(ct.c_char)
-    assign = library.tpmshx_geometry_zone_ids_v1
-    assign.argtypes = [ct.c_uint32, size, size, ct.c_int, ct.c_double, doublep, size,
-                       doublep, size, doublep, size, intp, size, errorp, size]
-    assign.restype = ct.c_int
-    gaussian = library.tpmshx_geometry_zone_gaussian_v1
-    gaussian.argtypes = [size, size, doublep, size, doublep, size, errorp, size]
-    gaussian.restype = ct.c_int
-    yield assign, gaussian
-
-
-@pytest.mark.parametrize('failure', ('extent', 'null-rows', 'row-overflow', 'misaligned-rows'))
-def test_zone_c_boundary_rejects_bad_buffers_before_output_write(raw_api, failure):
-    assign, _ = raw_api
-    rows = (ct.c_double * 4)(0., 1., 0., 1.)
-    row_pointer, row_count = ct.cast(rows, ct.POINTER(ct.c_double)), 1
-    ids = np.full((2, 2), 919, dtype=np.int32)
-    output_count = ids.size
-    if failure == 'extent':
-        output_count -= 1
-    elif failure == 'null-rows':
-        row_pointer = None
-    elif failure == 'row-overflow':
-        row_count = np.iinfo(np.uintp).max // 4 + 1
-    else:
-        unaligned = ct.create_string_buffer(ct.sizeof(rows) + 1)
-        row_pointer = ct.cast(ct.byref(unaligned, 1), ct.POINTER(ct.c_double))
-    error = ct.create_string_buffer(8)
-    status = assign(1, 2, 2, 1, 1., row_pointer, row_count,
-                    None, 0, None, 0, _pointer(ids, ct.c_int32), output_count, error, len(error))
-    assert status == 1
-    assert error.value and b'\0' in error.raw
-    np.testing.assert_array_equal(ids, np.full((2, 2), 919, dtype=np.int32))
-
-
-@pytest.mark.parametrize('failure', ('input-extent', 'output-extent', 'shape-overflow', 'null-input'))
-def test_gaussian_c_boundary_keeps_outputs_on_invalid_input(raw_api, failure):
-    _, gaussian = raw_api
-    values = np.arange(6., dtype=np.float64).reshape(2, 3)
-    output = np.full((2, 3), 919., dtype=np.float64)
-    nx, ny, input_count, output_count = 2, 3, values.size, output.size
-    input_pointer = _pointer(values, ct.c_double)
-    if failure == 'input-extent':
-        input_count -= 1
-    elif failure == 'output-extent':
-        output_count -= 1
-    elif failure == 'shape-overflow':
-        nx = np.iinfo(np.uintp).max
-    else:
-        input_pointer = None
-    error = ct.create_string_buffer(8)
-    status = gaussian(nx, ny, input_pointer, input_count, _pointer(output, ct.c_double),
-                      output_count, error, len(error))
-    assert status == 1
-    assert error.value and b'\0' in error.raw
-    np.testing.assert_array_equal(output, np.full((2, 3), 919.))
+    _check(zones, 2, 3, 3, [[0., .5, 0., 1.], [0., 1., 0., .2]], dx=dx, dy=dy)

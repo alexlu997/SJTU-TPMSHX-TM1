@@ -1,19 +1,17 @@
 """Native geometry binding contracts, separate from kernel accuracy studies."""
-import gc
 from dataclasses import replace
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
-from types import SimpleNamespace
-import weakref
 
 import numpy as np
 import pytest
 
 from tests.python import geometry_reference as reference
-from tm1.cpp_interface import _native_geometry as native
+from tm1.cpp_interface import _native_continuous, _native_geometry as native, _native_grid
+from tm1.physical_models import continuous_field, grid, sigmoid_field, tpms_geometry, zone_config
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,12 +20,11 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture
 def geometry():
     try:
-        native._library_path()
+        native._module()
     except (FileNotFoundError, RuntimeError) as error:
         if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1':
             pytest.fail(str(error))
         pytest.skip(str(error))
-    native._library()
     return native
 
 
@@ -56,7 +53,7 @@ def test_signed_wall_grid_samples_physical_faces_and_cell_centers(geometry, topo
 def test_graded_cell_length_reports_the_missing_phase_rule(tmp_path, monkeypatch):
     from tm1.physical_models.tpms_geometry import lattice_cell_size, signed_wall_grid
 
-    monkeypatch.setenv('TPMSHX_GEOMETRY_LIBRARY', str(tmp_path / 'missing-library'))
+    monkeypatch.setenv('TPMSHX_GEOMETRY_EXTENSION', str(tmp_path / 'missing-extension'))
     cells = np.array([[7., 7.], [7., 7.01]])
     cell, reason = lattice_cell_size(cells)
     assert cell is None and 'phase rule for graded L' in reason
@@ -259,13 +256,10 @@ def test_standard_binding_matches_independent_scan_and_copies_columns(geometry, 
         np.testing.assert_array_equal(again[key], expected[key])
 
 
-def test_raw_binding_keeps_degenerate_lut_nodes(geometry):
-    raw = geometry.raw_fields('Diamond', [7.], [.4], N=1)
-    np.testing.assert_array_equal(raw['epsilon'], [0.])
-    np.testing.assert_array_equal(raw['A_0'], [0.])
+def test_standard_binding_rejects_degenerate_nodes_and_keeps_empty_shapes(geometry):
     with pytest.raises(ValueError, match='Degenerate TPMS geometry'):
         geometry.standard_fields('Diamond', [7.], [.4], 16., N=1)
-    empty = geometry.raw_fields('Diamond', np.empty((2, 0)), np.empty((2, 0)), N=1)
+    empty = geometry.standard_fields('Diamond', np.empty((2, 0)), np.empty((2, 0)), 16., N=1)
     assert all(value.shape == (2, 0) and value.flags.writeable for value in empty.values())
 
 
@@ -327,7 +321,7 @@ def test_public_quick_design_replays_without_geometry_calls(geometry, tmp_path, 
     def forbidden(*args, **kwargs):
         pytest.fail('prepared Quick Design execution queried native geometry')
 
-    monkeypatch.setattr(geometry, '_call', forbidden)
+    monkeypatch.setattr(geometry, '_invoke', forbidden)
     result = run_case(restored, control)
     assert result.case_id == restored.case_id and result.backend_id == 'cpp'
     assert result.run_status['converged'] is True
@@ -386,57 +380,17 @@ def _side_reference(phi, C, delta, length_m, n):
     return results
 
 
-def test_split_and_prepared_side_binding_preserve_four_surfaces(geometry, monkeypatch):
+@pytest.mark.parametrize('delta', [.12, 0.])
+def test_side_bindings_match_independent_voxel_and_marching_cube_surfaces(geometry, delta):
     phi = reference._phi_grid('Gyroid', 128)
     C = reference._C_from_tL('Gyroid', .6 / 7.)
-    sides = _side_reference(phi, C, .12, .007, 128)
-    baseline = _side_reference(phi, C, 0., .007, 128)
-    fraction = sides[0][0] / (sides[0][0] + sides[1][0])
-    assert geometry.split_from_index('Gyroid', 7., .6, .12) == fraction
-    prepared = geometry.prepare_sides('Gyroid', 7., .6, .12)
-    assert prepared['split_A'] == fraction
-    for index, side in enumerate(('A', 'B')):
-        np.testing.assert_array_equal(prepared['side_geometry'][side],
-            [sides[index][1], sides[index][2], baseline[index][1], baseline[index][2]])
-    epsilon = np.array([.7, .4])
-    fields = geometry.split_fields(epsilon, fraction)
-    np.testing.assert_array_equal(fields['epsilon_A'], epsilon * fraction)
-    np.testing.assert_array_equal(fields['epsilon_B'], epsilon * (1. - fraction))
-    def forbidden(*args, **kwargs):
-        pytest.fail('zero-offset preparation created a phi index')
-    monkeypatch.setattr(native, '_index', forbidden)
-    assert geometry.prepare_sides('Gyroid', 7., .6, 0.) == {'split_A': .5, 'side_geometry': None}
-
-
-def test_index_eviction_retains_library_until_the_owner_is_released(geometry, monkeypatch):
-    native._cached_index.cache_clear()
-    native._load_library.cache_clear()
-    released = []
-    release = native._release_index
-    def observed(destroy, library, handle):
-        released.append(handle.value)
-        release(destroy, library, handle)
-    monkeypatch.setattr(native, '_release_index', observed)
-    try:
-        index, _ = native._index('Diamond', 8)
-        handle = index.handle.value
-        index_ref, library_ref = weakref.ref(index), weakref.ref(index.library)
-        assert native._index('Diamond', 8)[0] is index
-        native._load_library.cache_clear()
-        native._index('Gyroid', 8)
-        native._index('Diamond', 13)
-        gc.collect()
-        assert native._cached_index.cache_info().currsize == 2
-        assert library_ref() is index.library and index._finalizer.alive
-        assert handle not in released
-        del index
-        gc.collect()
-        assert index_ref() is None and library_ref() is None
-        assert released.count(handle) == 1
-    finally:
-        native._cached_index.cache_clear()
-        native._load_library.cache_clear()
-        gc.collect()
+    sides = _side_reference(phi, C, delta, .007, 128)
+    epsilon = geometry.eps_sides(phi, C, delta)
+    np.testing.assert_array_equal(epsilon, [sides[0][0], sides[1][0], sides[0][0] + sides[1][0]])
+    np.testing.assert_array_equal(geometry.area_sides(phi, C, delta, .007, 128, reference._AREA_CORRECTION),
+                                  [sides[0][1], sides[1][1]])
+    np.testing.assert_array_equal(geometry.dh_sides(phi, C, delta, .007, 128, reference._AREA_CORRECTION, mc=True),
+                                  [sides[0][2], sides[1][2]])
 
 
 def test_phi_cache_is_read_only_and_does_not_build_an_index(geometry, monkeypatch):
@@ -467,15 +421,15 @@ def test_scalar_geometry_uses_preparation_image_and_actual_resolution(geometry, 
 
     missing = str(tmp_path / 'missing-library')
     with monkeypatch.context() as isolated:
-        for role in ('PREPARATION', 'SOLVER', 'NATIVE_SOLVER', 'RESULT'):
-            isolated.setenv(f'TPMSHX_{role}_LIBRARY', missing)
+        for variable in ('PREPARATION_LIBRARY', 'SOLVER_LIBRARY', 'NATIVE_SOLVER_LIBRARY', 'RESULT_EXTENSION'):
+            isolated.setenv(f'TPMSHX_{variable}', missing)
         expected = {}
         for resolution in (32, 128, 256):
-            raw = geometry.standard_scalar(topology, 7., .5, N=resolution)
-            expected[resolution] = tuple(value.item() for value in raw.values())
+            raw = geometry.standard_fields(topology, [7.], [.5], 1., N=resolution)
+            expected[resolution] = tuple(raw[key].item() for key in ('epsilon', 'epsilon_A', 'epsilon_B', 'A_0', 'D_h'))
         geometry._cached_index.cache_clear()
-    for role in ('GEOMETRY', 'SOLVER', 'NATIVE_SOLVER', 'RESULT'):
-        monkeypatch.setenv(f'TPMSHX_{role}_LIBRARY', missing)
+    for variable in ('GEOMETRY_EXTENSION', 'SOLVER_LIBRARY', 'NATIVE_SOLVER_LIBRARY', 'RESULT_EXTENSION'):
+        monkeypatch.setenv(f'TPMSHX_{variable}', missing)
     compute_geometry.cache_clear()
     for resolution in (32, 128, 256, 32):
         result = compute_geometry(topology, 7., .5, N=resolution)
@@ -486,7 +440,7 @@ def test_scalar_geometry_uses_preparation_image_and_actual_resolution(geometry, 
 
 
 def test_public_scalar_cache_does_not_cache_the_current_material_setting(geometry, monkeypatch):
-    from tm1.physical_models import tpms_geometry, tpms_props
+    from tm1.physical_models import tpms_props
 
     tpms_geometry.compute_geometry.cache_clear()
     monkeypatch.delenv('TPMSHX_CHI_S', raising=False)
@@ -510,64 +464,41 @@ def test_public_scalar_cache_does_not_cache_the_current_material_setting(geometr
         tpms_geometry.compute_geometry.cache_clear()
 
 
-@pytest.mark.parametrize('system,machine,host,name', [
-    ('darwin', 'arm64', 'macos-arm64', 'libtpmshx_geometry_shared.dylib'),
-    ('win32', 'AMD64', 'windows-x64', 'tpmshx_geometry_shared.dll'),
-])
-@pytest.mark.parametrize('frozen', [False, True])
-def test_loader_uses_the_selected_platform_and_package_layout(
-        tmp_path, monkeypatch, system, machine, host, name, frozen):
-    package, bundle = tmp_path / 'package', tmp_path / 'bundle'
-    path = bundle / 'native' / name if frozen else package / 'native/lib' / host / name
-    path.parent.mkdir(parents=True)
-    path.touch()
-    monkeypatch.delenv('TPMSHX_GEOMETRY_LIBRARY', raising=False)
-    monkeypatch.setattr(native, 'sys', SimpleNamespace(platform=system, frozen=frozen, _MEIPASS=str(bundle)))
-    monkeypatch.setattr(native, 'platform', SimpleNamespace(machine=lambda: machine))
-    monkeypatch.setattr(native, 'PUBLISHED_LIBRARY_DIR', package / 'native/lib')
-    assert native._library_path() == str(path.resolve())
+@pytest.mark.parametrize('call,exception,code,operation', [
+    (lambda: native.standard_fields('Diamond', [7.], [-1.], 16.), ValueError, 'stage.invalid_input',
+     'tpmshx_geometry_standard_batch_v1'),
+    (lambda: _native_grid.adaptive(1., 1., 0., .5), ZeroDivisionError, 'numeric.zero_division',
+     'tpmshx_geometry_grid_adaptive_v1'),
+    (lambda: _native_grid.suggest((1., 1., 1.), 1., 10, (2**63, 2**63, 4)), RuntimeError, 'internal.error',
+     'tpmshx_geometry_grid_suggest_v1'),
+    (lambda: _native_continuous.tensor_sample([[0., 1.], [0., 1.]], np.zeros(3), 1, [[.5], [.5]], (0., 1.)),
+     ValueError, 'stage.invalid_input', 'tpmshx_field_tensor_sample_v1'),
+], ids=['invalid', 'domain', 'runtime', 'field'])
+def test_native_status_selects_the_catalog_exception(geometry, call, exception, code, operation):
+    with pytest.raises(exception) as caught:
+        call()
+    assert type(caught.value) is exception and caught.value.diagnostic['code'] == code
+    assert caught.value.diagnostic['details']['operation'] == operation
 
 
-def test_explicit_library_path_wins_and_missing_files_do_not_fall_back(tmp_path, monkeypatch):
-    selected = tmp_path / 'chosen-library'
-    selected.touch()
-    monkeypatch.setattr(native, 'sys', SimpleNamespace(platform='unsupported'))
-    monkeypatch.setattr(native, 'platform', SimpleNamespace(machine=lambda: 'unsupported'))
-    monkeypatch.setenv('TPMSHX_GEOMETRY_LIBRARY', str(selected))
-    assert native._library_path() == str(selected.resolve())
-    monkeypatch.setenv('TPMSHX_GEOMETRY_LIBRARY', str(tmp_path / 'missing'))
-    with pytest.raises(FileNotFoundError, match='prebuilt native geometry library is missing'):
-        native._library_path()
-    monkeypatch.setenv('TPMSHX_GEOMETRY_LIBRARY', '')
-    with pytest.raises(ValueError, match='must name a prebuilt geometry library'):
-        native._library_path()
-
-
-@pytest.mark.parametrize('abi,missing,message', [
-    (3, None, 'unsupported native geometry ABI 3'),
-    (2, 'lut_batch', 'lacks tpmshx_geometry_lut_batch_v1'),
-])
-def test_prebuilt_library_rejects_unsupported_abi_or_missing_symbols(monkeypatch, abi, missing, message):
-    def version():
-        return abi
-    def unused(*args):
-        return 0
-    symbols = {'tpmshx_geometry_abi_version_v1': version,
-               'tpmshx_geometry_index_destroy_v1': unused}
-    symbols.update({f'tpmshx_geometry_{name}_v1': unused
-                    for name in native._SIGNATURES if name != missing})
-    monkeypatch.setattr(native.ct, 'CDLL', lambda path: SimpleNamespace(**symbols))
-    with pytest.raises(ValueError, match=message):
-        native._NativeLibrary('prebuilt-test-library')
-
-
-@pytest.mark.parametrize('status,exception', [(1, ValueError), (2, ZeroDivisionError), (3, RuntimeError)])
-def test_c_error_status_preserves_its_python_exception_class(status, exception):
-    def tpmshx_geometry_counts_v1(error, capacity):
-        error.value = b'geometry boundary failure'
-        return status
-    with pytest.raises(exception, match='geometry boundary failure'):
-        native._call(tpmshx_geometry_counts_v1)
+@pytest.mark.parametrize('call', [
+    lambda: tpms_geometry.compute_geometry_fields('Diamond', [[True]], [[.5]]),
+    lambda: continuous_field.decode_decision_vector(np.array([True])),
+    lambda: continuous_field.encode_decision_vector([[True]], [[.5]]),
+    lambda: continuous_field.ContinuousFieldConfig([0., .1], [0., .1], np.full((2, 2), 6.), np.full((2, 2), .5),
+                                                   'Diamond', 16., True, .1),
+    lambda: continuous_field._cell_centres(2, True, None),
+    lambda: sigmoid_field.build_continuous_geometry([True], 6., .5, None, None, 2, 2, .1, .1, 'Diamond', 16., None),
+    lambda: grid.suggest_grid_3d(True, .1, .1, 1e-3),
+    lambda: zone_config.ZoneConfig([zone_config.Zone('a', 0., 1., np.bool_(True), .5)], 'Diamond', 16.).validate(),
+    lambda: native.standard_fields('Diamond', [True], [.5], 16.),
+    lambda: _native_grid.overlap([True], 0., 1.),
+    lambda: _native_continuous.tensor_sample([[0., 1.], [0., 1.]], [True] * 4, 1, [[.5], [.5]], (0., 1.)),
+], ids=['geometry-fields', 'decode', 'encode', 'continuous-config', 'centres', 'sigmoid', 'grid',
+        'zones', 'native-geometry', 'native-grid', 'native-field'])
+def test_geometry_inputs_reject_boolean_before_conversion(call):
+    with pytest.raises(TypeError, match='native numeric input does not accept bool'):
+        call()
 
 
 def test_import_and_archived_result_read_need_no_geometry_library(tmp_path):
@@ -582,7 +513,7 @@ def test_import_and_archived_result_read_need_no_geometry_library(tmp_path):
         field_metadata={'Ta': dict(unit='K', axes=('x', 'y'), location='cell', state='raw last return')},
         run_status={'execution': 'completed', 'converged': False}, metadata={'dimension': 2})
     path = save_result(result, tmp_path / 'archived.h5')
-    environment = dict(os.environ, TPMSHX_GEOMETRY_LIBRARY=str(tmp_path / 'missing-geometry'))
+    environment = dict(os.environ, TPMSHX_GEOMETRY_EXTENSION=str(tmp_path / 'missing-geometry'))
     child = subprocess.run([sys.executable, '-c', r'''
 import ctypes
 import sys
@@ -598,7 +529,7 @@ from tm1.postprocess.api import evaluate
 result = load_result(sys.argv[1])
 assert result.result_id == 'archived-geometry' and result.fields['Ta'][0, 0] == 310.
 assert result.run_status['converged'] is False
-assert native._load_library.cache_info().currsize == 0
+assert 'tm1.cpp_interface._tm1_geometry' not in sys.modules
 assert native._cached_index.cache_info().currsize == 0
 assert native._cached_phi.cache_info().currsize == 0
 for prefix in ('tm1.solvers', 'tm1.preprocess', 'CoolProp', 'PySide6'):

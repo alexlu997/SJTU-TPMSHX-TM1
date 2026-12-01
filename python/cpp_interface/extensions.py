@@ -13,7 +13,7 @@ from types import ModuleType
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR
 
 
-_VERSIONS = {'result': 3}
+_VERSIONS = {'result': 3, 'geometry': 2}
 _LOCK = threading.Lock()
 _Identity = tuple[int, int, int, int]
 

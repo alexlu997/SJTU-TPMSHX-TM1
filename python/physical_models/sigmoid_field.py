@@ -19,6 +19,7 @@ import numpy as np
 from tm1.cpp_interface import _native_lut
 
 from tm1.cpp_interface import _native_geometry, _native_grid, _native_sigmoid
+from tm1.data_types.numeric_inputs import reject_boolean
 from .tpms_props import _resolve_chi_s
 from .tpms_calc import (air_density, air_viscosity, air_conductivity)
 from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
@@ -278,6 +279,8 @@ def build_continuous_geometry(x, L0, t0, y_trans_inlet, y_trans_outlet,
                               fix_L=False, fix_t=False, dx_arr=None, dy_arr=None,
                               allow_extrap=None):
     """Sample sigmoid geometry through the same LUT and clipping policy."""
+    for value in (x, L0, t0):
+        reject_boolean(value)
     # 1. Extract control point arrays from decision variables
     ctrl_L_in = np.empty((3, 3))
     ctrl_t_in = np.empty((3, 3))
