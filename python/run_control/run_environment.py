@@ -1,6 +1,8 @@
 """Freeze effective run overrides without changing the process environment."""
 import os
 
+from tm1.data_types.numeric_inputs import non_boolean_float
+
 
 RUN_OVERRIDES = (
     'TPMSHX_CONV_MODE', 'TPMSHX_P_IN_SHOOT',
@@ -38,6 +40,6 @@ def require_f2_mode(mode):
 def _resolve_chi_s(chi_s=None):
     """Resolve an explicit value before the current environment setting."""
     if chi_s is not None:
-        return float(chi_s)
+        return non_boolean_float(chi_s)
     value = os.environ.get('TPMSHX_CHI_S')
     return None if value is None else float(value)

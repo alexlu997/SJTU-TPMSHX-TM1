@@ -11,7 +11,7 @@ import pytest
 
 from tests.python import geometry_reference as reference
 from tm1.cpp_interface import _native_continuous, _native_geometry as native, _native_grid
-from tm1.physical_models import continuous_field, grid, sigmoid_field, tpms_geometry, zone_config
+from tm1.physical_models import continuous_field, grid, sigmoid_field, tpms_geometry, tpms_props, zone_config
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -393,7 +393,7 @@ def test_side_bindings_match_independent_voxel_and_marching_cube_surfaces(geomet
                                   [sides[0][2], sides[1][2]])
 
 
-def test_phi_cache_is_read_only_and_does_not_build_an_index(geometry, monkeypatch):
+def test_phi_cache_is_read_only_and_does_not_build_an_index(geometry, monkeypatch, tmp_path):
     native._cached_phi.cache_clear()
     def forbidden(*args, **kwargs):
         pytest.fail('phi export created a sorted count index')
@@ -401,6 +401,10 @@ def test_phi_cache_is_read_only_and_does_not_build_an_index(geometry, monkeypatc
     try:
         phi = geometry.phi_grid('Diamond', 13)
         assert geometry.phi_grid('Diamond', 13) is phi
+        with monkeypatch.context() as selection:
+            selection.setenv('TPMSHX_GEOMETRY_EXTENSION', str(tmp_path / 'missing-extension'))
+            with pytest.raises(FileNotFoundError):
+                geometry.phi_grid('Diamond', 13)
         assert phi.flags.owndata and phi.flags.c_contiguous and not phi.flags.writeable
         np.testing.assert_array_equal(phi, reference._phi_grid('Diamond', 13))
         with pytest.raises(ValueError):
@@ -440,8 +444,6 @@ def test_scalar_geometry_uses_preparation_image_and_actual_resolution(geometry, 
 
 
 def test_public_scalar_cache_does_not_cache_the_current_material_setting(geometry, monkeypatch):
-    from tm1.physical_models import tpms_props
-
     tpms_geometry.compute_geometry.cache_clear()
     monkeypatch.delenv('TPMSHX_CHI_S', raising=False)
     try:
@@ -473,7 +475,11 @@ def test_public_scalar_cache_does_not_cache_the_current_material_setting(geometr
      'tpmshx_geometry_grid_suggest_v1'),
     (lambda: _native_continuous.tensor_sample([[0., 1.], [0., 1.]], np.zeros(3), 1, [[.5], [.5]], (0., 1.)),
      ValueError, 'stage.invalid_input', 'tpmshx_field_tensor_sample_v1'),
-], ids=['invalid', 'domain', 'runtime', 'field'])
+    (lambda: native.area_sides(np.zeros((2, 2, 2)), .1, 0., 1e-3, 2, 1., mc=2), ValueError, 'stage.invalid_input',
+     'tpmshx_geometry_area_sides_v1'),
+    (lambda: _native_grid.overlap(np.zeros(33, np.uint8)[1:].view(np.float64), 0., 1.), ValueError,
+     'stage.invalid_input', 'tpmshx_geometry_grid_overlap_v1'),
+], ids=['invalid', 'domain', 'runtime', 'field', 'area-method', 'unaligned'])
 def test_native_status_selects_the_catalog_exception(geometry, call, exception, code, operation):
     with pytest.raises(exception) as caught:
         call()
@@ -494,11 +500,37 @@ def test_native_status_selects_the_catalog_exception(geometry, call, exception, 
     lambda: native.standard_fields('Diamond', [True], [.5], 16.),
     lambda: _native_grid.overlap([True], 0., 1.),
     lambda: _native_continuous.tensor_sample([[0., 1.], [0., 1.]], [True] * 4, 1, [[.5], [.5]], (0., 1.)),
+    lambda: tpms_props.geometry('Diamond', 7., .5, 16., chi_s=np.bool_(True)),
+    lambda: continuous_field.uniform_field(6., True, 'Diamond', 16., .1, .1),
+    lambda: continuous_field.decision_bounds(L_bounds=(True, 8.)),
 ], ids=['geometry-fields', 'decode', 'encode', 'continuous-config', 'centres', 'sigmoid', 'grid',
-        'zones', 'native-geometry', 'native-grid', 'native-field'])
+        'zones', 'native-geometry', 'native-grid', 'native-field', 'chi-override', 'uniform-field', 'bounds'])
 def test_geometry_inputs_reject_boolean_before_conversion(call):
     with pytest.raises(TypeError, match='native numeric input does not accept bool'):
         call()
+
+
+def test_raw_adapters_keep_real_conversion_and_scalar_types(geometry):
+    from fractions import Fraction
+
+    sample = _native_continuous.tensor_sample([[0., 1.]] * 3, np.full(8, 2.), 1, [[.5]] * 3, (Fraction(1, 2), 3))
+    assert sample.tolist() == [[[2.]]]
+    phi = geometry.phi_grid('Diamond', 8)
+    assert type(geometry.wall_thickness(phi, .3, 0., 1e-3, 8, 1.)) is np.float64
+    assert type(geometry.wall_from_sides(.7, 1000., 2000.)) is np.float64
+
+
+def test_module_counts_accept_only_exact_integers(geometry):
+    module, out = geometry._module(), np.empty(4)
+    assert module.grid_aligned(4, [0., 1.], out)[0] == 0
+    for value in (True, np.int64(4), 4.):
+        with pytest.raises(TypeError):
+            module.grid_aligned(value, [0., 1.], out)
+
+
+def test_lattice_request_rejects_boolean_fields(lattice_request):
+    with pytest.raises(TypeError, match='native numeric input does not accept bool'):
+        replace(lattice_request, delta=np.bool_(True))
 
 
 def test_import_and_archived_result_read_need_no_geometry_library(tmp_path):

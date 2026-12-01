@@ -85,4 +85,3 @@ def assign(kind, nx, ny, rows, *, axis=1, domain=1., dx=None, dy=None):
     if kind == 2:
         return rectangle_ids_3d(nx, ny, rows, dx=dx, dy=dy)
     raise ValueError('unknown reference zone kind')
-

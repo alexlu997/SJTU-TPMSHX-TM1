@@ -2,13 +2,14 @@
 import numpy as np
 
 from . import _native_geometry
-from ._native_values import count, real_scalar
+from ._native_values import count
 from tm1.data_types.numeric_inputs import reject_boolean
 
 
 def _call(name, *arguments):
     version = 2 if name.startswith('sigmoid_') else 1
-    return _native_geometry._invoke(f'tpmshx_field_{name}_v{version}', name, arguments)
+    return _native_geometry._invoke(f'tpmshx_field_{name}_v{version}', getattr(_native_geometry._module(), name),
+                                    arguments)
 
 
 def _array(values):
@@ -23,7 +24,8 @@ def _axes(values):
 
 
 def _bounds(bounds):
-    return real_scalar(bounds[0], allow_nonfinite=True), real_scalar(bounds[1], allow_nonfinite=True)
+    # The module double parameters keep the real-number conversion of the earlier C double boundary.
+    return reject_boolean(bounds[0]), reject_boolean(bounds[1])
 
 
 class XYFit:

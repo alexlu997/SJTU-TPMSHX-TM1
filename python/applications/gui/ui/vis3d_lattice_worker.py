@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, QThreadPool, Qt, Signal, Slot
 from scipy.interpolate import RegularGridInterpolator
 from vtkmodules.vtkFiltersCore import vtkStaticCleanPolyData
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.physical_models.tpms_geometry import lattice_cell_size, signed_wall_grid
 from tm1.run_control.cancellation import CancelledError
 
@@ -49,7 +50,7 @@ class LatticeRequest:
 
     def __post_init__(self):
         for name in ('dx', 'dy', 'dz', 'field', 'L_mm', 't_mm', 'delta'):
-            values = np.array(getattr(self, name), dtype=np.float64, order='C', copy=True)
+            values = np.array(reject_boolean(getattr(self, name)), dtype=np.float64, order='C', copy=True)
             values.flags.writeable = False
             object.__setattr__(self, name, values)
         widths = (self.dx, self.dy, self.dz)

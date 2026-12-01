@@ -143,4 +143,3 @@ def test_interrupted_cmake_download_has_no_solver_source_side_effects(geometry_b
     assert attempted == [('https://example.invalid/locked-cmake.zip', cache / 'downloads/locked-cmake.zip')]
     assert commands == []
     assert not (cache / 'src').exists()
-

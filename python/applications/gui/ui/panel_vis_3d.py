@@ -51,6 +51,7 @@ from tm1.applications.gui.ui.volume_toolbar import (
     DISPLAY_MODES,
     VolumeToolbar,
 )
+from tm1.data_types.numeric_inputs import non_boolean_float
 from tm1.physical_models.tpms_geometry import lattice_cell_size
 from tm1.postprocess.result_display import PANEL_FIELD_SPECS
 
@@ -677,7 +678,7 @@ class ThreeDVisPanel(QWidget):
         if reason:
             self._reset_lattice(_GRADED_L_REASON)
             return
-        self._lattice_source = (topology, float(delta_levelset), result_id)
+        self._lattice_source = (topology, non_boolean_float(delta_levelset), result_id)
         self.toolbar.set_lattice_enabled(True)
 
     def geometry_mode(self) -> str:

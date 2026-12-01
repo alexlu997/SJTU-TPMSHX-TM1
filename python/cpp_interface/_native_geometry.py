@@ -17,8 +17,8 @@ def _module():
     return extensions.load('geometry').module
 
 
-def _invoke(operation, name, arguments):
-    status, message, value = getattr(_module(), name)(*arguments)
+def _invoke(operation, function, arguments):
+    status, message, value = function(*arguments)
     if status:
         # Standalone geometry queries load the error decoder only on failure.
         from ._native_diagnostics import native_error
@@ -27,7 +27,7 @@ def _invoke(operation, name, arguments):
 
 
 def _call(name, *arguments):
-    return _invoke(f'tpmshx_geometry_{name}_v1', name, arguments)
+    return _invoke(f'tpmshx_geometry_{name}_v1', getattr(_module(), name), arguments)
 
 
 def _resolution(value):
@@ -100,16 +100,17 @@ def _raw_levels(C, delta):
 
 
 @lru_cache(maxsize=4)
-def _cached_phi(topology, resolution):
+def _cached_phi(module, topology, resolution):
     result = np.empty((resolution, resolution, resolution), dtype=np.float64, order='C')
-    _call('phi_grid', topology, resolution, result)
+    _invoke('tpmshx_geometry_phi_grid_v1', module.phi_grid, (topology, resolution, result))
     result.flags.writeable = False
     return result
 
 
 def phi_grid(topology, N=128):
     code, n = geometry_topology(topology), _resolution(N)
-    return _cached_phi(code, n)
+    # Select and check the build on each call. A cache hit cannot bypass the one-build rule.
+    return _cached_phi(_module(), code, n)
 
 
 def signed_wall_grid(topology, cell_mm, box_mm, sample_counts, t_mm, delta):
@@ -206,7 +207,7 @@ def _sides(name, phi, C, delta, length_m, N, area_correction, mc):
     values = _phi3(phi)
     levels = _raw_levels(C, delta)
     result = np.empty(2, dtype=np.float64)
-    _call(name, values, *levels, _scalar(length_m), _scalar(N), _scalar(area_correction), bool(mc), result)
+    _call(name, values, *levels, _scalar(length_m), _scalar(N), _scalar(area_correction), int(mc), result)
     return result
 
 
@@ -226,10 +227,9 @@ def dh_from_sides(epsilon_a, epsilon_b, area_a, area_b):
 
 def wall_thickness(phi, C, delta, length_m, N, area_correction):
     values = _phi3(phi)
-    return _call('wall_thickness', values, *_raw_levels(C, delta), _scalar(length_m), _scalar(N),
-                 _scalar(area_correction))
+    return np.float64(_call('wall_thickness', values, *_raw_levels(C, delta), _scalar(length_m), _scalar(N),
+                            _scalar(area_correction)))
 
 
 def wall_from_sides(epsilon_total, area_a, area_b):
-    return _call('wall_from_sides', _scalar(epsilon_total), _scalar(area_a), _scalar(area_b))
-
+    return np.float64(_call('wall_from_sides', _scalar(epsilon_total), _scalar(area_a), _scalar(area_b)))

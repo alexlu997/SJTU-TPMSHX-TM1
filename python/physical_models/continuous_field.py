@@ -64,6 +64,8 @@ def decision_bounds(n_ctrl_x: int = DEFAULT_N_CTRL_X,
                     ) -> Tuple[np.ndarray, np.ndarray]:
     """Return (lb, ub) numpy arrays of length decision_dim(...)."""
     n_per_field = decision_dim(n_ctrl_x, n_ctrl_y, symmetric_y, n_ctrl_z=n_ctrl_z) // 2
+    reject_boolean(L_bounds)
+    reject_boolean(t_bounds)
     lb = np.concatenate([np.full(n_per_field, L_bounds[0]),
                          np.full(n_per_field, t_bounds[0])])
     ub = np.concatenate([np.full(n_per_field, L_bounds[1]),
@@ -353,8 +355,8 @@ def uniform_field(L_mm: float, t_mm: float,
                   n_ctrl_x: int = DEFAULT_N_CTRL_X,
                   n_ctrl_y: int = DEFAULT_N_CTRL_Y) -> ContinuousFieldConfig:
     """Build a uniform-field config (useful for sanity checks vs single-zone)."""
-    L_ctrl = np.full((n_ctrl_x, n_ctrl_y), L_mm, dtype=np.float64)
-    t_ctrl = np.full((n_ctrl_x, n_ctrl_y), t_mm, dtype=np.float64)
+    L_ctrl = np.full((n_ctrl_x, n_ctrl_y), reject_boolean(L_mm), dtype=np.float64)
+    t_ctrl = np.full((n_ctrl_x, n_ctrl_y), reject_boolean(t_mm), dtype=np.float64)
     ctrl_x = control_axis(n_ctrl_x, L_domain)
     ctrl_y = control_axis(n_ctrl_y, H_domain)
     return ContinuousFieldConfig(
