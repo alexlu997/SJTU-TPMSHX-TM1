@@ -716,8 +716,8 @@ def test_3d_preparation_loads_only_preparation_library(monkeypatch, tmp_path):
     import sys
     from tm1.cpp_interface.stage_libraries import preparation_library
 
-    for name in ('RESULT', 'GEOMETRY', 'NATIVE_SOLVER', 'SOLVER'):
-        monkeypatch.setenv(f'TPMSHX_{name}_LIBRARY', str(tmp_path / 'absent'))
+    for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_LIBRARY', 'SOLVER_LIBRARY'):
+        monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / 'absent'))
     fixtures = json.dumps([(mode, asdict(_configuration(mode)))
                            for mode in ('uniform', 'xy', 'xyz', 'grid', 'offset')])
     code = '''
@@ -742,7 +742,7 @@ for mode, payload in json.loads(sys.argv[2]):
         api.resolve_fixed_mass_flow_config(flow_cfg, mass_flow_A_kg_s=.001, mass_flow_B_kg_s=.01)
         api.prepare_fixed_mass_flow_case(flow_cfg, mass_flow_A_kg_s=.001, mass_flow_B_kg_s=.01, case_id='iso-f-' + mode)
 forbidden = [name for name in sys.modules if name.startswith((
-    'tm1.solvers', 'tm1.postprocess', 'PySide6', 'CoolProp',
+    'tm1.solvers', 'tm1.postprocess', 'tm1.cpp_interface._tm1_', 'PySide6', 'CoolProp',
 ))]
 if forbidden:
     raise SystemExit(f'unexpected modules: {forbidden}')

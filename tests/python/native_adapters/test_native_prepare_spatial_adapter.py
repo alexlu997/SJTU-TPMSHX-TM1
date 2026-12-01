@@ -35,8 +35,8 @@ def test_prepared_geometry_fields_use_only_preparation_library(monkeypatch, tmp_
               if mode == 'continuous' else native_preparation_abi._configuration_spatial(mode))
     if mode == 'y':
         config.geometry.delta_levelset = .15
-    for stage in ('GEOMETRY', 'NATIVE_SOLVER', 'SOLVER', 'RESULT'):
-        monkeypatch.setenv(f'TPMSHX_{stage}_LIBRARY', str(tmp_path / f'missing-{stage}'))
+    for name in ('GEOMETRY_EXTENSION', 'NATIVE_SOLVER_LIBRARY', 'SOLVER_LIBRARY', 'RESULT_EXTENSION'):
+        monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / f'missing-{name}'))
     case = api.prepare_case(config, case_id=mode)
     restored = load_case(save_case(case, tmp_path / 'case.yaml'))
 
