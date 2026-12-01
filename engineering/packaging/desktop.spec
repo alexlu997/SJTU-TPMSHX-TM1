@@ -50,17 +50,17 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
     if not library.is_file() or library.name != expected_name:
         raise ValueError(f'Expected the prebuilt {expected_name} for this desktop target: {library}')
     binaries = [(str(library), 'native')]
-    geometry_input = os.environ.get('TPMSHX_NATIVE_GEOMETRY_LIBRARY')
+    geometry_input = os.environ.get('TPMSHX_NATIVE_GEOMETRY_EXTENSION')
     if not geometry_input or not geometry_input.strip():
-        raise ValueError('TPMSHX_NATIVE_GEOMETRY_LIBRARY must name a prebuilt geometry library')
-    geometry_library = Path(geometry_input).expanduser().resolve(strict=True)
+        raise ValueError('TPMSHX_NATIVE_GEOMETRY_EXTENSION must name a prebuilt geometry extension')
+    geometry_extension = Path(geometry_input).expanduser().resolve(strict=True)
     geometry_name = {
-        'darwin': 'libtpmshx_geometry_shared.dylib',
-        'win32': 'tpmshx_geometry_shared.dll',
+        'darwin': '_tm1_geometry.abi3.so',
+        'win32': '_tm1_geometry.pyd',
     }[sys.platform]
-    if not geometry_library.is_file() or geometry_library.name != geometry_name:
-        raise ValueError(f'Expected the prebuilt {geometry_name} for this desktop target: {geometry_library}')
-    binaries.append((str(geometry_library), 'native'))
+    if not geometry_extension.is_file() or geometry_extension.name != geometry_name:
+        raise ValueError(f'Expected the prebuilt {geometry_name} for this desktop target: {geometry_extension}')
+    binaries.append((str(geometry_extension), 'native'))
     preparation_input = os.environ.get('TPMSHX_NATIVE_PREPARATION_LIBRARY')
     if not preparation_input or not preparation_input.strip():
         raise ValueError('TPMSHX_NATIVE_PREPARATION_LIBRARY must name a prebuilt preparation library')

@@ -86,12 +86,10 @@ def test_preparation_verify_does_not_load_full_solver_programs(preparation_build
     native.verify(cache, host, 'preparation')
     assert sources == [{'models_only': True}]
     assert commands[0] == (str(cmake), '--version')
-    native.verify_model_exports.assert_any_call(
-        cache/'build'/f'preparation-{host}', host, 'geometry', cache/'logs'/f'verify-preparation-{host}.log')
+    assert all(call.args[2] == 'preparation' for call in native.verify_model_exports.call_args_list)
     suffix = '.exe' if host == 'windows-x64' else ''
     names = {Path(command[0]).name for command in commands[1:]}
-    assert names == {name+suffix for name in ('geometry_c_static', 'geometry_c_shared',
-        'geometry_kernel_smoke', 'preparation_c_static', 'preparation_c_shared',
+    assert names == {name+suffix for name in ('preparation_c_static', 'preparation_c_shared',
         'preparation_case_c_static', 'preparation_case_c_shared',
         'preparation_case_3d_c_static', 'preparation_case_3d_c_shared',
         'quick_prepare_c_static', 'quick_prepare_c_shared')}
@@ -165,12 +163,15 @@ def test_full_verify_uses_independent_preparation_programs(preparation_build, mo
     monkeypatch.setattr(native, 'run', run)
     monkeypatch.setattr(native.ct, 'CDLL', load)
     monkeypatch.setattr(native, 'verify_model_exports', lambda directory, host, kind, log: exports.append((directory, kind)))
-    monkeypatch.setattr(native, 'result_build_record', lambda *args: {})
+    monkeypatch.setattr(native, 'extension_build_record', lambda *args: {})
     native.verify(cache, host, component)
     preparation = cache/'build'/f'preparation-{host}'
     assert loads[0].parent == preparation
     assert (preparation, 'preparation') in exports
-    assert (cache/'build'/f'pilot-{host}', 'geometry') in exports
+    geometry = cache/'build'/f'geometry-{host}'
+    assert ((geometry, 'geometry') in exports) is (component == 'all')
+    assert {path.stem for path in programs if path.parent == geometry} == (
+        {'geometry_kernel_smoke'} if component == 'all' else set())
     assert all(path.parent == preparation for path in programs if path.name.startswith('preparation_c_'))
     assert any(path.parent == cache/'build'/f'pilot-{host}' and path.stem == 'side_physics_smoke' for path in programs)
     assert sum(path.stem == 'temperature_driver_smoke' for path in programs) == 1

@@ -9,7 +9,7 @@ from engineering.scripts import build_native_dependencies as native
 
 MANIFESTS = {
     'solver': ('native/solver/solver.exports', ['_tpmshx_solver_abi_version_v1', '_tpmshx_superlu_solve_v1']),
-    'geometry': ('native/geometry/geometry.exports', ['_tpmshx_geometry_abi_version_v1', '_tpmshx_field_abi_version_v1']),
+    'geometry': ('native/bindings/geometry.exports', ['_PyInit__tm1_geometry']),
     'preparation': ('native/preprocess/preparation.exports', ['_tpmshx_preparation_abi_version_v1']),
     'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),
 }
@@ -19,7 +19,7 @@ WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
 def exported_names(host, kind):
     symbols = [name[1:] for name in MANIFESTS[kind][1]
                if not (host == 'windows-x64' and kind == 'solver' and name.startswith('_tpmshx_superlu_'))]
-    if host == 'windows-x64' and kind == 'result':
+    if host == 'windows-x64' and kind in {'geometry', 'result'}:
         symbols.append(WINDOWS_EXCEPTION)
     return symbols
 
@@ -85,7 +85,7 @@ def test_matching_published_images_pass_and_report_the_build_record(tmp_path, mo
 @pytest.mark.parametrize('host', ['macos-arm64', 'windows-x64'])
 @pytest.mark.parametrize('kind,extra,missing', [
     ('solver', 'tpmshx_solve_full_2d_v6', 'tpmshx_solver_abi_version_v1'),
-    ('geometry', 'tpmshx_geometry_probe_v1', 'tpmshx_field_abi_version_v1'),
+    ('geometry', 'tpmshx_geometry_probe_v1', 'PyInit__tm1_geometry'),
 ])
 @pytest.mark.parametrize('fault', ['extra', 'missing'])
 def test_an_extra_or_missing_export_fails(tmp_path, monkeypatch, capsys, host, kind, extra, missing, fault):
