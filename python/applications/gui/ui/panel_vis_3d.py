@@ -357,7 +357,7 @@ class ThreeDVisPanel(QWidget):
         if self._field_loader is not None:
             try:
                 self._ensure_field_for_display(field_key)
-            except (OSError, ValueError, KeyError) as exc:
+            except (OSError, ValueError, KeyError, TypeError) as exc:
                 self._show_field_load_error(exc)
                 return False
         elif field_key not in self._arrays:
@@ -430,7 +430,7 @@ class ThreeDVisPanel(QWidget):
             if self._field_loader is not None and self._field is not None:
                 try:
                     self._ensure_field_for_display(self._field)
-                except (OSError, ValueError, KeyError) as exc:
+                except (OSError, ValueError, KeyError, TypeError) as exc:
                     self._show_field_load_error(exc)
                     return
             if self._arrays:
@@ -1743,20 +1743,27 @@ class ThreeDVisPanel(QWidget):
         phase = _LATTICE_PHASE[PANEL_FIELD_SPECS[self._field].phase]
         dx, dy, dz = self._widths_m
         detail = self.toolbar.detail_level()
-        request = LatticeRequest(
-            result_id=result_id,
-            field_name=self._field,
-            topology=topology,
-            phase=phase,
-            dx=dx,
-            dy=dy,
-            dz=dz,
-            field=self._ensure_field(self._field),
-            L_mm=self._ensure_field("L_mm"),
-            t_mm=self._ensure_field("t_mm"),
-            delta=delta,
-            detail=detail,
-        )
+        try:
+            request = LatticeRequest(
+                result_id=result_id,
+                field_name=self._field,
+                topology=topology,
+                phase=phase,
+                dx=dx,
+                dy=dy,
+                dz=dz,
+                field=self._ensure_field(self._field),
+                L_mm=self._ensure_field("L_mm"),
+                t_mm=self._ensure_field("t_mm"),
+                delta=delta,
+                detail=detail,
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # A deferred field can fail before submission. Keep the toolbar on the scene that is shown.
+            self._lattice.cancel()
+            self._restore_shown_lattice()
+            self._show_field_load_error(exc)
+            return
         self._lattice_pending = (self._lattice.submit(request), phase, detail, self._field)
 
     def _on_lattice_progress(self, generation: int, step: int, stage: str) -> None:

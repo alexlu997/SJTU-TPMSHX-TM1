@@ -400,6 +400,28 @@ def test_lattice_geometry_inputs_reject_boolean_values(change):
         panel.colorbar.deleteLater()
 
 
+def test_deferred_boolean_wall_field_reports_the_error_and_keeps_the_shown_scene():
+    panel = _make_stub_panel()
+    try:
+        shape, widths = (2, 2, 2), np.array([.003, .004])
+        fields = dict(Ta=np.full(shape, 300.), L_mm=np.full(shape, 7.), t_mm=np.full(shape, True))
+        ThreeDVisPanel.set_field_source(panel, available_fields=tuple(fields), field_loader=fields.__getitem__,
+                                        dx=widths, dy=widths, dz=widths, initial_field='Ta')
+        panel.set_lattice_geometry('Gyroid', 0., 'run1')
+        panel.toolbar.set_lattice_enabled.assert_called_with(True)
+        assert not panel.select_field('t_mm')
+        assert panel._field == 'Ta' and 'does not accept bool' in panel.status.setText.call_args.args[0]
+
+        panel.status.reset_mock()
+        panel._on_toolbar_geometry_changed('lattice')
+        panel._lattice.submit.assert_not_called()
+        panel.toolbar.set_geometry_mode.assert_called_with('simple')
+        assert panel._geometry == 'simple' and panel._lattice_pending is None
+        assert 'does not accept bool' in panel.status.setText.call_args.args[0]
+    finally:
+        panel.colorbar.deleteLater()
+
+
 def test_lattice_follows_field_phase_and_keeps_the_shown_scene_until_ready():
     panel = _make_stub_panel()
     try:

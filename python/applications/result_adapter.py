@@ -6,7 +6,7 @@ import numpy as np
 
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.compute_result import ComputeResult
-from tm1.data_types.numeric_inputs import reject_boolean
+from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.run_control.module_ports import RunControl
 from tm1.data_types.metric_spec import METRIC_KINDS, full_metric_version
 from tm1.data_types.portable_data import mutable_data
@@ -104,7 +104,7 @@ def _assemble_compute_result(record, performance, fields):
         if dimension == 2 else parameters['delta_levelset']
     )
     metadata['tpms'] = str(parameters['tpms_type'])
-    metadata['delta_levelset'] = float(delta_levelset)
+    metadata['delta_levelset'] = non_boolean_float(delta_levelset)
     metadata.update(darcy_forchheimer=mutable_data(record.metadata['df_metadata']),
                     quantity_basis=record.metadata['quantity_basis'], units={'Q': unit},
                     source_result_id=record.result_id, case_id=record.case_id,

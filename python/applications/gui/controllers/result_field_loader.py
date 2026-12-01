@@ -86,10 +86,10 @@ def read_saved_display_field(
     if field_key == 'P_fB':
         return _read_checked(load_result_field, result_file, 'P_report_B', expected_result_id)
     if field_key == 'P_kPa':
-        raw = _read_checked(load_result_field, result_file, 'P_report_A', expected_result_id)
+        raw = reject_boolean(_read_checked(load_result_field, result_file, 'P_report_A', expected_result_id))
         return np.ascontiguousarray(raw * RESULT_FIELD_SPECS['P_fA'].display_scale)
     if field_key == 'P_B_kPa':
-        raw = _read_checked(load_result_field, result_file, 'P_report_B', expected_result_id)
+        raw = reject_boolean(_read_checked(load_result_field, result_file, 'P_report_B', expected_result_id))
         return np.ascontiguousarray(raw * RESULT_FIELD_SPECS['P_fB'].display_scale)
     if field_key in ('vmag', 'vmag_A'):
         if mode == '3d':

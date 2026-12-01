@@ -13,6 +13,7 @@ from tm1.applications.gui.ui.theme import resolve_cmap
 from .vis3d_constants import field_color_limits
 from .matplotlib_canvas import style_colorbar
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.data_types.validator import kelvin_to_display
 from tm1.postprocess.result_display import RESULT_FIELD_SPECS, extrapolation_watermark
 from tm1.run_control.logutil import get_logger
@@ -144,7 +145,7 @@ def finalize_plots_3d(window) -> bool:
             else:
                 P_B_kPa = None
                 if f.get('P_fB') is not None:
-                    P_B_kPa = np.ascontiguousarray(f['P_fB'] * p_scale)
+                    P_B_kPa = np.ascontiguousarray(reject_boolean(f['P_fB']) * p_scale)
                 _Tb_for_panel = f.get('Tb') if _has_B else None
                 _vmag_B_for_panel = f.get('vmag_B') if _has_B else None
                 _P_B_for_panel = P_B_kPa if _has_B else None
@@ -154,7 +155,7 @@ def finalize_plots_3d(window) -> bool:
                     Ts=f.get('Ts'),
                     vmag=f['vmag_A'],
                     vmag_B=_vmag_B_for_panel,
-                    P_kPa=np.ascontiguousarray(f['P_fA'] * p_scale),
+                    P_kPa=np.ascontiguousarray(reject_boolean(f['P_fA']) * p_scale),
                     P_B_kPa=_P_B_for_panel,
                     L_mm=f['L_mm'],
                     t_mm=f.get('t_mm'),

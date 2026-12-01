@@ -140,13 +140,37 @@ def test_synthetic_3d_mapping_preserves_full_geometry_and_report_pressure():
         assert shown[f'ports_{side}'] is not expected
 
 
-def test_display_mapping_rejects_boolean_design_fields_before_unit_conversion():
+@pytest.mark.parametrize('change', ['design-field', 'offset'])
+def test_display_mapping_rejects_boolean_values_before_conversion(change):
     native, performance = _synthetic_results()
-    design = dict(native.metadata['design_fields'])
-    design['t_field_m'] = np.full(np.shape(design['t_field_m']), True)
-    native = replace(native, metadata={**native.metadata, 'design_fields': design})
+    if change == 'design-field':
+        design = dict(native.metadata['design_fields'])
+        design['t_field_m'] = np.full(np.shape(design['t_field_m']), True)
+        native = replace(native, metadata={**native.metadata, 'design_fields': design})
+    else:
+        parameters = dict(native.metadata['parameters'], delta_levelset=True)
+        native = replace(native, metadata={**native.metadata, 'parameters': parameters})
     with pytest.raises(TypeError, match='does not accept bool'):
         to_compute_result(native, performance)
+
+
+def test_3d_display_rejects_boolean_pressure_before_kpa_conversion():
+    from tm1.applications.gui.ui.plot_3d_results import finalize_plots_3d
+
+    native, performance = _synthetic_results()
+    result = to_compute_result(native, performance)
+    result.fields['P_fA'] = np.full(np.shape(result.fields['P_fA']), True)
+    shown = {}
+    window = SimpleNamespace(
+        cache=SimpleNamespace(get_result=lambda mode: result, result_file=lambda mode=None: None),
+        chk_sync_colorbar_T=SimpleNamespace(isChecked=lambda: True),
+        chk_shared_pressure_scale=SimpleNamespace(isChecked=lambda: True),
+        canvas_3d=SimpleNamespace(set_scale_sharing=lambda **kw: None, set_fields=lambda **kw: shown.update(kw),
+                                  set_lattice_geometry=lambda *args: shown.update(lattice=args),
+                                  set_watermark=lambda text: None),
+    )
+    assert finalize_plots_3d(window) is False
+    assert not shown
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
