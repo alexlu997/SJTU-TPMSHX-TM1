@@ -28,6 +28,9 @@ def win(tmp_path_factory, request):
     w = main_window.Main_Menu()
     link = w.worker_link
     yield w
+    # The last test of the module can leave an invalid draft. Discard it when closing the fixture.
+    from PySide6.QtWidgets import QMessageBox
+    mp.setattr(QMessageBox, 'warning', lambda *args: QMessageBox.StandardButton.Discard)
     w.close()
     w.deleteLater()
     from PySide6.QtCore import QCoreApplication, QEvent
