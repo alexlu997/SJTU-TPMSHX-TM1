@@ -22,6 +22,7 @@ from tm1.file_io.result_io import load_result, save_result
 from tm1.solvers.api import run_case
 from tm1.solvers import full_3d
 from tm1.cpp_interface import full_3d_stage
+from tm1.cpp_interface.solver_library._thermal_abi import _FullEnergyEffectiveSettings
 from tests.python import native_stage_support
 from tests.python.native_adapters.test_native_run_adapter import _hdf_scalars
 
@@ -208,30 +209,52 @@ def test_flow_admission_precedence(extras, message):
         run_case(replace(case, parameters={**case.parameters, **extras}), _control())
 
 
-def test_flow_admission_accepts_only_boolean_flags():
-    _, library, _, _ = full_3d_stage.open_library(library_path(), None)
-    admit = library.tpmshx_stage_run_3d_admit_flow_v1
-    admit.argtypes, admit.restype = [ct.c_uint32, ct.POINTER(ct.c_char), ct.c_size_t], ct.c_int
-    error = ct.create_string_buffer(512)
-    assert admit(2, error, len(error)) == 1 and error.value == b'3D stage option flags require 0 or 1'
+def test_flow_admission_accepts_only_boolean_flags(monkeypatch):
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='flow-flag')
+    open_library = full_3d_stage.open_library
+    def flag_two(*args, **kwargs):
+        path, library, abi, table = open_library(*args, **kwargs)
+        real = library.tpmshx_stage_run_3d_admit_flow_v1
+
+        class Admit:
+            # The public route normalizes the flag to 0 or 1. Only the admitted value changes.
+            def __call__(self, flag, error, capacity):
+                real.argtypes, real.restype = self.argtypes, self.restype
+                return real(2, error, capacity)
+
+        class Library:
+            tpmshx_stage_run_3d_admit_flow_v1 = Admit()
+            def __getattr__(self, name):
+                return getattr(library, name)
+        return path, Library(), abi, table
+    monkeypatch.setattr(full_3d_stage, 'open_library', flag_two)
+    progress = []
+    with pytest.raises(ValueError, match='^3D stage option flags require 0 or 1$') as caught:
+        run_case(case, _control(progress=progress.append))
+    assert caught.value.diagnostic['details']['status'] == 1 and not progress
 
 
 def test_saved_stage_records_agree_with_the_solver_result(monkeypatch):
     case = prepare_case(native_stage_support.volume_configuration(), case_id='saved-records')
     case = replace(case, parameters={**case.parameters, '_emit_audit': True})
-    outputs, run_saved = [], full_3d_stage.run_saved
+    outputs, solved, run_saved, release = [], [], full_3d_stage.run_saved, full_3d_stage.release_result
     def keep(*args, **kwargs):
         outputs.append(run_saved(*args, **kwargs))
         return outputs[-1]
+    def observe(library, result):
+        # Read the permeability that the solver used before the native owner is released.
+        solved.append((result.raw.flow[0].permeability.data[0], result.evidence.dimension, result.evidence.field_count))
+        release(library, result)
     monkeypatch.setattr(full_3d_stage, 'run_saved', keep)
+    monkeypatch.setattr(full_3d_stage, 'release_result', observe)
     run_case(case, _control())
-    output, = outputs
+    (output,), ((permeability, dimension, field_count),) = outputs, solved
     records = output['raw_diagnostics']
     base, applied = records['base_drag'][0], records['applied_drag'][0][0]
-    scale = (case.parameters.get('df_application') or {}).get('A', {}).get('scale_K', 1.)
-    assert 0. < base['minimum'] == base['maximum'] and applied['minimum'] == base['minimum'] * scale
+    assert 0. < base['minimum'] == base['maximum'] and applied['minimum'] == permeability
     assert len(records['transient']) + len(records['final']) == len(output['detached']['simple_failures'])
     assert output['summary']['model_h_cell_count'] == 120 and output['summary']['audit_outlet'][0].size == 20
+    assert (dimension, field_count) == (3, 25)
 
 
 @pytest.mark.parametrize('fault', [None, 'temperature-route', 'solve_b', 'algorithm=0', 'algorithm=1', 'algorithm=3',
@@ -275,11 +298,25 @@ def test_saved_strict_eos_request_bounds(fault, monkeypatch):
                 setattr(request, name, full_3d_stage._Double(1, float(value)))
         monkeypatch.setattr(full_3d_stage, 'pack_run_controls', changed)
     progress = []
-    control = _control(progress=progress.append, cancel_check=lambda: bool(progress))
+    control = _control(progress=progress.append)
     if fault is None:
-        # Cancellation after the first progress report shows that the native stage accepted the request.
+        # The native stage accepts the request and cancels at its first cancellation check.
+        make_callbacks, release, cancelled = full_3d_stage.make_callbacks, full_3d_stage.release_result, []
+        monkeypatch.setattr(full_3d_stage, 'make_callbacks',
+                            lambda **options: make_callbacks(**{**options, 'cancel_check': lambda: True}))
+        def observe(library, result):
+            query = library.tpmshx_full_3d_get_energy_effective_settings_v1
+            query.argtypes = [ct.POINTER(type(result.raw)), ct.POINTER(_FullEnergyEffectiveSettings)]
+            query.restype = ct.c_int
+            settings = _FullEnergyEffectiveSettings()
+            cancelled.append((result.raw.stop, result.raw.converged, query(ct.byref(result.raw), ct.byref(settings)),
+                              settings.resolved.available, settings.last.available, settings.outer_count))
+            release(library, result)
+        monkeypatch.setattr(full_3d_stage, 'release_result', observe)
         with pytest.raises(CancelledError):
             run_case(case, control)
+        # A cancelled result reports no executed energy call.
+        assert cancelled == [(2, 0, 0, 0, 0, 0)]
         return
     with pytest.raises(ValueError) as caught:
         run_case(case, control)

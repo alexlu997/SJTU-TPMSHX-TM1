@@ -116,6 +116,11 @@ def test_public_fields_metrics_and_pass_contract(native_control, quick_design_na
     raw = qd.check_prepared(case, quick_design_native, temperature_driver)
     actual = run_case(case, native_control)
     compare_results(actual, raw, case)
+    # Independent expectations: a plane case delegates to the 2D cell-centred temperature recipe.
+    plane = len(case.grid['dz']) == 1
+    assert actual.metadata['native']['temperature_algorithm'] == (
+        'shared_fv_cc2d_tminmod_guarded_line_v1' if plane else 'shared_fv_cc3d_tminmod_guarded_line_v1')
+    assert len(actual.fields) == 15 and actual.run_status['converged']
 
 
 def test_saved_width_sequence_and_integral_direction(native_control, tmp_path):
@@ -502,7 +507,8 @@ def test_failed_run_then_success_and_warm_input_preserved(native_control, failur
             'operating_point': {**p['operating_point'], 'T_in_c': 500.}})
         exception = WaterStateError
     elif failure == 'water_field':
-        seed[1][0, 0, 0] = 500.
+        # The first cell stays valid, so the check must reach a later warm-start cell.
+        seed[1][0, 1, 0] = 500.
         bad = replace(bad, parameters={**p, 'initial_fields': seed})
         exception = QuickDesignWaterFieldError
     elif failure == 'cancel':
@@ -522,7 +528,7 @@ def test_failed_run_then_success_and_warm_input_preserved(native_control, failur
         details = caught.value.details
         assert caught.value.diagnostic['code'] == 'quick.water_field'
         assert (details['pass'], details['side'], details['cell_index'], details['T_K']) == (
-            'external_warm_start', 'B', (0, 0, 0), 500.)
+            'external_warm_start', 'B', (0, 1, 0), 500.)
         assert details['P_abs_Pa'] == p['operating_point']['P_in_c']
         assert details['causes'][0]['code'] == 'fluid.water_state'
         assert details['causes'][0]['message'] == str(caught.value.__cause__)

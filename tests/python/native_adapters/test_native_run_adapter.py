@@ -366,8 +366,9 @@ def test_saved_request_model_h_and_energy_conflicts(model_h, energy, message, mo
                       outer_iteration=lambda *args: outer.append(args))
     if energy is None:
         # Cancellation after the first outer iteration shows that the native stage accepted the request.
-        with pytest.raises(CancelledError):
+        with pytest.raises(CancelledError) as cancelled:
             full_2d.run_case(case, control)
+        assert cancelled.value.diagnostic['details']['status'] == 6
         return
     with pytest.raises(ValueError, match=message) as caught:
         full_2d.run_case(case, control)
@@ -438,10 +439,38 @@ def test_unpacked_saved_settings_use_current_descriptor(mode, monkeypatch):
         np.testing.assert_array_equal(actual.fields[name], values, err_msg=name)
 
 
-def test_saved_port_windows_fit_the_physical_cross_axis():
-    entries = full_2d_stage.stage_entries(ct.CDLL(str(library_path())))
-    assert entries['port_windows_fit'](.125, .0625, .125, .0625, .125) == 1
-    assert entries['port_windows_fit'](.125, .0625, .125, .125, .125) == 0
+@pytest.mark.parametrize('side,window,fits', [
+    ('A', (.021, .042, .021, .042), True),   # +x flow: both windows end on the 0.042 m cross edge.
+    ('A', (.021, .042, .035, .02), False),   # The outlet window ends 3 mm beyond the 0.042 m cross axis.
+    ('B', (.1, .05, .1, .05), True),         # -y flow: the 0.182 m cross axis holds a window that 0.042 m does not.
+])
+def test_saved_port_windows_use_the_physical_cross_axis(side, window, fits, monkeypatch):
+    _, case = _case()
+    parameters = mutable_data(case.parameters)
+    settings = parameters['run_settings']
+    bc = settings['bc_' + side]
+    bc['in_ctr'], bc['in_w'], bc['out_ctr'], bc['out_w'] = window
+    cross = settings['geometry']['H_dom_m' if bc['dir'] < 2 else 'L_dom_m']
+    calls = []
+
+    class Fitted(Exception):
+        pass
+
+    entries = full_2d_stage.stage_entries
+    def observed(library):
+        found = entries(library)
+        query = found['port_windows_fit']
+        def fit(*values):
+            calls.append((values, query(*values)))
+            # Stop before the solve when the native query accepts the tested window.
+            if values[1:] == window and calls[-1][1]:
+                raise Fitted
+            return calls[-1][1]
+        return {**found, 'port_windows_fit': fit}
+    monkeypatch.setattr(full_2d_stage, 'stage_entries', observed)
+    with pytest.raises(Fitted if fits else ValueError, match=None if fits else f'ComputeConfig.bc_{side} is invalid'):
+        full_2d.run_case(replace(case, parameters=parameters), _control([]))
+    assert [(values, result) for values, result in calls if values[1:] == window] == [((cross, *window), int(fits))]
 
 
 @pytest.mark.parametrize('missing', ['tpmshx_stage_run_2d_abi_version', 'tpmshx_stage_run_2d_release_v1',
