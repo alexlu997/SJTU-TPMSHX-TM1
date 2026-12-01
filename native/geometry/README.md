@@ -89,14 +89,17 @@ The geometry and field families share this extension. They have different status
 
 | Protocol | Status 1 | Status 2 | Status 3 |
 | --- | --- | --- | --- |
-| Geometry, grid and zones | Invalid input | Domain error | Runtime error, including allocation |
-| Continuous fields, sigmoid and LUT | Invalid input | Allocation failure | Numerical/runtime error |
+| Geometry, LUT material values, grid and zones | Invalid input | Domain error | Runtime error, including allocation |
+| Continuous fields and sigmoid | Invalid input | Allocation failure | Numerical/runtime error |
 
 The geometry mapper raises `ZeroDivisionError` for status 2. The field mapper raises `MemoryError` for status 2.
 Python allocates each output array. The module accepts only C-contiguous arrays of the expected type and checks each element count.
 Outputs remain unchanged on failure. No C++ exception crosses the module boundary. Each call returns a status and a message.
 An `XYFit` object owns its fitted coefficients until Python releases it.
-LUT objects come from the preparation image. They retain captured axes, table references and that image. They do not own persistent native table handles.
+The geometry `lut_batch` entry calculates material values from LUT porosity and area.
+The preparation image interpolates the sigmoid geometry table and uses its own error mapping.
+A sigmoid geometry LUT first holds a native table of the preparation image. The image releases that table when Python releases its owner.
+When Python code reads the table arrays, the LUT copies the axes and tables. After that copy, it holds only Python arrays and the preparation binding.
 In-place table changes remain visible. Attribute rebinding does not retarget a constructed LUT.
 Each query selects each table's arithmetic path from its current dtype, byte order and writability before buffer conversion.
 Returned arrays do not borrow native temporary storage.

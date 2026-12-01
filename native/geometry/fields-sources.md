@@ -51,7 +51,7 @@ Existing raw spline `1e-13` and physical-polynomial `3e-14` checks do not establ
 It normalizes all real inputs to `float64` and uses `std::exp` on the clipped [-50, 50] domain.
 It does not replace the sequence with normalized layer weights.
 The geometry extension exposes the `float64` sigmoid functions without a float32 dispatch flag.
-Its geometry entries use `float64` inputs and outputs.
+Its real geometry quantities and sigmoid values use `float64`.
 The Python adapter keeps the supported exp warning policy and original call order.
 It does not emulate every NumPy ufunc error mode.
 
