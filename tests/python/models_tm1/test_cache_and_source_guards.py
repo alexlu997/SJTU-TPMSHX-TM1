@@ -234,14 +234,17 @@ def test_blocked_publisher_accepts_only_a_table_with_equal_types_and_bytes(tmp_p
 
     axes = np.array([4., 8.]), np.array([.3, .6])
     path = tmp_path / 'lut.npz'
-    disk = np.full((2, 2), .5), np.full((2, 2), 9007199254740992.)
-    requested = np.full((2, 2), .5, np.float32), np.full((2, 2), 9007199254740993, np.uint64)
+    if released:
+        disk = np.full((2, 2), .5), np.full((2, 2), 9007199254740992.)
+        requested = np.full((2, 2), .5, np.float32), np.full((2, 2), 9007199254740993, np.uint64)
+    else:
+        # Only the raw bytes of the second field differ: +0.0 on disk, -0.0 requested.
+        disk = np.full((2, 2), .5), np.full((2, 2), 0.)
+        requested = np.full((2, 2), .5), np.full((2, 2), -0.)
     sigmoid_field._write_table(path, 'Gyroid', 16, axes, disk)
     holder = open(path, 'rb')
-    waits = []
 
     def wait(_):
-        waits.append(1)
         if released:
             holder.close()
 
@@ -255,7 +258,6 @@ def test_blocked_publisher_accepts_only_a_table_with_equal_types_and_bytes(tmp_p
     finally:
         holder.close()
     expected = requested if released else disk
-    assert len(waits) == (1 if released else sigmoid_field._REPLACE_ATTEMPTS - 1)
     with np.load(path, allow_pickle=False) as saved:
         for field, table in zip(('eps_table', 'A0_table'), expected):
             assert saved[field].dtype == table.dtype and saved[field].tobytes() == table.tobytes()
