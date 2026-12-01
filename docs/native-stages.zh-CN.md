@@ -93,10 +93,10 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 
 Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`zoned`、`sigmoid`）提供 `capacities`、`resolve_flow` 与 `prepare_case` 入口，并为条带提供返回逐条带 A 侧水力半径的 `tpmshx_preparation_2d_stripe_prepare_case_v1`：
 
-- **均匀几何（`FlowInput2D`）**：支持两种拓扑与全部 16 组空气／水／sCO2／CO2 有序流体配对，以及 CFD 或符合条件的实验 D-F。
-- **连续 XY 场（`ContinuousInput2D`）**：样条控制（`n_ctrl_x`、`n_ctrl_y`、1–3 阶、`symmetric_y`、边界及 mm 单位的 `L`/`t` 决策向量）在物理单元中心采样，返回孔隙率、比表面积、水力直径、流体导热率及完整局部 `(cross, stream)` K/cF 场。CFD 模式支持全部 16 组流体；实验模式支持 CO2/CO2 固定因子及上海 Gyroid 空气 A／水 B 连续迁移。
-- **离散分区（`ZonedFlowInput2D`）**：支持 CFD 阻力下的空气／空气条带（`axis = 0` 或 `1`，按区间排序）与矩形（`axis = 2`，保留输入顺序）。先按横向物理宽度投影原始 `L`/`t` 再预测行 D-F；对设计孔隙率、固体导热率、流体导热率与体积换热场施加高斯滤波（`sigma = 2`、`radius = 8`、反射边界），原始热学几何不做平滑。
-- **Sigmoid 场（`SigmoidFlowInput2D`）**：支持 CFD 阻力下的空气／空气 36 项交错 `L`/`t` 控制及进出口过渡参数，不做高斯滤波。`build_sigmoid_lut`（`tpmshx_preparation_sigmoid_lut_create_v7` / `release_v7`）从原始几何构建可复用的 41×31 原生 LUT（体素分辨率 256）。
+- **均匀几何（`tpmshx_preparation_2d_uniform_input_v1`）**：支持两种拓扑与全部 16 组空气／水／sCO2／CO2 有序流体配对，以及 CFD 或符合条件的实验 D-F。
+- **连续 XY 场（`tpmshx_preparation_2d_continuous_input_v1`）**：样条控制（`n_ctrl_x`、`n_ctrl_y`、1–3 阶、`symmetric_y`、边界及 mm 单位的 `L`/`t` 决策向量）在物理单元中心采样，返回孔隙率、比表面积、水力直径、流体导热率及完整局部 `(cross, stream)` K/cF 场。CFD 模式支持全部 16 组流体；实验模式支持 CO2/CO2 固定因子及上海 Gyroid 空气 A／水 B 连续迁移。
+- **离散分区（`tpmshx_preparation_2d_zoned_input_v1`）**：支持 CFD 阻力下的空气／空气条带（`axis = 0` 或 `1`，按区间排序）与矩形（`axis = 2`，保留输入顺序）。先按横向物理宽度投影原始 `L`/`t` 再预测行 D-F；对设计孔隙率、固体导热率、流体导热率与体积换热场施加高斯滤波（`sigma = 2`、`radius = 8`、反射边界），原始热学几何不做平滑。
+- **Sigmoid 场（`tpmshx_preparation_2d_sigmoid_input_v1`）**：支持 CFD 阻力下的空气／空气 36 项交错 `L`/`t` 控制及进出口过渡参数，不做高斯滤波。`tpmshx_preparation_sigmoid_lut_create_v7`（使用 `tpmshx_preparation_sigmoid_lut_release_v7` 释放）从原始几何构建可复用的 41×31 原生 LUT（体素分辨率 256）。
 
 总质量流量目标单位为 kg/s，且要求正的物理深度（m）；二维求解场仍保持单位深度基准。
 `capacities` 积分入口设计孔隙率、开口分布、物理宽度、入口密度与物理深度，不评估过时速度或 Nu。
@@ -138,10 +138,10 @@ Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`z
 
 `preparation_case_3d_c_api.h` 提供两个扁平三维准备族，覆盖全部受支持的三维几何：
 
-- **空间与均匀三维（`SpatialInput3D`、`tpmshx_preparation_3d_spatial_{capacities,resolve_flow,prepare_case}_v1`）**：`geometry_mode = 0` 准备均匀三维算例（两种拓扑、全部 16 组流体配对、CFD 或符合条件的实验 D-F）；`geometry_mode = 2` 准备带可选全局非零 `delta_levelset` 的 XY 网格矩形（空气／水 CFD 范围）。矩形使用域比例坐标，后项覆盖前项，未覆盖单元采用名义 `L`/`t`，在网格索引单位下对 `L`/`t` 施加高斯滤波后沿 z 延伸。
-- **连续三维（`ContinuousInput3D`、`tpmshx_preparation_3d_continuous_{capacities,resolve_flow,prepare_case}_v1`）**：`have_ctrl_z = 0` 准备 XY 挤出控制；`have_ctrl_z = 1` 准备真 XYZ 控制（先全部 `L` 后全部 `t`，z 轴最快），在最终物理单元中心采样并支持可选 y 对称。
+- **空间与均匀三维（`tpmshx_preparation_3d_spatial_input_v1`、`tpmshx_preparation_3d_spatial_{capacities,resolve_flow,prepare_case}_v1`）**：`geometry_mode = 0` 准备均匀三维算例（两种拓扑、全部 16 组流体配对、CFD 或符合条件的实验 D-F）；`geometry_mode = 2` 准备带可选全局非零 `delta_levelset` 的 XY 网格矩形（空气／水 CFD 范围）。矩形使用域比例坐标，后项覆盖前项，未覆盖单元采用名义 `L`/`t`，在网格索引单位下对 `L`/`t` 施加高斯滤波后沿 z 延伸。
+- **连续三维（`tpmshx_preparation_3d_continuous_input_v1`、`tpmshx_preparation_3d_continuous_{capacities,resolve_flow,prepare_case}_v1`）**：`have_ctrl_z = 0` 准备 XY 挤出控制；`have_ctrl_z = 1` 准备真 XYZ 控制（先全部 `L` 后全部 `t`，z 轴最快），在最终物理单元中心采样并支持可选 y 对称。
 
-`CaseInput3D` 要求三个正物理长度、三个网格数（`Nz >= 2`）、两侧均含有效端口以及显式单元上限（C++ 默认 2,000,000 单元；接近该上限的内存检查与真实三维 BO 仍为独立验收门槛）。
+`tpmshx_preparation_case_input_3d_v1` 要求三个正物理长度、三个网格数（`Nz >= 2`）、两侧均含有效端口以及显式单元上限。Python 宿主从 `TPMSHX_MAX_CELLS_3D` 取得该上限（默认 2,000,000 单元）。接近该上限的内存检查与真实三维 BO 仍为独立验收门槛。
 宿主在调用 C++ 前解析配置与环境上限。
 接口支持全部六个流向（`±x`、`±y`、`±z`）、全开口、局部端口、可选第二横向窗口、均匀网格与 `port_wall_refine` 网格。
 物理场形状为 `(nx, ny, nz)` C 序，开口掩码为 `(cross1, cross2)` 序，每侧记录轴排列与反向标志而不翻转物理单元宽度。
@@ -159,31 +159,29 @@ Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`z
 返回 0 表示完成，−1 表示到达检查点，−2 表示取消，正数表示失败。
 宿主可以在再次进入驱动前分离并写入快照。取消三维求解时可保留已执行的粗网格引导轨迹。
 
-`stage_run_c_api.h` 将扁平的 `SavedCase2D`（`tpmshx_stage_saved_case_2d_v6`，ABI 6）与 `RunRequest2D`（`tpmshx_stage_run_request_2d_v4`）接入 `Full2DRun`。
+`stage_run_c_api.h` 将扁平的保存态算例 `tpmshx_stage_saved_case_2d_v6`（ABI 6）与请求 `tpmshx_stage_run_request_2d_v4` 接入 `Full2DRun`。
 调用任何二维保存态阶段入口前，先校验 `tpmshx_stage_run_2d_abi_version() == 6`。
-`SavedCase2D` 借用已校验的准备视图、流场网格、设计场、模型引用、名义热侧元组和实验设置，不重复执行前处理。
+保存态算例借用已校验的准备视图、流场网格、设计场、模型引用、名义热侧元组和实验设置，不重复执行前处理。
 
 - **一次性运行**：`tpmshx_run_saved_case_2d_v6` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_2d_v1`（使用 `tpmshx_stage_run_2d_release_v1` 释放）。
 - **分步与检查点生命周期**：`tpmshx_stage_run_2d_create_saved_v6`、`restore_saved_v6`、`advance_step_v1`、`drive_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。快照（`tpmshx_run_state_v1`，使用 `tpmshx_run_state_release_v1` 释放）拥有独立存储。恢复要求完全相同的构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
-- **校验与捕获辅助**：`tpmshx_stage_borrow_mesh_v1` 校验并借用对齐的 `float64` 宽度与热学几何；`tpmshx_stage_port_windows_fit_2d_v1` 检查横向端口窗口；`tpmshx_stage_run_2d_admit_experiment_v1` 检查实验 D-F 适用性；`tpmshx_stage_run_2d_get_capture_v1`（`capture_summary`）返回复制后的热学、Nu、热负荷与压力截断标量；`tpmshx_stage_run_2d_zone_temperatures_v1` 在不加载结果库的情况下汇总主网格分区温度。
+- **校验与捕获辅助**：`tpmshx_stage_borrow_mesh_v1` 校验并借用对齐的 `float64` 宽度与热学几何；`tpmshx_stage_port_windows_fit_2d_v1` 检查横向端口窗口；`tpmshx_stage_run_2d_admit_experiment_v1` 检查实验 D-F 适用性；`tpmshx_stage_run_2d_get_capture_v1` 返回复制后的热学、Nu、热负荷与压力截断标量；`tpmshx_stage_run_2d_zone_temperatures_v1` 在不加载结果库的情况下汇总主网格分区温度。
 
-`RunRequest2D` 中 `energy` 为空时默认选择 T-SOU 配方（`temperature_sou`，`1e-8 K`，来自 `model_parameters_v1.json`）。
+二维请求中 `energy` 为空时默认选择 T-SOU 配方（`temperature_sou`，`1e-8 K`，来自 `model_parameters_v1.json`）。
 可选能量控制不得与 `explicit_energy` 或启用的 `model_h` 控制同时设置。
 取消返回状态 6 且不发布成功阶段结果；状态 4 表示求解器包线失败。
 Python 完整二维执行在 `python/solvers/full_2d.py` 中校验保存工况、重放闭合警告并组装 `FieldResult`；`python/cpp_interface/full_2d_stage.py` 打包已保存选项与环境开关、绑定该生命周期并在释放前复制原生输出，共享捕获读取器位于 `python/cpp_interface/solver_library/stage_capture.py`。绑定按原生操作、状态与原因从诊断目录选取公开异常。
 
 ## 原生三维执行
 
-`stage_run_3d_c_api.h` 将扁平的 `SavedCase3D`（`tpmshx_stage_saved_case_3d_v4`，ABI 4）与 `RunRequest3D`（`tpmshx_stage_run_request_3d_v2`）接入 `Full3DRun`。
+`stage_run_3d_c_api.h` 将扁平的保存态算例 `tpmshx_stage_saved_case_3d_v4`（ABI 4）与请求 `tpmshx_stage_run_request_3d_v2` 接入 `Full3DRun`。
 调用任何三维保存态阶段入口前，先校验 `tpmshx_stage_run_3d_abi_version() == 4` 与 `tpmshx_stage_capture_3d_abi_version() == 2`。
-`SavedCase3D` 在首步迭代前校验物理域长、轴映射、端口掩码、模型资源与单元设计场，不调用原始准备流程。
+保存态算例在首步迭代前校验物理域长、轴映射、端口掩码、模型资源与单元设计场，不调用原始准备流程。
 
 - **一次性运行**：`tpmshx_run_saved_case_3d_v4` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_3d_v1`（使用 `tpmshx_stage_run_3d_release_v1` 释放）。
 - **分步与检查点生命周期**：`tpmshx_stage_run_3d_create_saved_v4`、`restore_saved_v4`、`advance_step_v1`、`drive_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。安全检查点阶段为热学优先顺序中的 1、2、6、7、8、9、10。恢复要求同一构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
 - **默认控制**：初次与热启动 SIMPLE 预算默认为 2,000 与 600，热学预算默认为 20,000。显式提供 SIMPLE 预算会同时覆盖两项流动预算（例如完整验证使用的 50,000）。Model-h 与 EOS 控制冲突在流动前被拒绝。
-- **结果所有权与评估**：转移后的结果拥有 `raw`、通用 `evidence` 与 `evaluation`（`tpmshx_stage_input_v3`），由求解绑定在释放前读取。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。`tpmshx_stage_run_3d_get_capture_v1`（`capture_summary(result, include_audit)`）返回单元数、热源和、压力截断数、Nu 统计及可选审计出口数组。
-  显式传入 `include_audit` 时，请使用三维结果左值，并在使用 `audit_outlet` 数组视图期间保留结果的存储空间。
-  临时三维结果须用单参数调用 `capture_summary(result)` 取得标量，即使显式传入 `false` 也会编译失败。
+- **结果所有权**：转移后的结果拥有 `raw`、通用 `evidence`、`resolved` 控制及 `evaluation` 视图（`tpmshx_stage_input_v3`）。求解绑定读取 `raw`、`evidence` 与 `resolved`，并在释放前复制需要保留的值。没有使用方读取 `evaluation` 视图。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。`tpmshx_stage_run_3d_get_capture_v1` 返回单元数、热源和、压力截断数与 Nu 统计。审计标志为 1 时，还返回指向结果内部的审计出口数组视图。`python/cpp_interface/full_3d_stage.py` 的 `copy_summary` 在释放前复制这些数组。
 
 C 状态码含义为：0（结果已转移，不代表收敛）、1（输入无效）、2（水状态错误）、3（算术错误）与 4（原生失败）。
 取消的结果保留 `raw.stop = 2` 的原始诊断，不包含完成的评估证据。
