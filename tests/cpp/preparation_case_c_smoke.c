@@ -449,6 +449,17 @@ static tpmshx_preparation_2d_zoned_input_v1 zoned_input(tpmshx_preparation_zone_
     return source;
 }
 
+/* Each prepared cell has a single-stream pore porosity in (0, 0.5) and a positive side A volumetric transfer. */
+static int cells_physical(const tpmshx_preparation_array_v1* porosity, const tpmshx_preparation_array_v1* transfer,
+                          size_t count) {
+    size_t i;
+    if (porosity->size != count || transfer->size != count) return 0;
+    for (i = 0; i < count; ++i)
+        if (!(porosity->data[i] > 0. && porosity->data[i] < .5) || !isfinite(transfer->data[i]) || !(transfer->data[i] > 0.))
+            return 0;
+    return 1;
+}
+
 static int check_zoned(void) {
     tpmshx_preparation_zone_region_v5 regions[2] = {{0}}, saved_regions[2];
     char first[] = "first", second[] = "second", error[4096];
@@ -470,6 +481,7 @@ static int check_zoned(void) {
     CHECK(result.zone_id[0] == 0 && result.zone_id[5] == 1);
     CHECK(result.thermal_porosity.size == 48 && result.volumetric_transfer[1].size == 48);
     CHECK(result.design_pore_porosity.size == 48 && !result.thermal.have_side_geometry);
+    CHECK(cells_physical(&result.design_pore_porosity, &result.volumetric_transfer[0], result.cell_count));
     CHECK(result.prepared.sides[0].row_permeability.size == 8 && !result.prepared.sides[0].permeability.size);
     first[0] = 'X'; regions[0].cell_length_mm = -1.;
     CHECK(result.regions[0].region.name.data[0] == 'f' && result.regions[0].region.cell_length_mm == 7.);
@@ -611,6 +623,7 @@ static int check_sigmoid(void) {
     CHECK(result.kind == 2 && !result.region_count && result.cell_count == 48);
     CHECK(result.controls.decision_mm.size == 36 && result.thermal_porosity.size == 48);
     CHECK(result.design_pore_porosity.size == 48);
+    CHECK(cells_physical(&result.design_pore_porosity, &result.volumetric_transfer[0], result.cell_count));
     CHECK(!check_sigmoid_resume(source, &options));
     tpmshx_preparation_sigmoid_lut_release_v7(&lut);
     CHECK(!lut.owner && !lut.porosity.data);
