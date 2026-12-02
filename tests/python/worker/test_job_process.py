@@ -23,7 +23,7 @@ def probe(store, mode, *extra):
             yield Client(process, Catalog())
         finally:
             for directory in store.glob('*/job.json'):
-                for gate in ('release-child', 'confirm-exit', 'continue-progress', 'release-pool'):
+                for gate in ('release-child', 'confirm-exit', 'continue-progress', 'release-pool', 'spawn-returned'):
                     (directory.parent / gate).touch()
             process.stdin.close()
             process.wait(timeout=60)
@@ -57,7 +57,7 @@ def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
 
 
 def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
-    """A worker that ends before it assigns or records its new child leaves a running child that stops."""
+    """A worker that ends before it records its new child leaves a running child that stops."""
     from time import monotonic, sleep
     store = tmp_path / 'jobs'
     with probe(store, 'cut-created') as original:
@@ -68,6 +68,43 @@ def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
     while _running(pid):
         assert monotonic() < deadline, f'the child {pid} of the ended worker still runs'
         sleep(.05)
+
+
+def test_child_starts_when_born_before_parent_finishes_spawn(tmp_path):
+    """A child interpreter created before spawn finishes still joins its Job Object and runs."""
+    store = tmp_path / 'jobs'
+    with probe(store, 'spawn-after-child-born') as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        state = client.wait_state(job['job_id'], {'running', *TERMINAL})
+        assert state['state'] == 'running', (state, (directory / 'child.log').read_text(encoding='utf-8', errors='replace'))
+        wait_file(directory / 'route-ran.json')
+        client.call('job.cancel', dict(job_id=job['job_id']))
+        assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
+
+
+def test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_idempotent_state(tmp_path):
+    """An OSError when clearing Job Object handle inheritance records one start failure and reclaims the child."""
+    store = tmp_path / 'jobs'
+    params = submit_params(tmp_path)
+    with probe(store, 'clear-inheritable-error') as client:
+        first = client.call('job.submit', params)
+        assert first['state'] == 'failed' and first['error']['code'] == 'worker.child_start_failed'
+        assert first['child_pid'] is None and first['last_seq'] == 2
+        assert client.call('job.submit', params) == first
+        wait_file(store / 'job-closed')
+        pid = int((store / 'created-pid').read_text())
+        assert not _running(pid)
+        assert client.call('job.submit', params) == first
+        page = client.call('job.events', dict(job_id=first['job_id'], after_seq=0, until_seq=first['last_seq'],
+                                              limit=100))
+        assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
+            'submitted', 'failed']
+        assert not (store / first['job_id'] / 'route-ran.json').exists()
+
+
+if sys.platform != 'win32':
+    del test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_idempotent_state
 
 
 @pytest.mark.parametrize('point', ['before-lock', 'after-lock'])
