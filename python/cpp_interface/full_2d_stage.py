@@ -3,21 +3,17 @@ from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record, record_value
 from tm1.run_control.module_ports import RunControl, resolve_control
-from tm1.run_control.run_warnings import RangeRecord, range_observations
 from . import _native_result as core, extensions
 from ._native_diagnostics import native_error
 from ._native_result_stage import _zone_temperatures
 from ._native_values import bounded_index
-from .solver_library import saved_plane
-from .solver_library._stage_capture_abi import _energy_result_info, _executed_energy_settings, _full_enthalpy_info
-from .solver_library.stage_capture import nu_observation
+from .solver_library import saved_plane, stage_capture
 
 
 def _value(result, stacklevel):
@@ -117,22 +113,6 @@ def _callbacks(control):
     return cancelled, progress, residual
 
 
-def _state(state):
-    if state is None:
-        return None
-    result = {}
-    for name, value in state.items():
-        if not isinstance(name, str) or not name or '\0' in name:
-            raise ValueError('native state field names must be nonempty strings without NUL')
-        if not isinstance(value, str):
-            if (not isinstance(value, np.ndarray) or value.ndim != 1 or value.dtype not in
-                    (np.dtype('float64'), np.dtype('uint64'), np.dtype('int64'), np.dtype('uint8'))):
-                raise ValueError('native state arrays must have one dimension and an exact supported dtype')
-            value = np.require(value, requirements=['C', 'A'])
-        result[name] = value
-    return result
-
-
 def run_stage(driver, case, cfg, prepared, control, experiment_spec, *, resume_state=None, checkpoint=None, checkpoint_due=None):
     control.check_cancelled()
     module = driver.module
@@ -145,7 +125,7 @@ def run_stage(driver, case, cfg, prepared, control, experiment_spec, *, resume_s
     complete = 'tpmshx_run_saved_case_2d_v6'
     create = 'tpmshx_stage_run_2d_' + ('create' if resume_state is None else 'restore') + '_saved_v6'
     run = _call(module, complete if ordinary else create, driver.run_type, saved, options, case.case_id,
-                driver.table_directory, cpu, *callbacks, _state(resume_state))
+                driver.table_directory, cpu, *callbacks, stage_capture.state_dict(resume_state))
     with closing(run):
         predicate = None if checkpoint is None else lambda: checkpoint_due is None or bool(checkpoint_due())
         while _call(module, complete if ordinary else 'tpmshx_stage_run_2d_drive_v1', run.drive, predicate) == -1:
@@ -153,8 +133,8 @@ def run_stage(driver, case, cfg, prepared, control, experiment_spec, *, resume_s
         capture = _call(module, complete if ordinary else 'tpmshx_stage_run_2d_take_result_v1', run.take_result)
     native, fields, report = copy_result(capture, control, cpu, resume_state)
     control.check_cancelled()
-    native['_native_applicability'] = _applicability(capture['evidence']['applicability'],
-                                                     case.metadata.get('applicability_inputs', ()))
+    native['_native_applicability'] = stage_capture.copy_applicability(
+        capture['evidence']['applicability'], case.metadata.get('applicability_inputs', ()))
     properties = cfg['static_properties']
     area, htc = [], []
     for side in 'AB':
@@ -164,50 +144,6 @@ def run_stage(driver, case, cfg, prepared, control, experiment_spec, *, resume_s
         area.append(a)
         htc.append(h)
     return native, fields, report, tuple(module.plane_application_hv(area, htc))
-
-
-def _applicability(value, saved):
-    if value['version'] != 'applicability_evidence_v1' or len(value['inlet']) < len(saved):
-        raise RuntimeError('native result lacks supported applicability evidence')
-    def row(raw):
-        return {k: v for k, v in raw.items() if raw['captured'] or k not in ('low', 'high', 'size', 'nonfinite')}
-    inlet = [dict(item, **({'constraint': raw['constraint']} if 'constraint' in raw else {}))
-             for item, raw in zip(saved, value['inlet'])]
-    inlet.extend(row(raw) for raw in value['inlet'][len(saved):])
-    return dict(version=value['version'], inlet_recorded=value['inlet_recorded'], inlet=inlet,
-        final=[row(raw) for raw in value['final']],
-        required=[dict(group=g, side=s, source=src) for g, s, src in value['required']])
-
-
-def _closures(records):
-    rows, merged = [], {}
-    for row, source_count, label, quantity, unit in records:
-        rows.append(row)
-        source = (row['view'], row['model'], row['topology'])[:source_count]
-        key = (*source, row['shape'], (row['side'], row['stage'], row['layout']))
-        record = RangeRecord(label, quantity, unit, *(row[k] for k in
-            ('bounds', 'minimum', 'maximum', 'low', 'high', 'size', 'nonfinite')))
-        previous = merged.get(key)
-        merged[key] = record if previous is None else previous.merged(record)
-    return rows, merged
-
-
-def _ledger(thermal, temperature):
-    value = thermal.get('temperature', thermal.get('energy'))
-    if value is None:
-        return None
-    phases = value['phases']
-    out = {k: value[k] for k in ('definition', 'power_units', 'physical_dimension')}
-    out.update(physical_boundary_complete=bool(value['physical_boundary_complete']),
-               prescribed_b_power=value['prescribed_b_power'].item(),
-               solved={name: bool(phase['solved']) for name, phase in phases.items()})
-    for k in ('residual', 'source_integral', 'advective_out', 'diffusive_out'):
-        out[k] = {name: (phase[k].item() if k == 'source_integral' else phase[k]) if phase['solved'] else None
-                  for name, phase in phases.items()}
-    if temperature is not None:
-        out.update(algorithm=temperature['algorithm'], cp_coefficients={
-            side: None if cp is None else np.array(cp) for side, cp in zip('AB', temperature['cp'])})
-    return out
 
 
 def _copy(array, shape=None):
@@ -247,19 +183,18 @@ def _thermal(value, evidence, temperature, balance, actual, fields):
         out['model_h'] = balance
         balance['energy_finishing_checks'] = value['finishing']
     elif mode == 'true_h':
-        data = value['enthalpy_info']
-        h = SimpleNamespace(**{**data, 'audit': SimpleNamespace(**data['audit'])})
-        out['true_h'] = info = _full_enthalpy_info(h, actual, 6)
+        h = value['enthalpy_info']
+        out['true_h'] = info = stage_capture.full_enthalpy_info(h, actual, 6)
         mass3 = [(*[face[..., None] for face in pair], np.zeros((*shape, 2))) for pair in masses]
         info['_native_state'] = state = dict(h_A=out['enthalpy'][0][..., None], h_B=out['enthalpy'][1][..., None],
-            h_in_A=h.inlet_enthalpy[0], h_in_B=h.inlet_enthalpy[1], mass_flux_A=mass3[0], mass_flux_B=mass3[1])
-        sides = [side for side, used in zip('AB', h.used_bicubic) if used]
+            h_in_A=h['inlet_enthalpy'][0], h_in_B=h['inlet_enthalpy'][1], mass_flux_A=mass3[0], mass_flux_B=mass3[1])
+        sides = [side for side, used in zip('AB', h['used_bicubic']) if used]
         if sides:
             state['enthalpy_eos'] = dict(algorithm='bicubic_iteration_heos_polish_v2', iteration_backend='BICUBIC&HEOS',
-                final_backend='HEOS', transport_backend='HEOS', coolprop_version=h.coolprop_version,
-                sides=sides, heos_polish=bool(h.heos_polish))
+                final_backend='HEOS', transport_backend='HEOS', coolprop_version=h['coolprop_version'],
+                sides=sides, heos_polish=bool(h['heos_polish']))
     key = 'temperature_evidence' if 'temperature' in evidence else 'physical_ledger'
-    out[key] = _ledger(evidence, temperature)
+    out[key] = stage_capture.stage_ledger(evidence, temperature)
     return out
 
 
@@ -285,7 +220,7 @@ def copy_result(capture, control, cpu, resume_state):
                     absolute_pressure=fields['P_report_' + label], uc=fields['uc' + label], vc=fields['vc' + label])
         del flow['shape']
         out['flow'].append(flow)
-    actual = SimpleNamespace(**capture['last_settings'])
+    actual = capture['last_settings']
     for i, key in enumerate(('main', 'fine')):
         out[key] = None
         if capture[key] is not None:
@@ -297,9 +232,9 @@ def copy_result(capture, control, cpu, resume_state):
     out['convergence_gates'] = {key: None if gate[0] < 0 else bool(gate[0]) for key, gate in evidence['gates'].items()}
     out.update({key: report[key] for key in ('effective_settings', 'property_sampling', 'model_h_iterations',
                                              'enthalpy_update_normalization')})
-    out['range_observations'], out['range_warnings'] = _closures(capture['observations'])
-    out['last_closure_ranges'] = range_observations(_closures(capture['last_ranges'])[1])
-    out['sco2_nu_observations'] = {side: nu_observation(SimpleNamespace(**value), shape, scalar)
+    out['range_observations'], out['range_warnings'], out['last_closure_ranges'] = stage_capture.stage_closures(
+        (capture['observations'], capture['last_ranges']))
+    out['sco2_nu_observations'] = {side: stage_capture.nu_observation(value, shape, scalar)
         for side, value, scalar in zip('AB', capture['nu_observations'], capture['capture_scalars']['nu'])}
     out['sco2_notices'] = tuple(capture['sco2_notices'])
     if resume_state is not None:
@@ -308,12 +243,13 @@ def copy_result(capture, control, cpu, resume_state):
     out['simple_flow'] = dict(zip('AB', capture['simple_flow']))
     out['entry_version'] = 6
     out['runtime_resources'] = dict(cpu_thread_limit=cpu, requested_cpu_threads=control.cpu_threads, policy='native_cpu_limit_v1')
-    if actual.available:
+    if actual['available']:
         true_h = evidence['thermal']['true_h']
         version = true_h['energy_algorithm_version']
         info = out['main']['true_h']
-        _energy_result_info(info, SimpleNamespace(**capture['energy_result']), temperature_tol=actual.temperature_update_tolerance,
-                            abi=6, version=version, state_update='per_side_energy_relation')
+        stage_capture.energy_result_info(info, capture['energy_result'],
+                                         temperature_tol=actual['temperature_update_tolerance'],
+                                         abi=6, version=version, state_update='per_side_energy_relation')
         state = info['_native_state']
         for i, side in enumerate('AB'):
             state['actual_conductivity_' + side] = _copy(capture['actual_conductivity'][i], (*shape, 1))
@@ -321,11 +257,11 @@ def copy_result(capture, control, cpu, resume_state):
             boundary_power={side: {k: v.copy() for k, v in s['boundary_power'].items()}
                             for side, s in zip('AB', true_h['sides'])}, boundary_power_units='W/m')
         out['main']['mode'] = 'conservative_energy'
-        for row, data, e in zip(out['outer_history'], capture['settings'], capture['energy_results'], strict=True):
-            settings = SimpleNamespace(**data)
+        for row, settings, e in zip(out['outer_history'], capture['settings'], capture['energy_results'], strict=True):
             row['energy_info'] = entry = dict(effective_settings={})
-            _executed_energy_settings(entry, settings, 6)
-            _energy_result_info(entry, SimpleNamespace(**e), temperature_tol=settings.temperature_update_tolerance, abi=6, version=version)
+            stage_capture.executed_energy_settings(entry, settings, 6)
+            stage_capture.energy_result_info(entry, e, temperature_tol=settings['temperature_update_tolerance'],
+                                             abi=6, version=version)
     out['outer_index'] = evidence['outer_index']
     out['thermal_mass'] = [tuple(out['main'][key][i] if same else e for key, same, e in
         zip(('mass_x', 'mass_y'), matches, evidence['thermal']['sides'][i]['mass']))

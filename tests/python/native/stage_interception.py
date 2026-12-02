@@ -29,14 +29,26 @@ def stage_module(case):
     return full_2d if case.grid['dimension'] == 2 else full_3d
 
 
-def native_3d_arrays(result, shape):
-    """Copy the raw 3D thermal and real-axis flow arrays of one native result."""
+def native_3d_arrays(capture, shape, detached):
+    """Extract the 3D thermal and real-axis flow arrays from detached stage output."""
     copy = full_3d_stage._copy
-    arrays = {name: tuple(copy(value, shape) for value in getattr(result, name))
-              for name in ('temperature', 'thermal_pressure', 'hv', 'conductivity')}
-    arrays['flow'] = [None if not flow.widths[0].size else dict(
-        pressure_real=copy(flow.pressure_real, shape), density_real=copy(flow.density_real, shape),
-        velocity_real=tuple(copy(value, shape) for value in flow.velocity_real)) for flow in result.flow]
+    fields, _ = detached['stage_fields']
+    arrays = dict(
+        temperature=(fields['Ta'], fields['Tb'], fields['Ts']),
+        thermal_pressure=(fields.get('P_thermal_A'), fields.get('P_thermal_B')),
+        hv=(fields['h_vA'], fields['h_vB']),
+        conductivity=tuple([copy(value, shape) for value in capture['conductivity']]),
+        flow=[],
+    )
+    for label, raw_flow in zip('AB', capture['flow']):
+        if raw_flow is None:
+            arrays['flow'].append(None)
+        else:
+            arrays['flow'].append(dict(
+                pressure_real=fields['P_report_' + label],
+                density_real=copy(raw_flow['density_real'], shape),
+                velocity_real=(fields['uc' + label], fields['vc' + label], fields['wc' + label]),
+            ))
     return arrays
 
 
@@ -57,12 +69,13 @@ def run_stage(case, control=None, *, resume_state=None, checkpoint=None, checkpo
     with pytest.MonkeyPatch.context() as patcher:
         patcher.setattr(module, 'capture_result', capture)
         if module is full_3d:
-            detach = full_3d_stage._detach
+            copy_result = full_3d_stage.copy_result
 
-            def copied(result, shape, *args, **kwargs):
-                arrays.append(native_3d_arrays(result, shape))
-                return detach(result, shape, *args, **kwargs)
-            patcher.setattr(full_3d_stage, '_detach', copied)
+            def copied(raw_capture, case, shape, *args, **kwargs):
+                output = copy_result(raw_capture, case, shape, *args, **kwargs)
+                arrays.append(native_3d_arrays(raw_capture, shape, output['detached']))
+                return output
+            patcher.setattr(full_3d_stage, 'copy_result', copied)
         result = module.run_case(case, stage_control() if control is None else control,
                                  resume_state=resume_state, checkpoint=checkpoint,
                                  checkpoint_due=checkpoint_due)

@@ -1,5 +1,5 @@
 #include "execution_report.hpp"
-#include "stage_entries.hpp"
+#include "stage_algorithms.hpp"
 #include "stage_records.hpp"
 #include "tpmshx/simple_convergence.hpp"
 #include "tpmshx/diagnostic_codes.hpp"
@@ -200,7 +200,7 @@ public:
             || native.energy.algorithm!=TPMSHX_ENERGY_TEMPERATURE_SOU
             || execution_view.energy.outer_count!=raw.outer_history_count || raw.have_fine)
             throw std::runtime_error("native conservative energy omitted its executed state");
-        energy_version=static_cast<int>(tpmshx_energy_algorithm_version_v1(native.energy.algorithm));
+        energy_version=static_cast<int>(energy_algorithm_version(native.energy.algorithm));
         if(energy_version!=1 && energy_version!=2)
             throw std::runtime_error("native energy returned an unsupported algorithm version");
         true_h.energy_algorithm="temperature_sou";true_h.energy_algorithm_version=&energy_version;
@@ -516,7 +516,7 @@ public:
         if(temperature.main.algorithm)records.temperature[0]=&temperature.main;
         if(temperature.fine.algorithm)records.temperature[1]=&temperature.fine;
         executed.algorithm=main.mode==2?true_h.energy_algorithm:
-                           main.mode==1?tpmshx_model_h_algorithm_v1(2):temperature.main.algorithm;
+                           main.mode==1?model_h_algorithm(2):temperature.main.algorithm;
         finish_execution(executed,e,records);
         prepared_ranges(p,range_captured);final_state_ranges();required_ranges(p.input.topology?"Gyroid":"Diamond");e.applicability=&applicability;
         capture_energy_relations(records,e);

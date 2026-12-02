@@ -87,9 +87,6 @@ typedef struct {
     void* owner;  /* NULL; the full result owner keeps these views */
 } tpmshx_model_h_result_v1;
 
-/* Read-only recipe identity. Static storage; NULL for unsupported dimensions. */
-TPMSHX_THERMAL_API const char* TPMSHX_THERMAL_CALL tpmshx_model_h_algorithm_v1(uint32_t dimension);
-
 #ifdef __cplusplus
 }
 #endif

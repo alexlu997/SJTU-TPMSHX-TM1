@@ -1,10 +1,12 @@
 #pragma once
-#include "tpmshx/stage_run_3d_c_api.h"
+
+#include "saved_volume.hpp"
 
 namespace tpmshx::stages {
-class Capture3D;
-Capture3D* capture_3d(const tpmshx_stage_saved_case_3d_v4&,
-    tpmshx_full3d_result_v1&,const tpmshx_full3d_control_v1&,const char* result_id);
-tpmshx_stage_run_result_3d_v1 stage_view(Capture3D&);
-void release_capture_3d(Capture3D*) noexcept;
+OwnedCapture3D capture_3d(const SavedVolume&, std::unique_ptr<VolumeRaw>,
+                          const VolumeControl&, const char* result_id);
+VolumeResultView stage_view(const Capture3D&);
+const VolumeExecution& volume_execution(const Capture3D&);
+VolumeSummary volume_summary(Capture3D&, bool include_audit);
+std::string volume_report(Capture3D&);
 }  // namespace tpmshx::stages

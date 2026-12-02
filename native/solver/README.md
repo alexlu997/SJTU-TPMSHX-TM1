@@ -53,10 +53,10 @@ Python 绑定 [python/cpp_interface/](../../python/cpp_interface/) 调用下列�
   - [stage_run.cpp](stage_run.cpp) · [stage_run_3d.cpp](stage_run_3d.cpp) · [quick_design_run.cpp](quick_design_run.cpp)
 - 准备好的网格与保存的模型参数
   - [prepared_mesh.cpp](prepared_mesh.cpp) · [stage_saved_models.hpp](stage_saved_models.hpp)
-- 阶段内部的完整求解入口与原始结果查询
-  - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
-- 算法标识与默认值查询
-  - [model_h_algorithm_c_api.cpp](model_h_algorithm_c_api.cpp) · [energy_algorithm_c_api.cpp](energy_algorithm_c_api.cpp) · [temperature_algorithm_c_api.cpp](temperature_algorithm_c_api.cpp)
+- 阶段内部的完整求解入口与视图
+  - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_stage.cpp](full_3d_stage.cpp) · [saved_plane.hpp](saved_plane.hpp) · [saved_volume.hpp](saved_volume.hpp)
+- 算法标识与默认值
+  - [stage_algorithms.cpp](stage_algorithms.cpp) · [stage_algorithms.hpp](stage_algorithms.hpp)
 - Quick Design 阶段接口与求解
   - [quick_design_stage.hpp](quick_design_stage.hpp) · [quick_design_solve.cpp](quick_design_solve.cpp)
 
@@ -85,8 +85,6 @@ Python 绑定 [python/cpp_interface/](../../python/cpp_interface/) 调用下列�
 
 - 完整求解状态的编码与解码
   - [full_run_state.cpp](full_run_state.cpp)
-- 状态的 C 接口和数据视图
-  - [run_state_c_api.cpp](run_state_c_api.cpp) · [run_state_c_views.hpp](run_state_c_views.hpp)
 - 温度迭代状态的校验
   - [temperature_run_state.hpp](temperature_run_state.hpp)
 - 生成状态格式使用的构建标识

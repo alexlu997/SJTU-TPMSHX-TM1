@@ -8,7 +8,7 @@ import pytest
 from engineering.scripts import build_native_dependencies as native
 
 MANIFESTS = {
-    'solver': ('native/bindings/solver.exports', ['_PyInit__tm1_solver', '_tpmshx_stage_run_3d_abi_version', '_tpmshx_superlu_solve_v1']),
+    'solver': ('native/bindings/solver.exports', ['_PyInit__tm1_solver']),
     'geometry': ('native/bindings/geometry.exports', ['_PyInit__tm1_geometry']),
     'preparation': ('native/preprocess/preparation.exports', ['_tpmshx_preparation_abi_version_v1']),
     'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),
@@ -17,8 +17,7 @@ WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
 
 
 def exported_names(host, kind):
-    symbols = [name[1:] for name in MANIFESTS[kind][1]
-               if not (host == 'windows-x64' and kind == 'solver' and name.startswith('_tpmshx_superlu_'))]
+    symbols = [name[1:] for name in MANIFESTS[kind][1]]
     if host == 'windows-x64' and kind in {'solver', 'geometry', 'result'}:
         symbols.append(WINDOWS_EXCEPTION)
     return symbols
@@ -112,12 +111,13 @@ def test_windows_result_requires_the_exact_exception_exports(tmp_path, monkeypat
         native.verify_published(directory, 'windows-x64', 'result', tmp_path / 'check.log')
 
 
-def test_windows_solver_keeps_the_superlu_hook_exception(tmp_path, monkeypatch):
-    # Windows never exported the macOS SuperLU hooks; an image with them has extra exports.
-    hooks = [*exported_names('windows-x64', 'solver'), 'tpmshx_superlu_solve_v1']
-    directory, _ = publish_fixture(tmp_path, monkeypatch, 'windows-x64', exports={'solver': hooks})
+@pytest.mark.parametrize('host', ['macos-arm64', 'windows-x64'])
+@pytest.mark.parametrize('extra', ['tpmshx_superlu_solve_v1', 'tpmshx_stage_run_3d_abi_version'])
+def test_solver_rejects_retired_superlu_and_c_exports(tmp_path, monkeypatch, host, extra):
+    symbols = [*exported_names(host, 'solver'), extra]
+    directory, _ = publish_fixture(tmp_path, monkeypatch, host, exports={'solver': symbols})
     with pytest.raises(RuntimeError, match='check failed for: solver$'):
-        native.verify_published(directory, 'windows-x64', 'all', tmp_path / 'check.log')
+        native.verify_published(directory, host, 'all', tmp_path / 'check.log')
 
 
 def test_a_dirty_build_from_another_commit_is_reported_without_failure(tmp_path, monkeypatch, capsys):

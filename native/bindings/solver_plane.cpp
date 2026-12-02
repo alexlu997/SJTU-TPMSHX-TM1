@@ -37,8 +37,9 @@ template<class T> bool state_array(nb::handle value, RunStateValue& result) {
     result = std::move(v);
     return true;
 }
+}  // namespace
 
-RunStateRecord read_state(nb::dict state) {
+RunStateRecord read_run_state(nb::dict state) {
     RunStateRecord record;
     record.reserve(state.size());
     for (auto [key, value] : state) {
@@ -56,7 +57,7 @@ RunStateRecord read_state(nb::dict state) {
     return record;
 }
 
-nb::dict detach_state(const RunStateRecord& record) {
+nb::dict detach_run_state(const RunStateRecord& record) {
     const auto frombuffer = nb::module_::import_("numpy").attr("frombuffer");
     constexpr const char* types[]{"float64", "uint64", "int64", "uint8"};
     nb::dict fields;
@@ -69,6 +70,8 @@ nb::dict detach_state(const RunStateRecord& record) {
     }
     return fields;
 }
+
+namespace {
 
 struct PlaneRun {
     std::unique_ptr<PlaneInput> input;
@@ -128,7 +131,7 @@ struct PlaneRun {
         stages::PlaneControl control{id.c_str(), tables ? tables->c_str() : nullptr, nb::cast<size_t>(threads, false),
             {cancelled, progress, residual, this}};
         std::optional<RunStateRecord> record;
-        if (!state.is_none()) record = read_state(nb::cast<nb::dict>(state, false));
+        if (!state.is_none()) record = read_run_state(nb::cast<nb::dict>(state, false));
         run = execute([&] { return std::make_unique<stages::SavedPlaneRun>(input->saved, input->request, control,
             record ? &*record : nullptr); });
     }
@@ -158,7 +161,7 @@ struct PlaneRun {
     }
     nb::dict snapshot() {
         Access access(*this);
-        return detach_state(execute([&] { return run->snapshot(); }));
+        return detach_run_state(execute([&] { return run->snapshot(); }));
     }
     nb::dict take_result() {
         Access access(*this);

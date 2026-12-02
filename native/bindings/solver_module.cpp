@@ -130,9 +130,11 @@ nb::list range_data(const QuickRun& run, size_t pass, size_t side) {
 }  // namespace
 
 void bind_plane(nb::module_& module);
+void bind_volume(nb::module_& module);
 
 void bind_solver(nb::module_& module) {
     bind_plane(module);
+    bind_volume(module);
     module.attr("INTERFACE_VERSION") = 1;
     module.attr("BUILD_ID") = TPMSHX_STATE_BUILD_ID;
     nb::class_<QuickRun>(module, "QuickRun")

@@ -203,12 +203,12 @@ def write_metadata(tmp_path, host, stage):
 
 
 @pytest.mark.parametrize('host', ['windows-x64', 'macos-arm64'])
-def test_solver_record_covers_entries_numerical_stage_and_extension(tmp_path, host):
+def test_solver_record_covers_numerical_stage_and_extension(tmp_path, host):
     cache, _, build, _, _, _ = write_metadata(tmp_path, host, 'solver')
     native.record_extension_build(cache, host, 'solver')
     record = native.extension_build_record(cache, host, 'solver')
     assert Path(record['library']) == build / native.image_name(host, 'solver')
-    assert set(record['targets']) == {'_tm1_solver', 'tpmshx_solver_stage', 'tpmshx_solver_entries'}
+    assert set(record['targets']) == {'_tm1_solver', 'tpmshx_solver_stage'}
 
 
 @pytest.fixture(params=HOSTS)
