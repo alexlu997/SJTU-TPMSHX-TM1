@@ -202,7 +202,7 @@ def test_a0_sides_mc_delta0_symmetric_and_near_voxel():
     assert A0_A > 0
 
 
-@pytest.mark.slow  # ~80 s Richardson 3-grid study; cheap A0 coverage stays above
+@pytest.mark.slow  # The area reference uses a 256³ grid.
 def test_a0_richardson_thin_side_beats_coarse():
     """极端 δ：Richardson 3-网格外推消薄侧网格分辨率偏差。
 
@@ -213,12 +213,21 @@ def test_a0_richardson_thin_side_beats_coarse():
     tp, L_mm, t_mm = 'Diamond', 5.0, 0.4
     L_m = L_mm / 1000.0
     C = _C_from_tL(tp, t_mm / L_mm)
-    dmax = find_delta_max(_phi_grid(tp, 256), C)
+    phi = _phi_grid(tp, 256)
+    step = max(float(phi.max()), -float(phi.min())) / 200
+    # Step 88 was the last connected step of the 256³ scan at 09a3daa3.
+    # Add the steps in scan order to keep the same floating-point offset.
+    dmax = 0.0
+    for _ in range(88):
+        dmax += step
+    assert percolates_z(phi < dmax - C)
+    assert percolates_z(phi > dmax + C)
+    assert not percolates_z(phi > (dmax + step) + C)
     delta = 0.9 * dmax                                   # 近极限 → 薄侧最薄
     _, richB = a0_sides_richardson(tp, C, delta, L_m, Ns=(96, 144, 216))
     _, mc128B = a0_sides_mc(_phi_grid(tp, 128), C, delta, L_m, 128)
     _, mc216B = a0_sides_mc(_phi_grid(tp, 216), C, delta, L_m, 216)
-    _, refB = a0_sides_mc(_phi_grid(tp, 256), C, delta, L_m, 256)
+    _, refB = a0_sides_mc(phi, C, delta, L_m, 256)
     assert richB > mc216B                                # 从下方外推 → 高于最细
     assert abs(richB - refB) < abs(mc128B - refB)        # 比 coarse mc 更接近参考
     assert abs(richB - refB) / refB < 0.03               # 与近收敛参考 <3%

@@ -257,10 +257,11 @@ def test_ordered_causes_survive_pickle_loky_and_strict_json(monkeypatch):
     cases = [DesignCase(i, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01, 100., .05, .05) for i in (1, 2)]
     monkeypatch.setattr(select, 'size_fixed_cell', _two_failed_conditions)
     nodes = dict(topo=['Diamond'], l=[5., 6.], t=[.4])
-    serial, best = select.enumerate_select(cases, nodes=nodes)
-    parallel, parallel_best = select.enumerate_select(cases, nodes=nodes, n_jobs=2)
+    serial, best = select.enumerate_select(cases, 'counter', nodes=nodes)
+    parallel, parallel_best = select.enumerate_select(cases, 'counter', nodes=nodes, n_jobs=2)
     assert best is parallel_best is None and len(serial) == len(parallel) == 2
-    direct = pickle.loads(pickle.dumps(_two_failed_conditions(cases, 'Diamond', 5., .4)))
+    assert [design.arrangement for design in parallel] == ['counter', 'counter']
+    direct = pickle.loads(pickle.dumps(_two_failed_conditions(cases, 'Diamond', 5., .4, 'counter')))
     for design in (serial[0], parallel[0], direct):
         assert design.code == 'quick.not_converged_final'
         assert [(r['code'], r['details']['condition_id']) for r in design.details] == [
