@@ -30,7 +30,7 @@ One shared library and three CPython extensions run the production numerical cal
 | --- | --- | --- |
 | Geometry | [geometry](../native/geometry/) | Geometry extension interface 2: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
 | Preparation | [preprocess](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
-| Solver | [solver](../native/solver/) | Saved 2D and Quick Design use extension interface 1. Saved 3D uses ABI 4 and capture ABI 2. |
+| Solver | [solver](../native/solver/) | Solver extension interface 1 (`_tm1_solver`): Quick Design, saved 2D (`Run2D`), and saved 3D (`Run3D`, with `take_result()` ownership). |
 | Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
 
 All active C++ stage interfaces normalize numeric buffers to `float64` and zone labels to `int32`.

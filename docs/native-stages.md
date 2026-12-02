@@ -26,7 +26,7 @@ See [C++ migration history](history/cpp-migration-history.md) for retired `v1`â€
 Preparation computes physical grids, ports, fields, and model evidence.
 The solver runs that prepared state, and the result extension evaluates recorded evidence independently.
 
-A copy of a saved C descriptor still borrows storage from the complete descriptor.
+A copy of a preparation C descriptor still borrows storage from the complete descriptor.
 Keep the prepared owner and original descriptor alive and unchanged until successful result transfer or run release.
 Keep the callback functions and their context valid until you release the run.
 

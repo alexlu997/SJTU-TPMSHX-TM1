@@ -39,11 +39,13 @@ nb::dict model(PlaneArrays& a, const tpmshx_stage_model_certificate_v1& v) {
     return fields_dict("passed"_a=v.passed, "physical_boundary_complete"_a=v.physical_boundary_complete, "sides"_a=sides);
 }
 
-nb::dict thermal(PlaneArrays& a, const tpmshx_stage_thermal_v1& t) {
+nb::dict thermal(PlaneArrays& a, const tpmshx_stage_thermal_v1& t, bool explicit_missing_mass) {
     nb::dict out;
     out["sides"] = items(2, [&](size_t i) {
-        return fields_dict("mass"_a=a.group(t.mass[i], t.mass_count[i]), "mass_recorded"_a=bool(t.mass_count[i]),
-                        "mass_none"_a=bool(!t.mass_count[i]), "direction"_a=scalar(t.report_direction[i]));
+        const bool present = t.mass_count[i] != 0;
+        return fields_dict("mass"_a=a.group(t.mass[i], t.mass_count[i]),
+                           "mass_recorded"_a=present || explicit_missing_mass,
+                           "mass_none"_a=!present, "direction"_a=scalar(t.report_direction[i]));
     });
     if (t.energy) out["energy"] = ledger(a, *t.energy);
     if (t.temperature) out["temperature"] = ledger(a, *t.temperature);
@@ -95,7 +97,7 @@ nb::dict plane_evidence(PlaneArrays& a, const tpmshx_result_evidence_v1& e) {
     auto out = fields_dict("result_id"_a=e.result_id, "dimension"_a=e.dimension, "metadata_dimension"_a=scalar(e.metadata_dimension),
         "quantity_basis"_a=e.quantity_basis, "mass_unit"_a=e.mass_unit, "mode"_a=e.mode, "thermal_mode"_a=e.thermal_mode,
         "temperature_transport"_a=e.temperature_transport, "grid"_a=grid(a, e.grid), "fields"_a=a.named(e.fields, e.field_count),
-        "thermal"_a=thermal(a, e.thermal), "thermal_state"_a=e.thermal_state, "execution"_a=e.execution,
+        "thermal"_a=thermal(a, e.thermal, e.dimension == 3), "thermal_state"_a=e.thermal_state, "execution"_a=e.execution,
         "outer_index"_a=scalar(e.outer_index), "execution_version"_a=e.execution_version,
         "converged"_a=nb::make_tuple(e.converged, nb::none()), "model_active_b"_a=e.model_active_b,
         "richardson"_a=e.richardson_extrapolated, "absent_records"_a=sequence(e.absent_records, e.absent_record_count),
@@ -139,7 +141,7 @@ nb::dict plane_evidence(PlaneArrays& a, const tpmshx_result_evidence_v1& e) {
     if (e.fine) {
         const auto& f = *e.fine;
         out["fine"] = fields_dict("empty_record"_a=bool(f.empty_record), "grid"_a=grid(a, f.grid),
-            "thermal"_a=thermal(a, f.thermal), "fields"_a=a.named(f.fields, f.field_count), "epsilon"_a=a.get(f.epsilon),
+            "thermal"_a=thermal(a, f.thermal, false), "fields"_a=a.named(f.fields, f.field_count), "epsilon"_a=a.get(f.epsilon),
             "sides"_a=items(2, [&](size_t i) {
                 return fields_dict("rho_cp"_a=a.get(f.rho_cp[i]), "inlet_fraction"_a=a.get(f.inlet_fraction[i]),
                     "outlet_fraction"_a=a.get(f.outlet_fraction[i]));

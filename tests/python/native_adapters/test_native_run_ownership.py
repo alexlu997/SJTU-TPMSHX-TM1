@@ -251,6 +251,92 @@ def test_volume_run_retains_arrays_and_collects_callback_cycles():
     assert all(ref() is None for ref in refs)
 
 
+_EXPORTER_STATE = {}
+
+
+class _ObservableBufferExporter:
+    def __init__(self, values, events=None):
+        _EXPORTER_STATE[id(self)] = [np.ascontiguousarray(values, dtype=np.float64), 0, 0, events]
+
+    @property
+    def active(self):
+        return _EXPORTER_STATE[id(self)][1]
+
+    @property
+    def released(self):
+        return _EXPORTER_STATE[id(self)][2]
+
+    def __buffer__(self, flags):
+        entry = _EXPORTER_STATE[id(self)]
+        entry[1] += 1
+        return memoryview(entry[0])
+
+    def __release_buffer__(self, view):
+        view.release()
+        entry = _EXPORTER_STATE[id(self)]
+        entry[1] -= 1
+        entry[2] += 1
+        if entry[3] is not None:
+            entry[3].append('released')
+            if entry[1] == 0:
+                _EXPORTER_STATE.pop(id(self), None)
+
+
+def test_volume_run_holds_exported_buffer_until_close_and_resume_release():
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-buffer-exporter')
+    control = RunControl(native_library=str(library_path()), cpu_threads=1)
+    module, args = native_stage_support.volume_arguments(case, control)
+
+    try:
+        first = _ObservableBufferExporter(args[0]['widths'][0])
+        first_saved = dict(args[0], widths=(first, args[0]['widths'][1], args[0]['widths'][2]))
+        with closing(module.Run3D(first_saved, *args[1:])) as run:
+            assert (first.active, first.released) == (1, 0)
+            assert run.advance() == 6
+            assert (first.active, first.released) == (1, 0)
+            assert run.drive(lambda: True) == -1
+            assert (first.active, first.released) == (1, 0)
+            state = run.snapshot()
+            assert (first.active, first.released) == (1, 0)
+        assert (first.active, first.released) == (0, 1)
+
+        resumed_exporter = _ObservableBufferExporter(args[0]['widths'][0])
+        resumed_saved = dict(args[0], widths=(resumed_exporter, args[0]['widths'][1], args[0]['widths'][2]))
+        def cancelled():
+            return False
+        resumed = module.Run3D(resumed_saved, *args[1:5], cancelled, *args[6:-1], state)
+        assert (resumed_exporter.active, resumed_exporter.released) == (1, 0)
+        resumed_exporter.run = resumed
+        cancelled.run = resumed
+        refs = [weakref.ref(x) for x in (resumed_exporter, cancelled, resumed)]
+        assert resumed.phase == int(state['state.phase'][0])
+        assert resumed.drive() == 0
+        assert (resumed_exporter.active, resumed_exporter.released) == (1, 0)
+        del resumed_saved, cancelled, resumed
+        gc.collect()
+        assert all(ref() is not None for ref in refs)
+        assert (resumed_exporter.active, resumed_exporter.released) == (1, 0)
+        resumed_exporter.run.close()
+        assert (resumed_exporter.active, resumed_exporter.released) == (0, 1)
+        del resumed_exporter
+        gc.collect()
+        assert all(ref() is None for ref in refs)
+
+        # Also prove cyclic GC breaks the cycle and releases the exported buffer without explicit close().
+        events = []
+        cyclic_exporter = _ObservableBufferExporter(args[0]['widths'][0], events=events)
+        cyclic_saved = dict(args[0], widths=(cyclic_exporter, args[0]['widths'][1], args[0]['widths'][2]))
+        cyclic_run = module.Run3D(cyclic_saved, *args[1:-1], state)
+        cyclic_exporter.run = cyclic_run
+        cyclic_refs = [weakref.ref(cyclic_exporter), weakref.ref(cyclic_run)]
+        del cyclic_saved, cyclic_exporter, cyclic_run
+        gc.collect()
+        assert all(ref() is None for ref in cyclic_refs)
+        assert events == ['released']
+    finally:
+        _EXPORTER_STATE.clear()
+
+
 def test_volume_binding_rejects_boolean_and_invalid_inputs():
     case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-type-checks')
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
@@ -442,27 +528,42 @@ def test_volume_native_work_allows_thread_progress(entry):
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
     module, args = native_stage_support.volume_arguments(case, control)
 
-    def exercise(call):
+    class Width(np.ndarray):
+        pass
+
+    width = args[0]['widths'][0].copy().view(Width)
+    args[0]['widths'] = (width, args[0]['widths'][1], args[0]['widths'][2])
+    holder_refs = [weakref.ref(width)]
+
+    def exercise(call, run_args=args):
         if entry == 'create':
-            call(module.Run3D, *args).close()
+            created = call(module.Run3D, *run_args)
+            holder_refs.append(weakref.ref(created))
+            created.close()
             return
-        with closing(module.Run3D(*args)) as run:
+        with closing(module.Run3D(*run_args)) as run:
+            holder_refs.append(weakref.ref(run))
             if entry == 'advance':
                 assert run.advance() == 6
             if entry in ('restore', 'snapshot'):
                 assert run.drive(lambda: True) == -1
             if entry == 'restore':
-                call(module.Run3D, *args[:-1], run.snapshot()).close()
+                restored = call(module.Run3D, *run_args[:-1], run.snapshot())
+                holder_refs.append(weakref.ref(restored))
+                restored.close()
             else:
                 if entry == 'take_result':
                     assert run.drive() == 0
                 call(getattr(run, entry))
 
     _with_python_thread(exercise)
+    del args, width, exercise
     gc.collect()
+    assert all(ref() is None for ref in holder_refs)
 
 
-def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkeypatch):
+@pytest.mark.parametrize('branch', ['final', 'inlet_extra'])
+def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkeypatch, branch):
     from tm1.cpp_interface import _native_result as core
     from tm1.cpp_interface import _native_result_stage as wire
     from tm1.cpp_interface.solver_library import stage_capture
@@ -473,16 +574,27 @@ def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkey
         def items(self):
             raise sentinel
 
-    value = dict(
-        version='applicability_evidence_v1',
-        inlet_recorded=True,
-        inlet=[],
-        final=[ExplodingRow(captured=True)],
-        required=[],
-    )
+    if branch == 'final':
+        saved_inlet = ()
+        value = dict(
+            version='applicability_evidence_v1',
+            inlet_recorded=True,
+            inlet=[],
+            final=[ExplodingRow(captured=True)],
+            required=[],
+        )
+    else:
+        saved_inlet = (dict(captured=True),)
+        value = dict(
+            version='applicability_evidence_v1',
+            inlet_recorded=True,
+            inlet=[dict(captured=True), ExplodingRow(captured=True)],
+            final=[],
+            required=[],
+        )
 
     with pytest.raises(StopIteration) as caught:
-        stage_capture.copy_applicability(value, ())
+        stage_capture.copy_applicability(value, saved_inlet)
     assert caught.value is sentinel
 
     def interrupted(*args):

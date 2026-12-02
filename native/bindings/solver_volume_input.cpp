@@ -29,11 +29,25 @@ tpmshx_preparation_text_v1 VolumeInputHolder::text(nb::handle value) {
 }
 
 tpmshx_preparation_array_v1 VolumeInputHolder::prep_array(nb::handle value) {
+    if (PyObject* view = PyMemoryView_FromObject(value.ptr())) {
+        auto holder = nb::steal<nb::object>(view);
+        auto a = nb::cast<Input>(holder, false);
+        if (reinterpret_cast<uintptr_t>(a.data()) % alignof(double))
+            throw nb::value_error("saved 3D arrays must be aligned");
+        const double* data = a.data();
+        const size_t size = a.size();
+        owners.append(std::move(holder));
+        return {data, size};
+    }
+    PyErr_Clear();
     auto a = nb::cast<Input>(value, false);
     if (reinterpret_cast<uintptr_t>(a.data()) % alignof(double))
         throw nb::value_error("saved 3D arrays must be aligned");
+    const double* data = a.data();
+    const size_t size = a.size();
+    views.push_back(std::move(a));
     owners.append(value);
-    return {a.data(), a.size()};
+    return {data, size};
 }
 
 stages::VolumeArray VolumeInputHolder::array(nb::handle value) {

@@ -290,8 +290,9 @@ def run_stage(driver, case, shape, cell_mm, wall_mm, nu, control, *,
     cfg = case.parameters
     options = saved_volume.admit_options(cfg)
     _call(module, 'tpmshx_stage_run_3d_admit_flow_v1', module.admit_volume_flow, options['use_anderson'])
-    saved = saved_volume.saved_case(case, shape, cell_mm, wall_mm, nu)
+    data = saved_volume.pack_input(case, shape, cell_mm, nu)
     saved_volume.run_controls(options, cfg)
+    saved = saved_volume.finish_saved_case(case, data, cell_mm, wall_mm, nu)
     callbacks = _callbacks(control)
     cpu_threads = control.native_cpu_threads()
     ordinary = checkpoint is None and resume_state is None
@@ -299,12 +300,16 @@ def run_stage(driver, case, shape, cell_mm, wall_mm, nu, control, *,
     create = 'tpmshx_stage_run_3d_' + ('create' if resume_state is None else 'restore') + '_saved_v4'
     run = _call(module, complete if ordinary else create, driver.run_type, saved, options, case.case_id,
                 driver.table_directory, cpu_threads, *callbacks, stage_capture.state_dict(resume_state))
+    take = complete if ordinary else 'tpmshx_stage_run_3d_take_result_v1'
     with closing(run):
         predicate = None if checkpoint is None else lambda: checkpoint_due is None or bool(checkpoint_due())
-        while _call(module, complete if ordinary else 'tpmshx_stage_run_3d_drive_v1', run.drive, predicate) == -1:
+        while (status := _call(module, complete if ordinary else 'tpmshx_stage_run_3d_drive_v1',
+                               run.drive, predicate)) == -1:
             checkpoint(_call(module, 'tpmshx_stage_run_3d_snapshot_v1', run.snapshot))
+        if status == -2:
+            capture = _call(module, take, run.take_result, False)
+            _require_completed(capture, take)
         emit_audit = bool(cfg.get('_emit_audit', False))
-        capture = _call(module, complete if ordinary else 'tpmshx_stage_run_3d_take_result_v1',
-                        run.take_result, emit_audit)
-    _require_completed(capture, complete if ordinary else 'tpmshx_stage_run_3d_take_result_v1')
+        capture = _call(module, take, run.take_result, emit_audit)
+    _require_completed(capture, take)
     return copy_result(capture, case, shape, cpu_threads, emit_audit=emit_audit)

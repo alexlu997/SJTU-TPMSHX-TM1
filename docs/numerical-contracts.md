@@ -62,10 +62,10 @@ See [preparation builds](cpp-migration.md#native-preparation-core) and [inlet-pr
 
 ### Full 2D, full 3D, and Quick Design execution
 
-Python binds only the saved-stage lifecycle in `full_2d_stage.py` (solver extension `Run2D`), `full_3d_stage.py` (ABI 4, capture ABI 2), and `quick_design.py` (solver extension interface 1).
+Python binds only the saved-stage lifecycle in `full_2d_stage.py` (solver extension interface 1, `Run2D`), `full_3d_stage.py` (solver extension interface 1, `Run3D`), and `quick_design.py` (solver extension interface 1).
 Both full bindings validate and borrow aligned `float64` case arrays through one C++ mesh validator.
 They pass unset tolerances as absent so C++ resolves defaults from `model_parameters_v1.json`.
-Before native release, they copy captured fields, records, execution views, and scalar reports.
+Before native release, `take_result()` copies captured fields, records, execution views, and scalar reports.
 
 - **SIMPLE flow (`Simple2DSolver`, `Simple3DSolver`)**: all fluids use the native F2 monitor (consecutive momentum, fresh-density local/global mass, and zero outlet-backflow checks). Explicit `convergence_mode = "legacy"` is rejected. Momentum faces use continuity's signed mass fluxes; transverse viscous faces use series half-cell resistance. Optional `SolverConfig.simple_velocity_relaxation` in `(0, 1]` defaults to `0.7` (2D) and `0.5` (3D).
 - **2D fixed-density Anderson**: full 2D fixed-density sides use `simple_2d_fixed_density_anderson_v1`. Proposals consume one budget step and are accepted only when momentum residual does not increase, both mass gates pass, and outlet backflow is zero.

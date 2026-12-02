@@ -232,14 +232,18 @@ def test_solver_without_plane_run_fails_before_flow(monkeypatch):
 
 @pytest.mark.parametrize('executed,version', [(1, 1), (2, 1), (2, 2)])
 def test_energy_decoder_records_executed_algorithm(executed, version):
+    from tm1.cpp_interface.solver_library import saved_plane
     from tm1.cpp_interface.solver_library.stage_capture import energy_result_info
 
-    info = dict(energy_algorithm='requested-placeholder', energy_algorithm_version=99,
-                effective_settings=dict(omega=.2, energy_algorithm='requested-placeholder', energy_algorithm_version=99))
+    requested_name = 'temperature_sou' if executed == 1 else 'temperature_fou'
+    assert saved_plane._ALGORITHMS.index(requested_name) != executed
+    info = dict(energy_algorithm=requested_name, energy_algorithm_version=99,
+                effective_settings=dict(omega=.2, energy_algorithm=requested_name, energy_algorithm_version=99))
     actual = dict(algorithm=executed, has_temperature_update=1,
                   temperature_update=1e-9, picard_relaxation=1. if executed == 1 else .6)
     energy_result_info(info, actual, temperature_tol=1e-8, abi=3, version=version)
     name = 'temperature_fou' if executed == 1 else 'temperature_sou'
+    assert name != requested_name
     assert info['energy_algorithm'] == info['effective_settings']['energy_algorithm'] == name
     assert type(info['energy_algorithm_version']) is int
     assert info['energy_algorithm_version'] == info['effective_settings']['energy_algorithm_version'] == version

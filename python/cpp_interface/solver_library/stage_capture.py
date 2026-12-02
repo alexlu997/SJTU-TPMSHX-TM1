@@ -126,7 +126,8 @@ def copy_applicability(value: Mapping[str, Any], saved_inlet: Sequence[Mapping[s
         if 'constraint' in raw:
             merged['constraint'] = raw['constraint']
         inlet.append(merged)
-    inlet.extend(row(raw) for raw in value['inlet'][len(saved_inlet):])
+    for raw in value['inlet'][len(saved_inlet):]:
+        inlet.append(row(raw))
     return dict(
         version=value['version'],
         inlet_recorded=bool(value['inlet_recorded']),

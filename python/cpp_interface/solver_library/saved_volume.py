@@ -37,6 +37,13 @@ def _field(value, expected=None):
     return np.require(arr, requirements=['C', 'A'])
 
 
+def _opening_mask(value):
+    raw = np.asarray(value)
+    if raw.dtype == np.bool_:
+        return np.require(raw, dtype=np.float64, requirements=['C', 'A'])
+    return _field(value)
+
+
 def mesh_shape(case, module):
     """Check native 3D mesh inputs before using their physical grid dimensions."""
     def aligned(a):
@@ -140,11 +147,6 @@ def admit_options(cfg):
     model_h_names = ('model_h_max_iterations', 'model_h_temperature_tol_K', 'model_h_q_relative_tol')
     model_h_values = [cfg.get(name) for name in model_h_names]
     if any(value is not None for value in model_h_values):
-        strict = require_h or any(cfg.get(name) is not None for name in (
-            'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol'))
-        if strict or any(cfg.get(name) is not None for name in (
-                'ltne_enthalpy_outer', 'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega', 'ltne_enthalpy_tol')):
-            raise ValueError('model-h iteration controls cannot be combined with EOS controls')
         limit, t_tol, q_tol = model_h_values
         if limit is not None and (type(limit) is not int or not 0 < limit <= _SIZE_MAX):
             raise ValueError('model_h_max_iterations must be a positive size_t integer')
@@ -152,6 +154,11 @@ def admit_options(cfg):
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                                       or not np.isfinite(value) or value <= 0.):
                 raise ValueError(f'{key} must be finite and positive')
+        strict = require_h or any(cfg.get(name) is not None for name in (
+            'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol'))
+        if strict or any(cfg.get(name) is not None for name in (
+                'ltne_enthalpy_outer', 'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega', 'ltne_enthalpy_tol')):
+            raise ValueError('model-h iteration controls cannot be combined with EOS controls')
         options['model_h'] = (limit or 0, float(t_tol or 0.), float(q_tol or 0.))
     for target, source in (('energy_coupled_tolerance', 'ltne_enthalpy_coupled_energy_tol'),
                            ('energy_equation_tolerance', 'ltne_enthalpy_equation_energy_tol')):
@@ -231,8 +238,8 @@ def request(cfg):
     return run_controls(admit_options(cfg), cfg)
 
 
-def saved_case(case, shape, cell_mm, wall_mm, nu):
-    """Build the normalized dictionary for the native saved 3D run."""
+def pack_input(case, shape, cell_mm, nu):
+    """Build the core 3D geometry, field, side, and source buffers before run controls."""
     cfg = case.parameters
     prepared = cfg['prepared']
     grid = case.grid
@@ -255,13 +262,11 @@ def saved_case(case, shape, cell_mm, wall_mm, nu):
             ('eps_arr', 'eps_A', 'eps_B', 'K_m2', 'cF_per_m', 'K_ss', 'L_field_m'),
         )
     }
-    fields['wall_thickness_m'] = _field(design['t_field_m'])
     fields['area_density'] = _field(geometry['A_0'], shape if spatial else None)
     fields['hydraulic_diameter'] = _field(geometry['D_h'], shape if spatial else None)
     asymmetric = number(cfg.get('delta_levelset', 0.)) != 0.
     solve_b = cfg.get('fluid_B_cfg') is not None
     sides = []
-    axes_records = []
     for label in 'AB':
         bc = cfg['fluid_' + label + '_cfg']
         axis = prepared['axes'][label] if bc is not None or label in prepared['axes'] else None
@@ -277,13 +282,45 @@ def saved_case(case, shape, cell_mm, wall_mm, nu):
             state=tuple(map(number, (cfg['T_in' + label], cfg['P_in' + label], cfg['u_' + label]))),
             inlet_rectangle=rect,
             outlet_rectangle=rect,
-            inlet_opening=_field(np.empty(0) if openings is None else openings['inlet']),
-            outlet_opening=_field(np.empty(0) if openings is None else openings['outlet']),
+            inlet_opening=_opening_mask(np.empty(0) if openings is None else openings['inlet']),
+            outlet_opening=_opening_mask(np.empty(0) if openings is None else openings['outlet']),
             scales=tuple(map(number, (correction.get('scale_K', 1.), correction.get('scale_F', 1.),
                                       cfg.get('disp_C_' + label, 0.)))),
             heat_transfer_geometry=(tuple(map(number, thermal['side_geometry'][label])) if asymmetric
                                     else (1., 1., 1., 1.)),
         ))
+    sources = tuple(_field(cfg.get('mms_S_' + s + '_field', np.empty(0))) for s in ('A', 'B', 's'))
+    return dict(
+        shape=shape,
+        widths=widths,
+        fields=fields,
+        reference_head=(number(cell_mm * 1e-3), number(prepared['geometry']['D_h'])),
+        topology=topology,
+        spatial=spatial,
+        asymmetric=asymmetric,
+        solve_b=solve_b,
+        sides=tuple(sides),
+        sources=sources,
+    )
+
+
+def finish_saved_case(case, data, cell_mm, wall_mm, nu):
+    """Attach saved-case evidence, model resources, and axis maps after run controls."""
+    cfg = case.parameters
+    prepared = cfg['prepared']
+    ranges = _ranges(case.metadata.get('applicability_inputs', ()))
+    notices = tuple(case.metadata['notices'])
+    fields = dict(data['fields'])
+    fields['wall_thickness_m'] = _field(case.design_fields['t_field_m'])
+    resources = validate_saved_resources(case, nu)
+    df_mode = int(cfg.get('df_mode', 'cfd_smooth') == 'experimental')
+    lengths = tuple(number(cfg[key]) for key in ('L', 'H', 'Lz'))
+    design_mode = {'uniform': 0, 'xy_extruded': 1, 'continuous_xy_extruded': 1,
+                   'continuous_xyz': 2}.get(case.metadata['design_mode'], 3)
+    have_z_controls = 'n_ctrl_z' in (cfg.get('continuous_field') or {})
+    axes_records = []
+    for label in 'AB':
+        bc = cfg['fluid_' + label + '_cfg']
         if bc is not None and count(bc['dir']) not in range(6):
             raise ValueError(f'prepared fluid {label} direction is invalid')
         port = _port(bc)
@@ -299,14 +336,14 @@ def saved_case(case, shape, cell_mm, wall_mm, nu):
                     or any(count(axis[name + '_real_axis']) not in range(3) for name in ('cross1', 'stream', 'cross2'))):
                 raise ValueError(f'prepared fluid {label} axis permutation is invalid')
             axis_widths = []
-            counts, solver_counts, lengths, solver_lengths = [], [], [], []
+            counts, solver_counts, axis_lengths, solver_lengths = [], [], [], []
             for i, name in enumerate(('cross1', 'stream', 'cross2')):
                 width = _field(axis['d' + name])
                 if width.ndim != 1:
                     raise ValueError(f'prepared fluid {label} axis widths disagree with grid')
                 axis_widths.append(width)
                 counts.append(_grid_count(axis['N_' + name]))
-                lengths.append(number(axis['L_' + name]))
+                axis_lengths.append(number(axis['L_' + name]))
                 solver_counts.append(_grid_count(axis['solver_init']['N' + 'xyz'[i]]))
                 solver_lengths.append(number(axis['solver_init']['L' + 'xyz'[i]]))
             record.update(
@@ -314,34 +351,36 @@ def saved_case(case, shape, cell_mm, wall_mm, nu):
                 solver_to_real=perm,
                 counts=tuple(counts),
                 solver_counts=tuple(solver_counts),
-                lengths=tuple(lengths),
+                lengths=tuple(axis_lengths),
                 solver_lengths=tuple(solver_lengths),
                 widths=tuple(axis_widths),
             )
         axes_records.append(record)
-    sources = tuple(_field(cfg.get('mms_S_' + s + '_field', np.empty(0))) for s in ('A', 'B', 's'))
-    resources = validate_saved_resources(case, nu)
     return dict(
-        shape=shape,
-        widths=widths,
+        shape=data['shape'],
+        widths=data['widths'],
         fields=fields,
-        reference=tuple(map(number, (cell_mm * 1e-3, prepared['geometry']['D_h'], cell_mm, wall_mm, cfg['eps']))),
-        lengths=tuple(number(cfg[key]) for key in ('L', 'H', 'Lz')),
-        topology=topology,
-        spatial=spatial,
-        asymmetric=asymmetric,
-        solve_b=solve_b,
-        df_mode=int(cfg.get('df_mode', 'cfd_smooth') == 'experimental'),
-        design_mode={'uniform': 0, 'xy_extruded': 1, 'continuous_xy_extruded': 1,
-                     'continuous_xyz': 2}.get(case.metadata['design_mode'], 3),
-        have_z_controls='n_ctrl_z' in (cfg.get('continuous_field') or {}),
-        sides=tuple(sides),
+        reference=(*data['reference_head'], number(cell_mm), number(wall_mm), number(cfg['eps'])),
+        lengths=lengths,
+        topology=data['topology'],
+        spatial=data['spatial'],
+        asymmetric=data['asymmetric'],
+        solve_b=data['solve_b'],
+        df_mode=df_mode,
+        design_mode=design_mode,
+        have_z_controls=have_z_controls,
+        sides=data['sides'],
         axes=tuple(axes_records),
-        sources=sources,
+        sources=data['sources'],
         models=tuple((name, version, parameter, _nu(model_nu) if model_nu is not None else None)
                      for name, version, parameter, model_nu in resources),
         nu=_nu(nu),
-        notices=tuple(case.metadata['notices']),
-        ranges=_ranges(case.metadata.get('applicability_inputs', ())),
+        notices=notices,
+        ranges=ranges,
         inlet_recorded='applicability_inputs' in case.metadata,
     )
+
+
+def saved_case(case, shape, cell_mm, wall_mm, nu):
+    """Build the normalized dictionary for the native saved 3D run."""
+    return finish_saved_case(case, pack_input(case, shape, cell_mm, nu), cell_mm, wall_mm, nu)

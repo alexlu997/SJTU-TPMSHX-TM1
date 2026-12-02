@@ -206,7 +206,8 @@ def test_flow_admission_accepts_only_boolean_flags(monkeypatch):
 
 def test_saved_stage_records_agree_with_the_solver_result(monkeypatch):
     case = prepare_case(native_stage_support.volume_configuration(), case_id='saved-records')
-    case = replace(case, parameters={**case.parameters, '_emit_audit': True})
+    scales = {'A': {'scale_K': 0.8, 'scale_F': 1.25}, 'B': {'scale_K': 0.5, 'scale_F': 2.0}}
+    case = replace(case, parameters={**case.parameters, '_emit_audit': True, 'df_application': scales})
     outputs, solved, copy_result = [], [], full_3d_stage.copy_result
     def keep(capture, *args, **kwargs):
         solved.append((capture['evidence']['dimension'], len(capture['evidence']['fields'])))
@@ -214,11 +215,25 @@ def test_saved_stage_records_agree_with_the_solver_result(monkeypatch):
         outputs.append(output)
         return output
     monkeypatch.setattr(full_3d_stage, 'copy_result', keep)
-    run_case(case, _control())
+    result = run_case(case, _control())
     (output,), ((dimension, field_count),) = outputs, solved
     records = output['raw_diagnostics']
-    base, applied = records['base_drag'][0], records['applied_drag'][0][0]
-    assert 0. < base['minimum'] == base['maximum'] and applied['minimum'] > 0.
+    expected_k = float(np.asarray(case.design_fields['K_m2']).flat[0])
+    expected_cf = float(np.asarray(case.design_fields['cF_per_m']).flat[0])
+    base_k, base_cf = records['base_drag']
+    assert base_k['minimum'] == base_k['maximum'] == pytest.approx(expected_k, rel=1e-12, abs=0.)
+    assert base_cf['minimum'] == base_cf['maximum'] == pytest.approx(expected_cf, rel=1e-12, abs=0.)
+    for index, side in enumerate('AB'):
+        applied_k, applied_cf = records['applied_drag'][index]
+        want_k = expected_k * scales[side]['scale_K']
+        want_cf = expected_cf * scales[side]['scale_F']
+        assert applied_k['minimum'] == applied_k['maximum'] == pytest.approx(want_k, rel=1e-12, abs=0.)
+        assert applied_cf['minimum'] == applied_cf['maximum'] == pytest.approx(want_cf, rel=1e-12, abs=0.)
+        assert result.metadata['df_metadata'][side]['applied_K']['min'] == pytest.approx(want_k, rel=1e-12, abs=0.)
+        assert result.metadata['df_metadata'][side]['applied_K']['max'] == pytest.approx(want_k, rel=1e-12, abs=0.)
+        assert result.metadata['df_metadata'][side]['applied_cF']['min'] == pytest.approx(want_cf, rel=1e-12, abs=0.)
+        assert result.metadata['df_metadata'][side]['applied_cF']['max'] == pytest.approx(want_cf, rel=1e-12, abs=0.)
+    assert records['applied_drag'][0][0]['minimum'] != records['applied_drag'][1][0]['minimum']
     assert len(records['transient']) + len(records['final']) == len(output['detached']['simple_failures'])
     assert output['summary']['model_h_cell_count'] == 120 and output['summary']['audit_outlet'][0].size == 20
     assert (dimension, field_count) == (3, 25)
@@ -247,12 +262,12 @@ def test_saved_strict_eos_request_bounds(fault, monkeypatch):
                           ltne_enthalpy_tol=1e-6, ltne_enthalpy_outer=1000)
     case = replace(case, parameters=parameters)
     if fault == 'solve_b':
-        pack_saved = saved_volume.saved_case
+        pack_saved = saved_volume.finish_saved_case
         def one_side(*args, **kwargs):
             data = pack_saved(*args, **kwargs)
             data['solve_b'] = False
             return data
-        monkeypatch.setattr(saved_volume, 'saved_case', one_side)
+        monkeypatch.setattr(saved_volume, 'finish_saved_case', one_side)
     elif fault not in (None, 'temperature-route'):
         name, value = fault.split('=')
         pack_controls = saved_volume.run_controls
@@ -463,11 +478,35 @@ def test_selected_controls_models_and_ports(selection, monkeypatch, tmp_path):
     assert any(row[0] == 'outer' for row in events) and events[-1] == ('progress', 100)
     _check_resolved_controls(states[0], case, selection)
     if selection == 'temperature':
+        from contextlib import closing
+        from tm1.cpp_interface import extensions
         from tm1.postprocess.api import evaluate
+
         metrics = evaluate(actual).metrics
         assert len(metrics) == 15
-        assert metrics['T_out_A'].status == 'insufficient_data'
-        assert metrics['T_out_A'].reason == "missing or incomplete evidence: 'native boundary faces'"
+        for side in ('A', 'B'):
+            assert metrics['T_out_' + side].status == 'insufficient_data'
+            assert metrics['T_out_' + side].reason == "missing or incomplete evidence: 'native boundary faces'"
+        module, args = native_stage_support.volume_arguments(case, _control())
+        with closing(module.Run3D(*args)) as run:
+            assert run.drive() == 0
+            evidence = run.take_result()['evidence']
+        for side_view in evidence['thermal']['sides']:
+            assert side_view['mass'] == []
+            assert side_view['mass_recorded'] is True
+            assert side_view['mass_none'] is True
+        from tm1.cpp_interface import result_evaluation
+        from tm1.cpp_interface._native_result_stage import _Fault
+
+        output, _events, status, _cause, _, _token, _message = extensions.load('result').module.query(
+            evidence, _Fault, result_evaluation.METRICS, None, {}, lambda *_: None)
+        assert status == 0
+        _text, rows = output
+        assert len(rows) == 15
+        by_name = {name: (metric_status, reason) for name, _value, _spec, metric_status, reason in rows}
+        for side in ('A', 'B'):
+            assert by_name['T_out_' + side] == ('insufficient_data',
+                                                "missing or incomplete evidence: 'native boundary faces'")
     np.testing.assert_array_equal(actual.metadata['application']['coeffs']['K_ss'], actual.fields['K_ss'])
     save_result(actual, tmp_path / 'result.h5')
     _same(_normalized(load_result(tmp_path / 'result.h5')), _hdf_scalars(_normalized(actual)), selection + ' saved result')
@@ -1050,3 +1089,78 @@ def test_stop_iteration_at_native_read_propagates_with_cause_and_releases(monkey
         run_case(case, _control())
     assert info.value.__cause__ is cause
     assert released == [True]
+
+
+def test_saved_volume_accepts_boolean_opening_masks_and_rejects_boolean_fields():
+    from tm1.cpp_interface.solver_library import saved_volume
+    from tm1.solvers import full_3d
+
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-bool-mask')
+    bool_params = mutable_data(case.parameters)
+    float_params = mutable_data(case.parameters)
+    for side, end in (('A', 'inlet'), ('B', 'outlet')):
+        mask = np.asarray(bool_params['prepared']['openings'][side][end]) > 0.5
+        bool_params['prepared']['openings'][side][end] = mask
+        float_params['prepared']['openings'][side][end] = mask.astype(np.float64)
+    bool_case = replace(case, parameters=bool_params)
+    float_case = replace(case, parameters=float_params)
+    shape, cell_mm, wall_mm, nu = full_3d.validate_saved_case(float_case)
+    float_packed = saved_volume.saved_case(float_case, shape, cell_mm, wall_mm, nu)
+    bool_packed = saved_volume.saved_case(bool_case, shape, cell_mm, wall_mm, nu)
+    for i in range(2):
+        for key in ('inlet_opening', 'outlet_opening'):
+            arr = bool_packed['sides'][i][key]
+            assert arr.dtype == np.float64 and arr.flags.c_contiguous and arr.flags.aligned
+            np.testing.assert_array_equal(arr, float_packed['sides'][i][key])
+    expected = run_case(float_case, _control())
+    actual = run_case(bool_case, _control())
+    assert actual.run_status['execution'] == 'completed'
+    for name, ref in expected.fields.items():
+        np.testing.assert_array_equal(actual.fields[name], ref)
+
+    bad_fields = {**case.design_fields, 'K_m2': np.ones(shape, dtype=np.bool_)}
+    with pytest.raises(TypeError, match='bool'):
+        saved_volume.saved_case(replace(case, design_fields=bad_fields), shape, cell_mm, wall_mm, nu)
+
+
+def test_saved_volume_preserves_double_error_precedence():
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-double-errors')
+    first_params = mutable_data(case.parameters)
+    first_params.update(model_h_max_iterations=-1, ltne_enthalpy_nsweep=2)
+    with pytest.raises(ValueError, match='model_h_max_iterations must be a positive size_t integer'):
+        run_case(replace(case, parameters=first_params), _control())
+
+    second_params = mutable_data(case.parameters)
+    second_params['max_iter_simple'] = 0
+    second_meta = mutable_data(case.metadata)
+    second_meta['model_roles']['fluid_B'] = second_meta['model_roles']['fluid_A']
+    with pytest.raises(ValueError, match='SIMPLE count is outside native size_t bounds'):
+        run_case(replace(case, parameters=second_params, metadata=second_meta), _control())
+
+
+def test_cancelled_run_skips_audit_flag_and_keeps_bootstrap_trace():
+    from tm1.run_control.module_ports import CancelledError
+
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-cancel-audit')
+    reads = []
+
+    class RaisingAuditFlag(int):
+        def __bool__(self):
+            reads.append(True)
+            raise AssertionError('audit flag must not be read on cancel')
+
+    for flag in (RaisingAuditFlag(0), np.array([True, False])):
+        params = mutable_data(case.parameters)
+        params.update(use_coarse_bootstrap=True, coarse_bootstrap_max_iter=3, _emit_audit=flag)
+        calls = 0
+
+        def cancel_after_start():
+            nonlocal calls
+            calls += 1
+            return calls > 2
+
+        with pytest.raises(CancelledError) as caught:
+            run_case(replace(case, parameters=params), _control(cancel_check=cancel_after_start))
+        assert isinstance(caught.value.coarse_bootstrap_trace, dict)
+        assert set(caught.value.coarse_bootstrap_trace) == {'A', 'B'}
+    assert not reads
