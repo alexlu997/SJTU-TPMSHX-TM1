@@ -27,8 +27,8 @@ Preparation computes physical grids, ports, fields, and model evidence.
 The solver runs that prepared state, and the result extension evaluates recorded evidence independently.
 
 A copy of a preparation C descriptor still borrows storage from the complete descriptor.
-Keep the prepared owner and original descriptor alive and unchanged until successful result transfer or run release.
-Keep the callback functions and their context valid until you release the run.
+Keep each preparation input descriptor and its callback context valid until the preparation call returns, and keep each prepared owner alive until its matching `*_case_release_v1` or `*_flow_release_v1` call.
+`Run2D` and `Run3D` hold references to their input arrays and callbacks until `close()` or garbage collection.
 
 - **Units**: design inputs (`cell_length_mm`, `wall_thickness_mm`) use mm; saved physical design fields use m. Keep the mm-to-m-to-mm order when forming transport and closure ratios. Heat uses W/m in 2D and W in 3D; mass flow uses kg/s; temperature uses K; pressure uses Pa(abs).
 - **Array layout**: requested and actual grid counts stay distinct fields. Physical 2D fields use shape `(nx, ny)` in C order; 3D fields use `(nx, ny, nz)` in C order; flow fields use `(cross, stream)` order per side.

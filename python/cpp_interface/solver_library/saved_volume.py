@@ -382,5 +382,9 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
 
 
 def saved_case(case, shape, cell_mm, wall_mm, nu):
-    """Build the normalized dictionary for the native saved 3D run."""
+    """Build the normalized dictionary for tests and support tools only.
+
+    Production code calls ``pack_input``, ``run_controls``, and
+    ``finish_saved_case`` separately to preserve error order.
+    """
     return finish_saved_case(case, pack_input(case, shape, cell_mm, nu), cell_mm, wall_mm, nu)

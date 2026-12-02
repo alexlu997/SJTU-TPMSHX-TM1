@@ -27,7 +27,7 @@ Outer property Anderson is retired. Property updates keep the existing fixed rel
 The solver rejects `outer_anderson`, `outer_anderson_m`, `outer_anderson_trust`, and `outer_anderson_patience` before calculation, including explicit disabled values.
 Thermal Anderson remains available. The original design kept three energy algorithms.
 Current conservative EOS energy execution uses T-SOU. H-FOU and T-FOU execution is retired, as recorded in section 9.
-The full 3D C API now uses ABI 2. Python bindings require a matching native library.
+The full 3D C API now uses ABI 2 (retired in B4c, 2026-12). Python bindings require a matching native library.
 Existing results remain readable. Checkpoints still require the same build identity; no cross-build conversion is provided.
 
 ## 2. Three separate decisions
