@@ -133,11 +133,12 @@ and the resolved table folder. A null table folder preserves the native driver's
 the CPU limit from `job.json`. A null limit selects the automatic budget. On Windows the child uses
 `CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. The worker creates the Job Object before the child.
 It gives the child only the standard handles and the Job Object handle, which is also in `TM1_JOB_OBJECT`.
-The venv `python.exe` can be a launcher that starts the real interpreter. As its first step, the real
-interpreter assigns itself to the Job Object and closes the inherited handle. Thus each process that it
-starts belongs to the Job Object. If this assignment fails, the child ends before `child.ready`. After the
-start, the worker assigns the launcher and records the `spawned` event. If that assignment fails, the worker
-stops the child, and the job fails with `worker.child_start_failed`. No child waits suspended for the worker.
+The venv `python.exe` can be a launcher that starts the real interpreter. Only the real interpreter
+assigns itself to the Job Object, as its first step, and closes its inherited handle. Thus each process
+that it starts belongs to the Job Object without a parent-child assignment race. If this assignment fails,
+the child ends before `child.ready`. After the start, the worker clears inheritance on its Job Object
+handle and records the `spawned` event. If creating the Job Object or starting the child fails, the job
+fails with `worker.child_start_failed`. No child waits suspended for the worker.
 On POSIX the child uses a new session. The worker detects the child exit from the process, because a
 descendant can keep the output pipe open. After the exit, the original worker terminates any remaining
 group members, so each copy of the pipe closes. Then it reads the pipe to its end and records the terminal

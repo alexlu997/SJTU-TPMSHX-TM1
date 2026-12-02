@@ -23,7 +23,7 @@ def probe(store, mode, *extra):
             yield Client(process, Catalog())
         finally:
             for directory in store.glob('*/job.json'):
-                for gate in ('release-child', 'confirm-exit', 'continue-progress', 'release-pool'):
+                for gate in ('release-child', 'confirm-exit', 'continue-progress', 'release-pool', 'spawn-returned'):
                     (directory.parent / gate).touch()
             process.stdin.close()
             process.wait(timeout=60)
@@ -57,7 +57,7 @@ def test_worker_dies_during_submit_before_the_reply(tmp_path, cut):
 
 
 def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
-    """A worker that ends before it assigns or records its new child leaves a running child that stops."""
+    """A worker that ends before it records its new child leaves a running child that stops."""
     from time import monotonic, sleep
     store = tmp_path / 'jobs'
     with probe(store, 'cut-created') as original:
@@ -68,6 +68,19 @@ def test_worker_exit_right_after_the_child_start_leaves_no_child(tmp_path):
     while _running(pid):
         assert monotonic() < deadline, f'the child {pid} of the ended worker still runs'
         sleep(.05)
+
+
+def test_child_starts_when_born_before_parent_finishes_spawn(tmp_path):
+    """A child interpreter created before spawn finishes still joins its Job Object and runs."""
+    store = tmp_path / 'jobs'
+    with probe(store, 'spawn-after-child-born') as client:
+        job = client.call('job.submit', submit_params(tmp_path))
+        directory = store / job['job_id']
+        state = client.wait_state(job['job_id'], {'running', *TERMINAL})
+        assert state['state'] == 'running', (state, (directory / 'child.log').read_text(encoding='utf-8', errors='replace'))
+        wait_file(directory / 'route-ran.json')
+        client.call('job.cancel', dict(job_id=job['job_id']))
+        assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
 
 
 @pytest.mark.parametrize('point', ['before-lock', 'after-lock'])

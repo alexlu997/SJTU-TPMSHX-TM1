@@ -31,6 +31,9 @@ def child(mode, directory):
     from tm1.applications.execution import recovery
     if mode in ('late-exit', 'deadline-exit'):
         os._exit(9)  # The child ends before child.ready.
+    if mode == 'spawn-after-child-born':
+        (directory / 'child-born').touch()
+        wait_file(directory / 'spawn-returned')
     if mode == 'qd-pool':
         # Loky processes inherit this variable and import this module for stall_candidate.
         from tm1.applications.design import select
@@ -113,9 +116,11 @@ def serve(mode, store, extra):
         child_mode = 'after-lock' if mode.startswith('crash-revoke') else mode
         process = original_spawn([sys.executable, '-m', __spec__.name, 'child', child_mode, str(directory)], **options)
         if mode == 'cut-created':
-            # End the worker before it assigns or records the new child.
+            # End the worker before it records the new child.
             (store / 'created-pid').write_text(str(process.pid))
             os._exit(71)
+        if mode == 'spawn-after-child-born':
+            wait_file(directory / 'child-born')
         wait = process.wait
         def observed_wait():
             code = wait()
@@ -169,6 +174,8 @@ def serve(mode, store, extra):
 
     def event(job, kind, data):
         result = original_event(job, kind, data)
+        if mode == 'spawn-after-child-born' and data.get('action') == 'spawned':
+            (job.directory / 'spawn-returned').touch()
         cut = (mode == 'cut-submitted' and data.get('state') == 'submitted'
                or mode == 'cut-spawned' and data.get('action') == 'spawned'
                or mode == 'crash-revoke-control' and data.get('action') == 'start_revoked'

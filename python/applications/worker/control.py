@@ -126,10 +126,11 @@ JOB_OBJECT_VARIABLE = 'TM1_JOB_OBJECT'
 class WindowsJob:
     """Hold an unnamed Job Object with an inheritable handle. The job survives a worker crash.
 
-    The worker gives the handle to the job child in JOB_OBJECT_VARIABLE and assigns the child after Popen.
-    On Windows the venv python.exe is a launcher that starts the real interpreter. The interpreter assigns
-    itself to the job as its first step (stdio.join_job_object), so the processes that it starts belong to
-    the job. Nothing waits suspended for the worker, so a worker exit at any time leaves a running child.
+    The worker creates the Job Object and gives its handle to the child in JOB_OBJECT_VARIABLE.
+    On Windows the venv python.exe can be a launcher that starts the real interpreter. Only the
+    real interpreter assigns itself to the job as its first step (stdio.join_job_object), so
+    each process that it starts belongs to the job without a parent-child assignment race.
+    Nothing waits suspended for the worker, so a worker exit at any time leaves a running child.
     """
     def __init__(self):
         import ctypes
@@ -137,7 +138,6 @@ class WindowsJob:
         self.api = ctypes.WinDLL('kernel32', use_last_error=True)
         for name, argtypes, restype in (
                 ('CreateJobObjectW', (wintypes.LPVOID, wintypes.LPCWSTR), wintypes.HANDLE),
-                ('AssignProcessToJobObject', (wintypes.HANDLE, wintypes.HANDLE), wintypes.BOOL),
                 ('TerminateJobObject', (wintypes.HANDLE, wintypes.UINT), wintypes.BOOL),
                 ('CloseHandle', (wintypes.HANDLE,), wintypes.BOOL)):
             fn = getattr(self.api, name)
@@ -152,11 +152,9 @@ class WindowsJob:
         return dict(startupinfo=subprocess.STARTUPINFO(lpAttributeList=dict(handle_list=[self.handle])),
                     env=dict(os.environ, **{JOB_OBJECT_VARIABLE: str(self.handle)}))
 
-    def assign(self, process):
-        import ctypes
+    def clear_inheritable(self):
+        """Stop later child processes from inheriting this Job Object handle."""
         os.set_handle_inheritable(self.handle, False)
-        if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
-            raise ctypes.WinError(ctypes.get_last_error())
 
     def terminate(self, job_id):
         import ctypes
@@ -279,19 +277,11 @@ class Service:
             outcome = failed('failed', 'worker.child_start_failed', str(error))
             job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
             return
+        if group is not None:
+            group.clear_inheritable()
         child = Child(process, group, monotonic() + 30.)
         self.children[job.job_id] = child
-        try:
-            if group is not None:
-                group.assign(process)
-        except OSError as error:
-            outcome = failed('failed', 'worker.child_start_failed', str(error))
-            job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
-            process.kill()
-            child.close_input()
-            child.deadline = None
-        else:
-            job.event('control', dict(action='spawned', child_pid=process.pid))
+        job.event('control', dict(action='spawned', child_pid=process.pid))
         Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
                name='job-reader-' + job.job_id, daemon=True).start()
         Thread(target=_wait_child, args=(job.job_id, child, self.incoming),
