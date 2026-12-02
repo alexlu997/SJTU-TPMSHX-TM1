@@ -9,7 +9,6 @@ import sys
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import full_2d_stage
 from tm1.solvers import full_2d
 from tm1.data_types.portable_data import mutable_data
 from tm1.run_control.cancellation import CancelledError
@@ -156,39 +155,6 @@ def test_callback_exception_and_recovery(prepared_zero_duty, kind):
     assert run_stage(prepared_zero_duty).native['converged']
 
 
-def tracked_entries(monkeypatch, *, complete=None):
-    """Wrap the bound saved-run entries; record each released result owner."""
-    original, released = full_2d_stage.stage_entries, []
-
-    def entries(library):
-        bound = original(library)
-        release = bound['release']
-
-        def tracked(pointer):
-            assert pointer._obj.owner
-            release(pointer)
-            released.append(pointer._obj.owner)
-        changed = dict(bound, release=tracked)
-        if complete is not None:
-            changed['complete'] = complete(bound['complete'])
-        return changed
-
-    monkeypatch.setattr(full_2d_stage, 'stage_entries', entries)
-    return released
-
-
-def test_interrupt_after_native_return_releases_owner(prepared_zero_duty, monkeypatch):
-    def interrupted(complete):
-        def call(*args):
-            assert complete(*args) == 0
-            raise KeyboardInterrupt('native-return')
-        return call
-    released = tracked_entries(monkeypatch, complete=interrupted)
-    with pytest.raises(KeyboardInterrupt, match='native-return'):
-        run_stage(prepared_zero_duty)
-    assert released == [None]
-
-
 def test_iteration_and_progress_follow_native_outer_work(prepared_zero_duty):
     progress, iterations, outer = [], [], []
     stage = run_stage(prepared_zero_duty, stage_control(progress=progress.append,
@@ -215,12 +181,11 @@ def test_invalid_array_and_recovery(prepared_zero_duty, monkeypatch):
     permeability = np.array(parameters['flow_inputs']['A']['K_m2'])
     permeability[0] = np.nan
     parameters['flow_inputs']['A']['K_m2'] = permeability
-    released = tracked_entries(monkeypatch)
     progress = []
     # The saved native stage validates the borrowed array before any flow work.
     with pytest.raises(ValueError, match='invalid prepared flow A K_m2'):
         run_stage(replace(prepared_zero_duty, parameters=parameters), stage_control(progress=progress.append))
-    assert not progress and not released
+    assert not progress
     assert run_stage(prepared_zero_duty).native['converged']
 
 

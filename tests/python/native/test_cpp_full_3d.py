@@ -391,21 +391,22 @@ def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, 
     if dimension == 2:
         driver = full_2d_stage.StageDriver(native_path, table_directory=table)
         monkeypatch.setattr(full_2d_stage, 'StageDriver', lambda *args, **kwargs: driver)
-        library, symbol = driver.library, 'tpmshx_run_saved_case_2d_v6'
+        create = driver.run_type
+        def observe_plane(saved, *args):
+            values = {**saved['design'], 'K_ffA_arr': saved['conductivity'][0], 'K_ffB_arr': saved['conductivity'][1]}
+            for key in ('K_ffA_arr', 'K_ffB_arr', 'K_ss_arr', 'eps_arr'):
+                source = prepared.design_fields[key]
+                assert np.shares_memory(source, values[key]) == (source.dtype == np.float64)
+                np.testing.assert_array_equal(values[key], source)
+            entered.append(True)
+            return create(saved, *args)
+        monkeypatch.setattr(driver, 'run_type', observe_plane)
     else:
         runtime = full_3d_stage.open_library(native_path, table)
         monkeypatch.setattr(full_3d_stage, 'open_library', lambda *_: runtime)
-        library, symbol = runtime[1], 'tpmshx_run_saved_case_3d_v4'
-    complete = getattr(library, symbol)
-
-    def observe_saved(*args):
-        if dimension == 2:
-            saved = args[0]._obj
-            data = saved.prepared.contents
-            check_buffers({'K_ffA_arr': saved.fluid_conductivity[0].data,
-                           'K_ffB_arr': saved.fluid_conductivity[1].data,
-                           'K_ss_arr': data.solid_conductivity.data, 'eps_arr': data.total_porosity.data})
-        else:
+        library = runtime[1]
+        complete = library.tpmshx_run_saved_case_3d_v4
+        def observe_saved(*args):
             data = args[0]._obj.input.contents
             assert data.area_density.size == data.hydraulic_diameter.size == 1
             for axis, width in zip('xyz', data.widths):
@@ -414,10 +415,9 @@ def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, 
                 ('eps_arr', 'epsilon'), ('eps_A', 'epsilon_a'), ('eps_B', 'epsilon_b'),
                 ('K_m2', 'permeability'), ('cF_per_m', 'forchheimer'),
                 ('K_ss', 'solid_conductivity'), ('L_field_m', 'cell_length'))})
-        complete.argtypes = observe_saved.argtypes
-        return complete(*args)
-
-    monkeypatch.setattr(library, symbol, observe_saved)
+            complete.argtypes = observe_saved.argtypes
+            return complete(*args)
+        monkeypatch.setattr(library, 'tpmshx_run_saved_case_3d_v4', observe_saved)
 
     def fail(*_):
         raise RuntimeError('borrow callback sentinel')

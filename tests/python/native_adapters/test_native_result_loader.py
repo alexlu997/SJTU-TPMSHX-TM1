@@ -132,7 +132,7 @@ if stage == 'solver':
     from tm1.cpp_interface import full_2d_stage, full_3d_stage
     from tm1.cpp_interface.quick_design import QuickSolver
     assert QuickSolver(retained).module is first.module
-    assert full_2d_stage.StageDriver(retained, table_directory=None).library is first.cdll
+    assert full_2d_stage.StageDriver(retained, table_directory=None).module is first.module
     assert full_3d_stage.open_library(retained, None)[1] is first.cdll
     if os.name == 'nt':
         get_handle = ctypes.windll.kernel32.GetModuleHandleW

@@ -33,7 +33,6 @@ def stage_control():
 @pytest.mark.parametrize('mode', ['model_h', 'temperature'])
 def test_full_2d_identity_roundtrip(mode, tmp_path):
     from tm1.preprocess.api import prepare_case
-    from tm1.cpp_interface.full_2d_stage import StageDriver
     from tests.python.native.stage_interception import run_stage
     from tests.python.native.test_full_2d import configuration
     from tm1.file_io.result_io import save_result, load_result
@@ -45,8 +44,8 @@ def test_full_2d_identity_roundtrip(mode, tmp_path):
     stage = run_stage(case, control)
     raw, result = stage.native, stage.result
     assert raw['main']['mode'] == mode
-    expected = (model_h_identity(StageDriver(control.native_library).library, 2) if mode == 'model_h'
-                else 'model_h_tface_sou_fou_strict_v3')
+    expected = 'shared_fv_model_h_2d_defect_v1' if mode == 'model_h' else 'model_h_tface_sou_fou_strict_v3'
+    assert raw['effective_settings']['thermal']['algorithm'] == expected
     assert raw['native_metadata'] == dict(abi=2, algorithm=expected, red_black=False)
     assert dict(result.metadata['native']) == raw['native_metadata']
     path = tmp_path/'identity.h5'

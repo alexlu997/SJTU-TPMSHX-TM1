@@ -68,6 +68,37 @@ def prepare_case(path):
     save_case(case, path)
 
 
+def prepare_plane(path):
+    from tm1.data_types.compute_config import ComputeConfig
+    from tm1.file_io.case_io import save_case
+    from tm1.preprocess.api import prepare_case as prepare_full_case
+
+    config = ComputeConfig()
+    config.geometry.tpms = 'Gyroid'
+    config.solver.Nx, config.solver.Ny = 6, 8
+    config.flags.port_wall_refine = False
+    config.extrap.allow = True
+    config.bc_B.dir = 3
+    for fluid, temperature in ((config.fluid_A, 360.), (config.fluid_B, 320.)):
+        fluid.type, fluid.T_in_K, fluid.P_in_Pa, fluid.u_mps = 'air', temperature, 2e5, 6.
+    config.solver.max_iter_simple, config.solver.max_outer_ltne = 12, 2
+    config.solver.model_h_max_iterations = 9
+    save_case(prepare_full_case(config, case_id='frozen-plane'), path)
+
+
+def plane_report():
+    from tm1.file_io.case_io import load_case
+    from tm1.run_control.module_ports import RunControl
+    from tm1.solvers.api import run_case
+
+    case = load_case(Path(__file__).resolve().with_name('plane.h5'))
+    result = run_case(case, RunControl(native_library=os.environ.get('TPMSHX_SOLVER_EXTENSION'), cpu_threads=1))
+    if result.run_status['execution'] != 'completed':
+        raise RuntimeError('The saved plane did not complete')
+    return portable(dict(fields={name: value.tolist() for name, value in result.fields.items()},
+                         status=result.run_status))
+
+
 def quick_case(worker, directory, fixture):
     from tm1.cpp_interface.extensions import load
     from tm1.file_io.case_io import load_case
@@ -120,6 +151,7 @@ def report(destination):
         records[str(dimension)] = portable(dict(source_result_id=result.source_result_id,
             metrics=result.metrics, qualification=result.qualification))
     records['geometry'] = geometry_report()
+    records['full_2d'] = plane_report()
     workers, records['quick'] = quick_wave(destination)
     modules = {}
     for stage in ('result', 'geometry', 'solver'):
@@ -171,7 +203,7 @@ def build(modules, preparation, output):
     build_env = {**os.environ, 'PYINSTALLER_CONFIG_DIR': str(output / 'pyinstaller')}
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--name', name, '--onedir', '--windowed',
         '--paths', source, '--workpath', output / 'work', '--distpath', dist, '--specpath', output,
-        '--add-data', f'{fixture}:.', '--hidden-import', ('joblib.externals.loky.backend.popen_loky_win32'
+        '--add-data', f'{fixture}:.', '--add-data', f'{source / "plane.h5"}:.', '--hidden-import', ('joblib.externals.loky.backend.popen_loky_win32'
             if os.name == 'nt' else 'joblib.externals.loky.backend.popen_loky_posix'),
         *(value for path in modules.values() for value in ('--add-binary', f'{path}:native')), '--add-data', f'{source / "tm1/model_configs"}:tm1/model_configs',
         '--exclude-module', 'pytest', '--exclude-module', 'tests', '--exclude-module', 'scipy',
@@ -229,7 +261,9 @@ def main():
     if getattr(sys, 'frozen', False):
         frozen_child()
     if len(sys.argv) == 3 and sys.argv[1] == 'prepare':
-        prepare_case(Path(sys.argv[2]))
+        fixture = Path(sys.argv[2])
+        prepare_case(fixture)
+        prepare_plane(fixture.with_name('plane.h5'))
     elif len(sys.argv) == 3 and sys.argv[1] == 'report':
         report(Path(sys.argv[2]))
     elif len(sys.argv) == 6:

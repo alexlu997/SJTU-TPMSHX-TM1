@@ -221,42 +221,11 @@ def test_candidate_requires_supported_route_and_backend():
     assert raw['main']['true_h'] is None
 
 
-def test_unsupported_saved_stage_abi_is_rejected_before_flow(monkeypatch):
-    load = full_2d_stage.extensions.load
-
-    class OtherStageLibrary:
-        def __init__(self, handle):
-            self.library = handle
-
-        def __getattr__(self, name):
-            if name == 'tpmshx_stage_run_2d_abi_version':
-                return lambda: 5
-            return getattr(self.library, name)
-
-    case = prepare_case(configuration('temperature_sou'), case_id='energy2d-stage-abi')
-    monkeypatch.setattr(full_2d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=OtherStageLibrary(load(stage, path).cdll)))
+def test_solver_without_plane_run_fails_before_flow(monkeypatch):
+    case = prepare_case(configuration('temperature_sou'), case_id='energy2d-missing-binding')
+    monkeypatch.setattr(full_2d_stage.extensions, 'load', lambda *args: SimpleNamespace(module=SimpleNamespace()))
     progress = []
-    with pytest.raises(ValueError, match='unsupported saved 2D stage ABI 5; expected 6'):
-        run_stage(case, stage_control(progress=progress.append))
-    assert not progress
-
-
-def test_missing_execution_view_fails_before_flow(monkeypatch):
-    load = full_2d_stage.extensions.load
-
-    class PartialLibrary:
-        def __init__(self, handle):
-            self.library = handle
-
-        def __getattr__(self, name):
-            if name == 'tpmshx_stage_run_2d_execution_view_v1':
-                raise AttributeError(name)
-            return getattr(self.library, name)
-
-    case = prepare_case(configuration('temperature_sou'), case_id='energy2d-partial-library')
-    monkeypatch.setattr(full_2d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=PartialLibrary(load(stage, path).cdll)))
-    progress = []
-    with pytest.raises(ValueError, match='lacks tpmshx_stage_run_2d_execution_view_v1'):
+    with pytest.raises(ValueError, match='native solver lacks Run2D'):
         run_stage(case, stage_control(progress=progress.append))
     assert not progress
 
@@ -292,7 +261,6 @@ def test_energy_decoder_rejects_unsupported_native_version(executed, version):
 
 @pytest.mark.parametrize('kind', ['cancel', 'callback', 'decode'])
 def test_candidate_exception_releases_and_recovers(monkeypatch, kind):
-    from tests.python.native.test_cpp_full_2d import tracked_entries
     case = prepare_case(configuration('temperature_sou'), case_id='energy2d-owner')
     calls = []
     def cancel():
@@ -301,18 +269,15 @@ def test_candidate_exception_releases_and_recovers(monkeypatch, kind):
     def broken(*args, **kwargs):
         raise RuntimeError('candidate-owner-marker')
     with monkeypatch.context() as patcher:
-        released = tracked_entries(patcher)
         control = stage_control()
         if kind == 'decode':
-            patcher.setattr(full_2d_stage, '_energy_native_state', broken)
+            patcher.setattr(full_2d_stage, '_energy_result_info', broken)
         elif kind == 'callback':
             control = stage_control(outer_iteration=broken)
         else:
             control = stage_control(cancel_check=cancel)
         with pytest.raises(CancelledError if kind == 'cancel' else RuntimeError):
             run_stage(case, control)
-    # A failure inside the native call returns no result owner; a decode failure releases the returned owner.
-    assert released == ([None] if kind == 'decode' else [])
     assert run_stage(case).native['main']['true_h']['converged']
 
 

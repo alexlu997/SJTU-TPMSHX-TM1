@@ -30,7 +30,10 @@ bool present(const tpmshx_result_array_v2& raw) {
 bool positive(double x) { return std::isfinite(x) && x > 0.; }
 bool fraction(double x) { return x > 0. && x < 1.; }
 
-bool prepare(tpmshx_stage_mesh_v1& mesh) {
+}  // namespace
+
+namespace tpmshx::stages {
+bool prepare_solver_mesh(tpmshx_stage_mesh_v1& mesh) {
     if (mesh.dimension != 2 && mesh.dimension != 3) return false;
     Shape shape{};
     for (size_t axis = 0; axis < mesh.dimension; ++axis) {
@@ -77,7 +80,7 @@ bool prepare(tpmshx_stage_mesh_v1& mesh) {
 
 extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_borrow_mesh_v1(tpmshx_stage_mesh_v1* mesh) {
     try {
-        return mesh && prepare(*mesh);
+        return mesh && tpmshx::stages::prepare_solver_mesh(*mesh);
     } catch (const std::exception&) {
         return 0;
     }

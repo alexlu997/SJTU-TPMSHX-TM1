@@ -1,48 +1,9 @@
 #pragma once
-// Internal entries for saved 2D and 3D runs.
+// Internal entries for the saved 3D run.
 #include <cstdio>
-#include "tpmshx/full_2d_run_c_api.h"
 #include "tpmshx/full_3d_run_c_api.h"
 
 extern "C" {
-/* Full 2D run. shape[2]=(nx,ny). Creation copies the 29 prepared arrays,
- * controls and callback table:
- *   dx,dy,dz={1},KffA,KffB,Kss,total_epsilon,A0,Dh,cell_length,
- *   for each side A,B:
- *     row_K,row_cF,optional_full_K,optional_full_cF,inlet_geometry,
- *     outlet_geometry,inlet_profile,outlet_profile,outlet_u_fraction.
- *   followed by the per-cell Nu geometry ratio (Dh_m * 1000) / cell_length_mm.
- * Full K/cF use +y SIMPLE coordinates; thermal arrays use physical x/y.
- * energy, explicit_energy and model_h are optional; supply a maximum of one.
- * Status: 0 returned, 1 invalid argument, 2 water state, 3 arithmetic,
- * 4 envelope, 5 other native exception. Error is required and bounded.
- * Output handles must be null. Restore requires the same build, input and
- * controls. Calls on one run must not overlap. No C++ exception crosses C.
- * A taken result owns its views until tpmshx_full_2d_release_v2. */
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_create_v2(const size_t* shape,const double* const* arrays,const size_t* sizes,
-    const tpmshx_full_2d_config_v2* config,const tpmshx_energy_options_v1* energy,
-    const tpmshx_full_2d_energy_control_v4* explicit_energy,
-    const tpmshx_model_h_iteration_options_v1* model_h,
-    size_t cpu_threads,const tpmshx_full_2d_callbacks_v2* callbacks,void** run,char* error,size_t capacity);
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_restore_v2(const size_t* shape,const double* const* arrays,const size_t* sizes,
-    const tpmshx_full_2d_config_v2* config,const tpmshx_energy_options_v1* energy,
-    const tpmshx_full_2d_energy_control_v4* explicit_energy,
-    const tpmshx_model_h_iteration_options_v1* model_h,
-    size_t cpu_threads,const tpmshx_full_2d_callbacks_v2* callbacks,
-    const tpmshx_run_state_field_v1* fields,size_t count,void** run,char* error,size_t capacity);
-/* Advance both SIMPLE sides by one complete step, one thermal block,
- * or one controller transition. Refined thermal blocks are included. */
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_advance_step_v1(void* run,uint32_t* phase,char* error,size_t capacity);
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_phase_v1(const void* run,uint32_t* phase);
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_snapshot_v1(
-    const void* run,tpmshx_run_state_v1* state,char* error,size_t capacity);
-/* Transfer a completed or cancelled result once. */
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_take_result_v1(
-    void* run,tpmshx_full_2d_result_v2* result,char* error,size_t capacity);
-void TPMSHX_THERMAL_CALL tpmshx_full_2d_run_release_v1(void** run);
-/* Release clears the struct and accepts NULL or an already cleared result. */
-void TPMSHX_THERMAL_CALL tpmshx_full_2d_release_v2(tpmshx_full_2d_result_v2* result);
-
 /* Full 3D run. Creation copies all prepared arrays, controls and the callback
  * table. Full immutable fields, physical port rectangles and D-F application
  * scales are mandatory. Sources are optional empty arrays. SIMPLE controls
@@ -86,9 +47,9 @@ int drive(void* run, Phase read_phase, Advance advance, uint32_t last_safe,
     bool advanced=false;
     while (!status) {
         switch (phase) {
-        case TPMSHX_FULL2D_COMPLETED: return TPMSHX_DRIVE_COMPLETED;
-        case TPMSHX_FULL2D_CANCELLED: return TPMSHX_DRIVE_CANCELLED;
-        case TPMSHX_FULL2D_FAILED:
+        case TPMSHX_FULL3D_COMPLETED: return TPMSHX_DRIVE_COMPLETED;
+        case TPMSHX_FULL3D_CANCELLED: return TPMSHX_DRIVE_CANCELLED;
+        case TPMSHX_FULL3D_FAILED:
             std::snprintf(error,capacity,"native run is in the failed phase");
             return failure_status;
         }

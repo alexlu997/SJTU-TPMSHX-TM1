@@ -499,8 +499,7 @@ def _stage_boundary_violations(path, tree, package):
         label, binding, operations = "solver port ledger", "full_2d_stage", {"", "ports_complete"}
     elif path in (PKG / "solvers/full_2d.py", PKG / "cpp_interface/full_2d_stage.py"):
         label, binding = "full 2D solve", "full_2d_stage"
-        operations = {"", "StageDriver", "borrow_mesh", "stage_entries",
-                      "run_stage", "zone_temperatures"}
+        operations = {"", "StageDriver", "run_stage", "zone_temperatures"}
     elif path in (PKG / "solvers/full_3d.py", PKG / "cpp_interface/full_3d_stage.py"):
         label, binding = "full 3D solve", "full_3d_stage"
         operations = {"", "open_library", "borrow_mesh", "require_saved_stage",

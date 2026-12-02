@@ -175,8 +175,8 @@ Report::Object execution_report(const tpmshx_stage_execution_v1& run, const tpms
                 {"pressure_report_states", std::move(pressure)}, {"outer_index", *e.outer_index}}}}}};
 }
 
-Report effective_settings(const tpmshx_preparation_case_2d_v1& p, const tpmshx_stage_run_result_2d_v1& result,
-                          const tpmshx_stage_run_2d_execution_v1& view, const tpmshx_full_2d_flow_method_v1 (&methods)[2]) {
+Report effective_settings(const tpmshx_preparation_case_2d_v1& p, const PlaneResultView& result,
+                          const PlaneExecution& view, const PlaneFlowMethod (&methods)[2]) {
     const auto& c=result.resolved;
     const auto& raw=result.raw;
     const auto& run=view.execution;

@@ -1,8 +1,6 @@
-#include "tpmshx/full_2d_c_api.h"
+#include "saved_plane.hpp"
 #include "tpmshx/full_2d.hpp"
 #include "tpmshx/full_2d_state.hpp"
-#include "stage_entries.hpp"
-#include "run_state_c_views.hpp"
 #include "property_sampling_c_views.hpp"
 #include "model_h_c_views.hpp"
 #include "enthalpy_c_views.hpp"
@@ -13,42 +11,41 @@
 #include <cmath>
 #include <memory>
 
-namespace {
-using namespace tpmshx;
+namespace tpmshx::stages {
 using Array=tpmshx_model_h_array_v1;
 using Vector=std::vector<double>;
 Array array(const Vector& x) { return {x.data(),x.size()}; }
-struct Owner {
+struct PlaneBuffers {
     std::vector<tpmshx_model_h_iteration_record_v1> model_h_iterations;
     Full2DResult result;
     Vector dx,dy,epsilon;
     std::array<Vector,2> inlet,outlet,momentum;
     std::array<std::vector<tpmshx_model_h_check_v1>,2> finishing;
-    std::array<std::vector<tpmshx_full_2d_pressure_iteration_v2>,2> pressure;
+    std::array<std::vector<PlanePressureStep>,2> pressure;
     std::array<std::vector<const char*>,2> envelope;
-    std::vector<tpmshx_full_2d_outer_v2> outer;
+    std::vector<PlaneOuterStep> outer;
     std::vector<tpmshx_energy_result_v1> energy_outer;
     tpmshx_energy_effective_settings_v1 energy_settings{};
     std::vector<tpmshx_energy_effective_settings_v1> energy_outer_settings;
     std::vector<tpmshx_range_observation_v1> ranges,last_ranges;
     std::vector<tpmshx_property_sample_v1> property_sampling;
 };
-void flag(uint32_t value) {
+static void flag(uint32_t value) {
     if (value>1) throw std::invalid_argument("full2D flags must be zero or one");
 }
 bool cancel(void* context) {
-    const auto* cb=static_cast<const tpmshx_full_2d_callbacks_v2*>(context);
+    const auto* cb=static_cast<const PlaneCallbacks*>(context);
     return cb && cb->cancel && cb->cancel(cb->context)!=0;
 }
 void progress(void* context,std::size_t iteration,std::size_t total) {
-    const auto* cb=static_cast<const tpmshx_full_2d_callbacks_v2*>(context);
+    const auto* cb=static_cast<const PlaneCallbacks*>(context);
     if (cb && cb->progress) cb->progress(cb->context,iteration,total);
 }
 void residual(void* context,std::size_t side,std::size_t iteration,double value) {
-    const auto* cb=static_cast<const tpmshx_full_2d_callbacks_v2*>(context);
+    const auto* cb=static_cast<const PlaneCallbacks*>(context);
     if (cb && cb->residual) cb->residual(cb->context,side,iteration,value);
 }
-void thermal(tpmshx_full_2d_thermal_v2& o,Owner& owner,const Full2DThermalState& t,
+void thermal(PlaneThermal& o,PlaneBuffers& owner,const Full2DThermalState& t,
              std::size_t stage,Full2DThermalMode mode) {
     o.mode=static_cast<uint32_t>(mode);
     std::visit([&](const auto& r) {
@@ -66,7 +63,7 @@ void thermal(tpmshx_full_2d_thermal_v2& o,Owner& owner,const Full2DThermalState&
         o.model_h.finishing_checks=owner.finishing[stage].data(); o.model_h.finishing_count=owner.finishing[stage].size();
     } else if (const auto* h=std::get_if<EnthalpyResult>(&t.result)) o.true_h=enthalpy_c_view(*h);
 }
-void fill(tpmshx_full_2d_result_v2& o,Owner& owner,const Full2DProblem& p) {
+void fill(PlaneRaw& o,PlaneBuffers& owner,const Full2DProblem& p) {
     const auto& r=owner.result;
     o.cancelled=r.cancelled; o.iterations=r.iterations;
     if (r.cancelled) return;
@@ -163,10 +160,10 @@ void fill(tpmshx_full_2d_result_v2& o,Owner& owner,const Full2DProblem& p) {
     o.range_observations=owner.ranges.data(); o.range_observation_count=owner.ranges.size();
 }
 void prepare(const size_t* shape,const double* const* arrays,const size_t* sizes,
-    const tpmshx_full_2d_config_v2* config,const tpmshx_energy_options_v1* energy,
-    const tpmshx_full_2d_energy_control_v4* explicit_energy,
+    const PlaneConfig* config,const tpmshx_energy_options_v1* energy,
+    const PlaneEnergyControl* explicit_energy,
     const tpmshx_model_h_iteration_options_v1* model_h,
-    const tpmshx_full_2d_callbacks_v2* callbacks,Full2DProblem& p,Full2DControl& control) {
+    const PlaneCallbacks* callbacks,Full2DProblem& p,Full2DControl& control) {
     if(!shape || !arrays || !sizes || !config)throw std::invalid_argument("null full2D argument");
     const auto& c=*config;
     for (auto value:{c.asymmetric,c.have_solid_seed,c.pressure_shooting,c.red_black,c.spatial_geometry,
@@ -217,41 +214,32 @@ void prepare(const size_t* shape,const double* const* arrays,const size_t* sizes
         apply_energy_options(control.enthalpy,e.energy);
     }
     control.cancel=cancel; control.progress=progress; control.residual=residual;
-    control.context=const_cast<tpmshx_full_2d_callbacks_v2*>(callbacks);
+    control.context=const_cast<PlaneCallbacks*>(callbacks);
 }
 
-tpmshx_full_2d_result_v2 publish_result(Full2DResult value,const Full2DProblem& p,const Full2DControl& control) {
-    auto owner=std::make_unique<Owner>();owner->result=std::move(value);
-    const auto* h=std::get_if<EnthalpyResult>(&owner->result.thermal.result);
-    owner->energy_settings=energy_settings_c_view(control.enthalpy,
-        !owner->result.cancelled && h && h->stop!=EnthalpyStop::cancelled);
-    tpmshx_full_2d_result_v2 out{}; fill(out,*owner,p);
-    out.owner=owner.release();return out;
+template<class Work> static decltype(auto) plane_work(Work&& work) {
+    try {
+        return work();
+    } catch (const WaterStateError& error) { throw PlaneError(2, error.what()); }
+    catch (const ChokedFlowError& error) { throw PlaneError(4, error.what()); }
+    catch (const CoolProp::CoolPropBaseError& error) { throw PlaneError(1, error.what()); }
+    catch (const std::invalid_argument& error) { throw PlaneError(1, error.what()); }
+    catch (const std::domain_error& error) { throw PlaneError(3, error.what()); }
+    catch (const std::exception& error) { throw PlaneError(5, error.what()); }
+    catch (...) { throw PlaneError(5, "unexpected full2D native exception"); }
 }
 
-template<class Function> int guarded_run(Function function,char* error,std::size_t error_capacity) noexcept {
-    if(!error || !error_capacity)return 1;
-    try {function();error[0]='\0';return 0;
-    } catch (const WaterStateError& e) { std::snprintf(error,error_capacity,"%s",e.what()); return 2; }
-    catch (const ChokedFlowError& e) { std::snprintf(error,error_capacity,"%s",e.what()); return 4; }
-    catch (const CoolProp::CoolPropBaseError& e) { std::snprintf(error,error_capacity,"%s",e.what()); return 1; }
-    catch (const std::invalid_argument& e) { std::snprintf(error,error_capacity,"%s",e.what()); return 1; }
-    catch (const std::domain_error& e) { std::snprintf(error,error_capacity,"%s",e.what()); return 3; }
-    catch (const std::exception& e) { std::snprintf(error,error_capacity,"%s",e.what()); return 5; }
-    catch (...) { std::snprintf(error,error_capacity,"unexpected full2D native exception"); return 5; }
-}
-
-struct RunOwner {
-    tpmshx_full_2d_callbacks_v2 callbacks{};
+struct SavedPlaneRun::Impl {
+    PlaneCallbacks callbacks{};
     Full2DProblem data{};
     Full2DControl control{};
     std::vector<Vector> storage;
     std::unique_ptr<Full2DRun> run;
-    RunOwner(const size_t* shape,const double* const* arrays,const size_t* sizes,
-    const tpmshx_full_2d_config_v2* config,const tpmshx_energy_options_v1* energy,
-    const tpmshx_full_2d_energy_control_v4* explicit_energy,
+    Impl(const size_t* shape,const double* const* arrays,const size_t* sizes,
+    const PlaneConfig* config,const tpmshx_energy_options_v1* energy,
+    const PlaneEnergyControl* explicit_energy,
     const tpmshx_model_h_iteration_options_v1* model_h,
-    const tpmshx_full_2d_callbacks_v2* callbacks,size_t cpu_threads) {
+    const PlaneCallbacks* callbacks,size_t cpu_threads) {
         if((energy!=nullptr)+(explicit_energy!=nullptr)+(model_h!=nullptr)>1)
             throw std::invalid_argument("conflicting full energy options");
         if(callbacks)this->callbacks=*callbacks;
@@ -273,11 +261,8 @@ struct RunOwner {
                 &side.inlet_geometry,&side.outlet_geometry,&side.inlet_profile,&side.outlet_profile,&side.outlet_u_fraction})copy(*field);
     }
 };
-using run_state_c_views::SnapshotOwner;
-using run_state_c_views::state_record;
-
-tpmshx_full_2d_energy_state_v1 energy_state(const Full2DThermalState& state) {
-    tpmshx_full_2d_energy_state_v1 out{};
+PlaneEnergyState energy_state(const Full2DThermalState& state) {
+    PlaneEnergyState out{};
     const auto* e=std::get_if<EnthalpyResult>(&state.result);
     if(!e)return out;
     out.energy=energy_c_view(*e);
@@ -289,166 +274,73 @@ tpmshx_full_2d_energy_state_v1 energy_state(const Full2DThermalState& state) {
     }
     return out;
 }
-} // namespace
-extern "C" uint32_t TPMSHX_THERMAL_CALL tpmshx_full_2d_abi_version(void) { return TPMSHX_FULL_2D_ABI_VERSION; }
-extern "C" void TPMSHX_THERMAL_CALL tpmshx_full_2d_release_v2(tpmshx_full_2d_result_v2* result) {
-    if (!result) return;
-    delete static_cast<Owner*>(result->owner); *result={};
-}
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_energy_evidence_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_full_2d_energy_evidence_v1* evidence) {
-    if(!result || !result->owner || !evidence)return 1;
-    const auto& owner=*static_cast<const Owner*>(result->owner);
-    tpmshx_full_2d_energy_evidence_v1 out{};
-    if(!owner.result.cancelled) {
-        out.main=energy_state(owner.result.thermal);
-        if(owner.result.refined)out.fine=energy_state(owner.result.refined->thermal);
-        out.outer=owner.energy_outer.data();out.outer_count=owner.energy_outer.size();
-    }
-    *evidence=out;return 0;
-}
+PlaneRaw::~PlaneRaw() = default;
+SavedPlaneRun::~SavedPlaneRun() = default;
+void SavedPlaneRun::ImplDeleter::operator()(Impl* p) const noexcept { delete p; }
 
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_energy_update_scale_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_energy_update_scale_v1* scale) {
-    if(!result || !result->owner || !scale)return 1;
-    const auto& r=static_cast<const Owner*>(result->owner)->result;
-    *scale=energy_update_scale_c_view(r.cancelled?nullptr:std::get_if<EnthalpyResult>(&r.thermal.result));
-    return 0;
-}
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_energy_effective_settings_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_full_2d_energy_effective_settings_v1* settings) {
-    if(!result || !result->owner || !settings)return 1;
-    const auto& owner=*static_cast<const Owner*>(result->owner);
-    *settings={owner.energy_settings,owner.energy_settings,
-        owner.energy_outer_settings.data(),owner.energy_outer_settings.size()};
-    return 0;
-}
-
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_model_enthalpy_evidence_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_full_2d_model_enthalpy_evidence_v1* evidence) {
-    if(!result || !result->owner || !evidence)return 1;
-    const auto& r=static_cast<const Owner*>(result->owner)->result;
-    tpmshx_full_2d_model_enthalpy_evidence_v1 out{};
-    if(!r.cancelled) {
-        if(!r.thermal.temperature_algorithm.empty() && r.thermal.physical_audit)
-            out.main=model_enthalpy_c_view(*r.thermal.physical_audit,
-                r.thermal.temperature_cp_coefficients,r.thermal.temperature_algorithm.c_str(),2);
-        if(r.refined && !r.refined->thermal.temperature_algorithm.empty() && r.refined->thermal.physical_audit) {
-            const auto& f=r.refined->thermal;
-            out.fine=model_enthalpy_c_view(*f.physical_audit,
-                f.temperature_cp_coefficients,f.temperature_algorithm.c_str(),2);
+void SavedPlaneRun::initialize(const size_t* shape, const double* const* arrays, const size_t* sizes,
+    const tpmshx_energy_options_v1* energy, const PlaneEnergyControl* explicit_energy,
+    const tpmshx_model_h_iteration_options_v1* model_h, const PlaneControl& host, const RunStateRecord* state) {
+    plane_work([&] {
+        impl_.reset(new Impl(shape, arrays, sizes, &config_, energy, explicit_energy, model_h,
+                             &host.callbacks, host.cpu_threads));
+        auto& data = impl_->data;
+        auto& control = impl_->control;
+        if (state) {
+            auto restored = import_full_2d_state(data, control, *state);
+            impl_->run = std::make_unique<Full2DRun>(data, control, restored);
+        } else {
+            impl_->run = std::make_unique<Full2DRun>(data, control);
         }
-    }
-    *evidence=out;return 0;
+    });
 }
 
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_last_closure_ranges_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_range_observations_view_v1* ranges) {
-    if(!result || !result->owner || !ranges) return 1;
-    const auto& owner=*static_cast<const Owner*>(result->owner);
-    *ranges={owner.result.cancelled?nullptr:owner.last_ranges.data(),
-             owner.result.cancelled?0:owner.last_ranges.size()};
-    return 0;
+Full2DPhase SavedPlaneRun::phase() const { return impl_->run->phase(); }
+Full2DPhase SavedPlaneRun::advance() { return plane_work([&] { return impl_->run->advance_step(); }); }
+
+RunStateRecord SavedPlaneRun::snapshot() const {
+    return plane_work([&] { return export_full_2d_state(impl_->data, impl_->control, impl_->run->snapshot()); });
 }
 
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_physical_heat_ledger_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_full_2d_physical_heat_ledger_v1* evidence) {
-    if(!result || !result->owner || !evidence)return 1;
-    const auto& r=static_cast<const Owner*>(result->owner)->result;
-    tpmshx_full_2d_physical_heat_ledger_v1 out{};
-    if(!r.cancelled) {
-        if(r.thermal.physical_audit) out.main=physical_ledger_c_view(*r.thermal.physical_audit,2);
-        if(r.refined && r.refined->thermal.physical_audit)
-            out.fine=physical_ledger_c_view(*r.refined->thermal.physical_audit,2);
-    }
-    *evidence=out;return 0;
+std::unique_ptr<PlaneRaw> SavedPlaneRun::transfer() {
+    return plane_work([&] {
+        auto out = std::make_unique<PlaneRaw>();
+        out->buffers = std::make_unique<PlaneBuffers>();
+        auto& owner = *out->buffers;
+        owner.result = impl_->run->take_result();
+        const auto& r = owner.result;
+        const auto* h = std::get_if<EnthalpyResult>(&r.thermal.result);
+        owner.energy_settings = energy_settings_c_view(impl_->control.enthalpy,
+            !r.cancelled && h && h->stop != EnthalpyStop::cancelled);
+        fill(*out, owner, impl_->data);
+        out->settings = {owner.energy_settings, owner.energy_settings,
+            owner.energy_outer_settings.data(), owner.energy_outer_settings.size()};
+        out->update_scale = energy_update_scale_c_view(h);
+        out->energy.main = energy_state(r.thermal);
+        if (r.refined) out->energy.fine = energy_state(r.refined->thermal);
+        out->energy.outer = owner.energy_outer.data();
+        out->energy.outer_count = owner.energy_outer.size();
+        const auto ledger = [](const Full2DThermalState& t, tpmshx_model_enthalpy_evidence_v1& temperature,
+                               tpmshx_physical_heat_ledger_v1& heat) {
+            if (t.physical_audit) {
+                heat = physical_ledger_c_view(*t.physical_audit, 2);
+                if (!t.temperature_algorithm.empty())
+                    temperature = model_enthalpy_c_view(*t.physical_audit, t.temperature_cp_coefficients,
+                                                         t.temperature_algorithm.c_str(), 2);
+            }
+        };
+        ledger(r.thermal, out->temperature.main, out->ledgers.main);
+        if (r.refined) ledger(r.refined->thermal, out->temperature.fine, out->ledgers.fine);
+        out->last_ranges = {owner.last_ranges.data(), owner.last_ranges.size()};
+        out->sampling = {owner.property_sampling.data(), owner.property_sampling.size()};
+        out->model_h = {owner.model_h_iterations.data(), owner.model_h_iterations.size()};
+        for (std::size_t side = 0; side < 2; ++side) {
+            const auto& value = r.flow[side].result;
+            if (value.iterations) out->methods[side] = {value.fixed_density_acceleration
+                ? "simple_2d_fixed_density_anderson_v1" : "simple_2d_v1", value.iterations,
+                value.acceleration_attempts, value.acceleration_accepted};
+        }
+        return out;
+    });
 }
-
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_property_sampling_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_property_sampling_v1* sampling) {
-    if(!result || !result->owner || !sampling)return 1;
-    const auto& owner=*static_cast<const Owner*>(result->owner);
-    *sampling={owner.property_sampling.data(),owner.property_sampling.size()};
-    return 0;
-}
-
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_model_h_iterations_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_model_h_iteration_records_v1* records) {
-    if(!result || !result->owner || !records)return 1;
-    const auto& owner=*static_cast<const Owner*>(result->owner);
-    *records={owner.model_h_iterations.data(),owner.model_h_iterations.size()};return 0;
-}
-
-extern "C" {
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_create_v2(const size_t* shape,const double* const* arrays,const size_t* sizes,
-    const tpmshx_full_2d_config_v2* config,const tpmshx_energy_options_v1* energy,
-    const tpmshx_full_2d_energy_control_v4* explicit_energy,
-    const tpmshx_model_h_iteration_options_v1* model_h,
-    size_t cpu_threads,const tpmshx_full_2d_callbacks_v2* callbacks,void** run,char* error,size_t capacity) {
-    return guarded_run([&] {
-        if(!run || *run)throw std::invalid_argument("invalid full 2D run output");
-        auto owner=std::make_unique<RunOwner>(shape,arrays,sizes,config,energy,explicit_energy,model_h,callbacks,cpu_threads);
-        owner->run=std::make_unique<Full2DRun>(owner->data,owner->control);
-        *run=owner.release();
-    },error,capacity);
-}
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_restore_v2(const size_t* shape,const double* const* arrays,const size_t* sizes,
-    const tpmshx_full_2d_config_v2* config,const tpmshx_energy_options_v1* energy,
-    const tpmshx_full_2d_energy_control_v4* explicit_energy,
-    const tpmshx_model_h_iteration_options_v1* model_h,
-    size_t cpu_threads,const tpmshx_full_2d_callbacks_v2* callbacks,
-    const tpmshx_run_state_field_v1* fields,size_t count,void** run,char* error,size_t capacity) {
-    return guarded_run([&] {
-        if(!run || *run)throw std::invalid_argument("invalid full 2D run output");
-        auto owner=std::make_unique<RunOwner>(shape,arrays,sizes,config,energy,explicit_energy,model_h,callbacks,cpu_threads);
-        const auto state=import_full_2d_state(owner->data,owner->control,state_record(fields,count));
-        owner->run=std::make_unique<Full2DRun>(owner->data,owner->control,state);
-        *run=owner.release();
-    },error,capacity);
-}
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_phase_v1(const void* run,uint32_t* phase) {
-    if(!run || !phase)return 1;
-    *phase=static_cast<uint32_t>(static_cast<const RunOwner*>(run)->run->phase());return 0;
-}
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_advance_step_v1(void* run,uint32_t* phase,char* error,size_t capacity) {
-    return guarded_run([&] {
-        if(!run || !phase)throw std::invalid_argument("invalid full 2D step argument");
-        *phase=static_cast<uint32_t>(static_cast<RunOwner*>(run)->run->advance_step());
-    },error,capacity);
-}
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_snapshot_v1(
-    const void* run,tpmshx_run_state_v1* state,char* error,size_t capacity) {
-    return guarded_run([&] {
-        if(!run || !state || state->owner)throw std::invalid_argument("invalid full 2D snapshot output");
-        const auto& owner=*static_cast<const RunOwner*>(run);
-        auto snapshot=std::make_unique<SnapshotOwner>(export_full_2d_state(owner.data,owner.control,owner.run->snapshot()));
-        const tpmshx_run_state_v1 value{snapshot->fields.data(),snapshot->fields.size(),snapshot.get()};
-        snapshot.release();*state=value;
-    },error,capacity);
-}
-int TPMSHX_THERMAL_CALL tpmshx_full_2d_run_take_result_v1(
-    void* run,tpmshx_full_2d_result_v2* result,char* error,size_t capacity) {
-    return guarded_run([&] {
-        if(!run || !result || result->owner)throw std::invalid_argument("invalid full 2D result output");
-        auto& owner=*static_cast<RunOwner*>(run);
-        *result=publish_result(owner.run->take_result(),owner.data,owner.control);
-    },error,capacity);
-}
-void TPMSHX_THERMAL_CALL tpmshx_full_2d_run_release_v1(void** run) {
-    if(run) {delete static_cast<RunOwner*>(*run);*run=nullptr;}
-}
-}
-
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_full_2d_get_flow_methods_v1(
-    const tpmshx_full_2d_result_v2* result,tpmshx_full_2d_flow_method_v1 output[2]) {
-    if(!result || !result->owner || !output)return 1;
-    const auto& owner=*static_cast<const Owner*>(result->owner);
-    tpmshx_full_2d_flow_method_v1 methods[2]{};
-    if(!owner.result.cancelled)for(std::size_t side=0;side<2;++side) {
-        const auto& value=owner.result.flow[side].result;
-        if(value.iterations)methods[side]={value.fixed_density_acceleration
-            ? "simple_2d_fixed_density_anderson_v1":"simple_2d_v1",value.iterations,
-            value.acceleration_attempts,value.acceleration_accepted};
-    }
-    std::copy(std::begin(methods),std::end(methods),output);return 0;
-}
+}  // namespace tpmshx::stages

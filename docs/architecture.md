@@ -24,14 +24,14 @@ Missing native libraries, ABI mismatches, or missing active symbols fail explici
 ## Four native images
 
 Preparation uses a C interface. Geometry, solver, and result use CPython extensions.
-Quick Design uses solver interface 1. The 2D and 3D C entries use the same loaded solver image.
+Quick Design and full 2D use solver extension interface 1. Full 3D uses the C entries in the same image.
 An explicit `RunControl.native_library` selects the solver. A process can use byte-identical copies of its selected build. A different build requires a new process.
 
 | Native image | Source | Interface and role |
 | --- | --- | --- |
 | `_tm1_geometry` | [native/bindings/](../native/bindings/) and [native/geometry/](../native/geometry/) | Geometry interface 2: TPMS cell geometry, chi/Kss, material values from LUT porosity and area, grids, ports, splines, sigmoid fields, and zones. |
 | `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3. Properties, Nu, fixed D-F, 2D/3D preparation, inlet queries, sigmoid table interpolation, and shared inlet, sigmoid, scalar geometry and EOS caches. |
-| `_tm1_solver` | [native/bindings/](../native/bindings/) and [native/solver/](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4 (capture ABI 2), and Quick Design interface 1. Includes SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
+| `_tm1_solver` | [native/bindings/](../native/bindings/) and [native/solver/](../native/solver/) | Run2D and Quick Design use extension interface 1. Saved 3D uses ABI 4 and capture ABI 2. Includes SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
 | `_tm1_result` | [native/bindings/](../native/bindings/) and [native/postprocess/](../native/postprocess/) | Result interface 3 (`float64` arrays and `int32` zone labels): metrics, physical balances, applicability checks, zone statistics, and qualification. |
 
 Shared coefficients, bounds, and defaults come from [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json).
@@ -114,7 +114,7 @@ See [kept Python responsibilities](numerical-contracts.md#retained-python-respon
 
 The four shipped native images have no link cycle.
 Each CMake scope builds an independent image.
-The geometry and result extensions export their `PyInit__tm1_<stage>` initializer. The solver also exports the 2D and 3D C entries in [solver.exports](../native/bindings/solver.exports). The six SuperLU hooks in this manifest are macOS exports.
+The geometry and result extensions export their `PyInit__tm1_<stage>` initializer. The solver also exports the 3D C entries in [solver.exports](../native/bindings/solver.exports). The six SuperLU hooks in this manifest are macOS exports.
 Each Windows extension also exports the 19 nanobind 3.1.0 exception symbols in the [Windows manifest](../native/bindings/nanobind-windows.exports).
 Only `native/preprocess/` and `native/solver/` link separate static CoolProp archives; `native/geometry/` and `native/postprocess/` link no CoolProp.
 The following compile-time dependencies cross C++ directories.
@@ -122,7 +122,7 @@ The following compile-time dependencies cross C++ directories.
 | Edge | Source or header sites | Reason |
 | --- | --- | --- |
 | `native/bindings/` -> `native/postprocess/` | `result_module.cpp` and `result_evidence.hpp` call the static result core. | The nanobind module owns Python objects and releases the GIL for native calculations. |
-| `native/bindings/` -> `native/solver/` | `solver_module.cpp` calls the Quick Design stage. | The binding releases the GIL during the solve and reacquires it for callbacks. |
+| `native/bindings/` -> `native/solver/` | `solver_module.cpp` calls the Quick Design stage. The `solver_plane*.cpp` adapters call the saved 2D stage and the physical ports query. | The binding releases the GIL during the solve and reacquires it for callbacks. |
 | `native/bindings/` -> `native/geometry/` | `geometry_module.cpp` calls the static geometry, grid, zone and field kernels. It includes `../geometry/field_{continuous,sigmoid}.hpp`. | The nanobind module owns Python objects and releases the GIL for native calculations. |
 | `native/preprocess/` <-> `native/numerics/` | `native/preprocess/preparation_properties.hpp` includes `../numerics/property_kernels.hpp`. `native/numerics/df_summary.cpp` includes `tpmshx/preparation_df.hpp`. | `native/preprocess/preparation_property_points.cpp` defines the six preparation adapter functions. `native/numerics/fluid_properties.cpp` defines the shared property kernels. The preparation and solver builds use the same D-F summary function. |
 | `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` compiles `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` into hidden static target `tpmshx_capture_math`. `native/solver/stage_capture_2d.cpp` includes `../postprocess/result_zone_capture.hpp`. | Reuses exact result arithmetic during solver capture and keeps `_tm1_result` standalone with no solver dependency. |

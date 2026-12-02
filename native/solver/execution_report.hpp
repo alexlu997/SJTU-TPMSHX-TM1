@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdio>
+#include "saved_plane.hpp"
 #include <mutex>
 #include "tpmshx/recorded_report.hpp"
 #include "tpmshx/stage_run_3d_c_api.h"
@@ -25,8 +26,8 @@ public:
     }
 };
 Report::Object execution_report(const tpmshx_stage_execution_v1&, const tpmshx_result_evidence_v1&);
-Report effective_settings(const tpmshx_preparation_case_2d_v1&, const tpmshx_stage_run_result_2d_v1&,
-                          const tpmshx_stage_run_2d_execution_v1&, const tpmshx_full_2d_flow_method_v1 (&)[2]);
+Report effective_settings(const tpmshx_preparation_case_2d_v1&, const PlaneResultView&,
+                          const PlaneExecution&, const PlaneFlowMethod (&)[2]);
 Report effective_settings(const tpmshx_stage_saved_case_3d_v4&, const tpmshx_stage_run_result_3d_v1&,
                           const tpmshx_stage_run_3d_execution_v1&);
 Report quick_models(const SavedQuickCase&);

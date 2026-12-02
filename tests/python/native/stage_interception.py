@@ -75,10 +75,9 @@ def run_stage(case, control=None, *, resume_state=None, checkpoint=None, checkpo
 def saved_2d_inputs(case):
     """Return the settings that the saved 2D stage validates before it packs ``case``."""
     driver = full_2d_stage.StageDriver(library_path())
-    entries = full_2d_stage.stage_entries(driver.library)
     cfg, prepared, _ = full_2d.saved_inputs(
         case, full_2d.execution_grid(case),
-        packing=entries['packing'], port_windows_fit=entries['port_windows_fit'])
+        packing=driver.packing, port_windows_fit=driver.module.plane_port_windows_fit)
     return cfg, prepared, cfg['compute_cfg']
 
 

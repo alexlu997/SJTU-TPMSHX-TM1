@@ -4,7 +4,7 @@
 
 | Calculation | Start with the caller | Follow the C++ solution |
 | --- | --- | --- |
-| Full 2D | [2D stage binding](../../python/cpp_interface/full_2d_stage.py#L503) | [Full2DRun::advance_impl](full_2d.cpp#L1095) advances through the outer, flow and thermal iteration boundaries. Start in [simple_2d.cpp](simple_2d.cpp) for changes to the velocity or pressure iterations. |
+| Full 2D | [2D stage binding](../../python/cpp_interface/full_2d_stage.py) | [Full2DRun::advance_impl](full_2d.cpp#L1095) advances through the outer, flow and thermal iteration boundaries. Start in [simple_2d.cpp](simple_2d.cpp) for changes to the velocity or pressure iterations. |
 | Full 3D | [3D stage binding](../../python/cpp_interface/full_3d_stage.py#L672) | [Full3DRun::advance_step](full_3d.cpp#L1505) solves the initial flow on both sides, then updates temperature and flow. See [simple_3d.cpp](simple_3d.cpp) for 3D SIMPLE. |
 | Quick Design | [Quick Design binding](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L116) updates fluid properties on both sides and [calls the common temperature solver](quick_design_driver.cpp#L206). |
 
@@ -54,7 +54,7 @@ The Python bindings in [python/cpp_interface/](../../python/cpp_interface/) call
 - Prepared meshes and saved model parameters
   - [prepared_mesh.cpp](prepared_mesh.cpp) · [stage_saved_models.hpp](stage_saved_models.hpp)
 - Full-run entries behind the stages and raw result queries
-  - [full_2d_c_api.cpp](full_2d_c_api.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
+  - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
 - Recipe identity and default queries
   - [model_h_algorithm_c_api.cpp](model_h_algorithm_c_api.cpp) · [energy_algorithm_c_api.cpp](energy_algorithm_c_api.cpp) · [temperature_algorithm_c_api.cpp](temperature_algorithm_c_api.cpp)
 - Quick Design stage interface and solve

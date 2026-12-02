@@ -1,11 +1,10 @@
 """Shared configurations and checks for the native stage run tests."""
-import ctypes as ct
 import json
 
 import numpy as np
 
-from tm1.cpp_interface.solver_library._result_wire import Evidence
-from tests.python.native.shared_library import HOST, PREFIX, ROOT, SUFFIX, _required
+from tm1.cpp_interface import extensions
+from tm1.cpp_interface import _native_result as core
 from tests.python.native_preparation_abi import (
     _configuration_3d, _configuration_continuous, _configuration_continuous_3d, _configuration_fluids,
     _configuration_spatial_3d,
@@ -63,17 +62,24 @@ def volume_configuration(pair=('air', 'water'), layout='uniform'):
 
 
 def evaluate_evidence(evidence):
-    """Read the saved 2D solver evidence through the qualification bridge."""
-    path = ROOT / '.cache/native-deps/build' / f'result-{HOST}' / f'{PREFIX}result_evidence_bridge{SUFFIX}'
-    library = ct.CDLL(str(_required(path)))
-    receive = ct.CFUNCTYPE(None, ct.c_char_p)
-    function = library.tm1_test_evaluate_2d
-    function.argtypes = [ct.POINTER(Evidence), receive, ct.POINTER(ct.c_char), ct.c_size_t]
-    function.restype = ct.c_int
-    reports, error = [], ct.create_string_buffer(4096)
-    status = function(ct.byref(evidence), receive(reports.append), error, len(error))
-    assert status == 0, error.value.decode()
-    return json.loads(reports[0])
+    """Evaluate the detached solver evidence in the independent result extension."""
+    evaluation, _, status, cause, number, _, message = extensions.load('result').module.query(
+        evidence, type, 0, None, {}, lambda events: core.notify(events))
+    core.check(status, cause, number, message)
+    return json.loads(evaluation[0])
+
+
+def plane_arguments(case, control):
+    from tm1.cpp_interface import full_2d_stage as stage
+    from tm1.solvers import full_2d
+    driver = stage.StageDriver(control.native_library, table_directory=control.native_table_directory)
+    checked = driver.mesh_shape(case)
+    cfg, prepared, experiment = full_2d.saved_inputs(case, full_2d.execution_grid(case, checked),
+        checked_geometry=checked is not None, packing=driver.packing, port_windows_fit=driver.module.plane_port_windows_fit)
+    saved = stage.saved_plane.saved_case(case, cfg, prepared, experiment)
+    args = [saved, stage.saved_plane.request(cfg), case.case_id, driver.table_directory, control.native_cpu_threads(),
+            *stage._callbacks(control), None]
+    return driver.module, args
 
 
 def plane_state_equal(actual, expected):

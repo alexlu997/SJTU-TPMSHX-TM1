@@ -359,7 +359,8 @@ def borrow_solver_mesh(case, library, dimension):
     return None
 
 
-def pack_saved_resources(case, models, nu, saved, settings, keepalive):
+def validate_saved_resources(case, settings):
+    """Check the saved model roles and return the resources in solver order."""
     from tm1.data_types.model_refs import ModelRef
 
     roles = case.metadata['model_roles']
@@ -367,15 +368,13 @@ def pack_saved_resources(case, models, nu, saved, settings, keepalive):
     if set(roles) != set(names) or sorted(roles.values()) != list(range(len(case.model_refs))):
         raise ValueError(f"{case.grid['dimension']}D model roles must account for every recorded resource")
     recorded_settings = case.parameters['sco2_nu'] if case.grid['dimension'] == 3 else vars(settings)
+    resources = []
     for index, role in enumerate(names):
         ref = case.model_refs[roles[role]]
         if not isinstance(ref, ModelRef):
             raise TypeError('model resource must be a ModelRef')
-        model = models[index]
-        model.name, model.version = borrow_text(ref.name, keepalive), borrow_text(ref.version, keepalive)
         params = ref.parameters
         if index < 2:
-            model.side = borrow_text('AB'[index], keepalive)
             if set(params) - {'fluid', 'sco2_nu'} or 'fluid' not in params:
                 raise ValueError('fluid model requires fluid and optional sco2_nu parameters')
             fluid = params['fluid']
@@ -387,17 +386,31 @@ def pack_saved_resources(case, models, nu, saved, settings, keepalive):
                 normalized = None
             if normalized not in ('air', 'co2', 'sco2', 'water'):
                 raise ValueError(f"unknown fluid {fluid!r}; known: ['air', 'co2', 'sco2', 'water']")
-            saved.resource_fluids[index] = borrow_text(normalized, keepalive)
             if params['sco2_nu'] != recorded_settings:
                 raise ValueError(f'prepared Nu settings and fluid {"AB"[index]} resource disagree')
             selection = Sco2NuConfig(**params['sco2_nu']).validate()
-            pack_nu(saved.resource_nu[index], selection, keepalive)
-        elif index == 2 and params:
-            raise ValueError('geometry resource takes no fixed parameters')
+            resources.append((ref.name, ref.version, normalized, selection))
+        elif index == 2:
+            if params:
+                raise ValueError('geometry resource takes no fixed parameters')
+            resources.append((ref.name, ref.version, None, None))
         elif index == 3:
             if set(params) != {'topology'}:
                 raise ValueError('Darcy-Forchheimer resource requires topology')
-            saved.resource_topology = borrow_text(params['topology'], keepalive)
+            resources.append((ref.name, ref.version, params['topology'], None))
+    return resources
+
+
+def pack_saved_resources(case, models, nu, saved, settings, keepalive):
+    for index, (name, version, parameter, selection) in enumerate(validate_saved_resources(case, settings)):
+        model = models[index]
+        model.name, model.version = borrow_text(name, keepalive), borrow_text(version, keepalive)
+        if index < 2:
+            model.side = borrow_text('AB'[index], keepalive)
+            saved.resource_fluids[index] = borrow_text(parameter, keepalive)
+            pack_nu(saved.resource_nu[index], selection, keepalive)
+        elif index == 3:
+            saved.resource_topology = borrow_text(parameter, keepalive)
     pack_nu(nu, settings, keepalive)
 
 

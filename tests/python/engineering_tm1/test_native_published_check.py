@@ -8,7 +8,7 @@ import pytest
 from engineering.scripts import build_native_dependencies as native
 
 MANIFESTS = {
-    'solver': ('native/bindings/solver.exports', ['_PyInit__tm1_solver', '_tpmshx_stage_run_2d_abi_version', '_tpmshx_superlu_solve_v1']),
+    'solver': ('native/bindings/solver.exports', ['_PyInit__tm1_solver', '_tpmshx_stage_run_3d_abi_version', '_tpmshx_superlu_solve_v1']),
     'geometry': ('native/bindings/geometry.exports', ['_PyInit__tm1_geometry']),
     'preparation': ('native/preprocess/preparation.exports', ['_tpmshx_preparation_abi_version_v1']),
     'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),

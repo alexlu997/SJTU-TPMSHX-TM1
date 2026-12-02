@@ -4,9 +4,9 @@
 
 ## Active C ABI
 
-Preparation ABI 5, Quick Design preparation v3, 2D saved stage ABI 6, and 3D saved stage ABI 4 define the active computation C interfaces.
-Quick Design uses solver extension interface 1. The result extension uses interface 3.
-All preparation and saved-run descriptors are flat structs with one top-level `(abi_version, struct_size)` header and no nested `values` chain.
+Preparation ABI 5, Quick Design preparation v3, and 3D saved stage ABI 4 define the active computation C interfaces.
+Quick Design and saved 2D cases use solver extension interface 1. The result extension uses interface 3.
+The preparation and saved 3D C descriptors are flat structs with one top-level `(abi_version, struct_size)` header and no nested `values` chain.
 All stage numeric buffers use `float64`, and zone labels use `int32`.
 The libraries export no earlier version of these stage operations.
 
@@ -15,14 +15,13 @@ The libraries export no earlier version of these stage operations.
 | 2D preparation (ABI 5) | `tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`, `tpmshx_preparation_2d_stripe_prepare_case_v1`, `tpmshx_query_inlet_properties_v2`, `tpmshx_preparation_cached_inlet_v1`, `tpmshx_preparation_cached_inlet_release_v1`, `tpmshx_preparation_sigmoid_lut_{create,release}_v7`, `tpmshx_preparation_sigmoid_{table,sample}_v1`, `tpmshx_preparation_df_experiment_scope_v1`, `tpmshx_preparation_collect_range_v1` |
 | 3D preparation (ABI 5) | `tpmshx_preparation_3d_{continuous,spatial}_{capacities,resolve_flow,prepare_case}_v1` |
 | Quick Design preparation | `tpmshx_prepare_quick_design_v3`, `tpmshx_quick_pressure_fractions_v3`, `tpmshx_quick_prepared_release_v2` |
-| 2D stage run (saved ABI 6) | `tpmshx_stage_run_2d_abi_version`, `tpmshx_run_saved_case_2d_v6`, `tpmshx_stage_run_2d_{create,restore}_saved_v6`, `tpmshx_stage_run_2d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`, `tpmshx_stage_run_2d_{records,execution_view,get_capture,zone_temperatures,report}_v1`, `tpmshx_stage_borrow_mesh_v1`, `tpmshx_stage_port_windows_fit_2d_v1`, `tpmshx_stage_ports_complete_v1`, `tpmshx_stage_run_2d_admit_experiment_v1` |
-| 3D stage run (saved ABI 4, capture ABI 2) | `tpmshx_stage_run_3d_abi_version`, `tpmshx_stage_capture_3d_abi_version`, `tpmshx_run_saved_case_3d_v4`, `tpmshx_stage_run_3d_{create,restore}_saved_v4`, `tpmshx_stage_run_3d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`, `tpmshx_stage_run_3d_{admit_flow,records,execution_view,get_capture,report}_v1` |
-| Raw stage-result queries | `tpmshx_full_{2,3}d_abi_version`, `tpmshx_full_2d_get_{energy_evidence,energy_update_scale,energy_effective_settings,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,flow_methods}_v1`, `tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`, `tpmshx_run_state_release_v1` |
+| 3D stage run (saved ABI 4, capture ABI 2) | `tpmshx_stage_borrow_mesh_v1`, `tpmshx_stage_run_3d_abi_version`, `tpmshx_stage_capture_3d_abi_version`, `tpmshx_run_saved_case_3d_v4`, `tpmshx_stage_run_3d_{create,restore}_saved_v4`, `tpmshx_stage_run_3d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`, `tpmshx_stage_run_3d_{admit_flow,records,execution_view,get_capture,report}_v1` |
+| Raw stage-result queries | `tpmshx_full_3d_abi_version`, `tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`, `tpmshx_run_state_release_v1` |
 | Recipe identity and defaults | `tpmshx_temperature_algorithm_v1`, `tpmshx_model_h_algorithm_v1`, `tpmshx_energy_algorithm_version_v1`, `tpmshx_full_enthalpy_defaults_v1` |
 
 Each preparation family also exports its matching `*_flow_release_v1` and `*_case_release_v1` functions.
 A library missing a required active entry is a deployment error; Python does not select an archived runtime or fallback route.
-Saved-stage entries define the active C interface. Only the Python bindings call it.
+The saved 3D stage entries define the active solver C interface. Only the Python bindings call it.
 Raw stage-result queries read the `raw` result that a stage result borrows. Release only the stage result.
 The solver library exports no direct full-solve, run-continuation, or per-driver C entry.
 See [C++ migration history](history/cpp-migration-history.md) for retired `v1`–`v11` ABI records.
@@ -43,16 +42,16 @@ Keep the callback functions and their context valid until you release the run.
 - **Library boundaries**: preparation and solver link their separate locked CoolProp static libraries; the result extension links no preparation, solver, CoolProp, or Qt code.
 - The Python host passes recorded evidence and callbacks to `_tm1_result.query`. The extension reads `float64` arrays and `int32` labels. The host issues `RuntimeWarning` for divide-by-zero, overflow and invalid operations.
 
-After a completed 2D or 3D stage run, copy evidence from the live result before releasing it:
+A completed Run2D returns detached execution records and a report with `solver_notices`. The 3D binding copies the following views before it releases the stage result.
 
-- `tpmshx_stage_run_{2d,3d}_records_v1`: property samples, last closure ranges, temperature model records, energy relations, SIMPLE stop reasons, and 3D drag summaries.
-- `tpmshx_stage_run_{2d,3d}_execution_view_v1`: applied thermal controls, energy evidence, update scale, model-h records, and sCO2 runtime notices.
-- `tpmshx_stage_run_{2d,3d}_report_v1`: JSON execution report with resolved grid, fluids, executed states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels.
+- `tpmshx_stage_run_3d_records_v1`: property samples, last closure ranges, temperature model records, energy relations, SIMPLE stop reasons, and 3D drag summaries.
+- `tpmshx_stage_run_3d_execution_view_v1`: applied thermal controls, energy evidence, update scale, model-h records, and sCO2 runtime notices.
+- `tpmshx_stage_run_3d_report_v1`: JSON execution report with resolved grid, fluids, executed states, property samples, `effective_settings`, and model-h balances. The report includes `solver_warnings` and `cfd` labels.
 
 Python combines case notices and run `nu-evidence` warnings into `scope_notes` in order without duplicates.
 The independent result stage decides metric availability and qualification.
 
-For mass on physical faces, use `tpmshx_stage_ports_complete_v1` in the solver.
+For mass on physical faces, use `_tm1_solver.ports_complete` in the solver.
 Supply the staggered arrays in physical axis order and both opening masks in transverse axis order.
 Live 2D capture uses the loaded solver. A standalone capture uses `TPMSHX_NATIVE_SOLVER_EXTENSION`, then the published solver path if the variable is absent.
 Saved results retain an unknown boundary status.
@@ -176,18 +175,13 @@ Return values are 0 for completion, −1 for a checkpoint, −2 for cancellation
 The host can detach and write the checkpoint before it enters the drive again.
 A cancelled 3D run can retain a partial bootstrap trace.
 
-`stage_run_c_api.h` connects the flat saved case `tpmshx_stage_saved_case_2d_v6` (ABI 6) and the request `tpmshx_stage_run_request_2d_v4` to `Full2DRun`.
-Confirm `tpmshx_stage_run_2d_abi_version() == 6` before calling any 2D saved-stage entry.
-The saved case borrows a validated prepared view, flow grids, design fields, model references, nominal thermal-side tuples, and experimental settings without preparing the case again.
+The solver extension exposes `Run2D` for ordinary execution and checkpoint recovery. The run owns its native state and retains the prepared arrays and callbacks. Both routes use `drive`. It returns 0 at completion, −1 at a requested checkpoint, and −2 at cancellation. Use `advance` for one step and `phase` to read its phase.
 
-- **One-shot run**: `tpmshx_run_saved_case_2d_v6` runs to completion in C++ and transfers an owned `tpmshx_stage_run_result_2d_v1` (release with `tpmshx_stage_run_2d_release_v1`).
-- **Step and checkpoint lifecycle**: `tpmshx_stage_run_2d_create_saved_v6`, `restore_saved_v6`, `advance_step_v1`, `drive_v1`, `finish_v1`, `phase_v1`, `snapshot_v1`, `take_result_v1`, and `release_run_v1`. Snapshots (`tpmshx_run_state_v1`, release with `tpmshx_run_state_release_v1`) own independent storage. Restoration requires the exact same build, prepared inputs, and numerical controls; only positive `cpu_threads` can change.
-- **Validation and capture helpers**: `tpmshx_stage_borrow_mesh_v1` validates and borrows aligned `float64` widths and thermal geometry. `tpmshx_stage_port_windows_fit_2d_v1` validates cross-axis port windows, and `tpmshx_stage_run_2d_admit_experiment_v1` validates experimental D-F applicability. `tpmshx_stage_run_2d_get_capture_v1` returns copied thermal, Nu, duty, and pressure-clip scalars. `tpmshx_stage_run_2d_zone_temperatures_v1` summarizes main-grid zone temperatures without loading the result library.
+`snapshot()` returns an independent dictionary of typed arrays and UTF-8 text. Restore a snapshot with the same build, prepared inputs and numerical controls. The positive CPU thread limit can change. After completion, `take_result()` transfers the result once. It detaches the fields, execution report, physical ledgers and applicability evidence before release. The returned arrays survive `close()`. An early call preserves the result. A failure after transfer consumes it.
 
-A null `energy` pointer in the 2D request selects the default T-SOU recipe (`temperature_sou`, `1e-8 K` from `model_parameters_v1.json`).
-Optional energy controls cannot be combined with `explicit_energy` or active `model_h` controls.
-Cancellation returns status 6 and cannot publish a successful stage result; status 4 reports a solver envelope failure.
-Python full 2D execution validates saved cases, replays closure warnings, and builds `FieldResult` in `python/solvers/full_2d.py`. `python/cpp_interface/full_2d_stage.py` packs saved options and environment switches, binds this lifecycle, copies native outputs before release, and shares capture readers in `python/cpp_interface/solver_library/stage_capture.py`. The binding selects the public exception from the diagnostic catalog with the native operation, status, and cause.
+`check_plane_mesh` validates grid widths, edges and thermal geometry. `plane_port_windows_fit` checks the transverse port bounds. `admit_plane_experiment` checks experimental D-F applicability. `plane_zones` returns zone temperatures and positions. The default conservative energy recipe is `temperature_sou` with a temperature update tolerance of `1e-8 K`. The C++ stage checks energy controls against the selected model-h route.
+
+`python/solvers/full_2d.py` validates saved cases, replays warnings and builds `FieldResult`. The Python binding translates native statuses and nested causes through the diagnostic catalog. Cancellation has status 6 and a solver envelope failure has status 4.
 
 ## Native 3D execution
 

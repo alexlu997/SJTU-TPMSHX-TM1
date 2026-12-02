@@ -386,8 +386,8 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
     ('applications/design/sizing.py', 'from ...cpp_interface import _native_result_checks as checks\nchecks.energy_ratio(1, 1)',
      'Quick final condition boundary -> tm1.cpp_interface._native_result_checks.energy_ratio', 1),
     ('solvers/physical_ledger.py', 'from ..cpp_interface.full_2d_stage import ports_complete', None, 0),
-    ('solvers/physical_ledger.py', 'from ..cpp_interface.full_2d_stage import stage_entries',
-     'solver port ledger boundary -> tm1.cpp_interface.full_2d_stage.stage_entries', 1),
+    ('solvers/physical_ledger.py', 'from ..cpp_interface.full_2d_stage import run_stage',
+     'solver port ledger boundary -> tm1.cpp_interface.full_2d_stage.run_stage', 1),
     ('solvers/physical_ledger.py', 'from ..cpp_interface import _native_result_checks',
      'solver port ledger boundary -> tm1.cpp_interface._native_result_checks', 1),
     ('applications/design/sizing.py', 'from ...cpp_interface import quick_preparation as wire',
@@ -463,16 +463,16 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
      'from .solver_library import stage_capture\n'
      'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n'
      '    from ..data_types.field_result import FieldResult', 'native_values -> domain', 0),
-    ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage as wire\nwire._Run()',
-     'full 2D solve boundary -> tm1.cpp_interface.full_2d_stage._Run', 1),
-    ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage as wire\nwire._StageResult()',
-     'full 2D solve boundary -> tm1.cpp_interface.full_2d_stage._StageResult', 1),
+    ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage as wire\nwire._state()',
+     'full 2D solve boundary -> tm1.cpp_interface.full_2d_stage._state', 1),
+    ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage as wire\nwire.copy_result()',
+     'full 2D solve boundary -> tm1.cpp_interface.full_2d_stage.copy_result', 1),
     ('solvers/full_2d.py', 'from ..cpp_interface.full_2d_stage import *',
      'full 2D solve boundary -> tm1.cpp_interface.full_2d_stage.*', 1),
     ('solvers/full_2d.py', 'from ..cpp_interface.solver_library import stage_capture',
      'full 2D solve boundary -> tm1.cpp_interface.solver_library', 1),
     ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage\n'
-     'full_2d_stage.StageDriver()\nfull_2d_stage.borrow_mesh()\nfull_2d_stage.stage_entries()\n'
+     'full_2d_stage.StageDriver()\n'
      'full_2d_stage.run_stage()\nfull_2d_stage.zone_temperatures()',
      None, 0),
     ('solvers/full_2d.py', 'from ..cpp_interface import full_2d_stage\nfull_2d_stage.check_experiment()',
