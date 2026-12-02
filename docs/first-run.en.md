@@ -216,7 +216,7 @@ Historical result reading and independent postprocessing do not load geometry.
 Preparation can also be published independently. First build locked CoolProp in the same cache. Then use `publish --component preparation`.
 This command builds no solver or run_state. It publishes only preparation and `preparation-build.json`.
 See the [preparation core](cpp-migration.md#native-preparation-core) for commands.
-Use `TPMSHX_PREPARATION_LIBRARY` to select its runtime file. Historical result reading and independent postprocessing do not load preparation.
+Use `TPMSHX_PREPARATION_EXTENSION` to select its runtime file. Historical result reading and independent postprocessing do not load preparation.
 Use `publish --component result` to publish result independently without building solver or model libraries. Select the configured interpreter's exact lock.
 Full 2D/3D evaluation and the three independent result queries need the current result stage image.
 The native stage also evaluates Quick Design metrics from `float64` operands. Pure HDF/JSON reads load no native library.

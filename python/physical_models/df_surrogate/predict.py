@@ -10,6 +10,7 @@ import warnings
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.run_control.run_warnings import record_warning
 from tm1.cpp_interface import _native_df
@@ -57,9 +58,9 @@ def predict_K_cF_vec(tpms_type: str, L_mm: np.ndarray, t_mm: np.ndarray,
     together.
 
     """
-    L_arr = np.asarray(L_mm, dtype=np.float64)
-    t_arr = np.asarray(t_mm, dtype=np.float64)
-    e_arr = np.asarray(eps_f, dtype=np.float64)
+    L_arr = np.asarray(reject_boolean(L_mm), dtype=np.float64)
+    t_arr = np.asarray(reject_boolean(t_mm), dtype=np.float64)
+    e_arr = np.asarray(reject_boolean(eps_f), dtype=np.float64)
     shape = np.broadcast(L_arr, t_arr, e_arr).shape
 
     model = _get_model(tpms_type, method)

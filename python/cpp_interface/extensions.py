@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import ctypes as ct
 import hashlib
 import importlib.util
 import json
@@ -15,7 +16,7 @@ from types import ModuleType
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR
 
 
-_VERSIONS = {'result': 3, 'geometry': 2, 'solver': 1}
+_VERSIONS = {'result': 3, 'geometry': 2, 'preparation': 1, 'solver': 1}
 _LOCK = threading.Lock()
 _Identity = tuple[int, int, int, int]
 
@@ -27,6 +28,12 @@ class Loaded:
     sha256: str
     published: dict | None
     identities: set[tuple[Path, _Identity]] = field(default_factory=set)
+
+
+@dataclass
+class _SplitLoaded(Loaded):
+    """Temporary B5a split-stage record carrying the same-image CDLL handle until B5b."""
+    cdll: ct.CDLL = field(default=None)  # type: ignore[assignment]
 
 
 _loaded: dict[str, Loaded] = {}
@@ -100,6 +107,7 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
             if actual != version:
                 raise RuntimeError(f'unsupported {stage} interface {actual} in {selected}; expected {version}')
             published = _record(stage, selected, digest)
+            cdll = ct.CDLL(str(selected)) if stage == 'preparation' else None
         finally:
             current: _Identity | None
             try:
@@ -110,6 +118,7 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
                 _changed[stage] = f'{stage} extension changed during load of {selected}; use a new process'
                 raise RuntimeError(_changed[stage])
         sys.modules[name] = module
-        result = Loaded(module, selected, digest, published, {pair})
+        result: Loaded = (_SplitLoaded(module, selected, digest, published, {pair}, cdll=cdll)
+                          if cdll is not None else Loaded(module, selected, digest, published, {pair}))
         _loaded[stage] = result
         return result

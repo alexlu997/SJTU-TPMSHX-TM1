@@ -146,7 +146,7 @@ def test_default_lut_cold_memory_and_disk_paths(monkeypatch, tmp_path, topology)
 
     def load_with_changed_selection(*args):
         with monkeypatch.context() as other:
-            other.setenv('TPMSHX_PREPARATION_LIBRARY', str(tmp_path / 'other-preparation-image'))
+            other.setenv('TPMSHX_PREPARATION_EXTENSION', str(tmp_path / 'other-preparation-image'))
             return load(*args)
 
     monkeypatch.setattr(sigmoid_field, 'load_default_table', load_with_changed_selection)

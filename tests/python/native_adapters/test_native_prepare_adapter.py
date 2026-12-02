@@ -195,14 +195,14 @@ def test_existing_experimental_selection(monkeypatch, spatial, topology, pair):
 def test_no_target_resolution_keeps_identity_without_library(monkeypatch):
     config = native_preparation_abi._configuration_mass_flow()
     config.fluid_A.u_mps = -99.
-    monkeypatch.setenv('TPMSHX_PREPARATION_LIBRARY', '/missing/preparation/library')
+    monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
     assert api.resolve_inlet_flow_config(config) is config
 
 
 def test_missing_library_is_reported(monkeypatch):
     config = native_preparation_abi._configuration_mass_flow()
-    monkeypatch.setenv('TPMSHX_PREPARATION_LIBRARY', '/missing/preparation/library')
-    with pytest.raises(FileNotFoundError, match='prebuilt native preparation library is missing'):
+    monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
+    with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
         api.prepare_case(config, case_id='missing')
 
 

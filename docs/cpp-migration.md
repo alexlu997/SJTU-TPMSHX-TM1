@@ -101,7 +101,7 @@ Desktop packaging requires all four prebuilt images; see [desktop builds](deskto
 ## Native preparation core
 
 The independent preparation core in [preprocess](../native/preprocess/) calculates fluid properties, Nu closures, fixed D-F tables, experiment corrections, row projection, and complete 2D/3D/Quick preparation.
-Its CMake targets (`tpmshx_preparation`, `tpmshx_preparation_c`, `tpmshx_preparation_shared`) reuse geometry and shared property implementations with the locked CoolProp static library.
+Its CMake targets (`tpmshx_preparation`, `tpmshx_preparation_entries`, `_tm1_preparation`) reuse geometry and shared property implementations with the locked CoolProp static library and nanobind.
 This project needs no solver runtime, `run_state`, SuperLU, or AMG.
 
 `python/cpp_interface/stage_libraries.py` loads preparation ABI 5 independently on demand.
@@ -143,8 +143,8 @@ $tm1Lock = 'engineering/requirements/base.txt'
 On macOS, preparation links `coolprop-preparation-macos-arm64/libCoolProp.a` compiled with `-Os`, while the solver links `coolprop-macos-arm64/libCoolProp.a`.
 Windows links one locked `Release/CoolProp.lib` archive for both roles.
 Each archive keeps a `coolprop-build.json` record that publication copies into library metadata.
-The runtime file is `libtpmshx_preparation_shared.dylib` on macOS arm64 or `tpmshx_preparation_shared.dll` on Windows x64.
-Set `TPMSHX_PREPARATION_LIBRARY` to select another prebuilt path, or `TPMSHX_NATIVE_PREPARATION_LIBRARY` for desktop packaging.
+The runtime file is `_tm1_preparation.abi3.so` on macOS arm64 or `_tm1_preparation.pyd` on Windows x64.
+Set `TPMSHX_PREPARATION_EXTENSION` to select another prebuilt path, or `TPMSHX_NATIVE_PREPARATION_LIBRARY` for desktop packaging.
 Use `engineering/scripts/check_distributions.py --output-dir .cache/<dir>` to build and validate source and wheel distributions.
 
 <a id="native-result-core"></a>

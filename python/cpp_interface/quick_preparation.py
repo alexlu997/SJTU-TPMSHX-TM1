@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import numpy as np
 
 from . import _native_flow, _native_properties
-from ._native_preparation_case import _Sample
 from ._native_preparation_case import (_QuickInputV2 as _Input, _QuickPreparedV2 as _Prepared,
                                        _QuickPressureV2 as _Pressure)
 from ._native_values import DoubleArray as _Array, borrow_text, copy_array, real_scalar
@@ -28,17 +27,9 @@ class _Bindings:
         self.pressure = self.owner.bind('tpmshx_quick_pressure_fractions_v3',
             [*arguments, ct.POINTER(_Pressure), ct.POINTER(ct.c_char), _S])
         self.release = self.owner.bind('tpmshx_quick_prepared_release_v2', [ct.POINTER(_Prepared)], None)
-        self.range_query = self.owner.bind('tpmshx_preparation_collect_range_v1',
-            [_Array, _D, _D, ct.POINTER(_Sample), ct.POINTER(ct.c_char), _S])
 
     def collect_range(self, values, lower, upper):
-        storage = np.require(values, dtype=np.float64, requirements=['C', 'A'])
-        view = _Array(storage.ctypes.data_as(ct.POINTER(_D)), storage.size)
-        result, error = _Sample(), ct.create_string_buffer(2048)
-        status = self.range_query(view, lower, upper, ct.byref(result), error, len(error))
-        if status:
-            _native_flow._check_status(self.range_query.__name__, status, error)
-        return result
+        return _native_flow.collect_range(values, lower, upper)
 
 
 @lru_cache(maxsize=1)

@@ -54,7 +54,7 @@ def nusselt(tpms, Re, Pr, L_mm, Dh_mm):
     """Fixed 1.28 times exp(b0+b1*x+b2*y+b3*z+b4*x*x)."""
     re, pr, cell, dh = np.broadcast_arrays(
         np.asarray(reject_boolean(Re), dtype=float), np.asarray(reject_boolean(Pr), dtype=float),
-        np.asarray(L_mm, dtype=float), np.asarray(Dh_mm, dtype=float))
+        np.asarray(reject_boolean(L_mm), dtype=float), np.asarray(reject_boolean(Dh_mm), dtype=float))
     from tm1.cpp_interface import _native_properties
     prepared, _ = _native_properties.nu_inputs(4, re, pr=pr, cell=cell, diameter=dh)
     _observe(tpms, 'Re', re, RE_RANGE)

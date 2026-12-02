@@ -1,14 +1,11 @@
 #include "sigmoid_preparation.hpp"
-#include "../geometry/field_lut.hpp"
 #include "tpmshx/preparation_case_c_api.h"
 #include "tpmshx/preparation_case_3d_c_api.h"
 #include "tpmshx/preparation_case.hpp"
 #include "preparation_c_boundary.hpp"
 #include "preparation_properties.hpp"
-#include "../numerics/scalar_range_samples.hpp"
 
 #include <algorithm>
-#include <cfenv>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -29,7 +26,7 @@ namespace p=tpmshx::preparation;
 using p::c_api::require_buffer;
 using p::c_api::require_disjoint;
 
-enum class CallbackMode { inlet_query, two_d, three_d };
+enum class CallbackMode { two_d, three_d };
 
 tpmshx_preparation_text_v1 text(const std::string& value) {return {value.data(),value.size()};}
 tpmshx_preparation_text_v1 text(const char* value) {return {value,std::strlen(value)};}
@@ -169,8 +166,6 @@ void validate_callbacks(const tpmshx_preparation_callbacks_v3* callbacks,Callbac
     flag(callbacks->validate_grid_stage);
     if (callbacks->validate_grid_stage && !callbacks->validate_host_input)
         throw std::invalid_argument("validate_grid_stage requires validate_host_input");
-    if (callbacks->validate_grid_stage && mode==CallbackMode::inlet_query)
-        throw std::invalid_argument("inlet query callbacks cannot enable validate_grid_stage");
     if (callbacks->validate_grid_stage && mode==CallbackMode::three_d)
         throw std::invalid_argument("3D host callbacks cannot enable validate_grid_stage");
 }
@@ -244,13 +239,6 @@ struct FlowOutputStorage {
         for (const auto& drag:value.drag) {borrowed(drag.transfer_policy);borrowed(drag.geometry_application);}
     }
     void lut(const tpmshx_preparation_sigmoid_lut_view_v6& value) const {
-        for (const auto item:{value.cell_mm,value.wall_mm,value.porosity,value.area_density_per_m}) borrowed(item);
-    }
-    void file_field(const tpmshx_preparation_lut_file_field_v1& value) const {
-        borrowed(value.dtype);borrowed(value.data,value.size);
-    }
-    void owned(const tpmshx_preparation_sigmoid_lut_v7& value) const {
-        for (const auto& field:value.file_fields) file_field(field);
         for (const auto item:{value.cell_mm,value.wall_mm,value.porosity,value.area_density_per_m}) borrowed(item);
     }
     void owned_regions(const tpmshx_preparation_zone_region_v5* regions,std::size_t count) const {
@@ -651,10 +639,6 @@ template<class Source,class Result,class Function> int flow_boundary(
                 storage.borrowed(array(source->prefix->axes.cell_mm));
                 storage.borrowed(array(source->prefix->axes.wall_mm));
             }
-            if (source && source->table) {
-                storage.borrowed(source->table,1);
-                storage.owned(*source->table);
-            }
             if (source) for (const auto values:{source->controls.decision_mm,source->lut.cell_mm,
                     source->lut.wall_mm,source->lut.porosity,source->lut.area_density_per_m}) {
                 require_disjoint(error,capacity,values.data,values.size);require_buffer(values.data,values.size);
@@ -953,281 +937,6 @@ template<class Source,class Result,class Function> int boundary_3d(
 }
 }  // namespace
 
-extern "C" int TPMSHX_PREPARATION_CALL tpmshx_preparation_collect_range_v1(
-    tpmshx_preparation_array_v1 values,double lower,double upper,tpmshx_preparation_range_sample_v1* output,
-    char* error,size_t capacity) {
-    if (!tpmshx::fields::c_api::error_buffer_valid(error,capacity)) return TPMSHX_PREPARATION_INVALID;
-    try {
-        require_disjoint(error,capacity,values.data,values.size);
-        require_disjoint(error,capacity,output,1);
-    } catch (...) {return TPMSHX_PREPARATION_INVALID;}
-    return p::c_api::boundary(error,capacity,[&] {
-        require_disjoint(values.data,values.size,output,1);
-        std::fenv_t environment;
-        std::fegetenv(&environment);
-        const auto sample=tpmshx::detail::collect_range<tpmshx_preparation_range_sample_v1>(values.size,
-            [&](std::size_t index) {return values.data[index];},lower,upper);
-        std::fesetenv(&environment);
-        *output=sample;
-    });
-}
-
-struct InletOwner {
-    p::PreparationInletCache value;
-    EvidenceViews views;
-    explicit InletOwner(p::PreparationInletCache inlet):value(std::move(inlet)),views(value.evidence) {}
-};
-
-template<class Source,class Result>
-static int inlet_boundary(const Source* source,const tpmshx_preparation_callbacks_v3* callbacks,Result* result,
-    tpmshx_preparation_case_failure_v2* failure,char* error,size_t capacity) {
-    constexpr bool cached=std::is_same_v<Result,tpmshx_preparation_cached_inlet_result_v1>;
-    if (!tpmshx::fields::c_api::error_buffer_valid(error,capacity)) return TPMSHX_PREPARATION_INVALID;
-    const FlowOutputStorage storage{reinterpret_cast<const unsigned char*>(result),result?sizeof(*result):0,failure,error,capacity};
-    try {
-        require_buffer(result,result?1:0);require_buffer(failure,failure?1:0);
-        storage.borrowed(source,source?1:0);storage.borrowed(callbacks,callbacks?1:0);
-        require_disjoint(result,result?1:0,failure,failure?1:0);
-        require_disjoint(result,result?1:0,error,capacity);require_disjoint(failure,failure?1:0,error,capacity);
-        if (source) for (const auto text:{source->inlet.sco2_nu.parameter_version,
-                source->inlet.sco2_nu.source,source->inlet.sco2_nu.applicability}) storage.borrowed(text);
-        if constexpr (cached) {
-            if (result && result->owner) storage.evidence(result->evidence);
-        }
-    } catch (...) {return TPMSHX_PREPARATION_INVALID;}
-    FlowCallbackContext context{callbacks};
-    tpmshx_preparation_case_failure_v2 staged_failure{};
-    Result staged_result{};
-    bool failure_ready=false;std::exception_ptr saved_exception;
-    try {
-        version(source);version(result);failure_version(failure);
-        validate_callbacks(callbacks,CallbackMode::inlet_query);
-        staged_failure.abi_version=TPMSHX_PREPARATION_FAILURE_ABI_VERSION;
-        staged_failure.struct_size=sizeof(staged_failure);
-        staged_failure.side=2;failure_ready=true;
-        try {
-            const auto& key=source->inlet;
-            flag(key.have_sco2_nu);flag(key.co2_geometry);
-            p::InletPropertyQuery request;
-            request.inlet.geometry={static_cast<tpmshx::Topology>(key.geometry.topology),
-                key.geometry.cell_length_mm,key.geometry.wall_thickness_mm};
-            request.inlet.fluid=static_cast<tpmshx::Fluid>(key.fluid);
-            request.inlet.velocity_m_s=key.velocity_m_s;request.inlet.temperature_K=key.temperature_K;
-            request.inlet.pressure_Pa=key.pressure_Pa;
-            request.inlet.co2_geometry=key.co2_geometry!=0;
-            if (key.have_sco2_nu) request.inlet.sco2_nu=nu_input(key.sco2_nu);
-            const auto sink=make_sink(callbacks,context);
-            staged_result.abi_version=TPMSHX_PREPARATION_CASE_ABI_VERSION;staged_result.struct_size=sizeof(staged_result);
-            if constexpr (cached) {
-                if (result->owner) throw std::invalid_argument("release the previous inlet result before reuse");
-                auto owner=std::make_unique<InletOwner>(p::query_cached_inlet(request.inlet,sink));
-                staged_result.geometry=geometry_view(owner->value.geometry);
-                const auto& q=owner->value.properties;
-                const double row[]{q.rho,q.mu,q.k_f,q.cp,q.pr,q.re,q.nu,q.permeability_m2,q.forchheimer_per_m,
-                    q.pressure_gradient_Pa_m,q.surface_transfer_W_m2K,q.fluid_conductivity_W_mK};
-                std::copy_n(row,12,staged_result.values);
-                const auto& v=owner->views;
-                staged_result.evidence={v.ranges.data(),v.ranges.size(),v.range_bounds_list.data(),v.warnings.data(),
-                    v.warnings.size(),v.events.data(),v.events.size()};
-                staged_result.owner=owner.release();
-            } else {
-                flag(source->exact_co2_drag);
-                request.hydraulic_diameter_m=source->hydraulic_diameter_m;request.epsilon_a=source->epsilon_a;
-                request.exact_co2_drag=source->exact_co2_drag!=0;
-                const auto row=p::query_inlet_properties(request,sink);
-                std::copy(row.begin(),row.end(),staged_result.values);
-            }
-        } catch (const tpmshx::geometry::ScalarGeometryError& problem) {
-            staged_failure.kind=1;staged_failure.have_property=1;
-            p::PropertyFailure details;
-            details.reason=static_cast<uint32_t>(problem.reason);
-            staged_failure.property=p::failure_record(details);
-            throw;
-        } catch (const p::PropertyError& problem) {
-            const auto& value=problem.failure;staged_failure.kind=problem.status==3?3u:1u;staged_failure.have_property=1;
-            staged_failure.property=p::failure_record(value);
-            if (problem.cause_offset!=std::string::npos) {
-                staged_failure.cause_count=1;staged_failure.causes[0].kind=1;
-                tpmshx::fields::c_api::message(staged_failure.causes[0].message,sizeof(staged_failure.causes[0].message),
-                    problem.what()+problem.cause_offset);
-            }
-            throw p::c_api::StateError(problem.status,problem.what());
-        } catch (const std::invalid_argument&) {staged_failure.kind=1;throw;}
-        catch (...) {staged_failure.kind=3;throw;}
-    } catch (...) {saved_exception=std::current_exception();}
-    return p::c_api::boundary(error,capacity,[&] {
-        if (failure_ready) *failure=staged_failure;
-        if (saved_exception) std::rethrow_exception(saved_exception);
-        *result=staged_result;
-    });
-}
-
-extern "C" int TPMSHX_PREPARATION_CALL tpmshx_query_inlet_properties_v2(
-    const tpmshx_preparation_inlet_query_input_v1* source,
-    const tpmshx_preparation_callbacks_v3* callbacks,
-    tpmshx_preparation_inlet_query_result_v1* result,
-    tpmshx_preparation_case_failure_v2* failure,char* error,size_t capacity) {
-    return inlet_boundary(source,callbacks,result,failure,error,capacity);
-}
-extern "C" int TPMSHX_PREPARATION_CALL tpmshx_preparation_cached_inlet_v1(
-    const tpmshx_preparation_cached_inlet_input_v1* source,const tpmshx_preparation_callbacks_v3* callbacks,
-    tpmshx_preparation_cached_inlet_result_v1* result,tpmshx_preparation_case_failure_v2* failure,char* error,size_t capacity) {
-    return inlet_boundary(source,callbacks,result,failure,error,capacity);
-}
-extern "C" void TPMSHX_PREPARATION_CALL tpmshx_preparation_cached_inlet_release_v1(tpmshx_preparation_cached_inlet_result_v1* result) {
-    if (!result) return;
-    delete static_cast<InletOwner*>(result->owner);*result={};
-}
-
-namespace {
-struct TableOwner {
-    tpmshx::Topology topology;
-    std::size_t resolution;
-    p::TableValue value;
-};
-void table_result(tpmshx_preparation_sigmoid_lut_v7& result,tpmshx::Topology topology,
-                  std::size_t resolution,p::TableValue value) {
-    if (!value) {result={};result.abi_version=TPMSHX_PREPARATION_CASE_ABI_VERSION;result.struct_size=sizeof(result);return;}
-    auto owner=std::make_unique<TableOwner>(TableOwner{topology,resolution,std::move(value)});
-    const auto& table=owner->value->lut;
-    result={TPMSHX_PREPARATION_CASE_ABI_VERSION,sizeof(result),array(table.cell_mm),array(table.wall_mm),
-        array(table.porosity),array(table.area_density),table.porosity_fast,table.area_fast,owner.get(),{}};
-    for (std::size_t i=0;i<2;++i) {
-        const auto& field=owner->value->file_fields[i];
-        result.file_fields[i]={text(field.dtype),field.bytes.data(),field.bytes.size()};
-    }
-    owner.release();
-}
-}
-
-extern "C" int TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_table_v1(
-    uint32_t operation,uint32_t topology,size_t resolution,const tpmshx_preparation_sigmoid_lut_view_v6* source,
-    const tpmshx_preparation_lut_file_field_v1 file_fields[2],tpmshx_preparation_sigmoid_lut_v7* result,char* error,size_t capacity) {
-    if (!tpmshx::fields::c_api::error_buffer_valid(error,capacity)) return TPMSHX_PREPARATION_INVALID;
-    const FlowOutputStorage storage{reinterpret_cast<const unsigned char*>(result),result?sizeof(*result):0,nullptr,error,capacity};
-    try {
-        require_buffer(result,1);require_disjoint(error,capacity,result,1);
-        if (result->owner) storage.owned(*result);
-        storage.borrowed(source,1);storage.lut(*source);
-        if (file_fields) {
-            storage.borrowed(file_fields,2);
-            for (std::size_t i=0;i<2;++i) storage.file_field(file_fields[i]);
-        }
-    } catch (...) {return TPMSHX_PREPARATION_INVALID;}
-    return p::c_api::boundary(error,capacity,[&] {
-        version(result);
-        if (result->owner) throw std::invalid_argument("release the previous sigmoid LUT before reuse");
-        if (topology>1 || !resolution || operation>TPMSHX_PREPARATION_LUT_IMPORT_PRIVATE)
-            throw std::invalid_argument("invalid sigmoid table request");
-        const auto model=static_cast<tpmshx::Topology>(topology);
-        const auto copy=[](tpmshx_preparation_array_v1 a) {
-            return a.size?std::vector<double>(a.data,a.data+a.size):std::vector<double>{};
-        };
-        p::SigmoidLUT2D table{copy(source->cell_mm),copy(source->wall_mm),{},{}};
-        const auto normalize=[](std::vector<double>& axis) {
-            const bool descending=axis.size()>1 && axis.front()>axis.back();
-            if (descending) std::reverse(axis.begin(),axis.end());
-            return descending;
-        };
-        const std::array<bool,2> descending{normalize(table.cell_mm),normalize(table.wall_mm)};
-        const auto nx=table.cell_mm.size(),ny=table.wall_mm.size();
-        tpmshx::fields::validate_lut_axes(table.cell_mm.data(),nx,table.wall_mm.data(),ny);
-        p::TableValue value;
-        if (operation==TPMSHX_PREPARATION_LUT_IMPORT_SHARED || operation==TPMSHX_PREPARATION_LUT_IMPORT_PRIVATE) {
-            const auto size=table.cell_mm.size()*table.wall_mm.size();
-            if (source->porosity.size!=size || source->area_density_per_m.size!=size)
-                throw std::invalid_argument("sigmoid table shape does not match its axes");
-            flag(source->porosity_fast);flag(source->area_fast);
-            const auto normalized=[&](tpmshx_preparation_array_v1 input) {
-                std::vector<double> values(size);
-                for (std::size_t i=0;i<nx;++i) for (std::size_t j=0;j<ny;++j) {
-                    const auto original=(descending[0]?nx-1-i:i)*ny+(descending[1]?ny-1-j:j);
-                    const auto v=input.data[original];
-                    if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
-                    values[i*ny+j]=v;
-                }
-                return values;
-            };
-            table.porosity=normalized(source->porosity);table.area_density=normalized(source->area_density_per_m);
-            table.porosity_fast=source->porosity_fast;table.area_fast=source->area_fast;
-            p::TableFileFields sources;
-            if (file_fields) for (std::size_t i=0;i<2;++i) {
-                const auto& field=file_fields[i];
-                if ((!field.dtype.size && field.size) || (!size && field.size) ||
-                    (size && field.dtype.size && (!field.size || field.size%size)))
-                    throw std::invalid_argument("sigmoid file field size does not match the table");
-                sources[i].dtype=cache_text(field.dtype);
-                if (field.size) sources[i].bytes.assign(field.data,field.data+field.size);
-            }
-            value=operation==TPMSHX_PREPARATION_LUT_IMPORT_SHARED?
-                p::publish_table(model,resolution,std::move(table),descending,std::move(sources)):
-                std::make_shared<const p::CachedTable>(p::CachedTable{std::move(table),std::move(sources)});
-        } else {
-            value=p::find_table(model,resolution,table,descending);
-            if (!value && operation==TPMSHX_PREPARATION_LUT_GET_OR_BUILD)
-                value=p::publish_table(model,resolution,p::build_sigmoid_table(model,std::move(table),resolution),descending);
-        }
-        table_result(*result,model,resolution,std::move(value));
-    });
-}
-
-extern "C" int TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_sample_v1(
-    const tpmshx_preparation_sigmoid_lut_view_v6* table,tpmshx_preparation_array_v1 x,tpmshx_preparation_array_v1 y,
-    double* epsilon,double* area,size_t count,char* error,size_t capacity) {
-    if (!tpmshx::fields::c_api::error_buffer_valid(error,capacity)) return TPMSHX_PREPARATION_INVALID;
-    try {
-        require_buffer(table,1);
-        require_disjoint(error,capacity,table,1);
-        require_disjoint(epsilon,count,area,count);
-        for (auto* out:{epsilon,area}) {
-            require_buffer(out,count);
-            require_disjoint(out,count,table,1);
-            require_disjoint(out,count,error,capacity);
-        }
-        for (const auto a:{table->cell_mm,table->wall_mm,table->porosity,table->area_density_per_m,x,y}) {
-            require_buffer(a.data,a.size);
-            require_disjoint(error,capacity,a.data,a.size);
-            require_disjoint(epsilon,count,a.data,a.size);
-            require_disjoint(area,count,a.data,a.size);
-        }
-    } catch (...) {return TPMSHX_PREPARATION_INVALID;}
-    return p::c_api::boundary(error,capacity,[&] {
-        if (x.size!=count || y.size!=count || table->porosity.size!=table->area_density_per_m.size)
-            throw std::invalid_argument("incorrect sigmoid query extent");
-        const tpmshx::fields::LUTView view{table->cell_mm.data,table->wall_mm.data,table->porosity.data,
-            table->area_density_per_m.data,table->cell_mm.size,table->wall_mm.size,table->porosity.size,
-            table->porosity_fast,table->area_fast};
-        const auto result=tpmshx::fields::sample_lut(view,x.data,y.data,count);
-        if (count) {
-            std::copy(result[0].begin(),result[0].end(),epsilon);
-            std::copy(result[1].begin(),result[1].end(),area);
-        }
-    });
-}
-
-extern "C" int TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_lut_create_v7(
-    uint32_t topology,size_t cell_nodes,size_t wall_nodes,size_t resolution,
-    tpmshx_preparation_sigmoid_lut_v7* result,char* error,size_t capacity) {
-    if (!tpmshx::fields::c_api::error_buffer_valid(error,capacity)) return TPMSHX_PREPARATION_INVALID;
-    const FlowOutputStorage storage{reinterpret_cast<const unsigned char*>(result),
-        result?sizeof(*result):0,nullptr,error,capacity};
-    try {
-        require_buffer(result,result?1:0);
-        if (result && result->owner) storage.owned(*result);
-        require_disjoint(error,capacity,result,result?1:0);
-    } catch (...) {return TPMSHX_PREPARATION_INVALID;}
-    return p::c_api::boundary(error,capacity,[&] {
-        version(result);
-        if (result->owner) throw std::invalid_argument("release the previous sigmoid LUT before reusing its result");
-        const auto model=static_cast<tpmshx::Topology>(topology);
-        table_result(*result,model,resolution,p::default_sigmoid_table(model,cell_nodes,wall_nodes,resolution));
-    });
-}
-extern "C" void TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_lut_release_v7(tpmshx_preparation_sigmoid_lut_v7* result) {
-    if (!result) return;
-    delete static_cast<TableOwner*>(result->owner);*result={};
-}
-
 extern "C" int TPMSHX_PREPARATION_CALL tpmshx_preparation_2d_uniform_capacities_v1(
     const tpmshx_preparation_2d_uniform_input_v1* source,
     const tpmshx_preparation_case_options_v1* selected,
@@ -1406,21 +1115,44 @@ static int sigmoid_boundary(p::ZonedOperation operation,const tpmshx_preparation
     return flow_boundary(source,selected,callbacks,result,failure,error,capacity,[&](const auto& request,const auto& options,const auto& sink) {
         flag(source->defer_default_lut);
         if (result->prefix) throw std::invalid_argument("release the previous sigmoid prefix before reuse");
-        if (!source->prefix && source->table) throw std::invalid_argument("sigmoid resume requires its prefix");
         auto original=source->input;
         p::ZonedPreparation state;
         if (source->prefix) {
             auto& pending=source->prefix->state;
-            if (!pending || pending->operation!=operation || !source->table || !source->table->owner)
+            if (!pending || pending->operation!=operation)
                 throw std::invalid_argument("invalid sigmoid resume request");
-            version(source->table);
-            const auto& table=*static_cast<const TableOwner*>(source->table->owner);
-            if (table.topology!=pending->flow.input.input.geometry.topology || table.resolution!=256 ||
-                table.value->lut.cell_mm!=source->prefix->axes.cell_mm || table.value->lut.wall_mm!=source->prefix->axes.wall_mm)
+            flag(source->lut.porosity_fast);flag(source->lut.area_fast);
+            const auto& axes=source->prefix->axes;
+            const auto nx=axes.cell_mm.size(),ny=axes.wall_mm.size();
+            const auto size=p::c_api::product(nx,ny);
+            if (!source->lut.cell_mm.size || !source->lut.wall_mm.size
+                || !source->lut.porosity.size || !source->lut.area_density_per_m.size)
+                throw std::invalid_argument("invalid sigmoid resume request");
+            if (source->lut.cell_mm.size!=nx || source->lut.wall_mm.size!=ny
+                || source->lut.porosity.size!=size || source->lut.area_density_per_m.size!=size
+                || !std::equal(axes.cell_mm.begin(),axes.cell_mm.end(),source->lut.cell_mm.data)
+                || !std::equal(axes.wall_mm.begin(),axes.wall_mm.end(),source->lut.wall_mm.data))
                 throw std::invalid_argument("sigmoid resume table does not match the request");
+            p::TableValue resolved_table=p::peek_table(pending->flow.input.input.geometry.topology,256,axes);
+            const bool same_cached=resolved_table
+                && resolved_table->lut.porosity_fast==source->lut.porosity_fast
+                && resolved_table->lut.area_fast==source->lut.area_fast
+                && resolved_table->lut.porosity.size()==size
+                && resolved_table->lut.area_density.size()==size
+                && std::equal(resolved_table->lut.porosity.begin(),resolved_table->lut.porosity.end(),source->lut.porosity.data)
+                && std::equal(resolved_table->lut.area_density.begin(),resolved_table->lut.area_density.end(),source->lut.area_density_per_m.data);
+            if (!same_cached) {
+                p::SigmoidLUT2D lut{axes.cell_mm,axes.wall_mm,
+                    std::vector<double>(source->lut.porosity.data,source->lut.porosity.data+size),
+                    std::vector<double>(source->lut.area_density_per_m.data,source->lut.area_density_per_m.data+size),
+                    source->lut.porosity_fast,source->lut.area_fast};
+                for (double v:lut.porosity) if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+                for (double v:lut.area_density) if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+                resolved_table=std::make_shared<const p::CachedTable>(p::CachedTable{std::move(lut),{}});
+            }
             original=source->prefix->original;
             state=std::move(*pending);pending.reset();
-            state.table=table.value;
+            state.table=std::move(resolved_table);
         } else {
             state=p::start_zoned(request,operation,options,sink,source->defer_default_lut!=0);
             if (!state.requested_axes.cell_mm.empty()) {

@@ -1,7 +1,6 @@
 """Preparation builds use locked EOS inputs without the full solver."""
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -34,9 +33,11 @@ def preparation_build(request, tmp_path, monkeypatch):
     library = native.coolprop_library(cache, host, 'preparation')
     generator = 'Visual Studio 17 2022' if host == 'windows-x64' else 'Unix Makefiles'
     monkeypatch.setattr(native, 'ROOT', root)
-    monkeypatch.setattr(native, 'LOCK', {'cmake': {'version': '4.4.4', host: {
-        'generator': generator, 'executable': cmake.relative_to(cache/'tools').as_posix()}}
-        , 'sources': {'coolprop': {'version': '8.0.0', 'commit': 'locked-eos'}}})
+    monkeypatch.setattr(native, 'LOCK', {
+        'archives': {'nanobind': {'version': '3.1.0'}},
+        'cmake': {'version': '4.4.4', host: {
+            'generator': generator, 'executable': cmake.relative_to(cache/'tools').as_posix()}},
+        'sources': {'coolprop': {'version': '8.0.0', 'commit': 'locked-eos'}}})
     sources, commands = [], []
     monkeypatch.setattr(native, 'verify_sources', lambda cache, **kw: sources.append(kw))
 
@@ -48,15 +49,16 @@ def preparation_build(request, tmp_path, monkeypatch):
 
     def run(command, *args, **kwargs):
         commands.append(tuple(str(value) for value in command))
-        return 'cmake version 4.4.4\n' if '--version' in command else ''
+        if '--version' in command:
+            return 'cmake version 4.4.4\n'
+        if '-c' in command:
+            return '["8.0.0", "locked-eos"]\n'
+        return ''
 
     monkeypatch.setattr(native, 'run', run)
     monkeypatch.setattr(native, 'verify_model_exports', Mock())
-    def backend(version, version_count, revision, revision_count, error, error_count):
-        version.value, revision.value, error.value = b'8.0.0', b'locked-eos', b''
-        return 0
-    monkeypatch.setattr(native.ct, 'CDLL', lambda path: SimpleNamespace(
-        tpmshx_preparation_property_backend_v1=backend))
+    monkeypatch.setattr(native, 'record_extension_build', Mock())
+    monkeypatch.setattr(native, 'extension_build_record', Mock(return_value={}))
     return host, root, cache, python, lock, cmake, library, sources, commands
 
 
@@ -75,10 +77,13 @@ def test_preparation_build_checks_role_and_uses_only_standalone_target(preparati
     assert configure[configure.index('-S')+1] == str(root/'native/preprocess')
     assert configure[configure.index('-B')+1] == str(cache/'build'/('preparation-'+host))
     assert f'-DTPMSHX_COOLPROP_LIBRARY={library}' in configure
+    assert f'-DPython_EXECUTABLE={python}' in configure
+    assert f'-Dnanobind_DIR={cache / "src/nanobind-3.1.0/cmake"}' in configure
     assert str(root/'native/solver') not in configure
     assert not any('SuperLU' in value for value in configure)
     build, = (command for command in commands if '--build' in command)
     assert build[build.index('--build')+1] == str(cache/'build'/('preparation-'+host))
+    native.record_extension_build.assert_called_once_with(cache, host, 'preparation')
 
 
 def test_preparation_verify_does_not_load_full_solver_programs(preparation_build):
@@ -87,22 +92,23 @@ def test_preparation_verify_does_not_load_full_solver_programs(preparation_build
     assert sources == [{'models_only': True}]
     assert commands[0] == (str(cmake), '--version')
     assert all(call.args[2] == 'preparation' for call in native.verify_model_exports.call_args_list)
+    native.extension_build_record.assert_called_once_with(cache, host, 'preparation')
     suffix = '.exe' if host == 'windows-x64' else ''
-    names = {Path(command[0]).name for command in commands[1:]}
-    assert names == {name+suffix for name in ('preparation_c_static', 'preparation_c_shared',
-        'preparation_case_c_static', 'preparation_case_c_shared',
-        'preparation_case_3d_c_static', 'preparation_case_3d_c_shared',
-        'quick_prepare_c_static', 'quick_prepare_c_shared')}
+    smoke_commands = [command for command in commands[1:] if '-c' not in command]
+    probe_commands = [command for command in commands[1:] if '-c' in command]
+    assert {Path(command[0]).name for command in smoke_commands} == {
+        name + suffix for name in native.PREPARATION_CALLERS}
+    assert len(probe_commands) == 1
+    assert Path(probe_commands[0][-1]) == cache / 'build' / f'preparation-{host}' / native.image_name(host, 'preparation')
 
 
 def test_pilot_build_keeps_solver_archive_and_builds_preparation_separately(preparation_build, monkeypatch):
     host, root, cache, python, lock, _, preparation_library, _, commands = preparation_build
     monkeypatch.setattr(native, 'apply_lu_patch', lambda cache: None)
-    monkeypatch.setitem(native.LOCK, 'archives', {'nanobind': {'version': '3.1.0'}})
     record = Mock()
     monkeypatch.setattr(native, 'record_extension_build', record)
     native.build(cache, host, python, lock, 'pilot')
-    record.assert_called_once_with(cache, host, 'solver')
+    assert [call.args for call in record.call_args_list] == [(cache, host, 'solver'), (cache, host, 'preparation')]
     configure = [command for command in commands if '-S' in command]
     assert len(configure) == 2
     for command, name, source, role in zip(configure, ('pilot', 'preparation'),
@@ -110,9 +116,8 @@ def test_pilot_build_keeps_solver_archive_and_builds_preparation_separately(prep
         assert command[command.index('-B')+1] == str(cache/'build'/f'{name}-{host}')
         assert command[command.index('-S')+1] == str(root/'native'/source)
         assert f'-DTPMSHX_COOLPROP_LIBRARY={native.coolprop_library(cache, host, role)}' in command
-    assert f'-DPython_EXECUTABLE={python}' in configure[0]
-    assert f'-Dnanobind_DIR={cache / "src/nanobind-3.1.0/cmake"}' in configure[0]
-    assert not any(arg.startswith('-Dnanobind_DIR=') for arg in configure[1])
+        assert f'-DPython_EXECUTABLE={python}' in command
+        assert f'-Dnanobind_DIR={cache / "src/nanobind-3.1.0/cmake"}' in command
     solver_library = native.coolprop_library(cache, host, 'solver')
     assert (solver_library == preparation_library) is (host == 'windows-x64')
 
@@ -149,6 +154,9 @@ def test_full_verify_uses_independent_preparation_programs(preparation_build, mo
     programs, loads, exports = [], [], []
 
     def run(command, log, **kwargs):
+        if '-c' in command:
+            loads.append(Path(command[-1]))
+            return '["8.0.0", "locked-eos"]\n'
         name = Path(command[0]).stem
         programs.append(Path(command[0]))
         if name == 'cmake':
@@ -160,26 +168,18 @@ def test_full_verify_uses_independent_preparation_programs(preparation_build, mo
                 f'{name}\t0\t300\t1\t1\t1\t1\n' for name in ('co2', 'water'))
         return '{"status":"passed"}' if name == 'pressure_smoke' else ''
 
-    def load(path):
-        loads.append(Path(path))
-        def backend(version, version_count, revision, revision_count, error, error_count):
-            version.value, revision.value = b'8.0.0', b'locked-eos'
-            return 0
-        return SimpleNamespace(tpmshx_preparation_property_backend_v1=backend)
-
     monkeypatch.setattr(native, 'run', run)
-    monkeypatch.setattr(native.ct, 'CDLL', load)
     monkeypatch.setattr(native, 'verify_model_exports', lambda directory, host, kind, log: exports.append((directory, kind)))
     monkeypatch.setattr(native, 'extension_build_record', lambda *args: {})
     native.verify(cache, host, component)
     preparation = cache/'build'/f'preparation-{host}'
-    assert loads[0].parent == preparation
+    assert loads == [preparation / native.image_name(host, 'preparation')]
     assert (preparation, 'preparation') in exports
     geometry = cache/'build'/f'geometry-{host}'
     assert ((geometry, 'geometry') in exports) is (component == 'all')
     assert {path.stem for path in programs if path.parent == geometry} == (
         {'geometry_kernel_smoke'} if component == 'all' else set())
-    assert all(path.parent == preparation for path in programs if path.name.startswith('preparation_c_'))
+    assert {path.stem for path in programs if path.parent == preparation} == set(native.PREPARATION_CALLERS)
     assert any(path.parent == cache/'build'/f'pilot-{host}' and path.stem == 'side_physics_smoke' for path in programs)
     assert sum(path.stem == 'temperature_driver_smoke' for path in programs) == 1
     result = cache/'build'/f'result-{host}'

@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tpmshx::preparation {
@@ -67,6 +68,7 @@ PropertyNumber pore_conductivity_point(PropertyNumber epsilon,PropertyNumber con
 std::vector<std::vector<double>> property_eos_query(const std::vector<std::string>& keys,
     const char* input,const std::vector<double>& first,const std::vector<double>& pressure,
     bool scalar);
+std::pair<std::string,std::string> property_backend();
 PropertyResult empirical(Empirical getter,PropertyInput temperature,PropertyInput pressure);
 EmpiricalRange empirical_range(Empirical getter);
 PropertyResult nu_inputs(NuRoute route,PropertyInput re,PropertyInput pr,PropertyInput cell,

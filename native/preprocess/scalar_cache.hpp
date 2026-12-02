@@ -27,6 +27,8 @@ InletValue find_inlet(const PreparationInletKey&);
 InletValue publish_inlet(const PreparationInletKey&, PreparationInletCache);
 TableValue find_table(Topology, std::size_t resolution, const SigmoidLUT2D& axes,
                       std::array<bool,2> descending = {});
+TableValue peek_table(Topology, std::size_t resolution, const SigmoidLUT2D& axes,
+                      std::array<bool,2> descending = {});
 TableValue publish_table(Topology, std::size_t resolution, SigmoidLUT2D table,
                          std::array<bool,2> descending = {}, TableFileFields file_fields = {});
 

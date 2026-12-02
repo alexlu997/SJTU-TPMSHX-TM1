@@ -59,7 +59,7 @@ Geometry-only publication does not replace solver or run-state files.
 The runtime loader override is `TPMSHX_GEOMETRY_EXTENSION`. Each process loads one geometry build.
 The C++ geometry interfaces need only this geometry target.
 Python `tpms_geometry.compute_geometry` and the GUI prewarm use the scalar cache in the preparation library.
-Publish preparation for those calls, or set `TPMSHX_PREPARATION_LIBRARY` to its build output.
+Publish preparation for those calls, or set `TPMSHX_PREPARATION_EXTENSION` to its build output.
 Desktop packaging uses a separate prebuilt input, `TPMSHX_NATIVE_GEOMETRY_EXTENSION`.
 It places geometry beside the solver and preparation libraries and the result extension in the bundle's `native/` directory.
 Rebuild each affected image after changing C/C++ source or compiled model data. Then restart the process.

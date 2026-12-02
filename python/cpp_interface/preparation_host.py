@@ -197,13 +197,23 @@ def _sigmoid_result(bindings, key, source, options, bridge, water_error, chi_err
         if not initial.prefix:
             yield initial
             return
-        from ._native_values import copy_array
+        from ._native_values import borrow_array, copy_array
         table = load_table(TOPOLOGIES[source.input.topology], initial.lut_resolution,
-                           copy_array(initial.lut.cell_mm), copy_array(initial.lut.wall_mm), bindings.owner)
+                           copy_array(initial.lut.cell_mm), copy_array(initial.lut.wall_mm), bindings.owner.loaded)
         try:
+            axes = table.axis(0, False), table.axis(1, False)
+            porosity, area = table.arrays()
+            keepalive = []
             resumed = type(source)(source.abi_version, ct.sizeof(source))
             resumed.input.abi_version, resumed.input.struct_size = source.input.abi_version, ct.sizeof(source.input)
-            resumed.prefix, resumed.table = initial.prefix, ct.pointer(table.view)
+            resumed.prefix = initial.prefix
+            resumed.lut = abi._LUTView(
+                borrow_array(axes[0], keepalive),
+                borrow_array(axes[1], keepalive),
+                borrow_array(porosity, keepalive),
+                borrow_array(area, keepalive),
+                *table.fast_flags,
+            )
             with _owned_result(bindings, key, (resumed,), None, bridge, water_error, chi_error) as result:
                 yield result
         finally:

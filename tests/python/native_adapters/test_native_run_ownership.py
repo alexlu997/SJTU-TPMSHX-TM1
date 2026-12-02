@@ -745,7 +745,7 @@ def test_zone_result_warning_stacklevel_and_solver_only_image_isolation(monkeypa
 
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
     with monkeypatch.context() as isolated:
-        isolated.setenv('TPMSHX_PREPARATION_LIBRARY', str(tmp_path / 'missing-prep'))
+        isolated.setenv('TPMSHX_PREPARATION_EXTENSION', str(tmp_path / 'missing-prep'))
         isolated.setenv('TPMSHX_RESULT_EXTENSION', str(tmp_path / 'missing-result'))
         isolated.setenv('TPMSHX_GEOMETRY_EXTENSION', str(tmp_path / 'missing-geom'))
         r_disc = run_case(discrete_case, control)

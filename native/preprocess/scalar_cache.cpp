@@ -40,6 +40,13 @@ public:
         return {};
     }
 
+    std::optional<Value> peek(const Key& key) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = index_.find(key);
+        if (found != index_.end()) return found->second->second;
+        return {};
+    }
+
     Value publish(const Key& key, Value value) {
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto found = index_.find(key);
@@ -167,6 +174,9 @@ InletValue publish_inlet(const PreparationInletKey& key, PreparationInletCache v
 }
 TableValue find_table(Topology topology, std::size_t resolution, const SigmoidLUT2D& axes, std::array<bool,2> descending) {
     return tables.find({topology, resolution, axes.cell_mm, axes.wall_mm, descending}).value_or(nullptr);
+}
+TableValue peek_table(Topology topology, std::size_t resolution, const SigmoidLUT2D& axes, std::array<bool,2> descending) {
+    return tables.peek({topology, resolution, axes.cell_mm, axes.wall_mm, descending}).value_or(nullptr);
 }
 TableValue publish_table(Topology topology, std::size_t resolution, SigmoidLUT2D value,
                          std::array<bool,2> descending, TableFileFields file_fields) {

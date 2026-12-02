@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import ctypes as ct
 from datetime import datetime, timezone
 import filecmp
 import hashlib
@@ -39,10 +38,10 @@ else:  # Script execution puts this directory first on sys.path.
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = tomllib.loads((ROOT / "engineering/native_build/dependencies-lock.toml").read_text())
 PREPARATION_CALLERS = (
-    "preparation_c_static", "preparation_c_shared",
-    "preparation_case_c_static", "preparation_case_c_shared",
-    "preparation_case_3d_c_static", "preparation_case_3d_c_shared",
-    "quick_prepare_c_static", "quick_prepare_c_shared",
+    "preparation_kernel_smoke",
+    "preparation_case_c_static",
+    "preparation_case_3d_c_static",
+    "quick_prepare_c_static",
 )
 # Published images and their build records, in publication order.
 PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.json"),
@@ -52,6 +51,9 @@ EXTENSIONS = {
     "solver": ("native/solver", {"tpmshx_solver_stage": {"CXX"}, "_tm1_solver": {"CXX"}}),
     "geometry": ("native/geometry", {"tpmshx_grid": {"CXX"}, "tpmshx_xy_fitpack": {"C"}, "tpmshx_fields": {"CXX"},
                                      "tpmshx_geometry": {"CXX"}, "_tm1_geometry": {"CXX"}}),
+    "preparation": ("native/preprocess", {"tpmshx_preparation": {"CXX"},
+                                          "tpmshx_preparation_entries": {"CXX"},
+                                          "_tm1_preparation": {"CXX"}}),
     "result": ("native/postprocess", {"tpmshx_result": {"CXX"}, "_tm1_result": {"CXX"}}),
 }
 
@@ -386,7 +388,7 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
                        "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
             if host == "macos-arm64":
                 options += ["-DCMAKE_OSX_ARCHITECTURES=arm64"]
-            if build_name == "pilot":
+            if build_name in {"pilot", "preparation"}:
                 _request_build_metadata(build_dir)
                 nanobind = cache / "src" / ("nanobind-" + LOCK["archives"]["nanobind"]["version"]) / "cmake"
                 options += [f"-DPython_EXECUTABLE={python}", f"-Dnanobind_DIR={nanobind}"]
@@ -395,10 +397,12 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
                  *generator, *options], cache / "logs" / f"configure-{build_name}-{host}.log")
             command = [cmake, "--build", build_dir, "--config", "Release", "--parallel", "2"]
             if build_name == "preparation" and component != "preparation":
-                command += ["--target", *PREPARATION_CALLERS]
+                command += ["--target", "_tm1_preparation", *PREPARATION_CALLERS]
             run(command, cache / "logs" / f"build-{build_name}-{host}.log")
             if build_name == "pilot":
                 record_extension_build(cache, host, "solver")
+            elif build_name == "preparation":
+                record_extension_build(cache, host, "preparation")
     if component == "all":
         for stage in ("geometry", "result"):
             build_extension(cache, host, python, stage)
@@ -467,7 +471,7 @@ def record_extension_build(cache: Path, host: str, stage: str) -> None:
                 if limited != {"Py_LIMITED_API=0x030C0000"}:
                     raise RuntimeError(f"Missing Python 3.12 stable ABI for {source['path']}: {limited}")
         targets[name] = dict(compile_groups=groups, sources=target["sources"],
-                             artifacts=target["artifacts"], link=target.get("link"))
+                             artifacts=target.get("artifacts", []), link=target.get("link"))
     if not any((build_dir / item["path"]).resolve() == library.resolve()
                for item in targets[module]["artifacts"]):
         raise RuntimeError(f"{stage} CMake artifact differs from the built image")
@@ -524,8 +528,15 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
     extension = component in EXTENSIONS
     folder = 'bindings' if extension else {'preparation': 'preprocess'}.get(component, component)
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
-    valid = (expected == {f'_PyInit__tm1_{component}'} if extension
-             else bool(expected) and all(name.startswith('_tpmshx_') for name in expected))
+    if component == 'preparation':
+        # B5a split stage: nanobind init symbol plus the 36 case/Quick C exports retained until B5b.
+        valid = (f'_PyInit__tm1_{component}' in expected
+                 and len(expected) > 1
+                 and all(name == f'_PyInit__tm1_{component}' or name.startswith('_tpmshx_') for name in expected))
+    elif extension:
+        valid = expected == {f'_PyInit__tm1_{component}'}
+    else:
+        valid = bool(expected) and all(name.startswith('_tpmshx_') for name in expected)
     if not valid:
         raise RuntimeError(f'Invalid {component} C export list')
     if host == 'macos-arm64':
@@ -619,20 +630,20 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
     preparation_dir = cache / "build" / f"preparation-{host}"
     for caller in PREPARATION_CALLERS:
         run([preparation_dir / f"{caller}{suffix}"], log)
-    prefix, shared_suffix = ("", ".dll") if host == "windows-x64" else ("lib", ".dylib")
-    preparation = ct.CDLL(str(preparation_dir / (prefix + 'tpmshx_preparation_shared' + shared_suffix)))
-    backend = preparation.tpmshx_preparation_property_backend_v1
-    backend.argtypes = [ct.POINTER(ct.c_char), ct.c_size_t] * 3
-    backend.restype = ct.c_int
-    version, revision, error = ct.create_string_buffer(128), ct.create_string_buffer(128), ct.create_string_buffer(2048)
-    if backend(version, len(version), revision, len(revision), error, len(error)):
-        raise RuntimeError('Preparation EOS backend query failed: ' + error.value.decode('utf-8', errors='replace'))
+    prep_image = preparation_dir / image_name(host, "preparation")
+    probe = ("import importlib.util, json, sys; "
+             "spec = importlib.util.spec_from_file_location('_tm1_preparation', sys.argv[1]); "
+             "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+             "status, msg, _, value = mod.property_backend(); "
+             "assert status == 0, msg; print(json.dumps(list(value)))")
+    backend_info = json.loads(run([sys.executable, "-c", probe, prep_image], log).strip())
     spec = LOCK['sources']['coolprop']
-    if (version.value.decode(), revision.value.decode()) != (spec['version'], spec['commit']):
+    if backend_info != [spec['version'], spec['commit']]:
         raise RuntimeError('Preparation compiled CoolProp version/commit differs from the lock')
     verify_model_exports(preparation_dir, host, 'preparation', log)
+    extension_build_record(cache, host, 'preparation')
     if preparation_only:
-        print(f"PASS: {host} locked model inputs and independent preparation callers", flush=True)
+        print(f"PASS: {host} locked model inputs, preparation extension and independent callers", flush=True)
         return
     verify_model_exports(build_dir, host, 'solver', log)
     extension_build_record(cache, host, 'solver')
@@ -728,7 +739,7 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
                                          if kind == "solver" or name == "coolprop" or "cpm-name" in spec}),
                           verification=("geometry kernels, stable ABI and platform dependency checks passed" if kind == "geometry"
                                         else "result kernels, stable ABI and platform dependency checks passed" if kind == "result"
-                                        else "independent preparation callers passed" if kind == "preparation"
+                                        else "preparation kernels, stable ABI and platform dependency checks passed" if kind == "preparation"
                                         else "independent native callers and SuperLU error boundary passed"))
             if kind in EXTENSIONS:
                 archive = LOCK["archives"]["nanobind"]

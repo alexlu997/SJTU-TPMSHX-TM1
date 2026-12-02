@@ -1,8 +1,6 @@
-"""Check public float64 scalar inlet-property queries and raw C ABI contracts."""
-import ctypes as ct
+"""Check public float64 scalar inlet-property queries and nanobind contracts."""
 from contextlib import nullcontext
 from dataclasses import replace
-import os
 import warnings
 
 import numpy as np
@@ -15,8 +13,6 @@ from tm1.physical_models import (
     co2_correlations, fluid_props, nu_correlations, tpms_calc, tpms_props,
 )
 from tm1.physical_models.tpms_geometry import compute_geometry
-from tm1.cpp_interface import _native_preparation_case as abi
-from tests.python import native_preparation_abi
 
 
 def _clear():
@@ -151,28 +147,29 @@ def test_inlet_adapter_uses_registered_co2_drag_for_supplied_geometry():
         assert inlet_query(*args, ' CO2 ', None, geometry, {}, lambda *_: None) == expected
 
 
-@pytest.mark.parametrize('text', ['property', 'unbound', 'K'])
-def test_inlet_range_text_failures_keep_their_original_exception(text, monkeypatch):
-    from tm1.cpp_interface import preparation_host
+@pytest.mark.parametrize('target', ['range', 'notice'])
+def test_inlet_callback_failures_keep_their_original_exception(target):
+    marker = StopIteration(target)
 
-    marker = StopIteration(text)
-    read = preparation_host.read_text
-
-    def fail_at(source):
-        item = read(source)
-        if item == text:
+    def fail_range(*_args):
+        if target == 'range':
             raise marker
-        return item
 
-    monkeypatch.setattr(preparation_host, 'read_text', fail_at)
-    error = StopIteration if text == 'K' else RuntimeError
-    with warning_scope({}), pytest.raises(error) as caught:
-        tpms_calc.inlet_query('Gyroid', 7., .6, 2., 350., 2e5, 'air', None,
-                              dict(D_h=.003, epsilon_A=.38), {}, lambda *_: None)
-    if text == 'K':
-        assert caught.value is marker and marker.__cause__ is None
-    else:
-        assert str(caught.value) == 'generator raised StopIteration' and caught.value.__cause__ is marker
+    def fail_notice(*_args):
+        if target == 'notice':
+            raise marker
+
+    with warning_scope({}), pytest.raises(StopIteration) as caught:
+        if target == 'range':
+            tpms_calc.inlet_query('Gyroid', 7., .6, 2., 350., 2e5, 'air', None,
+                                  dict(D_h=.003, epsilon_A=.38), {}, fail_range)
+        else:
+            from tm1.cpp_interface import inlet_properties
+            inlet_properties.query_values(
+                'Gyroid', 7., .6, .01, 350., 2e5, 'air', None,
+                dict(D_h=.003, epsilon_A=.38), None, fail_notice, None, ValueError, ValueError,
+                records={}, exact_co2_drag=False)
+    assert caught.value is marker and marker.__cause__ is None
 
 
 @pytest.mark.parametrize('mode', ['ignore', 'warn', 'raise', 'print'])
@@ -304,119 +301,70 @@ def test_raw_co2_error_keeps_visible_cause_chain(temperature, pressure, message,
     assert tpms_calc.compute.cache_info().currsize == 0
 
 
-@pytest.fixture(scope='module')
-def raw_query():
-    library = ct.CDLL(os.environ.get('TPMSHX_PREPARATION_CASE_LIBRARY', native_preparation_abi._library_path()))
-    function = library.tpmshx_query_inlet_properties_v2
-    function.argtypes = [ct.POINTER(abi._InletQueryInput), ct.POINTER(abi._Callbacks),
-        ct.POINTER(abi._InletQueryResult), ct.POINTER(abi._Failure), ct.POINTER(ct.c_char), abi._S]
-    function.restype = ct.c_int
-    return function
-
-
 @pytest.mark.parametrize('name', ['cached_co2', 'co2_pt'])
-def test_co2_cause_offset_requires_a_written_byte(name):
+def test_co2_cause_text_preserves_nested_eos_cause(name):
     from tm1.cpp_interface import _native_properties as properties
 
-    temperature, pressure = ct.c_double(300.), ct.c_double(6713078.06290996)
-    values, key = (ct.c_double * 5)(), ct.c_uint32(0)
-    call = properties._function(properties.preparation_library.get(), name)
-    args = ((temperature, pressure, values, 5) if name == 'cached_co2' else
-            (ct.byref(temperature), ct.byref(pressure), 1, ct.byref(key), 1, values, 1))
+    temperature, pressure = 300., 6713078.06290996
+    module = properties._module()
+    if name == 'cached_co2':
+        out = np.empty(5, dtype=np.float64)
+        status, message, failure, _ = module.cached_co2(temperature, pressure, out)
+    else:
+        t = np.array([temperature], dtype=np.float64)
+        p = np.array([pressure], dtype=np.float64)
+        keys = np.array([0], dtype=np.uint32)
+        out = np.empty(1, dtype=np.float64)
+        status, message, failure, _ = module.co2_pt(t, p, keys, out)
+    assert status == 11
+    cause = 'No outputs were able to be calculated'
+    assert failure[10] == cause
+    assert message.endswith(cause)
 
-    def query(capacity):
-        error, offset = ct.create_string_buffer(capacity), ct.c_size_t()
-        assert call(*args, ct.byref(offset), None, error, capacity) == 11
-        return error.value, offset.value
 
-    message, start = query(512)
-    cause = b'No outputs were able to be calculated'
-    assert start < len(message) and message[start:] == cause
-    assert query(start + 1) == (message[:start], ct.c_size_t(-1).value)
-    assert query(start + 2) == (message[:start + 1], start)
-
-
-def _raw_buffers(speed=6.):
+def _inlet_key(speed=6.):
     geometry = compute_geometry('Gyroid', 7., .5)
-    key = abi._InletKey(abi._GeometryKey(1, 7., .5), 0, float(speed), 380., 160000.)
-    source = abi._InletQueryInput(1, ct.sizeof(abi._InletQueryInput), key,
-                                  float(geometry['D_h']), float(geometry['epsilon_A']), 0)
-    result = abi._InletQueryResult(1, ct.sizeof(abi._InletQueryResult))
-    for i in range(12):
-        result.values[i] = 123.
-    return source, result, abi._Failure(2, ct.sizeof(abi._Failure)), ct.create_string_buffer(4096)
+    key = (1, 7., .5, 0, float(speed), 380., 160000., None, False)
+    return key, float(geometry['D_h']), float(geometry['epsilon_A'])
 
 
 @pytest.mark.parametrize('speed', [6., np.float32(6.), np.int32(6)])
-def test_raw_query_matches_float64_oracle(raw_query, speed):
-    source, result, failure, error = _raw_buffers(speed)
-    before = bytes(source)
-    failure.kind, failure.cause_count = 3, 1
+def test_raw_query_matches_float64_oracle(speed):
+    from tm1.cpp_interface import extensions
+
+    key, diameter, epsilon_a = _inlet_key(speed)
     expected = _oracle_inlet('Gyroid', 7., .5, float(speed), 380., 160000., 16., 'air')
     wanted = [expected[name] for name in (
         'rho', 'mu', 'k_f', 'cp', 'pr', 'Re', 'Nu', 'K_df', 'cF_df', 'dP_per_L', 'H_sf', 'K_ff')]
-    assert raw_query(ct.byref(source), None, ct.byref(result), ct.byref(failure), error, len(error)) == 0
-    assert bytes(source) == before and not error.value
-    assert not failure.kind and not failure.cause_count and not failure.have_property
-    for actual, target in zip(result.values, wanted):
+    status, message, failure, values = extensions.load('preparation').module.query_inlet_properties(
+        key, diameter, epsilon_a, False, None)
+    assert status == 0 and not message and failure is None
+    for actual, target in zip(values, wanted):
         assert actual == pytest.approx(target, rel=1e-13, abs=1e-15)
 
 
-@pytest.mark.parametrize('field', ['source', 'result', 'failure', 'callbacks'])
-@pytest.mark.parametrize('invalid', ['version', 'size'])
-def test_raw_query_rejects_bad_metadata_without_output_changes(raw_query, field, invalid):
-    source, result, failure, error = _raw_buffers()
-    callbacks = abi._Callbacks(3, ct.sizeof(abi._Callbacks))
-    target = {'source': source, 'result': result, 'failure': failure, 'callbacks': callbacks}[field]
-    if invalid == 'version':
-        target.abi_version = 99
-    else:
-        target.struct_size -= 1
-    snapshots = [bytes(value) for value in (source, result, failure, callbacks)]
-    assert raw_query(ct.byref(source), ct.byref(callbacks), ct.byref(result),
-                     ct.byref(failure), error, len(error)) == 1
-    assert [bytes(value) for value in (source, result, failure, callbacks)] == snapshots
-    assert error.value
-
-
-@pytest.mark.parametrize('storage', ['source', 'result', 'failure', 'callbacks', 'text'])
-def test_raw_query_rejects_diagnostic_and_text_aliases(raw_query, storage):
-    source, result, failure, error = _raw_buffers()
-    callbacks = abi._Callbacks(3, ct.sizeof(abi._Callbacks))
-    target = {'source': source, 'result': result, 'failure': failure, 'callbacks': callbacks}
-    if storage == 'text':
-        source.inlet.sco2_nu.source = abi._Text(ct.cast(ct.byref(result), ct.POINTER(ct.c_char)), 8)
-    else:
-        error = ct.cast(ct.byref(target[storage]), ct.POINTER(ct.c_char))
-    snapshots = [bytes(value) for value in (source, result, failure, callbacks)]
-    assert raw_query(ct.byref(source), ct.byref(callbacks), ct.byref(result), ct.byref(failure),
-                     error, 8) == 1
-    assert [bytes(value) for value in (source, result, failure, callbacks)] == snapshots
-
-
 @pytest.mark.parametrize('checkpoint', ['host', 'range'])
-def test_raw_query_callback_cancellation_keeps_result(raw_query, checkpoint):
-    source, result, failure, error = _raw_buffers()
-    callbacks = abi._Callbacks(3, ct.sizeof(abi._Callbacks))
+def test_raw_query_callback_cancellation_propagates_original_exception(checkpoint):
+    from tm1.cpp_interface import extensions
+
+    key, diameter, epsilon_a = _inlet_key()
     observed = []
 
-    def validate(_context, stage, step):
+    class StopQuery(RuntimeError):
+        pass
+
+    def validate(stage, step):
         observed.append((stage, step))
-        return int(step == 2)
+        if step == 2:
+            raise StopQuery('stopped at host step 2')
 
-    def observe(_context, _cached, record, _bounds, _have, _scalar):
-        observed.append(native_preparation_abi._text(record.contents.label))
-        return 1
+    def observe(record, _bounds, _cached, _scalar):
+        observed.append(record[4])
+        raise StopQuery('stopped at range')
 
-    host_hook = abi._HostFunction(validate)
-    range_hook = abi._RangeFunction(observe)
-    if checkpoint == 'host':
-        callbacks.validate_host_input = host_hook
-    else:
-        callbacks.observe_range = range_hook
-    before_source, before_result = bytes(source), bytes(result)
-    assert raw_query(ct.byref(source), ct.byref(callbacks), ct.byref(result),
-                     ct.byref(failure), error, len(error)) == 3
-    assert bytes(source) == before_source and bytes(result) == before_result
-    assert failure.kind == 3 and error.value
+    callbacks = (None, validate if checkpoint == 'host' else None,
+                 observe if checkpoint == 'range' else None, None)
+    with pytest.raises(StopQuery):
+        extensions.load('preparation').module.query_inlet_properties(
+            key, diameter, epsilon_a, False, callbacks)
     assert observed == ([(4, 0), (4, 1), (4, 2)] if checkpoint == 'host' else ['air_viscosity'])

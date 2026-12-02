@@ -101,7 +101,7 @@ Python wheel 仅包含 Python 模块与模型资源，不含原生库。
 ## 原生准备核心
 
 [preprocess](../native/preprocess/) 中的独立准备核心计算流体物性、Nu 闭合、固定 D-F 表、实验修正、行投影及完整二维／三维／Quick 准备。
-其 CMake 目标（`tpmshx_preparation`、`tpmshx_preparation_c`、`tpmshx_preparation_shared`）复用几何核心、共享物性实现与锁定的 CoolProp 静态库。
+其 CMake 目标（`tpmshx_preparation`、`tpmshx_preparation_entries`、`_tm1_preparation`）复用几何核心、共享物性实现、锁定的 CoolProp 静态库与 nanobind。
 该工程不依赖求解器运行库、`run_state`、SuperLU 或 AMG。
 
 `python/cpp_interface/stage_libraries.py` 按需独立加载 preparation ABI 5。
@@ -143,8 +143,8 @@ $tm1Lock = 'engineering/requirements/base.txt'
 在 macOS 上，准备库链接以 `-Os` 编译的 `coolprop-preparation-macos-arm64/libCoolProp.a`，而求解库链接 `coolprop-macos-arm64/libCoolProp.a`。
 Windows 两个角色共用同一个锁定的 `Release/CoolProp.lib`。
 每个静态库保留 `coolprop-build.json` 记录，并在发布时写入对应库的构建元数据。
-运行库文件在 macOS arm64 上为 `libtpmshx_preparation_shared.dylib`，在 Windows x64 上为 `tpmshx_preparation_shared.dll`。
-可通过 `TPMSHX_PREPARATION_LIBRARY` 指定替代路径，桌面打包使用 `TPMSHX_NATIVE_PREPARATION_LIBRARY`。
+运行扩展文件在 macOS arm64 上为 `_tm1_preparation.abi3.so`，在 Windows x64 上为 `_tm1_preparation.pyd`。
+可通过 `TPMSHX_PREPARATION_EXTENSION` 指定替代路径，桌面打包使用 `TPMSHX_NATIVE_PREPARATION_LIBRARY`。
 使用 `engineering/scripts/check_distributions.py --output-dir .cache/<dir>` 构建并校验源码分发包和 wheel。
 
 <a id="native-result-core"></a>

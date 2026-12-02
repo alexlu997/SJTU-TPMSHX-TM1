@@ -57,6 +57,33 @@ def geometry_report():
         topology, cells, walls, 15., N=24).items()}) for topology in ('Diamond', 'Gyroid')}
 
 
+def preparation_report():
+    import numpy as np
+    from tm1.cpp_interface import _native_df, _native_flow, _native_lut, _native_properties
+
+    backend = list(_native_properties.property_backend())
+    geom = _native_properties.cached_geometry('Gyroid', 7.0, 0.5, 32).tolist()
+    rho = _native_properties.empirical(2, 350.0, 200000.0)
+    k, f = _native_df.fixed('Gyroid', np.array([5.0, 7.0]), np.array([0.5, 0.6]))
+    factors = list(_native_df.co2_factors())
+    sample = _native_flow.collect_range(np.array([1.0, 2.5, 4.0]), 1.5, 3.5)
+    axes = (np.linspace(4.0, 8.0, 3), np.linspace(0.3, 0.6, 2))
+    table = _native_lut.table_value('Gyroid', 16, axes)
+    try:
+        eps, area = table.query(np.array([5.5, 6.5]), np.array([0.4, 0.5]))
+    finally:
+        table.close()
+    return portable(dict(
+        backend=backend,
+        geometry=geom,
+        air_density=rho,
+        df_fixed=[k.tolist(), f.tolist()],
+        co2_factors=factors,
+        range_sample=[sample.have_finite, sample.minimum, sample.maximum, sample.low, sample.high, sample.size],
+        lut=[eps.tolist(), area.tolist()],
+    ))
+
+
 def prepare_case(path):
     from tm1.applications.design.cases import DesignCase
     from tm1.file_io.case_io import save_case
@@ -183,11 +210,12 @@ def report(destination):
         records[str(dimension)] = portable(dict(source_result_id=result.source_result_id,
             metrics=result.metrics, qualification=result.qualification))
     records['geometry'] = geometry_report()
+    records['preparation'] = preparation_report()
     records['full_2d'] = plane_report()
     records['full_3d'] = volume_report()
     workers, records['quick'] = quick_wave(destination)
     modules = {}
-    for stage in ('result', 'geometry', 'solver'):
+    for stage in ('result', 'geometry', 'preparation', 'solver'):
         loaded = load(stage)
         module = loaded.module
         path = Path(module.__file__).resolve(strict=True)
@@ -214,7 +242,7 @@ def runtime_environment():
     return env
 
 
-def build(modules, preparation, output):
+def build(modules, output):
     """Compare the stage reports from source and from the relocated application."""
     root = Path(__file__).resolve().parents[2]
     output.mkdir(parents=True, exist_ok=True)
@@ -228,7 +256,7 @@ def build(modules, preparation, output):
     selected = {f'TPMSHX_{stage.upper()}_EXTENSION': str(path) for stage, path in modules.items()}
     fixture = source / 'quick.h5'
     subprocess.run([sys.executable, entry, 'prepare', fixture], cwd=source,
-                   env={**env, **selected, 'TPMSHX_PREPARATION_LIBRARY': str(preparation)}, check=True)
+                   env={**env, **selected}, check=True)
     subprocess.run([sys.executable, entry, 'report', output / 'source.json'], cwd=source,
                    env={**env, **selected}, check=True)
     name = 'ExtensionProbe'
@@ -303,7 +331,7 @@ def main():
         report(Path(sys.argv[2]))
     elif len(sys.argv) == 6:
         paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:5]]
-        build(dict(zip(('result', 'geometry', 'solver'), paths[:3])), paths[3], Path(sys.argv[5]).resolve())
+        build(dict(zip(('result', 'geometry', 'solver', 'preparation'), paths)), Path(sys.argv[5]).resolve())
     else:
         raise SystemExit('Usage: frozen_extension_probe.py RESULT GEOMETRY SOLVER PREPARATION OUTPUT_DIRECTORY')
 

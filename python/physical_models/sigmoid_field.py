@@ -164,7 +164,7 @@ def _file_table(topology, resolution, axes, path, *, image, private, direct=Fals
         if direct and not private:
             published = table.file_arrays(descending)
             file_flags = tuple(_native_lut._fast(_native_lut._normalized_values(t, descending)) for t in tables)
-            if ((table.view.porosity_fast, table.view.area_fast) != file_flags or
+            if (table.fast_flags != file_flags or
                     any(a.dtype != b.dtype or a.tobytes() != b.tobytes() for a, b in zip(tables, published))):
                 table.close()
                 table = _native_lut.table_value(topology, resolution, axes, tables=tables, private=True, image=image)

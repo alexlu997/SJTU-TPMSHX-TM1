@@ -232,7 +232,7 @@ BO 环境仍须替换为对应 BO 锁。独立 `build`／`verify` 同样接受 `
 运行时用 `TPMSHX_GEOMETRY_EXTENSION` 选择默认目录外的几何扩展；读取历史结果与独立后处理不加载几何扩展。
 准备库也可独立更新。先在同一缓存构建锁定 CoolProp，再执行 `publish --component preparation`；
 该命令不构建求解器或 run_state，只发布准备库及 `preparation-build.json`。命令见[准备核心](cpp-migration.zh-CN.md#native-preparation-core)。
-运行时用 `TPMSHX_PREPARATION_LIBRARY` 选择准备库。读取历史结果与独立后处理不加载准备库。
+运行时用 `TPMSHX_PREPARATION_EXTENSION` 选择准备扩展。读取历史结果与独立后处理不加载准备扩展。
 结果扩展可用 `publish --component result` 独立发布，不构建求解器或模型库。使用当前解释器对应的精确锁。
 完整 2D/3D 评估及三个独立结果查询需要包含当前结果阶段的库。
 Quick Design 指标也由原生阶段根据 `float64` 操作数评估；纯 HDF/JSON 文件读取不加载原生库。

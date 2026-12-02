@@ -1,5 +1,4 @@
 """Compare the native float64 gradient with the frozen tpms_calc expression."""
-import ctypes as ct
 import warnings
 
 import numpy as np
@@ -8,6 +7,7 @@ import pytest
 from tests.python import float64_oracle as oracle
 from tests.python.df_reference import pressure_gradient as reference
 from tm1.cpp_interface import _native_df as native
+from tm1.cpp_interface import extensions
 
 
 _BASE = (1.2501233, 1.8e-5, 4.71321, 4.8841442670242926e-8, 239.78171583799818)
@@ -109,39 +109,20 @@ def test_empty_gradient_produces_no_fp_events():
     assert notices == []
 
 
-def _raw_gradient(values):
-    properties = native._properties
-    shape, buffers, inputs = properties._inputs(values)
-    output, failure = properties._Result(buffers[0].size), native._FPFailure()
-    output.values.fill(-12345.)
-    output.events.fill(0x5a5a5a5a)
-    before = (output.values.copy(), output.events.copy())
-    owner = ct.CDLL(native.preparation_library.get().path)
-    function = owner.tpmshx_preparation_df_pressure_gradient_v1
-    function.argtypes = [*native._SIGNATURES['pressure_gradient'], *native._ERROR]
-    function.restype = ct.c_int
-    return owner, function, shape, buffers, inputs, output, failure, before
+def test_raw_gradient_extent_rejection_is_atomic():
+    mod = extensions.load('preparation').module
+    buffers = [np.array([v], dtype=np.float64) for v in _BASE]
+    output = np.full(2, -12345., dtype=np.float64)
+    status, message, _fp, events = mod.df_pressure_gradient(*buffers, output)
+    assert status == 1 and message and events is None
+    np.testing.assert_array_equal(output, [-12345., -12345.])
 
 
-def _unchanged(output, before):
-    for value, original in zip((output.values, output.events), before):
-        np.testing.assert_array_equal(value, original)
-
-
-def test_raw_gradient_event_extent_rejection_is_atomic():
-    owner, function, _shape, buffers, inputs, output, failure, before = _raw_gradient(_BASE)
-    output.output.event_count = None
-    error = ct.create_string_buffer(256)
-    status = function(*inputs, output.output, ct.byref(failure), error, len(error))
-    assert owner is not None and buffers and status == 1
-    _unchanged(output, before)
-
-
-def test_raw_gradient_error_storage_cannot_alias_an_input():
-    owner, function, _shape, buffers, inputs, output, failure, before = _raw_gradient(_BASE)
-    input_before = buffers[0].copy()
-    error = ct.cast(buffers[0].ctypes.data, ct.POINTER(ct.c_char))
-    status = function(*inputs, output.output, ct.byref(failure), error, buffers[0].nbytes)
-    assert owner is not None and status == 1
-    _unchanged(output, before)
-    np.testing.assert_array_equal(buffers[0], input_before)
+def test_raw_gradient_rejects_readonly_output_without_mutation():
+    mod = extensions.load('preparation').module
+    buffers = [np.array([v], dtype=np.float64) for v in _BASE]
+    output = np.full(1, -12345., dtype=np.float64)
+    output.setflags(write=False)
+    with pytest.raises((TypeError, BufferError)):
+        mod.df_pressure_gradient(*buffers, output)
+    np.testing.assert_array_equal(output, [-12345.])

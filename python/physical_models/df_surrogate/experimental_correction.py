@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from tm1.cpp_interface._native_result_checks import record_range
+from tm1.data_types.numeric_inputs import reject_boolean
 
 from . import CFD_CAMPAIGN, CFD_SCOPE
 
@@ -73,8 +74,8 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
     """Apply one approved fixed correction and return audit metadata."""
     sK, sF, campaign, scope, selected = _resolved_scale(
         tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation)
-    K0 = np.asarray(K_base, dtype=float)
-    cF0 = np.asarray(cF_base, dtype=float)
+    K0 = np.asarray(reject_boolean(K_base), dtype=float)
+    cF0 = np.asarray(reject_boolean(cF_base), dtype=float)
     K = _native_df.apply_scale(K0, sK)
     cF = _native_df.apply_scale(cF0, sF)
     scalar = K.ndim == 0 and cF.ndim == 0
@@ -93,7 +94,7 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
         if (fluid, tpms) == ("air", "Gyroid"):
             runtime_lo, runtime_hi = _GYROID_AIR_RUNTIME_CALIBRATION_U
             metadata["calibration"] = dict(_GYROID_AIR_CALIBRATION)
-        u = np.asarray(u_mps, dtype=float)
+        u = np.asarray(reject_boolean(u_mps), dtype=float)
         metadata.update(inlet_u_mps=_summary(u_mps),
                         velocity_window_mps={"min": lo, "max": hi},
                         calibration_velocity_window_mps={"min": cal_lo, "max": cal_hi},
@@ -120,7 +121,8 @@ def apply_prepared_correction(K_base, cF_base, metadata):
         raise ValueError('prepared experimental correction requires positive finite scalar factors')
     _native_df.apply_scale(1.0, sK, prepared=True)
     _native_df.apply_scale(1.0, sF, prepared=True)
-    K0, cF0 = np.asarray(K_base, dtype=float), np.asarray(cF_base, dtype=float)
+    K0 = np.asarray(reject_boolean(K_base), dtype=float)
+    cF0 = np.asarray(reject_boolean(cF_base), dtype=float)
     K, cF = _native_df.apply_scale(K0, sK), _native_df.apply_scale(cF0, sF)
     info = {**metadata, 'base_K': _summary(K0), 'base_cF': _summary(cF0),
             'applied_K': _summary(K), 'applied_cF': _summary(cF)}
