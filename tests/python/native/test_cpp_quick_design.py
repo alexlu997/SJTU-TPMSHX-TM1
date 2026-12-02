@@ -703,11 +703,13 @@ with patch.dict(os.environ, {'TPMSHX_PREPARATION_LIBRARY': missing, 'TPMSHX_GEOM
     from tm1.run_control.module_ports import RunControl
     from tm1.solvers.api import run_case
     result = run_case(load_case(sys.argv[1]), RunControl(backend='cpp', native_library=sys.argv[3]))
-if images != [Path(sys.argv[3]).resolve()]:
+if images:
     raise AssertionError(images)
 extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
 if extensions != ['tm1.cpp_interface._tm1_solver']:
     raise AssertionError(extensions)
+if Path(sys.modules['tm1.cpp_interface._tm1_solver'].__file__).resolve() != Path(sys.argv[3]).resolve():
+    raise AssertionError(sys.modules['tm1.cpp_interface._tm1_solver'].__file__)
 from tm1.file_io.result_io import save_result
 from tm1.postprocess.api import evaluate
 assert result.run_status['converged'] and evaluate(result).metrics['Q'].status == 'available'
