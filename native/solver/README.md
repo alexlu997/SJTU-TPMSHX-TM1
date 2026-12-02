@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 完整二维 | [二维阶段绑定](../../python/cpp_interface/full_2d_stage.py#L503) | [Full2DRun::advance_impl](full_2d.cpp#L1095) 按外迭代、流动、热学三个边界推进。改速度或压力迭代，从 [simple_2d.cpp](simple_2d.cpp) 读起。 |
 | 完整三维 | [三维阶段绑定](../../python/cpp_interface/full_3d_stage.py#L672) | [Full3DRun::advance_step](full_3d.cpp#L1505) 先求两侧初始流场，再推进热学和流场更新。三维 SIMPLE 在 [simple_3d.cpp](simple_3d.cpp)。 |
-| 快速设计（Quick） | [Quick Design 绑定](../../python/cpp_interface/quick_design.py#L243) | [solve_quick_design](quick_design_driver.cpp#L116) 按候选工况更新两侧物性，并[调用共用温度求解器](quick_design_driver.cpp#L206)。 |
+| 快速设计（Quick） | [Quick Design 绑定](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L116) 按候选工况更新两侧物性，并[调用共用温度求解器](quick_design_driver.cpp#L206)。 |
 
 **把二维工况读完整。** 从[前处理](../preprocess/preparation_case.cpp#L1021)看两侧端口和阻力如何落到网格上，从[几何计算](../geometry/geometry.cpp#L182)看孔隙率和水力直径。接着读表中的二维求解。最后进入[后处理](../postprocess/result_stage.cpp#L1164)，查看[换热量等指标](../postprocess/result_metrics.cpp)及[质量与能量收支](../postprocess/result_balance.cpp)。
 
@@ -57,8 +57,8 @@ Python 绑定 [python/cpp_interface/](../../python/cpp_interface/) 调用下列�
   - [full_2d_c_api.cpp](full_2d_c_api.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
 - 算法标识与默认值查询
   - [model_h_algorithm_c_api.cpp](model_h_algorithm_c_api.cpp) · [energy_algorithm_c_api.cpp](energy_algorithm_c_api.cpp) · [temperature_algorithm_c_api.cpp](temperature_algorithm_c_api.cpp)
-- 求解库 ABI 版本与内部 Quick Design 求解
-  - [solver_c_api.cpp](solver_c_api.cpp)
+- Quick Design 阶段接口与求解
+  - [quick_design_stage.hpp](quick_design_stage.hpp) · [quick_design_solve.cpp](quick_design_solve.cpp)
 
 </details>
 
@@ -98,6 +98,6 @@ Python 绑定 [python/cpp_interface/](../../python/cpp_interface/) 调用下列�
 <summary>查构建与导出</summary>
 
 - 求解库构建、SuperLU 配置和导出符号
-  - [CMakeLists.txt](CMakeLists.txt) · [superlu-lu-only.cmake](superlu-lu-only.cmake) · [solver.exports](solver.exports)
+  - [CMakeLists.txt](CMakeLists.txt) · [superlu-lu-only.cmake](superlu-lu-only.cmake) · [solver.exports](../bindings/solver.exports)
 
 </details>

@@ -687,7 +687,7 @@ def test_unknown_capture_abi_is_rejected_before_execution(monkeypatch):
     open_library = full_3d_stage.open_library
     def initialize(*args, **kwargs):
         path, library, abi, table = open_library(*args, **kwargs)
-        library.tpmshx_stage_capture_3d_abi_version = lambda: 99
+        monkeypatch.setattr(library, 'tpmshx_stage_capture_3d_abi_version', lambda: 99)
         return path, library, abi, table
     def forbidden(*args, **kwargs):
         pytest.fail('unknown capture ABIs must not execute')

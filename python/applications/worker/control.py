@@ -20,30 +20,28 @@ from tm1.applications.protocol.framing import ProtocolError, decode_json, encode
 
 def hello(catalog, args, client, protocols):
     from tm1.cpp_interface import extensions
-    from tm1.cpp_interface.quick_design import QuickSolver
     from tm1.cpp_interface.stage_libraries import preparation_library
     from tm1.run_control.module_ports import RunControl, resolve_control
 
     solver_path = resolve_control(RunControl(native_library=args.native_library,
                                              native_table_directory=args.native_table_directory)).native_library
-    images = [('solver', solver_path, QuickSolver(solver_path).abi)]
-    preparation = preparation_library.get()
-    images.append((preparation_library.name, preparation.path, preparation_library.version))
-    def extension(name):
-        loaded = extensions.load(name)
+    def extension(name, path=None):
+        loaded = extensions.load(name, path)
         return dict(name=name, abi_version=loaded.module.INTERFACE_VERSION,
                     source_commit=(loaded.published or {}).get('source_commit'))
 
-    libraries = [extension('geometry')]
-    for name, path, abi in images:
-        record = Path(path).with_name('build.json' if name == 'solver' else name + '-build.json')
-        revision = None
-        if record.is_file():
-            published = json.loads(record.read_text(encoding='utf-8'))
-            if Path(published['target_library']).resolve() == Path(path).resolve():
-                revision = published['source_commit']
-        libraries.append(dict(name=name, abi_version=abi, source_commit=revision))
-    libraries.append(extension('result'))
+    solver = extension('solver', solver_path)
+    preparation = preparation_library.get()
+    record = Path(preparation.path).with_name('preparation-build.json')
+    revision = None
+    if record.is_file():
+        published = json.loads(record.read_text(encoding='utf-8'))
+        if Path(published['target_library']).resolve() == Path(preparation.path).resolve():
+            revision = published['source_commit']
+
+    libraries = [extension('geometry'), solver,
+                 dict(name=preparation_library.name, abi_version=preparation_library.version, source_commit=revision),
+                 extension('result')]
     return dict(protocol=VERSION, package_version=__version__, operations=catalog.operations,
                 routes=catalog.routes, native_libraries=libraries)
 

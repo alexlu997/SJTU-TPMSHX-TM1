@@ -42,8 +42,6 @@ def test_public_class_identity():
     ('solver', 'tpmshx_run_saved_case_3d_v4', 0, {'stop': 2}, 'run.cancelled', CancelledError),
     ('solver', 'tpmshx_run_quick_design_v3', 3, {}, 'quick.water_field', diagnostics.QuickDesignWaterFieldError),
     ('solver', 'tpmshx_run_quick_design_v3', 6, {}, 'run.cancelled', CancelledError),
-    ('solver', 'tpmshx_solve_quick_design_v1', 6, {}, 'contract.unknown_status', RuntimeError),
-    ('solver', 'tpmshx_solve_quick_design_v1', 0, {'stop': 2}, 'run.cancelled', CancelledError),
     ('preparation', 'tpmshx_prepare_quick_design_v3', 2, {}, 'native.allocation', MemoryError),
     ('preparation', 'tpmshx_prepare_quick_design_v3', 4, {}, 'contract.unknown_status', RuntimeError),
     ('preparation', 'tpmshx_prepare_quick_design_v3', 20, {}, 'contract.unknown_status', RuntimeError),
@@ -62,7 +60,6 @@ def test_native_identity_selects_type_independently_of_text(image, operation, st
 
 
 def test_budget_stop_and_operation_specific_overflow():
-    assert native_code('solver', 'tpmshx_solve_quick_design_v1', 0, stop=1) is None
     assert native_code('solver', 'tpmshx_run_saved_case_3d_v4', 0, stop=1) is None
     result = _result_error(4, 2, 'overflow message')
     property_error = native_error('preparation', 'tpmshx_preparation_water_pt_v1', 3, 'different text', cause=2)

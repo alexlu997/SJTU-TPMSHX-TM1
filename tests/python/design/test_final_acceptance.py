@@ -2,6 +2,7 @@
 from dataclasses import replace
 import math
 import pickle
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,8 +179,10 @@ def test_energy_diagnostic_is_reported_without_a_new_feasibility_gate(
 
 def _water_error(message='design-inlet-pass thermal return B: water index=(0, 0, 0), T=500 K'):
     """Return the binding's typed water-field error for a failed inlet pass."""
-    from tm1.cpp_interface.quick_design import _quick_error, _WaterFailure
-    failure = _WaterFailure(phase=1, side=1, temperature_K=500., pressure_Pa=2e5, cause=b'liquid water is required')
+    from tm1.cpp_interface.quick_design import _quick_error
+    failure = SimpleNamespace(phase=1, side=1, index=(0, 0, 0), temperature_K=500., pressure_Pa=2e5,
+                              eos_failure=False, evaluation_K=((0., 0.),), reynolds=((0., 0.),),
+                              cause=b'liquid water is required')
     return _quick_error(3, message, failure, (4, 3, 1))
 
 
@@ -254,10 +257,11 @@ def test_ordered_causes_survive_pickle_loky_and_strict_json(monkeypatch):
     cases = [DesignCase(i, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01, 100., .05, .05) for i in (1, 2)]
     monkeypatch.setattr(select, 'size_fixed_cell', _two_failed_conditions)
     nodes = dict(topo=['Diamond'], l=[5., 6.], t=[.4])
-    serial, best = select.enumerate_select(cases, nodes=nodes)
-    parallel, parallel_best = select.enumerate_select(cases, nodes=nodes, n_jobs=2)
+    serial, best = select.enumerate_select(cases, 'counter', nodes=nodes)
+    parallel, parallel_best = select.enumerate_select(cases, 'counter', nodes=nodes, n_jobs=2)
     assert best is parallel_best is None and len(serial) == len(parallel) == 2
-    direct = pickle.loads(pickle.dumps(_two_failed_conditions(cases, 'Diamond', 5., .4)))
+    assert [design.arrangement for design in parallel] == ['counter', 'counter']
+    direct = pickle.loads(pickle.dumps(_two_failed_conditions(cases, 'Diamond', 5., .4, 'counter')))
     for design in (serial[0], parallel[0], direct):
         assert design.code == 'quick.not_converged_final'
         assert [(r['code'], r['details']['condition_id']) for r in design.details] == [

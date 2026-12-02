@@ -554,7 +554,7 @@ def test_public_and_pressure_floating_warnings_keep_their_repeat_counts(monkeypa
 
 
 def test_prepare_and_pressure_observe_ranges_without_result_or_solver(monkeypatch, tmp_path):
-    for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_LIBRARY', 'SOLVER_LIBRARY'):
+    for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_EXTENSION', 'SOLVER_EXTENSION'):
         monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / 'absent'))
     code = '''
 from pathlib import Path

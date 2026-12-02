@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Full 2D | [2D stage binding](../../python/cpp_interface/full_2d_stage.py#L503) | [Full2DRun::advance_impl](full_2d.cpp#L1095) advances through the outer, flow and thermal iteration boundaries. Start in [simple_2d.cpp](simple_2d.cpp) for changes to the velocity or pressure iterations. |
 | Full 3D | [3D stage binding](../../python/cpp_interface/full_3d_stage.py#L672) | [Full3DRun::advance_step](full_3d.cpp#L1505) solves the initial flow on both sides, then updates temperature and flow. See [simple_3d.cpp](simple_3d.cpp) for 3D SIMPLE. |
-| Quick Design | [Quick Design binding](../../python/cpp_interface/quick_design.py#L243) | [solve_quick_design](quick_design_driver.cpp#L116) updates fluid properties on both sides and [calls the common temperature solver](quick_design_driver.cpp#L206). |
+| Quick Design | [Quick Design binding](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L116) updates fluid properties on both sides and [calls the common temperature solver](quick_design_driver.cpp#L206). |
 
 **Follow a complete 2D case.** Start in [preparation](../preprocess/preparation_case.cpp#L1021) for ports and drag on the grid. See [geometry](../geometry/geometry.cpp#L182) for porosity and hydraulic diameter. Follow the 2D solver above. Then open [evaluation](../postprocess/result_stage.cpp#L1164) for [heat duty and other metrics](../postprocess/result_metrics.cpp) and [mass and energy balances](../postprocess/result_balance.cpp).
 
@@ -57,8 +57,8 @@ The Python bindings in [python/cpp_interface/](../../python/cpp_interface/) call
   - [full_2d_c_api.cpp](full_2d_c_api.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
 - Recipe identity and default queries
   - [model_h_algorithm_c_api.cpp](model_h_algorithm_c_api.cpp) · [energy_algorithm_c_api.cpp](energy_algorithm_c_api.cpp) · [temperature_algorithm_c_api.cpp](temperature_algorithm_c_api.cpp)
-- Solver ABI version and the internal Quick Design solve
-  - [solver_c_api.cpp](solver_c_api.cpp)
+- Quick Design stage interface and solve
+  - [quick_design_stage.hpp](quick_design_stage.hpp) · [quick_design_solve.cpp](quick_design_solve.cpp)
 
 </details>
 
@@ -98,6 +98,6 @@ See the [2D snapshot](full_2d.cpp#L1320) or [3D snapshot](full_3d.cpp#L1767) for
 <summary>Find build and export settings</summary>
 
 - Solver build, SuperLU configuration and exported symbols
-  - [CMakeLists.txt](CMakeLists.txt) · [superlu-lu-only.cmake](superlu-lu-only.cmake) · [solver.exports](solver.exports)
+  - [CMakeLists.txt](CMakeLists.txt) · [superlu-lu-only.cmake](superlu-lu-only.cmake) · [solver.exports](../bindings/solver.exports)
 
 </details>

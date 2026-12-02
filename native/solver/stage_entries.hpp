@@ -1,31 +1,10 @@
 #pragma once
-// Library-internal C entries behind the saved-stage and Quick Design stage
-// APIs. The shared solver image does not export these names. Each definition
-// includes this header, so a signature change fails to compile.
+// Internal entries for saved 2D and 3D runs.
 #include <cstdio>
 #include "tpmshx/full_2d_run_c_api.h"
 #include "tpmshx/full_3d_run_c_api.h"
-#include "tpmshx/solver_c_api.h"
 
 extern "C" {
-/* Complete prepared Quick Design solve. SI: K, Pa(abs), kg/s, m, m2/m3,
- * W/(m K), J/(kg K). shape[3] = nx, ny, nz; arrays[9] and sizes[9] contain
- * contiguous C-order doubles: dx, dy, dz, epsilon, epsilon_A, K_ss, T_A, T_B, T_s.
- * Only the final three arrays are mutable. Each size is an element count.
- * epsilon, epsilon_A and K_ss must be uniform, epsilon_A=epsilon/2.
- * The current QD policy uses one const pass or exactly two mean passes.
- * Prepared pressure fractions are retained, including choked values >=1.
- * max/chunk iterations are resolved positive budgets per property pass.
- * For nz=1 alpha must be 0.7; nz>1 uses the 3D temperature scheme.
- * TPMSHX_OK means execution returned; inspect result.stop for convergence.
- * Only passes below completed_passes are valid. On any nonzero error code,
- * result is left untouched and mutable arrays may be partial.
- */
-int TPMSHX_THERMAL_CALL tpmshx_solve_quick_design_v1(
-    const size_t* shape, double* const* arrays, const size_t* sizes,
-    const tpmshx_qd_config_v1* config, const tpmshx_callbacks_v1* callbacks,
-    tpmshx_qd_result_v1* result, char* error, size_t error_capacity);
-
 /* Full 2D run. shape[2]=(nx,ny). Creation copies the 29 prepared arrays,
  * controls and callback table:
  *   dx,dy,dz={1},KffA,KffB,Kss,total_epsilon,A0,Dh,cell_length,
@@ -96,12 +75,7 @@ void TPMSHX_THERMAL_CALL tpmshx_full_3d_run_release_v1(void** run);
 void TPMSHX_THERMAL_CALL tpmshx_full_3d_release_v1(tpmshx_full3d_result_v1* result);
 }
 
-struct tpmshx_quick_water_failure_v1;
 namespace tpmshx::stages {
-int solve_quick(const size_t* shape,double* const* arrays,const size_t* sizes,
-    const tpmshx_qd_config_v1*,const tpmshx_callbacks_v1*,tpmshx_qd_result_v1*,
-    tpmshx_quick_water_failure_v1*,char* error,size_t capacity);
-
 // Both saved protocols share the terminal values and contiguous inner safe phases.
 template<class Phase, class Advance>
 int drive(void* run, Phase read_phase, Advance advance, uint32_t last_safe,

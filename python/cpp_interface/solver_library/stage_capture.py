@@ -27,8 +27,8 @@ def executed_view(query, result):
     return view.contents
 
 
-def completed_report(library, result, *, quick=False):
-    name = 'tpmshx_quick_run_report_v1' if quick else f'tpmshx_stage_run_{result.evidence.dimension}d_report_v1'
+def completed_report(library, result):
+    name = f'tpmshx_stage_run_{result.evidence.dimension}d_report_v1'
     query = solver_entry(library, name)
     query.argtypes, query.restype = [ct.POINTER(type(result)), ct.POINTER(ct.c_char), ct.c_size_t], ct.c_char_p
     error = ct.create_string_buffer(1024)

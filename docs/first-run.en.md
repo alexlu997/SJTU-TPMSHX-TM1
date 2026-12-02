@@ -61,7 +61,7 @@ CO₂ interpolation tables are separated by CoolProp version. Python defaults to
 
 ## Run the 2D and 3D examples
 
-The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry and result extensions and the preparation and solver libraries first. Record build and initial property-table times separately from solve time.
+The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry, solver, and result extensions and the preparation library first. Record build and initial property-table times separately from solve time.
 
 On macOS:
 
@@ -127,7 +127,7 @@ From the project folder, run:
 "$(head -n 1 .venv-path)" main.py
 ```
 
-`main.py` loads `native/lib/macos-arm64/libtpmshx_solver_shared.dylib` and uses `.cache/native-deps/tables`. The library, tables, and host `.venv-path` are local delivery resources, not automatically supplied by Git. A calculation reports a missing library. `main.py` does not install dependencies or compile the library.
+`main.py` loads `native/lib/macos-arm64/_tm1_solver.abi3.so` and uses `.cache/native-deps/tables`. The library, tables, and host `.venv-path` are local delivery resources, not automatically supplied by Git. A calculation reports a missing library. `main.py` does not install dependencies or compile the library.
 
 T-SOU uses checked HEOS PT properties and does not create EOS tables. The table-directory option remains for explicitly selected historical runtimes. Public APIs, CLI and direct module calls default to C++.
 
@@ -181,7 +181,7 @@ Windows (PowerShell):
 Use the same `--cache` directory for later explicit `build`, `verify` and `publish` commands.
 A fresh clone can use the default cache above.
 
-The command builds and verifies the solver and preparation libraries and the geometry and result extensions offline. It replaces all four host files in one transaction.
+The command builds and verifies the preparation library and the geometry, solver, and result extensions offline. It replaces all four host files in one transaction.
 Missing dependencies or failed verification stop publication.
 Before replacing different contents, it saves each old library and matching record under `previous/`.
 Republishing identical contents keeps that backup. The solver uses `build.json`, geometry uses `geometry-build.json`, preparation uses `preparation-build.json`, and result uses `result-build.json`.
@@ -230,7 +230,7 @@ Native builds remain explicit steps after environment setup.
 
 The GUI uses C++ for ordinary computation, Quick Design and optimization. It has no backend selector. It uses the selected libraries or matching libraries in the local macOS or Windows delivery folder.
 
-Source GUI and CLI share the default lookup. macOS uses `native/lib/macos-arm64/libtpmshx_solver_shared.dylib`; Windows uses `native/lib/windows-x64/tpmshx_solver_shared.dll`. The default table directory is `.cache/native-deps/tables`. With a matching library in these locations, no backend argument is needed. Explicit library and table paths take priority. API callers can override host paths in `RunControl`.
+Source GUI and CLI share the default lookup. macOS uses `native/lib/macos-arm64/_tm1_solver.abi3.so`; Windows uses `native/lib/windows-x64/_tm1_solver.pyd`. The default table directory is `.cache/native-deps/tables`. With a matching library in these locations, no backend argument is needed. Explicit library and table paths take priority. API callers can override host paths in `RunControl`.
 
 A missing library produces an explicit error. Compute Threads controls the native run. Auto uses at most eight logical CPUs on the host. Selection is a window runtime setting. It is not saved in case files and does not change existing results.
 

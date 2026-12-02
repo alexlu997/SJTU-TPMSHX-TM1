@@ -24,13 +24,13 @@ Linux x86_64 仅支持独立结果评估。
 
 ## C++ 核心范围
 
-两个共享库和两个 CPython 扩展承担生产数值计算。
+一个共享库和三个 CPython 扩展承担生产数值计算。
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 2：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
 | 准备库 | [preprocess](../native/preprocess/) | Preparation ABI 5 与 Quick Design 准备 v3：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
-| 求解库 | [solver](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4、捕获 ABI 2 及 Quick Design 运行 v3。 |
+| 求解库 | [solver](../native/solver/) | 二维保存态 ABI 6、三维保存态 ABI 4、捕获 ABI 2 及 Quick Design 扩展接口 1。 |
 | 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
 
 所有现行 C++ 阶段接口均将数值缓冲区规范化为 `float64`，分区标签规范化为 `int32`。
@@ -177,9 +177,9 @@ CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建�
 
 - **完整二维（`full_2d.hpp`、`stage_run_c_api.h`）**：保存态 ABI 6（`tpmshx_run_saved_case_2d_v6`、`create_saved_v6`、`restore_saved_v6`）。拥有定密度 Anderson 的 SIMPLE、入口压力打靶、物性／热学耦合、Richardson 细化及最终证书，主换热量单位为 W/m。
 - **完整三维（`full_3d.hpp`、`stage_run_3d_c_api.h`）**：保存态 ABI 4（`tpmshx_run_saved_case_3d_v4`、`create_saved_v4`、`restore_saved_v4`）与捕获 ABI 2。拥有 XYZ SIMPLE、可选粗网格引导（`tpmshx_full_3d_get_bootstrap_trace_v1`）、热学优先外耦合及最终证书，主换热量单位为 W。
-- **Quick Design（`quick_design_driver.hpp`、`quick_design_stage_c_api.h`）**：`tpmshx_run_quick_design_v3` 在保存的准备场上执行定物性或平均物性扫描，保留固定解析压降分数与 `physical_validation=not_established`。
+- **Quick Design（`quick_design_driver.hpp`、`quick_design_stage.hpp`）**：`_tm1_solver.run_quick` 在保存的准备场上执行定物性或平均物性扫描，保留固定解析压降分数与 `physical_validation=not_established`。
 - **原始结果查询（`full_2d_c_api.h`、`full_3d_c_api.h`）**：`tpmshx_full_{2,3}d_get_*_v1` 读取阶段结果所借用的 `raw` 结果；只释放阶段结果。已退役的直接求解与单驱动 C 入口记录于 [C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
-- **执行报告（`execution_report.cpp`）**：`tpmshx_stage_run_2d_report_v1` 与 `tpmshx_stage_run_3d_report_v1` 返回解析网格、流体、状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。`tpmshx_quick_run_report_v1` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。
+- **执行报告（`execution_report.cpp`）**：`tpmshx_stage_run_2d_report_v1` 与 `tpmshx_stage_run_3d_report_v1` 返回解析网格、流体、状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。`QuickRun.report` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。
 
 所有权、检查点恢复与默认控制见[运行续算](native-stages.zh-CN.md#运行续算)和[原生三维执行](native-stages.zh-CN.md#原生三维执行)。
 
@@ -190,14 +190,14 @@ from tm1.run_control.module_ports import RunControl
 from tm1.solvers.api import run_case
 
 result = run_case(prepared_case, RunControl(
-    backend="cpp", native_library="/absolute/path/to/libtpmshx_solver_shared.dylib"))
+    backend="cpp", native_library="/absolute/path/to/_tm1_solver.abi3.so"))
 ```
 
 源码 CLI 执行方式：
 
 ```bash
 "$PYTHON" main.py solve case.h5 results.h5 --backend cpp \
-  --native-library /absolute/path/to/libtpmshx_solver_shared.dylib
+  --native-library /absolute/path/to/_tm1_solver.abi3.so
 ```
 
 ### T-SOU 保守能量与真实态审计

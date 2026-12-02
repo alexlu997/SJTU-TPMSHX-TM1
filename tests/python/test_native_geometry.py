@@ -425,14 +425,14 @@ def test_scalar_geometry_uses_preparation_image_and_actual_resolution(geometry, 
 
     missing = str(tmp_path / 'missing-library')
     with monkeypatch.context() as isolated:
-        for variable in ('PREPARATION_LIBRARY', 'SOLVER_LIBRARY', 'NATIVE_SOLVER_LIBRARY', 'RESULT_EXTENSION'):
+        for variable in ('PREPARATION_LIBRARY', 'SOLVER_EXTENSION', 'NATIVE_SOLVER_EXTENSION', 'RESULT_EXTENSION'):
             isolated.setenv(f'TPMSHX_{variable}', missing)
         expected = {}
         for resolution in (32, 128, 256):
             raw = geometry.standard_fields(topology, [7.], [.5], 1., N=resolution)
             expected[resolution] = tuple(raw[key].item() for key in ('epsilon', 'epsilon_A', 'epsilon_B', 'A_0', 'D_h'))
         geometry._cached_index.cache_clear()
-    for variable in ('GEOMETRY_EXTENSION', 'SOLVER_LIBRARY', 'NATIVE_SOLVER_LIBRARY', 'RESULT_EXTENSION'):
+    for variable in ('GEOMETRY_EXTENSION', 'SOLVER_EXTENSION', 'NATIVE_SOLVER_EXTENSION', 'RESULT_EXTENSION'):
         monkeypatch.setenv(f'TPMSHX_{variable}', missing)
     compute_geometry.cache_clear()
     for resolution in (32, 128, 256, 32):

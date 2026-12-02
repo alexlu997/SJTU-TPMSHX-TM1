@@ -98,7 +98,11 @@ def test_preparation_verify_does_not_load_full_solver_programs(preparation_build
 def test_pilot_build_keeps_solver_archive_and_builds_preparation_separately(preparation_build, monkeypatch):
     host, root, cache, python, lock, _, preparation_library, _, commands = preparation_build
     monkeypatch.setattr(native, 'apply_lu_patch', lambda cache: None)
+    monkeypatch.setitem(native.LOCK, 'archives', {'nanobind': {'version': '3.1.0'}})
+    record = Mock()
+    monkeypatch.setattr(native, 'record_extension_build', record)
     native.build(cache, host, python, lock, 'pilot')
+    record.assert_called_once_with(cache, host, 'solver')
     configure = [command for command in commands if '-S' in command]
     assert len(configure) == 2
     for command, name, source, role in zip(configure, ('pilot', 'preparation'),
@@ -106,6 +110,9 @@ def test_pilot_build_keeps_solver_archive_and_builds_preparation_separately(prep
         assert command[command.index('-B')+1] == str(cache/'build'/f'{name}-{host}')
         assert command[command.index('-S')+1] == str(root/'native'/source)
         assert f'-DTPMSHX_COOLPROP_LIBRARY={native.coolprop_library(cache, host, role)}' in command
+    assert f'-DPython_EXECUTABLE={python}' in configure[0]
+    assert f'-Dnanobind_DIR={cache / "src/nanobind-3.1.0/cmake"}' in configure[0]
+    assert not any(arg.startswith('-Dnanobind_DIR=') for arg in configure[1])
     solver_library = native.coolprop_library(cache, host, 'solver')
     assert (solver_library == preparation_library) is (host == 'windows-x64')
 

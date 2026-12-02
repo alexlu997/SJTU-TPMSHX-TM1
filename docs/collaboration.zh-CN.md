@@ -40,9 +40,9 @@ Git 操作使用[任务持续授权](../AGENTS.md#1-task-scope-and-authority)。
      每个进程按需加载扩展。每种扩展最多加载一个构建。切换扩展构建须启动新的进程、worker 或 GUI。
    - 从 CLI 或 GUI 进行源码求解：传入 `--native-library` 和 `--native-table-directory`。
      在 Python 中，设置 `RunControl` 的 `native_library` 和 `native_table_directory`。
-     `TPMSHX_NATIVE_SOLVER_LIBRARY` 不选择源码求解所用的求解库。
-   - 使用 `tests/python/native/shared_library.py` 或直接读取该变量的原生测试：设置 `TPMSHX_NATIVE_SOLVER_LIBRARY`。
-   - `tests/python/native/test_cpp_quick_design.py`：设置 `TPMSHX_SOLVER_LIBRARY`。
+     `TPMSHX_NATIVE_SOLVER_EXTENSION` 不选择源码求解所用的求解库。
+   - 使用 `tests/python/native/shared_library.py` 或直接读取该变量的原生测试：设置 `TPMSHX_NATIVE_SOLVER_EXTENSION`。
+   - `tests/python/native/test_cpp_quick_design.py`：设置 `TPMSHX_SOLVER_EXTENSION`。
    - Linux x86_64 上的独立结果评估：仅设置 `TPMSHX_RESULT_EXTENSION`。
 4. 不在工作树中为原生库目录添加符号链接。
 

@@ -80,10 +80,11 @@ def test_default_and_frozen_paths_use_only_the_result_image(tmp_path, monkeypatc
     assert extensions._path('result', None) == frozen.resolve()
 
 
-def test_selection_failures_and_two_builds_in_separate_processes(tmp_path):
+@pytest.mark.parametrize('stage', ['result', 'solver'] if sys.platform in ('darwin', 'win32') else ['result'])
+def test_selection_failures_and_two_builds_in_separate_processes(tmp_path, stage):
     import shutil
 
-    selected = extensions.load('result').path
+    selected = extensions.load(stage).path
     original = tmp_path / 'A' / selected.name
     retained = tmp_path / 'retained' / selected.name
     second = tmp_path / 'B' / selected.name
@@ -102,44 +103,61 @@ import os, sys
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from tm1.cpp_interface import extensions
-a, retained, b = map(Path, sys.argv[1:])
-os.environ['TPMSHX_RESULT_EXTENSION'] = ' '
+stage = sys.argv[1]
+a, retained, b = map(Path, sys.argv[2:])
+os.environ['TPMSHX_' + stage.upper() + '_EXTENSION'] = ' '
 try:
-    extensions.load('result')
+    extensions.load(stage)
 except RuntimeError as exc:
-    assert 'must name a prebuilt result extension' in str(exc)
+    assert f'must name a prebuilt {stage} extension' in str(exc)
 else:
     raise AssertionError('empty override')
 for missing in (b.with_name('missing'), b.with_name('invalid' + b.suffix)):
     if 'invalid' in missing.name:
         missing.write_bytes(b'invalid result image')
     try:
-        extensions.load('result', missing)
+        extensions.load(stage, missing)
     except (OSError, ImportError):
-        assert 'tm1.cpp_interface._tm1_result' not in sys.modules
+        assert f'tm1.cpp_interface._tm1_{stage}' not in sys.modules
     else:
         raise AssertionError(missing)
 with ThreadPoolExecutor(max_workers=4) as pool:
-    builds = list(pool.map(lambda _: extensions.load('result', a), range(8)))
+    builds = list(pool.map(lambda _: extensions.load(stage, a), range(8)))
 first = builds[0]
 assert all(build is first for build in builds)
-assert first.module is sys.modules['tm1.cpp_interface._tm1_result']
-assert extensions.load('result', retained).module is first.module
+assert first.module is sys.modules[f'tm1.cpp_interface._tm1_{stage}']
+assert extensions.load(stage, retained) is first
+if stage == 'solver':
+    import ctypes
+    from tm1.cpp_interface import full_2d_stage, full_3d_stage
+    from tm1.cpp_interface.quick_design import QuickSolver
+    assert QuickSolver(retained).module is first.module
+    assert full_2d_stage.StageDriver(retained, table_directory=None).library is first.cdll
+    assert full_3d_stage.open_library(retained, None)[1] is first.cdll
+    if os.name == 'nt':
+        get_handle = ctypes.windll.kernel32.GetModuleHandleW
+        get_handle.argtypes = [ctypes.c_wchar_p]
+        get_handle.restype = ctypes.c_void_p
+        module_handle = get_handle(first.module.__file__)
+    else:
+        module_handle = ctypes.CDLL(first.module.__file__, mode=os.RTLD_NOLOAD)._handle
+    assert first.cdll._handle == module_handle
 if os.name != 'nt':
     b.replace(a)
     b = a
 try:
-    extensions.load('result', b)
+    extensions.load(stage, b)
 except RuntimeError as exc:
     assert str(a) in str(exc) and str(b) in str(exc) and 'new process' in str(exc)
 else:
     raise AssertionError('a second image loaded')
 """
-    subprocess.run([sys.executable, '-c', child, original, retained, second], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, '-c', child, stage, original, retained, second], cwd=ROOT, check=True)
     path = second if os.name == 'nt' else original
     subprocess.run([sys.executable, '-c',
         "from tm1.cpp_interface.extensions import load; import sys; "
-        "assert load('result', sys.argv[1]).module.INTERFACE_VERSION == 3", path], cwd=ROOT, check=True)
+        "assert load(sys.argv[1], sys.argv[2]).module.INTERFACE_VERSION == int(sys.argv[3])",
+        stage, path, str(extensions._VERSIONS[stage])], cwd=ROOT, check=True)
 
 
 @pytest.mark.parametrize('fault', ['version', 'initialization', 'replacement'])

@@ -8,14 +8,18 @@ import numpy as np
 
 from tm1.cpp_interface.quick_design import QuickSolver
 from tm1.data_types.field_result import FieldResult
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.physical_models.fluid_props import Props
 from tm1.run_control.run_warnings import current_warnings, range_context, range_diagnostics, record_sample, warning_scope
 from .stage_execution import stage_notice
 
 
 def _saved_case(case):
-    from tm1.data_types.persistence_validation import validate_grid
+    from tm1.data_types.persistence_validation import grid_axes, validate_grid
 
+    for axis in grid_axes(case.grid):
+        reject_boolean(case.grid['d' + axis])
+        reject_boolean(case.grid[axis + '_edges'])
     shape = validate_grid(case.grid)
     if len(shape) != 3 or case.metadata['model'] != 'plug_ltne_analytic_dp_v1':
         raise ValueError('unsupported quick-design physical model')
@@ -25,14 +29,13 @@ def _saved_case(case):
     if not isinstance(fractions, Mapping) or set(fractions) != {'A', 'B'} or any(not np.isscalar(v) for v in fractions.values()):
         raise ValueError('quick-design requires prepared nonnegative inlet pressure fractions')
     # The native stage checks each saved model name, version and fluid.
-    # A model count of zero selects the installed models, so a saved case must supply its own.
     if not case.model_refs:
         raise ValueError('quick-design model resources are incomplete')
     fixed = case.design_fields
     if set(fixed) != {'eps', 'eps_A', 'K_ss'}:
         raise ValueError('unsupported quick-design fields')
     for name, field in fixed.items():
-        array = np.asarray(field)
+        array = np.asarray(reject_boolean(field))
         if array.dtype.kind not in 'biuf':
             raise TypeError(f'quick-design {name} requires a real numeric field')
         if array.shape != shape or ((array.dtype.kind in 'iu' and array.itemsize >= 8 or array.itemsize > 8)
@@ -40,7 +43,7 @@ def _saved_case(case):
             raise ValueError(f'quick-design requires a finite uniform {name} field on its prepared grid')
     widths = tuple(np.asarray(case.grid['d' + axis]) for axis in 'xyz')
     for axis, width, length in zip('xyz', widths, (p['Lx'], p['s'], p['height'])):
-        if not np.isclose(width.sum(), length, rtol=1e-12, atol=0.):
+        if not np.isclose(width.sum(), reject_boolean(length), rtol=1e-12, atol=0.):
             raise ValueError(f'prepared {axis} grid disagrees with physical extent')
     return shape, p, op, widths, fixed
 
@@ -54,14 +57,14 @@ def _record_pass(records):
 
 
 def _initial_fields(parameters, shape):
-    """Read the warm start when the solver has bound the release function."""
+    """Read the saved warm-start fields before the native solve."""
     seed = parameters['initial_fields']
     if seed is None:
         return
     if len(seed) != 3 or any(np.shape(value) != shape for value in seed):
         raise ValueError('quick-design warm start disagrees with prepared grid')
     for value in seed:
-        yield np.array(value, dtype=np.float64, order='C', copy=True)
+        yield np.array(reject_boolean(value), dtype=np.float64, order='C', copy=True)
 
 
 def _saved_controls(parameters, check_native_size):
@@ -70,6 +73,7 @@ def _saved_controls(parameters, check_native_size):
         raise ValueError('invalid quick-design numerical controls')
     for value in (settings['maxit'], settings['chunk']):
         if value is not None:
+            reject_boolean(value)
             if not isinstance(value, int) or value <= 0:
                 raise ValueError('invalid quick-design numerical controls')
             check_native_size(value)
