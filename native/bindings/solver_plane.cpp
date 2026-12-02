@@ -22,6 +22,8 @@ template<class Work> auto native(Work&& work) {
         throw stages::PlaneError(1, e.what());
     } catch (const std::exception& e) {
         throw stages::PlaneError(5, e.what());
+    } catch (...) {
+        throw stages::PlaneError(5, "unknown native 2D stage failure");
     }
 }
 

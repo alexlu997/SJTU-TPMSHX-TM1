@@ -42,11 +42,11 @@ Keep the callback functions and their context valid until you release the run.
 - **Library boundaries**: preparation and solver link their separate locked CoolProp static libraries; the result extension links no preparation, solver, CoolProp, or Qt code.
 - The Python host passes recorded evidence and callbacks to `_tm1_result.query`. The extension reads `float64` arrays and `int32` labels. The host issues `RuntimeWarning` for divide-by-zero, overflow and invalid operations.
 
-A completed Run2D returns detached execution records and a report. The 3D binding copies the following views before it releases the stage result.
+A completed Run2D returns detached execution records and a report with `solver_notices`. The 3D binding copies the following views before it releases the stage result.
 
 - `tpmshx_stage_run_3d_records_v1`: property samples, last closure ranges, temperature model records, energy relations, SIMPLE stop reasons, and 3D drag summaries.
 - `tpmshx_stage_run_3d_execution_view_v1`: applied thermal controls, energy evidence, update scale, model-h records, and sCO2 runtime notices.
-- `tpmshx_stage_run_3d_report_v1`: JSON execution report with resolved grid, fluids, executed states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels.
+- `tpmshx_stage_run_3d_report_v1`: JSON execution report with resolved grid, fluids, executed states, property samples, `effective_settings`, and model-h balances. The report includes `solver_warnings` and `cfd` labels.
 
 Python combines case notices and run `nu-evidence` warnings into `scope_notes` in order without duplicates.
 The independent result stage decides metric availability and qualification.

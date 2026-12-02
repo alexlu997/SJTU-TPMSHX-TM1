@@ -40,11 +40,11 @@ Preparation ABI 5、Quick Design 准备 v3 和三维保存态阶段 ABI 4 定义
 - **库边界**：准备库与求解库各自链接锁定的 CoolProp 静态库；结果扩展不链接准备库、求解库、CoolProp 或 Qt。
 - Python 宿主将记录的证据与回调传给 `_tm1_result.query`。扩展读取 `float64` 数组和 `int32` 标签。宿主对除零、溢出和无效运算发出 `RuntimeWarning`。
 
-二维运行对象返回独立的执行记录与报告。三维运行完成后，绑定在释放前复制以下视图。
+二维运行对象返回独立的执行记录与报告，报告含 `solver_notices`。三维运行完成后，绑定在释放前复制以下视图。
 
 - `tpmshx_stage_run_3d_records_v1`：物性采样、末次闭合范围、温度模型记录、能量关系、SIMPLE 停止原因及三维阻力汇总。
 - `tpmshx_stage_run_3d_execution_view_v1`：实际热学控制、能量证据、更新尺度、model-h 记录及 sCO2 运行通知。
-- `tpmshx_stage_run_3d_report_v1`：JSON 执行报告，包含解析网格、流体、执行状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。
+- `tpmshx_stage_run_3d_report_v1`：JSON 执行报告，包含解析网格、流体、执行状态、物性采样、`effective_settings` 与 model-h 平衡。报告还含 `solver_warnings` 和 `cfd` 标签。
 
 Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，写入 `scope_notes`。
 独立结果阶段决定指标可用性与资格结论。
