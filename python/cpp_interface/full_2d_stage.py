@@ -331,9 +331,13 @@ def copy_result(capture, control, cpu, resume_state):
         zip(('mass_x', 'mass_y'), matches, evidence['thermal']['sides'][i]['mass']))
         for i, matches in enumerate(capture['mass_matches'])]
     if out['main']['mode'] in ('temperature', 'model_h'):
-        for i, stage in enumerate((out['main'], out['fine'])):
-            if stage is not None:
-                algorithm = stage.get('temperature_evidence', {}).get('algorithm', capture['algorithm'])
-                stage['native_metadata'] = dict(abi=2, algorithm=algorithm, red_black=capture['capture_scalars']['red_black'][i])
-        out['native_metadata'] = out['main']['native_metadata']
+        _set_native_metadata(out, 2, capture['algorithm'], capture['capture_scalars']['red_black'])
     return out, (fields, declarations), report
+
+
+def _set_native_metadata(result, abi, algorithm, red_black):
+    for level, stage in enumerate((result['main'], result['fine'])):
+        if stage is not None:
+            actual = stage['temperature_evidence']['algorithm'] if 'temperature_evidence' in stage else algorithm
+            stage['native_metadata'] = dict(abi=abi, algorithm=actual, red_black=red_black[level])
+    result['native_metadata'] = result['main']['native_metadata']

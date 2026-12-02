@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from tm1.cpp_interface.full_2d_stage import _set_native_metadata, pack_request
+from tm1.cpp_interface.full_2d_stage import _set_native_metadata
+from tm1.cpp_interface.solver_library.saved_plane import request
 from tm1.data_types.compute_config import SolverConfig
 from tm1.solvers.full_2d import _fine_evidence
 
@@ -43,32 +44,31 @@ def test_saved_request_preserves_presence_and_environment_precedence(monkeypatch
     cfg = dict(compute_cfg=dict(solver=solver), _environment={})
     monkeypatch.setenv('TPMSHX_P_IN_SHOOT', '0')
     monkeypatch.setenv('TPMSHX_CONV_MODE', 'legacy')
-    default = pack_request(cfg)
-    assert default.convergence_mode is None and default.envelope_mode is None
-    assert not default.have_pressure_shooting and not default.mass_local_tol.present
+    default = request(cfg)
+    assert not {'convergence_mode', 'envelope_mode', 'pressure_shooting', 'mass_local_tol'}.intersection(default)
     cfg.update(_environment={'TPMSHX_P_IN_SHOOT': 'true', 'TPMSHX_CONV_MODE': 'f2'},
                mom_tol=0., mass_local_tol=0.03, convergence_mode='legacy')
     solver.mass_local_tol = 0.02
     solver.ltne_enthalpy_nsweep = 0
-    explicit = pack_request(cfg)
-    assert explicit.convergence_mode == b'f2'
-    assert explicit.mom_tol.present and explicit.mom_tol.value == 0.
-    assert explicit.mass_local_tol.present and explicit.mass_local_tol.value == 0.02
-    assert explicit.have_pressure_shooting and not explicit.pressure_shooting
-    assert explicit.energy_sweeps.present and explicit.energy_sweeps.value == 0
+    explicit = request(cfg)
+    assert explicit['convergence_mode'] == 'f2'
+    assert explicit['mom_tol'] == 0.
+    assert explicit['mass_local_tol'] == 0.02
+    assert explicit['pressure_shooting'] is False
+    assert explicit['ltne_enthalpy_nsweep'] == 0
     cfg['p_in_shooting'] = True
-    assert pack_request(cfg).pressure_shooting == 1
+    assert request(cfg)['pressure_shooting'] is True
     cfg['p_in_shooting'] = 2**32 + 1
     with pytest.raises(ValueError, match='stage run option flags require 0 or 1'):
-        pack_request(cfg)
+        request(cfg)
     cfg['p_in_shooting'] = True
     solver.require_enthalpy_update_on_temperature = 2**32 + 1
     with pytest.raises(ValueError, match='stage run option flags require 0 or 1'):
-        pack_request(cfg)
+        request(cfg)
 
 
 def test_saved_request_rejects_a_count_that_cannot_fit_size_t():
     import ctypes
     solver = SolverConfig(max_outer_ltne=ctypes.c_size_t(-1).value + 3)
     with pytest.raises(ValueError, match='max_outer_ltne is outside native size_t bounds'):
-        pack_request(dict(compute_cfg=dict(solver=solver)))
+        request(dict(compute_cfg=dict(solver=solver)))
