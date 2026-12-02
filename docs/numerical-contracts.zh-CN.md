@@ -100,7 +100,7 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展�
 | --- | --- | --- |
 | 二维 model-h | SIMPLE、外耦合、主／细网格热学收敛与能量证书、Richardson 资格及压力包线。 | 多工况批次须同时具备物理边界账本及主／细门槛。`Q` 单位 W/m；总流量研究须提供显式深度。 |
 | 三维 model-h | 最终 SIMPLE 检查、热学／外循环收敛、有限场及压力包线；无源热学过程还须通过严格能量门。 | 多工况批次独立复核 `compute_phase2a` 全局／单元、源项及边界证书。 |
-| 二维／三维 true-h | 原生 T-SOU 求解，满足 `0.001` 方程／边界门、Kelvin 门与物性检查。热学证据与失败的末步流场后更新保持分离。 | 须检查 `true_h_balance` 与收敛细节；不属于空气／水 model-h 优化器契约。 |
+| 二维／三维 true-h | T-SOU 求解器使用本次运行的能量容差和温度更新限值（K），并检查物性。末步流场更新失败时，应分别查看 `convergence_detail` 和热学证据。 | `true_h_balance` 中的耦合能量比和方程能量比均须小于或等于各自记录的容差与 `0.001` 中的较小值。空气／水 model-h 优化器另有检查要求。 |
 | 原生完整计算 CC | 接受热学质量面上的严格 model-h，含积分 `h(T_face)` 对流与傅里叶功率，完整边界比例 `<= 1e-7`。 | `model_enthalpy_temperature_v1` 支持二维 W/m 或三维 W 捕获换热量；与生产 model-h 优化资格分开。 |
 | 其他温度与研究路线 | 各自特定的停止规则、系数采样与记录状态。 | 定系数热容输运与交错／MAC 研究不继承 fullCC 积分焓资格。 |
 | Quick Design | 显式规定流量尺寸近似模式。 | 其指标与可行性检查不证明完整 SIMPLE 求解有效。 |
@@ -137,6 +137,11 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展�
 
 `postprocess.api.evaluate` 将 `result_qualification_v1` 写入 `PerformanceResult.qualification`；`evaluate_qualification(result, metrics)` 可从保存证据独立复现。
 执行、收敛（含主网格 `Ta`/`Tb`/`Ts` 及已记录细网格温度的有限性检查）、物理平衡、参数范围、指标可用性与设计准入各自独立记录状态。
+
+T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.001` 但满足其记录的容差时，该项物理能量检查记为 `unverified`。
+若其余检查均通过，`physical`、`design` 和 `optimization` 均为 `unverified`。
+能量比超过其记录的容差时，该项物理能量检查失败。判定时，失败优先于 `unverified`。
+
 `design` 结论要求全部已记录门槛通过；未解决的 sCO2 联合 P/T/Pr 与壁面加热／冷却覆盖缺口使 `model_scope` 与 `design` 保持 `unverified`。
 独立的 `optimization` 结论允许在所有执行、收敛、物理、参数范围与指标门槛均通过时，仅延后已知的 sCO2 模型范围缺口。
 

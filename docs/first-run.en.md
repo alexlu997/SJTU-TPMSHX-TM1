@@ -311,7 +311,10 @@ Lost work can also include the current complete step and file write.
 
 Current GUI continuous optimization keeps the full case's ports, fluids, and dimensional solver settings. It supports air A / water B and two-fluid pairs with CO₂/sCO₂. Default ranges are L=4–8 mm and t=0.3–0.6 mm. The solver validates each fluid's Nu applicability independently. `optimization.json` stores all conditions, controls, field definitions, failures, and native batch paths. It and `batch.json` record the selected `backend`, including failures and cancellation, without local library paths.
 
-Only fully qualified numerical batches receive objective values. Model-h keeps its existing energy checks. True-h uses its own convergence, unclipped enthalpy, coupled-energy, and equation-energy evidence. GUI Pareto application keeps complete fields. Different current geometry, ports, or solver settings cause rejection. Arbitrary external CLI configurations are not GUI presets. Evaluation count is a search budget, not proof of algorithm convergence or experimental accuracy.
+Only fully qualified numerical batches receive objective values. Model-h keeps its existing energy checks. True-h requires convergence and zero enthalpy clips.
+Its coupled and equation energy ratios must each meet their recorded tolerance and be at or below `0.001`.
+
+GUI Pareto application keeps complete fields. Different current geometry, ports, or solver settings cause rejection. Arbitrary external CLI configurations are not GUI presets. Evaluation count is a search budget, not proof of algorithm convergence or experimental accuracy.
 
 Previous air/air optimization screening, its 2D entry, and frozen-B 3D solving are retired. See [history](history/retired-tools.md). Previous result archives stay readable. Pareto CSV geometry stays exportable with its original configuration. Retired screening modes cannot execute or recompute metrics.
 
