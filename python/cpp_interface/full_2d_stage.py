@@ -11,6 +11,7 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.module_ports import RunControl, resolve_control
 from tm1.run_control.run_environment import require_f2_mode, run_environment
+from . import extensions
 from .solver_library import _result_wire
 from ._native_diagnostics import native_error
 from ._native_preparation_case import _Array, _Failure, _Nu, _Result as _PreparedCase2D, _Text
@@ -133,7 +134,7 @@ def borrow_mesh(case, library):
 def ports_complete(mass, direction, inlet, outlet, *, solver_library=None):
     """Use the capture handle or the selected standalone solver image."""
     if solver_library is None:
-        solver_library = os.environ.get('TPMSHX_NATIVE_SOLVER_LIBRARY')
+        solver_library = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION')
         if solver_library is None:
             solver_library = resolve_control(RunControl()).native_library
     if isinstance(solver_library, (str, os.PathLike)):
@@ -718,7 +719,7 @@ class StageDriver:
         if table_directory is not None and not Path(table_directory).is_absolute():
             raise ValueError('native full 2D table directory must be an absolute path')
         self.table_directory = None if table_directory is None else str(table_directory).encode()
-        self.library = ct.CDLL(str(self.path))
+        self.library = extensions.load('solver', self.path).cdll
         version = self.library.tpmshx_full_2d_abi_version
         version.argtypes, version.restype = [], ct.c_uint32
         self.abi = version()

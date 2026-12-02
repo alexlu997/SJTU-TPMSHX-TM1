@@ -8,8 +8,10 @@ from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
+
 import pytest
 
 from tm1.run_control.cancellation import CancelledError
@@ -220,11 +222,11 @@ def test_candidate_requires_supported_route_and_backend():
 
 
 def test_unsupported_saved_stage_abi_is_rejected_before_flow(monkeypatch):
-    original = full_2d_stage.ct.CDLL
+    load = full_2d_stage.extensions.load
 
     class OtherStageLibrary:
-        def __init__(self, path):
-            self.library = original(path)
+        def __init__(self, handle):
+            self.library = handle
 
         def __getattr__(self, name):
             if name == 'tpmshx_stage_run_2d_abi_version':
@@ -232,7 +234,7 @@ def test_unsupported_saved_stage_abi_is_rejected_before_flow(monkeypatch):
             return getattr(self.library, name)
 
     case = prepare_case(configuration('temperature_sou'), case_id='energy2d-stage-abi')
-    monkeypatch.setattr(full_2d_stage.ct, 'CDLL', OtherStageLibrary)
+    monkeypatch.setattr(full_2d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=OtherStageLibrary(load(stage, path).cdll)))
     progress = []
     with pytest.raises(ValueError, match='unsupported saved 2D stage ABI 5; expected 6'):
         run_stage(case, stage_control(progress=progress.append))
@@ -240,11 +242,11 @@ def test_unsupported_saved_stage_abi_is_rejected_before_flow(monkeypatch):
 
 
 def test_missing_execution_view_fails_before_flow(monkeypatch):
-    original = full_2d_stage.ct.CDLL
+    load = full_2d_stage.extensions.load
 
     class PartialLibrary:
-        def __init__(self, path):
-            self.library = original(path)
+        def __init__(self, handle):
+            self.library = handle
 
         def __getattr__(self, name):
             if name == 'tpmshx_stage_run_2d_execution_view_v1':
@@ -252,7 +254,7 @@ def test_missing_execution_view_fails_before_flow(monkeypatch):
             return getattr(self.library, name)
 
     case = prepare_case(configuration('temperature_sou'), case_id='energy2d-partial-library')
-    monkeypatch.setattr(full_2d_stage.ct, 'CDLL', PartialLibrary)
+    monkeypatch.setattr(full_2d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=PartialLibrary(load(stage, path).cdll)))
     progress = []
     with pytest.raises(ValueError, match='lacks tpmshx_stage_run_2d_execution_view_v1'):
         run_stage(case, stage_control(progress=progress.append))

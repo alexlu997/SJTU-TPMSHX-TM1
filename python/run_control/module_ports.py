@@ -49,7 +49,7 @@ def resolve_control(control):
     library = control.native_library
     tables = control.native_table_directory
     if library is None:
-        names = {'darwin': 'libtpmshx_solver_shared.dylib', 'win32': 'tpmshx_solver_shared.dll'}
+        names = {'darwin': '_tm1_solver.abi3.so', 'win32': '_tm1_solver.pyd'}
         if sys.platform not in names:
             raise ValueError(f'no default native library for {sys.platform}; set native_library')
         if getattr(sys, 'frozen', False):

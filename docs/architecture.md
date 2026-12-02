@@ -23,13 +23,15 @@ Missing native libraries, ABI mismatches, or missing active symbols fail explici
 
 ## Four native images
 
-Preparation and solver use C interfaces. The geometry and result stages use CPython extensions.
+Preparation uses a C interface. Geometry, solver, and result use CPython extensions.
+Quick Design uses solver interface 1. The 2D and 3D C entries use the same loaded solver image.
+An explicit `RunControl.native_library` selects the solver. A process can use byte-identical copies of its selected build. A different build requires a new process.
 
 | Native image | Source | Interface and role |
 | --- | --- | --- |
 | `_tm1_geometry` | [native/bindings/](../native/bindings/) and [native/geometry/](../native/geometry/) | Geometry interface 2: TPMS cell geometry, chi/Kss, material values from LUT porosity and area, grids, ports, splines, sigmoid fields, and zones. |
 | `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3. Properties, Nu, fixed D-F, 2D/3D preparation, inlet queries, sigmoid table interpolation, and shared inlet, sigmoid, scalar geometry and EOS caches. |
-| `tpmshx_solver_shared` | [native/solver/](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4 (capture ABI 2), and Quick Design run v3: SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
+| `_tm1_solver` | [native/bindings/](../native/bindings/) and [native/solver/](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4 (capture ABI 2), and Quick Design interface 1. Includes SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
 | `_tm1_result` | [native/bindings/](../native/bindings/) and [native/postprocess/](../native/postprocess/) | Result interface 3 (`float64` arrays and `int32` zone labels): metrics, physical balances, applicability checks, zone statistics, and qualification. |
 
 Shared coefficients, bounds, and defaults come from [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json).
@@ -112,22 +114,22 @@ See [kept Python responsibilities](numerical-contracts.md#retained-python-respon
 
 The four shipped native images have no link cycle.
 Each CMake scope builds an independent image.
-The macOS and Linux extension images export only their `PyInit__tm1_<stage>` initializer. Each Windows extension image
-exports its initializer and exactly 19 symbols for the exception classes of the static nanobind 3.1.0 runtime.
-This set has no TM1 stage functions. Windows binding stages use the same [nanobind export list](../native/bindings/nanobind-windows.exports).
+The geometry and result extensions export their `PyInit__tm1_<stage>` initializer. The solver also exports the 2D and 3D C entries in [solver.exports](../native/bindings/solver.exports). The six SuperLU hooks in this manifest are macOS exports.
+Each Windows extension also exports the 19 nanobind 3.1.0 exception symbols in the [Windows manifest](../native/bindings/nanobind-windows.exports).
 Only `native/preprocess/` and `native/solver/` link separate static CoolProp archives; `native/geometry/` and `native/postprocess/` link no CoolProp.
 The following compile-time dependencies cross C++ directories.
 
 | Edge | Source or header sites | Reason |
 | --- | --- | --- |
 | `native/bindings/` -> `native/postprocess/` | `result_module.cpp` and `result_evidence.hpp` call the static result core. | The nanobind module owns Python objects and releases the GIL for native calculations. |
+| `native/bindings/` -> `native/solver/` | `solver_module.cpp` calls the Quick Design stage. | The binding releases the GIL during the solve and reacquires it for callbacks. |
 | `native/bindings/` -> `native/geometry/` | `geometry_module.cpp` calls the static geometry, grid, zone and field kernels. It includes `../geometry/field_{continuous,sigmoid}.hpp`. | The nanobind module owns Python objects and releases the GIL for native calculations. |
 | `native/preprocess/` <-> `native/numerics/` | `native/preprocess/preparation_properties.hpp` includes `../numerics/property_kernels.hpp`. `native/numerics/df_summary.cpp` includes `tpmshx/preparation_df.hpp`. | `native/preprocess/preparation_property_points.cpp` defines the six preparation adapter functions. `native/numerics/fluid_properties.cpp` defines the shared property kernels. The preparation and solver builds use the same D-F summary function. |
 | `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` compiles `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` into hidden static target `tpmshx_capture_math`. `native/solver/stage_capture_2d.cpp` includes `../postprocess/result_zone_capture.hpp`. | Reuses exact result arithmetic during solver capture and keeps `_tm1_result` standalone with no solver dependency. |
-| `native/solver/` -> `native/preprocess/` | `native/solver/CMakeLists.txt` compiles `native/preprocess/preparation_{df_corrections,flow}.cpp`. `native/solver/stage_saved_models.hpp` includes `../preprocess/preparation_nu.hpp`. `native/solver/quick_design_run.cpp` includes `../preprocess/preparation_c_boundary.hpp`. | Reuses D-F correction, `closure_geometry_ratio`, Nu-route, and C-boundary rules without linking `tpmshx_preparation_shared`, so static CoolProp registries stay separate. |
+| `native/solver/` -> `native/preprocess/` | `native/solver/CMakeLists.txt` compiles `native/preprocess/preparation_{df_corrections,flow}.cpp`. `native/solver/stage_saved_models.hpp` includes `../preprocess/preparation_nu.hpp`. | Reuses D-F correction, `closure_geometry_ratio`, and Nu-route rules without linking `tpmshx_preparation_shared`, so static CoolProp registries stay separate. |
 | `native/preprocess/`, `native/solver/` -> `native/geometry/` | Both CMake files add `native/geometry/` as a subdirectory. That subdirectory stops after its static targets. `native/preprocess/preparation_case.cpp` includes `../geometry/field_{continuous,lut,sigmoid}.hpp`. Five preparation and solver files include `../geometry/field_c_boundary.hpp`. | Compiles grid, port, field, and C-boundary helpers statically into each isolated stage build. |
 | `native/geometry/` <-> `native/numerics/` | `native/include/tpmshx/geometry.hpp` includes `tpmshx/fluid_properties.hpp` for `Topology`. `native/geometry/{grid,zones}.cpp` include `../numerics/contiguous_sum.hpp`. `native/include/tpmshx/pressure_reference.hpp` includes `tpmshx/ports.hpp`; `pressure-reference.cmake` links `tpmshx_grid` directly and `models.cmake` links it transitively. | Shares the topology enum, deterministic summation helper, and physical port-fraction code across geometry and pressure-reference targets. |
-| Stages -> `native/numerics/`, shared Quick header | `native/preprocess/` and `native/solver/` include `../numerics/contiguous_sum.hpp` and compile `native/numerics/df_summary.cpp`. `native/preprocess/` and `native/postprocess/` include `../numerics/scalar_range_samples.hpp`. `native/solver/` and `native/postprocess/` compile `native/numerics/recorded_report.cpp`. `native/include/tpmshx/quick_design_stage_c_api.h` includes preparation, solver, and result C headers. | Shares deterministic sums, range sampling, report encoding, and the single Quick Design stage C interface across stages. |
+| Stages -> `native/numerics/` | `native/preprocess/` and `native/solver/` include `../numerics/contiguous_sum.hpp` and compile `native/numerics/df_summary.cpp`. `native/preprocess/` and `native/postprocess/` include `../numerics/scalar_range_samples.hpp`. `native/solver/` and `native/postprocess/` compile `native/numerics/recorded_report.cpp`. | Shares deterministic sums, range sampling, and report encoding across stages. |
 
 ## Detailed contracts
 

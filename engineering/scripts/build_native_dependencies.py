@@ -49,6 +49,8 @@ PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.js
                        ("preparation", "preparation-build.json"), ("result", "result-build.json"))
 # Each nanobind extension stage has its source folder and the languages of its recorded targets.
 EXTENSIONS = {
+    "solver": ("native/solver", {"tpmshx_solver_entries": {"CXX"}, "tpmshx_solver_stage": {"CXX"},
+                                "_tm1_solver": {"CXX"}}),
     "geometry": ("native/geometry", {"tpmshx_grid": {"CXX"}, "tpmshx_xy_fitpack": {"C"}, "tpmshx_fields": {"CXX"},
                                      "tpmshx_geometry": {"CXX"}, "_tm1_geometry": {"CXX"}}),
     "result": ("native/postprocess", {"tpmshx_result": {"CXX"}, "_tm1_result": {"CXX"}}),
@@ -353,7 +355,7 @@ def coolprop_build_record(cache: Path, host: str, role: str) -> dict:
 def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> None:
     require_component(host, component)
     check_environment(cache, python, lock)
-    if component in EXTENSIONS:
+    if component in {"geometry", "result"}:
         build_extension(cache, host, python, component)
         return
     if component == "preparation":
@@ -385,6 +387,10 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
                        "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
             if host == "macos-arm64":
                 options += ["-DCMAKE_OSX_ARCHITECTURES=arm64"]
+            if build_name == "pilot":
+                _request_build_metadata(build_dir)
+                nanobind = cache / "src" / ("nanobind-" + LOCK["archives"]["nanobind"]["version"]) / "cmake"
+                options += [f"-DPython_EXECUTABLE={python}", f"-Dnanobind_DIR={nanobind}"]
             source = "preprocess" if build_name == "preparation" else "solver"
             run([cmake, "-S", ROOT / "native" / source, "-B", build_dir,
                  *generator, *options], cache / "logs" / f"configure-{build_name}-{host}.log")
@@ -392,8 +398,10 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
             if build_name == "preparation" and component != "preparation":
                 command += ["--target", *PREPARATION_CALLERS]
             run(command, cache / "logs" / f"build-{build_name}-{host}.log")
+            if build_name == "pilot":
+                record_extension_build(cache, host, "solver")
     if component == "all":
-        for stage in EXTENSIONS:
+        for stage in ("geometry", "result"):
             build_extension(cache, host, python, stage)
 
 
@@ -424,7 +432,8 @@ def build_extension(cache: Path, host: str, python: Path, stage: str) -> None:
 
 def record_extension_build(cache: Path, host: str, stage: str) -> None:
     """Record the compiler, options and artifacts from the actual extension build."""
-    build_dir = cache / "build" / f"{stage}-{host}"
+    build_name = "pilot" if stage == "solver" else stage
+    build_dir = cache / "build" / f"{build_name}-{host}"
     library = build_dir / image_name(host, stage)
     module = f"_tm1_{stage}"
     if not library.is_file():
@@ -496,7 +505,8 @@ def record_extension_build(cache: Path, host: str, stage: str) -> None:
 
 
 def extension_build_record(cache: Path, host: str, stage: str) -> dict:
-    build_dir = cache / "build" / f"{stage}-{host}"
+    build_name = "pilot" if stage == "solver" else stage
+    build_dir = cache / "build" / f"{build_name}-{host}"
     library = build_dir / image_name(host, stage)
     record_path = build_dir / f"{stage}-toolchain.json"
     if not library.is_file() or not record_path.is_file():
@@ -517,6 +527,9 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
     valid = (expected == {f'_PyInit__tm1_{component}'} if extension
              else bool(expected) and all(name.startswith('_tpmshx_') for name in expected))
+    if component == "solver":
+        valid = "_PyInit__tm1_solver" in expected and all(name.startswith("_tpmshx_")
+            for name in expected - {"_PyInit__tm1_solver"})
     if not valid:
         raise RuntimeError(f'Invalid {component} C export list')
     if host == 'macos-arm64':
@@ -559,13 +572,13 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         if component == 'solver':
             # These original macOS C hooks were never DLL exports on Windows.
             expected = {name for name in expected if not name.startswith('_tpmshx_superlu_')}
-        elif extension:
+        if extension:
             runtime_exports = ROOT / 'native/bindings/nanobind-windows.exports'
             expected.update('_' + name for name in runtime_exports.read_text(encoding='utf-8').splitlines()
                             if name and not name.startswith('#'))
         dependencies = run(['dumpbin', '/NOLOGO', '/DEPENDENTS', library], log)
-        imported = re.findall(r'^\s+([^\s]+\.dll)\s*$', dependencies, re.MULTILINE | re.IGNORECASE)
-        if any(re.search(r'(?:coolprop|tpmshx_(?:preparation|solver|geometry))', name, re.IGNORECASE)
+        imported = re.findall(r'^\s+([^\s]+\.(?:dll|pyd))\s*$', dependencies, re.MULTILINE | re.IGNORECASE)
+        if any(re.search(r'(?:coolprop|tpmshx_(?:preparation|solver|geometry)|_tm1_(?:preparation|solver|geometry|result))', name, re.IGNORECASE)
                for name in imported):
             raise RuntimeError(f'{component} imports another numerical library image')
         if extension and ('python3.dll' not in {name.lower() for name in imported} or any(not re.fullmatch(
@@ -629,6 +642,7 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
         print(f"PASS: {host} locked model inputs and independent preparation callers", flush=True)
         return
     verify_model_exports(build_dir, host, 'solver', log)
+    extension_build_record(cache, host, 'solver')
     eos = build_dir / f"eos_smoke{suffix}"
     version = run([eos, "--version"], log).strip().split("\t")
     spec = LOCK["sources"]["coolprop"]
@@ -716,7 +730,7 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
             source, target = build_dir / name, destination / name
             metadata = destination / metadata_name
             record = dict(common, component=kind, source_library=str(source), target_library=str(target),
-                          dependencies=({} if kind in EXTENSIONS else
+                          dependencies=({} if kind in {"geometry", "result"} else
                                         {name: spec for name, spec in LOCK["sources"].items()
                                          if kind == "solver" or name == "coolprop" or "cpm-name" in spec}),
                           verification=("geometry kernels, stable ABI and platform dependency checks passed" if kind == "geometry"
@@ -727,7 +741,7 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
                 archive = LOCK["archives"]["nanobind"]
                 record["dependencies"]["nanobind"] = {key: archive[key] for key in ("version", "sha256")}
                 record[f"{kind}_build"] = extension_build_record(cache, host, kind)
-            else:
+            if kind in {"solver", "preparation"}:
                 record["coolprop_build"] = coolprop_build_record(
                     cache, host, "preparation" if kind == "preparation" else "solver")
             with source.open("rb") as stream:

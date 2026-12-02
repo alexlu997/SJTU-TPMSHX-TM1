@@ -55,10 +55,10 @@ A new worktree has no published native libraries. It can have no `.venv-path`:
      To use a different extension build, start a new process, worker, or GUI.
    - For a source solve from the CLI or GUI, give `--native-library` and `--native-table-directory`.
      In Python, set `native_library` and `native_table_directory` in `RunControl`.
-     `TPMSHX_NATIVE_SOLVER_LIBRARY` does not select the solver for a source solve.
+     `TPMSHX_NATIVE_SOLVER_EXTENSION` does not select the solver for a source solve.
    - For the native tests that use `tests/python/native/shared_library.py` or read the variable directly,
-     set `TPMSHX_NATIVE_SOLVER_LIBRARY`.
-   - For `tests/python/native/test_cpp_quick_design.py`, set `TPMSHX_SOLVER_LIBRARY`.
+     set `TPMSHX_NATIVE_SOLVER_EXTENSION`.
+   - For `tests/python/native/test_cpp_quick_design.py`, set `TPMSHX_SOLVER_EXTENSION`.
    - For independent result evaluation on Linux x86_64, set only `TPMSHX_RESULT_EXTENSION`.
 4. Do not add a symbolic link to the native library directory in the worktree.
 

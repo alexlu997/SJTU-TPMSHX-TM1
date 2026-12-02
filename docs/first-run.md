@@ -72,7 +72,7 @@ CO₂ 插值表按 CoolProp 版本隔离。Python 默认写入 `XDG_CACHE_HOME/c
 
 仓库自带 [air_2d.json](../examples/three_module/air_2d.json) 和
 [air_3d.json](../examples/three_module/air_3d.json)，使用随源码提供的模型资源，
-不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、结果扩展、准备库与求解库：使用 macOS C++
+不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、结果扩展、准备库与求解扩展：使用 macOS C++
 工具链，或 Windows x64 的 MSVC 开发者终端。构建和物性表首次生成的耗时与求解耗时分开。
 
 macOS：
@@ -156,7 +156,7 @@ macOS 尚未验收。继续复用 `.venv-path` 指定的现有锁定环境，环
 "$(head -n 1 .venv-path)" main.py
 ```
 
-`main.py` 加载 `native/lib/macos-arm64/libtpmshx_solver_shared.dylib`，并使用
+`main.py` 加载 `native/lib/macos-arm64/_tm1_solver.abi3.so`，并使用
 `.cache/native-deps/tables`。库、表和本机 `.venv-path` 属于本地交付资源，
 不随 Git 源码自动提供。计算开始时会报告缺少的库；`main.py` 不安装依赖，
 也不编译库。T-SOU 使用带检查的 HEOS PT 物性，不创建 EOS 表；表目录选项保留给显式选择的历史运行库。公共 API、CLI 和直接模块调用默认使用 C++。
@@ -177,7 +177,7 @@ macOS 尚未验收。继续复用 `.venv-path` 指定的现有锁定环境，环
 
 旧检查点仍须显式选择匹配的原库。
 
-已有当前锁定原生依赖、pilot 构建目录已指向当前源码布局，且相关原生回归通过时，可显式发布求解库、几何扩展、准备库与结果扩展。旧布局项目须先按下文升级步骤准备新缓存。
+已有当前锁定原生依赖、pilot 构建目录已指向当前源码布局，且相关原生回归通过时，可显式发布求解扩展、几何扩展、准备库与结果扩展。旧布局项目须先按下文升级步骤准备新缓存。
 
 ```sh
 "$PYTHON" engineering/scripts/build_native_dependencies.py publish
@@ -203,9 +203,9 @@ Windows（PowerShell）：
 
 `publish` 包含构建和验证。后续显式执行 `build`、`verify` 或 `publish` 时，继续使用同一 `--cache` 目录。首次克隆的项目可使用上文默认缓存。
 
-此命令离线构建并验证求解库、几何扩展、准备库与结果扩展，再以同一事务替换本平台的四个库。
+此命令离线构建并验证求解扩展、几何扩展、准备库与结果扩展，再以同一事务替换本平台的四个库。
 缺少锁定依赖或验证失败时停止。改变库内容前，旧库及匹配记录保存在同目录的 `previous/`；
-重复发布相同库保留已有回退副本。求解库使用 `build.json`，几何扩展使用 `geometry-build.json`，准备库使用 `preparation-build.json`，结果扩展使用 `result-build.json`，
+重复发布相同库保留已有回退副本。求解扩展使用 `build.json`，几何扩展使用 `geometry-build.json`，准备库使用 `preparation-build.json`，结果扩展使用 `result-build.json`，
 分别记录构建配置、路径和可用的 Git 来源。替换失败恢复选定库及元数据。回滚失败保留暂存文件并报告恢复路径。
 `native/lib/` 是 Git 忽略的本地交付目录。停止相关程序后，回退选定组件时，
 从 `previous/` 恢复该库及对应记录，同时恢复匹配源码、Python 环境和物性版本。
@@ -249,8 +249,8 @@ GUI 不再提供后端切换；普通计算、快速设计和优化统一使用 
 不写入工况文件，也不改变已经生成的结果。
 
 源码 GUI 和 CLI 共用默认查找：macOS 使用
-`native/lib/macos-arm64/libtpmshx_solver_shared.dylib`，Windows 使用
-`native/lib/windows-x64/tpmshx_solver_shared.dll`；默认表目录为
+`native/lib/macos-arm64/_tm1_solver.abi3.so`，Windows 使用
+`native/lib/windows-x64/_tm1_solver.pyd`；默认表目录为
 `.cache/native-deps/tables`。匹配库已发布到这些位置时无需指定后端。
 显式库／表路径优先；API 可通过 `RunControl` 覆盖主机路径。
 

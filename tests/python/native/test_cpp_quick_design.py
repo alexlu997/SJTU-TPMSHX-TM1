@@ -38,13 +38,12 @@ def native_control():
     arch = platform.machine().lower()
     if arch in ('amd64', 'x86_64'):
         arch = 'x64' if os.name == 'nt' else 'x86_64'
-    name = ('tpmshx_solver_shared.dll' if os.name == 'nt' else
-            'libtpmshx_solver_shared.' + ('dylib' if sys.platform == 'darwin' else 'so'))
-    path = Path(os.environ.get('TPMSHX_SOLVER_LIBRARY',
+    name = '_tm1_solver.pyd' if os.name == 'nt' else '_tm1_solver.abi3.so'
+    path = Path(os.environ.get('TPMSHX_SOLVER_EXTENSION',
         str(ROOT / '.cache/native-deps/build' / f'pilot-{system}-{arch}' / name))).resolve()
     if not path.is_file():
         message = f'native solver qualification library is not built: {path}'
-        if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_SOLVER_LIBRARY' in os.environ:
+        if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_SOLVER_EXTENSION' in os.environ:
             pytest.fail(message)
         pytest.skip(message)
     return RunControl(backend='cpp', native_library=str(path))
@@ -185,36 +184,140 @@ def test_saved_text_fields_are_rejected(native_control, tmp_path, name):
         run_case(load_case(path), native_control)
 
 
-def test_pressure_evidence_copies_native_output(native_control, monkeypatch):
-    from tm1.cpp_interface import quick_design
+@pytest.mark.parametrize('target', ['dx', 'x_edges', 'eps_A', 'initial_fields', 'A_0', 'D_h',
+    'dirB', 'alpha', 'qtol', 'maxit', 'chunk', 'inlet_pressure_fractions', 'mdot_h'])
+def test_saved_quick_rejects_boolean_before_numeric_conversion(native_control, target):
     case = prepared('counter', 'const')
-    load = quick_design.ct.CDLL
-    library = load(native_control.native_library)
-    native_call = library.tpmshx_run_quick_design_v3
-    sentinel = ((310123.25, 270456.5, 1), (420789.75, 410987.125, 0))
-    calls = []
+    parameters = dict(case.parameters)
+    if target in ('dx', 'x_edges'):
+        values = case.grid[target].tolist()
+        values[0] = False
+        case = replace(case, grid={**case.grid, target: values})
+    elif target in ('eps_A', 'initial_fields'):
+        values = case.design_fields['eps_A'].tolist()
+        values[0][0][0] = np.bool_(True)
+        if target == 'eps_A':
+            case = replace(case, design_fields={**case.design_fields, target: values})
+        else:
+            parameters[target] = (values,) * 3
+    elif target == 'inlet_pressure_fractions':
+        parameters[target] = {**parameters[target], 'B': True}
+    elif target == 'mdot_h':
+        parameters['operating_point'] = {**parameters['operating_point'], target: True}
+    elif target in parameters['controls']:
+        parameters['controls'] = {**parameters['controls'], target: True}
+    else:
+        parameters[target] = True
+    with pytest.raises(TypeError):
+        run_case(replace(case, parameters=parameters), native_control)
+
+
+def test_module_requires_typed_widths_fields_and_counts(native_control, monkeypatch):
+    from tm1.cpp_interface import extensions
+
+    case = prepared('counter', 'const')
+    module = extensions.load('solver', native_control.native_library).module
+    native = module.run_quick
+
+    def check(*args):
+        for index, wrong in ((1, (args[1][0].astype(np.float32), *args[1][1:])),
+                             (2, (args[2][0].ravel(), *args[2][1:])), (8, 1.5)):
+            with pytest.raises(TypeError):
+                native(*args[:index], wrong, *args[index+1:])
+        return native(*args)
+
+    monkeypatch.setattr(module, 'run_quick', check)
+    assert run_case(case, native_control).run_status['converged']
+
+
+def test_python_thread_runs_during_native_quick_solve(native_control, monkeypatch):
+    from threading import Event, Thread
+    from tm1.cpp_interface import extensions
+
+    case = prepared('counter', 'const')
+    module = extensions.load('solver', native_control.native_library).module
+    solve = module.run_quick
+    ready, go, advanced = Event(), Event(), Event()
+
+    def advance():
+        ready.set()
+        go.wait()
+        advanced.set()
+
+    def observed(*args):
+        interval = sys.getswitchinterval()
+        try:
+            sys.setswitchinterval(10.)
+            go.set()
+            run = solve(*args[:-2], lambda: False, lambda percent: None)
+            assert advanced.is_set() and run.status == 0
+            return run
+        finally:
+            sys.setswitchinterval(interval)
+
+    monkeypatch.setattr(module, 'run_quick', observed)
+    thread = Thread(target=advance)
+    thread.start()
+    try:
+        ready.wait()
+        run_case(case, native_control)
+    finally:
+        go.set()
+        thread.join()
+
+
+def test_quick_run_releases_its_python_objects(native_control, monkeypatch):
+    import gc
+    import weakref
+    from tm1.cpp_interface import extensions
+
+    case = prepared('counter', 'const')
+    module = extensions.load('solver', native_control.native_library).module
+    solve = module.run_quick
+    class CyclicWidth(np.ndarray):
+        pass
+
+    widths_in_use, references = [], []
+
+    def observed(labels, widths, *args):
+        width = widths[0].copy().view(CyclicWidth)
+
+        def cancelled():
+            return False
+
+        def progress(percent):
+            pass
+
+        references.extend(weakref.ref(obj) for obj in (width, cancelled, progress))
+        run = solve(labels, (width, *widths[1:]), *args[:-2], cancelled, progress)
+        width.owners = (width, run, cancelled, progress)
+        widths_in_use.append(width)
+        return run
+
+    monkeypatch.setattr(module, 'run_quick', observed)
+    assert run_case(case, native_control).run_status['converged']
+    assert len(widths_in_use) == 1 and all(ref() is not None for ref in references)
+    widths_in_use.clear()
+    gc.collect()
+    assert all(ref() is None for ref in references)
+
+
+def test_pressure_evidence_copies_native_output(native_control, monkeypatch):
+    from tm1.cpp_interface import extensions
+
+    case = prepared('counter', 'const')
+    module = extensions.load('solver', native_control.native_library).module
+    native_run = module.run_quick
+    sentinel = ((310123.25, 270456.5, True), (420789.75, 410987.125, False))
 
     def substitute_pressure(*args):
-        native_call.argtypes, native_call.restype = substitute_pressure.argtypes, substitute_pressure.restype
-        status = native_call(*args)
-        assert status == 0
-        result = quick_design.ct.cast(args[3], quick_design.ct.POINTER(quick_design._StageResult)).contents.raw
-        assert result.stop in (0, 1) and result.completed_passes == 1
-        calls.append(tuple((side.inlet, side.outlet, side.choked) for side in result.pressure))
-        for side, values in zip(result.pressure, sentinel):
-            side.inlet, side.outlet, side.choked = values
-        return status
+        run = native_run(*args)
+        assert run.status == 0 and tuple(run.pressure) != sentinel
+        return SimpleNamespace(status=0, pressure=sentinel, passes=run.passes, ranges=run.ranges,
+                               fields=run.fields, algorithm=run.algorithm, report=run.report)
 
-    monkeypatch.setattr(library, 'tpmshx_run_quick_design_v3', substitute_pressure)
-
-    def observed_library(path, *args, **kwargs):
-        if Path(path).resolve() == Path(native_control.native_library):
-            return library
-        return load(path, *args, **kwargs)
-
-    monkeypatch.setattr(quick_design.ct, 'CDLL', observed_library)
+    monkeypatch.setattr(module, 'run_quick', substitute_pressure)
     actual = run_case(case, native_control)
-    assert len(calls) == 1 and calls[0] != sentinel
     for side, (inlet, outlet, choked) in zip(('A', 'B'), sentinel):
         assert dict(actual.pressure_evidence[side]) == dict(
             inlet_absolute_Pa=inlet, outlet_absolute_Pa=outlet,
@@ -223,7 +326,7 @@ def test_pressure_evidence_copies_native_output(native_control, monkeypatch):
 
 def test_stage_preserves_saved_grid_types_and_owned_output(native_control, monkeypatch):
     from tm1.preprocess import api
-    from tm1.cpp_interface import quick_design
+    from tm1.cpp_interface import extensions
     case = prepared('counter', 'const')
     fixed = {key: np.array(value, dtype=np.float32) for key, value in case.design_fields.items()}
     grid = {**case.grid, 'dx': np.array(case.grid['dx'])}
@@ -232,59 +335,25 @@ def test_stage_preserves_saved_grid_types_and_owned_output(native_control, monke
     op = {**case.parameters['operating_point'], 'T_in_h': np.int64(380), 'mdot_h': np.float32(.04)}
     case = replace(case, design_fields=fixed, grid=grid,
                    parameters={**case.parameters, 'operating_point': op})
-    load = quick_design.ct.CDLL
-    library = load(native_control.native_library)
-    call, release = library.tpmshx_run_quick_design_v3, library.tpmshx_quick_run_release_v1
-    observed = []
-    released_fields = []
-    released_declarations = []
+    module = extensions.load('solver', native_control.native_library).module
+    native_run = module.run_quick
+    field_snapshots = []
+    declarations = []
 
-    def run(*args):
-        call.argtypes, call.restype = run.argtypes, run.restype
-        view = quick_design.ct.cast(args[1], quick_design.ct.POINTER(quick_design._PreparedV2)).contents
-        assert view.owner is None
-        np.testing.assert_array_equal(np.ctypeslib.as_array(view.widths[0].data,
-                                      shape=(view.widths[0].size,)), case.grid['dx'])
-        status = call(*args)
-        output = quick_design.ct.cast(args[3], quick_design.ct.POINTER(quick_design._StageResult)).contents
-        # Two native fields with the same name give one Python dictionary key, so count the native rows.
-        assert status == 0 and output.owner and output.evidence.field_count == 15
-        observed.append(output.evidence.result_id.decode())
-        return status
-
-    def free(pointer):
-        release.argtypes, release.restype = free.argtypes, free.restype
-        output = quick_design.ct.cast(pointer, quick_design.ct.POINTER(quick_design._StageResult)).contents
-        snapshot = {}
-        for item in output.evidence.fields[:output.evidence.field_count]:
-            key = item.name.decode()
-            if key in ('K_ss', 'eps'):
-                continue
-            array = np.ctypeslib.as_array(
-                quick_design.ct.cast(item.value.data, quick_design.ct.POINTER(quick_design.ct.c_double)),
-                shape=(case.design_fields['eps'].size,))
-            snapshot[key] = array.tobytes()
-            array.fill(np.nan)
-        released_fields.append(snapshot)
-        declarations = {}
-        for item in output.evidence.field_metadata[:output.evidence.field_metadata_count]:
-            declarations[item.name.decode()] = (item.unit.decode(), item.state.decode())
-            item.unit, item.state = b'released-unit', b'released-state'
-        released_declarations.append(declarations)
-        release(pointer)
-        assert quick_design.ct.cast(pointer, quick_design.ct.POINTER(quick_design._StageResult)).contents.owner is None
-        observed.append('released')
+    def observe(*args):
+        np.testing.assert_array_equal(args[1][0], grid['dx'])
+        run = native_run(*args)
+        assert run.status == 0 and len(run.fields) == 15
+        field_snapshots.append({name: data for name, _, _, data in run.fields if data is not None})
+        declarations.append({name: (unit, state) for name, unit, state, _ in run.fields})
+        return run
 
     def forbidden(*args, **kwargs):
         pytest.fail('saved Quick Design execution prepared the case again')
 
     monkeypatch.setattr(api, 'prepare_quick_design', forbidden)
-    monkeypatch.setattr(library, 'tpmshx_run_quick_design_v3', run)
-    monkeypatch.setattr(library, 'tpmshx_quick_run_release_v1', free)
-    monkeypatch.setattr(quick_design.ct, 'CDLL', lambda path: library if Path(path).resolve()
-                        == Path(native_control.native_library) else load(path))
+    monkeypatch.setattr(module, 'run_quick', observe)
     actual = run_case(case, native_control)
-    assert observed == [actual.result_id, 'released']
     for key in ('K_ss', 'eps'):
         assert actual.fields[key].dtype == np.float32
         assert np.shares_memory(actual.fields[key], case.design_fields[key])
@@ -301,10 +370,9 @@ def test_stage_preserves_saved_grid_types_and_owned_output(native_control, monke
     assert actual.result_id != second.result_id
     assert UUID(actual.result_id).version == UUID(second.result_id).version == 4
     assert actual.fields['Ta'].tobytes() != second.fields['Ta'].tobytes()
-    assert observed == [actual.result_id, 'released', second.result_id, 'released']
-    for result, snapshot, declarations in zip((actual, second), released_fields, released_declarations, strict=True):
+    for result, snapshot, metadata in zip((actual, second), field_snapshots, declarations, strict=True):
         assert set(snapshot) == set(result.fields) - {'K_ss', 'eps'}
-        assert {key: (item['unit'], item['state']) for key, item in result.field_metadata.items()} == declarations
+        assert {key: (item['unit'], item['state']) for key, item in result.field_metadata.items()} == metadata
         for key, data in snapshot.items():
             assert result.fields[key].tobytes() == data
             assert result.field_metadata[key]['axes'] == ('x', 'y', 'z')
@@ -336,78 +404,26 @@ def test_unscoped_air_notice_uses_solver_call_site_once(native_control, monkeypa
     assert linecache.getline(notice.filename, notice.lineno).lstrip().startswith('record_native_design_ranges(')
 
 
-@pytest.mark.parametrize('termination', ['cancel', 'callback', 'native_error'])
-def test_stage_releases_output_on_errors(native_control, monkeypatch, termination):
-    from tm1.cpp_interface import quick_design
+def test_first_callback_exception_survives_cancellation(native_control):
     case = prepared('counter', 'const')
-    load = quick_design.ct.CDLL
-    library = load(native_control.native_library)
-    release = library.tpmshx_quick_run_release_v1
-    released = []
+    first = LookupError('progress callback failed')
+    calls = []
 
-    def free(pointer):
-        release.argtypes, release.restype = free.argtypes, free.restype
-        release(pointer)
-        released.append(True)
+    def fail(percent):
+        calls.append(percent)
+        raise first
 
-    def fail(_):
-        raise LookupError('stage callback failed')
-
-    control = native_control
-    if termination == 'cancel':
-        progress = []
-        control = replace(control, progress=progress.append, cancel_check=lambda: bool(progress))
-        exception, message = CancelledError, 'Solver cancelled by user'
-    elif termination == 'callback':
-        control = replace(control, progress=fail)
-        exception, message = LookupError, 'stage callback failed'
-    else:
-        op = {**case.parameters['operating_point'], 'T_in_c': 500.}
-        case = replace(case, parameters={**case.parameters, 'operating_point': op})
-        exception, message = WaterStateError, 'water'
-    monkeypatch.setattr(library, 'tpmshx_quick_run_release_v1', free)
-    monkeypatch.setattr(quick_design.ct, 'CDLL', lambda path: library if Path(path).resolve()
-                        == Path(native_control.native_library) else load(path))
-    with pytest.raises(exception, match=message):
-        run_case(case, control)
-    assert released == [True]
+    with pytest.raises(LookupError) as caught:
+        run_case(case, replace(native_control, progress=fail, cancel_check=lambda: bool(calls)))
+    assert caught.value is first and len(calls) == 1
 
 
-def test_stage_symbol_is_required(native_control, monkeypatch):
-    from tm1.cpp_interface import quick_design
-    case = prepared('counter', 'const')
-    library = quick_design.ct.CDLL(native_control.native_library)
-
-    class MissingStage:
-        def __getattr__(self, name):
-            if name == 'tpmshx_run_quick_design_v3':
-                raise AttributeError(name)
-            return getattr(library, name)
-
-    monkeypatch.setattr(quick_design.ct, 'CDLL', lambda _: MissingStage())
-    with pytest.raises(ValueError, match='lacks the Quick Design v3 stage'):
-        run_case(case, native_control)
-
-
-def test_saved_case_then_release_symbol_then_warm_start(native_control, tmp_path, monkeypatch):
-    from tm1.cpp_interface import quick_design
-
+def test_saved_model_precedes_warm_start_validation(native_control, tmp_path):
     case = prepared('counter', 'const')
     path = tmp_path / 'invalid-seed.h5'
     save_case(replace(case, parameters={**case.parameters, 'initial_fields': (1., 2., 3.)}), path)
     case = load_case(path)
     with pytest.raises(ValueError, match='warm start disagrees with prepared grid'):
-        run_case(case, native_control)
-    library = quick_design.ct.CDLL(native_control.native_library)
-
-    class MissingRelease:
-        def __getattr__(self, name):
-            if name == 'tpmshx_quick_run_release_v1':
-                raise AttributeError(name)
-            return getattr(library, name)
-
-    monkeypatch.setattr(quick_design.ct, 'CDLL', lambda _: MissingRelease())
-    with pytest.raises(AttributeError, match='tpmshx_quick_run_release_v1'):
         run_case(case, native_control)
     bad_model = replace(case, metadata={**case.metadata, 'model': 'invalid'})
     with pytest.raises(ValueError, match='unsupported quick-design physical model'):
@@ -420,19 +436,16 @@ def test_failed_range_query_keeps_completed_side(native_control, monkeypatch):
     from tm1.solvers import quick_design
 
     case = prepared('counter', 'mean', 'water_air')
-    library = wire.ct.CDLL(native_control.native_library)
-    query = library.tpmshx_quick_run_ranges_v2
+    query = wire._ranges
     seen = []
 
-    def missing_second_side(output, index, side):
+    def missing_second_side(run, index, side):
         seen.append((index, side))
         if side == 1:
-            return wire._Ranges()
-        query.argtypes, query.restype = missing_second_side.argtypes, missing_second_side.restype
-        return query(output, index, side)
+            raise RuntimeError('native Quick Design returned no pass ranges')
+        return query(run, index, side)
 
-    monkeypatch.setattr(library, 'tpmshx_quick_run_ranges_v2', missing_second_side)
-    monkeypatch.setattr(wire.ct, 'CDLL', lambda _: library)
+    monkeypatch.setattr(wire, '_ranges', missing_second_side)
     with warning_scope({}) as records, pytest.raises(RuntimeError, match='no pass ranges'):
         quick_design.run_case(case, native_control)
     assert seen == [(0, 0), (0, 1)]
@@ -452,12 +465,14 @@ def test_warnings_use_native_pass_evidence_without_python_numerics(native_contro
     monkeypatch.setattr(design_fluids, 'fluid_props', forbidden)
     monkeypatch.setattr(fluid_props, 'check_water_state', forbidden)
     samples = []
-    original = quick_design._pass_records
-    def observe(library, output, index, side):
-        row = output.raw.passes[index].sides[side]
-        samples.append((index, side, row.evaluation_temperature, row.reynolds))
-        return original(library, output, index, side)
-    monkeypatch.setattr(quick_design, '_pass_records', observe)
+    original = quick_design._ranges
+
+    def observe(run, index, side):
+        values = run.passes[index][3][side]
+        samples.append((index, side, values[0], values[6]))
+        return original(run, index, side)
+
+    monkeypatch.setattr(quick_design, '_ranges', observe)
     actual = run_case(case, native_control)
     assert len(samples) == 4
     for ordinal, (index, side, temperature, reynolds) in enumerate(samples):
@@ -565,10 +580,11 @@ def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path):
 
 
 def test_water_error_preserves_a_truncated_native_cause():
-    from tm1.cpp_interface.quick_design import _quick_error, _WaterFailure
+    from tm1.cpp_interface.quick_design import _quick_error
     from tm1.run_control.diagnostics import QuickDesignWaterFieldError
 
-    failure = _WaterFailure(cause=b'water state \xe6\xb0')
+    failure = SimpleNamespace(phase=0, side=0, index=(0, 0, 0), temperature_K=500., pressure_Pa=2e5,
+                              eos_failure=False, cause=b'water state \xe6\xb0')
     error = _quick_error(3, 'external warm start', failure, (2, 3, 1))
     assert isinstance(error, QuickDesignWaterFieldError)
     assert str(error.__cause__) == 'water state \ufffd'
@@ -626,7 +642,7 @@ def test_native_stage_rejects_changed_saved_models(native_control, change, reaso
         run_case(replace(case, model_refs=refs), replace(native_control, progress=progress.append))
     assert str(caught.value) == reason and progress == []
     if change != 'empty':
-        # Only the saved-case host keeps the empty list check: native count zero selects installed models.
+        # The saved-case host checks the empty list before the native model check.
         assert caught.value.diagnostic['code'] == 'stage.invalid_input'
 
 
@@ -644,9 +660,8 @@ def test_two_runs_cancel_only_one(native_control, quick_design_native):
     compare_results(result, quick_design_native(second), second)
 
 
-@pytest.mark.parametrize('invalid', ['missing', 'relative', 'wrong_abi', 'unknown_mode', 'unknown_3d_mode', 'dimension'])
-def test_library_and_capability_errors_are_explicit(native_control, tmp_path, monkeypatch, invalid):
-    from tm1.cpp_interface import quick_design
+@pytest.mark.parametrize('invalid', ['missing', 'relative', 'unknown_mode', 'unknown_3d_mode', 'dimension'])
+def test_library_and_capability_errors_are_explicit(native_control, tmp_path, invalid):
     case = prepared()
     control = native_control
     if invalid == 'missing':
@@ -655,9 +670,6 @@ def test_library_and_capability_errors_are_explicit(native_control, tmp_path, mo
     elif invalid == 'relative':
         control = replace(control, native_library='relative.dll')
         exception, match = FileNotFoundError, 'relative.dll'
-    elif invalid == 'wrong_abi':
-        monkeypatch.setattr(quick_design.ct, 'CDLL', lambda path: SimpleNamespace(tpmshx_solver_abi_version=lambda: 99))
-        exception, match = ValueError, 'ABI: 99'
     elif invalid in ('unknown_mode', 'unknown_3d_mode'):
         case = replace(case, metadata={**case.metadata, 'mode': 'unknown'})
         if invalid == 'unknown_3d_mode':
@@ -681,7 +693,7 @@ import sys
 from unittest.mock import patch
 images = []
 def capture(event, args):
-    if event == 'ctypes.dlopen' and args[0] and 'tpmshx_' in Path(args[0]).name.lower():
+    if event == 'ctypes.dlopen' and args[0] and any(key in Path(args[0]).name.lower() for key in ('tpmshx_', '_tm1_')):
         images.append(Path(args[0]).resolve())
 sys.addaudithook(capture)
 missing = str(Path(sys.argv[1]).parent / 'absent-image')
@@ -694,7 +706,7 @@ with patch.dict(os.environ, {'TPMSHX_PREPARATION_LIBRARY': missing, 'TPMSHX_GEOM
 if images != [Path(sys.argv[3]).resolve()]:
     raise AssertionError(images)
 extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
-if extensions:
+if extensions != ['tm1.cpp_interface._tm1_solver']:
     raise AssertionError(extensions)
 from tm1.file_io.result_io import save_result
 from tm1.postprocess.api import evaluate
@@ -916,7 +928,7 @@ stop = Event()
 def report(percent):
     progress.append(percent)
     # Enter a real native numerical chunk before requesting cancellation or
-    # raising through the ctypes callback error boundary.
+    # raising an exception from the nanobind progress callback.
     if percent > 0:
         if termination == 'host_cancel':
             stop.set()

@@ -15,7 +15,7 @@ class TemperatureEvidence2D(ct.Structure):
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_query_rejects_null_and_unowned_results_without_writing_output(dimension):
-    path = os.environ.get('TPMSHX_NATIVE_SOLVER_LIBRARY')
+    path = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION')
     if path is None:
         pytest.skip('explicit native library required')
     assert Path(path).is_absolute() and Path(path).is_file()
@@ -47,7 +47,7 @@ def test_full_3d_cc_captured_powers_survive_owner_release_and_portable_replay(mo
     from dataclasses import replace
     from tests.python.native.test_cpp_full_3d import case, control
 
-    path = os.environ.get('TPMSHX_NATIVE_SOLVER_LIBRARY')
+    path = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION')
     if path is None:
         pytest.skip('explicit native library required')
     capture = full_3d.capture_result

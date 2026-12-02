@@ -26,7 +26,7 @@ def model_h_identity(library, dimension):
 def stage_control():
     from tm1.run_control.module_ports import RunControl
     from tests.python.native.stage_interception import TABLES
-    return RunControl(backend='cpp', native_library=str(library_path('TPMSHX_NATIVE_SOLVER_LIBRARY')),
+    return RunControl(backend='cpp', native_library=str(library_path('TPMSHX_NATIVE_SOLVER_EXTENSION')),
                       native_table_directory=str(TABLES))
 
 
@@ -87,7 +87,7 @@ def test_full_3d_portable_identity_roundtrip(tmp_path):
     prepared = replace(prepared, parameters=dict(params, max_iter_simple=1,
         _environment=dict(params['_environment'], TPMSHX_P_IN_SHOOT='0', TPMSHX_VAR_RHOCP=None),
         prepared=dict(params['prepared'], max_outer=1, ltne_max_iter=1)))
-    result = run_case(prepared, control(library_path('TPMSHX_NATIVE_SOLVER_LIBRARY')))
+    result = run_case(prepared, control(library_path('TPMSHX_NATIVE_SOLVER_EXTENSION')))
     assert dict(result.metadata['native']) == dict(abi=2, algorithm='shared_fv_model_h_3d_compensated_v1', red_black=False)
     path = tmp_path/'identity-3d.h5'
     save_result(result, path)

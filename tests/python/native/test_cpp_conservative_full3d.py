@@ -45,7 +45,7 @@ def test_full_3d_binding_rejects_incompatible_abi(monkeypatch, tmp_path, version
     path.touch()
     case = candidate(ALGORITHMS[0], cap=2)
     library = SimpleNamespace(tpmshx_full_3d_abi_version=lambda: version)
-    monkeypatch.setattr(full_3d_stage.ct, 'CDLL', lambda _: library)
+    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=library))
     with pytest.raises(ValueError, match=rf'unsupported full 3D ABI {version}; expected 2'):
         full_3d.run_case(case, control(path))
 
@@ -353,11 +353,11 @@ def test_one_block_budget_keeps_iteration_limit_and_final_evidence(native_path, 
 
 def partial_library(monkeypatch, **replacements):
     """Load the real library through full_3d_stage with some symbols replaced or missing."""
-    original = full_3d_stage.ct.CDLL
+    load = full_3d_stage.extensions.load
 
     class PartialLibrary:
         def __init__(self, path):
-            self.library = original(path)
+            self.library = load('solver', path).cdll
 
         def __getattr__(self, name):
             if name in replacements:
@@ -366,7 +366,7 @@ def partial_library(monkeypatch, **replacements):
                 return replacements[name]
             return getattr(self.library, name)
 
-    monkeypatch.setattr(full_3d_stage.ct, 'CDLL', PartialLibrary)
+    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=PartialLibrary(path)))
 
 
 def test_unsupported_saved_stage_abi_is_rejected_before_flow(native_path, monkeypatch):

@@ -24,13 +24,13 @@ See [C++ migration history](history/cpp-migration-history.md) for version 0.1–
 
 ## C++ core scope
 
-Two shared libraries and two CPython extensions run the production numerical calculations.
+One shared library and three CPython extensions run the production numerical calculations.
 
 | Native image | Source directory | Interface and role |
 | --- | --- | --- |
 | Geometry | [geometry](../native/geometry/) | Geometry extension interface 2: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
 | Preparation | [preprocess](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
-| Solver | [solver](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4, capture ABI 2, and Quick Design run v3. |
+| Solver | [solver](../native/solver/) | Saved 2D ABI 6, saved 3D ABI 4, capture ABI 2, and Quick Design extension interface 1. |
 | Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
 
 All active C++ stage interfaces normalize numeric buffers to `float64` and zone labels to `int32`.
@@ -174,16 +174,16 @@ The `minimal-postprocess` gate checks the matrix result.
 
 ## Solver cores and execution interfaces
 
-The solver library in [solver](../native/solver/) implements full 2D, full 3D, Quick Design, SIMPLE flow, model-h, temperature, and T-SOU conservative energy drivers.
+The solver extension in [solver](../native/solver/) implements full 2D, full 3D, Quick Design, SIMPLE flow, model-h, temperature, and T-SOU conservative energy drivers.
 The saved stage-run lifecycle is the only solver execution interface. Only the Python bindings call it.
 The native bindings in `python/cpp_interface/` are `full_2d_stage.py`, `full_3d_stage.py`, and `quick_design.py`.
 The solver hosts in `python/solvers/full_2d.py`, `python/solvers/full_3d.py`, and `python/solvers/quick_design.py` validate saved cases and build the public `FieldResult`.
 
 - **Full 2D (`full_2d.hpp`, `stage_run_c_api.h`)**: saved stage ABI 6 (`tpmshx_run_saved_case_2d_v6`, `create_saved_v6`, `restore_saved_v6`). Owns SIMPLE with fixed-density Anderson, inlet pressure shooting, property/thermal coupling, Richardson refinement, and final certificates. Main heat duty uses W/m.
 - **Full 3D (`full_3d.hpp`, `stage_run_3d_c_api.h`)**: saved stage ABI 4 (`tpmshx_run_saved_case_3d_v4`, `create_saved_v4`, `restore_saved_v4`) and capture ABI 2. Owns XYZ SIMPLE, optional coarse bootstrap (`tpmshx_full_3d_get_bootstrap_trace_v1`), thermal-first outer coupling, and final certificates. Main heat duty uses W.
-- **Quick Design (`quick_design_driver.hpp`, `quick_design_stage_c_api.h`)**: `tpmshx_run_quick_design_v3` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
+- **Quick Design (`quick_design_driver.hpp`, `quick_design_stage.hpp`)**: `_tm1_solver.run_quick` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
 - **Raw result queries (`full_2d_c_api.h`, `full_3d_c_api.h`)**: `tpmshx_full_{2,3}d_get_*_v1` read the `raw` result that a stage result borrows. Release only the stage result. The [C++ migration history](history/cpp-migration-history.md) records the retired direct-solve and per-driver C entries.
-- **Execution reports (`execution_report.cpp`)**: `tpmshx_stage_run_2d_report_v1` and `tpmshx_stage_run_3d_report_v1` give resolved grids, fluids, states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels. `tpmshx_quick_run_report_v1` gives Quick `effective_settings`, `passes`, and `notices`.
+- **Execution reports (`execution_report.cpp`)**: `tpmshx_stage_run_2d_report_v1` and `tpmshx_stage_run_3d_report_v1` give resolved grids, fluids, states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels. `QuickRun.report` gives Quick `effective_settings`, `passes`, and `notices`.
 
 See [run continuation](native-stages.md#run-continuation) and [native 3D execution](native-stages.md#native-3d-execution) for exact ownership, checkpoint restoration, and control defaults.
 
@@ -194,14 +194,14 @@ from tm1.run_control.module_ports import RunControl
 from tm1.solvers.api import run_case
 
 result = run_case(prepared_case, RunControl(
-    backend="cpp", native_library="/absolute/path/to/libtpmshx_solver_shared.dylib"))
+    backend="cpp", native_library="/absolute/path/to/_tm1_solver.abi3.so"))
 ```
 
 Source CLI execution uses:
 
 ```bash
 "$PYTHON" main.py solve case.h5 results.h5 --backend cpp \
-  --native-library /absolute/path/to/libtpmshx_solver_shared.dylib
+  --native-library /absolute/path/to/_tm1_solver.abi3.so
 ```
 
 ### T-SOU conservative energy and actual-state audit

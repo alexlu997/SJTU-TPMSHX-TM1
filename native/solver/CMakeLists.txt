@@ -124,12 +124,11 @@ else()
     target_compile_options(tpmshx_refinement_2d PRIVATE -ffp-contract=off)
     target_compile_options(tpmshx_full_2d PRIVATE -ffp-contract=off)
 endif()
-add_library(tpmshx_solver_shared SHARED "${TPMSHX_ROOT}/native/solver/solver_c_api.cpp"
+add_library(tpmshx_solver_entries OBJECT
     "${TPMSHX_ROOT}/native/solver/full_2d_c_api.cpp" "${TPMSHX_ROOT}/native/solver/full_3d_c_api.cpp"
     "${TPMSHX_ROOT}/native/solver/run_state_c_api.cpp" "${TPMSHX_ROOT}/native/solver/temperature_algorithm_c_api.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_algorithm_c_api.cpp" "${TPMSHX_ROOT}/native/solver/energy_algorithm_c_api.cpp")
-target_compile_definitions(tpmshx_solver_shared PRIVATE TPMSHX_THERMAL_BUILD_SHARED)
-target_link_libraries(tpmshx_solver_shared PUBLIC tpmshx_quick_design tpmshx_full_2d tpmshx_full_3d)
+target_compile_definitions(tpmshx_solver_entries PRIVATE TPMSHX_THERMAL_BUILD_SHARED)
 # Reuse the result arithmetic without a shared result-library dependency.
 add_library(tpmshx_capture_math STATIC
     "${TPMSHX_ROOT}/native/numerics/recorded_report.cpp"
@@ -147,24 +146,25 @@ else()
     target_compile_options(tpmshx_capture_math PRIVATE -Wall -Wextra -Wpedantic -Werror
         -fno-fast-math -ffp-contract=off -fno-builtin-pow)
 endif()
-target_link_libraries(tpmshx_solver_shared PRIVATE tpmshx_capture_math)
-target_sources(tpmshx_solver_shared PRIVATE "${TPMSHX_ROOT}/native/solver/stage_run.cpp"
+target_sources(tpmshx_solver_entries PRIVATE
+    "${TPMSHX_ROOT}/native/solver/stage_run.cpp"
     "${TPMSHX_ROOT}/native/solver/prepared_mesh.cpp"
-    "${TPMSHX_ROOT}/native/preprocess/preparation_df_corrections.cpp"
-    "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
-    "${TPMSHX_ROOT}/native/numerics/df_summary.cpp"
     "${TPMSHX_ROOT}/native/solver/stage_capture_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/stage_run_3d.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_capture_3d.cpp"
-    "${TPMSHX_ROOT}/native/solver/quick_design_run.cpp")
-set_target_properties(tpmshx_solver_shared PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
-if(APPLE)
-    # Keep each statically linked EOS registry private to its library image.
-    target_link_options(tpmshx_solver_shared PRIVATE
-        "LINKER:-exported_symbols_list,${CMAKE_CURRENT_LIST_DIR}/solver.exports")
-    set_property(TARGET tpmshx_solver_shared APPEND PROPERTY LINK_DEPENDS
-        "${CMAKE_CURRENT_LIST_DIR}/solver.exports")
-endif()
+    "${TPMSHX_ROOT}/native/solver/stage_capture_3d.cpp")
+add_library(tpmshx_solver_stage STATIC
+    "${TPMSHX_ROOT}/native/solver/quick_design_solve.cpp"
+    "${TPMSHX_ROOT}/native/solver/quick_design_run.cpp"
+    "${TPMSHX_ROOT}/native/preprocess/preparation_df_corrections.cpp"
+    "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
+    "${TPMSHX_ROOT}/native/numerics/df_summary.cpp")
+foreach(target IN ITEMS tpmshx_solver_entries tpmshx_solver_stage)
+    target_link_libraries(${target} PUBLIC tpmshx_quick_design tpmshx_full_2d tpmshx_full_3d PRIVATE tpmshx_capture_math)
+endforeach()
+include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
+tpmshx_bind_stage(solver)
+target_include_directories(_tm1_solver PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(_tm1_solver tpmshx_state_build_identity)
 add_library(tpmshx_pressure STATIC "${TPMSHX_ROOT}/native/solver/pressure_candidate.cpp"
     "${TPMSHX_ROOT}/native/solver/classical_amg.cpp")
 if(APPLE)
@@ -197,7 +197,7 @@ else()
 endif()
 
 set(warning_targets tpmshx_run_state tpmshx_energy tpmshx_models tpmshx_temperature
-    tpmshx_quick_design tpmshx_solver_shared tpmshx_enthalpy tpmshx_model_h_2d tpmshx_model_h_3d
+    tpmshx_quick_design tpmshx_solver_entries tpmshx_solver_stage tpmshx_enthalpy tpmshx_model_h_2d tpmshx_model_h_3d
     tpmshx_temperature_staggered tpmshx_pressure_reference tpmshx_full_3d tpmshx_refinement_2d
     tpmshx_full_2d tpmshx_pressure tpmshx_simple)
 if(TPMSHX_BUILD_QUALIFICATION)

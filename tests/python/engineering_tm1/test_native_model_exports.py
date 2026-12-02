@@ -31,7 +31,7 @@ def test_private_model_image_gate(tmp_path, monkeypatch, host, fault):
         assert '/DEPENDENTS' in command
         dependencies = '    KERNEL32.dll\n    VCRUNTIME140.dll\n'
         if fault == 'cross-image-import':
-            dependencies += '    tpmshx_solver_shared.dll\n'
+            dependencies += '    _tm1_solver.pyd\n'
         return 'Dump of file tpmshx_preparation_shared.dll\n\n'+dependencies
 
     monkeypatch.setattr(native, 'run', run)

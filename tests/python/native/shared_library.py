@@ -13,8 +13,8 @@ PILOT = ROOT / '.cache/native-deps/build' / f'pilot-{HOST}'
 
 def library_path():
     """Keep the configured path and the required-library failure policy."""
-    return _required(Path(os.environ.get('TPMSHX_NATIVE_SOLVER_LIBRARY',
-        PILOT / f'{PREFIX}tpmshx_solver_shared{SUFFIX}')))
+    return _required(Path(os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION',
+        PILOT / ('_tm1_solver.pyd' if os.name == 'nt' else '_tm1_solver.abi3.so'))))
 
 
 def kernel_test_path():

@@ -153,16 +153,19 @@ def test_all_build_adds_the_extensions_without_changing_pilot_scope(tmp_path, mo
     monkeypatch.setattr(native, 'coolprop_build_record', lambda *args: {})
     monkeypatch.setattr(native, 'run', lambda *args, **kwargs: '')
     monkeypatch.setattr(native, 'build_extension', lambda *args: selected.append(args))
+    recorded = []
+    monkeypatch.setattr(native, 'record_extension_build', lambda cache, system, stage: recorded.append(stage))
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'all')
     assert selected == [(tmp_path, host, Path('/python'), stage) for stage in ('geometry', 'result')]
     selected.clear()
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'pilot')
-    assert selected == []
+    assert selected == [] and recorded == ['solver', 'solver']
 
 
 def write_metadata(tmp_path, host, stage):
     """Write the CMake File API reply of one actual extension build."""
-    build = tmp_path/'build'/f'{stage}-{host}'
+    build_name = 'pilot' if stage == 'solver' else stage
+    build = tmp_path/'build'/f'{build_name}-{host}'
     image = build/native.image_name(host, stage)
     image.parent.mkdir(parents=True)
     image.write_bytes(b'actual result image')
@@ -197,6 +200,15 @@ def write_metadata(tmp_path, host, stage):
         (build/f'_tm1_{stage}.vcxproj').write_text('<Project><PropertyGroup>'
             '<WindowsTargetPlatformVersion>10.0.1</WindowsTargetPlatformVersion></PropertyGroup></Project>')
     return tmp_path, host, build, reply, compiler, sdk
+
+
+@pytest.mark.parametrize('host', ['windows-x64', 'macos-arm64'])
+def test_solver_record_covers_entries_numerical_stage_and_extension(tmp_path, host):
+    cache, _, build, _, _, _ = write_metadata(tmp_path, host, 'solver')
+    native.record_extension_build(cache, host, 'solver')
+    record = native.extension_build_record(cache, host, 'solver')
+    assert Path(record['library']) == build / native.image_name(host, 'solver')
+    assert set(record['targets']) == {'_tm1_solver', 'tpmshx_solver_stage', 'tpmshx_solver_entries'}
 
 
 @pytest.fixture(params=HOSTS)
@@ -286,7 +298,7 @@ def test_result_exports_and_runtime_dependencies_are_explicit(tmp_path, monkeypa
         if '/EXPORTS' in command:
             return ''.join(f' {index+1} {index:X} 00000100 {name}\n' for index, name in enumerate(exported))
         assert '/DEPENDENTS' in command
-        dependency = ('foreign.dll' if fault == 'foreign-runtime' else 'tpmshx_solver_shared.dll'
+        dependency = ('foreign.dll' if fault == 'foreign-runtime' else '_tm1_solver.pyd'
                       if fault == 'private-import' else 'VCRUNTIME140.dll')
         return 'Dump of file result.dll\n\n    python3.dll\n    KERNEL32.dll\n    '+dependency+'\n'
 

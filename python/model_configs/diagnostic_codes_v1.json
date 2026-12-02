@@ -349,13 +349,6 @@
       ],
       "status": {"1": "stage.invalid_input", "2": "fluid.water_state", "3": "quick.water_field", "4": "numeric.floating_point", "5": "internal.error", "6": "run.cancelled"}
     },
-    "quick_raw": {
-      "image": "solver",
-      "stage": "quick",
-      "operations": ["tpmshx_solve_quick_design_v1"],
-      "status": {"1": "stage.invalid_input", "2": "fluid.water_state", "3": "quick.water_field", "4": "numeric.floating_point", "5": "internal.error"},
-      "stop": {"0": null, "1": null, "2": "run.cancelled"}
-    },
     "result": {
       "image": "result",
       "stage": "evaluation",

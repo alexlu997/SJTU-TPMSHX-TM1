@@ -7,7 +7,7 @@ import pytest
 from engineering.scripts import build_native_dependencies as native
 
 
-SOLVER_LIBRARY = "libtpmshx_solver_shared.dylib"
+SOLVER_LIBRARY = "_tm1_solver.abi3.so"
 SOLVER_RECORD = "build.json"
 GEOMETRY_LIBRARY = "_tm1_geometry.abi3.so"
 GEOMETRY_RECORD = "geometry-build.json"
@@ -141,6 +141,8 @@ def test_publish_rebuilds_verifies_and_preserves_previous_library(publication):
     for stage in ('geometry', 'result'):
         assert records[stage]['component'] == stage and records[stage]['dependencies'] == nanobind
         assert 'coolprop_build' not in records[stage] and records[stage][f'{stage}_build']['stage'] == stage
+    assert records['solver']['solver_build']['stage'] == 'solver'
+    assert records['solver']['dependencies'] == {**native.LOCK['sources'], **nanobind}
     preparation = records["preparation"]
     assert preparation["component"] == "preparation"
     assert preparation["coolprop_build"]["role"] == "preparation"
@@ -295,6 +297,18 @@ def test_failed_rollback_retains_recovery_files_and_restores_other_records(publi
     for path, contents in before.items():
         if path != target:
             assert path.read_bytes() == contents
+
+
+def test_first_solver_extension_publication_archives_the_shared_image_and_its_record(publication):
+    cache, _, target, _ = publication
+    old = target.rename(target.with_name(native.shared_library_name('macos-arm64', 'solver')))
+    record = target.with_name(SOLVER_RECORD)
+    record.write_text(json.dumps(dict(target_library=str(old), source_commit='previous')), encoding='utf-8')
+    previous = old.read_bytes(), record.read_bytes()
+    assert _publish(cache) == target
+    archive = target.parent / 'previous'
+    assert ((archive / old.name).read_bytes(), (archive / record.name).read_bytes()) == previous
+    assert not old.exists() and target.is_file()
 
 
 @pytest.mark.parametrize('outcome', ['success', 'unavailable absolute path', 'promotion failure'])

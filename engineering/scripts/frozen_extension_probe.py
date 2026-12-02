@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 
 def field_result(dimension):
@@ -56,6 +57,52 @@ def geometry_report():
         topology, cells, walls, 15., N=24).items()}) for topology in ('Diamond', 'Gyroid')}
 
 
+def prepare_case(path):
+    from tm1.applications.design.cases import DesignCase
+    from tm1.file_io.case_io import save_case
+    from tm1.preprocess.api import prepare_quick_design
+
+    point = DesignCase(1, 'air', 380., 2e5, .04, 'water', 300., 2e5, .2, 1000., .075, .05)
+    case = prepare_quick_design(point, 'Diamond', 7., .5, .084, .025, 'counter',
+                                case_id='frozen-quick', prop_model='const', height=.06)
+    save_case(case, path)
+
+
+def quick_case(worker, directory, fixture):
+    from tm1.cpp_interface.extensions import load
+    from tm1.file_io.case_io import load_case
+    from tm1.run_control.module_ports import RunControl
+    from tm1.solvers.api import run_case
+
+    # Wait for the other candidate so one worker cannot take both jobs.
+    (directory / str(worker)).touch()
+    deadline = time.monotonic() + 90
+    while not (directory / str(1 - worker)).exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError('The second loky worker did not start')
+        time.sleep(.05)
+    selected = os.environ.get('TPMSHX_SOLVER_EXTENSION')
+    result = run_case(load_case(fixture), RunControl(native_library=selected, cpu_threads=1))
+    image = load('solver', selected)
+    return (dict(pid=os.getpid(), module=str(image.path), build=image.module.BUILD_ID, sha256=image.sha256),
+            portable(dict(fields={name: value.tolist() for name, value in result.fields.items()},
+                          pressure=result.pressure_evidence, status=result.run_status)))
+
+
+def quick_wave(destination):
+    from joblib import Parallel, delayed
+
+    directory = destination.with_suffix('.workers')
+    directory.mkdir()
+    fixture = Path(__file__).resolve().with_name('quick.h5')
+    with Parallel(n_jobs=2, backend='loky', batch_size=1) as pool:
+        results = pool(delayed(quick_case)(i, directory, fixture) for i in range(2))
+    workers, cases = zip(*results)
+    if len({item['pid'] for item in workers}) != 2 or any(item['pid'] == os.getpid() for item in workers):
+        raise RuntimeError('Quick Design requires two distinct child processes')
+    return workers, cases
+
+
 def report(destination):
     from PySide6.QtWidgets import QApplication, QWidget
     from tm1.cpp_interface.extensions import load
@@ -73,16 +120,21 @@ def report(destination):
         records[str(dimension)] = portable(dict(source_result_id=result.source_result_id,
             metrics=result.metrics, qualification=result.qualification))
     records['geometry'] = geometry_report()
+    workers, records['quick'] = quick_wave(destination)
     modules = {}
-    for stage in ('result', 'geometry'):
-        module = load(stage).module
+    for stage in ('result', 'geometry', 'solver'):
+        loaded = load(stage)
+        module = loaded.module
         path = Path(module.__file__).resolve(strict=True)
         if getattr(sys, 'frozen', False):
             native = (Path(sys._MEIPASS) / 'native').resolve(strict=True)
             if path.parent != native:
                 raise RuntimeError(f'Expected the {stage} extension in {native}, got {path}')
-        modules[stage] = dict(module=str(path), build=module.BUILD_ID)
-    destination.write_text(json.dumps(dict(modules=modules, reports=records), sort_keys=True, indent=2,
+        modules[stage] = dict(module=str(path), build=module.BUILD_ID, sha256=loaded.sha256)
+    for worker in workers:
+        if any(worker[key] != value for key, value in modules['solver'].items()):
+            raise RuntimeError(f'The Quick Design worker loaded a different solver: {worker}')
+    destination.write_text(json.dumps(dict(modules=modules, reports=records, workers=workers), sort_keys=True, indent=2,
                                       allow_nan=False) + '\n', encoding='utf-8')
     widget.close()
 
@@ -97,8 +149,8 @@ def runtime_environment():
     return env
 
 
-def build(modules, output):
-    """Compare source and relocated frozen reports for the result and geometry extensions."""
+def build(modules, preparation, output):
+    """Compare the stage reports from source and from the relocated application."""
     root = Path(__file__).resolve().parents[2]
     output.mkdir(parents=True, exist_ok=True)
     source = output / 'source'
@@ -109,6 +161,9 @@ def build(modules, output):
     shutil.copy2(__file__, entry)
     env = runtime_environment()
     selected = {f'TPMSHX_{stage.upper()}_EXTENSION': str(path) for stage, path in modules.items()}
+    fixture = source / 'quick.h5'
+    subprocess.run([sys.executable, entry, 'prepare', fixture], cwd=source,
+                   env={**env, **selected, 'TPMSHX_PREPARATION_LIBRARY': str(preparation)}, check=True)
     subprocess.run([sys.executable, entry, 'report', output / 'source.json'], cwd=source,
                    env={**env, **selected}, check=True)
     name = 'ExtensionProbe'
@@ -116,6 +171,8 @@ def build(modules, output):
     build_env = {**os.environ, 'PYINSTALLER_CONFIG_DIR': str(output / 'pyinstaller')}
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--name', name, '--onedir', '--windowed',
         '--paths', source, '--workpath', output / 'work', '--distpath', dist, '--specpath', output,
+        '--add-data', f'{fixture}:.', '--hidden-import', ('joblib.externals.loky.backend.popen_loky_win32'
+            if os.name == 'nt' else 'joblib.externals.loky.backend.popen_loky_posix'),
         *(value for path in modules.values() for value in ('--add-binary', f'{path}:native')), '--add-data', f'{source / "tm1/model_configs"}:tm1/model_configs',
         '--exclude-module', 'pytest', '--exclude-module', 'tests', '--exclude-module', 'scipy',
         '--exclude-module', 'matplotlib', '--exclude-module', 'IPython', entry], cwd=source, env=build_env, check=True)
@@ -128,7 +185,11 @@ def build(modules, output):
     else:
         folder = (dist / name).rename(relocated / name)
         program = folder / (name + '.exe')
-    subprocess.run([program, 'report', output / 'frozen.json'], cwd=relocated, env=env, check=True)
+    process = subprocess.run([program, 'report', output / 'frozen.json'], cwd=relocated, env=env)
+    if process.returncode:
+        for log in sorted(relocated.glob('probe-*.log')):
+            print(log.read_text(encoding='utf-8'), file=sys.stderr)
+        process.check_returncode()
     reference, frozen = (json.loads((output / filename).read_text(encoding='utf-8'))
                          for filename in ('source.json', 'frozen.json'))
     builds = [{stage: item['build'] for stage, item in report['modules'].items()} for report in (reference, frozen)]
@@ -138,11 +199,56 @@ def build(modules, output):
         print(f"Verified {item['module']}, build {item['build']}")
 
 
-if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == 'report':
+def frozen_child():
+    """Dispatch the helper commands issued by the locked loky process backend."""
+    import multiprocessing
+    import re
+
+    args = sys.argv[1:]
+    if os.name == 'nt' and len(args) == 2 and args[0] == '--multiprocessing-fork' and args[1].isdecimal():
+        from joblib.externals.loky.backend.popen_loky_win32 import main
+        main(pipe_handle=int(args[1]), parent_pid=os.getppid())
+    if args[:2] == ['-m', 'joblib.externals.loky.backend.popen_loky_posix']:
+        import runpy
+        sys.argv = sys.argv[2:]
+        runpy.run_module(args[1], run_name='__main__')
+        raise SystemExit()
+    if len(args) >= 2 and args[-2] == '-c':
+        match = re.fullmatch(
+            r'from joblib\.externals\.loky\.backend\.resource_tracker import main; '
+            r'main\((\d+), (False|True|\d+)\)', args[-1])
+        if match:
+            from joblib.externals.loky.backend.resource_tracker import main
+            level = match[2]
+            main(int(match[1]), int(level) if level.isdecimal() else level == 'True')
+            raise SystemExit()
+    multiprocessing.freeze_support()
+
+
+def main():
+    if getattr(sys, 'frozen', False):
+        frozen_child()
+    if len(sys.argv) == 3 and sys.argv[1] == 'prepare':
+        prepare_case(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == 'report':
         report(Path(sys.argv[2]))
-    elif len(sys.argv) == 4:
-        build(dict(result=Path(sys.argv[1]).resolve(strict=True), geometry=Path(sys.argv[2]).resolve(strict=True)),
-              Path(sys.argv[3]).resolve())
+    elif len(sys.argv) == 6:
+        paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:5]]
+        build(dict(zip(('result', 'geometry', 'solver'), paths[:3])), paths[3], Path(sys.argv[5]).resolve())
     else:
-        raise SystemExit('Usage: frozen_extension_probe.py RESULT_EXTENSION GEOMETRY_EXTENSION OUTPUT_DIRECTORY')
+        raise SystemExit('Usage: frozen_extension_probe.py RESULT GEOMETRY SOLVER PREPARATION OUTPUT_DIRECTORY')
+
+
+if __name__ == '__main__':
+    if getattr(sys, 'frozen', False) and sys.stderr is None:
+        # A windowed Windows process has no stderr. The loky workers need its file descriptor for faulthandler.
+        import traceback
+
+        sys.stderr = Path(f'probe-{os.getpid()}.log').open('w', encoding='utf-8', buffering=1)
+        try:
+            main()
+        except Exception:
+            traceback.print_exc()
+            raise SystemExit(1)
+    else:
+        main()

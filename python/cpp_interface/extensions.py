@@ -1,5 +1,8 @@
 """Load one verified extension build for each native stage in this process."""
+from __future__ import annotations
+
 from dataclasses import dataclass, field
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -13,7 +16,7 @@ from types import ModuleType
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR
 
 
-_VERSIONS = {'result': 3, 'geometry': 2}
+_VERSIONS = {'result': 3, 'geometry': 2, 'solver': 1}
 _LOCK = threading.Lock()
 _Identity = tuple[int, int, int, int]
 
@@ -25,6 +28,7 @@ class Loaded:
     sha256: str
     published: dict | None
     identities: set[tuple[Path, _Identity]] = field(default_factory=set)
+    cdll: ctypes.CDLL | None = None
 
 
 _loaded: dict[str, Loaded] = {}
@@ -97,6 +101,7 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
             actual = getattr(module, 'INTERFACE_VERSION', None)
             if actual != version:
                 raise RuntimeError(f'unsupported {stage} interface {actual} in {selected}; expected {version}')
+            cdll = ctypes.CDLL(str(selected)) if stage == 'solver' else None
             published = _record(stage, selected, digest)
         finally:
             current: _Identity | None
@@ -108,6 +113,6 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
                 _changed[stage] = f'{stage} extension changed during load of {selected}; use a new process'
                 raise RuntimeError(_changed[stage])
         sys.modules[name] = module
-        result = Loaded(module, selected, digest, published, {pair})
+        result = Loaded(module, selected, digest, published, {pair}, cdll)
         _loaded[stage] = result
         return result

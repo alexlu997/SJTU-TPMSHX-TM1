@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import extensions
 from ._native_diagnostics import native_error
 from tm1.data_types.compute_config import validate_simple_velocity_relaxation
 from tm1.run_control.run_environment import require_f2_mode, run_environment
@@ -96,7 +97,7 @@ def open_library(library, table_directory):
     if not path.is_absolute():
         raise ValueError('native full 3D library must be an absolute path')
     path = path.resolve(strict=True)
-    library = ct.CDLL(str(path))
+    library = extensions.load('solver', path).cdll
     version = library.tpmshx_full_3d_abi_version
     version.argtypes, version.restype = [], _U
     abi = version()

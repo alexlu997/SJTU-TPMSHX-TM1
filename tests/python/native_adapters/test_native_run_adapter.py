@@ -139,7 +139,7 @@ def test_live_port_capture_keeps_solver_handle_and_checks_b_after_false_a(monkey
         main = dict(native['main'], physical_ledger=None)
         return capture(case, cfg, prepared, dict(native, main=main), **options_without_handle)
 
-    monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_LIBRARY', '/missing/solver')
+    monkeypatch.setenv('TPMSHX_NATIVE_SOLVER_EXTENSION', '/missing/solver')
     monkeypatch.setattr(full_2d, 'capture_result', inject)
     assert full_2d.run_case(case, control).boundary_fluxes['energy'] is None
 

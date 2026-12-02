@@ -189,7 +189,7 @@ def runtime(directory, components, locks):
     for component in components:
         record = read(directory / ('build.json' if component == 'solver' else f'{component}-build.json'))
         image = directory / Path(record['target_library']).name
-        suffix = 'EXTENSION' if component in {'geometry', 'result'} else 'LIBRARY'
+        suffix = 'EXTENSION' if component in {'geometry', 'result', 'solver'} else 'LIBRARY'
         os.environ[f'TPMSHX_{component.upper()}_{suffix}'] = str(image)
         native[component] = {'image': image.name, 'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
                              'build': record}
@@ -315,7 +315,7 @@ def run(args):
                      'applications.execution.recovery', 'applications.design.workflow',
                      'applications.optimization.multi_condition_optimizer'):
             module(name)
-    control = module('run_control.module_ports').RunControl(native_library=os.environ['TPMSHX_SOLVER_LIBRARY'],
+    control = module('run_control.module_ports').RunControl(native_library=os.environ['TPMSHX_SOLVER_EXTENSION'],
         native_table_directory=str(args.tables.resolve()), cpu_threads=1)
     cases, times = {}, {}
     start = perf_counter()

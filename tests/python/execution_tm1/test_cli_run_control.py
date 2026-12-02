@@ -21,8 +21,8 @@ def test_default_and_relative_native_cli_paths(tmp_path, monkeypatch):
         native_table_directory=str(tmp_path / 'tables'))
 
 
-@pytest.mark.parametrize('platform,name', [('darwin', 'libtpmshx_solver_shared.dylib'),
-                                         ('win32', 'tpmshx_solver_shared.dll')])
+@pytest.mark.parametrize('platform,name', [('darwin', '_tm1_solver.abi3.so'),
+                                         ('win32', '_tm1_solver.pyd')])
 def test_frozen_cli_uses_only_explicit_or_bundled_library(tmp_path, monkeypatch, platform, name):
     import sys
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
@@ -50,8 +50,8 @@ def test_retired_python_backend_is_rejected():
 
 
 @pytest.mark.parametrize('platform,relative', [
-    ('darwin', 'native/lib/macos-arm64/libtpmshx_solver_shared.dylib'),
-    ('win32', 'native/lib/windows-x64/tpmshx_solver_shared.dll'),
+    ('darwin', 'native/lib/macos-arm64/_tm1_solver.abi3.so'),
+    ('win32', 'native/lib/windows-x64/_tm1_solver.pyd'),
 ])
 def test_source_cli_resolves_local_delivery_and_preserves_explicit_paths(
         tmp_path, monkeypatch, platform, relative):
