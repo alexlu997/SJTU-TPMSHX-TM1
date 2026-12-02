@@ -98,7 +98,8 @@ Outputs remain unchanged on failure. No C++ exception crosses the module boundar
 An `XYFit` object owns its fitted coefficients until Python releases it.
 The geometry `lut_batch` entry calculates material values from LUT porosity and area.
 The preparation image interpolates the sigmoid geometry table and uses its own error mapping.
-A sigmoid geometry LUT first holds a native table of the preparation image. The image releases that table when Python releases its owner.
+A sigmoid geometry LUT first holds a handle to a native table in the preparation image.
+When Python releases the handle, the image releases the handle's reference to the table. The cache can still hold the table.
 When Python code reads the table arrays, the LUT copies the axes and tables. After that copy, it holds only Python arrays and the preparation binding.
 In-place table changes remain visible. Attribute rebinding does not retarget a constructed LUT.
 Each query selects each table's arithmetic path from its current dtype, byte order and writability before buffer conversion.

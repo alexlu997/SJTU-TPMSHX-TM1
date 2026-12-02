@@ -101,6 +101,7 @@ python/nTop_inputs/
 /reports/
 
 # Agent / tooling scratch (per-machine, not project content)
+/.agents/
 python/.agents/
 python/skills-lock.json
 python/development/runs/_out/
