@@ -1,6 +1,4 @@
-#include "tpmshx/port_check.hpp"
-#include "tpmshx/stage_run_c_api.h"
-#include "stage_entries.hpp"
+#include "saved_plane.hpp"
 #include "stage_capture_2d.hpp"
 #include "enthalpy_c_views.hpp"
 #include "tpmshx/preparation_flow.hpp"
@@ -20,13 +18,9 @@
 #include <type_traits>
 #include <vector>
 
+namespace tpmshx::stages {
 namespace {
 namespace boundary=tpmshx::fields::c_api;
-bool overlaps(const void* a,size_t a_bytes,const void* b,size_t b_bytes) {
-    if(!a_bytes || !b_bytes)return false;
-    const auto first=reinterpret_cast<uintptr_t>(a),second=reinterpret_cast<uintptr_t>(b);
-    return first<=second+b_bytes-1 && second<=first+a_bytes-1;
-}
 void flag(uint32_t value) {
     if (value>1) throw std::invalid_argument("stage run option flags require 0 or 1");
 }
@@ -47,58 +41,9 @@ void array(tpmshx_preparation_array_v1 input,size_t size) {
     boundary::require_buffer(input.data,input.size);
     if (input.size!=size) throw std::invalid_argument("prepared stage array has the wrong extent");
 }
-template<class Storage> void saved_storage(const Storage& storage,
-    const tpmshx_stage_saved_case_2d_v6* saved,const tpmshx_preparation_case_2d_v1*& prepared) {
-    storage(saved,1);
-    if(saved->abi_version!=TPMSHX_STAGE_RUN_ABI_VERSION_V6 || saved->struct_size!=sizeof(*saved))
-        throw std::invalid_argument("saved stage v6 ABI version or struct size is invalid");
-    flag(saved->inlet_recorded);flag(saved->have_side_geometry);
-    for(const auto value:{saved->area_density_per_m,saved->hydraulic_diameter_m,
-            saved->fluid_conductivity[0],saved->fluid_conductivity[1]})storage(value.data,value.size);
-    prepared=saved->prepared;
-    storage(prepared,1);
-    if(prepared->abi_version!=TPMSHX_PREPARATION_CASE_ABI_VERSION || prepared->struct_size!=sizeof(*prepared))
-        throw std::invalid_argument("prepared stage ABI version or struct size is invalid");
-    storage(prepared->notices,prepared->notice_count);
-    for(size_t i=0;i<prepared->notice_count;++i)storage(prepared->notices[i].data,prepared->notices[i].size);
-    for(const auto value:{prepared->dx,prepared->dy,prepared->total_porosity,prepared->solid_conductivity,
-            prepared->cell_length,prepared->wall_thickness,prepared->hydraulic_radius})
-        storage(value.data,value.size);
-    for(const auto& side:prepared->sides)
-        for(const auto value:{side.row_permeability,side.row_forchheimer,side.permeability,side.forchheimer,side.inlet_geometry,
-            side.outlet_geometry,side.inlet_profile,side.outlet_profile,side.outlet_u_fraction})
-            storage(value.data,value.size);
-    storage(prepared->ranges,prepared->range_count);
-    if(saved->range_captured) {
-        storage(saved->range_captured,prepared->range_count);
-        for(size_t i=0;i<prepared->range_count;++i)flag(saved->range_captured[i]);
-    }
-    for(size_t i=0;i<prepared->range_count;++i) {
-        const auto& range=prepared->ranges[i];storage(range.source,range.source_count);storage(range.shape,range.rank);
-        for(size_t j=0;j<range.source_count;++j)storage(range.source[j].data,range.source[j].size);
-        for(const auto value:{range.side,range.stage,range.layout,range.quantity,range.unit})storage(value.data,value.size);
-    }
-    for (const auto& grid:saved->flow_grid) {
-        storage(grid.cross.data,grid.cross.size);
-        storage(grid.stream.data,grid.stream.size);
-    }
-    storage(saved->additional_fields,saved->additional_count);
-    for (size_t i=0;i<saved->additional_count;++i) {
-        const auto& item=saved->additional_fields[i];
-        storage(item.name.data,item.name.size);
-        storage(item.values.data,item.values.size);
-    }
-    const auto check_text=[&](tpmshx_preparation_text_v1 value){storage(value.data,value.size);};
-    for (const auto& model:prepared->models) {check_text(model.name);check_text(model.version);check_text(model.side);}
-    check_text(saved->resource_topology);
-    for (const auto& fluid:saved->resource_fluids) check_text(fluid);
-    for (const auto* nu:{&prepared->sco2_nu,&saved->resource_nu[0],&saved->resource_nu[1]}) {
-        check_text(nu->parameter_version);check_text(nu->source);check_text(nu->applicability);
-    }
-}
 using tpmshx::stages::text_view;
 
-void validate_saved_design(const tpmshx_stage_saved_case_2d_v6& saved,
+void validate_saved_design(const SavedPlane& saved,
                            const tpmshx_preparation_case_2d_v1& p,size_t cells) {
     const bool spatial=p.input.geometry_mode!=0;
     const auto field=[&](const char* name,tpmshx_preparation_array_v1 data,size_t index,double reference,bool length) {
@@ -154,7 +99,7 @@ void validate_saved_drag(const tpmshx_preparation_side_2d_v1& side,const std::st
 }
 
 std::vector<double> saved_outlet(const tpmshx_preparation_case_2d_v1& prepared,
-    const tpmshx_stage_saved_flow_grid_2d_v3& grid, size_t index) {
+    const PlaneFlowGrid& grid, size_t index) {
     const auto& side = prepared.sides[index];
     const auto direction = grid.direction;
     if (direction > 3 || direction != static_cast<uint32_t>(side.inlet.port.direction))
@@ -197,13 +142,12 @@ struct Packed2D {
     std::array<const double*,29> arrays;
     std::array<size_t,29> sizes;
     double depth=1.;
-    tpmshx_full_2d_config_v2 config{};
+    PlaneConfig config{};
     tpmshx_energy_options_v1 energy = tpmshx::default_stage_energy_options();
-    tpmshx_full_2d_energy_control_v4 partial_energy{};
-    const tpmshx_full_2d_energy_control_v4* explicit_energy=nullptr;
+    PlaneEnergyControl partial_energy{};
     bool has_partial=false;
-    Packed2D(const tpmshx_preparation_case_2d_v1& p,const tpmshx_stage_run_request_2d_v4& request,
-             const tpmshx_stage_run_control_v2& control,const tpmshx_stage_saved_case_2d_v6& saved):shape{p.nx,p.ny} {
+    Packed2D(const tpmshx_preparation_case_2d_v1& p,const PlaneRequest& request,
+             const PlaneControl& control,const SavedPlane& saved):shape{p.nx,p.ny} {
         if (p.abi_version!=TPMSHX_PREPARATION_CASE_ABI_VERSION || p.struct_size!=sizeof(p))
             throw std::invalid_argument("prepared stage ABI version or struct size is invalid");
         if (!p.nx || !p.ny) throw std::invalid_argument("prepared stage requires nonempty physical axes");
@@ -339,14 +283,9 @@ struct Packed2D {
         if(active_model_h) {
             if(request.energy)
                 throw std::invalid_argument("model-h iteration controls cannot be combined with energy options");
-            if(request.explicit_energy || has_partial || c.thermal_mode==2)
+            if(has_partial || c.thermal_mode==2)
                 throw std::invalid_argument("model-h iteration controls require an integral h(T) route");
         }
-        if(request.explicit_energy && has_partial)
-            throw std::invalid_argument("conflicting full energy options");
-        if(request.explicit_energy && !eos)
-            throw std::invalid_argument("explicit full 2D energy controls require the existing true-h route");
-        explicit_energy=request.explicit_energy;
         if(has_partial) {
             if(!eos)throw std::invalid_argument("explicit full 2D energy controls require the existing true-h route");
             partial_energy={count(request.energy_iterations,defaults.max_iterations,1,"energy_iterations"),
@@ -357,26 +296,10 @@ struct Packed2D {
                  number(request.energy_coupled_tolerance,defaults.coupled_energy_tolerance,"energy_coupled_tolerance"),
                  number(request.energy_equation_tolerance,defaults.equation_energy_tolerance,"energy_equation_tolerance"),
                  request.require_enthalpy_update_on_temperature}};
-            explicit_energy=&partial_energy;
         }
     }
 };
-struct StageRun2D {
-    void* run=nullptr;
-    const tpmshx_preparation_case_2d_v1* prepared;
-    const tpmshx_stage_saved_case_2d_v6* saved;
-    tpmshx_full_2d_config_v2 config;
-    std::string result_id,table_directory,envelope_mode;
-    StageRun2D(const tpmshx_preparation_case_2d_v1* p,const tpmshx_stage_saved_case_2d_v6* saved_case,
-        const tpmshx_full_2d_config_v2& c,const char* id)
-        :prepared(p),saved(saved_case),config(c),result_id(id),
-        table_directory(c.table_directory?c.table_directory:""),envelope_mode(c.envelope_mode?c.envelope_mode:"") {
-        config.table_directory=c.table_directory?table_directory.c_str():nullptr;
-        config.envelope_mode=c.envelope_mode?envelope_mode.c_str():nullptr;
-    }
-    ~StageRun2D() {tpmshx_full_2d_run_release_v1(&run);}
-};
-void validate_saved_experiment(const tpmshx_stage_experiment_2d_v4& settings,
+void validate_saved_experiment(const PlaneExperiment& settings,
     tpmshx_preparation_case_failure_v2* failure,const tpmshx_preparation_case_2d_v1* prepared=nullptr) {
     namespace preparation=tpmshx::preparation;
     const auto positive=[](double value) {return std::isfinite(value) && value>0.;};
@@ -434,143 +357,74 @@ bool same_experimental_reference(double mm,double m) {
         && std::abs(expected-m)<=8.*std::numeric_limits<double>::epsilon()*std::abs(expected);
 }
 
-struct StartRun {
-    const tpmshx_stage_saved_case_2d_v6* saved=nullptr;
-    const tpmshx_stage_run_request_2d_v4* request=nullptr;
-    void** output=nullptr;
-    const tpmshx_run_state_field_v1* fields=nullptr;
-    size_t count=0;
-    bool restore=false;
-};
-
-// Each public entry supplies one saved v6 descriptor. The run either returns a
-// handle (create and restore) or runs to completion and transfers the result.
-int run(const tpmshx_stage_run_control_v2* control,tpmshx_stage_run_result_2d_v1* result,
-    char* error,size_t capacity,const StartRun& start) {
-    if(!boundary::error_buffer_valid(error,capacity))return 1;
-    bool report_safe=false;
-    try {
-        const bool return_handle=start.output!=nullptr;
-        if(return_handle)boundary::require_buffer(start.output,1);
-        else boundary::require_buffer(result,1);
-        const void* output=return_handle?static_cast<void*>(start.output):result;
-        const size_t output_size=return_handle?sizeof(*start.output):sizeof(*result);
-        if(overlaps(output,output_size,error,capacity)) {
-            report_safe=false;throw std::invalid_argument("stage run error storage overlaps output");
-        }
-        boundary::require_buffer(control,1);
-        if(overlaps(control,sizeof(*control),output,output_size) || overlaps(control,sizeof(*control),error,capacity))
-            return 1;
-        auto* failure=control->failure;
-        if(failure) {
-            boundary::require_buffer(failure,1);
-            if(overlaps(failure,sizeof(*failure),output,output_size) || overlaps(failure,sizeof(*failure),error,capacity))
-                return 1;
-        }
-        const auto storage=[&](const auto* value,size_t count) {
-            using Element=std::remove_cv_t<std::remove_pointer_t<decltype(value)>>;
-            boundary::require_buffer(value,count);
-            const auto bytes=boundary::product(count,sizeof(Element));
-            if(overlaps(value,bytes,error,capacity)) {
-                report_safe=false;throw std::invalid_argument("stage run error storage overlaps input or output");
-            }
-            if(overlaps(value,bytes,output,output_size) || (failure && overlaps(value,bytes,failure,sizeof(*failure))))
-                throw std::invalid_argument("stage run output overlaps input");
-        };
-        const tpmshx_preparation_case_2d_v1* prepared=nullptr;
-        saved_storage(storage,start.saved,prepared);
-        if(start.request) {
-            storage(start.request,1);
-            if(start.request->abi_version!=TPMSHX_STAGE_RUN_ABI_VERSION_V4
-                || start.request->struct_size!=sizeof(*start.request))
-                throw std::invalid_argument("stage run request v4 ABI version or struct size is invalid");
-        }
-        storage(start.fields,start.count);
-        for(size_t i=0;i<start.count;++i) {
-            const auto& field=start.fields[i];storage(field.name,1);storage(field.name,std::strlen(field.name)+1);
-            if(field.type>TPMSHX_RUN_STATE_UTF8)throw std::invalid_argument("invalid stage run state field type");
-            const auto bytes=boundary::product(field.count,field.type<=TPMSHX_RUN_STATE_I64?8:1);
-            storage(static_cast<const unsigned char*>(field.data),bytes);
-        }
-        storage(control,1);
-        if(start.request && start.request->energy)storage(start.request->energy,1);
-        if(start.request && start.request->explicit_energy)storage(start.request->explicit_energy,1);
-        const auto text_storage=[&](const char* value) {
-            if(value) {storage(value,1);storage(value,std::strlen(value)+1);}
-        };
-        text_storage(control->result_id);text_storage(control->table_directory);
-        if(start.request) {
-            text_storage(start.request->convergence_mode);
-            text_storage(start.request->envelope_mode);
-        }
-        report_safe=true;
-        if(failure && (failure->abi_version!=TPMSHX_PREPARATION_FAILURE_ABI_VERSION || failure->struct_size!=sizeof(*failure)))
-            throw std::invalid_argument("invalid saved experiment failure storage");
-        if(return_handle && *start.output)throw std::invalid_argument("stage run output handle must be null");
-        if(!return_handle && (result->abi_version!=TPMSHX_STAGE_RUN_ABI_VERSION || result->struct_size!=sizeof(*result) || result->owner))
-            throw std::invalid_argument("stage run output must be an initialized empty owner");
-        if(!control->cpu_threads || !control->result_id)
-            throw std::invalid_argument("stage run requires a positive CPU limit and result label");
-        const tpmshx_stage_run_request_2d_v4 defaults{};
-        const auto& selected=start.request?*start.request:defaults;
-        if(prepared->input.df_mode==1) {
-            const auto& settings=start.saved->experiment;
-            validate_saved_experiment(settings,failure);
-            validate_saved_experiment(settings,failure,prepared);
-            if (settings.delta_levelset!=prepared->input.delta_levelset
-                    || !same_experimental_reference(settings.cell_length_mm,prepared->cell_length_m)
-                    || !same_experimental_reference(settings.wall_thickness_mm,prepared->wall_thickness_m))
-                throw std::invalid_argument("saved experimental nominal geometry disagrees with the prepared case");
-        }
-        Packed2D packed(*prepared,selected,*control,*start.saved);
-        const auto& h=selected.model_h;
-        const auto* model_h=(h.max_iterations || h.temperature_tolerance || h.q_relative_tolerance)?&h:nullptr;
-        const auto* energy=(model_h || packed.explicit_energy==&packed.partial_energy)?nullptr:
-            packed.explicit_energy?selected.energy:&packed.energy;
-        auto owner=std::make_unique<StageRun2D>(prepared,start.saved,packed.config,control->result_id);
-        const auto status=start.restore?tpmshx_full_2d_run_restore_v2(
-            packed.shape.data(),packed.arrays.data(),packed.sizes.data(),&packed.config,energy,
-            packed.explicit_energy,model_h,control->cpu_threads,&control->callbacks,
-            start.fields,start.count,&owner->run,error,capacity):tpmshx_full_2d_run_create_v2(
-            packed.shape.data(),packed.arrays.data(),packed.sizes.data(),&packed.config,energy,
-            packed.explicit_energy,model_h,control->cpu_threads,&control->callbacks,&owner->run,error,capacity);
-        if(status)return status;
-        if(return_handle) {
-            *start.output=owner.release();return 0;
-        }
-        const int finish=tpmshx_stage_run_2d_finish_v1(owner.get(),error,capacity);
-        if(finish)return finish;
-        return tpmshx_stage_run_2d_take_result_v1(owner.get(),result,error,capacity);
-    } catch(const tpmshx::preparation::DfExperimentError& failure) {
-        if(report_safe)boundary::message(error,capacity,failure.what());
-        return failure.velocity_window?8:7;
-    } catch(const std::invalid_argument& failure) {
-        if(report_safe)boundary::message(error,capacity,failure.what());return 1;
-    } catch(const std::bad_alloc&) {
-        if(report_safe)boundary::message(error,capacity,"stage run allocation failed");return 5;
-    } catch(const std::exception& failure) {
-        if(report_safe)boundary::message(error,capacity,failure.what());return 5;
-    } catch(...) {
-        if(report_safe)boundary::message(error,capacity,"unknown native stage run failure");return 5;
-    }
-}
 }  // namespace
 
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_ports_complete_v1(
-    const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
-    const tpmshx_result_array_v2 openings[2], uint32_t* complete,
-    tpmshx_result_diagnostics_v1* diagnostics, char* error, size_t capacity) {
-    return tpmshx::port_check::query(mass,dimension,direction,openings,complete,diagnostics,error,capacity);
+void admit_plane_experiment(const PlaneExperiment& settings, const tpmshx_preparation_case_2d_v1* prepared) {
+    tpmshx_preparation_case_failure_v2 detail{};
+    try {
+        validate_saved_experiment(settings, &detail, prepared);
+    } catch (const preparation::DfExperimentError& problem) {
+        PlaneError error(problem.velocity_window ? 8 : 7, problem.what());
+        error.detail = detail;
+        throw error;
+    }
 }
-extern "C" uint32_t TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_abi_version(void) {
-    return TPMSHX_STAGE_RUN_ABI_VERSION_V6;
+
+SavedPlaneRun::SavedPlaneRun(const SavedPlane& saved, const PlaneRequest& request,
+    const PlaneControl& control, const RunStateRecord* state) : saved_(saved), result_id_(control.result_id) {
+    if (!control.cpu_threads) throw std::invalid_argument("stage run requires a positive CPU limit and result label");
+    const auto& prepared = *saved.prepared;
+    if (prepared.input.df_mode == 1) {
+        const auto& settings = saved.experiment;
+        admit_plane_experiment(settings);
+        admit_plane_experiment(settings, &prepared);
+        if (settings.delta_levelset != prepared.input.delta_levelset
+            || !same_experimental_reference(settings.cell_length_mm, prepared.cell_length_m)
+            || !same_experimental_reference(settings.wall_thickness_mm, prepared.wall_thickness_m))
+            throw std::invalid_argument("saved experimental nominal geometry disagrees with the prepared case");
+    }
+    Packed2D packed(prepared, request, control, saved);
+    config_ = packed.config;
+    if (config_.table_directory) {
+        table_directory_ = config_.table_directory;
+        config_.table_directory = table_directory_.c_str();
+    }
+    if (config_.envelope_mode) {
+        envelope_mode_ = config_.envelope_mode;
+        config_.envelope_mode = envelope_mode_.c_str();
+    }
+    const auto& h = request.model_h;
+    const auto* model_h = (h.max_iterations || h.temperature_tolerance || h.q_relative_tolerance) ? &h : nullptr;
+    const auto* energy = model_h || packed.has_partial ? nullptr : &packed.energy;
+    initialize(packed.shape.data(), packed.arrays.data(), packed.sizes.data(), energy, packed.has_partial ? &packed.partial_energy : nullptr,
+               model_h, control, state);
 }
-extern "C" void tpmshx_stage_run_2d_release_v1(tpmshx_stage_run_result_2d_v1* result) {
-    if(!result)return;
-    tpmshx::stages::release_capture_2d(static_cast<tpmshx::stages::Capture2D*>(result->owner));
-    *result={};
+
+int SavedPlaneRun::drive(tpmshx_checkpoint_due_v1 due, void* context) {
+    bool advanced = false;
+    for (;;) {
+        const auto current = phase();
+        if (current == Full2DPhase::completed) return TPMSHX_DRIVE_COMPLETED;
+        if (current == Full2DPhase::cancelled) return TPMSHX_DRIVE_CANCELLED;
+        if (current == Full2DPhase::failed) throw PlaneError(5, "native run is in the failed phase");
+        if (advanced && due && (current == Full2DPhase::outer_boundary || current == Full2DPhase::ready_to_finish
+                || (current >= Full2DPhase::flow_boundary && current <= Full2DPhase::refinement_boundary))) {
+            const int decision = due(context);
+            if (decision == 1) return TPMSHX_DRIVE_CHECKPOINT;
+            if (decision != 0) throw PlaneError(5, "checkpoint predicate failed");
+        }
+        advance();
+        advanced = true;
+    }
 }
-extern "C" int tpmshx_stage_port_windows_fit_2d_v1(double cross_length,double inlet_center,
+
+OwnedCapture2D SavedPlaneRun::take_result() {
+    if (phase() == Full2DPhase::cancelled) throw PlaneError(6, "compute cancelled by user");
+    return capture_2d(*saved_.prepared, transfer(), config_, result_id_.c_str(),
+                      saved_.inlet_recorded, saved_.range_captured);
+}
+
+bool plane_port_windows_fit(double cross_length,double inlet_center,
     double inlet_width,double outlet_center,double outlet_width) {
     const auto fits=[&](double center,double width) {
         return std::isfinite(center) && std::isfinite(width) && width>0.
@@ -579,132 +433,4 @@ extern "C" int tpmshx_stage_port_windows_fit_2d_v1(double cross_length,double in
     return std::isfinite(cross_length) && cross_length>0.
         && fits(inlet_center,inlet_width) && fits(outlet_center,outlet_width);
 }
-extern "C" int tpmshx_stage_run_2d_admit_experiment_v1(const tpmshx_stage_experiment_2d_v4* settings,
-    tpmshx_preparation_case_failure_v2* failure,char* error,size_t capacity) {
-    if(!boundary::error_buffer_valid(error,capacity))return 1;
-    if(overlaps(settings,sizeof(*settings),error,capacity))return 1;
-    if(failure && (overlaps(failure,sizeof(*failure),error,capacity)
-            || overlaps(failure,sizeof(*failure),settings,sizeof(*settings))))return 1;
-    try {
-        boundary::require_buffer(settings,1);
-        if(failure) {
-            boundary::require_buffer(failure,1);
-            if(failure->abi_version!=TPMSHX_PREPARATION_FAILURE_ABI_VERSION || failure->struct_size!=sizeof(*failure))
-                throw std::invalid_argument("invalid saved experiment failure storage");
-        }
-        validate_saved_experiment(*settings,failure);
-        boundary::message(error,capacity,"");return 0;
-    } catch(const tpmshx::preparation::DfExperimentError& failure) {
-        boundary::message(error,capacity,failure.what());return failure.velocity_window?8:7;
-    } catch(const std::invalid_argument& failure) {
-        boundary::message(error,capacity,failure.what());return 1;
-    } catch(const std::exception& failure) {
-        boundary::message(error,capacity,failure.what());return 5;
-    } catch(...) {
-        boundary::message(error,capacity,"unknown native experiment check failure");return 5;
-    }
-}
-extern "C" int tpmshx_run_saved_case_2d_v6(const tpmshx_stage_saved_case_2d_v6* saved,
-    const tpmshx_stage_run_request_2d_v4* request,const tpmshx_stage_run_control_v2* control,
-    tpmshx_stage_run_result_2d_v1* result,char* error,size_t capacity) {
-    return run(control,result,error,capacity,{saved,request,nullptr,nullptr,0,false});
-}
-extern "C" int tpmshx_stage_run_2d_create_saved_v6(const tpmshx_stage_saved_case_2d_v6* saved,
-    const tpmshx_stage_run_request_2d_v4* request,const tpmshx_stage_run_control_v2* control,
-    void** output,char* error,size_t capacity) {
-    return run(control,nullptr,error,capacity,{saved,request,output,nullptr,0,false});
-}
-extern "C" int tpmshx_stage_run_2d_restore_saved_v6(const tpmshx_stage_saved_case_2d_v6* saved,
-    const tpmshx_stage_run_request_2d_v4* request,const tpmshx_stage_run_control_v2* control,
-    const tpmshx_run_state_field_v1* fields,size_t count,void** output,char* error,size_t capacity) {
-    return run(control,nullptr,error,capacity,{saved,request,output,fields,count,true});
-}
-extern "C" int tpmshx_stage_run_2d_advance_step_v1(void* run,uint32_t* phase,char* error,size_t capacity) {
-    return tpmshx_full_2d_run_advance_step_v1(run?static_cast<StageRun2D*>(run)->run:nullptr,phase,error,capacity);
-}
-extern "C" int tpmshx_stage_run_2d_drive_v1(void* run,tpmshx_checkpoint_due_v1 due,void* context,char* error,size_t capacity) {
-    if(!boundary::error_buffer_valid(error,capacity))return 1;
-    auto* owner=static_cast<StageRun2D*>(run);
-    if(!owner || overlaps(owner,sizeof(*owner),error,capacity))return 1;
-    try {
-        const auto storage=[&](const auto* value,size_t count) {
-            using Element=std::remove_cv_t<std::remove_pointer_t<decltype(value)>>;
-            boundary::require_buffer(value,count);
-            if(overlaps(value,boundary::product(count,sizeof(Element)),error,capacity))
-                throw std::invalid_argument("stage error storage overlaps preparation");
-        };
-        if(owner->saved) {
-            const tpmshx_preparation_case_2d_v1* prepared=nullptr;
-            saved_storage(storage,owner->saved,prepared);
-        }
-    } catch(...) {return 1;}
-    try {
-        error[0]=0;
-        return tpmshx::stages::drive(owner->run,tpmshx_full_2d_run_phase_v1,tpmshx_full_2d_run_advance_step_v1,
-            TPMSHX_FULL2D_REFINEMENT,5,due,context,error,capacity);
-    } catch(const std::exception& failure) {
-        boundary::message(error,capacity,failure.what());return 5;
-    } catch(...) {
-        boundary::message(error,capacity,"unknown native 2D stage failure");return 5;
-    }
-}
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_finish_v1(void* run,char* error,size_t capacity) {
-    const int status=tpmshx_stage_run_2d_drive_v1(run,nullptr,nullptr,error,capacity);
-    return status==TPMSHX_DRIVE_CANCELLED ? 0 : status;
-}
-extern "C" int tpmshx_stage_run_2d_phase_v1(const void* run,uint32_t* phase) {
-    return tpmshx_full_2d_run_phase_v1(run?static_cast<const StageRun2D*>(run)->run:nullptr,phase);
-}
-extern "C" int tpmshx_stage_run_2d_snapshot_v1(const void* run,tpmshx_run_state_v1* state,char* error,size_t capacity) {
-    return tpmshx_full_2d_run_snapshot_v1(run?static_cast<const StageRun2D*>(run)->run:nullptr,state,error,capacity);
-}
-extern "C" int tpmshx_stage_run_2d_take_result_v1(void* run,
-    tpmshx_stage_run_result_2d_v1* result,char* error,size_t capacity) {
-    if(!boundary::error_buffer_valid(error,capacity))return 1;
-    tpmshx_full_2d_result_v2 raw{};
-    bool report_safe=false;
-    try {
-        boundary::require_buffer(result,1);boundary::require_buffer(static_cast<StageRun2D*>(run),1);
-        if(overlaps(result,sizeof(*result),error,capacity) || overlaps(run,sizeof(StageRun2D),error,capacity)
-            || overlaps(run,sizeof(StageRun2D),result,sizeof(*result)))return 1;
-        auto& owner=*static_cast<StageRun2D*>(run);
-        uint32_t phase=0;
-        const auto phase_status=tpmshx_full_2d_run_phase_v1(owner.run,&phase);
-        if(phase_status)return phase_status;
-        if(owner.saved) {
-            const auto storage=[&](const auto* value,size_t count) {
-                using Element=std::remove_cv_t<std::remove_pointer_t<decltype(value)>>;
-                boundary::require_buffer(value,count);
-                const auto bytes=boundary::product(count,sizeof(Element));
-                if(overlaps(value,bytes,error,capacity) || overlaps(value,bytes,result,sizeof(*result)))
-                    throw std::invalid_argument("stage result storage overlaps preparation");
-            };
-            const tpmshx_preparation_case_2d_v1* prepared=nullptr;
-            saved_storage(storage,owner.saved,prepared);
-        }
-        report_safe=true;
-        if(result->abi_version!=TPMSHX_STAGE_RUN_ABI_VERSION || result->struct_size!=sizeof(*result) || result->owner)
-            throw std::invalid_argument("stage run output must be an initialized empty owner");
-        if(phase==TPMSHX_FULL2D_CANCELLED) {
-            boundary::message(error,capacity,"compute cancelled by user");return 6;
-        }
-        const auto status=tpmshx_full_2d_run_take_result_v1(owner.run,&raw,error,capacity);
-        if(status)return status;
-        std::unique_ptr<tpmshx::stages::Capture2D,decltype(&tpmshx::stages::release_capture_2d)> captured(
-            tpmshx::stages::capture_2d(*owner.prepared,raw,owner.config,owner.result_id.c_str(),
-                owner.saved->inlet_recorded,owner.saved->range_captured),
-            &tpmshx::stages::release_capture_2d);
-        *result=tpmshx::stages::stage_view(*captured.release());
-        owner.prepared=nullptr;owner.saved=nullptr;
-        boundary::message(error,capacity,"");return 0;
-    } catch(const std::invalid_argument& failure) {
-        tpmshx_full_2d_release_v2(&raw);if(report_safe)boundary::message(error,capacity,failure.what());return 1;
-    } catch(const std::exception& failure) {
-        tpmshx_full_2d_release_v2(&raw);if(report_safe)boundary::message(error,capacity,failure.what());return 5;
-    } catch(...) {
-        tpmshx_full_2d_release_v2(&raw);if(report_safe)boundary::message(error,capacity,"unknown native stage capture failure");return 5;
-    }
-}
-extern "C" void tpmshx_stage_run_2d_release_run_v1(void** run) {
-    if(run) {delete static_cast<StageRun2D*>(*run);*run=nullptr;}
-}
+}  // namespace tpmshx::stages

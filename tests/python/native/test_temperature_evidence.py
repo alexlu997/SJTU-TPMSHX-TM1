@@ -9,27 +9,17 @@ import pytest
 from tm1.cpp_interface.solver_library._stage_capture_abi import TemperatureEvidence
 
 
-class TemperatureEvidence2D(ct.Structure):
-    _fields_ = [('main', TemperatureEvidence), ('fine', TemperatureEvidence)]
-
-
-@pytest.mark.parametrize('dimension', [2, 3])
-def test_query_rejects_null_and_unowned_results_without_writing_output(dimension):
+def test_3d_query_rejects_null_and_unowned_results_without_writing_output():
+    from tm1.cpp_interface.solver_library._full_3d_abi import _Result
     path = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION')
     if path is None:
         pytest.skip('explicit native library required')
     assert Path(path).is_absolute() and Path(path).is_file()
-    if dimension == 2:
-        from tm1.cpp_interface.solver_library._full_2d_abi import _Result
-        output_type = TemperatureEvidence2D
-    else:
-        from tm1.cpp_interface.solver_library._full_3d_abi import _Result
-        output_type = TemperatureEvidence
     library = ct.CDLL(path)
-    query = getattr(library, f'tpmshx_full_{dimension}d_get_model_enthalpy_evidence_v1')
-    query.argtypes = [ct.POINTER(_Result), ct.POINTER(output_type)]
+    query = library.tpmshx_full_3d_get_model_enthalpy_evidence_v1
+    query.argtypes = [ct.POINTER(_Result), ct.POINTER(TemperatureEvidence)]
     query.restype = ct.c_int
-    native, output = _Result(), output_type()
+    native, output = _Result(), TemperatureEvidence()
     ct.memset(ct.byref(output), 0xA5, ct.sizeof(output))
     original = bytes(output)
     assert query(None, ct.byref(output)) == 1

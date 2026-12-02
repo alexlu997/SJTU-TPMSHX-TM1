@@ -4,7 +4,7 @@
 
 | 要读的计算 | 先看绑定里的调用 | 再看 C++ 如何推进 |
 | --- | --- | --- |
-| 完整二维 | [二维阶段绑定](../../python/cpp_interface/full_2d_stage.py#L503) | [Full2DRun::advance_impl](full_2d.cpp#L1095) 按外迭代、流动、热学三个边界推进。改速度或压力迭代，从 [simple_2d.cpp](simple_2d.cpp) 读起。 |
+| 完整二维 | [二维阶段绑定](../../python/cpp_interface/full_2d_stage.py) | [Full2DRun::advance_impl](full_2d.cpp#L1095) 按外迭代、流动、热学三个边界推进。改速度或压力迭代，从 [simple_2d.cpp](simple_2d.cpp) 读起。 |
 | 完整三维 | [三维阶段绑定](../../python/cpp_interface/full_3d_stage.py#L672) | [Full3DRun::advance_step](full_3d.cpp#L1505) 先求两侧初始流场，再推进热学和流场更新。三维 SIMPLE 在 [simple_3d.cpp](simple_3d.cpp)。 |
 | 快速设计（Quick） | [Quick Design 绑定](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L116) 按候选工况更新两侧物性，并[调用共用温度求解器](quick_design_driver.cpp#L206)。 |
 
@@ -54,7 +54,7 @@ Python 绑定 [python/cpp_interface/](../../python/cpp_interface/) 调用下列�
 - 准备好的网格与保存的模型参数
   - [prepared_mesh.cpp](prepared_mesh.cpp) · [stage_saved_models.hpp](stage_saved_models.hpp)
 - 阶段内部的完整求解入口与原始结果查询
-  - [full_2d_c_api.cpp](full_2d_c_api.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
+  - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
 - 算法标识与默认值查询
   - [model_h_algorithm_c_api.cpp](model_h_algorithm_c_api.cpp) · [energy_algorithm_c_api.cpp](energy_algorithm_c_api.cpp) · [temperature_algorithm_c_api.cpp](temperature_algorithm_c_api.cpp)
 - Quick Design 阶段接口与求解

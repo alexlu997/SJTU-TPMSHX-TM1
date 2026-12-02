@@ -811,19 +811,20 @@ def test_applicability_transfer_error_releases_without_fallback(dimension, monke
             release(library, result)
         monkeypatch.setattr(full_3d_stage, 'release_result', observe_release)
     else:
-        query_view = full_2d_stage.executed_view
-        def observe_view(query, result):
-            owners.append(result)
-            return query_view(query, result)
-        monkeypatch.setattr(full_2d_stage, 'executed_view', observe_view)
+        def observe(data, saved):
+            owners.append(data)
+            raise sentinel
+        monkeypatch.setattr(full_2d_stage, '_applicability', observe)
     def broken(pointer, saved):
         raise sentinel
-    from tm1.cpp_interface.solver_library import stage_capture
-    monkeypatch.setattr(stage_capture, 'copy_applicability', broken)
+    if dimension == 3:
+        from tm1.cpp_interface.solver_library import stage_capture
+        monkeypatch.setattr(stage_capture, 'copy_applicability', broken)
     with pytest.raises(LookupError) as caught:
         run_case(case, _control())
     assert caught.value is sentinel and len(owners) == 1
-    assert not owners[0].owner
+    if dimension == 3:
+        assert not owners[0].owner
     monkeypatch.undo()
     run_case(case, _control())
 

@@ -1,5 +1,4 @@
 """Keep saved offset and discrete runs, their native evaluation and continuation exact."""
-import ctypes as ct
 from dataclasses import replace
 import json
 
@@ -25,21 +24,6 @@ def _case(monkeypatch, tmp_path, mode='uniform', pair=('air', 'air'), delta=.1):
     return prepare_case(config, case_id='offset-run')
 
 
-def _saved(case):
-    """Pack the saved v6 case as the production run does."""
-    driver = stage.StageDriver(adapter.library_path())
-    checked = stage.borrow_mesh(case, driver.library)
-    shape = full_2d.execution_grid(case, None if checked is None else checked.shape)
-    entries = stage.stage_entries(driver.library)
-    cfg, prepared, experiment = full_2d.saved_inputs(case, shape, checked_geometry=checked is not None,
-        packing=entries['packing'], port_windows_fit=entries['port_windows_fit'])
-    prepared['solver_mesh'] = checked
-    saved, _, keepalive = stage.pack_saved(case, cfg, prepared, experiment)
-    request = stage.pack_request(cfg)
-    control = stage._Control(b'offset-run', None, 2)
-    return saved, request, control, keepalive
-
-
 def _report(case, result):
     from tests.python.applicability_evidence import capture_applicability
     from tm1.solvers.execution_record import full_execution_record
@@ -63,15 +47,16 @@ def test_complete_offset_and_discrete_result(monkeypatch, tmp_path, mode, pair, 
         save_case(case, tmp_path / 'case.h5')
         case = load_case(tmp_path / 'case.h5')
     reports = []
-    query_view = stage.executed_view
-    def capture(query, result):
-        reports.append(native_stage_support.evaluate_evidence(result.evidence))
-        assert result.evidence.thermal_mode == b'temperature'
-        assert result.evidence.temperature_transport == b'model_enthalpy_temperature_v1'
-        assert not result.evidence.thermal.model_h
-        assert result.evidence.model_certificate_count == 0
-        return query_view(query, result)
-    monkeypatch.setattr(stage, 'executed_view', capture)
+    copy = stage.copy_result
+    def capture(data, *args):
+        evidence = data['evidence']
+        reports.append(native_stage_support.evaluate_evidence(evidence))
+        assert evidence['thermal_mode'] == 'temperature'
+        assert evidence['temperature_transport'] == 'model_enthalpy_temperature_v1'
+        assert 'model_h' not in evidence['thermal']
+        assert not evidence['model_certificates']
+        return copy(data, *args)
+    monkeypatch.setattr(stage, 'copy_result', capture)
     actual = adapter._compare(case, tmp_path, monkeypatch)
     expected = _report(case, actual)
     _same(reports[0], expected, 'native evaluation')
@@ -104,73 +89,20 @@ def test_offset_snapshot_restore_keeps_exact_inputs(monkeypatch, tmp_path, mode)
     np.savez(tmp_path / 'state.npz', **snapshots[1])
 
 
-@pytest.mark.parametrize('failure', ['abi', 'size', 'flag', 'mode', 'missing-sides', 'bad-side', 'cell-extent'])
-def test_saved_v6_rejects_invalid_descriptor(monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize('failure', ['mode', 'missing-sides', 'bad-side', 'cell-extent'])
+def test_saved_plane_rejects_invalid_geometry(monkeypatch, tmp_path, failure):
     case = _case(monkeypatch, tmp_path, 'grid')
-    saved, request, control, keepalive = _saved(case)
-    if failure == 'abi':
-        saved.abi_version = 1
-    elif failure == 'size':
-        saved.struct_size -= 1
-    elif failure == 'flag':
-        saved.have_side_geometry = 2
-    elif failure == 'mode':
-        saved.prepared.contents.input.geometry_mode = 3
+    module, args = native_stage_support.plane_arguments(case, adapter._control([]))
+    saved = args[0]
+    if failure == 'mode':
+        saved['mode'] = 3
     elif failure == 'missing-sides':
-        saved.have_side_geometry = 0
+        saved['side_geometry'] = None
     elif failure == 'bad-side':
-        saved.side_geometry[1][2] = float('nan')
+        a, b = saved['side_geometry']
+        saved['side_geometry'] = (a, (*b[:2], float('nan'), b[3]))
     else:
-        saved.prepared.contents.cell_length.size -= 1
-    library = ct.CDLL(str(adapter.library_path()))
-    with pytest.raises(ValueError):
-        stage._Run(library, saved, request, control, [], None)
-    del keepalive
-
-
-@pytest.mark.parametrize('operation', ['create', 'restore'])
-@pytest.mark.parametrize('target', ['descriptor', 'side-geometry', 'field'])
-@pytest.mark.parametrize('output_alias', [False, True])
-def test_saved_v6_diagnostic_and_output_aliases(monkeypatch, tmp_path, operation, target, output_alias):
-    case = _case(monkeypatch, tmp_path, 'grid')
-    saved, request, control, keepalive = _saved(case)
-    library = ct.CDLL(str(adapter.library_path()))
-    function = getattr(library, 'tpmshx_stage_run_2d_' + operation + '_saved_v6')
-    from tm1.cpp_interface.run_state import _Field
-    common = [ct.POINTER(stage._Saved), ct.POINTER(stage._Request), ct.POINTER(stage._Control)]
-    if operation == 'restore':
-        common += [ct.POINTER(_Field), ct.c_size_t]
-    function.argtypes = [*common, ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_char), ct.c_size_t]
-    function.restype = ct.c_int
-    if target == 'descriptor':
-        address, size = ct.addressof(saved), ct.sizeof(saved)
-    elif target == 'side-geometry':
-        address, size = ct.addressof(saved.side_geometry), ct.sizeof(saved.side_geometry)
-    else:
-        field = saved.prepared.contents.cell_length
-        address, size = ct.cast(field.data, ct.c_void_p).value, field.size * 8
-    before = ct.string_at(address, size)
-    handle, error = ct.c_void_p(), ct.create_string_buffer(b'preserved', 256)
-    arguments = [ct.byref(saved), ct.byref(request), ct.byref(control)]
-    if operation == 'restore':
-        arguments += [None, 0]
-    output = ct.cast(address, ct.POINTER(ct.c_void_p)) if output_alias else ct.byref(handle)
-    message = error if output_alias else ct.cast(address, ct.POINTER(ct.c_char))
-    assert function(*arguments, output, message, len(error) if output_alias else size) == 1
-    assert ct.string_at(address, size) == before
-    assert error.value == b'preserved' and not handle.value
-    del keepalive
-
-
-def test_saved_v6_transfer_protects_side_geometry(monkeypatch, tmp_path):
-    case = _case(monkeypatch, tmp_path)
-    saved, request, control, keepalive = _saved(case)
-    library = ct.CDLL(str(adapter.library_path()))
-    with stage._Run(library, saved, request, control, [], None) as run:
-        result = stage._StageResult()
-        before, empty = bytes(saved), bytes(result)
-        error = ct.cast(saved.side_geometry, ct.POINTER(ct.c_char))
-        assert run._take_result(run.handle, ct.byref(result), error, ct.sizeof(saved.side_geometry)) == 1
-        assert bytes(saved) == before and bytes(result) == empty
-        assert run.phase not in (3, 4, 5)
-    del keepalive
+        saved['design']['L_field_m'] = saved['design']['L_field_m'][:-1]
+    with pytest.raises(module.PlaneError) as caught:
+        module.Run2D(*args)
+    assert caught.value.args[0] == 1

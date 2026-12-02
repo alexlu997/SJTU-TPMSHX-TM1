@@ -36,9 +36,6 @@ if(NOT TPMSHX_BUILD_QUALIFICATION)
     return()
 endif()
 
-add_library(result_evidence_bridge SHARED "${TPMSHX_ROOT}/tests/python/native/result_evidence_bridge.cpp")
-target_link_libraries(result_evidence_bridge PRIVATE tpmshx_result)
-
 add_executable(result_kernel_smoke "${TPMSHX_ROOT}/tests/cpp/result_smoke.cpp")
 target_link_libraries(result_kernel_smoke PRIVATE tpmshx_result)
 target_compile_features(result_kernel_smoke PRIVATE cxx_std_17)

@@ -35,7 +35,7 @@ Then inspect [fluid_props.py](../python/physical_models/fluid_props.py), [nu_cor
 - **Python configuration and queries**: `ComputeConfig`, `FluidConfig`, and `Sco2NuConfig` in [python/data_types/compute_config.py](../python/data_types/compute_config.py); `fluid_props.get` and `fluid_props.flow_model` in [python/physical_models/fluid_props.py](../python/physical_models/fluid_props.py); Nu functions in [python/physical_models/nu_correlations.py](../python/physical_models/nu_correlations.py).
 - **Three-stage Python APIs**: `prepare_case` ([python/preprocess/api.py](../python/preprocess/api.py)), `run_case` ([python/solvers/api.py](../python/solvers/api.py)), `evaluate` ([python/postprocess/api.py](../python/postprocess/api.py)), and `compute` ([python/compute.py](../python/compute.py)).
 - **Native C and C++ interfaces**: `enum class Fluid`, `PropertyEvaluator`, `fluid_nusselt`, and `fluid_nusselt_ratio` in [native/include/tpmshx/fluid_properties.hpp](../native/include/tpmshx/fluid_properties.hpp).
-- **C API fluid encodings**: Full 2D and 3D C APIs ([preparation_case_c_api.h](../native/include/tpmshx/preparation_case_c_api.h), [full_2d_c_api.h](../native/include/tpmshx/full_2d_c_api.h), [full_3d_c_api.h](../native/include/tpmshx/full_3d_c_api.h)) encode `uint32_t fluid` as `0..3` (`air`, `water`, `sco2`, `co2`).
+- **Fluid encodings.** The prepared case and the 2D and 3D stages ([preparation_case_c_api.h](../native/include/tpmshx/preparation_case_c_api.h), [plane_views.hpp](../native/solver/plane_views.hpp), [full_3d_c_api.h](../native/include/tpmshx/full_3d_c_api.h)) encode `uint32_t fluid` as `0..3` (`air`, `water`, `sco2`, `co2`).
   [Quick Design](../native/solver/quick_design_run.cpp) accepts the saved fluid names `air`, `water`, and `sco2`.
 
 ### 3. Downstream consumers
@@ -201,7 +201,7 @@ Use the table below to find each core dispatch, model resource, GUI, and Quick D
 | Applications | [python/applications/design/sensitivity.py](../python/applications/design/sensitivity.py), [python/applications/design/select.py](../python/applications/design/select.py), [python/applications/optimization/multi_condition.py](../python/applications/optimization/multi_condition.py) | `sweep_row`, `NODES` | Air sensitivity estimates for the selected topology, Quick Design enumeration grid, and multi-condition Nu source filter |
 
 - **Native library rebuild**: After you change C++ code or compiled model resources, rebuild and publish all four native images with [engineering/scripts/build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py). Then restart Python.
-- The saved 2D and 3D ABIs store two sCO2 Nu multipliers in Diamond and Gyroid order. Extend this fixed-size array before you add a third multiplier.
+- The saved 2D and 3D cases store two sCO2 Nu multipliers in Diamond and Gyroid order. Extend this fixed-size array before you add a third multiplier.
 
 ### 4. Existing tests to extend
 

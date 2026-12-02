@@ -1,5 +1,12 @@
 """Release native owners when an interrupt follows a successful transfer."""
 import ctypes as ct
+import gc
+from contextlib import closing
+from threading import Event, Thread
+import sys
+import weakref
+
+import numpy as np
 from pathlib import Path
 
 import pytest
@@ -18,25 +25,17 @@ from tm1.cpp_interface import full_3d_stage
 from tests.python import native_stage_support
 
 
-@pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('boundary', ['create', 'restore', 'snapshot', 'take_result'])
 @pytest.mark.parametrize('exception', [KeyboardInterrupt, SystemExit])
-def test_interrupt_after_native_transfer_releases_owner(dimension, boundary, exception, monkeypatch):
+def test_3d_interrupt_after_native_transfer_releases_owner(boundary, exception, monkeypatch):
     library = library_path()
     control = RunControl(native_library=str(library), cpu_threads=2)
-    if dimension == 2:
-        _, case = plane._case()
-        run_type = full_2d_stage._Run
-        driver = full_2d_stage.StageDriver(library)
-        native = driver.library
-        monkeypatch.setattr(full_2d_stage, 'StageDriver', lambda *args, **kwargs: driver)
-    else:
-        config = native_stage_support.volume_configuration()
-        case = prepare_case(config, case_id='ownership-transfer')
-        run_type = full_3d_stage.SavedRun
-        runtime = full_3d_stage.open_library(library, None)
-        native = runtime[1]
-        monkeypatch.setattr(full_3d_stage, 'open_library', lambda *args: runtime)
+    config = native_stage_support.volume_configuration()
+    case = prepare_case(config, case_id='ownership-transfer')
+    run_type = full_3d_stage.SavedRun
+    runtime = full_3d_stage.open_library(library, None)
+    native = runtime[1]
+    monkeypatch.setattr(full_3d_stage, 'open_library', lambda *args: runtime)
 
     def execute(**kwargs):
         return run_case(case, control, **kwargs)
@@ -45,7 +44,7 @@ def test_interrupt_after_native_transfer_releases_owner(dimension, boundary, exc
     if boundary == 'restore':
         execute(checkpoint=states.append)
         assert states
-    prefix = f'tpmshx_stage_run_{dimension}d'
+    prefix = 'tpmshx_stage_run_3d'
     entries = dict(run=prefix + '_release_run_v1', snapshot='tpmshx_run_state_release_v1',
                    result=prefix + '_release_v1')
     originals, released, transferred = {}, [], []
@@ -71,7 +70,7 @@ def test_interrupt_after_native_transfer_releases_owner(dimension, boundary, exc
     kind = 'run' if boundary in ('create', 'restore') else 'result' if boundary == 'take_result' else 'snapshot'
 
     def interrupted(self, function, *args):
-        assert self.creation_version == (6 if dimension == 2 else 4)
+        assert self.creation_version == 4
         original_call(self, function, *args)
         if function is getattr(self, '_' + boundary):
             value = args[-1]._obj
@@ -82,7 +81,7 @@ def test_interrupt_after_native_transfer_releases_owner(dimension, boundary, exc
     monkeypatch.setattr(run_type, '_call', interrupted)
     def forbidden(*args, **kwargs):
         pytest.fail('an interrupted transfer must not publish a FieldResult')
-    monkeypatch.setattr(full_2d if dimension == 2 else full_3d, 'capture_result', forbidden)
+    monkeypatch.setattr(full_3d, 'capture_result', forbidden)
     options = dict(checkpoint=lambda state: None, checkpoint_due=lambda: boundary == 'snapshot')
     if states:
         options['resume_state'] = states[0]
@@ -110,21 +109,16 @@ def test_full_2d_capture_detaches_before_release_and_survives_second_solve(monke
     _, case_one = plane._case(False, ('air', 'water'))
     _, case_two = plane._case(True, ('water', 'sco2'))
 
-    original_entries = full_2d_stage.stage_entries
+    module = full_2d_stage.StageDriver(library).module
+    original_close = module.Run2D.close
     original_capture = full_2d.capture_result
     events = []
 
-    def tracked_entries(native_lib):
-        bound = original_entries(native_lib)
-        release = bound['release']
-
-        def tracked_release(pointer):
-            assert pointer._obj.owner
-            release(pointer)
-            assert not pointer._obj.owner
-            events.append('release')
-
-        return dict(bound, release=tracked_release)
+    def tracked_close(run):
+        original_close(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        events.append('release')
 
     def checked_capture(*args, **kwargs):
         # The native stage result must already be released before host assembly runs.
@@ -135,7 +129,7 @@ def test_full_2d_capture_detaches_before_release_and_survives_second_solve(monke
         assert kwargs['zone_summary'] is None or isinstance(kwargs['zone_summary'], dict)
         return original_capture(*args, **kwargs)
 
-    monkeypatch.setattr(full_2d_stage, 'stage_entries', tracked_entries)
+    monkeypatch.setattr(module.Run2D, 'close', tracked_close)
     monkeypatch.setattr(full_2d, 'capture_result', checked_capture)
 
     first = run_case(case_one, control)
@@ -217,65 +211,113 @@ def test_fake_owner_mutation_on_release_leaves_detached_capture_intact():
         inlet=[], final=[], required=[dict(group='nu', side='A', source=('air',))])
 
 
-@pytest.mark.parametrize('exception_type', [StopIteration, LookupError, MemoryError])
-@pytest.mark.parametrize('seam', [
-    'borrow_array', 'borrow_text', 'completed_report', 'detach_stage_fields',
-    'executed_view', 'stage_closures', 'copy_applicability',
-    'application_hv_A', 'application_hv_B',
-])
-def test_full_2d_injected_failures_preserve_exception_and_release_once(monkeypatch, exception_type, seam):
-    from dataclasses import replace
-    from tm1.cpp_interface.solver_library import stage_capture
+@pytest.mark.parametrize('problem', [KeyboardInterrupt, StopIteration, MemoryError])
+def test_plane_result_transfer_consumes_once_and_preserves_the_capture_error(monkeypatch, problem):
+    _, case = plane._case()
+    module, args = native_stage_support.plane_arguments(case, plane._control([]))
+    with closing(module.Run2D(*args)) as run:
+        with pytest.raises(module.PlaneError, match='full 2D result is not available'):
+            run.take_result()
+        assert run.drive() == 0
+        failure = problem('detaching transferred plane')
+        def fail(*args):
+            raise failure
+        with monkeypatch.context() as patch:
+            patch.setattr(np, 'frombuffer', fail)
+            with pytest.raises(problem) as caught:
+                run.take_result()
+            assert caught.value is failure
+        with pytest.raises(module.PlaneError, match='full 2D result is not available'):
+            run.take_result()
+    gc.collect()
+    assert run_case(case, plane._control([])).run_status['execution'] == 'completed'
 
-    library = library_path()
-    control = RunControl(native_library=str(library), cpu_threads=1)
-    _, case = plane._case(False, ('air', 'water'))
-    if seam == 'borrow_text':
-        case = replace(case, metadata={**case.metadata, 'notices': (*case.metadata['notices'], 'saved-notice')})
-    sentinel = exception_type(f'injected-{seam}')
-    released = []
-    original_entries = full_2d_stage.stage_entries
 
-    def tracked_entries(native_lib):
-        bound = original_entries(native_lib)
-        release = bound['release']
-        query = bound['query']
-        query_calls = 0
+def test_plane_run_retains_arrays_and_collects_callback_cycles():
+    _, case = plane._case()
+    module, args = native_stage_support.plane_arguments(case, plane._control([]))
+    class Width(np.ndarray):
+        pass
+    width = args[0]['widths'][0].copy().view(Width)
+    args[0]['widths'] = (width, args[0]['widths'][1])
+    def cancelled():
+        return False
+    args[5] = cancelled
+    run = module.Run2D(*args)
+    cancelled.run = run
+    width.run = run
+    refs = [weakref.ref(x) for x in (width, cancelled, run)]
+    del args, width, cancelled
+    gc.collect()
+    assert all(ref() is not None for ref in refs)
+    assert run.drive() == 0
+    del run
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
-        def tracked_release(pointer):
-            assert pointer._obj.owner
-            release(pointer)
-            released.append(pointer._obj.owner)
 
-        def wrapped_query(result_ptr, app_ptr, summary_ptr):
-            nonlocal query_calls
-            query_calls += 1
-            if seam == 'application_hv_A' and query_calls == 2:
-                raise sentinel
-            if seam == 'application_hv_B' and query_calls == 3:
-                raise sentinel
-            return query(result_ptr, app_ptr, summary_ptr)
+def _with_python_thread(fn):
+    ready, go, progressed = Event(), Event(), Event()
+    def worker():
+        ready.set()
+        go.wait()
+        progressed.set()
+    thread = Thread(target=worker)
+    thread.start()
+    ready.wait()
+    previous = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(10.)
+        go.set()
+        value = fn()
+        advanced = progressed.is_set()
+    finally:
+        sys.setswitchinterval(previous)
+        go.set()
+        thread.join()
+    assert advanced
+    return value
 
-        return dict(bound, release=tracked_release, query=wrapped_query)
 
-    def fail(*args, **kwargs):
-        raise sentinel
+@pytest.mark.parametrize('entry', ['ports_complete', 'plane_zones', 'check_plane_mesh'])
+def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
+    module = full_2d_stage.StageDriver(library_path()).module
+    width = np.ones(131072)
+    small = np.ones(2)
+    widths = (small, width)
+    if entry == 'ports_complete':
+        args = ([np.zeros((3, width.size)), np.zeros((2, width.size + 1))], 0, (width, width))
+    elif entry == 'plane_zones':
+        field = np.ones((2, width.size))
+        args = (widths, (field,) * 3, np.zeros(field.shape, dtype=np.int32), 1,
+                2., float(width.size), np.array([.25]), np.array([.5]))
+    else:
+        args = (widths, (np.arange(3.), np.arange(width.size + 1.)), (10., .01, .5, .5), (), ())
+    ref = weakref.ref(width)
+    result = _with_python_thread(lambda: getattr(module, entry)(*args))
+    assert result is True if entry == 'check_plane_mesh' else result[2] == 0
+    del args, width, widths
+    gc.collect()
+    assert ref() is None
 
-    def forbidden(*args, **kwargs):
-        pytest.fail('capture_result must not run after an injected native read or pack failure')
 
-    monkeypatch.setattr(full_2d_stage, 'stage_entries', tracked_entries)
-    monkeypatch.setattr(full_2d, 'capture_result', forbidden)
-    if seam in ('borrow_array', 'borrow_text', 'completed_report', 'detach_stage_fields', 'executed_view'):
-        monkeypatch.setattr(full_2d_stage, seam, fail)
-    elif seam in ('stage_closures', 'copy_applicability'):
-        monkeypatch.setattr(stage_capture, seam, fail)
-
-    with pytest.raises(exception_type) as caught:
-        run_case(case, control)
-    assert caught.value is sentinel
-    expected_releases = [] if seam in ('borrow_array', 'borrow_text') else [None]
-    assert released == expected_releases
+@pytest.mark.parametrize('entry', ['create', 'restore', 'advance', 'drive', 'snapshot', 'take_result'])
+def test_plane_native_work_allows_thread_progress(entry):
+    _, case = plane._case()
+    module, args = native_stage_support.plane_arguments(case, plane._control([]))
+    with closing(module.Run2D(*args)) as run:
+        if entry in ('restore', 'snapshot'):
+            assert run.drive(lambda: True) == -1
+        if entry == 'restore':
+            args[-1] = run.snapshot()
+        if entry == 'take_result':
+            assert run.drive() == 0
+        fn = (lambda: module.Run2D(*args)) if entry in ('create', 'restore') else getattr(run, entry)
+        value = _with_python_thread(fn)
+        if entry in ('create', 'restore'):
+            value.close()
+        del value
+    gc.collect()
 
 
 def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkeypatch):
@@ -323,8 +365,7 @@ def test_copy_applicability_and_zone_temperatures_preserve_stop_iteration(monkey
     (1, ValueError), (2, WaterStateError),
     (3, FloatingPointError), (4, ChokedFlowError), (5, RuntimeError), (6, CancelledError), (99, RuntimeError)])
 def test_saved_error_uses_operation_registry(status, expected):
-    message = ct.create_string_buffer(b'status message')
-    problem = full_2d_stage._stage_error('tpmshx_run_saved_case_2d_v6', status, message, None)
+    problem = full_2d_stage._stage_error('tpmshx_run_saved_case_2d_v6', status, 'status message')
     assert type(problem) is expected and str(problem) == 'status message'
     assert problem.diagnostic['details']['status'] == status
     assert problem.diagnostic['details']['operation'] == 'tpmshx_run_saved_case_2d_v6'
@@ -334,13 +375,9 @@ def test_saved_error_uses_operation_registry(status, expected):
                                                (8, 'df.velocity_outside_application', 2)])
 def test_native_experiment_cause_chain_survives_pickle(status, code, count):
     import pickle
-    failure = full_2d_stage._Failure()
-    failure.side, failure.cause_count = 1, count
     messages = ('source text without a delimiter', 'HX velocity outside application window')
-    for cause, message in zip(failure.causes, messages):
-        cause.kind, cause.message = 1, message.encode()
     problem = full_2d_stage._stage_error('tpmshx_run_saved_case_2d_v6', status,
-                                         ct.create_string_buffer(b'unchanged outer message'), failure)
+        'unchanged outer message', 1, [(1, message) for message in messages[:count]])
     assert type(problem) is ValueError and str(problem) == 'unchanged outer message'
     assert problem.diagnostic['code'] == code and problem.diagnostic['details']['side'] == 'B'
     assert pickle.loads(pickle.dumps(problem)).diagnostic == problem.diagnostic

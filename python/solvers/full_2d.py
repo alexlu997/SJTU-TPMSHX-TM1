@@ -11,6 +11,7 @@ from tm1.data_types.case_data import resolved_input_record
 from tm1.data_types.compute_config import ComputeConfig, _checked_saved_2d_settings
 from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.persistence_validation import validate_grid, validate_thermal_geometry
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.data_types.portable_data import mutable_data
 from tm1.physical_models.zone_config import Zone, ZoneConfig
 from tm1.physical_models.zone_units import _legacy_zone_units
@@ -100,12 +101,12 @@ def saved_inputs(case, shape, *, port_windows_fit, checked_geometry=False, packi
             raise ValueError('saved experimental 2D settings lack the fields that the experiment check requires; '
                              'prepare the original configuration again')
     with packing(experiment_spec):
-        cfg['Lcell'], cfg['t_wall'] = cfg['L_cell_m'] * 1e3, cfg['t_wall_m'] * 1e3
+        cfg['Lcell'], cfg['t_wall'] = reject_boolean(cfg['L_cell_m']) * 1e3, reject_boolean(cfg['t_wall_m']) * 1e3
         design = case.design_fields
         if case.metadata['design_mode'] == 'uniform':
             cfg['za'] = None
             properties = cfg['static_properties']
-            solid = np.asarray(design['K_ss_arr'])
+            solid = np.asarray(reject_boolean(design['K_ss_arr']))
             if solid.shape != shape:
                 raise ValueError('prepared design field K_ss_arr does not match the physical grid')
             cfg['static_properties'] = {**properties, 'geometry': {**properties['geometry'], 'K_ss': float(solid[0, 0])}}
@@ -391,16 +392,14 @@ def run_case(case, control=RunControl(), *, resume_state=None, checkpoint=None, 
     except Exception:
         execution_grid(case)
         raise
-    checked = full_2d_stage.borrow_mesh(case, driver.library)
-    shape = execution_grid(case, None if checked is None else checked.shape)
-    entries = full_2d_stage.stage_entries(driver.library)
+    checked = driver.mesh_shape(case)
+    shape = execution_grid(case, checked)
     cfg, prepared, experiment_spec = saved_inputs(
         case, shape, checked_geometry=checked is not None,
-        packing=entries['packing'],
-        port_windows_fit=entries['port_windows_fit'])
-    prepared['solver_mesh'] = checked
+        packing=driver.packing,
+        port_windows_fit=driver.module.plane_port_windows_fit)
     native, stage_fields, report, application_hv = full_2d_stage.run_stage(
-        driver, case, cfg, prepared, control, entries, experiment_spec,
+        driver, case, cfg, prepared, control, experiment_spec,
         resume_state=resume_state, checkpoint=checkpoint, checkpoint_due=checkpoint_due)
     cfg['_input_resolution'] = resolved_input_record(case, **report['input'])
     native['execution_facts'] = link_execution(report, case, native['main']['true_h'])
@@ -408,8 +407,8 @@ def run_case(case, control=RunControl(), *, resume_state=None, checkpoint=None, 
     if cfg['zone_config'] is not None and cfg['za'] is not None:
         zone_summary = zone_result(
             cfg, prepared, native['main']['temperature'],
-            solver_library=None if cfg['z_axis'] == 'continuous' else driver.library)
+            solver_library=None if cfg['z_axis'] == 'continuous' else driver.module)
     result = capture_result(case, cfg, prepared, native, application_hv=application_hv,
-                            zone_summary=zone_summary, stage_fields=stage_fields, solver_library=driver.library)
+                            zone_summary=zone_summary, stage_fields=stage_fields, solver_library=driver.module)
     control.report_progress(100)
     return result

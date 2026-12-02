@@ -35,7 +35,7 @@
 - **Python 配置与模型查询**：[python/data_types/compute_config.py](../python/data_types/compute_config.py) 中的 `ComputeConfig`、`FluidConfig`、`Sco2NuConfig`；[python/physical_models/fluid_props.py](../python/physical_models/fluid_props.py) 中的 `fluid_props.get` 与 `fluid_props.flow_model`；[python/physical_models/nu_correlations.py](../python/physical_models/nu_correlations.py) 中的 Nu 函数。
 - **三阶段 Python API**：`prepare_case`（[python/preprocess/api.py](../python/preprocess/api.py)）、`run_case`（[python/solvers/api.py](../python/solvers/api.py)）、`evaluate`（[python/postprocess/api.py](../python/postprocess/api.py)）与 `compute`（[python/compute.py](../python/compute.py)）。
 - **原生 C 与 C++ 接口**：[native/include/tpmshx/fluid_properties.hpp](../native/include/tpmshx/fluid_properties.hpp) 中的 `enum class Fluid`、`PropertyEvaluator`、`fluid_nusselt` 与 `fluid_nusselt_ratio`。
-- **C API 流体编码**：完整二维与三维 C API（[preparation_case_c_api.h](../native/include/tpmshx/preparation_case_c_api.h)、[full_2d_c_api.h](../native/include/tpmshx/full_2d_c_api.h)、[full_3d_c_api.h](../native/include/tpmshx/full_3d_c_api.h)）将 `uint32_t fluid` 编码为 `0..3`（`air`、`water`、`sco2`、`co2`）。
+- **流体编码**。前处理与完整二维、三维求解阶段（[preparation_case_c_api.h](../native/include/tpmshx/preparation_case_c_api.h)、[plane_views.hpp](../native/solver/plane_views.hpp)、[full_3d_c_api.h](../native/include/tpmshx/full_3d_c_api.h)）将 `uint32_t fluid` 编码为 `0..3`（`air`、`water`、`sco2`、`co2`）。
   [Quick Design](../native/solver/quick_design_run.cpp) 接受保存的流体名 `air`、`water` 和 `sco2`。
 
 ### 3. 下游使用方
@@ -199,7 +199,7 @@
 | 应用层 | [python/applications/design/sensitivity.py](../python/applications/design/sensitivity.py)、[python/applications/design/select.py](../python/applications/design/select.py)、[python/applications/optimization/multi_condition.py](../python/applications/optimization/multi_condition.py) | `sweep_row`、`NODES` | 所选拓扑的空气灵敏度估算、Quick Design 枚举网格与多工况 Nu 来源筛选 |
 
 - **重编原生库**：修改 C++ 代码或编译期模型资源后，使用 [engineering/scripts/build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) 重新构建并发布全部四个原生镜像。然后重启 Python 进程。
-- 保存工况的二维与三维 ABI 按 Diamond、Gyroid 的顺序存储两个 sCO₂ Nu 乘数。添加第三个乘数前，须先扩展这个定长数组。
+- 二维与三维保存工况按 Diamond、Gyroid 的顺序存储两个 sCO₂ Nu 乘数。添加第三个乘数前，须先扩展这个定长数组。
 
 ### 4. 需要扩展的现有测试
 

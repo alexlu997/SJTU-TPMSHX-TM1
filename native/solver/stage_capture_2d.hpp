@@ -1,12 +1,16 @@
 #pragma once
-#include "tpmshx/stage_run_c_api.h"
-#include <memory>
+
+#include "saved_plane.hpp"
 
 namespace tpmshx::stages {
-class Capture2D;
-Capture2D* capture_2d(const tpmshx_preparation_case_2d_v1&,
-    tpmshx_full_2d_result_v2&,const tpmshx_full_2d_config_v2&,const char* result_id,
-    bool inlet_recorded=true,const uint32_t* range_captured=nullptr);
-tpmshx_stage_run_result_2d_v1 stage_view(Capture2D&);
-void release_capture_2d(Capture2D*) noexcept;
+OwnedCapture2D capture_2d(const tpmshx_preparation_case_2d_v1&, std::unique_ptr<PlaneRaw>,
+    const PlaneConfig&, const char* result_id, bool inlet_recorded, const uint32_t* range_captured);
+PlaneResultView stage_view(const Capture2D&);
+const PlaneExecution& plane_execution(const Capture2D&);
+const PlaneSummary& plane_summary(const Capture2D&);
+std::array<double, 2> plane_application_hv(const std::array<double, 2>&, const std::array<double, 2>&);
+std::string plane_report(Capture2D&);
+int plane_zone_temperatures(const tpmshx_result_array_v2*, const tpmshx_result_labels_v1*,
+    const tpmshx_result_array_v2*, size_t, tpmshx_result_zone_temperatures_v1*, double, double,
+    const double*, size_t, double*, const double*, size_t, double*, tpmshx_result_diagnostics_v1*, char*, size_t);
 }  // namespace tpmshx::stages

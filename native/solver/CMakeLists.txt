@@ -125,7 +125,7 @@ else()
     target_compile_options(tpmshx_full_2d PRIVATE -ffp-contract=off)
 endif()
 add_library(tpmshx_solver_entries OBJECT
-    "${TPMSHX_ROOT}/native/solver/full_2d_c_api.cpp" "${TPMSHX_ROOT}/native/solver/full_3d_c_api.cpp"
+    "${TPMSHX_ROOT}/native/solver/full_3d_c_api.cpp"
     "${TPMSHX_ROOT}/native/solver/run_state_c_api.cpp" "${TPMSHX_ROOT}/native/solver/temperature_algorithm_c_api.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_algorithm_c_api.cpp" "${TPMSHX_ROOT}/native/solver/energy_algorithm_c_api.cpp")
 target_compile_definitions(tpmshx_solver_entries PRIVATE TPMSHX_THERMAL_BUILD_SHARED)
@@ -147,12 +147,13 @@ else()
         -fno-fast-math -ffp-contract=off -fno-builtin-pow)
 endif()
 target_sources(tpmshx_solver_entries PRIVATE
-    "${TPMSHX_ROOT}/native/solver/stage_run.cpp"
     "${TPMSHX_ROOT}/native/solver/prepared_mesh.cpp"
-    "${TPMSHX_ROOT}/native/solver/stage_capture_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/stage_run_3d.cpp"
     "${TPMSHX_ROOT}/native/solver/stage_capture_3d.cpp")
 add_library(tpmshx_solver_stage STATIC
+    "${TPMSHX_ROOT}/native/solver/full_2d_stage.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage_run.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage_capture_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/quick_design_solve.cpp"
     "${TPMSHX_ROOT}/native/solver/quick_design_run.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_df_corrections.cpp"
@@ -163,6 +164,12 @@ foreach(target IN ITEMS tpmshx_solver_entries tpmshx_solver_stage)
 endforeach()
 include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
 tpmshx_bind_stage(solver)
+target_sources(_tm1_solver PRIVATE
+    "${TPMSHX_ROOT}/native/bindings/solver_plane.cpp"
+    "${TPMSHX_ROOT}/native/bindings/solver_plane_input.cpp"
+    "${TPMSHX_ROOT}/native/bindings/solver_plane_capture.cpp"
+    "${TPMSHX_ROOT}/native/bindings/solver_plane_evidence.cpp"
+    "${TPMSHX_ROOT}/native/bindings/solver_plane_queries.cpp")
 target_include_directories(_tm1_solver PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(_tm1_solver tpmshx_state_build_identity)
 add_library(tpmshx_pressure STATIC "${TPMSHX_ROOT}/native/solver/pressure_candidate.cpp"

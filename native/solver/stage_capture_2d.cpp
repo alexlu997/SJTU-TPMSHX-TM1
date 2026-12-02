@@ -70,12 +70,14 @@ class Capture2D {
 public:
     ExecutionReport report;
     Report settings_snapshot;
-    tpmshx_full_2d_result_v2 raw{};
-    tpmshx_full_2d_config_v2 resolved{};
+    std::unique_ptr<PlaneRaw> storage;
+    const PlaneRaw& raw;
+    explicit Capture2D(std::unique_ptr<PlaneRaw> result) : storage(std::move(result)), raw(*storage) {}
+    PlaneConfig resolved{};
     tpmshx_result_evidence_v1 evidence{};
     tpmshx_stage_run_records_v1 records{};
     StageRangeRecords observed,last_observed;
-    tpmshx_stage_capture_2d_v1 summary{};
+    PlaneSummary summary{};
     std::string result_id,table_directory,envelope_mode;
     std::vector<std::string> notices;
     std::vector<const char*> notice_views;
@@ -94,21 +96,20 @@ public:
     tpmshx_stage_true_h_certificate_v1 true_h_certificate{};
     std::array<std::array<Array,3>,2> true_h_masses{};
     std::array<std::array<Named,6>,2> true_h_power{};
-    tpmshx_stage_run_2d_execution_v1 execution_view{};
+    PlaneExecution execution_view{};
     int energy_version=0;
     std::array<tpmshx_stage_model_level_v1,2> model_levels{};
     std::array<tpmshx_stage_gate_v1,5> gates{};
     std::array<tpmshx_stage_execution_side_v1,2> execution{};
     tpmshx_stage_fine_v1 fine{};
     tpmshx_full_2d_physical_heat_ledger_v1 ledgers{};
-    tpmshx_full_2d_model_enthalpy_evidence_v1 temperature{};
+    PlaneTemperatures temperature{};
     std::deque<RangeStorage> ranges;
     std::vector<tpmshx_stage_range_sample_v1> inlet_ranges,final_ranges;
     std::vector<tpmshx_stage_required_range_v1> required;
     std::deque<std::array<const char*,3>> required_sources;
     tpmshx_stage_applicability_v1 applicability{};
 
-    ~Capture2D() {tpmshx_full_2d_release_v2(&raw);}
     const Array* array(const double* data,size_t size,std::initializer_list<size_t> shape) {
         if(shape.size()>3)throw std::invalid_argument("stage capture rank exceeds three");
         size_t count=1;
@@ -181,7 +182,7 @@ public:
                 throw std::runtime_error("native temperature evidence has invalid enthalpy coefficients");
         make_energy(out,native,nx,ny,"model_enthalpy_temperature_v1");
     }
-    void make_model(ModelStorage& out,const tpmshx_full_2d_thermal_v2& native) {
+    void make_model(ModelStorage& out,const PlaneThermal& native) {
         const auto& audit=native.model_h.plane;
         out.view.passed=static_cast<int>(audit.passed);out.view.physical_boundary_complete=static_cast<int>(audit.boundary_complete);
         for(size_t side=0;side<2;++side) {
@@ -192,8 +193,7 @@ public:
         }
     }
     void make_true_h() {
-        if(tpmshx_full_2d_get_energy_evidence_v1(&raw,&execution_view.energy))
-            throw std::runtime_error("native full 2D energy evidence query failed");
+        execution_view.energy = raw.energy;
         const auto& main=raw.main;const auto& settings=execution_view.settings.last;
         const auto& native=execution_view.energy.main;
         if(!settings.available || native.available!=1 || native.energy.has_temperature_update!=1
@@ -236,7 +236,8 @@ public:
             const auto& r=prepared.ranges[i];ranges.emplace_back();auto& out=ranges.back();
             for(size_t j=0;j<r.source_count;++j)out.source.push_back(text(r.source[j]));
             out.side=text(r.side);out.stage=text(r.stage);out.layout=text(r.layout);
-            out.quantity=text(r.quantity);out.unit=text(r.unit);out.shape.assign(r.shape,r.shape+r.rank);
+            out.quantity=text(r.quantity);out.unit=text(r.unit);
+            if(r.rank)out.shape.assign(r.shape,r.shape+r.rank);
             const bool captured=!range_captured || range_captured[i];
             const auto& sample=r.sample;auto& v=out.value;
             v.bounds[0]=r.bounds[0];v.bounds[1]=r.bounds[1];
@@ -250,8 +251,7 @@ public:
     }
     void final_state_ranges() {
         tpmshx_range_observations_view_v1 last{};
-        if(tpmshx_full_2d_get_last_closure_ranges_v1(&raw,&last))
-            throw std::runtime_error("native last closure range query failed");
+        last = raw.last_ranges;
         observed.capture(raw.range_observations,raw.range_observation_count);
         last_observed.capture(last.data,last.size);
         records.observations=observed.rows.data();records.observation_count=observed.rows.size();
@@ -267,7 +267,8 @@ public:
             if(record.source_count==3)out.source.emplace_back(r.topology);
             out.side=labels[r.side];out.stage=stage;out.layout=r.layout;
             out.quantity=record.quantity;out.unit=record.unit;
-            out.shape.assign(r.shape,r.shape+r.ndim);out.minimum=r.minimum;out.maximum=r.maximum;
+            if(r.ndim)out.shape.assign(r.shape,r.shape+r.ndim);
+            out.minimum=r.minimum;out.maximum=r.maximum;
             auto& v=out.value;v.bounds[0]=r.lower;v.bounds[1]=r.upper;v.size=r.size;
             v.low=r.low;v.high=r.high;v.nonfinite=r.nonfinite;
             out.finish(r.have_finite!=0,r.minimum_index,r.maximum_index);
@@ -379,7 +380,7 @@ public:
         namespace a=tpmshx::result::arithmetic;
         namespace metrics=tpmshx::result::metrics;
         tpmshx::result::Diagnostics diagnostics;
-        const tpmshx_full_2d_thermal_v2* thermal[]{&raw.main,raw.have_fine?&raw.fine:nullptr};
+        const PlaneThermal* thermal[]{&raw.main,raw.have_fine?&raw.fine:nullptr};
         for(size_t level=0;level<2;++level) {
             if(!thermal[level])continue;
             const auto& t=*thermal[level];
@@ -422,10 +423,10 @@ public:
         e.dimension=2;e.metadata_dimension=&dimension;e.quantity_basis="per_unit_depth";e.mass_unit="kg/(s m)";
         e.mode="full";e.thermal_mode=main.mode==2?"conservative_energy":main.mode==1?"model_h":"temperature";
         auto& executed=execution_view.execution;
-        if(tpmshx_full_2d_get_energy_effective_settings_v1(&raw,&execution_view.settings)
-            || execution_view.settings.outer_count!=raw.outer_history_count
-            || tpmshx_full_2d_get_energy_update_scale_v1(&raw,&executed.update_scale)
-            || tpmshx_full_2d_get_model_h_iterations_v1(&raw,&executed.model_h))
+        execution_view.settings = raw.settings;
+        executed.update_scale = raw.update_scale;
+        executed.model_h = raw.model_h;
+        if (execution_view.settings.outer_count != raw.outer_history_count)
             throw std::runtime_error("native full 2D execution record query failed");
         e.thermal_state="last main thermal input";
         e.execution="completed";e.converged=static_cast<int>(raw.converged);outer_index=static_cast<int>(raw.iterations)-1;e.outer_index=&outer_index;
@@ -462,13 +463,11 @@ public:
             execution[side]={labels[side],fluids[resolved.sides[side].fluid],1};
         }
         if(main.mode==0) {
-            if(tpmshx_full_2d_get_model_enthalpy_evidence_v1(&raw,&temperature))
-                throw std::runtime_error("native full 2D temperature evidence query failed");
+            temperature = raw.temperature;
             make_temperature(energy[0],temperature.main,main.nx,main.ny);
             e.thermal.temperature=&energy[0].view;e.temperature_transport="model_enthalpy_temperature_v1";
         } else {
-            if(tpmshx_full_2d_get_physical_heat_ledger_v1(&raw,&ledgers))
-                throw std::runtime_error("native full 2D heat ledger query failed");
+            ledgers = raw.ledgers;
             make_energy(energy[0],ledgers.main,main.nx,main.ny);if(ledgers.main.available)e.thermal.energy=&energy[0].view;
             if(main.mode==2)make_true_h();
             else {
@@ -513,8 +512,7 @@ public:
         e.execution_version="full_execution_v1";e.executed_sides=execution.data();e.executed_side_count=2;
         for(size_t side=0;side<2;++side)
             records.simple_stop[side]=simple_stop_name(static_cast<SimpleStop>(raw.flow[side].result.stop));
-        if(tpmshx_full_2d_get_property_sampling_v1(&raw,&records.sampling))
-            throw std::runtime_error("native property sampling query failed");
+        records.sampling = raw.sampling;
         if(temperature.main.algorithm)records.temperature[0]=&temperature.main;
         if(temperature.fine.algorithm)records.temperature[1]=&temperature.fine;
         executed.algorithm=main.mode==2?true_h.energy_algorithm:
@@ -525,10 +523,11 @@ public:
     }
 };
 
-Capture2D* capture_2d(const tpmshx_preparation_case_2d_v1& prepared,
-    tpmshx_full_2d_result_v2& raw,const tpmshx_full_2d_config_v2& resolved,const char* result_id,
+OwnedCapture2D capture_2d(const tpmshx_preparation_case_2d_v1& prepared,
+    std::unique_ptr<PlaneRaw> raw,const PlaneConfig& resolved,const char* result_id,
     bool inlet_recorded,const uint32_t* range_captured) {
-    auto owner=std::make_unique<Capture2D>();owner->raw=raw;raw={};owner->resolved=resolved;
+    OwnedCapture2D owner(new Capture2D(std::move(raw)));
+    owner->resolved=resolved;
     owner->result_id=result_id;
     if(resolved.table_directory) {owner->table_directory=resolved.table_directory;owner->resolved.table_directory=owner->table_directory.c_str();}
     if(resolved.envelope_mode) {owner->envelope_mode=resolved.envelope_mode;owner->resolved.envelope_mode=owner->envelope_mode.c_str();}
@@ -536,79 +535,38 @@ Capture2D* capture_2d(const tpmshx_preparation_case_2d_v1& prepared,
     owner->execution_view.execution.red_black=owner->summary.red_black[0];
     owner->applicability.inlet_recorded=inlet_recorded?1:0;
     owner->scope_notes(prepared);
-    tpmshx_full_2d_flow_method_v1 methods[2]{};
-    if (tpmshx_full_2d_get_flow_methods_v1(&owner->raw,methods))
-        throw std::runtime_error("native 2D flow method query failed");
-    owner->settings_snapshot=effective_settings(prepared,stage_view(*owner),owner->execution_view,methods);
-    return owner.release();
-}
-tpmshx_stage_run_result_2d_v1 stage_view(Capture2D& owner) {
-    return {TPMSHX_STAGE_RUN_ABI_VERSION,sizeof(tpmshx_stage_run_result_2d_v1),&owner,owner.raw,owner.evidence,owner.resolved};
-}
-void release_capture_2d(Capture2D* owner) noexcept {delete owner;}
-}  // namespace tpmshx::stages
-
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_get_capture_v1(
-    const tpmshx_stage_run_result_2d_v1* result,const tpmshx_stage_application_2d_v1* application,
-    tpmshx_stage_capture_2d_v1* output) {
-    namespace boundary=tpmshx::fields::c_api;
-    try {
-        boundary::require_buffer(result,1);boundary::require_buffer(application,1);boundary::require_buffer(output,1);
-        const auto overlaps=[](const void* first,size_t first_size,const void* second,size_t second_size) {
-            const auto a=reinterpret_cast<uintptr_t>(first),b=reinterpret_cast<uintptr_t>(second);
-            return a<=b+second_size-1 && b<=a+first_size-1;
-        };
-        if(overlaps(result,sizeof(*result),output,sizeof(*output))
-            || overlaps(application,sizeof(*application),output,sizeof(*output))
-            || overlaps(result,sizeof(*result),application,sizeof(*application)))return 1;
-        if(result->abi_version!=TPMSHX_STAGE_RUN_ABI_VERSION || result->struct_size!=sizeof(*result) || !result->owner)return 1;
-        const auto& owner=*static_cast<const tpmshx::stages::Capture2D*>(result->owner);
-        auto value=owner.summary;
-        for(size_t side=0;side<2;++side) {
-            const auto area=application->area_density_per_m[side],htc=application->surface_htc_W_m2K[side];
-            if(area<0. || htc<0.)return 1;
-            value.application_hv[side]=area*htc;
-        }
-        *output=value;return 0;
-    } catch(const std::invalid_argument&) {return 1;}
-    catch(...) {return 5;}
+    owner->settings_snapshot=effective_settings(prepared,stage_view(*owner),owner->execution_view,owner->raw.methods);
+    return owner;
 }
 
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_zone_temperatures_v1(
-    const tpmshx_result_array_v2* widths,const tpmshx_result_labels_v1* labels,
+void CaptureDeleter::operator()(Capture2D* owner) const noexcept { delete owner; }
+
+PlaneResultView stage_view(const Capture2D& owner) { return {owner.raw, owner.evidence, owner.resolved}; }
+const PlaneExecution& plane_execution(const Capture2D& owner) { return owner.execution_view; }
+const PlaneSummary& plane_summary(const Capture2D& owner) { return owner.summary; }
+
+std::array<double, 2> plane_application_hv(const std::array<double, 2>& area, const std::array<double, 2>& htc) {
+    for (size_t i = 0; i < 2; ++i)
+        if (area[i] < 0. || htc[i] < 0.) throw std::invalid_argument("negative application coefficient");
+    return {area[0] * htc[0], area[1] * htc[1]};
+}
+
+int plane_zone_temperatures(
+    const tpmshx_result_array_v2* widths,const tpmshx_result_labels_v1* zone_ids,
     const tpmshx_result_array_v2* temperatures,size_t zone_count,
     tpmshx_result_zone_temperatures_v1* output,double length_m,double height_m,
     const double* x_fractions,size_t nx,double* x_positions,
     const double* y_fractions,size_t ny,double* y_positions,
     tpmshx_result_diagnostics_v1* diagnostics,char* error,size_t capacity) {
-    return tpmshx::result::c_api::capture_zone_temperatures_2d(widths,labels,temperatures,zone_count,output,
+    return tpmshx::result::c_api::capture_zone_temperatures_2d(widths,zone_ids,temperatures,zone_count,output,
         length_m,height_m,x_fractions,nx,x_positions,y_fractions,ny,y_positions,diagnostics,error,capacity);
 }
 
-extern "C" const tpmshx_stage_run_records_v1* TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_records_v1(
-    const tpmshx_stage_run_result_2d_v1* result) {
-    if(!result || result->abi_version!=TPMSHX_STAGE_RUN_ABI_VERSION || result->struct_size!=sizeof(*result)
-        || !result->owner || result->raw.cancelled)return nullptr;
-    return &static_cast<const tpmshx::stages::Capture2D*>(result->owner)->records;
-}
-
-extern "C" const tpmshx_stage_run_2d_execution_v1* TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_execution_view_v1(
-    const tpmshx_stage_run_result_2d_v1* result) {
-    if(!tpmshx_stage_run_2d_records_v1(result))return nullptr;
-    return &static_cast<const tpmshx::stages::Capture2D*>(result->owner)->execution_view;
-}
-
-extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_report_v1(
-    const tpmshx_stage_run_result_2d_v1* result, char* error, size_t capacity) {
-    const auto* view = tpmshx_stage_run_2d_execution_view_v1(result);
-    if (!view) {
-        if (error && capacity) std::snprintf(error, capacity, "native stage returned no execution record");
-        return nullptr;
-    }
-    auto& owner = *static_cast<tpmshx::stages::Capture2D*>(result->owner);
-    return owner.report.read([&] {
+std::string plane_report(Capture2D& owner) {
+    char error[1024]{};
+    const auto* json = owner.report.read([&] {
         using namespace tpmshx::stages;
-        auto report = execution_report(view->execution, owner.evidence);
+        auto report = execution_report(owner.execution_view.execution, owner.evidence);
         report.emplace("effective_settings", owner.settings_snapshot);
         report.emplace("solver_notices", owner.solver_notices());
         Report::List levels;
@@ -619,5 +577,8 @@ extern "C" const char* TPMSHX_THERMAL_CALL tpmshx_stage_run_2d_report_v1(
         }
         report.emplace("model_h", std::move(levels));
         return report;
-    }, error, capacity);
+    }, error, sizeof(error));
+    if (!json) throw std::runtime_error(error[0] ? error : "native stage returned no execution report");
+    return json;
 }
+}  // namespace tpmshx::stages
