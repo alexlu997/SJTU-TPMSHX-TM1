@@ -28,7 +28,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_TH
 "$PYTHON" -m pytest tests/python -q -n auto --dist loadscope --timeout=600 --timeout-method=thread
 ```
 
-在 PowerShell 中设置上述环境变量，并提供匹配的原生库。
+在 PowerShell 中设置上述环境变量。提供匹配的原生库。
 使用与所选解释器对应的依赖锁。Windows BO 环境的锁检查使用 `engineering/requirements/bo-windows.txt`。
 锁检查和 `pip check` 均通过后，在这台 Windows 主机上用 8 个工作进程运行 heavy 测试。
 

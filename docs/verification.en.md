@@ -30,7 +30,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_TH
 "$PYTHON" -m pytest tests/python -q -n auto --dist loadscope --timeout=600 --timeout-method=thread
 ```
 
-In PowerShell, set the environment variables listed above and provide the matching native libraries.
+In PowerShell, set the environment variables listed above. Supply the matching native libraries.
 Use the lock for the selected interpreter. For the Windows BO environment, pass
 `engineering/requirements/bo-windows.txt` to the lock check. After the lock check and `pip check` pass,
 run the heavy tests on this Windows host with eight workers.
