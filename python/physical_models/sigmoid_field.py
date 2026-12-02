@@ -10,6 +10,7 @@ evaluation of epsilon(L,t) and A_0(L,t).
 """
 
 import os
+import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
@@ -94,8 +95,10 @@ def _path(topology, resolution, axes, directory=None):
 
 def _read_table(path, topology, resolution, axes):
     try:
-        with np.load(path, allow_pickle=False) as data:
-            if (str(data['tpms_type'][0]) != topology or int(data['N'][0]) != resolution
+        # Own the file handle so that it closes before return, also for a corrupt NPZ.
+        # On Windows, an open handle blocks the replace of the published file.
+        with open(path, 'rb') as stream, np.load(stream, allow_pickle=False) as data:
+            if (str(data['tpms_type'][0]) != topology or data['N'].tolist() != [resolution]
                     or not np.array_equal(data['L_vals'], axes[0])
                     or not np.array_equal(data['t_vals'], axes[1])):
                 return None
@@ -109,6 +112,34 @@ def _read_table(path, topology, resolution, axes):
     return None
 
 
+# Windows renames onto an existing file only when no other handle holds it without delete
+# sharing. A concurrent publisher's rename or a reader's open handle makes the replace fail
+# with ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32). These handles are short.
+# POSIX rename has no such lock, so these error codes do not occur there.
+_REPLACE_BLOCKED = (5, 32)
+_REPLACE_ATTEMPTS = 20
+_REPLACE_DELAY = 0.01
+
+
+def _replace_table(temporary, path, topology, resolution, axes, tables):
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in _REPLACE_BLOCKED:
+                raise
+            published = _read_table(path, topology, resolution, axes)
+            if published is not None and all(
+                    a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+                    for a, b in zip(published, tables)):
+                # The target already holds the requested complete table, with the same types and bytes.
+                return
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_DELAY)
+
+
 def _write_table(path, topology, resolution, axes, tables):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, suffix='.npz', delete=False) as stream:
@@ -119,7 +150,7 @@ def _write_table(path, topology, resolution, axes, tables):
             stream.close()
             if _read_table(temporary, topology, resolution, axes) is None:
                 raise ValueError('invalid geometry table in temporary NPZ')
-            os.replace(temporary, path)
+            _replace_table(temporary, path, topology, resolution, axes, tables)
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
