@@ -339,7 +339,8 @@ def test_python_thread_runs_during_long_native_calculations(entry):
         assert result[2] == 0
         return result
 
-    with_python_thread(exercise, attempts=1)
+    result = with_python_thread(exercise, attempts=1)
     del exercise, args, data
     gc.collect()
     assert ref() is None
+    assert result[2] == 0
