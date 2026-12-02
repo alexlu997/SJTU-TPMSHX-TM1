@@ -144,10 +144,10 @@ On POSIX the child uses a new session. The worker detects the child exit from th
 descendant can keep the output pipe open. After the exit, the original worker terminates any remaining
 group members (`TerminateJobObject` on Windows while the worker lives), so each copy of the pipe closes.
 Then it reads the pipe to its end and records the terminal state after the last event of the child. The exit
-cancels the start deadline. A `child.ready` that the worker reads after the exit starts nothing. After a
-worker crash, the child detects control-pipe EOF and exits before `child.start` or saves at its next
-cooperative boundary. Each child writes its output to `child.log`. The GUI reads the last
-500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
+cancels the start deadline. A `child.ready` that the worker reads after the exit starts nothing. The child
+detects worker loss through EOF on the control pipe. If it has received no `child.start` command, it exits.
+A running job pauses, cancels, or finishes as specified in the route table. Each child writes its output to
+`child.log`. The GUI reads the last 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 
 The child publishes `terminal.json` after its route commits the outputs. The original worker waits for
 the child process. A replacement worker first records the lost state and waits until it can hold the

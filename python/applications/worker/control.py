@@ -131,8 +131,9 @@ class WindowsJob:
     Only the real interpreter assigns itself to the job as its first step (stdio.join_job_object).
     Each process that it starts then belongs to the job, without a parent-child assignment race.
     The Job Object does not set KILL_ON_JOB_CLOSE, and TerminateJobObject runs only while the worker lives.
-    Nothing waits suspended for the worker. After a worker crash, the child detects control-pipe EOF and
-    exits before child.start or stops at its next cooperative boundary.
+    Nothing waits suspended for the worker. The child detects worker loss through EOF on the control pipe.
+    If it has received no child.start command, it exits. A running job pauses, cancels, or finishes as
+    specified in the protocol route table.
     """
     def __init__(self):
         import ctypes
