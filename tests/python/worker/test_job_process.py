@@ -83,7 +83,6 @@ def test_child_starts_when_born_before_parent_finishes_spawn(tmp_path):
         assert client.wait_state(job['job_id'], TERMINAL)['state'] == 'cancelled'
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='Windows Job Object handle inheritance reset')
 def test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_idempotent_state(tmp_path):
     """An OSError when clearing Job Object handle inheritance records one start failure and reclaims the child."""
     store = tmp_path / 'jobs'
@@ -102,6 +101,10 @@ def test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_ide
         assert [event['data'].get('state', event['data'].get('action')) for event in page['events']] == [
             'submitted', 'failed']
         assert not (store / first['job_id'] / 'route-ran.json').exists()
+
+
+if sys.platform != 'win32':
+    del test_handle_inheritance_reset_error_fails_start_reclaims_child_and_keeps_idempotent_state
 
 
 @pytest.mark.parametrize('point', ['before-lock', 'after-lock'])
