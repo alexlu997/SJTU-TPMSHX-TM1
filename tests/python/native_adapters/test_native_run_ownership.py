@@ -282,6 +282,17 @@ class _ObservableBufferExporter:
                 _EXPORTER_STATE.pop(id(self), None)
 
 
+class _DlpackOnlyExporter:
+    def __init__(self, values):
+        self._array = np.ascontiguousarray(values, dtype=np.float64)
+
+    def __dlpack__(self, *args, **kwargs):
+        return self._array.__dlpack__(*args, **kwargs)
+
+    def __dlpack_device__(self):
+        return self._array.__dlpack_device__()
+
+
 def test_volume_run_holds_exported_buffer_until_close_and_resume_release():
     case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-buffer-exporter')
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
@@ -333,8 +344,50 @@ def test_volume_run_holds_exported_buffer_until_close_and_resume_release():
         gc.collect()
         assert all(ref() is None for ref in cyclic_refs)
         assert events == ['released']
+
+        # Also prove cyclic GC collects DLPack-only exporter cycles for both create and restore.
+        for resume in (None, state):
+            dl_exporter = _DlpackOnlyExporter(args[0]['widths'][0])
+            dl_saved = dict(args[0], widths=(dl_exporter, args[0]['widths'][1], args[0]['widths'][2]))
+            dl_run = module.Run3D(dl_saved, *args[1:-1], resume)
+            dl_exporter.run = dl_run
+            dl_refs = [weakref.ref(dl_exporter), weakref.ref(dl_run)]
+            if resume is not None:
+                assert dl_run.phase == int(state['state.phase'][0])
+            del dl_saved, dl_exporter, dl_run
+            gc.collect()
+            assert all(ref() is None for ref in dl_refs)
     finally:
         _EXPORTER_STATE.clear()
+
+
+def test_volume_run_propagates_buffer_interrupt_without_dlpack_fallback():
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-buffer-interrupt')
+    control = RunControl(native_library=str(library_path()), cpu_threads=1)
+    module, args = native_stage_support.volume_arguments(case, control)
+    interrupt = KeyboardInterrupt('stop-buffer-export')
+    dlpack_called = []
+
+    class InterruptingDualExporter:
+        def __init__(self, values):
+            self._array = np.ascontiguousarray(values, dtype=np.float64)
+
+        def __buffer__(self, flags):
+            raise interrupt
+
+        def __dlpack__(self, *args, **kwargs):
+            dlpack_called.append(True)
+            return self._array.__dlpack__(*args, **kwargs)
+
+        def __dlpack_device__(self):
+            return self._array.__dlpack_device__()
+
+    exporter = InterruptingDualExporter(args[0]['widths'][0])
+    bad_saved = dict(args[0], widths=(exporter, args[0]['widths'][1], args[0]['widths'][2]))
+    with pytest.raises(KeyboardInterrupt) as caught:
+        module.Run3D(bad_saved, *args[1:])
+    assert caught.value is interrupt
+    assert not dlpack_called
 
 
 def test_volume_binding_rejects_boolean_and_invalid_inputs():

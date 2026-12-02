@@ -1091,8 +1091,9 @@ def test_stop_iteration_at_native_read_propagates_with_cause_and_releases(monkey
     assert released == [True]
 
 
-def test_saved_volume_accepts_boolean_opening_masks_and_rejects_boolean_fields():
+def test_saved_volume_accepts_boolean_opening_masks_and_rejects_boolean_fields(tmp_path):
     from tm1.cpp_interface.solver_library import saved_volume
+    from tm1.file_io.case_io import load_case, save_case
     from tm1.solvers import full_3d
 
     case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-bool-mask')
@@ -1118,6 +1119,24 @@ def test_saved_volume_accepts_boolean_opening_masks_and_rejects_boolean_fields()
     for name, ref in expected.fields.items():
         np.testing.assert_array_equal(actual.fields[name], ref)
 
+    # Also verify a mixed Boolean/float opening mask surviving HDF5 save/load.
+    mixed_params = mutable_data(float_case.parameters)
+    mixed_inlet = np.asarray(mixed_params['prepared']['openings']['A']['inlet']).tolist()
+    mixed_inlet[0][0] = True
+    mixed_params['prepared']['openings']['A']['inlet'] = mixed_inlet
+    mixed_path = tmp_path / 'mixed-mask.h5'
+    save_case(replace(float_case, parameters=mixed_params), mixed_path)
+    reloaded_mixed = load_case(mixed_path)
+    mixed_shape, mixed_cell, mixed_wall, mixed_nu = full_3d.validate_saved_case(reloaded_mixed)
+    mixed_packed = saved_volume.saved_case(reloaded_mixed, mixed_shape, mixed_cell, mixed_wall, mixed_nu)
+    arr = mixed_packed['sides'][0]['inlet_opening']
+    assert arr.dtype == np.float64 and arr.flags.c_contiguous and arr.flags.aligned
+    np.testing.assert_array_equal(arr, float_packed['sides'][0]['inlet_opening'])
+    mixed_result = run_case(reloaded_mixed, _control())
+    assert mixed_result.run_status['execution'] == 'completed'
+    for name, ref in expected.fields.items():
+        np.testing.assert_array_equal(mixed_result.fields[name], ref)
+
     bad_fields = {**case.design_fields, 'K_m2': np.ones(shape, dtype=np.bool_)}
     with pytest.raises(TypeError, match='bool'):
         saved_volume.saved_case(replace(case, design_fields=bad_fields), shape, cell_mm, wall_mm, nu)
@@ -1136,6 +1155,30 @@ def test_saved_volume_preserves_double_error_precedence():
     second_meta['model_roles']['fluid_B'] = second_meta['model_roles']['fluid_A']
     with pytest.raises(ValueError, match='SIMPLE count is outside native size_t bounds'):
         run_case(replace(case, parameters=second_params, metadata=second_meta), _control())
+
+    third_params = mutable_data(case.parameters)
+    third_params['eps'] = 'bad-porosity'
+    third_params.pop('L')
+    with pytest.raises(TypeError):
+        run_case(replace(case, parameters=third_params), _control())
+
+    fourth_params = mutable_data(case.parameters)
+    fourth_params['eps'] = 'bad-porosity'
+    with pytest.raises(TypeError):
+        run_case(replace(case, parameters=fourth_params, metadata=second_meta), _control())
+
+    thread_error = RuntimeError('thread-budget-unavailable')
+    class FailingThreadControl(RunControl):
+        def native_cpu_threads(self):
+            raise thread_error
+
+    with pytest.raises(RuntimeError) as caught:
+        run_case(
+            replace(case, metadata=second_meta),
+            FailingThreadControl(cpu_threads=2, native_library=str(library_path()),
+                                 native_table_directory=os.environ.get('TPMSHX_STAGE_TABLE_DIRECTORY')),
+        )
+    assert caught.value is thread_error
 
 
 def test_cancelled_run_skips_audit_flag_and_keeps_bootstrap_trace():

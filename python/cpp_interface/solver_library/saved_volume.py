@@ -38,10 +38,7 @@ def _field(value, expected=None):
 
 
 def _opening_mask(value):
-    raw = np.asarray(value)
-    if raw.dtype == np.bool_:
-        return np.require(raw, dtype=np.float64, requirements=['C', 'A'])
-    return _field(value)
+    return np.require(np.asarray(value, dtype=np.float64), requirements=['C', 'A'])
 
 
 def mesh_shape(case, module):
@@ -310,6 +307,7 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
     prepared = cfg['prepared']
     ranges = _ranges(case.metadata.get('applicability_inputs', ()))
     notices = tuple(case.metadata['notices'])
+    reference = (*data['reference_head'], number(cell_mm), number(wall_mm), number(cfg['eps']))
     fields = dict(data['fields'])
     fields['wall_thickness_m'] = _field(case.design_fields['t_field_m'])
     resources = validate_saved_resources(case, nu)
@@ -360,7 +358,7 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
         shape=data['shape'],
         widths=data['widths'],
         fields=fields,
-        reference=(*data['reference_head'], number(cell_mm), number(wall_mm), number(cfg['eps'])),
+        reference=reference,
         lengths=lengths,
         topology=data['topology'],
         spatial=data['spatial'],

@@ -14,6 +14,7 @@ struct VolumeInputHolder {
     tpmshx_energy_options_v1 energy{};
     nb::list owners;
     std::vector<Input> views;
+    std::vector<PyObject*> dlpack_refs;
 
     VolumeInputHolder(nb::dict data, nb::dict options);
 private:

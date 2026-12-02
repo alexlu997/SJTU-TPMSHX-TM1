@@ -292,9 +292,9 @@ def run_stage(driver, case, shape, cell_mm, wall_mm, nu, control, *,
     _call(module, 'tpmshx_stage_run_3d_admit_flow_v1', module.admit_volume_flow, options['use_anderson'])
     data = saved_volume.pack_input(case, shape, cell_mm, nu)
     saved_volume.run_controls(options, cfg)
-    saved = saved_volume.finish_saved_case(case, data, cell_mm, wall_mm, nu)
     callbacks = _callbacks(control)
     cpu_threads = control.native_cpu_threads()
+    saved = saved_volume.finish_saved_case(case, data, cell_mm, wall_mm, nu)
     ordinary = checkpoint is None and resume_state is None
     complete = 'tpmshx_run_saved_case_3d_v4'
     create = 'tpmshx_stage_run_3d_' + ('create' if resume_state is None else 'restore') + '_saved_v4'
