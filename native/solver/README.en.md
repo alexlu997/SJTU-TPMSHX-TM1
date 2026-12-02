@@ -53,10 +53,10 @@ The Python bindings in [python/cpp_interface/](../../python/cpp_interface/) call
   - [stage_run.cpp](stage_run.cpp) · [stage_run_3d.cpp](stage_run_3d.cpp) · [quick_design_run.cpp](quick_design_run.cpp)
 - Prepared meshes and saved model parameters
   - [prepared_mesh.cpp](prepared_mesh.cpp) · [stage_saved_models.hpp](stage_saved_models.hpp)
-- Full-run entries behind the stages and raw result queries
-  - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_c_api.cpp](full_3d_c_api.cpp) · [stage_entries.hpp](stage_entries.hpp)
-- Recipe identity and default queries
-  - [model_h_algorithm_c_api.cpp](model_h_algorithm_c_api.cpp) · [energy_algorithm_c_api.cpp](energy_algorithm_c_api.cpp) · [temperature_algorithm_c_api.cpp](temperature_algorithm_c_api.cpp)
+- Full-run stage adapters and internal views
+  - [full_2d_stage.cpp](full_2d_stage.cpp) · [full_3d_stage.cpp](full_3d_stage.cpp) · [saved_plane.hpp](saved_plane.hpp) · [saved_volume.hpp](saved_volume.hpp)
+- Recipe identity and defaults
+  - [stage_algorithms.cpp](stage_algorithms.cpp) · [stage_algorithms.hpp](stage_algorithms.hpp)
 - Quick Design stage interface and solve
   - [quick_design_stage.hpp](quick_design_stage.hpp) · [quick_design_solve.cpp](quick_design_solve.cpp)
 
@@ -85,8 +85,6 @@ See the [2D snapshot](full_2d.cpp#L1320) or [3D snapshot](full_3d.cpp#L1767) for
 
 - Encoding and decoding of full run state
   - [full_run_state.cpp](full_run_state.cpp)
-- C interface and views for run state
-  - [run_state_c_api.cpp](run_state_c_api.cpp) · [run_state_c_views.hpp](run_state_c_views.hpp)
 - Validation of saved temperature state
   - [temperature_run_state.hpp](temperature_run_state.hpp)
 - Build identifier for saved state

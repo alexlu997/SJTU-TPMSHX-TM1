@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 EOS_CALLS = {'water_pt', 'cached_co2', 'cached_sco2', 'co2_pt', 'sco2_pt', 'sco2_hp_scalar', 'sco2_hp'}
 EXCLUDED_RAW_PATHS = {'flow.0.last.pressure.solve_seconds', 'flow.1.last.pressure.solve_seconds'}
 RAW_KIND = 'NativeIsolationRawV1'
-SOLVE_SYMBOL = 'tpmshx_run_saved_case_3d_v4'
+SOLVE_SYMBOL = 'Run3D.drive'
 
 
 @dataclass
@@ -105,20 +105,6 @@ class NativeTrace:
         try:
             code = function(*args)
             event['end_ns'], event['status'] = time.perf_counter_ns(), int(code)
-            if source == 'solver':
-                # The saved 3D stage writes its owned result through the third last argument.
-                result = args[-3]._obj
-                event['result_slot'] = ct.addressof(result)
-                owner = result.owner
-                event['result_owner'] = owner
-                if not code:
-                    assert owner, 'successful native solve has no result owner'
-                    with self.lock:
-                        assert owner not in self.live_owners, 'two live runs share a result owner'
-                        self.live_owners.add(owner)
-                    assert result.raw.has_true_h, 'the mixed case did not execute its EOS route'
-                    event['compiled_coolprop_version'] = bytes(result.raw.true_h.coolprop_version).decode()
-                    assert event['compiled_coolprop_version'] == self.version
             return code
         finally:
             event.setdefault('end_ns', time.perf_counter_ns())
@@ -127,14 +113,50 @@ class NativeTrace:
                 if first:
                     self.first[role] = event
 
-    def release(self, function, args):
-        _, result = args
-        owner = result.owner
+    def solver_drive(self, run, predicate):
+        role = getattr(self.local, 'role', None)
+        assert role in self.roles, f'unexpected solve call before worker dispatch: {SOLVE_SYMBOL}'
+        assert role.startswith('solver'), (role, SOLVE_SYMBOL)
         with self.lock:
-            function(*args)
-            assert not result.owner, 'the creating library did not clear its released result'
-            if owner:
-                assert owner in self.live_owners
+            first = role not in self.first
+            if first:
+                self.first[role] = None
+        if first and self.barrier:
+            self.barrier.wait(timeout=60)
+        owner = id(run)
+        event = {'role': role, 'symbol': SOLVE_SYMBOL, 'image': 'solver',
+                 'native_thread_id': threading.get_native_id(), 'start_ns': time.perf_counter_ns(),
+                 'result_slot': owner, 'result_owner': owner}
+        try:
+            code = run.drive(predicate)
+            event['end_ns'], event['status'] = time.perf_counter_ns(), int(code)
+            if not code:
+                with self.lock:
+                    assert owner not in self.live_owners, 'two live runs share a result owner'
+                    self.live_owners.add(owner)
+            return code
+        finally:
+            event.setdefault('end_ns', time.perf_counter_ns())
+            with self.lock:
+                self.events.append(event)
+                if first:
+                    self.first[role] = event
+
+    def solver_take(self, run, emit_audit):
+        capture = run.take_result(emit_audit)
+        assert capture['has_true_h'], 'the mixed case did not execute its EOS route'
+        version = capture['true_h']['coolprop_version']
+        assert version == self.version
+        role = self.local.role
+        with self.lock:
+            self.first[role]['compiled_coolprop_version'] = version
+        return capture
+
+    def solver_close(self, run):
+        owner = id(run)
+        with self.lock:
+            run.close()
+            if owner in self.live_owners:
                 self.live_owners.remove(owner)
                 self.events.append({'role': self.local.role, 'release_owner': owner,
                                     'native_thread_id': threading.get_native_id()})
@@ -154,19 +176,26 @@ class NativeTrace:
         # These intervals include FFI/GIL handoff, not internal factory entry times.
 
 
-class SolverCall:
-    def __init__(self, function, trace):
-        object.__setattr__(self, 'function', function)
-        object.__setattr__(self, 'trace', trace)
+class TracedRun3D:
+    def __init__(self, run, trace):
+        self._run = run
+        self._trace = trace
 
-    def __getattr__(self, name):
-        return getattr(self.function, name)
+    @property
+    def phase(self):
+        return self._run.phase
 
-    def __setattr__(self, name, value):
-        setattr(self.function, name, value)
+    def drive(self, predicate=None):
+        return self._trace.solver_drive(self._run, predicate)
 
-    def __call__(self, *args):
-        return self.trace.call(self.function, SOLVE_SYMBOL, 'solver', args)
+    def snapshot(self):
+        return self._run.snapshot()
+
+    def take_result(self, emit_audit=False):
+        return self._trace.solver_take(self._run, emit_audit)
+
+    def close(self):
+        self._trace.solver_close(self._run)
 
 
 def oracle():
@@ -204,7 +233,10 @@ def child(plan_file):
         python_oracle = oracle() if plan['oracle_position'] == 'before' else None
         order = (['preparation'] if plan['mode'] == 'prep-reference' else ['solver']
                  if plan['mode'] == 'solver-reference' else plan['order'])
-        libraries = {name: ct.CDLL(plan[name]) for name in order}
+        from tm1.cpp_interface import extensions
+        libraries = {}
+        for name in order:
+            libraries[name] = extensions.load('solver', plan[name]).module if name == 'solver' else ct.CDLL(plan[name])
         report['load_order'] = order
         if 'preparation' in libraries:
             assert backend(libraries['preparation']) == plan['coolprop']
@@ -248,24 +280,20 @@ def child(plan_file):
         from tm1.cpp_interface import full_3d_stage
         from tm1.solvers import full_3d
         # Trace the saved-stage solve and release, and keep each worker's raw capture.
-        open_library, release_result = full_3d_stage.open_library, full_3d_stage.release_result
+        stage_driver = full_3d_stage.StageDriver
         capture_result, captured = full_3d.capture_result, {}
 
-        def traced_library(library, table_directory):
-            path, native, abi, tables = open_library(library, table_directory)
-
-            class TracedLibrary:
-                def __getattr__(self, name):
-                    value = getattr(native, name)
-                    return SolverCall(value, trace) if name == SOLVE_SYMBOL else value
-            return path, TracedLibrary(), abi, tables
+        class TracedDriver(stage_driver):
+            def __init__(self, library, *, table_directory=None):
+                super().__init__(library, table_directory=table_directory)
+                real_run = self.run_type
+                self.run_type = lambda *args: TracedRun3D(real_run(*args), trace)
 
         def capture(case, cfg, prepared, native, *args, **kwargs):
             captured.setdefault(trace.local.role, []).append(native)
             return capture_result(case, cfg, prepared, native, *args, **kwargs)
 
-        full_3d_stage.open_library = traced_library
-        full_3d_stage.release_result = lambda *args: trace.release(release_result, args)
+        full_3d_stage.StageDriver = TracedDriver
         full_3d.capture_result = capture
         assert not trace.events, 'EOS or solve execution occurred during input assembly'
         if plan['oracle_position'] != 'before':
@@ -305,8 +333,7 @@ def child(plan_file):
             invalid = replace(case, parameters=dict(cfg, **{'T_in' + water_side: 500., 'P_in' + water_side: 10000.}))
             error = rejection(lambda: full_3d.run_case(invalid, control),
                               fluid_props.WaterStateError, 'water')
-            abi = open_library(plan['solver'], None)[2]
-            return {'kind': 'solver', 'raw': str(path), 'rejected_water': error, 'abi': abi}
+            return {'kind': 'solver', 'raw': str(path), 'rejected_water': error, 'abi': 2}
 
         def worker(role):
             trace.local.role = role

@@ -4,8 +4,8 @@
 
 ## 现行 C ABI
 
-Preparation ABI 5、Quick Design 准备 v3 和三维保存态阶段 ABI 4 定义现行 C 阶段接口。Quick Design 与完整二维工况使用求解扩展接口 1，结果扩展使用接口 3。
-准备与三维保存态运行的 C 描述符均为扁平结构体，仅含顶层 `(abi_version, struct_size)` 字段头，不含嵌套 `values` 链。
+Preparation ABI 5 与 Quick Design 准备 v3 定义现行 C 阶段接口。Quick Design、完整二维工况与完整三维工况均使用求解扩展接口 1（`_tm1_solver`），结果扩展使用接口 3（`_tm1_result`）。
+准备阶段的 C 描述符均为扁平结构体，仅含顶层 `(abi_version, struct_size)` 字段头，不含嵌套 `values` 链。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
 各共享库不再导出这些阶段操作的旧版本入口。
 
@@ -14,24 +14,19 @@ Preparation ABI 5、Quick Design 准备 v3 和三维保存态阶段 ABI 4 定义
 | 二维准备（ABI 5） | `tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`、`tpmshx_preparation_2d_stripe_prepare_case_v1`、`tpmshx_query_inlet_properties_v2`、`tpmshx_preparation_cached_inlet_v1`、`tpmshx_preparation_cached_inlet_release_v1`、`tpmshx_preparation_sigmoid_lut_{create,release}_v7`、`tpmshx_preparation_sigmoid_{table,sample}_v1`、`tpmshx_preparation_df_experiment_scope_v1`、`tpmshx_preparation_collect_range_v1` |
 | 三维准备（ABI 5） | `tpmshx_preparation_3d_{continuous,spatial}_{capacities,resolve_flow,prepare_case}_v1` |
 | Quick Design 准备 | `tpmshx_prepare_quick_design_v3`、`tpmshx_quick_pressure_fractions_v3`、`tpmshx_quick_prepared_release_v2` |
-| 三维阶段运行（保存态 ABI 4，捕获 ABI 2） | `tpmshx_stage_borrow_mesh_v1`、`tpmshx_stage_run_3d_abi_version`、`tpmshx_stage_capture_3d_abi_version`、`tpmshx_run_saved_case_3d_v4`、`tpmshx_stage_run_3d_{create,restore}_saved_v4`、`tpmshx_stage_run_3d_{advance_step,drive,finish,phase,snapshot,take_result,release_run,release}_v1`、`tpmshx_stage_run_3d_{admit_flow,records,execution_view,get_capture,report}_v1` |
-| 阶段原始结果查询 | `tpmshx_full_3d_abi_version`、`tpmshx_full_3d_get_{energy_evidence,energy_update_scale,energy_effective_settings,bootstrap_trace,model_enthalpy_evidence,last_closure_ranges,physical_heat_ledger,property_sampling,model_h_iterations,model_h_acceleration}_v1`、`tpmshx_run_state_release_v1` |
-| 算法标识与默认值 | `tpmshx_temperature_algorithm_v1`、`tpmshx_model_h_algorithm_v1`、`tpmshx_energy_algorithm_version_v1`、`tpmshx_full_enthalpy_defaults_v1` |
 
 每个准备族同时导出对应的 `*_flow_release_v1` 与 `*_case_release_v1` 释放函数。
 缺少必需现行入口的共享库属于部署错误；Python 不会选择归档运行库或回退路线。
-三维保存态阶段入口定义现行求解 C 接口，仅由 Python 绑定调用。
-阶段原始结果查询读取阶段结果所借用的 `raw` 结果；只释放阶段结果。
-求解库不导出直接完整求解、续算或单驱动 C 入口。
+求解扩展仅导出 `PyInit__tm1_solver`（Windows 上另含锁定的 nanobind 运行时导出），不再导出任何求解 C ABI 入口。
 已退役的 `v1`–`v11` ABI 记录见[C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
 
 ## 阶段主线、所有权与单位
 
 准备库计算物理网格、端口、场与模型证据；求解库运行准备态；结果扩展独立评估已记录证据。
 
-保存态 C 描述符按值复制后，副本仍然借用完整描述符的存储。
-在成功取出结果或释放运行对象前，须保持准备所有者和原描述符存活且不变。
-回调函数及其上下文须一直有效，直到运行对象释放。
+准备态 C 描述符按值复制后，副本仍然借用完整描述符的存储。
+在准备调用返回前保持输入描述符不变。在调用返回前保持回调上下文有效。回调可以更新其自身上下文。在释放结果前保持所有者存活。完整二维或三维准备调用对应的 `*_case_release_v1` 或 `*_flow_release_v1` 函数。Quick Design 准备调用 `tpmshx_quick_prepared_release_v2`。
+`Run2D` 与 `Run3D` 在调用 `close()` 或垃圾回收前持续持有其输入数组与回调引用。
 
 - **单位**：设计输入（`cell_length_mm`、`wall_thickness_mm`）使用 mm；保存的物理设计场使用 m。构建输运与闭合比例时保留既有 mm-to-m-to-mm 转换顺序。换热量在二维为 W/m、三维为 W；质量流量为 kg/s；温度为 K；压力为 Pa(abs)。
 - **数组布局**：请求网格数与实际网格数分开保存。二维物理场为 `(nx, ny)` C 序，三维物理场为 `(nx, ny, nz)` C 序，各侧流场为 `(cross, stream)` 序。
@@ -40,11 +35,7 @@ Preparation ABI 5、Quick Design 准备 v3 和三维保存态阶段 ABI 4 定义
 - **库边界**：准备库与求解库各自链接锁定的 CoolProp 静态库；结果扩展不链接准备库、求解库、CoolProp 或 Qt。
 - Python 宿主将记录的证据与回调传给 `_tm1_result.query`。扩展读取 `float64` 数组和 `int32` 标签。宿主对除零、溢出和无效运算发出 `RuntimeWarning`。
 
-二维运行对象返回独立的执行记录与报告，报告含 `solver_notices`。三维运行完成后，绑定在释放前复制以下视图。
-
-- `tpmshx_stage_run_3d_records_v1`：物性采样、末次闭合范围、温度模型记录、能量关系、SIMPLE 停止原因及三维阻力汇总。
-- `tpmshx_stage_run_3d_execution_view_v1`：实际热学控制、能量证据、更新尺度、model-h 记录及 sCO2 运行通知。
-- `tpmshx_stage_run_3d_report_v1`：JSON 执行报告，包含解析网格、流体、执行状态、物性采样、`effective_settings` 与 model-h 平衡。报告还含 `solver_warnings` 和 `cfd` 标签。
+完成后的 `Run2D` 与 `Run3D` 运行对象在释放原生状态前返回独立的场、执行记录、适用性证据与含 `solver_notices` 的 JSON 执行报告（包含解析网格、流体、执行状态、物性采样、`effective_settings`、model-h 平衡、`solver_warnings` 与 `cfd` 标签）。
 
 Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，写入 `scope_notes`。
 独立结果阶段决定指标可用性与资格结论。
@@ -167,17 +158,15 @@ Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`z
 
 ## 原生三维执行
 
-`stage_run_3d_c_api.h` 将扁平的保存态算例 `tpmshx_stage_saved_case_3d_v4`（ABI 4）与请求 `tpmshx_stage_run_request_3d_v2` 接入 `Full3DRun`。
-调用任何三维保存态阶段入口前，先校验 `tpmshx_stage_run_3d_abi_version() == 4` 与 `tpmshx_stage_capture_3d_abi_version() == 2`。
-保存态算例在首步迭代前校验物理域长、轴映射、端口掩码、模型资源与单元设计场，不调用原始准备流程。
+求解扩展通过 `Run3D`、`admit_volume_flow` 与 `check_volume_mesh` 执行保存态三维算例（`native/solver/saved_volume.hpp` 与 `native/solver/stage_run_3d.cpp`）。
+`Run3D` 在首步迭代前校验物理域长、轴映射、端口掩码、模型资源与单元设计场，不调用原始准备流程。
 
-- **一次性运行**：`tpmshx_run_saved_case_3d_v4` 在 C++ 内推进至结束并转移拥有的 `tpmshx_stage_run_result_3d_v1`（使用 `tpmshx_stage_run_3d_release_v1` 释放）。
-- **分步与检查点生命周期**：`tpmshx_stage_run_3d_create_saved_v4`、`restore_saved_v4`、`advance_step_v1`、`drive_v1`、`finish_v1`、`phase_v1`、`snapshot_v1`、`take_result_v1` 与 `release_run_v1`。安全检查点阶段为热学优先顺序中的 1、2、6、7、8、9、10。恢复要求同一构建、准备输入与数值控制；仅正值 `cpu_threads` 允许调整。
-- **默认控制**：初次与热启动 SIMPLE 预算默认为 2,000 与 600，热学预算默认为 20,000。显式提供 SIMPLE 预算会同时覆盖两项流动预算（例如完整验证使用的 50,000）。Model-h 与 EOS 控制冲突在流动前被拒绝。
-- **结果所有权**：转移后的结果拥有 `raw`、通用 `evidence`、`resolved` 控制及 `evaluation` 视图（`tpmshx_stage_input_v3`）。求解绑定读取 `raw`、`evidence` 与 `resolved`，并在释放前复制需要保留的值。没有使用方读取 `evaluation` 视图。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。`tpmshx_stage_run_3d_get_capture_v1` 返回单元数、热源和、压力截断数与 Nu 统计。审计标志为 1 时，还返回指向结果内部的审计出口数组视图。`python/cpp_interface/full_3d_stage.py` 的 `copy_summary` 在释放前复制这些数组。
+- **执行与检查点生命周期**：`Run3D` 拥有原生状态并持有准备态数组与回调引用。常规运行与检查点恢复均调用 `drive`，完成时返回 `0`，到达请求的检查点时返回 `-1`，取消时返回 `-2`。`advance` 推进一步，`phase` 读取当前阶段。安全检查点阶段为热学优先顺序中的 1、2、6、7、8、9、10。`snapshot()` 返回可独立使用的字典，包含带类型的数组和 UTF-8 文本；恢复要求同一构建、准备输入与数值控制，正值 `cpu_threads` 可调整。
+- **默认控制**：初次与热启动 SIMPLE 预算默认为 2,000 与 600，热学预算默认为 20,000。显式提供 SIMPLE 预算会同时覆盖两项流动预算（例如完整验证使用的 50,000）。Model-h 与 EOS 控制冲突在流动前被拒绝。`admit_volume_flow` 拒绝已退役的 `use_anderson=True`。`check_volume_mesh` 校验网格宽度、边界、热学几何与轴映射。
+- **结果所有权**：`take_result(emit_audit=False)` 转移一次结果，并在原生释放前复制数组、执行报告、汇总标量、闭合记录、物理账本与适用性证据。返回数组在 `close()` 后仍有效；提前提取保留结果，转移后发生的错误会消耗结果。最终 SIMPLE 场提供压力与显示，最后一次完成的热学状态提供质量、热学压力与能量（单位 W 与 kg/s）。当 `emit_audit=True` 时，`take_result` 还会分离审计流动数组与出口系数。
 
-C 状态码含义为：0（结果已转移，不代表收敛）、1（输入无效）、2（水状态错误）、3（算术错误）与 4（原生失败）。
-取消的结果保留 `raw.stop = 2` 的原始诊断，不包含完成的评估证据。
+`VolumeError` 携带原生状态码：1（输入无效）、2（水状态错误）、3（算术错误）与 4（原生失败）。
+取消的结果返回 `stop = 2` 与部分 `bootstrap` 轨迹，不包含完成的评估证据。
 Python 完整三维执行在 `python/solvers/full_3d.py` 中校验保存工况并组装 `FieldResult`，并通过 `python/cpp_interface/full_3d_stage.py` 独占绑定该生命周期。
 
 ## Quick Design 阶段

@@ -82,6 +82,19 @@ def plane_arguments(case, control):
     return driver.module, args
 
 
+def volume_arguments(case, control):
+    from tm1.cpp_interface import full_3d_stage as stage
+    from tm1.solvers import full_3d
+    driver = stage.StageDriver(control.native_library, table_directory=control.native_table_directory)
+    checked = driver.mesh_shape(case)
+    shape, cell_mm, wall_mm, nu = full_3d.validate_saved_case(case, checked)
+    saved = stage.saved_volume.saved_case(case, shape, cell_mm, wall_mm, nu)
+    options = stage.saved_volume.request(case.parameters)
+    args = [saved, options, case.case_id, driver.table_directory, control.native_cpu_threads(),
+            *stage._callbacks(control), None]
+    return driver.module, args
+
+
 def plane_state_equal(actual, expected):
     """Compare two 2D continuation records bit for bit."""
     assert actual.keys() == expected.keys()

@@ -1,9 +1,9 @@
 #pragma once
 #include <cstdio>
 #include "saved_plane.hpp"
+#include "saved_volume.hpp"
 #include <mutex>
 #include "tpmshx/recorded_report.hpp"
-#include "tpmshx/stage_run_3d_c_api.h"
 namespace tpmshx::stages { struct SavedQuickCase; struct QuickRun; }
 
 namespace tpmshx::stages {
@@ -28,8 +28,7 @@ public:
 Report::Object execution_report(const tpmshx_stage_execution_v1&, const tpmshx_result_evidence_v1&);
 Report effective_settings(const tpmshx_preparation_case_2d_v1&, const PlaneResultView&,
                           const PlaneExecution&, const PlaneFlowMethod (&)[2]);
-Report effective_settings(const tpmshx_stage_saved_case_3d_v4&, const tpmshx_stage_run_result_3d_v1&,
-                          const tpmshx_stage_run_3d_execution_v1&);
+Report effective_settings(const SavedVolume&, const VolumeResultView&, const VolumeExecution&);
 Report quick_models(const SavedQuickCase&);
 Report effective_settings(const SavedQuickCase&, const QuickRun&, Report models);
 Report plane_balance(const tpmshx_model_h_result_v1&, size_t cells, double area);

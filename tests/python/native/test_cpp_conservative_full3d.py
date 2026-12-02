@@ -39,14 +39,12 @@ def native_path():
     return library_path().resolve()
 
 
-@pytest.mark.parametrize('version', [1, 99])
-def test_full_3d_binding_rejects_incompatible_abi(monkeypatch, tmp_path, version):
+def test_full_3d_binding_rejects_missing_run_type(monkeypatch, tmp_path):
     path = tmp_path / 'old-library'
     path.touch()
     case = candidate(ALGORITHMS[0], cap=2)
-    library = SimpleNamespace(tpmshx_full_3d_abi_version=lambda: version)
-    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=library))
-    with pytest.raises(ValueError, match=rf'unsupported full 3D ABI {version}; expected 2'):
+    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(module=SimpleNamespace()))
+    with pytest.raises(ValueError, match='native solver lacks Run3D'):
         full_3d.run_case(case, control(path))
 
 
@@ -351,38 +349,11 @@ def test_one_block_budget_keeps_iteration_limit_and_final_evidence(native_path, 
     assert evaluate(result).metrics['Q'].status == 'available'
 
 
-def partial_library(monkeypatch, **replacements):
-    """Load the real library through full_3d_stage with some symbols replaced or missing."""
-    load = full_3d_stage.extensions.load
-
-    class PartialLibrary:
-        def __init__(self, path):
-            self.library = load('solver', path).cdll
-
-        def __getattr__(self, name):
-            if name in replacements:
-                if replacements[name] is None:
-                    raise AttributeError(name)
-                return replacements[name]
-            return getattr(self.library, name)
-
-    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(cdll=PartialLibrary(path)))
-
-
-def test_unsupported_saved_stage_abi_is_rejected_before_flow(native_path, monkeypatch):
+def test_missing_run_type_fails_before_flow(native_path, monkeypatch):
     case = candidate(ALGORITHMS[0], cap=2)
-    partial_library(monkeypatch, tpmshx_stage_run_3d_abi_version=lambda: 2)
+    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda stage, path: SimpleNamespace(module=SimpleNamespace()))
     progress = []
-    with pytest.raises(ValueError, match='unsupported saved 3D stage ABI 2; expected 4'):
-        run_case(case, control(native_path, progress=progress.append))
-    assert not progress
-
-
-def test_missing_execution_view_fails_before_flow(native_path, monkeypatch):
-    case = candidate(ALGORITHMS[0], cap=2)
-    partial_library(monkeypatch, tpmshx_stage_run_3d_execution_view_v1=None)
-    progress = []
-    with pytest.raises(ValueError, match='lacks tpmshx_stage_run_3d_execution_view_v1'):
+    with pytest.raises(ValueError, match='native solver lacks Run3D'):
         run_case(case, control(native_path, progress=progress.append))
     assert not progress
 
@@ -408,13 +379,14 @@ def test_zero_sweep_budget_keeps_initial_state_and_energy_gates(native_path, alg
 
 def resolved_controls(monkeypatch):
     """Record the native resolved energy controls of each saved 3D run."""
-    original, seen = full_3d_stage._detach, []
+    original, seen = full_3d_stage.copy_result, []
 
-    def detach(r, shape, settings, *args, **kwargs):
-        seen.append((settings.conservative, settings.variable_rho_cp, settings.red_black_energy))
-        return original(r, shape, settings, *args, **kwargs)
+    def copied(capture, *args, **kwargs):
+        settings = capture['resolved']
+        seen.append((settings['conservative'], settings['variable_rho_cp'], settings['red_black_energy']))
+        return original(capture, *args, **kwargs)
 
-    monkeypatch.setattr(full_3d_stage, '_detach', detach)
+    monkeypatch.setattr(full_3d_stage, 'copy_result', copied)
     return seen
 
 
@@ -476,22 +448,24 @@ def test_candidate_requires_public_full_cpp_route(native_path, backend, mode):
         run_case(prepared, replace(control(native_path), backend=backend))
 
 
-def tracked_release(monkeypatch):
-    """Record the owner of each released saved 3D result after its release."""
-    release, released = full_3d_stage.release_result, []
+def tracked_release(monkeypatch, native_path):
+    """Record each closed saved 3D run handle after verifying it rejects subsequent access."""
+    module = full_3d_stage.StageDriver(native_path).module
+    close, released = module.Run3D.close, []
 
-    def tracked(library, result):
-        assert result.owner
-        release(library, result)
-        released.append(result.owner)
+    def tracked(run):
+        close(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        released.append(None)
 
-    monkeypatch.setattr(full_3d_stage, 'release_result', tracked)
+    monkeypatch.setattr(module.Run3D, 'close', tracked)
     return released
 
 
 @pytest.mark.parametrize('during', [False, True])
 def test_cancel_returns_no_field_result_and_releases_owned_state(native_path, monkeypatch, during):
-    released, calls = tracked_release(monkeypatch), []
+    released, calls = tracked_release(monkeypatch, native_path), []
 
     def cancel():
         calls.append(True)
@@ -503,13 +477,13 @@ def test_cancel_returns_no_field_result_and_releases_owned_state(native_path, mo
 
 
 def test_interrupt_after_candidate_native_return_releases_owner(native_path, monkeypatch):
-    released = tracked_release(monkeypatch)
-    require_completed = full_3d_stage.require_completed
+    released = tracked_release(monkeypatch, native_path)
+    require_completed = full_3d_stage._require_completed
 
-    def interrupted(result, traces, operation):
-        require_completed(result, traces, operation)
+    def interrupted(capture, operation):
+        require_completed(capture, operation)
         raise KeyboardInterrupt('candidate native-return')
-    monkeypatch.setattr(full_3d_stage, 'require_completed', interrupted)
+    monkeypatch.setattr(full_3d_stage, '_require_completed', interrupted)
     with pytest.raises(KeyboardInterrupt, match='candidate native-return'):
         run_case(candidate(ALGORITHMS[0], cap=2), control(native_path))
     assert released == [None]
@@ -517,8 +491,6 @@ def test_interrupt_after_candidate_native_return_releases_owner(native_path, mon
 
 @pytest.mark.parametrize('air_sco2', [True, False])
 def test_large_grid_packing_keeps_legacy_rb_and_candidate_serial(native_path, air_sco2):
-    from tm1.cpp_interface.solver_library._thermal_abi import _full_enthalpy_defaults
-
     config = _config(3, air_sco2=True)
     if not air_sco2:
         config.fluid_B.type = 'water'
@@ -540,12 +512,8 @@ def test_large_grid_packing_keeps_legacy_rb_and_candidate_serial(native_path, ai
         full_3d.run_case(prepared, control(native_path), checkpoint=capture)
     assert tuple(seen['input.geometry.grid.d' + axis].size for axis in 'xyz') == (32, 32, 32)
     assert seen['control.red_black_energy'][0] == (0 if air_sco2 else 1)
-    _, library, _, _ = full_3d_stage.open_library(native_path, None)
-    defaults = _full_enthalpy_defaults(library, 3, 2, not air_sco2)
-    assert (seen['control.enthalpy.max_iterations'][0], seen['control.enthalpy.sweeps'][0]) == (
-        defaults.max_iterations, defaults.sweeps)
-    assert (seen['control.enthalpy.omega'][0], seen['control.enthalpy.update_tolerance'][0]) == (
-        defaults.omega, defaults.update_tolerance)
+    assert (seen['control.enthalpy.max_iterations'][0], seen['control.enthalpy.sweeps'][0]) == (1500, 5)
+    assert (seen['control.enthalpy.omega'][0], seen['control.enthalpy.update_tolerance'][0]) == (.2, 1e-3)
 
 
 @pytest.mark.parametrize('algorithm', ALGORITHMS)

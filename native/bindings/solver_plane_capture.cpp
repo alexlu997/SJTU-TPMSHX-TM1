@@ -32,17 +32,22 @@ nb::dict flow(PlaneArrays& a, const PlaneFlow& f, const char* stop) {
         "pressure_iterations"_a=steps, "inlet_pressure"_a=inlet);
 }
 
+}  // namespace
+
 nb::dict energy_settings(const tpmshx_energy_effective_settings_v1& s) {
+    using namespace nb::literals;
     return fields_dict("available"_a=s.available, "algorithm"_a=s.algorithm, "require_enthalpy_update_on_temperature"_a=s.require_enthalpy_update_on_temperature,
         "max_iterations"_a=s.max_iterations, "sweeps"_a=s.sweeps, "omega"_a=s.omega, "update_tolerance"_a=s.update_tolerance,
         "temperature_update_tolerance"_a=s.temperature_update_tolerance, "coupled_energy_tolerance"_a=s.coupled_energy_tolerance, "equation_energy_tolerance"_a=s.equation_energy_tolerance);
 }
 
 nb::dict energy_result(const tpmshx_energy_result_v1& e) {
+    using namespace nb::literals;
     return fields_dict("algorithm"_a=e.algorithm, "has_temperature_update"_a=e.has_temperature_update, "temperature_update"_a=e.temperature_update, "picard_relaxation"_a=e.picard_relaxation);
 }
 
-nb::dict enthalpy(const tpmshx_enthalpy_result_v1& h) {
+nb::dict enthalpy_view(const tpmshx_enthalpy_result_v1& h) {
+    using namespace nb::literals;
     const auto& a = h.audit;
     auto audit = fields_dict("net"_a=a.net, "solid_abs_sum"_a=a.solid_abs_sum, "denominator"_a=a.denominator, "coupled_ratio"_a=a.coupled_ratio, "equation_ratio"_a=a.equation_ratio,
         "fluid_equations_computed"_a=bool(a.fluid_equations_computed),
@@ -52,6 +57,26 @@ nb::dict enthalpy(const tpmshx_enthalpy_result_v1& h) {
         "heos_polish"_a=bool(h.heos_polish), "coolprop_version"_a=static_cast<const char*>(h.coolprop_version),
         "audit_available"_a=bool(h.audit_available), "audit"_a=audit);
 }
+
+nb::list closure_list(const tpmshx_stage_range_record_v1* rows, size_t count) {
+    using namespace nb::literals;
+    return items(count, [&](size_t i) {
+        const auto& r = rows[i];
+        const auto& v = *r.sample;
+        const auto extremum = [&](double value, const size_t* index) -> nb::object {
+            return v.have_finite ? nb::make_tuple(value, sequence(index, v.ndim)) : nb::object(nb::none());
+        };
+        auto row = fields_dict("view"_a=v.view, "model"_a=v.model, "topology"_a=v.topology, "stage"_a=v.stage, "layout"_a=v.layout,
+            "side"_a=(v.side ? "B" : "A"), "shape"_a=sequence(v.shape, v.ndim), "bounds"_a=nb::make_tuple(v.lower, v.upper),
+            "low"_a=v.low, "high"_a=v.high, "size"_a=v.size, "nonfinite"_a=v.nonfinite,
+            "minimum"_a=extremum(v.minimum, r.minimum_index), "maximum"_a=extremum(v.maximum, r.maximum_index));
+        return nb::make_tuple(row, r.source_count, r.label, r.quantity, r.unit);
+    });
+}
+
+namespace {
+using namespace nb::literals;
+using namespace stages;
 
 nb::dict thermal(PlaneArrays& a, const PlaneThermal& t) {
     auto out = fields_dict("shape"_a=nb::make_tuple(t.nx, t.ny), "mode"_a=t.mode, "stop"_a=t.stop, "iterations"_a=t.iterations, "residual"_a=t.residual, "q_b"_a=t.q_b,
@@ -81,23 +106,8 @@ nb::dict thermal(PlaneArrays& a, const PlaneThermal& t) {
             return fields_dict("iterations"_a=c.iterations, "passed"_a=bool(c.gates[0]), "equations_ok"_a=bool(c.gates[1]));
         });
     }
-    if (t.mode == 2) out["enthalpy_info"] = enthalpy(t.true_h);
+    if (t.mode == 2) out["enthalpy_info"] = enthalpy_view(t.true_h);
     return out;
-}
-
-nb::list closures(const tpmshx_stage_range_record_v1* rows, size_t count) {
-    return items(count, [&](size_t i) {
-        const auto& r = rows[i];
-        const auto& v = *r.sample;
-        const auto extremum = [&](double value, const size_t* index) -> nb::object {
-            return v.have_finite ? nb::make_tuple(value, sequence(index, v.ndim)) : nb::object(nb::none());
-        };
-        auto row = fields_dict("view"_a=v.view, "model"_a=v.model, "topology"_a=v.topology, "stage"_a=v.stage, "layout"_a=v.layout,
-            "side"_a=(v.side ? "B" : "A"), "shape"_a=sequence(v.shape, v.ndim), "bounds"_a=nb::make_tuple(v.lower, v.upper),
-            "low"_a=v.low, "high"_a=v.high, "size"_a=v.size, "nonfinite"_a=v.nonfinite,
-            "minimum"_a=extremum(v.minimum, r.minimum_index), "maximum"_a=extremum(v.maximum, r.maximum_index));
-        return nb::make_tuple(row, r.source_count, r.label, r.quantity, r.unit);
-    });
 }
 
 nb::dict summary(const PlaneSummary& s) {
@@ -190,8 +200,8 @@ nb::dict detach_plane(stages::Capture2D& capture) {
         });
         return fields_dict("algorithm"_a=t.algorithm, "cp"_a=cp);
     });
-    out["observations"] = closures(records.observations, records.observation_count);
-    out["last_ranges"] = closures(records.last, records.last_count);
+    out["observations"] = closure_list(records.observations, records.observation_count);
+    out["last_ranges"] = closure_list(records.last, records.last_count);
     out["mass_matches"] = items(2, [&](size_t i) {
         const auto* faces = view.evidence.thermal.mass[i];
         return nb::make_tuple(faces[0].data == r.main.mass_x[i].data, faces[1].data == r.main.mass_y[i].data);

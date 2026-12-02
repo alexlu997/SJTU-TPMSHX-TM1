@@ -46,7 +46,7 @@ def test_invalid_axes_rejected_before_runtime_and_file_handoff(
     def unexpected_runtime(*args, **kwargs):
         pytest.fail('invalid grid axes reached numerical runtime construction')
     monkeypatch.setattr(full_2d_stage, 'run_stage', unexpected_runtime)
-    monkeypatch.setattr(full_3d_stage, 'run_saved', unexpected_runtime)
+    monkeypatch.setattr(full_3d_stage, 'run_stage', unexpected_runtime)
     with pytest.raises(ValueError, match='axis order'):
         if entry == 'public':
             run_case(case, stage_control())

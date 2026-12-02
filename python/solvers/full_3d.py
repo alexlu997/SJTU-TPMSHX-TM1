@@ -22,28 +22,20 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
         raise ValueError('cpp requires RunControl.native_library for this host')
     control.check_cancelled()
     try:
-        runtime = full_3d_stage.open_library(
-            control.native_library, getattr(control, 'native_table_directory', None))
+        driver = full_3d_stage.StageDriver(
+            control.native_library, table_directory=getattr(control, 'native_table_directory', None))
     except Exception:
         validate_saved_axes(case)
         raise
-    _, library, abi, table_directory = runtime
-    checked = full_3d_stage.borrow_mesh(case, library)
+    checked = driver.mesh_shape(case)
     if checked is None:
         validate_saved_axes(case)
-    full_3d_stage.require_saved_stage(library)
-    query = full_3d_stage.execution_view_query(library)
-    output = full_3d_stage.run_saved(
-        case, library, abi, table_directory, query,
-        mesh=checked, native_cpu_threads=control.native_cpu_threads,
+    shape, cell_mm, wall_mm, nu = validate_saved_case(case, checked)
+    output = full_3d_stage.run_stage(
+        driver, case, shape, cell_mm, wall_mm, nu, control,
         resume_state=resume_state, checkpoint=checkpoint, checkpoint_due=checkpoint_due,
-        validate_case=validate_saved_case,
-        check_cancelled=control.check_cancelled,
-        cancel_check=control.cancel_check,
-        report_progress=control.report_progress,
-        iteration=control.iteration,
-        outer_iteration=control.outer_iteration,
     )
+    abi = 2
     cfg = case.parameters
     prepared = cfg['prepared']
     detached = output['detached']

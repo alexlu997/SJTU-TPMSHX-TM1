@@ -76,12 +76,4 @@ bool prepare_solver_mesh(tpmshx_stage_mesh_v1& mesh) {
     }
     return true;
 }
-}
-
-extern "C" int TPMSHX_THERMAL_CALL tpmshx_stage_borrow_mesh_v1(tpmshx_stage_mesh_v1* mesh) {
-    try {
-        return mesh && tpmshx::stages::prepare_solver_mesh(*mesh);
-    } catch (const std::exception&) {
-        return 0;
-    }
-}
+}  // namespace tpmshx::stages
