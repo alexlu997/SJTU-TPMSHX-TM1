@@ -266,19 +266,21 @@ def restore_pair(candidates, hosts):
     for run_id in candidates:
         try:
             pair = qualified_pair(run_id)
+            if not pair:
+                continue
+            if any(pair[p][k] != hosts[p][k] for p in PLATFORMS for k in ('image', 'python')):
+                print(f'Main run {run_id} has a different hosted image or Python version.')
+                continue
+            if all(restore_native(p, pair[p], hosts[p]) for p in PLATFORMS):
+                print(f'Use both verified native archives from main run {run_id}.')
+                return True
         except HTTPError as error:
-            if error.code not in {404, 410}:
+            if error.code in {404, 410}:
+                print(f'Main run {run_id} or its build evidence is no longer available.')
+            elif 500 <= error.code < 600:
+                print(f'Skip main run {run_id} after HTTP {error.code} from GitHub.')
+            else:
                 raise
-            print(f'Main run {run_id} or its build evidence is no longer available.')
-            continue
-        if not pair:
-            continue
-        if any(pair[p][k] != hosts[p][k] for p in PLATFORMS for k in ('image', 'python')):
-            print(f'Main run {run_id} has a different hosted image or Python version.')
-            continue
-        if all(restore_native(p, pair[p], hosts[p]) for p in PLATFORMS):
-            print(f'Use both verified native archives from main run {run_id}.')
-            return True
     print('No complete, unexpired main pair matches both toolchains. Build both platforms.')
     return False
 
