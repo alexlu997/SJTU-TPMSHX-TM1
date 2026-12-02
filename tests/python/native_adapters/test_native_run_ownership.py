@@ -294,7 +294,7 @@ def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
     else:
         args = (widths, (np.arange(3.), np.arange(width.size + 1.)), (10., .01, .5, .5), (), ())
     ref = weakref.ref(width)
-    result = _with_python_thread(lambda: getattr(module, entry)(*args))
+    result = _with_python_thread(lambda args=args: getattr(module, entry)(*args))
     assert result is True if entry == 'check_plane_mesh' else result[2] == 0
     del args, width, widths
     gc.collect()

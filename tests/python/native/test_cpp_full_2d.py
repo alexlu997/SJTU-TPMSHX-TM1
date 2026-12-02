@@ -9,7 +9,6 @@ import sys
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import full_2d_stage
 from tm1.solvers import full_2d
 from tm1.data_types.portable_data import mutable_data
 from tm1.run_control.cancellation import CancelledError
