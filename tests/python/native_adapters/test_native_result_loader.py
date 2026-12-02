@@ -1,14 +1,17 @@
 """Check lazy result loading, float64/int32 normalization, and fixed warning rules."""
+import gc
 import os
 from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
 import warnings
+import weakref
 
 import numpy as np
 import pytest
 
+from tests.python.native_thread_support import with_python_thread
 from tm1.cpp_interface import _native_result as native
 from tm1.cpp_interface import extensions
 
@@ -306,7 +309,6 @@ def test_primitive_status_preserves_the_python_exception(status, cause, number, 
 
 @pytest.mark.parametrize('entry', ['array_checks', 'zone_temperatures', 'query'])
 def test_python_thread_runs_during_long_native_calculations(entry):
-    from threading import Event, Thread
     from dataclasses import replace
     from tm1.cpp_interface import _native_result_stage as stage, result_evaluation
     from tm1.postprocess.evaluation import _declaration_dimension, _raw_field_names
@@ -314,6 +316,7 @@ def test_python_thread_runs_during_long_native_calculations(entry):
 
     module = extensions.load('result').module
     data = np.ones((640, 640))
+    ref = weakref.ref(data)
     if entry == 'array_checks':
         args = (data,)
     elif entry == 'zone_temperatures':
@@ -326,24 +329,10 @@ def test_python_thread_runs_during_long_native_calculations(entry):
         tree = packed.pack(field, result_evaluation.QUALIFICATION, _declaration_dimension, _raw_field_names,
                            module.saved_gate_names)
         args = (tree, stage._Fault, result_evaluation.QUALIFICATION, None, {}, lambda events: None)
+        del field, packed, tree
     function = getattr(module, entry)
-    ready, go, ran = Event(), Event(), Event()
-
-    def advance():
-        ready.set()
-        go.wait()
-        ran.set()
-
-    worker = Thread(target=advance)
-    worker.start()
-    ready.wait()
-    interval = sys.getswitchinterval()
-    try:
-        sys.setswitchinterval(10.)
-        go.set()
-        result = function(*args)
-        advanced = ran.is_set()
-    finally:
-        sys.setswitchinterval(interval)
-        worker.join()
-    assert advanced and result[2] == 0
+    result = with_python_thread(lambda call, args=args: call(function, *args))
+    assert result[2] == 0
+    del args, data
+    gc.collect()
+    assert ref() is None

@@ -231,39 +231,23 @@ def test_module_requires_typed_widths_fields_and_counts(native_control, monkeypa
 
 
 def test_python_thread_runs_during_native_quick_solve(native_control, monkeypatch):
-    from threading import Event, Thread
+    from tests.python.native_thread_support import with_python_thread
     from tm1.cpp_interface import extensions
 
     case = prepared('counter', 'const')
     module = extensions.load('solver', native_control.native_library).module
     solve = module.run_quick
-    ready, go, advanced = Event(), Event(), Event()
-
-    def advance():
-        ready.set()
-        go.wait()
-        advanced.set()
+    statuses = []
 
     def observed(*args):
-        interval = sys.getswitchinterval()
-        try:
-            sys.setswitchinterval(10.)
-            go.set()
-            run = solve(*args[:-2], lambda: False, lambda percent: None)
-            assert advanced.is_set() and run.status == 0
-            return run
-        finally:
-            sys.setswitchinterval(interval)
+        run = with_python_thread(
+            lambda call: call(solve, *args[:-2], lambda: False, lambda percent: None))
+        statuses.append(run.status)
+        return run
 
     monkeypatch.setattr(module, 'run_quick', observed)
-    thread = Thread(target=advance)
-    thread.start()
-    try:
-        ready.wait()
-        run_case(case, native_control)
-    finally:
-        go.set()
-        thread.join()
+    run_case(case, native_control)
+    assert statuses == [0]
 
 
 def test_quick_run_releases_its_python_objects(native_control, monkeypatch):
