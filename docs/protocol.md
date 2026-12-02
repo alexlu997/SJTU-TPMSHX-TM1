@@ -131,20 +131,23 @@ The worker starts `main.py worker --job-child JOB_DIR` with private pipes. The c
 before sending `child.start`. That message contains the requested stop flags, the resolved native library
 and the resolved table folder. A null table folder preserves the native driver's default. The child reads
 the CPU limit from `job.json`. A null limit selects the automatic budget. On Windows the child uses
-`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object. The worker creates the Job Object before the child.
-It gives the child only the standard handles and the Job Object handle, which is also in `TM1_JOB_OBJECT`.
-The venv `python.exe` can be a launcher that starts the real interpreter. As its first step, the real
-interpreter assigns itself to the Job Object and closes the inherited handle. Thus each process that it
-starts belongs to the Job Object. If this assignment fails, the child ends before `child.ready`. After the
-start, the worker assigns the launcher and records the `spawned` event. If that assignment fails, the worker
-stops the child, and the job fails with `worker.child_start_failed`. No child waits suspended for the worker.
+`CREATE_NEW_PROCESS_GROUP` and an unnamed Job Object without `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The worker
+creates the Job Object before the child. It gives the child only the standard handles and the Job Object
+handle, which is also in `TM1_JOB_OBJECT`. The venv `python.exe` can be a launcher that starts the real
+interpreter. Only the real interpreter assigns itself to the Job Object, as its first step, and closes its
+inherited handle. Each process that it starts then belongs to the Job Object without a parent-child
+assignment race. If this assignment fails, the child ends before `child.ready`. When `Popen` returns, the
+worker clears the inheritance flag on its handle. Then it records the `spawned` event. If creating the Job
+Object, starting the child, or clearing handle inheritance fails, the worker stops any created child and the
+job fails with `worker.child_start_failed`. No child waits suspended for the worker.
 On POSIX the child uses a new session. The worker detects the child exit from the process, because a
 descendant can keep the output pipe open. After the exit, the original worker terminates any remaining
-group members, so each copy of the pipe closes. Then it reads the pipe to its end and records the terminal
-state after the last event of the child. The exit cancels the start deadline. A `child.ready` that the worker
-reads after the exit starts nothing. A worker crash leaves the child free
-to save at its next boundary. Each child writes its output to `child.log`. The GUI reads the last
-500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
+group members (`TerminateJobObject` on Windows while the worker lives), so each copy of the pipe closes.
+Then it reads the pipe to its end and records the terminal state after the last event of the child. The exit
+cancels the start deadline. A `child.ready` that the worker reads after the exit starts nothing. The child
+detects worker loss through EOF on the control pipe. If it has received no `child.start` command, it exits.
+A running job pauses, cancels, or finishes as specified in the route table. Each child writes its output to
+`child.log`. The GUI reads the last 500,000 bytes, skips leading UTF-8 continuation bytes and replaces invalid text.
 
 The child publishes `terminal.json` after its route commits the outputs. The original worker waits for
 the child process. A replacement worker first records the lost state and waits until it can hold the
