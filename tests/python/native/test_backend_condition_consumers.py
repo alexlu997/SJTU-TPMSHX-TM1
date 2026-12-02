@@ -405,7 +405,15 @@ def test_gui_resumes_sou_and_exports_the_saved_result(win, native_path, tmp_path
         if not win.single_run.is_idle():
             win.single_run.cancel()
             _wait_for(win.single_run.is_idle, timeout=30)
-    assert len(finished) == 1 and not errors
+    card = win._run_status_card
+    store = win.worker_link.store
+    assert win.single_run._job_id is not None, (card.state, card.note.text(), errors, store / 'worker.log')
+    job = store / win.single_run._job_id
+    outcome = json.loads((job / 'events.jsonl').read_bytes().splitlines()[-1])['data']
+    assert (outcome['state'] == 'completed' and card.state in ('success', 'warning')
+            and len(finished) == 1 and not errors), (
+        f"GUI {card.state}: {card.note.text()}\nWorker {outcome['state']}: {outcome.get('error')}"
+        f"\nDialogs: {errors}\nLogs: {job / 'child.log'}, {store / 'worker.log'}")
     directory = win.cache.result_file().parent
     run = json.loads((directory / 'run.json').read_text(encoding='utf-8'))
     assert run['native_source'] == str(native_path.resolve())
