@@ -10,7 +10,7 @@ def _call_native(function, args):
     return function(*args)
 
 
-def with_python_thread(exercise):
+def with_python_thread(exercise, *, attempts=100):
     """Run the native call until another Python thread observes its frame."""
     caller = get_ident()
     call_offset = next(instruction.offset for instruction in dis.get_instructions(_call_native)
@@ -44,7 +44,7 @@ def with_python_thread(exercise):
     try:
         assert sampled.wait(5), 'The observer did not start'
         sys.setswitchinterval(10.)
-        for _ in range(100):
+        for _ in range(attempts):
             value = exercise(call)
             if observed.is_set():
                 return value

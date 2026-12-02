@@ -240,8 +240,12 @@ def test_python_thread_runs_during_native_quick_solve(native_control, monkeypatc
     statuses = []
 
     def observed(*args):
-        run = with_python_thread(
-            lambda call: call(solve, *args[:-2], lambda: False, lambda percent: None))
+        def exercise(call):
+            run = call(solve, *args[:-2], lambda: False, lambda percent: None)
+            assert run.status == 0
+            return run
+
+        run = with_python_thread(exercise, attempts=1)
         statuses.append(run.status)
         return run
 
