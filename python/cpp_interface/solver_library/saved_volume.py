@@ -307,9 +307,10 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
     prepared = cfg['prepared']
     ranges = _ranges(case.metadata.get('applicability_inputs', ()))
     notices = tuple(case.metadata['notices'])
-    reference = (*data['reference_head'], number(cell_mm), number(wall_mm), number(cfg['eps']))
+    raw_eps = cfg['eps']
     fields = dict(data['fields'])
     fields['wall_thickness_m'] = _field(case.design_fields['t_field_m'])
+    reference = (*data['reference_head'], number(cell_mm), number(wall_mm), number(raw_eps))
     resources = validate_saved_resources(case, nu)
     df_mode = int(cfg.get('df_mode', 'cfd_smooth') == 'experimental')
     lengths = tuple(number(cfg[key]) for key in ('L', 'H', 'Lz'))

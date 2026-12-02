@@ -29,25 +29,17 @@ tpmshx_preparation_text_v1 VolumeInputHolder::text(nb::handle value) {
 }
 
 tpmshx_preparation_array_v1 VolumeInputHolder::prep_array(nb::handle value) {
-    if (PyObject_CheckBuffer(value.ptr())) {
-        PyObject* view = PyMemoryView_FromObject(value.ptr());
-        if (!view) throw nb::python_error();
-        auto holder = nb::steal<nb::object>(view);
-        auto a = nb::cast<Input>(holder, false);
-        if (reinterpret_cast<uintptr_t>(a.data()) % alignof(double))
-            throw nb::value_error("saved 3D arrays must be aligned");
-        const double* data = a.data();
-        const size_t size = a.size();
-        owners.append(std::move(holder));
-        return {data, size};
-    }
-    auto a = nb::cast<Input>(value, false);
+    if (!PyObject_CheckBuffer(value.ptr()))
+        throw nb::type_error("saved 3D arrays must support the Python buffer protocol");
+    PyObject* view = PyMemoryView_FromObject(value.ptr());
+    if (!view) throw nb::python_error();
+    auto holder = nb::steal<nb::object>(view);
+    auto a = nb::cast<Input>(holder, false);
     if (reinterpret_cast<uintptr_t>(a.data()) % alignof(double))
         throw nb::value_error("saved 3D arrays must be aligned");
     const double* data = a.data();
     const size_t size = a.size();
-    views.push_back(std::move(a));
-    if (!PyCapsule_CheckExact(value.ptr())) dlpack_refs.push_back(value.ptr());
+    owners.append(std::move(holder));
     return {data, size};
 }
 

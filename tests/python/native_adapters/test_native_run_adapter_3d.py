@@ -1162,6 +1162,17 @@ def test_saved_volume_preserves_double_error_precedence():
     with pytest.raises(TypeError):
         run_case(replace(case, parameters=third_params), _control())
 
+    missing_wall_fields = {k: v for k, v in case.design_fields.items() if k != 't_field_m'}
+    bad_eps_params = mutable_data(case.parameters)
+    bad_eps_params['eps'] = 'bad-porosity'
+    with pytest.raises(KeyError, match='t_field_m'):
+        run_case(replace(case, parameters=bad_eps_params, design_fields=missing_wall_fields), _control())
+
+    missing_eps_params = mutable_data(case.parameters)
+    missing_eps_params.pop('eps')
+    with pytest.raises(KeyError, match='eps'):
+        run_case(replace(case, parameters=missing_eps_params, design_fields=missing_wall_fields), _control())
+
     fourth_params = mutable_data(case.parameters)
     fourth_params['eps'] = 'bad-porosity'
     with pytest.raises(TypeError):

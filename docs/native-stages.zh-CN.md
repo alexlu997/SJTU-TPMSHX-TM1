@@ -25,7 +25,7 @@ Preparation ABI 5 与 Quick Design 准备 v3 定义现行 C 阶段接口。Quick
 准备库计算物理网格、端口、场与模型证据；求解库运行准备态；结果扩展独立评估已记录证据。
 
 准备态 C 描述符按值复制后，副本仍然借用完整描述符的存储。
-在准备调用返回前须保持输入描述符及回调上下文有效且不变，并在对应的 `*_case_release_v1` 或 `*_flow_release_v1` 释放调用前保持准备所有者存活。
+在准备调用返回前须保持输入描述符不变且回调上下文有效（回调可更新其自身上下文状态），并在调用该结果对应的释放函数（完整二维／三维准备为 `*_case_release_v1` 或 `*_flow_release_v1`，Quick Design 准备为 `tpmshx_quick_prepared_release_v2`）前保持准备所有者存活。
 `Run2D` 与 `Run3D` 在调用 `close()` 或垃圾回收前持续持有其输入数组与回调引用。
 
 - **单位**：设计输入（`cell_length_mm`、`wall_thickness_mm`）使用 mm；保存的物理设计场使用 m。构建输运与闭合比例时保留既有 mm-to-m-to-mm 转换顺序。换热量在二维为 W/m、三维为 W；质量流量为 kg/s；温度为 K；压力为 Pa(abs)。

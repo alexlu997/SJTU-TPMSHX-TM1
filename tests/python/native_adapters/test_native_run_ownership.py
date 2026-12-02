@@ -344,21 +344,24 @@ def test_volume_run_holds_exported_buffer_until_close_and_resume_release():
         gc.collect()
         assert all(ref() is None for ref in cyclic_refs)
         assert events == ['released']
-
-        # Also prove cyclic GC collects DLPack-only exporter cycles for both create and restore.
-        for resume in (None, state):
-            dl_exporter = _DlpackOnlyExporter(args[0]['widths'][0])
-            dl_saved = dict(args[0], widths=(dl_exporter, args[0]['widths'][1], args[0]['widths'][2]))
-            dl_run = module.Run3D(dl_saved, *args[1:-1], resume)
-            dl_exporter.run = dl_run
-            dl_refs = [weakref.ref(dl_exporter), weakref.ref(dl_run)]
-            if resume is not None:
-                assert dl_run.phase == int(state['state.phase'][0])
-            del dl_saved, dl_exporter, dl_run
-            gc.collect()
-            assert all(ref() is None for ref in dl_refs)
     finally:
         _EXPORTER_STATE.clear()
+
+
+def test_volume_run_rejects_dlpack_only_and_raw_capsule_inputs():
+    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-reject-dlpack')
+    control = RunControl(native_library=str(library_path()), cpu_threads=1)
+    module, args = native_stage_support.volume_arguments(case, control)
+
+    dl_exporter = _DlpackOnlyExporter(args[0]['widths'][0])
+    dl_saved = dict(args[0], widths=(dl_exporter, args[0]['widths'][1], args[0]['widths'][2]))
+    with pytest.raises(TypeError, match='buffer protocol'):
+        module.Run3D(dl_saved, *args[1:])
+
+    capsule = np.array(args[0]['widths'][0], dtype=np.float64, copy=True).__dlpack__()
+    cap_saved = dict(args[0], widths=(capsule, args[0]['widths'][1], args[0]['widths'][2]))
+    with pytest.raises(TypeError, match='buffer protocol'):
+        module.Run3D(cap_saved, *args[1:])
 
 
 def test_volume_run_propagates_buffer_interrupt_without_dlpack_fallback():

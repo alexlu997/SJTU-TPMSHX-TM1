@@ -172,10 +172,7 @@ struct VolumeRun {
         if (nb::inst_ready(self)) {
             auto& r = *nb::inst_ptr<VolumeRun>(self);
             Py_VISIT(r.callbacks.ptr());
-            if (r.input) {
-                Py_VISIT(r.input->owners.ptr());
-                for (PyObject* owner : r.input->dlpack_refs) Py_VISIT(owner);
-            }
+            if (r.input) Py_VISIT(r.input->owners.ptr());
         }
         return 0;
     }
