@@ -1,5 +1,6 @@
 """Release native owners when an interrupt follows a successful transfer."""
 import ctypes as ct
+import dis
 import gc
 from contextlib import closing
 from threading import Event, Thread, get_ident
@@ -256,27 +257,53 @@ def test_plane_run_retains_arrays_and_collects_callback_cycles():
     assert all(ref() is None for ref in refs)
 
 
-def _with_python_thread(fn):
-    ready, go, progressed = Event(), Event(), Event()
-    def worker():
-        ready.set()
-        go.wait()
-        progressed.set()
-    thread = Thread(target=worker)
+def _call_native(function, args):
+    return function(*args)
+
+
+def _with_python_thread(exercise):
+    caller = get_ident()
+    call_offset = next(instruction.offset for instruction in dis.get_instructions(_call_native)
+                       if instruction.opname == 'CALL_FUNCTION_EX')
+    step, sampled, observed, finished = Event(), Event(), Event(), Event()
+
+    def observe():
+        sampled.set()
+        while True:
+            step.wait()
+            step.clear()
+            if finished.is_set():
+                return
+            frame = sys._current_frames()[caller]
+            # Count only the native call itself. Python callbacks have another top frame.
+            if frame.f_code is _call_native.__code__ and frame.f_lasti == call_offset:
+                observed.set()
+            sampled.set()
+
+    def call(function, *args):
+        sampled.clear()
+        step.set()
+        try:
+            return _call_native(function, args)
+        finally:
+            assert sampled.wait(5), 'The observer did not sample the native call'
+
+    thread = Thread(target=observe)
     thread.start()
-    ready.wait()
     previous = sys.getswitchinterval()
     try:
+        assert sampled.wait(5), 'The observer did not start'
         sys.setswitchinterval(10.)
-        go.set()
-        value = fn()
-        advanced = progressed.is_set()
+        for _ in range(100):
+            value = exercise(call)
+            if observed.is_set():
+                return value
+        pytest.fail('The observer did not run Python inside the native call')
     finally:
         sys.setswitchinterval(previous)
-        go.set()
+        finished.set()
+        step.set()
         thread.join()
-    assert advanced
-    return value
 
 
 @pytest.mark.parametrize('entry', ['ports_complete', 'plane_zones', 'check_plane_mesh'])
@@ -294,73 +321,37 @@ def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
     else:
         args = (widths, (np.arange(3.), np.arange(width.size + 1.)), (10., .01, .5, .5), (), ())
     ref = weakref.ref(width)
-    result = _with_python_thread(lambda args=args: getattr(module, entry)(*args))
+    result = _with_python_thread(lambda call, args=args: call(getattr(module, entry), *args))
     assert result is True if entry == 'check_plane_mesh' else result[2] == 0
     del args, width, widths
     gc.collect()
     assert ref() is None
 
 
-def _check_advance_thread_progress(module, args):
-    # The first advance initializes the run. Arm the observer at the flow boundary.
-    step, checked, observed, finished = Event(), Event(), Event(), Event()
-    caller = get_ident()
-    with closing(module.Run2D(*args)) as run:
-        assert run.advance() == 1
-        assert run.advance() == 6
-
-        def observe():
-            while True:
-                step.wait()
-                step.clear()
-                if finished.is_set():
-                    return
-                try:
-                    run.phase
-                except ValueError as error:
-                    # The caller's top Python frame excludes progress inside a callback.
-                    caller_code = sys._current_frames()[caller].f_code
-                    if str(error) == 'native run is active' and caller_code is _check_advance_thread_progress.__code__:
-                        observed.set()
-                finally:
-                    checked.set()
-
-        observer = Thread(target=observe)
-        observer.start()
-        try:
-            while run.phase not in (3, 4) and not observed.is_set():
-                checked.clear()
-                step.set()
-                run.advance()
-                # A probe between steps does not count. Give it another numerical step.
-                assert checked.wait(5), 'The observer did not finish its phase query'
-        finally:
-            finished.set()
-            step.set()
-            observer.join()
-        assert observed.is_set(), 'The observer did not enter Python during Run2D.advance'
-
-
 @pytest.mark.parametrize('entry', ['create', 'restore', 'advance', 'drive', 'snapshot', 'take_result'])
 def test_plane_native_work_allows_thread_progress(entry):
     _, case = plane._case()
     module, args = native_stage_support.plane_arguments(case, plane._control([]))
-    if entry == 'advance':
-        _check_advance_thread_progress(module, args)
-        gc.collect()
-        return
-    with closing(module.Run2D(*args)) as run:
-        if entry in ('restore', 'snapshot'):
-            assert run.drive(lambda: True) == -1
-        if entry == 'restore':
-            args[-1] = run.snapshot()
-        if entry == 'take_result':
-            assert run.drive() == 0
-        fn = (lambda: module.Run2D(*args)) if entry in ('create', 'restore') else getattr(run, entry)
-        value = _with_python_thread(fn)
-        if entry in ('create', 'restore'):
-            value.close()
-        del value
+
+    def exercise(call):
+        if entry == 'create':
+            call(module.Run2D, *args).close()
+            return
+        with closing(module.Run2D(*args)) as run:
+            if entry == 'advance':
+                # Initialization ends at outer_boundary. Test a numerical flow step.
+                assert run.advance() == 1
+                assert run.advance() == 6
+            if entry in ('restore', 'snapshot'):
+                assert run.drive(lambda: True) == -1
+            if entry == 'restore':
+                call(module.Run2D, *args[:-1], run.snapshot()).close()
+            else:
+                if entry == 'take_result':
+                    assert run.drive() == 0
+                call(getattr(run, entry))
+
+    _with_python_thread(exercise)
     gc.collect()
 
 
