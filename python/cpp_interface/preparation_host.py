@@ -1,5 +1,5 @@
 """Pack preparation callbacks and release their native results."""
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import contextmanager
 import ctypes as ct
 from functools import lru_cache
@@ -12,7 +12,7 @@ from tm1.data_types.compute_config import Sco2NuConfig
 from tm1.run_control.run_warnings import RangeRecord, current_warnings, range_diagnostics
 from ._native_diagnostics import native_error
 from . import _native_preparation_case as abi, _native_properties
-from ._native_values import PackedArray, TOPOLOGIES, _Array, borrow_text, read_text
+from ._native_values import TOPOLOGIES, borrow_text, read_text
 from .stage_libraries import preparation_library
 
 
@@ -240,37 +240,6 @@ def _owned_result(bindings, key, inputs, options, bridge, water_error, chi_error
         bindings.releases[result_type](ct.byref(result))
 
 
-def borrow_ranges(rows, keepalive):
-    values = (abi._Range * len(rows))()
-    captured = (ct.c_uint32 * len(rows))()
-    keepalive.extend((values, captured))
-    for index, row in enumerate(rows):
-        value = values[index]
-        source = (abi._Text * len(row['source']))(*(borrow_text(item, keepalive) for item in row['source']))
-        shape = (ct.c_size_t * len(row['shape']))(*row['shape'])
-        keepalive.extend((source, shape))
-        value.source, value.source_count = source, len(source)
-        value.shape, value.rank = shape, len(shape)
-        for name in ('side', 'stage', 'layout', 'quantity', 'unit'):
-            setattr(value, name, borrow_text(row[name], keepalive))
-        value.bounds[:] = row['bounds']
-        if type(row['captured']) is not bool:
-            raise ValueError('range evidence requires an explicit capture flag')
-        captured[index] = row['captured']
-        if not row['captured']:
-            continue
-        sample = value.sample
-        for name in ('low', 'high', 'size', 'nonfinite'):
-            setattr(sample, name, row[name])
-        sample.have_finite = row['minimum'] is not None
-        if sample.have_finite:
-            for name in ('minimum', 'maximum'):
-                scalar, position = row[name]
-                setattr(sample, name, scalar)
-                setattr(sample, name + '_index', int(np.ravel_multi_index(position, row['shape'])))
-    return values, captured
-
-
 def pack_nu(target, settings, keepalive):
     target.mode = settings.mode == 'experimental'
     for index, value in enumerate((settings.alpha_D, settings.alpha_G)):
@@ -278,85 +247,6 @@ def pack_nu(target, settings, keepalive):
         target.alpha[index] = value or 0.
     for name in ('parameter_version', 'source', 'applicability'):
         setattr(target, name, borrow_text(getattr(settings, name), keepalive))
-
-
-class _PreparedMesh(ct.Structure):
-    _fields_ = [('dimension', ct.c_size_t), ('widths', _Array * 3), ('edges', _Array * 3)]
-    _fields_ += [(name, ct.c_double) for name in ('area_density', 'hydraulic_diameter', 'porosity', 'split_a')]
-    _fields_ += [('fields', _Array * 3), ('side_geometry', _Array * 2),
-                 ('axis_present', ct.c_uint32 * 2), ('axes', (ct.c_int32 * 6) * 2),
-                 ('solver_widths', abi._Array * 3), ('solver_area', abi._Array), ('solver_diameter', abi._Array)]
-
-    @property
-    def shape(self):
-        return tuple(width.size for width in self.solver_widths[:self.dimension])
-
-
-def borrow_solver_mesh(case, library, dimension):
-    """Borrow the prepared mesh. Other numeric layouts use the portable schema checks."""
-    try:
-        check = library.tpmshx_stage_borrow_mesh_v1
-    except AttributeError as error:
-        raise ValueError('native solver library lacks tpmshx_stage_borrow_mesh_v1; rebuild the library') from error
-    keepalive = []
-
-    def view(array):
-        if not (isinstance(array, np.ndarray) and array.dtype == np.float64 and array.dtype.isnative
-                and array.flags['C_CONTIGUOUS'] and array.flags['ALIGNED']):
-            raise TypeError('borrowed solver mesh requires contiguous native float64 arrays')
-        packed = PackedArray(array)
-        keepalive.append(packed)
-        return packed.raw
-
-    grid = case.grid
-    axes = tuple('xyz'[:dimension])
-    try:
-        if (type(grid['dimension']) is not int or grid['dimension'] != dimension
-                or grid['length_unit'] != 'm' or tuple(grid['axis_order']) != axes):
-            return None
-        mesh = _PreparedMesh(dimension)
-        for i, axis in enumerate(axes):
-            mesh.widths[i] = view(grid['d' + axis])
-            mesh.edges[i] = view(grid[axis + '_edges'])
-        thermal = case.parameters['thermal_geometry']
-        if 'air_bulk_hv' in thermal and not (isinstance(thermal['air_bulk_hv'], Mapping) and not thermal['air_bulk_hv']):
-            return None
-        keys = ('A_0', 'D_h', 'epsilon')
-        values = tuple(thermal['uniform'][key] for key in keys) + (thermal['split_A'],)
-        # Accept historical saved CaseData scalar types before borrowing float64 values.
-        if any(type(x) not in (float, np.float16, np.float32, np.float64) for x in values):
-            return None
-        mesh.area_density, mesh.hydraulic_diameter, mesh.porosity, mesh.split_a = values
-        if thermal['fields'] is not None:
-            for i, key in enumerate(keys):
-                mesh.fields[i] = view(thermal['fields'][key])
-        sides = thermal['side_geometry']
-        if sides is not None:
-            if set(sides) != {'A', 'B'}:
-                return None
-            for i, side in enumerate('AB'):
-                mesh.side_geometry[i] = view(sides[side])
-        if dimension == 3:
-            mappings = case.parameters['prepared']['axes']
-            if not set(mappings).issubset('AB'):
-                return None
-            for i, side in enumerate('AB'):
-                mapping = mappings.get(side)
-                if mapping is None:
-                    continue
-                indices = (mapping['cross1_real_axis'], mapping['stream_real_axis'], mapping['cross2_real_axis'],
-                           *mapping['solver_to_real_perm'])
-                if len(indices) != 6 or any(type(x) is not int or x not in (0, 1, 2) for x in indices):
-                    return None
-                mesh.axes[i][:] = indices
-                mesh.axis_present[i] = 1
-    except (KeyError, IndexError, TypeError, ValueError, OverflowError, AttributeError):
-        return None
-    check.argtypes, check.restype = [ct.POINTER(_PreparedMesh)], ct.c_int
-    if check(ct.byref(mesh)):
-        mesh.storage = keepalive
-        return mesh
-    return None
 
 
 def validate_saved_resources(case, settings):
@@ -399,19 +289,6 @@ def validate_saved_resources(case, settings):
                 raise ValueError('Darcy-Forchheimer resource requires topology')
             resources.append((ref.name, ref.version, params['topology'], None))
     return resources
-
-
-def pack_saved_resources(case, models, nu, saved, settings, keepalive):
-    for index, (name, version, parameter, selection) in enumerate(validate_saved_resources(case, settings)):
-        model = models[index]
-        model.name, model.version = borrow_text(name, keepalive), borrow_text(version, keepalive)
-        if index < 2:
-            model.side = borrow_text('AB'[index], keepalive)
-            saved.resource_fluids[index] = borrow_text(parameter, keepalive)
-            pack_nu(saved.resource_nu[index], selection, keepalive)
-        elif index == 3:
-            saved.resource_topology = borrow_text(parameter, keepalive)
-    pack_nu(nu, settings, keepalive)
 
 
 _GEOMETRY_FIELDS = tuple(name for name, _ in abi._GeometryCache._fields_)

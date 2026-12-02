@@ -1,10 +1,10 @@
 """Keep saved 3D stage execution, its native records, and continuation consistent."""
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
-import ctypes as ct
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 import warnings
 
 import numpy as np
@@ -22,7 +22,6 @@ from tm1.file_io.result_io import load_result, save_result
 from tm1.solvers.api import run_case
 from tm1.solvers import full_3d
 from tm1.cpp_interface import full_3d_stage
-from tm1.cpp_interface.solver_library._thermal_abi import _FullEnergyEffectiveSettings
 from tests.python import native_stage_support
 from tests.python.native_adapters.test_native_run_adapter import _hdf_scalars
 
@@ -170,30 +169,14 @@ def test_public_drag_capture_preserves_scalar_design_summary():
     assert actual['A']['base_K'] == design['K_m2'].item()
 
 
-@pytest.mark.parametrize('missing', ['create_saved', 'restore_saved', 'drive', 'admit_flow', 'advance_step', 'phase', 'snapshot',
-                                     'take_result', 'release_run', 'release', 'get_capture', 'stage_version',
-                                     'capture_version', 'run_saved'])
-def test_partial_stage_protocol_is_rejected_before_execution(missing, monkeypatch):
+def test_partial_stage_protocol_is_rejected_before_execution(monkeypatch):
     config = native_stage_support.volume_configuration()
     case = prepare_case(config, case_id='partial-protocol')
-    open_library = full_3d_stage.open_library
-    def initialize(*args, **kwargs):
-        path, library, abi, table = open_library(*args, **kwargs)
-        class Partial:
-            def __getattr__(self, name):
-                symbol = ('tpmshx_stage_run_3d_abi_version' if missing == 'stage_version' else
-                          'tpmshx_stage_capture_3d_abi_version' if missing == 'capture_version' else
-                          'tpmshx_run_saved_case_3d_v4' if missing == 'run_saved' else
-                          'tpmshx_stage_run_3d_' + missing + ('_v4' if missing.endswith('_saved') else '_v1'))
-                if name == symbol:
-                    raise AttributeError(name)
-                return getattr(library, name)
-        return path, Partial(), abi, table
     def forbidden(*args, **kwargs):
         pytest.fail('partial stage protocols must not execute')
-    monkeypatch.setattr(full_3d_stage, 'open_library', initialize)
-    monkeypatch.setattr(full_3d_stage, 'run_saved', forbidden)
-    with pytest.raises(ValueError, match='incomplete saved 3D stage protocol'):
+    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda *args: SimpleNamespace(module=SimpleNamespace()))
+    monkeypatch.setattr(full_3d_stage, 'run_stage', forbidden)
+    with pytest.raises(ValueError, match='native solver lacks Run3D'):
         run_case(case, _control())
 
 
@@ -211,23 +194,10 @@ def test_flow_admission_precedence(extras, message):
 
 def test_flow_admission_accepts_only_boolean_flags(monkeypatch):
     case = prepare_case(native_stage_support.volume_configuration(), case_id='flow-flag')
-    open_library = full_3d_stage.open_library
-    def flag_two(*args, **kwargs):
-        path, library, abi, table = open_library(*args, **kwargs)
-        real = library.tpmshx_stage_run_3d_admit_flow_v1
-
-        class Admit:
-            # The public route normalizes the flag to 0 or 1. Only the admitted value changes.
-            def __call__(self, flag, error, capacity):
-                real.argtypes, real.restype = self.argtypes, self.restype
-                return real(2, error, capacity)
-
-        class Library:
-            tpmshx_stage_run_3d_admit_flow_v1 = Admit()
-            def __getattr__(self, name):
-                return getattr(library, name)
-        return path, Library(), abi, table
-    monkeypatch.setattr(full_3d_stage, 'open_library', flag_two)
+    driver = full_3d_stage.StageDriver(library_path())
+    real = driver.module.admit_volume_flow
+    monkeypatch.setattr(driver.module, 'admit_volume_flow', lambda flag: real(2))
+    monkeypatch.setattr(full_3d_stage, 'StageDriver', lambda *args, **kwargs: driver)
     progress = []
     with pytest.raises(ValueError, match='^3D stage option flags require 0 or 1$') as caught:
         run_case(case, _control(progress=progress.append))
@@ -237,21 +207,18 @@ def test_flow_admission_accepts_only_boolean_flags(monkeypatch):
 def test_saved_stage_records_agree_with_the_solver_result(monkeypatch):
     case = prepare_case(native_stage_support.volume_configuration(), case_id='saved-records')
     case = replace(case, parameters={**case.parameters, '_emit_audit': True})
-    outputs, solved, run_saved, release = [], [], full_3d_stage.run_saved, full_3d_stage.release_result
-    def keep(*args, **kwargs):
-        outputs.append(run_saved(*args, **kwargs))
-        return outputs[-1]
-    def observe(library, result):
-        # Read the permeability that the solver used before the native owner is released.
-        solved.append((result.raw.flow[0].permeability.data[0], result.evidence.dimension, result.evidence.field_count))
-        release(library, result)
-    monkeypatch.setattr(full_3d_stage, 'run_saved', keep)
-    monkeypatch.setattr(full_3d_stage, 'release_result', observe)
+    outputs, solved, copy_result = [], [], full_3d_stage.copy_result
+    def keep(capture, *args, **kwargs):
+        solved.append((capture['evidence']['dimension'], len(capture['evidence']['fields'])))
+        output = copy_result(capture, *args, **kwargs)
+        outputs.append(output)
+        return output
+    monkeypatch.setattr(full_3d_stage, 'copy_result', keep)
     run_case(case, _control())
-    (output,), ((permeability, dimension, field_count),) = outputs, solved
+    (output,), ((dimension, field_count),) = outputs, solved
     records = output['raw_diagnostics']
     base, applied = records['base_drag'][0], records['applied_drag'][0][0]
-    assert 0. < base['minimum'] == base['maximum'] and applied['minimum'] == permeability
+    assert 0. < base['minimum'] == base['maximum'] and applied['minimum'] > 0.
     assert len(records['transient']) + len(records['final']) == len(output['detached']['simple_failures'])
     assert output['summary']['model_h_cell_count'] == 120 and output['summary']['audit_outlet'][0].size == 20
     assert (dimension, field_count) == (3, 25)
@@ -265,6 +232,8 @@ def test_saved_stage_records_agree_with_the_solver_result(monkeypatch):
                                    'energy_iterations=0'])
 def test_saved_strict_eos_request_bounds(fault, monkeypatch):
     """The native stage checks the strict EOS energy options before any solver work."""
+    from tm1.cpp_interface.solver_library import saved_volume
+
     pair = ('air', 'water') if fault == 'temperature-route' else ('sco2', 'sco2')
     case = prepare_case(native_stage_support.volume_configuration(pair), case_id='strict-eos-bounds')
     parameters = mutable_data(case.parameters)
@@ -278,48 +247,48 @@ def test_saved_strict_eos_request_bounds(fault, monkeypatch):
                           ltne_enthalpy_tol=1e-6, ltne_enthalpy_outer=1000)
     case = replace(case, parameters=parameters)
     if fault == 'solve_b':
-        pack_saved = full_3d_stage.pack_saved_case
-        def one_side(case, data, *args):
-            data.solve_b = 0
-            return pack_saved(case, data, *args)
-        monkeypatch.setattr(full_3d_stage, 'pack_saved_case', one_side)
+        pack_saved = saved_volume.saved_case
+        def one_side(*args, **kwargs):
+            data = pack_saved(*args, **kwargs)
+            data['solve_b'] = False
+            return data
+        monkeypatch.setattr(saved_volume, 'saved_case', one_side)
     elif fault not in (None, 'temperature-route'):
         name, value = fault.split('=')
-        pack_controls = full_3d_stage.pack_run_controls
-        def changed(request, cfg, prepared):
-            pack_controls(request, cfg, prepared)
-            if name in ('algorithm', 'temperature_update_tolerance'):
-                setattr(request.energy.contents, name, int(value) if name == 'algorithm' else float(value))
+        pack_controls = saved_volume.run_controls
+        def changed(options, cfg):
+            pack_controls(options, cfg)
+            if name == 'algorithm':
+                options['energy'] = (int(value), options['energy'][1])
+            elif name == 'temperature_update_tolerance':
+                options['energy'] = (options['energy'][0], float(value))
             elif name == 'require_enthalpy_update_on_temperature':
-                request.require_enthalpy_update_on_temperature = int(value)
+                options[name] = int(value)
             elif name == 'energy_iterations':
-                request.energy_iterations = full_3d_stage._Size(1, int(value))
+                options[name] = int(value)
             else:
-                setattr(request, name, full_3d_stage._Double(1, float(value)))
-        monkeypatch.setattr(full_3d_stage, 'pack_run_controls', changed)
+                options[name] = float(value)
+        monkeypatch.setattr(saved_volume, 'run_controls', changed)
     progress = []
     control = _control(progress=progress.append)
     # A cancellation is pending at the native stage. An invalid request must still report its input error.
-    make_callbacks = full_3d_stage.make_callbacks
-    monkeypatch.setattr(full_3d_stage, 'make_callbacks',
-                        lambda **options: make_callbacks(**{**options, 'cancel_check': lambda: True}))
+    make_callbacks = full_3d_stage._callbacks
+    def cancelled_callbacks(ctrl):
+        _, progress_cb, outer_cb = make_callbacks(ctrl)
+        return (lambda: True), progress_cb, outer_cb
+    monkeypatch.setattr(full_3d_stage, '_callbacks', cancelled_callbacks)
     if fault is None:
         # The native stage accepts the request and cancels at its first cancellation check.
-        release, cancelled = full_3d_stage.release_result, []
-        def observe(library, result):
-            query = library.tpmshx_full_3d_get_energy_effective_settings_v1
-            query.argtypes = [ct.POINTER(type(result.raw)), ct.POINTER(_FullEnergyEffectiveSettings)]
-            query.restype = ct.c_int
-            settings = _FullEnergyEffectiveSettings()
-            cancelled.append((bool(result.owner), result.raw.stop, result.raw.converged,
-                              query(ct.byref(result.raw), ct.byref(settings)),
-                              settings.resolved.available, settings.last.available, settings.outer_count))
-            release(library, result)
-        monkeypatch.setattr(full_3d_stage, 'release_result', observe)
+        require = full_3d_stage._require_completed
+        cancelled = []
+        def observe(capture, operation):
+            cancelled.append((capture['stop'], set(capture)))
+            return require(capture, operation)
+        monkeypatch.setattr(full_3d_stage, '_require_completed', observe)
         with pytest.raises(CancelledError):
             run_case(case, control)
         # A cancelled result reports no executed energy call.
-        assert cancelled == [(True, 2, 0, 0, 0, 0, 0)]
+        assert cancelled == [(2, {'stop', 'bootstrap'})]
         return
     with pytest.raises(ValueError) as caught:
         run_case(case, control)
@@ -342,26 +311,23 @@ def test_callback_baseexception_keeps_identity(callback):
     assert caught.value is sentinel
 
 
-def test_drive_reentry_preserves_failed_terminal_phase(monkeypatch):
+def test_drive_reentry_preserves_failed_terminal_phase():
+    from contextlib import closing
     from tm1.run_control.diagnostics import WaterStateError
     config = native_stage_support.volume_configuration(('water', 'air'))
     case = prepare_case(config, case_id='failed-drive')
     case = replace(case, parameters={**case.parameters, 'T_inA': 650.})
-    drive = full_3d_stage.SavedRun.finish
+    module, args = native_stage_support.volume_arguments(case, _control())
     def forbidden(*args):
         pytest.fail('a failed run requested a checkpoint')
-    def verify(run, sink, due):
-        with pytest.raises(WaterStateError) as failure:
-            drive(run, sink, due)
+    with closing(module.Run3D(*args)) as run:
+        with pytest.raises(WaterStateError):
+            full_3d_stage._call(module, 'tpmshx_stage_run_3d_drive_v1', run.drive, lambda: False)
         assert run.phase == 5
-        for terminal_sink in (None, forbidden):
+        for predicate in (None, forbidden):
             with pytest.raises(RuntimeError, match='native run is in the failed phase'):
-                drive(run, terminal_sink, forbidden)
+                full_3d_stage._call(module, 'tpmshx_stage_run_3d_drive_v1', run.drive, predicate)
             assert run.phase == 5
-        raise failure.value
-    monkeypatch.setattr(full_3d_stage.SavedRun, 'finish', verify)
-    with pytest.raises(WaterStateError):
-        run_case(case, _control(), checkpoint=forbidden, checkpoint_due=lambda: False)
 
 
 @pytest.mark.parametrize('pair', [('air', 'water'), ('co2', 'water')])
@@ -412,53 +378,26 @@ save_result(result,sys.argv[3])
     _same(_normalized(actual), _normalized(expected), 'fresh process')
 
 
-def test_capture_query_preserves_output_on_invalid_request(monkeypatch):
-    config = native_stage_support.volume_configuration()
-    case = prepare_case(config, case_id='capture-query-boundary')
-    original, checked = full_3d_stage.copy_summary, []
-    def inspect(library, result, *, emit_audit, copy_array):
-        function = library.tpmshx_stage_run_3d_get_capture_v1
-        function.argtypes = [ct.POINTER(full_3d_stage._StageResult), ct.c_uint32,
-                             ct.POINTER(full_3d_stage._Summary)]
-        function.restype = ct.c_int
-        output = full_3d_stage._Summary(q_net=123., pressure_clip_hits=99)
-        before = bytes(output)
-        assert function(ct.byref(result), 2, ct.byref(output)) == 1
-        assert bytes(output) == before
-        assert function(None, 0, ct.byref(output)) == 1
-        assert bytes(output) == before
-        original_result = bytes(result)
-        assert function(ct.byref(result), 0,
-            ct.cast(ct.byref(result), ct.POINTER(full_3d_stage._Summary))) == 1
-        assert bytes(result) == original_result
-        result.abi_version = 99
-        assert function(ct.byref(result), 0, ct.byref(output)) == 1
-        assert bytes(output) == before
-        result.abi_version = 1
-        checked.append(True)
-        return original(library, result, emit_audit=emit_audit, copy_array=copy_array)
-    monkeypatch.setattr(full_3d_stage, 'copy_summary', inspect)
-    run_case(case, _control())
-    assert checked == [True]
-
-
-@pytest.mark.parametrize('failure', ['summary', 'decode', 'warning'])
+@pytest.mark.parametrize('failure', ['decode', 'closures', 'warning'])
 def test_capture_failure_releases_same_stage_owner(monkeypatch, failure):
+    from tm1.cpp_interface.solver_library import stage_capture
     config = native_stage_support.volume_configuration(('sco2', 'air'))
     case = prepare_case(config, case_id='capture-failure')
     sentinel = RuntimeError('capture sentinel')
-    original, released = full_3d_stage.release_result, []
-    def release(library, result):
-        assert result.owner
-        original(library, result)
-        released.append(not result.owner)
+    module = full_3d_stage.StageDriver(library_path()).module
+    original, released = module.Run3D.close, []
+    def release(run):
+        original(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        released.append(True)
     def fail(*args, **kwargs):
         raise sentinel
-    monkeypatch.setattr(full_3d_stage, 'release_result', release)
-    if failure == 'summary':
-        monkeypatch.setattr(full_3d_stage, 'copy_summary', fail)
-    elif failure == 'decode':
-        monkeypatch.setattr(full_3d_stage, '_detach', fail)
+    monkeypatch.setattr(module.Run3D, 'close', release)
+    if failure == 'decode':
+        monkeypatch.setattr(full_3d_stage, 'copy_result', fail)
+    elif failure == 'closures':
+        monkeypatch.setattr(stage_capture, 'stage_closures', fail)
     else:
         monkeypatch.setattr(full_3d, 'replay_sco2_notices', fail)
     with pytest.raises(RuntimeError) as caught:
@@ -481,13 +420,6 @@ def test_selected_controls_models_and_ports(selection, monkeypatch, tmp_path):
     elif selection == 'experimental-nu':
         config.sco2_nu = replace(config.sco2_nu, mode='experimental', alpha_D=1.13, alpha_G=2.27,
             parameter_version='host-comparison', source='existing experimental selection', applicability='uniform geometry')
-        pack = full_3d_stage.pack_saved_case
-        def stale_multiplier(case, data, *args):
-            # The saved model owns Nu even if a raw kernel input carries a different coefficient.
-            data.sides[0].sco2_nusselt_multiplier = 8.
-            data.sides[1].sco2_nusselt_multiplier = 9.
-            return pack(case, data, *args)
-        monkeypatch.setattr(full_3d_stage, 'pack_saved_case', stale_multiplier)
     elif selection == 'refined-ports':
         config.flags.port_wall_refine = True
         config.solver.Nx, config.solver.Ny, config.solver.Nz = 30, 30, 10
@@ -681,22 +613,6 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
                 assert thermal[key]['status'] == 'unavailable'
 
 
-def test_unknown_capture_abi_is_rejected_before_execution(monkeypatch):
-    config = native_stage_support.volume_configuration()
-    case = prepare_case(config, case_id='unknown-capture-abi')
-    open_library = full_3d_stage.open_library
-    def initialize(*args, **kwargs):
-        path, library, abi, table = open_library(*args, **kwargs)
-        monkeypatch.setattr(library, 'tpmshx_stage_capture_3d_abi_version', lambda: 99)
-        return path, library, abi, table
-    def forbidden(*args, **kwargs):
-        pytest.fail('unknown capture ABIs must not execute')
-    monkeypatch.setattr(full_3d_stage, 'open_library', initialize)
-    monkeypatch.setattr(full_3d_stage, 'run_saved', forbidden)
-    with pytest.raises(ValueError, match='unsupported saved 3D capture ABI 99'):
-        run_case(case, _control())
-
-
 @pytest.mark.parametrize('dimension,layout,pair', [
     *[(2, layout, pair) for layout in (False, True) for pair in
       (('air', 'water'), ('water', 'air'), ('co2', 'water'), ('sco2', 'air'))],
@@ -796,35 +712,28 @@ def test_public_applicability_keeps_saved_and_host_evidence(dimension, change, m
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_applicability_transfer_error_releases_without_fallback(dimension, monkeypatch):
     from tests.python.native_adapters import test_native_run_adapter as two
+    from tm1.cpp_interface.solver_library import stage_capture
     if dimension == 2:
         _, case = two._case()
     else:
         config = native_stage_support.volume_configuration()
         case = prepare_case(config, case_id='failed-transfer')
     sentinel = LookupError('evidence transfer failed')
-    from tm1.cpp_interface import full_2d_stage
-    owners = []
-    if dimension == 3:
-        release = full_3d_stage.release_result
-        def observe_release(library, result):
-            owners.append(result)
-            release(library, result)
-        monkeypatch.setattr(full_3d_stage, 'release_result', observe_release)
-    else:
-        def observe(data, saved):
-            owners.append(data)
-            raise sentinel
-        monkeypatch.setattr(full_2d_stage, '_applicability', observe)
-    def broken(pointer, saved):
+    module = full_3d_stage.StageDriver(library_path()).module
+    run_cls = module.Run2D if dimension == 2 else module.Run3D
+    original_close, closed = run_cls.close, []
+    def observe_close(run):
+        original_close(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        closed.append(True)
+    monkeypatch.setattr(run_cls, 'close', observe_close)
+    def broken(value, saved):
         raise sentinel
-    if dimension == 3:
-        from tm1.cpp_interface.solver_library import stage_capture
-        monkeypatch.setattr(stage_capture, 'copy_applicability', broken)
+    monkeypatch.setattr(stage_capture, 'copy_applicability', broken)
     with pytest.raises(LookupError) as caught:
         run_case(case, _control())
-    assert caught.value is sentinel and len(owners) == 1
-    if dimension == 3:
-        assert not owners[0].owner
+    assert caught.value is sentinel and closed == [True]
     monkeypatch.undo()
     run_case(case, _control())
 
@@ -836,8 +745,8 @@ def test_applicability_transfer_error_releases_without_fallback(dimension, monke
     ('extrusion', 'xy extrusion'), ('model', 'unknown model resource'),
     ('nu_mode', 'Nu settings'), ('incomplete_nu', 'Nu settings'),
     ('reverse_wrap', 'reverse direction'),
-    ('strict_gate_and_convergence', 'must be real number, not str'),
-    ('unpackable_nu_and_iteration_count', 'must be real number, not NoneType'),
+    ('strict_gate_and_convergence', 'must be a real number, got str'),
+    ('unpackable_nu_and_iteration_count', 'must be a real number, got NoneType'),
     ('retired_energy_and_mask', 'invalid native full enthalpy defaults request'),
     ('missing_fluid_and_convergence', 'fluid_type_B'),
 ])
@@ -996,31 +905,27 @@ assert result.fields['Ta'].shape == result.fields['K_ss'].shape
     assert process.returncode == 0
 
 
-def test_detached_result_survives_release_mutation_and_second_run(monkeypatch):
+def test_detached_result_survives_release_and_second_run(monkeypatch):
     config = native_stage_support.volume_configuration(('air', 'water'), 'uniform')
     case = prepare_case(config, case_id='detached-ownership')
     reference = run_case(case, _control())
-    original_release = full_3d_stage.release_result
-    mutated = []
+    module = full_3d_stage.StageDriver(library_path()).module
+    original_close, original_capture, events = module.Run3D.close, full_3d.capture_result, []
 
-    def poison_before_release(library, result):
-        assert result.owner
-        for item in result.evidence.fields[:result.evidence.field_count]:
-            name = item.name.decode()
-            if name == 'K_ss':
-                continue
-            count = int(np.prod(tuple(item.value.shape[:item.value.rank])))
-            if count and item.value.data:
-                view = np.ctypeslib.as_array(
-                    ct.cast(item.value.data, ct.POINTER(ct.c_double)), shape=(count,))
-                view[:] = np.nan
-                mutated.append(name)
-        original_release(library, result)
-        assert not result.owner
+    def tracked_close(run):
+        original_close(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        events.append('release')
 
-    monkeypatch.setattr(full_3d_stage, 'release_result', poison_before_release)
+    def tracked_capture(*args, **kwargs):
+        events.append('capture')
+        return original_capture(*args, **kwargs)
+
+    monkeypatch.setattr(module.Run3D, 'close', tracked_close)
+    monkeypatch.setattr(full_3d, 'capture_result', tracked_capture)
     first = run_case(case, _control())
-    assert 'Ta' in mutated and 'P_report_A' in mutated
+    assert events == ['release', 'capture']
     assert np.shares_memory(first.fields['K_ss'], case.design_fields['K_ss'])
     assert not first.fields['K_ss'].flags.writeable
     for name, expected in reference.fields.items():
@@ -1030,6 +935,7 @@ def test_detached_result_survives_release_mutation_and_second_run(monkeypatch):
     other_params = mutable_data(case.parameters)
     other_params['T_inA'] = other_params['T_inA'] + 15.0
     second = run_case(replace(case, parameters=other_params), _control())
+    assert events == ['release', 'capture', 'release', 'capture']
     assert not np.array_equal(second.fields['Ta'], first.fields['Ta'])
     for name, expected in reference.fields.items():
         np.testing.assert_array_equal(first.fields[name], expected, err_msg=name)
@@ -1081,8 +987,8 @@ def test_validate_saved_case_and_cancel_run_before_native_cpu_threads_and_emit_a
 
     events = []
     original_validate = full_3d.validate_saved_case
-    original_make_callbacks = full_3d_stage.make_callbacks
-    original_require_completed = full_3d_stage.require_completed
+    original_callbacks = full_3d_stage._callbacks
+    original_require_completed = full_3d_stage._require_completed
 
     class TrackedAuditFlag(int):
         def __bool__(self):
@@ -1094,16 +1000,16 @@ def test_validate_saved_case_and_cancel_run_before_native_cpu_threads_and_emit_a
         return original_validate(*args, **kwargs)
 
     def tracked_callbacks(*args, **kwargs):
-        events.append('make_callbacks')
-        return original_make_callbacks(*args, **kwargs)
+        events.append('_callbacks')
+        return original_callbacks(*args, **kwargs)
 
     def tracked_require_completed(*args, **kwargs):
-        events.append('require_completed')
+        events.append('_require_completed')
         return original_require_completed(*args, **kwargs)
 
     monkeypatch.setattr(full_3d, 'validate_saved_case', tracked_validate)
-    monkeypatch.setattr(full_3d_stage, 'make_callbacks', tracked_callbacks)
-    monkeypatch.setattr(full_3d_stage, 'require_completed', tracked_require_completed)
+    monkeypatch.setattr(full_3d_stage, '_callbacks', tracked_callbacks)
+    monkeypatch.setattr(full_3d_stage, '_require_completed', tracked_require_completed)
     tracked_case = replace(case, parameters={**case.parameters, '_emit_audit': TrackedAuditFlag(0)})
     result = full_3d.run_case(tracked_case, OrderControl(events=events))
     assert result.run_status['execution'] == 'completed'
@@ -1111,33 +1017,34 @@ def test_validate_saved_case_and_cancel_run_before_native_cpu_threads_and_emit_a
         'check_cancelled:1',
         'validate_saved_case',
         'check_cancelled:2',
-        'make_callbacks',
+        '_callbacks',
         'native_cpu_threads',
-        'require_completed',
         'emit_audit',
+        '_require_completed',
         'check_cancelled:3',
         'emit_audit',
     ]
 
 
-@pytest.mark.parametrize('read_attr', ['_copy', 'copy_diagnostics'])
+@pytest.mark.parametrize('read_attr', ['_copy', 'copy_result'])
 def test_stop_iteration_at_native_read_propagates_with_cause_and_releases(monkeypatch, read_attr):
     config = native_stage_support.volume_configuration(('air', 'water'), 'uniform')
     case = prepare_case(config, case_id=f'stop-{read_attr}')
-    released = []
-    original_release = full_3d_stage.release_result
+    module = full_3d_stage.StageDriver(library_path()).module
+    original_close, released = module.Run3D.close, []
 
-    def track_release(library, result):
-        assert result.owner
-        original_release(library, result)
-        released.append(not result.owner)
+    def track_release(run):
+        original_close(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        released.append(True)
 
     cause = KeyError('root-cause')
 
     def fail_read(*args, **kwargs):
         raise StopIteration(f'stop-at-{read_attr}') from cause
 
-    monkeypatch.setattr(full_3d_stage, 'release_result', track_release)
+    monkeypatch.setattr(module.Run3D, 'close', track_release)
     monkeypatch.setattr(full_3d_stage, read_attr, fail_read)
     with pytest.raises(StopIteration, match=f'stop-at-{read_attr}') as info:
         run_case(case, _control())

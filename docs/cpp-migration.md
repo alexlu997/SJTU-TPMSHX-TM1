@@ -180,10 +180,9 @@ The native bindings in `python/cpp_interface/` are `full_2d_stage.py`, `full_3d_
 The solver hosts in `python/solvers/full_2d.py`, `python/solvers/full_3d.py`, and `python/solvers/quick_design.py` validate saved cases and build the public `FieldResult`.
 
 - **Full 2D** uses `_tm1_solver.Run2D` to start or restore a saved case. The C++ stage in `saved_plane.hpp` owns SIMPLE with fixed-density Anderson, inlet pressure shooting, property/thermal coupling, Richardson refinement, and final certificates. Main heat duty uses W/m.
-- **Full 3D (`full_3d.hpp`, `stage_run_3d_c_api.h`)**: saved stage ABI 4 (`tpmshx_run_saved_case_3d_v4`, `create_saved_v4`, `restore_saved_v4`) and capture ABI 2. Owns XYZ SIMPLE, optional coarse bootstrap (`tpmshx_full_3d_get_bootstrap_trace_v1`), thermal-first outer coupling, and final certificates. Main heat duty uses W.
+- **Full 3D** uses `_tm1_solver.Run3D` to start or restore a saved case. The C++ stage in `saved_volume.hpp` owns XYZ SIMPLE, optional coarse bootstrap, thermal-first outer coupling, and final certificates. Main heat duty uses W.
 - **Quick Design (`quick_design_driver.hpp`, `quick_design_stage.hpp`)**: `_tm1_solver.run_quick` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
-- **Raw result queries (`full_3d_c_api.h`)**: `tpmshx_full_3d_get_*_v1` read the `raw` result that a stage result borrows. Release only the stage result. The [C++ migration history](history/cpp-migration-history.md) records the retired direct-solve and per-driver C entries.
-- **Execution reports (`execution_report.cpp`)**: `Run2D.take_result()` and `tpmshx_stage_run_3d_report_v1` give resolved grids, fluids, states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels. `QuickRun.report` gives Quick `effective_settings`, `passes`, and `notices`.
+- **Execution reports (`execution_report.cpp`)**: `Run2D.take_result()` and `Run3D.take_result()` return resolved grids, fluids, states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels. `QuickRun.report` gives Quick `effective_settings`, `passes`, and `notices`. The [C++ migration history](history/cpp-migration-history.md) records the retired direct-solve and C solver entries.
 
 See [run continuation](native-stages.md#run-continuation) and [native 3D execution](native-stages.md#native-3d-execution) for exact ownership, checkpoint restoration, and control defaults.
 
@@ -212,7 +211,7 @@ The driver damps each completed block increment by `0.6`.
 Guarded HEOS PT updates refresh actual enthalpy before residual and boundary-duty checks, with no BICUBIC table, H-to-T inversion, or enthalpy clipping.
 SOU recipe 2 applies six-sample Anderson proposals and accepts a proposal only when it strictly lowers the normalized coupled and equation residual maximum.
 Only a complete ordinary PT/audit block can converge.
-`tpmshx_energy_algorithm_version_v1` reports the actual executed recipe version independently of the C ABI.
+`energy_algorithm_version` in `native/solver/stage_algorithms.hpp` reports the actual executed recipe version.
 
 `thermal_energy_audit` in `native/solver/enthalpy_sweeps.cpp` computes actual-state A/B/solid cell residuals and six outward signed boundary enthalpy duties.
 Its coupled and equation ratios use `max(abs(Q_A), abs(Q_B), 1)` in W/m (2D) or W (3D).

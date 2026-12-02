@@ -43,7 +43,7 @@ nb::dict thermal(PlaneArrays& a, const tpmshx_stage_thermal_v1& t) {
     nb::dict out;
     out["sides"] = items(2, [&](size_t i) {
         return fields_dict("mass"_a=a.group(t.mass[i], t.mass_count[i]), "mass_recorded"_a=bool(t.mass_count[i]),
-                        "mass_none"_a=false, "direction"_a=scalar(t.report_direction[i]));
+                        "mass_none"_a=bool(!t.mass_count[i]), "direction"_a=scalar(t.report_direction[i]));
     });
     if (t.energy) out["energy"] = ledger(a, *t.energy);
     if (t.temperature) out["temperature"] = ledger(a, *t.temperature);
@@ -125,7 +125,8 @@ nb::dict plane_evidence(PlaneArrays& a, const tpmshx_result_evidence_v1& e) {
     out["strict_ratios"] = items(4, [&](size_t i) { return scalar(e.strict_ratios[i]); });
     out["source_power"] = items(2, [&](size_t i) { return scalar(e.source_power[i]); });
     out["sides"] = items(2, [&](size_t i) {
-        return fields_dict("pressure"_a=pressure(a, *e.pressure[i]), "active"_a=bool(e.active_fluids[i]),
+        return fields_dict("pressure"_a=(e.pressure[i] ? nb::object(pressure(a, *e.pressure[i])) : nb::object(nb::none())),
+            "active"_a=bool(e.active_fluids[i]),
             "direction"_a=scalar(e.direction[i]), "inlet_temperature"_a=a.scalar_array(e.inlet_temperature[i]),
             "inlet_geom_fraction"_a=a.get(e.inlet_geom_fraction[i]), "outlet_geom_fraction"_a=a.get(e.outlet_geom_fraction[i]),
             "rho_cp"_a=a.get(e.rho_cp[i]));

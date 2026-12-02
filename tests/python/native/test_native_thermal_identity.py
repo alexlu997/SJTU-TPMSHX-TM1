@@ -1,5 +1,4 @@
 """Recipe identity follows the loaded native library and portable result."""
-import ctypes as ct
 import os
 from pathlib import Path
 from dataclasses import replace
@@ -14,13 +13,6 @@ def library_path(variable):
     path = Path(value)
     assert path.is_absolute() and path.is_file(), path
     return path
-
-
-def model_h_identity(library, dimension):
-    """Read the exported model-h recipe identity from the loaded solver library."""
-    query = library.tpmshx_model_h_algorithm_v1
-    query.argtypes, query.restype = [ct.c_uint32], ct.c_char_p
-    return query(dimension).decode('ascii')
 
 
 def stage_control():
@@ -60,7 +52,6 @@ def test_full_2d_identity_roundtrip(mode, tmp_path):
     ('staggered', (4, 4, 4), {'variable_rho_cp': False, 'conservative_ltne': True}),
 ])
 def test_full_3d_identity_uses_executed_route(route, counts, options):
-    from tm1.cpp_interface import full_3d_stage
     from tests.python.native.stage_interception import run_stage
     from tests.python.native.test_cpp_full_3d import saved_case
     prepared = saved_case('air-air', directions=(0, 3), counts=counts, max_iter_simple=1,
@@ -69,11 +60,10 @@ def test_full_3d_identity_uses_executed_route(route, counts, options):
     control = stage_control()
     raw = run_stage(prepared, control).native
     assert raw['mode'] == ('model_h' if route == 'model_h' else 'temperature')
-    _, library, _, _ = full_3d_stage.open_library(control.native_library, None)
-    expected = (model_h_identity(library, 3) if route == 'model_h' else
-                {'cc2d': 'model_h_tface_sou_fou_strict_v3',
-                 'cc3d': 'model_h_tface_sou_sou_strict_v3',
-                 'staggered': 'shared_fv_staggered_tminmod_picard_v1'}[route])
+    expected = {'model_h': 'shared_fv_model_h_3d_compensated_v1',
+                'cc2d': 'model_h_tface_sou_fou_strict_v3',
+                'cc3d': 'model_h_tface_sou_sou_strict_v3',
+                'staggered': 'shared_fv_staggered_tminmod_picard_v1'}[route]
     assert raw['native_metadata'] == dict(abi=2, algorithm=expected, red_black=False)
 
 

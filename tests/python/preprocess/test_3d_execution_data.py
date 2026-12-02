@@ -59,7 +59,7 @@ def test_prepared_axis_permutation_must_match_declared_physical_axes(side, entry
     axes[side]['solver_to_real_perm'] = axes['B' if side == 'A' else 'A']['solver_to_real_perm']
     save_case(replace(case, parameters=parameters), tmp_path / 'case.h5')
     restored = load_case(tmp_path / 'case.h5')
-    monkeypatch.setattr(full_3d_stage, 'run_saved',
+    monkeypatch.setattr(full_3d_stage, 'run_stage',
                         lambda *a, **k: pytest.fail('conflicting axes reached runtime'))
     with pytest.raises(ValueError, match=f'fluid {side} axis permutation'):
         if entry == 'public':

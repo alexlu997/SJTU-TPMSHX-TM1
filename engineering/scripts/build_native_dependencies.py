@@ -49,8 +49,7 @@ PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.js
                        ("preparation", "preparation-build.json"), ("result", "result-build.json"))
 # Each nanobind extension stage has its source folder and the languages of its recorded targets.
 EXTENSIONS = {
-    "solver": ("native/solver", {"tpmshx_solver_entries": {"CXX"}, "tpmshx_solver_stage": {"CXX"},
-                                "_tm1_solver": {"CXX"}}),
+    "solver": ("native/solver", {"tpmshx_solver_stage": {"CXX"}, "_tm1_solver": {"CXX"}}),
     "geometry": ("native/geometry", {"tpmshx_grid": {"CXX"}, "tpmshx_xy_fitpack": {"C"}, "tpmshx_fields": {"CXX"},
                                      "tpmshx_geometry": {"CXX"}, "_tm1_geometry": {"CXX"}}),
     "result": ("native/postprocess", {"tpmshx_result": {"CXX"}, "_tm1_result": {"CXX"}}),
@@ -527,9 +526,6 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
     valid = (expected == {f'_PyInit__tm1_{component}'} if extension
              else bool(expected) and all(name.startswith('_tpmshx_') for name in expected))
-    if component == "solver":
-        valid = "_PyInit__tm1_solver" in expected and all(name.startswith("_tpmshx_")
-            for name in expected - {"_PyInit__tm1_solver"})
     if not valid:
         raise RuntimeError(f'Invalid {component} C export list')
     if host == 'macos-arm64':
@@ -569,9 +565,6 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
         symbols = run(['dumpbin', '/NOLOGO', '/EXPORTS', library], log)
         actual = {'_' + match for match in re.findall(
             r'^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)', symbols, re.MULTILINE)}
-        if component == 'solver':
-            # These original macOS C hooks were never DLL exports on Windows.
-            expected = {name for name in expected if not name.startswith('_tpmshx_superlu_')}
         if extension:
             runtime_exports = ROOT / 'native/bindings/nanobind-windows.exports'
             expected.update('_' + name for name in runtime_exports.read_text(encoding='utf-8').splitlines()

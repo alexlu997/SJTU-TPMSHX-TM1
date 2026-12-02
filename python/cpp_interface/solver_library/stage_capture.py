@@ -1,192 +1,266 @@
-"""Copy completed solver capture views and records before native release."""
-import ctypes as ct
-import json
-from math import prod
+"""Normalize detached 2D and 3D solver capture records in pure Python."""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 
+from tm1.run_control.run_warnings import RangeRecord, range_observations
 
-def solver_entry(library, name):
-    """Return a required solver symbol. A missing symbol is a deployment error."""
-    try:
-        return getattr(library, name)
-    except AttributeError as error:
-        raise ValueError(f'native solver library lacks {name}; rebuild the library') from error
+ENERGY_NAMES = ('legacy_h_fou', 'temperature_fou', 'temperature_sou')
+_STATE_DTYPES = (np.dtype('float64'), np.dtype('uint64'), np.dtype('int64'), np.dtype('uint8'))
 
 
-def execution_view_query(library, dimension, result_type, view_type):
-    query = solver_entry(library, f'tpmshx_stage_run_{dimension}d_execution_view_v1')
-    query.argtypes, query.restype = [ct.POINTER(result_type)], ct.POINTER(view_type)
-    return query
+def state_dict(state: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Validate and align a continuation state mapping before a native call."""
+    if state is None:
+        return None
+    result: dict[str, Any] = {}
+    for name, value in state.items():
+        if not isinstance(name, str) or not name or '\0' in name:
+            raise ValueError('native state field names must be nonempty strings without NUL')
+        if not isinstance(value, str):
+            if not isinstance(value, np.ndarray) or value.ndim != 1 or value.dtype not in _STATE_DTYPES:
+                raise ValueError('native state arrays must have one dimension and an exact supported dtype')
+            value = np.require(value, requirements=['C', 'A'])
+        result[name] = value
+    return result
 
 
-def executed_view(query, result):
-    view = query(ct.byref(result))
-    if not view:
-        raise RuntimeError('native stage returned no execution record')
-    return view.contents
-
-
-def completed_report(library, result):
-    name = f'tpmshx_stage_run_{result.evidence.dimension}d_report_v1'
-    query = solver_entry(library, name)
-    query.argtypes, query.restype = [ct.POINTER(type(result)), ct.POINTER(ct.c_char), ct.c_size_t], ct.c_char_p
-    error = ct.create_string_buffer(1024)
-    data = query(ct.byref(result), error, len(error))
-    if data is None:
-        raise RuntimeError(error.value.decode() or 'native stage returned no execution report')
-    from tm1.run_control.diagnostics import record_value
-    report = json.loads(data)
-    report['effective_settings'] = record_value(report['effective_settings'])
-    return report
-
-
-def _stage_array(value, shape):
-    count = prod(shape)
-    if (value.rank != len(shape) or tuple(value.shape[:value.rank]) != tuple(shape)
-            or (count and not value.data)):
-        raise RuntimeError('native result array has an invalid layout')
-    if not count:
-        return np.empty(shape, dtype=np.float64)
-    return np.frombuffer(ct.string_at(value.data, count * 8), dtype=np.float64).reshape(shape)
-
-
-def detach_stage_fields(evidence, shape, *, prepared_fields=None):
-    """Copy each cell buffer once while the native stage owns it."""
-    buffers = {}
-    fields = {}
-    for named in evidence.fields[:evidence.field_count]:
-        name = named.name.decode()
-        if prepared_fields is not None and name in prepared_fields:
-            fields[name] = prepared_fields[name]
-            continue
-        value = named.value
-        if value.data not in buffers:
-            buffers[value.data] = _stage_array(value, shape)
-        fields[name] = buffers[value.data]
-    return fields, field_declarations(evidence)
-
-
-def closure_records(rows, count):
-    from tm1.run_control.run_warnings import RangeRecord
-    samples = []
-    records: dict[tuple, RangeRecord] = {}
-    for entry in rows[:count] if count else ():
-        value = entry.sample.contents
-        row = {name: getattr(value, name).decode() for name in ('view', 'model', 'topology', 'stage', 'layout')}
-        shape = tuple(value.shape[:value.ndim])
-        bounds = value.lower, value.upper
-        row.update(side='AB'[value.side], shape=shape, bounds=bounds, low=value.low, high=value.high,
-                   size=value.size, nonfinite=value.nonfinite)
-        for key in ('minimum', 'maximum'):
-            position = getattr(entry, key + '_index')
-            row[key] = (getattr(value, key), tuple(position[:value.ndim])) if value.have_finite else None
-        samples.append(row)
-        source = (row['view'], row['model'], row['topology'])[:entry.source_count]
-        source_key = (*source, shape, (row['side'], row['stage'], row['layout']))
-        record = RangeRecord(entry.label.decode(), entry.quantity.decode(), entry.unit.decode(),
-            bounds, row['minimum'], row['maximum'], value.low, value.high, value.size, value.nonfinite)
-        previous = records.get(source_key)
-        records[source_key] = record if previous is None else previous.merged(record)
-    return samples, records
-
-
-def nu_observation(value, shape, summary):
-    if not value.available:
+def nu_observation(value: Mapping[str, Any], shape: Sequence[int], summary: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Build one portable sCO2 Nu observation record from detached scalars."""
+    if not value['available']:
         return {}
-    return dict(stage='last local h_v coefficient evaluation (lagged temperature)',
-        shape=list(shape), cells=value.cells, floor_cells=value.floor_cells,
+    if summary is None:
+        raise RuntimeError('native Nu observation omitted floor summary')
+    return dict(
+        stage='last local h_v coefficient evaluation (lagged temperature)',
+        shape=list(shape),
+        cells=value['cells'],
+        floor_cells=value['floor_cells'],
         floor_fraction=summary['floor_fraction'],
         floor=summary['floor'],
-        pre_floor_min=value.raw_min, pre_floor_max=value.raw_max, Re_min=value.re_min, Re_max=value.re_max,
-        Pr_min=value.pr_min, Pr_max=value.pr_max, T_min_K=value.temperature_min, T_max_K=value.temperature_max,
-        P_abs_Pa=value.pressure)
+        pre_floor_min=value['raw_min'],
+        pre_floor_max=value['raw_max'],
+        Re_min=value['re_min'],
+        Re_max=value['re_max'],
+        Pr_min=value['pr_min'],
+        Pr_max=value['pr_max'],
+        T_min_K=value['temperature_min'],
+        T_max_K=value['temperature_max'],
+        P_abs_Pa=value['pressure'],
+    )
 
 
-def stage_closures(records):
-    from tm1.run_control.run_warnings import range_observations
-    rows, warnings = closure_records(records.observations, records.observation_count)
-    _, last = closure_records(records.last, records.last_count)
+def closures(records: Sequence[tuple[dict[str, Any], int, str, str, str]]) -> tuple[list[dict[str, Any]], dict[tuple[Any, ...], RangeRecord]]:
+    """Aggregate detached closure range observations by source key."""
+    rows: list[dict[str, Any]] = []
+    merged: dict[tuple[Any, ...], RangeRecord] = {}
+    for row, source_count, label, quantity, unit in records:
+        rows.append(row)
+        source = (row['view'], row['model'], row['topology'])[:source_count]
+        key: tuple[Any, ...] = (*source, row['shape'], (row['side'], row['stage'], row['layout']))
+        record = RangeRecord(
+            label, quantity, unit,
+            row['bounds'], row['minimum'], row['maximum'],
+            row['low'], row['high'], row['size'], row['nonfinite'],
+        )
+        previous = merged.get(key)
+        merged[key] = record if previous is None else previous.merged(record)
+    return rows, merged
+
+
+def stage_closures(
+    records: tuple[
+        Sequence[tuple[dict[str, Any], int, str, str, str]],
+        Sequence[tuple[dict[str, Any], int, str, str, str]],
+    ],
+) -> tuple[list[dict[str, Any]], dict[tuple[Any, ...], RangeRecord], list[dict[str, Any]]]:
+    """Return closure observation rows, warning records, and final range summaries."""
+    observations, last_ranges = records
+    rows, warnings = closures(observations)
+    _, last = closures(last_ranges)
     return rows, warnings, range_observations(last)
 
 
-def stage_ledger(thermal, temperature, shape):
-    """Detach the cell residuals and signed face powers from the stage."""
-    pointer = thermal.temperature if thermal.temperature else thermal.energy
-    if not pointer:
+def stage_ledger(thermal: Mapping[str, Any], temperature: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Assemble the portable heat-balance ledger from detached stage arrays."""
+    value = thermal.get('temperature', thermal.get('energy'))
+    if value is None:
         return None
-    ledger = pointer.contents
-    dimension = len(shape)
-    if dimension != ledger.physical_dimension or ledger.phase_count != 3:
-        raise RuntimeError('native stage ledger has an invalid dimension or phase count')
-    output = dict(definition=ledger.definition.decode(), power_units=ledger.power_units.decode(),
-        physical_dimension=dimension, physical_boundary_complete=bool(ledger.physical_boundary_complete),
-        prescribed_b_power=_stage_array(ledger.prescribed_b_power.contents, ()).item())
-    for key in ('solved', 'residual', 'source_integral', 'advective_out', 'diffusive_out'):
-        output[key] = {}
-    volume = (*shape, 1) if dimension == 2 else shape
-    for phase in ledger.phases[:ledger.phase_count]:
-        label = phase.name.decode()
-        output['solved'][label] = bool(phase.solved)
-        output['residual'][label] = _stage_array(phase.residual.contents, shape) if phase.solved else None
-        output['source_integral'][label] = _stage_array(phase.source_integral.contents, ()).item() if phase.solved else None
-        for key, count in (('advective_out', phase.advective_count), ('diffusive_out', phase.diffusive_count)):
-            faces = None
-            if phase.solved:
-                faces = {}
-                for named in getattr(phase, key)[:count]:
-                    name = named.name.decode()
-                    axis = 'xyz'.index(name[0])
-                    faces[name] = _stage_array(named.value, volume[:axis] + volume[axis + 1:])
-            output[key][label] = faces
-    if thermal.temperature:
-        info = temperature.contents
-        output.update(algorithm=info.algorithm.decode('ascii'), cp_coefficients={
-            side: np.array(info.cp_coefficients[i]) if info.solved[i] else None for i, side in enumerate('AB')})
-    return output
+    phases = value['phases']
+    out: dict[str, Any] = {k: value[k] for k in ('definition', 'power_units', 'physical_dimension')}
+    out.update(
+        physical_boundary_complete=bool(value['physical_boundary_complete']),
+        prescribed_b_power=value['prescribed_b_power'].item(),
+        solved={name: bool(phase['solved']) for name, phase in phases.items()},
+    )
+    for key in ('residual', 'source_integral', 'advective_out', 'diffusive_out'):
+        out[key] = {
+            name: (phase[key].item() if key == 'source_integral' else phase[key]) if phase['solved'] else None
+            for name, phase in phases.items()
+        }
+    if temperature is not None:
+        out.update(
+            algorithm=temperature['algorithm'],
+            cp_coefficients={
+                side: None if cp is None else np.array(cp)
+                for side, cp in zip('AB', temperature['cp'])
+            },
+        )
+    return out
 
 
-def field_declarations(evidence):
-    axes = ('x', 'y', 'z')[:evidence.dimension]
-    return {row.name.decode(): dict(unit=row.unit.decode(), state=row.state.decode(),
-            axes=axes, location='cell')
-            for row in evidence.field_metadata[:evidence.field_metadata_count]}
-
-
-def copy_applicability(pointer, saved_inlet):
-    """Copy selected evidence before the native result owner is released."""
-    if not pointer or pointer.contents.version != b'applicability_evidence_v1':
+def copy_applicability(value: Mapping[str, Any], saved_inlet: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Merge detached native applicability evidence with saved host inlet rows."""
+    if value.get('version') != 'applicability_evidence_v1' or len(value['inlet']) < len(saved_inlet):
         raise RuntimeError('native result lacks supported applicability evidence')
-    value = pointer.contents
-    if value.inlet_count < len(saved_inlet):
-        raise RuntimeError('native applicability evidence lacks saved inlet rows')
-    inlet = []
-    for index in range(value.inlet_count):
-        raw = value.inlet[index]
-        # Saved rows retain host fields and scalar types absent from the C descriptor.
-        row = dict(saved_inlet[index]) if index < len(saved_inlet) else _copy_range(raw)
-        if raw.constraint is not None:
-            row['constraint'] = raw.constraint.decode()
-        inlet.append(row)
-    required = []
-    for row in value.required[:value.required_count]:
-        source = tuple([item.decode() for item in row.source[:row.source_count]])
-        required.append(dict(group=row.group.decode(), side=row.side.decode(), source=source))
-    return dict(version=value.version.decode(), inlet_recorded=bool(value.inlet_recorded),
-        inlet=inlet, final=[_copy_range(value.final_state[index]) for index in range(value.final_count)],
-        required=required)
+
+    def row(raw: Mapping[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in raw.items() if raw['captured'] or k not in ('low', 'high', 'size', 'nonfinite')}
+
+    inlet: list[dict[str, Any]] = []
+    for item, raw in zip(saved_inlet, value['inlet']):
+        merged = dict(item)
+        if 'constraint' in raw:
+            merged['constraint'] = raw['constraint']
+        inlet.append(merged)
+    inlet.extend(row(raw) for raw in value['inlet'][len(saved_inlet):])
+    return dict(
+        version=value['version'],
+        inlet_recorded=bool(value['inlet_recorded']),
+        inlet=inlet,
+        final=[row(raw) for raw in value['final']],
+        required=[dict(group=g, side=s, source=src) for g, s, src in value['required']],
+    )
 
 
-def _copy_range(value):
-    row = {name: getattr(value, name).decode() for name in ('side', 'quantity', 'stage', 'layout', 'unit')}
-    row.update(source=tuple([item.decode() for item in value.source[:value.source_count]]),
-        captured=bool(value.captured), shape=tuple(value.shape[:value.rank]), bounds=tuple(value.bounds))
-    for name in ('constraint', 'reason'):
-        if getattr(value, name) is not None:
-            row[name] = getattr(value, name).decode()
-    if value.captured:
-        row.update({name: getattr(value, name) for name in ('size', 'low', 'high', 'nonfinite')})
-        for name in ('minimum', 'maximum'):
-            row[name] = ((getattr(value, name)[0], tuple(getattr(value, name + '_index')[:value.rank]))
-                         if getattr(value, name) else None)
-    return row
+def _result_info(
+    result: Mapping[str, Any],
+    *,
+    update_tol: float,
+    coupled_energy_tol: float,
+    equation_energy_tol: float,
+    max_iterations: int,
+    sweeps: int,
+    omega: float,
+    abi: int = 1,
+) -> dict[str, Any]:
+    """Format the common scalar audit returned by each complete true-h driver."""
+    info: dict[str, Any] = dict(
+        iterations=result['iterations'],
+        converged=result['stop'] == 0,
+        residual=result['residual'],
+        enthalpy_mode=True,
+        Q_A=result['q_a'],
+        Q_B=result['q_b'],
+        energy_imbalance_rel=result['energy_imbalance'],
+        exit_reason=('converged', 'enthalpy_limited', 'iteration_limit', 'cancelled')[result['stop']],
+        enthalpy_clip_counts=dict(total=list(result['total_clips']), last=list(result['last_clips'])),
+        effective_settings=dict(
+            update_tol=float(update_tol),
+            coupled_energy_tol=coupled_energy_tol,
+            equation_energy_tol=equation_energy_tol,
+            max_iterations=max_iterations,
+            sweeps=sweeps,
+            omega=float(omega),
+            sweep_kernel='cpp',
+            energy_audit='cpp',
+            thermal_driver='cpp',
+            driver_abi=abi,
+        ),
+    )
+    if result['audit_available']:
+        audit = result['audit']
+        info['coupled_energy_balance'] = dict(
+            net=audit['net'],
+            solid_abs_sum=audit['solid_abs_sum'],
+            denominator=audit['denominator'],
+            ratio=audit['coupled_ratio'],
+        )
+        if audit['fluid_equations_computed']:
+            info['equation_energy_balance'] = dict(
+                fluid_abs_sum=list(audit['fluid_abs_sum']),
+                fluid_cell_max=list(audit['fluid_cell_max']),
+                solid_abs_sum=audit['solid_abs_sum'],
+                denominator=audit['denominator'],
+                ratio=audit['equation_ratio'],
+            )
+    return info
+
+
+def executed_energy_settings(info: dict[str, Any], actual: Mapping[str, Any], abi: int) -> None:
+    """Record the executed thermal settings reported by the native stage."""
+    if actual['available'] != 1 or actual['algorithm'] not in range(len(ENERGY_NAMES)):
+        raise RuntimeError('native full driver omitted executed thermal settings')
+    info['effective_settings'].update(
+        update_tol=actual['update_tolerance'],
+        coupled_energy_tol=actual['coupled_energy_tolerance'],
+        equation_energy_tol=actual['equation_energy_tolerance'],
+        max_iterations=actual['max_iterations'],
+        sweeps=actual['sweeps'],
+        omega=actual['omega'],
+        energy_algorithm=ENERGY_NAMES[actual['algorithm']],
+        require_enthalpy_update_on_temperature=bool(actual['require_enthalpy_update_on_temperature']),
+        effective_settings_source='native_completed_thermal_call',
+        driver_abi=abi,
+    )
+    if actual['algorithm']:
+        info['effective_settings']['temperature_update_tol_K'] = actual['temperature_update_tolerance']
+
+
+def full_enthalpy_info(result: Mapping[str, Any], actual: Mapping[str, Any], abi: int) -> dict[str, Any]:
+    """Assemble the portable true-h summary from detached native records."""
+    info = _result_info(
+        result,
+        update_tol=actual['update_tolerance'],
+        coupled_energy_tol=actual['coupled_energy_tolerance'],
+        equation_energy_tol=actual['equation_energy_tolerance'],
+        max_iterations=actual['max_iterations'],
+        sweeps=actual['sweeps'],
+        omega=actual['omega'],
+        abi=abi,
+    )
+    executed_energy_settings(info, actual, abi)
+    return info
+
+
+def energy_result_info(
+    info: dict[str, Any],
+    result: Mapping[str, Any],
+    *,
+    temperature_tol: float,
+    abi: int,
+    version: Any,
+    state_update: str = 'HEOS_PT',
+) -> dict[str, Any]:
+    """Decode executed native identity independently of the requested option."""
+    algorithm = result['algorithm']
+    if algorithm not in range(len(ENERGY_NAMES)):
+        raise RuntimeError('native energy returned an unknown algorithm')
+    name = ENERGY_NAMES[algorithm]
+    if name == 'legacy_h_fou' or result['has_temperature_update'] != 1:
+        raise RuntimeError('native candidate energy omitted its executed state')
+    if not np.isfinite(result['temperature_update']) or result['temperature_update'] < 0:
+        raise RuntimeError('native energy returned an invalid temperature update')
+    if not np.isfinite(result['picard_relaxation']) or not 0 < result['picard_relaxation'] <= 1:
+        raise RuntimeError('native energy returned an invalid Picard relaxation')
+    if type(version) is not int or version not in ((1,) if algorithm == 1 else (1, 2)):
+        raise RuntimeError('native energy returned an unsupported algorithm version')
+    info.update(
+        energy_algorithm=name,
+        energy_algorithm_version=version,
+        temperature_update_K=result['temperature_update'],
+    )
+    info['effective_settings'].update(
+        energy_algorithm=name,
+        energy_algorithm_version=version,
+        temperature_update_tol_K=float(temperature_tol),
+        driver_abi=abi,
+        picard_relaxation=result['picard_relaxation'],
+        nonlinear_state_update=state_update,
+        enthalpy_face_reconstruction='FOU' if algorithm == 1 else 'h_minmod_outlet_v1',
+        solid_omega=info['effective_settings']['omega'] if algorithm == 1 else 1.,
+    )
+    return info

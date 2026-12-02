@@ -176,10 +176,9 @@ CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建�
 求解宿主 `python/solvers/full_2d.py`、`python/solvers/full_3d.py` 与 `python/solvers/quick_design.py` 校验保存工况并组装公共 `FieldResult`。
 
 - **完整二维**通过 `_tm1_solver.Run2D` 启动或恢复已保存工况。`saved_plane.hpp` 中的 C++ 阶段负责定密度 Anderson 的 SIMPLE、入口压力打靶、物性／热学耦合、Richardson 细化及最终证书，主换热量单位为 W/m。
-- **完整三维（`full_3d.hpp`、`stage_run_3d_c_api.h`）**：保存态 ABI 4（`tpmshx_run_saved_case_3d_v4`、`create_saved_v4`、`restore_saved_v4`）与捕获 ABI 2。拥有 XYZ SIMPLE、可选粗网格引导（`tpmshx_full_3d_get_bootstrap_trace_v1`）、热学优先外耦合及最终证书，主换热量单位为 W。
+- **完整三维**通过 `_tm1_solver.Run3D` 启动或恢复已保存工况。`saved_volume.hpp` 中的 C++ 阶段负责 XYZ SIMPLE、可选粗网格引导、热学优先外耦合及最终证书，主换热量单位为 W。
 - **Quick Design（`quick_design_driver.hpp`、`quick_design_stage.hpp`）**：`_tm1_solver.run_quick` 在保存的准备场上执行定物性或平均物性扫描，保留固定解析压降分数与 `physical_validation=not_established`。
-- **原始结果查询（`full_3d_c_api.h`）**：`tpmshx_full_3d_get_*_v1` 读取阶段结果所借用的 `raw` 结果；只释放阶段结果。已退役的直接求解与单驱动 C 入口记录于 [C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
-- **执行报告（`execution_report.cpp`）**：`Run2D.take_result()` 与 `tpmshx_stage_run_3d_report_v1` 返回解析网格、流体、状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。`QuickRun.report` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。
+- **执行报告（`execution_report.cpp`）**：`Run2D.take_result()` 与 `Run3D.take_result()` 返回解析网格、流体、状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。`QuickRun.report` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。已退役的直接求解与 C 求解入口记录于 [C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
 
 所有权、检查点恢复与默认控制见[运行续算](native-stages.zh-CN.md#运行续算)和[原生三维执行](native-stages.zh-CN.md#原生三维执行)。
 
@@ -207,7 +206,7 @@ result = run_case(prepared_case, RunControl(
 随后通过受保护的 HEOS PT 更新刷新真实焓值再检查残差与边界热负荷，不使用 BICUBIC 表、H-to-T 反演或焓截断。
 SOU 配方 2 采用六样本 Anderson 提议，仅当提议严格降低归一化耦合与方程残差最大值时才接受。
 只有完整的常规 PT／审计块能够判定收敛。
-`tpmshx_energy_algorithm_version_v1` 独立于 C ABI 报告实际执行的配方版本。
+`native/solver/stage_algorithms.hpp` 中的 `energy_algorithm_version` 报告实际执行的配方版本。
 
 `native/solver/enthalpy_sweeps.cpp` 中的 `thermal_energy_audit` 计算真实态 A/B/固体单元残差及六个外法向有符号边界焓热负荷。
 耦合与方程比例采用 `max(abs(Q_A), abs(Q_B), 1)` 作为分母，单位为 W/m（二维）或 W（三维）。
