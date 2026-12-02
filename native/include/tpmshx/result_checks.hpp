@@ -24,6 +24,7 @@ tpmshx_result_phase2a_values_v1 phase2a(bool active_b, const std::array<std::opt
     const std::function<bool()>& ledger_complete);
 tpmshx_result_condition_values_v2 final_condition(const tpmshx_result_condition_v1&);
 bool energy_ratio(double ratio, double tolerance);
+std::optional<bool> qualify_true_h_energy_ratio(double ratio, double recorded_tolerance);
 double pressure_square(double inlet);
 double outlet_pressure_squared(double square, double gas_constant, double temperature, double drag, double length);
 double sound_speed(double gamma, double gas_constant, double temperature);

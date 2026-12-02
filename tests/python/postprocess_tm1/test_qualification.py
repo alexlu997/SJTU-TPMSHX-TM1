@@ -268,13 +268,17 @@ for prefix in ('tm1.solvers', 'tm1.preprocess', 'CoolProp', 'numba', 'PySide6'):
     assert child.returncode == 0, child.stderr
 
 
+def _true_h_balance():
+    return dict(converged=True, enthalpy_clip_counts={'total': [0, 0]},
+        effective_settings={'coupled_energy_tol': .001, 'equation_energy_tol': .001},
+        coupled_energy_balance={'ratio': .0002}, equation_energy_balance={'ratio': .0003})
+
+
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('mode', ['true_h', 'conservative_energy'])
 @pytest.mark.parametrize('damage', [None, 'convergence', 'clips', 'coupled', 'equation', 'nonfinite', 'missing'])
 def test_true_h_common_verdict_keeps_native_energy_gates(dimension, mode, damage):
-    balance = dict(converged=True, enthalpy_clip_counts={'total': [0, 0]},
-        effective_settings={'coupled_energy_tol': .001, 'equation_energy_tol': .001},
-        coupled_energy_balance={'ratio': .0002}, equation_energy_balance={'ratio': .0003})
+    balance = _true_h_balance()
     if damage == 'convergence':
         balance['converged'] = False
     elif damage == 'clips':
@@ -298,3 +302,35 @@ def test_true_h_common_verdict_keeps_native_energy_gates(dimension, mode, damage
         gates = [row for row in checks if row[0].startswith('true-h')]
         assert len(gates) == 4 and all(type(passed) is bool for _, passed in gates)
         assert all(passed for _, passed in gates) == (damage is None)
+
+
+@pytest.mark.parametrize('name,ratio,tolerance,passed,design_status', [
+    ('coupled', .002, .5, None, 'unverified'),
+    ('equation', .002, .5, None, 'unverified'),
+    ('coupled', .0009, .5, True, 'eligible'),
+    ('equation', .001, .001, True, 'eligible'),
+    ('equation', .0005, .0004, False, 'rejected'),
+])
+def test_true_h_qualification_uses_both_energy_limits(name, ratio, tolerance, passed, design_status):
+    from tests.python.native.result_reference import qualification as reference
+    from tests.python.result_stage_fixture import thaw
+
+    field = qualified_result()
+    metadata = mutable_data(field.metadata)
+    metadata['thermal_mode'] = 'conservative_energy'
+    metadata['execution_record']['sides']['A']['fluid'] = 'co2'
+    balance = _true_h_balance()
+    balance[name + '_energy_balance']['ratio'] = ratio
+    balance['effective_settings'][name + '_energy_tol'] = tolerance
+    metadata['diagnostics']['true_h_balance'] = balance
+    field = replace(field, metadata=metadata)
+    metrics = required_metrics()
+    quality = evaluate_qualification(field, metrics)
+
+    expected = reference.evaluate_qualification(field, metrics)
+    assert json.dumps(thaw(quality), sort_keys=True) == json.dumps(thaw(expected), sort_keys=True)
+    assert quality['convergence']['passed'] is True
+    assert dict(quality['physical']['checks'])[f'true-h {name} energy balance'] is passed
+    assert quality['physical']['passed'] is passed
+    assert quality['design']['eligible'] is quality['optimization']['passed'] is passed
+    assert quality['design']['status'] == design_status
