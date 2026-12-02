@@ -2,7 +2,7 @@
 import ctypes as ct
 import gc
 from contextlib import closing
-from threading import Event, Thread
+from threading import Event, Thread, get_ident
 import sys
 import weakref
 
@@ -301,10 +301,54 @@ def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
     assert ref() is None
 
 
+def _check_advance_thread_progress(module, args):
+    # The first advance initializes the run. Arm the observer at the flow boundary.
+    step, checked, observed, finished = Event(), Event(), Event(), Event()
+    caller = get_ident()
+    with closing(module.Run2D(*args)) as run:
+        assert run.advance() == 1
+        assert run.advance() == 6
+
+        def observe():
+            while True:
+                step.wait()
+                step.clear()
+                if finished.is_set():
+                    return
+                try:
+                    run.phase
+                except ValueError as error:
+                    # The caller's top Python frame excludes progress inside a callback.
+                    caller_code = sys._current_frames()[caller].f_code
+                    if str(error) == 'native run is active' and caller_code is _check_advance_thread_progress.__code__:
+                        observed.set()
+                finally:
+                    checked.set()
+
+        observer = Thread(target=observe)
+        observer.start()
+        try:
+            while run.phase not in (3, 4) and not observed.is_set():
+                checked.clear()
+                step.set()
+                run.advance()
+                # A probe between steps does not count. Give it another numerical step.
+                assert checked.wait(5), 'The observer did not finish its phase query'
+        finally:
+            finished.set()
+            step.set()
+            observer.join()
+        assert observed.is_set(), 'The observer did not enter Python during Run2D.advance'
+
+
 @pytest.mark.parametrize('entry', ['create', 'restore', 'advance', 'drive', 'snapshot', 'take_result'])
 def test_plane_native_work_allows_thread_progress(entry):
     _, case = plane._case()
     module, args = native_stage_support.plane_arguments(case, plane._control([]))
+    if entry == 'advance':
+        _check_advance_thread_progress(module, args)
+        gc.collect()
+        return
     with closing(module.Run2D(*args)) as run:
         if entry in ('restore', 'snapshot'):
             assert run.drive(lambda: True) == -1
