@@ -119,6 +119,8 @@ def serve(mode, store, extra):
             # End the worker before it records the new child.
             (store / 'created-pid').write_text(str(process.pid))
             os._exit(71)
+        if mode == 'clear-inheritable-error':
+            (store / 'created-pid').write_text(str(process.pid))
         if mode == 'spawn-after-child-born':
             wait_file(directory / 'child-born')
         wait = process.wait
@@ -211,6 +213,19 @@ def serve(mode, store, extra):
     def exited(service, job_id, code):
         original_exited(service, job_id, code)
         (store / 'exit-seen').touch()
+
+    if mode == 'clear-inheritable-error':
+        original_close = control.WindowsJob.close
+
+        def fail_clear(self):
+            raise OSError('injected handle inheritance reset failure')
+
+        def observed_close(self):
+            original_close(self)
+            (store / 'job-closed').touch()
+
+        control.WindowsJob.clear_inheritable = fail_clear
+        control.WindowsJob.close = observed_close
 
     control.private_notifications = notifications
     control.Queue = NoticeQueue

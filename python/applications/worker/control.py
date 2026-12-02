@@ -127,10 +127,12 @@ class WindowsJob:
     """Hold an unnamed Job Object with an inheritable handle. The job survives a worker crash.
 
     The worker creates the Job Object and gives its handle to the child in JOB_OBJECT_VARIABLE.
-    On Windows the venv python.exe can be a launcher that starts the real interpreter. Only the
-    real interpreter assigns itself to the job as its first step (stdio.join_job_object), so
-    each process that it starts belongs to the job without a parent-child assignment race.
-    Nothing waits suspended for the worker, so a worker exit at any time leaves a running child.
+    On Windows the venv python.exe can be a launcher that starts the real interpreter.
+    Only the real interpreter assigns itself to the job as its first step (stdio.join_job_object).
+    Each process that it starts then belongs to the job, without a parent-child assignment race.
+    The Job Object does not set KILL_ON_JOB_CLOSE, and TerminateJobObject runs only while the worker lives.
+    Nothing waits suspended for the worker. After a worker crash, the child detects control-pipe EOF and
+    exits before child.start or stops at its next cooperative boundary.
     """
     def __init__(self):
         import ctypes
@@ -277,11 +279,19 @@ class Service:
             outcome = failed('failed', 'worker.child_start_failed', str(error))
             job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
             return
-        if group is not None:
-            group.clear_inheritable()
         child = Child(process, group, monotonic() + 30.)
         self.children[job.job_id] = child
-        job.event('control', dict(action='spawned', child_pid=process.pid))
+        try:
+            if group is not None:
+                group.clear_inheritable()
+        except OSError as error:
+            outcome = failed('failed', 'worker.child_start_failed', str(error))
+            job.event('state', dict(outcome, ended_utc=utc_now(), exit_code=None))
+            process.kill()
+            child.close_input()
+            child.deadline = None
+        else:
+            job.event('control', dict(action='spawned', child_pid=process.pid))
         Thread(target=_read_child, args=(job.job_id, child, self.catalog, self.incoming),
                name='job-reader-' + job.job_id, daemon=True).start()
         Thread(target=_wait_child, args=(job.job_id, child, self.incoming),
