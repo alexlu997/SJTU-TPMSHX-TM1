@@ -201,6 +201,25 @@ def test_manifest_tool_creates_the_selected_parent(tmp_path, monkeypatch, explic
     assert output.read_text().endswith("test_case.py::test_case\n")
 
 
+def test_manifest_uses_call_duration_and_keeps_the_full_parameter_id(tmp_path):
+    from tm1.development.runs.tools import build_fast_tier_manifest as manifest
+
+    node = "test_case.py::test_case[ports A and B]"
+    log = tmp_path / "durations.log"
+    log.write_text(
+        f"30.00s call     {node}\n"
+        "29.99s call     test_case.py::test_quick\n"
+        "55.00s setup    test_case.py::test_setup\n"
+        "42.00s teardown test_case.py::test_teardown\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "manifest.txt"
+    assert manifest.main(["--log", str(log), "--out", str(output)]) == 0
+    selected = [line for line in output.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("#")]
+    assert selected == [node]
+
+
 def test_manifest_tool_keeps_write_errors(tmp_path, monkeypatch):
     from tm1.development.runs.tools import build_fast_tier_manifest as manifest
 

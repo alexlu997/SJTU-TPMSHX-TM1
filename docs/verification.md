@@ -28,8 +28,17 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_TH
 "$PYTHON" -m pytest tests/python -q -n auto --dist loadscope --timeout=600 --timeout-method=thread
 ```
 
-PowerShell 使用同样的 pytest 参数，以 `$env:变量名=值` 设置上述环境变量，
-并以 `& $tm1Python` 调用解释器。测试前必须提供匹配的原生库。
+在 PowerShell 中设置上述环境变量，并提供匹配的原生库。
+使用与所选解释器对应的依赖锁。Windows BO 环境的锁检查使用 `engineering/requirements/bo-windows.txt`。
+锁检查和 `pip check` 均通过后，在这台 Windows 主机上用 8 个工作进程运行 heavy 测试。
+
+```powershell
+$tm1Python = (Get-Content -LiteralPath .venv-path -TotalCount 1).Trim()
+& $tm1Python -m pytest -m heavy -n 8 --dist worksteal
+```
+
+本地快速测试使用 `-m "not heavy"`。本地全量测试包含 heavy 测试。
+
 macOS 和 Windows 的 Python 3.13 快测按完整模块分到两个独立 runner，每片固定两个 worker。
 `fast-0` 使用 `load --maxschedchunk=1`，减少长耗时尺寸设计测试后方排队的工作；`fast-1` 使用 `worksteal`。
 每个 worker 的 BLAS/OMP 单线程。Windows 运行库就绪后，集成测试与快测并行。
@@ -44,13 +53,6 @@ macOS arm64 托管机若检测到 `Apple Software Renderer`，该像素检查明
 实体 Mac 的完整像素检查仍是图形依赖变更的本地验收项。
 包含此测试的 artifact 保留 OpenGL 信息、进程日志，以及成功生成的 PNG 和渲染报告。
 实体 Windows 显示器的桌面验收仍单独记录。
-
-现有测试辅助脚本继续保留；`run_tests_fast.ps1` 只提供开发反馈，
-其 `not heavy` 子集与 CI 快测不同。两份 PowerShell 脚本默认严格检查基础锁。
-已有 Windows BO 环境时，显式使用
-`./engineering/scripts/run_tests_server.ps1 -LockFile engineering/requirements/bo-windows.txt`，或向
-`run_tests_fast.ps1` 传同一参数；所选锁与 `pip check` 都通过后才启动测试。
-脚本不安装依赖，也不因为选择了服务器锁而放行锁外包。
 
 当前 macOS CI 使用 `macos-15` arm64 镜像。GitHub 已于 2026-11-02 [退役 macOS 14 镜像](https://github.com/actions/runner-images/issues/13518)。受保护的汇总检查保留名称 `tests (macos-14, 3.13)`；它仍要求当前 macOS 作业及原有全部检查通过。分支保护规则和必需检查集合保持不变。
 
