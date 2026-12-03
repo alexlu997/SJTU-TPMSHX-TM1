@@ -22,7 +22,7 @@ It keeps operation order, floating-point events and source range records.
 Complete preparation keeps its existing physical guards.
 
 `query_inlet_properties` accepts supplied geometry scalars and creates no mesh or solver state.
-`native/bindings/preparation_inlet_lut.cpp` exposes `_tm1_preparation.query_inlet_properties`, returning `(status, message, failure, payload)` with 12 `float64` values in the `payload` list on success and no owner; `python/cpp_interface/inlet_properties.py` unpacks that payload into a 12-value tuple or raises on failure.
+`native/bindings/preparation_inlet_lut.cpp` exposes `_tm1_preparation.query_inlet_properties`, returning `(status, message, failure, payload)` with 12 `float64` values in the `payload` list on success and no owner; `python/cpp_interface/inlet_properties.py` unpacks that payload into a 12-element `list` or raises on failure.
 Optional Python callbacks deliver synchronous observations and host validation while releasing the GIL during native computation.
 Standalone `tpms_calc.compute` calls `_tm1_preparation.query_cached_inlet`. The preparation extension owns the shared inlet and geometry caches.
 `python/physical_models/tpms_calc.py` selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings.

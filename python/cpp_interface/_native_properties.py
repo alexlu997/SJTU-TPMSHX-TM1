@@ -235,6 +235,14 @@ def cached_sco2(key, temperature, pressure):
                        real_scalar(pressure, allow_nonfinite=True)))
 
 
+def _check_buffer_format(view):
+    fmt = view.format.lstrip('@=<>!')
+    if fmt == '?':
+        raise TypeError('boolean values are not valid numeric inputs')
+    if fmt == 'O':
+        _reject_key_booleans(view.tolist())
+
+
 def _reject_key_booleans(value):
     reject_boolean(value)
     if isinstance(value, np.ndarray):
@@ -244,6 +252,17 @@ def _reject_key_booleans(value):
     elif isinstance(value, (list, tuple)):
         for item in value:
             _reject_key_booleans(item)
+    elif isinstance(value, memoryview):
+        _check_buffer_format(value)
+    elif not isinstance(value, (bytes, bytearray, str)):
+        try:
+            view = memoryview(value)
+        except TypeError:
+            return
+        try:
+            _check_buffer_format(view)
+        finally:
+            view.release()
 
 
 def co2_pt(keys, temperature, pressure):

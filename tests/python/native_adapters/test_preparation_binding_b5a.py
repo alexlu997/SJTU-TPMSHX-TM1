@@ -162,6 +162,8 @@ def test_f5_sigmoid_lut_and_co2_keys_reject_booleans_even_with_warm_facade(tmp_p
         np.testing.assert_array_equal(candidate.L_vals, ref_lut.L_vals)
         np.testing.assert_array_equal(candidate.t_vals, ref_lut.t_vals)
 
+    bool_view = memoryview(np.array([False, True], dtype=np.bool_))
+    readonly_bool_view = bool_view.toreadonly()
     for bad_keys in (
         [True],
         [0, True],
@@ -169,15 +171,23 @@ def test_f5_sigmoid_lut_and_co2_keys_reject_booleans_even_with_warm_facade(tmp_p
         np.array([True]),
         np.array([0, True], dtype=object),
         np.array([0, np.bool_(True)], dtype=object),
+        bool_view,
+        readonly_bool_view,
     ):
         with pytest.raises(TypeError):
             _native_properties.co2_pt(bad_keys, [330.], [9e6])
 
-    # Object-dtype integer keys stay accepted; non-array containers keep BASE errors.
+    # Object-dtype integer keys and uint32 memoryviews stay accepted; non-array containers keep BASE errors.
     ref_co2 = _native_properties.co2_pt([0, 1], [330.], [9e6])
-    obj_co2 = _native_properties.co2_pt(np.array([0, 1], dtype=object), [330.], [9e6])
-    for expected, actual in zip(ref_co2, obj_co2, strict=True):
-        np.testing.assert_array_equal(actual, expected)
+    u32_view = memoryview(np.array([0, 1], dtype=np.uint32))
+    for valid_keys in (
+        np.array([0, 1], dtype=object),
+        u32_view,
+        u32_view.toreadonly(),
+    ):
+        actual_co2 = _native_properties.co2_pt(valid_keys, [330.], [9e6])
+        for expected, actual in zip(ref_co2, actual_co2, strict=True):
+            np.testing.assert_array_equal(actual, expected)
     with pytest.raises(ValueError):
         _native_properties.co2_pt(b'\x01', [330.], [9e6])
     with pytest.raises(TypeError):

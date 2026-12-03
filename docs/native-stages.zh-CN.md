@@ -72,7 +72,7 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 
 `_tm1_preparation.query_inlet_properties` 返回四元组 `(status, message, failure, payload)`，无需释放调用。
 成功时（`status == 0`），`payload` 为包含 12 个 `float64` 标量的 Python `list`；失败时（`status != 0`），`payload` 为 `None`，`failure` 携带结构化诊断字段。
-Python 适配器 `python/cpp_interface/inlet_properties.py` 负责解包该四元组，在非零状态时抛出异常，成功时以 Python 元组返回这 12 个 `float64` 标量。
+Python 适配器 `python/cpp_interface/inlet_properties.py` 负责解包该四元组，在非零状态时抛出异常，成功时以 12 元素 Python `list` 返回这 12 个 `float64` 标量。
 可选的 Python 回调在原生计算释放 GIL 后按需同步接收范围、通知和浮点事件。
 独立的 `tpms_calc.compute` 选择注册流体，逐次计算 `K_ss` 并处理警告。
 它调用准备扩展的 `_tm1_preparation.query_cached_inlet`，共享入口缓存由该扩展持有。

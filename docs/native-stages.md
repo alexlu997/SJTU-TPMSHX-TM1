@@ -77,7 +77,7 @@ It evaluates four-fluid properties, Nu, and fixed CFD drag in their production o
 
 `_tm1_preparation.query_inlet_properties` returns a 4-tuple `(status, message, failure, payload)` with no release call.
 On success (`status == 0`), `payload` is a 12-element Python `list` of `float64` values; on failure (`status != 0`), `payload` is `None` and `failure` carries structured diagnostic fields.
-The Python adapter `python/cpp_interface/inlet_properties.py` unpacks that result, raises on nonzero status, and returns the 12 `float64` values as a Python tuple.
+The Python adapter `python/cpp_interface/inlet_properties.py` unpacks that result, raises on nonzero status, and returns the 12 `float64` values as a 12-element Python `list`.
 Optional Python callbacks receive range, notice, and floating-point events synchronously while the extension releases the GIL for native calculations.
 Standalone `tpms_calc.compute` selects the registered fluid, calculates `K_ss` for each call and handles warnings.
 It calls `_tm1_preparation.query_cached_inlet` in the preparation extension, which owns the shared inlet cache.

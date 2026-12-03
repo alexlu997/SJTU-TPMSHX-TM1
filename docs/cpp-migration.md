@@ -111,7 +111,7 @@ Status 10, 11, or 12 indicates a water, CO2, or sCO2 state error, respectively.
 The flow and Quick Design preparation entries return status 13 for scalar division by zero.
 See [native stages](native-stages.md) for every active 2D, 3D, inlet-query, and Quick Design preparation entry:
 
-- [Inlet-property query](native-stages.md#inlet-property-query): `_tm1_preparation.query_inlet_properties` returns `(status, message, failure, payload)` with 12 `float64` values in `payload` on success (unpacked to a 12-value tuple by `inlet_properties.py`), with no grid or solver.
+- [Inlet-property query](native-stages.md#inlet-property-query): `_tm1_preparation.query_inlet_properties` returns `(status, message, failure, payload)` with 12 `float64` values in `payload` on success (unpacked to a 12-element `list` by `inlet_properties.py`), with no grid or solver.
 - [Spatial total mass flow](native-stages.md#spatial-total-mass-flow): capacity, flow resolution, and complete 2D preparation for uniform, continuous XY, discrete zone, and sigmoid inputs.
 - The preparation extension owns the inlet and sigmoid caches. [Preparation caches and observations](native-stages.md#preparation-caches-and-observations)
 - [Existing offset geometry](native-stages.md#existing-offset-geometry): nonzero `delta_levelset` nominal thermal-side geometry and split rules.
