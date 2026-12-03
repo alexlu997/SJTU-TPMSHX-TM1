@@ -20,10 +20,6 @@ enum tpmshx_energy_algorithm {
     TPMSHX_ENERGY_TEMPERATURE_FOU = 1,
     TPMSHX_ENERGY_TEMPERATURE_SOU = 2
 };
-/* SOU recipe 2 uses trial-first Anderson with ordinary final confirmation.
- * Retired or unsupported algorithms return zero. This read-only query
- * does not change any POD or ABI. */
-TPMSHX_THERMAL_API uint32_t TPMSHX_THERMAL_CALL tpmshx_energy_algorithm_version_v1(uint32_t algorithm);
 typedef struct {
     uint32_t algorithm;
     double temperature_update_tolerance; /* maximum actual A/B/solid change, K */
@@ -54,12 +50,6 @@ typedef struct {
     uint32_t available,reference_independent;
     double scale[2]; /* J/kg; max(cp_in*abs(T_in_A-T_in_B), 1) for full runs */
 } tpmshx_energy_update_scale_v1;
-/* Read full-driver defaults without numerical work. available is zero.
- * dimension is 2 or 3; algorithm is 2; has_water is 0 or 1.
- * Invalid arguments return 1
- * and leave output unchanged. Explicit caller controls still take priority. */
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_full_enthalpy_defaults_v1(
-    uint32_t dimension,uint32_t algorithm,uint32_t has_water,tpmshx_energy_effective_settings_v1*);
 
 typedef struct {
     double q_a, q_b, net, solid_abs_sum, denominator, coupled_ratio;

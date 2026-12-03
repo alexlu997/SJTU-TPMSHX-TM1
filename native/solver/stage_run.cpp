@@ -1,4 +1,5 @@
 #include "saved_plane.hpp"
+#include "stage_algorithms.hpp"
 #include "stage_capture_2d.hpp"
 #include "enthalpy_c_views.hpp"
 #include "tpmshx/preparation_flow.hpp"
@@ -160,7 +161,7 @@ struct Packed2D {
         const bool water=p.sides[0].inlet.fluid==1 || p.sides[1].inlet.fluid==1;
         if(request.energy)energy=*request.energy;
         tpmshx_energy_effective_settings_v1 defaults{};
-        if ((request.energy || eos) && tpmshx_full_enthalpy_defaults_v1(2,energy.algorithm,water?1:0,&defaults))
+        if ((request.energy || eos) && full_enthalpy_defaults(2,energy.algorithm,water?1:0,&defaults))
             throw std::invalid_argument("invalid native full enthalpy defaults request");
         array(p.dx,p.nx);array(p.dy,p.ny);array(p.total_porosity,cells);array(p.solid_conductivity,cells);
         {

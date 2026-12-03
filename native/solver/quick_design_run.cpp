@@ -5,7 +5,7 @@
 #include "stage_records.hpp"
 #include "../geometry/field_c_boundary.hpp"
 #include "tpmshx/diagnostic_codes.hpp"
-#include "tpmshx/temperature_driver_c_api.h"
+#include "stage_algorithms.hpp"
 
 namespace tpmshx::stages {
 namespace {
@@ -130,7 +130,7 @@ void execute(SavedQuickCase& input, QuickRun& run) {
     for (std::size_t i = 0; i < 8; ++i) fields[i+3].values.assign(count, uniform[i]);
     fields[12].values.assign(count, a.hv);
     fields[13].values.assign(count, b.hv);
-    run.algorithm = tpmshx_temperature_algorithm_v1(quick_temperature_scheme(grid.nz) == TemperatureScheme::cell_centered_2d
+    run.algorithm = temperature_algorithm(quick_temperature_scheme(grid.nz) == TemperatureScheme::cell_centered_2d
         ? TPMSHX_TEMPERATURE_CC_2D : TPMSHX_TEMPERATURE_CC_3D);
     auto settings = effective_settings(input, run, std::move(models));
     run.report = result::stage::json(Report::Object{{"effective_settings",std::move(settings)},

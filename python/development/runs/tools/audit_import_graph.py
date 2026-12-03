@@ -173,7 +173,7 @@ _STAGE_DTO_MODULES = {
     for module in ("case_data", "model_refs", "field_result", "metric_spec", "performance_result")
 }
 _STAGE_DTO_TYPES = {"CaseData", "FieldResult", "MetricSpec", "MetricValue", "PerformanceResult", "ModelRef"}
-_OTHER_STAGE_MODULES = {"full_2d_stage", "full_3d_stage", "run_state", "native_preparation", "preparation_host",
+_OTHER_STAGE_MODULES = {"full_2d_stage", "full_3d_stage", "native_preparation", "preparation_host",
                         "inlet_properties", "_native_lut", "quick_design", "_native_preparation_3d", "quick_preparation"}
 _FULL_2D_FORBIDDEN_SIBLINGS = {"full_3d_stage", "quick_design", "native_preparation", "inlet_properties", "_native_lut",
                                "result_evaluation", "_native_preparation_3d", "quick_preparation", "*"}
@@ -502,8 +502,7 @@ def _stage_boundary_violations(path, tree, package):
         operations = {"", "StageDriver", "run_stage", "zone_temperatures"}
     elif path in (PKG / "solvers/full_3d.py", PKG / "cpp_interface/full_3d_stage.py"):
         label, binding = "full 3D solve", "full_3d_stage"
-        operations = {"", "open_library", "borrow_mesh", "require_saved_stage",
-                      "execution_view_query", "run_saved"}
+        operations = {"", "StageDriver", "run_stage"}
     elif (path.parent == PKG / "postprocess" and path.stem in {"api", "evaluation"}
           or path.parent == PKG / "cpp_interface" and path.stem in {"_native_result_stage", "result_evaluation"}):
         label, binding = "independent result", "result_evaluation"

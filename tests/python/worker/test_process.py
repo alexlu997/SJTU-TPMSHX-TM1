@@ -1,6 +1,8 @@
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from PySide6.QtCore import QIODevice, QProcess
 
@@ -72,3 +74,30 @@ def test_worker_loss_fails_pending_request_then_restarts(tmp_path):
         link.stopped.connect(lambda: stopped.append(True))
         link.shutdown()
         _wait_for(lambda: stopped)
+
+
+def test_frozen_desktop_starts_its_worker_and_job_child(tmp_path, monkeypatch):
+    from tm1.applications.gui.controllers.worker_link import WorkerLink
+    from tm1.applications.worker.control import Service
+    from tm1.run_control.module_ports import RunControl
+    executable = str(tmp_path / 'SJTU-TPMSHX.exe')
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, 'executable', executable)
+
+    host = RunControl(native_library='solver.pyd', native_table_directory='tables')
+    link = WorkerLink(tmp_path, host)
+    start = Mock()
+    monkeypatch.setattr(link.process, 'start', start)
+    link.start()
+    start.assert_called_once_with(executable, ['worker', '--job-store', str(link.store),
+                                               '--native-library', 'solver.pyd', '--native-table-directory', 'tables'])
+    link.shutdown()
+
+    args = SimpleNamespace(job_store=link.store, native_library=host.native_library,
+                           native_table_directory=host.native_table_directory)
+    service = Service(args, None, None, None)
+    job, _ = service.store.accept('frozen', 'run.full', {}, None)
+    popen = Mock(side_effect=FileNotFoundError(executable))
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    service.spawn(job)
+    assert popen.call_args.args == ([executable, 'worker', '--job-child', str(job.directory)],)

@@ -199,8 +199,8 @@ Report effective_settings(const tpmshx_preparation_case_2d_v1& p, const PlaneRes
          {"fine", thermal_recipe(run, view.settings.last, true)}, {"refinement_eligible", bool(raw.have_fine)},
          {"extrapolated_duty", bool(raw.fine_extrapolated)}, {"duty_unit", "W/m"}});
 }
-Report effective_settings(const tpmshx_stage_saved_case_3d_v4& saved, const tpmshx_stage_run_result_3d_v1& result,
-                          const tpmshx_stage_run_3d_execution_v1& view) {
+Report effective_settings(const SavedVolume& saved, const VolumeResultView& result,
+                          const VolumeExecution& view) {
     const auto& p=*saved.input;
     const auto& c=result.resolved;
     const auto& run=view.execution;

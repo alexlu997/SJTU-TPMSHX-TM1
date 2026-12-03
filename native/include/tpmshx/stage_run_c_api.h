@@ -9,9 +9,15 @@
 #include "tpmshx/closure_evidence_c_api.h"
 #include "tpmshx/temperature_evidence_c_api.h"
 #include "tpmshx/physical_ledger_c_api.h"
-#include "tpmshx/run_state_c_api.h"
 #include "tpmshx/result_balance_c_api.h"
 #include "tpmshx/result_stage_c_api.h"
+
+/* The host returns 1 to publish, 0 to continue, or -1 on a callback error. */
+typedef int (TPMSHX_THERMAL_CALL *tpmshx_checkpoint_due_v1)(void* context);
+/* All positive drive returns are errors from the saved stage. */
+enum {
+    TPMSHX_DRIVE_COMPLETED = 0, TPMSHX_DRIVE_CHECKPOINT = -1, TPMSHX_DRIVE_CANCELLED = -2
+};
 
 typedef struct {
     const char *relation,*provider,*state_update,*eos_fluid;
@@ -65,7 +71,6 @@ typedef struct {
     int32_t axes[2][6];
     tpmshx_preparation_array_v1 solver_widths[3], solver_area, solver_diameter;
 } tpmshx_stage_mesh_v1;
-TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL tpmshx_stage_borrow_mesh_v1(tpmshx_stage_mesh_v1* mesh);
 #ifdef __cplusplus
 }
 #endif

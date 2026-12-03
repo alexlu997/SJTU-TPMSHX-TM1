@@ -28,13 +28,14 @@ def test_public_three_d_iteration_and_cancellation(monkeypatch, tmp_path):
         assert iterations[-1] == f'outer {current}/{total}'
         outer_iterations.append((current, total))
     from tests.python.native.stage_interception import native_3d_arrays
-    detach, raw = full_3d_stage._detach, []
-    def copied(native, shape, *args, **kwargs):
-        raw.append(native_3d_arrays(native, shape))
-        return detach(native, shape, *args, **kwargs)
+    copy_result, raw = full_3d_stage.copy_result, []
+    def copied(raw_capture, case, shape, *args, **kwargs):
+        output = copy_result(raw_capture, case, shape, *args, **kwargs)
+        raw.append(native_3d_arrays(raw_capture, shape, output['detached']))
+        return output
     with monkeypatch.context() as capture_hook:
         capture_hook.setattr(result_capture, 'capture_result', checked_capture)
-        capture_hook.setattr(full_3d_stage, '_detach', copied)
+        capture_hook.setattr(full_3d_stage, 'copy_result', copied)
         result = run_case(case, RunControl(iteration=iterations.append, progress=progress.append,
                                           outer_iteration=report_outer))
     # The published fields equal the raw native real-axis arrays of the same run.

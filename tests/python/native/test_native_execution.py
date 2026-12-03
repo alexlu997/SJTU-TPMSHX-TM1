@@ -97,7 +97,7 @@ def test_retired_kernel_requests_fail_before_library_load(monkeypatch, tmp_path,
     def forbidden(library, *args, **kwargs):
         pytest.fail(f'Retired kernel request reached the {dimension}D solver library {library}.')
 
-    loader = 'full_2d_stage.StageDriver' if dimension == 2 else 'full_3d_stage.open_library'
+    loader = 'full_2d_stage.StageDriver' if dimension == 2 else 'full_3d_stage.StageDriver'
     monkeypatch.setattr(f'tm1.cpp_interface.{loader}', forbidden)
     with pytest.raises(ValueError, match='TPMSHX_TRUE_H_KERNEL has been retired'):
         run_case(saved_case)
