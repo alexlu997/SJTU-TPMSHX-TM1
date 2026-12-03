@@ -1,14 +1,28 @@
-"""C layouts for complete preparation and independent inlet-property queries."""
+"""C layouts for complete preparation case and Quick Design entries (retained until B5b)."""
 import ctypes as ct
 
-from ._native_df import _Pressure as _DFPressure
-from ._native_properties import _Failure as _PropertyFailure
 from ._native_values import DoubleArray as _Array, Text as _Text
 
 
 _U = ct.c_uint32
 _S = ct.c_size_t
 _D = ct.c_double
+_EVENTS = 32
+
+
+class _FPFailure(ct.Structure):
+    _fields_ = [('python_cause', _U), ('event_count', _U), ('events', _U * _EVENTS)]
+
+
+class _PropertyFailure(ct.Structure):
+    _fields_ = [('reason', _U), ('input', _U),
+                ('index', _S), ('first_t_index', _S), ('first_p_index', _S),
+                ('temperature', _D), ('pressure', _D), ('detail', _D), ('fp', _FPFailure)]
+
+
+class _DFPressure(ct.Structure):
+    _fields_ = [('dP', _D), ('outlet_squared', _D), ('no_positive_outlet', _U),
+                ('floating_events', _U * _EVENTS)]
 
 
 def _structure(name, fields):
@@ -87,10 +101,6 @@ _Evidence = _struct('FlowEvidence', [('ranges', ct.POINTER(_Range)), ('range_cou
     ('range_bounds_list', ct.POINTER(_U)), ('warnings', ct.POINTER(_Text)), ('warning_count', _S),
     ('events', ct.POINTER(_Event)), ('event_count', _S)])
 _GeometryCache = _struct('GeometryCache', _doubles('epsilon epsilon_a epsilon_b area_density_per_m hydraulic_diameter_m'))
-_GeometryKey = _struct('GeometryKey', [('topology', _U), *_doubles('cell_length_mm wall_thickness_mm')])
-_InletKey = _struct('InletKey', [('geometry', _GeometryKey), ('fluid', _U),
-    *_doubles('velocity_m_s temperature_K pressure_Pa'),
-    ('have_sco2_nu', _U), ('sco2_nu', _Nu), ('co2_geometry', _U)])
 _LUTView = _struct('SigmoidLUTView', [(name, _Array) for name in
     ('cell_mm', 'wall_mm', 'porosity', 'area_density_per_m')] + [('porosity_fast', _U), ('area_fast', _U)])
 
@@ -120,10 +130,6 @@ _SigmoidControls = _struct('SigmoidControls', [('decision_mm', _Array),
     ('inlet_transition', _D), ('outlet_transition', _D)])
 _SpatialModel = _struct('SpatialModel', [('solid_conductivity_W_mK', _D),
     ('allow_geometry_extrapolation', _U), ('load_default_lut', _U)])
-_LUTFileField = _struct('LUTFileField', [('dtype', _Text), ('data', ct.POINTER(ct.c_ubyte)), ('size', _S)])
-_SigmoidLUT = _struct('SigmoidLUT', [('abi_version', _U), ('struct_size', _S),
-    *((name, _Array) for name in ('cell_mm', 'wall_mm', 'porosity', 'area_density_per_m')),
-    ('porosity_fast', _U), ('area_fast', _U), ('owner', ct.c_void_p), ('file_fields', _LUTFileField * 2)])
 
 _FlowOptions = [('have_explicit_targets', _U), ('explicit_targets_kg_s', _D * 2)]
 
@@ -164,7 +170,8 @@ _SigmoidInput = _struct('SigmoidInput', [('abi_version', _U), ('struct_size', _S
     ('input', _Input), *_FlowOptions, ('kind', _U), ('axis', _U),
     ('regions', ct.POINTER(_Region)), ('region_count', _S),
     ('controls', _SigmoidControls), ('lut', _LUTView), ('model', _SpatialModel),
-    ('defer_default_lut', _U), ('prefix', ct.c_void_p), ('table', ct.POINTER(_SigmoidLUT))])
+    ('defer_default_lut', _U), ('prefix', ct.c_void_p),
+    ('lut_topology', _U), ('lut_resolution', _S)])
 _SigmoidFlow = _struct('SigmoidFlow', [('abi_version', _U), ('struct_size', _S),
     ('flow', _Flow), ('kind', _U), ('axis', _U),
     ('regions', ct.POINTER(_Region)), ('region_count', _S),
@@ -189,15 +196,6 @@ _StripeCase = _struct('StripeCase', [('abi_version', _U), ('struct_size', _S),
     ('fluid_conductivity', _Array * 2), ('volumetric_transfer', _Array * 2),
     ('region_hydraulic_radii_m', _Array),
     ('model', _SpatialModel), ('thermal', _ThermalSides), ('owner', ct.c_void_p)])
-
-_InletQueryInput = _struct('InletQueryInput', [('abi_version', _U), ('struct_size', _S),
-    ('inlet', _InletKey), *_doubles('hydraulic_diameter_m epsilon_a'), ('exact_co2_drag', _U)])
-_InletQueryResult = _struct('InletQueryResult', [('abi_version', _U), ('struct_size', _S),
-    ('values', _D * 12)])
-
-_CachedInletInput = _struct('CachedInletInput', [('abi_version', _U), ('struct_size', _S), ('inlet', _InletKey)])
-_CachedInletResult = _struct('CachedInletResult', [('abi_version', _U), ('struct_size', _S),
-    ('geometry', _GeometryCache), ('values', _D * 12), ('evidence', _Evidence), ('owner', ct.c_void_p)])
 
 _QuickInputV2 = _struct('QuickInput', [('abi_version', _U), ('struct_size', _S), ('values', _D * 13),
     *((name, _Text) for name in ('topology', 'arrangement', 'property_mode')), ('fluids', _Text * 2),

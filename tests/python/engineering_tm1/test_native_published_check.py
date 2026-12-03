@@ -10,7 +10,7 @@ from engineering.scripts import build_native_dependencies as native
 MANIFESTS = {
     'solver': ('native/bindings/solver.exports', ['_PyInit__tm1_solver']),
     'geometry': ('native/bindings/geometry.exports', ['_PyInit__tm1_geometry']),
-    'preparation': ('native/preprocess/preparation.exports', ['_tpmshx_preparation_abi_version_v1']),
+    'preparation': ('native/bindings/preparation.exports', ['_PyInit__tm1_preparation', '_tpmshx_preparation_abi_version_v1']),
     'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),
 }
 WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
@@ -18,7 +18,7 @@ WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
 
 def exported_names(host, kind):
     symbols = [name[1:] for name in MANIFESTS[kind][1]]
-    if host == 'windows-x64' and kind in {'solver', 'geometry', 'result'}:
+    if host == 'windows-x64' and kind in {'solver', 'geometry', 'preparation', 'result'}:
         symbols.append(WINDOWS_EXCEPTION)
     return symbols
 
@@ -85,6 +85,7 @@ def test_matching_published_images_pass_and_report_the_build_record(tmp_path, mo
 @pytest.mark.parametrize('kind,extra,missing', [
     ('solver', 'tpmshx_solve_full_2d_v6', 'PyInit__tm1_solver'),
     ('geometry', 'tpmshx_geometry_probe_v1', 'PyInit__tm1_geometry'),
+    ('preparation', 'tpmshx_preparation_flow_abi_version_v1', 'PyInit__tm1_preparation'),
 ])
 @pytest.mark.parametrize('fault', ['extra', 'missing'])
 def test_an_extra_or_missing_export_fails(tmp_path, monkeypatch, capsys, host, kind, extra, missing, fault):

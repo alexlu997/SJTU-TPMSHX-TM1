@@ -72,7 +72,7 @@ CO₂ 插值表按 CoolProp 版本隔离。Python 默认写入 `XDG_CACHE_HOME/c
 
 仓库自带 [air_2d.json](../examples/three_module/air_2d.json) 和
 [air_3d.json](../examples/three_module/air_3d.json)，使用随源码提供的模型资源，
-不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、结果扩展、准备库与求解扩展：使用 macOS C++
+不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、准备扩展、求解扩展与结果扩展：使用 macOS C++
 工具链，或 Windows x64 的 MSVC 开发者终端。构建和物性表首次生成的耗时与求解耗时分开。
 
 macOS：
@@ -167,7 +167,7 @@ macOS 尚未验收。继续复用 `.venv-path` 指定的现有锁定环境，环
 |---|---|
 | 求解库 | `build.json` |
 | 几何扩展 | `geometry-build.json` |
-| 准备库 | `preparation-build.json` |
+| 准备扩展 | `preparation-build.json` |
 | 结果扩展 | `result-build.json` |
 
 首次发布到 `native/lib/<host>/` 之前，按以下步骤操作：
@@ -177,7 +177,7 @@ macOS 尚未验收。继续复用 `.venv-path` 指定的现有锁定环境，环
 
 旧检查点仍须显式选择匹配的原库。
 
-已有当前锁定原生依赖、pilot 构建目录已指向当前源码布局，且相关原生回归通过时，可显式发布求解扩展、几何扩展、准备库与结果扩展。旧布局项目须先按下文升级步骤准备新缓存。
+已有当前锁定原生依赖、pilot 构建目录已指向当前源码布局，且相关原生回归通过时，可显式发布求解扩展、几何扩展、准备扩展与结果扩展。旧布局项目须先按下文升级步骤准备新缓存。
 
 ```sh
 "$PYTHON" engineering/scripts/build_native_dependencies.py publish
@@ -203,9 +203,9 @@ Windows（PowerShell）：
 
 `publish` 包含构建和验证。后续显式执行 `build`、`verify` 或 `publish` 时，继续使用同一 `--cache` 目录。首次克隆的项目可使用上文默认缓存。
 
-此命令离线构建并验证求解扩展、几何扩展、准备库与结果扩展，再以同一事务替换本平台的四个库。
+此命令离线构建并验证求解扩展、几何扩展、准备扩展与结果扩展，再以同一事务替换本平台的四个库。
 缺少锁定依赖或验证失败时停止。改变库内容前，旧库及匹配记录保存在同目录的 `previous/`；
-重复发布相同库保留已有回退副本。求解扩展使用 `build.json`，几何扩展使用 `geometry-build.json`，准备库使用 `preparation-build.json`，结果扩展使用 `result-build.json`，
+重复发布相同库保留已有回退副本。求解扩展使用 `build.json`，几何扩展使用 `geometry-build.json`，准备扩展使用 `preparation-build.json`，结果扩展使用 `result-build.json`，
 分别记录构建配置、路径和可用的 Git 来源。替换失败恢复选定库及元数据。回滚失败保留暂存文件并报告恢复路径。
 `native/lib/` 是 Git 忽略的本地交付目录。停止相关程序后，回退选定组件时，
 从 `previous/` 恢复该库及对应记录，同时恢复匹配源码、Python 环境和物性版本。
@@ -230,9 +230,9 @@ Windows PowerShell 使用：
 BO 环境仍须替换为对应 BO 锁。独立 `build`／`verify` 同样接受 `--component geometry`。
 几何单独发布不构建或替换 solver/run_state；旧检查点仍须保留精确匹配的求解运行库。
 运行时用 `TPMSHX_GEOMETRY_EXTENSION` 选择默认目录外的几何扩展；读取历史结果与独立后处理不加载几何扩展。
-准备库也可独立更新。先在同一缓存构建锁定 CoolProp，再执行 `publish --component preparation`；
-该命令不构建求解器或 run_state，只发布准备库及 `preparation-build.json`。命令见[准备核心](cpp-migration.zh-CN.md#native-preparation-core)。
-运行时用 `TPMSHX_PREPARATION_LIBRARY` 选择准备库。读取历史结果与独立后处理不加载准备库。
+准备扩展也可独立更新。先在同一缓存构建锁定 CoolProp，再执行 `publish --component preparation`；
+该命令不构建求解器或 run_state，只发布准备扩展及 `preparation-build.json`。命令见[准备核心](cpp-migration.zh-CN.md#native-preparation-core)。
+运行时用 `TPMSHX_PREPARATION_EXTENSION` 选择准备扩展。读取历史结果与独立后处理不加载准备扩展。
 结果扩展可用 `publish --component result` 独立发布，不构建求解器或模型库。使用当前解释器对应的精确锁。
 完整 2D/3D 评估及三个独立结果查询需要包含当前结果阶段的库。
 Quick Design 指标也由原生阶段根据 `float64` 操作数评估；纯 HDF/JSON 文件读取不加载原生库。

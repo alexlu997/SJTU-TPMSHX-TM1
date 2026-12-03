@@ -31,4 +31,20 @@ PreparedZonedFlowCase2D finish_zoned(ZonedPreparation, const PreparationCallback
 TableValue default_sigmoid_table(Topology, std::size_t cell_nodes, std::size_t wall_nodes, std::size_t resolution);
 SigmoidLUT2D build_sigmoid_table(Topology, SigmoidLUT2D axes, std::size_t resolution);
 
+enum class LutOperation : std::uint32_t {
+    find = 0, get_or_build = 1, import_shared = 2, import_private = 3
+};
+
+TableValue sigmoid_table(LutOperation operation, Topology topology, std::size_t resolution,
+                         ArrayView<const double> cell_mm, ArrayView<const double> wall_mm,
+                         ArrayView<const double> porosity = {}, ArrayView<const double> area_density = {},
+                         std::uint32_t porosity_fast = 1, std::uint32_t area_fast = 1,
+                         const TableFileFields* file_fields = nullptr);
+
+std::array<std::vector<double>, 2> sample_sigmoid_table(
+    ArrayView<const double> cell_mm, ArrayView<const double> wall_mm,
+    ArrayView<const double> porosity, ArrayView<const double> area_density,
+    std::uint32_t porosity_fast, std::uint32_t area_fast,
+    ArrayView<const double> x, ArrayView<const double> y);
+
 } // namespace tpmshx::preparation

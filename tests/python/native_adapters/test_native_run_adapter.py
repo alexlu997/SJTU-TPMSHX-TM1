@@ -304,7 +304,7 @@ def test_experimental_saved_scope_is_checked_for_new_run_and_restore(tmp_path, m
     directory = tmp_path / 'experimental'
     _, original, _ = compute_run(config, directory, checkpoint_interval_s=30., control=control)
     saved, case, _ = read_run_checkpoint(directory / 'checkpoint.h5')
-    monkeypatch.setenv('TPMSHX_PREPARATION_LIBRARY', str(tmp_path / 'missing-preparation'))
+    monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', str(tmp_path / 'missing-preparation'))
     resumed = run_case(case, control, resume_state=saved.native_state)
     _same(resumed.fields, original.fields)
     assert resumed.run_status == original.run_status

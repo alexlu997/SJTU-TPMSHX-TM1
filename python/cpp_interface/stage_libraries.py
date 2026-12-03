@@ -1,62 +1,58 @@
-"""Select and bind a deployed native C library."""
+"""Select and bind the remaining C entries inside the preparation extension image."""
 import ctypes as ct
-from functools import lru_cache
-import os
-from pathlib import Path
-import platform
-import sys
+import threading
 
-from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR
+from . import extensions
 
 
 class StageLibrary:
     def __init__(self, name, version, error):
         self.name, self.version, self.error = name, version, error
-        self.variable = f'TPMSHX_{name.upper()}_LIBRARY'
-        self.load = lru_cache(maxsize=1)(self.open)
+        self.variable = f'TPMSHX_{name.upper()}_EXTENSION'
+        self._lock = threading.Lock()
+        self._bound = None
 
     def path(self):
-        selected = os.environ.get(self.variable)
-        if selected is not None:
-            if not selected.strip():
-                raise self.error(f'{self.variable} must name a prebuilt {self.name} library')
-            path = Path(selected).expanduser()
-        else:
-            machine = platform.machine().lower()
-            if sys.platform == 'darwin' and machine in ('arm64', 'aarch64'):
-                host, filename = 'macos-arm64', f'libtpmshx_{self.name}_shared.dylib'
-            elif sys.platform == 'win32' and machine in ('amd64', 'x86_64'):
-                host, filename = 'windows-x64', f'tpmshx_{self.name}_shared.dll'
-            else:
-                label = 'native preparation' if self.name == 'preparation' else self.name
-                raise RuntimeError(f'no default {label} library for {sys.platform}/{machine}; '
-                                   f'set {self.variable} to a prebuilt library')
-            path = (Path(sys._MEIPASS) / 'native' / filename if getattr(sys, 'frozen', False)
-                    else PUBLISHED_LIBRARY_DIR / host / filename)
-        path = path.resolve()
-        if not path.is_file():
-            raise FileNotFoundError(f'prebuilt native {self.name} library is missing: {path}')
-        return str(path)
+        selected = extensions._path(self.name, None)
+        if not selected.is_file():
+            raise FileNotFoundError(f'prebuilt native {self.name} extension is missing: {selected}')
+        return str(selected)
 
     def open(self, path):
-        owner = BoundLibrary(self, path)
+        loaded = extensions.load(self.name, path)
+        owner = BoundLibrary(self, loaded)
         abi = owner.bind(f'tpmshx_{self.name}_abi_version_v1', [], ct.c_uint32)()
         if abi != self.version:
-            raise self.error(f'unsupported native {self.name} ABI {abi} in {path}; expected {self.version}')
+            raise self.error(f'unsupported native {self.name} ABI {abi} in {loaded.path}; expected {self.version}')
         return owner
+
+    def load(self, path):
+        # Always verify file identity and digest through the shared extension loader first.
+        loaded = extensions.load(self.name, path)
+        with self._lock:
+            if self._bound is not None and self._bound.loaded is loaded:
+                return self._bound
+        owner = self.open(path)
+        with self._lock:
+            if self._bound is not None and self._bound.loaded is owner.loaded:
+                return self._bound
+            self._bound = owner
+            return owner
 
     def get(self):
         return self.load(self.path())
 
 
 class BoundLibrary:
-    def __init__(self, stage, path):
-        self.stage, self.path = stage, path
+    def __init__(self, stage, loaded):
+        self.stage = stage
+        self.loaded = loaded
+        self.path = str(loaded.path)
         self.functions = {}
-        try:
-            self.library = ct.CDLL(path)
-        except OSError as error:
-            raise OSError(f'cannot load prebuilt native {stage.name} library {path}: {error}') from error
+        cdll = getattr(loaded, 'cdll', None)
+        if cdll is None:
+            raise OSError(f'native {stage.name} extension {self.path} has no C entry handle')
+        self.library = cdll
 
     def bind(self, name, arguments, result=ct.c_int):
         key = name, tuple(arguments), result
@@ -65,7 +61,7 @@ class BoundLibrary:
                 # Indexing gives each signature its own ctypes function.
                 function = self.library[name]
             except AttributeError as error:
-                raise self.stage.error(f'prebuilt native {self.stage.name} library {self.path} lacks {name}') from error
+                raise self.stage.error(f'prebuilt native {self.stage.name} extension {self.path} lacks {name}') from error
             function.argtypes, function.restype = arguments, result
             self.functions[key] = function
         return self.functions[key]

@@ -55,9 +55,9 @@ Each bound geometry operation returns one status. The geometry and field familie
 
 ### Preparation and inlet queries
 
-`native/preprocess/preparation_case.cpp` owns 2D and 3D case preparation (`tpmshx_preparation_2d_*_v1`, `tpmshx_preparation_3d_*_v1`) and the scalar inlet query (`tpmshx_query_inlet_properties_v2`).
+`native/preprocess/preparation_case.cpp` owns 2D and 3D case preparation (`tpmshx_preparation_2d_*_v1`, `tpmshx_preparation_3d_*_v1`) and the scalar inlet query (`_tm1_preparation.query_inlet_properties`).
 `python/cpp_interface/preparation_host.py` shares unified `tpmshx_preparation_callbacks_v3` observers, range-record decoding, and D-F application decoding across 2D and 3D.
-`tpmshx_preparation_df_experiment_scope_v1` shares experimental D-F layout and HX campaign-domain checks between 2D/3D preparation and static Python preflight.
+`_tm1_preparation.df_experiment_scope` shares experimental D-F layout and HX campaign-domain checks between 2D/3D preparation and static Python preflight.
 See [preparation builds](cpp-migration.md#native-preparation-core) and [inlet-property query](native-stages.md#inlet-property-query).
 
 ### Full 2D, full 3D, and Quick Design execution

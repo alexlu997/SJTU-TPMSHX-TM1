@@ -4,14 +4,15 @@
 
 ## 现行 C ABI
 
-Preparation ABI 5 与 Quick Design 准备 v3 定义现行 C 阶段接口。Quick Design、完整二维工况与完整三维工况均使用求解扩展接口 1（`_tm1_solver`），结果扩展使用接口 3（`_tm1_result`）。
+前处理查询使用 nanobind 扩展接口 1（`_tm1_preparation`）。
+Preparation ABI 5 与 Quick Design 准备 v3 定义同一 `_tm1_preparation` 镜像内保留至 B5b 的 36 个算例准备 C 入口。Quick Design、完整二维工况与完整三维工况均使用求解扩展接口 1（`_tm1_solver`），结果扩展使用接口 3（`_tm1_result`）。
 准备阶段的 C 描述符均为扁平结构体，仅含顶层 `(abi_version, struct_size)` 字段头，不含嵌套 `values` 链。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
-各共享库不再导出这些阶段操作的旧版本入口。
+各扩展不再导出这些阶段操作的旧版本入口。
 
 | 阶段 | 现行 C 入口 |
 | --- | --- |
-| 二维准备（ABI 5） | `tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`、`tpmshx_preparation_2d_stripe_prepare_case_v1`、`tpmshx_query_inlet_properties_v2`、`tpmshx_preparation_cached_inlet_v1`、`tpmshx_preparation_cached_inlet_release_v1`、`tpmshx_preparation_sigmoid_lut_{create,release}_v7`、`tpmshx_preparation_sigmoid_{table,sample}_v1`、`tpmshx_preparation_df_experiment_scope_v1`、`tpmshx_preparation_collect_range_v1` |
+| 二维准备（ABI 5） | `tpmshx_preparation_abi_version_v1`、`tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`、`tpmshx_preparation_2d_stripe_prepare_case_v1` |
 | 三维准备（ABI 5） | `tpmshx_preparation_3d_{continuous,spatial}_{capacities,resolve_flow,prepare_case}_v1` |
 | Quick Design 准备 | `tpmshx_prepare_quick_design_v3`、`tpmshx_quick_pressure_fractions_v3`、`tpmshx_quick_prepared_release_v2` |
 
@@ -30,7 +31,7 @@ Preparation ABI 5 与 Quick Design 准备 v3 定义现行 C 阶段接口。Quick
 
 - **单位**：设计输入（`cell_length_mm`、`wall_thickness_mm`）使用 mm；保存的物理设计场使用 m。构建输运与闭合比例时保留既有 mm-to-m-to-mm 转换顺序。换热量在二维为 W/m、三维为 W；质量流量为 kg/s；温度为 K；压力为 Pa(abs)。
 - **数组布局**：请求网格数与实际网格数分开保存。二维物理场为 `(nx, ny)` C 序，三维物理场为 `(nx, ny, nz)` C 序，各侧流场为 `(cross, stream)` 序。
-- **单一所有者释放**：每个拥有动态存储的输出仅有一个外层 `owner` 指针，嵌套视图的 `owner` 为空。最后一次使用后须通过创建该对象的库释放。纯标量查询（`tpmshx_query_inlet_properties_v2`、`tpmshx_quick_pressure_fractions_v3`）按值返回，无需释放。
+- **单一所有者释放**：每个拥有动态存储的 C 输出仅有一个外层 `owner` 指针，嵌套视图的 `owner` 为空。最后一次使用后须通过创建该对象的扩展释放。纯值 C 查询（`tpmshx_quick_pressure_fractions_v3`）按值返回，无需释放。
 - **互斥缓冲区**：输出、失败、诊断与错误缓冲区不得与输入、回调或任何存活结果的视图重叠。重叠调用返回无效状态，且不修改结果与诊断缓冲区。
 - **库边界**：准备库与求解库各自链接锁定的 CoolProp 静态库；结果扩展不链接准备库、求解库、CoolProp 或 Qt。
 - Python 宿主将记录的证据与回调传给 `_tm1_result.query`。扩展读取 `float64` 数组和 `int32` 标签。宿主对除零、溢出和无效运算发出 `RuntimeWarning`。
@@ -49,7 +50,7 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 
 ## 入口物性查询
 
-`preparation_case_c_api.h` 的 `tpmshx_query_inlet_properties_v2` 暴露标量入口物性组合。
+`native/bindings/preparation_inlet_lut.cpp` 的 `_tm1_preparation.query_inlet_properties` 暴露标量入口物性组合。
 调用方提供拓扑、mm 单位的 `L` 与 `t`、入口速度、温度、压力、m 单位的水力直径、单侧孔隙率及可选 sCO2 Nu 配置。
 该查询不计算几何、网格、端口或求解场。
 它按生产顺序计算四流体物性、Nu 与固定 CFD 阻力；`exact_co2_drag` 独立于传入几何选择固定 CO2 阻力因子。
@@ -69,12 +70,13 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 | 10 | `H_sf` | W/(m²·K) |
 | 11 | `K_ff` | W/(m·K) |
 
-`tpmshx_preparation_inlet_query_result_v1`（`abi_version = 1`、`struct_size = sizeof(tpmshx_preparation_inlet_query_result_v1)`）返回 12 个纯 `float64` 标量（`double values[12]`）。
-该查询不创建所有者，无需释放调用。
-可传入设置 `validate_grid_stage = 0` 的 `tpmshx_preparation_callbacks_v3`，以同步接收范围、通知和浮点事件。
+`_tm1_preparation.query_inlet_properties` 返回四元组 `(status, message, failure, payload)`，无需释放调用。
+成功时（`status == 0`），`payload` 为包含 12 个 `float64` 标量的 Python `list`；失败时（`status != 0`），`payload` 为 `None`，`failure` 携带结构化诊断字段。
+Python 适配器 `python/cpp_interface/inlet_properties.py` 负责解包该四元组，在非零状态时抛出异常，成功时以 12 元素 Python `list` 返回这 12 个 `float64` 标量。
+可选的 Python 回调在原生计算释放 GIL 后按需同步接收范围、通知和浮点事件。
 独立的 `tpms_calc.compute` 选择注册流体，逐次计算 `K_ss` 并处理警告。
-它调用准备库的 `tpmshx_preparation_cached_inlet_v1`，共享入口缓存由该库持有。
-绑定复制源记录后释放原生结果。
+它调用准备扩展的 `_tm1_preparation.query_cached_inlet`，共享入口缓存由该扩展持有。
+扩展直接返回分离的 Python 值与源记录。
 可选关键字参数 `df_mode` 默认为 `cfd_smooth`。选择 `experimental` 时，返回的渗透率、惯性系数和压降梯度应用所选实验修正。
 共享缓存保存基准值。CO₂ 在两种模式下均使用固定修正。
 
@@ -85,13 +87,13 @@ Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`z
 - **均匀几何（`tpmshx_preparation_2d_uniform_input_v1`）**：支持两种拓扑与全部 16 组空气／水／sCO2／CO2 有序流体配对，以及 CFD 或符合条件的实验 D-F。
 - **连续 XY 场（`tpmshx_preparation_2d_continuous_input_v1`）**：样条控制（`n_ctrl_x`、`n_ctrl_y`、1–3 阶、`symmetric_y`、边界及 mm 单位的 `L`/`t` 决策向量）在物理单元中心采样，返回孔隙率、比表面积、水力直径、流体导热率及完整局部 `(cross, stream)` K/cF 场。CFD 模式支持全部 16 组流体；实验模式支持 CO2/CO2 固定因子及上海 Gyroid 空气 A／水 B 连续迁移。
 - **离散分区（`tpmshx_preparation_2d_zoned_input_v1`）**：支持 CFD 阻力下的空气／空气条带（`axis = 0` 或 `1`，按区间排序）与矩形（`axis = 2`，保留输入顺序）。先按横向物理宽度投影原始 `L`/`t` 再预测行 D-F；对设计孔隙率、固体导热率、流体导热率与体积换热场施加高斯滤波（`sigma = 2`、`radius = 8`、反射边界），原始热学几何不做平滑。
-- **Sigmoid 场（`tpmshx_preparation_2d_sigmoid_input_v1`）**：支持 CFD 阻力下的空气／空气 36 项交错 `L`/`t` 控制及进出口过渡参数，不做高斯滤波。`tpmshx_preparation_sigmoid_lut_create_v7`（使用 `tpmshx_preparation_sigmoid_lut_release_v7` 释放）获取共享 sigmoid LUT。调用方显式提供拓扑、单元节点数、壁厚节点数和体素分辨率。查询按节点数生成训练区间的两条坐标轴。只有拓扑、分辨率和两轴坐标都相同的已发布表才匹配。若有匹配的表，则返回该表；该表可来自文件或几何内核。若没有匹配的表，则从原始几何构建表并发布。设置 `load_default_lut` 时，前处理路径使用 41 个单元节点、31 个壁厚节点和体素分辨率 256。
+- **Sigmoid 场（`tpmshx_preparation_2d_sigmoid_input_v1`）**：支持 CFD 阻力下的空气／空气 36 项交错 `L`/`t` 控制及进出口过渡参数，不做高斯滤波。`_tm1_preparation.sigmoid_table` 返回 `SigmoidTable` 句柄（使用完毕调用 `.close()`）以获取共享或私有 sigmoid LUT。调用方显式提供拓扑、体素分辨率和两条坐标轴数组。只有拓扑、分辨率和两轴坐标都相同的已发布表才匹配。若有匹配的表，则返回该表；该表可来自文件或几何内核。若没有匹配的表，`get_or_build` 从原始几何构建表并发布。设置 `load_default_lut` 时，前处理路径使用 41 个单元节点、31 个壁厚节点和体素分辨率 256。
 
 总质量流量目标单位为 kg/s，且要求正的物理深度（m）；二维求解场仍保持单位深度基准。
 `capacities` 积分入口设计孔隙率、开口分布、物理宽度、入口密度与物理深度，不评估过时速度或 Nu。
 `resolve_flow` 用目标流量除以容量并校验解析后的速度；无目标时仅复制输入，不执行物理准备。
 `prepare_case` 仅构造一次物理网格与几何，在换热计算前解析速度，并将前段流量证据（`flow.evidence`）与最终准备证据（`prepared`）分开保存。
-`tpmshx_preparation_df_experiment_scope_v1` 为二维与三维准备共用，检查实验 D-F 布局资格与 HX 实验域匹配。
+`_tm1_preparation.df_experiment_scope` 为二维与三维准备共用，检查实验 D-F 布局资格与 HX 实验域匹配。
 调用方必须为 `topology` 传入 0（Diamond）或 1（Gyroid）。
 接口仅对这两个代码规定返回值的含义。
 
@@ -111,8 +113,8 @@ Preparation ABI 5 为全部四个二维几何族（`uniform`、`continuous`、`z
 准备库按拓扑、体素分辨率与两条坐标轴保存 sigmoid 表。调用方可传入自有表或在内存生成表。
 将 `defer_default_lut` 设为 1，可在默认表缺失时请求宿主读写文件。
 首次需要表时，准备入口返回坐标轴、分辨率和持有阶段状态的 `prefix`。
-调用 `tpmshx_preparation_sigmoid_table_v1` 导入或生成表，再将前段状态与表传给同一入口，使用新的结果对象继续计算。
-通过创建它们的准备库释放前后两次结果和表。Python 校验 NPZ，原子替换缺失或无效的文件后继续计算。
+调用 `_tm1_preparation.sigmoid_table` 导入或生成表，再将前段状态、表数组及只读表拓扑与分辨率传给同一入口，使用新的结果对象继续计算。
+通过创建它们的准备扩展释放前后两次 C 结果并关闭 `SigmoidTable` 句柄。Python 校验 NPZ，原子替换缺失或无效的文件后继续计算。
 导入字段的数据类型与本机 float64 不同时，准备库保留其原始类型和字节。孔隙率与面积密度分别使用各自的插值标志。
 
 ## 既有偏移几何
@@ -185,9 +187,9 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 - 完整准备按原顺序执行热启动检查、标签检查、正数检查、形状、几何／材料、网格、入口物性、截面积、解析 D-F 压降分数与 SI 设计场生成。使用 `tpmshx_quick_prepared_release_v2` 释放 `tpmshx_quick_prepared_v2`。
 - `tpmshx_quick_pressure_fractions_v3` 跳过热学网格与设计场数组，仅在该查询内将所有非 `cross` 布置按逆流截面处理，并按值返回 `tpmshx_quick_pressure_v2`（无需释放）。
 - 两类输出均按计算顺序记录 `floating_events[4]`（A 物性、A 普朗特数、B 物性、B 普朗特数）及经验物性拟合 `ranges`。
-- 两个操作共用准备库内的标量几何和 EOS 缓存。可选输出 `geometry_reason` 给出标量几何失败原因。
-- `tpmshx_preparation_cached_co2_v1` 同时返回 D/V/L/C/H。`tpmshx_preparation_cached_sco2_v1` 返回单个指定物性值。两种 EOS 缓存容量各为 4,096 项。
-- `tpmshx_preparation_cached_geometry_v1` 返回五个几何标量。传入 `property_c_api.h` 中的缓存编号，调用 `tpmshx_preparation_read_cache_info_v1` 查询统计，调用 `tpmshx_preparation_clear_cache_v1` 清空该缓存。
+- 两个操作共用准备扩展内的标量几何和 EOS 缓存。可选输出 `geometry_reason` 给出标量几何失败原因。
+- `_tm1_preparation.cached_co2` 接收必需的 5 元素可写 `out` 缓冲区，原地写入 D/V/L/C/H 并返回 `(status, message, failure, None)`。`_tm1_preparation.cached_sco2` 返回 `(status, message, failure, value)`，成功时 `value` 为单个指定 `float64` 物性值。两种 EOS 缓存容量各为 4,096 项。
+- `_tm1_preparation.cached_geometry` 接收必需的 5 元素可写 `out` 缓冲区，原地写入五个几何标量并返回 `(status, message, failure, None)`（成功时为 `(0, '', None, None)`；适配器 `_native_properties.cached_geometry` 返回 5 元素 NumPy 数组或在失败时抛出异常）。传入 `native/include/tpmshx/property_c_api.h` 中定义的缓存编号，调用 `_tm1_preparation.read_cache_info` 查询统计，调用 `_tm1_preparation.clear_cache` 清空该缓存。
 
 ### 准备态执行与评估
 

@@ -1,14 +1,19 @@
 #include "tpmshx/quick_design_stage_c_api.h"
-#include <fenv.h>
-#include <math.h>
-#include <stdio.h>
-#include <string.h>
+#include "tpmshx/preparation_case.hpp"
+#include "../../native/preprocess/scalar_cache.hpp"
+#include <cfenv>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+using std::isfinite;
+namespace p = tpmshx::preparation;
 
 static tpmshx_preparation_text_v1 text(const char* value) {
     tpmshx_preparation_text_v1 output={value,strlen(value)};return output;
 }
 static tpmshx_quick_input_v2 input(void) {
-    tpmshx_quick_input_v2 value={0};size_t n;
+    tpmshx_quick_input_v2 value{};size_t n;
     const double numbers[]={7.,.5,.084,.025,.07,16.,1e-5,.03,.02,480.,320.,9e6,9e6};
     value.abi_version=2;value.struct_size=sizeof(value);
     for(n=0;n<TPMSHX_QUICK_VALUE_COUNT;++n)value.values[n]=numbers[n];
@@ -17,31 +22,26 @@ static tpmshx_quick_input_v2 input(void) {
     return value;
 }
 static tpmshx_quick_prepared_v2 prepared(void) {
-    tpmshx_quick_prepared_v2 value={0};value.abi_version=2;value.struct_size=sizeof(value);return value;
+    tpmshx_quick_prepared_v2 value{};value.abi_version=2;value.struct_size=sizeof(value);return value;
 }
 static tpmshx_quick_pressure_v2 pressure(void) {
-    tpmshx_quick_pressure_v2 value={0};value.abi_version=2;value.struct_size=sizeof(value);return value;
+    tpmshx_quick_pressure_v2 value{};value.abi_version=2;value.struct_size=sizeof(value);return value;
 }
 #define CHECK(test) do {if(!(test)){fprintf(stderr,"Quick prepare check failed at line %d\n",__LINE__);return 1;}} while(0)
 int main(void) {
     tpmshx_quick_input_v2 raw=input();tpmshx_quick_prepared_v2 full=prepared();
-    tpmshx_quick_pressure_v2 dp=pressure();char error[4096]={0};size_t n;
+    tpmshx_quick_pressure_v2 dp=pressure();char error[4096]{};size_t n;
     uint32_t geometry_reason=0;
     tpmshx_preparation_cache_info_v1 info;
     {
         double values[]={1.,0.,4.,1.};
         const uint64_t signaling_nan=UINT64_C(0x7ff0000000000001);
-        const tpmshx_preparation_array_v1 input_values={values,4};
-        tpmshx_preparation_range_sample_v1 sample={0};
-        const tpmshx_preparation_array_v1 alias={&sample.minimum,1};
         memcpy(&values[1],&signaling_nan,sizeof(signaling_nan));
         CHECK(feclearexcept(FE_ALL_EXCEPT)==0);
-        CHECK(tpmshx_preparation_collect_range_v1(input_values,2.,3.,&sample,error,sizeof(error))==0);
+        const auto sample=p::collect_range({values,4},2.,3.);
         CHECK(!fetestexcept(FE_INVALID) && sample.have_finite && sample.nonfinite==1);
         CHECK(sample.minimum==1. && sample.minimum_index==0 && sample.maximum==4. && sample.maximum_index==2);
         CHECK(sample.low==2 && sample.high==1 && sample.size==4);
-        CHECK(tpmshx_preparation_collect_range_v1(alias,2.,3.,&sample,error,sizeof(error))==TPMSHX_PREPARATION_INVALID);
-        CHECK(sample.minimum==1. && sample.size==4);
     }
     CHECK(tpmshx_quick_pressure_fractions_v3(&raw,&geometry_reason,&dp,error,sizeof(error))==0);
     CHECK(dp.fractions[0]>0. && dp.fractions[1]>0. && dp.range_count==6);
@@ -110,14 +110,14 @@ int main(void) {
         for(fluid=0;fluid<2;++fluid) {
             double first;
             const uint32_t id=fluid?TPMSHX_PREPARATION_CACHE_CO2:TPMSHX_PREPARATION_CACHE_SCO2;
-            CHECK(!tpmshx_preparation_clear_cache_v1(id,error,sizeof(error)));
+            p::clear_scalar_cache(id);
             raw=input();raw.fluids[0]=text(fluids[fluid]);dp=pressure();full=prepared();
             CHECK(tpmshx_quick_pressure_fractions_v3(&raw,&geometry_reason,&dp,error,sizeof(error))==0);
             first=dp.fractions[0];CHECK(dp.range_count==3 && dp.ranges[0].side==1);
-            CHECK(!tpmshx_preparation_read_cache_info_v1(id,&info,error,sizeof(error)));
+            info=p::scalar_cache_info(id);
             CHECK(info.misses==(fluid?1u:4u) && info.hits==(fluid?3u:0u));
             CHECK(tpmshx_prepare_quick_design_v3(&raw,&geometry_reason,&full,error,sizeof(error))==0);
-            CHECK(!tpmshx_preparation_read_cache_info_v1(id,&info,error,sizeof(error)));
+            info=p::scalar_cache_info(id);
             CHECK(full.fractions[0]==first && info.misses==(fluid?1u:4u) && info.hits==(fluid?7u:4u));
             tpmshx_quick_prepared_release_v2(&full);
         }

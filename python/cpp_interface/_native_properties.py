@@ -1,45 +1,22 @@
-"""Adapt property data and error policy for the native preparation library."""
-import ctypes as ct
+"""Adapt property data and error policy for the native preparation extension."""
 from collections import namedtuple
 import sys
 import warnings
 
 import numpy as np
 
-from ._native_values import geometry_topology, real_scalar
+from tm1.data_types.numeric_inputs import reject_boolean
+from . import extensions
 from ._native_diagnostics import native_error
-from .stage_libraries import preparation_library
+from ._native_values import count, geometry_topology, real_scalar
 
 
-_Size = ct.c_size_t
-_Uint = ct.c_uint32
-_DoubleP = ct.POINTER(ct.c_double)
-_UintP = ct.POINTER(_Uint)
 _EVENTS = 32
+_SIZE_T_MAX = sys.maxsize * 2 + 1
 GEOMETRY_CACHE, CO2_CACHE, SCO2_CACHE = range(3)
 
-
-class _Input(ct.Structure):
-    _fields_ = [('values', _DoubleP), ('count', _Size)]
-
-
-class _Output(ct.Structure):
-    _fields_ = [('values', _DoubleP), ('count', _Size),
-                ('events', _UintP), ('event_capacity', _Size), ('event_count', ct.POINTER(_Size))]
-
-
-class _FPFailure(ct.Structure):
-    _fields_ = [('python_cause', _Uint), ('event_count', _Uint), ('events', _Uint * _EVENTS)]
-
-
-class _Failure(ct.Structure):
-    _fields_ = [('reason', _Uint), ('input', _Uint),
-                ('index', _Size), ('first_t_index', _Size), ('first_p_index', _Size),
-                ('temperature', ct.c_double), ('pressure', ct.c_double), ('detail', ct.c_double), ('fp', _FPFailure)]
-
-
-class _Key(ct.Structure):
-    _fields_ = [('data', ct.POINTER(ct.c_char)), ('size', _Size)]
+_Failure = namedtuple('_Failure',
+                      'reason input index first_t_index first_p_index temperature pressure detail')
 
 
 class StateError(ValueError):
@@ -49,68 +26,44 @@ class StateError(ValueError):
         self.status, self.failure = status, failure
 
 
-_SIGNATURES = {
-    'empirical': [_Uint, _Input, _Input, _Output],
-    'water_pt': [_DoubleP, _DoubleP, _Size],
-    'co2_validate_pt': [_DoubleP, _DoubleP, _Size],
-    'cached_co2': [ct.c_double, ct.c_double, _DoubleP, _Size, ct.POINTER(_Size)],
-    'cached_sco2': [_Key, ct.c_double, ct.c_double, _DoubleP],
-    'cached_geometry': [_Uint, ct.c_double, ct.c_double, _Size, _DoubleP, _Size],
-    'co2_pt': [_DoubleP, _DoubleP, _Size, _UintP, _Size, _DoubleP, _Size, ct.POINTER(_Size)],
-    'sco2_validate': [_DoubleP, _Size, _DoubleP, _Size],
-    'sco2_pt': [_Uint, ct.POINTER(_Key), _Size, _DoubleP, _DoubleP, _Size, _DoubleP, _Size],
-    'sco2_hp_scalar': [ct.c_double, ct.c_double, _DoubleP, _Size],
-    'sco2_hp': [_DoubleP, _DoubleP, _Size, _DoubleP, _Size],
-    'nu_inputs': [_Uint, _Input, _Input, _Input, _Input, _Input, _Output, _DoubleP, _Size],
-    'nu': [_Uint, _Uint, _Input, _Input, _Input, _Input, ct.c_double, _Output],
-    'roughness': [_Uint, _Input, _Input, _Output],
-    'reynolds': [_Input, _Input, _Input, _Input, _Output],
-    'prandtl': [_Input, _Input, _Input, _Output],
-    'surface_transfer': [_Input, _Input, _Input, _Output],
-    'inlet_re_pr': [_Input] * 6 + [_Output] * 2,
-    'inlet_transfer': [_Input] * 5 + [_Output] * 3,
-    'volumetric_transfer': [_Input, _Input, _Output],
-    'pore_conductivity': [_Input, _Input, _Output],
-}
+def _module():
+    return extensions.load('preparation').module
 
 
-def _function(owner, name):
+def _operation(name):
     version = 2 if name == 'co2_pt' else 1
-    return owner.bind(f'tpmshx_preparation_{name}_v{version}',
-                      _SIGNATURES[name] + [ct.POINTER(_Failure), ct.POINTER(ct.c_char), _Size])
+    return f'tpmshx_preparation_{name}_v{version}'
 
 
 def _call(name, *arguments, geometry=None):
-    owner = preparation_library.get()
-    failure, error = _Failure(), ct.create_string_buffer(4096)
-    function = _function(owner, name)
-    cause = _Size(-1)
-    if name in ('cached_co2', 'co2_pt'):
-        arguments = (*arguments, ct.byref(cause))
-    status = function(*arguments, ct.byref(failure), error, len(error))
+    status, text, failure_data, value = getattr(_module(), name)(*arguments)
     if not status:
-        return
-    _floating_events(failure.fp.events[:failure.fp.event_count])
-    text = error.value.decode('utf-8', errors='replace')
-    if geometry is not None and status == 1 and failure.reason:
-        raise_geometry_error(function.__name__, failure.reason, *geometry, text)
-    problem = native_error('preparation', function.__name__, status, text,
-                           cause=failure.fp.python_cause, events=tuple(failure.fp.events[:failure.fp.event_count]))
+        return value
+    reason, inp, index, first_t, first_p, temp, press, detail, fp_cause, fp_events, cause_text = failure_data
+    _floating_events(fp_events)
+    operation = _operation(name)
+    if geometry is not None and status == 1 and reason:
+        raise_geometry_error(operation, reason, *geometry, text)
+    problem = native_error('preparation', operation, status, text,
+                           cause=fp_cause, events=tuple(fp_events))
     if status in (10, 11, 12):
+        failure = _Failure(reason, inp, index, first_t, first_p, temp, press, detail)
         state = StateError(status, text, failure)
         state.diagnostic = problem.diagnostic
-        state.native_cause = (error.value[cause.value:].decode('utf-8', errors='replace')
-                              if cause.value != _Size(-1).value else text)
+        state.native_cause = cause_text if cause_text is not None else text
         raise state
     raise problem
 
 
-def _pointer(values):
-    return values.ctypes.data_as(_DoubleP)
+def property_backend():
+    """Return the compiled CoolProp (version, gitrevision) from the preparation extension."""
+    return tuple(_call('property_backend'))
 
 
 def _operand(value):
     """Normalize one real property operand; NaN and Inf propagate."""
+    if not isinstance(value, np.ndarray):
+        reject_boolean(value)
     if np.ndim(value) == 0:
         return np.asarray(real_scalar(value, allow_nonfinite=True))
     array = np.asarray(value)
@@ -134,22 +87,13 @@ def _inputs(values, *, ufunc_shapes=False):
             raise _ufunc_shape_error(*(item.shape for item in arrays)) from None
         raise
     buffers = [np.ascontiguousarray(value.reshape(-1), dtype=np.float64) for value in broadcast]
-    inputs = [_Input(_pointer(buffer), buffer.size) for buffer in buffers]
-    return broadcast[0].shape, buffers, inputs
+    return broadcast[0].shape, buffers
 
 
-class _Result:
-    def __init__(self, count):
-        self.values = np.empty(count, dtype=np.float64)
-        self.events = np.zeros(_EVENTS, dtype=np.uint32)
-        self.event_count = _Size()
-        self.output = _Output(_pointer(self.values), count, self.events.ctypes.data_as(_UintP), _EVENTS,
-                              ct.pointer(self.event_count))
-
-    def restore(self, shape):
-        _floating_events(self.events[:self.event_count.value])
-        result = self.values.reshape(shape)
-        return result if shape else float(result[()])
+def _restore(values, events, shape):
+    _floating_events(events)
+    result = values.reshape(shape)
+    return result if shape else float(result[()])
 
 
 _OPERATIONS = {1: 'add', 2: 'subtract', 3: 'multiply', 4: 'divide',
@@ -184,18 +128,19 @@ def _floating_events(events, *, warn=None):
 
 def empirical(getter, temperature, pressure=101325.0):
     values = (temperature, pressure) if getter == 2 else (temperature,)
-    shape, buffers, inputs = _inputs(values)
-    result = _Result(1 if getter == 7 else buffers[0].size)
-    _call('empirical', getter, inputs[0], inputs[1] if getter == 2 else _Input(), result.output)
-    return result.restore(()) if getter == 7 else result.restore(shape)
+    shape, buffers = _inputs(values)
+    output = np.empty(1 if getter == 7 else buffers[0].size, dtype=np.float64)
+    events = _call('empirical', getter, buffers[0], buffers[1] if getter == 2 else None, output)
+    return _restore(output, events, () if getter == 7 else shape)
 
 
-def _derived(name, values, count):
-    shape, buffers, inputs = _inputs(values)
-    outputs = [_Result(buffers[0].size) for _ in range(count)]
-    _call(name, *inputs, *(value.output for value in outputs))
-    restored = tuple(value.restore(shape) for value in outputs)
-    return restored[0] if count == 1 else restored
+def _derived(name, values, out_count):
+    shape, buffers = _inputs(values)
+    outputs = [np.empty(buffers[0].size, dtype=np.float64) for _ in range(out_count)]
+    events = _call(name, *buffers, *outputs)
+    if out_count == 1:
+        return _restore(outputs[0], events, shape)
+    return tuple(_restore(out, ev, shape) for out, ev in zip(outputs, events))
 
 
 def reynolds(rho, speed, diameter_m, mu):
@@ -227,36 +172,21 @@ def pore_conductivity(epsilon, k):
 
 
 def paired_state(name, temperature, pressure):
-    shape, buffers, _ = _inputs((temperature, pressure))
-    _call(name, _pointer(buffers[0]), _pointer(buffers[1]), buffers[0].size)
+    shape, buffers = _inputs((temperature, pressure))
+    _call(name, buffers[0], buffers[1])
     return shape, buffers
 
 
 _CacheInfo = namedtuple('CacheInfo', 'hits misses maxsize currsize')
 
 
-class _Info(ct.Structure):
-    _fields_ = [(name, _Size) for name in _CacheInfo._fields]
-
-
 def cache_controls(cache_id):
     """Attach the cache controls of the selected preparation image."""
     def info():
-        result, error = _Info(), ct.create_string_buffer(256)
-        call = preparation_library.get().bind('tpmshx_preparation_read_cache_info_v1',
-            [_Uint, ct.POINTER(_Info), ct.POINTER(ct.c_char), _Size])
-        status = call(cache_id, ct.byref(result), error, len(error))
-        if status:
-            raise native_error('preparation', call.__name__, status, error.value.decode('utf-8'))
-        return _CacheInfo(*(getattr(result, field) for field in _CacheInfo._fields))
+        return _CacheInfo(*_call('read_cache_info', cache_id))
 
     def clear():
-        error = ct.create_string_buffer(256)
-        call = preparation_library.get().bind('tpmshx_preparation_clear_cache_v1',
-            [_Uint, ct.POINTER(ct.c_char), _Size])
-        status = call(cache_id, error, len(error))
-        if status:
-            raise native_error('preparation', call.__name__, status, error.value.decode('utf-8'))
+        _call('clear_cache', cache_id)
 
     def attach(function):
         function.cache_info = info
@@ -285,40 +215,71 @@ def raise_geometry_error(operation, reason, topology, cell, wall, text):
 
 def cached_geometry(topology, cell, wall, resolution):
     output = np.empty(5, dtype=np.float64)
+    n = count(resolution, name='N')
+    if n < 0 or n > _SIZE_T_MAX:
+        raise ValueError('geometry resolution N must be a positive integer within size_t')
     _call('cached_geometry', geometry_topology(topology), real_scalar(cell, allow_nonfinite=True),
-          real_scalar(wall, allow_nonfinite=True), resolution, _pointer(output), output.size,
-          geometry=(topology, cell, wall))
+          real_scalar(wall, allow_nonfinite=True), n, output, geometry=(topology, cell, wall))
     return output
 
 
 def cached_co2(temperature, pressure):
     output = np.empty(5, dtype=np.float64)
-    _call('cached_co2', temperature, pressure, _pointer(output), output.size)
+    _call('cached_co2', real_scalar(temperature, allow_nonfinite=True),
+          real_scalar(pressure, allow_nonfinite=True), output)
     return tuple(float(value) for value in output)
 
 
 def cached_sco2(key, temperature, pressure):
-    encoded = key.encode('utf-8')
-    storage = ct.create_string_buffer(encoded)
-    result = ct.c_double()
-    _call('cached_sco2', _Key(ct.cast(storage, ct.POINTER(ct.c_char)), len(encoded)),
-          temperature, pressure, ct.byref(result))
-    return result.value
+    return float(_call('cached_sco2', key, real_scalar(temperature, allow_nonfinite=True),
+                       real_scalar(pressure, allow_nonfinite=True)))
+
+
+def _check_buffer_format(view):
+    fmt = view.format.lstrip('@=<>!')
+    if fmt == '?':
+        raise TypeError('boolean values are not valid numeric inputs')
+    if fmt == 'O':
+        _reject_key_booleans(np.asarray(view))
+
+
+def _reject_key_booleans(value):
+    reject_boolean(value)
+    if isinstance(value, np.ndarray):
+        if value.dtype == object:
+            for item in value.flat:
+                _reject_key_booleans(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_key_booleans(item)
+    elif isinstance(value, memoryview):
+        _check_buffer_format(value)
+    elif not isinstance(value, (bytes, bytearray, str)):
+        try:
+            view = memoryview(value)
+        except TypeError:
+            return
+        try:
+            _check_buffer_format(view)
+        finally:
+            view.release()
 
 
 def co2_pt(keys, temperature, pressure):
-    shape, buffers, _ = _inputs((temperature, pressure))
-    indices = np.asarray(keys, dtype=np.uint32)
+    _reject_key_booleans(keys)
+    shape, buffers = _inputs((temperature, pressure))
+    indices = np.ascontiguousarray(np.asarray(keys, dtype=np.uint32).reshape(-1))
     output = np.empty((len(keys),) + shape, dtype=np.float64)
-    _call('co2_pt', _pointer(buffers[0]), _pointer(buffers[1]), buffers[0].size,
-          indices.ctypes.data_as(_UintP), indices.size, _pointer(output), output.size)
+    _call('co2_pt', buffers[0], buffers[1], indices, output)
     return tuple(output[index] for index in range(len(keys)))
 
 
 def sco2_validate(temperature, pressure):
+    reject_boolean(temperature)
+    reject_boolean(pressure)
     first = np.ascontiguousarray(np.asarray(temperature, dtype=np.float64).reshape(-1))
     second = np.ascontiguousarray(np.asarray(pressure, dtype=np.float64).reshape(-1))
-    _call('sco2_validate', _pointer(first), first.size, _pointer(second), second.size)
+    _call('sco2_validate', first, second)
 
 
 def sco2_scalar_pressure(pressure):
@@ -333,15 +294,10 @@ def sco2_scalar_pressure(pressure):
 
 def sco2_pt(key, temperature, pressure):
     keys = (key,) if isinstance(key, str) else tuple(key)
-    encoded = [value.encode('utf-8') for value in keys]
-    storage = [ct.create_string_buffer(value) for value in encoded]
-    key_buffer = (_Key * len(keys))(*(_Key(ct.cast(value, ct.POINTER(ct.c_char)), len(encoded[index]))
-                                    for index, value in enumerate(storage)))
-    shape, buffers, _ = _inputs((temperature, pressure))
+    shape, buffers = _inputs((temperature, pressure))
     output = np.empty((len(keys),) + shape, dtype=np.float64)
     form = 1 if isinstance(key, str) else 2
-    _call('sco2_pt', form, key_buffer, len(keys), _pointer(buffers[0]), _pointer(buffers[1]), buffers[0].size,
-          _pointer(output), output.size)
+    _call('sco2_pt', form, keys, buffers[0], buffers[1], output)
     if not keys and not buffers[0].size:
         # The original empty tuple path fails at this shape operation.
         output.reshape(-1, 0)
@@ -349,50 +305,48 @@ def sco2_pt(key, temperature, pressure):
 
 
 def sco2_hp(enthalpy, pressure, *, scalar=False):
-    shape, buffers, _ = _inputs((enthalpy, pressure))
-    output = np.empty(shape, dtype=np.float64)
+    shape, buffers = _inputs((enthalpy, pressure))
     if scalar:
-        _call('sco2_hp_scalar', float(buffers[0][0]), float(buffers[1][0]), _pointer(output), output.size)
-        return float(output)
-    _call('sco2_hp', _pointer(buffers[0]), _pointer(buffers[1]), buffers[0].size, _pointer(output), output.size)
+        return float(_call('sco2_hp_scalar', float(buffers[0][0]), float(buffers[1][0])))
+    output = np.empty(shape, dtype=np.float64)
+    _call('sco2_hp', buffers[0], buffers[1], output)
     return output
 
 
 def nu_inputs(route, re, *, pr=None, cell=None, diameter=None, re_floor=10.0):
     if route == 4:
-        shape, buffers, inputs = _inputs((re, pr, cell, diameter))
-        floor = _Input()
+        shape, buffers = _inputs((re, pr, cell, diameter))
+        args = (*buffers, None)
     elif route == 1:
-        shape, buffers, paired = _inputs((re, re_floor), ufunc_shapes=True)
-        inputs, floor = [paired[0], _Input(), _Input(), _Input()], paired[1]
+        shape, paired = _inputs((re, re_floor), ufunc_shapes=True)
+        args = (paired[0], None, None, None, paired[1])
     else:
-        shape, buffers, inputs = _inputs((re,))
-        inputs += [_Input(), _Input(), _Input()]
-        floor = _Input()
-    result, extrema = _Result(buffers[0].size), np.empty(4, dtype=np.float64)
-    _call('nu_inputs', route, *inputs, floor, result.output, _pointer(extrema), extrema.size)
-    return result.restore(shape), extrema
+        shape, buffers = _inputs((re,))
+        args = (buffers[0], None, None, None, None)
+    output = np.empty(args[0].size, dtype=np.float64)
+    extrema = np.empty(4, dtype=np.float64)
+    events = _call('nu_inputs', route, *args, output, extrema)
+    return _restore(output, events, shape), extrema
 
 
 def nusselt(route, topology, re, pr, cell=None, diameter=None, *, alpha=1.0):
     values = (re, pr) if route == 2 else (re, pr, cell, diameter)
-    shape, buffers, inputs = _inputs(values)
-    if route == 2:
-        inputs += [_Input(), _Input()]
-    result = _Result(buffers[0].size)
-    _call('nu', route, topology, *inputs, real_scalar(alpha, name='alpha', allow_nonfinite=True), result.output)
-    return result.restore(shape)
+    shape, buffers = _inputs(values)
+    cell_buf, diam_buf = (None, None) if route == 2 else (buffers[2], buffers[3])
+    output = np.empty(buffers[0].size, dtype=np.float64)
+    events = _call('nu', route, topology, buffers[0], buffers[1], cell_buf, diam_buf,
+                   real_scalar(alpha, name='alpha', allow_nonfinite=True), output)
+    return _restore(output, events, shape)
 
 
 def roughness(quantity, first=None, second=None):
     if quantity == 5:
-        result = _Result(1)
-        _call('roughness', quantity, _Input(), _Input(), result.output)
-        return result.restore(())
+        output = np.empty(1, dtype=np.float64)
+        events = _call('roughness', quantity, None, None, output)
+        return _restore(output, events, ())
     values = (first, second) if quantity in (1, 2, 3) else (first,)
-    shape, buffers, inputs = _inputs(values)
-    if len(inputs) == 1:
-        inputs.append(_Input())
-    result = _Result(buffers[0].size)
-    _call('roughness', quantity, *inputs, result.output)
-    return result.restore(shape)
+    shape, buffers = _inputs(values)
+    second_buf = buffers[1] if len(buffers) == 2 else None
+    output = np.empty(buffers[0].size, dtype=np.float64)
+    events = _call('roughness', quantity, buffers[0], second_buf, output)
+    return _restore(output, events, shape)

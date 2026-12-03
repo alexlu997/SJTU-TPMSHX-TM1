@@ -61,7 +61,7 @@ CO₂ interpolation tables are separated by CoolProp version. Python defaults to
 
 ## Run the 2D and 3D examples
 
-The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry, solver, and result extensions and the preparation library first. Record build and initial property-table times separately from solve time.
+The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry, preparation, solver, and result extensions first. Record build and initial property-table times separately from solve time.
 
 On macOS:
 
@@ -181,7 +181,7 @@ Windows (PowerShell):
 Use the same `--cache` directory for later explicit `build`, `verify` and `publish` commands.
 A fresh clone can use the default cache above.
 
-The command builds and verifies the preparation library and the geometry, solver, and result extensions offline. It replaces all four host files in one transaction.
+The command builds and verifies the geometry, preparation, solver, and result extensions offline. It replaces all four host files in one transaction.
 Missing dependencies or failed verification stop publication.
 Before replacing different contents, it saves each old library and matching record under `previous/`.
 Republishing identical contents keeps that backup. The solver uses `build.json`, geometry uses `geometry-build.json`, preparation uses `preparation-build.json`, and result uses `result-build.json`.
@@ -216,7 +216,7 @@ Historical result reading and independent postprocessing do not load geometry.
 Preparation can also be published independently. First build locked CoolProp in the same cache. Then use `publish --component preparation`.
 This command builds no solver or run_state. It publishes only preparation and `preparation-build.json`.
 See the [preparation core](cpp-migration.md#native-preparation-core) for commands.
-Use `TPMSHX_PREPARATION_LIBRARY` to select its runtime file. Historical result reading and independent postprocessing do not load preparation.
+Use `TPMSHX_PREPARATION_EXTENSION` to select its runtime file. Historical result reading and independent postprocessing do not load preparation.
 Use `publish --component result` to publish result independently without building solver or model libraries. Select the configured interpreter's exact lock.
 Full 2D/3D evaluation and the three independent result queries need the current result stage image.
 The native stage also evaluates Quick Design metrics from `float64` operands. Pure HDF/JSON reads load no native library.

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-import ctypes as ct
 from dataclasses import dataclass
 import json
 import math
@@ -103,9 +102,10 @@ class NativeTrace:
         event = {'role': role, 'symbol': symbol, 'image': source,
                  'native_thread_id': threading.get_native_id(), 'start_ns': time.perf_counter_ns()}
         try:
-            code = function(*args)
-            event['end_ns'], event['status'] = time.perf_counter_ns(), int(code)
-            return code
+            result = function(*args)
+            status = result[0] if source == 'prep' and isinstance(result, tuple) else result
+            event['end_ns'], event['status'] = time.perf_counter_ns(), int(status)
+            return result
         finally:
             event.setdefault('end_ns', time.perf_counter_ns())
             with self.lock:
@@ -212,12 +212,9 @@ def oracle():
 
 
 def backend(preparation):
-    function = preparation.tpmshx_preparation_property_backend_v1
-    function.argtypes = [ct.POINTER(ct.c_char), ct.c_size_t] * 3
-    function.restype = ct.c_int
-    version, revision, error = ct.create_string_buffer(128), ct.create_string_buffer(128), ct.create_string_buffer(2048)
-    assert function(version, len(version), revision, len(revision), error, len(error)) == 0, error.value
-    return {'version': version.value.decode(), 'revision': revision.value.decode()}
+    status, message, _, value = preparation.property_backend()
+    assert status == 0, message
+    return {'version': value[0], 'revision': value[1]}
 
 
 def child(plan_file):
@@ -227,7 +224,7 @@ def child(plan_file):
     directory = plan_file.parent
     import tm1
     assert Path(tm1.__file__).resolve().parent == ROOT / 'python'
-    os.environ['TPMSHX_PREPARATION_LIBRARY'] = plan['preparation']
+    os.environ['TPMSHX_PREPARATION_EXTENSION'] = plan['preparation']
     report, trace = {'state': 'running'}, None
     try:
         python_oracle = oracle() if plan['oracle_position'] == 'before' else None
@@ -236,7 +233,7 @@ def child(plan_file):
         from tm1.cpp_interface import extensions
         libraries = {}
         for name in order:
-            libraries[name] = extensions.load('solver', plan[name]).module if name == 'solver' else ct.CDLL(plan[name])
+            libraries[name] = extensions.load(name, plan[name]).module
         report['load_order'] = order
         if 'preparation' in libraries:
             assert backend(libraries['preparation']) == plan['coolprop']
@@ -250,25 +247,33 @@ def child(plan_file):
                  if plan['mode'] == 'pair' else ['prep-0', 'prep-1']
                  if plan['mode'] == 'prep-pair' else ['solver-0', 'solver-1'])
         trace = NativeTrace(roles, plan['coolprop']['version'])
-        original_load, original_function = preparation_library.load, _native_properties._function
+        original_load, original_mod = preparation_library.load, _native_properties._module
 
         def monitored_load(path):
             assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
             assert Path(path).resolve() == Path(plan['preparation']).resolve()
             return original_load(path)
 
-        def traced_property(owner, name):
-            function = original_function(owner, name)
-            if name not in EOS_CALLS:
-                return function
-            from functools import wraps
-            @wraps(function)
-            def call(*args):
-                return trace.call(function, function.__name__, 'prep', args)
-            return call
+        class _TracedModule:
+            def __init__(self, module):
+                self._module = module
+
+            def __getattr__(self, name):
+                attr = getattr(self._module, name)
+                if name not in EOS_CALLS:
+                    return attr
+                from functools import wraps
+                @wraps(attr)
+                def call(*args):
+                    return trace.call(attr, name, 'prep', args)
+                return call
+
+        def traced_mod():
+            assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
+            return _TracedModule(original_mod())
 
         preparation_library.load = monitored_load
-        _native_properties._function = traced_property
+        _native_properties._module = traced_mod
         from tm1.physical_models import fluid_props, co2_props, sco2_props
         from tm1.file_io.case_io import load_case
         from tm1.file_io.hdf5_data import write_record

@@ -355,7 +355,7 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
     ('cpp_interface/_native_preparation_case.py', 'from ..data_types.case_data import CaseData',
      'full preparation boundary -> tm1.data_types.case_data.CaseData', 1),
     ('cpp_interface/_native_preparation_case.py',
-     'from ._native_df import _Pressure\nfrom ._native_properties import _Failure\n'
+     'from ._native_df import pressure_gradient\nfrom ._native_properties import cache_controls\n'
      'from ._native_values import DoubleArray, Text',
      'VIOLATIONS (0)', 0),
     ('preprocess/api.py', 'from .. import cpp_interface as wire\nprepare = wire.native_preparation.run_preparation',

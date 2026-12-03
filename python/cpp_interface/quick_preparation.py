@@ -1,17 +1,16 @@
 """Pack native Quick Design preparation inputs and copy the returned data."""
 from contextlib import contextmanager
 import ctypes as ct
-from functools import lru_cache
+import threading
 from types import SimpleNamespace
 
 import numpy as np
 
 from . import _native_flow, _native_properties
-from ._native_preparation_case import _Sample
 from ._native_preparation_case import (_QuickInputV2 as _Input, _QuickPreparedV2 as _Prepared,
                                        _QuickPressureV2 as _Pressure)
 from ._native_values import DoubleArray as _Array, borrow_text, copy_array, real_scalar
-from .stage_libraries import preparation_library
+from .stage_libraries import BoundLibrary, preparation_library
 
 
 _U, _S, _D = ct.c_uint32, ct.c_size_t, ct.c_double
@@ -21,29 +20,31 @@ _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c',
 
 class _Bindings:
     def __init__(self, path):
-        self.owner = preparation_library.load(path)
+        self.owner = path if isinstance(path, BoundLibrary) else preparation_library.load(path)
         arguments = [ct.POINTER(_Input), ct.POINTER(_U)]
         self.prepare = self.owner.bind('tpmshx_prepare_quick_design_v3',
             [*arguments, ct.POINTER(_Prepared), ct.POINTER(ct.c_char), _S])
         self.pressure = self.owner.bind('tpmshx_quick_pressure_fractions_v3',
             [*arguments, ct.POINTER(_Pressure), ct.POINTER(ct.c_char), _S])
         self.release = self.owner.bind('tpmshx_quick_prepared_release_v2', [ct.POINTER(_Prepared)], None)
-        self.range_query = self.owner.bind('tpmshx_preparation_collect_range_v1',
-            [_Array, _D, _D, ct.POINTER(_Sample), ct.POINTER(ct.c_char), _S])
 
     def collect_range(self, values, lower, upper):
-        storage = np.require(values, dtype=np.float64, requirements=['C', 'A'])
-        view = _Array(storage.ctypes.data_as(ct.POINTER(_D)), storage.size)
-        result, error = _Sample(), ct.create_string_buffer(2048)
-        status = self.range_query(view, lower, upper, ct.byref(result), error, len(error))
-        if status:
-            _native_flow._check_status(self.range_query.__name__, status, error)
-        return result
+        return _native_flow.collect_range(values, lower, upper, module=self.owner.loaded.module)
 
 
-@lru_cache(maxsize=1)
+_BINDINGS_LOCK = threading.Lock()
+_QUICK_BINDINGS: _Bindings | None = None
+
+
 def _bindings(path):
-    return _Bindings(path)
+    global _QUICK_BINDINGS
+    owner = preparation_library.load(path)
+    with _BINDINGS_LOCK:
+        if _QUICK_BINDINGS is not None and _QUICK_BINDINGS.owner is owner:
+            return _QUICK_BINDINGS
+        created = _Bindings(owner)
+        _QUICK_BINDINGS = created
+        return created
 
 
 def _copy_prepared(output):

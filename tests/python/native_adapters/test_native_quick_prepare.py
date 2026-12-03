@@ -561,7 +561,7 @@ from pathlib import Path
 import sys
 images = []
 def capture(event, args):
-    if event == 'ctypes.dlopen' and args[0] and 'tpmshx_' in Path(args[0]).name.lower():
+    if event == 'ctypes.dlopen' and args[0] and any(key in Path(args[0]).name.lower() for key in ('tpmshx_', '_tm1_')):
         images.append(Path(args[0]).resolve())
 sys.addaudithook(capture)
 from tm1.applications.design.sizing import dP_fracs
@@ -588,7 +588,9 @@ for fluid in (_case(T_in_h=1200.), _case(hot_fluid='sco2', T_in_c=1200.),
 if set(images) != {Path(sys.argv[1]).resolve()}:
     raise SystemExit(str(images))
 extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
-if extensions:
+if extensions != ['tm1.cpp_interface._tm1_preparation']:
     raise SystemExit(str(extensions))
+if Path(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__).resolve() != Path(sys.argv[1]).resolve():
+    raise SystemExit(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__)
 '''
     subprocess.run([sys.executable, '-c', code, wire.preparation_library.path()], check=True, timeout=60)

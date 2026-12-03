@@ -207,6 +207,7 @@ using InletQueryResult=std::array<double,12>;
 InletQueryResult query_inlet_properties(const InletPropertyQuery&,
     const PreparationCallbacks& = {});
 PreparationInletCache query_cached_inlet(const PreparationInletKey&, const PreparationCallbacks& = {});
+PreparationRangeSample collect_range(ArrayView<const double> values, double lower, double upper);
 struct PreparedCase2D {
     CaseInput2D input;
     PreparationOptions options;

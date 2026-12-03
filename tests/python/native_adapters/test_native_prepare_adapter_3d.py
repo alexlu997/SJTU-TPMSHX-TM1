@@ -161,8 +161,8 @@ def test_saved_case_is_independent_of_native_owner(monkeypatch, tmp_path, mode):
 
 def test_missing_preparation_library_stops_3d_dispatch(monkeypatch):
     with monkeypatch.context() as missing:
-        missing.setenv('TPMSHX_PREPARATION_LIBRARY', '/missing/preparation/library')
-        with pytest.raises(FileNotFoundError, match='prebuilt native preparation library is missing'):
+        missing.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
+        with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
             api.prepare_case(_configuration('uniform'), case_id='missing')
 
 
@@ -727,7 +727,7 @@ from pathlib import Path
 import sys
 images = []
 def capture(event, args):
-    if event == 'ctypes.dlopen' and args[0] and 'tpmshx_' in Path(args[0]).name.lower():
+    if event == 'ctypes.dlopen' and args[0] and any(key in Path(args[0]).name.lower() for key in ('tpmshx_', '_tm1_')):
         images.append(Path(args[0]).resolve())
 sys.addaudithook(capture)
 from tm1.data_types.compute_config import ComputeConfig
@@ -742,10 +742,15 @@ for mode, payload in json.loads(sys.argv[2]):
         api.resolve_fixed_mass_flow_config(flow_cfg, mass_flow_A_kg_s=.001, mass_flow_B_kg_s=.01)
         api.prepare_fixed_mass_flow_case(flow_cfg, mass_flow_A_kg_s=.001, mass_flow_B_kg_s=.01, case_id='iso-f-' + mode)
 forbidden = [name for name in sys.modules if name.startswith((
-    'tm1.solvers', 'tm1.postprocess', 'tm1.cpp_interface._tm1_', 'PySide6', 'CoolProp',
+    'tm1.solvers', 'tm1.postprocess', 'PySide6', 'CoolProp',
 ))]
 if forbidden:
     raise SystemExit(f'unexpected modules: {forbidden}')
+extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
+if extensions != ['tm1.cpp_interface._tm1_preparation']:
+    raise SystemExit(f'unexpected extensions: {extensions}')
+if Path(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__).resolve() != Path(sys.argv[1]).resolve():
+    raise SystemExit(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__)
 if set(images) != {Path(sys.argv[1]).resolve()}:
     raise SystemExit(str(images))
 '''

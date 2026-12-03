@@ -164,7 +164,7 @@ def _file_table(topology, resolution, axes, path, *, image, private, direct=Fals
         if direct and not private:
             published = table.file_arrays(descending)
             file_flags = tuple(_native_lut._fast(_native_lut._normalized_values(t, descending)) for t in tables)
-            if ((table.view.porosity_fast, table.view.area_fast) != file_flags or
+            if (table.fast_flags != file_flags or
                     any(a.dtype != b.dtype or a.tobytes() != b.tobytes() for a, b in zip(tables, published))):
                 table.close()
                 table = _native_lut.table_value(topology, resolution, axes, tables=tables, private=True, image=image)
@@ -185,6 +185,24 @@ def load_default_table(topology, resolution, lengths, walls, image):
     return _file_table(topology, resolution, axes, _path(topology, resolution, axes), image=image, private=False)
 
 
+def _normalize_range(bounds):
+    reject_boolean(bounds)
+    if isinstance(bounds, np.ndarray) and bounds.ndim == 0:
+        reject_boolean(bounds.item())
+        return bounds
+    items = tuple(bounds)
+    for item in items:
+        reject_boolean(item)
+    return items
+
+
+def _normalize_lut_inputs(L_range=TRAIN_L, t_range=TRAIN_T, n_L=41, n_t=31, N=256):
+    reject_boolean(N)
+    reject_boolean(n_L)
+    reject_boolean(n_t)
+    return _normalize_range(L_range), _normalize_range(t_range)
+
+
 class GeometryLUT:
     """Interpolate porosity and area density on the selected cell and wall axes."""
 
@@ -194,6 +212,7 @@ class GeometryLUT:
 
     def _open(self, tpms_type, L_range=TRAIN_L, t_range=TRAIN_T, n_L=41, n_t=31, N=256,
               cache_dir=None, *, prefer_memory, image):
+        L_range, t_range = _normalize_lut_inputs(L_range=L_range, t_range=t_range, n_L=n_L, n_t=n_t, N=N)
         self.tpms_type, self.N = tpms_type, N
         axes = np.linspace(*L_range, n_L), np.linspace(*t_range, n_t)
         self._cache_path = _path(tpms_type, N, axes, cache_dir)
@@ -252,15 +271,22 @@ _facade_lock = Lock()
 
 def get_geometry_lut(tpms_type, **kwargs):
     """Reuse a live facade for the same image, directory and arguments."""
+    normalized = dict(kwargs)
+    for name in ('N', 'n_L', 'n_t'):
+        if name in normalized:
+            reject_boolean(normalized[name])
+    for name in ('L_range', 't_range'):
+        if name in normalized:
+            normalized[name] = _normalize_range(normalized[name])
     image = _native_lut.selected_image()
     key = (image.path, os.environ.get('XDG_CACHE_HOME'), tpms_type, tuple(
-        (k, tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in sorted(kwargs.items())))
+        (k, tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in sorted(normalized.items())))
     with _facade_lock:
         current = _facades.get(key)
     if current is not None:
         return current
     created = GeometryLUT.__new__(GeometryLUT)
-    created._open(tpms_type, **kwargs, prefer_memory=True, image=image)
+    created._open(tpms_type, **normalized, prefer_memory=True, image=image)
     with _facade_lock:
         return _facades.setdefault(key, created)
 

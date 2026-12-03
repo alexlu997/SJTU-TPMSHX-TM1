@@ -14,14 +14,15 @@ from functools import lru_cache
 
 from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.data_types.compute_config import SCO2_P_RANGE_PA as P_RANGE_PA  # noqa: F401 - public range constant
+from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.cpp_interface import _native_properties
 T_RANGE_K = tuple(load_model_parameters()['sco2']['temperature_range_K'])
 
 
 def _validate_state(T_K, P_Pa, *, where=None) -> None:
     import numpy as _np
-    T = _np.asarray(T_K, dtype=float)
-    P = _np.asarray(P_Pa, dtype=float)
+    T = _np.asarray(reject_boolean(T_K), dtype=float)
+    P = _np.asarray(reject_boolean(P_Pa), dtype=float)
     try:
         _native_properties.sco2_validate(T, P)
     except _native_properties.StateError as error:
@@ -60,7 +61,7 @@ def _raise_state_error(message, failure, T, P, *, where=None):
 def _prop(key: str, T_K: float, P_Pa: float) -> float:
     """Cache scalar CoolProp queries for repeated identical (key, T, P)."""
     try:
-        return _native_properties.cached_sco2(key, float(T_K), float(P_Pa))
+        return _native_properties.cached_sco2(key, non_boolean_float(T_K), non_boolean_float(P_Pa))
     except _native_properties.StateError as error:
         raise ValueError(str(error)) from None
 
@@ -81,8 +82,8 @@ def sco2_prop(key: str | tuple[str, ...], T_K, P_Pa):
     the all-scalar case, else an ndarray shaped like the broadcast of T and P.
     """
     import numpy as _np
-    T = _np.asarray(T_K, dtype=float)
-    P = _np.asarray(P_Pa, dtype=float)
+    T = _np.asarray(reject_boolean(T_K), dtype=float)
+    P = _np.asarray(reject_boolean(P_Pa), dtype=float)
     if isinstance(key, str) and T.ndim == 0 and P.ndim == 0:
         return _prop(key, float(T), float(P))
     _validate_state(T, P)
@@ -110,12 +111,7 @@ def sco2_prop(key: str | tuple[str, ...], T_K, P_Pa):
 
 
 @lru_cache(maxsize=4096)
-def sco2_temperature(h_Jkg: float, P_Pa: float) -> float:
-    """Inverse T [K] = T(h, P) using CoolProp at supplied absolute pressure.
-
-    Validate both the supplied pressure and the returned temperature against
-    this module's state bounds.
-    """
+def _sco2_temperature_cached(h_Jkg: float, P_Pa: float) -> float:
     _native_properties.sco2_scalar_pressure(float(P_Pa))
     try:
         return _native_properties.sco2_hp(float(h_Jkg), float(P_Pa), scalar=True)
@@ -123,11 +119,27 @@ def sco2_temperature(h_Jkg: float, P_Pa: float) -> float:
         raise ValueError(str(error)) from None
 
 
+def sco2_temperature(h_Jkg: float, P_Pa: float) -> float:
+    """Inverse T [K] = T(h, P) using CoolProp at supplied absolute pressure.
+
+    Validate both the supplied pressure and the returned temperature against
+    this module's state bounds.
+    """
+    reject_boolean(h_Jkg)
+    reject_boolean(P_Pa)
+    return _sco2_temperature_cached(h_Jkg, P_Pa)
+
+
+sco2_temperature.cache_info = _sco2_temperature_cached.cache_info  # type: ignore[attr-defined]
+sco2_temperature.cache_clear = _sco2_temperature_cached.cache_clear  # type: ignore[attr-defined]
+sco2_temperature.cache_parameters = _sco2_temperature_cached.cache_parameters  # type: ignore[attr-defined]
+
+
 def sco2_temperature_from_enthalpy(h_Jkg, P_Pa):
     """Scalar-or-field inverse ``T(h, P)`` using direct CoolProp."""
     import numpy as _np
-    h = _np.asarray(h_Jkg, dtype=float)
-    P = _np.asarray(P_Pa, dtype=float)
+    h = _np.asarray(reject_boolean(h_Jkg), dtype=float)
+    P = _np.asarray(reject_boolean(P_Pa), dtype=float)
     if h.ndim == 0 and P.ndim == 0:
         return sco2_temperature(float(h), float(P))
     shape = _np.broadcast_shapes(h.shape, P.shape)

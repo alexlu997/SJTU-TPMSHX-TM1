@@ -35,7 +35,6 @@ def result_build(request, tmp_path, monkeypatch):
 
     for name in ('verify_sources', 'apply_lu_patch', 'fetch_source', 'coolprop_build_record'):
         monkeypatch.setattr(native, name, forbidden)
-    monkeypatch.setattr(native.ct, 'CDLL', forbidden)
     monkeypatch.setattr(native, 'run', run)
     monkeypatch.setattr(native, 'record_extension_build', lambda cache, host, stage: records.append((host, stage)))
     monkeypatch.setattr(native, 'extension_build_record', lambda *args: {})
@@ -159,7 +158,7 @@ def test_all_build_adds_the_extensions_without_changing_pilot_scope(tmp_path, mo
     assert selected == [(tmp_path, host, Path('/python'), stage) for stage in ('geometry', 'result')]
     selected.clear()
     native.build(tmp_path, host, Path('/python'), Path('/lock'), 'pilot')
-    assert selected == [] and recorded == ['solver', 'solver']
+    assert selected == [] and recorded == ['solver', 'preparation', 'solver', 'preparation']
 
 
 def write_metadata(tmp_path, host, stage):
@@ -192,8 +191,10 @@ def write_metadata(tmp_path, host, stage):
         if name == f'_tm1_{stage}':
             sources[0]['compileGroupIndex'] = 0
             groups[0]['defines'] = [dict(define='Py_LIMITED_API=0x030C0000')]
-        (reply/(name+'.json')).write_text(json.dumps(dict(artifacts=[dict(path=image.name)],
-            sources=sources, compileGroups=groups, link=dict(language=sorted(languages[name])[-1]))))
+        target_json = dict(sources=sources, compileGroups=groups, link=dict(language=sorted(languages[name])[-1]))
+        if name != 'tpmshx_preparation_entries':
+            target_json['artifacts'] = [dict(path=image.name)]
+        (reply/(name+'.json')).write_text(json.dumps(target_json))
     (build/'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS_RELEASE:STRING=actual release options\n'
         f'CMAKE_OSX_SYSROOT:STRING={sdk}\nCMAKE_SYSTEM_VERSION:STRING=actual-system-version\n')
     if host == 'windows-x64':
@@ -209,6 +210,16 @@ def test_solver_record_covers_numerical_stage_and_extension(tmp_path, host):
     record = native.extension_build_record(cache, host, 'solver')
     assert Path(record['library']) == build / native.image_name(host, 'solver')
     assert set(record['targets']) == {'_tm1_solver', 'tpmshx_solver_stage'}
+
+
+@pytest.mark.parametrize('host', ['windows-x64', 'macos-arm64'])
+def test_preparation_record_covers_static_entries_and_extension(tmp_path, host):
+    cache, _, build, _, _, _ = write_metadata(tmp_path, host, 'preparation')
+    native.record_extension_build(cache, host, 'preparation')
+    record = native.extension_build_record(cache, host, 'preparation')
+    assert Path(record['library']) == build / native.image_name(host, 'preparation')
+    assert set(record['targets']) == {'tpmshx_preparation', 'tpmshx_preparation_entries', '_tm1_preparation'}
+    assert record['targets']['tpmshx_preparation_entries']['artifacts'] == []
 
 
 @pytest.fixture(params=HOSTS)

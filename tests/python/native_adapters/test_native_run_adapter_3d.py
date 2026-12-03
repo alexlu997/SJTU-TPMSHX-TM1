@@ -933,7 +933,7 @@ assert result.fields['Ta'].shape == result.fields['K_ss'].shape
     missing = str(tmp_path / 'unavailable-library')
     env = dict(
         os.environ,
-        TPMSHX_PREPARATION_LIBRARY=missing,
+        TPMSHX_PREPARATION_EXTENSION=missing,
         TPMSHX_RESULT_EXTENSION=missing,
         TPMSHX_GEOMETRY_EXTENSION=missing,
     )

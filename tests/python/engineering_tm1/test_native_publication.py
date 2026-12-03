@@ -11,7 +11,7 @@ SOLVER_LIBRARY = "_tm1_solver.abi3.so"
 SOLVER_RECORD = "build.json"
 GEOMETRY_LIBRARY = "_tm1_geometry.abi3.so"
 GEOMETRY_RECORD = "geometry-build.json"
-PREPARATION_LIBRARY = "libtpmshx_preparation_shared.dylib"
+PREPARATION_LIBRARY = "_tm1_preparation.abi3.so"
 PREPARATION_RECORD = "preparation-build.json"
 RESULT_LIBRARY = "_tm1_result.abi3.so"
 RESULT_RECORD = "result-build.json"
@@ -145,12 +145,13 @@ def test_publish_rebuilds_verifies_and_preserves_previous_library(publication):
     assert records['solver']['dependencies'] == {**native.LOCK['sources'], **nanobind}
     preparation = records["preparation"]
     assert preparation["component"] == "preparation"
+    assert preparation["preparation_build"]["stage"] == "preparation"
     assert preparation["coolprop_build"]["role"] == "preparation"
     assert records["solver"]["coolprop_build"]["role"] == "solver"
     assert preparation["coolprop_build"]["compile_groups"] != records["solver"]["coolprop_build"]["compile_groups"]
     assert set(preparation["dependencies"]) == {
         name for name, spec in native.LOCK['sources'].items()
-        if name == 'coolprop' or 'cpm-name' in spec}
+        if name == 'coolprop' or 'cpm-name' in spec} | {'nanobind'}
     assert records['result']['result_build']['toolchains'][0]['compiler']['id'] == 'ActualCompiler'
     # A second publication must not replace the first qualified backup.
     _publish(cache)

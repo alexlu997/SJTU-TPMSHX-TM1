@@ -685,7 +685,7 @@ def capture(event, args):
         images.append(Path(args[0]).resolve())
 sys.addaudithook(capture)
 missing = str(Path(sys.argv[1]).parent / 'absent-image')
-with patch.dict(os.environ, {'TPMSHX_PREPARATION_LIBRARY': missing, 'TPMSHX_GEOMETRY_EXTENSION': missing,
+with patch.dict(os.environ, {'TPMSHX_PREPARATION_EXTENSION': missing, 'TPMSHX_GEOMETRY_EXTENSION': missing,
                              'TPMSHX_RESULT_EXTENSION': missing}):
     from tm1.file_io.case_io import load_case
     from tm1.run_control.module_ports import RunControl

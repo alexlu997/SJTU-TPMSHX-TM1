@@ -1,5 +1,4 @@
 """Ordered floating-point diagnostics stay separate from atomic numeric outputs."""
-import ctypes as ct
 import warnings
 
 import numpy as np
@@ -8,7 +7,6 @@ import pytest
 from tests.python import float64_oracle as oracle
 from tests.python import nu_reference, property_reference
 from tm1.cpp_interface import _native_properties as native
-from tm1.cpp_interface.stage_libraries import preparation_library
 
 
 def observation(function, mode, *, is_reference=False):
@@ -48,37 +46,10 @@ def test_float64_power_overflow_follows_errstate_policy(mode):
     assert actual == expected
 
 
-def sentinel_result(count):
-    result = native._Result(count)
-    result.values.fill(101.)
-    result.events.fill(0xA1B2C3D4)
-    return result
-
-
-def assert_sentinel(result):
-    np.testing.assert_array_equal(result.values, 101.)
-    np.testing.assert_array_equal(result.events, 0xA1B2C3D4)
-
-
 def test_invalid_topology_leaves_result_unchanged():
-    _, buffers, inputs = native._inputs((1., 1., 1., 1.))
-    result, failure, error = sentinel_result(1), native._Failure(), ct.create_string_buffer(2048)
-    status = native._function(preparation_library.get(), 'nu')(
-        3, 99, *inputs, 1., result.output, ct.byref(failure), error, len(error))
-    assert buffers
+    _, buffers = native._inputs((1., 1., 1., 1.))
+    output = np.full(1, 101., dtype=np.float64)
+    status, message, _, value = native._module().nu(3, 99, *buffers, 1., output)
     assert status == 1
-    assert error.value
-    assert_sentinel(result)
-
-
-def test_error_storage_cannot_write_into_an_input():
-    source = np.full(8, 300.125, dtype=np.float64)
-    before = source.tobytes()
-    argument = native._Input(native._pointer(source), 1)
-    result, failure = sentinel_result(1), native._Failure()
-    error = ct.cast(source.ctypes.data, ct.POINTER(ct.c_char))
-    status = native._function(preparation_library.get(), 'empirical')(
-        0, argument, native._Input(), result.output, ct.byref(failure), error, source.nbytes)
-    assert status == 1
-    assert source.tobytes() == before
-    assert_sentinel(result)
+    assert message and value is None
+    np.testing.assert_array_equal(output, 101.)

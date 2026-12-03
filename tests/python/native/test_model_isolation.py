@@ -19,7 +19,7 @@ def model_libraries():
     try:
         preparation = Path(preparation_library.path())
     except (FileNotFoundError, RuntimeError) as error:
-        if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_PREPARATION_LIBRARY' in os.environ:
+        if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_PREPARATION_EXTENSION' in os.environ:
             pytest.fail(str(error))
         pytest.skip(str(error))
     return {'solver': str(solver), 'preparation': str(preparation)}
@@ -48,14 +48,14 @@ def test_cold_model_images_keep_serial_results_and_physical_gates(tmp_path, mode
     from tests.python.native.full_result_audit import physical_gates
 
     python = isolation.configured_python()
-    monkeypatch.setenv('TPMSHX_PREPARATION_LIBRARY', model_libraries['preparation'])
+    monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', model_libraries['preparation'])
     case = prepare_case(_config(3, False), case_id='model-isolation')
     case_path = tmp_path / 'case.h5'
     save_case(case, case_path)
     with (isolation.ROOT / 'engineering/native_build/dependencies-lock.toml').open('rb') as source:
         spec = tomllib.load(source)['sources']['coolprop']
     coolprop = {'version': spec['version'], 'revision': spec['commit']}
-    environment = dict(os.environ, TPMSHX_PREPARATION_LIBRARY=model_libraries['preparation'],
+    environment = dict(os.environ, TPMSHX_PREPARATION_EXTENSION=model_libraries['preparation'],
         PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
         VECLIB_MAXIMUM_THREADS='1', MKL_NUM_THREADS='1',
         MPLCONFIGDIR=str(isolation.ROOT / '.cache/model-isolation/matplotlib'),

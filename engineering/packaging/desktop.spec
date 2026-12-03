@@ -62,17 +62,17 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
     if not geometry_extension.is_file() or geometry_extension.name != geometry_name:
         raise ValueError(f'Expected the prebuilt {geometry_name} for this desktop target: {geometry_extension}')
     binaries.append((str(geometry_extension), 'native'))
-    preparation_input = os.environ.get('TPMSHX_NATIVE_PREPARATION_LIBRARY')
+    preparation_input = os.environ.get('TPMSHX_NATIVE_PREPARATION_EXTENSION')
     if not preparation_input or not preparation_input.strip():
-        raise ValueError('TPMSHX_NATIVE_PREPARATION_LIBRARY must name a prebuilt preparation library')
-    preparation_library = Path(preparation_input).expanduser().resolve(strict=True)
+        raise ValueError('TPMSHX_NATIVE_PREPARATION_EXTENSION must name a prebuilt preparation extension')
+    preparation_extension = Path(preparation_input).expanduser().resolve(strict=True)
     preparation_name = {
-        'darwin': 'libtpmshx_preparation_shared.dylib',
-        'win32': 'tpmshx_preparation_shared.dll',
+        'darwin': '_tm1_preparation.abi3.so',
+        'win32': '_tm1_preparation.pyd',
     }[sys.platform]
-    if not preparation_library.is_file() or preparation_library.name != preparation_name:
-        raise ValueError(f'Expected the prebuilt {preparation_name} for this desktop target: {preparation_library}')
-    binaries.append((str(preparation_library), 'native'))
+    if not preparation_extension.is_file() or preparation_extension.name != preparation_name:
+        raise ValueError(f'Expected the prebuilt {preparation_name} for this desktop target: {preparation_extension}')
+    binaries.append((str(preparation_extension), 'native'))
     result_input = os.environ.get('TPMSHX_NATIVE_RESULT_EXTENSION')
     if not result_input or not result_input.strip():
         raise ValueError('TPMSHX_NATIVE_RESULT_EXTENSION must name a prebuilt result extension')

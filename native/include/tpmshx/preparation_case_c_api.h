@@ -153,18 +153,6 @@ typedef struct {
     double epsilon,epsilon_a,epsilon_b,area_density_per_m,hydraulic_diameter_m;
 } tpmshx_preparation_geometry_cache_v3;
 typedef struct {
-    uint32_t topology;
-    double cell_length_mm,wall_thickness_mm;
-} tpmshx_preparation_geometry_key_v9;
-typedef struct {
-    tpmshx_preparation_geometry_key_v9 geometry;
-    uint32_t fluid;
-    double velocity_m_s,temperature_K,pressure_Pa;
-    uint32_t have_sco2_nu;
-    tpmshx_preparation_sco2_nu_v2 sco2_nu;
-    uint32_t co2_geometry;
-} tpmshx_preparation_inlet_key_v9;
-typedef struct {
     tpmshx_preparation_array_v1 cell_mm,wall_mm,porosity,area_density_per_m;
     uint32_t porosity_fast,area_fast;
 } tpmshx_preparation_sigmoid_lut_view_v6;
@@ -229,24 +217,6 @@ typedef struct {
     double solid_conductivity_W_mK;
     uint32_t allow_geometry_extrapolation,load_default_lut;
 } tpmshx_preparation_spatial_model_2d_v9;
-
-/* Optional original file representation for one field. The numerical view contains its float64 conversion.
- * Use an empty field for a native float64 array. File bytes keep the order of the input axes. */
-typedef struct {
-    tpmshx_preparation_text_v1 dtype;
-    const unsigned char* data;
-    size_t size;
-} tpmshx_preparation_lut_file_field_v1;
-
-/* Flat owned sigmoid LUT result. Initialize abi_version=1, struct_size and owner=NULL. */
-typedef struct {
-    uint32_t abi_version;
-    size_t struct_size;
-    tpmshx_preparation_array_v1 cell_mm,wall_mm,porosity,area_density_per_m;
-    uint32_t porosity_fast,area_fast;
-    void* owner;
-    tpmshx_preparation_lut_file_field_v1 file_fields[2];
-} tpmshx_preparation_sigmoid_lut_v7;
 
 /* Flat 2D uniform operation family structs. */
 typedef struct {
@@ -354,12 +324,13 @@ typedef struct {
     tpmshx_preparation_sigmoid_lut_view_v6 lut;
     tpmshx_preparation_spatial_model_2d_v9 model;
     /* Set defer_default_lut to request disk I/O on a default-table miss.
-     * Initialize both input headers for resume. Pass the live prefix and selected table to the same entry.
+     * Initialize both input headers for resume. Pass the live prefix and selected LUT view to the same entry.
      * Pass NULL for resume options. The entry validates any supplied options and uses the values from the prefix.
      * Use a new result. Release the prefix result after resume or an I/O error. */
     uint32_t defer_default_lut;
     struct tpmshx_preparation_sigmoid_prefix_v1* prefix;
-    const tpmshx_preparation_sigmoid_lut_v7* table;
+    uint32_t lut_topology;
+    size_t lut_resolution;
 } tpmshx_preparation_2d_sigmoid_input_v1;
 typedef struct {
     uint32_t abi_version;
@@ -418,97 +389,9 @@ typedef struct {
     void* owner;
 } tpmshx_preparation_2d_stripe_case_v1;
 
-typedef struct {
-    uint32_t abi_version;
-    size_t struct_size;
-    tpmshx_preparation_inlet_key_v9 inlet;
-    double hydraulic_diameter_m,epsilon_a;
-    uint32_t exact_co2_drag;
-} tpmshx_preparation_inlet_query_input_v1;
-typedef struct {
-    uint32_t abi_version;
-    size_t struct_size;
-    double values[12];
-} tpmshx_preparation_inlet_query_result_v1;
-
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Observe a contiguous double buffer in source order. Indices are zero-based.
- * Ignore nonfinite values when finding extrema and counting bound violations.
- * Keep the caller's floating-point environment.
- * Output, input values and error storage must be disjoint.
- * A failed call preserves output. */
-TPMSHX_PREPARATION_API int TPMSHX_PREPARATION_CALL tpmshx_preparation_collect_range_v1(
-    tpmshx_preparation_array_v1 values,double lower,double upper,tpmshx_preparation_range_sample_v1* output,
-    char* error,size_t capacity);
-
-/* Query inlet properties with the supplied diameter and side porosity.
- * No grid, ports, CaseData or solver is required. Both structures use version 1.
- * Values: rho,mu,k,cp,Pr,Re,Nu,K,cF,dP_per_L,H_sf,K_ff, all float64.
- * Set exact_co2_drag to 1 to apply the fixed CO2 drag factors.
- * The Python inlet query sets this flag for every name that resolves to the CO2 model.
- * Optional callbacks use tpmshx_preparation_callbacks_v3. Set validate_grid_stage to 0. Host validation uses stage 4 and
- * steps: 0=diameter, 1=model, 2=mu, 3=k, 4=rho, 5=cp, 6=Re, 7=Nu, 8=DF, 9=K_ff.
- * FP, range and notice callbacks retain calculation order. Nonzero callback
- * status stops the query. A failed call preserves result. A successful call
- * clears failure. Result, failure and error must be mutually disjoint and must
- * not overlap input, callbacks or borrowed input text. No owner is created.
- */
-TPMSHX_PREPARATION_API int TPMSHX_PREPARATION_CALL tpmshx_query_inlet_properties_v2(
-    const tpmshx_preparation_inlet_query_input_v1* input,
-    const tpmshx_preparation_callbacks_v3* callbacks,
-    tpmshx_preparation_inlet_query_result_v1* result,
-    tpmshx_preparation_case_failure_v2* failure,char* error,size_t error_capacity);
-
-/* Query the preparation inlet cache at the model geometry. The result owns its source records.
- * Release the result with this library. Each cold calculation reports its own live events. */
-typedef struct {
-    uint32_t abi_version;
-    size_t struct_size;
-    tpmshx_preparation_inlet_key_v9 inlet;
-} tpmshx_preparation_cached_inlet_input_v1;
-typedef struct {
-    uint32_t abi_version;
-    size_t struct_size;
-    tpmshx_preparation_geometry_cache_v3 geometry;
-    double values[12];
-    tpmshx_preparation_flow_evidence_v3 evidence;
-    void* owner;
-} tpmshx_preparation_cached_inlet_result_v1;
-TPMSHX_PREPARATION_API int TPMSHX_PREPARATION_CALL tpmshx_preparation_cached_inlet_v1(
-    const tpmshx_preparation_cached_inlet_input_v1*,const tpmshx_preparation_callbacks_v3*,
-    tpmshx_preparation_cached_inlet_result_v1*,tpmshx_preparation_case_failure_v2*,char*,size_t);
-TPMSHX_PREPARATION_API void TPMSHX_PREPARATION_CALL tpmshx_preparation_cached_inlet_release_v1(
-    tpmshx_preparation_cached_inlet_result_v1*);
-
-/* Get the shared sigmoid LUT for the training range. Preparation borrows its arrays.
- * The first published table supplies the values. It can come from a file or from the geometry kernel.
- * Initialize result.abi_version=1, struct_size=sizeof(*result) and owner=NULL.
- * Error storage must not overlap any owned LUT array.
- */
-TPMSHX_PREPARATION_API int TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_lut_create_v7(
-    uint32_t topology,size_t cell_nodes,size_t wall_nodes,size_t resolution,
-    tpmshx_preparation_sigmoid_lut_v7* result,char* error,size_t capacity);
-/* Find and get/build use the topology, both supplied axes and voxel resolution.
- * Each axis can increase or decrease. The output axes increase.
- * Find returns an empty owner on a miss. Shared import retains the first complete value.
- * Private import owns its values separately. Both import modes use the two interpolation flags.
- * An importer can supply two file fields for lossless file output. Other callers pass NULL.
- * Release each result with tpmshx_preparation_sigmoid_lut_release_v7. */
-enum tpmshx_preparation_lut_operation {
-    TPMSHX_PREPARATION_LUT_FIND=0, TPMSHX_PREPARATION_LUT_GET_OR_BUILD=1, TPMSHX_PREPARATION_LUT_IMPORT_SHARED=2, TPMSHX_PREPARATION_LUT_IMPORT_PRIVATE=3
-};
-TPMSHX_PREPARATION_API int TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_table_v1(
-    uint32_t operation,uint32_t topology,size_t resolution,const tpmshx_preparation_sigmoid_lut_view_v6*,
-    const tpmshx_preparation_lut_file_field_v1 file_fields[2],tpmshx_preparation_sigmoid_lut_v7*,char*,size_t);
-/* Sample the two captured tables. Output arrays have one value per query point. */
-TPMSHX_PREPARATION_API int TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_sample_v1(
-    const tpmshx_preparation_sigmoid_lut_view_v6*,tpmshx_preparation_array_v1 x,tpmshx_preparation_array_v1 y,
-    double* epsilon,double* area,size_t count,char*,size_t);
-TPMSHX_PREPARATION_API void TPMSHX_PREPARATION_CALL tpmshx_preparation_sigmoid_lut_release_v7(
-    tpmshx_preparation_sigmoid_lut_v7* result);
 
 /* Common rules for all 2D preparation entries below.
  * Units are explicit in field names. Fluid: air=0, water=1, sco2=2, co2=3.

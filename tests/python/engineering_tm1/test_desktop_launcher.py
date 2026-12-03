@@ -197,14 +197,14 @@ def desktop_spec_prefix(monkeypatch):
 @pytest.fixture(params=['darwin', 'win32'])
 def desktop_prebuilt(request, tmp_path, monkeypatch):
     names = {
-        'darwin': ('_tm1_solver.abi3.so', '_tm1_geometry.abi3.so', 'libtpmshx_preparation_shared.dylib', '_tm1_result.abi3.so'),
-        'win32': ('_tm1_solver.pyd', '_tm1_geometry.pyd', 'tpmshx_preparation_shared.dll', '_tm1_result.pyd'),
+        'darwin': ('_tm1_solver.abi3.so', '_tm1_geometry.abi3.so', '_tm1_preparation.abi3.so', '_tm1_result.abi3.so'),
+        'win32': ('_tm1_solver.pyd', '_tm1_geometry.pyd', '_tm1_preparation.pyd', '_tm1_result.pyd'),
     }[request.param]
     libraries = {}
     for component, name in zip(('SOLVER', 'GEOMETRY', 'PREPARATION', 'RESULT'), names):
         path = tmp_path / name
         path.write_bytes(b'prebuilt library placeholder')
-        variable = f'TPMSHX_NATIVE_{component}_' + ('LIBRARY' if component == 'PREPARATION' else 'EXTENSION')
+        variable = f'TPMSHX_NATIVE_{component}_EXTENSION'
         monkeypatch.setenv(variable, str(path))
         libraries[variable] = path
     return request.param, libraries
@@ -247,7 +247,7 @@ def test_bundle_rejects_invalid_prebuilt_input(desktop_spec_prefix, desktop_preb
                                               monkeypatch, tmp_path, component, fault):
     _, evaluate = desktop_spec_prefix
     platform, libraries = desktop_prebuilt
-    variable = f'TPMSHX_NATIVE_{component}_' + ('LIBRARY' if component == 'PREPARATION' else 'EXTENSION')
+    variable = f'TPMSHX_NATIVE_{component}_EXTENSION'
     original = libraries[variable]
     expected = ValueError
     message = variable

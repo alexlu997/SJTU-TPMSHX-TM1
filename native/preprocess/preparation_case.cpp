@@ -2422,4 +2422,81 @@ PreparedFlowCase3D prepare_flow_case_3d(const InletFlowRequest3D& request,const 
     finish_case_3d(prepared,records);return output;
 }
 
+PreparationRangeSample collect_range(ArrayView<const double> values,double lower,double upper) {
+    FloatingEnvironment floating_environment;
+    return detail::collect_range<PreparationRangeSample>(values.size,
+        [&](std::size_t index) {return values[index];},lower,upper);
+}
+
+TableValue sigmoid_table(LutOperation operation,Topology topology,std::size_t resolution,
+                         ArrayView<const double> cell_mm,ArrayView<const double> wall_mm,
+                         ArrayView<const double> porosity,ArrayView<const double> area_density,
+                         std::uint32_t porosity_fast,std::uint32_t area_fast,
+                         const TableFileFields* file_fields) {
+    const auto op_code=static_cast<std::uint32_t>(operation);
+    const auto topo_code=static_cast<std::uint32_t>(topology);
+    if (topo_code>1 || !resolution || op_code>static_cast<std::uint32_t>(LutOperation::import_private))
+        throw std::invalid_argument("invalid sigmoid table request");
+    const auto copy=[](ArrayView<const double> a) {
+        return a.size?std::vector<double>(a.data,a.data+a.size):std::vector<double>{};
+    };
+    SigmoidLUT2D table{copy(cell_mm),copy(wall_mm),{},{}};
+    const auto normalize=[](std::vector<double>& axis) {
+        const bool descending=axis.size()>1 && axis.front()>axis.back();
+        if (descending) std::reverse(axis.begin(),axis.end());
+        return descending;
+    };
+    const std::array<bool,2> descending{normalize(table.cell_mm),normalize(table.wall_mm)};
+    const auto nx=table.cell_mm.size(),ny=table.wall_mm.size();
+    fields::validate_lut_axes(table.cell_mm.data(),nx,table.wall_mm.data(),ny);
+    if (operation==LutOperation::import_shared || operation==LutOperation::import_private) {
+        const auto size=count(nx,ny);
+        if (porosity.size!=size || area_density.size!=size)
+            throw std::invalid_argument("sigmoid table shape does not match its axes");
+        if (porosity_fast>1 || area_fast>1)
+            throw std::invalid_argument("preparation case flags require 0 or 1");
+        const auto normalized=[&](ArrayView<const double> input) {
+            std::vector<double> values(size);
+            for (std::size_t i=0;i<nx;++i) for (std::size_t j=0;j<ny;++j) {
+                const auto original=(descending[0]?nx-1-i:i)*ny+(descending[1]?ny-1-j:j);
+                const auto v=input[original];
+                if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+                values[i*ny+j]=v;
+            }
+            return values;
+        };
+        table.porosity=normalized(porosity);
+        table.area_density=normalized(area_density);
+        table.porosity_fast=porosity_fast;
+        table.area_fast=area_fast;
+        TableFileFields sources;
+        if (file_fields) for (std::size_t i=0;i<2;++i) {
+            const auto& field=(*file_fields)[i];
+            if ((field.dtype.empty() && !field.bytes.empty()) || (!size && !field.bytes.empty()) ||
+                (size && !field.dtype.empty() && (field.bytes.empty() || field.bytes.size()%size)))
+                throw std::invalid_argument("sigmoid file field size does not match the table");
+            sources[i]=field;
+        }
+        return operation==LutOperation::import_shared?
+            publish_table(topology,resolution,std::move(table),descending,std::move(sources)):
+            std::make_shared<const CachedTable>(CachedTable{std::move(table),std::move(sources)});
+    }
+    auto value=find_table(topology,resolution,table,descending);
+    if (!value && operation==LutOperation::get_or_build)
+        value=publish_table(topology,resolution,build_sigmoid_table(topology,std::move(table),resolution),descending);
+    return value;
+}
+
+std::array<std::vector<double>,2> sample_sigmoid_table(
+    ArrayView<const double> cell_mm,ArrayView<const double> wall_mm,
+    ArrayView<const double> porosity,ArrayView<const double> area_density,
+    std::uint32_t porosity_fast,std::uint32_t area_fast,
+    ArrayView<const double> x,ArrayView<const double> y) {
+    if (x.size!=y.size || porosity.size!=area_density.size)
+        throw std::invalid_argument("incorrect sigmoid query extent");
+    const fields::LUTView view{cell_mm.data,wall_mm.data,porosity.data,area_density.data,
+        cell_mm.size,wall_mm.size,porosity.size,porosity_fast,area_fast};
+    return fields::sample_lut(view,x.data,y.data,x.size);
+}
+
 }  // namespace tpmshx::preparation

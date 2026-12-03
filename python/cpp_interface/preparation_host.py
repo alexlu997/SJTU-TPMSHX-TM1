@@ -2,7 +2,7 @@
 from collections.abc import Callable
 from contextlib import contextmanager
 import ctypes as ct
-from functools import lru_cache
+import threading
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -13,7 +13,7 @@ from tm1.run_control.run_warnings import RangeRecord, current_warnings, range_di
 from ._native_diagnostics import native_error
 from . import _native_preparation_case as abi, _native_properties
 from ._native_values import TOPOLOGIES, borrow_text, read_text
-from .stage_libraries import preparation_library
+from .stage_libraries import BoundLibrary, preparation_library
 
 
 class _Operation(NamedTuple):
@@ -24,7 +24,7 @@ class _Operation(NamedTuple):
 
 class _Bindings:
     def __init__(self, path, *, volume=False):
-        self.owner = preparation_library.load(path)
+        self.owner = path if isinstance(path, BoundLibrary) else preparation_library.load(path)
         self.operations = {}
         self.releases = {}
         if volume:
@@ -70,9 +70,20 @@ class _Bindings:
             'tpmshx_preparation_2d_stripe_case_release_v1', [ct.POINTER(abi._StripeCase)], None)
 
 
-@lru_cache(maxsize=1)
+_BINDINGS_LOCK = threading.Lock()
+_PLANE_BINDINGS: _Bindings | None = None
+_VOLUME_BINDINGS: _Bindings | None = None
+
+
 def _bindings(path):
-    return _Bindings(path)
+    global _PLANE_BINDINGS
+    owner = preparation_library.load(path)
+    with _BINDINGS_LOCK:
+        if _PLANE_BINDINGS is not None and _PLANE_BINDINGS.owner is owner:
+            return _PLANE_BINDINGS
+        created = _Bindings(owner)
+        _PLANE_BINDINGS = created
+        return created
 
 
 def _sample(value, shape):
@@ -197,22 +208,40 @@ def _sigmoid_result(bindings, key, source, options, bridge, water_error, chi_err
         if not initial.prefix:
             yield initial
             return
-        from ._native_values import copy_array
+        from ._native_values import borrow_array, copy_array
         table = load_table(TOPOLOGIES[source.input.topology], initial.lut_resolution,
-                           copy_array(initial.lut.cell_mm), copy_array(initial.lut.wall_mm), bindings.owner)
+                           copy_array(initial.lut.cell_mm), copy_array(initial.lut.wall_mm), bindings.owner.loaded)
         try:
+            axes = table.axis(0, False), table.axis(1, False)
+            porosity, area = table.arrays()
+            keepalive = []
             resumed = type(source)(source.abi_version, ct.sizeof(source))
             resumed.input.abi_version, resumed.input.struct_size = source.input.abi_version, ct.sizeof(source.input)
-            resumed.prefix, resumed.table = initial.prefix, ct.pointer(table.view)
+            resumed.prefix = initial.prefix
+            resumed.lut = abi._LUTView(
+                borrow_array(axes[0], keepalive),
+                borrow_array(axes[1], keepalive),
+                borrow_array(porosity, keepalive),
+                borrow_array(area, keepalive),
+                *table.fast_flags,
+            )
+            resumed.lut_topology = table.topology
+            resumed.lut_resolution = table.resolution
             with _owned_result(bindings, key, (resumed,), None, bridge, water_error, chi_error) as result:
                 yield result
         finally:
             table.close()
 
 
-@lru_cache(maxsize=1)
 def _volume_bindings(path):
-    return _Bindings(path, volume=True)
+    global _VOLUME_BINDINGS
+    owner = preparation_library.load(path)
+    with _BINDINGS_LOCK:
+        if _VOLUME_BINDINGS is not None and _VOLUME_BINDINGS.owner is owner:
+            return _VOLUME_BINDINGS
+        created = _Bindings(owner, volume=True)
+        _VOLUME_BINDINGS = created
+        return created
 
 
 def volume_operation(name, source, options, validate_host_input, policy, water_error):

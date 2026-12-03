@@ -223,7 +223,7 @@ def test_sco2_nu_evidence_retains_unknown_qualification_without_eos(monkeypatch,
 
     def forbidden(*args, **kwargs):
         pytest.fail('evidence notice must not query EOS')
-    monkeypatch.setattr(_native_properties, '_call', forbidden)
+    monkeypatch.setattr(_native_properties, '_module', forbidden)
     previous = None
     for _ in range(2):
         with warning_scope({}) as records:

@@ -4,15 +4,16 @@
 
 ## Active C ABI
 
-Preparation ABI 5 and Quick Design preparation v3 define the active computation C interfaces.
+Preparation queries use the nanobind extension interface 1 (`_tm1_preparation`).
+Preparation ABI 5 and Quick Design preparation v3 define the 36 retained case preparation C entries inside the same `_tm1_preparation` image until B5b.
 Quick Design, saved 2D cases, and saved 3D cases use solver extension interface 1 (`_tm1_solver`). The result extension uses interface 3 (`_tm1_result`).
 The preparation C descriptors are flat structs with one top-level `(abi_version, struct_size)` header and no nested `values` chain.
 All stage numeric buffers use `float64`, and zone labels use `int32`.
-The libraries export no earlier version of these stage operations.
+The extensions export no earlier version of these stage operations.
 
 | Stage | Active C entries |
 | --- | --- |
-| 2D preparation (ABI 5) | `tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`, `tpmshx_preparation_2d_stripe_prepare_case_v1`, `tpmshx_query_inlet_properties_v2`, `tpmshx_preparation_cached_inlet_v1`, `tpmshx_preparation_cached_inlet_release_v1`, `tpmshx_preparation_sigmoid_lut_{create,release}_v7`, `tpmshx_preparation_sigmoid_{table,sample}_v1`, `tpmshx_preparation_df_experiment_scope_v1`, `tpmshx_preparation_collect_range_v1` |
+| 2D preparation (ABI 5) | `tpmshx_preparation_abi_version_v1`, `tpmshx_preparation_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,prepare_case}_v1`, `tpmshx_preparation_2d_stripe_prepare_case_v1` |
 | 3D preparation (ABI 5) | `tpmshx_preparation_3d_{continuous,spatial}_{capacities,resolve_flow,prepare_case}_v1` |
 | Quick Design preparation | `tpmshx_prepare_quick_design_v3`, `tpmshx_quick_pressure_fractions_v3`, `tpmshx_quick_prepared_release_v2` |
 
@@ -32,7 +33,7 @@ Keep the preparation input descriptor unchanged until the call returns. Keep the
 
 - **Units**: design inputs (`cell_length_mm`, `wall_thickness_mm`) use mm; saved physical design fields use m. Keep the mm-to-m-to-mm order when forming transport and closure ratios. Heat uses W/m in 2D and W in 3D; mass flow uses kg/s; temperature uses K; pressure uses Pa(abs).
 - **Array layout**: requested and actual grid counts stay distinct fields. Physical 2D fields use shape `(nx, ny)` in C order; 3D fields use `(nx, ny, nz)` in C order; flow fields use `(cross, stream)` order per side.
-- **Single-owner release**: every owned output has one outer `owner` pointer; nested views have null owners. Release each owned result through the library that created it after the last view use. Scalar-only queries (`tpmshx_query_inlet_properties_v2`, `tpmshx_quick_pressure_fractions_v3`) return values and need no release.
+- **Single-owner release**: every owned C output has one outer `owner` pointer; nested views have null owners. Release each owned result through the extension that created it after the last view use. Value-only C queries (`tpmshx_quick_pressure_fractions_v3`) return values and need no release.
 - **Disjoint buffers**: output, failure, diagnostic, and error buffers must not overlap inputs, callbacks, or any live view owned by a result. Overlapping calls return invalid status without mutating result or diagnostic storage.
 - **Library boundaries**: preparation and solver link their separate locked CoolProp static libraries; the result extension links no preparation, solver, CoolProp, or Qt code.
 - The Python host passes recorded evidence and callbacks to `_tm1_result.query`. The extension reads `float64` arrays and `int32` labels. The host issues `RuntimeWarning` for divide-by-zero, overflow and invalid operations.
@@ -54,7 +55,7 @@ ordered Quick rejection codes, Reynolds number and pressure warnings, sides over
 
 ## Inlet-property query
 
-`tpmshx_query_inlet_properties_v2` in `preparation_case_c_api.h` exposes the scalar inlet-property combination.
+`_tm1_preparation.query_inlet_properties` in `native/bindings/preparation_inlet_lut.cpp` exposes the scalar inlet-property combination.
 Pass topology, `L` and `t` in mm, inlet velocity, temperature, pressure, hydraulic diameter in m, single-stream porosity, and optional sCO2 Nu selection.
 The query calculates no geometry, grid, ports, or solver fields.
 It evaluates four-fluid properties, Nu, and fixed CFD drag in their production order; `exact_co2_drag` selects fixed CO2 drag factors independently of supplied geometry.
@@ -74,12 +75,13 @@ It evaluates four-fluid properties, Nu, and fixed CFD drag in their production o
 | 10 | `H_sf` | W/(m²·K) |
 | 11 | `K_ff` | W/(m·K) |
 
-`tpmshx_preparation_inlet_query_result_v1` (`abi_version = 1`, `struct_size = sizeof(tpmshx_preparation_inlet_query_result_v1)`) returns 12 `float64` values (`double values[12]`).
-This query allocates no owner and requires no release call.
-Pass optional `tpmshx_preparation_callbacks_v3` with `validate_grid_stage = 0` to record range, notice, and floating-point events synchronously.
+`_tm1_preparation.query_inlet_properties` returns a 4-tuple `(status, message, failure, payload)` with no release call.
+On success (`status == 0`), `payload` is a 12-element Python `list` of `float64` values; on failure (`status != 0`), `payload` is `None` and `failure` carries structured diagnostic fields.
+The Python adapter `python/cpp_interface/inlet_properties.py` unpacks that result, raises on nonzero status, and returns the 12 `float64` values as a 12-element Python `list`.
+Optional Python callbacks receive range, notice, and floating-point events synchronously while the extension releases the GIL for native calculations.
 Standalone `tpms_calc.compute` selects the registered fluid, calculates `K_ss` for each call and handles warnings.
-It calls `tpmshx_preparation_cached_inlet_v1` in the preparation image, which owns the shared inlet cache.
-The binding copies the source records before it releases the native result.
+It calls `_tm1_preparation.query_cached_inlet` in the preparation extension, which owns the shared inlet cache.
+The extension returns detached Python values and source records.
 The optional keyword `df_mode` defaults to `cfd_smooth`. With `experimental`, the query applies the selected correction to the returned permeability, inertial coefficient and pressure gradient.
 The shared cache contains the base values. CO₂ uses its fixed correction for either mode.
 
@@ -91,13 +93,13 @@ Preparation ABI 5 has `capacities`, `resolve_flow`, and `prepare_case` entries a
 - **Uniform (`tpmshx_preparation_2d_uniform_input_v1`)**: both topologies and all 16 ordered air/water/sCO2/CO2 fluid pairs, with CFD or eligible experimental D-F.
 - **Continuous XY (`tpmshx_preparation_2d_continuous_input_v1`)**: takes spline controls (`n_ctrl_x`, `n_ctrl_y`, order 1–3, `symmetric_y`, bounds, and `L`/`t` decisions in mm) sampled at physical cell centres. It returns pore porosity, area density, hydraulic diameter, fluid conductivities, and full local `(cross, stream)` K/cF fields. Supports all 16 fluid pairs in CFD mode, CO2/CO2 fixed factors, and Shanghai Gyroid air-A/water-B continuous transfer in experimental mode.
 - **Discrete zones (`tpmshx_preparation_2d_zoned_input_v1`)**: air/air stripes (`axis = 0` or `1`, sorted intervals) and rectangles (`axis = 2`, input order) with CFD drag. It projects raw `L`/`t` with transverse widths before predicting row D-F. It applies Gaussian smoothing (`sigma = 2`, `radius = 8`, reflect) to design porosity, conductivities, and volumetric transfer fields while keeping thermal geometry unsmoothed.
-- **Sigmoid fields (`tpmshx_preparation_2d_sigmoid_input_v1`)**: air/air CFD drag with 36 interleaved `L`/`t` controls and inlet/outlet transitions, without Gaussian smoothing. `tpmshx_preparation_sigmoid_lut_create_v7` (release with `tpmshx_preparation_sigmoid_lut_release_v7`) gets the shared sigmoid LUT. The caller supplies the topology, the numbers of cell and wall nodes, and the voxel resolution. The query makes the two training-range axes from the node counts. A published table matches only if it has the same topology, resolution, and axis coordinates. If a table matches, the call returns it. That table can come from a file or from the geometry kernel. If no table matches, the call builds the table from raw geometry and publishes it. If `load_default_lut` is set, the preparation path uses 41 cell nodes, 31 wall nodes, and voxel resolution 256.
+- **Sigmoid fields (`tpmshx_preparation_2d_sigmoid_input_v1`)**: air/air CFD drag with 36 interleaved `L`/`t` controls and inlet/outlet transitions, without Gaussian smoothing. `_tm1_preparation.sigmoid_table` returns a `SigmoidTable` handle (call `.close()` when done) for the shared or private sigmoid LUT. The caller supplies the topology, voxel resolution, and axis arrays. A published table matches only if it has the same topology, resolution, and axis coordinates. If a table matches, the call returns it. That table can come from a file or from the geometry kernel. If no table matches, `get_or_build` builds the table from raw geometry and publishes it. If `load_default_lut` is set, the preparation path uses 41 cell nodes, 31 wall nodes, and voxel resolution 256.
 
 Total mass-flow targets use kg/s and require a positive physical depth in m; 2D solver fields keep their per-unit-depth basis.
 `capacities` integrates inlet design porosity, opening profile, physical widths, inlet density, and physical depth without evaluating obsolete speeds or Nu.
 `resolve_flow` divides selected targets by capacities and validates resolved speeds; without targets, it copies the input without physical preparation.
 `prepare_case` builds the physical grid and geometry once, resolves speeds before transfer calculations, and separates preliminary flow records (`flow.evidence`) from final preparation records (`prepared`).
-`tpmshx_preparation_df_experiment_scope_v1` validates experimental D-F layout eligibility and HX campaign domain matching for both 2D and 3D preparation.
+`_tm1_preparation.df_experiment_scope` validates experimental D-F layout eligibility and HX campaign domain matching for both 2D and 3D preparation.
 The caller must pass 0 (Diamond) or 1 (Gyroid) for `topology`.
 This interface defines the result only for these two codes.
 
@@ -122,9 +124,9 @@ The library owns sigmoid tables indexed by topology, voxel resolution and both a
 The caller can supply a table or generate it in memory.
 Set `defer_default_lut` to request host file access on a default-table miss.
 At its first table request, preparation returns the axes, resolution and an owned `prefix`.
-Import or build the table with `tpmshx_preparation_sigmoid_table_v1`.
-Pass the prefix and table to the same entry with a fresh result.
-Release both results and the table with the creating library.
+Import or build the table with `_tm1_preparation.sigmoid_table`.
+Pass the prefix, table arrays, and read-only table topology and resolution to the same entry with a fresh result.
+Release both C results and close the `SigmoidTable` handle.
 Python verifies the NPZ and atomically replaces a missing or invalid file before it resumes preparation.
 Imported file fields retain their original dtype and bytes when they differ from native float64.
 The two interpolation flags apply independently to porosity and area density.
@@ -205,9 +207,9 @@ Absent counterflow `q_relative_tolerance` and `chunk_iterations` stay marked abs
 - Full preparation validates warm-start inputs, labels, positive scalars, shape, geometry/material, grids, inlet properties, cross-sections, analytical D-F pressure fractions, and SI design fields. Release `tpmshx_quick_prepared_v2` with `tpmshx_quick_prepared_release_v2`.
 - `tpmshx_quick_pressure_fractions_v3` skips thermal grids and design-field arrays, treats every non-`cross` arrangement as counterflow, and returns `tpmshx_quick_pressure_v2` by value (no release needed).
 - Both outputs record ordered `floating_events[4]` (A properties, A Prandtl, B properties, B Prandtl) and fitted empirical property `ranges`.
-- Both operations share the preparation library’s scalar geometry and EOS caches. The optional `geometry_reason` output identifies a scalar geometry failure.
-- `tpmshx_preparation_cached_co2_v1` returns D/V/L/C/H together. `tpmshx_preparation_cached_sco2_v1` returns one named property. Each EOS cache holds 4,096 entries.
-- `tpmshx_preparation_cached_geometry_v1` returns the five geometry scalars. Use `tpmshx_preparation_read_cache_info_v1` and `tpmshx_preparation_clear_cache_v1` with the cache ID from `property_c_api.h`.
+- Both operations share the preparation extension’s scalar geometry and EOS caches. The optional `geometry_reason` output identifies a scalar geometry failure.
+- `_tm1_preparation.cached_co2` fills a required 5-element writable `out` buffer with D/V/L/C/H and returns `(status, message, failure, None)`. `_tm1_preparation.cached_sco2` returns `(status, message, failure, value)` with one named `float64` property in `value` on success. Each EOS cache holds 4,096 entries.
+- `_tm1_preparation.cached_geometry` takes a required 5-element writable `out` buffer, fills the five geometry scalars in place, and returns `(status, message, failure, None)` (`(0, '', None, None)` on success; `_native_properties.cached_geometry` returns the 5-element NumPy array or raises on failure). Use `_tm1_preparation.read_cache_info` and `_tm1_preparation.clear_cache` with the cache ID defined in `native/include/tpmshx/property_c_api.h`.
 
 ### Prepared execution and evaluation
 

@@ -1,151 +1,107 @@
-"""Pack fixed D-F, correction, and projection inputs for the native core."""
+"""Pack fixed D-F, correction, and projection inputs for the preparation extension."""
 from __future__ import annotations
 
-import ctypes as ct
+from collections import namedtuple
 import errno
 import os
-from functools import lru_cache
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import fixed_geometry_error
 
-from ._native_values import TOPOLOGY_CODES, geometry_topology, real_scalar
-from ._df_abi import DragSummary as _Summary
-from .stage_libraries import preparation_library
-from . import _native_properties as _properties
-from ._native_properties import _EVENTS as _FP_EVENT_COUNT, _FPFailure
-
-_D = ct.c_double
-_U = ct.c_uint32
-_S = ct.c_size_t
-_DP = ct.POINTER(_D)
-_IP = ct.POINTER(ct.c_int64)
-_ERROR = [ct.POINTER(ct.c_char), _S]
+from . import _native_properties as _properties, extensions
+from ._native_values import TOPOLOGY_CODES, count, geometry_topology, real_scalar
 
 
-class _Pressure(ct.Structure):
-    _fields_ = [('dP', _D), ('outlet_squared', _D), ('no_positive_outlet', _U),
-                ('floating_events', _U * _FP_EVENT_COUNT)]
+Selection = namedtuple(
+    'Selection',
+    'branch campaign scope flags scale_K scale_F application_u calibration_u runtime_u',
+)
 
 
-class _Selection(ct.Structure):
-    _fields_ = [('branch', _U), ('campaign', _U), ('scope', _U), ('flags', _U),
-                ('scale_K', _D), ('scale_F', _D), ('application_u', _D * 2),
-                ('calibration_u', _D * 2), ('runtime_u', _D * 2)]
+def _module():
+    return extensions.load('preparation').module
 
 
-_SIGNATURES = {
-    'fixed': [_U, _DP, _DP, _S, _DP, _S, _DP, _S],
-    'incompressible': [_U, _D, _D, *([_D] * 4), ct.POINTER(_Pressure), ct.POINTER(_FPFailure)],
-    'compressible': [_U, _D, _D, *([_D] * 5), _U, ct.POINTER(_Pressure), ct.POINTER(_FPFailure)],
-    'pressure_gradient': [*([_properties._Input] * 5), _properties._Output, ct.POINTER(_FPFailure)],
-    'correction_select': [_U, _U, _U, _DP, _S, _DP, _S, _DP, _S, _U, ct.POINTER(_Selection)],
-    'correction_scales': [_U, ct.POINTER(_Selection), _DP, _DP, _S, _DP, _S, _DP, _S],
-    'apply_scale': [_DP, _DP, _S, _U, _DP, _S],
-    'summarize': [_DP, _S, _U, ct.POINTER(_Summary)],
-    'co2_factors': [_DP, _S],
-    'project_rows': [_S, _S, _DP, _DP, _S, _U, _U, _U, _S,
-                     _DP, _S, _DP, _S, _DP, _S,
-                     _DP, _S, _DP, _S, _IP, _S],
-    'row_means': [_S, _S, _DP, _DP, _S, _U, _U, _DP, _S, _DP, _S],
-}
-
-
-@lru_cache(maxsize=1)
-def _bindings(path):
-    owner = preparation_library.load(path)
-    return {name: owner.bind(f'tpmshx_preparation_df_{name}_v1', [*args, *_ERROR])
-            for name, args in _SIGNATURES.items()}
-
-
-def _raise_status(status, error, cause=0):
+def _raise_status(status, message, cause=0):
     if status:
-        message = error.value.decode('utf-8', errors='replace') or f'native preparation failed with code {status}'
+        text = message or f'native preparation failed with code {status}'
         if status == 1:
-            raise ValueError(message)
+            raise ValueError(text)
         if status == 2:
-            raise MemoryError(message)
+            raise MemoryError(text)
         if cause == 2:
             raise OverflowError(errno.ERANGE, os.strerror(errno.ERANGE))
         if cause:
-            raise {1: ZeroDivisionError, 3: ValueError, 4: TypeError}[cause](message)
-        if message == "Weights sum to zero, can't be normalized":
-            raise ZeroDivisionError(message)
-        raise RuntimeError(message)
+            raise {1: ZeroDivisionError, 3: ValueError, 4: TypeError}[cause](text)
+        if text == "Weights sum to zero, can't be normalized":
+            raise ZeroDivisionError(text)
+        raise RuntimeError(text)
 
 
 def _call(name, *arguments):
-    error = ct.create_string_buffer(2048)
-    status = _bindings(preparation_library.path())[name](*arguments, error, len(error))
-    _raise_status(status,error)
+    status, message, result = getattr(_module(), f'df_{name}')(*arguments)
+    _raise_status(status, message)
+    return result
 
 
-def _pressure_failure(status,failure,error):
+def _pressure_failure(status, message, failure):
     if status:
-        if failure.event_count > _FP_EVENT_COUNT or failure.python_cause > 4:
+        cause, events = failure
+        if len(events) > _properties._EVENTS or cause > 4:
             raise RuntimeError('invalid native pressure failure diagnostics')
-        _properties._floating_events(failure.events[:failure.event_count])
-        _raise_status(status,error,failure.python_cause)
+        _properties._floating_events(events)
+        _raise_status(status, message, cause)
 
 
 def _array(value):
+    reject_boolean(value)
     return np.ascontiguousarray(np.asarray(value, dtype=np.float64)).ravel()
 
 
-def _ptr(value):
-    return value.ctypes.data_as(_DP)
-
-
 def fixed(topology, lengths, walls):
+    reject_boolean(lengths)
+    reject_boolean(walls)
     lengths, walls = np.asarray(lengths, dtype=np.float64), np.asarray(walls, dtype=np.float64)
     if lengths.shape != walls.shape:
         raise ValueError('fixed DF fields must have matching extents')
     shape = lengths.shape
-    lengths, walls = _array(lengths), _array(walls)
+    l_flat, t_flat = _array(lengths), _array(walls)
     k, f = np.empty(shape, dtype=np.float64), np.empty(shape, dtype=np.float64)
-    _call('fixed', TOPOLOGY_CODES[topology], _ptr(lengths), _ptr(walls), lengths.size,
-          _ptr(k), k.size, _ptr(f), f.size)
+    _call('fixed', TOPOLOGY_CODES[topology], l_flat, t_flat, k, f)
     return k, f
 
 
 def pressure(topology, length, wall, *values, compressible=False, strict=False):
+    reject_boolean(length)
+    reject_boolean(wall)
     try:
         length, wall = float(length), float(wall)
     except ValueError as failure:
         raise ValueError(fixed_geometry_error()) from failure
     packed = [real_scalar(value, allow_nonfinite=True) for value in values]
-    output, failure, error = _Pressure(), _FPFailure(), ct.create_string_buffer(2048)
-    name = 'compressible' if compressible else 'incompressible'
+    name = 'df_compressible' if compressible else 'df_incompressible'
     arguments = [TOPOLOGY_CODES[topology], length, wall, *packed]
     if compressible:
-        arguments.append(int(bool(strict)))
-    function = _bindings(preparation_library.path())[name]
-    status = function(*arguments,ct.byref(output),ct.byref(failure),error,len(error))
-    # This decoder applies NumPy error policy; it evaluates no property formula.
-    from ._native_properties import _floating_events
-    _pressure_failure(status,failure,error)
-    _floating_events(output.floating_events)
-    result = packed[2] if compressible and output.no_positive_outlet and not strict else output.dP
+        arguments.append(bool(strict))
+    status, message, fp_failure, payload = getattr(_module(), name)(*arguments)
+    _pressure_failure(status, message, fp_failure)
+    dP, outlet_squared, no_positive_outlet, events = payload
+    _properties._floating_events(events)
+    result = packed[2] if compressible and no_positive_outlet and not strict else dP
     if compressible:
-        return result, output.outlet_squared, bool(output.no_positive_outlet)
+        return result, outlet_squared, bool(no_positive_outlet)
     return result
 
 
-def pressure_gradient(rho,mu,u,permeability,inertial):
+def pressure_gradient(rho, mu, u, permeability, inertial):
     """Evaluate the original ordered gradient with supplied K/cF data."""
-    shape, buffers, inputs = _properties._inputs((rho,mu,u,permeability,inertial))
-    result, failure, error = _properties._Result(buffers[0].size), _FPFailure(), ct.create_string_buffer(2048)
-    function = _bindings(preparation_library.path())['pressure_gradient']
-    status = function(*inputs,result.output,ct.byref(failure),error,len(error))
-    _pressure_failure(status,failure,error)
-    return result.restore(shape)
-
-
-@lru_cache(maxsize=1)
-def _experiment_scope(path):
-    return preparation_library.load(path).bind('tpmshx_preparation_df_experiment_scope_v1',
-        [_U, _U, _U, _U, _U, _D, _D, _D, _D, _D, _S], _U)
+    shape, buffers = _properties._inputs((rho, mu, u, permeability, inertial))
+    output = np.empty(buffers[0].size, dtype=np.float64)
+    status, message, failure, events = _module().df_pressure_gradient(*buffers, output)
+    _pressure_failure(status, message, failure)
+    return _properties._restore(output, events, shape)
 
 
 def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, domain):
@@ -153,18 +109,26 @@ def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, dom
     if code not in (0, 1):
         raise ValueError(f'unsupported D-F experiment topology {topology!r} (code {code})')
     try:
-        path = preparation_library.get().path
-    except (OSError, RuntimeError, ValueError):
-        # Static checks can run before a preparation library is available.
+        module = _module()
+    except FileNotFoundError:
+        # Static checks can run before a preparation extension is installed.
         return None
-    query = _experiment_scope(path)
+    except RuntimeError as error:
+        if 'no default preparation extension' in str(error):
+            return None
+        raise
     # The native selector uses code 4 for an unknown fluid.
     codes = [next((i for i, name in enumerate(('air', 'water', 'sco2', 'co2')) if name == fluid), 4)
              for fluid in fluids]
     length, height, depth = (domain + (0., 0., 0.))[:3]
-    scope = query(
-        code, *codes, geometry_mode, int(symmetric), cell, wall,
-        length, height, depth, len(domain))
+    scope = module.df_experiment_scope(
+        code, *codes, count(geometry_mode, name='geometry_mode'), bool(symmetric),
+        real_scalar(cell, name='L_cell_mm', allow_nonfinite=True),
+        real_scalar(wall, name='t_wall_mm', allow_nonfinite=True),
+        real_scalar(length, allow_nonfinite=True),
+        real_scalar(height, allow_nonfinite=True),
+        real_scalar(depth, allow_nonfinite=True),
+        len(domain))
     return bool(scope & 1), bool(scope & 2), bool(scope & 4)
 
 
@@ -175,19 +139,17 @@ def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False)
         if transfer:
             raise ValueError('HX trend extrapolation is limited to Gyroid air/water')
         raise ValueError(f'no approved experiment calibration for fluid {fluid!r}')
-    l, t = _array(lengths), _array(walls)
-    output = _Selection()
-    arguments = [TOPOLOGY_CODES[topology], ('air', 'water', 'sco2').index(fluid), int(bool(transfer)),
-                 _ptr(l), l.size, _ptr(t), t.size]
+    l_flat, t_flat = _array(lengths), _array(walls)
+    arguments = [TOPOLOGY_CODES[topology], ('air', 'water', 'sco2').index(fluid), bool(transfer), l_flat, t_flat]
     # Native selection first checks geometry and can ignore a specimen's u.
     try:
-        _call('correction_select', *arguments, None, 0, 0, ct.byref(output))
+        raw = _call('correction_select', *arguments, None, False)
     except ValueError as failure:
         if not str(failure).endswith(' HX experiment calibration requires inlet velocity') or velocity is None:
             raise
-        u = _array(velocity)
+        u_flat = _array(velocity)
         try:
-            _call('correction_select', *arguments, _ptr(u), u.size, 1, ct.byref(output))
+            raw = _call('correction_select', *arguments, u_flat, True)
         except ValueError as invalid:
             if str(invalid) != 'HX velocity outside application window':
                 raise
@@ -196,72 +158,80 @@ def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False)
             lo, hi = load_preparation_df_parameters()['hx']['application_u_mps'][fluid][topology]
             raise ValueError(f'{fluid} HX experiment calibration requires {lo:.6g}<=u<='
                              f'{hi:.6g} m/s for {topology}; got {summary(velocity)}') from invalid
-    return output
+    return Selection(*raw)
 
 
 def scales(topology, selected, lengths, walls, velocity=None):
+    reject_boolean(lengths)
+    reject_boolean(walls)
     if selected.branch:
+        reject_boolean(velocity)
         shape = np.broadcast(np.asarray(lengths), np.asarray(walls), np.asarray(velocity, dtype=float)).shape
     else:
         shape = np.broadcast(np.asarray(lengths, dtype=float), np.asarray(walls, dtype=float)).shape
-    l, t = (_array(np.broadcast_to(value, shape)) for value in (lengths, walls))
-    k, f = np.empty(shape), np.empty(shape)
-    _call('correction_scales', TOPOLOGY_CODES[topology], ct.byref(selected), _ptr(l), _ptr(t), l.size,
-          _ptr(k), k.size, _ptr(f), f.size)
+    l_flat, t_flat = (_array(np.broadcast_to(value, shape)) for value in (lengths, walls))
+    k, f = np.empty(shape, dtype=np.float64), np.empty(shape, dtype=np.float64)
+    _call('correction_scales', TOPOLOGY_CODES[topology], tuple(selected), l_flat, t_flat, k, f)
     return k, f[()] if not selected.branch and shape == () else f
 
 
 def apply_scale(base, scale, *, prepared=False):
+    reject_boolean(base)
+    reject_boolean(scale)
     base, scale = np.broadcast_arrays(np.asarray(base, dtype=float), np.asarray(scale, dtype=float))
     shape = base.shape
     b, s = _array(base), _array(scale)
-    output = np.empty(shape)
-    _call('apply_scale', _ptr(b), _ptr(s), b.size, int(bool(prepared)), _ptr(output), output.size)
+    output = np.empty(shape, dtype=np.float64)
+    _call('apply_scale', b, s, bool(prepared), output)
     return output
 
 
 def summary(value):
+    reject_boolean(value)
     value = np.asarray(value, dtype=float)
-    array, result = _array(value), _Summary()
-    _call('summarize', _ptr(array), array.size, int(value.ndim == 0 or value.size == 1), ct.byref(result))
-    return result.minimum if result.scalar else {'min': result.minimum, 'max': result.maximum}
+    array = _array(value)
+    minimum, maximum, is_scalar = _call('summarize', array, bool(value.ndim == 0 or value.size == 1))
+    return minimum if is_scalar else {'min': minimum, 'max': maximum}
 
 
 def co2_factors():
-    output = np.empty(2)
-    _call('co2_factors', _ptr(output), output.size)
-    return float(output[0]), float(output[1])
+    k, f = _call('co2_factors')
+    return float(k), float(f)
 
 
 def _column_major(value):
     # Keep the original reduction order before packing the values in C order.
     first, second = map(abs, value.strides)
-    return int(0 < first < second)
+    return 0 < first < second
 
 
 def project_rows(lengths, walls, target_count, direction, widths=None, source_grid=None):
+    reject_boolean(lengths)
+    reject_boolean(walls)
     l0, t0 = np.asarray(lengths), np.asarray(walls)
     if l0.ndim != 2 or l0.shape != t0.shape:
         raise ValueError('projection requires matching two-dimensional L/t fields')
-    l, t = _array(l0), _array(t0)
-    dx0, dy0 = (None, None) if source_grid is None else tuple(np.asarray(w) for w in source_grid)
+    l_flat, t_flat = _array(l0), _array(t0)
+    dx0, dy0 = (None, None) if source_grid is None else tuple(np.asarray(reject_boolean(w)) for w in source_grid)
     dx, dy = (_array([]) if w is None else _array(w) for w in (dx0, dy0))
     target = _array([]) if widths is None else _array(widths)
-    lr, tr = np.empty(target_count), np.empty(target_count)
-    indices = np.empty(target_count, dtype=np.int64)
-    _call('project_rows', *l0.shape, _ptr(l), _ptr(t), l.size,
-          _column_major(l0), _column_major(t0), direction, target_count,
-          _ptr(dx), dx.size, _ptr(dy), dy.size, _ptr(target), target.size,
-          _ptr(lr), lr.size, _ptr(tr), tr.size, indices.ctypes.data_as(_IP), indices.size)
+    n_target = count(target_count, name='target_count')
+    lr, tr = np.empty(n_target, dtype=np.float64), np.empty(n_target, dtype=np.float64)
+    indices = np.empty(n_target, dtype=np.int64)
+    _call('project_rows', *l0.shape, l_flat, t_flat,
+          _column_major(l0), _column_major(t0), count(direction, name='direction'), n_target,
+          dx, dy, target, lr, tr, indices)
     return lr, tr, indices
 
 
 def row_means(permeability, inertial):
+    reject_boolean(permeability)
+    reject_boolean(inertial)
     permeability, inertial = np.asarray(permeability, dtype=float), np.asarray(inertial, dtype=float)
     if permeability.ndim != 2 or permeability.shape != inertial.shape:
         raise ValueError('DF row means require matching two-dimensional fields')
-    k, f = _array(permeability), _array(inertial)
-    kr, fr = np.empty(permeability.shape[1]), np.empty(permeability.shape[1])
-    _call('row_means', *permeability.shape, _ptr(k), _ptr(f), k.size,
-          _column_major(permeability), _column_major(inertial), _ptr(kr), kr.size, _ptr(fr), fr.size)
+    k_flat, f_flat = _array(permeability), _array(inertial)
+    kr, fr = np.empty(permeability.shape[1], dtype=np.float64), np.empty(permeability.shape[1], dtype=np.float64)
+    _call('row_means', *permeability.shape, k_flat, f_flat,
+          _column_major(permeability), _column_major(inertial), kr, fr)
     return kr, fr

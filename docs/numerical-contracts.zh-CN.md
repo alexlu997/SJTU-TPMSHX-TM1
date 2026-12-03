@@ -55,9 +55,9 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 
 ### 前处理与入口查询
 
-`native/preprocess/preparation_case.cpp` 负责二维／三维工况准备（`tpmshx_preparation_2d_*_v1`、`tpmshx_preparation_3d_*_v1`）与标量入口查询（`tpmshx_query_inlet_properties_v2`）。
+`native/preprocess/preparation_case.cpp` 负责二维／三维工况准备（`tpmshx_preparation_2d_*_v1`、`tpmshx_preparation_3d_*_v1`）与标量入口查询（`_tm1_preparation.query_inlet_properties`）。
 `python/cpp_interface/preparation_host.py` 在二维与三维间共享统一的 `tpmshx_preparation_callbacks_v3` 观测回调、范围记录解码与 D-F 应用解码。
-`tpmshx_preparation_df_experiment_scope_v1` 在二维／三维准备与静态 Python 预检间共享实验 D-F 布局与 HX 实验域检查。
+`_tm1_preparation.df_experiment_scope` 在二维／三维准备与静态 Python 预检间共享实验 D-F 布局与 HX 实验域检查。
 详见[原生准备核心](cpp-migration.zh-CN.md#native-preparation-core)和[入口物性查询](native-stages.zh-CN.md#入口物性查询)。
 
 ### 完整二维、完整三维与 Quick Design 执行

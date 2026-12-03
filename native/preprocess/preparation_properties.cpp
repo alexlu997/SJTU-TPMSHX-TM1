@@ -49,6 +49,10 @@ template<class Function> PropertyResult unary_binary(PropertyInput first,Propert
 }
 }  // namespace
 
+std::pair<std::string,std::string> property_backend() {
+    return {CoolProp::get_global_param_string("version"),CoolProp::get_global_param_string("gitrevision")};
+}
+
 EmpiricalRange empirical_range(Empirical getter) {
     constexpr std::array<EmpiricalRange,8> ranges{{
         {"air_viscosity",data::air_temperature_range},

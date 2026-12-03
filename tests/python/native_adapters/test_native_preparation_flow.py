@@ -1,5 +1,4 @@
 """Compare native float64 inlet and design handoffs with frozen independent formulas."""
-import ctypes as ct
 from types import SimpleNamespace
 
 import numpy as np
@@ -230,69 +229,28 @@ def test_closure_ratio_promotes_scalar_and_mixed_array_to_float64(diameter):
 
 
 def test_ratio_boundary_preserves_values_after_input_error():
-    _packed, values = native._values(np.linspace(.001, .003, 9))
-    short = native._Values(values.data, 8)
-    output, error = np.full(9, 913.25), ct.create_string_buffer(256)
+    values = native._values(np.linspace(.001, .003, 9))
+    short = values[:8]
+    output = np.full(9, 913.25)
     before = output.tobytes()
-    status = native._current().closure_geometry_ratio(values, short, output.ctypes.data_as(native._DP),
-        output.size, error, len(error))
-    assert status == 1 and output.tobytes() == before
+    status, message, _ = native._module().closure_geometry_ratio(values, short, output)
+    assert status == 1 and message and output.tobytes() == before
 
 
-def _sentinel(count):
-    return (native._D * count)(*(913.25 for _ in range(count)))
+def test_boundary_rejects_mismatch_without_result():
+    values = native._values(np.linspace(.2, .8, 9))
+    short = values[:8]
+    status, message, result = native._module().inlet_capacity_2d(values, values, short, values, 1., .1)
+    assert status == 1 and result is None
+    assert 'extents' in message
 
 
-def test_c_boundary_rejects_mismatch_and_preserves_scalar_output():
-    source = np.linspace(.2, .8, 9)
-    _packed, values = native._values(source)
-    short = native._Values(values.data, 8)
-    output, error = _sentinel(1), ct.create_string_buffer(256)
-    before = bytes(output)
-    status = native._current().inlet_capacity_2d(values, values, short, values,
-        1., .1, output, 1, error, len(error))
-    assert status == 1 and bytes(output) == before
-    assert b'extents' in error.value
-
-
-def test_c_boundary_rejects_output_input_overlap_before_writing():
-    source = np.linspace(.2, .8, 9)
-    packed, values = native._values(source)
-    output = values.data
-    error, before = ct.create_string_buffer(256), packed.tobytes()
-    status = native._current().inlet_capacity_2d(values, values, values, values,
-        1., .1, output, 1, error, len(error))
-    assert status == 1 and packed.tobytes() == before
-    assert b'overlaps' in error.value
-
-
-def test_c_boundary_rejects_error_output_overlap_without_writing_either():
-    output = _sentinel(2)
-    before = bytes(output)
-    error = ct.cast(output, ct.POINTER(ct.c_char))
-    status = native._current().quick_design_flow(
-        .1, .01, 1., 0, output, 2, error, ct.sizeof(output))
-    assert status == 1 and bytes(output) == before
-
-
-def test_c_boundary_rejects_error_input_overlap_without_writing_input_or_output():
-    packed, values = native._values(np.linspace(.2, .8, 9))
-    output = _sentinel(1)
-    before, before_output = packed.tobytes(), bytes(output)
-    error = ct.cast(values.data, ct.POINTER(ct.c_char))
-    status = native._current().inlet_capacity_2d(values, values, values, values,
-        1., .1, output, 1, error, packed.nbytes)
-    assert status == 1 and packed.tobytes() == before and bytes(output) == before_output
-
-
-def test_late_scalar_division_failure_preserves_all_speeds():
-    targets = (native._D * 2)(.1, .2)
-    capacities = (native._D * 2)(.01, 0.)
-    output, error = _sentinel(2), ct.create_string_buffer(256)
-    before = bytes(output)
-    status = native._current().inlet_speeds(targets, capacities, 2, output, 2, error, len(error))
-    assert status == 13 and bytes(output) == before
-    assert error.value == b'float division by zero'
+def test_late_scalar_division_failure_preserves_zero_division_diagnostic():
+    targets = np.array([.1, .2], dtype=np.float64)
+    capacities = np.array([.01, 0.], dtype=np.float64)
+    status, message, result = native._module().inlet_speeds(targets, capacities)
+    assert status == 13 and result is None
+    assert message == 'float division by zero'
     with pytest.raises(ZeroDivisionError) as caught:
         native.inlet_speeds(targets, capacities)
     assert caught.value.args == ('float division by zero',)

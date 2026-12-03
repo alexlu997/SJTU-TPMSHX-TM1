@@ -15,14 +15,14 @@
 
 从仓库根目录操作。先确认 `.venv-path` 第一行指向本机已有的绝对解释器，
 再按 [环境检查](verification.md)核对锁和依赖。
-求解扩展、准备库、几何扩展和结果扩展必须与当前适配器和头文件匹配；源码仓库不附带本机编译产物。
+求解扩展、准备扩展、几何扩展和结果扩展必须与当前适配器和头文件匹配；源码仓库不附带本机编译产物。
 原生依赖构建方法见 [C++ 说明](cpp-migration.zh-CN.md)。
 
 项目文件夹保留以下内容：
 
 - 完整的仓库源码，包括 `python/model_configs/*.json`、`python/physical_models/df_surrogate/_prebuilt/*.csv` 和界面资源。
 - 本机 `.venv-path`、对应 `engineering/requirements/*.txt`、使用示例和运行说明。
-- 与源码版本、平台和各自 ABI 或接口匹配的求解扩展、准备库、几何扩展、结果扩展，以及 `native/include/`、`engineering/native_build/dependencies-lock.toml`、`engineering/native_build/licenses/THIRD_PARTY_NOTICES.md` 和 `engineering/native_build/licenses/`。
+- 与源码版本、平台和各自 ABI 或接口匹配的求解扩展、准备扩展、几何扩展、结果扩展，以及 `native/include/`、`engineering/native_build/dependencies-lock.toml`、`engineering/native_build/licenses/THIRD_PARTY_NOTICES.md` 和 `engineering/native_build/licenses/`。
 - 可写的模型表与运行缓存目录；表文件不写入动态库或只读资源目录。
 
 下列 C++ 命令直接使用既有构建流程的输出路径。
@@ -39,7 +39,7 @@ export MPLCONFIGDIR="$PWD/.cache/matplotlib" XDG_CACHE_HOME="$PWD/.cache/xdg"
 
 ```sh
 export TPMSHX_GEOMETRY_EXTENSION="$PWD/.cache/native-deps/build/geometry-macos-arm64/_tm1_geometry.abi3.so"
-export TPMSHX_PREPARATION_LIBRARY="$PWD/.cache/native-deps/build/preparation-macos-arm64/libtpmshx_preparation_shared.dylib"
+export TPMSHX_PREPARATION_EXTENSION="$PWD/.cache/native-deps/build/preparation-macos-arm64/_tm1_preparation.abi3.so"
 export TPMSHX_RESULT_EXTENSION="$PWD/.cache/native-deps/build/result-macos-arm64/_tm1_result.abi3.so"
 "$tm1_python" main.py --backend cpp \
   --native-library "$PWD/.cache/native-deps/build/pilot-macos-arm64/_tm1_solver.abi3.so" \
@@ -59,7 +59,7 @@ $env:XDG_CACHE_HOME = Join-Path $PWD '.cache/xdg'
 
 ```powershell
 $env:TPMSHX_GEOMETRY_EXTENSION = Join-Path $PWD '.cache/native-deps/build/geometry-windows-x64/_tm1_geometry.pyd'
-$env:TPMSHX_PREPARATION_LIBRARY = Join-Path $PWD '.cache/native-deps/build/preparation-windows-x64/tpmshx_preparation_shared.dll'
+$env:TPMSHX_PREPARATION_EXTENSION = Join-Path $PWD '.cache/native-deps/build/preparation-windows-x64/_tm1_preparation.pyd'
 $env:TPMSHX_RESULT_EXTENSION = Join-Path $PWD '.cache/native-deps/build/result-windows-x64/_tm1_result.pyd'
 $tm1Library = Join-Path $PWD '.cache/native-deps/build/pilot-windows-x64/_tm1_solver.pyd'
 $tm1Tables = Join-Path $PWD '.cache/native-deps/tables'
@@ -85,11 +85,11 @@ Windows 名称为 `_tm1_geometry.pyd`。运行时用 `TPMSHX_GEOMETRY_EXTENSION`
 历史结果回读和独立后处理不加载几何扩展。修改 C++ 函数或编译时模型数据后，
 必须重新构建并重启进程。旧检查点仍须保留精确匹配的求解运行库。
 
-准备库在同一平台目录按需加载。GUI 预热、独立标量几何查询和算例准备共用其中的缓存。
-准备库使用 preparation ABI 5。
-macOS 名称为 `libtpmshx_preparation_shared.dylib`，Windows 为 `tpmshx_preparation_shared.dll`。
-`TPMSHX_PREPARATION_LIBRARY` 覆盖其运行路径；`--native-library` 仍只选择求解扩展。
-历史结果回读和独立后处理不加载准备库。独立准备库发布及四个镜像的发布事务见[原生准备核心](cpp-migration.zh-CN.md#native-preparation-core)。
+准备扩展在同一平台目录按需加载。GUI 预热、独立标量几何查询和算例准备共用其中的缓存。
+其接口版本为 1（同镜像内保留剩余工况准备的 preparation ABI 5 入口）。
+macOS 名称为 `_tm1_preparation.abi3.so`，Windows 为 `_tm1_preparation.pyd`。
+`TPMSHX_PREPARATION_EXTENSION` 覆盖其运行路径；`--native-library` 仍只选择求解扩展。
+历史结果回读和独立后处理不加载准备扩展。独立准备扩展发布及四个镜像的发布事务见[原生准备核心](cpp-migration.zh-CN.md#native-preparation-core)。
 
 结果扩展在同一平台目录按需加载，接口版本为 3。
 macOS 名称为 `_tm1_result.abi3.so`，Windows 为 `_tm1_result.pyd`。
@@ -108,9 +108,9 @@ macOS 名称为 `_tm1_result.abi3.so`，Windows 为 `_tm1_result.pyd`。
 冻结桌面包的快速设计采用单进程串行候选搜索，避免子进程重复启动 GUI；
 源码运行保留现有并行路径。界面会显示实际执行方式。
 
-同一个 spec 必须包含预构建的求解扩展、准备库、几何扩展和结果扩展。macOS 使用
-`_tm1_solver.abi3.so`、`_tm1_geometry.abi3.so`、`libtpmshx_preparation_shared.dylib` 和 `_tm1_result.abi3.so`；Windows 使用
-`_tm1_solver.pyd`、`_tm1_geometry.pyd`、`tpmshx_preparation_shared.dll` 和 `_tm1_result.pyd`。
+同一个 spec 必须包含预构建的求解扩展、准备扩展、几何扩展和结果扩展。macOS 使用
+`_tm1_solver.abi3.so`、`_tm1_geometry.abi3.so`、`_tm1_preparation.abi3.so` 和 `_tm1_result.abi3.so`；Windows 使用
+`_tm1_solver.pyd`、`_tm1_geometry.pyd`、`_tm1_preparation.pyd` 和 `_tm1_result.pyd`。
 四个镜像放在包内 `native/`，相应第三方说明、原生依赖锁和完整许可证放在
 `licenses/native/`。打包阶段不下载依赖或调用 C/C++ 编译器；原生库必须先用既有原生构建流程生成并完成对应数值资格检查。
 
@@ -161,13 +161,13 @@ python -m pip check
 python -m PyInstaller --noconfirm --clean --distpath .cache/desktop-build/dist --workpath .cache/desktop-build/work engineering/packaging/desktop.spec
 ```
 
-构建前必须设置 `TPMSHX_NATIVE_SOLVER_EXTENSION`、`TPMSHX_NATIVE_GEOMETRY_EXTENSION`、`TPMSHX_NATIVE_PREPARATION_LIBRARY` 和 `TPMSHX_NATIVE_RESULT_EXTENSION`。
-四者分别指向目标平台预构建求解扩展、几何扩展、准备库和结果扩展的绝对路径；缺少任一设置时构建失败。例如：
+构建前必须设置 `TPMSHX_NATIVE_SOLVER_EXTENSION`、`TPMSHX_NATIVE_GEOMETRY_EXTENSION`、`TPMSHX_NATIVE_PREPARATION_EXTENSION` 和 `TPMSHX_NATIVE_RESULT_EXTENSION`。
+四者分别指向目标平台预构建求解扩展、几何扩展、准备扩展和结果扩展的绝对路径；缺少任一设置时构建失败。例如：
 
 ```sh
 export TPMSHX_NATIVE_SOLVER_EXTENSION="/absolute/path/_tm1_solver.abi3.so"
 export TPMSHX_NATIVE_GEOMETRY_EXTENSION="/absolute/path/_tm1_geometry.abi3.so"
-export TPMSHX_NATIVE_PREPARATION_LIBRARY="/absolute/path/libtpmshx_preparation_shared.dylib"
+export TPMSHX_NATIVE_PREPARATION_EXTENSION="/absolute/path/_tm1_preparation.abi3.so"
 export TPMSHX_NATIVE_RESULT_EXTENSION="/absolute/path/_tm1_result.abi3.so"
 ```
 
@@ -176,7 +176,7 @@ Windows PowerShell 使用：
 ```powershell
 $env:TPMSHX_NATIVE_SOLVER_EXTENSION = 'C:\absolute\path\_tm1_solver.pyd'
 $env:TPMSHX_NATIVE_GEOMETRY_EXTENSION = 'C:\absolute\path\_tm1_geometry.pyd'
-$env:TPMSHX_NATIVE_PREPARATION_LIBRARY = 'C:\absolute\path\tpmshx_preparation_shared.dll'
+$env:TPMSHX_NATIVE_PREPARATION_EXTENSION = 'C:\absolute\path\_tm1_preparation.pyd'
 $env:TPMSHX_NATIVE_RESULT_EXTENSION = 'C:\absolute\path\_tm1_result.pyd'
 ```
 
@@ -195,10 +195,10 @@ $env:TPMSHX_NATIVE_RESULT_EXTENSION = 'C:\absolute\path\_tm1_result.pyd'
 冻结程序默认使用 C++。未传 `--native-library`
 时，冻结程序从自己的包内 `native/` 定位上述求解库；显式路径始终优先。
 几何扩展也默认使用包内 `native/`，可由运行时 `TPMSHX_GEOMETRY_EXTENSION` 覆盖。
-准备库默认使用同一 `native/`，可由运行时 `TPMSHX_PREPARATION_LIBRARY` 覆盖。
+准备扩展默认使用同一 `native/`，可由运行时 `TPMSHX_PREPARATION_EXTENSION` 覆盖。
 结果阶段按需使用同目录的结果扩展，可由 `TPMSHX_RESULT_EXTENSION` 覆盖；纯文件读取不加载它。
 源码运行使用前述主机默认路径或显式路径，不会自动搜寻开发缓存、编译库或改用其他后端。
-三个后端命令行选项仅构造本次调用的 `RunControl`；几何扩展、准备库和结果扩展路径是进程级主机设置。
+三个后端命令行选项仅构造本次调用的 `RunControl`；几何扩展、准备扩展和结果扩展路径是进程级主机设置。
 两者均不进入保存的 `CaseData` 或物理配置。
 
 例如，在 macOS 上直接运行包内可执行文件：
@@ -210,7 +210,7 @@ $env:TPMSHX_NATIVE_RESULT_EXTENSION = 'C:\absolute\path\_tm1_result.pyd'
 
 同一可执行文件的 `run ...` / `solve ...` 模式接受相同三个主机选项。
 `--native-table-directory` 保留给显式选择且需要 BICUBIC 表的历史运行库；此时须使用程序包外可写的绝对路径。当前 T-SOU 执行不读取此选项，也不创建表。
-双击启动时使用包内 C++ 求解扩展、准备库、几何扩展和结果扩展。
+双击启动时使用包内 C++ 求解扩展、准备扩展、几何扩展和结果扩展。
 
 ## 文件与状态
 

@@ -28,10 +28,10 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 
 ### 现行原生阶段绑定
 
-前处理调用 C 接口。几何、完整二维、完整三维、Quick Design 和结果评估均调用 nanobind 扩展。
+四个阶段均调用 nanobind CPython 扩展；`_tm1_preparation` 在同一镜像内保留 36 个算例与 Quick Design C 入口直至 B5b。
 
-- **前处理准备（`native/preprocess/`，ABI 5）**：`python/cpp_interface/native_preparation.py` 与 `python/cpp_interface/preparation_host.py` 绑定扁平二维和三维 `v1` 族入口及统一的 `tpmshx_preparation_callbacks_v3`。`python/preprocess/two_d/preparation.py` 使用绑定在释放前复制的数组与元数据构造不可变的二维 `CaseData`。`python/preprocess/three_d/preparation.py` 使用绑定在释放前复制的数组与元数据构造不可变的三维 `CaseData`。`python/physical_models/zone_units.py` 负责保存分区数据的单位转换。
-- **入口物性查询**使用 `python/cpp_interface/inlet_properties.py` 的两个入口。独立的 `physical_models.tpms_calc.compute` 调用 `tpmshx_preparation_cached_inlet_v1`。调用方提供几何时使用 `tpmshx_query_inlet_properties_v2`。准备库持有共享缓存。Python 选择注册流体及查询路径，逐次计算 `K_ss` 并处理警告。见[入口物性查询](../docs/native-stages.zh-CN.md#入口物性查询)。
+- **前处理准备（`native/bindings/`、`native/preprocess/`，接口 1／ABI 5）**：`python/cpp_interface/native_preparation.py` 与 `python/cpp_interface/preparation_host.py` 绑定保留的扁平二维和三维 `v1` 族入口及统一的 `tpmshx_preparation_callbacks_v3`。`python/preprocess/two_d/preparation.py` 使用绑定在释放前复制的数组与元数据构造不可变的二维 `CaseData`。`python/preprocess/three_d/preparation.py` 使用绑定在释放前复制的数组与元数据构造不可变的三维 `CaseData`。`python/physical_models/zone_units.py` 负责保存分区数据的单位转换。
+- **入口物性查询**使用 `python/cpp_interface/inlet_properties.py` 的两个 nanobind 入口。独立的 `physical_models.tpms_calc.compute` 调用 `_tm1_preparation.query_cached_inlet`。调用方提供几何时使用 `_tm1_preparation.query_inlet_properties`。准备扩展持有共享缓存。Python 选择注册流体及查询路径，逐次计算 `K_ss` 并处理警告。见[入口物性查询](../docs/native-stages.zh-CN.md#入口物性查询)。
 - **完整二维与三维执行**。Python 求解宿主校验已保存工况、重放警告并组装 `FieldResult`。二维绑定通过 `_tm1_solver.Run2D`、三维绑定通过 `_tm1_solver.Run3D` 执行求解、恢复检查点并复制捕获数据。两个绑定均按诊断目录翻译失败原因。
 - **执行与适用性记录**：保存态二维／三维运行在原生结果释放前分离适用性分组、闭合记录与账本。`python/cpp_interface/solver_library/stage_capture.py` 以纯 Python 规范化分离后的捕获记录，`python/solvers/stage_execution.py` 将原生报告关联到可移植模型角色，`python/data_types/field_result.py` 发布 `execution_record`（`full_execution_v1`）及带 `scope_notes` 的 `applicability_evidence`。`python/solvers/execution_record.py` 仅在非阶段或测试构造的 `FieldResult` 缺少该字段时补充组装 `full_execution_v1`。
 - **Quick Design（`quick_design_prepare_v2.cpp`、`quick_design_run.cpp`）**：准备宿主 `python/preprocess/quick_design.py` 组装 `CaseData` 并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 调用 `tpmshx_prepare_quick_design_v3` 和 `tpmshx_quick_pressure_fractions_v3`。求解宿主 `python/solvers/quick_design.py` 校验已保存准备算例的结构并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 调用 `_tm1_solver.run_quick` 和 `QuickRun.report`，在释放原生结果前复制场、逐遍收敛结论与通知。默认值统一来自 `python/model_configs/model_parameters_v1.json` 及生成的 C++ 常量。
@@ -50,7 +50,7 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 | 网格与物理端口 | [grid.cpp](../native/geometry/grid.cpp): `uniform`, `wall`; [ports.cpp](../native/geometry/ports.cpp): `port_overlap_1d`, `port_fractions_1d` |
 | 连续场、sigmoid、LUT 与分区 | [field_continuous.cpp](../native/geometry/field_continuous.cpp); [field_sigmoid.cpp](../native/geometry/field_sigmoid.cpp); [field_lut.cpp](../native/geometry/field_lut.cpp); [zones.cpp](../native/geometry/zones.cpp) |
 | 物性与 Nu 闭合 | [fluid_properties.cpp](../native/numerics/fluid_properties.cpp): `PropertyEvaluator::evaluate`, `fluid_nusselt`; [preparation_properties.cpp](../native/preprocess/preparation_properties.cpp) |
-| 标量入口物性组合 | [preparation_case.cpp](../native/preprocess/preparation_case.cpp)（`query_cached_inlet`、`query_inlet_properties`、`inlet_property_values`），[scalar_cache.cpp](../native/preprocess/scalar_cache.cpp)（`find_inlet`、`publish_inlet`），[preparation_case_c_api.cpp](../native/preprocess/preparation_case_c_api.cpp)（`tpmshx_preparation_cached_inlet_v1`、`tpmshx_query_inlet_properties_v2`） |
+| 标量入口物性组合 | [preparation_case.cpp](../native/preprocess/preparation_case.cpp)（`query_cached_inlet`、`query_inlet_properties`、`inlet_property_values`），[scalar_cache.cpp](../native/preprocess/scalar_cache.cpp)（`find_inlet`、`publish_inlet`），[preparation_inlet_lut.cpp](../native/bindings/preparation_inlet_lut.cpp)（`query_cached_inlet`、`query_inlet_properties`） |
 | 固定 D-F、修正、投影与规定流量 | [preparation_df.cpp](../native/preprocess/preparation_df.cpp): `fixed_df`; [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp); [preparation_df_projection.cpp](../native/preprocess/preparation_df_projection.cpp); [preparation_flow.cpp](../native/preprocess/preparation_flow.cpp): `inlet_capacity_2d`, `inlet_speed` |
 | 完整二维／三维与 Quick Design | [full_2d.cpp](../native/solver/full_2d.cpp): `solve_full_2d`; [full_3d.cpp](../native/solver/full_3d.cpp): `solve_full_3d`; [quick_design_driver.cpp](../native/solver/quick_design_driver.cpp): `solve_quick_design` |
 | 指标与物理平衡 | `pressure_face`、`boundary_enthalpy_duty`（[result_metrics.cpp](../native/postprocess/result_metrics.cpp)）。`mass`、`energy`、`ports_complete` 与 `zone_std`（[result_balance.cpp](../native/postprocess/result_balance.cpp)）。 |
@@ -60,7 +60,7 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 | 阶段评估与资格判断 | [result_stage.cpp](../native/postprocess/result_stage.cpp): `evaluate`, `evaluate_applicability`, `evaluate_physical_balance`, `evaluate_qualification` |
 
 几何扩展使用接口版本 2。
-准备库使用 preparation ABI 5 和 Quick Design 准备 v3。
+准备扩展使用接口版本 1（查询）及保留的 preparation ABI 5 和 Quick Design 准备 v3 C 入口。
 结果扩展使用接口版本 3。
 求解器内部边界见[C++ 接入说明](../docs/cpp-migration.zh-CN.md)，Python 保留职责见[架构说明](../docs/architecture.zh-CN.md#retained-python-responsibilities)。
 

@@ -1,5 +1,4 @@
 """Check the preparation D-F core against frozen Python calculations."""
-import ctypes as ct
 import warnings
 
 import numpy as np
@@ -9,7 +8,7 @@ from tests.python import df_reference as old
 from tm1.physical_models.df_surrogate import experimental_correction as correction
 from tm1.physical_models.df_surrogate import predict
 from tm1.cpp_interface import _native_df as native
-from tm1.cpp_interface.stage_libraries import preparation_library
+from tm1.cpp_interface import extensions
 
 
 @pytest.mark.parametrize('topology', ['Diamond', 'Gyroid'])
@@ -200,60 +199,50 @@ def test_row_means_preserve_input_layout(layout):
         np.testing.assert_array_equal(result, reference)
 
 
-@pytest.mark.parametrize('api', ['project_rows', 'row_means'])
+@pytest.mark.parametrize('api', ['df_project_rows', 'df_row_means'])
 @pytest.mark.parametrize('operand', [0, 1])
 def test_raw_reduction_layout_flags_are_checked_before_output(api, operand):
-    owner = ct.CDLL(preparation_library.get().path)
-    function = getattr(owner, f'tpmshx_preparation_df_{api}_v1')
-    function.argtypes = [*native._SIGNATURES[api], *native._ERROR]
-    function.restype = ct.c_int
+    mod = extensions.load('preparation').module
+    function = getattr(mod, api)
     field = np.full((3, 2), 6.)
     first, second, indices = np.full(2, -123.), np.full(2, -456.), np.full(2, -789, dtype=np.int64)
-    flags = [0, 0]
+    flags = [False, False]
     flags[operand] = 2
-    error = ct.create_string_buffer(256)
-    arguments = [3, 2, native._ptr(field), native._ptr(field), field.size]
-    if api == 'project_rows':
-        arguments.extend([*flags, 2, 2, None, 0, None, 0, None, 0,
-                          native._ptr(first), 2, native._ptr(second), 2,
-                          indices.ctypes.data_as(native._IP), 2])
+    empty = np.empty(0, dtype=np.float64)
+    if api == 'df_project_rows':
+        arguments = (3, 2, field, field, *flags, 2, 2, empty, empty, empty, first, second, indices)
     else:
-        arguments.extend([*flags, native._ptr(first), 2, native._ptr(second), 2])
-    assert function(*arguments, error, len(error)) == 1
+        arguments = (3, 2, field, field, *flags, first, second)
+    with pytest.raises(TypeError, match='Python bool'):
+        function(*arguments)
     np.testing.assert_array_equal(first, [-123., -123.])
     np.testing.assert_array_equal(second, [-456., -456.])
     np.testing.assert_array_equal(indices, [-789, -789])
-    assert b'flag must be zero or one' in error.value
 
 
-def _raw_fixed():
-    library = ct.CDLL(preparation_library.get().path)
-    function = library.tpmshx_preparation_df_fixed_v1
-    function.argtypes = [*native._SIGNATURES['fixed'], *native._ERROR]
-    function.restype = ct.c_int
-    return library, function
-
-
-@pytest.mark.parametrize('failure', ['extent','null','misaligned','overlap','error-overlap','outside','overflow'])
+@pytest.mark.parametrize('failure', ['extent', 'outside', 'readonly'])
 def test_raw_fixed_rejects_without_partial_output(failure):
-    owner, function = _raw_fixed()
-    lengths, walls = np.array([6.,6.5]), np.array([.4,.45])
-    k, f = np.full(2,-12345.), np.full(2,-67890.)
-    error = ct.create_string_buffer(256)
-    lp, tp, kp, fp = map(native._ptr,(lengths,walls,k,f))
-    count, k_count, error_ptr = 2, 2, error
-    if failure == 'extent': k_count = 1
-    elif failure == 'null': lp = None
-    elif failure == 'misaligned': lp = ct.cast(lengths.ctypes.data+1,native._DP)
-    elif failure == 'overlap': kp = lp
-    elif failure == 'error-overlap': error_ptr = ct.cast(kp,ct.POINTER(ct.c_char))
-    elif failure == 'outside': lengths[1] = 9.
-    elif failure == 'overflow': count = ct.c_size_t(-1).value
-    status = function(1,lp,tp,count,kp,k_count,fp,2,error_ptr,16 if failure == 'error-overlap' else len(error))
-    assert owner is not None and status == 1
-    np.testing.assert_array_equal(k,[-12345.,-12345.])
-    np.testing.assert_array_equal(f,[-67890.,-67890.])
-    np.testing.assert_array_equal(lengths,[6.,9. if failure == 'outside' else 6.5])
+    mod = extensions.load('preparation').module
+    lengths, walls = np.array([6., 6.5]), np.array([.4, .45])
+    k, f = np.full(2, -12345.), np.full(2, -67890.)
+    if failure == 'extent':
+        k_out = np.full(1, -12345.)
+        status, message, _ = mod.df_fixed(1, lengths, walls, k_out, f)
+        assert status == 1 and message
+        np.testing.assert_array_equal(k_out, [-12345.])
+        np.testing.assert_array_equal(f, [-67890., -67890.])
+        return
+    if failure == 'outside':
+        lengths[1] = 9.
+        status, message, _ = mod.df_fixed(1, lengths, walls, k, f)
+        assert status == 1 and message
+    else:
+        k.setflags(write=False)
+        with pytest.raises((TypeError, BufferError)):
+            mod.df_fixed(1, lengths, walls, k, f)
+    np.testing.assert_array_equal(k, [-12345., -12345.])
+    np.testing.assert_array_equal(f, [-67890., -67890.])
+    np.testing.assert_array_equal(lengths, [6., 9. if failure == 'outside' else 6.5])
 
 
 def test_summary_nan_and_shape_contract():
@@ -301,58 +290,9 @@ def test_co2_drag_uses_one_fixed_factor(shape):
 
 
 def test_raw_pressure_error_keeps_numeric_result_atomic():
-    owner = ct.CDLL(preparation_library.get().path)
-    function = owner.tpmshx_preparation_df_incompressible_v1
-    function.argtypes = [*native._SIGNATURES['incompressible'], *native._ERROR]
-    function.restype = ct.c_int
-    output, failure, error = native._Pressure(), native._FPFailure(), ct.create_string_buffer(256)
-    ct.memset(ct.byref(output), 0x5a, ct.sizeof(output))
-    original = bytes(output)
-    status = function(1, 9., .4, 4.7, 1.2, 1.8e-5, .182, ct.byref(output), ct.byref(failure), error, len(error))
+    mod = extensions.load('preparation').module
+    status, message, _fp, value = mod.df_incompressible(1, 9., .4, 4.7, 1.2, 1.8e-5, .182)
     assert status == 1
-    assert error.value
-    assert bytes(output) == original
-
-
-def test_raw_pressure_error_storage_cannot_overlap_result():
-    owner = ct.CDLL(preparation_library.get().path)
-    function = owner.tpmshx_preparation_df_incompressible_v1
-    function.argtypes = [*native._SIGNATURES['incompressible'], *native._ERROR]
-    function.restype = ct.c_int
-    output = native._Pressure()
-    failure = native._FPFailure()
-    ct.memset(ct.byref(output), 0x5a, ct.sizeof(output))
-    original = bytes(output)
-    status = function(1, 6., .4, 4.7, 1.2, 1.8e-5, .182, ct.byref(output), ct.byref(failure),
-                      ct.cast(ct.byref(output), ct.POINTER(ct.c_char)), ct.sizeof(output))
-    assert status == 1
-    assert bytes(output) == original
-
-
-@pytest.mark.parametrize('malformed', ['null', 'misaligned', 'range', 'result-overlap', 'error-overlap'])
-def test_raw_pressure_failure_pod_preflight(malformed):
-    owner = ct.CDLL(preparation_library.get().path)
-    function = owner.tpmshx_preparation_df_incompressible_v1
-    function.argtypes = [*native._SIGNATURES['incompressible'], *native._ERROR]
-    function.restype = ct.c_int
-    output, failure, error = native._Pressure(), native._FPFailure(), ct.create_string_buffer(256)
-    ct.memset(ct.byref(output), 0x5a, ct.sizeof(output))
-    ct.memset(ct.byref(failure), 0x6b, ct.sizeof(failure))
-    original, original_failure = bytes(output), bytes(failure)
-    pointer, error_pointer, capacity = ct.byref(failure), error, len(error)
-    storage = ct.create_string_buffer(ct.sizeof(failure) + 8)
-    if malformed == 'null':
-        pointer = None
-    elif malformed == 'misaligned':
-        pointer = ct.cast(ct.addressof(storage) + 1, ct.POINTER(native._FPFailure))
-    elif malformed == 'range':
-        pointer = ct.cast(ct.c_void_p(-8), ct.POINTER(native._FPFailure))
-    elif malformed == 'result-overlap':
-        pointer = ct.cast(ct.byref(output), ct.POINTER(native._FPFailure))
-    else:
-        error_pointer = ct.cast(ct.byref(failure), ct.POINTER(ct.c_char))
-        capacity = ct.sizeof(failure)
-    status = function(1, 6., .4, 4.7, 1.2, 1.8e-5, .182, ct.byref(output), pointer, error_pointer, capacity)
-    assert status == 1
-    assert bytes(output) == original and bytes(failure) == original_failure
+    assert message
+    assert value is None
 

@@ -1,30 +1,59 @@
 """Query a single inlet without a mesh or a prepared case."""
-import ctypes as ct
-from functools import lru_cache
+import numpy as np
 
-from . import _native_preparation_case as abi, _native_properties, preparation_host as host
+from tm1.run_control.run_warnings import RangeRecord, current_warnings, range_diagnostics
+from . import _native_properties, extensions
 from ._native_diagnostics import native_error
-from ._native_values import geometry_topology, borrow_text, real_scalar
-from .stage_libraries import preparation_library
+from ._native_values import geometry_topology, real_scalar
 
 
-@lru_cache(maxsize=2)
-def _inlet_functions(owner, cached):
-    symbol = 'tpmshx_preparation_cached_inlet_v1' if cached else 'tpmshx_query_inlet_properties_v2'
-    call = owner.bind(symbol, [
-        ct.POINTER(abi._CachedInletInput if cached else abi._InletQueryInput), ct.POINTER(abi._Callbacks),
-        ct.POINTER(abi._CachedInletResult if cached else abi._InletQueryResult), ct.POINTER(abi._Failure), ct.POINTER(ct.c_char), abi._S])
-    release = (owner.bind('tpmshx_preparation_cached_inlet_release_v1', [ct.POINTER(abi._CachedInletResult)], None)
-               if cached else None)
-    return call, release
+_FLUIDS = ('air', 'water', 'sco2', 'co2')
+
+
+def _sample_dict(sample_tuple, shape):
+    have_finite, minimum, maximum, min_idx, max_idx, low, high, size, nonfinite = sample_tuple
+
+    def extreme(value, index):
+        if not have_finite:
+            return None
+        coords = tuple(int(item) for item in np.unravel_index(index, shape))
+        return value, coords
+
+    return dict(minimum=extreme(minimum, min_idx), maximum=extreme(maximum, max_idx),
+                low=low, high=high, size=size, nonfinite=nonfinite)
+
+
+def _range_record(range_tuple, bounds_list):
+    source, side, stage, layout, label, quantity, unit, bounds, shape, sample, last = range_tuple
+    context = (side, stage, layout)
+    limits = list(bounds) if bounds_list else tuple(bounds)
+    record = RangeRecord(label, quantity, unit, limits,
+                         **_sample_dict(sample, shape), last=_sample_dict(last, shape))
+    return (*source, shape, context), record
+
+
+def _check_status(operation, status, text, kind, side_code, causes_data, water_error):
+    if not status:
+        return
+    side = 'AB'[side_code] if kind and side_code < 2 else None
+    causes = []
+    for item_kind, message in causes_data:
+        cause = native_error('preparation', operation, status, message, kind=item_kind, nested=True,
+                             side=side, water_error=water_error)
+        causes.append(cause)
+    problem = native_error('preparation', operation, status, text, kind=kind, side=side, route='inlet',
+                           side_status='available' if side is not None else 'not_recorded',
+                           observations=range_diagnostics(current_warnings() or {}, 'inlet'),
+                           causes=[item.diagnostic for item in causes], water_error=water_error)
+    for outer, inner in zip([problem, *causes], causes):
+        outer.__cause__ = inner
+    raise problem
 
 
 def query_values(topology, cell, wall, velocity, temperature, pressure, fluid_name,
                  selection, geometry, observe, notice, observe_event, property_error, water_error, *,
                  records, exact_co2_drag, co2_geometry=False, validate_geometry=None, validate_model=None):
     """Return the inlet values. A cached query also returns geometry and copies the source evidence into records."""
-    buffers = []
-
     def real(value, name):
         return real_scalar(value, name=name, allow_nonfinite=True)
 
@@ -34,21 +63,14 @@ def query_values(topology, cell, wall, velocity, temperature, pressure, fluid_na
     length, thickness = real(cell, 'L_cell_mm'), real(wall, 't_mm')
     speed, temp = real(velocity, 'u'), real(temperature, 'T')
     press = real(pressure, 'P')
-    settings = abi._Nu()
+    nu_tuple = None
     if selection is not None:
-        settings.mode = {'cfd_smooth': 0, 'experimental': 1}.get(selection.mode, 2)
-        for index, name in enumerate(('alpha_D', 'alpha_G')):
-            value = getattr(selection, name)
-            settings.have_alpha[index] = value is not None
-            settings.alpha[index] = real(value, name) if value is not None else 0.
-        for name in ('parameter_version', 'source', 'applicability'):
-            setattr(settings, name, borrow_text(getattr(selection, name), buffers))
-    key = abi._InletKey(abi._GeometryKey(geometry_topology(topology), length, thickness),
-        abi._FLUIDS.index(fluid_name), speed, temp, press, selection is not None, settings, co2_geometry)
-    if cached:
-        source = abi._CachedInletInput(1, ct.sizeof(abi._CachedInletInput), key)
-    else:
-        source = abi._InletQueryInput(1, ct.sizeof(abi._InletQueryInput), key, diameter, epsilon, exact_co2_drag)
+        mode = {'cfd_smooth': 0, 'experimental': 1}.get(selection.mode, 2)
+        alphas = tuple(real(getattr(selection, name), name) if getattr(selection, name) is not None else None
+                       for name in ('alpha_D', 'alpha_G'))
+        nu_tuple = (mode, alphas, selection.parameter_version, selection.source, selection.applicability)
+    key = (geometry_topology(topology), length, thickness, _FLUIDS.index(fluid_name),
+           speed, temp, press, nu_tuple, bool(co2_geometry))
 
     def validate(stage, step):
         if stage != 4:
@@ -58,44 +80,56 @@ def query_values(topology, cell, wall, velocity, temperature, pressure, fluid_na
         elif cached and step == 0 and validate_model is not None:
             validate_model()
 
-    callbacks, callback_errors = host._callback_bridge(
-        validate, observe_range=observe, observe_notice=notice, observe_event=observe_event)
-    kind = abi._CachedInletResult if cached else abi._InletQueryResult
-    result = kind(1, ct.sizeof(kind))
-    failure, error = abi._Failure(2, ct.sizeof(abi._Failure)), ct.create_string_buffer(4096)
-    call, release = _inlet_functions(preparation_library.get(), cached)
-    status = call(
-        ct.byref(source), ct.byref(callbacks), ct.byref(result), ct.byref(failure), error, len(error))
-    try:
-        if callback_errors:
-            raise callback_errors[0]
-        if status and failure.have_property:
-            if cached and status == 1 and failure.property.reason in (1, 2, 3, 4) and not failure.property.fp.python_cause:
-                _native_properties.raise_geometry_error(call.__name__, failure.property.reason,
-                    topology, cell, wall, error.value.decode('utf-8'))
-            fp = failure.property.fp
-            _native_properties._floating_events(fp.events[:fp.event_count])
-            text = error.value.decode('utf-8', errors='replace')
-            if fp.python_cause:
-                raise native_error('preparation', call.__name__, status, text, cause=fp.python_cause,
-                                   events=tuple(fp.events[:fp.event_count]))
+    def on_event(kind, logger, message, floating_event):
+        if observe_event is not None:
+            observe_event(kind, logger if kind == 0 else '', message if kind in (0, 1, 2) else '',
+                          floating_event, _native_properties._floating_events)
+
+    def on_range(range_tuple, bounds_list, is_cached, scalar):
+        if observe is not None:
+            observe(*_range_record(range_tuple, bool(bounds_list)), bool(is_cached), scalar)
+
+    def on_notice(kind, side, value, message):
+        if notice is not None:
+            notice(kind, side, value, message)
+
+    callbacks = (
+        on_event if observe_event is not None else None,
+        validate,
+        on_range if observe is not None else None,
+        on_notice if notice is not None else None,
+    )
+    module = extensions.load('preparation').module
+    operation = 'tpmshx_preparation_cached_inlet_v1' if cached else 'tpmshx_query_inlet_properties_v2'
+    if cached:
+        status, text, failure, payload = module.query_cached_inlet(key, callbacks)
+    else:
+        status, text, failure, payload = module.query_inlet_properties(
+            key, diameter, epsilon, bool(exact_co2_drag), callbacks)
+    if status:
+        kind, side, have_property, prop_failure, causes_data = failure
+        if have_property:
+            reason, _, _, _, _, _, _, _, fp_cause, fp_events, _ = prop_failure
+            if cached and status == 1 and reason in (1, 2, 3, 4) and not fp_cause:
+                _native_properties.raise_geometry_error(operation, reason, topology, cell, wall, text)
+            _native_properties._floating_events(fp_events)
+            if fp_cause:
+                raise native_error('preparation', operation, status, text,
+                                   cause=fp_cause, events=tuple(fp_events))
             try:
-                cause = failure.causes[0].message.decode('utf-8', errors='replace') if failure.cause_count else None
+                cause = causes_data[0][1] if causes_data else None
                 property_error(status, text, cause)
             except ValueError as problem:
-                native_error('preparation', call.__name__, status, text, problem=problem, T_K=temp, P_abs_Pa=press,
-                             state_reason=failure.property.reason)
+                native_error('preparation', operation, status, text, problem=problem,
+                             T_K=temp, P_abs_Pa=press, state_reason=reason)
                 raise
-        host._check_status(call.__name__, status, error, failure, water_error)
-        if not cached:
-            return list(result.values)
-        evidence = result.evidence
-        for i in range(evidence.range_count):
-            key, record = host._range_record(evidence.ranges[i], evidence.range_bounds_list[i])
-            records[key[:-1]] = record
-        for i, value in enumerate(evidence.warnings[:evidence.warning_count]):
-            records['native-preparation', i] = host.read_text(value)
-        return host.geometry_scalars(result.geometry), list(result.values)
-    finally:
-        if release is not None:
-            release(ct.byref(result))
+        _check_status(operation, status, text, kind, side, causes_data, water_error)
+    if not cached:
+        return list(payload)
+    geom, values, ranges, warnings_list = payload
+    for range_tuple, bounds_list in ranges:
+        range_key, record = _range_record(range_tuple, bool(bounds_list))
+        records[range_key[:-1]] = record
+    for i, warning_text in enumerate(warnings_list):
+        records['native-preparation', i] = warning_text
+    return tuple(geom), list(values)

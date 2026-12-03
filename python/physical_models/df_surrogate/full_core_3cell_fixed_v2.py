@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import fixed_geometry_error
 
 from tm1.cpp_interface import _native_df
@@ -23,6 +24,8 @@ class FullCore3CellFixedDFV2:
 
     def predict(self, L_mm: float, t_mm: float, eps_f: float | None = None) -> tuple[float, float]:
         del eps_f
+        reject_boolean(L_mm)
+        reject_boolean(t_mm)
         try:
             length, wall = float(L_mm), float(t_mm)
         except ValueError as failure:
@@ -32,7 +35,9 @@ class FullCore3CellFixedDFV2:
 
     def predict_batch(self, L_mm, t_mm):
         """Evaluate matching arrays through the native interpolation owner."""
-        lengths, walls = np.broadcast_arrays(np.asarray(L_mm, dtype=float), np.asarray(t_mm, dtype=float))
+        lengths, walls = np.broadcast_arrays(
+            np.asarray(reject_boolean(L_mm), dtype=float),
+            np.asarray(reject_boolean(t_mm), dtype=float))
         return _native_df.fixed(self.tpms, lengths, walls)
 
 

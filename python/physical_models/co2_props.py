@@ -7,6 +7,7 @@ point; exceptions are propagated with their T/p context. Not a solid-CO2 model.
 from __future__ import annotations
 import numpy as np
 from tm1.cpp_interface import _native_properties
+from tm1.data_types.numeric_inputs import reject_boolean
 
 _KEYS = ('D','V','L','C','H')
 
@@ -14,7 +15,7 @@ _KEYS = ('D','V','L','C','H')
 def _states(T,P):
     if P is None:
         raise ValueError('CO2 requires absolute pressure P in Pa')
-    t,p=np.broadcast_arrays(np.asarray(T,dtype=float),np.asarray(P,dtype=float))
+    t,p=np.broadcast_arrays(np.asarray(reject_boolean(T),dtype=float),np.asarray(reject_boolean(P),dtype=float))
     try:
         _native_properties.paired_state('co2_validate_pt', t, p)
     except _native_properties.StateError as error:
