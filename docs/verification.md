@@ -144,7 +144,7 @@ macOS 分片 0 在独立 runner 上运行，分片 1 和分片 2 在同一台 ru
 每片在一个 pytest 进程中运行，使用各自的选择器、一份 JUnit 文件，以及每个 worker 各一份 manifest（共两个 worker）。
 Windows 六个分片各自在独立 runner 上运行。
 
-分片 1 失败后，若前置设置的结果为 `success` 且作业未取消，分片 2 仍会运行。
+在 macOS 合并作业中，分片 1 失败后，若前置设置的结果为 `success` 且作业未取消，分片 2 仍会运行。
 若分片 1 或分片 2 给出 `failure`，该作业的结果也为 `failure`。
 
 每片使用两个 worker 和 `loadscope`，将同一模块或类保留在同一 worker。

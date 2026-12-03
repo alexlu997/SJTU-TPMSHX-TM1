@@ -121,7 +121,7 @@ Pass native shards in numeric order. Without `--ci-covered-modules`, local users
 
 Python 3.13 native qualification uses three shards on macOS and six on Windows. On macOS, shard 0 runs on its own runner, and shards 1 and 2 run on one runner (`native-dependencies (3.13, 1-2)`). Each shard runs in one pytest process with its own selector, one JUnit file, and one manifest for each of its two workers. On Windows, each of the six shards runs on its own runner.
 
-After a failure of shard 1, shard 2 runs if setup has the `success` result and the job is not canceled. If shard 1 or shard 2 gives `failure`, the job result is `failure`.
+On macOS, shard 2 runs after a failure of shard 1 if setup has the `success` result and the job is not canceled. If shard 1 or shard 2 gives `failure`, the job result is `failure`.
 
 Each shard uses two workers with `loadscope`, which keeps each module or class in one worker. Measured case durations from the full matrix set the groups. Conservative energy tests keep each shared fixture parameter in one shard. Convergence, property, energy ledger and real replay checks for each parameter stay in one shard. Other modules keep their shared fixtures. Independent engineering-pair and 2D checkpoint cases can use complete node IDs.
 
