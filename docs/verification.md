@@ -62,7 +62,7 @@ GitHub workflow 使用 checkout v7、setup-python v7、upload-artifact v7，
 `ci` 的基础和独立 BO 运行均覆盖 macOS / Python 3.13，以及 Windows / Python
 3.12、3.13。`bo-tests` 作业在 Windows 的全部运行层级和 macOS 的 `application` 层级运行。
 macOS `full` 层级由 `fast-0` 测试片先在独立环境中运行 BO；该步骤在恢复求解扩展之前执行，BO 环境变量只在该步骤内设置。
-因此 macOS `full` 层级在运行库就绪后启动五个作业：三个原生分片和两个测试片。BO 运行分别安装对应平台的 BO 锁，严格检查环境后
+运行库归档就绪后，macOS `full` 层级启动六个使用该运行库的作业：两个 `native-dependencies` 作业、三个测试片作业和一个 `frozen-load` 作业。归档命中时，`native-qualification` 可以与这六个作业并行运行。BO 运行分别安装对应平台的 BO 锁，严格检查环境后
 显式导入 Torch / BoTorch / GPyTorch，并运行多工况优化器测试（含两种真实 Log
 采集函数）。基础作业仍使用不含 BO 的锁，覆盖可选依赖缺失时的行为。
 BO 作业上传 JUnit 与完整收集 manifest，保留 7 天，不上传求解数据或虚拟环境。
@@ -140,6 +140,13 @@ pytest 分片不执行 ruff 或 mypy。本地检查使用上面的命令。审�
 原生分片必须按编号顺序传入。若本地不使用 `--ci-covered-modules`，仍可单独核对两个完整快测分片。
 
 Python 3.13 原生资格检查在 macOS 分为三片，在 Windows 分为六片。
+macOS 分片 0 在独立 runner 上运行，分片 1 和分片 2 在同一台 runner（`native-dependencies (3.13, 1-2)`）上运行。
+每片在一个 pytest 进程中运行，使用各自的选择器、一份 JUnit 文件，以及每个 worker 各一份 manifest（共两个 worker）。
+Windows 六个分片各自在独立 runner 上运行。
+
+在 macOS 合并作业中，分片 1 失败后，若前置设置的结果为 `success` 且作业未取消，分片 2 仍会运行。
+若分片 1 或分片 2 给出 `failure`，该作业的结果也为 `failure`。
+
 每片使用两个 worker 和 `loadscope`，将同一模块或类保留在同一 worker。
 分组依据完整矩阵的实测用例耗时。保守能量测试按共享 fixture 参数分组，
 同组的收敛、物性、能量账本和真实回放检查保持在同片。其他模块保留共享 fixture；
@@ -173,9 +180,10 @@ CI 按 ID 下载每个归档并核对摘要。归档缺失或过期时，CI 跳�
 CoolProp 精确缓存键绑定平台、架构、Python 3.13、托管工具链镜像版本、原生依赖锁中的 CoolProp 输入和 `engineering/scripts/build_coolprop.py`。
 `build_coolprop.py cache-key --host <主机>` 输出 CMake 版本与生成器、CoolProp 锁定版本与主机选项、CPM 依赖锁定版本及其补丁文件的 SHA-256；SuperLU 和 AMGCL 变更不使缓存失效。
 项目 C++ 和模型系数每轮重新构建；缓存命中仍须完成独立调用验证。
-构建日志单独保存在 `native-build-logs-<平台>`。
 每片上传 `native-dependencies-<平台>-py<版本>-shard-<编号>`，macOS 编号为 0–2，Windows 为 0–5，
-包含 JUnit 和 `native-manifest`。以上 artifact 均保留 7 天。
+包含 JUnit 和 `native-manifest`。macOS 的 `native-dependencies (3.13, 1-2)` runner 在分片 2 启动前先从 `.cache/ci/` 上传分片 1 的产物，再从 `.cache/ci/shard-2/` 上传分片 2 的产物。
+
+构建日志单独保存在 `native-build-logs-<平台>`。以上 artifact 均保留 7 天。
 后续作业按名称或模式下载构建、wheel、分片、测试报告和交接 artifact。
 download-artifact 对同名 artifact 选择 ID 最大者，该 ID 不一定来自最新一次运行尝试（attempt）。
 因此这些上传使用 `overwrite: true`，重跑会尝试删除较早 attempt 的同名 artifact。删除失败时上传仍继续。
