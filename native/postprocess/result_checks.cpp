@@ -143,6 +143,13 @@ bool energy_ratio(double ratio,double tolerance) {
         && 0.<=ratio && ratio<=tolerance && 0.<tolerance;
 }
 
+std::optional<bool> qualify_true_h_energy_ratio(double ratio, double recorded_tolerance) {
+    constexpr double qualification_limit = 0.001;
+    if (!energy_ratio(ratio, recorded_tolerance)) return false;
+    if (ratio > qualification_limit) return std::nullopt;
+    return true;
+}
+
 double pressure_square(double inlet) {
     const double output=std::pow(inlet,2.);
     if (std::isfinite(inlet) && std::isinf(output))

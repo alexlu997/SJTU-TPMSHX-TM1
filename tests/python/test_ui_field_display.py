@@ -239,6 +239,14 @@ def test_runtime_colormap_override_updates_selected_quantity_only(win, mode):
         set_cmap('temperature', None)
 
 
+@pytest.mark.parametrize('passed,reason', [(None, '物理台账未核实'), (False, '物理台账未通过')])
+def test_physical_claim_reason_uses_recorded_gate(passed, reason):
+    from tm1.applications.gui.ui.fmt import claim_reasons
+
+    claims = {'design': {'reasons': ['physical'], 'gates': {'physical': passed}}, 'ranges': []}
+    assert claim_reasons(claims) == [reason]
+
+
 def test_qualification_reason_preserves_rejection_and_distinguishes_nu_inputs(win):
     from tm1.applications.gui.ui.fmt import claim_reasons
     from tm1.postprocess.claims import claim_fields
