@@ -67,7 +67,9 @@ class WorkerLink(QObject):
         self.last_error = ''
         self.decoder = FrameDecoder()
         self.process.setStandardErrorFile(str(self.store / 'worker.log'), QIODevice.OpenModeFlag.Append)
-        args = [str(Path(__file__).resolve().parents[4] / 'main.py'), 'worker', '--job-store', str(self.store)]
+        args = ['worker', '--job-store', str(self.store)]
+        if not getattr(sys, 'frozen', False):
+            args.insert(0, str(Path(__file__).resolve().parents[4] / 'main.py'))
         for option in ('native_library', 'native_table_directory'):
             if value := getattr(self.control, option):
                 args.extend(('--' + option.replace('_', '-'), str(value)))

@@ -95,7 +95,9 @@ Full computation and desktop packaging remain limited to macOS arm64 and Windows
 
 ## Optional frozen packaging
 
-The root `main.py` is the frozen entry. It starts the existing GUI and public three-module pipeline. `engineering/packaging/desktop.spec` uses PyInstaller to collect the interpreter, locked runtime dependencies, model configuration, DF table, and SVG icons. It excludes raw experimental data, research outputs, tests, and Office fonts. Default builds match `engineering/requirements/base.txt` capabilities and exclude optional Torch/BoTorch dependencies. A complete BO distribution needs a separate lock and real optimization validation. Removing exclusions alone is insufficient.
+The root `main.py` is the frozen entry. It starts the existing GUI and public three-module pipeline.
+The packaged GUI starts the worker with `<app> worker --job-store DIR`. The worker starts each job child with `<app> worker --job-child DIR`.
+`engineering/packaging/desktop.spec` uses PyInstaller to collect the interpreter, locked runtime dependencies, model configuration, worker protocol schemas, DF table, and SVG icons. It excludes raw experimental data, research outputs, tests, and Office fonts. Default builds match `engineering/requirements/base.txt` capabilities and exclude optional Torch/BoTorch dependencies. A complete BO distribution needs a separate lock and real optimization validation. Removing exclusions alone is insufficient.
 
 Frozen Quick Design uses serial candidate search in one process to prevent child processes from starting another GUI. Source operation keeps its existing parallel path. The interface reports the actual execution mode.
 
