@@ -28,8 +28,9 @@ def hello(catalog, args, client, protocols):
         return dict(name=name, abi_version=loaded.module.INTERFACE_VERSION,
                     source_commit=(loaded.published or {}).get('source_commit'))
 
-    libraries = [extension('geometry'), extension('solver', solver_path),
-                 extension('preparation'), extension('result')]
+    solver = extension('solver', solver_path)
+    preparation = extension('preparation')
+    libraries = [extension('geometry'), solver, preparation, extension('result')]
     return dict(protocol=VERSION, package_version=__version__, operations=catalog.operations,
                 routes=catalog.routes, native_libraries=libraries)
 

@@ -15,13 +15,13 @@ See [C++ scope and delivery records](cpp-migration.md#cpp-core-scope) for librar
 
 ## Run from a project folder
 
-Work from the repository root. Make sure that `.venv-path` starts with an existing absolute interpreter path on this host. Then run the [environment checks](verification.en.md). The preparation library and the geometry, solver, and result extensions must match current adapters and headers. The source repository does not include local compiled outputs. See [C++ instructions](cpp-migration.md) for native dependency builds.
+Work from the repository root. Make sure that `.venv-path` starts with an existing absolute interpreter path on this host. Then run the [environment checks](verification.en.md). The geometry, solver, preparation, and result extensions must match current adapters and headers. The source repository does not include local compiled outputs. See [C++ instructions](cpp-migration.md) for native dependency builds.
 
 Keep these items in the project folder:
 
 - The complete repository source, including `python/model_configs/*.json`, `python/physical_models/df_surrogate/_prebuilt/*.csv`, and interface resources.
 - This host's `.venv-path`, the corresponding `engineering/requirements/*.txt`, usage examples, and operation instructions.
-- The preparation library and the geometry, solver, and result extensions that match the source revision, platform, and their respective ABIs or interfaces.
+- The geometry, solver, preparation, and result extensions that match the source revision, platform, and their respective ABIs or interfaces.
   Include `native/include/`, `engineering/native_build/dependencies-lock.toml`, `engineering/native_build/licenses/THIRD_PARTY_NOTICES.md`, and `engineering/native_build/licenses/`.
 - Writable model-table and runtime-cache directories. Table files must stay outside dynamic-library and read-only resource directories.
 

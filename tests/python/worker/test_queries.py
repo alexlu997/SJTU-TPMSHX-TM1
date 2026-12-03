@@ -154,3 +154,42 @@ else:
 reply = hello()
 assert 'new process' in reply['error']['message'] and 'result' not in reply
 ''', image, stage], check=True)
+
+
+@pytest.mark.parametrize('missing,expected', [
+    (('solver', 'geometry'), 'solver-absent'),
+    (('preparation', 'geometry'), 'preparation-absent'),
+])
+def test_hello_preserves_first_error_order_for_missing_images(tmp_path, missing, expected):
+    import subprocess
+    import sys
+
+    suffix = '.pyd' if sys.platform == 'win32' else '.abi3.so'
+    absent = {name: str(tmp_path / f'{name}-absent{suffix}') for name in missing}
+    valid_solver = resolve_control(RunControl()).native_library
+    subprocess.run([sys.executable, '-c', '''
+import json, os, sys
+from queue import Queue
+from types import SimpleNamespace
+from tm1.applications.protocol.catalog import Catalog
+from tm1.applications.protocol.framing import FrameDecoder
+from tm1.applications.worker.control import _queries
+from tests.python.worker.client import HELLO
+
+absent = json.loads(sys.argv[1])
+valid_solver, expected = sys.argv[2], sys.argv[3]
+solver = absent.get('solver', valid_solver)
+if 'geometry' in absent:
+    os.environ['TPMSHX_GEOMETRY_EXTENSION'] = absent['geometry']
+if 'preparation' in absent:
+    os.environ['TPMSHX_PREPARATION_EXTENSION'] = absent['preparation']
+requests, responses = Queue(), Queue()
+requests.put(('hello', 'protocol.hello', HELLO))
+requests.put(None)
+_queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), requests, responses)
+kind, frame = responses.get_nowait()
+assert kind == 'reply'
+reply, = FrameDecoder().feed(frame)
+assert 'error' in reply and 'result' not in reply
+assert expected in reply['error']['message'], reply
+''', json.dumps(absent), str(valid_solver), expected], check=True)
