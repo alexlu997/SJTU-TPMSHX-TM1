@@ -10,7 +10,6 @@ from tm1.applications.design.sensitivity import SCOPE_NOTE, sweep_axis, sweep_ro
 from tm1.applications.worker import query
 from tm1.applications.protocol.framing import ProtocolError
 from tm1.cpp_interface import extensions
-from tm1.cpp_interface.stage_libraries import preparation_library
 from tm1.data_types.compute_config import ComputeConfig, Sco2NuConfig
 from tm1.physical_models import co2_correlations, tpms_calc
 from tm1.physical_models.design_fluids import nu_re_window
@@ -37,25 +36,19 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert answer['operations'] == client.catalog.operations and 'optimization.load_design' in answer['operations']
         assert answer['routes'] == client.catalog.routes
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
-        paths = {name: extensions._path(name, None) for name in ('geometry', 'result')}
+        paths = {name: extensions._path(name, None) for name in ('geometry', 'preparation', 'result')}
         paths['solver'] = Path(resolve_control(RunControl()).native_library)
-        preparation = Path(preparation_library.path())
-        versions = dict(geometry=2, preparation=preparation_library.version, solver=1, result=3)
+        versions = dict(geometry=2, preparation=1, solver=1, result=3)
         for row in answer['native_libraries']:
             name = row['name']
             revision = None
-            if name in paths:
-                path = paths[name]
-                record = path.with_name('build.json' if name == 'solver' else name + '-build.json')
-                if record.is_file():
-                    source = json.loads(record.read_text(encoding='utf-8'))
-                    with path.open('rb') as stream:
-                        if source.get('sha256') == hashlib.file_digest(stream, 'sha256').hexdigest():
-                            revision = source.get('source_commit')
-            elif (record := preparation.with_name('preparation-build.json')).exists():
+            path = paths[name]
+            record = path.with_name('build.json' if name == 'solver' else name + '-build.json')
+            if record.is_file():
                 source = json.loads(record.read_text(encoding='utf-8'))
-                if Path(source['target_library']).resolve() == preparation.resolve():
-                    revision = source['source_commit']
+                with path.open('rb') as stream:
+                    if source.get('sha256') == hashlib.file_digest(stream, 'sha256').hexdigest():
+                        revision = source.get('source_commit')
             assert row == dict(name=name, abi_version=versions.pop(name), source_commit=revision)
         assert not versions
         for model in ('co2', 'tpms'):
@@ -109,7 +102,7 @@ def test_warm_query_reuses_its_geometry_cache():
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
 
 
-@pytest.mark.parametrize('stage', ['result', 'solver'])
+@pytest.mark.parametrize('stage', ['preparation', 'result', 'solver'])
 def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path, stage):
     import shutil
     import subprocess
@@ -118,7 +111,7 @@ def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_pat
     selected = extensions.load(stage, resolve_control(RunControl()).native_library if stage == 'solver' else None)
     image = tmp_path / selected.path.name
     shutil.copy2(selected.path, image)
-    record = image.with_name('build.json' if stage == 'solver' else 'result-build.json')
+    record = image.with_name('build.json' if stage == 'solver' else f'{stage}-build.json')
     record.write_text(json.dumps(dict(sha256=selected.sha256, source_commit='a' * 40)), encoding='utf-8')
     subprocess.run([sys.executable, '-c', '''
 import json, os, sys
@@ -133,8 +126,8 @@ image, stage = Path(sys.argv[1]), sys.argv[2]
 def select(path):
     global solver
     solver = str(path) if stage == 'solver' else None
-    if stage == 'result':
-        os.environ['TPMSHX_RESULT_EXTENSION'] = str(path)
+    if stage != 'solver':
+        os.environ[f'TPMSHX_{stage.upper()}_EXTENSION'] = str(path)
 select(image)
 def hello():
     requests, responses = Queue(), Queue()
@@ -148,7 +141,7 @@ def hello():
 def commit():
     return next(row for row in hello()['result']['native_libraries'] if row['name'] == stage)['source_commit']
 assert commit() == 'a' * 40
-record = image.with_name('build.json' if stage == 'solver' else 'result-build.json')
+record = image.with_name('build.json' if stage == 'solver' else f'{stage}-build.json')
 new = json.loads(record.read_text(encoding='utf-8'))
 record.write_text(json.dumps(dict(new, source_commit='b' * 40)), encoding='utf-8')
 assert commit() == 'a' * 40

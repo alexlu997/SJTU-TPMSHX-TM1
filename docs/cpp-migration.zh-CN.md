@@ -144,7 +144,7 @@ $tm1Lock = 'engineering/requirements/base.txt'
 Windows 两个角色共用同一个锁定的 `Release/CoolProp.lib`。
 每个静态库保留 `coolprop-build.json` 记录，并在发布时写入对应库的构建元数据。
 运行扩展文件在 macOS arm64 上为 `_tm1_preparation.abi3.so`，在 Windows x64 上为 `_tm1_preparation.pyd`。
-可通过 `TPMSHX_PREPARATION_EXTENSION` 指定替代路径，桌面打包使用 `TPMSHX_NATIVE_PREPARATION_LIBRARY`。
+可通过 `TPMSHX_PREPARATION_EXTENSION` 指定替代路径，桌面打包使用 `TPMSHX_NATIVE_PREPARATION_EXTENSION`。
 使用 `engineering/scripts/check_distributions.py --output-dir .cache/<dir>` 构建并校验源码分发包和 wheel。
 
 <a id="native-result-core"></a>

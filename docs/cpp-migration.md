@@ -144,7 +144,7 @@ On macOS, preparation links `coolprop-preparation-macos-arm64/libCoolProp.a` com
 Windows links one locked `Release/CoolProp.lib` archive for both roles.
 Each archive keeps a `coolprop-build.json` record that publication copies into library metadata.
 The runtime file is `_tm1_preparation.abi3.so` on macOS arm64 or `_tm1_preparation.pyd` on Windows x64.
-Set `TPMSHX_PREPARATION_EXTENSION` to select another prebuilt path, or `TPMSHX_NATIVE_PREPARATION_LIBRARY` for desktop packaging.
+Set `TPMSHX_PREPARATION_EXTENSION` to select another prebuilt path, or `TPMSHX_NATIVE_PREPARATION_EXTENSION` for desktop packaging.
 Use `engineering/scripts/check_distributions.py --output-dir .cache/<dir>` to build and validate source and wheel distributions.
 
 <a id="native-result-core"></a>
