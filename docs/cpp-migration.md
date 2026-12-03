@@ -215,7 +215,8 @@ Only a complete ordinary PT/audit block can converge.
 
 `thermal_energy_audit` in `native/solver/enthalpy_sweeps.cpp` computes actual-state A/B/solid cell residuals and six outward signed boundary enthalpy duties.
 Its coupled and equation ratios use `max(abs(Q_A), abs(Q_B), 1)` in W/m (2D) or W (3D).
-This operator applies no acceptance threshold; drivers enforce the `0.001` coupled and equation gates and the Kelvin update gate.
+The drivers apply the temperature update limit in K and both energy tolerances from the run settings. Each energy tolerance defaults to `0.001`.
+The result stage applies a separate limit to the recorded ratios. See [result qualification by route](numerical-contracts.md#result-qualification-by-route).
 Portable candidate results set `thermal_mode=conservative_energy` and record `boundary_fluxes.true_h.boundary_power`; heat is `-sum(boundary_power)` per side with no fallback reconstruction.
 
 <a id="shared-finite-volume-temperature-consumers"></a>

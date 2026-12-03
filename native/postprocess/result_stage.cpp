@@ -823,7 +823,7 @@ Gates energy_gates(const ResultEvidence& result) {
         for (std::size_t i = 0; i < 2; ++i) {
             const std::string name = i ? "equation" : "coupled";
             gates.emplace_back("true-h " + name + " energy balance",
-                checks::energy_ratio(need(certificate.ratios[i], "ratio"), need(certificate.tolerances[i], name + "_energy_tol")));
+                checks::qualify_true_h_energy_ratio(need(certificate.ratios[i], "ratio"), need(certificate.tolerances[i], name + "_energy_tol")));
         }
         return gates;
     }

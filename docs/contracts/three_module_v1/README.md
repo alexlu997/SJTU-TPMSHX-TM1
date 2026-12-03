@@ -139,9 +139,9 @@ metric statuses. The original run verdict stays in FieldResult.
 
 `PerformanceResult.qualification` is an immutable mapping with definition
 `result_qualification_v1` and the matching `source_result_id`. It keeps separate
-execution, convergence, physical, applicability, metric and design conclusions.
+execution, convergence, physical, applicability, metric, model scope, design, and optimization conclusions.
 JSON saves it with the metrics. Historical JSON without this field stays readable;
-its qualification is absent, not passed. A new evaluation uses only its saved native evidence.
+its qualification is absent, not passed. A new evaluation applies the current rules to the saved native evidence. See [result qualification by route](../../numerical-contracts.md#result-qualification-by-route).
 
 Full-compute `native_boundary_v1` defines `Q` as `abs(Q_A)` from the main
 thermal boundary transport. `Q_A`/`Q_B` are signed heat loss, positive for a
