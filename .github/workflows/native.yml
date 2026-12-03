@@ -328,7 +328,6 @@ jobs:
                   output.write(f'{name}={path.resolve().as_posix()}\n')
           PY
       - name: Require native property, flow and thermal qualification
-        id: shard
         shell: bash
         run: |
           shard_options=()
@@ -339,15 +338,15 @@ jobs:
           @tests/python/native/_ci_suite.txt @tests/python/native/_ci_stage_suite.txt \
           -p tests.python.ci_shard --ci-shard=${{ matrix.shard }} \
           "${shard_options[@]}" \
-          --ci-manifest=.cache/ci/shard-${{ matrix.shard }}/native-manifest \
+          --ci-manifest=.cache/ci/native-manifest \
           --timeout=600 --timeout-method=thread --durations=20 \
-          --junitxml=.cache/ci/shard-${{ matrix.shard }}/native-dependencies.xml
+          --junitxml=.cache/ci/native-dependencies.xml
       - name: Save native qualification outcomes
-        if: always() && steps.shard.outcome != 'skipped'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: native-dependencies-${{ inputs.os }}-py3.13-shard-${{ matrix.shard }}
-          path: .cache/ci/shard-${{ matrix.shard }}/
+          path: .cache/ci/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
