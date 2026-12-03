@@ -62,12 +62,12 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 
 ### 完整二维、完整三维与 Quick Design 执行
 
-Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展 `Run2D`）、`full_3d_stage.py`（三维保存态 ABI 4，捕获 ABI 2）和 `quick_design.py`（Quick Design 求解扩展接口 1）。
-两个完整绑定均校验并借用对齐的 `float64` 工况数组（共用同一个 C++ 网格校验函数），将未设置容差保持缺省由 C++ 从 `model_parameters_v1.json` 解析，并在原生释放前复制场、记录、执行视图与标量报告。
+Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展接口 1，`Run2D`）、`full_3d_stage.py`（求解扩展接口 1，`Run3D`）和 `quick_design.py`（求解扩展接口 1）。
+两个完整绑定均校验并借用对齐的 `float64` 工况数组（共用同一个 C++ 网格校验函数），将未设置容差保持缺省由 C++ 从 `model_parameters_v1.json` 解析，并在原生释放前经 `take_result()` 复制场、记录、执行视图与标量报告。
 
 - **SIMPLE 流动（`Simple2DSolver`、`Simple3DSolver`）**：全部流体使用原生 F2 监控（连续动量、新密度局部／全局质量与零出口回流检查），显式 `convergence_mode = "legacy"` 被拒绝。动量面采用连续性方程的有符号质量通量；横向黏性面采用半格串联热阻式黏性通量。可选 `SolverConfig.simple_velocity_relaxation` 范围为 `(0, 1]`，默认二维 `0.7`、三维 `0.5`。
 - **二维定密度 Anderson**：完整二维定密度侧使用 `simple_2d_fixed_density_anderson_v1`。提议计入原步数预算，仅当动量残差不增、两项质量门槛均通过且出口零回流时接受。
-- **三维返回证书与粗网格引导**：三维在最后一次密度更新后重新闭合出口通量并复测全部四项 F2 门槛（末步不通过时记为 `post_closure`）。正式三维默认关闭粗网格引导；显式启用时由 `tpmshx_full_3d_get_bootstrap_trace_v1` 将逐层尺寸、上限与计费步数发布到 `diagnostics.coarse_bootstrap_trace`。
+- **三维返回证书与粗网格引导**：三维在最后一次密度更新后重新闭合出口通量并复测全部四项 F2 门槛（末步不通过时记为 `post_closure`）。正式三维默认关闭粗网格引导；显式启用时由 `Run3D.take_result()` 将逐层尺寸、上限与计费步数发布到 `diagnostics.coarse_bootstrap_trace`。
 - **三维内部运行时所有者**：`full_3d.cpp` 划分 `FlowRun`、`ThermalRun`、`TransportProperties`、`RangeRecorder` 与 `SidePhysics`。入口压力下的原始输运物性仅在单元温度未变时复用（每采样侧每单元 48 字节）。
 - **热学路线**：
 

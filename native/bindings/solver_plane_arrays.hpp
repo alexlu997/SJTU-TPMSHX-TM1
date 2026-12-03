@@ -3,6 +3,7 @@
 #include "common/ndarray.hpp"
 #include "../solver/stage_capture_2d.hpp"
 #include "tpmshx/result_core.hpp"
+#include "tpmshx/run_state.hpp"
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -67,4 +68,10 @@ struct PlaneArrays {
     }
 };
 nb::dict plane_evidence(PlaneArrays&, const tpmshx_result_evidence_v1&);
+nb::dict energy_settings(const tpmshx_energy_effective_settings_v1&);
+nb::dict energy_result(const tpmshx_energy_result_v1&);
+nb::dict enthalpy_view(const tpmshx_enthalpy_result_v1&);
+nb::list closure_list(const tpmshx_stage_range_record_v1*, size_t);
+RunStateRecord read_run_state(nb::dict);
+nb::dict detach_run_state(const RunStateRecord&);
 }  // namespace tpmshx::bindings

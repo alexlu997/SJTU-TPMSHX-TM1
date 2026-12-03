@@ -68,10 +68,14 @@ def test_unsupported_backend_is_rejected_before_dispatch(dimension, backend, mod
 
 
 def test_native_iteration_options_preserve_call_budgets():
-    import ctypes as ct
-    from tm1.cpp_interface.solver_library._thermal_abi import _iteration_options
-    options = _iteration_options(STRICT)
-    assert (options.max_iterations, options.temperature_tolerance, options.q_relative_tolerance) == (24000, 1e-5, 1e-8)
-    assert _iteration_options({}) is None
+    import sys
+    from tm1.cpp_interface.solver_library import saved_volume
+
+    base = dict(fluid_type_A='air', fluid_type_B='water',
+                prepared=dict(max_outer=None, ltne_max_iter=10),
+                roughness_resolved=dict(mode='norris_1a', eps_m=1e-4))
+    options = saved_volume.request({**base, **STRICT})
+    assert options['model_h'] == (24000, 1e-5, 1e-8)
+    assert 'model_h' not in saved_volume.request(base)
     with pytest.raises(ValueError, match='model_h_max_iterations'):
-        _iteration_options({'model_h_max_iterations': ct.c_size_t(-1).value + 1})
+        saved_volume.request({**base, 'model_h_max_iterations': sys.maxsize * 2 + 2})

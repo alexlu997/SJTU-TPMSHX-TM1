@@ -21,7 +21,7 @@ def prepared(request):
 
 
 def _rejected(case):
-    """Run the saved stage, which packs resources with pack_saved_resources and checks them natively."""
+    """Run the saved stage, which validates resources with validate_saved_resources and checks them natively."""
     progress = []
     try:
         run_case(case, stage_control(progress=progress.append))
@@ -60,7 +60,7 @@ def test_fluid_identity_and_nu_checks_keep_their_order(prepared, side, fault):
         nu = {**ref.parameters['sco2_nu'], 'alpha_G': 1.1}
         refs[index] = replace(ref, parameters={**ref.parameters, 'sco2_nu': nu})
     invalid = replace(case, parameters=parameters, model_refs=refs)
-    # pack_saved_resources checks the Nu selection before the native fluid identity check.
+    # validate_saved_resources checks the Nu selection before the native fluid identity check.
     nu_first = fault in ('nu', 'both')
     message = (f'prepared Nu settings and fluid {side} resource disagree' if nu_first else
                f"prepared fluid {side} and {'its ' if dimension == 2 else ''}model resource disagree")

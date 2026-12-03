@@ -146,25 +146,13 @@ def test_public_bootstrap_trace_roundtrip_and_old_diagnostics_remain_readable(na
     compare(restored.run_status, old.run_status)
 
 
-@pytest.mark.parametrize('symbol', ['tpmshx_full_3d_get_bootstrap_trace_v1'])
-def test_full3d_library_missing_query_has_explicit_capability_error(native_path, monkeypatch, symbol):
+def test_full3d_library_missing_binding_has_explicit_capability_error(native_path, monkeypatch):
+    from types import SimpleNamespace
     from tm1.cpp_interface import full_3d_stage
     prepared = case(cap=2)
-    open_library = full_3d_stage.open_library
-
-    def partial(*args):
-        path, library, abi, table = open_library(*args)
-
-        class PartialLibrary:
-            def __getattr__(self, name):
-                if name == symbol:
-                    raise AttributeError(name)
-                return getattr(library, name)
-        return path, PartialLibrary(), abi, table
-
-    monkeypatch.setattr(full_3d_stage, 'open_library', partial)
+    monkeypatch.setattr(full_3d_stage.extensions, 'load', lambda *args: SimpleNamespace(module=SimpleNamespace()))
     progress = []
-    with pytest.raises(ValueError, match='lacks bootstrap trace v1; rebuild'):
+    with pytest.raises(ValueError, match='native solver lacks Run3D'):
         cpp_run(prepared, control(native_path, progress=progress.append))
     assert not progress
 
@@ -296,7 +284,7 @@ def test_pre_cancelled_case_skips_preparation_and_library_load(tmp_path):
     prepared = case()
     with patch('tm1.solvers.full_3d.validate_saved_case',
                side_effect=AssertionError('cancelled case prepared for execution')), \
-            patch('tm1.cpp_interface.full_3d_stage.open_library',
+            patch('tm1.cpp_interface.full_3d_stage.StageDriver',
                   side_effect=AssertionError('cancelled case loaded a library')):
         with pytest.raises(CancelledError):
             cpp_run(prepared, control(tmp_path/'missing.dll', cancel_check=lambda: True))
@@ -311,29 +299,31 @@ def test_native_cancellation_never_returns_a_field_result(native_path,during):
     with pytest.raises(CancelledError):cpp_run(case(),control(native_path,cancel_check=cancel))
 
 
-def tracked_release(monkeypatch):
-    """Record the owner of each released saved 3D result after its release."""
+def tracked_release(monkeypatch, native_path):
+    """Record each closed saved 3D run handle after verifying it rejects subsequent access."""
     from tm1.cpp_interface import full_3d_stage
-    release, released = full_3d_stage.release_result, []
+    module = full_3d_stage.StageDriver(native_path).module
+    close, released = module.Run3D.close, []
 
-    def tracked(library, result):
-        assert result.owner
-        release(library, result)
-        released.append(result.owner)
+    def tracked(run):
+        close(run)
+        with pytest.raises(ValueError, match='closed'):
+            _ = run.phase
+        released.append(None)
 
-    monkeypatch.setattr(full_3d_stage, 'release_result', tracked)
+    monkeypatch.setattr(module.Run3D, 'close', tracked)
     return released
 
 
 def test_interrupt_after_native_return_releases_owner(native_path, monkeypatch):
     from tm1.cpp_interface import full_3d_stage
-    released = tracked_release(monkeypatch)
-    require_completed = full_3d_stage.require_completed
+    released = tracked_release(monkeypatch, native_path)
+    require_completed = full_3d_stage._require_completed
 
-    def interrupted(result, traces, operation):
-        require_completed(result, traces, operation)
+    def interrupted(capture, operation):
+        require_completed(capture, operation)
         raise KeyboardInterrupt('native-return')
-    monkeypatch.setattr(full_3d_stage, 'require_completed', interrupted)
+    monkeypatch.setattr(full_3d_stage, '_require_completed', interrupted)
     with pytest.raises(KeyboardInterrupt, match='native-return'):
         cpp_run(case(cap=2), control(native_path))
     assert released == [None]
@@ -357,7 +347,6 @@ def test_owned_fields_survive_subsequent_and_parallel_calls(native_path):
 @pytest.mark.parametrize('failure', ['cancel', 'callback'])
 @pytest.mark.parametrize('solid_dtype', [np.float64, np.float32])
 def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, dimension, failure, solid_dtype):
-    import ctypes as ct
     from tm1.cpp_interface import full_2d_stage, full_3d_stage
     from tests.python.native.test_full_2d import configuration
 
@@ -379,14 +368,6 @@ def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, 
     reference = cpp_run(copied, control(native_path))
     entered = []
 
-    def check_buffers(pointers):
-        for key, pointer in pointers.items():
-            source = prepared.design_fields[key]
-            same_buffer = ct.cast(pointer, ct.c_void_p).value == source.ctypes.data
-            assert same_buffer == (source.dtype == np.float64)
-            np.testing.assert_array_equal(np.ctypeslib.as_array(pointer, shape=(source.size,)), source.ravel())
-        entered.append(True)
-
     table = control(native_path).native_table_directory
     if dimension == 2:
         driver = full_2d_stage.StageDriver(native_path, table_directory=table)
@@ -402,22 +383,24 @@ def test_native_call_borrows_case_arrays_and_recovers(native_path, monkeypatch, 
             return create(saved, *args)
         monkeypatch.setattr(driver, 'run_type', observe_plane)
     else:
-        runtime = full_3d_stage.open_library(native_path, table)
-        monkeypatch.setattr(full_3d_stage, 'open_library', lambda *_: runtime)
-        library = runtime[1]
-        complete = library.tpmshx_run_saved_case_3d_v4
-        def observe_saved(*args):
-            data = args[0]._obj.input.contents
-            assert data.area_density.size == data.hydraulic_diameter.size == 1
-            for axis, width in zip('xyz', data.widths):
-                assert ct.cast(width.data, ct.c_void_p).value == prepared.grid['d'+axis].ctypes.data
-            check_buffers({key: getattr(data, field).data for key, field in (
-                ('eps_arr', 'epsilon'), ('eps_A', 'epsilon_a'), ('eps_B', 'epsilon_b'),
-                ('K_m2', 'permeability'), ('cF_per_m', 'forchheimer'),
-                ('K_ss', 'solid_conductivity'), ('L_field_m', 'cell_length'))})
-            complete.argtypes = observe_saved.argtypes
-            return complete(*args)
-        monkeypatch.setattr(library, 'tpmshx_run_saved_case_3d_v4', observe_saved)
+        driver = full_3d_stage.StageDriver(native_path, table_directory=table)
+        monkeypatch.setattr(full_3d_stage, 'StageDriver', lambda *args, **kwargs: driver)
+        create = driver.run_type
+        def observe_volume(saved, *args):
+            fields = saved['fields']
+            assert fields['area_density'].size == fields['hydraulic_diameter'].size == 1
+            for axis, width in zip('xyz', saved['widths']):
+                assert np.shares_memory(width, prepared.grid['d'+axis])
+            for key, field in (
+                    ('eps_arr', 'epsilon'), ('eps_A', 'epsilon_a'), ('eps_B', 'epsilon_b'),
+                    ('K_m2', 'permeability'), ('cF_per_m', 'forchheimer'),
+                    ('K_ss', 'solid_conductivity'), ('L_field_m', 'cell_length')):
+                source = prepared.design_fields[key]
+                assert np.shares_memory(source, fields[field]) == (source.dtype == np.float64)
+                np.testing.assert_array_equal(fields[field], source)
+            entered.append(True)
+            return create(saved, *args)
+        monkeypatch.setattr(driver, 'run_type', observe_volume)
 
     def fail(*_):
         raise RuntimeError('borrow callback sentinel')
@@ -645,12 +628,12 @@ def test_application_capture_owns_shared_aliases_and_keeps_full_evidence(
 @pytest.mark.parametrize('failure', ['detach', 'query'])
 def test_application_failure_releases_native_owner(native_path, monkeypatch, failure):
     from tm1.cpp_interface import full_3d_stage
-    released = tracked_release(monkeypatch)
+    released = tracked_release(monkeypatch, native_path)
 
     def fail(*args, **kwargs):
         raise RuntimeError('capture failure')
 
-    monkeypatch.setattr(full_3d_stage, '_detach' if failure == 'detach' else 'bootstrap_traces', fail)
+    monkeypatch.setattr(full_3d_stage, 'copy_result' if failure == 'detach' else '_require_completed', fail)
     prepared = saved_case('air-air', counts=(4, 4, 4), max_iter_simple=1,
                           prepared_values=dict(max_outer=1, ltne_max_iter=1))
     with pytest.raises(RuntimeError, match='capture failure'):

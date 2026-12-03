@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import ctypes
 import hashlib
 import importlib.util
 import json
@@ -28,7 +27,6 @@ class Loaded:
     sha256: str
     published: dict | None
     identities: set[tuple[Path, _Identity]] = field(default_factory=set)
-    cdll: ctypes.CDLL | None = None
 
 
 _loaded: dict[str, Loaded] = {}
@@ -101,7 +99,6 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
             actual = getattr(module, 'INTERFACE_VERSION', None)
             if actual != version:
                 raise RuntimeError(f'unsupported {stage} interface {actual} in {selected}; expected {version}')
-            cdll = ctypes.CDLL(str(selected)) if stage == 'solver' else None
             published = _record(stage, selected, digest)
         finally:
             current: _Identity | None
@@ -113,6 +110,6 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
                 _changed[stage] = f'{stage} extension changed during load of {selected}; use a new process'
                 raise RuntimeError(_changed[stage])
         sys.modules[name] = module
-        result = Loaded(module, selected, digest, published, {pair}, cdll)
+        result = Loaded(module, selected, digest, published, {pair})
         _loaded[stage] = result
         return result

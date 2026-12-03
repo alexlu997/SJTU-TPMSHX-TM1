@@ -26,14 +26,14 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 ## 四个原生镜像
 
 前处理使用 C 接口，几何、求解和结果阶段使用 CPython 扩展。
-Quick Design 与完整二维运行使用求解扩展接口 1。完整三维运行调用同一镜像中的 C 入口。
+Quick Design、完整二维与完整三维运行均使用求解扩展接口 1。
 显式传入的 `RunControl.native_library` 选择本次求解镜像。同一进程可以接受该构建字节相同的副本，切换不同构建需要新进程。
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | `_tm1_geometry` | [native/bindings/](../native/bindings/) 与 [native/geometry/](../native/geometry/) | 几何接口 2：TPMS 单元几何、chi/Kss、由 LUT 孔隙率与面积计算的材料值、网格、端口、样条、sigmoid 场与分区。 |
 | `tpmshx_preparation_shared` | [native/preprocess/](../native/preprocess/) | preparation ABI 5 与 Quick Design 准备 v3。负责物性、Nu、固定 D-F、二维／三维准备、入口查询、sigmoid 表插值及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
-| `_tm1_solver` | [native/bindings/](../native/bindings/) 与 [native/solver/](../native/solver/) | 完整二维与 Quick Design 扩展接口 1、三维保存态 ABI 4（捕获 ABI 2）：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
+| `_tm1_solver` | [native/bindings/](../native/bindings/) 与 [native/solver/](../native/solver/) | 求解扩展接口 1（`Run2D`、`Run3D` 与 Quick Design）：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
 | `_tm1_result` | [native/bindings/](../native/bindings/) 与 [native/postprocess/](../native/postprocess/) | 结果接口 3（`float64` 数组与 `int32` 分区标签）：工程指标、物理平衡、适用性检查、分区统计与资格判断。 |
 
 共享系数、范围与默认值统一来自 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) 与 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json)。
@@ -120,7 +120,7 @@ GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window
 
 交付的四个原生镜像之间没有链接环。
 每个 CMake 作用域独立构建库文件。
-几何和结果扩展导出各自的 `PyInit__tm1_<stage>` 初始化函数。求解扩展还导出[清单](../native/bindings/solver.exports)内的三维 C 入口，其中六个 SuperLU 钩子仅在 macOS 导出。
+在 macOS 与 Linux 上，各扩展仅导出各自的 `PyInit__tm1_<stage>` 初始化函数。
 所有 Windows 扩展还导出 [Windows 清单](../native/bindings/nanobind-windows.exports)中的 19 个 nanobind 3.1.0 异常符号。
 仅 `native/preprocess/` 与 `native/solver/` 链接各自隔离的 CoolProp 静态归档；`native/geometry/` 与 `native/postprocess/` 不链接 CoolProp。
 跨目录的编译期依赖如下。
@@ -128,7 +128,7 @@ GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window
 | 依赖边 | 源码或头文件位置 | 原因 |
 | --- | --- | --- |
 | `native/bindings/` -> `native/postprocess/` | `result_module.cpp` 和 `result_evidence.hpp` 调用静态结果内核。 | nanobind 扩展管理 Python 对象，在原生计算期间释放 GIL。 |
-| `native/bindings/` -> `native/solver/` | `solver_module.cpp` 调用 Quick Design 阶段。`solver_plane*.cpp` 适配器调用保存态二维阶段与物理端口查询。 | 求解期间释放 GIL，执行回调时重新获取 GIL。 |
+| `native/bindings/` -> `native/solver/` | `solver_module.cpp` 调用 Quick Design 阶段。`solver_plane*.cpp` 与 `solver_volume*.cpp` 适配器调用保存态二维／三维阶段与物理端口查询。 | 求解期间释放 GIL，执行回调时重新获取 GIL。 |
 | `native/bindings/` -> `native/geometry/` | `geometry_module.cpp` 调用静态几何、网格、分区与设计场内核，并包含 `../geometry/field_{continuous,sigmoid}.hpp`。 | nanobind 扩展管理 Python 对象，在原生计算期间释放 GIL。 |
 | `native/preprocess/` <-> `native/numerics/` | `native/preprocess/preparation_properties.hpp` 包含 `../numerics/property_kernels.hpp`。`native/numerics/df_summary.cpp` 包含 `tpmshx/preparation_df.hpp`。 | `native/preprocess/preparation_property_points.cpp` 定义六个前处理适配函数。`native/numerics/fluid_properties.cpp` 定义共用的物性内核。前处理和求解器的构建都使用同一个 D-F 汇总函数。 |
 | `native/solver/` -> `native/postprocess/` | `native/solver/CMakeLists.txt` 将 `native/postprocess/result_{core,arithmetic,metrics,balance}.cpp` 编译进隐藏静态目标 `tpmshx_capture_math`；`native/solver/stage_capture_2d.cpp` 包含 `../postprocess/result_zone_capture.hpp`。 | 在求解捕获阶段复用精确结果算术，同时保持 `_tm1_result` 独立部署而不依赖求解库。 |
