@@ -1,16 +1,18 @@
 """Select CI checks and require their expected job results."""
 import argparse
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+from ssl import SSLError
 import subprocess
 import sys
 import tarfile
 import tempfile
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import zipfile
 
@@ -235,6 +237,9 @@ def restore_native(platform, source, tools):
         try:
             with github(f'artifacts/{source["id"]}/zip') as response:
                 shutil.copyfileobj(response, download)
+                # A bounded HTTP read returns empty bytes at EOF, even when more bytes are expected.
+                if response.length:
+                    raise IncompleteRead(b'', response.length)
         except HTTPError as error:
             if error.code not in {404, 410}:
                 raise
@@ -274,13 +279,17 @@ def restore_pair(candidates, hosts):
             if all(restore_native(p, pair[p], hosts[p]) for p in PLATFORMS):
                 print(f'Use both verified native archives from main run {run_id}.')
                 return True
-        except HTTPError as error:
-            if error.code in {404, 410}:
-                print(f'Main run {run_id} or its build evidence is no longer available.')
-            elif 500 <= error.code < 600:
-                print(f'Skip main run {run_id} after HTTP {error.code} from GitHub.')
-            else:
+        except (URLError, IncompleteRead, ConnectionError, TimeoutError, SSLError) as error:
+            if isinstance(error, HTTPError):
+                if error.code in {404, 410}:
+                    print(f'Main run {run_id} or its build evidence is no longer available.')
+                    continue
+                if not 500 <= error.code < 600:
+                    raise
+            elif isinstance(error, URLError) and not isinstance(error.reason, OSError):
+                # urlopen wraps socket errors during the request.
                 raise
+            print(f'Skip main run {run_id} ({error}).')
     print('No complete, unexpired main pair matches both toolchains. Build both platforms.')
     return False
 
