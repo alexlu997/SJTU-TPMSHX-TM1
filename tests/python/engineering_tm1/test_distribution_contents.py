@@ -129,7 +129,7 @@ def test_source_archive_rejects_retired_numerics(project, tmp_path, name):
 
 
 @pytest.mark.parametrize("name", ["native/numerics/fluid_properties.cpp",
-    "native/lib/macos-arm64/libtpmshx_preparation_shared.dylib",
+    "native/lib/macos-arm64/_tm1_preparation.abi3.so",
     "tm1/physical_models/local_heat_transfer.py",
     "tm1/physical_models/quick_design.py",
     "tm1/preprocess/thermal_geometry.py",
