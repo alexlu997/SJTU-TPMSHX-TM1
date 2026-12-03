@@ -1,5 +1,7 @@
 """Keep unknown changes and missing jobs inside the full CI gate."""
-from http.client import IncompleteRead
+from http.client import HTTPResponse, IncompleteRead
+from io import BytesIO
+from ssl import SSLError
 from unittest.mock import Mock, call
 from urllib.error import HTTPError
 
@@ -94,6 +96,7 @@ def test_gate_rejects_unknown_tier():
     pytest.param('lookup', HTTPError('', 502, 'Bad Gateway', None, None), id='lookup-502'),
     pytest.param('download', HTTPError('', 502, 'Bad Gateway', None, None), id='download-502'),
     pytest.param('lookup', IncompleteRead(b'partial', 5), id='lookup-incomplete'),
+    pytest.param('download', SSLError('TLS read failed'), id='download-tls'),
 ])
 def test_restore_pair_uses_next_run_after_request_error(monkeypatch, capsys, failure_at, error):
     hosts = {p: dict(image=p, python='3.13') for p in ci_scope.PLATFORMS}
@@ -111,6 +114,28 @@ def test_restore_pair_uses_next_run_after_request_error(monkeypatch, capsys, fai
     assert lookup.call_args_list == [call(11), call(22)]
     assert download.call_args_list[-2:] == [call(p, second_pair[p], hosts[p]) for p in ci_scope.PLATFORMS]
     assert any('run 11' in line and str(error) in line for line in capsys.readouterr().out.splitlines())
+
+
+def test_short_archive_download_skips_run_and_complete_download_requires_digest(monkeypatch, capsys):
+    hosts = {p: dict(image=p, python='3.13') for p in ci_scope.PLATFORMS}
+
+    def pair(run_id):
+        return {p: dict(host, id=run_id, digest='sha256:' + '0' * 64) for p, host in hosts.items()}
+
+    def github(resource):
+        length = {'artifacts/11/zip': 8, 'artifacts/22/zip': 3}[resource]
+        wire = f'HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nzip'.encode('ascii')
+        socket = Mock()
+        socket.makefile.return_value = BytesIO(wire)
+        response = HTTPResponse(socket)
+        response.begin()
+        return response
+
+    monkeypatch.setattr(ci_scope, 'qualified_pair', pair)
+    monkeypatch.setattr(ci_scope, 'github', github)
+    with pytest.raises(ValueError, match='Artifact 22 digest differs'):
+        ci_scope.restore_pair([11, 22], hosts)
+    assert any('run 11' in line and '5 more expected' in line for line in capsys.readouterr().out.splitlines())
 
 
 def test_restore_pair_builds_both_when_all_lookups_return_502(monkeypatch, capsys):

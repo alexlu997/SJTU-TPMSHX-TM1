@@ -7,6 +7,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+from ssl import SSLError
 import subprocess
 import sys
 import tarfile
@@ -236,6 +237,9 @@ def restore_native(platform, source, tools):
         try:
             with github(f'artifacts/{source["id"]}/zip') as response:
                 shutil.copyfileobj(response, download)
+                # A bounded HTTP read returns empty bytes at EOF, even when more bytes are expected.
+                if response.length:
+                    raise IncompleteRead(b'', response.length)
         except HTTPError as error:
             if error.code not in {404, 410}:
                 raise
@@ -275,7 +279,7 @@ def restore_pair(candidates, hosts):
             if all(restore_native(p, pair[p], hosts[p]) for p in PLATFORMS):
                 print(f'Use both verified native archives from main run {run_id}.')
                 return True
-        except (URLError, IncompleteRead, ConnectionError, TimeoutError) as error:
+        except (URLError, IncompleteRead, ConnectionError, TimeoutError, SSLError) as error:
             if isinstance(error, HTTPError):
                 if error.code in {404, 410}:
                     print(f'Main run {run_id} or its build evidence is no longer available.')
