@@ -262,8 +262,10 @@ class Service:
 
     def spawn(self, job):
         from .job_store import failed, utc_now
-        path = Path(__file__).resolve().parents[3] / 'main.py'
-        command = [sys.executable, str(path), 'worker', '--job-child', str(job.directory)]
+        command = [sys.executable]
+        if not getattr(sys, 'frozen', False):
+            command.append(str(Path(__file__).resolve().parents[3] / 'main.py'))
+        command.extend(('worker', '--job-child', str(job.directory)))
         group = None
         try:
             if os.name == 'nt':
