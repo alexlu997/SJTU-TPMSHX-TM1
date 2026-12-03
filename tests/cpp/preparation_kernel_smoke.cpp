@@ -113,7 +113,8 @@ int check_inlet_and_sigmoid() {
     // Clear cache and release the warm copy; retained range text/labels in cold must stay intact.
     p::clear_scalar_cache(TPMSHX_PREPARATION_CACHE_INLET);
     CHECK(!cold.evidence.ranges.empty());
-    CHECK(!cold.evidence.ranges[0].label.empty() && !cold.evidence.ranges[0].unit.empty()
+    CHECK(cold.evidence.ranges[0].side == "unbound" && cold.evidence.ranges[0].label == "air_viscosity");
+    CHECK(!cold.evidence.ranges[0].unit.empty()
           && !cold.evidence.ranges[0].quantity.empty() && !cold.evidence.ranges[0].stage.empty());
 
     // Negative base with fractional exponent gives NaN in Nu/Hsf without throwing.

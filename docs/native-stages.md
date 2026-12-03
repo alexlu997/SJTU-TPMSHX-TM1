@@ -75,7 +75,9 @@ It evaluates four-fluid properties, Nu, and fixed CFD drag in their production o
 | 10 | `H_sf` | W/(m²·K) |
 | 11 | `K_ff` | W/(m·K) |
 
-The query returns 12 `float64` values as a Python tuple with no release call.
+`_tm1_preparation.query_inlet_properties` returns a 4-tuple `(status, message, failure, payload)` with no release call.
+On success (`status == 0`), `payload` is a 12-element Python `list` of `float64` values; on failure (`status != 0`), `payload` is `None` and `failure` carries structured diagnostic fields.
+The Python adapter `python/cpp_interface/inlet_properties.py` unpacks that result, raises on nonzero status, and returns the 12 `float64` values as a Python tuple.
 Optional Python callbacks receive range, notice, and floating-point events synchronously while the extension releases the GIL for native calculations.
 Standalone `tpms_calc.compute` selects the registered fluid, calculates `K_ss` for each call and handles warnings.
 It calls `_tm1_preparation.query_cached_inlet` in the preparation extension, which owns the shared inlet cache.
@@ -206,8 +208,8 @@ Absent counterflow `q_relative_tolerance` and `chunk_iterations` stay marked abs
 - `tpmshx_quick_pressure_fractions_v3` skips thermal grids and design-field arrays, treats every non-`cross` arrangement as counterflow, and returns `tpmshx_quick_pressure_v2` by value (no release needed).
 - Both outputs record ordered `floating_events[4]` (A properties, A Prandtl, B properties, B Prandtl) and fitted empirical property `ranges`.
 - Both operations share the preparation extension’s scalar geometry and EOS caches. The optional `geometry_reason` output identifies a scalar geometry failure.
-- `_tm1_preparation.cached_co2` returns D/V/L/C/H together. `_tm1_preparation.cached_sco2` returns one named property. Each EOS cache holds 4,096 entries.
-- `_tm1_preparation.cached_geometry` returns the five geometry scalars. Use `_tm1_preparation.read_cache_info` and `_tm1_preparation.clear_cache` with the cache ID defined in `native/include/tpmshx/property_c_api.h`.
+- `_tm1_preparation.cached_co2` fills a required 5-element writable `out` buffer with D/V/L/C/H and returns `(status, message, failure, None)`. `_tm1_preparation.cached_sco2` returns `(status, message, failure, value)` with one named `float64` property in `value` on success. Each EOS cache holds 4,096 entries.
+- `_tm1_preparation.cached_geometry` takes a required 5-element writable `out` buffer, fills the five geometry scalars in place, and returns `(status, message, failure, None)` (`(0, '', None, None)` on success; `_native_properties.cached_geometry` returns the 5-element NumPy array or raises on failure). Use `_tm1_preparation.read_cache_info` and `_tm1_preparation.clear_cache` with the cache ID defined in `native/include/tpmshx/property_c_api.h`.
 
 ### Prepared execution and evaluation
 

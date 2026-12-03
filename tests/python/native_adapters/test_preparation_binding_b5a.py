@@ -144,15 +144,46 @@ def test_f5_sigmoid_lut_and_co2_keys_reject_booleans_even_with_warm_facade(tmp_p
         dict(L_range=(np.bool_(True), 8.), n_L=2, n_t=2, N=8),
         dict(t_range=(0.3, True), n_L=2, n_t=2, N=8),
         dict(L_range=np.array([True, False]), n_L=2, n_t=2, N=8),
+        dict(L_range=np.array([4., True], dtype=object), n_L=2, n_t=2, N=8),
     ):
         with pytest.raises(TypeError):
             sigmoid_field.get_geometry_lut('Gyroid', **kwargs)
         with pytest.raises(TypeError):
             sigmoid_field.GeometryLUT('Gyroid', **kwargs)
 
-    for bad_keys in ([True], [0, True], [np.bool_(True)], np.array([True])):
+    # One-shot range iterators still work on both public entries and match tuple axes.
+    ref_lut = sigmoid_field.GeometryLUT(
+        'Gyroid', L_range=(4., 8.), t_range=(.3, .6), n_L=2, n_t=2, N=8, cache_dir=tmp_path / 'ref')
+    iter_direct = sigmoid_field.GeometryLUT(
+        'Gyroid', L_range=iter((4., 8.)), t_range=iter((.3, .6)), n_L=2, n_t=2, N=8, cache_dir=tmp_path / 'direct')
+    iter_cached = sigmoid_field.get_geometry_lut(
+        'Gyroid', L_range=iter((4., 8.)), t_range=iter((.3, .6)), n_L=2, n_t=2, N=8, cache_dir=tmp_path / 'cached')
+    for candidate in (iter_direct, iter_cached):
+        np.testing.assert_array_equal(candidate.L_vals, ref_lut.L_vals)
+        np.testing.assert_array_equal(candidate.t_vals, ref_lut.t_vals)
+
+    for bad_keys in (
+        [True],
+        [0, True],
+        [np.bool_(True)],
+        np.array([True]),
+        np.array([0, True], dtype=object),
+        np.array([0, np.bool_(True)], dtype=object),
+    ):
         with pytest.raises(TypeError):
             _native_properties.co2_pt(bad_keys, [330.], [9e6])
+
+    # Object-dtype integer keys stay accepted; non-array containers keep BASE errors.
+    ref_co2 = _native_properties.co2_pt([0, 1], [330.], [9e6])
+    obj_co2 = _native_properties.co2_pt(np.array([0, 1], dtype=object), [330.], [9e6])
+    for expected, actual in zip(ref_co2, obj_co2, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    with pytest.raises(ValueError):
+        _native_properties.co2_pt(b'\x01', [330.], [9e6])
+    with pytest.raises(TypeError):
+        _native_properties.co2_pt({0: 'D', 1: 'V'}, [330.], [9e6])
+    with pytest.raises(TypeError):
+        _native_properties.co2_pt((i for i in (0, 1)), [330.], [9e6])
 
 
 def test_f4_quick_design_flags_preserve_integer_conversion_and_range_errors():
@@ -178,15 +209,36 @@ def test_f4_quick_design_flags_preserve_integer_conversion_and_range_errors():
 
 
 def test_f6_sco2_temperature_preserves_pressure_before_enthalpy_error_order():
+    class CountingReal:
+        def __init__(self, value):
+            self.value = value
+            self.calls = 0
+
+        def __float__(self):
+            self.calls += 1
+            return float(self.value)
+
     sco2_props.sco2_temperature.cache_clear()
     with pytest.raises(ValueError, match='sCO2 pressure must be within'):
         sco2_props.sco2_temperature('bad', 1.)
+    with pytest.raises(ValueError, match='sCO2 pressure must be within'):
+        sco2_props.sco2_temperature(10**500, 1.)
+    proxy = CountingReal(600000.)
+    with pytest.raises(ValueError, match='sCO2 pressure must be within'):
+        sco2_props.sco2_temperature(proxy, 1.)
+    assert proxy.calls == 0
     with pytest.raises(ValueError, match='could not convert string to float'):
         sco2_props.sco2_temperature('bad', 1e7)
+    with pytest.raises(OverflowError):
+        sco2_props.sco2_temperature(10**500, 1e7)
     with pytest.raises(TypeError):
         sco2_props.sco2_temperature(True, 1.)
     with pytest.raises(TypeError):
         sco2_props.sco2_temperature(True, 1e7)
+    # Valid pressure hits cache cleanly without extra native calls.
+    t1 = sco2_props.sco2_temperature(600000., 1e7)
+    t2 = sco2_props.sco2_temperature(600000., 1e7)
+    assert t1 == t2 and sco2_props.sco2_temperature.cache_info().hits == 1
 
 
 def test_f3_output_overlap_rejected_atomically_across_bindings():
@@ -541,10 +593,13 @@ def _assert_frame_overlap_gil_release(exercise):
     'query_cached_inlet',
     'co2_pt',
     'df_fixed',
+    'df_pressure_gradient',
+    'df_correction_select',
     'closure_geometry_ratio',
+    'collect_range',
 ])
 def test_preparation_entries_release_gil_during_native_work(entry):
-    """Cover every independent nb::gil_scoped_release site in _tm1_preparation."""
+    """Cover all 11 array-processing and long-running nb::gil_scoped_release sites in _tm1_preparation."""
     mod = extensions.load('preparation').module
     if entry == 'sigmoid_table':
         axes = (np.linspace(4., 8., 6), np.linspace(.3, .6, 6))
@@ -610,6 +665,33 @@ def test_preparation_entries_release_gil_during_native_work(entry):
             status, msg, _ = call(mod.df_fixed, 1, ls, ts, ok, of)
             assert status == 0, msg
         _assert_frame_overlap_gil_release(run)
+    elif entry == 'df_pressure_gradient':
+        n = 120000
+        rho = np.full(n, 1.2)
+        mu = np.full(n, 1.8e-5)
+        u = np.linspace(1., 8., n)
+        k = np.full(n, 4.8e-8)
+        cf = np.full(n, 240.)
+        out = np.empty(n)
+        def run(call):
+            status, msg, _fp, _ev = call(mod.df_pressure_gradient, rho, mu, u, k, cf, out)
+            assert status == 0, msg
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'df_correction_select':
+        n = 120000
+        ls = np.full(n, 7.0)
+        ts = np.full(n, 0.6)
+        vel = np.full(n, 4.5)
+        def run(call):
+            status, msg, val = call(mod.df_correction_select, 1, 0, False, ls, ts, vel, True)
+            assert status == 0 and val is not None, msg
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'collect_range':
+        values = np.linspace(1.0, 5.0, 250000)
+        def run(call):
+            status, msg, sample = call(mod.collect_range, values, 2.0, 4.0)
+            assert status == 0 and sample is not None, msg
+        _assert_frame_overlap_gil_release(run)
     else:
         ds = np.linspace(.002, .005, 120000)
         ls = np.linspace(4., 8., 120000)
@@ -637,9 +719,24 @@ def test_inlet_callback_reacquires_gil_and_preserves_first_exception():
 
 
 def test_f10_invalid_geometry_failure_record_preserves_sentinel_fields():
-    """Verify invalid cached_geometry preserves the full BASE failure-record sentinels without writing out."""
+    """Verify invalid geometry preserves BASE failure sentinels on both cached_inlet and cached_geometry."""
     import math
     mod = extensions.load('preparation').module
+    # 1. Original cached_inlet path (BASE preparation_case_c_smoke.c:736-740).
+    key = (0, -1.0, 0.5, 0, 5.0, 380.0, 160000.0, None, False)
+    status, msg, inlet_failure, payload = mod.query_cached_inlet(key, None)
+    assert status == 1 and msg and payload is None
+    kind, _side, have_property, prop_failure, _causes = inlet_failure
+    assert kind == 1 and have_property is True and prop_failure is not None
+    reason, _inp, index, first_t, first_p, temp, press, detail, _fp_cause, _fp_events, cause_text = prop_failure
+    assert reason == 1
+    assert index == _native_properties._SIZE_T_MAX
+    assert first_t == _native_properties._SIZE_T_MAX
+    assert first_p == _native_properties._SIZE_T_MAX
+    assert math.isnan(temp) and math.isnan(press) and math.isnan(detail)
+    assert cause_text is None
+
+    # 2. Standalone cached_geometry path (BASE preparation_c_smoke.c:24).
     out = np.full(5, -99.0, dtype=np.float64)
     status, msg, failure_data, value = mod.cached_geometry(0, -1.0, 0.5, 32, out)
     assert status == 1 and msg and value is None
@@ -651,3 +748,22 @@ def test_f10_invalid_geometry_failure_record_preserves_sentinel_fields():
     assert first_p == _native_properties._SIZE_T_MAX
     assert math.isnan(temp) and math.isnan(press) and math.isnan(detail)
     assert cause_text is None
+
+
+def test_f9_frozen_preparation_report_detects_disabled_water_validation(monkeypatch):
+    """Verify frozen_extension_probe.preparation_report fails if native water_pt validation is bypassed."""
+    from engineering.scripts import frozen_extension_probe as probe
+
+    baseline = probe.preparation_report()
+    assert baseline['water_valid'] == [2]
+    assert baseline['water_rejected'][0] == 10
+
+    real_paired = _native_properties.paired_state
+    def bypassed_water(name, temperature, pressure):
+        if name == 'water_pt':
+            return np.broadcast_shapes(np.shape(temperature), np.shape(pressure)), []
+        return real_paired(name, temperature, pressure)
+
+    monkeypatch.setattr(_native_properties, 'paired_state', bypassed_water)
+    with pytest.raises(RuntimeError, match='water_pt failed to reject'):
+        probe.preparation_report()

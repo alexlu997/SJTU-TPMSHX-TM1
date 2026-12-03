@@ -235,12 +235,19 @@ def cached_sco2(key, temperature, pressure):
                        real_scalar(pressure, allow_nonfinite=True)))
 
 
+def _reject_key_booleans(value):
+    reject_boolean(value)
+    if isinstance(value, np.ndarray):
+        if value.dtype == object:
+            for item in value.flat:
+                _reject_key_booleans(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_key_booleans(item)
+
+
 def co2_pt(keys, temperature, pressure):
-    reject_boolean(keys)
-    if not isinstance(keys, np.ndarray):
-        keys = tuple(keys)
-        for item in keys:
-            reject_boolean(item)
+    _reject_key_booleans(keys)
     shape, buffers = _inputs((temperature, pressure))
     indices = np.ascontiguousarray(np.asarray(keys, dtype=np.uint32).reshape(-1))
     output = np.empty((len(keys),) + shape, dtype=np.float64)

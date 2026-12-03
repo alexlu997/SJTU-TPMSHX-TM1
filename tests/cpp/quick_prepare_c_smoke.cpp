@@ -13,7 +13,7 @@ static tpmshx_preparation_text_v1 text(const char* value) {
     tpmshx_preparation_text_v1 output={value,strlen(value)};return output;
 }
 static tpmshx_quick_input_v2 input(void) {
-    tpmshx_quick_input_v2 value={0};size_t n;
+    tpmshx_quick_input_v2 value{};size_t n;
     const double numbers[]={7.,.5,.084,.025,.07,16.,1e-5,.03,.02,480.,320.,9e6,9e6};
     value.abi_version=2;value.struct_size=sizeof(value);
     for(n=0;n<TPMSHX_QUICK_VALUE_COUNT;++n)value.values[n]=numbers[n];
@@ -22,15 +22,15 @@ static tpmshx_quick_input_v2 input(void) {
     return value;
 }
 static tpmshx_quick_prepared_v2 prepared(void) {
-    tpmshx_quick_prepared_v2 value={0};value.abi_version=2;value.struct_size=sizeof(value);return value;
+    tpmshx_quick_prepared_v2 value{};value.abi_version=2;value.struct_size=sizeof(value);return value;
 }
 static tpmshx_quick_pressure_v2 pressure(void) {
-    tpmshx_quick_pressure_v2 value={0};value.abi_version=2;value.struct_size=sizeof(value);return value;
+    tpmshx_quick_pressure_v2 value{};value.abi_version=2;value.struct_size=sizeof(value);return value;
 }
 #define CHECK(test) do {if(!(test)){fprintf(stderr,"Quick prepare check failed at line %d\n",__LINE__);return 1;}} while(0)
 int main(void) {
     tpmshx_quick_input_v2 raw=input();tpmshx_quick_prepared_v2 full=prepared();
-    tpmshx_quick_pressure_v2 dp=pressure();char error[4096]={0};size_t n;
+    tpmshx_quick_pressure_v2 dp=pressure();char error[4096]{};size_t n;
     uint32_t geometry_reason=0;
     tpmshx_preparation_cache_info_v1 info;
     {

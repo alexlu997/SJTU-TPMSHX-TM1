@@ -11,8 +11,35 @@ namespace p = tpmshx::preparation;
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "line %d: %s\n", __LINE__, #test); return 1; } } while (0)
 
+template <class T>
+static T make_record(uint32_t abi = 1) {
+    T value{};
+    value.abi_version = abi;
+    value.struct_size = sizeof(value);
+    return value;
+}
+
+static tpmshx_preparation_callbacks_v3 make_callbacks(
+    void* context = nullptr,
+    uint32_t validate_grid_stage = 0,
+    int (TPMSHX_PREPARATION_CALL *event)(void*, const tpmshx_preparation_event_v1*) = nullptr,
+    int (TPMSHX_PREPARATION_CALL *validate_host_input)(void*, uint32_t, uint32_t) = nullptr,
+    int (TPMSHX_PREPARATION_CALL *observe_range)(void*, uint32_t, const tpmshx_preparation_range_v1*, uint32_t, uint32_t, double) = nullptr,
+    int (TPMSHX_PREPARATION_CALL *observe_notice)(void*, uint32_t, uint32_t, double, tpmshx_preparation_text_v1) = nullptr) {
+    tpmshx_preparation_callbacks_v3 value{};
+    value.abi_version = TPMSHX_PREPARATION_CALLBACK_ABI_VERSION;
+    value.struct_size = sizeof(value);
+    value.context = context;
+    value.validate_grid_stage = validate_grid_stage;
+    value.event = event;
+    value.validate_host_input = validate_host_input;
+    value.observe_range = observe_range;
+    value.observe_notice = observe_notice;
+    return value;
+}
+
 static tpmshx_preparation_case_input_2d_v1 input(void) {
-    tpmshx_preparation_case_input_2d_v1 value = {0};
+    tpmshx_preparation_case_input_2d_v1 value{};
     size_t side;
     value.abi_version = TPMSHX_PREPARATION_CASE_ABI_VERSION;
     value.struct_size = sizeof(value);
@@ -29,7 +56,7 @@ static tpmshx_preparation_case_input_2d_v1 input(void) {
     return value;
 }
 static tpmshx_preparation_2d_uniform_input_v1 flow_input(tpmshx_preparation_case_input_2d_v1 values) {
-    tpmshx_preparation_2d_uniform_input_v1 source = {1, sizeof(source)};
+    auto source = make_record<tpmshx_preparation_2d_uniform_input_v1>(1);
     source.input = values;
     return source;
 }
@@ -54,10 +81,11 @@ static int TPMSHX_PREPARATION_CALL check_host_input(void* context, uint32_t stag
 
 static int check_uniform(void) {
     tpmshx_preparation_2d_uniform_input_v1 source = flow_input(input()), original = source;
-    tpmshx_preparation_2d_uniform_case_v1 result = {1, sizeof(result)}, before;
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)};
+    auto result = make_record<tpmshx_preparation_2d_uniform_case_v1>(1);
+    tpmshx_preparation_2d_uniform_case_v1 before{};
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 0, 0.};
-    tpmshx_preparation_callbacks_v3 callbacks = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(callbacks), NULL, 0, cancel_event};
+    auto callbacks = make_callbacks(nullptr, 0, cancel_event);
     const tpmshx_preparation_case_2d_v1* prepared = &result.prepared;
     size_t calls = 0;
     char error[2048];
@@ -109,7 +137,7 @@ static int check_uniform(void) {
     CHECK(calls == 1 && strstr(error, "callback failed") && !memcmp(&before, &result, sizeof(result)));
     /* Flat callback validation: validate_grid_stage requires validate_host_input. */
     {
-        tpmshx_preparation_callbacks_v3 bad = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(bad), NULL, 1};
+        auto bad = make_callbacks(nullptr, 1);
         CHECK(tpmshx_preparation_2d_uniform_prepare_case_v1(&original, NULL, &bad, &result, &failure, error, sizeof(error)) == TPMSHX_PREPARATION_INVALID);
         CHECK(!memcmp(&before, &result, sizeof(result)));
     }
@@ -122,10 +150,11 @@ static int check_uniform(void) {
 
 static int check_fluids(void) {
     tpmshx_preparation_2d_uniform_input_v1 source = flow_input(input()), original;
-    tpmshx_preparation_2d_uniform_case_v1 result = {1, sizeof(result)}, before;
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)};
+    auto result = make_record<tpmshx_preparation_2d_uniform_case_v1>(1);
+    tpmshx_preparation_2d_uniform_case_v1 before{};
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
-    tpmshx_preparation_callbacks_v3 callbacks = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(callbacks), NULL, 0, cancel_event};
+    auto callbacks = make_callbacks(nullptr, 0, cancel_event);
     const tpmshx_preparation_case_2d_v1* prepared = &result.prepared;
     char version[] = "saved-version", provenance[] = "saved-source", scope[] = "saved-scope";
     char error[4096];
@@ -200,11 +229,13 @@ static int TPMSHX_PREPARATION_CALL observe_notice(void* context, uint32_t kind, 
     return checks->cancel_observation == 2;
 }
 static int check_cache(const tpmshx_preparation_2d_uniform_input_v1* source) {
-    cache_checks checks = {0};
-    tpmshx_preparation_callbacks_v3 callbacks = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(callbacks), &checks, 0, NULL, NULL,
-        observe_range, observe_notice}, callbacks_before;
-    tpmshx_preparation_2d_uniform_case_v1 result = {1, sizeof(result)}, before;
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)}, failure_before;
+    cache_checks checks{};
+    auto callbacks = make_callbacks(&checks, 0, nullptr, nullptr, observe_range, observe_notice);
+    tpmshx_preparation_callbacks_v3 callbacks_before{};
+    auto result = make_record<tpmshx_preparation_2d_uniform_case_v1>(1);
+    tpmshx_preparation_2d_uniform_case_v1 before{};
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
+    tpmshx_preparation_case_failure_v2 failure_before{};
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
     union { double align; char data[4096]; } error, saved_error;
     double rho[2], kss; size_t side; int mode;
@@ -251,12 +282,13 @@ static int check_cache(const tpmshx_preparation_2d_uniform_input_v1* source) {
 }
 
 static int check_flow(void) {
-    tpmshx_preparation_2d_uniform_input_v1 source = {0}, original;
-    tpmshx_preparation_2d_uniform_flow_v1 query = {0}, query_before;
-    tpmshx_preparation_2d_uniform_case_v1 result = {0}, before;
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)}, failure_before;
+    tpmshx_preparation_2d_uniform_input_v1 source{}, original;
+    tpmshx_preparation_2d_uniform_flow_v1 query{}, query_before;
+    tpmshx_preparation_2d_uniform_case_v1 result{}, before;
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
+    tpmshx_preparation_case_failure_v2 failure_before{};
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
-    tpmshx_preparation_callbacks_v3 callbacks = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(callbacks), NULL, 0, cancel_event};
+    auto callbacks = make_callbacks(nullptr, 0, cancel_event);
     char provenance[] = "mass-source", error[4096], preserved[sizeof(provenance)];
     size_t i, calls = 0;
     double expected_speeds[2], saved_target;
@@ -306,8 +338,8 @@ static int check_flow(void) {
     CHECK(failure.kind == 1 && !memcmp(&before, &result, sizeof(result)));
     source.explicit_targets_kg_s[0] = saved_target;
     {
-        host_checks checks = {0};
-        tpmshx_preparation_callbacks_v3 host = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(host), &checks, 0, NULL, check_host_input};
+        host_checks checks{};
+        auto host = make_callbacks(&checks, 0, nullptr, check_host_input);
         tpmshx_preparation_callbacks_v3 host_before;
         CHECK(!tpmshx_preparation_2d_uniform_prepare_case_v1(&source, &options, &host, &result, &failure, error, sizeof(error)));
         CHECK(checks.count == 1 && checks.stage[0] == 0 && checks.side[0] == 2);
@@ -358,12 +390,12 @@ static int check_flow(void) {
 }
 
 static int check_continuous(void) {
-    tpmshx_preparation_2d_continuous_input_v1 source = {0};
-    tpmshx_preparation_2d_continuous_flow_v1 capacity = {0}, resolved = {0};
-    tpmshx_preparation_2d_continuous_case_v1 result = {0}, before;
-    tpmshx_preparation_case_failure_v2 failure = {0}, failure_before;
+    tpmshx_preparation_2d_continuous_input_v1 source{};
+    tpmshx_preparation_2d_continuous_flow_v1 capacity{}, resolved{};
+    tpmshx_preparation_2d_continuous_case_v1 result{}, before;
+    tpmshx_preparation_case_failure_v2 failure{}, failure_before;
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
-    tpmshx_preparation_callbacks_v3 callbacks = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(callbacks), NULL, 0, cancel_event};
+    auto callbacks = make_callbacks(nullptr, 0, cancel_event);
     double decisions[] = {4.5, 6., 7.5, 5.4, .31, .42, .59, .36}, saved[8];
     char error[4096];
     size_t i, calls = 0;
@@ -385,8 +417,8 @@ static int check_continuous(void) {
     for (i = 0; i < 2; ++i) source.explicit_targets_kg_s[i] = capacity.flow.capacities[i] * 6.;
     CHECK(!tpmshx_preparation_2d_continuous_resolve_flow_v1(&source, &options, NULL, &resolved, &failure, error, sizeof(error)));
     {
-        host_checks checks = {0};
-        tpmshx_preparation_callbacks_v3 host = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(host), &checks, 0, NULL, check_host_input};
+        host_checks checks{};
+        auto host = make_callbacks(&checks, 0, nullptr, check_host_input);
         CHECK(!tpmshx_preparation_2d_continuous_prepare_case_v1(&source, &options, &host, &result, &failure, error, sizeof(error)));
         CHECK(checks.count == 1 && checks.stage[0] == 0 && checks.side[0] == 2);
     }
@@ -439,7 +471,7 @@ static int check_continuous(void) {
 }
 
 static tpmshx_preparation_2d_zoned_input_v1 zoned_input(tpmshx_preparation_zone_region_v5* regions, char* first, char* second) {
-    tpmshx_preparation_2d_zoned_input_v1 source = {1, sizeof(source)};
+    auto source = make_record<tpmshx_preparation_2d_zoned_input_v1>(1);
     size_t side;
     source.input = input(); source.input.geometry_mode = 2;
     source.input.requested_nx = 8; source.input.requested_ny = 6;
@@ -467,15 +499,17 @@ static int cells_physical(const tpmshx_preparation_array_v1* porosity, const tpm
 }
 
 static int check_zoned(void) {
-    tpmshx_preparation_zone_region_v5 regions[2] = {{0}}, saved_regions[2];
+    tpmshx_preparation_zone_region_v5 regions[2]{}, saved_regions[2];
     char first[] = "first", second[] = "second", error[4096];
     tpmshx_preparation_2d_zoned_input_v1 source = zoned_input(regions, first, second), original = source;
-    tpmshx_preparation_2d_zoned_case_v1 result = {1, sizeof(result)}, before;
-    tpmshx_preparation_2d_stripe_case_v1 stripe = {1, sizeof(stripe)};
-    tpmshx_preparation_2d_zoned_flow_v1 flow = {1, sizeof(flow)};
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)}, failure_before;
+    auto result = make_record<tpmshx_preparation_2d_zoned_case_v1>(1);
+    tpmshx_preparation_2d_zoned_case_v1 before{};
+    auto stripe = make_record<tpmshx_preparation_2d_stripe_case_v1>(1);
+    auto flow = make_record<tpmshx_preparation_2d_zoned_flow_v1>(1);
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
+    tpmshx_preparation_case_failure_v2 failure_before{};
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
-    tpmshx_preparation_callbacks_v3 callbacks = {TPMSHX_PREPARATION_CALLBACK_ABI_VERSION, sizeof(callbacks), NULL, 0, cancel_event};
+    auto callbacks = make_callbacks(nullptr, 0, cancel_event);
     tpmshx_preparation_zone_region_v5* source_regions = regions;
     size_t i, calls = 0;
     memcpy(saved_regions, regions, sizeof(regions));
@@ -551,9 +585,10 @@ static int check_zoned(void) {
 
 static int check_sigmoid_resume(tpmshx_preparation_2d_sigmoid_input_v1 source,
     const tpmshx_preparation_case_options_v1* options) {
-    tpmshx_preparation_2d_sigmoid_case_v1 prefix = {1, sizeof(prefix)}, final = {1, sizeof(final)};
-    tpmshx_preparation_2d_sigmoid_input_v1 resume = {1, sizeof(resume)};
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)};
+    auto prefix = make_record<tpmshx_preparation_2d_sigmoid_case_v1>(1);
+    auto final = make_record<tpmshx_preparation_2d_sigmoid_case_v1>(1);
+    auto resume = make_record<tpmshx_preparation_2d_sigmoid_input_v1>(1);
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
     double porosity[41 * 31], area[41 * 31];
     char error[4096];
     size_t i;
@@ -597,10 +632,12 @@ static int check_sigmoid_resume(tpmshx_preparation_2d_sigmoid_input_v1 source,
 }
 
 static int check_sigmoid(void) {
-    tpmshx_preparation_2d_sigmoid_input_v1 source = {1, sizeof(source)};
-    tpmshx_preparation_2d_sigmoid_case_v1 result = {1, sizeof(result)}, before;
-    tpmshx_preparation_zone_region_v5 region = {};
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)}, failure_before;
+    auto source = make_record<tpmshx_preparation_2d_sigmoid_input_v1>(1);
+    auto result = make_record<tpmshx_preparation_2d_sigmoid_case_v1>(1);
+    tpmshx_preparation_2d_sigmoid_case_v1 before{};
+    tpmshx_preparation_zone_region_v5 region{};
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
+    tpmshx_preparation_case_failure_v2 failure_before{};
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
     double decisions[36]; char error[4096]; size_t i;
     source.input = input(); source.input.geometry_mode = 2;
@@ -639,15 +676,20 @@ static int check_sigmoid(void) {
 }
 
 static int check_offset(void) {
-    tpmshx_preparation_2d_uniform_input_v1 source = {0}, original;
-    tpmshx_preparation_2d_uniform_case_v1 result = {1, sizeof(result)}, before;
-    tpmshx_preparation_2d_zoned_input_v1 zoned = {99, sizeof(zoned)};
-    tpmshx_preparation_2d_sigmoid_input_v1 sigmoid = {99, sizeof(sigmoid)};
-    tpmshx_preparation_2d_zoned_case_v1 zoned_case = {1, sizeof(zoned_case)}, zoned_before;
-    tpmshx_preparation_2d_sigmoid_case_v1 sigmoid_case = {1, sizeof(sigmoid_case)}, sigmoid_before;
-    tpmshx_preparation_2d_zoned_flow_v1 zoned_flow = {1, sizeof(zoned_flow)}, zoned_flow_before;
-    tpmshx_preparation_2d_sigmoid_flow_v1 sigmoid_flow = {1, sizeof(sigmoid_flow)}, sigmoid_flow_before;
-    tpmshx_preparation_case_failure_v2 failure = {2, sizeof(failure)};
+    tpmshx_preparation_2d_uniform_input_v1 source{}, original;
+    auto result = make_record<tpmshx_preparation_2d_uniform_case_v1>(1);
+    tpmshx_preparation_2d_uniform_case_v1 before{};
+    auto zoned = make_record<tpmshx_preparation_2d_zoned_input_v1>(99);
+    auto sigmoid = make_record<tpmshx_preparation_2d_sigmoid_input_v1>(99);
+    auto zoned_case = make_record<tpmshx_preparation_2d_zoned_case_v1>(1);
+    tpmshx_preparation_2d_zoned_case_v1 zoned_before{};
+    auto sigmoid_case = make_record<tpmshx_preparation_2d_sigmoid_case_v1>(1);
+    tpmshx_preparation_2d_sigmoid_case_v1 sigmoid_before{};
+    auto zoned_flow = make_record<tpmshx_preparation_2d_zoned_flow_v1>(1);
+    tpmshx_preparation_2d_zoned_flow_v1 zoned_flow_before{};
+    auto sigmoid_flow = make_record<tpmshx_preparation_2d_sigmoid_flow_v1>(1);
+    tpmshx_preparation_2d_sigmoid_flow_v1 sigmoid_flow_before{};
+    auto failure = make_record<tpmshx_preparation_case_failure_v2>(2);
     tpmshx_preparation_case_options_v1 options = {1, sizeof(options), 0, 1, 0.};
     char error[4096]; size_t side, column;
     source.abi_version = 1; source.struct_size = sizeof(source);

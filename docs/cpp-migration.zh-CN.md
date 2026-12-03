@@ -111,7 +111,7 @@ Preparation ABI 5 采用扁平的 `(abi_version, struct_size)` 输入结构、�
 流动和快速设计准备入口在标量除零时返回状态码 13。
 所有现行二维、三维、入口查询和 Quick Design 准备入口见[原生阶段接口](native-stages.zh-CN.md)：
 
-- [入口物性查询](native-stages.zh-CN.md#入口物性查询)：`_tm1_preparation.query_inlet_properties` 返回 12 个 `float64` 标量，无需网格或求解器。
+- [入口物性查询](native-stages.zh-CN.md#入口物性查询)：`_tm1_preparation.query_inlet_properties` 返回四元组 `(status, message, failure, payload)`，成功时 `payload` 为包含 12 个 `float64` 标量的列表（由 `inlet_properties.py` 解包为 12 元组），无需网格或求解器。
 - [空间几何总质量流量](native-stages.zh-CN.md#空间几何总质量流量)：均匀、连续 XY、离散分区与 sigmoid 输入的容量查询、流量解析和完整二维准备。
 - 准备扩展持有入口与 sigmoid 表缓存。[准备缓存与观测](native-stages.zh-CN.md#准备缓存与观测)
 - [既有偏移几何](native-stages.zh-CN.md#既有偏移几何)：非零 `delta_levelset` 的名义热侧几何与分流规则。

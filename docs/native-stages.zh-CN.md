@@ -70,7 +70,9 @@ Python 按原顺序去重合并算例通知与运行期 `nu-evidence` 警告，�
 | 10 | `H_sf` | W/(m²·K) |
 | 11 | `K_ff` | W/(m·K) |
 
-该查询以 Python 元组返回 12 个纯 `float64` 标量，无需释放调用。
+`_tm1_preparation.query_inlet_properties` 返回四元组 `(status, message, failure, payload)`，无需释放调用。
+成功时（`status == 0`），`payload` 为包含 12 个 `float64` 标量的 Python `list`；失败时（`status != 0`），`payload` 为 `None`，`failure` 携带结构化诊断字段。
+Python 适配器 `python/cpp_interface/inlet_properties.py` 负责解包该四元组，在非零状态时抛出异常，成功时以 Python 元组返回这 12 个 `float64` 标量。
 可选的 Python 回调在原生计算释放 GIL 后按需同步接收范围、通知和浮点事件。
 独立的 `tpms_calc.compute` 选择注册流体，逐次计算 `K_ss` 并处理警告。
 它调用准备扩展的 `_tm1_preparation.query_cached_inlet`，共享入口缓存由该扩展持有。
@@ -186,8 +188,8 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 - `tpmshx_quick_pressure_fractions_v3` 跳过热学网格与设计场数组，仅在该查询内将所有非 `cross` 布置按逆流截面处理，并按值返回 `tpmshx_quick_pressure_v2`（无需释放）。
 - 两类输出均按计算顺序记录 `floating_events[4]`（A 物性、A 普朗特数、B 物性、B 普朗特数）及经验物性拟合 `ranges`。
 - 两个操作共用准备扩展内的标量几何和 EOS 缓存。可选输出 `geometry_reason` 给出标量几何失败原因。
-- `_tm1_preparation.cached_co2` 同时返回 D/V/L/C/H。`_tm1_preparation.cached_sco2` 返回单个指定物性值。两种 EOS 缓存容量各为 4,096 项。
-- `_tm1_preparation.cached_geometry` 返回五个几何标量。传入 `native/include/tpmshx/property_c_api.h` 中定义的缓存编号，调用 `_tm1_preparation.read_cache_info` 查询统计，调用 `_tm1_preparation.clear_cache` 清空该缓存。
+- `_tm1_preparation.cached_co2` 接收必需的 5 元素可写 `out` 缓冲区，原地写入 D/V/L/C/H 并返回 `(status, message, failure, None)`。`_tm1_preparation.cached_sco2` 返回 `(status, message, failure, value)`，成功时 `value` 为单个指定 `float64` 物性值。两种 EOS 缓存容量各为 4,096 项。
+- `_tm1_preparation.cached_geometry` 接收必需的 5 元素可写 `out` 缓冲区，原地写入五个几何标量并返回 `(status, message, failure, None)`（成功时为 `(0, '', None, None)`；适配器 `_native_properties.cached_geometry` 返回 5 元素 NumPy 数组或在失败时抛出异常）。传入 `native/include/tpmshx/property_c_api.h` 中定义的缓存编号，调用 `_tm1_preparation.read_cache_info` 查询统计，调用 `_tm1_preparation.clear_cache` 清空该缓存。
 
 ### 准备态执行与评估
 

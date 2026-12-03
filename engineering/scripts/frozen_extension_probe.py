@@ -75,6 +75,16 @@ def preparation_report():
     rho = _native_properties.empirical(2, 350.0, 200000.0)
     water_shape, _ = _native_properties.paired_state(
         'water_pt', np.array([300.0, 340.0]), np.array([200000.0, 200000.0]))
+    try:
+        _native_properties.paired_state('water_pt', np.array([500.0]), np.array([100000.0]))
+    except _native_properties.StateError as error:
+        failure = error.failure
+        water_rejected = [
+            error.status, failure.reason, failure.index,
+            failure.temperature, failure.pressure, failure.detail, str(error),
+        ]
+    else:
+        raise RuntimeError('native water_pt failed to reject superheated steam at 500 K, 100 kPa')
     co2_cached = list(_native_properties.cached_co2(320.0, 9.0e6))
     co2_pt = [arr.tolist() for arr in _native_properties.co2_pt(
         (0, 1, 2, 3, 4), np.array([320.0, 480.0]), np.array([9.0e6, 12.0e6]))]
@@ -151,6 +161,7 @@ def preparation_report():
         geometry=geom,
         air_density=rho,
         water_valid=list(water_shape),
+        water_rejected=water_rejected,
         co2_cached=co2_cached,
         co2_pt=co2_pt,
         sco2_cached=sco2_cached,

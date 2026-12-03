@@ -112,9 +112,9 @@ def sco2_prop(key: str | tuple[str, ...], T_K, P_Pa):
 
 @lru_cache(maxsize=4096)
 def _sco2_temperature_cached(h_Jkg: float, P_Pa: float) -> float:
-    _native_properties.sco2_scalar_pressure(P_Pa)
+    _native_properties.sco2_scalar_pressure(float(P_Pa))
     try:
-        return _native_properties.sco2_hp(h_Jkg, P_Pa, scalar=True)
+        return _native_properties.sco2_hp(float(h_Jkg), float(P_Pa), scalar=True)
     except _native_properties.StateError as error:
         raise ValueError(str(error)) from None
 
@@ -125,16 +125,9 @@ def sco2_temperature(h_Jkg: float, P_Pa: float) -> float:
     Validate both the supplied pressure and the returned temperature against
     this module's state bounds.
     """
-    reject_boolean(P_Pa)
     reject_boolean(h_Jkg)
-    pressure = non_boolean_float(P_Pa)
-    try:
-        enthalpy = non_boolean_float(h_Jkg)
-    except (TypeError, ValueError):
-        # Preserve the original pressure-before-enthalpy error order when both fail.
-        _native_properties.sco2_scalar_pressure(pressure)
-        raise
-    return _sco2_temperature_cached(enthalpy, pressure)
+    reject_boolean(P_Pa)
+    return _sco2_temperature_cached(h_Jkg, P_Pa)
 
 
 sco2_temperature.cache_info = _sco2_temperature_cached.cache_info  # type: ignore[attr-defined]

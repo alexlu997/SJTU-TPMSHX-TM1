@@ -11,9 +11,9 @@
     for (record_=0;record_<6;++record_) for (field_=0;field_<2;++field_) { \
         request_type request_=(base); \
         tpmshx_preparation_case_options_v1 options_={1,sizeof(options_),0,1,0.}; \
-        tpmshx_preparation_callbacks_v3 callbacks_={0}; \
-        tpmshx_preparation_case_failure_v2 failure_={0}; \
-        result_type result_={0},saved_result_; \
+        tpmshx_preparation_callbacks_v3 callbacks_{}; \
+        tpmshx_preparation_case_failure_v2 failure_{}; \
+        result_type result_{},saved_result_; \
         uint32_t* versions_[6]; size_t* sizes_[6]; \
         callbacks_.abi_version=2;callbacks_.struct_size=sizeof(callbacks_); \
         result_.abi_version=1;result_.struct_size=sizeof(result_); \
@@ -33,7 +33,7 @@
 
 /* A request with an invalid geometry mode or grid rectangle must report an input failure without writing its result. */
 #define REJECT_INPUT(function,result_type,request,expected) do { \
-    result_type result_={0},saved_result_; \
+    result_type result_{},saved_result_; \
     result_.abi_version=1;result_.struct_size=sizeof(result_);saved_result_=result_; \
     failure.kind=0;error[0]=0; \
     CHECK(function(&(request),&options,NULL,&result_,&failure,error,sizeof(error))==1); \
@@ -43,7 +43,7 @@
 
 /* A request with a null cell buffer and positive count fails in the pointer pre-check without touching diagnostics. */
 #define REJECT_BUFFER(function,result_type,request) do { \
-    result_type result_={0},saved_result_; \
+    result_type result_{},saved_result_; \
     result_.abi_version=1;result_.struct_size=sizeof(result_);saved_result_=result_; \
     memset(error,17,sizeof(error));memcpy(saved_error,error,sizeof(error));saved_failure=failure; \
     CHECK(function(&(request),&options,NULL,&result_,&failure,error,sizeof(error))==1); \
@@ -55,7 +55,7 @@
 #define REJECT_ALIAS(function,request,result,data,bytes) do { \
     static unsigned char outer_[16384],view_[4096]; \
     char text_[16]="unchanged",saved_text_[16]; \
-    tpmshx_preparation_case_failure_v2 failure_={0},saved_failure_; \
+    tpmshx_preparation_case_failure_v2 failure_{},saved_failure_; \
     const unsigned char* view_data_=(const unsigned char*)(data); \
     size_t view_size_=(bytes),offset_=0; \
     CHECK(view_data_ && view_size_ && view_size_<=sizeof(view_) && sizeof(result)<=sizeof(outer_)); \
@@ -81,12 +81,15 @@ static int TPMSHX_PREPARATION_CALL dummy_host(void* context,uint32_t stage,uint3
     (void)context;(void)stage;(void)side;return 0;
 }
 int main(void) {
-    tpmshx_preparation_case_input_3d_v1 input={0},original;
-    tpmshx_preparation_case_failure_v2 failure={0},saved_failure;
+    tpmshx_preparation_case_input_3d_v1 input{},original;
+    tpmshx_preparation_case_failure_v2 failure{},saved_failure;
     tpmshx_preparation_case_options_v1 options={1,sizeof(options),0,1,0.};
-    tpmshx_preparation_callbacks_v3 callback={TPMSHX_PREPARATION_CALLBACK_ABI_VERSION,sizeof(callback),NULL,0,stop_event};
+    tpmshx_preparation_callbacks_v3 callback{};
+    callback.abi_version=TPMSHX_PREPARATION_CALLBACK_ABI_VERSION;
+    callback.struct_size=sizeof(callback);
+    callback.event=stop_event;
     const double dimensions[3]={.182,.042,.031};
-    char error[4096]={0},saved_error[4096],source[]="source";
+    char error[4096]{},saved_error[4096],source[]="source";
     size_t i,calls=0;
     input.abi_version=1;input.struct_size=sizeof(input);
     failure.abi_version=2;failure.struct_size=sizeof(failure);
@@ -102,9 +105,9 @@ int main(void) {
     CHECK(tpmshx_preparation_abi_version_v1()==TPMSHX_PREPARATION_ABI_VERSION);
     {
         /* Uniform 3D preparation uses spatial v1 with geometry_mode 0 and no grid cells. */
-        tpmshx_preparation_3d_spatial_input_v1 request={0},saved_request;
-        tpmshx_preparation_3d_spatial_flow_v1 flow={0},saved_flow;
-        tpmshx_preparation_3d_spatial_case_v1 combined={0},saved_combined;
+        tpmshx_preparation_3d_spatial_input_v1 request{},saved_request;
+        tpmshx_preparation_3d_spatial_flow_v1 flow{},saved_flow;
+        tpmshx_preparation_3d_spatial_case_v1 combined{},saved_combined;
         request.abi_version=flow.abi_version=combined.abi_version=1;
         request.struct_size=sizeof(request);flow.struct_size=sizeof(flow);combined.struct_size=sizeof(combined);
         request.input=original;
@@ -127,7 +130,9 @@ int main(void) {
         combined.abi_version=1;combined.struct_size=sizeof(combined);saved_combined=combined;
         /* 3D requires validate_grid_stage to be zero. */
         {
-            tpmshx_preparation_callbacks_v3 bad={TPMSHX_PREPARATION_CALLBACK_ABI_VERSION,sizeof(bad)};
+            tpmshx_preparation_callbacks_v3 bad{};
+            bad.abi_version=TPMSHX_PREPARATION_CALLBACK_ABI_VERSION;
+            bad.struct_size=sizeof(bad);
             bad.validate_grid_stage=1;bad.validate_host_input=dummy_host;
             CHECK(tpmshx_preparation_3d_spatial_prepare_case_v1(&request,&options,&bad,&combined,&failure,error,sizeof(error))==1);
             CHECK(!memcmp(&saved_combined,&combined,sizeof(combined)));
@@ -185,9 +190,9 @@ int main(void) {
         CHECK(calls==1 && failure.kind==3 && !memcmp(&combined,&saved_combined,sizeof(combined)));
     }
     {
-        tpmshx_preparation_3d_continuous_input_v1 request={0},saved_request;
-        tpmshx_preparation_3d_continuous_flow_v1 flow={0};
-        tpmshx_preparation_3d_continuous_case_v1 combined={0},saved_combined;
+        tpmshx_preparation_3d_continuous_input_v1 request{},saved_request;
+        tpmshx_preparation_3d_continuous_flow_v1 flow{};
+        tpmshx_preparation_3d_continuous_case_v1 combined{},saved_combined;
         double decisions[]={4.5,6.,7.5,5.4,.31,.42,.59,.36},saved_decisions[8];
         request.abi_version=flow.abi_version=combined.abi_version=1;
         request.struct_size=sizeof(request);flow.struct_size=sizeof(flow);combined.struct_size=sizeof(combined);
@@ -236,9 +241,9 @@ int main(void) {
         CHECK(!memcmp(&failure,&saved_failure,sizeof(failure)));
     }
     {
-        tpmshx_preparation_3d_spatial_input_v1 request={0},saved_request;
-        tpmshx_preparation_3d_spatial_flow_v1 flow={0};
-        tpmshx_preparation_3d_spatial_case_v1 combined={0},saved_combined;
+        tpmshx_preparation_3d_spatial_input_v1 request{},saved_request;
+        tpmshx_preparation_3d_spatial_flow_v1 flow{};
+        tpmshx_preparation_3d_spatial_case_v1 combined{},saved_combined;
         tpmshx_preparation_grid_cell_3d_v4 cells[2]={
             {{0.,.7,0.,1.},4.5,.31},
             {{.4,1.,.2,.8},7.5,.59}},saved_cells[2];
@@ -293,12 +298,12 @@ int main(void) {
     }
     {
         /* Record versions, geometry transport, grid rectangles, out-of-range evidence, and aliases on 3D entries. */
-        tpmshx_preparation_3d_spatial_input_v1 uniform={0},grid,bad_spatial,cold_spatial;
-        tpmshx_preparation_3d_continuous_input_v1 continuous={0},experimental,bad_continuous,cold_continuous;
-        tpmshx_preparation_3d_spatial_flow_v1 spatial_flow={0},saved_spatial_flow;
-        tpmshx_preparation_3d_spatial_case_v1 spatial_case={0};
-        tpmshx_preparation_3d_continuous_flow_v1 continuous_flow={0},saved_continuous_flow;
-        tpmshx_preparation_3d_continuous_case_v1 continuous_case={0},drag_case={0};
+        tpmshx_preparation_3d_spatial_input_v1 uniform{},grid,bad_spatial,cold_spatial;
+        tpmshx_preparation_3d_continuous_input_v1 continuous{},experimental,bad_continuous,cold_continuous;
+        tpmshx_preparation_3d_spatial_flow_v1 spatial_flow{},saved_spatial_flow;
+        tpmshx_preparation_3d_spatial_case_v1 spatial_case{};
+        tpmshx_preparation_3d_continuous_flow_v1 continuous_flow{},saved_continuous_flow;
+        tpmshx_preparation_3d_continuous_case_v1 continuous_case{},drag_case{};
         tpmshx_preparation_grid_cell_3d_v4 cells[2]={{{0.,.7,0.,1.},4.5,.31},{{.4,1.,.2,.8},7.5,.59}},bad_cells[2];
         double decisions[]={4.5,6.,7.5,5.4,.31,.42,.59,.36};
         char nu_source[]="source";
