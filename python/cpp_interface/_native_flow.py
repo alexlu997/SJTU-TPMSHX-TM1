@@ -70,13 +70,24 @@ def inlet_speeds(targets, capacities):
     return tuple(_call('inlet_speeds', packed_targets, packed_capacities))
 
 
+def _flag(value, operation):
+    code = int(value)
+    if code not in (0, 1):
+        raise native_error('preparation', operation, 1, 'preparation flag must be zero or one')
+    return bool(code)
+
+
 def quick_design_sections(epsilon, width, length, height, cross):
-    values = _call('quick_design_sections', *map(_scalar, (epsilon, width, length, height)), bool(cross))
+    packed = tuple(map(_scalar, (epsilon, width, length, height)))
+    flag = _flag(cross, 'tpmshx_preparation_quick_design_sections_v1')
+    values = _call('quick_design_sections', *packed, flag)
     return values[0], length, values[2], width if cross else length
 
 
 def quick_design_flow(mass_flow, area, density, air):
-    values = _call('quick_design_flow', *map(_scalar, (mass_flow, area, density)), bool(air))
+    packed = tuple(map(_scalar, (mass_flow, area, density)))
+    flag = _flag(air, 'tpmshx_preparation_quick_design_flow_v1')
+    values = _call('quick_design_flow', *packed, flag)
     return values[0], None if air else values[1]
 
 
@@ -113,10 +124,12 @@ def closure_geometry_ratio(diameter_m, cell_mm):
     return result if result.ndim else float(result)
 
 
-def collect_range(values, lower, upper):
+def collect_range(values, lower, upper, *, module=None):
     storage = np.require(reject_boolean(values), dtype=np.float64, requirements=['C', 'A']).ravel()
-    have_finite, minimum, maximum, min_idx, max_idx, low, high, size, nonfinite = _call(
-        'collect_range', storage, _scalar(lower), _scalar(upper))
+    target = _module() if module is None else module
+    status, message, result = target.collect_range(storage, _scalar(lower), _scalar(upper))
+    _check_status('tpmshx_preparation_collect_range_v1', status, message)
+    have_finite, minimum, maximum, min_idx, max_idx, low, high, size, nonfinite = result
     return SimpleNamespace(have_finite=int(have_finite), minimum=minimum, maximum=maximum,
                            minimum_index=min_idx, maximum_index=max_idx,
                            low=low, high=high, size=size, nonfinite=nonfinite)

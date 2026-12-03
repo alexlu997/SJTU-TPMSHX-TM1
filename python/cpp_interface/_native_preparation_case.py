@@ -170,7 +170,8 @@ _SigmoidInput = _struct('SigmoidInput', [('abi_version', _U), ('struct_size', _S
     ('input', _Input), *_FlowOptions, ('kind', _U), ('axis', _U),
     ('regions', ct.POINTER(_Region)), ('region_count', _S),
     ('controls', _SigmoidControls), ('lut', _LUTView), ('model', _SpatialModel),
-    ('defer_default_lut', _U), ('prefix', ct.c_void_p)])
+    ('defer_default_lut', _U), ('prefix', ct.c_void_p),
+    ('lut_topology', _U), ('lut_resolution', _S)])
 _SigmoidFlow = _struct('SigmoidFlow', [('abi_version', _U), ('struct_size', _S),
     ('flow', _Flow), ('kind', _U), ('axis', _U),
     ('regions', ct.POINTER(_Region)), ('region_count', _S),

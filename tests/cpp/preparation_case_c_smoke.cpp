@@ -1,6 +1,6 @@
 #include "tpmshx/preparation_case_c_api.h"
-#include "scalar_cache.hpp"
-#include "sigmoid_preparation.hpp"
+#include "../../native/preprocess/scalar_cache.hpp"
+#include "../../native/preprocess/sigmoid_preparation.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -570,6 +570,20 @@ static int check_sigmoid_resume(tpmshx_preparation_2d_sigmoid_input_v1 source,
     resume.lut.porosity = tpmshx_preparation_array_v1{porosity, 41 * 31};
     resume.lut.area_density_per_m = tpmshx_preparation_array_v1{area, 41 * 31};
     resume.lut.porosity_fast = resume.lut.area_fast = 1;
+    // Reject mismatched topology or resolution before consuming prefix.
+    resume.lut_topology = source.input.topology ^ 1u;
+    resume.lut_resolution = prefix.lut_resolution;
+    CHECK(tpmshx_preparation_2d_sigmoid_prepare_case_v1(&resume, NULL, NULL, &final, &failure, error, sizeof(error))
+        == TPMSHX_PREPARATION_INVALID);
+    CHECK(strstr(error, "sigmoid resume table does not match the request") && !final.owner && !final.prefix);
+    final.abi_version = 1; final.struct_size = sizeof(final);
+    resume.lut_topology = source.input.topology;
+    resume.lut_resolution = 16;
+    CHECK(tpmshx_preparation_2d_sigmoid_prepare_case_v1(&resume, NULL, NULL, &final, &failure, error, sizeof(error))
+        == TPMSHX_PREPARATION_INVALID);
+    CHECK(strstr(error, "sigmoid resume table does not match the request") && !final.owner && !final.prefix);
+    final.abi_version = 1; final.struct_size = sizeof(final);
+    resume.lut_resolution = prefix.lut_resolution;
     CHECK(!tpmshx_preparation_2d_sigmoid_prepare_case_v1(&resume, NULL, NULL, &final, &failure, error, sizeof(error)));
     CHECK(final.owner && final.cell_count == 48 && final.prepared.input.length_m == source.input.length_m);
     CHECK(final.controls.decision_mm.size == 36 && final.prepared.input.sides[1].temperature_K == 300.);

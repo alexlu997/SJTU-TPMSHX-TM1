@@ -194,6 +194,7 @@ void bind_preparation_flow(nb::module_& module) {
                 throw std::invalid_argument("closure ratio input extents differ");
             if (out.size != d.size)
                 throw std::invalid_argument("closure ratio output extent is incorrect");
+            reject_output_overlap(out, d, l);
             const auto result = prep::closure_geometry_ratio(d.view(), l.view());
             copy_out(result, out, "closure ratio output extent is incorrect");
         });

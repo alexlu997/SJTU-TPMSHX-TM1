@@ -236,6 +236,11 @@ def cached_sco2(key, temperature, pressure):
 
 
 def co2_pt(keys, temperature, pressure):
+    reject_boolean(keys)
+    if not isinstance(keys, np.ndarray):
+        keys = tuple(keys)
+        for item in keys:
+            reject_boolean(item)
     shape, buffers = _inputs((temperature, pressure))
     indices = np.ascontiguousarray(np.asarray(keys, dtype=np.uint32).reshape(-1))
     output = np.empty((len(keys),) + shape, dtype=np.float64)

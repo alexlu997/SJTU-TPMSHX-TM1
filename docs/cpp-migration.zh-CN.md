@@ -24,12 +24,12 @@ Linux x86_64 仅支持独立结果评估。
 
 ## C++ 核心范围
 
-一个共享库和三个 CPython 扩展承担生产数值计算。
+四个 CPython 扩展承担生产数值计算。
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 2：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
-| 准备库 | [preprocess](../native/preprocess/) | Preparation ABI 5 与 Quick Design 准备 v3：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
+| 准备扩展 | [preprocess](../native/preprocess/) | 准备扩展接口 1（`_tm1_preparation`，nanobind 查询）与同一镜像内保留的 Preparation ABI 5 及 Quick Design 准备 v3 C 入口：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
 | 求解库 | [solver](../native/solver/) | 求解扩展接口 1（`_tm1_solver`）：Quick Design、完整二维（`Run2D`）与完整三维（`Run3D` 及 `take_result()` 所有权约定）。 |
 | 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
 
@@ -111,15 +111,15 @@ Preparation ABI 5 采用扁平的 `(abi_version, struct_size)` 输入结构、�
 流动和快速设计准备入口在标量除零时返回状态码 13。
 所有现行二维、三维、入口查询和 Quick Design 准备入口见[原生阶段接口](native-stages.zh-CN.md)：
 
-- [入口物性查询](native-stages.zh-CN.md#入口物性查询)：`tpmshx_query_inlet_properties_v2` 返回 12 个 `float64` 标量，无需网格或求解器。
+- [入口物性查询](native-stages.zh-CN.md#入口物性查询)：`_tm1_preparation.query_inlet_properties` 返回 12 个 `float64` 标量，无需网格或求解器。
 - [空间几何总质量流量](native-stages.zh-CN.md#空间几何总质量流量)：均匀、连续 XY、离散分区与 sigmoid 输入的容量查询、流量解析和完整二维准备。
-- 准备库持有入口与 sigmoid 表缓存。[准备缓存与观测](native-stages.zh-CN.md#准备缓存与观测)
+- 准备扩展持有入口与 sigmoid 表缓存。[准备缓存与观测](native-stages.zh-CN.md#准备缓存与观测)
 - [既有偏移几何](native-stages.zh-CN.md#既有偏移几何)：非零 `delta_levelset` 的名义热侧几何与分流规则。
 - [均匀三维准备](native-stages.zh-CN.md#均匀三维准备)：基于 `preparation_case_3d_c_api.h` 的均匀、连续 XY/XYZ 与 XY 网格矩形三维准备。
 - [Quick Design 阶段](native-stages.zh-CN.md#quick-design-阶段)：`tpmshx_prepare_quick_design_v3`、`tpmshx_quick_pressure_fractions_v3`。
 
 共享 JSON 与 CSV 权威来源见[模型资源](model-resources.md#当前资源与研究输出)。
-二维与三维准备共用 `tpmshx_preparation_df_experiment_scope_v1` 执行布局与 HX 实验域检查。
+二维与三维准备共用 `_tm1_preparation.df_experiment_scope` 执行布局与 HX 实验域检查。
 私有 `scalar_range_samples.hpp` 每侧最多保留 8 个空气场标量观测值（原始通知、极值与末次采样），完整数组记录仍覆盖全部单元。
 
 单独发布准备库需要同一缓存中的锁定源码、锁定 CMake 与已构建的 CoolProp 静态库。

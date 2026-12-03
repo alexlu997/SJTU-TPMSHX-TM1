@@ -125,8 +125,15 @@ def sco2_temperature(h_Jkg: float, P_Pa: float) -> float:
     Validate both the supplied pressure and the returned temperature against
     this module's state bounds.
     """
+    reject_boolean(P_Pa)
+    reject_boolean(h_Jkg)
     pressure = non_boolean_float(P_Pa)
-    enthalpy = non_boolean_float(h_Jkg)
+    try:
+        enthalpy = non_boolean_float(h_Jkg)
+    except (TypeError, ValueError):
+        # Preserve the original pressure-before-enthalpy error order when both fail.
+        _native_properties.sco2_scalar_pressure(pressure)
+        raise
     return _sco2_temperature_cached(enthalpy, pressure)
 
 

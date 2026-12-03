@@ -1,9 +1,9 @@
 #include "tpmshx/preparation_case.hpp"
 #include "tpmshx/preparation_df.hpp"
 #include "tpmshx/preparation_flow.hpp"
-#include "preparation_properties.hpp"
-#include "scalar_cache.hpp"
-#include "sigmoid_preparation.hpp"
+#include "../../native/preprocess/preparation_properties.hpp"
+#include "../../native/preprocess/scalar_cache.hpp"
+#include "../../native/preprocess/sigmoid_preparation.hpp"
 
 #include <cfenv>
 #include <cmath>
@@ -94,12 +94,27 @@ int check_inlet_and_sigmoid() {
 
     p::clear_scalar_cache(TPMSHX_PREPARATION_CACHE_INLET);
     const auto cold = p::query_cached_inlet(query.inlet);
-    const auto warm = p::query_cached_inlet(query.inlet);
-    CHECK(!cold.evidence.ranges.empty() && warm.evidence.events.empty());
-    CHECK(cold.properties.rho == warm.properties.rho && cold.properties.re != direct[5]);
-    const auto info = p::scalar_cache_info(TPMSHX_PREPARATION_CACHE_INLET);
-    CHECK(info.hits == 1 && info.misses == 1);
+    {
+        const auto warm = p::query_cached_inlet(query.inlet);
+        CHECK(!cold.evidence.ranges.empty() && warm.evidence.events.empty());
+        const auto& a = cold.properties;
+        const auto& b = warm.properties;
+        const double cold12[12]{a.rho, a.mu, a.k_f, a.cp, a.pr, a.re, a.nu,
+            a.permeability_m2, a.forchheimer_per_m, a.pressure_gradient_Pa_m,
+            a.surface_transfer_W_m2K, a.fluid_conductivity_W_mK};
+        const double warm12[12]{b.rho, b.mu, b.k_f, b.cp, b.pr, b.re, b.nu,
+            b.permeability_m2, b.forchheimer_per_m, b.pressure_gradient_Pa_m,
+            b.surface_transfer_W_m2K, b.fluid_conductivity_W_mK};
+        for (int i = 0; i < 12; ++i) CHECK(std::memcmp(&cold12[i], &warm12[i], sizeof(double)) == 0);
+        CHECK(cold.properties.re != direct[5]);
+        const auto info = p::scalar_cache_info(TPMSHX_PREPARATION_CACHE_INLET);
+        CHECK(info.hits == 1 && info.misses == 1);
+    }
+    // Clear cache and release the warm copy; retained range text/labels in cold must stay intact.
     p::clear_scalar_cache(TPMSHX_PREPARATION_CACHE_INLET);
+    CHECK(!cold.evidence.ranges.empty());
+    CHECK(!cold.evidence.ranges[0].label.empty() && !cold.evidence.ranges[0].unit.empty()
+          && !cold.evidence.ranges[0].quantity.empty() && !cold.evidence.ranges[0].stage.empty());
 
     // Negative base with fractional exponent gives NaN in Nu/Hsf without throwing.
     query.inlet.velocity_m_s = -.2;

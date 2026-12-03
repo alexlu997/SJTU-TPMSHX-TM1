@@ -329,6 +329,8 @@ typedef struct {
      * Use a new result. Release the prefix result after resume or an I/O error. */
     uint32_t defer_default_lut;
     struct tpmshx_preparation_sigmoid_prefix_v1* prefix;
+    uint32_t lut_topology;
+    size_t lut_resolution;
 } tpmshx_preparation_2d_sigmoid_input_v1;
 typedef struct {
     uint32_t abi_version;

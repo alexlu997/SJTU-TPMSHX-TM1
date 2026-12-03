@@ -1,16 +1,25 @@
 """Contract tests for the B5a preparation query nanobind extension."""
 import dis
+import gc
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from threading import Event, Thread, get_ident
+import weakref
 
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import _native_lut, extensions, inlet_properties
-from tm1.physical_models import co2_correlations, co2_props, fluid_props, sco2_props
+from tm1.cpp_interface import (
+    _native_flow,
+    _native_lut,
+    _native_properties,
+    extensions,
+    inlet_properties,
+)
+from tm1.physical_models import co2_correlations, co2_props, fluid_props, sco2_props, sigmoid_field
 from tm1.physical_models.df_surrogate import experimental_correction, full_core_3cell_fixed_v2, predict
 
 
@@ -32,6 +41,26 @@ class _InterruptingBuffer:
 
     def __buffer__(self, flags):
         raise KeyboardInterrupt('buffer interrupted')
+
+
+class _TrackedBuffer:
+    """Track PEP 688 buffer export and release counts across multi-input calls."""
+
+    def __init__(self, array, events, name):
+        self._array = array
+        self._events = events
+        self._name = name
+        self.active = 0
+
+    def __buffer__(self, flags):
+        self.active += 1
+        self._events.append(('acquire', self._name, self.active))
+        return memoryview(self._array)
+
+    def __release_buffer__(self, view):
+        view.release()
+        self.active -= 1
+        self._events.append(('release', self._name, self.active))
 
 
 @pytest.mark.parametrize('value', [True, False, np.bool_(True)])
@@ -102,7 +131,261 @@ def test_public_physical_models_reject_booleans(bad):
         experimental_correction.apply_prepared_correction(bad, 100., meta)
 
 
-def test_buffer_protocol_only_and_interrupt_propagation():
+def test_f5_sigmoid_lut_and_co2_keys_reject_booleans_even_with_warm_facade(tmp_path):
+    # Warm a live N=1 facade so N=True would collide on dict equality if unguarded.
+    warm = sigmoid_field.get_geometry_lut('Gyroid', n_L=2, n_t=2, N=1, cache_dir=tmp_path)
+    assert warm.N == 1
+    for kwargs in (
+        dict(n_L=True, n_t=2, N=8),
+        dict(n_L=2, n_t=np.bool_(True), N=8),
+        dict(n_L=2, n_t=2, N=True, cache_dir=tmp_path),
+        dict(n_L=2, n_t=2, N=np.bool_(True), cache_dir=tmp_path),
+        dict(L_range=(True, 8.), n_L=2, n_t=2, N=8),
+        dict(L_range=(np.bool_(True), 8.), n_L=2, n_t=2, N=8),
+        dict(t_range=(0.3, True), n_L=2, n_t=2, N=8),
+        dict(L_range=np.array([True, False]), n_L=2, n_t=2, N=8),
+    ):
+        with pytest.raises(TypeError):
+            sigmoid_field.get_geometry_lut('Gyroid', **kwargs)
+        with pytest.raises(TypeError):
+            sigmoid_field.GeometryLUT('Gyroid', **kwargs)
+
+    for bad_keys in ([True], [0, True], [np.bool_(True)], np.array([True])):
+        with pytest.raises(TypeError):
+            _native_properties.co2_pt(bad_keys, [330.], [9e6])
+
+
+def test_f4_quick_design_flags_preserve_integer_conversion_and_range_errors():
+    for bad in (2, -1, '2'):
+        with pytest.raises(ValueError, match='preparation flag must be zero or one'):
+            _native_flow.quick_design_sections(.7, 2., 3., .5, bad)
+        with pytest.raises(ValueError, match='preparation flag must be zero or one'):
+            _native_flow.quick_design_flow(1., 2., 4., bad)
+
+    # Numeric strings "0" and "1" keep BASE integer selection semantics.
+    sec0 = _native_flow.quick_design_sections(.7, 2., 3., .5, 0)
+    sec_s0 = _native_flow.quick_design_sections(.7, 2., 3., .5, '0')
+    assert sec_s0[:3] == sec0[:3] and sec_s0[2] == pytest.approx(.7)
+    sec1 = _native_flow.quick_design_sections(.7, 2., 3., .5, 1)
+    assert _native_flow.quick_design_sections(.7, 2., 3., .5, '1') == sec1
+    assert _native_flow.quick_design_sections(.7, 2., 3., .5, True) == sec1
+    assert _native_flow.quick_design_sections(.7, 2., 3., .5, False) == sec0
+
+    flow0 = _native_flow.quick_design_flow(1., 2., 4., 0)
+    flow1 = _native_flow.quick_design_flow(1., 2., 4., 1)
+    assert _native_flow.quick_design_flow(1., 2., 4., '0')[0] == flow0[0]
+    assert _native_flow.quick_design_flow(1., 2., 4., '1') == flow1
+
+
+def test_f6_sco2_temperature_preserves_pressure_before_enthalpy_error_order():
+    sco2_props.sco2_temperature.cache_clear()
+    with pytest.raises(ValueError, match='sCO2 pressure must be within'):
+        sco2_props.sco2_temperature('bad', 1.)
+    with pytest.raises(ValueError, match='could not convert string to float'):
+        sco2_props.sco2_temperature('bad', 1e7)
+    with pytest.raises(TypeError):
+        sco2_props.sco2_temperature(True, 1.)
+    with pytest.raises(TypeError):
+        sco2_props.sco2_temperature(True, 1e7)
+
+
+def test_f3_output_overlap_rejected_atomically_across_bindings():
+    mod = extensions.load('preparation').module
+    # 1. df_fixed: same array as both outputs, overlapping slices, and output aliasing input.
+    lengths = np.array([5., 7.], dtype=np.float64)
+    walls = np.array([.5, .6], dtype=np.float64)
+    shared = np.array([-11., -22.], dtype=np.float64)
+    status, msg, _ = mod.df_fixed(1, lengths, walls, shared, shared)
+    assert status == 1 and 'overlaps' in msg
+    np.testing.assert_array_equal(shared, [-11., -22.])
+
+    slab = np.array([-1., -2., -3.], dtype=np.float64)
+    status, msg, _ = mod.df_fixed(1, lengths, walls, slab[:-1], slab[1:])
+    assert status == 1 and 'overlaps' in msg
+    np.testing.assert_array_equal(slab, [-1., -2., -3.])
+
+    l_copy = lengths.copy()
+    out_f = np.array([-33., -44.], dtype=np.float64)
+    status, msg, _ = mod.df_fixed(1, l_copy, walls, l_copy, out_f)
+    assert status == 1 and 'overlaps' in msg
+    np.testing.assert_array_equal(l_copy, [5., 7.])
+    np.testing.assert_array_equal(out_f, [-33., -44.])
+
+    # 2. Other multi-output and single-output bindings.
+    # closure_geometry_ratio: output == input
+    d = np.array([.003, .004], dtype=np.float64)
+    status, msg, _ = mod.closure_geometry_ratio(d, lengths, d)
+    assert status == 1 and 'overlaps' in msg
+    np.testing.assert_array_equal(d, [.003, .004])
+
+    # df_pressure_gradient: output == input
+    g = np.array([1.2], dtype=np.float64)
+    status, msg, _fp, _val = mod.df_pressure_gradient(g, np.array([1.8e-5]), np.array([4.]),
+                                                      np.array([5e-8]), np.array([200.]), g)
+    assert status == 1 and 'overlaps' in msg and g[0] == 1.2
+
+    # df_row_means: same output array
+    grid = np.full((2, 2), 6., dtype=np.float64)
+    status, msg, _ = mod.df_row_means(2, 2, grid, grid, False, False, shared, shared)
+    assert status == 1 and 'overlaps' in msg
+    np.testing.assert_array_equal(shared, [-11., -22.])
+
+    # inlet_re_pr: same output array
+    v = np.array([1.2], dtype=np.float64)
+    o = np.array([-9.], dtype=np.float64)
+    status, msg, _fail, _val = mod.inlet_re_pr(v, np.array([1.8e-5]), np.array([.026]),
+                                               np.array([1005.]), np.array([4.]), np.array([.003]), o, o)
+    assert status == 1 and 'overlaps' in msg and o[0] == -9.
+
+    # sigmoid_sample & SigmoidTable.fill_arrays / sample
+    axes = (np.array([4., 8.]), np.array([.3, .6]))
+    status, msg, tbl = mod.sigmoid_table(1, 1, 16, axes[0], axes[1], None, None, 1, 1, None)
+    assert status == 0 and tbl is not None
+    try:
+        arr4 = np.full((2, 2), -5., dtype=np.float64)
+        with pytest.raises(ValueError, match='overlaps'):
+            tbl.fill_arrays(arr4, arr4)
+        np.testing.assert_array_equal(arr4, -5.)
+        qx, qy = np.array([5., 6.]), np.array([.4, .5])
+        status, msg, _ = tbl.sample(qx, qy, shared, shared)
+        assert status == 1 and 'overlaps' in msg
+        np.testing.assert_array_equal(shared, [-11., -22.])
+        status, msg, _ = tbl.sample(qx, qy, qx, out_f)
+        assert status == 1 and 'overlaps' in msg
+        np.testing.assert_array_equal(qx, [5., 6.])
+    finally:
+        tbl.close()
+
+
+def test_f1_sigmoid_resume_validates_topology_and_resolution_and_preserves_counts(monkeypatch):
+    from tm1.preprocess import api
+    from tests.python import native_preparation_abi
+
+    def make_case():
+        cfg = native_preparation_abi._configuration_spatial('sigmoid', 'Gyroid')
+        cfg.solver.Nx, cfg.solver.Ny = 8, 6
+        return cfg
+
+    # 1. Wrong resolution (N=16) rejected before consuming prefix.
+    _native_lut.table_value.cache_clear()
+    def wrong_res(topology, resolution, cell_mm, wall_mm, image):
+        shape = (len(cell_mm), len(wall_mm))
+        return _native_lut.table_value(
+            topology, 16, (cell_mm, wall_mm),
+            tables=(np.full(shape, 0.7), np.full(shape, 1300.0)), private=True, image=image)
+    monkeypatch.setattr(sigmoid_field, 'load_default_table', wrong_res)
+    with pytest.raises(ValueError, match='sigmoid resume table does not match the request'):
+        api.prepare_case(make_case(), case_id='f1-wrong-res')
+
+    # 2. Wrong topology (Diamond for Gyroid request) rejected.
+    _native_lut.table_value.cache_clear()
+    def wrong_topo(topology, resolution, cell_mm, wall_mm, image):
+        shape = (len(cell_mm), len(wall_mm))
+        other = 'Diamond' if topology == 'Gyroid' else 'Gyroid'
+        return _native_lut.table_value(
+            other, resolution, (cell_mm, wall_mm),
+            tables=(np.full(shape, 0.7), np.full(shape, 1300.0)), private=True, image=image)
+    monkeypatch.setattr(sigmoid_field, 'load_default_table', wrong_topo)
+    with pytest.raises(ValueError, match='sigmoid resume table does not match the request'):
+        api.prepare_case(make_case(), case_id='f1-wrong-topo')
+
+    # 3. Matching private table succeeds via private CachedTable path without extra cache hits/misses.
+    _native_lut.table_value.cache_clear()
+    before_private_resume = []
+    def private_ok(topology, resolution, cell_mm, wall_mm, image):
+        shape = (len(cell_mm), len(wall_mm))
+        table = _native_lut.table_value(
+            topology, resolution, (cell_mm, wall_mm),
+            tables=(np.full(shape, 0.7), np.full(shape, 1300.0)), private=True, image=image)
+        before_private_resume.append(_native_lut.table_value.cache_info())
+        return table
+    monkeypatch.setattr(sigmoid_field, 'load_default_table', private_ok)
+    private_case = api.prepare_case(make_case(), case_id='f1-private-ok')
+    assert private_case.design_fields['eps_arr'].shape == (8, 6)
+    info = _native_lut.table_value.cache_info()
+    assert before_private_resume == [info]
+    assert (info.hits, info.misses, info.currsize) == (0, 1, 0), info
+
+    # 4. Matching shared table succeeds via peek_table cache hit without extra hits/misses,
+    #    and a follow-up case hits the shared cache directly without calling load_default_table.
+    _native_lut.table_value.cache_clear()
+    before_shared_resume = []
+    def shared_ok(topology, resolution, cell_mm, wall_mm, image):
+        shape = (len(cell_mm), len(wall_mm))
+        table = _native_lut.table_value(
+            topology, resolution, (cell_mm, wall_mm),
+            tables=(np.full(shape, 0.7), np.full(shape, 1300.0)), private=False, image=image)
+        before_shared_resume.append(_native_lut.table_value.cache_info())
+        return table
+    monkeypatch.setattr(sigmoid_field, 'load_default_table', shared_ok)
+    shared_case = api.prepare_case(make_case(), case_id='f1-shared-ok')
+    assert shared_case.design_fields['eps_arr'].shape == (8, 6)
+    np.testing.assert_array_equal(shared_case.design_fields['eps_arr'], private_case.design_fields['eps_arr'])
+    info_after_shared = _native_lut.table_value.cache_info()
+    assert len(before_shared_resume) == 1 and before_shared_resume[0] == info_after_shared
+    assert info_after_shared.currsize == 1 and info_after_shared.hits == 0, info_after_shared
+
+    warm_case = api.prepare_case(make_case(), case_id='f1-warm-ok')
+    np.testing.assert_array_equal(warm_case.design_fields['eps_arr'], shared_case.design_fields['eps_arr'])
+    assert len(before_shared_resume) == 1
+    assert _native_lut.table_value.cache_info().hits == 1
+
+
+def test_f2_identity_checks_cannot_be_bypassed_and_active_quick_keeps_pinned_loaded(tmp_path):
+    """Verify replaced alias paths are rejected everywhere and active Quick objects keep their Loaded."""
+    selected = extensions.load('preparation').path
+    path_a = tmp_path / 'a' / selected.name
+    path_b = tmp_path / 'b' / selected.name
+    for target in (path_a, path_b):
+        target.parent.mkdir()
+        shutil.copy2(selected, target)
+    code = r'''
+import os
+from pathlib import Path
+import numpy as np
+from tm1.cpp_interface import _native_df, quick_preparation
+from tm1.cpp_interface.stage_libraries import preparation_library
+
+path_a = Path(os.environ['TEST_PREP_A'])
+path_b = Path(os.environ['TEST_PREP_B'])
+
+os.environ['TPMSHX_PREPARATION_EXTENSION'] = str(path_a)
+owner_a = preparation_library.get()
+quick_b = quick_preparation._bindings(str(path_a))
+
+# Byte-identical alias path B reuses the same Loaded and BoundLibrary.
+os.environ['TPMSHX_PREPARATION_EXTENSION'] = str(path_b)
+owner_b = preparation_library.get()
+assert owner_b is owner_a and owner_b.loaded is owner_a.loaded
+
+# Replace path B with distinct bytes (different build).
+with path_b.open('ab') as stream:
+    stream.write(b'TM1-B5a-second-build')
+
+for call in (
+    lambda: preparation_library.get(),
+    lambda: preparation_library.load(str(path_b)),
+    lambda: _native_df.experiment_scope('Gyroid', ('air', 'water'), 0, 7.0, 0.6, True, (0.182, 0.042)),
+):
+    try:
+        call()
+    except RuntimeError as exc:
+        assert 'new process' in str(exc), str(exc)
+    else:
+        raise AssertionError('replaced image was accepted')
+
+# Changing environment to a missing path must not break an active Quick _Bindings object.
+os.environ['TPMSHX_PREPARATION_EXTENSION'] = str(path_a.parent / 'absent-image')
+sample = quick_b.collect_range(np.array([1.0, 2.0]), 0.5, 1.5)
+assert sample.have_finite == 1 and sample.minimum == 1.0 and sample.maximum == 2.0 and sample.high == 1
+'''
+    env = dict(os.environ, TEST_PREP_A=str(path_a), TEST_PREP_B=str(path_b))
+    process = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
+                             capture_output=True, text=True, timeout=60)
+    assert process.returncode == 0, process.stdout + process.stderr
+
+
+def test_buffer_protocol_only_lifetime_gc_and_interrupt_propagation():
     mod = extensions.load('preparation').module
     dlpack_only = _FakeDLPackOnly()
     with pytest.raises(TypeError, match='buffer'):
@@ -118,6 +401,31 @@ def test_buffer_protocol_only_and_interrupt_propagation():
 
     with pytest.raises(KeyboardInterrupt, match='buffer interrupted'):
         mod.collect_range(_InterruptingBuffer(), 0., 1.)
+
+    # PEP 688 export lifetime: first buffer stays active while second is acquired, both release once.
+    events = []
+    b1 = _TrackedBuffer(np.array([5., 7.], dtype=np.float64), events, 'L')
+    b2 = _TrackedBuffer(np.array([.5, .6], dtype=np.float64), events, 't')
+    k_out, f_out = np.empty(2, dtype=np.float64), np.empty(2, dtype=np.float64)
+    status, msg, _ = mod.df_fixed(1, b1, b2, k_out, f_out)
+    assert status == 0, msg
+    assert events[:2] == [('acquire', 'L', 1), ('acquire', 't', 1)]
+    assert b1.active == 0 and b2.active == 0
+    assert sum(1 for ev in events if ev[0] == 'release') == 2
+
+    # SigmoidTable + facade cyclic GC collectability while detached outputs remain intact.
+    axes = (np.array([4., 8.]), np.array([.3, .6]))
+    table = _native_lut.table_value('Gyroid', 16, axes,
+                                    tables=(np.full((2, 2), .7), np.full((2, 2), 1300.)), private=True)
+    porosity, area = table.arrays()
+    holder = [table]
+    holder.append(holder)  # reference cycle
+    ref = weakref.ref(table)
+    del table, holder
+    gc.collect()
+    assert ref() is None
+    np.testing.assert_array_equal(porosity, 0.7)
+    np.testing.assert_array_equal(area, 1300.0)
 
 
 def test_loaded_cdll_is_restricted_to_preparation_only():
@@ -168,15 +476,6 @@ assert compute_geometry.cache_info() == (0, 0, 32768, 0)
 api.prepare_case(cfg, case_id='shared-cache-repopulate')
 repop = compute_geometry.cache_info()
 assert repop[1] >= 1 and repop[3] >= 1, repop
-
-# 3. Gap 2 peek_table non-mutating check: private sigmoid LUT resume does not alter table_value hits/misses.
-_native_lut.table_value.cache_clear()
-axes = (np.linspace(4.0, 8.0, 2), np.linspace(0.3, 0.6, 2))
-private_lut = _native_lut.table_value('Gyroid', 16, axes,
-    tables=(np.full((2, 2), 0.7), np.full((2, 2), 1000.0)), private=True)
-info = _native_lut.table_value.cache_info()
-assert (info.hits, info.misses, info.currsize) == (0, 0, 0), info
-private_lut.close()
 '''
     env = dict(os.environ, TPMSHX_PREPARATION_EXTENSION=str(extensions.load('preparation').path))
     process = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
@@ -188,9 +487,8 @@ def _call_native(function, args):
     return function(*args)
 
 
-def test_preparation_extension_releases_gil_during_heavy_native_work():
+def _assert_frame_overlap_gil_release(exercise):
     """Prove GIL release via deterministic frame overlap without timing assertions."""
-    mod = extensions.load('preparation').module
     caller = get_ident()
     call_offset = next(instruction.offset for instruction in dis.get_instructions(_call_native)
                        if instruction.opname == 'CALL_FUNCTION_EX')
@@ -219,24 +517,107 @@ def test_preparation_extension_releases_gil_during_heavy_native_work():
     thread = Thread(target=observe)
     thread.start()
     previous = sys.getswitchinterval()
-    axes = (np.linspace(4., 8., 6), np.linspace(.3, .6, 6))
     try:
         assert sampled.wait(5), 'Observer thread did not start'
         sys.setswitchinterval(10.)
-        for _ in range(30):
-            _native_lut.table_value.cache_clear()
-            status, message, handle = call(mod.sigmoid_table, 1, 1, 32, axes[0], axes[1], None, None, 1, 1, None)
-            assert status == 0 and handle is not None, message
-            handle.close()
+        for _ in range(40):
+            exercise(call)
             if observed.is_set():
                 break
-        assert observed.is_set(), 'Python observer thread never ran while sigmoid_table held the native frame'
+        assert observed.is_set(), 'Python observer thread never observed the native frame with GIL released'
     finally:
         sys.setswitchinterval(previous)
         finished.set()
         step.set()
         thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+@pytest.mark.parametrize('entry', [
+    'sigmoid_table',
+    'sigmoid_sample',
+    'table_sample',
+    'query_inlet_properties',
+    'query_cached_inlet',
+    'co2_pt',
+    'df_fixed',
+    'closure_geometry_ratio',
+])
+def test_preparation_entries_release_gil_during_native_work(entry):
+    """Cover every independent nb::gil_scoped_release site in _tm1_preparation."""
+    mod = extensions.load('preparation').module
+    if entry == 'sigmoid_table':
+        axes = (np.linspace(4., 8., 6), np.linspace(.3, .6, 6))
+        def run(call):
+            _native_lut.table_value.cache_clear()
+            status, msg, handle = call(mod.sigmoid_table, 1, 1, 32, axes[0], axes[1], None, None, 1, 1, None)
+            assert status == 0 and handle is not None, msg
+            handle.close()
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'sigmoid_sample':
+        axes = (np.linspace(4., 8., 4), np.linspace(.3, .6, 4))
+        por, area = np.full((4, 4), .7), np.full((4, 4), 1300.)
+        qx, qy = np.linspace(4.1, 7.9, 60000), np.linspace(.31, .59, 60000)
+        oe, oa = np.empty(60000), np.empty(60000)
+        def run(call):
+            status, msg, _ = call(mod.sigmoid_sample, axes[0], axes[1], por, area, 1, 1, qx, qy, oe, oa)
+            assert status == 0, msg
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'table_sample':
+        axes = (np.linspace(4., 8., 4), np.linspace(.3, .6, 4))
+        status, msg, tbl = mod.sigmoid_table(
+            3, 1, 16, axes[0], axes[1], np.full((4, 4), .7), np.full((4, 4), 1300.), 1, 1, None)
+        assert status == 0 and tbl is not None, msg
+        qx, qy = np.linspace(4.1, 7.9, 60000), np.linspace(.31, .59, 60000)
+        oe, oa = np.empty(60000), np.empty(60000)
+        try:
+            def run(call):
+                st, err, _ = call(tbl.sample, qx, qy, oe, oa)
+                assert st == 0, err
+            _assert_frame_overlap_gil_release(run)
+        finally:
+            tbl.close()
+    elif entry == 'query_inlet_properties':
+        # Cold CO2 EOS inlet evaluation releases GIL across native EOS + closure work.
+        key = (1, 7.0, 0.5, 3, 2.0, 350.0, 9.0e6, None, True)
+        def run(call):
+            status, msg, _fail, val = call(mod.query_inlet_properties, key, 0.003, 0.35, True, None)
+            assert status == 0 and len(val) == 12, msg
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'query_cached_inlet':
+        # Clear inlet & geometry caches on each iteration so native EOS + geometry run cold.
+        key = (1, 6.5, 0.45, 3, 2.0, 360.0, 9.5e6, None, False)
+        def run(call):
+            mod.clear_cache(3)
+            mod.clear_cache(0)
+            status, msg, _fail, val = call(mod.query_cached_inlet, key, None)
+            assert status == 0 and val is not None, msg
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'co2_pt':
+        temps = np.linspace(320., 480., 1500)
+        press = np.full(1500, 9.5e6)
+        keys = np.array([0, 1, 2, 3, 4], dtype=np.uint32)
+        out = np.empty((5, 1500), dtype=np.float64)
+        def run(call):
+            status, msg, _fail, _val = call(mod.co2_pt, temps, press, keys, out)
+            assert status == 0, msg
+        _assert_frame_overlap_gil_release(run)
+    elif entry == 'df_fixed':
+        ls = np.linspace(4.1, 7.9, 60000)
+        ts = np.linspace(.31, .59, 60000)
+        ok, of = np.empty(60000), np.empty(60000)
+        def run(call):
+            status, msg, _ = call(mod.df_fixed, 1, ls, ts, ok, of)
+            assert status == 0, msg
+        _assert_frame_overlap_gil_release(run)
+    else:
+        ds = np.linspace(.002, .005, 120000)
+        ls = np.linspace(4., 8., 120000)
+        out = np.empty(120000)
+        def run(call):
+            status, msg, _ = call(mod.closure_geometry_ratio, ds, ls, out)
+            assert status == 0, msg
+        _assert_frame_overlap_gil_release(run)
 
 
 def test_inlet_callback_reacquires_gil_and_preserves_first_exception():
@@ -253,3 +634,20 @@ def test_inlet_callback_reacquires_gil_and_preserves_first_exception():
             None, {'D_h': .003, 'epsilon_A': .35}, fail_range, None, None, ValueError, ValueError,
             records=None, exact_co2_drag=False)
     assert caught.value is sentinel and len(calls) == 1
+
+
+def test_f10_invalid_geometry_failure_record_preserves_sentinel_fields():
+    """Verify invalid cached_geometry preserves the full BASE failure-record sentinels without writing out."""
+    import math
+    mod = extensions.load('preparation').module
+    out = np.full(5, -99.0, dtype=np.float64)
+    status, msg, failure_data, value = mod.cached_geometry(0, -1.0, 0.5, 32, out)
+    assert status == 1 and msg and value is None
+    np.testing.assert_array_equal(out, -99.0)
+    reason, _inp, index, first_t, first_p, temp, press, detail, _fp_cause, _fp_events, cause_text = failure_data
+    assert reason == 1
+    assert index == _native_properties._SIZE_T_MAX
+    assert first_t == _native_properties._SIZE_T_MAX
+    assert first_p == _native_properties._SIZE_T_MAX
+    assert math.isnan(temp) and math.isnan(press) and math.isnan(detail)
+    assert cause_text is None

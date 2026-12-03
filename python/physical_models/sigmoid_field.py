@@ -185,6 +185,20 @@ def load_default_table(topology, resolution, lengths, walls, image):
     return _file_table(topology, resolution, axes, _path(topology, resolution, axes), image=image, private=False)
 
 
+def _validate_lut_inputs(L_range=TRAIN_L, t_range=TRAIN_T, n_L=41, n_t=31, N=256, **_extra):
+    reject_boolean(N)
+    reject_boolean(n_L)
+    reject_boolean(n_t)
+    for bounds in (L_range, t_range):
+        reject_boolean(bounds)
+        if not isinstance(bounds, np.ndarray):
+            for item in bounds:
+                reject_boolean(item)
+        else:
+            for item in bounds.ravel():
+                reject_boolean(item)
+
+
 class GeometryLUT:
     """Interpolate porosity and area density on the selected cell and wall axes."""
 
@@ -194,6 +208,7 @@ class GeometryLUT:
 
     def _open(self, tpms_type, L_range=TRAIN_L, t_range=TRAIN_T, n_L=41, n_t=31, N=256,
               cache_dir=None, *, prefer_memory, image):
+        _validate_lut_inputs(L_range=L_range, t_range=t_range, n_L=n_L, n_t=n_t, N=N)
         self.tpms_type, self.N = tpms_type, N
         axes = np.linspace(*L_range, n_L), np.linspace(*t_range, n_t)
         self._cache_path = _path(tpms_type, N, axes, cache_dir)
@@ -252,6 +267,7 @@ _facade_lock = Lock()
 
 def get_geometry_lut(tpms_type, **kwargs):
     """Reuse a live facade for the same image, directory and arguments."""
+    _validate_lut_inputs(**kwargs)
     image = _native_lut.selected_image()
     key = (image.path, os.environ.get('XDG_CACHE_HOME'), tpms_type, tuple(
         (k, tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in sorted(kwargs.items())))

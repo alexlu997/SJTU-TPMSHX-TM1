@@ -34,6 +34,14 @@ class Table:
         self._native = native
 
     @property
+    def topology(self):
+        return self._native.topology
+
+    @property
+    def resolution(self):
+        return self._native.resolution
+
+    @property
     def fast_flags(self):
         return tuple(self._native.fast_flags)
 

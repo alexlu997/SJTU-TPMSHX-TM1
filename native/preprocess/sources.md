@@ -22,9 +22,9 @@ It keeps operation order, floating-point events and source range records.
 Complete preparation keeps its existing physical guards.
 
 `query_inlet_properties` accepts supplied geometry scalars and creates no mesh or solver state.
-`native/preprocess/preparation_case_c_api.cpp` exposes `tpmshx_query_inlet_properties_v2` with `float64` inline values and no owner.
-Optional `tpmshx_preparation_callbacks_v3` callbacks deliver synchronous observations and host validation. Direct inlet queries require `validate_grid_stage = 0`.
-Standalone `tpms_calc.compute` calls `tpmshx_preparation_cached_inlet_v1`. The preparation image owns the shared inlet and geometry caches.
+`native/bindings/preparation_inlet_lut.cpp` exposes `_tm1_preparation.query_inlet_properties` returning 12 `float64` values with no owner.
+Optional Python callbacks deliver synchronous observations and host validation while releasing the GIL during native computation.
+Standalone `tpms_calc.compute` calls `_tm1_preparation.query_cached_inlet`. The preparation extension owns the shared inlet and geometry caches.
 `python/physical_models/tpms_calc.py` selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings.
 `python/cpp_interface/inlet_properties.py` packs the inlet query. It uses `python/cpp_interface/preparation_host.py` for range observations and callbacks.
 The pure empirical fluid-property formulas in `tests/python/property_reference.py` and Nusselt correlation formulas in `tests/python/nu_reference.py` supply independent numerical expectations.

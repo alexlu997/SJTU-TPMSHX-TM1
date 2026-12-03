@@ -110,9 +110,13 @@ def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, dom
         raise ValueError(f'unsupported D-F experiment topology {topology!r} (code {code})')
     try:
         module = _module()
-    except (OSError, RuntimeError, ValueError):
-        # Static checks can run before a preparation extension is available.
+    except FileNotFoundError:
+        # Static checks can run before a preparation extension is installed.
         return None
+    except RuntimeError as error:
+        if 'no default preparation extension' in str(error):
+            return None
+        raise
     # The native selector uses code 4 for an unknown fluid.
     codes = [next((i for i, name in enumerate(('air', 'water', 'sco2', 'co2')) if name == fluid), 4)
              for fluid in fluids]

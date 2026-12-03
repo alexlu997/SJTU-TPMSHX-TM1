@@ -102,9 +102,10 @@ class NativeTrace:
         event = {'role': role, 'symbol': symbol, 'image': source,
                  'native_thread_id': threading.get_native_id(), 'start_ns': time.perf_counter_ns()}
         try:
-            code = function(*args)
-            event['end_ns'], event['status'] = time.perf_counter_ns(), int(code)
-            return code
+            result = function(*args)
+            status = result[0] if source == 'prep' and isinstance(result, tuple) else result
+            event['end_ns'], event['status'] = time.perf_counter_ns(), int(status)
+            return result
         finally:
             event.setdefault('end_ns', time.perf_counter_ns())
             with self.lock:

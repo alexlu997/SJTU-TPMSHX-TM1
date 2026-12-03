@@ -1,6 +1,6 @@
 #include "tpmshx/quick_design_stage_c_api.h"
 #include "tpmshx/preparation_case.hpp"
-#include "scalar_cache.hpp"
+#include "../../native/preprocess/scalar_cache.hpp"
 #include <cfenv>
 #include <cmath>
 #include <cstdio>

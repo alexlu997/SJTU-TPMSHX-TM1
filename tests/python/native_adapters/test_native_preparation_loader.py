@@ -54,7 +54,8 @@ def test_unsupported_host_does_not_select_a_solver_runtime(monkeypatch):
 
 
 def _loaded(handle):
-    return extensions.Loaded(SimpleNamespace(INTERFACE_VERSION=1), Path('/prebuilt'), '0' * 64, None, set(), cdll=handle)
+    return extensions._SplitLoaded(
+        SimpleNamespace(INTERFACE_VERSION=1), Path('/prebuilt'), '0' * 64, None, set(), cdll=handle)
 
 
 @pytest.mark.parametrize('version', [0, 2, 3, 4])

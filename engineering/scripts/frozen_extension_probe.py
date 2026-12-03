@@ -1,6 +1,7 @@
 """Build and run the relocated desktop extension probe on its target platform."""
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
+import hashlib
 from importlib import import_module
 import json
 import os
@@ -60,27 +61,128 @@ def geometry_report():
 def preparation_report():
     import numpy as np
     from tm1.cpp_interface import _native_df, _native_flow, _native_lut, _native_properties
+    from tm1.physical_models import co2_props, sco2_props, tpms_calc, tpms_geometry
+
+    # Reset caches so cold/warm counts and hit statistics are identical across source and frozen runs.
+    tpms_geometry.compute_geometry.cache_clear()
+    co2_props._scalar.cache_clear()
+    sco2_props._prop.cache_clear()
+    tpms_calc._compute_cached.cache_clear()
+    _native_lut.table_value.cache_clear()
 
     backend = list(_native_properties.property_backend())
     geom = _native_properties.cached_geometry('Gyroid', 7.0, 0.5, 32).tolist()
     rho = _native_properties.empirical(2, 350.0, 200000.0)
-    k, f = _native_df.fixed('Gyroid', np.array([5.0, 7.0]), np.array([0.5, 0.6]))
-    factors = list(_native_df.co2_factors())
+    water_shape, _ = _native_properties.paired_state(
+        'water_pt', np.array([300.0, 340.0]), np.array([200000.0, 200000.0]))
+    co2_cached = list(_native_properties.cached_co2(320.0, 9.0e6))
+    co2_pt = [arr.tolist() for arr in _native_properties.co2_pt(
+        (0, 1, 2, 3, 4), np.array([320.0, 480.0]), np.array([9.0e6, 12.0e6]))]
+    sco2_cached = _native_properties.cached_sco2('D', 350.0, 10.0e6)
+    sco2_pt = _native_properties.sco2_pt(
+        ('D', 'H'), np.array([350.0, 500.0]), np.array([10.0e6, 12.0e6])).tolist()
+    sco2_hp_scalar = _native_properties.sco2_hp(550000.0, 10.0e6, scalar=True)
+    sco2_hp = _native_properties.sco2_hp(
+        np.array([550000.0, 700000.0]), np.array([10.0e6, 12.0e6])).tolist()
+
+    re_pr = [arr.tolist() for arr in _native_properties.inlet_re_pr(
+        np.array([1.2]), np.array([1.8e-5]), np.array([0.026]),
+        np.array([1005.0]), np.array([4.0]), np.array([0.003]))]
+    nu_re, nu_extrema = _native_properties.nu_inputs(0, np.array([1500.0, 4000.0]))
+    nu_air = _native_properties.nusselt(
+        0, 1, np.array([1500.0, 4000.0]), np.array([0.71, 0.71]),
+        np.array([7.0, 7.0]), np.array([3.0, 3.0]), alpha=1.0).tolist()
+    roughness = _native_properties.roughness(0, np.array([0.003, 0.004])).tolist()
+    inlet_transfer = [arr.tolist() for arr in _native_properties.inlet_transfer(
+        np.array([40.0]), np.array([0.026]), np.array([0.003]),
+        np.array([1200.0]), np.array([0.35]))]
+
+    cap2d = _native_flow.capacity_2d(
+        np.array([0.35, 0.35]), np.array([1.0, 1.0]), np.array([1.0, 1.0]),
+        np.array([0.02, 0.02]), 1.2, 0.04)
+    cap3d = _native_flow.capacity_3d(
+        np.full((2, 2, 2), 0.35), 0, np.array([0.02, 0.02]),
+        np.array([0.02, 0.02]), np.ones((2, 2)), 1.2)
+    speeds = list(_native_flow.inlet_speeds((0.01, 0.02), (0.5, 1.0)))
+    q_sections = list(_native_flow.quick_design_sections(0.7, 0.08, 0.12, 0.04, 1))
+    q_flow = list(_native_flow.quick_design_flow(0.03, 0.002, 1.2, 1))
+    rel_p = _native_flow.relative_pressure(500.0, 101325.0)
+    vol = _native_flow.volume(0.08, 0.04, 0.12)
+    ratio = _native_flow.closure_geometry_ratio(
+        np.array([0.003, 0.004]), np.array([7.0, 8.0])).tolist()
     sample = _native_flow.collect_range(np.array([1.0, 2.5, 4.0]), 1.5, 3.5)
+
+    k, f = _native_df.fixed('Gyroid', np.array([5.0, 7.0]), np.array([0.5, 0.6]))
+    df_incomp = _native_df.pressure('Gyroid', 6.5, 0.45, 4.5, 1.2, 1.8e-5, 0.182)
+    df_grad = _native_df.pressure_gradient(
+        np.array([1.2]), np.array([1.8e-5]), np.array([4.5]),
+        np.array([4.8e-8]), np.array([240.0])).tolist()
+    df_scope = list(_native_df.experiment_scope(
+        'Gyroid', ('air', 'water'), 0, 7.0, 0.6, True, (0.182, 0.042)))
+    sel = _native_df.selection('Gyroid', 'air', np.array([7.0]), np.array([0.6]), np.array([4.5]))
+    df_scales = [arr.tolist() for arr in _native_df.scales(
+        'Gyroid', sel, np.array([7.0]), np.array([0.6]))]
+    factors = list(_native_df.co2_factors())
+    df_proj = [arr.tolist() for arr in _native_df.project_rows(
+        np.full((2, 2), 6.0), np.full((2, 2), 0.4), 2, 0)]
+
+    inlet_standalone = dict(tpms_calc._compute_uncached(
+        'Gyroid', 7.0, 0.5, 4.0, 350.0, 200000.0, 'air')[0])
+    inlet_cold = tpms_calc.compute('Gyroid', 7.0, 0.5, 4.0, 350.0, 200000.0, 16.0)
+    inlet_warm = tpms_calc.compute('Gyroid', 7.0, 0.5, 4.0, 350.0, 200000.0, 16.0)
+
     axes = (np.linspace(4.0, 8.0, 3), np.linspace(0.3, 0.6, 2))
     table = _native_lut.table_value('Gyroid', 16, axes)
     try:
         eps, area = table.query(np.array([5.5, 6.5]), np.array([0.4, 0.5]))
     finally:
         table.close()
+
+    cache_stats = dict(
+        geometry=list(tpms_geometry.compute_geometry.cache_info()),
+        co2=list(co2_props._scalar.cache_info()),
+        sco2=list(sco2_props._prop.cache_info()),
+        inlet=list(tpms_calc._compute_cached.cache_info()),
+        lut=list(_native_lut.table_value.cache_info()),
+    )
+
     return portable(dict(
         backend=backend,
         geometry=geom,
         air_density=rho,
-        df_fixed=[k.tolist(), f.tolist()],
-        co2_factors=factors,
+        water_valid=list(water_shape),
+        co2_cached=co2_cached,
+        co2_pt=co2_pt,
+        sco2_cached=sco2_cached,
+        sco2_pt=sco2_pt,
+        sco2_hp_scalar=sco2_hp_scalar,
+        sco2_hp=sco2_hp,
+        re_pr=re_pr,
+        nu_inputs=[nu_re.tolist(), nu_extrema.tolist()],
+        nu_air=nu_air,
+        roughness=roughness,
+        inlet_transfer=inlet_transfer,
+        capacity_2d=cap2d,
+        capacity_3d=cap3d,
+        inlet_speeds=speeds,
+        quick_sections=q_sections,
+        quick_flow=q_flow,
+        relative_pressure=rel_p,
+        design_volume=vol,
+        closure_ratio=ratio,
         range_sample=[sample.have_finite, sample.minimum, sample.maximum, sample.low, sample.high, sample.size],
+        df_fixed=[k.tolist(), f.tolist()],
+        df_incompressible=df_incomp,
+        df_pressure_gradient=df_grad,
+        df_experiment_scope=df_scope,
+        df_scales=df_scales,
+        co2_factors=factors,
+        df_project_rows=df_proj,
+        inlet_standalone=inlet_standalone,
+        inlet_cached_cold=inlet_cold,
+        inlet_cached_warm=inlet_warm,
         lut=[eps.tolist(), area.tolist()],
+        cache_stats=cache_stats,
     ))
 
 
@@ -289,8 +391,16 @@ def build(modules, output):
     builds = [{stage: item['build'] for stage, item in report['modules'].items()} for report in (reference, frozen)]
     if frozen['reports'] != reference['reports'] or builds[0] != builds[1]:
         raise RuntimeError('The relocated application produced a different report or build ID')
-    for item in frozen['modules'].values():
-        print(f"Verified {item['module']}, build {item['build']}")
+    for stage, item in frozen['modules'].items():
+        bundled = Path(item['module']).resolve(strict=True)
+        with bundled.open('rb') as stream:
+            actual_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if item['sha256'] != actual_sha:
+            raise RuntimeError(f'Frozen {stage} digest mismatch: reported {item["sha256"]} vs file {actual_sha}')
+        if os.name == 'nt' and item['sha256'] != reference['modules'][stage]['sha256']:
+            raise RuntimeError(f'Frozen Windows {stage} digest differs from source image: '
+                               f'{item["sha256"]} vs {reference["modules"][stage]["sha256"]}')
+        print(f"Verified {item['module']}, build {item['build']}, sha256 {item['sha256']}")
 
 
 def frozen_child():

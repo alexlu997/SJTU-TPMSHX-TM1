@@ -1,6 +1,6 @@
 """Select and bind the remaining C entries inside the preparation extension image."""
 import ctypes as ct
-from functools import lru_cache
+import threading
 
 from . import extensions
 
@@ -9,7 +9,8 @@ class StageLibrary:
     def __init__(self, name, version, error):
         self.name, self.version, self.error = name, version, error
         self.variable = f'TPMSHX_{name.upper()}_EXTENSION'
-        self.load = lru_cache(maxsize=1)(self.open)
+        self._lock = threading.Lock()
+        self._bound = None
 
     def path(self):
         selected = extensions._path(self.name, None)
@@ -25,6 +26,19 @@ class StageLibrary:
             raise self.error(f'unsupported native {self.name} ABI {abi} in {loaded.path}; expected {self.version}')
         return owner
 
+    def load(self, path):
+        # Always verify file identity and digest through the shared extension loader first.
+        loaded = extensions.load(self.name, path)
+        with self._lock:
+            if self._bound is not None and self._bound.loaded is loaded:
+                return self._bound
+        owner = self.open(path)
+        with self._lock:
+            if self._bound is not None and self._bound.loaded is owner.loaded:
+                return self._bound
+            self._bound = owner
+            return owner
+
     def get(self):
         return self.load(self.path())
 
@@ -35,9 +49,10 @@ class BoundLibrary:
         self.loaded = loaded
         self.path = str(loaded.path)
         self.functions = {}
-        if loaded.cdll is None:
+        cdll = getattr(loaded, 'cdll', None)
+        if cdll is None:
             raise OSError(f'native {stage.name} extension {self.path} has no C entry handle')
-        self.library = loaded.cdll
+        self.library = cdll
 
     def bind(self, name, arguments, result=ct.c_int):
         key = name, tuple(arguments), result

@@ -1128,7 +1128,9 @@ static int sigmoid_boundary(p::ZonedOperation operation,const tpmshx_preparation
             if (!source->lut.cell_mm.size || !source->lut.wall_mm.size
                 || !source->lut.porosity.size || !source->lut.area_density_per_m.size)
                 throw std::invalid_argument("invalid sigmoid resume request");
-            if (source->lut.cell_mm.size!=nx || source->lut.wall_mm.size!=ny
+            if (source->lut_topology != static_cast<uint32_t>(pending->flow.input.input.geometry.topology)
+                || source->lut_resolution != 256
+                || source->lut.cell_mm.size!=nx || source->lut.wall_mm.size!=ny
                 || source->lut.porosity.size!=size || source->lut.area_density_per_m.size!=size
                 || !std::equal(axes.cell_mm.begin(),axes.cell_mm.end(),source->lut.cell_mm.data)
                 || !std::equal(axes.wall_mm.begin(),axes.wall_mm.end(),source->lut.wall_mm.data))

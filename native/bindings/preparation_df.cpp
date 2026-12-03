@@ -1,6 +1,6 @@
 #include "preparation_common.hpp"
 #include "tpmshx/preparation_df.hpp"
-#include "preparation_df_fields.hpp"
+#include "../preprocess/preparation_df_fields.hpp"
 
 #include <algorithm>
 #include <array>
@@ -146,6 +146,8 @@ void bind_preparation_df(nb::module_& module) {
             if (length.size != wall.size) throw std::invalid_argument("fixed DF input extents differ");
             if (out_k.size != length.size || out_f.size != length.size)
                 throw std::invalid_argument("fixed DF output extents are incorrect");
+            reject_output_overlap(out_k, out_f, length, wall);
+            reject_output_overlap(out_f, length, wall);
             const auto result = prep::fixed_df_batch(topology, length.view(), wall.view());
             publish_pairs(result, out_k, out_f);
         });
@@ -196,6 +198,7 @@ void bind_preparation_df(nb::module_& module) {
         return call_df_fp([&] {
             if (out.size != density.size)
                 throw std::invalid_argument("pressure-gradient output extent is incorrect");
+            reject_output_overlap(out, density, viscosity, speed, permeability, inertial);
             const auto result = prep::df_pressure_gradient(density.prop_input(), viscosity.prop_input(),
                                                            speed.prop_input(), permeability.prop_input(),
                                                            inertial.prop_input());
@@ -277,6 +280,8 @@ void bind_preparation_df(nb::module_& module) {
             if (length.size != wall.size) throw std::invalid_argument("correction scale input extents differ");
             if (out_k.size != length.size || out_f.size != length.size)
                 throw std::invalid_argument("correction scale output extents are incorrect");
+            reject_output_overlap(out_k, out_f, length, wall);
+            reject_output_overlap(out_f, length, wall);
             if (selection.branch > 1 || selection.scope > 1 || selection.campaign > 3 || selection.flags > 7)
                 throw std::invalid_argument("correction selection is invalid");
             const auto result = prep::df_scales(topology, selection, length.view(), wall.view());
@@ -293,6 +298,7 @@ void bind_preparation_df(nb::module_& module) {
         return call_df([&] {
             if (base.size != scale.size || out.size != base.size)
                 throw std::invalid_argument("DF scale buffer extents differ");
+            reject_output_overlap(out, base, scale);
             const auto result = prep::df_apply_scale(base.view(), scale.view(), prepared);
             copy_out(result, out, "DF scale output extent is incorrect");
         });
@@ -343,6 +349,9 @@ void bind_preparation_df(nb::module_& module) {
                 throw std::invalid_argument("projection buffer extents differ from the physical axes");
             if (out_l.size != target_count || out_t.size != target_count || out_idx.size != target_count)
                 throw std::invalid_argument("projection output extents are incorrect");
+            reject_output_overlap(out_l, out_t, out_idx, length, wall, dx, dy, widths);
+            reject_output_overlap(out_t, out_idx, length, wall, dx, dy, widths);
+            reject_output_overlap(out_idx, length, wall, dx, dy, widths);
             const auto result = prep::df_project_rows(nx, ny, length.view(), wall.view(), l_col, t_col,
                                                       direction, target_count, dx.view(), dy.view(), widths.view());
             for (std::size_t i = 0; i < target_count; ++i) {
@@ -371,6 +380,8 @@ void bind_preparation_df(nb::module_& module) {
                 throw std::invalid_argument("DF row-mean buffer extent is incorrect");
             if (out_k.size != cols || out_f.size != cols)
                 throw std::invalid_argument("DF row-mean output extents are incorrect");
+            reject_output_overlap(out_k, out_f, permeability, inertial);
+            reject_output_overlap(out_f, permeability, inertial);
             const auto result = prep::df_row_means(rows, cols, permeability.view(), inertial.view(), k_col, f_col);
             publish_pairs(result, out_k, out_f);
         });

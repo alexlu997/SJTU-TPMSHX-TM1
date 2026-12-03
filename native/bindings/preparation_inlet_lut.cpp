@@ -1,5 +1,5 @@
 #include "preparation_common.hpp"
-#include "sigmoid_preparation.hpp"
+#include "../preprocess/sigmoid_preparation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -217,13 +217,24 @@ nb::tuple run_inlet_call(InletCallbacks& host, Work&& work) {
 
 class SigmoidTable {
 public:
-    explicit SigmoidTable(prep::TableValue value) : value_(std::move(value)) {}
+    SigmoidTable(std::uint32_t topology, std::size_t resolution, prep::TableValue value)
+        : topology_(topology), resolution_(resolution), value_(std::move(value)) {}
 
     void close() { value_.reset(); }
 
     const prep::CachedTable& require() const {
         if (!value_) throw nb::value_error("sigmoid table is closed");
         return *value_;
+    }
+
+    std::uint32_t topology() const {
+        (void)require();
+        return topology_;
+    }
+
+    std::size_t resolution() const {
+        (void)require();
+        return resolution_;
     }
 
     std::pair<std::uint32_t, std::uint32_t> fast_flags() const {
@@ -254,6 +265,8 @@ public:
         const auto& lut = require().lut;
         if (out_p.size != lut.porosity.size() || out_a.size != lut.area_density.size())
             throw nb::value_error("sigmoid array output extents are incorrect");
+        if (buffers_overlap(out_p, out_a))
+            throw nb::value_error("output buffer overlaps another operand");
         if (!lut.porosity.empty()) std::copy(lut.porosity.begin(), lut.porosity.end(), out_p.data);
         if (!lut.area_density.empty()) std::copy(lut.area_density.begin(), lut.area_density.end(), out_a.data);
     }
@@ -279,6 +292,8 @@ public:
             try {
                 if (x.size != out_eps.size || x.size != out_area.size)
                     throw std::invalid_argument("incorrect sigmoid query extent");
+                reject_output_overlap(out_eps, out_area, x, y);
+                reject_output_overlap(out_area, x, y);
                 const auto& lut = held->lut;
                 const auto sampled = prep::sample_sigmoid_table(
                     {lut.cell_mm.data(), lut.cell_mm.size()},
@@ -305,6 +320,8 @@ public:
     }
 
 private:
+    std::uint32_t topology_ = 0;
+    std::size_t resolution_ = 0;
     prep::TableValue value_;
 };
 }  // namespace
@@ -399,6 +416,8 @@ void bind_preparation_inlet_lut(nb::module_& module) {
     }, "key"_a, "callbacks"_a.none());
 
     nb::class_<SigmoidTable>(module, "SigmoidTable")
+        .def_prop_ro("topology", &SigmoidTable::topology)
+        .def_prop_ro("resolution", &SigmoidTable::resolution)
         .def_prop_ro("fast_flags", &SigmoidTable::fast_flags)
         .def_prop_ro("shape", &SigmoidTable::shape)
         .def("close", &SigmoidTable::close)
@@ -463,7 +482,7 @@ void bind_preparation_inlet_lut(nb::module_& module) {
         }
         if (status) return nb::make_tuple(status, message, nb::none());
         if (!result) return nb::make_tuple(0, message, nb::none());
-        return nb::make_tuple(0, message, nb::cast(std::make_unique<SigmoidTable>(std::move(result))));
+        return nb::make_tuple(0, message, nb::cast(std::make_unique<SigmoidTable>(topology, resolution, std::move(result))));
     }, "operation"_a, "topology"_a, "resolution"_a, "cell_mm"_a, "wall_mm"_a,
        "porosity"_a.none(), "area_density"_a.none(), "porosity_fast"_a, "area_fast"_a,
        "file_fields"_a.none());
@@ -490,6 +509,8 @@ void bind_preparation_inlet_lut(nb::module_& module) {
             try {
                 if (x.size != out_eps.size || x.size != out_area.size)
                     throw std::invalid_argument("incorrect sigmoid query extent");
+                reject_output_overlap(out_eps, out_area, cell, wall, porosity, area, x, y);
+                reject_output_overlap(out_area, cell, wall, porosity, area, x, y);
                 const auto sampled = prep::sample_sigmoid_table(
                     cell.view(), wall.view(), porosity.view(), area.view(),
                     porosity_fast, area_fast, x.view(), y.view());

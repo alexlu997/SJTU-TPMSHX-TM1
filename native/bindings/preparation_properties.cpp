@@ -1,5 +1,5 @@
 #include "preparation_common.hpp"
-#include "scalar_cache.hpp"
+#include "../preprocess/scalar_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -116,6 +116,7 @@ void bind_preparation_properties(nb::module_& module) {
             if (getter > 7) throw std::invalid_argument("unknown empirical getter");
             const auto count = getter == 7 ? std::size_t{1} : temperature.size;
             if (out.size != count) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, temperature, pressure);
             const auto value = prep::empirical(static_cast<prep::Empirical>(getter),
                                                temperature.prop_input(), pressure.prop_input());
             return publish_result(value, out, count);
@@ -179,6 +180,7 @@ void bind_preparation_properties(nb::module_& module) {
         return call_property([&] {
             const auto expected = checked_product(temperature.size, keys.size);
             if (out.size != expected) throw std::invalid_argument("CO2 output element count is incorrect");
+            reject_output_overlap(out, temperature, pressure, keys);
             std::vector<std::uint32_t> requested;
             requested.reserve(keys.size);
             for (std::size_t i = 0; i < keys.size; ++i) {
@@ -206,6 +208,7 @@ void bind_preparation_properties(nb::module_& module) {
         return call_property([&] {
             const auto expected = checked_product(temperature.size, keys.size());
             if (out.size != expected) throw std::invalid_argument("sCO2 output element count is incorrect");
+            reject_output_overlap(out, temperature, pressure);
             const auto value = prep::sco2_pt(form, keys, temperature.view(), pressure.view());
             publish_eos(value, out, expected);
         });
@@ -227,6 +230,7 @@ void bind_preparation_properties(nb::module_& module) {
         const auto out = DoubleWriteView::from(out_obj, "out");
         return call_property([&] {
             if (out.size != enthalpy.size) throw std::invalid_argument("sCO2 HP output element count is incorrect");
+            reject_output_overlap(out, enthalpy, pressure);
             const auto value = prep::sco2_hp(enthalpy.view(), pressure.view(), false);
             publish_eos(value, out, enthalpy.size);
         });
@@ -241,6 +245,7 @@ void bind_preparation_properties(nb::module_& module) {
         const auto out = DoubleWriteView::from(out_obj, "out");
         return call_property([&] {
             if (out.size != rho.size) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, rho, speed, diameter, mu);
             const auto value = prep::reynolds(rho.prop_input(), speed.prop_input(),
                                               diameter.prop_input(), mu.prop_input());
             return publish_result(value, out, rho.size);
@@ -254,6 +259,7 @@ void bind_preparation_properties(nb::module_& module) {
         const auto out = DoubleWriteView::from(out_obj, "out");
         return call_property([&] {
             if (out.size != mu.size) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, mu, cp, conductivity);
             const auto value = prep::prandtl(mu.prop_input(), cp.prop_input(), conductivity.prop_input());
             return publish_result(value, out, mu.size);
         });
@@ -267,6 +273,7 @@ void bind_preparation_properties(nb::module_& module) {
         const auto out = DoubleWriteView::from(out_obj, "out");
         return call_property([&] {
             if (out.size != nu.size) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, nu, conductivity, diameter);
             const auto value = prep::surface_transfer(nu.prop_input(), conductivity.prop_input(),
                                                       diameter.prop_input());
             return publish_result(value, out, nu.size);
@@ -287,6 +294,8 @@ void bind_preparation_properties(nb::module_& module) {
         return call_property([&] {
             if (out_re.size != rho.size || out_pr.size != rho.size)
                 throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out_re, out_pr, rho, mu, conductivity, cp, speed, diameter);
+            reject_output_overlap(out_pr, rho, mu, conductivity, cp, speed, diameter);
             const auto value = prep::inlet_re_pr(rho.prop_input(), mu.prop_input(), conductivity.prop_input(),
                                                  cp.prop_input(), speed.prop_input(), diameter.prop_input());
             return std::make_tuple(
@@ -309,6 +318,9 @@ void bind_preparation_properties(nb::module_& module) {
         return call_property([&] {
             if (out_surface.size != nu.size || out_volume.size != nu.size || out_pore.size != nu.size)
                 throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out_surface, out_volume, out_pore, nu, conductivity, diameter, area, epsilon);
+            reject_output_overlap(out_volume, out_pore, nu, conductivity, diameter, area, epsilon);
+            reject_output_overlap(out_pore, nu, conductivity, diameter, area, epsilon);
             const auto value = prep::inlet_transfer(nu.prop_input(), conductivity.prop_input(),
                                                     diameter.prop_input(), area.prop_input(), epsilon.prop_input());
             return std::make_tuple(
@@ -324,6 +336,7 @@ void bind_preparation_properties(nb::module_& module) {
         const auto out = DoubleWriteView::from(out_obj, "out");
         return call_property([&] {
             if (out.size != surface.size) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, surface, area);
             const auto value = prep::volumetric_transfer(surface.prop_input(), area.prop_input());
             return publish_result(value, out, surface.size);
         });
@@ -335,6 +348,7 @@ void bind_preparation_properties(nb::module_& module) {
         const auto out = DoubleWriteView::from(out_obj, "out");
         return call_property([&] {
             if (out.size != epsilon.size) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, epsilon, conductivity);
             const auto value = prep::pore_conductivity(epsilon.prop_input(), conductivity.prop_input());
             return publish_result(value, out, epsilon.size);
         });
@@ -355,6 +369,8 @@ void bind_preparation_properties(nb::module_& module) {
             if (route > 4) throw std::invalid_argument("unsupported Nu route");
             if (out_re.size != re.size || out_extrema.size != 4)
                 throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out_re, out_extrema, re, pr, cell, diameter, floor);
+            reject_output_overlap(out_extrema, re, pr, cell, diameter, floor);
             std::array<double, 4> observed{};
             const auto value = prep::nu_inputs(static_cast<prep::NuRoute>(route), re.prop_input(),
                                                pr.prop_input(), cell.prop_input(), diameter.prop_input(),
@@ -379,6 +395,7 @@ void bind_preparation_properties(nb::module_& module) {
         return call_property([&] {
             if (route > 4 || topology > 1) throw std::invalid_argument("unsupported Nu route or topology");
             if (out.size != re.size) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, re, pr, cell, diameter);
             const auto value = prep::nusselt(static_cast<prep::NuRoute>(route),
                                              static_cast<tpmshx::Topology>(topology),
                                              re.prop_input(), pr.prop_input(),
@@ -398,6 +415,7 @@ void bind_preparation_properties(nb::module_& module) {
             if (quantity > 5) throw std::invalid_argument("unknown roughness quantity");
             const auto count = quantity == 5 ? std::size_t{1} : first.size;
             if (out.size != count) throw std::invalid_argument("property output element count is incorrect");
+            reject_output_overlap(out, first, second);
             const auto value = prep::roughness(static_cast<prep::RoughnessQuantity>(quantity),
                                                first.prop_input(), second.prop_input());
             return publish_result(value, out, count);

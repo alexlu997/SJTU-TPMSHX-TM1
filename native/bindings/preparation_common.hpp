@@ -12,7 +12,7 @@
 
 #include "tpmshx/finite_volume.hpp"
 #include "tpmshx/preparation_case.hpp"
-#include "preparation_properties.hpp"
+#include "../preprocess/preparation_properties.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -112,6 +112,22 @@ using DoubleReadView = BufferView<const double>;
 using DoubleWriteView = BufferView<double>;
 using Uint32ReadView = BufferView<const std::uint32_t>;
 using Int64WriteView = BufferView<std::int64_t>;
+
+template<class A, class B>
+inline bool buffers_overlap(const A& first, const B& second) {
+    if (!first.size || !second.size) return false;
+    const auto a0 = reinterpret_cast<std::uintptr_t>(first.data);
+    const auto a1 = a0 + first.size * sizeof(*first.data);
+    const auto b0 = reinterpret_cast<std::uintptr_t>(second.data);
+    const auto b1 = b0 + second.size * sizeof(*second.data);
+    return a0 < b1 && b0 < a1;
+}
+
+template<class Out, class... Others>
+inline void reject_output_overlap(const Out& out, const Others&... others) {
+    if ((buffers_overlap(out, others) || ...))
+        throw std::invalid_argument("output buffer overlaps another operand");
+}
 
 inline std::vector<std::uint32_t> trim_events(const std::array<std::uint32_t, prep::property_event_count>& events) {
     std::size_t used = events.size();

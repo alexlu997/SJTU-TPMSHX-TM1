@@ -24,12 +24,12 @@ See [C++ migration history](history/cpp-migration-history.md) for version 0.1–
 
 ## C++ core scope
 
-One shared library and three CPython extensions run the production numerical calculations.
+Four CPython extensions run the production numerical calculations.
 
 | Native image | Source directory | Interface and role |
 | --- | --- | --- |
 | Geometry | [geometry](../native/geometry/) | Geometry extension interface 2: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
-| Preparation | [preprocess](../native/preprocess/) | Preparation ABI 5 and Quick Design preparation v3: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
+| Preparation | [preprocess](../native/preprocess/) | Preparation extension interface 1 (`_tm1_preparation`, nanobind queries) plus Preparation ABI 5 and Quick Design preparation v3 C entries in one image: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
 | Solver | [solver](../native/solver/) | Solver extension interface 1 (`_tm1_solver`): Quick Design, saved 2D (`Run2D`), and saved 3D (`Run3D`, with `take_result()` ownership). |
 | Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
 
@@ -111,15 +111,15 @@ Status 10, 11, or 12 indicates a water, CO2, or sCO2 state error, respectively.
 The flow and Quick Design preparation entries return status 13 for scalar division by zero.
 See [native stages](native-stages.md) for every active 2D, 3D, inlet-query, and Quick Design preparation entry:
 
-- [Inlet-property query](native-stages.md#inlet-property-query): `tpmshx_query_inlet_properties_v2` returns 12 `float64` values with no grid or solver.
+- [Inlet-property query](native-stages.md#inlet-property-query): `_tm1_preparation.query_inlet_properties` returns 12 `float64` values with no grid or solver.
 - [Spatial total mass flow](native-stages.md#spatial-total-mass-flow): capacity, flow resolution, and complete 2D preparation for uniform, continuous XY, discrete zone, and sigmoid inputs.
-- The preparation library owns the inlet and sigmoid caches. [Preparation caches and observations](native-stages.md#preparation-caches-and-observations)
+- The preparation extension owns the inlet and sigmoid caches. [Preparation caches and observations](native-stages.md#preparation-caches-and-observations)
 - [Existing offset geometry](native-stages.md#existing-offset-geometry): nonzero `delta_levelset` nominal thermal-side geometry and split rules.
 - [Uniform 3D preparation](native-stages.md#uniform-3d-preparation): uniform, continuous XY/XYZ, and XY grid-rectangle 3D preparation with `preparation_case_3d_c_api.h`.
 - [Quick Design stage](native-stages.md#quick-design-stage): `tpmshx_prepare_quick_design_v3` and `tpmshx_quick_pressure_fractions_v3`.
 
 Shared JSON and CSV authorities live in [model-resources.en.md](model-resources.en.md#当前资源与研究输出).
-2D and 3D preparation share `tpmshx_preparation_df_experiment_scope_v1` for layout and HX campaign-domain checks.
+2D and 3D preparation share `_tm1_preparation.df_experiment_scope` for layout and HX campaign-domain checks.
 Private `scalar_range_samples.hpp` keeps at most eight air-field scalar observations per side (original notices, extrema, and last sample) while full raw-array records keep all cells.
 
 Separate preparation publication needs locked sources, locked CMake, and a built CoolProp archive in the same cache.
