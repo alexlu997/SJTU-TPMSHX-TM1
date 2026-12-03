@@ -50,17 +50,17 @@ def test_declared_environment_is_fully_locked_and_installed():
     assert not issues, 'environment differs from lock: ' + ', '.join(issues)
 
 
-def test_server_lock_includes_base_and_bo_dependencies():
+def test_windows_bo_lock_includes_base_and_bo_dependencies():
     project = tomllib.loads(
         (_ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     base = read_lock(_ROOT / 'engineering/requirements/base.txt')
-    server = read_lock(_ROOT / 'engineering/requirements/bo-windows.txt')
+    windows_bo = read_lock(_ROOT / 'engineering/requirements/bo-windows.txt')
 
-    assert set(base) <= set(server)
+    assert set(base) <= set(windows_bo)
     missing = sorted(
         req.name for raw in project['optional-dependencies']['bo']
-        if canonicalize_name((req := Requirement(raw)).name) not in server)
-    assert not missing, f'BO dependencies missing from server lock: {missing}'
+        if canonicalize_name((req := Requirement(raw)).name) not in windows_bo)
+    assert not missing, f'The Windows BO lock is missing {missing}'
 
 
 @pytest.mark.parametrize('platform, python_version', [
@@ -117,7 +117,7 @@ def test_lock_reader_follows_includes_and_platform_markers(tmp_path):
         'alpha==1\ncolorama==0.4.6; sys_platform == "win32"\n',
         encoding='utf-8',
     )
-    lock = tmp_path / 'server.txt'
+    lock = tmp_path / 'combined.txt'
     lock.write_text(
         '-r base.txt\n--extra-index-url https://example.invalid/simple\nbeta==2\n',
         encoding='utf-8',
@@ -128,11 +128,11 @@ def test_lock_reader_follows_includes_and_platform_markers(tmp_path):
         'alpha', 'beta', 'colorama'}
 
 
-def test_server_environment_requires_explicit_server_lock():
+def test_windows_bo_environment_requires_the_windows_bo_lock():
     base = read_lock(_ROOT / 'engineering/requirements/base.txt', {'sys_platform': 'win32'})
-    server = read_lock(_ROOT / 'engineering/requirements/bo-windows.txt', {'sys_platform': 'win32'})
-    installed = {name: {next(iter(req.specifier)).version} for name, req in server.items()}
-    assert environment_issues(server, installed) == []
+    windows_bo = read_lock(_ROOT / 'engineering/requirements/bo-windows.txt', {'sys_platform': 'win32'})
+    installed = {name: {next(iter(req.specifier)).version} for name, req in windows_bo.items()}
+    assert environment_issues(windows_bo, installed) == []
     issues = environment_issues(base, installed)
     assert issues and all(issue.startswith('unexpected package: ') for issue in issues)
     assert any(issue.startswith('unexpected package: botorch==') for issue in issues)

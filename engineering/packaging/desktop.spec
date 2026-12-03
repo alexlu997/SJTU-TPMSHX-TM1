@@ -29,6 +29,7 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
         'vtkRenderingContextOpenGL2', 'vtkRenderingMatplotlib', 'vtkPythonContext2D'})]
     data = collect_data_files('tm1', includes=[
         'model_configs/*.json',
+        'applications/protocol/schemas/v1/*/*.json',
         'physical_models/df_surrogate/_prebuilt/*.csv',
         'applications/gui/ui/assets/icons/*.svg',
         'applications/gui/ui/assets/icons/LICENSE',

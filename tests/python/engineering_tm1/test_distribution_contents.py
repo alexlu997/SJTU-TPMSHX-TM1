@@ -193,19 +193,38 @@ def test_manifest_tool_creates_the_selected_parent(tmp_path, monkeypatch, explic
     from tm1.development.runs.tools import build_fast_tier_manifest as manifest
 
     log = tmp_path / "durations.log"
-    log.write_text("31.0s call test_case.py::test_case\n")
+    log.write_text("31.0s call test_case.py::test_case\n", encoding="utf-8")
     output = tmp_path / "missing" / "tests" / "manifest.txt"
     monkeypatch.setattr(manifest, "_DEF_OUT", output)
     args = ["--log", str(log)] + (["--out", str(output)] if explicit else [])
     assert manifest.main(args) == 0
-    assert output.read_text().endswith("test_case.py::test_case\n")
+    assert output.read_text(encoding="utf-8").endswith("test_case.py::test_case\n")
+
+
+def test_manifest_uses_call_duration_and_keeps_the_full_parameter_id(tmp_path):
+    from tm1.development.runs.tools import build_fast_tier_manifest as manifest
+
+    node = "test_case.py::test_case[ports A and B]"
+    log = tmp_path / "durations.log"
+    log.write_text(
+        f"30.00s call     {node}\n"
+        "29.99s call     test_case.py::test_quick\n"
+        "55.00s setup    test_case.py::test_setup\n"
+        "42.00s teardown test_case.py::test_teardown\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "manifest.txt"
+    assert manifest.main(["--log", str(log), "--out", str(output)]) == 0
+    selected = [line for line in output.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("#")]
+    assert selected == [node]
 
 
 def test_manifest_tool_keeps_write_errors(tmp_path, monkeypatch):
     from tm1.development.runs.tools import build_fast_tier_manifest as manifest
 
     log = tmp_path / "durations.log"
-    log.write_text("31.0s call test_case.py::test_case\n")
+    log.write_text("31.0s call test_case.py::test_case\n", encoding="utf-8")
     def denied(*args, **kwargs):
         raise PermissionError("output is read-only")
     monkeypatch.setattr(Path, "write_text", denied)
@@ -248,10 +267,11 @@ foreign.write_text('raise AssertionError("unrelated tests")')
 from tm1.development.runs.tools import audit_import_graph
 assert foreign not in set(audit_import_graph.source_paths())
 log = Path('durations.log')
-log.write_text('31.0s call test_case.py::test_case\n')
+node = 'test_case.py::test_case[ΔP]'
+log.write_text(f'31.0s call {node}\n', encoding='utf-8')
 assert manifest._DEF_OUT == installed / 'tm1/development/tests/_fast_tier_manifest.txt'
 assert manifest.main(['--log', str(log)]) == 0
-assert manifest._DEF_OUT.read_text().endswith('test_case.py::test_case\n')
+assert manifest._DEF_OUT.read_text(encoding='utf-8').endswith(node + '\n')
 from tm1.applications.cli.main import main
 try:
     main(['--help'])
