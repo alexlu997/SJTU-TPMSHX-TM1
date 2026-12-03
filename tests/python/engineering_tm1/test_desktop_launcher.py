@@ -134,6 +134,10 @@ def test_bundle_resource_selection_excludes_user_state_and_jit_cache():
         return any(PurePath(name).match(pattern) for pattern in patterns)
     for resource in ('model_configs/sco2_effective_nu.json',
                      'model_configs/model_parameters_v1.json',
+                     'applications/protocol/schemas/v1/public/protocol.hello.json',
+                     'applications/protocol/schemas/v1/routes/run.full.json',
+                     'applications/protocol/schemas/v1/private/child.ready.json',
+                     'applications/protocol/schemas/v1/common/defs.json',
                      'physical_models/df_surrogate/_prebuilt/cfd_full_core_3cell_fixed_v2.csv',
                      'applications/gui/ui/assets/icons/search.svg', 'applications/gui/ui/assets/icons/LICENSE'):
         assert included(resource)

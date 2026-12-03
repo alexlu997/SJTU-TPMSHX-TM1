@@ -100,8 +100,9 @@ macOS 名称为 `_tm1_result.abi3.so`，Windows 为 `_tm1_result.pyd`。
 ## 可选冻结打包
 
 冻结入口是根目录 `main.py`，调用现有 GUI 和公共三模块计算链。
+打包后的 GUI 使用 `<app> worker --job-store DIR` 启动工作进程。工作进程使用 `<app> worker --job-child DIR` 启动每个作业子进程。
 `engineering/packaging/desktop.spec` 使用 PyInstaller 将解释器、锁定运行依赖、模型配置、
-DF 表和 SVG 图标打包；不包含原始实验数据、研究输出、测试代码或 Office 字体。
+工作进程的协议 JSON 文件、DF 表和 SVG 图标打包；不包含原始实验数据、研究输出、测试代码或 Office 字体。
 默认构建与 `engineering/requirements/base.txt` 的功能范围一致，不含可选 Torch/BoTorch
 优化依赖。完整 BO 发行包需要单独锁定和真实优化验证，不能仅解除排除列表。
 冻结桌面包的快速设计采用单进程串行候选搜索，避免子进程重复启动 GUI；

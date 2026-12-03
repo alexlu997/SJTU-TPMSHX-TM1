@@ -1,24 +1,12 @@
-"""Regenerate the fast-tier heavy-test manifest from a durations census log.
+"""Generate the heavy-test manifest from pytest call durations.
 
-P3.1 (2026-07-20). The manifest (`tests/python/_fast_tier_manifest.txt`)
-lists test node-ids whose measured `call` duration is >= the threshold;
-`tests/python/conftest.py` marks them `heavy` at collection time and
-`engineering/scripts/run_tests_fast.ps1` excludes them (`-m "not heavy"`). CI fast tests
-exclude both slow and heavy and run public-module integration separately.
+Run the suite with ``--durations=0 --durations-min=0`` to record all durations.
+From the repository root, run::
 
-Census input = a full-suite log produced with `--durations=0
---durations-min=0.05` under the target environment.
+    python -m tm1.development.runs.tools.build_fast_tier_manifest --log <census.log>
 
-Usage (repo root)::
-
-    python python/development/runs/tools/build_fast_tier_manifest.py \
-        --log path/to/census.log --threshold 30
-
-The fast tier is a DEVELOPER inner-loop convenience. It is NOT the
-verification gate — "before claiming done" remains the FULL suite
-(engineering/scripts/run_tests_server.ps1). Do not lower the threshold to chase
-wall-clock; regenerate only from a fresh census and commit manifest +
-census log reference together.
+At collection, pytest marks each listed test as heavy. The default threshold
+is 30 seconds of call time. Keep the census log with the measurement record.
 """
 from __future__ import annotations
 
@@ -34,9 +22,8 @@ _DEF_OUT = _TESTS / '_fast_tier_manifest.txt'
 def parse_call_durations(log_path: Path) -> list[tuple[float, str]]:
     txt = log_path.read_text(encoding='utf-8', errors='replace').replace('\x00', '')
     rows = []
-    for m in re.finditer(r'^\s*([0-9.]+)s\s+(call|setup|teardown)\s+(\S+)$', txt, re.M):
-        if m.group(2) == 'call':
-            rows.append((float(m.group(1)), m.group(3)))
+    for match in re.finditer(r'^[ \t]*([0-9.]+)s[ \t]+call[ \t]+(\S.*)$', txt, re.M):
+        rows.append((float(match.group(1)), match.group(2)))
     return sorted(rows, reverse=True)
 
 
@@ -57,15 +44,11 @@ def main(argv=None) -> int:
     hsum = sum(t for t, _ in heavy)
 
     lines = [
-        '# fast-tier heavy manifest — GENERATED, do not hand-edit.',
-        f'# regen: python python/development/runs/tools/build_fast_tier_manifest.py '
+        '# Generated heavy-test manifest. Regenerate it from a pytest duration log.',
+        '# Regenerate with python -m tm1.development.runs.tools.build_fast_tier_manifest '
         f'--log <census.log> --threshold {args.threshold:g}',
-        f'# census: {args.log} · threshold {args.threshold:g}s · '
-        f'{len(heavy)} heavy of {len(rows)} timed tests · '
-        f'{hsum:.0f}s of {total:.0f}s call-compute ({100 * hsum / total:.0f}%)',
-        '# semantics: conftest marks these nodeids `heavy` at collection; the',
-        '# full suite still runs them. Local fast excludes heavy; CI fast excludes',
-        '# slow/heavy and runs public-module integration separately. Neither is the full suite.',
+        f'# Census: {args.log} | call >= {args.threshold:g} s | '
+        f'{len(heavy)} heavy tests of {len(rows)} timed calls',
     ]
     lines += [n for _, n in heavy]
     output = Path(args.out)
