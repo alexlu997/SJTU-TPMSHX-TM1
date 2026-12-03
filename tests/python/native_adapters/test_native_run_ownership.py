@@ -1,9 +1,6 @@
 """Release native owners when an interrupt follows a successful transfer."""
-import dis
 import gc
 from contextlib import closing
-from threading import Event, Thread, get_ident
-import sys
 import weakref
 
 import numpy as np
@@ -12,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.python.native_adapters import test_native_run_adapter as plane
+from tests.python.native_thread_support import with_python_thread
 
 from tests.python.native.shared_library import library_path
 from tm1.preprocess.api import prepare_case
@@ -464,55 +462,6 @@ def test_plane_run_retains_arrays_and_collects_callback_cycles():
     assert all(ref() is None for ref in refs)
 
 
-def _call_native(function, args):
-    return function(*args)
-
-
-def _with_python_thread(exercise):
-    caller = get_ident()
-    call_offset = next(instruction.offset for instruction in dis.get_instructions(_call_native)
-                       if instruction.opname == 'CALL_FUNCTION_EX')
-    step, sampled, observed, finished = Event(), Event(), Event(), Event()
-
-    def observe():
-        sampled.set()
-        while True:
-            step.wait()
-            step.clear()
-            if finished.is_set():
-                return
-            frame = sys._current_frames()[caller]
-            # Count only the native call itself. Python callbacks have another top frame.
-            if frame.f_code is _call_native.__code__ and frame.f_lasti == call_offset:
-                observed.set()
-            sampled.set()
-
-    def call(function, *args):
-        sampled.clear()
-        step.set()
-        try:
-            return _call_native(function, args)
-        finally:
-            assert sampled.wait(5), 'The observer did not sample the native call'
-
-    thread = Thread(target=observe)
-    thread.start()
-    previous = sys.getswitchinterval()
-    try:
-        assert sampled.wait(5), 'The observer did not start'
-        sys.setswitchinterval(10.)
-        for _ in range(100):
-            value = exercise(call)
-            if observed.is_set():
-                return value
-        pytest.fail('The observer did not run Python inside the native call')
-    finally:
-        sys.setswitchinterval(previous)
-        finished.set()
-        step.set()
-        thread.join()
-
-
 @pytest.mark.parametrize('entry', ['ports_complete', 'plane_zones', 'check_plane_mesh'])
 def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
     module = full_2d_stage.StageDriver(library_path()).module
@@ -528,7 +477,7 @@ def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
     else:
         args = (widths, (np.arange(3.), np.arange(width.size + 1.)), (10., .01, .5, .5), (), ())
     ref = weakref.ref(width)
-    result = _with_python_thread(lambda call, args=args: call(getattr(module, entry), *args))
+    result = with_python_thread(lambda call, args=args: call(getattr(module, entry), *args))
     assert result is True if entry == 'check_plane_mesh' else result[2] == 0
     del args, width, widths
     gc.collect()
@@ -558,7 +507,7 @@ def test_plane_native_work_allows_thread_progress(entry):
                     assert run.drive() == 0
                 call(getattr(run, entry))
 
-    _with_python_thread(exercise)
+    with_python_thread(exercise)
     gc.collect()
 
 
@@ -571,7 +520,7 @@ def test_volume_mesh_query_releases_the_gil_and_its_inputs():
     axes = ((1, 0, 2, 1, 0, 2), (0, 1, 2, 0, 1, 2))
     args = (widths, edges, (10., .01, .5, .5), (), (), axes)
     ref = weakref.ref(width)
-    result = _with_python_thread(lambda call, args=args: call(module.check_volume_mesh, *args))
+    result = with_python_thread(lambda call, args=args: call(module.check_volume_mesh, *args))
     assert result is True
     del args, width, widths, edges
     gc.collect()
@@ -612,7 +561,7 @@ def test_volume_native_work_allows_thread_progress(entry):
                     assert run.drive() == 0
                 call(getattr(run, entry))
 
-    _with_python_thread(exercise)
+    with_python_thread(exercise)
     del args, width, exercise
     gc.collect()
     assert all(ref() is None for ref in holder_refs)

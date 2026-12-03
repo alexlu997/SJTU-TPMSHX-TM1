@@ -105,6 +105,9 @@ def claim_reasons(claims) -> list[str]:
     design = claims['design']
     ranges = claims['ranges']
     for key in design['reasons']:
+        if key == 'physical' and design['gates'][key] is None:
+            reasons.append('物理台账未核实')
+            continue
         if key != 'applicability':
             reasons.append(_GATE_REASON_LABELS.get(key, key))
             continue

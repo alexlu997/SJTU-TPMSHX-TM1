@@ -101,7 +101,7 @@ Execution completion, solver convergence, metric availability, and optimization 
 | --- | --- | --- |
 | 2D model-h | SIMPLE, outer coupling, main/fine thermal convergence and energy certificates, Richardson eligibility, and pressure envelope. | Multi-condition batches require both physical-boundary ledgers and main/fine gates. `Q` uses W/m; total-flow studies need an explicit depth. |
 | 3D model-h | Final SIMPLE checks, thermal/outer convergence, finite fields, and pressure envelope. Source-free passes require strict energy gates. | Multi-condition batches independently validate `compute_phase2a` global/cell, source, and boundary certificates. |
-| 2D/3D true-h | Native T-SOU solve with `0.001` equation/boundary gates, Kelvin gate, and property checks. Thermal evidence stays detached from any failed final flow post-update. | Inspect `true_h_balance` and convergence detail. Outside the air/water model-h optimizer contract. |
+| 2D/3D true-h | The T-SOU solver uses the run's energy tolerances, temperature update limit in K, and property checks. After a failed final flow update, read `convergence_detail` separately from the thermal evidence. | Each energy ratio in `true_h_balance` (coupled and equation) must be at or below the smaller of its recorded tolerance and `0.001`. The air/water model-h optimizer uses separate checks. |
 | Native full-compute CC | Strict model-h on accepted thermal mass faces with integral `h(T_face)` advective and Fourier powers, complete-boundary ratio `<= 1e-7`. | `model_enthalpy_temperature_v1` supports captured heat in W/m (2D) or W (3D). Distinct from product model-h optimizer eligibility. |
 | Other temperature and research routes | Route-specific stopping rules, coefficient sampling, and recorded state. | Fixed-coefficient capacity transport and staggered/MAC research do not inherit fullCC integral-h qualification. |
 | Quick Design | Explicit prescribed-flow sizing approximation. | Metrics and feasibility checks do not establish a full SIMPLE solve. |
@@ -139,6 +139,11 @@ Saved 2D and 3D runs copy native applicability groups and required records befor
 
 `postprocess.api.evaluate` writes `result_qualification_v1` into `PerformanceResult.qualification`; `evaluate_qualification(result, metrics)` reproduces it from saved evidence.
 Execution, convergence (including finite checks on raw main `Ta`/`Tb`/`Ts` and recorded fine temperatures), physical balance, parameter limits, metric availability, and design eligibility have separate states.
+
+A diagnostic T-SOU run can converge with a relaxed energy tolerance. If a ratio exceeds `0.001` but meets its recorded tolerance, its physical energy check is `unverified`.
+When all other checks pass, `physical`, `design`, and `optimization` then report `unverified`.
+A ratio above its recorded tolerance fails its physical energy check. A failed requirement takes precedence over `unverified`.
+
 The `design` conclusion requires all recorded gates to pass; unresolved joint sCO2 P/T/Pr and wall heating/cooling coverage keeps `model_scope` and `design` as `unverified`.
 The separate `optimization` verdict permits sCO2 studies by postponing only that known sCO2 model-scope gap when execution, convergence, physical, parameter, and metric gates pass.
 

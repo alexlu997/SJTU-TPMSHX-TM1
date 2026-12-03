@@ -34,9 +34,9 @@ def _energy_gates(field):
         for name in ('coupled', 'equation'):
             ratio = balance[name + '_energy_balance']['ratio']
             tolerance = balance['effective_settings'][name + '_energy_tol']
-            gates.append([f'true-h {name} energy balance',
-                          bool(np.isfinite(ratio) and np.isfinite(tolerance)
-                               and 0 <= ratio <= tolerance and tolerance > 0)])
+            passed = bool(np.isfinite(ratio) and np.isfinite(tolerance)
+                          and 0 <= ratio <= tolerance and tolerance > 0)
+            gates.append([f'true-h {name} energy balance', None if passed and ratio > .001 else passed])
         return gates
     if metadata['thermal_mode'] == 'temperature':
         if metadata.get('temperature_transport') != 'model_enthalpy_temperature_v1':
