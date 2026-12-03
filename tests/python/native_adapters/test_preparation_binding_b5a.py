@@ -164,6 +164,8 @@ def test_f5_sigmoid_lut_and_co2_keys_reject_booleans_even_with_warm_facade(tmp_p
 
     bool_view = memoryview(np.array([False, True], dtype=np.bool_))
     readonly_bool_view = bool_view.toreadonly()
+    obj_bool_view = memoryview(np.array([0, True], dtype=object))
+    obj_np_bool_view = memoryview(np.array([0, np.bool_(True)], dtype=object))
     for bad_keys in (
         [True],
         [0, True],
@@ -173,17 +175,24 @@ def test_f5_sigmoid_lut_and_co2_keys_reject_booleans_even_with_warm_facade(tmp_p
         np.array([0, np.bool_(True)], dtype=object),
         bool_view,
         readonly_bool_view,
+        obj_bool_view,
+        obj_bool_view.toreadonly(),
+        obj_np_bool_view,
+        obj_np_bool_view.toreadonly(),
     ):
         with pytest.raises(TypeError):
             _native_properties.co2_pt(bad_keys, [330.], [9e6])
 
-    # Object-dtype integer keys and uint32 memoryviews stay accepted; non-array containers keep BASE errors.
+    # Object-dtype integer keys and uint32/object memoryviews stay accepted; non-array containers keep BASE errors.
     ref_co2 = _native_properties.co2_pt([0, 1], [330.], [9e6])
     u32_view = memoryview(np.array([0, 1], dtype=np.uint32))
+    obj_int_view = memoryview(np.array([0, 1], dtype=object))
     for valid_keys in (
         np.array([0, 1], dtype=object),
         u32_view,
         u32_view.toreadonly(),
+        obj_int_view,
+        obj_int_view.toreadonly(),
     ):
         actual_co2 = _native_properties.co2_pt(valid_keys, [330.], [9e6])
         for expected, actual in zip(ref_co2, actual_co2, strict=True):

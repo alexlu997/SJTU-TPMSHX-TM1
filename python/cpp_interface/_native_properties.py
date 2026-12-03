@@ -240,7 +240,7 @@ def _check_buffer_format(view):
     if fmt == '?':
         raise TypeError('boolean values are not valid numeric inputs')
     if fmt == 'O':
-        _reject_key_booleans(view.tolist())
+        _reject_key_booleans(np.asarray(view))
 
 
 def _reject_key_booleans(value):
