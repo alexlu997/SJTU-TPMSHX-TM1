@@ -123,8 +123,11 @@ Each platform calls the [native workflow](../.github/workflows/native.yml). It b
 Native, fast, integration, and BO tests can use runtime archives from any matching `main` push in the same repository.
 Its CI run must pass, and its commit must be an ancestor of the base commit.
 CI selects one run with matching native inputs, build steps, and hosted toolchains for both platforms.
-CI downloads each archive by ID and validates its digest. On a match, tests use `trusted-native-<platform>` while CI builds and validates the libraries and wheels for the current commit.
-If inputs change or an archive is missing or expired, tests wait for their platform build and use `native-build-<platform>`.
+CI downloads each archive by ID and validates its digest. It skips runs with missing or expired archives.
+If GitHub returns HTTP 5xx during a candidate check or archive download, CI records the run ID and status code.
+CI then does a check of the next candidate.
+On a match, tests use `trusted-native-<platform>` while CI builds and validates the libraries and wheels for the current commit.
+If the inputs change or no candidate qualifies, CI builds both platforms. Tests wait for their platform build and use `native-build-<platform>`.
 The archive preserves executable permissions and includes runtime libraries, callers, and license notices. An exact CoolProp cache key binds platform, architecture, Python 3.13, toolchain image, the CoolProp inputs of the native dependency lock and `engineering/scripts/build_coolprop.py`. `build_coolprop.py cache-key --host <host>` prints the SHA-256 of the CMake version, generator, CoolProp pin, and host options. The digest also includes the CPM dependency pins and their patch files. SuperLU and AMGCL changes keep the cached archives. Project C++ and model coefficients rebuild on every run. Cache hits still require independent caller checks.
 
 The `application` and `full` tiers both run the complete pilot build.
