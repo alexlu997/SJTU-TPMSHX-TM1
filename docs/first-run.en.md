@@ -181,7 +181,7 @@ Windows (PowerShell):
 Use the same `--cache` directory for later explicit `build`, `verify` and `publish` commands.
 A fresh clone can use the default cache above.
 
-The command builds and verifies the preparation library and the geometry, solver, and result extensions offline. It replaces all four host files in one transaction.
+The command builds and verifies the geometry, preparation, solver, and result extensions offline. It replaces all four host files in one transaction.
 Missing dependencies or failed verification stop publication.
 Before replacing different contents, it saves each old library and matching record under `previous/`.
 Republishing identical contents keeps that backup. The solver uses `build.json`, geometry uses `geometry-build.json`, preparation uses `preparation-build.json`, and result uses `result-build.json`.

@@ -167,15 +167,20 @@ jobs:
           files = [build / (prefix + name + suffix) for name in libraries]
           files += [build / (name + executable_suffix) for name in callers]
           solver = build / ('_tm1_solver' + extension)
+          prep_ext = preparation / ('_tm1_preparation' + extension)
           source = repository_revision(Path.cwd())
           assert source['revision'] and source['tracked_changes'] is False, source
-          with solver.open('rb') as stream:
-              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-          record = dict(component='solver', platform=host, target_library=str(solver.resolve()),
-                        source_commit=source['revision'], source_changes=[], sha256=digest)
-          (build / 'build.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+          for component, image, record_path in (
+              ('solver', solver, build / 'build.json'),
+              ('preparation', prep_ext, preparation / 'preparation-build.json'),
+          ):
+              with image.open('rb') as stream:
+                  digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+              record = dict(component=component, platform=host, target_library=str(image.resolve()),
+                            source_commit=source['revision'], source_changes=[], sha256=digest)
+              record_path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
           files += [solver, build / 'build.json', build / 'solver-toolchain.json',
-                    preparation / (prefix + 'tpmshx_preparation_shared' + suffix)]
+                    prep_ext, preparation / 'preparation-build.json', preparation / 'preparation-toolchain.json']
           files += [result / ('_tm1_result' + extension), geometry / ('_tm1_geometry' + extension)]
           files += [build.parent / ('coolprop-' + host) / 'coolprop-build.json']
           if host == 'macos-arm64':
@@ -295,14 +300,12 @@ jobs:
           host = 'windows-x64' if os.name == 'nt' else 'macos-arm64'
           target = Path('native/lib') / host
           target.mkdir(parents=True, exist_ok=True)
-          prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
-          for stage in ('result', 'geometry'):
-              for name in (stage + '-build.json', '_tm1_' + stage + ('.pyd' if os.name == 'nt' else '.abi3.so')):
+          ext = '.pyd' if os.name == 'nt' else '.abi3.so'
+          for stage in ('result', 'geometry', 'preparation'):
+              for name in (stage + '-build.json', '_tm1_' + stage + ext):
                   shutil.copy2(Path('.cache/native-deps/build') / (stage + '-' + host) / name, target / name)
-          for folder, name in (('pilot', 'build.json'),
-                               ('pilot', '_tm1_solver' + ('.pyd' if os.name == 'nt' else '.abi3.so')),
-                               ('preparation', prefix + 'tpmshx_preparation_shared' + suffix)):
-              shutil.copy2(Path('.cache/native-deps/build') / (folder + '-' + host) / name, target / name)
+          for name in ('build.json', '_tm1_solver' + ext):
+              shutil.copy2(Path('.cache/native-deps/build') / ('pilot-' + host) / name, target / name)
           PY
       - name: Require explicit native libraries for thermal evidence tests
         id: native-env
@@ -312,13 +315,13 @@ jobs:
           import os
           from pathlib import Path
           host = 'windows-x64' if os.name == 'nt' else 'macos-arm64'
-          prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
+          ext = '.pyd' if os.name == 'nt' else '.abi3.so'
           build = Path('.cache/native-deps/build') / ('pilot-' + host)
           libraries = {
-              'TPMSHX_NATIVE_SOLVER_EXTENSION': build / ('_tm1_solver.pyd' if os.name == 'nt' else '_tm1_solver.abi3.so'),
-              'TPMSHX_GEOMETRY_EXTENSION': build.with_name('geometry-' + host) / ('_tm1_geometry.pyd' if os.name == 'nt' else '_tm1_geometry.abi3.so'),
-              'TPMSHX_PREPARATION_LIBRARY': build.with_name('preparation-' + host) / (prefix + 'tpmshx_preparation_shared' + suffix),
-              'TPMSHX_RESULT_EXTENSION': build.with_name('result-' + host) / ('_tm1_result.pyd' if os.name == 'nt' else '_tm1_result.abi3.so'),
+              'TPMSHX_NATIVE_SOLVER_EXTENSION': build / ('_tm1_solver' + ext),
+              'TPMSHX_GEOMETRY_EXTENSION': build.with_name('geometry-' + host) / ('_tm1_geometry' + ext),
+              'TPMSHX_PREPARATION_EXTENSION': build.with_name('preparation-' + host) / ('_tm1_preparation' + ext),
+              'TPMSHX_RESULT_EXTENSION': build.with_name('result-' + host) / ('_tm1_result' + ext),
           }
           for name, path in libraries.items():
               if not path.is_file():
@@ -428,7 +431,7 @@ jobs:
           target = Path('native/lib/macos-arm64')
           with tarfile.open('.cache/ci-native-build/native-binaries.tar') as archive:
               for folder, name in (('geometry', '_tm1_geometry.abi3.so'), ('geometry', 'geometry-build.json'),
-                                   ('preparation', 'libtpmshx_preparation_shared.dylib'),
+                                   ('preparation', '_tm1_preparation.abi3.so'), ('preparation', 'preparation-build.json'),
                                    ('result', '_tm1_result.abi3.so'), ('result', 'result-build.json')):
                   member = folder + '-macos-arm64/' + name
                   archive.extract(archive.getmember(member), '.cache/native-deps/build', filter='data')
@@ -451,7 +454,7 @@ jobs:
           "$bo_python" -c 'import torch, botorch, gpytorch; print(f"torch={torch.__version__} botorch={botorch.__version__} gpytorch={gpytorch.__version__}")'
           library=native/lib/macos-arm64
           TPMSHX_GEOMETRY_EXTENSION="$PWD/$library/_tm1_geometry.abi3.so" \
-          TPMSHX_PREPARATION_LIBRARY="$PWD/$library/libtpmshx_preparation_shared.dylib" \
+          TPMSHX_PREPARATION_EXTENSION="$PWD/$library/_tm1_preparation.abi3.so" \
           TPMSHX_RESULT_EXTENSION="$PWD/$library/_tm1_result.abi3.so" \
           "$bo_python" -m pytest tests/python/optimization_tm1/test_multi_condition_optimizer.py \
             tests/python/test_mass_design.py -q -ra \
@@ -498,13 +501,13 @@ jobs:
           import os
           from pathlib import Path
           host = 'windows-x64' if os.name == 'nt' else 'macos-arm64'
-          prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
+          ext = '.pyd' if os.name == 'nt' else '.abi3.so'
           build = Path('.cache/native-deps/build') / ('pilot-' + host)
           libraries = {
-              'TPMSHX_NATIVE_SOLVER_EXTENSION': build / ('_tm1_solver.pyd' if os.name == 'nt' else '_tm1_solver.abi3.so'),
-              'TPMSHX_GEOMETRY_EXTENSION': build.with_name('geometry-' + host) / ('_tm1_geometry.pyd' if os.name == 'nt' else '_tm1_geometry.abi3.so'),
-              'TPMSHX_PREPARATION_LIBRARY': build.with_name('preparation-' + host) / (prefix + 'tpmshx_preparation_shared' + suffix),
-              'TPMSHX_RESULT_EXTENSION': build.with_name('result-' + host) / ('_tm1_result.pyd' if os.name == 'nt' else '_tm1_result.abi3.so'),
+              'TPMSHX_NATIVE_SOLVER_EXTENSION': build / ('_tm1_solver' + ext),
+              'TPMSHX_GEOMETRY_EXTENSION': build.with_name('geometry-' + host) / ('_tm1_geometry' + ext),
+              'TPMSHX_PREPARATION_EXTENSION': build.with_name('preparation-' + host) / ('_tm1_preparation' + ext),
+              'TPMSHX_RESULT_EXTENSION': build.with_name('result-' + host) / ('_tm1_result' + ext),
           }
           for name, path in libraries.items():
               if not path.is_file():
@@ -668,13 +671,14 @@ jobs:
           import shutil
           import tarfile
           host = 'windows-x64' if os.name == 'nt' else 'macos-arm64'
-          prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
+          ext = '.pyd' if os.name == 'nt' else '.abi3.so'
           with tarfile.open('.cache/ci-native-build/native-binaries.tar') as archive:
               for folder, name, variable in (
-                  ('geometry', '_tm1_geometry.pyd' if os.name == 'nt' else '_tm1_geometry.abi3.so', 'TPMSHX_GEOMETRY_EXTENSION'),
+                  ('geometry', '_tm1_geometry' + ext, 'TPMSHX_GEOMETRY_EXTENSION'),
                   ('geometry', 'geometry-build.json', None),
-                  ('preparation', prefix + 'tpmshx_preparation_shared' + suffix, 'TPMSHX_PREPARATION_LIBRARY'),
-                  ('result', '_tm1_result.pyd' if os.name == 'nt' else '_tm1_result.abi3.so', 'TPMSHX_RESULT_EXTENSION'),
+                  ('preparation', '_tm1_preparation' + ext, 'TPMSHX_PREPARATION_EXTENSION'),
+                  ('preparation', 'preparation-build.json', None),
+                  ('result', '_tm1_result' + ext, 'TPMSHX_RESULT_EXTENSION'),
                   ('result', 'result-build.json', None),
               ):
                   member = folder + '-' + host + '/' + name
@@ -804,8 +808,7 @@ jobs:
           work = Path('.cache/frozen-load')
           members = [stage + '-' + host + '/_tm1_' + stage + suffix for stage in ('result', 'geometry')]
           members.append('pilot-' + host + '/_tm1_solver' + suffix)
-          prep = 'tpmshx_preparation_shared.dll' if os.name == 'nt' else 'libtpmshx_preparation_shared.dylib'
-          members.append('preparation-' + host + '/' + prep)
+          members.append('preparation-' + host + '/_tm1_preparation' + suffix)
           with tarfile.open('.cache/ci-native-build/native-binaries.tar') as archive:
               for member in members:
                   archive.extract(member, work, filter='data')
