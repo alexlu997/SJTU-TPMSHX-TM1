@@ -1,4 +1,7 @@
 """Keep unknown changes and missing jobs inside the full CI gate."""
+from unittest.mock import Mock, call
+from urllib.error import HTTPError
+
 import pytest
 
 from engineering.scripts import ci_scope
@@ -84,6 +87,46 @@ def test_gate_requires_exact_jobs_and_results(tier, stage):
 def test_gate_rejects_unknown_tier():
     with pytest.raises(ValueError):
         require_jobs('unknown', {}, 'summary')
+
+
+@pytest.mark.parametrize('failure_at', ['lookup', 'download'])
+def test_restore_pair_uses_next_run_after_server_error(monkeypatch, capsys, failure_at):
+    hosts = {p: dict(image=p, python='3.13') for p in ci_scope.PLATFORMS}
+    second_pair = {p: dict(host, id=i) for i, (p, host) in enumerate(hosts.items(), start=20)}
+    server_error = HTTPError('', 502, 'Bad Gateway', None, None)
+    first_lookup = server_error if failure_at == 'lookup' else hosts
+    lookup = Mock(side_effect=[first_lookup, second_pair])
+    download = Mock(return_value=True)
+    if failure_at == 'download':
+        # The first run's Windows archive fails after its macOS archive succeeds.
+        download.side_effect = [True, server_error, True, True]
+    monkeypatch.setattr(ci_scope, 'qualified_pair', lookup)
+    monkeypatch.setattr(ci_scope, 'restore_native', download)
+
+    assert ci_scope.restore_pair([11, 22], hosts)
+    assert lookup.call_args_list == [call(11), call(22)]
+    assert download.call_args_list[-2:] == [call(p, second_pair[p], hosts[p]) for p in ci_scope.PLATFORMS]
+    assert any('run 11' in line and '502' in line for line in capsys.readouterr().out.splitlines())
+
+
+def test_restore_pair_builds_both_when_all_lookups_return_502(monkeypatch, capsys):
+    request = Mock(side_effect=HTTPError('', 502, 'Bad Gateway', None, None))
+    monkeypatch.setattr(ci_scope, 'github', request)
+
+    assert not ci_scope.restore_pair([11, 22], {})
+    assert request.call_args_list == [call('runs/11'), call('runs/22')]
+    assert 'Build both platforms.' in capsys.readouterr().out
+
+
+def test_restore_pair_propagates_forbidden(monkeypatch):
+    forbidden = HTTPError('', 403, 'Forbidden', None, None)
+    request = Mock(side_effect=forbidden)
+    monkeypatch.setattr(ci_scope, 'github', request)
+
+    with pytest.raises(HTTPError) as caught:
+        ci_scope.restore_pair([11, 22], {})
+    assert caught.value is forbidden
+    request.assert_called_once_with('runs/11')
 
 
 @pytest.mark.parametrize('event', ['pull_request', 'push'])

@@ -205,7 +205,6 @@ The lock checker ignores the pip version.
 Do not rebuild a shared environment while another project Python process uses it.
 A change to a shared environment affects each worktree that uses it.
 Routine launchers install no packages.
-Server launch scripts use their fixed, pre-installed interpreter. They do not install or upgrade packages.
 
 ## Related-change record
 

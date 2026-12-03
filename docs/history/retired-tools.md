@@ -122,7 +122,7 @@ CFD 设计矩阵、工况表、nTop 表达式、几何诊断和原始数据继�
 | `sjtu_tpmshx/tests/test_port_result_pull.py` | 1 | [原文件](https://github.com/alexlu997/SJTU-TPMSHX-TM1/blob/b1af7edcea5796aa955aa8fae1785be3c1b57e1d/sjtu_tpmshx/tests/test_port_result_pull.py) |
 
 M1/M2 的三个固定 Pareto 输入与消费者、端口维数复测试验一同退役。
-普通 qNEHVI、快速设计和通用测试服务器入口仍在当前树。
+2026-09-12 的清理保留了普通 qNEHVI、快速设计和通用测试服务器入口。
 A1/benchmark A 的旧输入原已缺失，历史代码不代表可在当前目录完整重跑。
 原 validation 与 reports 索引也可在上述提交的同名路径查阅。
 

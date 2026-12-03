@@ -1,19 +1,37 @@
-# fast-tier heavy manifest — generated census, retired test nodes removed.
-# regen: python -m tm1.development.runs.tools.build_fast_tier_manifest --log <census.log> --threshold 30
-# census: 2026-07-20 server run (historical log not retained) · threshold 30s · 21 heavy of 265 timed tests · 4096s of 4620s call-compute (89%)
-# Retired nodes are removed from the list below.
-# semantics: conftest marks these nodeids `heavy` at collection; the
-# full suite still runs them. Local fast excludes heavy; CI fast excludes
-# slow/heavy and runs public-module integration separately. Neither is the full suite.
-tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T4_partial_offset]
-tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T3_partial_aligned]
+# Generated heavy-test manifest. Regenerate it from a pytest duration log.
+# Regenerate with python -m tm1.development.runs.tools.build_fast_tier_manifest --log <census.log> --threshold 30
+# Census: .cache/runner-retirement/windows-5227d380-durations.log | call >= 30 s | 34 heavy tests of 10129 timed calls
 tests/python/solver_tm1/test_port_wall_grid_3d.py::test_port_wall_grid_solves_and_matches_uniform
+tests/python/design/test_sizing_outer.py::test_golden_finds_feasible_min_v
+tests/python/design/test_sizing_outer.py::test_allK_boundary_correction_counter
 tests/python/native_adapters/test_asym_porosity_3d.py::test_asym_delta_runs_and_changes_result[True]
-tests/python/native_adapters/test_asym_porosity_3d.py::test_delta0_explicit_matches_baseline_bit_identical
-tests/python/native_adapters/test_asym_porosity_3d.py::test_asym_delta_runs_and_changes_result[False]
-tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T2_full_cross]
-tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T1_full_parallel]
 tests/python/native_adapters/test_asym_porosity_3d.py::test_asym_conservation_certificate_machine_zero
-tests/python/test_asym_geometry.py::test_a0_richardson_thin_side_beats_coarse
-tests/python/design/test_enumerate_parallel.py::test_parallel_matches_serial
-tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T6_equi_temperature]
+tests/python/native_adapters/test_asym_porosity_3d.py::test_asym_delta_runs_and_changes_result[False]
+tests/python/native_adapters/test_native_preparation_sigmoid.py::test_sigmoid_production_cold_nodes[Gyroid]
+tests/python/native_adapters/test_native_preparation_sigmoid.py::test_sigmoid_production_cold_nodes[Diamond]
+tests/python/native/test_native_engineering_acceptance.py::test_public_native_cases_keep_physical_gates[sco2-co2-2]
+tests/python/native/test_native_engineering_acceptance.py::test_public_native_cases_keep_physical_gates[water-co2-2]
+tests/python/native/test_cpp_quick_design.py::test_parallel_selection_keeps_native_backend_and_infeasible_candidates
+tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T4_partial_offset]
+tests/python/native/test_temperature_mms.py::test_native_manufactured_refinement[1d-False]
+tests/python/native/test_full_3d.py::test_refined_real_grid_and_existing_energy_acceleration
+tests/python/native/test_native_engineering_acceptance.py::test_refined_true_h_partial_ports_keep_physical_gates
+tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T1_full_parallel]
+tests/python/native/test_cpp_full_2d_run.py::test_full_2d_checkpoint_hdf5_round_trip[temperature_sou]
+tests/python/native/test_native_engineering_acceptance.py::test_public_native_cases_keep_physical_gates[air-co2-2]
+tests/python/native/test_temperature_mms.py::test_native_manufactured_refinement[2d-False]
+tests/python/native/test_cpp_full_3d.py::test_inner_thermal_checkpoint_keeps_complete_result[staggered_rb-False]
+tests/python/native/test_temperature_mms.py::test_native_manufactured_refinement[3d-False]
+tests/python/native/test_cpp_full_2d_run.py::test_full_2d_checkpoint_continues_after_process_exit[temperature_sou]
+tests/python/native/test_native_engineering_acceptance.py::test_public_native_cases_keep_physical_gates[co2-water-2]
+tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T3_partial_aligned]
+tests/python/native/test_full_2d.py::test_true_h_red_black_control_preserves_actual_state[False]
+tests/python/native/test_full_3d.py::test_coarse_bootstrap_preserves_physical_ports_and_fine_gate[counts3-port_wall_refine]
+tests/python/optimization_tm1/test_multi_condition_preparation.py::test_fixed_flow_matches_native_faces_after_density_update[continuous-2]
+tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T2_full_cross]
+tests/python/design/test_sizing_outer.py::test_size_two_cases_governing
+tests/python/integration_tm1/test_state_isolation.py::test_real_parallel_cases_and_cancelled_peer
+tests/python/native/test_cpp_quick_design.py::test_design_cli_performs_real_native_sizing[fixed]
+tests/python/worker/test_jobs.py::test_worker_fields_metrics_warnings_and_verdict_equal_direct[2]
+tests/python/native_adapters/test_asym_porosity_3d.py::test_delta0_explicit_matches_baseline_bit_identical
+tests/python/native/test_native_engineering_acceptance.py::test_public_native_cases_keep_physical_gates[co2-co2-2]

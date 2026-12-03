@@ -53,16 +53,8 @@ if _app is not None:
     _main_thread_gc.install(_app)
 
 
-# ── fast-tier heavy marking (P3.1, 2026-07-20) ──────────────────────────────
-# Duration-based, manifest-driven: _fast_tier_manifest.txt lists node-ids
-# measured >= 30s in the durations census (regen via
-# runs/tools/build_fast_tier_manifest.py). They get the `heavy` marker at
-# collection time — zero test-file churn, and engineering/scripts/run_tests_fast.ps1
-# excludes them with -m "not heavy". CI fast excludes slow/heavy and runs
-# public-module integration separately; the full suite still runs all of them.
-# Neither subset alone is the full verification gate. Distinct from the
-# `slow` marker (CI skip-list — semantic, hand-curated; v1 lesson: do not
-# conflate) and the legacy `fast` marker (opt-in smoke subset).
+# The manifest lists tests with a measured call duration of at least 30 seconds.
+# Apply the heavy marker before pytest selects tests with -m.
 _FAST_TIER_MANIFEST = Path(__file__).with_name('_fast_tier_manifest.txt')
 
 
