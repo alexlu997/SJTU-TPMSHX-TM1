@@ -61,7 +61,7 @@ CO₂ interpolation tables are separated by CoolProp version. Python defaults to
 
 ## Run the 2D and 3D examples
 
-The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry, solver, and result extensions and the preparation library first. Record build and initial property-table times separately from solve time.
+The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry, preparation, solver, and result extensions first. Record build and initial property-table times separately from solve time.
 
 On macOS:
 

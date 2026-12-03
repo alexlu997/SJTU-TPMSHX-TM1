@@ -81,7 +81,7 @@ A different source commit, a dirty build, or a missing or unreadable build recor
 The check fails when an image is missing or when its exports differ from the manifest.
 It also applies the import and dynamic dependency checks of the build verifier.
 The manifests are `native/bindings/geometry.exports`, `native/bindings/preparation.exports`, `native/bindings/solver.exports`, and `native/bindings/result.exports`.
-The Windows solver image does not export the six macOS SuperLU hooks. The check applies this exception.
+On Windows, the check also verifies the nanobind runtime export list in `native/bindings/nanobind-windows.exports`.
 Use `--component geometry`, `preparation`, or `result` to check one image. On Linux, use `--component result`.
 
 ## CI scope and test shards

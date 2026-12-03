@@ -120,12 +120,14 @@ def test_source_archive_rejects_the_confirmed_native_source_omission(project, tm
 
 
 @pytest.mark.parametrize("name", ["python/physical_models/quick_design.py",
-                                  "python/preprocess/thermal_geometry.py"])
+                                  "python/preprocess/thermal_geometry.py",
+                                  "native/lib/macos-arm64/_tm1_preparation.abi3.so"])
 def test_source_archive_rejects_retired_numerics(project, tmp_path, name):
     archive = tmp_path / "source.tar.gz"
     source_archive(project, archive, extra={name: b"retired code"})
-    with pytest.raises(ValueError, match="excluded state or code"):
+    with pytest.raises(ValueError, match="excluded state or code") as error:
         distributions.inspect_sdist(archive, project)
+    assert name in str(error.value)
 
 
 @pytest.mark.parametrize("name", ["native/numerics/fluid_properties.cpp",

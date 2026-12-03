@@ -90,7 +90,7 @@ Windows 使用 `dumpbin`，须在 Visual Studio 开发者 shell 中运行。
 
 镜像缺失或其导出与清单不同时，检查失败；它也执行构建验证中的导入和动态依赖检查。清单为 `native/bindings/geometry.exports`、`native/bindings/preparation.exports`、
 `native/bindings/solver.exports` 和 `native/bindings/result.exports`。
-Windows 求解器镜像不导出 6 个 macOS SuperLU 钩子，检查沿用这一例外。
+在 Windows 上，该检查还核对 `native/bindings/nanobind-windows.exports` 中的 nanobind 运行时导出清单。
 用 `--component geometry`、`preparation` 或 `result` 只检查一个镜像；Linux 上使用 `--component result`。
 
 ## CI 检查范围与分片
