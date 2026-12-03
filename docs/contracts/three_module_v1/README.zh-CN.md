@@ -85,9 +85,9 @@ Q 支持 W（总热负荷）和 W/m（单位深度热负荷）；质量支持 kg
 
 `PerformanceResult.qualification` 是不可变映射，定义为
 `result_qualification_v1`，并保留匹配的 `source_result_id`。
-其中分别记录执行、收敛、物理、适用范围、指标和设计结论。
+其中分别记录执行、收敛、物理、适用范围、指标、模型范围、设计和优化结论。
 JSON 将其与指标一起保存。缺少此字段的历史 JSON 仍可读取；其资格结论为缺失，不能视为通过。
-重新评估只使用原文件中保存的原生证据。
+重新评估按当前规则判定原文件中保存的原生证据。见[各路线的结果资格](../../numerical-contracts.zh-CN.md#result-qualification-by-route)。
 
 完整计算的 `native_boundary_v1` 将 `Q` 定义为主热状态边界输运的 `abs(Q_A)`。`Q_A`/`Q_B` 是有符号热损失，流体放热为正。`energy_imbalance_rel` 使用同一组原生热负荷。出口温度和质量流量使用匹配的有符号热状态质量面。独立命名的二维 `Q_richardson_A/B` 保留已接受的绝对热负荷外推，不能代替主网格指标。每项定义保存到 `MetricSpec.description` 和 `definition_version`，包括 JSON 导出。
 

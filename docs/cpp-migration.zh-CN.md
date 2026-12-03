@@ -210,7 +210,8 @@ SOU 配方 2 采用六样本 Anderson 提议，仅当提议严格降低归一化
 
 `native/solver/enthalpy_sweeps.cpp` 中的 `thermal_energy_audit` 计算真实态 A/B/固体单元残差及六个外法向有符号边界焓热负荷。
 耦合与方程比例采用 `max(abs(Q_A), abs(Q_B), 1)` 作为分母，单位为 W/m（二维）或 W（三维）。
-该算子本身不施加验收阈值；由驱动强制执行 `0.001` 的耦合／方程门槛与 Kelvin 更新门槛。
+驱动使用运行设置中的温度更新限值（K）和两项能量容差。每项能量容差默认为 `0.001`。
+结果阶段对记录的能量比另设资格上限。见[各路线的结果资格](numerical-contracts.zh-CN.md#result-qualification-by-route)。
 可移植候选结果标记 `thermal_mode=conservative_energy` 并记录 `boundary_fluxes.true_h.boundary_power`；单侧换热量为 `-sum(boundary_power)`，不做回退重构。
 
 <a id="shared-finite-volume-temperature-consumers"></a>
