@@ -1,5 +1,5 @@
 #pragma once
-#include "tpmshx/enthalpy_driver_c_api.h"
+#include "enthalpy_driver_types.hpp"
 #include "tpmshx/enthalpy_driver.hpp"
 #include <CoolProp/CoolProp.h>
 #include <cmath>

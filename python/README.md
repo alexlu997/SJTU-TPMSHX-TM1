@@ -101,7 +101,7 @@ $tm1Python = Get-Content .venv-path -TotalCount 1
 | [file_io/](file_io/) | 工况、结果、指标和检查点的文件读写。 |
 | [run_control/](run_control/) | 取消、进度、告警、环境与运行库选择。 |
 | [physical_models/](physical_models/) 和 [model_configs/](model_configs/) | 物理模型查询及带版本的模型参数。 |
-| [cpp_interface/](cpp_interface/) | 原生阶段绑定。[solver_library/](cpp_interface/solver_library/) 包含二维保存输入及三维 C 布局与解码函数。 |
+| [cpp_interface/](cpp_interface/) | 原生阶段绑定。[solver_library/](cpp_interface/solver_library/) 包含二维与三维保存输入打包及阶段结果解码函数。 |
 | [applications/](applications/) | [GUI](applications/gui/)、[CLI](applications/cli/)、[快速设计](applications/design/)、[BO 优化](applications/optimization/)和[历史运行恢复](applications/execution/recovery.py)。 |
 | [development/](development/) | 数值与实验验证、诊断和开发工具。自动测试位于 [tests/python/](../tests/python/)。 |
 

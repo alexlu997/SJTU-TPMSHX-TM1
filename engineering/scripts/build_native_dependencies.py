@@ -383,7 +383,7 @@ def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> N
             coolprop_build_record(cache, host, role)
             build_dir = cache / "build" / f"{build_name}-{host}"
             options = [f"-DTPMSHX_NATIVE_DEPS_ROOT={cache}", f"-DTPMSHX_COOLPROP_LIBRARY={library}",
-                       f"-DTPMSHX_MODEL_INCLUDE_DIR={generated}", "-DTPMSHX_BUILD_QUALIFICATION=ON",
+                       f"-DTPMSHX_MODEL_INCLUDE_DIR={generated}",
                        "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
             if host == "macos-arm64":
                 options += ["-DCMAKE_OSX_ARCHITECTURES=arm64"]
@@ -413,7 +413,7 @@ def build_extension(cache: Path, host: str, python: Path, stage: str) -> None:
     build_dir = cache / "build" / f"{stage}-{host}"
     generator = ["-G", LOCK["cmake"][host]["generator"]]
     nanobind = cache / "src" / ("nanobind-" + LOCK["archives"]["nanobind"]["version"]) / "cmake"
-    options = ["-DCMAKE_BUILD_TYPE=Release", "-DTPMSHX_BUILD_QUALIFICATION=ON",
+    options = ["-DCMAKE_BUILD_TYPE=Release",
                f"-DPython_EXECUTABLE={python}", f"-Dnanobind_DIR={nanobind}"]
     if stage == "geometry":
         generated = cache / "generated"

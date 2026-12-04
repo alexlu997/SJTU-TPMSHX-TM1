@@ -1,6 +1,6 @@
 #include "tpmshx/result_balance.hpp"
 #include "tpmshx/port_check.hpp"
-#include "result_c_boundary.hpp"
+#include "result_boundary.hpp"
 #include "tpmshx/result_metrics.hpp"
 
 #include <algorithm>
@@ -271,7 +271,7 @@ double zone_cv(double deviation, double mean) {
 int tpmshx::port_check::query(const tpmshx_result_array_v2* mass, size_t dimension, uint32_t direction,
                               const tpmshx_result_array_v2* openings, uint32_t* complete,
                               tpmshx_result_diagnostics_v1* diagnostics, char* error, size_t capacity) {
-    return result::c_api::boundary(diagnostics,error,capacity,[&](result::c_api::Buffers& buffers) {
+    return result::checked::boundary(diagnostics,error,capacity,[&](result::checked::Buffers& buffers) {
         buffers.arrays(mass,dimension==2 || dimension==3 ? dimension : 0);
         buffers.arrays(openings,2);
         buffers.output(complete);

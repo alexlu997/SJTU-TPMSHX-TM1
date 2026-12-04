@@ -55,7 +55,7 @@ V10 adds the existing nonzero-delta uniform and spatial preparation modes.
 It runs at the original thermal checkpoint and keeps nominal sides separate from design and cell thermal geometry.
 The owned complete result adds two thermal-side tuples and retains the existing split fraction.
 Capacity and fixed-flow entries keep their previous delta rejection and validation order.
-Earlier C layouts and scopes stay unchanged. No physical model is added.
+Existing uniform and spatial preparation contracts stay unchanged. No physical model is added.
 
 ## 3D preparation
 
@@ -67,7 +67,7 @@ Its uniform side porosity is already split. Base K/cF fields remain unscaled;
 side evidence records the CO2 or experimental application factors.
 The sequence keeps A then B inlet properties, air-only bulk Nu observations,
 then DF application evidence. Existing state and calibration limits remain.
-The raw C interface owns returned buffers and accepts v1 event callbacks.
+The nanobind preparation interface owns returned handles and invokes Python event callbacks while holding the GIL.
 The host receives ordered observations from the preparation image.
 The separate 3D flow v2 uses the same static geometry and speed-dependent finish steps.
 It reuses `inlet_capacity_3d` and `inlet_speed` from `preparation_flow.cpp`.
@@ -82,12 +82,11 @@ It extends those fields along z and retains the separate thermal SI round trip.
 `asym::prepare_from_index` supplies the existing nominal split and thermal side/reference geometry.
 `asym::split_porosity` applies each fraction to local symmetric total porosity.
 Capacity uses the corresponding side field. Base DF and solid conductivity keep the existing symmetric geometry.
-The raw owner copies rectangle inputs and keeps borrowed nested views with null owners.
-The v1/v2/v3 C layouts and their original scope remain unchanged.
-These raw interfaces add no 3D solve or capture.
-Python 3D preparation uses host v5 through the existing v3/v4 inputs and owned results.
-The v9 descriptor transported typed geometry and inlet cache values and evidence.
-The current image replays inlet range evidence in the active host scope.
+The nanobind handle owns the prepared 3D arrays and detaches immutable byte views before handle release.
+Existing 3D uniform, continuous, and spatial preparation contracts remain unchanged.
+Preparation entries add no 3D solve or capture.
+Python 3D preparation calls `_tm1_preparation` through `preparation_host` and `_native_preparation_3d`.
+The preparation extension transports geometry and inlet cache values and replays inlet range evidence in the active host scope.
 Native code owns grid, geometry, flow resolution and final preparation.
 Python keeps configuration conversion, warnings, environment parsing and immutable CaseData assembly.
 The replaced 3D Python bodies and exclusive `shared/models/grid_3d.py` and `asym_split.py` helpers are removed.

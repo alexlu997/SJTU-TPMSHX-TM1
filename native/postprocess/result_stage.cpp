@@ -18,7 +18,7 @@ int capture_zone_temperatures(const RawArray* widths, const RawLabels* labels, c
     std::size_t zones, tpmshx_result_zone_temperatures_v1* rows, double length, double height,
     const double* x, std::size_t nx, double* x_positions, const double* y, std::size_t ny, double* y_positions,
     Diagnostics* diagnostics, char* error, std::size_t capacity) {
-    return c_api::capture_zone_temperatures_2d(widths, labels, fields, zones, rows, length, height,
+    return checked::capture_zone_temperatures_2d(widths, labels, fields, zones, rows, length, height,
         x, nx, x_positions, y, ny, y_positions, diagnostics, error, capacity);
 }
 

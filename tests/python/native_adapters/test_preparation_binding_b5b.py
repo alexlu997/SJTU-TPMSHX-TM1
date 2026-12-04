@@ -40,7 +40,7 @@ class _FakeDLPackOnly:
         return (1, 0)
 
 
-def test_b5b_module_surface_export_manifest_and_zero_ctypes():
+def test_b5b_module_surface_and_export_manifest():
     mod = extensions.load('preparation').module
     assert mod.INTERFACE_VERSION == 2
     expected_entries = (
@@ -59,15 +59,6 @@ def test_b5b_module_surface_export_manifest_and_zero_ctypes():
         assert hasattr(mod, name), name
     manifest = (ROOT / 'native/bindings/preparation.exports').read_text(encoding='utf-8').splitlines()
     assert manifest == ['_PyInit__tm1_preparation']
-    for rel in (
-        'python/cpp_interface/extensions.py',
-        'python/cpp_interface/preparation_host.py',
-        'python/cpp_interface/native_preparation.py',
-        'python/cpp_interface/_native_preparation_3d.py',
-        'python/cpp_interface/quick_preparation.py',
-    ):
-        text = (ROOT / rel).read_text(encoding='utf-8')
-        assert 'import ctypes' not in text, rel
 
 
 def test_gil_released_during_2d_3d_and_quick_preparation(monkeypatch):

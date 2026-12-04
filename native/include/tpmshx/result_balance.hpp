@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tpmshx/result_balance_c_api.h"
+#include "tpmshx/result_balance_types.hpp"
 #include "tpmshx/result_core.hpp"
 #include "tpmshx/result_arithmetic.hpp"
 

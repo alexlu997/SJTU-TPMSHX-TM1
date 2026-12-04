@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tpmshx/result_checks_c_api.h"
+#include "tpmshx/result_checks_types.hpp"
 #include "tpmshx/result_arithmetic.hpp"
 
 #include <functional>

@@ -1,7 +1,7 @@
-#ifndef TPMSHX_SIMPLE_C_API_TYPES_H
-#define TPMSHX_SIMPLE_C_API_TYPES_H
+#pragma once
 
-#include "tpmshx/thermal_c_api.h"
+#include <cstddef>
+#include <cstdint>
 
 enum tpmshx_simple_stop {
     TPMSHX_SIMPLE_ONGOING = 0, TPMSHX_SIMPLE_TOL = 1, TPMSHX_SIMPLE_STALL = 2,
@@ -10,19 +10,17 @@ enum tpmshx_simple_stop {
     TPMSHX_SIMPLE_POST_CLOSURE = 7
 };
 
-typedef struct {
+struct tpmshx_simple_f2_v1 {
     double momentum_tolerance, local_mass_tolerance, global_mass_tolerance;
     double backflow_maximum, velocity_check_tolerance, stall_ratio;
-    size_t confirmations, momentum_interval, stall_window;
-} tpmshx_simple_f2_v1;
+    std::size_t confirmations, momentum_interval, stall_window;
+};
 
-typedef struct {
+struct tpmshx_simple_momentum_v1 {
     double numerator[3], denominator[3], component[3], maximum;
-} tpmshx_simple_momentum_v1;  /* unused 2D w component is zero */
+};  /* unused 2D w component is zero */
 
-typedef struct {
+struct tpmshx_simple_mass_v1 {
     double local_residual, mass_in, mass_out, global_residual, backflow_fraction;
-    size_t counted_cells;
-} tpmshx_simple_mass_v1;  /* mass is kg/(s m) in 2D, kg/s in 3D */
-
-#endif
+    std::size_t counted_cells;
+};  /* mass is kg/(s m) in 2D, kg/s in 3D */

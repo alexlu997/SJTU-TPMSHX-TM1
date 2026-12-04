@@ -58,7 +58,7 @@ Minimal postprocessing waits for the macOS and Linux artifact producers and runs
 - **WHEN** native dependency jobs run on macOS or Windows with Python 3.13
 - **THEN** one build job per platform fetches pinned source and CMake from `engineering/native_build/dependencies-lock.toml` and builds offline.
   Qualification jobs use the selected matching native artifacts and execute independent EOS/pressure, Quick Design, true-h, model-h, and SIMPLE callers.
-  Independent formulas, discrete balances, manufactured solutions, component replay, and fixed historical references check complete drivers and public C interfaces. `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` makes missing required executables or libraries failures. Skips cannot substitute for acceptance.
+  Independent formulas, discrete balances, manufactured solutions, component replay, and fixed historical references check complete drivers and the native stage extension interfaces. `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` makes missing required executables or libraries failures. Skips cannot substitute for acceptance.
 - **AND** the native build job compiles the test bridges and runs the standalone callers. Python shards reuse the CMake-built bridges. Uploads include build logs and qualification XML. They exclude source archives, property tables, and local experimental data.
 
 #### Scenario: CI green on a clean main

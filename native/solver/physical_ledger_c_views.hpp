@@ -1,5 +1,5 @@
 #pragma once
-#include "tpmshx/physical_ledger_c_api.h"
+#include "physical_ledger_types.hpp"
 #include "tpmshx/conservative_energy.hpp"
 
 namespace tpmshx {

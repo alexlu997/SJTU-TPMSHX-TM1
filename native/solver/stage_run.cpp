@@ -7,7 +7,7 @@
 #include "tpmshx/grid.hpp"
 #include "tpmshx/model_coefficients.hpp"
 #include "stage_saved_models.hpp"
-#include "../geometry/field_c_boundary.hpp"
+#include "buffer_checks.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,7 +21,7 @@
 
 namespace tpmshx::stages {
 namespace {
-namespace boundary=tpmshx::fields::c_api;
+namespace boundary=tpmshx::solver::buffers;
 void flag(uint32_t value) {
     if (value>1) throw std::invalid_argument("stage run option flags require 0 or 1");
 }

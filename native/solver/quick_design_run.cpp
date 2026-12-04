@@ -3,7 +3,7 @@
 #include "closure_ranges.hpp"
 #include "execution_report.hpp"
 #include "stage_records.hpp"
-#include "../geometry/field_c_boundary.hpp"
+#include "buffer_checks.hpp"
 #include "tpmshx/diagnostic_codes.hpp"
 #include "stage_algorithms.hpp"
 
@@ -21,7 +21,7 @@ unsigned select(const std::string& name, std::initializer_list<std::string_view>
 }
 
 std::vector<double> copy(ArrayView<const double> source, std::size_t expected) {
-    fields::c_api::require_buffer(source.data, source.size);
+    solver::buffers::require_buffer(source.data, source.size);
     if (source.size != expected) throw std::invalid_argument("quick-design prepared array has the wrong extent");
     return {source.data, source.data + source.size};
 }
@@ -78,7 +78,7 @@ void execute(SavedQuickCase& input, QuickRun& run) {
     control.q_relative_tolerance = input.relative_tolerance ? *input.relative_tolerance :
         (plane ? std::min(tol*2e-3,1e-3) : std::max(tol*10.,1e-4));
     control.chunk_iterations = input.chunk.value_or(plane ? 500u : 250u);
-    const std::size_t count = fields::c_api::product(fields::c_api::product(grid.nx, grid.ny), grid.nz);
+    const std::size_t count = solver::buffers::product(solver::buffers::product(grid.nx, grid.ny), grid.nz);
     if (!count) throw std::invalid_argument("quick-design state disagrees with prepared grid");
 
     // The driver reads a fixed copy during progress and cancellation callbacks.

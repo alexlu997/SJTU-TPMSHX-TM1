@@ -2,7 +2,7 @@
 
 #include "../numerics/property_kernels.hpp"
 #include "tpmshx/finite_volume.hpp"
-#include "tpmshx/property_c_api.h"
+#include "tpmshx/preparation_types.hpp"
 #include <array>
 #include <cstdint>
 #include <limits>

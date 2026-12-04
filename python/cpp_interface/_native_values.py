@@ -1,11 +1,13 @@
-"""Normalize and transport native float64 scalars, arrays, and text."""
-import ctypes as ct
+"""Normalize native float64 scalars, arrays, and integer counts."""
 import math
 import operator
+import struct
 
 import numpy as np
 
 from tm1.data_types.numeric_inputs import reject_boolean
+
+_SIZE_MAX = (1 << (struct.calcsize('N') * 8)) - 1
 
 
 # The order matches tpmshx::Topology in the C++ interface.
@@ -27,13 +29,8 @@ def bounded_index(value, maximum, error, *, minimum=0):
     return value
 
 
-def iteration_count(value, *, zero=False):
-    return bounded_index(value, ct.c_size_t(-1).value, 'SIMPLE count is outside native size_t bounds',
-                         minimum=0 if zero else 1)
-
-
 def grid_count(value):
-    return bounded_index(value, ct.c_size_t(-1).value, 'grid count must be within size_t')
+    return bounded_index(value, _SIZE_MAX, 'grid count must be within size_t')
 
 
 def real_scalar(value, *, name='value', allow_nonfinite=False):
@@ -80,91 +77,13 @@ def count(value, *, name='count'):
     return operator.index(value)
 
 
-class DoubleArray(ct.Structure):
-    _fields_ = [('data', ct.POINTER(ct.c_double)), ('size', ct.c_size_t)]
-
-
-class Text(ct.Structure):
-    _fields_ = [('data', ct.POINTER(ct.c_char)), ('size', ct.c_size_t)]
-
-
-def borrow_array(value, keepalive):
-    storage = np.require(value, dtype=np.float64, requirements=['C', 'A'])
-    keepalive.append(storage)
-    return DoubleArray(storage.ctypes.data_as(ct.POINTER(ct.c_double)), storage.size)
-
-
-def copy_array(value, shape=None):
-    if value.size:
-        result = np.empty(value.size, dtype=np.float64)
-        result[:] = np.ctypeslib.as_array(value.data, shape=(value.size,))
-    else:
-        result = np.empty(0, dtype=np.float64)
-    return result if shape is None else result.reshape(shape)
-
-
-def borrow_text(value, keepalive):
-    encoded = value.encode('utf-8')
-    storage = ct.create_string_buffer(encoded)
-    keepalive.append(storage)
-    return Text(ct.cast(storage, ct.POINTER(ct.c_char)), len(encoded))
-
-
-def read_text(value):
-    return ct.string_at(value.data, value.size).decode('utf-8')
-
-
-class GridPort(ct.Structure):
-    _fields_ = [('direction', ct.c_int32), ('active', ct.c_uint32),
-                ('values', (ct.c_double * 4) * 2), ('present', (ct.c_uint32 * 4) * 2)]
-
-    def set_windows(self, get, *, full_width=False):
-        for row, end in enumerate(('in', 'out')):
-            for column, name in enumerate(('ctr', 'w', 'z_ctr', 'z_w')):
-                key = end + '_' + name
-                value = get(key)
-                if full_width and column < 2:
-                    value = 0.
-                if value is not None:
-                    self.present[row][column] = 1
-                    self.values[row][column] = real_scalar(value, name=key, allow_nonfinite=True)
-
-    @classmethod
-    def from_mapping(cls, config):
-        if config is None:
-            return cls()
-        port = cls(count(config.get('dir', 0), name='dir'), 1)
-        port.set_windows(config.get)
-        return port
-
-
-class _Event(ct.Structure):
-    _fields_ = [('flags', ct.c_uint32), ('operation', ct.c_uint32), ('scalar', ct.c_uint32), ('reserved', ct.c_uint32)]
-
-
-class _Diagnostics(ct.Structure):
-    _fields_ = [('python_cause', ct.c_uint32), ('event_count', ct.c_uint32), ('error_number', ct.c_int32),
-                ('reserved', ct.c_uint32), ('events', _Event * 64)]
-
-
 _OPERATIONS = {1: 'add', 2: 'subtract', 3: 'multiply', 4: 'divide', 5: 'power', 6: 'log',
                7: 'exp', 8: 'cast', 9: 'log10', 10: 'sqrt', 11: 'reduce', 12: 'absolute',
                13: 'maximum', 14: 'minimum', 15: 'square'}
 
-
-_Size = ct.c_size_t
-_SizeP = ct.POINTER(_Size)
 _FLOAT64 = np.dtype(np.float64)
 _INT32 = np.dtype(np.int32)
 _INT32_INFO = np.iinfo(np.int32)
-
-
-class _Array(ct.Structure):
-    _fields_ = [('data', ct.c_void_p), ('rank', _Size), ('shape', _SizeP)]
-
-
-class _Labels(ct.Structure):
-    _fields_ = [('data', ct.c_void_p), ('rank', _Size), ('shape', _SizeP)]
 
 
 def _normalize_float64(value):
@@ -201,21 +120,3 @@ def _normalize_int32(value):
             and arr.flags['C_CONTIGUOUS'] and arr.flags['ALIGNED']):
         return arr
     return np.array(arr, dtype=_INT32, order='C', copy=True, subok=False)
-
-
-class PackedArray:
-    def __init__(self, value):
-        self.owner = _normalize_float64(value)
-        shape = self.owner.shape
-        self.shape = (_Size * len(shape))(*shape)
-        pointer = self.owner.ctypes.data if self.owner.size else None
-        self.raw = _Array(pointer, len(shape), self.shape if shape else None)
-
-
-class PackedLabels:
-    def __init__(self, value):
-        self.owner = _normalize_int32(value)
-        shape = self.owner.shape
-        self.shape = (_Size * len(shape))(*shape)
-        pointer = self.owner.ctypes.data if self.owner.size else None
-        self.raw = _Labels(pointer, len(shape), self.shape if shape else None)

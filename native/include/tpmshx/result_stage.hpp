@@ -2,7 +2,7 @@
 #include "tpmshx/diagnostic_codes.hpp"
 #include "tpmshx/recorded_report.hpp"
 #include "tpmshx/result_arithmetic.hpp"
-#include "tpmshx/result_balance_c_api.h"
+#include "tpmshx/result_balance_types.hpp"
 #include <array>
 #include <algorithm>
 #include <string_view>

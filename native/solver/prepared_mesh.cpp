@@ -1,5 +1,5 @@
 #include "tpmshx/result_core.hpp"
-#include "tpmshx/stage_run_c_api.h"
+#include "stage_run_types.hpp"
 
 #include <algorithm>
 #include <array>

@@ -1,12 +1,12 @@
 #pragma once
 
-#include "tpmshx/property_sampling_c_api.h"
-#include "tpmshx/simple_3d_c_api.h"
-#include "tpmshx/model_h_c_api.h"
-#include "tpmshx/enthalpy_driver_c_api.h"
-#include "tpmshx/closure_evidence_c_api.h"
-#include "tpmshx/temperature_evidence_c_api.h"
-#include "tpmshx/physical_ledger_c_api.h"
+#include "property_sampling_types.hpp"
+#include "simple_3d_types.hpp"
+#include "model_h_types.hpp"
+#include "enthalpy_driver_types.hpp"
+#include "closure_evidence_types.hpp"
+#include "temperature_evidence_types.hpp"
+#include "physical_ledger_types.hpp"
 #include <memory>
 
 namespace tpmshx::stages {
@@ -48,9 +48,9 @@ struct VolumeControl {
 };
 
 struct VolumeCallbacks {
-    int (TPMSHX_THERMAL_CALL *cancel)(void*);
-    void (TPMSHX_THERMAL_CALL *progress)(void*, double);
-    void (TPMSHX_THERMAL_CALL *outer_iteration)(void*, size_t, size_t);
+    int (*cancel)(void*);
+    void (*progress)(void*, double);
+    void (*outer_iteration)(void*, size_t, size_t);
     void* context;
 };
 

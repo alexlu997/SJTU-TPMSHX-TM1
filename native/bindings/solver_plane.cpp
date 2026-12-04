@@ -90,7 +90,7 @@ struct PlaneRun {
         ~Access() { owner.busy = false; }
     };
 
-    static int TPMSHX_THERMAL_CALL cancelled(void* p) {
+    static int cancelled(void* p) {
         auto& r = *static_cast<PlaneRun*>(p);
         nb::gil_scoped_acquire gil;
         if (r.problem) return 1;
@@ -103,10 +103,10 @@ struct PlaneRun {
         try { callbacks[index](args...); }
         catch (...) { problem = std::current_exception(); }
     }
-    static void TPMSHX_THERMAL_CALL progress(void* p, size_t done, size_t total) {
+    static void progress(void* p, size_t done, size_t total) {
         static_cast<PlaneRun*>(p)->notify(1, done, total);
     }
-    static void TPMSHX_THERMAL_CALL residual(void* p, size_t side, size_t iteration, double value) {
+    static void residual(void* p, size_t side, size_t iteration, double value) {
         static_cast<PlaneRun*>(p)->notify(2, side, iteration, value);
     }
     void check_callback() {
@@ -148,7 +148,7 @@ struct PlaneRun {
         struct Probe {
             PlaneRun& owner;
             nb::handle callable;
-            static int TPMSHX_THERMAL_CALL check(void* p) {
+            static int check(void* p) {
                 auto& probe = *static_cast<Probe*>(p);
                 nb::gil_scoped_acquire gil;
                 if (probe.owner.problem) return -1;

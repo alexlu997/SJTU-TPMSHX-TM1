@@ -1,5 +1,5 @@
 #pragma once
-#include "tpmshx/temperature_evidence_c_api.h"
+#include "temperature_evidence_types.hpp"
 #include "physical_ledger_c_views.hpp"
 
 namespace tpmshx {

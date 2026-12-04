@@ -1,11 +1,11 @@
 #pragma once
-#include "tpmshx/property_sampling_c_api.h"
-#include "tpmshx/simple_2d_c_api.h"
-#include "tpmshx/model_h_c_api.h"
-#include "tpmshx/enthalpy_driver_c_api.h"
-#include "tpmshx/closure_evidence_c_api.h"
-#include "tpmshx/temperature_evidence_c_api.h"
-#include "tpmshx/physical_ledger_c_api.h"
+#include "property_sampling_types.hpp"
+#include "simple_2d_types.hpp"
+#include "model_h_types.hpp"
+#include "enthalpy_driver_types.hpp"
+#include "closure_evidence_types.hpp"
+#include "temperature_evidence_types.hpp"
+#include "physical_ledger_types.hpp"
 #include <memory>
 
 namespace tpmshx::stages {
@@ -32,9 +32,9 @@ struct PlaneConfig {
 };
 
 struct PlaneCallbacks {
-    int (TPMSHX_THERMAL_CALL *cancel)(void*);
-    void (TPMSHX_THERMAL_CALL *progress)(void*,size_t,size_t);
-    void (TPMSHX_THERMAL_CALL *residual)(void*,size_t,size_t,double);
+    int (*cancel)(void*);
+    void (*progress)(void*,size_t,size_t);
+    void (*residual)(void*,size_t,size_t,double);
     void* context;
 };
 

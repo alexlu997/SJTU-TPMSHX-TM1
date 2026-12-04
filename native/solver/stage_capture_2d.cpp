@@ -5,7 +5,7 @@
 #include "tpmshx/diagnostic_codes.hpp"
 #include "tpmshx/preparation_df.hpp"
 #include "stage_capture_2d.hpp"
-#include "../geometry/field_c_boundary.hpp"
+#include "buffer_checks.hpp"
 #include "../postprocess/result_zone_capture.hpp"
 #include "tpmshx/fluid_properties.hpp"
 #include "tpmshx/result_metrics.hpp"
@@ -51,7 +51,7 @@ struct ModelStorage {
 };
 std::string text(tpmshx_preparation_text_v1 value) {
     if(!value.size)return {};
-    fields::c_api::require_buffer(value.data,value.size);
+    solver::buffers::require_buffer(value.data,value.size);
     return {value.data,value.size};
 }
 bool inlet_stage(const std::string& value) {
@@ -113,16 +113,16 @@ public:
     const Array* array(const double* data,size_t size,std::initializer_list<size_t> shape) {
         if(shape.size()>3)throw std::invalid_argument("stage capture rank exceeds three");
         size_t count=1;
-        for(auto n:shape)count=fields::c_api::product(count,n);
+        for(auto n:shape)count=solver::buffers::product(count,n);
         if(count!=size)throw std::invalid_argument("native stage evidence has an inconsistent array shape");
-        fields::c_api::require_buffer(data,size);
+        solver::buffers::require_buffer(data,size);
         arrays.emplace_back();auto& stored=arrays.back();
         std::copy(shape.begin(),shape.end(),stored.shape.begin());
         stored.value={data,shape.size(),shape.size()?stored.shape.data():nullptr};
         return &stored.value;
     }
     const Array* array(const uint64_t* data,size_t size,std::initializer_list<size_t> shape) {
-        fields::c_api::require_buffer(data,size);
+        solver::buffers::require_buffer(data,size);
         copies.emplace_back();auto& converted=copies.back();
         converted.reserve(size);
         for(size_t i=0;i<size;++i)converted.push_back(static_cast<double>(data[i]));
@@ -132,7 +132,7 @@ public:
         return array(value.data,value.size,shape);
     }
     const Array* copy(tpmshx_preparation_array_v1 value) {
-        fields::c_api::require_buffer(value.data,value.size);
+        solver::buffers::require_buffer(value.data,value.size);
         copies.emplace_back(value.data,value.data+value.size);
         return array(copies.back().data(),copies.back().size(),{value.size});
     }
@@ -208,7 +208,7 @@ public:
         for(size_t side=0;side<2;++side) {
             true_h.enthalpy[side]=array(main.enthalpy[side],{main.nx,main.ny,1});
             true_h.inlet_enthalpy[side]=scalar(main.true_h.inlet_enthalpy[side]);
-            copies.emplace_back(fields::c_api::product(fields::c_api::product(main.nx,main.ny),2),0.);
+            copies.emplace_back(solver::buffers::product(solver::buffers::product(main.nx,main.ny),2),0.);
             true_h_masses[side]={*array(main.mass_x[side],{main.nx+1,main.ny,1}),
                 *array(main.mass_y[side],{main.nx,main.ny+1,1}),
                 *array(copies.back().data(),copies.back().size(),{main.nx,main.ny,2})};
@@ -384,7 +384,7 @@ public:
         for(size_t level=0;level<2;++level) {
             if(!thermal[level])continue;
             const auto& t=*thermal[level];
-            const auto cells=fields::c_api::product(t.nx,t.ny);
+            const auto cells=solver::buffers::product(t.nx,t.ny);
             summary.red_black[level]=resolved.red_black && cells>30000;
             if(t.mode==1) {
                 summary.model_h_available[level]=1;summary.model_h_cell_count[level]=cells;
@@ -558,7 +558,7 @@ int plane_zone_temperatures(
     const double* x_fractions,size_t nx,double* x_positions,
     const double* y_fractions,size_t ny,double* y_positions,
     tpmshx_result_diagnostics_v1* diagnostics,char* error,size_t capacity) {
-    return tpmshx::result::c_api::capture_zone_temperatures_2d(widths,zone_ids,temperatures,zone_count,output,
+    return tpmshx::result::checked::capture_zone_temperatures_2d(widths,zone_ids,temperatures,zone_count,output,
         length_m,height_m,x_fractions,nx,x_positions,y_fractions,ny,y_positions,diagnostics,error,capacity);
 }
 

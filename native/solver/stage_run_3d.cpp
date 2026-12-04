@@ -2,7 +2,7 @@
 #include "stage_algorithms.hpp"
 #include "stage_capture_3d.hpp"
 #include "stage_saved_models.hpp"
-#include "../geometry/field_c_boundary.hpp"
+#include "buffer_checks.hpp"
 #include "enthalpy_c_views.hpp"
 #include "tpmshx/grid.hpp"
 #include "tpmshx/model_coefficients.hpp"
@@ -20,7 +20,7 @@
 
 namespace tpmshx::stages {
 namespace {
-namespace boundary = tpmshx::fields::c_api;
+namespace boundary = tpmshx::solver::buffers;
 namespace grid = tpmshx::grid;
 void flag(uint32_t value) {
     if (value > 1) throw std::invalid_argument("3D stage option flags require 0 or 1");

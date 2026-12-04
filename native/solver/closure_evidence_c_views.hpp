@@ -1,6 +1,6 @@
 #pragma once
 #include "tpmshx/closure_evidence.hpp"
-#include "tpmshx/closure_evidence_c_api.h"
+#include "closure_evidence_types.hpp"
 #include <stdexcept>
 
 namespace tpmshx {

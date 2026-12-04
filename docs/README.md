@@ -16,7 +16,7 @@ C++ 数值实现按计算阶段放在 [native/](../native/)，Python 应用集�
 | 系统地图、包名映射与跨目录 C++ 依赖边 | [架构说明](architecture.zh-CN.md) |
 | 详细数值、运行、界面与物理契约 | [数值与运行契约](numerical-contracts.zh-CN.md) |
 | C++ 数值后端、原生 ABI 与构建 | [C++ 接入说明](cpp-migration.zh-CN.md) |
-| Python 绑定调用的原生阶段 C 接口 | [原生阶段接口](native-stages.zh-CN.md) |
+| Python 适配层调用的原生阶段扩展接口 | [原生阶段接口](native-stages.zh-CN.md) |
 | 已授权的稳态单相求解器设计与任务节点 | [统一求解器设计](unified-solver.zh-CN.md) |
 | macOS/Windows 项目文件夹运行与可选打包 | [桌面运行说明](desktop.md) |
 | CaseData、FieldResult、指标与文件交接 | [三模块数据契约](contracts/three_module_v1/README.zh-CN.md) |
