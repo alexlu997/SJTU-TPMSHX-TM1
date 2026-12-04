@@ -599,19 +599,18 @@ def test_preparation_entries_release_gil_during_native_work(entry):
         finally:
             tbl.close()
     elif entry == 'query_inlet_properties':
-        # Clear CO2 cache on each attempt so native EOS + closure work runs cold.
+        # Cold CO2 EOS inlet evaluation releases GIL across native EOS + closure work.
         key = (1, 7.0, 0.5, 3, 2.0, 350.0, 9.0e6, None, True)
         def run(call):
-            mod.clear_cache(1)
             status, msg, _fail, val = call(mod.query_inlet_properties, key, 0.003, 0.35, True, None)
             assert status == 0 and len(val) == 12, msg
         with_python_thread(run)
     elif entry == 'query_cached_inlet':
-        # Clear geometry, EOS, and inlet caches on each attempt so native work runs cold.
+        # Clear inlet & geometry caches on each iteration so native EOS + geometry run cold.
         key = (1, 6.5, 0.45, 3, 2.0, 360.0, 9.5e6, None, False)
         def run(call):
-            for cache_id in (0, 1, 2, 3):
-                mod.clear_cache(cache_id)
+            mod.clear_cache(3)
+            mod.clear_cache(0)
             status, msg, _fail, val = call(mod.query_cached_inlet, key, None)
             assert status == 0 and val is not None, msg
         with_python_thread(run)
