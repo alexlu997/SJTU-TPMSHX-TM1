@@ -38,46 +38,45 @@ class FluidInputMixin:
     """Fluid auto-fill, temp-unit, direction/shape, layout-draw handlers."""
 
     def _auto_fill_fluid(self, fluid: str):
-        self.compute_tpms(on_ready=lambda: self._query_fluid(fluid))
-
-    def _query_fluid(self, fluid):
         from dataclasses import asdict
+        from tm1.applications.gui.ui.model_queries import model_fields, valid_model_form
         from tm1.applications.gui.ui.window_config import (
             config_from_window, df_mode_from_window, fluid_types_from_window, mass_flow_active, sco2_nu_from_window,
         )
 
-        def point():
-            try:
-                types = fluid_types_from_window(self)
-                params = dict(topology=self.combo_tpms.currentText(), L_cell_mm=float(self.le_Lcell.text()),
-                              t_wall_mm=float(self.le_t.text()), k_s_W_mK=float(self.le_ks.text()),
-                              u_mps=float(getattr(self, 'le_u' + fluid).text()),
-                              T_in_K=self._temp_to_K(getattr(self, 'le_Tin' + fluid)),
-                              P_in_Pa=float(getattr(self, 'le_Pin' + fluid).text()),
-                              fluid=types[fluid], sco2_nu=asdict(sco2_nu_from_window(self)),
-                              co2_geometry='co2' in types.values(), df_mode=df_mode_from_window(self))
-            except ValueError as exc:
-                QMessageBox.critical(self, "流体输入错误", str(exc))
-                return
-            self._form_query('model.tpms_point', params, lambda result: self._display_fluid(fluid, result),
-                             title="流体输入错误")
-
-        if not mass_flow_active(self, fluid):
-            point()
-            return
+        mass_flow = mass_flow_active(self, fluid)
         try:
-            config = config_from_window(self, strict=True)
+            types = fluid_types_from_window(self)
+            params = model_fields(self, fluid, mass_flow=mass_flow)
+            params.update(fluid=types[fluid], sco2_nu=asdict(sco2_nu_from_window(self)),
+                          co2_geometry='co2' in types.values(), df_mode=df_mode_from_window(self))
         except ValueError as exc:
             QMessageBox.critical(self, "流体输入错误", str(exc))
             return
+        # Check the edit before requesting geometry. The point request checks the resolved speed again.
+        if not valid_model_form(self, 'model.tpms_point', params, '流体输入错误', pending_speed=mass_flow):
+            return
+
+        def point():
+            self._form_query('model.tpms_point', params, lambda result: self._display_fluid(fluid, result),
+                             title="流体输入错误")
 
         def resolved(speeds):
             for side in 'AB':
                 if mass_flow_active(self, side):
                     getattr(self, 'le_u' + side).setText(format(speeds['u_' + side + '_mps'], '.17g'))
+            params['u_mps'] = speeds['u_' + fluid + '_mps']
             point()
 
-        self._form_query('case.resolve_inlet_flow', {'config': config.to_dict()}, resolved, title="流体输入错误")
+        def resolve():
+            try:
+                config = config_from_window(self, strict=True)
+            except ValueError as exc:
+                QMessageBox.critical(self, "流体输入错误", str(exc))
+                return
+            self._form_query('case.resolve_inlet_flow', {'config': config.to_dict()}, resolved, title="流体输入错误")
+
+        self.compute_tpms(on_ready=resolve if mass_flow else point)
 
     def _display_fluid(self, fluid, r):
         Re = r['Re']

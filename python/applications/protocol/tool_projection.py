@@ -17,14 +17,14 @@ def _public_schema(node, resolver):
         return node
     schema = {key: _public_schema(value, resolver) for key, value in node.items()
               if key not in ('$id', '$ref', '$defs', '$schema') and not key.startswith('x-')}
+    if unit := node.get('x-unit'):
+        schema['description'] = f"{schema.get('description', '')} [{unit}]".strip()
     if '$ref' in node:
         resolved = resolver.lookup(node['$ref'])
         target = _public_schema(resolved.contents, resolved.resolver)
         if not schema:
             return target
         schema.setdefault('allOf', []).append(target)
-    if unit := node.get('x-unit'):
-        schema['description'] = f"{schema.get('description', '')} [{unit}]".strip()
     return schema
 
 

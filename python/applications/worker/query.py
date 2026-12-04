@@ -30,7 +30,8 @@ def _physical_input(field, correction):
             raise
         # Keep the native input diagnostic as the cause of the public field correction.
         details = {'causes': [diagnostic]} if diagnostic is not None else {}
-        raise ProtocolError(-32000, 'input.invalid', correction, field=field, **details) from exc
+        message = correction if diagnostic is not None else f'{correction} {exc}'
+        raise ProtocolError(-32000, 'input.invalid', message, field=field, **details) from exc
 
 
 def geometry(topology, L_cell_mm, t_wall_mm, k_s_W_mK, geometry_model):

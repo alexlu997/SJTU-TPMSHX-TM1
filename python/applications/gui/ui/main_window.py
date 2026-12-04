@@ -276,6 +276,10 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
 
     def _form_query(self, method, params, apply, *, title="输入错误", on_error=None):
         from shiboken6 import isValid
+        if method in ('model.tpms_geometry', 'model.tpms_point'):
+            from tm1.applications.gui.ui.model_queries import valid_model_form
+            if not valid_model_form(self, method, params, title):
+                return
         revision = self._form_revision
 
         def current():
@@ -296,11 +300,11 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
 
     def compute_tpms(self, *, on_ready=None):
         """Read the geometry and apply a grid suggestion to the same form revision."""
+        from tm1.applications.gui.ui.model_queries import model_fields
         from tm1.applications.gui.ui.window_config import fluid_types_from_window
         try:
-            params = dict(topology=self.combo_tpms.currentText(), L_cell_mm=float(self.le_Lcell.text()),
-                          t_wall_mm=float(self.le_t.text()), k_s_W_mK=float(self.le_ks.text()),
-                          geometry_model='co2' if 'co2' in fluid_types_from_window(self).values() else 'tpms')
+            params = model_fields(self)
+            params['geometry_model'] = 'co2' if 'co2' in fluid_types_from_window(self).values() else 'tpms'
         except ValueError as error:
             QMessageBox.critical(self, "几何输入错误", str(error))
             return

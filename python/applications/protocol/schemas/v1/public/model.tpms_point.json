@@ -47,7 +47,7 @@
         "P_in_Pa": {
           "type": "number",
           "x-unit": "Pa",
-          "description": "Absolute inlet pressure.",
+          "description": "Absolute inlet pressure. The ideal-gas air model requires a pressure below 10 MPa.",
           "exclusiveMinimum": 0
         },
         "fluid": {

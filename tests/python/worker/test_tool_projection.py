@@ -59,6 +59,9 @@ def test_projection_uses_the_declared_live_scope_and_catalog_schemas(public_case
                     assert prop.get(constraint) == original.get(constraint)
                 if 'x-unit' in original:
                     assert f"[{original['x-unit']}]" in prop['description']
+                if 'items' in original:
+                    assert prop['items']['type'] == original['items']['type']
+                    assert f"[{original['items']['x-unit']}]" in prop['items']['description']
             assert all(key not in str(schema) for key in ('x-', 'tm1:', '$id', '$defs', '$ref'))
     geometry, point = tools.values()
     assert geometry.parameters(cell) == dict(cell, geometry_model='tpms')
