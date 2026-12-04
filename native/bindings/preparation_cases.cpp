@@ -633,14 +633,15 @@ public:
         auto table = extract_sigmoid_table(table_obj, topo, res);
         auto host = unpack_callbacks(callbacks_obj, true);
         const auto sink = host.sink();
-        decltype(state_->table) resolved;
+        auto& state = require();
+        decltype(state.table) resolved;
         if (auto err = resolve_under_gil([&] {
                 resolved = prep::resolve_sigmoid_resume_table(
-                    *state_, static_cast<tpmshx::Topology>(topo), res, table);
+                    state, static_cast<tpmshx::Topology>(topo), res, table);
             })) {
             return *err;
         }
-        auto pending = std::move(*state_);
+        auto pending = std::move(state);
         state_.reset();
         const auto op = pending.operation;
         pending.table = std::move(resolved);
@@ -665,16 +666,17 @@ public:
         const auto area_fast = strict_number<std::uint32_t>(area_fast_obj);
         auto host = unpack_callbacks(callbacks_obj, true);
         const auto sink = host.sink();
-        decltype(state_->table) resolved;
+        auto& state = require();
+        decltype(state.table) resolved;
         if (auto err = resolve_under_gil([&] {
                 resolved = prep::resolve_sigmoid_resume_raw(
-                    *state_, static_cast<tpmshx::Topology>(topo), res,
+                    state, static_cast<tpmshx::Topology>(topo), res,
                     cell.view(), wall.view(), porosity.view(), area.view(),
                     porosity_fast, area_fast);
             })) {
             return *err;
         }
-        auto pending = std::move(*state_);
+        auto pending = std::move(state);
         state_.reset();
         const auto op = pending.operation;
         pending.table = std::move(resolved);

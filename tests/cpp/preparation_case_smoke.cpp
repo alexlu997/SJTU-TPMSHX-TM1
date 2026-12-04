@@ -227,6 +227,9 @@ int check_zoned_and_stripe() {
     }
     CHECK(stripe.zoned.prepared.prepared.sides[0].inlet.velocity_m_s == zoned_flow.flow.speeds[0]);
     CHECK(stripe.zoned.prepared.prepared.sides[1].inlet.velocity_m_s == zoned_flow.flow.speeds[1]);
+    CHECK(!stripe.zoned.prepared.prepared.thermal_sides.has_value());
+    CHECK(stripe.zoned.prepared.prepared.sides[0].row_permeability.size() == stripe.zoned.prepared.prepared.grid.nx);
+    CHECK(stripe.zoned.prepared.prepared.sides[0].permeability.empty());
     CHECK(stripe.region_hydraulic_radii_m.size() == 2);
     CHECK(stripe.region_hydraulic_radii_m[0] > 0. && stripe.region_hydraulic_radii_m[1] > 0.);
 
@@ -240,8 +243,8 @@ int check_zoned_and_stripe() {
     bool threw = false;
     try {
         (void)p::prepare_stripe_flow_case_2d(req, allow);
-    } catch (const std::invalid_argument&) {
-        threw = true;
+    } catch (const std::invalid_argument& err) {
+        threw = std::string(err.what()).find("stripe regions") != std::string::npos;
     }
     CHECK(threw);
     const auto rect = p::prepare_zoned_flow_case_2d(req, allow);
