@@ -95,4 +95,6 @@ def worker(store, *, catalog=None, native_library=None, native_table_directory=N
         finally:
             if process.stdin and not process.stdin.closed:
                 process.stdin.close()
+            if process.stdout and not process.stdout.closed:
+                process.stdout.close()
             assert process.wait(timeout=10) in (0, 2)
