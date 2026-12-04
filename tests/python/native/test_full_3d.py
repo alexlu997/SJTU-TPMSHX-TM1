@@ -124,7 +124,7 @@ class NativeFull3D:
                    cfg.get("ltne_alpha_T", .7), cfg.get("T_s_init") or 0.]
         v[43:55] = [.5, .2, .3, .05, cfg.get("mom_tol") or 1e-4,
                    cfg.get("mass_local_tol") or 1e-6, cfg.get("mass_global_tol") or 1e-6,
-                   .01, 1e-4, 1e-3, cfg.get("ltne_enthalpy_omega", .6), cfg.get("ltne_enthalpy_tol", 1e-3)]
+                   0., 1e-4, 1e-3, cfg.get("ltne_enthalpy_omega", .6), cfg.get("ltne_enthalpy_tol", 1e-3)]
         dp = ctypes.POINTER(ctypes.c_double)
         pointers = (dp*len(arrays))(*(a.ctypes.data_as(dp) for a in arrays))
         sizes = np.array([a.size for a in arrays], dtype=np.uintp)

@@ -251,7 +251,7 @@ def audit_coarse(actual, record, *, full=False):
         if result['converged']:
             assert result['stop'] == 1 and result['post_closure_certified']
             assert result['mass']['local_residual'] < 1e-6 and result['mass']['global_residual'] < 1e-6
-            assert result['mass']['backflow_fraction'] <= .01 and result['momentum']['maximum'] < 1e-4
+            assert result['mass']['backflow_fraction'] == 0. and result['momentum']['maximum'] < 1e-4
         assert len(flow['history']['legacy']) >= result['iterations'] - result['acceleration_attempts']
         assert np.isfinite(flow['history']['legacy']).all()
         direction = cfg['dir_'+side]

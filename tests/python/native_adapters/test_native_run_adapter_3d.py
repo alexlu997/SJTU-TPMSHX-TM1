@@ -590,6 +590,7 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
         assert [f2[name] for name in keys] == [1e-4, 1e-6, 1e-6]
     else:
         assert all(f2[name] > 0. for name in keys)
+    assert f2['backflow_maximum'] == 0.
     assert settings['flow']['simple_velocity_relaxation'] == result.metadata['simple_velocity_relaxation']
     if dimension == 3:
         assert settings['flow']['envelope_mode'] == params.get('envelope_mode', 'raise')
