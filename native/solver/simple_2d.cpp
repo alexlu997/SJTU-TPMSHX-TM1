@@ -1,5 +1,6 @@
 #include "tpmshx/simple_2d.hpp"
 #include "anderson.hpp"
+#include "tpmshx/model_coefficients.hpp"
 #include "tpmshx/simple_momentum.hpp"
 
 #include <algorithm>
@@ -453,8 +454,10 @@ bool Simple2DSolver::Impl::step() {
             if (!state_finite(m,s)) { nonfinite_result(result); return false; }
             for (std::size_t k = 0; k < s.pressure.size; ++k) {
                 double absolute = s.pressure[k]+control.pressure_reference_absolute;
-                const bool clipped = absolute < 1e3 || absolute > 10e6;
-                absolute = std::clamp(absolute,1e3,10e6);
+                constexpr double min_p = model_coefficients::pressure_floor_pa;
+                constexpr double max_p = model_coefficients::air_max_pressure_pa;
+                const bool clipped = absolute < min_p || absolute > max_p;
+                absolute = std::clamp(absolute, min_p, max_p);
                 if (clipped) { ++impl.pressure_clip_hits; s.pressure[k] = absolute-control.pressure_reference_absolute; }
                 const double new_density = absolute/(m.temperature[k]*control.gas_constant);
                 s.density[k] = control.alpha_density*new_density+(1.-control.alpha_density)*s.density[k];

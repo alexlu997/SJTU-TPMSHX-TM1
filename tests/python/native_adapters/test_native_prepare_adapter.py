@@ -508,3 +508,73 @@ def test_input_conversion_keeps_the_original_cause(field):
     with pytest.raises(RuntimeError, match='^generator raised StopIteration$') as caught:
         preparation.prepare_case(config, case_id=field)
     assert caught.value.__cause__ is marker
+
+
+def test_native_preparation_rejects_air_pressure_before_geometry_cache():
+    from types import SimpleNamespace
+    from tm1.cpp_interface import extensions, inlet_properties, quick_preparation
+    from tm1.data_types.compute_config import AIR_MAX_P_PA, ComputeConfig, FluidConfig, GeometryConfig, SolverConfig
+    from tm1.run_control.diagnostics import WaterStateError
+
+    extensions.load('preparation')
+
+    tpms_calc.compute.cache_clear()
+    tpms_geometry.compute_geometry.cache_clear()
+    before = tpms_geometry.compute_geometry.cache_info()
+    assert before.misses == 0 and before.currsize == 0
+
+    with pytest.raises(ValueError, match=r'10 MPa') as exc:
+        inlet_properties.query_values(
+            'Gyroid', 7.0, 0.6, 2.0, 400.0, AIR_MAX_P_PA, 'air', None, None,
+            None, None, None, lambda *_: None, WaterStateError, records={}, exact_co2_drag=False,
+        )
+    assert exc.value.diagnostic['code'] == 'stage.invalid_input'
+    assert exc.value.diagnostic['details'].get('side') is None
+    assert tpms_geometry.compute_geometry.cache_info().misses == 0
+    assert tpms_geometry.compute_geometry.cache_info().currsize == 0
+
+    # Hot water (350 K) + cold air (10 MPa) must reject before geometry cache or hot-side property work.
+    for full in (False, True):
+        quick_state = SimpleNamespace(
+            full=full, topo='Gyroid', arrangement='counter', prop_model='exact' if not full else 'const',
+            fluids=('water', 'air'), chi=None, strict=True, init=None, l=7.0, t=0.6,
+            values=(7.0, 0.6, 0.05, 0.05, 0.04, 16.0, 1e-6, 0.01, 0.01, 350.0, 300.0, 200000.0, AIR_MAX_P_PA),
+        )
+        with pytest.raises(ValueError, match=r'10 MPa') as exc:
+            quick_preparation.run_preparation(quick_state, observe=lambda *_: None)
+        assert exc.value.diagnostic['code'] == 'stage.invalid_input'
+        assert tpms_geometry.compute_geometry.cache_info().misses == 0
+        assert tpms_geometry.compute_geometry.cache_info().currsize == 0
+
+    policy = SimpleNamespace(observe_range=None, observe_notice=None, observe_event=None, chi_error=None)
+    bad_2d = ComputeConfig(
+        fluid_A=FluidConfig(type='air', u_mps=2.0, T_in_K=400.0, P_in_Pa=AIR_MAX_P_PA),
+        fluid_B=FluidConfig(type='air', u_mps=2.0, T_in_K=300.0, P_in_Pa=101325.0),
+        geometry=GeometryConfig(tpms='Gyroid', L_dom_m=0.05, H_dom_m=0.04, Lz_m=None,
+                                L_cell_mm=7.0, t_wall_mm=0.6, k_s_W_mK=16.0),
+        solver=SolverConfig(Nx=8, Ny=8, Nz=1),
+    )
+    src_2d, _ = native_preparation.pack_input(bad_2d, None, lambda fluid: fluid.u_mps, lambda *_: None)
+    with pytest.raises(ValueError, match=r'10 MPa') as exc:
+        native_preparation.run_preparation(
+            'prepare_flow_case', src_2d, chi=None, allow=False, validate=None,
+            policy=policy, water_error=WaterStateError, finish=lambda *_: None,
+        )
+    assert exc.value.diagnostic['code'] == 'stage.invalid_input'
+    assert exc.value.diagnostic['details'].get('side') == 'A'
+
+    bad_3d = replace(
+        bad_2d,
+        fluid_A=replace(bad_2d.fluid_A, P_in_Pa=101325.0),
+        fluid_B=replace(bad_2d.fluid_B, P_in_Pa=AIR_MAX_P_PA),
+        geometry=replace(bad_2d.geometry, Lz_m=0.04),
+        solver=SolverConfig(Nx=6, Ny=6, Nz=4),
+    )
+    src_3d, _ = native_preparation.pack_volume_input(bad_3d, None, lambda fluid: fluid.u_mps, 100000)
+    with pytest.raises(ValueError, match=r'10 MPa') as exc:
+        native_preparation.run_volume_preparation(
+            'prepare_flow_case', src_3d, chi=None, allow=False, validate=None,
+            policy=policy, water_error=WaterStateError,
+        )
+    assert exc.value.diagnostic['code'] == 'stage.invalid_input'
+    assert exc.value.diagnostic['details'].get('side') == 'B'

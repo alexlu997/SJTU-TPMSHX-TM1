@@ -78,7 +78,9 @@ from math import isfinite
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Tuple, Union
 
-from tm1.model_configs.model_parameters import load_model_parameters
+from tm1.model_configs.model_parameters import (
+    air_pressure_limit_error, load_model_parameters,
+)
 
 
 FluidType = Literal['air', 'water', 'sco2', 'co2']
@@ -87,9 +89,26 @@ TPMSType = Literal['Diamond', 'Gyroid']
 ZoneAxis = Literal['x', 'y', 'grid', 'continuous']
 
 _MODEL = load_model_parameters()
+AIR_MAX_P_PA = float(_MODEL['air']['max_pressure_Pa'])
 SCO2_P_RANGE_PA = tuple(_MODEL['sco2']['pressure_range_Pa'])
 SCO2_T_RANGE_K = tuple(_MODEL['sco2']['temperature_range_K'])
 _GEOMETRY_RESTRICTIONS = _MODEL['geometry_restrictions']
+
+
+def validate_air_inlet_pressure(pressure, *, side=None, field=None, error_text=air_pressure_limit_error):
+    """Reject ideal-gas air inlet pressure at or above the configured limit."""
+    if isinstance(pressure, bool):
+        return
+    try:
+        value = float(pressure)
+    except (TypeError, ValueError):
+        return
+    if value >= AIR_MAX_P_PA:
+        from tm1.run_control.diagnostics import diagnosed
+        raise diagnosed(
+            ValueError(error_text(side)), 'input.invalid',
+            field=field, side=side, P_abs_Pa=value, max_Pa=AIR_MAX_P_PA,
+        )
 
 
 def validate_enthalpy_algorithm(algorithm, temperature_tolerance):
@@ -922,6 +941,9 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
 
     fluids = (fluid_a.type, fluid_b.type)
     for side, fl in (('A', fluid_a), ('B', fluid_b)):
+        if fl.type == 'air':
+            validate_air_inlet_pressure(fl.P_in_Pa, side=side, field=f'fluid_{side}.P_in_Pa')
+            continue
         if fl.type != 'sco2':
             continue
         if not SCO2_T_RANGE_K[0] <= fl.T_in_K <= SCO2_T_RANGE_K[1]:

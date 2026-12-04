@@ -56,6 +56,7 @@ def header():
                         ("nu_laminar_floor", nu['laminar_floor']),
                         ("co2_nu_multiplier", parameters['co2_application']['nu_multiplier']),
                         ("pressure_floor_pa", envelope['pressure_floor_pa']),
+                        ("air_max_pressure_pa", air['max_pressure_Pa']),
                         ("inlet_pressure_relative_tolerance", controls['inlet_pressure_relative_tolerance']),
                         ("envelope_r_air", envelope['r_air_default']),
                         ("envelope_gamma_air", envelope['gamma_air']),
@@ -73,6 +74,7 @@ def header():
     t_min, t_max = sco2['temperature_range_K']
     p_min, p_max = sco2['pressure_range_Pa']
     lines.extend([
+        f'inline constexpr char air_max_pressure_limit[] = "{air["max_pressure_Pa"]/1e6:g} MPa";',
         f'inline constexpr char sco2_temperature_limits[] = "{t_min:g}..{t_max:g} K";',
         f'inline constexpr char sco2_pressure_limits[] = "{p_min/1e6:g}..{p_max/1e6:g} MPa";',
     ])

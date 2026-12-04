@@ -15,12 +15,15 @@ from .stage_execution import stage_notice
 
 
 def _saved_case(case):
-    from tm1.data_types.persistence_validation import grid_axes, validate_grid
+    from tm1.data_types.persistence_validation import (
+        grid_axes, validate_case_air_pressures, validate_grid,
+    )
 
     for axis in grid_axes(case.grid):
         reject_boolean(case.grid['d' + axis])
         reject_boolean(case.grid[axis + '_edges'])
     shape = validate_grid(case.grid)
+    validate_case_air_pressures(case)
     if len(shape) != 3 or case.metadata['model'] != 'plug_ltne_analytic_dp_v1':
         raise ValueError('unsupported quick-design physical model')
     p = case.parameters

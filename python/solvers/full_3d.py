@@ -9,7 +9,8 @@ from tm1.data_types.compute_config import Sco2NuConfig, reject_retired_research_
 from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.model_refs import freeze_value
 from tm1.data_types.persistence_validation import (
-    grid_axes, validate_axis_permutation, validate_grid, validate_thermal_geometry,
+    grid_axes, validate_axis_permutation, validate_case_air_pressures,
+    validate_grid, validate_thermal_geometry,
 )
 from tm1.run_control.run_warnings import current_warnings, merge_warnings, replay_sco2_notices
 from .stage_execution import closure_diagnostics, link_execution, stage_notice
@@ -74,6 +75,7 @@ def validate_saved_axes(case):
 def validate_saved_case(case, checked_shape=None):
     if case.grid.get('dimension') != 3:
         raise ValueError('3D execution requires a prepared 3D grid')
+    validate_case_air_pressures(case)
     cfg = case.parameters
     reject_retired_research_options(cfg)
     missing = {'thermal_geometry', 'roughness_resolved', 'df_application'} - cfg.keys()

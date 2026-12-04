@@ -20,7 +20,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from tm1.data_types.compute_config import ComputeConfig, bc_to_dict
+from tm1.data_types.compute_config import ComputeConfig, bc_to_dict, validate_air_inlet_pressure
 from tm1.data_types.validator import cross_axes_for_dir, validate_geometry
 from tm1.physical_models.grid import (
     build_grid_2d, build_port_wall_grid,
@@ -210,6 +210,10 @@ class InvalidGeometryError(ValueError):
 
 def preflight_config(config: ComputeConfig) -> Preflight:
     """Return grid and geometry findings. Invalid geometry raises InvalidGeometryError."""
+    for side in ('A', 'B'):
+        fluid = getattr(config, 'fluid_' + side)
+        if fluid.type == 'air':
+            validate_air_inlet_pressure(fluid.P_in_Pa, side=side, field=f'fluid_{side}.P_in_Pa')
     geometry, solver = config.geometry, config.solver
 
     def port_config(bc):

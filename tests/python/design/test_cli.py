@@ -34,11 +34,13 @@ def test_output_cannot_replace_input_workbook(tmp_path, monkeypatch, capsys, ali
 
 def test_no_feasible_summary_preserves_actual_failure_reasons(monkeypatch, capsys):
     from tm1.applications.cli import design as cli
-    from tm1.applications.design import report, select
+    from tm1.applications.design import cases as design_cases, report, select
 
     designs = [SimpleNamespace(reason=reason) for reason in
                ['not-converged@final', 'Q<target@final', 'not-converged@final']]
-    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda _: [object()])
+    sample = design_cases.DesignCase(
+        1, 'air', 500., 200_000., 0.1, 'water', 300., 200_000., 0.1, 10_000., 0.1, 0.05)
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda _: [sample])
     monkeypatch.setattr(select, 'enumerate_select', lambda *a, **kw: (designs, None))
     monkeypatch.setattr(report, 'write_xlsx', lambda *a: (3, 0, 3))
     assert cli.main(['--xlsx', 'unused.xlsx', '--out', 'unused-out.xlsx']) == 0

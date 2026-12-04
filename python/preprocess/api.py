@@ -4,7 +4,7 @@ from copy import deepcopy
 from math import isfinite
 
 from tm1.data_types.case_data import CaseData
-from tm1.data_types.compute_config import ComputeConfig
+from tm1.data_types.compute_config import ComputeConfig, validate_air_inlet_pressure
 from tm1.data_types.numeric_inputs import reject_boolean
 from . import _metadata
 
@@ -87,6 +87,10 @@ def resolve_fixed_mass_flow_config(
 
 def resolve_inlet_flow_config(config: ComputeConfig) -> ComputeConfig:
     """Resolve only sides with a configured total-flow target; keep velocity sides."""
+    for side in ('A', 'B'):
+        fluid = getattr(config, 'fluid_' + side)
+        if fluid.type == 'air':
+            validate_air_inlet_pressure(fluid.P_in_Pa, side=side, field=f'fluid_{side}.P_in_Pa')
     targets = {side: getattr(config, 'fluid_' + side).mass_flow_kg_s for side in 'AB'
                if getattr(config, 'fluid_' + side).mass_flow_kg_s is not None}
     if not targets:

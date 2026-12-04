@@ -30,7 +30,8 @@
     "cp_temperature_range_K": [
       250.0,
       1000.0
-    ]
+    ],
+    "max_pressure_Pa": 10000000.0
   },
   "water": {
     "cp": 4182.0,

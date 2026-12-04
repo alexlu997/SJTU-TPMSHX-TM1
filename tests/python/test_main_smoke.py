@@ -91,14 +91,20 @@ def test_sweep_button_clears_prior_heatmap_for_unknown_fluid(win, monkeypatch):
     prior_axes = dialog._grid_axes
 
     win.combo_fluidA.addItem('Helium')
-    win.combo_fluidA.setCurrentText('Helium')
-    unhandled = Mock()
-    monkeypatch.setattr(sys, 'excepthook', unhandled)
-    dialog._btn_run.click()
-    unhandled.assert_not_called()
-    assert 'Helium' in dialog._hint.text()
-    assert dialog._grid_params is None
-    assert prior_axes not in dialog._canvas.fig.axes
+    try:
+        win.combo_fluidA.setCurrentText('Helium')
+        unhandled = Mock()
+        monkeypatch.setattr(sys, 'excepthook', unhandled)
+        dialog._btn_run.click()
+        unhandled.assert_not_called()
+        assert 'Helium' in dialog._hint.text()
+        assert dialog._grid_params is None
+        assert prior_axes not in dialog._canvas.fig.axes
+    finally:
+        win.combo_fluidA.setCurrentText('Air')
+        idx = win.combo_fluidA.findText('Helium')
+        if idx >= 0:
+            win.combo_fluidA.removeItem(idx)
 
 
 @pytest.mark.parametrize('co2_side', ['A', 'B'])
@@ -107,27 +113,35 @@ def test_previews_reject_unknown_fluid_on_either_side(win, monkeypatch, co2_side
     from PySide6.QtWidgets import QMessageBox
 
     win.combo_dim.setCurrentIndex(0)
-    for side in 'AB':
-        combo = getattr(win, 'combo_fluid' + side)
-        if side == co2_side:
-            combo.setCurrentText('CO₂')
+    try:
+        for side in 'AB':
+            combo = getattr(win, 'combo_fluid' + side)
+            if side == co2_side:
+                combo.setCurrentText('CO₂')
+            else:
+                combo.addItem('Helium')
+                combo.setCurrentText('Helium')
+        error = Mock()
+        monkeypatch.setattr(QMessageBox, 'critical', error)
+        if preview == 'geometry':
+            fields = [win._v_eps, win._v_A0, win._v_Dh, win._v_Kss]
+            before = [field.text() for field in fields]
+            win.compute_tpms()
         else:
-            combo.addItem('Helium')
-            combo.setCurrentText('Helium')
-    error = Mock()
-    monkeypatch.setattr(QMessageBox, 'critical', error)
-    if preview == 'geometry':
-        fields = [win._v_eps, win._v_A0, win._v_Dh, win._v_Kss]
-        before = [field.text() for field in fields]
-        win.compute_tpms()
-    else:
-        fields = [getattr(win, '_v_' + key + co2_side) for key in ('rho', 'Re', 'Nu', 'dPL')]
-        before = [field.text() for field in fields]
-        compute = Mock()
-        monkeypatch.setattr(win, 'compute_tpms', lambda on_ready: on_ready())
-        monkeypatch.setattr(win.worker_link, 'call', compute)
-        win._auto_fill_fluid(co2_side)
-        compute.assert_not_called()
-    error.assert_called_once()
-    assert 'Helium' in error.call_args.args[2]
-    assert [field.text() for field in fields] == before
+            fields = [getattr(win, '_v_' + key + co2_side) for key in ('rho', 'Re', 'Nu', 'dPL')]
+            before = [field.text() for field in fields]
+            compute = Mock()
+            monkeypatch.setattr(win, 'compute_tpms', lambda on_ready: on_ready())
+            monkeypatch.setattr(win.worker_link, 'call', compute)
+            win._auto_fill_fluid(co2_side)
+            compute.assert_not_called()
+        error.assert_called_once()
+        assert 'Helium' in error.call_args.args[2]
+        assert [field.text() for field in fields] == before
+    finally:
+        for side in 'AB':
+            combo = getattr(win, 'combo_fluid' + side)
+            combo.setCurrentText('Air')
+            idx = combo.findText('Helium')
+            if idx >= 0:
+                combo.removeItem(idx)
