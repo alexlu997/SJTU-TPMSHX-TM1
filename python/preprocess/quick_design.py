@@ -81,6 +81,21 @@ def _operation(state, warn):
     return run_preparation(state, observe=partial(_observe, state, warn))
 
 
+def _check_warm_start(ta, tb, ts):
+    for side, field in (('A', ta), ('B', tb), ('solid', ts)):
+        if field is None:
+            continue
+        if isinstance(field, memoryview) and field.format in ('?', 'O'):
+            raise TypeError('native numeric input does not accept bool')
+        reject_boolean(field)
+        registry.check_finite_temperatures(
+            field if side == 'A' else None,
+            field if side == 'B' else None,
+            field if side == 'solid' else None,
+            where='design external warm start',
+        )
+
+
 def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivity, prop_model,
            tolerance, df_options, full):
     if topo not in tpms_geometry.TOPOLOGIES:
@@ -92,21 +107,7 @@ def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivi
         except (TypeError, ValueError) as problem:
             raise ValueError(fixed_geometry_error()) from problem
     if init is not None:
-        if isinstance(init, (tuple, list)) and len(init) == 3:
-            for side, field in zip(('A', 'B', 'solid'), init):
-                if field is None:
-                    continue
-                if isinstance(field, memoryview) and field.format in ('?', 'O'):
-                    raise TypeError('native numeric input does not accept bool')
-                reject_boolean(field)
-                registry.check_finite_temperatures(
-                    field if side == 'A' else None,
-                    field if side == 'B' else None,
-                    field if side == 'solid' else None,
-                    where='design external warm start',
-                )
-        else:
-            registry.check_finite_temperatures(*init, where='design external warm start')
+        _check_warm_start(*init)
     fluids = tuple(_fluid_name(getattr(case, name)) for name in ('hot_fluid', 'cold_fluid'))
     for fluid, pressure in zip(fluids, (case.P_in_h, case.P_in_c)):
         if fluid == 'sco2':

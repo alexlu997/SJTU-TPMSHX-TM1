@@ -65,21 +65,35 @@ class _SigmoidInput:
 
 def pack_input(config, targets, inlet_speed, spatial_rows):
     geometry = config.geometry
+    length = _real(geometry.L_dom_m, 'geometry.L_dom_m')
+    height = _real(geometry.H_dom_m, 'geometry.H_dom_m')
+    nx = count(config.solver.Nx, name='solver.Nx')
+    ny = count(config.solver.Ny, name='solver.Ny')
+    refine = bool(config.flags.port_wall_refine)
     topology = geometry_topology(geometry.tpms)
+    cell_length = _real(geometry.L_cell_mm, 'geometry.L_cell_mm')
+    wall_thickness = _real(geometry.t_wall_mm, 'geometry.t_wall_mm')
+    solid_k = _real(geometry.k_s_W_mK, 'geometry.k_s_W_mK')
+    delta = _real(geometry.delta_levelset, 'geometry.delta_levelset')
     sides = []
     for side in 'AB':
         fluid, port = getattr(config, 'fluid_' + side), getattr(config, 'bc_' + side)
         speed = inlet_speed(fluid)
         prefix = 'fluid_' + side + '.'
         mass = fluid.mass_flow_kg_s
+        fluid_index = host.FLUIDS.index(fluid.type)
+        velocity = _real(speed, prefix + 'u_mps')
+        temperature = _real(fluid.T_in_K, prefix + 'T_in_K')
+        pressure = _real(fluid.P_in_Pa, prefix + 'P_in_Pa')
+        port_dir = count(port.dir, name=f'bc_{side}.dir')
         windows = tuple(_real(getattr(port, name), f'bc_{side}.{name}')
                         for name in ('in_ctr', 'in_w', 'out_ctr', 'out_w'))
-        port_tuple = (count(port.dir, name=f'bc_{side}.dir'), *windows, bool(port.uniform_inlet_2d))
+        port_tuple = (port_dir, *windows, bool(port.uniform_inlet_2d))
         sides.append((
-            host.FLUIDS.index(fluid.type),
-            _real(speed, prefix + 'u_mps'),
-            _real(fluid.T_in_K, prefix + 'T_in_K'),
-            _real(fluid.P_in_Pa, prefix + 'P_in_Pa'),
+            fluid_index,
+            velocity,
+            temperature,
+            pressure,
             port_tuple,
             None if mass is None else _real(mass, prefix + 'mass_flow_kg_s'),
         ))
@@ -88,16 +102,16 @@ def pack_input(config, targets, inlet_speed, spatial_rows):
     df_mode = int(config.df_mode == 'experimental')
     nu = host.pack_nu(config.sco2_nu)
     base = (
-        _real(geometry.L_dom_m, 'geometry.L_dom_m'),
-        _real(geometry.H_dom_m, 'geometry.H_dom_m'),
-        count(config.solver.Nx, name='solver.Nx'),
-        count(config.solver.Ny, name='solver.Ny'),
-        bool(config.flags.port_wall_refine),
+        length,
+        height,
+        nx,
+        ny,
+        refine,
         topology,
-        _real(geometry.L_cell_mm, 'geometry.L_cell_mm'),
-        _real(geometry.t_wall_mm, 'geometry.t_wall_mm'),
-        _real(geometry.k_s_W_mK, 'geometry.k_s_W_mK'),
-        _real(geometry.delta_levelset, 'geometry.delta_levelset'),
+        cell_length,
+        wall_thickness,
+        solid_k,
+        delta,
         tuple(sides),
         depth,
         geometry_mode,
@@ -132,7 +146,7 @@ def _spatial_input(config, topology, base, explicit, spatial_rows):
     zones = config.zones
     model, rows, sigmoid, zone_error = spatial_rows(config)
     regions = tuple([
-        (name, tuple([_real(item, 'zone bounds') for item in bounds]),
+        (name, tuple(_real(item, 'zone bounds') for item in bounds),
          _real(cell, 'zone L_mm'), _real(wall, 'zone t_mm'))
         for name, bounds, cell, wall in rows
     ])

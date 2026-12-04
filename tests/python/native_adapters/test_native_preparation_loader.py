@@ -39,7 +39,7 @@ def test_explicit_override_and_missing_runtime_errors(tmp_path, monkeypatch):
     monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', str(tmp_path / 'absent'))
     monkeypatch.setattr(extensions, '_loaded', {})
     monkeypatch.setattr(extensions, '_changed', {})
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
         extensions.load('preparation')
 
 

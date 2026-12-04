@@ -73,7 +73,12 @@ def pack_input(config, targets, inlet_speed, max_cells):
             errors['count' + str(axis)] = problem
             counts.append(2)
     bounded_max = min(max(max_cells, 0), _SIZE_T_MAX)
+    refine = bool(config.flags.port_wall_refine)
     topology = TOPOLOGY_CODES.get(geometry.tpms, 0)
+    cell_length = _real(geometry.L_cell_mm, 'geometry.L_cell_mm')
+    wall_thickness = _real(geometry.t_wall_mm, 'geometry.t_wall_mm')
+    solid_k = _real(geometry.k_s_W_mK, 'geometry.k_s_W_mK')
+    delta = _real(geometry.delta_levelset, 'geometry.delta_levelset')
     continuous = config.zones.enabled and config.zones.axis == 'continuous'
     geometry_mode = 1 if continuous else 2 if config.zones.enabled and config.zones.axis == 'grid' else 0
     df_mode = int(config.df_mode == 'experimental')
@@ -95,12 +100,12 @@ def pack_input(config, targets, inlet_speed, max_cells):
         lengths,
         tuple(counts),
         bounded_max,
-        bool(config.flags.port_wall_refine),
+        refine,
         topology,
-        _real(geometry.L_cell_mm, 'geometry.L_cell_mm'),
-        _real(geometry.t_wall_mm, 'geometry.t_wall_mm'),
-        _real(geometry.k_s_W_mK, 'geometry.k_s_W_mK'),
-        _real(geometry.delta_levelset, 'geometry.delta_levelset'),
+        cell_length,
+        wall_thickness,
+        solid_k,
+        delta,
         tuple(sides),
         geometry_mode,
         df_mode,

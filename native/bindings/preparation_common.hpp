@@ -350,7 +350,7 @@ inline int run_preparation_guarded(PreparationCallbacksHost& host, PreparationFa
             }
             failure.causes = problem.causes;
         } catch (const tpmshx::grid::ZeroDivision& problem) {
-            status = 1;
+            status = 3;
             message = problem.what();
             failure.kind = 3;
         } catch (const std::invalid_argument& problem) {

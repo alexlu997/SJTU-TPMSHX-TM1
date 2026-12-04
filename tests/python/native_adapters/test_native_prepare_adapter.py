@@ -201,7 +201,7 @@ def test_no_target_resolution_keeps_identity_without_library(monkeypatch):
 def test_missing_library_is_reported(monkeypatch):
     config = native_preparation_abi._configuration_mass_flow()
     monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
         api.prepare_case(config, case_id='missing')
 
 

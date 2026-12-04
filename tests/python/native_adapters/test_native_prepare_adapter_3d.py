@@ -165,7 +165,7 @@ def test_missing_preparation_library_stops_3d_dispatch(monkeypatch):
         missing.setattr(extensions, '_loaded', {})
         missing.setattr(extensions, '_changed', {})
         missing.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
             api.prepare_case(_configuration('uniform'), case_id='missing')
 
 

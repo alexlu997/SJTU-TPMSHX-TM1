@@ -363,3 +363,27 @@ def test_direct_nanobind_rejects_dlpack_bool_and_collects_cyclic_handles():
     gc.collect()
     assert ref() is None
     assert detached.epsilon.shape == (60, 40, 1) and np.all(np.isfinite(detached.epsilon))
+
+
+def test_2d_and_3d_pack_input_preserve_base_first_error_order():
+    from tm1.cpp_interface import native_preparation
+
+    # 2D: geometry.delta_levelset is validated before bc_A.in_ctr, and fluid_A.u_mps before bc_A.in_ctr.
+    cfg2d = native_preparation_abi._configuration_mass_flow('Gyroid', ('air', 'air'))
+    cfg2d.geometry.delta_levelset = 'bad'
+    cfg2d.bc_A.in_ctr = 'bad'
+    with pytest.raises(TypeError, match=r'geometry\.delta_levelset must be a real number'):
+        api.prepare_case(cfg2d, case_id='b5b-order-2d-delta')
+
+    cfg2d_side = native_preparation_abi._configuration_mass_flow('Gyroid', ('air', 'air'))
+    cfg2d_side.fluid_A.u_mps = 'bad'
+    cfg2d_side.bc_A.in_ctr = 'bad'
+    with pytest.raises(TypeError, match=r'fluid_A\.u_mps must be a real number'):
+        native_preparation.pack_input(cfg2d_side, None, lambda fluid: fluid.u_mps, lambda _: ({}, [], False, None))
+
+    # 3D: geometry.delta_levelset is validated before bc_A.in_ctr in pack_volume_input.
+    cfg3d = native_preparation_abi._configuration_continuous_3d(pair=('air', 'air'))
+    cfg3d.geometry.delta_levelset = 'bad'
+    cfg3d.bc_A.in_ctr = 'bad'
+    with pytest.raises(TypeError, match=r'geometry\.delta_levelset must be a real number'):
+        native_preparation.pack_volume_input(cfg3d, None, lambda fluid: fluid.u_mps, 1000)

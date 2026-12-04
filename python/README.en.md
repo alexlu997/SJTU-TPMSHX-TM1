@@ -30,7 +30,7 @@ See [capabilities](../docs/capabilities.en.md) for approximation modes and exten
 
 ### Active native stage bindings
 
-All four stages use nanobind CPython extensions; `_tm1_preparation` retains the 36 case and Quick Design C entries in the same image until B5b.
+All four stages use nanobind CPython extensions (`_tm1_geometry` interface 2, `_tm1_preparation` interface 2, `_tm1_solver` interface 1, and `_tm1_result` interface 3).
 
 - **Preparation (`native/bindings/`, `native/preprocess/`, interface 2)**: `python/cpp_interface/native_preparation.py`, `python/cpp_interface/_native_preparation_3d.py`, and `python/cpp_interface/preparation_host.py` bind the 2D and 3D nanobind entries and callbacks on `_tm1_preparation`. `python/preprocess/two_d/preparation.py` builds the immutable 2D `CaseData` from arrays and metadata that the binding copies before handle release. `python/preprocess/three_d/preparation.py` builds the immutable 3D `CaseData` from `bytes`-backed arrays and metadata that the binding detaches before handle release. `python/physical_models/zone_units.py` owns saved zone-unit conversion.
 - **Inlet-property queries** use two nanobind entries in `python/cpp_interface/inlet_properties.py`. Standalone `physical_models.tpms_calc.compute` uses `_tm1_preparation.query_cached_inlet`. Queries with supplied geometry use `_tm1_preparation.query_inlet_properties`. The preparation extension owns the shared caches. Python selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings. See [inlet-property query](../docs/native-stages.md#inlet-property-query).

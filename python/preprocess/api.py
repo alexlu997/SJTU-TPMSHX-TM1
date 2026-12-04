@@ -5,6 +5,7 @@ from math import isfinite
 
 from tm1.data_types.case_data import CaseData
 from tm1.data_types.compute_config import ComputeConfig
+from tm1.data_types.numeric_inputs import reject_boolean
 from . import _metadata
 
 
@@ -95,9 +96,6 @@ def resolve_inlet_flow_config(config: ComputeConfig) -> ComputeConfig:
         return preparation.resolve(config)
     from .three_d.preparation import resolve
     return resolve(config)
-
-
-from tm1.data_types.numeric_inputs import reject_boolean
 
 
 def _fixed_mass_flow_inputs(config, flow_a, flow_b):

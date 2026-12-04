@@ -23,7 +23,7 @@ Missing native libraries, ABI mismatches, or missing active symbols fail explici
 
 ## Four native images
 
-All four stages use CPython extensions. Preparation queries use nanobind interface 1, while 2D, 3D, and Quick case preparation keep their C entries in the same `_tm1_preparation` image until B5b.
+All four stages use nanobind CPython extensions. Preparation queries and 2D, 3D, and Quick case preparation use preparation extension interface 2 (`_tm1_preparation`).
 Quick Design, full 2D, and full 3D use solver extension interface 1.
 An explicit `RunControl.native_library` selects the solver. A process can use byte-identical copies of its selected build. A different build requires a new process.
 
@@ -114,7 +114,7 @@ See [kept Python responsibilities](numerical-contracts.md#retained-python-respon
 
 The four shipped native images have no link cycle.
 Each CMake scope builds an independent image.
-Each extension exports its `PyInit__tm1_<stage>` initializer on macOS and Linux; `_tm1_preparation` also retains its 36 case and Quick Design C entries in `native/bindings/preparation.exports` until B5b.
+Each extension exports only its `PyInit__tm1_<stage>` initializer on macOS and Linux.
 Each Windows extension also exports the 19 nanobind 3.1.0 exception symbols in the [Windows manifest](../native/bindings/nanobind-windows.exports).
 Only `native/preprocess/` and `native/solver/` link separate static CoolProp archives; `native/geometry/` and `native/postprocess/` link no CoolProp.
 The following compile-time dependencies cross C++ directories.

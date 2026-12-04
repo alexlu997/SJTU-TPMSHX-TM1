@@ -74,20 +74,42 @@ int check_uniform_and_offset() {
     CHECK(out.prepared.cell_length.size() == cells && out.prepared.total_porosity.size() == cells);
     CHECK(out.prepared.permeability.size() == cells && out.prepared.forchheimer.size() == cells);
     CHECK(out.prepared.solid_conductivity.size() == cells);
+    CHECK(out.prepared.uniform_geometry.geometry.epsilon_a == out.prepared.side_porosity[0]);
+    CHECK(out.prepared.thermal_sides.split_a == 0.5 && !out.prepared.thermal_sides.sides.has_value());
     CHECK(log.host_calls >= 1 && log.ranges >= 1);
 
-    // Capacities and resolved targets.
+    // Max-cells cap rejection.
+    auto capped = base_input();
+    capped.grid.max_cells = 31;
+    bool cap_rejected = false;
+    try {
+        (void)p::prepare_flow_case_3d({capped, std::nullopt}, {}, {}, p::CaseScope3D::spatial_v4);
+    } catch (const std::exception& err) {
+        cap_rejected = std::string(err.what()).find("exceeds the 31-cell cap") != std::string::npos;
+    }
+    CHECK(cap_rejected);
+
+    // Capacities and resolved targets match prepared velocity exactly.
     const auto caps = p::prepare_inlet_mass_capacities_3d(cfg, {}, {}, p::CaseScope3D::spatial_v4);
     CHECK(caps.have_capacities && caps.capacities[0] > 0. && caps.capacities[1] > 0.);
-    const std::array<double, 2> targets{caps.capacities[0] * 3., caps.capacities[1] * 2.5};
+    const std::array<double, 2> targets{0.01, 0.02};
+    const std::array<double, 2> expected_speeds{targets[0] / caps.capacities[0], targets[1] / caps.capacities[1]};
     const auto resolved = p::resolve_inlet_flow_3d({cfg, targets}, {}, {}, p::CaseScope3D::spatial_v4);
-    CHECK(fabs(resolved.speeds[0] - 3.) < 1e-12 && fabs(resolved.speeds[1] - 2.5) < 1e-12);
+    CHECK(resolved.speeds[0] == expected_speeds[0] && resolved.speeds[1] == expected_speeds[1]);
+    const auto prepared_mass = p::prepare_flow_case_3d({cfg, targets}, {}, {}, p::CaseScope3D::spatial_v4);
+    CHECK(prepared_mass.prepared.input.sides[0].velocity_m_s == resolved.speeds[0]);
+    CHECK(prepared_mass.prepared.input.sides[1].velocity_m_s == resolved.speeds[1]);
 
-    // Offset levelset.
+    // Offset levelset splits side porosities cleanly.
     cfg.geometry.delta_levelset = 0.1;
     const auto offset = p::prepare_flow_case_3d({cfg, std::nullopt}, {}, {}, p::CaseScope3D::spatial_v4);
-    CHECK(offset.prepared.thermal_sides.split_a != 0.5 && offset.prepared.thermal_sides.sides.has_value());
-    CHECK(!offset.prepared.side_b_porosity.empty());
+    const double split = offset.prepared.thermal_sides.split_a;
+    CHECK(split > 0. && split < 1. && split != 0.5 && offset.prepared.thermal_sides.sides.has_value());
+    CHECK(offset.prepared.side_b_porosity.size() == cells);
+    for (std::size_t i = 0; i < cells; ++i) {
+        CHECK(offset.prepared.side_porosity[i] == offset.prepared.total_porosity[i] * split);
+        CHECK(offset.prepared.side_b_porosity[i] == offset.prepared.total_porosity[i] * (1. - split));
+    }
 
     // Callback abort unwinds cleanly.
     CallbackLog abort_log;
@@ -124,8 +146,20 @@ int check_continuous_xy_and_xyz() {
     ctrl.decision_mm.assign(24, 6.0);
     for (std::size_t i = 12; i < 24; ++i) ctrl.decision_mm[i] = .45;
     cfg.continuous = ctrl;
-    const auto xyz = p::prepare_flow_case_3d({cfg, std::nullopt});
+    cfg.grid.lengths = {.182, .042, .042};
+    cfg.geometry.cell_length_mm = 7.;
+    cfg.geometry.wall_thickness_mm = .6;
+    cfg.df_mode = 1;
+    cfg.sides[0].temperature_K = 350.;
+    cfg.sides[0].velocity_m_s = 14.;
+    cfg.sides[1].fluid = tpmshx::Fluid::water;
+    cfg.sides[1].temperature_K = 320.;
+    cfg.sides[1].velocity_m_s = .12;
+    const p::PreparationOptions allow{std::nullopt, true, false};
+    const auto xyz = p::prepare_flow_case_3d({cfg, std::nullopt}, allow);
     CHECK(xyz.prepared.area_density.size() == 32 && isfinite(xyz.prepared.area_density[0]));
+    CHECK(!xyz.prepared.sides[0].drag_evidence.transfer_policy.empty());
+    CHECK(!xyz.prepared.sides[1].drag_evidence.transfer_policy.empty());
     return 0;
 }
 

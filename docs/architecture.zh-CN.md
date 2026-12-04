@@ -25,7 +25,7 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 
 ## 四个原生镜像
 
-四个阶段均使用 CPython 扩展。前处理查询使用 nanobind 接口 1，二维、三维与 Quick 算例准备的 C 入口在同一 `_tm1_preparation` 镜像内保留至 B5b。
+四个阶段均使用 nanobind CPython 扩展。前处理查询及二维、三维与 Quick 算例准备均使用前处理扩展接口 2（`_tm1_preparation`）。
 Quick Design、完整二维与完整三维运行均使用求解扩展接口 1。
 显式传入的 `RunControl.native_library` 选择本次求解镜像。同一进程可以接受该构建字节相同的副本，切换不同构建需要新进程。
 
@@ -120,7 +120,7 @@ GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window
 
 交付的四个原生镜像之间没有链接环。
 每个 CMake 作用域独立构建库文件。
-在 macOS 与 Linux 上，各扩展导出各自的 `PyInit__tm1_<stage>` 初始化函数；`_tm1_preparation` 同时在 `native/bindings/preparation.exports` 中保留 36 个算例与 Quick Design C 入口直至 B5b。
+在 macOS 与 Linux 上，各扩展仅导出各自的 `PyInit__tm1_<stage>` 初始化函数。
 所有 Windows 扩展还导出 [Windows 清单](../native/bindings/nanobind-windows.exports)中的 19 个 nanobind 3.1.0 异常符号。
 仅 `native/preprocess/` 与 `native/solver/` 链接各自隔离的 CoolProp 静态归档；`native/geometry/` 与 `native/postprocess/` 不链接 CoolProp。
 跨目录的编译期依赖如下。

@@ -36,6 +36,8 @@ struct AbortSignal {};
 struct CallbackLog {
     std::size_t events = 0;
     std::size_t host_calls = 0;
+    std::size_t grid_calls = 0;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> host_stages;
     std::size_t ranges = 0;
     std::size_t cached_ranges = 0;
     std::size_t notices = 0;
@@ -49,13 +51,19 @@ void on_event(void* ctx, const p::PreparationEvent&) {
     if (log.abort_on_first_event) throw AbortSignal{};
 }
 
-void on_host(void* ctx, std::uint32_t stage, std::uint32_t) {
+void on_host(void* ctx, std::uint32_t stage, std::uint32_t side) {
     auto& log = *static_cast<CallbackLog*>(ctx);
     ++log.host_calls;
+    log.host_stages.emplace_back(stage, side);
     if (log.abort_on_grid && stage == 3) throw AbortSignal{};
 }
 
-void on_grid(void* ctx) { on_host(ctx, 3, 2); }
+void on_grid(void* ctx) {
+    auto& log = *static_cast<CallbackLog*>(ctx);
+    ++log.grid_calls;
+    log.host_stages.emplace_back(3u, 2u);
+    if (log.abort_on_grid) throw AbortSignal{};
+}
 
 void on_range(void* ctx, const p::PreparationRange&, bool cached, std::optional<double>) {
     auto& log = *static_cast<CallbackLog*>(ctx);
@@ -85,7 +93,21 @@ int check_uniform_and_callbacks() {
     CHECK(out.prepared.total_porosity.size() == cells);
     CHECK(out.prepared.solid_conductivity.size() == cells);
     CHECK(out.prepared.sides[0].properties.rho > 0. && out.prepared.sides[1].properties.rho > 0.);
-    CHECK(log.host_calls >= 1 && log.ranges >= 1);
+    CHECK(log.host_calls == 1 && log.grid_calls == 1 && log.host_stages.size() == 2);
+    CHECK(log.host_stages[0] == std::make_pair(0u, 2u) && log.host_stages[1] == std::make_pair(3u, 2u));
+    CHECK(log.ranges >= 1);
+
+    // Native 2D port half-window check rejects asymmetric zero/positive widths.
+    auto bad_port = base_input();
+    bad_port.sides[0].port.inlet_width_m = 0.02;
+    bad_port.sides[0].port.outlet_width_m = 0.0;
+    bool half_window_rejected = false;
+    try {
+        (void)p::prepare_flow_case_2d({bad_port, std::nullopt}, allow);
+    } catch (const std::exception& err) {
+        half_window_rejected = std::string(err.what()).find("both be positive") != std::string::npos;
+    }
+    CHECK(half_window_rejected);
 
     // Port/wall refined uniform grid exercises refinement and warning/progress path.
     auto refined_cfg = base_input();
@@ -104,15 +126,23 @@ int check_uniform_and_callbacks() {
     } catch (const AbortSignal&) {
         aborted = true;
     }
-    CHECK(aborted && abort_log.host_calls >= 1);
+    CHECK(aborted && abort_log.grid_calls == 1);
 
-    // Capacity query and mass-flow resolution.
+    // Capacity query and mass-flow resolution make no host calls and keep exact speed equality.
     auto mass_cfg = base_input();
-    const auto caps = p::prepare_inlet_mass_capacities_2d(mass_cfg, allow);
+    CallbackLog cap_log;
+    const auto caps = p::prepare_inlet_mass_capacities_2d(mass_cfg, allow, make_callbacks(cap_log));
     CHECK(caps.have_capacities && caps.capacities[0] > 0. && caps.capacities[1] > 0.);
-    const std::array<double, 2> targets{caps.capacities[0] * 3., caps.capacities[1] * 2.};
-    const auto resolved = p::resolve_inlet_flow_2d({mass_cfg, targets}, allow);
-    CHECK(fabs(resolved.speeds[0] - 3.) < 1e-12 && fabs(resolved.speeds[1] - 2.) < 1e-12);
+    CHECK(cap_log.host_calls == 0);
+    const std::array<double, 2> targets{0.01, 0.02};
+    const std::array<double, 2> expected_speeds{targets[0] / caps.capacities[0], targets[1] / caps.capacities[1]};
+    CallbackLog res_log;
+    const auto resolved = p::resolve_inlet_flow_2d({mass_cfg, targets}, allow, make_callbacks(res_log));
+    CHECK(res_log.host_calls == 0);
+    CHECK(resolved.speeds[0] == expected_speeds[0] && resolved.speeds[1] == expected_speeds[1]);
+    const auto prepared_mass = p::prepare_flow_case_2d({mass_cfg, targets}, allow);
+    CHECK(prepared_mass.prepared.sides[0].inlet.velocity_m_s == expected_speeds[0]);
+    CHECK(prepared_mass.prepared.sides[1].inlet.velocity_m_s == expected_speeds[1]);
     return 0;
 }
 
@@ -183,11 +213,20 @@ int check_zoned_and_stripe() {
         {"zone_1", {.5, 1., 0., 0.}, 7., .5},
     };
     req.input.spatial_model = p::SpatialModel2D{16., true, false};
+    req.explicit_targets = std::array<double, 2>{0.01, 0.02};
+    const auto zoned_flow = p::resolve_zoned_inlet_flow_2d(req, allow);
     const auto stripe = p::prepare_stripe_flow_case_2d(req, allow);
     const std::size_t cells = stripe.zoned.prepared.prepared.grid.nx * stripe.zoned.prepared.prepared.grid.ny;
     CHECK(stripe.zoned.prepared.zone_id.size() == cells);
+    CHECK(stripe.zoned.prepared.zone_id[0] == 0 && stripe.zoned.prepared.zone_id[cells - 1] == 1);
     CHECK(stripe.zoned.prepared.thermal_porosity.size() == cells);
     CHECK(stripe.zoned.prepared.volumetric_transfer[0].size() == cells);
+    for (std::size_t c = 0; c < cells; ++c) {
+        CHECK(isfinite(stripe.zoned.prepared.design_pore_porosity[c]) && stripe.zoned.prepared.design_pore_porosity[c] > 0.);
+        CHECK(isfinite(stripe.zoned.prepared.volumetric_transfer[0][c]) && stripe.zoned.prepared.volumetric_transfer[0][c] > 0.);
+    }
+    CHECK(stripe.zoned.prepared.prepared.sides[0].inlet.velocity_m_s == zoned_flow.flow.speeds[0]);
+    CHECK(stripe.zoned.prepared.prepared.sides[1].inlet.velocity_m_s == zoned_flow.flow.speeds[1]);
     CHECK(stripe.region_hydraulic_radii_m.size() == 2);
     CHECK(stripe.region_hydraulic_radii_m[0] > 0. && stripe.region_hydraulic_radii_m[1] > 0.);
 
@@ -297,7 +336,15 @@ int check_offset() {
     cfg.geometry.delta_levelset = 0.1;
     cfg.offset_scope = true;
     const auto out = p::prepare_flow_case_2d({cfg, std::nullopt}, allow);
-    CHECK(out.prepared.split_a != 0.5 && out.prepared.thermal_sides.has_value());
+    CHECK(out.prepared.split_a > 0. && out.prepared.split_a < 1. && out.prepared.split_a != 0.5);
+    CHECK(out.prepared.thermal_sides.has_value());
+    for (std::size_t side = 0; side < 2; ++side) {
+        const auto& g = (*out.prepared.thermal_sides)[side];
+        CHECK(isfinite(g.area) && g.area > 0.);
+        CHECK(isfinite(g.diameter) && g.diameter > 0.);
+        CHECK(isfinite(g.reference_area) && g.reference_area > 0.);
+        CHECK(isfinite(g.reference_diameter) && g.reference_diameter > 0.);
+    }
     return 0;
 }
 

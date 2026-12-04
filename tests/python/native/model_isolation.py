@@ -246,7 +246,15 @@ def child(plan_file):
                  if plan['mode'] == 'pair' else ['prep-0', 'prep-1']
                  if plan['mode'] == 'prep-pair' else ['solver-0', 'solver-1'])
         trace = NativeTrace(roles, plan['coolprop']['version'])
-        original_mod = _native_properties._module
+        original_load, original_mod = extensions.load, _native_properties._module
+
+        def monitored_load(stage, path=None):
+            if stage == 'preparation':
+                assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
+                loaded = original_load(stage, path)
+                assert loaded.path.resolve() == Path(plan['preparation']).resolve()
+                return loaded
+            return original_load(stage, path)
 
         class _TracedModule:
             def __init__(self, module):
@@ -266,6 +274,7 @@ def child(plan_file):
             assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
             return _TracedModule(original_mod())
 
+        extensions.load = monitored_load
         _native_properties._module = traced_mod
         from tm1.physical_models import fluid_props, co2_props, sco2_props
         from tm1.file_io.case_io import load_case

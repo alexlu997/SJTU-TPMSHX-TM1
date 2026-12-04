@@ -77,7 +77,10 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
         if stage in _changed:
             raise RuntimeError(_changed[stage])
         selected = _path(stage, path)
-        identity = _identity(selected)
+        try:
+            identity = _identity(selected)
+        except FileNotFoundError as problem:
+            raise FileNotFoundError(f'prebuilt native {stage} extension is missing: {selected}') from problem
         pair = selected, identity
         previous = _loaded.get(stage)
         if previous and pair in previous.identities:

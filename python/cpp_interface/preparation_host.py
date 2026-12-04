@@ -13,12 +13,7 @@ from ._native_values import TOPOLOGIES
 
 FLUIDS = ('air', 'water', 'sco2', 'co2')
 
-_PLANE_OPERATIONS = {
-    'prepare_inlet_mass_capacities': ('capacities', 'capacities'),
-    'resolve_inlet_flow': ('resolve_flow', 'resolve_flow'),
-    'prepare_flow_case': ('case', 'prepare_case'),
-}
-_VOLUME_OPERATIONS = {
+_OPERATIONS = {
     'prepare_inlet_mass_capacities': ('capacities', 'capacities'),
     'resolve_inlet_flow': ('resolve_flow', 'resolve_flow'),
     'prepare_flow_case': ('case', 'prepare_case'),
@@ -104,9 +99,7 @@ def operation(name, source, options, validate_host_input, water_error, observe_r
         family = 'stripe'
     if family not in ('uniform', 'continuous', 'zoned', 'sigmoid', 'stripe'):
         raise TypeError(f'unsupported 2D preparation input type {type(source).__name__}')
-    if family == 'stripe' and name != 'prepare_flow_case':
-        raise ValueError(f'unsupported stripe preparation operation {name!r}')
-    entry_suffix, diag_suffix = _PLANE_OPERATIONS[name]
+    entry_suffix, diag_suffix = _OPERATIONS[name]
     entry_name = f'prepare_2d_{family}_{entry_suffix}'
     diag_name = f'tpmshx_preparation_2d_{family}_{diag_suffix}_v1'
     callbacks = _callback_tuple(validate_host_input, observe_range, observe_notice,
@@ -179,7 +172,7 @@ def volume_operation(name, source, options, validate_host_input, policy, water_e
     family = getattr(source, 'family', None)
     if family not in ('continuous', 'spatial'):
         raise TypeError(f'unsupported 3D preparation input type {type(source).__name__}')
-    entry_suffix, diag_suffix = _VOLUME_OPERATIONS[name]
+    entry_suffix, diag_suffix = _OPERATIONS[name]
     entry_name = f'prepare_3d_{family}_{entry_suffix}'
     diag_name = f'tpmshx_preparation_3d_{family}_{diag_suffix}_v1'
     callbacks = _callback_tuple(validate_host_input, observe_range=policy.observe_range,

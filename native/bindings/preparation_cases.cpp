@@ -633,12 +633,18 @@ public:
         auto table = extract_sigmoid_table(table_obj, topo, res);
         auto host = unpack_callbacks(callbacks_obj, true);
         const auto sink = host.sink();
-        return finish_resume(host, [&] {
-            auto resolved = prep::resolve_sigmoid_resume_table(
-                *state_, static_cast<tpmshx::Topology>(topo), res, table);
-            auto pending = std::move(*state_);
-            state_.reset();
-            pending.table = std::move(resolved);
+        decltype(state_->table) resolved;
+        if (auto err = resolve_under_gil([&] {
+                resolved = prep::resolve_sigmoid_resume_table(
+                    *state_, static_cast<tpmshx::Topology>(topo), res, table);
+            })) {
+            return *err;
+        }
+        auto pending = std::move(*state_);
+        state_.reset();
+        const auto op = pending.operation;
+        pending.table = std::move(resolved);
+        return finish_resume(host, op, [&] {
             return prep::finish_zoned(std::move(pending), sink);
         });
     }
@@ -659,22 +665,51 @@ public:
         const auto area_fast = strict_number<std::uint32_t>(area_fast_obj);
         auto host = unpack_callbacks(callbacks_obj, true);
         const auto sink = host.sink();
-        return finish_resume(host, [&] {
-            auto resolved = prep::resolve_sigmoid_resume_raw(
-                *state_, static_cast<tpmshx::Topology>(topo), res,
-                cell.view(), wall.view(), porosity.view(), area.view(),
-                porosity_fast, area_fast);
-            auto pending = std::move(*state_);
-            state_.reset();
-            pending.table = std::move(resolved);
+        decltype(state_->table) resolved;
+        if (auto err = resolve_under_gil([&] {
+                resolved = prep::resolve_sigmoid_resume_raw(
+                    *state_, static_cast<tpmshx::Topology>(topo), res,
+                    cell.view(), wall.view(), porosity.view(), area.view(),
+                    porosity_fast, area_fast);
+            })) {
+            return *err;
+        }
+        auto pending = std::move(*state_);
+        state_.reset();
+        const auto op = pending.operation;
+        pending.table = std::move(resolved);
+        return finish_resume(host, op, [&] {
             return prep::finish_zoned(std::move(pending), sink);
         });
     }
 
 private:
+    template<class Validate>
+    static std::optional<nb::tuple> resolve_under_gil(Validate&& validate) {
+        std::string message;
+        PreparationFailureInfo failure;
+        int status = 0;
+        try {
+            validate();
+            return std::nullopt;
+        } catch (const std::invalid_argument& problem) {
+            status = 1;
+            message = problem.what();
+            failure.kind = 1;
+        } catch (const std::bad_alloc&) {
+            status = 2;
+            message = "preparation allocation failed";
+            failure.kind = 3;
+        } catch (const std::exception& problem) {
+            status = 3;
+            message = problem.what();
+            failure.kind = 3;
+        }
+        return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
+    }
+
     template<class Work>
-    nb::tuple finish_resume(PreparationCallbacksHost& host, Work&& work) {
-        const auto op = state_->operation;
+    nb::tuple finish_resume(PreparationCallbacksHost& host, prep::ZonedOperation op, Work&& work) {
         std::optional<prep::PreparedZonedFlowCase2D> result;
         std::string message;
         PreparationFailureInfo failure;
