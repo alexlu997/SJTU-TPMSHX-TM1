@@ -465,7 +465,7 @@ def test_plane_run_retains_arrays_and_collects_callback_cycles():
 @pytest.mark.parametrize('entry', ['ports_complete', 'plane_zones', 'check_plane_mesh'])
 def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
     module = full_2d_stage.StageDriver(library_path()).module
-    width = np.ones(131072)
+    width = np.ones(1_048_576 if entry == 'check_plane_mesh' else 131_072)
     small = np.ones(2)
     widths = (small, width)
     if entry == 'ports_complete':
@@ -486,13 +486,15 @@ def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
 
 @pytest.mark.parametrize('entry', ['create', 'restore', 'advance', 'drive', 'snapshot', 'take_result'])
 def test_plane_native_work_allows_thread_progress(entry):
-    if entry == 'create':
-        # Use a larger uniform grid so native Run2D initialization exceeds OS wake latency.
+    if entry in ('create', 'restore', 'snapshot'):
+        # Use a larger uniform grid so native Run2D setup and snapshot/restore exceed OS wake latency.
         config = native_stage_support.plane_configuration(('air', 'water'))
         config.flags.port_wall_refine = False
-        config.solver.Nx, config.solver.Ny = 256, 256
+        config.solver.Nx, config.solver.Ny = (256, 256) if entry == 'create' else (96, 96)
         native_stage_support.bound_plane_controls(config)
-        case = prepare_case(config, case_id='plane-gil-create')
+        if entry != 'create':
+            config.solver.max_iter_simple = 2
+        case = prepare_case(config, case_id='plane-gil-' + entry)
     else:
         _, case = plane._case()
     module, args = native_stage_support.plane_arguments(case, plane._control([]))
@@ -521,7 +523,7 @@ def test_plane_native_work_allows_thread_progress(entry):
 
 def test_volume_mesh_query_releases_the_gil_and_its_inputs():
     module = full_3d_stage.StageDriver(library_path()).module
-    width = np.ones(131072)
+    width = np.ones(1_048_576)
     small = np.ones(2)
     widths = (small, width, small)
     edges = (np.arange(3.), np.arange(width.size + 1.), np.arange(3.))
@@ -541,6 +543,10 @@ def test_volume_native_work_allows_thread_progress(entry):
     if entry == 'create':
         # Use a larger uniform grid so native Run3D initialization exceeds OS wake latency.
         config.solver.Nx, config.solver.Ny, config.solver.Nz = 64, 48, 24
+    elif entry in ('restore', 'advance', 'snapshot'):
+        # Use a larger uniform grid so native Run3D step and snapshot/restore exceed OS wake latency.
+        config.solver.Nx, config.solver.Ny, config.solver.Nz = 16, 12, 8
+        config.solver.max_iter_simple = 2
     case = prepare_case(config, case_id='volume-gil-' + entry)
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
     module, args = native_stage_support.volume_arguments(case, control)

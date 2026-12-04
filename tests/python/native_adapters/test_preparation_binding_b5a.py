@@ -1,16 +1,16 @@
 """Contract tests for the B5a preparation query nanobind extension."""
-import dis
 import gc
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-from threading import Event, Thread, get_ident
 import weakref
 
 import numpy as np
 import pytest
+
+from tests.python.native_thread_support import with_python_thread
 
 from tm1.cpp_interface import (
     _native_flow,
@@ -549,56 +549,6 @@ assert not images
     assert process.returncode == 0, process.stdout + process.stderr
 
 
-def _call_native(function, args):
-    return function(*args)
-
-
-def _assert_frame_overlap_gil_release(exercise):
-    """Prove GIL release via deterministic frame overlap without timing assertions."""
-    caller = get_ident()
-    call_offset = next(instruction.offset for instruction in dis.get_instructions(_call_native)
-                       if instruction.opname == 'CALL_FUNCTION_EX')
-    step, sampled, observed, finished = Event(), Event(), Event(), Event()
-
-    def observe():
-        sampled.set()
-        while True:
-            step.wait()
-            step.clear()
-            if finished.is_set():
-                return
-            frame = sys._current_frames()[caller]
-            if frame.f_code is _call_native.__code__ and frame.f_lasti == call_offset:
-                observed.set()
-            sampled.set()
-
-    def call(function, *args):
-        sampled.clear()
-        step.set()
-        try:
-            return _call_native(function, args)
-        finally:
-            assert sampled.wait(5), 'Observer thread did not sample the native call'
-
-    thread = Thread(target=observe)
-    thread.start()
-    previous = sys.getswitchinterval()
-    try:
-        assert sampled.wait(5), 'Observer thread did not start'
-        sys.setswitchinterval(10.)
-        for _ in range(40):
-            exercise(call)
-            if observed.is_set():
-                break
-        assert observed.is_set(), 'Python observer thread never observed the native frame with GIL released'
-    finally:
-        sys.setswitchinterval(previous)
-        finished.set()
-        step.set()
-        thread.join(timeout=5)
-        assert not thread.is_alive()
-
-
 @pytest.mark.parametrize('entry', [
     'sigmoid_table',
     'sigmoid_sample',
@@ -616,52 +566,55 @@ def test_preparation_entries_release_gil_during_native_work(entry):
     """Cover all 11 array-processing and long-running nb::gil_scoped_release sites in _tm1_preparation."""
     mod = extensions.load('preparation').module
     if entry == 'sigmoid_table':
-        axes = (np.linspace(4., 8., 6), np.linspace(.3, .6, 6))
+        axes = (np.linspace(4., 8., 8), np.linspace(.3, .6, 8))
         def run(call):
             _native_lut.table_value.cache_clear()
-            status, msg, handle = call(mod.sigmoid_table, 1, 1, 32, axes[0], axes[1], None, None, 1, 1, None)
+            status, msg, handle = call(mod.sigmoid_table, 1, 1, 48, axes[0], axes[1], None, None, 1, 1, None)
             assert status == 0 and handle is not None, msg
             handle.close()
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'sigmoid_sample':
         axes = (np.linspace(4., 8., 4), np.linspace(.3, .6, 4))
         por, area = np.full((4, 4), .7), np.full((4, 4), 1300.)
-        qx, qy = np.linspace(4.1, 7.9, 60000), np.linspace(.31, .59, 60000)
-        oe, oa = np.empty(60000), np.empty(60000)
+        n = 200_000
+        qx, qy = np.linspace(4.1, 7.9, n), np.linspace(.31, .59, n)
+        oe, oa = np.empty(n), np.empty(n)
         def run(call):
             status, msg, _ = call(mod.sigmoid_sample, axes[0], axes[1], por, area, 1, 1, qx, qy, oe, oa)
             assert status == 0, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'table_sample':
         axes = (np.linspace(4., 8., 4), np.linspace(.3, .6, 4))
         status, msg, tbl = mod.sigmoid_table(
             3, 1, 16, axes[0], axes[1], np.full((4, 4), .7), np.full((4, 4), 1300.), 1, 1, None)
         assert status == 0 and tbl is not None, msg
-        qx, qy = np.linspace(4.1, 7.9, 60000), np.linspace(.31, .59, 60000)
-        oe, oa = np.empty(60000), np.empty(60000)
+        n = 200_000
+        qx, qy = np.linspace(4.1, 7.9, n), np.linspace(.31, .59, n)
+        oe, oa = np.empty(n), np.empty(n)
         try:
             def run(call):
                 st, err, _ = call(tbl.sample, qx, qy, oe, oa)
                 assert st == 0, err
-            _assert_frame_overlap_gil_release(run)
+            with_python_thread(run)
         finally:
             tbl.close()
     elif entry == 'query_inlet_properties':
-        # Cold CO2 EOS inlet evaluation releases GIL across native EOS + closure work.
+        # Clear CO2 cache on each attempt so native EOS + closure work runs cold.
         key = (1, 7.0, 0.5, 3, 2.0, 350.0, 9.0e6, None, True)
         def run(call):
+            mod.clear_cache(1)
             status, msg, _fail, val = call(mod.query_inlet_properties, key, 0.003, 0.35, True, None)
             assert status == 0 and len(val) == 12, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'query_cached_inlet':
-        # Clear inlet & geometry caches on each iteration so native EOS + geometry run cold.
+        # Clear geometry, EOS, and inlet caches on each attempt so native work runs cold.
         key = (1, 6.5, 0.45, 3, 2.0, 360.0, 9.5e6, None, False)
         def run(call):
-            mod.clear_cache(3)
-            mod.clear_cache(0)
+            for cache_id in (0, 1, 2, 3):
+                mod.clear_cache(cache_id)
             status, msg, _fail, val = call(mod.query_cached_inlet, key, None)
             assert status == 0 and val is not None, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'co2_pt':
         temps = np.linspace(320., 480., 1500)
         press = np.full(1500, 9.5e6)
@@ -670,17 +623,18 @@ def test_preparation_entries_release_gil_during_native_work(entry):
         def run(call):
             status, msg, _fail, _val = call(mod.co2_pt, temps, press, keys, out)
             assert status == 0, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'df_fixed':
-        ls = np.linspace(4.1, 7.9, 60000)
-        ts = np.linspace(.31, .59, 60000)
-        ok, of = np.empty(60000), np.empty(60000)
+        n = 200_000
+        ls = np.linspace(4.1, 7.9, n)
+        ts = np.linspace(.31, .59, n)
+        ok, of = np.empty(n), np.empty(n)
         def run(call):
             status, msg, _ = call(mod.df_fixed, 1, ls, ts, ok, of)
             assert status == 0, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'df_pressure_gradient':
-        n = 120000
+        n = 120_000
         rho = np.full(n, 1.2)
         mu = np.full(n, 1.8e-5)
         u = np.linspace(1., 8., n)
@@ -690,30 +644,31 @@ def test_preparation_entries_release_gil_during_native_work(entry):
         def run(call):
             status, msg, _fp, _ev = call(mod.df_pressure_gradient, rho, mu, u, k, cf, out)
             assert status == 0, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'df_correction_select':
-        n = 120000
+        n = 1_000_000
         ls = np.full(n, 7.0)
         ts = np.full(n, 0.6)
         vel = np.full(n, 4.5)
         def run(call):
             status, msg, val = call(mod.df_correction_select, 1, 0, False, ls, ts, vel, True)
             assert status == 0 and val is not None, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     elif entry == 'collect_range':
-        values = np.linspace(1.0, 5.0, 250000)
+        values = np.linspace(1.0, 5.0, 2_000_000)
         def run(call):
             status, msg, sample = call(mod.collect_range, values, 2.0, 4.0)
             assert status == 0 and sample is not None, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
     else:
-        ds = np.linspace(.002, .005, 120000)
-        ls = np.linspace(4., 8., 120000)
-        out = np.empty(120000)
+        n = 2_000_000
+        ds = np.linspace(.002, .005, n)
+        ls = np.linspace(4., 8., n)
+        out = np.empty(n)
         def run(call):
             status, msg, _ = call(mod.closure_geometry_ratio, ds, ls, out)
             assert status == 0, msg
-        _assert_frame_overlap_gil_release(run)
+        with_python_thread(run)
 
 
 def test_inlet_callback_reacquires_gil_and_preserves_first_exception():
