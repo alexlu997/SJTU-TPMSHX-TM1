@@ -80,7 +80,9 @@ def load(stage: str, path: str | Path | None = None) -> Loaded:
         try:
             identity = _identity(selected)
         except FileNotFoundError as problem:
-            raise FileNotFoundError(f'prebuilt native {stage} extension is missing: {selected}') from problem
+            raise FileNotFoundError(
+                problem.errno, f'prebuilt native {stage} extension is missing', str(selected)
+            ) from problem
         pair = selected, identity
         previous = _loaded.get(stage)
         if previous and pair in previous.identities:
