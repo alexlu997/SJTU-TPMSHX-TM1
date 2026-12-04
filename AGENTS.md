@@ -66,9 +66,10 @@ Codex, Claude, and Antigravity use these rules. The [collaboration guide](docs/c
   cancellation callbacks that the binding uses. Standalone model queries stay in `python/physical_models/`.
   That package also reads and writes sigmoid NPZ files. The native preparation image (`native/preprocess/`)
   owns the shared scalar geometry, inlet, sigmoid table, and CO2/sCO2 property caches.
-- `python/cpp_interface/` owns native image loading, C signatures, input packing, C callbacks, status
-  translation, and resource release. Load the published result extension with `extensions.py`. Use one build
-  of each extension per process. Put nanobind adapters in `native/bindings/` and numerical code in its stage.
+- `python/cpp_interface/` owns native extension loading, input normalization and packing, status
+  translation, and resource release. It adapts the callbacks that each stage supplies. In the application
+  and its Python API, load stage extensions with `extensions.py`. Use one build of each extension per
+  process. Put nanobind adapters in `native/bindings/` and numerical code in its stage.
   Hold the GIL to access Python objects or call Python. Release it during long native calculations.
   Keep each callback and its input storage alive during the native call.
   Before native release, copy or detach each output that stays in use after release.
@@ -93,9 +94,9 @@ Codex, Claude, and Antigravity use these rules. The [collaboration guide](docs/c
 - Before delivery, get the [independent review](docs/collaboration.md#independent-review) of the latest task
   commit without a user reminder. Each reviewer uses a fresh context without the author's chat.
 - Some changes need a reviewer of a different model. These are changes to physical meaning, numerical results,
-  units, file formats, public interfaces and the C ABI, platform behavior, or project rules. Other work uses
-  the independent reviewer with the shorter queue. Architecture plans and agent-rule changes need two reviewers
-  of different models.
+  units, file formats, public interfaces, native extension interfaces, the test-bridge ABI, platform behavior,
+  or project rules. Other work uses the independent reviewer with the shorter queue. Architecture plans and
+  agent-rule changes need two reviewers of different models.
 - If blocking findings stay open after round three, start round four without user approval. In round four, review
   only the changes that fix those findings. If any findings stay open after round four, report them to the
   user with evidence and options. Round five or a later round needs user approval for a named finding and commit
