@@ -553,13 +553,10 @@ def test_published_workbook_module_help_uses_strict_cp1252_output(monkeypatch):
     assert 'usage:' in result.stdout
 
 
-def test_cpp_interface_has_no_ctypes_imports():
+def test_cpp_interface_has_no_ctypes_references():
     offenders = []
     for path in sorted((REPO / 'python' / 'cpp_interface').rglob('*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import) and any(a.name == 'ctypes' or a.name.startswith('ctypes.') for a in node.names):
-                offenders.append(f'{path.relative_to(REPO)}:{node.lineno}')
-            elif isinstance(node, ast.ImportFrom) and (node.module == 'ctypes' or (node.module or '').startswith('ctypes.')):
-                offenders.append(f'{path.relative_to(REPO)}:{node.lineno}')
-    assert not offenders, f'ctypes imports remain in python/cpp_interface/: {offenders}'
+        for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
+            if 'ctypes' in line:
+                offenders.append(f'{path.relative_to(REPO)}:{lineno}')
+    assert not offenders, f'ctypes references remain in python/cpp_interface/: {offenders}'

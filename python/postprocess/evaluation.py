@@ -11,7 +11,7 @@ from tm1.data_types.persistence_validation import validate_result_declarations
 def _declaration_dimension(result, query):
     metadata = result.metadata
     dimension = result.grid.get('dimension', metadata.get('dimension'))
-    # The C interface represents primary sides, integer dimensions and C strings.
+    # The native result extension accepts primary sides, integer dimensions and ASCII text without NUL.
     # Other host values keep their original comparison and exception semantics.
     def label(value):
         return type(value) is str and '\0' not in value and value.isascii()

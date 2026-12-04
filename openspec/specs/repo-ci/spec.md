@@ -51,7 +51,7 @@ Python 3.13 汇总门 SHALL 验证原生分片完整且互斥，再验证应用�
 
 #### Scenario: Native dependencies are independently qualified
 - **WHEN** macOS 或 Windows 的 Python 3.13 原生依赖作业运行
-- **THEN** 每个平台由一个构建作业按 `engineering/native_build/dependencies-lock.toml` 获取固定源码与 CMake，并离线构建。资格作业使用所选的匹配原生产物，真实执行独立 EOS/压力、Quick Design、true-h、model-h 与 SIMPLE caller。随后用独立公式、离散账本、制造解、组件重放和固定历史参考验证完整驱动和公开 C 接口。`TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` 将缺少所需可执行程序或动态库视为失败，不允许以 skip 充当验收
+- **THEN** 每个平台由一个构建作业按 `engineering/native_build/dependencies-lock.toml` 获取固定源码与 CMake，并离线构建。资格作业使用所选的匹配原生产物，真实执行独立 EOS/压力、Quick Design、true-h、model-h 与 SIMPLE caller。随后用独立公式、离散账本、制造解、组件重放和固定历史参考验证完整驱动和原生阶段扩展接口。`TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` 将缺少所需可执行程序或动态库视为失败，不允许以 skip 充当验收
 - **AND** 原生构建作业编译测试桥接库并运行独立调用程序。Python 测试分片复用 CMake 构建的桥接库。上传构建日志和资格测试 XML，不上传源码、物性表或本地实验数据
 
 #### Scenario: CI green on a clean main
