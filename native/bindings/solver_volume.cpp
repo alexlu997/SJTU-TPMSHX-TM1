@@ -82,7 +82,7 @@ struct VolumeRun {
         ~Access() { owner.busy = false; }
     };
 
-    static int TPMSHX_THERMAL_CALL cancelled(void* p) {
+    static int cancelled(void* p) {
         auto& r = *static_cast<VolumeRun*>(p);
         nb::gil_scoped_acquire gil;
         if (r.problem) return 1;
@@ -95,10 +95,10 @@ struct VolumeRun {
         try { callbacks[index](args...); }
         catch (...) { problem = std::current_exception(); }
     }
-    static void TPMSHX_THERMAL_CALL progress(void* p, double percent) {
+    static void progress(void* p, double percent) {
         static_cast<VolumeRun*>(p)->notify(1, percent);
     }
-    static void TPMSHX_THERMAL_CALL outer(void* p, size_t done, size_t total) {
+    static void outer(void* p, size_t done, size_t total) {
         static_cast<VolumeRun*>(p)->notify(2, done, total);
     }
     void check_callback() {
@@ -140,7 +140,7 @@ struct VolumeRun {
         struct Probe {
             VolumeRun& owner;
             nb::handle callable;
-            static int TPMSHX_THERMAL_CALL check(void* p) {
+            static int check(void* p) {
                 auto& probe = *static_cast<Probe*>(p);
                 nb::gil_scoped_acquire gil;
                 if (probe.owner.problem) return -1;

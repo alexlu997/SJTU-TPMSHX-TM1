@@ -1,5 +1,5 @@
 #pragma once
-#include "tpmshx/model_h_c_api.h"
+#include "model_h_types.hpp"
 #include "tpmshx/model_h_2d.hpp"
 #include "tpmshx/model_h_3d.hpp"
 #include <algorithm>

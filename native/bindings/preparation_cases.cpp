@@ -616,6 +616,11 @@ public:
         return *state_;
     }
 
+    prep::ZonedPreparation& require_mut() {
+        if (!state_) throw nb::value_error("sigmoid prefix handle is closed");
+        return *state_;
+    }
+
     std::uint32_t topology() const {
         return static_cast<std::uint32_t>(require().flow.input.input.geometry.topology);
     }
@@ -633,7 +638,7 @@ public:
         auto table = extract_sigmoid_table(table_obj, topo, res);
         auto host = unpack_callbacks(callbacks_obj, true);
         const auto sink = host.sink();
-        auto& state = require();
+        auto& state = require_mut();
         decltype(state.table) resolved;
         if (auto err = resolve_under_gil([&] {
                 resolved = prep::resolve_sigmoid_resume_table(
@@ -666,7 +671,7 @@ public:
         const auto area_fast = strict_number<std::uint32_t>(area_fast_obj);
         auto host = unpack_callbacks(callbacks_obj, true);
         const auto sink = host.sink();
-        auto& state = require();
+        auto& state = require_mut();
         decltype(state.table) resolved;
         if (auto err = resolve_under_gil([&] {
                 resolved = prep::resolve_sigmoid_resume_raw(

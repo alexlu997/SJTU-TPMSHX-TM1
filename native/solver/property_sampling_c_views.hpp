@@ -1,7 +1,7 @@
 #pragma once
 
 #include "tpmshx/property_sampling.hpp"
-#include "tpmshx/property_sampling_c_api.h"
+#include "property_sampling_types.hpp"
 #include <stdexcept>
 #include <vector>
 

@@ -262,9 +262,8 @@ nmake /f engineering\native_build\Makefile.msvc check
 
 ### 完整依赖构建与原生 pytest 套件
 
-直接配置原生组件时，`TPMSHX_BUILD_QUALIFICATION` 默认为 `ON`。
-它启用该组件的测试程序。求解器还会构建 Python 测试库，并生成记录 model-h 迭代历史的测试目标。
-原生依赖构建启用资格测试。
+每个原生组件在构建扩展的同时构建独立 C++ 测试程序。
+求解器还会构建 Python 测试库，并生成记录 model-h 迭代历史的测试目标。
 
 通过环境检查后，使用 `.venv-path` 指定的解释器运行：
 

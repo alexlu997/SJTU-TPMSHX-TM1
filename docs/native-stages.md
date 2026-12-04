@@ -200,7 +200,7 @@ Absent counterflow `q_relative_tolerance` and `chunk_iterations` stay marked abs
 - Both outputs record ordered `floating_events` (4 entries: A properties, A Prandtl, B properties, B Prandtl) and fitted empirical property `ranges`.
 - Both operations share the preparation extension’s scalar geometry and EOS caches and return a `geometry_reason` code on scalar geometry failure.
 - `_tm1_preparation.cached_co2` fills a required 5-element writable `out` buffer with D/V/L/C/H and returns `(status, message, failure, None)`. `_tm1_preparation.cached_sco2` returns `(status, message, failure, value)` with one named `float64` property in `value` on success. Each EOS cache holds 4,096 entries.
-- `_tm1_preparation.cached_geometry` takes a required 5-element writable `out` buffer, fills the five geometry scalars in place, and returns `(status, message, failure, None)` (`(0, '', None, None)` on success; `_native_properties.cached_geometry` returns the 5-element NumPy array or raises on failure). Use `_tm1_preparation.read_cache_info` and `_tm1_preparation.clear_cache` with the cache ID defined in `native/include/tpmshx/property_c_api.h`.
+- `_tm1_preparation.cached_geometry` takes a required 5-element writable `out` buffer, fills the five geometry scalars in place, and returns `(status, message, failure, None)` (`(0, '', None, None)` on success; `_native_properties.cached_geometry` returns the 5-element NumPy array or raises on failure). Use `_tm1_preparation.read_cache_info` and `_tm1_preparation.clear_cache` with the cache ID defined in `native/include/tpmshx/preparation_types.hpp`.
 
 ### Prepared execution and evaluation
 

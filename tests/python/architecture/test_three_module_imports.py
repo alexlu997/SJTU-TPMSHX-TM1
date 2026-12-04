@@ -320,7 +320,7 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
      'full 3D preparation boundary -> tm1.cpp_interface._native_preparation_3d', 1),
     ('preprocess/three_d/preparation.py', 'def pack():\n    from ...cpp_interface.preparation_host import FLUIDS',
      'full 3D preparation boundary -> tm1.cpp_interface.preparation_host', 1),
-    ('preprocess/three_d/preparation.py', 'from ...cpp_interface._native_values import GridPort',
+    ('preprocess/three_d/preparation.py', 'from ...cpp_interface._native_values import grid_count',
      'full 3D preparation boundary -> tm1.cpp_interface._native_values', 1),
     ('preprocess/three_d/preparation.py', 'from ...cpp_interface import preparation_host as host\nhost._geometry_values(None)',
      'full 3D preparation boundary -> tm1.cpp_interface.preparation_host', 1),
@@ -551,3 +551,12 @@ def test_published_workbook_module_help_uses_strict_cp1252_output(monkeypatch):
                             cwd=REPO, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert 'usage:' in result.stdout
+
+
+def test_cpp_interface_has_no_ctypes_references():
+    offenders = []
+    for path in sorted((REPO / 'python' / 'cpp_interface').rglob('*.py')):
+        for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
+            if 'ctypes' in line:
+                offenders.append(f'{path.relative_to(REPO)}:{lineno}')
+    assert not offenders, f'ctypes references remain in python/cpp_interface/: {offenders}'

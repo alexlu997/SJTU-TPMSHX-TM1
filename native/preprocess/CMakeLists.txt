@@ -1,5 +1,4 @@
 cmake_minimum_required(VERSION 3.31.8)
-option(TPMSHX_BUILD_QUALIFICATION "Build the native qualification targets" ON)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(tpmshx_preparation LANGUAGES C CXX)
     enable_testing()
@@ -57,10 +56,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         "${TPMSHX_ROOT}/native/bindings/preparation_cases.cpp"
         "${TPMSHX_ROOT}/native/bindings/preparation_quick.cpp")
     target_include_directories(_tm1_preparation PRIVATE "${TPMSHX_ROOT}/native/preprocess")
-endif()
-
-if(NOT TPMSHX_BUILD_QUALIFICATION)
-    return()
 endif()
 
 add_executable(preparation_kernel_smoke "${TPMSHX_ROOT}/tests/cpp/preparation_kernel_smoke.cpp")

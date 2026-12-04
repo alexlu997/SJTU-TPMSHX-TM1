@@ -1,6 +1,6 @@
 #pragma once
 #include "tpmshx/simple_3d.hpp"
-#include "tpmshx/simple_3d_c_api.h"
+#include "simple_3d_types.hpp"
 #include <algorithm>
 #include <cstring>
 

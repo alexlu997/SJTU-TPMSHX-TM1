@@ -1,6 +1,7 @@
-#ifndef TPMSHX_TEMPERATURE_EVIDENCE_C_API_H
-#define TPMSHX_TEMPERATURE_EVIDENCE_C_API_H
-#include "tpmshx/thermal_c_api.h"
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
 
 /* Read-only full-compute model-enthalpy evidence, version 1.
  * Existing solve/result layouts are unchanged. Arrays borrow the result owner;
@@ -13,16 +14,13 @@
  * Solved phases are A,B,solid. Prescribed B has all-NaN cp_coefficients,
  * no residual or boundary planes, and its ledger source integral is unavailable.
  * Available means captured evidence, not convergence or physical qualification.
- * This layout is exposed only by the get_model_enthalpy_evidence_v1 queries;
- * it must not be interpreted as the former mass*cp temperature evidence layout.
  */
-typedef struct { const double* data; size_t size; } tpmshx_model_enthalpy_array_v1;
-typedef struct {
-    uint32_t available,physical_dimension,boundary_complete,solved[3];
+struct tpmshx_model_enthalpy_array_v1 { const double* data; std::size_t size; };
+struct tpmshx_model_enthalpy_evidence_v1 {
+    std::uint32_t available, physical_dimension, boundary_complete, solved[3];
     const char* algorithm;
     double cp_coefficients[2][5];
     tpmshx_model_enthalpy_array_v1 residual[3];
-    tpmshx_model_enthalpy_array_v1 advective_out[3][6],diffusive_out[3][6];
-    double source_integral[3],prescribed_b_power;
-} tpmshx_model_enthalpy_evidence_v1;
-#endif
+    tpmshx_model_enthalpy_array_v1 advective_out[3][6], diffusive_out[3][6];
+    double source_integral[3], prescribed_b_power;
+};

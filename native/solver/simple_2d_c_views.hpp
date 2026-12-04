@@ -1,5 +1,5 @@
 #pragma once
-#include "tpmshx/simple_2d_c_api.h"
+#include "simple_2d_types.hpp"
 #include "tpmshx/simple_2d.hpp"
 #include <cstdio>
 

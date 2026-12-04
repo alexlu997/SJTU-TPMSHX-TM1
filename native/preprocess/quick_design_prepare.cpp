@@ -3,7 +3,7 @@
 #include "tpmshx/geometry.hpp"
 #include "tpmshx/grid.hpp"
 #include "tpmshx/model_coefficients.hpp"
-#include "tpmshx/preparation_c_api.h"
+#include "tpmshx/preparation_types.hpp"
 #include "tpmshx/preparation_df.hpp"
 #include "tpmshx/preparation_df_data.hpp"
 #include "tpmshx/preparation_flow.hpp"

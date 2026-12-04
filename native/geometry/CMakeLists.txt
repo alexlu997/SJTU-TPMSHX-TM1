@@ -1,5 +1,4 @@
 cmake_minimum_required(VERSION 3.31.8)
-option(TPMSHX_BUILD_QUALIFICATION "Build the native qualification targets" ON)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(tpmshx_geometry LANGUAGES C CXX)
     enable_testing()
@@ -76,10 +75,6 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
 tpmshx_bind_stage(geometry)
-
-if(NOT TPMSHX_BUILD_QUALIFICATION)
-    return()
-endif()
 
 add_executable(geometry_kernel_smoke "${TPMSHX_ROOT}/tests/cpp/geometry_kernel_smoke.cpp")
 target_include_directories(geometry_kernel_smoke PRIVATE "${TPMSHX_MODEL_INCLUDE_DIR}")

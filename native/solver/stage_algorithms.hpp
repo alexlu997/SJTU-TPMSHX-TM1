@@ -1,7 +1,7 @@
 #pragma once
 
-#include "tpmshx/enthalpy_driver_c_api.h"
-#include "tpmshx/temperature_driver_c_api.h"
+#include "enthalpy_driver_types.hpp"
+#include "temperature_driver_types.hpp"
 #include <cstdint>
 
 namespace tpmshx::stages {
