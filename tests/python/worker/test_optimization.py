@@ -1,5 +1,6 @@
 """Check study routes, revisioned reports and the BO child process."""
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 import subprocess
 import sys
@@ -231,6 +232,205 @@ def test_locked_bo_seeded_designs_match_the_direct_reference(tmp_path):
             assert result[key] == expected[key]
 
 
+@lru_cache(maxsize=1)
+def _windows_apis():
+    """Return kernel32 and ntdll bindings for direct Windows process inspection."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_void_p),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', wintypes.LONG),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * 260),
+        ]
+
+    class UNICODE_STRING(ctypes.Structure):
+        _fields_ = [
+            ('Length', wintypes.USHORT),
+            ('MaximumLength', wintypes.USHORT),
+            ('Buffer', ctypes.c_void_p),
+        ]
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    ntdll = ctypes.WinDLL('ntdll')
+    ntdll.NtQueryInformationProcess.argtypes = (
+        wintypes.HANDLE, wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+    )
+    ntdll.NtQueryInformationProcess.restype = wintypes.ULONG
+    return ctypes, wintypes, kernel32, ntdll, PROCESSENTRY32W, UNICODE_STRING
+
+
+def _open_windows_process(pid):
+    _, _, kernel32, _, _, _ = _windows_apis()
+    # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    return kernel32.OpenProcess(0x00101000, False, pid)
+
+
+def _close_windows_handles(handles):
+    _, _, kernel32, _, _, _ = _windows_apis()
+    for handle in handles:
+        if handle:
+            kernel32.CloseHandle(handle)
+
+
+def _windows_process_exited(handle, timeout_ms=0):
+    _, _, kernel32, _, _, _ = _windows_apis()
+    return kernel32.WaitForSingleObject(handle, timeout_ms) == 0
+
+
+def _windows_command_line(handle):
+    ctypes, wintypes, _, ntdll, _, UNICODE_STRING = _windows_apis()
+    size = 1024
+    for _ in range(4):
+        buf = ctypes.create_string_buffer(size)
+        needed = wintypes.ULONG(0)
+        # ProcessCommandLineInformation (60)
+        status = ntdll.NtQueryInformationProcess(handle, 60, buf, size, ctypes.byref(needed))
+        if status == 0:
+            text = UNICODE_STRING.from_buffer(buf)
+            if not text.Buffer or text.Length == 0:
+                return ''
+            return ctypes.wstring_at(text.Buffer, text.Length // 2)
+        if status in (0xC0000023, 0xC0000004):
+            size = max(needed.value, size * 2)
+            continue
+        return None
+    return None
+
+
+def _windows_child_map():
+    ctypes, wintypes, kernel32, _, PROCESSENTRY32W, _ = _windows_apis()
+    snap = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    invalid = wintypes.HANDLE(-1).value
+    if not snap or snap == invalid:
+        raise ctypes.WinError(ctypes.get_last_error())
+    by_parent = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                by_parent.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+    return by_parent
+
+
+def _windows_spawn_pool_handles(launcher):
+    """Return the job interpreter PID, live spawn_main child PIDs, and held handles.
+
+    Hold SYNCHRONIZE handles for the launcher, interpreter, and spawn_main children
+    once all three pool processes are observed alive so Windows cannot reuse those PIDs
+    before the exit check runs.
+    """
+    by_parent = _windows_child_map()
+    interpreter = launcher
+    interpreter_handle = None
+    candidates = by_parent.get(launcher, ())
+    # A Windows venv launcher can put the job interpreter one level below the recorded PID.
+    for pid in candidates:
+        handle = _open_windows_process(pid)
+        if not handle:
+            continue
+        if not _windows_process_exited(handle, 0) and '--job-child' in (_windows_command_line(handle) or ''):
+            interpreter = pid
+            interpreter_handle = handle
+            candidates = by_parent.get(interpreter, ())
+            break
+        _close_windows_handles((handle,))
+
+    if interpreter_handle is None:
+        interpreter_handle = _open_windows_process(interpreter)
+    if not interpreter_handle or _windows_process_exited(interpreter_handle, 0):
+        if interpreter_handle:
+            _close_windows_handles((interpreter_handle,))
+        return interpreter, [], {}
+
+    handles = {interpreter: interpreter_handle}
+    spawn_pids = []
+    try:
+        for pid in candidates:
+            handle = _open_windows_process(pid)
+            if not handle:
+                continue
+            if not _windows_process_exited(handle, 0) and 'spawn_main' in (_windows_command_line(handle) or ''):
+                handles[pid] = handle
+                spawn_pids.append(pid)
+            else:
+                _close_windows_handles((handle,))
+        if len(spawn_pids) < 3:
+            _close_windows_handles(handles.values())
+            return interpreter, [], {}
+        if launcher not in handles:
+            launcher_handle = _open_windows_process(launcher)
+            if launcher_handle:
+                handles[launcher] = launcher_handle
+        return interpreter, spawn_pids, handles
+    except BaseException:
+        _close_windows_handles(handles.values())
+        raise
+
+
+def _assert_windows_processes_exited(handles, timeout_s=5.0):
+    """Wait up to timeout_s for each held Windows process handle to signal exit."""
+    deadline = monotonic() + timeout_s
+    remaining = dict(handles)
+    while remaining:
+        for pid in list(remaining):
+            if _windows_process_exited(remaining[pid], 0):
+                remaining.pop(pid)
+        if not remaining:
+            return
+        wait_ms = int(min(0.05, max(0.0, deadline - monotonic())) * 1000)
+        if wait_ms <= 0:
+            break
+        first_handle = next(iter(remaining.values()))
+        _windows_process_exited(first_handle, wait_ms)
+    still_alive = [pid for pid, handle in remaining.items() if not _windows_process_exited(handle, 0)]
+    assert not still_alive, f'Processes still running after job end: {still_alive}'
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows Job Object acceptance')
+def test_locked_bo_windows_process_exit_check_rejects_live_child():
+    """Negative control: the process-exit check fails while a watched child stays alive."""
+    child = subprocess.Popen([sys.executable, '-c', 'from time import sleep; sleep(30)'])
+    handle = _open_windows_process(child.pid)
+    assert handle
+    try:
+        with pytest.raises(AssertionError, match=str(child.pid)):
+            _assert_windows_processes_exited({child.pid: handle}, timeout_s=0.1)
+        child.kill()
+        _assert_windows_processes_exited({child.pid: handle}, timeout_s=5.0)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+        _close_windows_handles((handle,))
+
+
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows Job Object acceptance')
 @pytest.mark.parametrize('kill', [False, True])
 def test_locked_bo_windows_spawn_pool_ends_with_its_child(tmp_path, kill):
@@ -241,35 +441,35 @@ def test_locked_bo_windows_spawn_pool_ends_with_its_child(tmp_path, kill):
         identifier = submit(client, 'optimization.study', args, cpu_limit=2)
         state = client.wait_state(identifier, {'running'})
         launcher = state['child_pid']
-        # A Windows venv launcher can put the job interpreter one level below the recorded PID.
-        command = (
-            f'$interpreter = {launcher}; '
-            '$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$interpreter"); '
-            "$job = $children | Where-Object { $_.CommandLine -like '*--job-child*' }; "
-            'if ($job) { $interpreter = $job.ProcessId; '
-            '$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$interpreter") }; '
-            "$interpreter; $children | Where-Object { $_.CommandLine -like '*spawn_main*' } | "
-            'ForEach-Object { $_.ProcessId }'
-        )
         deadline = monotonic() + 60
+        next_status = monotonic()
+        handles = {}
         children = []
         # The pool has two workers plus the multiprocessing manager.
-        while len(children) < 3:
-            found = subprocess.check_output(['powershell', '-NoProfile', '-Command', command], text=True)
-            interpreter, *children = [int(item) for item in found.splitlines() if item.strip()]
-            assert monotonic() < deadline, (state, children)
-        if kill:
-            subprocess.run(['taskkill', '/F', '/PID', str(interpreter)], check=True, capture_output=True)
-        terminal = client.wait_state(identifier, TERMINAL)
-        if kill:
-            assert terminal['error']['code'] == 'worker.child_crashed'
-        else:
-            assert terminal['state'] == 'completed', terminal['error']
-            assert read_json(terminal['outputs']['report'])['workers'] == 2
-        ids = ','.join(str(value) for value in {launcher, interpreter, *children})
-        running = subprocess.check_output(['powershell', '-NoProfile', '-Command',
-            f'@(Get-Process -Id {ids} -ErrorAction SilentlyContinue).Count'], text=True)
-        assert running.strip() == '0'
+        try:
+            while len(children) < 3:
+                interpreter, children, handles = _windows_spawn_pool_handles(launcher)
+                if len(children) >= 3:
+                    break
+                now = monotonic()
+                if now >= next_status:
+                    # Keep the worker stdout pipe drained and fail fast if the job ends early.
+                    current = client.call('job.status', dict(job_id=identifier))
+                    assert current['state'] not in TERMINAL, (current, interpreter, children)
+                    next_status = now + 0.25
+                assert now < deadline, (state, interpreter, children)
+                sleep(0.02)
+            if kill:
+                subprocess.run(['taskkill', '/F', '/PID', str(interpreter)], check=True, capture_output=True)
+            terminal = client.wait_state(identifier, TERMINAL)
+            if kill:
+                assert terminal['error']['code'] == 'worker.child_crashed'
+            else:
+                assert terminal['state'] == 'completed', terminal['error']
+                assert read_json(terminal['outputs']['report'])['workers'] == 2
+            _assert_windows_processes_exited(handles)
+        finally:
+            _close_windows_handles(handles.values())
 
 
 def test_locked_bo_gui_is_torch_free_for_sobol_and_qlognei(tmp_path):
