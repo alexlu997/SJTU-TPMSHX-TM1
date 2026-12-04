@@ -317,7 +317,9 @@ def test_python_thread_runs_during_long_native_calculations(entry):
     from tests.python.postprocess_tm1.test_qualification import qualified_result
 
     module = extensions.load('result').module
-    data = np.ones((640, 640))
+    # Use a larger array for fast scan entries so the GIL-free window exceeds OS wake latency.
+    side = 640 if entry == 'zone_temperatures' else 2048
+    data = np.ones((side, side))
     if entry == 'array_checks':
         args = (data,)
         ref = weakref.ref(data)
@@ -341,8 +343,21 @@ def test_python_thread_runs_during_long_native_calculations(entry):
         assert result[2] == 0
         return result
 
-    result = with_python_thread(exercise, attempts=1)
+    result = with_python_thread(exercise, attempts=20)
     del exercise, args, data
     gc.collect()
     assert ref() is None
     assert result[2] == 0
+
+
+def test_with_python_thread_fails_when_native_call_holds_the_gil():
+    calls = 0
+
+    def exercise_held(call):
+        nonlocal calls
+        calls += 1
+        return call(sum, range(200_000))
+
+    with pytest.raises(pytest.fail.Exception, match='observer did not run Python'):
+        with_python_thread(exercise_held, attempts=5)
+    assert calls == 5

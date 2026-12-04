@@ -3,7 +3,6 @@ from concurrent.futures import CancelledError
 from dataclasses import replace
 import gc
 from pathlib import Path
-import threading
 import warnings
 import weakref
 
@@ -12,6 +11,7 @@ import pytest
 
 from tests.python import native_preparation_abi
 from tests.python.native_adapters.test_native_quick_prepare import _args as quick_args, _case as quick_case
+from tests.python.native_thread_support import with_python_thread
 from tm1.cpp_interface import (
     _native_lut,
     _native_preparation_3d,
@@ -38,24 +38,6 @@ class _FakeDLPackOnly:
 
     def __dlpack_device__(self):
         return (1, 0)
-
-
-def _with_python_thread(fn, *args, **kwargs):
-    """Run fn while a background Python thread increments a counter to verify GIL release."""
-    stop = threading.Event()
-    ticks = [0]
-
-    def ticker():
-        while not stop.is_set():
-            ticks[0] += 1
-
-    thread = threading.Thread(target=ticker)
-    thread.start()
-    try:
-        return fn(*args, **kwargs), ticks[0]
-    finally:
-        stop.set()
-        thread.join(timeout=5)
 
 
 def test_b5b_module_surface_export_manifest_and_zero_ctypes():
@@ -88,19 +70,49 @@ def test_b5b_module_surface_export_manifest_and_zero_ctypes():
         assert 'import ctypes' not in text, rel
 
 
-def test_gil_released_during_2d_3d_and_quick_preparation():
+def test_gil_released_during_2d_3d_and_quick_preparation(monkeypatch):
+    mod = extensions.load('preparation').module
+
+    def observe_native(name, trigger, *, before_call=None):
+        real = getattr(mod, name)
+        observed_calls = 0
+
+        def wrapped(*args):
+            nonlocal observed_calls
+            observed_calls += 1
+
+            def exercise(call):
+                if before_call is not None:
+                    before_call()
+                result = call(real, *args)
+                assert result[0] == 0, result[:2]
+                return result
+
+            return with_python_thread(exercise)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(mod, name, wrapped)
+            value = trigger()
+        assert observed_calls == 1
+        return value
+
     cfg2d = native_preparation_abi._configuration_continuous(pair=('air', 'air'))
-    cfg2d.solver.Nx, cfg2d.solver.Ny = 40, 40
-    case2d, ticks2d = _with_python_thread(api.prepare_case, cfg2d, case_id='gil-2d')
-    assert case2d.grid['dimension'] == 2 and ticks2d > 0
+    cfg2d.solver.Nx, cfg2d.solver.Ny = 96, 96
+    case2d = observe_native('prepare_2d_continuous_case', lambda: api.prepare_case(cfg2d, case_id='gil-2d'))
+    assert case2d.grid['dimension'] == 2
 
     cfg3d = native_preparation_abi._configuration_continuous_3d(pair=('air', 'air'))
-    cfg3d.solver.Nx, cfg3d.solver.Ny, cfg3d.solver.Nz = 12, 12, 8
-    case3d, ticks3d = _with_python_thread(api.prepare_case, cfg3d, case_id='gil-3d')
-    assert case3d.grid['dimension'] == 3 and ticks3d > 0
+    cfg3d.solver.Nx, cfg3d.solver.Ny, cfg3d.solver.Nz = 32, 24, 16
+    case3d = observe_native('prepare_3d_continuous_case', lambda: api.prepare_case(cfg3d, case_id='gil-3d'))
+    assert case3d.grid['dimension'] == 3
 
-    qcase, ticks_q = _with_python_thread(prepare_quick_design, **quick_args(), case_id='gil-quick')
-    assert qcase.grid['dimension'] == 3 and ticks_q > 0
+    qa = quick_args(case=quick_case(hot_fluid='sco2', cold_fluid='co2'))
+    qcase = observe_native(
+        'prepare_quick_design',
+        lambda: prepare_quick_design(**qa, case_id='gil-quick'),
+        before_call=lambda: [mod.clear_cache(cid) for cid in (0, 1, 2)],
+    )
+    assert qcase.grid['dimension'] == 3
 
 
 @pytest.mark.parametrize('exc_cls', [CancelledError, KeyboardInterrupt, _CustomBaseAbort])
