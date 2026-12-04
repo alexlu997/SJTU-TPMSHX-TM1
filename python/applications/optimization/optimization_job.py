@@ -11,7 +11,7 @@ from time import monotonic
 
 import numpy as np
 
-from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
+from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig, validate_air_inlet_pressure
 from tm1.file_io.text_file import read_json, write_text
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
@@ -53,9 +53,25 @@ def validate_condition_table(payload):
     return deepcopy(rows)
 
 
+def validate_condition_air_pressures(rows, fluid_a, fluid_b, *, error_text=None):
+    """Reject BO condition rows whose ideal-gas air inlet pressure is at or above the limit."""
+    kwargs = {} if error_text is None else {'error_text': error_text}
+    fluids = {'A': fluid_a, 'B': fluid_b}
+    for row in rows:
+        for side in 'AB':
+            if fluids[side] == 'air':
+                validate_air_inlet_pressure(
+                    row[f'P_in_{side}_Pa'], side=side, field=f'fluid_{side}.P_in_Pa', **kwargs)
+
+
+def _validate_condition_air_pressures(config, rows):
+    validate_condition_air_pressures(rows, config.fluid_A.type, config.fluid_B.type)
+
+
 def condition_inputs(cfg, rows):
     """Build the condition inputs from the case and its mass flow rates."""
     if rows:
+        _validate_condition_air_pressures(cfg, rows)
         return [(row['condition_id'], replace(cfg, **{
             f'fluid_{side}': replace(getattr(cfg, f'fluid_{side}'),
                 T_in_K=row[f'T_in_{side}_K'], P_in_Pa=row[f'P_in_{side}_Pa'], mass_flow_kg_s=None)
@@ -76,6 +92,7 @@ def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, s
         config.validate()
     else:
         rows = validate_condition_table({'conditions': rows})
+        _validate_condition_air_pressures(config, rows)
     if mass_requirements is not None:
         from .mass_design import validate_mass_requirements
         ids = [row['condition_id'] for row in rows] if rows else ['current']
@@ -244,7 +261,11 @@ def _search(run, args, context):
         context.cause = error
         if isinstance(error, FileExistsError) and error.filename and Path(error.filename).resolve() == directory:
             return failed_outcome('job.output_exists', error)
-        outcome = failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
+        diagnostic = getattr(error, 'diagnostic', None)
+        if diagnostic is not None:
+            outcome = dict(state='failed', outputs={}, summary={}, error=diagnostic)
+        else:
+            outcome = failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
     if context.output_directory is not None:
         outcome['outputs'] = {role: str(directory / name) for role, name in
                               [('input', 'optimization-input.json'), ('report', 'optimization.json')]

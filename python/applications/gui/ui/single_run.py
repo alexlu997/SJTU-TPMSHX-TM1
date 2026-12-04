@@ -632,7 +632,7 @@ class SingleRun(QObject):
             if not field_active(window, spec, is_3d=is_3d):
                 continue
             le = getattr(window, name)
-            if name in ('le_TinA', 'le_TinB'):
+            if name in ('le_TinA', 'le_TinB', 'le_PinA', 'le_PinB'):
                 # The Compute shortcut can leave the inlet edit in focus.
                 window._field_validators[name]()
             if le.property('inpError') == 'true':

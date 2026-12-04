@@ -67,6 +67,7 @@ for count, path in enumerate((packaged, packaged, packaged.relative_to(Path.cwd(
     ('constants', 'gas_constant', float('nan')),
     ('constants', 'gas_constant', 0.),
     ('air', 'cp_coefficients', [1., 2.]),
+    ('air', 'max_pressure_Pa', 0.),
     ('air', 'temperature_range_K', [1100., 200.]),
     ('nu', 'air_coefficients', {'Diamond': {'c': 1., 'a': 1., 'd': 1.}}),
     ('geometry', 'solid_tortuosity', {'Diamond': [1., 2.], 'Gyroid': [1.]}),
@@ -143,6 +144,8 @@ import sys
 from engineering.scripts.generate_native_model_coefficients import header, df_header
 text = header()
 assert 'inline constexpr double gas_constant = 8.314;' in text
+assert 'inline constexpr double air_max_pressure_pa = 10000000.0;' in text
+assert 'inline constexpr char air_max_pressure_limit[] = "10 MPa";' in text
 assert 'model_h_air{{1004.5, 0.172, -7.56e-05, 273.15, 300.0}};' in text
 assert 'model_h_water{{4182.0, 0.0, 0.0, 273.15, 300.0}};' in text
 assert 'inline constexpr double quick_design_k_s = 16.0;' in text

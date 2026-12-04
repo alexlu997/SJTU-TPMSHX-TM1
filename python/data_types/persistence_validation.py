@@ -63,8 +63,55 @@ def validate_thermal_geometry(data, shape):
             raise ValueError('invalid prepared bulk heat transfer field')
 
 
+def _is_air_fluid(fluid):
+    return isinstance(fluid, str) and fluid.strip().lower() == 'air'
+
+
+def _check_fluid_sides(mapping):
+    from tm1.data_types.compute_config import validate_air_inlet_pressure
+    for side in ('A', 'B'):
+        fluid = mapping.get('fluid_' + side)
+        if not isinstance(fluid, Mapping):
+            continue
+        # Match ComputeConfig/FluidConfig decoding: omitted 'type' defaults to 'air'.
+        fluid_type = fluid['type'] if 'type' in fluid else 'air'
+        if _is_air_fluid(fluid_type):
+            validate_air_inlet_pressure(fluid.get('P_in_Pa'), side=side, field=f'fluid_{side}.P_in_Pa')
+
+
+def _check_quick_sides(mapping):
+    from tm1.data_types.compute_config import validate_air_inlet_pressure
+    for side, fluid_key, pressure_key in (('hot', 'hot_fluid', 'P_in_h'),
+                                          ('cold', 'cold_fluid', 'P_in_c')):
+        if _is_air_fluid(mapping.get(fluid_key)):
+            validate_air_inlet_pressure(mapping.get(pressure_key), side=side, field=pressure_key)
+
+
+def validate_case_air_pressures(case):
+    """Reject saved cases whose executed parameters set air inlet pressure at or above the limit.
+
+    ``config_snapshot`` is provenance only per the 2D, 3D, and Quick Design
+    contracts and is not checked here.
+    """
+    from tm1.data_types.compute_config import validate_air_inlet_pressure
+    parameters = getattr(case, 'parameters', None)
+    if not isinstance(parameters, Mapping):
+        return
+    run_settings = parameters.get('run_settings')
+    if isinstance(run_settings, Mapping):
+        _check_fluid_sides(run_settings)
+    for side in ('A', 'B'):
+        if _is_air_fluid(parameters.get('fluid_type_' + side)):
+            validate_air_inlet_pressure(
+                parameters.get('P_in' + side), side=side, field=f'fluid_{side}.P_in_Pa')
+    operating = parameters.get('operating_point')
+    if isinstance(operating, Mapping):
+        _check_quick_sides(operating)
+
+
 def validate_case(case):
     shape = validate_grid(case.grid)
+    validate_case_air_pressures(case)
     if "thermal_geometry" in case.parameters:
         validate_thermal_geometry(case.parameters["thermal_geometry"], shape)
     for key, value in case.design_fields.items():
