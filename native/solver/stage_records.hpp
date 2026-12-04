@@ -1,7 +1,7 @@
 #pragma once
 
 #include "tpmshx/grid.hpp"
-#include "tpmshx/stage_run_c_api.h"
+#include "stage_run_types.hpp"
 
 #include <algorithm>
 #include <ostream>

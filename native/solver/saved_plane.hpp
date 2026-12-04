@@ -1,7 +1,7 @@
 #pragma once
 
 #include "plane_views.hpp"
-#include "tpmshx/stage_run_c_api.h"
+#include "stage_run_types.hpp"
 #include "tpmshx/full_2d.hpp"
 #include "tpmshx/run_state.hpp"
 #include <stdexcept>

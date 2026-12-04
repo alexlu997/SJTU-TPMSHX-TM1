@@ -320,7 +320,7 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
      'full 3D preparation boundary -> tm1.cpp_interface._native_preparation_3d', 1),
     ('preprocess/three_d/preparation.py', 'def pack():\n    from ...cpp_interface.preparation_host import FLUIDS',
      'full 3D preparation boundary -> tm1.cpp_interface.preparation_host', 1),
-    ('preprocess/three_d/preparation.py', 'from ...cpp_interface._native_values import GridPort',
+    ('preprocess/three_d/preparation.py', 'from ...cpp_interface._native_values import grid_count',
      'full 3D preparation boundary -> tm1.cpp_interface._native_values', 1),
     ('preprocess/three_d/preparation.py', 'from ...cpp_interface import preparation_host as host\nhost._geometry_values(None)',
      'full 3D preparation boundary -> tm1.cpp_interface.preparation_host', 1),
@@ -551,3 +551,15 @@ def test_published_workbook_module_help_uses_strict_cp1252_output(monkeypatch):
                             cwd=REPO, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert 'usage:' in result.stdout
+
+
+def test_cpp_interface_has_no_ctypes_imports():
+    offenders = []
+    for path in sorted((REPO / 'python' / 'cpp_interface').rglob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import) and any(a.name == 'ctypes' or a.name.startswith('ctypes.') for a in node.names):
+                offenders.append(f'{path.relative_to(REPO)}:{node.lineno}')
+            elif isinstance(node, ast.ImportFrom) and (node.module == 'ctypes' or (node.module or '').startswith('ctypes.')):
+                offenders.append(f'{path.relative_to(REPO)}:{node.lineno}')
+    assert not offenders, f'ctypes imports remain in python/cpp_interface/: {offenders}'

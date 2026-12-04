@@ -4,7 +4,7 @@
 #include "tpmshx/asym_geometry.hpp"
 #include "tpmshx/grid.hpp"
 #include "tpmshx/preparation_df.hpp"
-#include "tpmshx/property_c_api.h"
+#include "tpmshx/preparation_types.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>

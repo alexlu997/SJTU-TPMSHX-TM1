@@ -246,7 +246,7 @@ def check(base_ref, head_ref='HEAD'):
         'TM1 pre-push light check (engineering/scripts/pre_push_check.py)',
         f'base ref: {base_ref}', f'selection base: {base}', f'head: {head}', 'tree: clean',
         f'platform: {sys.platform} {platform.machine()}', f'python: {version}', f'lock: {lock}',
-        'native library variables: ' + (', '.join(sorted(k for k in os.environ if re.fullmatch(r'TPMSHX_\w*(?:LIBRARY|EXTENSION)', k)))
+        'native extension variables: ' + (', '.join(sorted(k for k in os.environ if re.fullmatch(r'TPMSHX_\w*EXTENSION', k)))
                                         or 'none (package library directory)'),
         f'tier: {tier}', f'verdict: {"pass" if passed else "fail"}', f'summary: {summary}', '', 'commands:',
         *[f'  {"passed" if ok else "failed"}\t{seconds_} s\t{text}' for ok, seconds_, text in run.commands],

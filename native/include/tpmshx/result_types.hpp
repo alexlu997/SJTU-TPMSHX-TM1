@@ -1,14 +1,7 @@
-#ifndef TPMSHX_RESULT_C_API_H
-#define TPMSHX_RESULT_C_API_H
+#pragma once
 
-#include <stddef.h>
-#include <stdint.h>
-
-#if defined(_WIN32)
-#  define TPMSHX_RESULT_CALL __cdecl
-#else
-#  define TPMSHX_RESULT_CALL
-#endif
+#include <cstddef>
+#include <cstdint>
 
 #define TPMSHX_RESULT_FP_EVENT_COUNT 64u
 
@@ -38,31 +31,29 @@ enum tpmshx_result_operation_v1 {
  * A double argument uses the Python float rules; a view of any rank uses
  * the NumPy float64 array rules. Values can be NaN or infinite.
  */
-typedef struct {
+struct tpmshx_result_array_v2 {
     const double* data;
-    size_t rank;
-    const size_t* shape;
-} tpmshx_result_array_v2;
+    std::size_t rank;
+    const std::size_t* shape;
+};
 /* Zone labels borrow contiguous C-order int32 values with the same rules. */
-typedef struct {
-    const int32_t* data;
-    size_t rank;
-    const size_t* shape;
-} tpmshx_result_labels_v1;
+struct tpmshx_result_labels_v1 {
+    const std::int32_t* data;
+    std::size_t rank;
+    const std::size_t* shape;
+};
 
 /* flags use NumPy's divide/overflow/underflow/invalid bits: 1/2/4/8.
  * Events preserve operation order. Failure diagnostics can publish these events
  * before the terminal cause. Numerical output buffers stay unchanged on failure.
  * scalar is 1 when the operation used a NumPy scalar produced by a reduction.
  */
-typedef struct {
-    uint32_t flags, operation, scalar, reserved;
-} tpmshx_result_fp_event_v1;
-typedef struct {
-    uint32_t python_cause, event_count;
-    int32_t error_number;
-    uint32_t reserved;
+struct tpmshx_result_fp_event_v1 {
+    std::uint32_t flags, operation, scalar, reserved;
+};
+struct tpmshx_result_diagnostics_v1 {
+    std::uint32_t python_cause, event_count;
+    std::int32_t error_number;
+    std::uint32_t reserved;
     tpmshx_result_fp_event_v1 events[TPMSHX_RESULT_FP_EVENT_COUNT];
-} tpmshx_result_diagnostics_v1;
-
-#endif
+};

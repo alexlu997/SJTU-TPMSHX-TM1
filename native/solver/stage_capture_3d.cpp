@@ -6,7 +6,7 @@
 #include "tpmshx/simple_convergence.hpp"
 #include "tpmshx/preparation_df.hpp"
 #include "stage_capture_3d.hpp"
-#include "../geometry/field_c_boundary.hpp"
+#include "buffer_checks.hpp"
 #include "tpmshx/fluid_properties.hpp"
 #include "tpmshx/result_metrics.hpp"
 
@@ -42,7 +42,7 @@ struct EnergyStorage {
     std::array<std::array<Named, 6>, 3> advection{}, diffusion{};
 };
 std::string text(tpmshx_preparation_text_v1 value) {
-    fields::c_api::require_buffer(value.data, value.size);
+    solver::buffers::require_buffer(value.data, value.size);
     return value.size ? std::string(value.data, value.size) : std::string{};
 }
 bool inlet_stage(const std::string& value) {
@@ -68,7 +68,7 @@ public:
     std::array<uint32_t, 2> fluid{};
     std::array<std::vector<double>, 2> audit_outlet;
     void capture_scalars(const VolumeInput& input) {
-        namespace boundary = tpmshx::fields::c_api;
+        namespace boundary = tpmshx::solver::buffers;
         summary.model_h_cell_count = boundary::product(boundary::product(input.shape[0], input.shape[1]), input.shape[2]);
         summary.q_net = tpmshx::result::arithmetic::python_float_sum({raw->solid_exchange[0], raw->solid_exchange[1]});
         for (size_t side = 0; side < 2; ++side) {
@@ -171,16 +171,16 @@ public:
     const Array* array(const double* data, size_t size, std::initializer_list<size_t> dimensions) {
         if (dimensions.size() > 3) throw std::invalid_argument("stage capture rank exceeds three");
         size_t count = 1;
-        for (auto n : dimensions) count = fields::c_api::product(count, n);
+        for (auto n : dimensions) count = solver::buffers::product(count, n);
         if (count != size) throw std::invalid_argument("native 3D evidence has an inconsistent array shape");
-        fields::c_api::require_buffer(data, size);
+        solver::buffers::require_buffer(data, size);
         arrays.emplace_back(); auto& stored = arrays.back();
         std::copy(dimensions.begin(), dimensions.end(), stored.shape.begin());
         stored.value = {data, dimensions.size(), dimensions.size() ? stored.shape.data() : nullptr};
         return &stored.value;
     }
     const Array* array(const uint64_t* data, size_t size, std::initializer_list<size_t> dimensions) {
-        fields::c_api::require_buffer(data, size);
+        solver::buffers::require_buffer(data, size);
         copies.emplace_back(); auto& converted = copies.back();
         converted.reserve(size);
         for (size_t i = 0; i < size; ++i) converted.push_back(static_cast<double>(data[i]));
@@ -201,7 +201,7 @@ public:
         return array(value, {shape[0], shape[1]});
     }
     template<class View> const Array* copy(View value, std::initializer_list<size_t> dimensions) {
-        fields::c_api::require_buffer(value.data, value.size);
+        solver::buffers::require_buffer(value.data, value.size);
         copies.emplace_back(); auto& stored = copies.back();
         if (value.size) stored.assign(value.data, value.data + value.size);
         return array(stored.data(), stored.size(), dimensions);
@@ -354,11 +354,11 @@ public:
     }
     void prepared_ranges(const SavedVolume& saved) {
         const auto& p = saved.preparation;
-        fields::c_api::require_buffer(p.ranges, p.range_count);
-        if (saved.range_captured) fields::c_api::require_buffer(saved.range_captured, p.range_count);
+        solver::buffers::require_buffer(p.ranges, p.range_count);
+        if (saved.range_captured) solver::buffers::require_buffer(saved.range_captured, p.range_count);
         for (size_t i = 0; i < p.range_count; ++i) {
             const auto& r = p.ranges[i]; ranges.emplace_back(); auto& out = ranges.back();
-            fields::c_api::require_buffer(r.source, r.source_count); fields::c_api::require_buffer(r.shape, r.rank);
+            solver::buffers::require_buffer(r.source, r.source_count); solver::buffers::require_buffer(r.shape, r.rank);
             for (size_t j = 0; j < r.source_count; ++j) out.source.push_back(text(r.source[j]));
             out.side = text(r.side); out.stage = text(r.stage); out.layout = text(r.layout);
             out.quantity = text(r.quantity); out.unit = text(r.unit);
@@ -376,7 +376,7 @@ public:
     }
     void final_state_ranges() {
         const auto& last = raw->last_ranges;
-        fields::c_api::require_buffer(last.data, last.size);
+        solver::buffers::require_buffer(last.data, last.size);
         observed.capture(raw->range_observations, raw->range_observation_count);
         last_observed.capture(last.data, last.size);
         records.observations = observed.rows.data(); records.observation_count = observed.rows.size();
@@ -419,7 +419,7 @@ public:
         applicability.required = required.data(); applicability.required_count = required.size();
     }
     void scope_notes(const SavedVolume& saved) {
-        fields::c_api::require_buffer(saved.notices, saved.notice_count);
+        solver::buffers::require_buffer(saved.notices, saved.notice_count);
         for (size_t i = 0; i < saved.notice_count; ++i) add_scope_notice(notices, text(saved.notices[i]));
         constexpr auto absent = std::numeric_limits<size_t>::max();
         size_t indices[]{absent, absent};
@@ -434,7 +434,7 @@ public:
                 << (input.topology ? "Gyroid" : "Diamond") << ", ";
             if (input.spatial) {
                 const auto extrema = [](const double* data, size_t count) {
-                    fields::c_api::require_buffer(data, count);
+                    solver::buffers::require_buffer(data, count);
                     if (!count) throw std::invalid_argument("spatial scope evidence has an empty geometry field");
                     const auto values = std::minmax_element(data, data + count);
                     return std::array<double, 2>{scope_length_mm(*values.first), scope_length_mm(*values.second)};
@@ -455,7 +455,7 @@ public:
         applicability.scope_notes = notice_views.data(); applicability.scope_note_count = notice_views.size();
     }
     void populate(const SavedVolume& saved) {
-        fields::c_api::require_buffer(saved.input, 1); const auto& input = *saved.input;
+        solver::buffers::require_buffer(saved.input, 1); const auto& input = *saved.input;
         if (raw->stop > 1 || raw->thermal_mode > 2) throw std::runtime_error("native full 3D returned an invalid completed state");
         if (raw->thermal_outer_index > static_cast<size_t>(std::numeric_limits<int>::max()))
             throw std::runtime_error("native full 3D outer index exceeds the evidence range");

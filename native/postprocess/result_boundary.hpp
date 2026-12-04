@@ -9,7 +9,7 @@
 #include <new>
 #include <vector>
 
-namespace tpmshx::result::c_api {
+namespace tpmshx::result::checked {
 
 class Buffers {
 public:
@@ -141,4 +141,4 @@ template<class Register,class Execute> int boundary(Diagnostics* diagnostics,cha
     return status;
 }
 
-}  // namespace tpmshx::result::c_api
+}  // namespace tpmshx::result::checked

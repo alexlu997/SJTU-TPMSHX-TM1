@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tpmshx/result_c_api.h"
+#include "tpmshx/result_types.hpp"
 
 #include <cfenv>
 #include <cstddef>

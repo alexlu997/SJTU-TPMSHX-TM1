@@ -1,6 +1,5 @@
 cmake_minimum_required(VERSION 3.31.8)
 project(tpmshx_result LANGUAGES C CXX)
-option(TPMSHX_BUILD_QUALIFICATION "Build the native qualification targets" ON)
 enable_testing()
 
 get_filename_component(TPMSHX_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
@@ -31,10 +30,6 @@ endif()
 
 include("${TPMSHX_ROOT}/native/bindings/nanobind.cmake")
 tpmshx_bind_stage(result)
-
-if(NOT TPMSHX_BUILD_QUALIFICATION)
-    return()
-endif()
 
 add_executable(result_kernel_smoke "${TPMSHX_ROOT}/tests/cpp/result_smoke.cpp")
 target_link_libraries(result_kernel_smoke PRIVATE tpmshx_result)

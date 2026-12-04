@@ -1,7 +1,7 @@
 #pragma once
 
 #include "tpmshx/finite_volume.hpp"
-#include "tpmshx/preparation_df_c_api.h"
+#include "tpmshx/preparation_df_types.hpp"
 
 #include <cstddef>
 #include <cstdint>

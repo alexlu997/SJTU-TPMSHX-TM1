@@ -1,11 +1,7 @@
-#ifndef TPMSHX_ENTHALPY_DRIVER_C_API_H
-#define TPMSHX_ENTHALPY_DRIVER_C_API_H
+#pragma once
 
-#include "tpmshx/thermal_c_api.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <cstddef>
+#include <cstdint>
 
 /* Stop codes of tpmshx_enthalpy_result_v1. */
 enum tpmshx_enthalpy_stop {
@@ -20,54 +16,49 @@ enum tpmshx_energy_algorithm {
     TPMSHX_ENERGY_TEMPERATURE_FOU = 1,
     TPMSHX_ENERGY_TEMPERATURE_SOU = 2
 };
-typedef struct {
-    uint32_t algorithm;
+struct tpmshx_energy_options_v1 {
+    std::uint32_t algorithm;
     double temperature_update_tolerance; /* maximum actual A/B/solid change, K */
-} tpmshx_energy_options_v1;
+};
 /* Explicit energy gates. Existing options_v1 layout is unchanged.
  * The full driver supplies the iteration, sweep, relaxation and h-update
  * controls separately. The optional h gate is dimensionless, never Kelvin. */
-typedef struct {
-    uint32_t algorithm;
+struct tpmshx_energy_options_v2 {
+    std::uint32_t algorithm;
     double temperature_update_tolerance;
     double coupled_energy_tolerance;
     double equation_energy_tolerance;
-    uint32_t require_enthalpy_update_on_temperature; /* 0 or 1; default 0 */
-} tpmshx_energy_options_v2;
-typedef struct {
-    uint32_t algorithm, has_temperature_update;
+    std::uint32_t require_enthalpy_update_on_temperature; /* 0 or 1; default 0 */
+};
+struct tpmshx_energy_result_v1 {
+    std::uint32_t algorithm, has_temperature_update;
     double temperature_update; /* K; unavailable on legacy/cancelled returns */
     double picard_relaxation; /* actual whole-block T relaxation, 0 < value <= 1 */
-} tpmshx_energy_result_v1;
+};
 
-typedef struct {
-    uint32_t available,algorithm,require_enthalpy_update_on_temperature;
-    size_t max_iterations,sweeps;
-    double omega,update_tolerance,temperature_update_tolerance;
-    double coupled_energy_tolerance,equation_energy_tolerance;
-} tpmshx_energy_effective_settings_v1;
-typedef struct {
-    uint32_t available,reference_independent;
+struct tpmshx_energy_effective_settings_v1 {
+    std::uint32_t available, algorithm, require_enthalpy_update_on_temperature;
+    std::size_t max_iterations, sweeps;
+    double omega, update_tolerance, temperature_update_tolerance;
+    double coupled_energy_tolerance, equation_energy_tolerance;
+};
+struct tpmshx_energy_update_scale_v1 {
+    std::uint32_t available, reference_independent;
     double scale[2]; /* J/kg; max(cp_in*abs(T_in_A-T_in_B), 1) for full runs */
-} tpmshx_energy_update_scale_v1;
+};
 
-typedef struct {
+struct tpmshx_enthalpy_audit_v1 {
     double q_a, q_b, net, solid_abs_sum, denominator, coupled_ratio;
     double fluid_abs_sum[2], fluid_cell_max[2], equation_ratio;
-    uint32_t fluid_equations_computed;
-} tpmshx_enthalpy_audit_v1;
+    std::uint32_t fluid_equations_computed;
+};
 
-typedef struct {
-    uint32_t stop;
-    size_t iterations;
+struct tpmshx_enthalpy_result_v1 {
+    std::uint32_t stop;
+    std::size_t iterations;
     double residual, q_a, q_b, energy_imbalance, inlet_enthalpy[2];
-    uint64_t last_clips[2], total_clips[2];
-    uint32_t used_bicubic[2], heos_polish, audit_available;
+    std::uint64_t last_clips[2], total_clips[2];
+    std::uint32_t used_bicubic[2], heos_polish, audit_available;
     tpmshx_enthalpy_audit_v1 audit;
     char coolprop_version[32];
-} tpmshx_enthalpy_result_v1;
-
-#ifdef __cplusplus
-}
-#endif
-#endif
+};

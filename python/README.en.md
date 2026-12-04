@@ -103,7 +103,7 @@ See [C++ builds](../docs/cpp-migration.md#native-geometry-core) for separate com
 | [file_io](file_io/) | Read and write case, result, metric, and checkpoint files. |
 | [run_control](run_control/) | Cancellation, progress, warnings, environment, and runtime selection. |
 | [physical_models](physical_models/) and [model_configs](model_configs/) | Model queries and versioned model parameters. |
-| [cpp_interface](cpp_interface/) | Native stage bindings. [solver_library](cpp_interface/solver_library/) holds saved plane inputs and the 3D C layouts and decoders. |
+| [cpp_interface](cpp_interface/) | Native stage bindings. [solver_library](cpp_interface/solver_library/) holds saved plane and volume input packers and stage capture decoders. |
 | [applications](applications/) | [GUI](applications/gui/), [CLI](applications/cli/), [Quick Design](applications/design/), [Bayesian optimization](applications/optimization/), and [run recovery](applications/execution/recovery.py). |
 | [development](development/) | Validation, diagnostics, and developer tools. Automated tests live in [tests/python](../tests/python/). |
 

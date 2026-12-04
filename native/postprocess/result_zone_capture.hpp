@@ -1,11 +1,11 @@
 #pragma once
 
 #include "tpmshx/result_balance.hpp"
-#include "result_c_boundary.hpp"
+#include "result_boundary.hpp"
 
 #include <algorithm>
 
-namespace tpmshx::result::c_api {
+namespace tpmshx::result::checked {
 
 inline int capture_zone_temperatures_2d(
     const RawArray* widths, const RawLabels* labels, const RawArray* temperatures,
@@ -26,4 +26,4 @@ inline int capture_zone_temperatures_2d(
     });
 }
 
-}  // namespace tpmshx::result::c_api
+}  // namespace tpmshx::result::checked

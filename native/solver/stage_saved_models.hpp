@@ -1,6 +1,6 @@
 #pragma once
 #include "tpmshx/model_coefficients.hpp"
-#include "tpmshx/preparation_case_c_api.h"
+#include "saved_preparation_types.hpp"
 #include "../preprocess/preparation_nu.hpp"
 
 namespace tpmshx::stages {

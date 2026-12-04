@@ -184,7 +184,7 @@ Quick Design 属于规定流量 LTNE 尺寸近似模式（`physical_validation=n
 - 两类输出均按计算顺序记录 `floating_events`（4 项：A 物性、A 普朗特数、B 物性、B 普朗特数）及经验物性拟合 `ranges`。
 - 两个操作共用准备扩展内的标量几何和 EOS 缓存，并在标量几何失败时返回 `geometry_reason` 代码。
 - `_tm1_preparation.cached_co2` 接收必需的 5 元素可写 `out` 缓冲区，原地写入 D/V/L/C/H 并返回 `(status, message, failure, None)`。`_tm1_preparation.cached_sco2` 返回 `(status, message, failure, value)`，成功时 `value` 为单个指定 `float64` 物性值。两种 EOS 缓存容量各为 4,096 项。
-- `_tm1_preparation.cached_geometry` 接收必需的 5 元素可写 `out` 缓冲区，原地写入五个几何标量并返回 `(status, message, failure, None)`（成功时为 `(0, '', None, None)`；适配器 `_native_properties.cached_geometry` 返回 5 元素 NumPy 数组或在失败时抛出异常）。传入 `native/include/tpmshx/property_c_api.h` 中定义的缓存编号，调用 `_tm1_preparation.read_cache_info` 查询统计，调用 `_tm1_preparation.clear_cache` 清空该缓存。
+- `_tm1_preparation.cached_geometry` 接收必需的 5 元素可写 `out` 缓冲区，原地写入五个几何标量并返回 `(status, message, failure, None)`（成功时为 `(0, '', None, None)`；适配器 `_native_properties.cached_geometry` 返回 5 元素 NumPy 数组或在失败时抛出异常）。传入 `native/include/tpmshx/preparation_types.hpp` 中定义的缓存编号，调用 `_tm1_preparation.read_cache_info` 查询统计，调用 `_tm1_preparation.clear_cache` 清空该缓存。
 
 ### 准备态执行与评估
 

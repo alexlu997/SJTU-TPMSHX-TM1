@@ -1,8 +1,7 @@
 #pragma once
 
 #include "volume_views.hpp"
-#include "tpmshx/stage_run_c_api.h"
-#include "tpmshx/preparation_case_3d_c_api.h"
+#include "stage_run_types.hpp"
 #include "tpmshx/full_3d.hpp"
 #include "tpmshx/run_state.hpp"
 #include <memory>
