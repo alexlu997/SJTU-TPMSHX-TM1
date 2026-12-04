@@ -24,7 +24,7 @@ int main() {
         control.max_iterations=2000; control.inner_sweeps=2;
         control.alpha_velocity=.7; control.alpha_pressure=.3; control.alpha_density=.3;
         control.pressure_reference_absolute=101325.; control.gas_constant=287.05;
-        control.ideal_gas=false; control.convergence={1e-9,1e-10,1e-10,.01,1e-4,1e-3,2,5,60};
+        control.ideal_gas=false; control.convergence={1e-9,1e-10,1e-10,0.,1e-4,1e-3,2,5,60};
         tpmshx::Simple2DSolver solver(grid,{outlet,1});
         const auto result=solver.solve(material,boundary,state,control);
         if (!result.converged || !result.post_closure_certified) throw std::runtime_error("analytic SIMPLE case did not converge");
