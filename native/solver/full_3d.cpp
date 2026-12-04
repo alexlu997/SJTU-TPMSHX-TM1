@@ -261,7 +261,7 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
        || !std::isfinite(c.outer_temperature_tolerance) || c.outer_temperature_tolerance<=0.
        || !std::isfinite(c.thermal_relaxation) || c.thermal_relaxation<=0. || c.thermal_relaxation>1.)
         throw std::invalid_argument("invalid full 3D iteration controls");
-    if(c.envelope_mode<0 || c.envelope_mode>2 || c.roughness_mode<0 || c.roughness_mode>2)
+    if(c.envelope_mode<0 || c.envelope_mode>2)
         throw std::invalid_argument("invalid full 3D resolved mode");
     for(const auto tolerance:{c.enthalpy.coupled_energy_tolerance,c.enthalpy.equation_energy_tolerance})
         if(!tolerance || !std::isfinite(*tolerance) || *tolerance<=0.)
@@ -894,12 +894,7 @@ void ThermalRun::heat_transfer(std::size_t s,bool warm) {
             observation.temperature_min=std::min(observation.temperature_min,temperature[s][p]);
             observation.temperature_max=std::max(observation.temperature_max,temperature[s][p]);
         }
-        double value=geo.area_density[p]*(nu*property.k/geo.hydraulic_diameter[p]);
-        if(a.fluid==Fluid::air) {
-            const double re_in=properties.inlet[s].rho*std::abs(a.inlet_velocity)*geo.reference_hydraulic_diameter/std::max(properties.inlet[s].mu,1e-12);
-            value*=nu_extra_roughness_factor(re_in,static_cast<RoughnessMode>(control.roughness_mode),
-                                           control.roughness_height,geo.reference_hydraulic_diameter);
-        }
+        const double value=geo.area_density[p]*(nu*property.k/geo.hydraulic_diameter[p]);
         hv[s][p]=value*hv_ratio[s];
     }
     merge_range_observation(result.range_observations,std::move(raw_range));

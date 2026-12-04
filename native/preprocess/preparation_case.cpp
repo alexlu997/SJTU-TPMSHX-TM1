@@ -2122,7 +2122,6 @@ void prepare_thermal_sides_3d(PreparedCase3D& output,Records& records) {
     if (model.delta_levelset!=0.)
         output.thermal_sides=geometry::asym::prepare_from_index(*geometry_index(model.topology,128),
             geometry::calibration(model.topology),model.cell_length_mm,model.wall_thickness_mm,model.delta_levelset);
-    host_3d(records,15);
 }
 
 void store_spatial_fields_3d(PreparedCase3D& output,std::vector<double> cell_mm,std::vector<double> wall_mm,Records& records) {

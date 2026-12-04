@@ -180,11 +180,10 @@ def test_archived_optimizer_budget_keeps_its_original_defaults():
 
 
 def test_legacy_json_with_retired_keys_loads(tmp_path):
-    """Archived configs carry solver.alpha_T / rough_mode — must load."""
+    """Archived configs carry solver.alpha_T / tol_simple — must load; retired rough_mode fails."""
     blob = {
         'fluid_A': {'type': 'air', 'u_mps': 5.0},
-        'solver': {'Nx': 12, 'Ny': 10, 'alpha_T': 0.7,
-                   'rough_mode': 'norris_1a', 'tol_simple': 1e-5},
+        'solver': {'Nx': 12, 'Ny': 10, 'alpha_T': 0.7, 'tol_simple': 1e-5},
         'optimizer': {'tol_simple': 1e-2, 'max_iter_simple': 512},
     }
     p = tmp_path / 'legacy.json'
@@ -200,6 +199,8 @@ def test_legacy_json_with_retired_keys_loads(tmp_path):
     assert cfg.optimizer.max_iter_simple == 512
     assert 'tol_simple' not in asdict(cfg)['solver']
     assert 'tol_simple' not in asdict(cfg)['optimizer']
+    with pytest.raises(ValueError, match='rough_mode'):
+        ComputeConfig.from_dict({'solver': {'rough_mode': 'norris_1a'}})
 
 
 def test_roundtrip_carries_optimizer_section(tmp_path):

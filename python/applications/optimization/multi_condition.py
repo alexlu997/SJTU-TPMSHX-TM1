@@ -73,7 +73,7 @@ def _check_baseline_case(reference, case, flow_a, flow_b):
         fixed_keys = ('L', 'H', 'Lz', 'tpms_type', 'k_s', 'delta_levelset',
                 'fluid_type_A', 'fluid_type_B', 'T_inA', 'T_inB', 'P_inA', 'P_inB',
                 'fluid_A_cfg', 'fluid_B_cfg', 'df_mode', 'sco2_nu',
-                'variable_rho_cp', 'envelope_mode', '_environment', 'roughness_resolved')
+                'variable_rho_cp', 'envelope_mode', '_environment')
     for key in fixed_keys:
         if parameters[key] != case.parameters[key]:
             raise ValueError(f'baseline and candidate differ in fixed input {key}')

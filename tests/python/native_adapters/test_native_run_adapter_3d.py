@@ -459,7 +459,7 @@ def test_selected_controls_models_and_ports(selection, monkeypatch, tmp_path):
         monkeypatch.setenv('TPMSHX_PARALLEL_THRESHOLD', str(cells))
         parameters.update(outer_tol_K=.75, ltne_alpha_T=.65, simple_velocity_relaxation=.4,
             mom_tol=2e-4, mass_local_tol=3e-6, mass_global_tol=4e-6, T_s_init=335.,
-            roughness_resolved=dict(mode='baseline', eps_m=80e-6), envelope_mode='off',
+            envelope_mode='off',
             use_adaptive_amg_tol=False, track_momentum_residual=True,
             _environment={'TPMSHX_P_IN_SHOOT': '0', 'TPMSHX_VAR_RHOCP': '1'})
     elif selection == 'eos-controls':
@@ -537,7 +537,6 @@ def _check_resolved_controls(state, case, selection):
         assert value('control.simple.convergence.global_mass_tolerance') == 4e-6
         assert value('control.initial_solid_temperature.present') == 1
         assert value('control.initial_solid_temperature.value') == 335.
-        assert (value('control.roughness_mode'), value('control.roughness_height')) == (0, 80e-6)
         assert value('control.envelope_mode') == 2 and value('control.pressure_shooting') == 0
         assert value('control.simple.ordering') == 1
         assert value('control.simple.adaptive_pressure_tolerance') == 0 and value('control.simple.track_momentum') == 1
@@ -576,7 +575,6 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
         params['use_anderson'] = False
         if value:
             params['envelope_mode'] = 'warn'
-            params['roughness_resolved']['mode'] = 'baseline'
     candidate = replace(case, parameters=params)
     if dimension == 2 and value == 0.:
         with pytest.raises(ValueError, match='^mom_tol must be positive and finite$'):
@@ -595,7 +593,8 @@ def test_effective_f2_settings_from_saved_route(dimension, value):
     assert settings['flow']['simple_velocity_relaxation'] == result.metadata['simple_velocity_relaxation']
     if dimension == 3:
         assert settings['flow']['envelope_mode'] == params.get('envelope_mode', 'raise')
-        assert settings['flow']['roughness_mode'] == params['roughness_resolved']['mode']
+        assert 'roughness_mode' not in settings['flow']
+        assert 'roughness_height_m' not in settings['flow']
     assert [(ref['side'], ref['name'], ref['version']) for ref in settings['models']] == [
         (side, ref.name, ref.version) for side, ref in zip(('A', 'B', '', ''), case.model_refs)]
 

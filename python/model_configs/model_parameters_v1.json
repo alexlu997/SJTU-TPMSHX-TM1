@@ -106,19 +106,6 @@
       }
     }
   },
-  "roughness": {
-    "petukhov": [
-      0.79,
-      1.64
-    ],
-    "haaland": [
-      1.8,
-      3.7,
-      1.11,
-      6.9
-    ],
-    "nu_gain_power": 0.68
-  },
   "sco2": {
     "temperature_range_K": [
       280.0,

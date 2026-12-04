@@ -102,7 +102,6 @@ def preparation_report():
     nu_air = _native_properties.nusselt(
         0, 1, np.array([1500.0, 4000.0]), np.array([0.71, 0.71]),
         np.array([7.0, 7.0]), np.array([3.0, 3.0]), alpha=1.0).tolist()
-    roughness = _native_properties.roughness(0, np.array([0.003, 0.004])).tolist()
     inlet_transfer = [arr.tolist() for arr in _native_properties.inlet_transfer(
         np.array([40.0]), np.array([0.026]), np.array([0.003]),
         np.array([1200.0]), np.array([0.35]))]
@@ -228,7 +227,6 @@ def preparation_report():
         re_pr=re_pr,
         nu_inputs=[nu_re.tolist(), nu_extrema.tolist()],
         nu_air=nu_air,
-        roughness=roughness,
         inlet_transfer=inlet_transfer,
         capacity_2d=cap2d,
         capacity_3d=cap3d,

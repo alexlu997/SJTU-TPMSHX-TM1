@@ -78,12 +78,12 @@ class NativeFull3D:
         arrays += [np.asarray(cfg.get("mms_S_"+side+"_field", np.empty(0))) for side in ("A", "B", "s")]
         arrays = [np.ascontiguousarray(a, dtype=np.float64) for a in arrays]
         assert len(arrays) == 19
-        f = np.zeros(47, dtype=np.uintp)
-        f[46] = audit_prepare
-        f[43] = cancel_before_thermal
-        f[44] = 0 if resume_cut is None else resume_cut + 1
-        f[45] = invalid_resume
-        v = np.zeros(56, dtype=np.float64)
+        f = np.zeros(46, dtype=np.uintp)
+        f[45] = audit_prepare
+        f[42] = cancel_before_thermal
+        f[43] = 0 if resume_cut is None else resume_cut + 1
+        f[44] = invalid_resume
+        v = np.zeros(55, dtype=np.float64)
         f[0] = ("Diamond", "Gyroid").index(cfg["tpms_type"])
         f[1:3] = [("air", "water", "sco2").index(cfg["fluid_type_"+s]) for s in "AB"]
         f[3:5] = [(cfg["fluid_"+s+"_cfg"] or {"dir": 3})["dir"] for s in "AB"]
@@ -101,16 +101,15 @@ class NativeFull3D:
         f[19] = run_environment(cfg, "TPMSHX_SCO2_COMPRESSIBLE", "").lower() in ("1", "true", "yes")
         f[20:22] = [bool(cfg.get("use_coarse_bootstrap", False)),
                     int(cfg.get("coarse_bootstrap_max_iter", 200))]
-        f[22] = ("baseline", "norris_1a", "bhatti_shah_1b").index(cfg["roughness_resolved"]["mode"])
-        f[23] = ("raise", "warn", "off").index(cfg.get("envelope_mode", "raise"))
-        f[24:30] = [1, 100, bool(cfg.get("_native_sou", False)), bool(cfg.get("use_adaptive_amg_tol", True)),
+        f[22] = ("raise", "warn", "off").index(cfg.get("envelope_mode", "raise"))
+        f[23:29] = [1, 100, bool(cfg.get("_native_sou", False)), bool(cfg.get("use_adaptive_amg_tol", True)),
                     bool(cfg.get("track_momentum_residual", False)), bool(cfg.get("_native_rb_simple", np.prod(shape) >= 200000))]
-        f[30:37] = [cfg.get("ltne_enthalpy_outer", 1500), cfg.get("ltne_enthalpy_nsweep", 25), 2, 5, 60,
+        f[29:36] = [cfg.get("ltne_enthalpy_outer", 1500), cfg.get("ltne_enthalpy_nsweep", 25), 2, 5, 60,
                     cfg.get("T_s_init") is not None, cancel_at]
         v[0:2] = [cfg["L_cell_m"], prepared["geometry"]["D_h"]]
         for s, side in enumerate("AB"):
             axis = prepared["axes"][side]
-            f[37+3*s:40+3*s] = [axis[k+"_real_axis"] for k in ("cross1", "stream", "cross2")]
+            f[36+3*s:39+3*s] = [axis[k+"_real_axis"] for k in ("cross1", "stream", "cross2")]
             v[2+3*s:5+3*s] = [cfg["T_in"+side], cfg["P_in"+side], cfg["u_"+side]]
             ports = (_port_rectangles(cfg["fluid_"+side+"_cfg"], float(sum(axis["dcross2"])))
                      if cfg["fluid_"+side+"_cfg"] is not None else {"inlet_rect": (0., 1., 0., 1.), "outlet_rect": (0., 1., 0., 1.)})
@@ -121,10 +120,9 @@ class NativeFull3D:
             nu = cfg["sco2_nu"]
             v[30+s] = (getattr(nu, "alpha_D" if f[0] == 0 else "alpha_G") if nu.mode == "experimental" else 1.)
             v[32+4*s:36+4*s] = thermal["side_geometry"][side] if f[7] else (1., 1., 1., 1.)
-        v[40:44] = [cfg.get("outer_tol_K") if cfg.get("outer_tol_K") is not None else .5,
-                   cfg.get("ltne_alpha_T", .7),
-                   cfg["roughness_resolved"]["eps_m"], cfg.get("T_s_init") or 0.]
-        v[44:56] = [.5, .2, .3, .05, cfg.get("mom_tol") or 1e-4,
+        v[40:43] = [cfg.get("outer_tol_K") if cfg.get("outer_tol_K") is not None else .5,
+                   cfg.get("ltne_alpha_T", .7), cfg.get("T_s_init") or 0.]
+        v[43:55] = [.5, .2, .3, .05, cfg.get("mom_tol") or 1e-4,
                    cfg.get("mass_local_tol") or 1e-6, cfg.get("mass_global_tol") or 1e-6,
                    .01, 1e-4, 1e-3, cfg.get("ltne_enthalpy_omega", .6), cfg.get("ltne_enthalpy_tol", 1e-3)]
         dp = ctypes.POINTER(ctypes.c_double)
@@ -576,13 +574,6 @@ def test_true_h_staggered_keeps_temperature_before_eos(native, directions, red_b
 def test_graded_direct_grid_and_existing_energy_acceleration(native):
     cfg, p = prepared("air-air", counts=(8, 8, 8), mesh="graded", port_wall_refine=True)
     p["max_outer"] = 2
-    audit_full(native.run(cfg, p), cfg, p)
-
-
-@pytest.mark.parametrize("mode", ["baseline", "norris_1a", "bhatti_shah_1b"])
-def test_original_air_roughness_mode(native, mode):
-    cfg, p = prepared("air-air")
-    cfg["roughness_resolved"]["mode"] = mode
     audit_full(native.run(cfg, p), cfg, p)
 
 

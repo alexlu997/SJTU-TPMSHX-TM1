@@ -337,16 +337,3 @@ def nusselt(route, topology, re, pr, cell=None, diameter=None, *, alpha=1.0):
     events = _call('nu', route, topology, buffers[0], buffers[1], cell_buf, diam_buf,
                    real_scalar(alpha, name='alpha', allow_nonfinite=True), output)
     return _restore(output, events, shape)
-
-
-def roughness(quantity, first=None, second=None):
-    if quantity == 5:
-        output = np.empty(1, dtype=np.float64)
-        events = _call('roughness', quantity, None, None, output)
-        return _restore(output, events, ())
-    values = (first, second) if quantity in (1, 2, 3) else (first,)
-    shape, buffers = _inputs(values)
-    second_buf = buffers[1] if len(buffers) == 2 else None
-    output = np.empty(buffers[0].size, dtype=np.float64)
-    events = _call('roughness', quantity, buffers[0], second_buf, output)
-    return _restore(output, events, shape)

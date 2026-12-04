@@ -178,8 +178,8 @@ struct Controls3D {
         const bool true_h = input.solve_b && (input.sides[0].fluid >= 2 || input.sides[1].fluid >= 2);
         c.red_black_energy = cells > 30000 && !(selected.algorithm && true_h);
         c.sco2_local_pressure_a = choice(r.sco2_local_pressure_a, 0); c.coarse_bootstrap = choice(r.coarse_bootstrap, 0);
-        c.coarse_iterations = count(r.coarse_iterations, 200); c.roughness_mode = choice(r.roughness_mode, 1, 2);
-        c.envelope_mode = choice(r.envelope_mode, 0, 2); c.roughness_height = number(r.roughness_height_m, 100. * 1e-6);
+        c.coarse_iterations = count(r.coarse_iterations, 200);
+        c.envelope_mode = choice(r.envelope_mode, 0, 2);
         flag(r.solid_seed_K.present); c.has_initial_solid_temperature = r.solid_seed_K.present;
         c.initial_solid_temperature = number(r.solid_seed_K, 0.);
         c.simple = {2000, 1, 100, number(r.simple_velocity_relaxation, .5), .2, .3, 0.,

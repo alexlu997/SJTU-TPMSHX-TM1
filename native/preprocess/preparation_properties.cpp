@@ -82,21 +82,6 @@ PropertyResult empirical(Empirical getter,PropertyInput temperature,PropertyInpu
     return output;
 }
 
-PropertyResult roughness(RoughnessQuantity quantity,PropertyInput first,PropertyInput second) {
-    FloatingEnvironment environment;
-    const auto count=quantity==RoughnessQuantity::identity?std::size_t{1}:first.values.size;
-    if (quantity!=RoughnessQuantity::identity) check_input(first,count);
-    const bool paired=quantity==RoughnessQuantity::haaland || quantity==RoughnessQuantity::height_ratio
-        || quantity==RoughnessQuantity::friction_gain;
-    if (paired) check_input(second,count);
-    auto output=result(count);
-    for (std::size_t i=0;i<count;++i) {
-        const double a=quantity==RoughnessQuantity::identity?0.:point(first,i);
-        output.values[i]=roughness_point(quantity,a,paired?point(second,i):0.,output.events);
-    }
-    return output;
-}
-
 PropertyResult nu_inputs(NuRoute route,PropertyInput re,PropertyInput pr,PropertyInput cell,
     PropertyInput diameter,PropertyInput floor,std::array<double,4>& extrema) {
     FloatingEnvironment environment;const auto count=re.values.size;check_input(re,count);

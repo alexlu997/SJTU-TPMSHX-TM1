@@ -76,7 +76,7 @@ def validate_saved_case(case, checked_shape=None):
         raise ValueError('3D execution requires a prepared 3D grid')
     cfg = case.parameters
     reject_retired_research_options(cfg)
-    missing = {'thermal_geometry', 'roughness_resolved', 'df_application'} - cfg.keys()
+    missing = {'thermal_geometry', 'df_application'} - cfg.keys()
     if missing:
         raise ValueError(f'incomplete prepared 3D execution data: {sorted(missing)}')
     shape = checked_shape

@@ -1,4 +1,4 @@
-"""Independent Nu and roughness expressions frozen at fad54db1.
+"""Independent Nu expressions frozen at fad54db1.
 
 Fixed data and numerical expressions do not import production model owners.
 Range-record policy has separate regression coverage.
@@ -83,34 +83,3 @@ def co2_nusselt(tpms, Re, Pr, L_mm, Dh_mm):
     x, y, z = np.log(re / 1e4), np.log(pr / 2.), np.log((dh / cell) / .5)
     result = 1.28 * np.exp(b[0] + b[1]*x + b[2]*y + b[3]*z + b[4]*x*x)
     return float(result) if result.ndim == 0 else result
-
-
-def f_petukhov(Re):
-    Re = np.asarray(Re, dtype=np.float64)
-    return (0.79 * np.log(Re) - 1.64) ** (-2)
-
-
-def f_haaland(Re, eps_over_Dh):
-    Re = np.asarray(Re, dtype=np.float64)
-    return (1.0 / (-1.8 * np.log10((eps_over_Dh / 3.7) ** 1.11 + 6.9 / Re))) ** 2
-
-
-def f_enhancement(Re, mode='baseline', eps_um=None, D_h_mm=None):
-    if mode in ('baseline', 'norris_1a'):
-        return 1.0
-    if mode == 'bhatti_shah_1b':
-        if eps_um is None or D_h_mm is None:
-            raise ValueError('bhatti_shah_1b needs eps_um + D_h_mm')
-        eod = (eps_um * 1e-3) / D_h_mm
-        return float(f_haaland(Re, eod) / f_petukhov(Re))
-    raise ValueError(f'unknown roughness mode {mode!r}')
-
-
-def nu_extra_factor(Re, mode='baseline', eps_um=None, D_h_mm=None):
-    if mode in ('baseline', 'norris_1a'):
-        return 1.0
-    if mode == 'bhatti_shah_1b':
-        f_gain = f_enhancement(Re, mode, eps_um, D_h_mm)
-        g_nu = f_gain ** 0.68
-        return float(g_nu / NU_ROUGHNESS_FACTOR)
-    raise ValueError(f'unknown roughness mode {mode!r}')

@@ -26,7 +26,6 @@ _SCALARS = {
                   'celsius_zero_K', 'model_h_reference_K'),
     'water': ('cp',),
     'nu': ('pr_air', 'roughness_factor', 'laminar_floor'),
-    'roughness': ('nu_gain_power',),
     'envelope': ('r_air_default', 'gamma_air', 'pressure_floor_pa'),
     'geometry': ('area_correction',),
     'quick_design': ('k_s', 'tol'),
@@ -38,7 +37,6 @@ _VECTORS = {
             'temperature_range_K': 2, 'cp_temperature_range_K': 2},
     'water': {'density': 3, 'viscosity': 5, 'conductivity': 2, 'temperature_range_K': 2},
     'nu': {'air_re_range': 2, 'water_re_range': 2, 'sco2_re_range': 2},
-    'roughness': {'petukhov': 2, 'haaland': 4},
     'sco2': {'temperature_range_K': 2, 'pressure_range_Pa': 2},
     'design_nu_reference_states': {'water': 2, 'sco2': 2},
 }

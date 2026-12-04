@@ -159,8 +159,8 @@ class FluidModel:
     # (lambda T, P=None: f(T)) so existing m.cp(T) calls stay value-identical;
     # sCO2 cp/mu/k REQUIRE P (real-gas) and callers must forward it.
     nu: Callable     # (tpms, Re, eps_f, L_mm, D_h_mm, Pr) -> Nu (pre-floor)
-    # True excludes the air-calibrated roughness.py multipliers. Despite the
-    # flag's name, this does not assert that a CFD fit contains roughness.
+    # True marks fluids that do not use the air-calibrated Nu roughness factor.
+    # Despite the flag's name, this does not assert that a CFD fit contains roughness.
     # Water/sCO2 use the fixed CFD D-F base; any selected experimental D-F
     # correction has its own calibration scope. Water Nu is smooth-wall CFD.
     embeds_roughness: bool = False

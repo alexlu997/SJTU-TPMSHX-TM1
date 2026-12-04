@@ -39,8 +39,8 @@ struct VolumeControl {
     uint32_t pressure_shooting, variable_rho_cp, conservative, strict_mass_balance, force_cell_centered;
     uint32_t refined_port_energy, red_black_energy, sco2_local_pressure_a, coarse_bootstrap;
     size_t coarse_iterations;
-    uint32_t roughness_mode, envelope_mode, has_initial_solid_temperature;
-    double roughness_height, initial_solid_temperature;
+    uint32_t envelope_mode, has_initial_solid_temperature;
+    double initial_solid_temperature;
     tpmshx_simple_3d_config_v1 simple;
     size_t enthalpy_iterations, enthalpy_sweeps;
     double enthalpy_omega, enthalpy_update_tolerance;
