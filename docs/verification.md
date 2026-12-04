@@ -163,7 +163,7 @@ Windows 使用 `_ci_windows_shard0.txt` 至 `_ci_windows_shard4.txt`。
 Python 数值对照迁移为独立公式／离散账本、制造解、组件重放及固定历史参考；
 不保留已退役迭代器作为第二套求解实现。
 
-每个平台调用 [原生工作流](../.github/workflows/native.yml)，用 Python 3.13 构建一次原生库并运行独立 C/C++ 调用程序。
+每个平台调用 [原生工作流](../.github/workflows/native.yml)，用 Python 3.13 构建一次原生库并运行独立 C++ 调用程序。
 application 和 full tier 均构建完整 pilot。归档含几何、准备、求解与结果扩展及其匹配的构建记录和二维证据测试桥接库。
 独立的 `publish --component result` 和 `publish --component geometry` 步骤分别构建各扩展并核验导出。
 `frozen-load` 在 macOS 使用 Python 3.13，在 Windows 使用 Python 3.12 和 3.13 加载同一组扩展。各探针对比源码与迁移后冻结包的二维、三维结果报告、几何场、准备查询及两个 loky 子进程的 Quick Design 结果，核对各进程的加载路径、构建标识与镜像摘要，并在 macOS 验证签名。原生指纹变化时使用新构建，指纹匹配时可使用已核验的归档。

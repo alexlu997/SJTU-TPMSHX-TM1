@@ -457,7 +457,7 @@ Codex、Claude 和 Antigravity 共用 `AGENTS.md` 中的项目规则。
 [Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md) 和 Antigravity
 直接读取工作树根目录的 `AGENTS.md`。Antigravity 只在主检出中运行时读取 `.agents/rules/` 中的本地规则。
 链接工作树中没有这些被忽略的文件；在链接工作树中，按 `AGENTS.md` 第 2 节查找本地数据规则。
-[Claude Code](https://code.claude.com/docs/en/memory#agentsmd) 读取已跟踪的根目录 `CLAUDE.md`，
+[Claude Code](https://code.claude.com/docs/en/memory#agents-md) 读取已跟踪的根目录 `CLAUDE.md`，
 该文件用 `@AGENTS.md` 引用项目规则。不要依赖 Claude Code 对 AGENTS 的直接支持。
 默认模式下，它在项目或上层目录发现 `CLAUDE.md` 时会跳过 `AGENTS.md`。检出位于用户主目录下、
 `~/.claude/CLAUDE.md` 存在且 `CLAUDE_CONFIG_DIR` 指向其他目录（例如 Orca 配置目录）时会出现这种情况：

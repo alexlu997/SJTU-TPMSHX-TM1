@@ -237,7 +237,7 @@ CMake applies a source-local no-contraction floating-point setting to every sour
 | Staggered/MAC research | Existing projection, cache, and capacity-face preparation without fullCC integral-h qualification. |
 | True-h | T-SOU default in `enthalpy_driver.cpp` with independent EOS relations and physical gates. |
 
-FullCC captures `model_enthalpy_temperature_v1` through `tpmshx_full_{2d,3d}_get_model_enthalpy_evidence_v1` before later flow updates.
+FullCC captures `model_enthalpy_temperature_v1` before later flow updates and returns it in `Run2D.take_result()` and `Run3D.take_result()`.
 Each solved fluid stores `[c0, c1, c2, Tbase, Tref]` for quadratic `cp(T)`, solved-phase flags, residuals, source/reservoir powers, and outward `m*h(T_face)` and Fourier planes.
 Nonzero fullCC manufactured volume sources stay unsupported, and prescribed B has reservoir power without a solved B residual certificate.
 See [C++ migration history](history/cpp-migration-history.md) for historical N3, N5, and pre-N3 qualification records.

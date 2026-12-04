@@ -235,7 +235,7 @@ Choose defaults from qualified complete results, not property-call microbenchmar
 | SIMPLE 2D/3D kernels | Complete flow solves and standalone contracts | Keep dimension-specific operations. Only replace duplicated control after both consumers pass. |
 | Python numerical backend | Version 0.1 reference; GUI/CLI retain Python interfaces | Retired in 0.2. Required checks use C++ and independent audits. |
 | Historical file readers | Saved cases, results, sessions, exports and optimization records | Keep valid reads and definition versions; report incompatible reruns explicitly. |
-| Build and binding lists | Native C/C++ callers, ctypes layouts and platform packages | Update symbols, ownership, versions and packaged artifacts in the same change as the interface. |
+| Build and binding lists | Native C++ callers, nanobind extensions, test bridges and platform packages | Update symbols, ownership, versions and packaged artifacts in the same change as the interface. |
 
 Check public headers, documented external examples and actual known consumers before removing an entry point.
 Unknown external use does not justify keeping a duplicate numerical engine.

@@ -597,7 +597,7 @@ Codex, Claude, and Antigravity use the project rules in `AGENTS.md`.
 read the `AGENTS.md` at the worktree root directly. Antigravity reads the local rules in
 `.agents/rules/` only when it runs in the primary checkout. Linked worktrees do not have
 these ignored files. In a linked worktree, find the local data rule as `AGENTS.md` section 2 tells.
-[Claude Code](https://code.claude.com/docs/en/memory#agentsmd) reads the tracked root
+[Claude Code](https://code.claude.com/docs/en/memory#agents-md) reads the tracked root
 `CLAUDE.md`, which imports the rules with `@AGENTS.md`. Do not depend on the direct
 AGENTS support of Claude Code. In its default mode, it skips `AGENTS.md` when it finds
 a project or ancestor `CLAUDE.md`. This occurs for a checkout under the home directory
