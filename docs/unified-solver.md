@@ -27,7 +27,7 @@ Outer property Anderson is retired. Property updates keep the existing fixed rel
 The solver rejects `outer_anderson`, `outer_anderson_m`, `outer_anderson_trust`, and `outer_anderson_patience` before calculation, including explicit disabled values.
 Thermal Anderson remains available. The original design kept three energy algorithms.
 Current conservative EOS energy execution uses T-SOU. H-FOU and T-FOU execution is retired, as recorded in section 9.
-The full 3D C API now uses ABI 2 (retired in B4c, 2026-12). Python bindings require a matching native library.
+The full 3D C API used ABI 2 (retired in B4c, 2026-12). B6 (2026-12) retired all production C APIs. Python bindings require a matching native library.
 Existing results remain readable. Checkpoints still require the same build identity; no cross-build conversion is provided.
 
 ## 2. Three separate decisions
@@ -235,7 +235,7 @@ Choose defaults from qualified complete results, not property-call microbenchmar
 | SIMPLE 2D/3D kernels | Complete flow solves and standalone contracts | Keep dimension-specific operations. Only replace duplicated control after both consumers pass. |
 | Python numerical backend | Version 0.1 reference; GUI/CLI retain Python interfaces | Retired in 0.2. Required checks use C++ and independent audits. |
 | Historical file readers | Saved cases, results, sessions, exports and optimization records | Keep valid reads and definition versions; report incompatible reruns explicitly. |
-| Build and binding lists | Native C/C++ callers, ctypes layouts and platform packages | Update symbols, ownership, versions and packaged artifacts in the same change as the interface. |
+| Build and binding lists | Native C++ callers, nanobind extensions, test bridges and platform packages | Update symbols, ownership, versions and packaged artifacts in the same change as the interface. |
 
 Check public headers, documented external examples and actual known consumers before removing an entry point.
 Unknown external use does not justify keeping a duplicate numerical engine.

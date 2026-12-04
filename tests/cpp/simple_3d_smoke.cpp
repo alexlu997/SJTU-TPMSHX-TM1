@@ -26,7 +26,7 @@ int main() {
         control.max_iterations=600;control.inner_sweeps=1;control.pressure_rebuild_every=100;
         control.alpha_velocity=.5;control.alpha_pressure=.2;control.alpha_density=.3;
         control.pressure_reference_absolute=101325.;control.gas_constant=287.05;control.pressure_diagonal_drift=.05;
-        control.convergence={1e-4,1e-6,1e-6,.01,1e-4,1e-3,2,5,60};
+        control.convergence={1e-4,1e-6,1e-6,0.,1e-4,1e-3,2,5,60};
         control.track_momentum=true;
         tpmshx::Simple3DSolver solver(grid,read(outlet));
         auto result=solver.solve(material,boundary,state,control);

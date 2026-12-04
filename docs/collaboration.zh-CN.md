@@ -211,7 +211,7 @@ GUI 和 CLI 标签、文档、注释和 docstring。
 2. 通过转换边界校验后，不再重复组合 `dtype` 或选项。
    在转换边界测试转换，并保留代表性的端到端算例。
 3. 仅当测试实际读取临时文件时，才写入临时 JSON、NPZ 或 HDF5 文件。
-   C ABI 布局和指针测试写在 `tests/cpp/*_c_smoke.c` 中，不把公开适配层复制为 `ctypes` 镜像测试。
+   不把公开适配层复制为 `ctypes` 镜像测试。
 4. 不测试离屏像素坐标、固定边距值或内部 mock 调用次数，也不为已删除符号添加 `ModuleNotFoundError` 测试。
    不添加防御性测试。例如，不为被测程序不可能进入的状态写测试。
    测试状态变化、物理要求、资源清理和已文档化的契约。
@@ -319,7 +319,7 @@ Orca 运行中，由协调者以独立的只读任务人员身份启动审阅者
 
 按以下规则选择审阅者：
 
-- 改动涉及物理含义、数值结果、单位、文件格式、公开接口与 C ABI、平台行为或项目规则时，
+- 改动涉及物理含义、数值结果、单位、文件格式、公开接口、原生扩展接口、测试桥接 ABI、平台行为或项目规则时，
   使用与作者不同的模型审查。
 - 其他工作使用排队较短的独立审阅者。该审阅者可以与作者模型相同，但须使用新上下文。
 - 架构方案和代理规则改动使用两名不同模型的审阅者。
@@ -457,7 +457,7 @@ Codex、Claude 和 Antigravity 共用 `AGENTS.md` 中的项目规则。
 [Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md) 和 Antigravity
 直接读取工作树根目录的 `AGENTS.md`。Antigravity 只在主检出中运行时读取 `.agents/rules/` 中的本地规则。
 链接工作树中没有这些被忽略的文件；在链接工作树中，按 `AGENTS.md` 第 2 节查找本地数据规则。
-[Claude Code](https://code.claude.com/docs/en/memory#agentsmd) 读取已跟踪的根目录 `CLAUDE.md`，
+[Claude Code](https://code.claude.com/docs/en/memory#agents-md) 读取已跟踪的根目录 `CLAUDE.md`，
 该文件用 `@AGENTS.md` 引用项目规则。不要依赖 Claude Code 对 AGENTS 的直接支持。
 默认模式下，它在项目或上层目录发现 `CLAUDE.md` 时会跳过 `AGENTS.md`。检出位于用户主目录下、
 `~/.claude/CLAUDE.md` 存在且 `CLAUDE_CONFIG_DIR` 指向其他目录（例如 Orca 配置目录）时会出现这种情况：

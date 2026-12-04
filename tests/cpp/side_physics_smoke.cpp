@@ -102,7 +102,24 @@ void energy_port_errors() {
     require(plane_error()==closed && volume_error()==inward);
 }
 
+void coarse_bootstrap_f2_default() {
+    // 3D coarse-grid bootstrap (full_3d.cpp) constructs its control from Full3DControl{}.simple.
+    const auto coarse_f2 = Full3DControl{}.simple.convergence;
+    require(coarse_f2.backflow_maximum == 0.);
+    const double velocity[]{1.};
+    SimpleF2Monitor monitor({{velocity, 1}, {}, {}}, coarse_f2, 1);
+    const SimpleMassAudit tiny{1e-7, 1., 1., 1e-7, 1e-6, 1};
+    const SimpleMassAudit one_percent{1e-7, 1., 1., 1e-7, .01, 1};
+    const SimpleMassAudit zero{1e-7, 1., 1., 1e-7, 0., 1};
+    require(!monitor.gates_hold(1e-5, tiny) && !monitor.gates_hold(1e-5, one_percent));
+    require(monitor.gates_hold(1e-5, zero));
+    require(monitor.submit(1, 1e-5, tiny, 0.) == SimpleStop::ongoing);
+    require(monitor.submit(2, 1e-5, zero, 0.) == SimpleStop::ongoing);
+    require(monitor.submit(3, 1e-5, zero, 0.) == SimpleStop::tol);
+}
+
 int main() {
+    coarse_bootstrap_f2_default();
     energy_port_errors();
     energy_model_cases();
     try {

@@ -40,7 +40,7 @@ Use the [first run instructions](first-run.en.md) to run the application.
 | --- | --- |
 | [preprocess](../native/preprocess/), [solver](../native/solver/), [postprocess](../native/postprocess/) | C++ preparation, solving, and evaluation. |
 | [geometry](../native/geometry/), [numerics](../native/numerics/), [include](../native/include/) | Geometry, common numerical functions, and headers. |
-| [tests/cpp](../tests/cpp/) | C and C++ tests for callers and numerical functions. |
+| [tests/cpp](../tests/cpp/) | C++ tests for callers and numerical functions. |
 | [tests/python](../tests/python/) | Automated Python, native-binding, and GUI tests, plus independent test references. |
 | [python](../python/) | Four computation entries, Python applications, data types, file I/O, model resources and native interfaces. |
 | [engineering](../engineering/) | scripts for builds and checks, packaging configuration and exact requirements locks. |

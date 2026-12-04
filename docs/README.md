@@ -34,7 +34,7 @@ C++ 数值实现按计算阶段放在 [native/](../native/)，Python 应用集�
 | --- | --- |
 | [native/preprocess/](../native/preprocess/)、[native/solver/](../native/solver/)、[native/postprocess/](../native/postprocess/) | C++ 前处理、求解和后处理 |
 | [native/geometry/](../native/geometry/)、[native/numerics/](../native/numerics/)、[native/include/](../native/include/) | 几何、共用数值函数及头文件 |
-| [tests/cpp/](../tests/cpp/) | C/C++ 调用与内核测试 |
+| [tests/cpp/](../tests/cpp/) | C++ 调用与内核测试 |
 | [tests/python/](../tests/python/) | Python 自动化测试、原生绑定测试、GUI 测试与独立参考实现 |
 | [python/](../python/) | 四个计算入口、应用、数据类型、文件读写、模型资源与 C++ 调用接口 |
 | [engineering/](../engineering/) | `scripts/` 构建与检查脚本、`packaging/` 打包配置、`requirements/` 精确依赖锁 |

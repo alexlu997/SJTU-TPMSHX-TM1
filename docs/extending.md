@@ -34,7 +34,7 @@ Then inspect [fluid_props.py](../python/physical_models/fluid_props.py), [nu_cor
 
 - **Python configuration and queries**: `ComputeConfig`, `FluidConfig`, and `Sco2NuConfig` in [python/data_types/compute_config.py](../python/data_types/compute_config.py); `fluid_props.get` and `fluid_props.flow_model` in [python/physical_models/fluid_props.py](../python/physical_models/fluid_props.py); Nu functions in [python/physical_models/nu_correlations.py](../python/physical_models/nu_correlations.py).
 - **Three-stage Python APIs**: `prepare_case` ([python/preprocess/api.py](../python/preprocess/api.py)), `run_case` ([python/solvers/api.py](../python/solvers/api.py)), `evaluate` ([python/postprocess/api.py](../python/postprocess/api.py)), and `compute` ([python/compute.py](../python/compute.py)).
-- **Native C and C++ interfaces**: `enum class Fluid`, `PropertyEvaluator`, `fluid_nusselt`, and `fluid_nusselt_ratio` in [native/include/tpmshx/fluid_properties.hpp](../native/include/tpmshx/fluid_properties.hpp).
+- **Native C++ interfaces**: `enum class Fluid`, `PropertyEvaluator`, `fluid_nusselt`, and `fluid_nusselt_ratio` in [native/include/tpmshx/fluid_properties.hpp](../native/include/tpmshx/fluid_properties.hpp).
 - **Fluid encodings.** The prepared case and the 2D and 3D stages ([preparation_case.hpp](../native/include/tpmshx/preparation_case.hpp), [plane_views.hpp](../native/solver/plane_views.hpp), [volume_views.hpp](../native/solver/volume_views.hpp)) encode `uint32_t fluid` as `0..3` (`air`, `water`, `sco2`, `co2`).
   [Quick Design](../native/solver/quick_design_run.cpp) accepts the saved fluid names `air`, `water`, and `sco2`.
 
