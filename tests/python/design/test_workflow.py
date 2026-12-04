@@ -5,9 +5,14 @@ import pytest
 
 from tm1.applications.cli import design as cli
 from tm1.applications.design import optimize, select, sizing
+from tm1.applications.design.cases import DesignCase
 from tm1.applications.design.workflow import run_design
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl
+
+
+def _sample_cases():
+    return [DesignCase(1, 'air', 500., 200_000., 0.1, 'water', 300., 200_000., 0.1, 10_000., 0.1, 0.05)]
 
 
 def _sized_with_source(cases, topo, l, t, *args, **kwargs):
@@ -28,7 +33,7 @@ def test_run_design_keeps_the_source_revision_of_its_entry(monkeypatch, tmp_path
         pin.write_text('B')  # The live revision changes after the study entry.
         return False
 
-    results, _ = run_design(['case1'], nodes=dict(topo=['Diamond'], l=[5., 6.], t=[.4]),
+    results, _ = run_design(_sample_cases(), nodes=dict(topo=['Diamond'], l=[5., 6.], t=[.4]),
                             n_jobs=n_jobs, control=RunControl(cancel_check=cancel_check))
     assert [design.percase[0]['data']['declared_revision'] for design in results] == ['A', 'A']
     assert provenance.source_context()['data']['declared_revision'] == 'B'
@@ -48,7 +53,7 @@ def test_run_design_fixed_forwards_controls_and_skips_refinement(monkeypatch, fe
     monkeypatch.setattr(sizing, 'size_fixed_cell', fixed)
     monkeypatch.setattr(optimize, 'warm_start_joint',
                         lambda *a, **kw: pytest.fail('refinement ran in fixed mode'))
-    cases = ['case1']
+    cases = _sample_cases()
     control = RunControl(cpu_threads=2)
     completed = []
     results, best = run_design(
@@ -108,7 +113,7 @@ def test_run_design_auto_and_refinement_acceptance(monkeypatch, outcome, appende
     control = RunControl(cpu_threads=1)
     completed = []
     results, best = run_design(
-        ['case1'],
+        _sample_cases(),
         mode='auto',
         arrangement='counter',
         nodes=dict(topo=['Diamond'], l=[5., 6., 7.], t=[.4]),
@@ -141,7 +146,7 @@ def test_run_design_skips_refinement_when_no_feasible_candidate(monkeypatch):
     monkeypatch.setattr(optimize, 'warm_start_joint',
                         lambda *a, **kw: pytest.fail('refinement ran without feasible baseline'))
     results, best = run_design(
-        ['case1'],
+        _sample_cases(),
         mode='auto',
         nodes=dict(topo=['Diamond'], l=[5.], t=[.4]),
         refine=True,
@@ -171,7 +176,7 @@ def test_run_design_retains_completed_candidates_on_failure(monkeypatch, stage):
     completed = []
     with pytest.raises(RuntimeError) as caught:
         run_design(
-            ['case1'],
+            _sample_cases(),
             mode='auto',
             nodes=dict(topo=['Diamond'], l=[5., 6.], t=[.4]),
             refine=(stage == 'refinement'),
@@ -205,7 +210,7 @@ def test_run_design_retains_completed_candidates_on_cancellation(monkeypatch, st
     completed = []
     with pytest.raises(select.SelectionCancelled) as caught:
         run_design(
-            ['case1'],
+            _sample_cases(),
             mode='auto',
             nodes=dict(topo=['Diamond'], l=[5., 6.], t=[.4]),
             refine=(stage == 'refinement'),
@@ -224,23 +229,23 @@ def test_run_design_validates_mode_cell_completed_height_and_precancel(monkeypat
     monkeypatch.setattr(select, 'enumerate_select',
                         lambda *a, **kw: pytest.fail('selection reached on invalid input'))
     with pytest.raises(ValueError, match='mode'):
-        run_design(['case1'], mode='unknown')
+        run_design(_sample_cases(), mode='unknown')
     with pytest.raises(ValueError, match='cell'):
-        run_design(['case1'], mode='fixed', cell=None)
+        run_design(_sample_cases(), mode='fixed', cell=None)
     for bad_height in (0., -0.5, float('nan'), float('inf'), -float('inf'), True, '0.5'):
         with pytest.raises(ValueError, match='height'):
-            run_design(['case1'], mode='fixed', cell=('Diamond', 7., .5), height=bad_height)
+            run_design(_sample_cases(), mode='fixed', cell=('Diamond', 7., .5), height=bad_height)
     existing = sizing.Design(True, topo='Diamond', l=5., t=.4, V=.002)
     retained = [existing]
     with pytest.raises(ValueError, match='empty'):
-        run_design(['case1'], mode='auto', completed=retained)
+        run_design(_sample_cases(), mode='auto', completed=retained)
     assert retained == [existing]
 
     cancelled = RunControl(cancel_check=lambda: True)
     with pytest.raises(CancelledError):
-        run_design(['case1'], mode='fixed', cell=('Diamond', 7., .5), control=cancelled)
+        run_design(_sample_cases(), mode='fixed', cell=('Diamond', 7., .5), control=cancelled)
     with pytest.raises(select.SelectionCancelled) as caught:
-        run_design(['case1'], mode='auto', control=cancelled)
+        run_design(_sample_cases(), mode='auto', control=cancelled)
     assert caught.value.results == []
 
 
@@ -259,11 +264,11 @@ def test_workflow_and_cli_defaults_use_mean_cross_square_and_support_overrides(
 
     monkeypatch.setattr(sizing, 'RHO_S', 2700.)
     monkeypatch.setattr(sizing, 'K_STEEL', 150.)
-    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: ['case1'])
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: _sample_cases())
     monkeypatch.setattr(sizing, 'size_fixed_cell', fixed)
 
     # Shared workflow direct defaults.
-    run_design(['case1'], mode='fixed', cell=('Diamond', 7., .5))
+    run_design(_sample_cases(), mode='fixed', cell=('Diamond', 7., .5))
     assert seen[-1]['arrangement'] == 'cross'
     assert seen[-1]['prop_model'] == 'mean'
     assert seen[-1]['height'] is None
@@ -316,7 +321,7 @@ def test_cli_rejects_invalid_height_before_loading_or_writing(
 def test_cli_fixed_without_cell_raises_value_error(monkeypatch, tmp_path):
     output = tmp_path / 'out.xlsx'
     output.write_bytes(b'previous report')
-    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: ['case1'])
+    monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: _sample_cases())
     with pytest.raises(ValueError, match='cell is required'):
         cli.main(['--xlsx', str(tmp_path / 'in.xlsx'), '--mode', 'fixed',
                  '--out', str(output)])

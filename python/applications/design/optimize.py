@@ -25,6 +25,8 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
     不可行/不优于 baseline → 回退 baseline。
     收敛阈务实: 连续 (l,t) 精修相对离散最优通常仅 <1% 增益, fatol/maxiter 故设宽松 +
     低上限 → 早停 (避免死追 <0.5% 微改善花数倍时间)。fatol 单位 m³ (1e-6=1mL≈0.5%V)。"""
+    from .cases import validate_design_cases
+    validate_design_cases(cases)
     topo = baseline.topo
     control = control or RunControl()
 

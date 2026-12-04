@@ -199,6 +199,11 @@ template<class Input> void check_cfd_geometry(const Input& input) {
         || wall<df_data::df_t_nodes.front() || df_data::df_t_nodes.back()<wall)
         throw std::invalid_argument(std::string("V2 geometry must lie inside the CFD grid: ")+df_data::case_geometry_limits);
 }
+template<class Inlet> void check_air_inlet(const Inlet& inlet,std::size_t side) {
+    if (inlet.pressure_Pa>=data::air_max_pressure_pa)
+        throw PreparationError(1,std::string("Air fluid ")+(side?"B":"A")+
+            " inlet pressure must be < "+data::air_max_pressure_limit,1,static_cast<std::uint32_t>(side));
+}
 template<class Inlet> void check_sco2_inlet(const Inlet& inlet,std::size_t side) {
     const std::string prefix=std::string("sCO2 fluid ")+(side?"B":"A");
     if (!(data::sco2_temperature_range[0]<=inlet.temperature_K && inlet.temperature_K<=data::sco2_temperature_range[1]))
@@ -261,6 +266,8 @@ std::array<InletInput2D,2> validate(const CaseInput2D& input,CaseScope scope,boo
     for (std::size_t side=0;side<2;++side)
         sides[side].port=checked_port(sides[side].port,input.grid,side?"B":"A");
     check_cfd_geometry(input);
+    for (std::size_t side=0;side<2;++side) if (sides[side].fluid==Fluid::air)
+        check_air_inlet(sides[side],side);
     if (scope!=CaseScope::air_cfd_v1) {
         for (std::size_t side=0;side<2;++side) if (sides[side].fluid==Fluid::sco2) {
             check_sco2_inlet(sides[side],side);
@@ -621,6 +628,9 @@ InletQueryResult inlet_property_values(const InletPropertyQuery& query,Records& 
     const std::string& side,const std::string& stage,const std::string& layout,bool raw_query,
     std::uint32_t notice_side=0) {
     const auto& input=query.inlet;
+    if (input.fluid==Fluid::air && input.pressure_Pa>=data::air_max_pressure_pa)
+        throw PreparationError(1,std::string("Air inlet pressure must be < ")+data::air_max_pressure_limit,1,
+                               raw_query?2u:notice_side);
     const InletInput2D inlet{input.fluid,input.velocity_m_s,input.temperature_K,input.pressure_Pa,{}, {}};
     const auto validate_host=[&](std::uint32_t step) {
         if (raw_query && records.callbacks.validate_host_input)
@@ -700,6 +710,9 @@ template<class Geometry>
 PreparationInletCache cached_inlet(const PreparationInletKey& key, Geometry geometry, const PreparationCallbacks& callbacks,
                                   const std::string& side, const std::string& layout, std::uint32_t notice_side,
                                   bool standalone=false) {
+    if (key.fluid==Fluid::air && key.pressure_Pa>=data::air_max_pressure_pa)
+        throw PreparationError(1,std::string("Air inlet pressure must be < ")+data::air_max_pressure_limit,1,
+                               standalone?2u:notice_side);
     if (auto saved=find_inlet(key)) return *saved;
     PreparationInletCache value;
     value.geometry=geometry();
@@ -2046,6 +2059,7 @@ CaseInput3D validate_3d(CaseInput3D input,CaseScope3D scope,bool allow_mass=fals
     check_cfd_geometry(input);
     for (std::size_t i=0;i<2;++i) {
         const auto& inlet=input.sides[i];fluid_name(inlet.fluid);
+        if (inlet.fluid==Fluid::air) check_air_inlet(inlet,i);
         if (inlet.fluid==Fluid::sco2) check_sco2_inlet(inlet,i);
     }
     if (scope==CaseScope3D::spatial_v4) {

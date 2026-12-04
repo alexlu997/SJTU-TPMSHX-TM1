@@ -153,6 +153,9 @@ class FluidInputMixin:
                     ul[attr] = txt
             except Exception:
                 continue
+        validator = getattr(self, '_field_validators', {}).get(f'le_Pin{side}')
+        if validator is not None:
+            validator()
         self.dialogs.notify(
             f"流体 {side} → {name}：u={defaults['u']:.3g} m/s · "
             f"T={defaults['T']:.1f} K · P={defaults['P']:.0f} Pa",

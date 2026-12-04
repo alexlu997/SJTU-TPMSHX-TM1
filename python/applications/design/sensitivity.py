@@ -75,6 +75,8 @@ def sweep_row(fixed, key_x, x, key_y, ys, metric):
 
 def sweep(topology, fixed, x_axis, y_axis, metric, steps):
     """Return the screening grid in row (y), column (x) order. A failed point is null."""
+    from tm1.data_types.compute_config import validate_air_inlet_pressure
+    validate_air_inlet_pressure(fixed['P_in_Pa'], field='fixed.P_in_Pa')
     names = {'L_cell_mm': 'L_cell', 't_wall_mm': 't', 'u_A_mps': 'u_A',
              'T_in_K': 'T_in', 'P_in_Pa': 'P_in'}
     params = {'tpms': topology, **{names[k]: v for k, v in fixed.items()}}

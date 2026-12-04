@@ -219,6 +219,9 @@ def compute(tpms_type: str,
 
     if df_mode not in DF_MODES:
         raise ValueError(f'Unsupported D-F mode {df_mode!r}')
+    if isinstance(fluid_type, str) and fluid_type.strip().lower() == 'air':
+        from tm1.data_types.compute_config import validate_air_inlet_pressure
+        validate_air_inlet_pressure(P_in_Pa, field='P_in_Pa')
     check_water_state(fluid_type, T_in_K, P_in_Pa, where='compute inlet')
     # Production V2 closure is fluid-independent and fixed for a TPMS/L/t
     # geometry.

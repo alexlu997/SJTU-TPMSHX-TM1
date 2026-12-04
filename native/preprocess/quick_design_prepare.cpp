@@ -200,6 +200,16 @@ struct Engine {
         }, side);
     }
 
+    void validate_air_pressures() {
+        for (std::uint32_t side = 0; side < 2; ++side) {
+            const auto fluid = parse_fluid(input.fluids[side]);
+            const double pressure = input.values[quick_value_pressure_a + side];
+            if (fluid == 0 && pressure >= data::air_max_pressure_pa)
+                throw std::invalid_argument(std::string("Air ") + (side ? "cold" : "hot")
+                    + " inlet pressure must be < " + data::air_max_pressure_limit);
+        }
+    }
+
     void prepare_properties(std::uint32_t side) {
         fluids[side] = parse_fluid(input.fluids[side]);
         const double t = input.values[quick_value_temperature_a + side];
@@ -255,6 +265,7 @@ struct Engine {
 
     void run(bool full) {
         if (full) validate_full();
+        validate_air_pressures();
         prepare_geometry(full);
         if (full) grid();
         pressure_fractions();

@@ -39,7 +39,7 @@ water = load_water('Diamond', source=water_workbook)
 
 完整求解的默认能量算法与温度更新容差取自 `model_parameters_v1.json` 的 `native_controls`。修改后重建求解库。保存工况使用各自记录的设置。
 
-完整工况的 sCO₂ 入口范围与分区、偏置限制取自 `model_parameters_v1.json`。调整固定阻力模型的几何覆盖范围时，同步更新 `preparation_df_v1.json` 的节点和对应 CFD 系数表。Quick 的默认枚举也读取这些节点。修改后重新生成原生头文件并构建受影响的库。
+完整工况的 sCO₂ 入口范围与分区、偏置限制取自 `model_parameters_v1.json`。所有空气入口均按 `model_parameters_v1.json` 中的 `air.max_pressure_Pa`（`10 MPa`）拒绝理想气体空气入口压力 `P_in >= 10 MPa`。调整固定阻力模型的几何覆盖范围时，同步更新 `preparation_df_v1.json` 的节点和对应 CFD 系数表。Quick 的默认枚举也读取这些节点。修改后重新生成原生头文件并构建受影响的库。
 
 固定系数、范围和参考态的权威来源是
 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json)。

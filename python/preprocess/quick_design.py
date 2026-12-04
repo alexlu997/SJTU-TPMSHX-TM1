@@ -8,6 +8,7 @@ import warnings
 import numpy as np
 
 from tm1.cpp_interface.quick_preparation import run_preparation
+from tm1.data_types.compute_config import validate_air_inlet_pressure
 from tm1.data_types.model_refs import ModelRef
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import MODEL_VERSIONS, fixed_geometry_error, load_quick_design_parameters
@@ -109,8 +110,10 @@ def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivi
     if init is not None:
         _check_warm_start(*init)
     fluids = tuple(_fluid_name(getattr(case, name)) for name in ('hot_fluid', 'cold_fluid'))
-    for fluid, pressure in zip(fluids, (case.P_in_h, case.P_in_c)):
-        if fluid == 'sco2':
+    for side, fluid, pressure in zip(('hot', 'cold'), fluids, (case.P_in_h, case.P_in_c)):
+        if fluid == 'air':
+            validate_air_inlet_pressure(pressure, side=side, field='P_in_h' if side == 'hot' else 'P_in_c')
+        elif fluid == 'sco2':
             registry._require_sco2_pressure(pressure)
         elif fluid == 'co2' and pressure is None:
             raise ValueError('CO2 requires absolute pressure P in Pa')

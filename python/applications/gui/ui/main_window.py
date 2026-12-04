@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QMessageBox, QWidget,
 )
 
-from tm1.data_types.compute_config import SCO2_P_RANGE_PA
+from tm1.data_types.compute_config import AIR_MAX_P_PA, SCO2_P_RANGE_PA
 from tm1.data_types.validator import convert_temp_decimal, format_unit_value, temp_text_to_kelvin
 from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
 from tm1.applications.gui.controllers.worker_link import WorkerLink
@@ -520,6 +520,8 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             except Exception:
                 continue
 
+    _AIR_PRESSURE_HELP = (
+        f"<br/>理想气体空气入口绝对压力须 &lt; {AIR_MAX_P_PA/1e6:g} MPa。")
     _CO2_PRESSURE_HELP = (
         "<br/>For sCO₂, the entire actual local pressure field must remain within "
         f"{SCO2_P_RANGE_PA[0]/1e6:g}–{SCO2_P_RANGE_PA[1]/1e6:g} MPa. Check the whole field. "
@@ -562,10 +564,11 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             "内部计算使用 K；可在“更多”菜单中切换 K/°C 显示。"),
         'le_PinA': (
             "<b>Fluid A inlet absolute pressure <i>P<sub>in,A</sub></i></b> "
-            "[Pa]<br/>101 325 = 1 atm. Gauge + atm." + _CO2_PRESSURE_HELP),
+            "[Pa]<br/>101 325 = 1 atm. Gauge + atm."
+            + _AIR_PRESSURE_HELP + _CO2_PRESSURE_HELP),
         'le_PinB': (
             "<b>Fluid B inlet absolute pressure <i>P<sub>in,B</sub></i></b> "
-            "[Pa]" + _CO2_PRESSURE_HELP),
+            "[Pa]" + _AIR_PRESSURE_HELP + _CO2_PRESSURE_HELP),
         'le_Nx': (
             "<b>Grid count along <i>x</i></b><br/>"
             "端口与壁面加密方案中，输入格数包含全部加密单元；"
@@ -727,6 +730,12 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                             value = None  # Keep the rejected input for the next validation.
                         else:
                             reason = "Must be > 0"
+                    elif attr in ('le_PinA', 'le_PinB') and v >= AIR_MAX_P_PA:
+                        from tm1.applications.gui.ui.window_config import _parse_fluid_label
+                        from tm1.model_configs.model_parameters import air_pressure_limit_error_zh
+                        side = attr[-1]
+                        if _parse_fluid_label(getattr(self, f'combo_fluid{side}', None)) == 'air':
+                            reason = air_pressure_limit_error_zh(side)
                 except ValueError:
                     reason = "Must be a number"
 
