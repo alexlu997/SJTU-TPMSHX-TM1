@@ -486,7 +486,15 @@ def test_plane_array_queries_release_the_gil_and_their_inputs(entry):
 
 @pytest.mark.parametrize('entry', ['create', 'restore', 'advance', 'drive', 'snapshot', 'take_result'])
 def test_plane_native_work_allows_thread_progress(entry):
-    _, case = plane._case()
+    if entry == 'create':
+        # Use a larger uniform grid so native Run2D initialization exceeds OS wake latency.
+        config = native_stage_support.plane_configuration(('air', 'water'))
+        config.flags.port_wall_refine = False
+        config.solver.Nx, config.solver.Ny = 256, 256
+        native_stage_support.bound_plane_controls(config)
+        case = prepare_case(config, case_id='plane-gil-create')
+    else:
+        _, case = plane._case()
     module, args = native_stage_support.plane_arguments(case, plane._control([]))
 
     def exercise(call):
@@ -529,7 +537,11 @@ def test_volume_mesh_query_releases_the_gil_and_its_inputs():
 
 @pytest.mark.parametrize('entry', ['create', 'restore', 'advance', 'drive', 'snapshot', 'take_result'])
 def test_volume_native_work_allows_thread_progress(entry):
-    case = prepare_case(native_stage_support.volume_configuration(), case_id='volume-gil-' + entry)
+    config = native_stage_support.volume_configuration()
+    if entry == 'create':
+        # Use a larger uniform grid so native Run3D initialization exceeds OS wake latency.
+        config.solver.Nx, config.solver.Ny, config.solver.Nz = 64, 48, 24
+    case = prepare_case(config, case_id='volume-gil-' + entry)
     control = RunControl(native_library=str(library_path()), cpu_threads=1)
     module, args = native_stage_support.volume_arguments(case, control)
 
