@@ -273,8 +273,7 @@ Apply these rules when you add or change regression tests:
    Test conversion at that boundary.
    Keep representative end-to-end cases.
 3. Write temporary JSON, NPZ, or HDF5 files only if the test reads them.
-   Put static C++ kernel and stage contract tests in `tests/cpp/*_smoke.cpp`.
-   Do not copy public adapters into low-level binding mirrors.
+   Do not copy public adapters into `ctypes` mirrors.
 4. Do not test offscreen pixel coordinates, fixed margin values, or internal mock call counts.
    Do not add `ModuleNotFoundError` tests for deleted symbols.
    Do not add defensive tests. For example, do not test a state that the program under test cannot enter.
@@ -408,8 +407,8 @@ The reviewer's read-only role is not operating-system isolation.
 Select the reviewer as follows:
 
 - Some changes need a reviewer of a different model. These are changes to physical meaning,
-  numerical results, units, file formats, public interfaces, native bindings, the test bridge ABI,
-  platform behavior, or project rules.
+  numerical results, units, file formats, public interfaces, native extension interfaces,
+  the test-bridge ABI, platform behavior, or project rules.
 - For other work, use the independent reviewer with the shorter queue.
   This reviewer can use the same model as the author in a fresh context.
 - Use two reviewers of different models for architecture plans and agent-rule changes.
