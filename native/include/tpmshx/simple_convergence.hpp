@@ -21,6 +21,9 @@ inline const char* simple_stop_name(SimpleStop stop) {
     return names[index];
 }
 
+// Single native owner for the F2 outlet-backflow gate (zero backflow per numerical-contracts).
+inline constexpr double simple_f2_backflow_maximum = 0.;
+
 struct SimpleF2Control {
     // Resolved caller settings; the native layer supplies no alternate gates.
     double momentum_tolerance, local_mass_tolerance, global_mass_tolerance;

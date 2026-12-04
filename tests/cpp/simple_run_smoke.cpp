@@ -114,7 +114,7 @@ template<int dimension> struct Fixture {
     Control control(std::size_t budget=45) {
         Control c{};c.max_iterations=budget;c.inner_sweeps=1;c.alpha_velocity=dimension==2?.7:.5;
         c.alpha_pressure=dimension==2?.3:.2;c.alpha_density=.3;c.pressure_reference_absolute=101325.;c.gas_constant=287.05;
-        c.ideal_gas=ideal;c.convergence={1e-4,1e-6,1e-6,.01,1e-4,1e-3,2,5,60};
+        c.ideal_gas=ideal;c.convergence={1e-4,1e-6,1e-6,0.,1e-4,1e-3,2,5,60};
         c.cancel=cancel;c.progress=progress;c.context=&callbacks;
         if constexpr(dimension==2) {
             c.close_outlet_on_exit=option!=1;c.accelerate_fixed_density=option==2;
@@ -314,9 +314,24 @@ template<int d> void boundaries() {
     require(broken->phase()==SimplePhase::failed,"failed SIMPLE call remained active");
     rejects<std::logic_error>([&]{broken->snapshot_active();});rejects<std::logic_error>([&]{broken->advance();});
 }
+void zero_backflow_gate() {
+    const double velocity[]{1.};
+    const SimpleFacesView<const double> faces{{velocity,1},{},{}};
+    SimpleF2Monitor monitor(faces,{1e-4,1e-6,1e-6,0.,1e-4,1e-3,2,5,60},1);
+    const SimpleMassAudit tiny_backflow{1e-7,1.,1.,1e-7,1e-6,1};
+    const SimpleMassAudit one_percent{1e-7,1.,1.,1e-7,.01,1};
+    const SimpleMassAudit zero_backflow{1e-7,1.,1.,1e-7,0.,1};
+    require(!monitor.gates_hold(1e-5,tiny_backflow),"F2 gate accepted non-zero backflow 1e-6");
+    require(!monitor.gates_hold(1e-5,one_percent),"F2 gate accepted 1% backflow");
+    require(monitor.gates_hold(1e-5,zero_backflow),"F2 gate rejected zero backflow");
+    require(monitor.submit(1,1e-5,tiny_backflow,0.)==SimpleStop::ongoing,"F2 converged with non-zero backflow");
+    require(monitor.submit(2,1e-5,one_percent,0.)==SimpleStop::ongoing,"F2 converged with 1% backflow");
+    require(monitor.submit(3,1e-5,zero_backflow,0.)==SimpleStop::ongoing,"F2 converged before second confirmation");
+    require(monitor.submit(4,1e-5,zero_backflow,0.)==SimpleStop::tol,"F2 failed to converge with zero backflow");
+}
 }
 int main() {
-    try { continuation<2>();continuation<3>();acceleration();hierarchy();boundaries<2>();boundaries<3>();
+    try { zero_backflow_gate();continuation<2>();continuation<3>();acceleration();hierarchy();boundaries<2>();boundaries<3>();
         std::cout<<"SIMPLE state ownership, F2, pressure cadence, cancellation and invalid boundaries passed\n";return 0; }
     catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

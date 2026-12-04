@@ -153,7 +153,7 @@ def test_executed_algorithm_and_original_convergence_gates(completed):
         assert simple['final_res_mom'] < 1e-4
         assert simple['final_res_mass_local'] < 1e-6
         assert simple['final_res_mass_global'] < 1e-6
-        assert simple['outlet_backflow_frac'] <= .01
+        assert simple['outlet_backflow_frac'] == 0.
     histories = [row['true_h_balance'] for row in diagnostics['_ltne_info']]
     assert histories
     for balance in [*histories, diagnostics['true_h_balance']]:

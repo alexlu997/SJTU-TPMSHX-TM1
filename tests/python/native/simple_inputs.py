@@ -110,7 +110,7 @@ def f2_settings(solver):
             ('mom_tol', 'mom_tol', 1e-4),
             ('mass_local_tol', 'mass_local_tol', 1e-6),
             ('mass_global_tol', 'mass_global_tol', 1e-6),
-            ('backflow_max', 'f2_backflow_max', .01),
+            ('backflow_max', 'f2_backflow_max', 0.),
             ('n_confirm', 'f2_n_confirm', 2),
             ('mom_every', 'f2_mom_every', 5),
             ('vtol', 'f2_velocity_check_tol', 1e-4),

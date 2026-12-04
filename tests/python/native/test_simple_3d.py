@@ -127,7 +127,7 @@ def assert_result(out, actual, native):
         np.testing.assert_allclose(row[[1, 8, 9, 10]], [max(components), *components],
                                    rtol=3e-12, atol=2e-13)
     if out[1]:
-        assert out[6] < 1e-4 and out[7] < 1e-6 and out[8] < 1e-6 and out[9] <= .01
+        assert out[6] < 1e-4 and out[7] < 1e-6 and out[8] < 1e-6 and out[9] == 0.
 
 
 
