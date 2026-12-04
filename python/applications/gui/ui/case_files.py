@@ -360,8 +360,12 @@ class CaseFiles:
             table = {'conditions': conditions}
             if requirements is not None:
                 table['mass_requirements'] = requirements
+            from tm1.model_configs.model_parameters import air_pressure_limit_error_zh
             validated_rows = validate_condition_table(table)
-            validate_condition_air_pressures(validated_rows, _preset_fluid('A'), _preset_fluid('B'))
+            validate_condition_air_pressures(
+                validated_rows, _preset_fluid('A'), _preset_fluid('B'),
+                error_text=air_pressure_limit_error_zh,
+            )
         if 'optimization_bounds' in preset:
             from tm1.data_types.compute_config import ZoneInputConfig
             bounds = preset['optimization_bounds']
@@ -436,12 +440,12 @@ class CaseFiles:
                         if not (math.isfinite(kelvin) and kelvin > 0):
                             raise ValueError(f'{name}: Must be above 0 K')
                     if name in ('le_PinA', 'le_PinB'):
-                        from tm1.model_configs.model_parameters import air_max_pressure_pa
+                        from tm1.model_configs.model_parameters import (
+                            air_max_pressure_pa, air_pressure_limit_error_zh,
+                        )
                         side = name[-1]
                         if _preset_fluid(side) == 'air' and number >= air_max_pressure_pa():
-                            raise ValueError(
-                                f'{name}: 空气流体 {side} 入口压力须 < {air_max_pressure_pa()/1e6:g} MPa'
-                            )
+                            raise ValueError(f'{name}: {air_pressure_limit_error_zh(side)}')
                 if section == 'combos':
                     widget = getattr(window, name, None)
                     if name in ('combo_dirA', 'combo_dirB'):

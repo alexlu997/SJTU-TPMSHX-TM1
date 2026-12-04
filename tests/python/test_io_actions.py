@@ -1611,10 +1611,13 @@ def test_gui_air_pressure_limit_rejects_form_preset_and_sensitivity(win, monkeyp
         monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a, **k: (str(bo_file), 'JSON (*.json)'))
         win.optimization.import_conditions()
         assert win.optimization.conditions is None
+        assert win.optimization._action_notice is not None
+        assert '空气' in win.optimization._action_notice.detail
+        assert '10 MPa' in win.optimization._action_notice.detail
 
         bad_bo_preset = win.case_files.capture_current_preset('bad-bo-air')
         bad_bo_preset['optimization_conditions'] = [bo_row]
-        with pytest.raises(ValueError, match=r'10 MPa'):
+        with pytest.raises(ValueError, match=r'空气.*10 MPa'):
             win.case_files.validate_preset(bad_bo_preset)
 
         # Sensitivity dialog rejects 10 MPa air with Chinese error text.

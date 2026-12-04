@@ -95,7 +95,7 @@ SCO2_T_RANGE_K = tuple(_MODEL['sco2']['temperature_range_K'])
 _GEOMETRY_RESTRICTIONS = _MODEL['geometry_restrictions']
 
 
-def validate_air_inlet_pressure(pressure, *, side=None, field=None):
+def validate_air_inlet_pressure(pressure, *, side=None, field=None, error_text=air_pressure_limit_error):
     """Reject ideal-gas air inlet pressure at or above the configured limit."""
     if isinstance(pressure, bool):
         return
@@ -103,10 +103,10 @@ def validate_air_inlet_pressure(pressure, *, side=None, field=None):
         value = float(pressure)
     except (TypeError, ValueError):
         return
-    if isfinite(value) and value >= AIR_MAX_P_PA:
+    if value >= AIR_MAX_P_PA:
         from tm1.run_control.diagnostics import diagnosed
         raise diagnosed(
-            ValueError(air_pressure_limit_error(side)), 'input.invalid',
+            ValueError(error_text(side)), 'input.invalid',
             field=field, side=side, P_abs_Pa=value, max_Pa=AIR_MAX_P_PA,
         )
 

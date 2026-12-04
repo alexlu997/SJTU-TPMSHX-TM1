@@ -53,14 +53,15 @@ def validate_condition_table(payload):
     return deepcopy(rows)
 
 
-def validate_condition_air_pressures(rows, fluid_a, fluid_b):
+def validate_condition_air_pressures(rows, fluid_a, fluid_b, *, error_text=None):
     """Reject BO condition rows whose ideal-gas air inlet pressure is at or above the limit."""
+    kwargs = {} if error_text is None else {'error_text': error_text}
     fluids = {'A': fluid_a, 'B': fluid_b}
     for row in rows:
         for side in 'AB':
             if fluids[side] == 'air':
                 validate_air_inlet_pressure(
-                    row[f'P_in_{side}_Pa'], side=side, field=f'fluid_{side}.P_in_Pa')
+                    row[f'P_in_{side}_Pa'], side=side, field=f'fluid_{side}.P_in_Pa', **kwargs)
 
 
 def _validate_condition_air_pressures(config, rows):

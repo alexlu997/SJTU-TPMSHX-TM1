@@ -732,9 +732,10 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                             reason = "Must be > 0"
                     elif attr in ('le_PinA', 'le_PinB') and v >= AIR_MAX_P_PA:
                         from tm1.applications.gui.ui.window_config import _parse_fluid_label
+                        from tm1.model_configs.model_parameters import air_pressure_limit_error_zh
                         side = attr[-1]
                         if _parse_fluid_label(getattr(self, f'combo_fluid{side}', None)) == 'air':
-                            reason = f"空气流体 {side} 入口压力须 < {AIR_MAX_P_PA/1e6:g} MPa"
+                            reason = air_pressure_limit_error_zh(side)
                 except ValueError:
                     reason = "Must be a number"
 

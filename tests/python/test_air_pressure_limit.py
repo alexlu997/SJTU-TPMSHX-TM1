@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 import math
-import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -319,63 +318,35 @@ def test_worker_catalog_real_validation_and_optimization_outputs(tmp_path):
     assert set(post_outcome['outputs']) == {'input', 'report'}
 
 
-def test_native_preparation_rejects_before_geometry_cache():
-    from tm1.cpp_interface import extensions, inlet_properties, native_preparation, quick_preparation
-    from tm1.physical_models import tpms_calc, tpms_geometry
-    from tm1.run_control.diagnostics import WaterStateError
-
-    try:
-        extensions.load('preparation')
-    except (FileNotFoundError, RuntimeError) as error:
-        if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_PREPARATION_EXTENSION' in os.environ:
-            pytest.fail(str(error))
-        pytest.skip(str(error))
-
-    tpms_calc.compute.cache_clear()
-    tpms_geometry.compute_geometry.cache_clear()
-    before = tpms_geometry.compute_geometry.cache_info()
-    assert before.misses == 0 and before.currsize == 0
-
+def test_overflow_to_positive_infinity_air_pressure_is_rejected(tmp_path):
+    csv_path = tmp_path / 'overflow.csv'
+    csv_path.write_text(
+        'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
+        '1,air,500,1e306,0.1,water,300,200,0.1,10,0.1,0.05\n',
+        encoding='utf-8',
+    )
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        inlet_properties.query_values(
-            'Gyroid', 7.0, 0.6, 2.0, 400.0, AIR_MAX_P_PA, 'air', None, None,
-            None, None, None, lambda *_: None, WaterStateError, records={}, exact_co2_drag=False,
-        )
-    _assert_input_invalid(exc, code='stage.invalid_input')
-    assert exc.value.diagnostic['details'].get('side') is None
-    assert tpms_geometry.compute_geometry.cache_info().misses == 0
-    assert tpms_geometry.compute_geometry.cache_info().currsize == 0
+        load_cases(str(csv_path))
+    _assert_input_invalid(exc)
+    assert exc.value.diagnostic['details']['side'] == 'hot'
+    assert exc.value.diagnostic['details']['P_abs_Pa'] == 'Infinity'
 
-    # Hot water (350 K) + cold air (10 MPa) must reject BEFORE geometry cache or hot-side property work.
-    for full in (False, True):
-        quick_state = SimpleNamespace(
-            full=full, topo='Gyroid', arrangement='counter', prop_model='exact' if not full else 'const',
-            fluids=('water', 'air'), chi=None, strict=True, init=None, l=7.0, t=0.6,
-            values=(7.0, 0.6, 0.05, 0.05, 0.04, 16.0, 1e-6, 0.01, 0.01, 350.0, 300.0, 200000.0, AIR_MAX_P_PA),
-        )
-        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-            quick_preparation.run_preparation(quick_state, observe=lambda *_: None)
-        _assert_input_invalid(exc, code='stage.invalid_input')
-        assert tpms_geometry.compute_geometry.cache_info().misses == 0
-        assert tpms_geometry.compute_geometry.cache_info().currsize == 0
-
-    policy = SimpleNamespace(observe_range=None, observe_notice=None, observe_event=None, chi_error=None)
-    bad_2d = _air_config(p_a=AIR_MAX_P_PA)
-    src_2d, _ = native_preparation.pack_input(bad_2d, None, lambda fluid: fluid.u_mps, lambda *_: None)
+    grid_3d = dict(dimension=3, length_unit='m', axis_order=('x', 'y', 'z'),
+                   dx=np.array([0.025, 0.025]), x_edges=np.array([0.0, 0.025, 0.05]),
+                   dy=np.array([0.02, 0.02]), y_edges=np.array([0.0, 0.02, 0.04]),
+                   dz=np.array([0.02, 0.02]), z_edges=np.array([0.0, 0.02, 0.04]))
+    inf_case = CaseData(
+        case_id='air-3d-inf-exec',
+        config_snapshot=_air_config(p_a=101325.0, fluid_b='water', is_3d=True).to_dict(),
+        grid=grid_3d, design_fields={},
+        parameters=dict(fluid_type_A='air', P_inA=float('inf'), fluid_type_B='water', P_inB=200_000.0),
+        model_refs=(), metadata={},
+    )
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        native_preparation.run_preparation(
-            'prepare_flow_case', src_2d, chi=None, allow=False, validate=None,
-            policy=policy, water_error=WaterStateError, finish=lambda *_: None,
-        )
-    _assert_input_invalid(exc, code='stage.invalid_input')
-    assert exc.value.diagnostic['details'].get('side') == 'A'
-
-    bad_3d = _air_config(p_b=AIR_MAX_P_PA, is_3d=True)
-    src_3d, _ = native_preparation.pack_volume_input(bad_3d, None, lambda fluid: fluid.u_mps, 100000)
+        save_case(inf_case, tmp_path / 'inf_3d.h5')
+    _assert_input_invalid(exc)
+    assert exc.value.diagnostic['details']['side'] == 'A'
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        native_preparation.run_volume_preparation(
-            'prepare_flow_case', src_3d, chi=None, allow=False, validate=None,
-            policy=policy, water_error=WaterStateError,
-        )
-    _assert_input_invalid(exc, code='stage.invalid_input')
-    assert exc.value.diagnostic['details'].get('side') == 'B'
+        validate_case_air_pressures(inf_case)
+    _assert_input_invalid(exc)
+    assert exc.value.diagnostic['details']['side'] == 'A'

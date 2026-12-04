@@ -164,6 +164,14 @@ def air_pressure_limit_error(side=None):
     return f'{prefix} inlet pressure must be < {limit_mpa:g} MPa'
 
 
+def air_pressure_limit_error_zh(side=None):
+    """Return the Chinese GUI air inlet pressure error text from the same limit."""
+    limit_mpa = air_max_pressure_pa() / 1e6
+    prefix = (f'空气流体 {side} ' if side in ('A', 'B')
+              else f'空气{side}' if side else '空气')
+    return f'{prefix}入口压力须 < {limit_mpa:g} MPa'
+
+
 def load_quick_design_parameters():
     """Return fresh Quick Design defaults with unresolved optional controls."""
     return _copy_json(_cached_resource(_read_model_parameters)['quick_design'])
