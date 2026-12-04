@@ -52,10 +52,10 @@ def _quick_case_kwargs(**overrides):
     return base
 
 
-def _assert_input_invalid(exc_info):
+def _assert_input_invalid(exc_info, *, code='input.invalid'):
     error = exc_info.value
     assert '10' in str(error) and 'MPa' in str(error)
-    assert getattr(error, 'diagnostic', {}).get('code') == 'input.invalid'
+    assert getattr(error, 'diagnostic', {}).get('code') == code
 
 
 def test_single_owner_limit_and_boundary():
@@ -227,29 +227,29 @@ def test_native_preparation_rejects_high_pressure_air():
             'Gyroid', 7.0, 0.6, 2.0, 400.0, AIR_MAX_P_PA, 'air', None, None,
             None, None, None, lambda *_: None, WaterStateError, records={}, exact_co2_drag=False,
         )
-    _assert_input_invalid(exc)
-    assert exc.value.diagnostic.get('side') is None
+    _assert_input_invalid(exc, code='stage.invalid_input')
+    assert exc.value.diagnostic['details'].get('side') is None
 
     policy = SimpleNamespace(observe_range=None, observe_notice=None, observe_event=None, chi_error=None)
     bad_2d = _air_config(p_a=AIR_MAX_P_PA)
     src_2d, _ = native_preparation.pack_input(bad_2d, None, lambda fluid: fluid.u_mps, lambda *_: None)
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         native_preparation.run_preparation(
-            'resolve_inlet_flow', src_2d, chi=None, allow=False, validate=None,
+            'prepare_flow_case', src_2d, chi=None, allow=False, validate=None,
             policy=policy, water_error=WaterStateError, finish=lambda *_: None,
         )
-    _assert_input_invalid(exc)
-    assert exc.value.diagnostic.get('side') == 'A'
+    _assert_input_invalid(exc, code='stage.invalid_input')
+    assert exc.value.diagnostic['details'].get('side') == 'A'
 
     bad_3d = _air_config(p_b=AIR_MAX_P_PA, is_3d=True)
-    src_3d = native_preparation.pack_volume_input(bad_3d, None, lambda fluid: fluid.u_mps, 100000)
+    src_3d, _ = native_preparation.pack_volume_input(bad_3d, None, lambda fluid: fluid.u_mps, 100000)
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         native_preparation.run_volume_preparation(
-            'resolve_inlet_flow', src_3d, chi=None, allow=False, validate=None,
+            'prepare_flow_case', src_3d, chi=None, allow=False, validate=None,
             policy=policy, water_error=WaterStateError,
         )
-    _assert_input_invalid(exc)
-    assert exc.value.diagnostic.get('side') == 'B'
+    _assert_input_invalid(exc, code='stage.invalid_input')
+    assert exc.value.diagnostic['details'].get('side') == 'B'
 
     quick_state = SimpleNamespace(
         full=False, topo='Gyroid', arrangement='counter', prop_model='exact',
@@ -258,4 +258,4 @@ def test_native_preparation_rejects_high_pressure_air():
     )
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         quick_preparation.run_preparation(quick_state, observe=lambda *_: None)
-    _assert_input_invalid(exc)
+    _assert_input_invalid(exc, code='stage.invalid_input')
