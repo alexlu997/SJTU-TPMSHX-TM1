@@ -1567,3 +1567,41 @@ def test_optimization_volume_copy_and_export_require_current_render(
         win.optimization.result_tabs.setCurrentWidget(win.optimization.pareto_canvas)
         win.optimization._volume_ready = False
         win.result_export.refresh_export_button()
+
+
+def test_gui_air_pressure_limit_rejects_form_preset_and_sensitivity(win, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from tm1.applications.gui.ui.sensitivity import SensitivityDialog
+    from tm1.model_configs.model_parameters import air_max_pressure_pa
+
+    saved_preset = win.case_files.capture_current_preset('restore')
+    try:
+        win.combo_fluidA.setCurrentIndex(0)  # Air
+        win.le_PinA.setText(str(int(air_max_pressure_pa())))
+        win._field_validators['le_PinA']()
+        assert win.le_PinA.property('inpError') == 'true'
+        assert '10 MPa' in win.le_PinA.toolTip()
+
+        monkeypatch.setattr(QMessageBox, 'exec', lambda self: QMessageBox.StandardButton.Ok)
+        assert not win.single_run.validate_inputs()
+
+        bad_preset = win.case_files.capture_current_preset('bad-air')
+        with pytest.raises(ValueError, match=r'10 MPa'):
+            win.case_files.validate_preset(bad_preset)
+
+        dialog = SensitivityDialog(win)
+        try:
+            with pytest.raises(ValueError, match=r'10 MPa'):
+                dialog._collect_fixed_params(('L_cell', 't'))
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+        # sCO2 at 12 MPa remains valid in both form and preset validation.
+        win.combo_fluidA.setCurrentIndex(2)
+        win.le_PinA.setText('12000000')
+        win._field_validators['le_PinA']()
+        assert win.le_PinA.property('inpError') == 'false'
+        win.case_files.validate_preset(win.case_files.capture_current_preset('valid-sco2'))
+    finally:
+        win.case_files.apply_user_preset(saved_preset, show_notice=False)

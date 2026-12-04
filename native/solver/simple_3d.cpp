@@ -1,4 +1,5 @@
 #include "tpmshx/simple_3d.hpp"
+#include "tpmshx/model_coefficients.hpp"
 #include "tpmshx/simple_momentum.hpp"
 
 #include <algorithm>
@@ -445,7 +446,9 @@ struct Simple3DSolver::Impl {
     void density(const Simple3DMaterialView& m,Simple3DStateView s,const Simple3DControl& control) {
         for (std::size_t n=0;n<s.pressure.size;++n) {
             double absolute=s.pressure[n]+control.pressure_reference_absolute;
-            const bool clipped=absolute<1e3||absolute>10e6;absolute=std::clamp(absolute,1e3,10e6);
+            constexpr double min_p=model_coefficients::pressure_floor_pa;
+            constexpr double max_p=model_coefficients::air_max_pressure_pa;
+            const bool clipped=absolute<min_p||absolute>max_p;absolute=std::clamp(absolute,min_p,max_p);
             if (clipped) { ++pressure_clip_hits;s.pressure[n]=absolute-control.pressure_reference_absolute; }
             const double density=absolute/(control.gas_constant*m.temperature[n]);
             s.density[n]=control.alpha_density*density+(1.-control.alpha_density)*s.density[n];

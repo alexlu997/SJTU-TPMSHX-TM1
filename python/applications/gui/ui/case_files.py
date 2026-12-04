@@ -417,6 +417,24 @@ class CaseFiles:
                         kelvin = float(temp_text_to_kelvin(str(value), temp_unit))
                         if not (math.isfinite(kelvin) and kelvin > 0):
                             raise ValueError(f'{name}: Must be above 0 K')
+                    if name in ('le_PinA', 'le_PinB'):
+                        from tm1.applications.gui.ui.window_config import _parse_fluid_label
+                        from tm1.model_configs.model_parameters import (
+                            air_max_pressure_pa, air_pressure_limit_error,
+                        )
+                        side = name[-1]
+                        combo_name = f'combo_fluid{side}'
+                        widget = getattr(window, combo_name, None)
+                        if combo_name in combos:
+                            idx = combos[combo_name]
+                            if type(idx) is int and widget is not None and 0 <= idx < widget.count():
+                                is_air = widget.itemText(idx).strip().lower() == 'air'
+                            else:
+                                is_air = idx == 0
+                        else:
+                            is_air = _parse_fluid_label(widget) == 'air'
+                        if is_air and number >= air_max_pressure_pa():
+                            raise ValueError(f'{name}: {air_pressure_limit_error(side)}')
                 if section == 'combos':
                     widget = getattr(window, name, None)
                     if name in ('combo_dirA', 'combo_dirB'):

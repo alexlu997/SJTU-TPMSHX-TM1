@@ -24,6 +24,7 @@ MODEL_VERSIONS = {
 _SCALARS = {
     'constants': ('gas_constant', 'air_molar_mass', 'standard_pressure_pa',
                   'celsius_zero_K', 'model_h_reference_K'),
+    'air': ('max_pressure_Pa',),
     'water': ('cp',),
     'nu': ('pr_air', 'roughness_factor', 'laminar_floor'),
     'roughness': ('nu_gain_power',),
@@ -148,6 +149,19 @@ def _read_model_parameters():
 def load_model_parameters():
     """Return a fresh copy of the validated model parameters."""
     return _copy_json(_cached_resource(_read_model_parameters))
+
+
+def air_max_pressure_pa():
+    """Return the exclusive upper pressure limit in Pa for ideal-gas air inlets."""
+    return float(_cached_resource(_read_model_parameters)['air']['max_pressure_Pa'])
+
+
+def air_pressure_limit_error(side=None):
+    """Return the air inlet pressure error text with the configured limit and unit."""
+    limit_mpa = air_max_pressure_pa() / 1e6
+    prefix = (f'Air fluid {side}' if side in ('A', 'B')
+              else f'Air {side}' if side else 'Air')
+    return f'{prefix} inlet pressure must be < {limit_mpa:g} MPa'
 
 
 def load_quick_design_parameters():

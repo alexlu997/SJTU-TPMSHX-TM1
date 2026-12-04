@@ -154,6 +154,9 @@ class SensitivityDialog(QDialog):
             'T_in': read('le_TinA', 'Fluid A inlet temperature (absolute K)'),
             'P_in': read('le_PinA', 'Fluid A inlet pressure (Pa)', default=pressure_default),
         }
+        from tm1.model_configs.model_parameters import air_max_pressure_pa, air_pressure_limit_error
+        if fixed['P_in'] >= air_max_pressure_pa():
+            raise ValueError(air_pressure_limit_error('A'))
         attrs = {'L_cell': 'le_Lcell', 't': 'le_t', 'u_A': 'le_uA'}
         for key, label, unit, *_ in SWEEP_PARAMS:
             if key not in swept_keys:

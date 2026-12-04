@@ -29,6 +29,12 @@ class DesignCase:
                 valid = False
             if not valid:
                 raise ValueError(f'工况 {self.case}: {name} must be a finite number')
+        from tm1.data_types.compute_config import validate_air_inlet_pressure
+        for side, fluid_attr, pressure_attr in (('hot', 'hot_fluid', 'P_in_h'),
+                                                ('cold', 'cold_fluid', 'P_in_c')):
+            fluid = getattr(self, fluid_attr)
+            if isinstance(fluid, str) and fluid.strip().lower() == 'air':
+                validate_air_inlet_pressure(getattr(self, pressure_attr), side=side, field=pressure_attr)
 
 # 必备基础列; duty 列 (Q_kW / dT_h_K) 至少出现一个
 _BASE = ["case","hot_fluid","T_in_h_K","P_in_h_kPa","mdot_h",

@@ -11,7 +11,7 @@ from time import monotonic
 
 import numpy as np
 
-from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
+from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig, validate_air_inlet_pressure
 from tm1.file_io.text_file import read_json, write_text
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
@@ -53,9 +53,18 @@ def validate_condition_table(payload):
     return deepcopy(rows)
 
 
+def _validate_condition_air_pressures(config, rows):
+    for row in rows:
+        for side in 'AB':
+            if getattr(config, f'fluid_{side}').type == 'air':
+                validate_air_inlet_pressure(
+                    row[f'P_in_{side}_Pa'], side=side, field=f'fluid_{side}.P_in_Pa')
+
+
 def condition_inputs(cfg, rows):
     """Build the condition inputs from the case and its mass flow rates."""
     if rows:
+        _validate_condition_air_pressures(cfg, rows)
         return [(row['condition_id'], replace(cfg, **{
             f'fluid_{side}': replace(getattr(cfg, f'fluid_{side}'),
                 T_in_K=row[f'T_in_{side}_K'], P_in_Pa=row[f'P_in_{side}_Pa'], mass_flow_kg_s=None)
@@ -76,6 +85,7 @@ def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, s
         config.validate()
     else:
         rows = validate_condition_table({'conditions': rows})
+        _validate_condition_air_pressures(config, rows)
     if mass_requirements is not None:
         from .mass_design import validate_mass_requirements
         ids = [row['condition_id'] for row in rows] if rows else ['current']
@@ -244,6 +254,9 @@ def _search(run, args, context):
         context.cause = error
         if isinstance(error, FileExistsError) and error.filename and Path(error.filename).resolve() == directory:
             return failed_outcome('job.output_exists', error)
+        diagnostic = getattr(error, 'diagnostic', None)
+        if diagnostic is not None:
+            return dict(state='failed', outputs={}, summary={}, error=diagnostic)
         outcome = failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
     if context.output_directory is not None:
         outcome['outputs'] = {role: str(directory / name) for role, name in
