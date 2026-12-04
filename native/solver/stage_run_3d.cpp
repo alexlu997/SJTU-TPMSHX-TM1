@@ -6,6 +6,7 @@
 #include "enthalpy_c_views.hpp"
 #include "tpmshx/grid.hpp"
 #include "tpmshx/model_coefficients.hpp"
+#include "tpmshx/simple_convergence.hpp"
 
 #include <algorithm>
 #include <array>
@@ -187,7 +188,7 @@ struct Controls3D {
             choice(r.adaptive_pressure_tolerance, 1), choice(r.track_momentum, 0),
             cells >= count(r.parallel_threshold, 200000) ? 1u : 0u,
             {f2_tolerance(r.mom_tol, 1e-4), f2_tolerance(r.mass_local_tol, 1e-6), f2_tolerance(r.mass_global_tol, 1e-6),
-             0., 1e-4, 1e-3, 2, 5, 60}};
+             tpmshx::simple_f2_backflow_maximum, 1e-4, 1e-3, 2, 5, 60}};
         c.enthalpy_iterations = count(r.energy_iterations, defaults.max_iterations);
         c.enthalpy_sweeps = count(r.energy_sweeps, defaults.sweeps); c.enthalpy_omega = number(r.energy_omega, defaults.omega);
         c.enthalpy_update_tolerance = number(r.energy_update_tolerance, defaults.update_tolerance);

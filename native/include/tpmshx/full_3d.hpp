@@ -70,7 +70,7 @@ struct Full3DControl {
     int envelope_mode = 0;   // 0 raise, 1 warn, 2 off; all retain gate truth
     Simple3DControl simple{2000,1,100,.5,.2,.3,0.,model_coefficients::envelope_r_air,.05,
         true,true,false,true,false,Simple3DOrdering::natural,
-        {1e-4,1e-6,1e-6,0.,1e-4,1e-3,2,5,60},nullptr,nullptr,nullptr};
+        {1e-4,1e-6,1e-6,simple_f2_backflow_maximum,1e-4,1e-3,2,5,60},nullptr,nullptr,nullptr};
     EnthalpyControl enthalpy = full_enthalpy_control(3);
     ModelHIterationOverrides model_h_iterations;
     std::optional<double> initial_solid_temperature;
