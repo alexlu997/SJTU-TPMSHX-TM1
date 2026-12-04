@@ -13,14 +13,23 @@ HANDLER_PACKAGES = tuple('tm1.' + name + '.' for name in (
     'applications.worker', 'preprocess', 'physical_models'))
 
 # JSON Schema accepts 2.0 as an integer. The handlers need a Python int (joblib, RunControl, ranges).
-_Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
     'integer', lambda checker, value: isinstance(value, int) and not isinstance(value, bool)))
+
+
+def validate_value(validator, part, value):
+    error = next(validator.iter_errors(value), None)
+    if error is not None:
+        path = '.'.join(map(str, (part, *error.absolute_path)))
+        # A validation message can contain the complete input (up to 16 MiB).
+        raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{path}: failed {error.validator}', path=path)
 
 
 class Catalog:
     def __init__(self):
         root = files(__package__).joinpath('schemas', 'v1')
         resources = []
+        self.schemas = {}
         self.validators = {}
         self.handlers = {}
         self._loaded = {}
@@ -31,6 +40,7 @@ class Catalog:
                 schema = json.loads(file.read_text(encoding='utf-8'))
                 resources.append((schema['$id'], Resource.from_contents(schema)))
                 name = file.name.removesuffix('.json')
+                self.schemas[name] = schema
                 if handler := schema.get('x-tm1-handler'):
                     if not handler.startswith(HANDLER_PACKAGES):
                         raise ValueError(f'Invalid handler for {name}: {handler}')
@@ -39,19 +49,15 @@ class Catalog:
                         self.operations.append(name)
                     elif folder.name == 'routes':
                         self.routes.append(name)
-        registry = Registry().with_resources(resources)
+        self.registry = Registry().with_resources(resources)
         for identifier, resource in resources:
-            validator = _Validator(resource.contents, registry=registry)
+            validator = Validator(resource.contents, registry=self.registry)
             name = identifier.rsplit('/', 1)[1]
             for part in resource.contents['$defs']:
                 self.validators[name, part] = validator.evolve(schema={'$ref': identifier + '#/$defs/' + part})
 
     def validate(self, name, part, value):
-        error = next(self.validators[name, part].iter_errors(value), None)
-        if error is not None:
-            path = '.'.join(map(str, (part, *error.absolute_path)))
-            # jsonschema's full message can quote the complete (up to 16 MiB) input.
-            raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{path}: failed {error.validator}', path=path)
+        validate_value(self.validators[name, part], part, value)
 
     def handler(self, name):
         if name not in self._loaded:

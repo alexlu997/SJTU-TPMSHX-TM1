@@ -53,6 +53,9 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 | `design.sensitivity_sweep` | 拓扑、固定参数、两个不同的扫描轴、评价指标及 3 至 25 个步数 | 坐标和先按 y 后按 x 索引的网格。失败点为 null，另附失败总数、首条错误及适用范围说明。 |
 | `optimization.load_design` | `study_dir`、`design_index` 和 `current_config` | 校核几何、连续场和质量流量后，在 `config` 中返回归档的连续场算例。 |
 
+两项 TPMS 查询的数值输入都必须大于零。入口使用绝对温度和绝对压力。壁厚须小于胞元尺寸，几何模型还会检查孔隙或插值表范围。各字段的范围与单位见[几何模式](../python/applications/protocol/schemas/v1/public/model.tpms_geometry.json)和[单点模式](../python/applications/protocol/schemas/v1/public/model.tpms_point.json)。
+单点查询返回所选 Nu 关联式的 Re 适用区间。换热量需计算完整工况，设计合格性需要单独的验证证据。
+
 单一查询线程负责原生查询和缓存预热，按请求到达顺序执行。扫描期间到达的短查询等待扫描结束。
 GUI 在事件循环中接收回复，表单在显示结果前核对版本。手动输入的网格数保留。
 预检令牌保留至最后一次确认。修改表单、取消或关闭窗口后，旧确认框不能启动该次计算。
@@ -75,8 +78,10 @@ GUI 在事件循环中接收回复，表单在显示结果前核对版本。手�
 | 处理函数出现未分类异常或回复超长 | -32603 | 返回 `internal.error`，保持连接 |
 
 GUI 待发送的请求超过 16 MiB 时，GUI 在发送前报告 `protocol.invalid_arguments`。
-单点查询将 `Sco2NuConfig.validate` 的输入拒绝映射为 `input.invalid`。预检将
-`InvalidGeometryError` 映射为同一代码。未分类的原生异常归为内部错误。既有异常文本可能包含主机路径。
+GUI 发送几何或入口表单前，使用同一参数模式校验输入。壁厚大于或等于胞元尺寸时，两项查询均返回
+`input.invalid`，并指出字段 `t_wall_mm`。物理输入错误会给出几何或入口修正提示，原生输入诊断保存在原因链中。
+特定流体诊断保留原代码，如 `fluid.water_state`。单点查询的 `sco2_nu` 设置无效或预检出现
+`InvalidGeometryError` 时也返回 `input.invalid`。意外异常归为内部错误，错误文本可能包含主机路径。
 
 活动任务结束后，GUI 发送私有请求 `sys.shutdown`，参数和结果均为空对象。10 秒后进程仍在运行，
 GUI 将终止它。连接丢失时，尚未完成的查询返回错误。如果 GUI 仍在跟踪作业，已就绪的工作进程退出后，GUI 会在同一存储目录启动替代进程。工作进程在握手完成前退出时，GUI 会为正在跟踪的作业报告 `worker.disconnected`。没有作业时，后续查询启动工作进程。

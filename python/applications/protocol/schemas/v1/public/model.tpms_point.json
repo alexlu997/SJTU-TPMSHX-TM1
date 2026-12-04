@@ -1,23 +1,71 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "tm1:protocol/1/public/model.tpms_point",
+  "description": "Calculate the fluid properties, drag and heat transfer at one inlet. A full case calculation is necessary for exchanger heat duty. Design qualification requires separate evidence.",
+  "x-tm1-tool": "tm1_model_tpms_point",
   "x-tm1-kind": "query",
   "x-tm1-handler": "tm1.applications.worker.query.tpms_point",
   "$defs": {
     "params": {
       "type": "object",
+      "description": "Cell geometry, fluid inlet conditions and model settings.",
       "properties": {
-        "topology": {"enum": ["Diamond", "Gyroid"]},
-        "L_cell_mm": {"type": "number", "x-unit": "mm"},
-        "t_wall_mm": {"type": "number", "x-unit": "mm"},
-        "k_s_W_mK": {"type": "number", "x-unit": "W/(m·K)"},
-        "u_mps": {"type": "number", "x-unit": "m/s"},
-        "T_in_K": {"type": "number", "x-unit": "K"},
-        "P_in_Pa": {"type": "number", "x-unit": "Pa"},
-        "fluid": {"enum": ["air", "water", "sco2", "co2"]},
-        "sco2_nu": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/Sco2NuConfig"},
-        "co2_geometry": {"type": "boolean"},
-        "df_mode": {"enum": ["cfd_smooth", "experimental"]}
+        "topology": {
+          "enum": ["Diamond", "Gyroid"],
+          "description": "Cell topology. Select Diamond or Gyroid."
+        },
+        "L_cell_mm": {
+          "type": "number",
+          "x-unit": "mm",
+          "description": "Cell edge length.",
+          "exclusiveMinimum": 0
+        },
+        "t_wall_mm": {
+          "type": "number",
+          "x-unit": "mm",
+          "description": "Full wall thickness. Use t_wall_mm < L_cell_mm. Standard TPMS geometry requires 2 * t_wall_mm < L_cell_mm. The CO2 table covers cell lengths from 4 to 8 mm and wall thicknesses from 0.3 to 0.6 mm.",
+          "exclusiveMinimum": 0
+        },
+        "k_s_W_mK": {
+          "type": "number",
+          "x-unit": "W/(m·K)",
+          "description": "Thermal conductivity of the solid material.",
+          "exclusiveMinimum": 0
+        },
+        "u_mps": {
+          "type": "number",
+          "x-unit": "m/s",
+          "description": "Interstitial inlet speed in one fluid channel.",
+          "exclusiveMinimum": 0
+        },
+        "T_in_K": {
+          "type": "number",
+          "x-unit": "K",
+          "description": "Absolute inlet temperature.",
+          "exclusiveMinimum": 0
+        },
+        "P_in_Pa": {
+          "type": "number",
+          "x-unit": "Pa",
+          "description": "Absolute inlet pressure.",
+          "exclusiveMinimum": 0
+        },
+        "fluid": {
+          "enum": ["air", "water", "sco2", "co2"],
+          "description": "Inlet fluid. Select air, liquid water, supercritical CO2 (sco2), or CO2 (co2)."
+        },
+        "sco2_nu": {
+          "$ref": "tm1:protocol/1/common/compute_config#/$defs/Sco2NuConfig",
+          "description": "Nusselt correlation settings for supercritical CO2."
+        },
+        "co2_geometry": {
+          "type": "boolean",
+          "description": "Select the CO2 geometry table for this inlet. The co2 fluid always uses this table."
+        },
+        "df_mode": {
+          "enum": ["cfd_smooth", "experimental"],
+          "description": "Darcy-Forchheimer model selection. Use cfd_smooth for the CFD model or experimental for the calibrated model."
+        }
       },
       "required": [
         "topology",
@@ -36,36 +84,59 @@
     },
     "result": {
       "type": "object",
+      "description": "Geometry, inlet properties and correlation results for one fluid side.",
       "properties": {
-        "porosity_frac": {
+        "porosity_frac": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/result/properties/porosity_frac"},
+        "porosity_A_frac": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/result/properties/porosity_A_frac"},
+        "porosity_B_frac": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/result/properties/porosity_B_frac"},
+        "a_s_1_m": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/result/properties/a_s_1_m"},
+        "D_h_m": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/result/properties/D_h_m"},
+        "K_ss_W_mK": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/result/properties/K_ss_W_mK"},
+        "Re": {
           "type": "number",
           "x-unit": "1",
-          "description": "Total void volume divided by the total cell volume."
+          "description": "Inlet Reynolds number based on the hydraulic diameter and interstitial speed."
         },
-        "porosity_A_frac": {
+        "Nu": {
           "type": "number",
           "x-unit": "1",
-          "description": "Side A void volume divided by the total cell volume."
+          "description": "Inlet Nusselt number based on the hydraulic diameter."
         },
-        "porosity_B_frac": {
+        "K_df_m2": {"type": "number", "x-unit": "m²", "description": "Darcy permeability."},
+        "cF_df_1_m": {
           "type": "number",
-          "x-unit": "1",
-          "description": "Side B void volume divided by the total cell volume."
+          "x-unit": "1/m",
+          "description": "Forchheimer inertial drag coefficient."
         },
-        "a_s_1_m": {"type": "number", "x-unit": "1/m"},
-        "D_h_m": {"type": "number", "x-unit": "m"},
-        "K_ss_W_mK": {"type": "number", "x-unit": "W/(m·K)"},
-        "Re": {"type": "number", "x-unit": "1"},
-        "Nu": {"type": "number", "x-unit": "1"},
-        "K_df_m2": {"type": "number", "x-unit": "m²"},
-        "cF_df_1_m": {"type": "number", "x-unit": "1/m"},
-        "dP_per_L_Pa_m": {"type": "number", "x-unit": "Pa/m"},
-        "H_sf_W_m2K": {"type": "number", "x-unit": "W/(m²·K)"},
-        "K_ff_W_mK": {"type": "number", "x-unit": "W/(m·K)"},
-        "rho_kg_m3": {"type": "number", "x-unit": "kg/m³"},
-        "mu_Pa_s": {"type": "number", "x-unit": "Pa·s"},
-        "k_f_W_mK": {"type": "number", "x-unit": "W/(m·K)"},
-        "re_window": {"type": "array", "items": {"type": "number", "x-unit": "1"}, "minItems": 2, "maxItems": 2}
+        "dP_per_L_Pa_m": {
+          "type": "number",
+          "x-unit": "Pa/m",
+          "description": "Frictional pressure drop per unit flow length at the inlet."
+        },
+        "H_sf_W_m2K": {
+          "type": "number",
+          "x-unit": "W/(m²·K)",
+          "description": "Heat transfer coefficient between the solid and the fluid at the inlet."
+        },
+        "K_ff_W_mK": {
+          "type": "number",
+          "x-unit": "W/(m·K)",
+          "description": "Effective thermal conductivity of the fluid phase."
+        },
+        "rho_kg_m3": {"type": "number", "x-unit": "kg/m³", "description": "Inlet fluid density."},
+        "mu_Pa_s": {"type": "number", "x-unit": "Pa·s", "description": "Inlet dynamic viscosity."},
+        "k_f_W_mK": {
+          "type": "number",
+          "x-unit": "W/(m·K)",
+          "description": "Inlet fluid thermal conductivity."
+        },
+        "re_window": {
+          "type": "array",
+          "items": {"type": "number", "x-unit": "1", "description": "Correlation limit."},
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Lower and upper Reynolds numbers for the selected Nusselt correlation, in that order. This window describes the correlation only."
+        }
       },
       "required": [
         "porosity_frac",
