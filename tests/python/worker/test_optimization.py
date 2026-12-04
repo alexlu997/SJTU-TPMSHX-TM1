@@ -445,14 +445,15 @@ def _assert_windows_processes_exited(handles, timeout_s=5.0):
 def _windows_direct_worker_launch():
     """Return the base Python executable and environment without a Windows venv redirector.
 
-    A Windows venv launcher wraps its child interpreter in its own kill-on-close Job Object.
+    A Windows venv launcher puts its child interpreter in its own kill-on-close Job Object.
     That launcher job hides a missing TerminateJobObject call in TM1. Launching the base
-    interpreter with the active venv site-packages on PYTHONPATH matches the frozen desktop
-    process tree, where no venv redirector exists.
+    interpreter with the active venv site-packages on PYTHONPATH and PYTHONNOUSERSITE=1
+    matches the frozen desktop process tree, where no venv redirector exists. The base
+    site-packages stays on sys.path after the venv entries.
     """
     if sys.prefix == sys.base_prefix:
         return sys.executable, None
-    executable = getattr(sys, '_base_executable', sys.executable)
+    executable = sys._base_executable
     assert Path(executable).is_file(), executable
     venv_root = Path(sys.prefix).resolve()
     entries = [str(ROOT)]
@@ -469,7 +470,7 @@ def _windows_direct_worker_launch():
         for item in existing.split(os.pathsep):
             if item and item not in entries:
                 entries.append(item)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(entries))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(entries), PYTHONNOUSERSITE='1')
     return executable, env
 
 
