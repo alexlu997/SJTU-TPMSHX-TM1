@@ -1,6 +1,6 @@
 """Verify 3D native host preparation contracts, invariants, persistence and errors."""
+from contextlib import contextmanager
 from copy import deepcopy
-import ctypes as ct
 from dataclasses import asdict, replace
 import gc
 from itertools import product
@@ -8,7 +8,6 @@ from itertools import product
 import numpy as np
 import pytest
 
-from tm1.cpp_interface._native_values import copy_array
 from tm1.data_types.compute_config import PartialBCConfig
 from tm1.file_io.case_io import load_case, save_case
 from tm1.physical_models.tpms_calc import compute
@@ -160,9 +159,13 @@ def test_saved_case_is_independent_of_native_owner(monkeypatch, tmp_path, mode):
 
 
 def test_missing_preparation_library_stops_3d_dispatch(monkeypatch):
+    from tm1.cpp_interface import extensions
+
     with monkeypatch.context() as missing:
+        missing.setattr(extensions, '_loaded', {})
+        missing.setattr(extensions, '_changed', {})
         missing.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
-        with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
+        with pytest.raises(FileNotFoundError):
             api.prepare_case(_configuration('uniform'), case_id='missing')
 
 
@@ -170,23 +173,23 @@ def test_host_exception_keeps_identity_and_releases_owner(monkeypatch):
     from tm1.preprocess.three_d import preparation
     from tm1.cpp_interface import preparation_host as binding
     from tm1.run_control.run_warnings import warning_scope, current_warnings
-    original = binding._Bindings
-    released = []
+    original = binding._owned_volume_result
+    entered = []
     failure = ValueError('host environment capture failed')
 
-    def bindings(path):
-        value = original(path, volume=True)
-        for key, release in value.releases.items():
-            def checked(pointer, release=release):
-                released.append(True)
-                release(pointer)
-            value.releases[key] = checked
-        return value
+    @contextmanager
+    def tracked(*args, **kwargs):
+        entered.append('enter')
+        try:
+            with original(*args, **kwargs) as handle:
+                yield handle
+        finally:
+            entered.append('exit')
 
     def fail(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(binding, '_volume_bindings', bindings)
+    monkeypatch.setattr(binding, '_owned_volume_result', tracked)
     monkeypatch.setattr(preparation, 'capture_environment', fail)
     parent = {('parent',): 'parent'}
     with warning_scope(parent):
@@ -194,39 +197,7 @@ def test_host_exception_keeps_identity_and_releases_owner(monkeypatch):
             api.prepare_case(_configuration('uniform'), case_id='host-error')
         assert caught.value is failure
         assert current_warnings() is parent
-    assert released == [True]
-
-
-@pytest.mark.parametrize('mode', ['uniform', 'xyz', 'grid'])
-@pytest.mark.parametrize('alias', ['error', 'failure'])
-def test_owned_3d_views_cannot_be_diagnostic_outputs(mode, alias):
-    from tm1.cpp_interface import _native_preparation_3d as binding
-    from tm1.cpp_interface import _native_preparation_case as native
-    from tm1.cpp_interface import preparation_host
-    from tm1.cpp_interface.stage_libraries import preparation_library
-    config = _configuration(mode).validate()
-    source, errors = binding.pack_input(config, None, lambda fluid: fluid.u_mps, 2_000_000)
-    assert not errors
-    kind = binding._ContinuousCase if isinstance(source, binding._ContinuousInput) else binding._SpatialCase
-    result = kind(1, ct.sizeof(kind))
-    options = native._Options(1, ct.sizeof(native._Options), 0, 1, 0.)
-    failure, error = native._Failure(2, ct.sizeof(native._Failure)), ct.create_string_buffer(4096)
-    bindings = preparation_host._volume_bindings(preparation_library.get().path)
-    call = bindings.operations[type(source), 'prepare_flow_case'].call
-    assert call(ct.byref(source), ct.byref(options), None, ct.byref(result),
-                ct.byref(failure), error, len(error)) == 0
-    try:
-        field = copy_array(result.prepared.cell_length)
-        before = bytes(result), bytes(failure), bytes(error), field.copy()
-        output_error = ct.cast(result.prepared.cell_length.data, ct.POINTER(ct.c_char)) if alias == 'error' else error
-        output_failure = (ct.cast(result.prepared.cell_length.data, ct.POINTER(native._Failure))
-                          if alias == 'failure' else ct.byref(failure))
-        assert call(ct.byref(source), ct.byref(options), None, ct.byref(result),
-                    output_failure, output_error, 8 if alias == 'error' else len(error)) == 1
-        assert (bytes(result), bytes(failure), bytes(error)) == before[:3]
-        np.testing.assert_array_equal(copy_array(result.prepared.cell_length), before[3])
-    finally:
-        bindings.releases[kind](ct.byref(result))
+    assert entered == ['enter', 'exit']
 
 
 @pytest.mark.parametrize('mode', ['xy', 'xyz', 'grid'])
@@ -430,58 +401,43 @@ def _bytes_owner(array):
 @pytest.mark.parametrize('mode', ['uniform', 'xyz', 'grid', 'offset'])
 def test_detached_case_survives_buffer_poison_and_second_call_with_single_copy(monkeypatch, mode):
     from contextlib import contextmanager
-    from tm1.cpp_interface import _native_preparation_3d as binding, preparation_host
+    from tm1.cpp_interface import preparation_host
     from tm1.preprocess.three_d import preparation
 
     config = _configuration(mode)
     original_op, original_case = preparation_host.volume_operation, preparation._case
-    released_owners, detached_records, model_names, live_buffers = [], [], [], []
+    closed_handles, detached_records, model_names = [], [], []
     snapshots = []
 
     @contextmanager
-    def poison_buffers(*args, **kwargs):
+    def observe_handle(*args, **kwargs):
         with original_op(*args, **kwargs) as result:
-            source = result.prepared
-            model_names.append(ct.string_at(source.models[0].name.data, source.models[0].name.size).decode())
-            views = [source.widths[0], source.edges[0], source.cell_length, source.side_porosity,
-                     source.sides[0].inlet_opening, source.models[0].name]
-            if isinstance(result, binding._SpatialCase):
-                views.append(result.side_b_porosity)
-            if result.area_density_per_m.size:
-                views.append(result.area_density_per_m)
-            replacements, raw_bytes = [], []
-            for view in views:
-                saved = type(view).from_buffer_copy(view)
-                size = view.size * ct.sizeof(view.data._type_)
-                raw = ct.string_at(view.data, size)
-                raw_bytes.append(raw)
-                storage = ct.create_string_buffer(raw, size)
-                live_buffers.append(storage)
-                view.data = ct.cast(storage, type(view.data))
-                replacements.append((view, saved, storage))
-            snapshots.append(raw_bytes)
-            try:
-                yield result
-            finally:
-                for view, saved, storage in replacements:
-                    ct.memset(storage, 0, ct.sizeof(storage))
-                    ct.memmove(ct.byref(view), ct.byref(saved), ct.sizeof(view))
-        released_owners.append(result.owner)
+            snap = result.snapshot()
+            model_names.append(snap['models'][0][0])
+            snapshots.append([
+                snap['widths'][0], snap['edges'][0], snap['cell_length'],
+                snap['side_porosity'], snap['sides'][0]['inlet_opening'],
+            ])
+            yield result
+        assert result.closed
+        closed_handles.append(result)
 
     def capture_detached(detached, *args):
-        # The native owner must already be released before CaseData assembly starts.
-        assert len(released_owners) == len(detached_records) + 1
-        assert released_owners[-1] is None
+        # The native handle must already be closed before CaseData assembly starts.
+        assert len(closed_handles) == len(detached_records) + 1
+        assert closed_handles[-1].closed
         detached_records.append(detached)
         return original_case(detached, *args)
 
-    monkeypatch.setattr(preparation_host, 'volume_operation', poison_buffers)
+    monkeypatch.setattr(preparation_host, 'volume_operation', observe_handle)
     monkeypatch.setattr(preparation, '_case', capture_detached)
     first = api.prepare_case(config, case_id='first')
     config.solver.Nx += 1
     second = api.prepare_case(config, case_id='second')
 
-    assert released_owners == [None, None]
+    assert len(closed_handles) == 2 and all(handle.closed for handle in closed_handles)
+    with pytest.raises(ValueError, match='closed'):
+        closed_handles[0].snapshot()
     assert first.case_id == 'first' and len(first.grid['dx']) != len(second.grid['dx'])
     first_detached = detached_records[0]
     pairs = [
@@ -515,24 +471,22 @@ def test_detached_case_survives_buffer_poison_and_second_call_with_single_copy(m
 @pytest.mark.parametrize('mode', ['uniform', 'xyz'])
 @pytest.mark.parametrize('operation', ['capacity', 'resolve', 'prepare', 'fixed-flow'])
 def test_all_3d_operations_release_owned_result_once(monkeypatch, mode, operation):
-    from tm1.cpp_interface import _native_preparation_3d as binding, preparation_host
+    from tm1.cpp_interface import extensions, preparation_host
 
     config = _configuration(mode)
-    original = preparation_host._Bindings
-    releases = []
+    mod = extensions.load('preparation').module
+    original = preparation_host._owned_volume_result
+    handles = []
 
-    def bindings(path):
-        owner = original(path, volume=True)
-        for kind, release in owner.releases.items():
-            def checked(pointer, kind=kind, release=release):
-                view = ct.cast(pointer, ct.POINTER(kind)).contents
-                previous = bool(view.owner)
-                release(pointer)
-                releases.append((kind, previous, bool(view.owner)))
-            owner.releases[kind] = checked
-        return owner
+    @contextmanager
+    def tracked(*args, **kwargs):
+        with original(*args, **kwargs) as handle:
+            assert not handle.closed
+            handles.append(handle)
+            yield handle
+        assert handle.closed
 
-    monkeypatch.setattr(preparation_host, '_volume_bindings', bindings)
+    monkeypatch.setattr(preparation_host, '_owned_volume_result', tracked)
     if operation == 'capacity':
         api.prepare_inlet_mass_capacities(config)
     elif operation == 'resolve':
@@ -542,12 +496,8 @@ def test_all_3d_operations_release_owned_result_once(monkeypatch, mode, operatio
     else:
         api.prepare_case(config, case_id='rel-case')
 
-    expected_kind = (
-        (binding._ContinuousFlow if operation in ('capacity', 'resolve') else binding._ContinuousCase)
-        if mode == 'xyz'
-        else (binding._SpatialFlow if operation in ('capacity', 'resolve') else binding._SpatialCase)
-    )
-    assert releases == [(expected_kind, True, False)]
+    expected_type = mod.PreparedFlow3D if operation in ('capacity', 'resolve') else mod.PreparedCase3D
+    assert len(handles) == 1 and type(handles[0]) is expected_type and handles[0].closed
 
 
 @pytest.mark.parametrize('exc_cls', [StopIteration, LookupError, MemoryError])
@@ -555,13 +505,13 @@ def test_all_3d_operations_release_owned_result_once(monkeypatch, mode, operatio
     (mode, fault)
     for mode in ('uniform', 'xyz')
     for fault in (
-        'detach', 'geometry_scalars', 'fixed_record', 'drag_evidence', 'model_text', 'model_evidence',
+        'detach', 'port_record', 'drag_evidence', 'model_evidence',
         'observe_range', 'host_stage_13',
     )
 ])
 def test_injected_read_and_callback_failures_keep_exception_and_release_once(monkeypatch, mode, exc_cls, fault):
     from contextlib import contextmanager
-    from tm1.cpp_interface import _native_preparation_3d as binding, preparation_host
+    from tm1.cpp_interface import _native_preparation_3d as binding, extensions, preparation_host
     from tm1.preprocess.preparation import PreparationObservers
     from tm1.preprocess.three_d import preparation
     from tm1.run_control.run_warnings import current_warnings, warning_scope
@@ -571,44 +521,26 @@ def test_injected_read_and_callback_failures_keep_exception_and_release_once(mon
     if fault == 'observe_range':
         config.fluid_A.T_in_K = 190.
     marker = exc_cls(f'{mode}-{fault}')
-    original = preparation_host._Bindings
-    releases = []
+    original = preparation_host._owned_volume_result
+    handles = []
 
-    def bindings(path):
-        owner = original(path, volume=True)
-        for kind, release in owner.releases.items():
-            def checked(pointer, kind=kind, release=release):
-                view = ct.cast(pointer, ct.POINTER(kind)).contents
-                previous = bool(view.owner)
-                release(pointer)
-                releases.append((kind, previous, bool(view.owner)))
-            owner.releases[kind] = checked
-        return owner
+    @contextmanager
+    def tracked(*args, **kwargs):
+        with original(*args, **kwargs) as handle:
+            handles.append(handle)
+            yield handle
 
     def fail(*args, **kwargs):
         raise marker
 
-    monkeypatch.setattr(preparation_host, '_volume_bindings', bindings)
+    monkeypatch.setattr(preparation_host, '_owned_volume_result', tracked)
     callback_faults = {'observe_range', 'host_stage_13'}
     if fault == 'detach':
         monkeypatch.setattr(binding, '_detach_array', fail)
-    elif fault == 'geometry_scalars':
-        original_op = preparation_host.volume_operation
-
-        @contextmanager
-        def fail_on_case_geometry(*args, **kwargs):
-            with original_op(*args, **kwargs) as result:
-                with monkeypatch.context() as inner:
-                    inner.setattr(preparation_host, 'geometry_scalars', fail)
-                    yield result
-
-        monkeypatch.setattr(preparation_host, 'volume_operation', fail_on_case_geometry)
-    elif fault == 'fixed_record':
-        monkeypatch.setattr(preparation_host, 'fixed_record', fail)
+    elif fault == 'port_record':
+        monkeypatch.setattr(preparation_host, 'port_3d_record', fail)
     elif fault == 'drag_evidence':
         monkeypatch.setattr(preparation_host, 'drag_evidence', fail)
-    elif fault == 'model_text':
-        monkeypatch.setattr(binding, 'read_text', fail)
     elif fault == 'model_evidence':
         monkeypatch.setattr(preparation_host, 'model_evidence', fail)
     elif fault == 'observe_range':
@@ -617,7 +549,7 @@ def test_injected_read_and_callback_failures_keep_exception_and_release_once(mon
         monkeypatch.setattr(preparation, 'capture_environment', fail)
 
     parent = {('parent',): 'parent'}
-    expected_kind = binding._ContinuousCase if mode == 'xyz' else binding._SpatialCase
+    expected_type = extensions.load('preparation').module.PreparedCase3D
     with warning_scope(parent):
         if fault in callback_faults and exc_cls is StopIteration:
             with pytest.raises(RuntimeError, match='^generator raised StopIteration$') as caught:
@@ -629,21 +561,18 @@ def test_injected_read_and_callback_failures_keep_exception_and_release_once(mon
             assert caught.value is marker and caught.value.__cause__ is None
         assert current_warnings() is parent and parent == {('parent',): 'parent'}
 
-    assert len(releases) == 1
-    kind, previous, after = releases[0]
-    assert kind is expected_kind and after is False
-    if fault not in callback_faults:
-        assert previous is True
+    if fault in callback_faults:
+        assert not handles
+    else:
+        assert len(handles) == 1 and type(handles[0]) is expected_type and handles[0].closed
 
 
-def test_detach_array_rejects_null_pointer_with_nonzero_size():
-    from tm1.cpp_interface import _native_preparation_3d as binding, _native_preparation_case as native
+def test_detach_array_wraps_empty_bytes_as_readonly_float64():
+    from tm1.cpp_interface import _native_preparation_3d as binding
 
-    empty = binding._detach_array(native._Array(None, 0))
+    empty = binding._detach_array(b'')
     assert empty.dtype == np.float64 and empty.shape == (0,) and not empty.flags.writeable
     assert _bytes_owner(empty) == b''
-    with pytest.raises(RuntimeError, match='null array pointer'):
-        binding._detach_array(native._Array(None, 4))
 
 
 @pytest.mark.parametrize('field', ['L_bounds', 't_bounds'])
@@ -714,7 +643,7 @@ def test_3d_preparation_loads_only_preparation_library(monkeypatch, tmp_path):
     import json
     import subprocess
     import sys
-    from tm1.cpp_interface.stage_libraries import preparation_library
+    from tm1.cpp_interface import extensions
 
     for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_EXTENSION', 'SOLVER_EXTENSION'):
         monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / 'absent'))
@@ -746,12 +675,12 @@ forbidden = [name for name in sys.modules if name.startswith((
 ))]
 if forbidden:
     raise SystemExit(f'unexpected modules: {forbidden}')
-extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
-if extensions != ['tm1.cpp_interface._tm1_preparation']:
-    raise SystemExit(f'unexpected extensions: {extensions}')
+loaded_exts = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
+if loaded_exts != ['tm1.cpp_interface._tm1_preparation']:
+    raise SystemExit(f'unexpected extensions: {loaded_exts}')
 if Path(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__).resolve() != Path(sys.argv[1]).resolve():
     raise SystemExit(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__)
-if set(images) != {Path(sys.argv[1]).resolve()}:
-    raise SystemExit(str(images))
+if images:
+    raise SystemExit(f'unexpected ctypes.dlopen: {images}')
 '''
-    subprocess.run([sys.executable, '-c', code, preparation_library.path(), fixtures], check=True, timeout=120)
+    subprocess.run([sys.executable, '-c', code, str(extensions.load('preparation').path), fixtures], check=True, timeout=120)

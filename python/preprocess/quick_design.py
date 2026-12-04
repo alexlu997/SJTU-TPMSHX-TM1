@@ -9,6 +9,7 @@ import numpy as np
 
 from tm1.cpp_interface.quick_preparation import run_preparation
 from tm1.data_types.model_refs import ModelRef
+from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import MODEL_VERSIONS, fixed_geometry_error, load_quick_design_parameters
 from tm1.physical_models import fluid_props as registry, tpms_geometry
 from tm1.physical_models.df_surrogate.backend import resolve_method
@@ -84,12 +85,28 @@ def _state(case, topo, l, t, s, length, arrangement, height, *, init, conductivi
            tolerance, df_options, full):
     if topo not in tpms_geometry.TOPOLOGIES:
         raise ValueError(f"tpms_type must be 'Diamond' or 'Gyroid', got '{topo}'")
-    try:
-        float(l), float(t)
-    except (TypeError, ValueError) as problem:
-        raise ValueError(fixed_geometry_error()) from problem
+    for value in (l, t):
+        reject_boolean(value)
+        try:
+            float(value)
+        except (TypeError, ValueError) as problem:
+            raise ValueError(fixed_geometry_error()) from problem
     if init is not None:
-        registry.check_finite_temperatures(*init, where='design external warm start')
+        if isinstance(init, (tuple, list)) and len(init) == 3:
+            for side, field in zip(('A', 'B', 'solid'), init):
+                if field is None:
+                    continue
+                if isinstance(field, memoryview) and field.format in ('?', 'O'):
+                    raise TypeError('native numeric input does not accept bool')
+                reject_boolean(field)
+                registry.check_finite_temperatures(
+                    field if side == 'A' else None,
+                    field if side == 'B' else None,
+                    field if side == 'solid' else None,
+                    where='design external warm start',
+                )
+        else:
+            registry.check_finite_temperatures(*init, where='design external warm start')
     fluids = tuple(_fluid_name(getattr(case, name)) for name in ('hot_fluid', 'cold_fluid'))
     for fluid, pressure in zip(fluids, (case.P_in_h, case.P_in_c)):
         if fluid == 'sco2':

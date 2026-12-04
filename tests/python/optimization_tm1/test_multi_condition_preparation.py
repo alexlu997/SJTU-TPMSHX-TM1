@@ -345,9 +345,9 @@ def test_fixed_flow_releases_native_owner_after_copy(monkeypatch, continuous, en
     def tracked(*args, **kwargs):
         with original(*args, **kwargs) as result:
             owners.append(result)
-            assert result.owner
+            assert not result.closed
             yield result
-            assert result.owner
+            assert not result.closed
 
     monkeypatch.setattr(native, 'operation', tracked)
     with warning_scope({}) as records:
@@ -357,7 +357,7 @@ def test_fixed_flow_releases_native_owner_after_copy(monkeypatch, continuous, en
             case = prepare_fixed_mass_flow_case(config, mass_flow_A_kg_s=.01,
                                                mass_flow_B_kg_s=.02, case_id='inlet-lifetime')
         assert current_warnings() is records
-    assert len(owners) == 1 and not owners[0].owner
+    assert len(owners) == 1 and owners[0].closed
     assert case.metadata['provenance']['code']['package_version']
     assert np.all(np.isfinite(case.design_fields['eps_arr']))
     assert not case.design_fields['eps_arr'].flags.writeable

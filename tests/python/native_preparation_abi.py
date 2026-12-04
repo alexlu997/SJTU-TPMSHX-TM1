@@ -1,43 +1,31 @@
-"""Shared ctypes helpers, configurations and checks for the native preparation tests."""
-import ctypes as ct
-
+"""Shared configurations and checks for the native preparation tests."""
 import numpy as np
 
-from tm1.cpp_interface import _native_preparation_case as abi
-from tm1.cpp_interface.stage_libraries import preparation_library
+from tm1.cpp_interface import extensions
 from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
 from tests.python.solver_tm1.test_prepared_zoned_thermal_2d import _config
 
 
-_library_path = preparation_library.path
-_U, _S = ct.c_uint32, ct.c_size_t
-_Failure = abi._Failure
+def _library_path():
+    return str(extensions.load('preparation').path)
 
 
 def supply_sigmoid_table(monkeypatch, table):
     """Pack the private axes, table values and flags for a real sigmoid operation."""
     from tm1.cpp_interface import native_preparation
-    from tm1.cpp_interface._native_values import borrow_array
 
     original = native_preparation.pack_input
 
     def pack(*args):
         source, error = original(*args)
-        if isinstance(source, abi._SigmoidInput):
+        if getattr(source, 'family', None) == 'sigmoid':
             arrays, flags = table.preparation_arrays()
-            source.lut = abi._LUTView(*(borrow_array(a, source._buffers) for a in arrays), *flags)
-            source.model.load_default_lut = 0
+            packed = tuple(np.require(a, dtype=np.float64, requirements=['C', 'A']).ravel() for a in arrays)
+            source.lut = (*packed, *flags)
+            source.model = (source.model[0], source.model[1], False)
         return source, error
 
     monkeypatch.setattr(native_preparation, 'pack_input', pack)
-
-
-def _text(value):
-    return ct.string_at(value.data, value.size).decode()
-
-
-def _array(value):
-    return np.ctypeslib.as_array(value.data, shape=(value.size,)).copy() if value.size else np.array([], dtype=float)
 
 
 def _same(actual, expected, name):
@@ -86,60 +74,6 @@ def _configuration_continuous(topology='Gyroid', pair=('air', 'water'), mode='cf
     return config
 
 
-def _visible_buffers(value, path='result'):
-    """Enumerate public views without using the native owner's private layout."""
-    counts = {'data': 'size', 'ranges': 'range_count', 'warnings': 'warning_count',
-              'events': 'event_count', 'source': 'source_count', 'shape': 'rank',
-              'notices': 'notice_count', 'calibration': 'calibration_count',
-              'regions': 'region_count', 'zone_id': 'cell_count', 'cells': 'cell_count'}
-    if [name for name, _ in getattr(value, '_fields_', ())] == ['data', 'size']:
-        if value.size:
-            yield path, ct.cast(value.data, ct.c_void_p).value, value.size * ct.sizeof(value.data._type_)
-    elif isinstance(value, ct.Structure):
-        for name, field in value._fields_:
-            item, label = getattr(value, name), path + '.' + name
-            if issubclass(field, ct._Pointer):
-                if name == 'range_bounds_list':
-                    size = value.range_count
-                else:
-                    assert name in counts, label
-                    size = getattr(value, counts[name])
-                if size:
-                    yield label, ct.cast(item, ct.c_void_p).value, size * ct.sizeof(field._type_)
-                    if issubclass(field._type_, ct.Structure):
-                        for index in range(size):
-                            yield from _visible_buffers(item[index], f'{label}[{index}]')
-            elif isinstance(item, (ct.Structure, ct.Array)):
-                yield from _visible_buffers(item, label)
-    elif isinstance(value, ct.Array):
-        for index, item in enumerate(value):
-            yield from _visible_buffers(item, f'{path}[{index}]')
-
-
-def _check_owned_aliases(call, result, destination):
-    buffers = list(_visible_buffers(result))
-    assert buffers
-    before = [(label, address, ct.string_at(address, size)) for label, address, size in buffers]
-    outer = bytes(result)
-    for label, address, saved in before:
-        failure = _Failure(2, ct.sizeof(_Failure))
-        error = ct.create_string_buffer(b'unchanged', 4096)
-        failure_before, error_before = bytes(failure), bytes(error)
-        failure_pointer = ct.cast(address, ct.POINTER(_Failure)) if destination == 'failure' else ct.byref(failure)
-        error_pointer, capacity = error, len(error)
-        if destination == 'error':
-            offset = next((index for index, byte in enumerate(saved) if byte), None)
-            error_pointer = ct.cast(address + (offset or 0), ct.POINTER(ct.c_char))
-            capacity = 1 if offset is not None else min(2, len(saved))
-        status = call(failure_pointer, error_pointer, capacity)
-        assert status == 1, label
-        assert bytes(result) == outer, label
-        assert bytes(failure) == failure_before and bytes(error) == error_before, label
-        for name, pointer, saved in before:
-            assert ct.string_at(pointer, len(saved)) == saved, (label, name)
-    return [label for label, _, _ in buffers]
-
-
 def _configuration_sigmoid(topology='Gyroid', *, constant=False):
     config = _config('grid')
     config.geometry.tpms = topology
@@ -158,26 +92,6 @@ def _configuration_spatial(mode, topology='Gyroid'):
     config.zones.grid['tpms_type'] = topology
     config.geometry.Lz_m = .042
     return config
-
-
-def _check_owned_aliases_spatial(call, result, destination):
-    buffers = list(_visible_buffers(result))
-    assert buffers
-    before = [(label, address, ct.string_at(address, size)) for label, address, size in buffers]
-    outer = bytes(result)
-    for label, address, _ in buffers:
-        failure = _Failure(2, ct.sizeof(_Failure))
-        error = ct.create_string_buffer(b'unchanged', 4096)
-        failure_before, error_before = bytes(failure), bytes(error)
-        failure_pointer = ct.cast(address, ct.POINTER(_Failure)) if destination == 'failure' else ct.byref(failure)
-        error_pointer = ct.cast(address, ct.POINTER(ct.c_char)) if destination == 'error' else error
-        status = call(failure_pointer, error_pointer, 1 if destination == 'error' else len(error))
-        assert status == 1, label
-        assert bytes(result) == outer, label
-        assert bytes(failure) == failure_before and bytes(error) == error_before, label
-        for name, pointer, saved in before:
-            assert ct.string_at(pointer, len(saved)) == saved, (label, name)
-    return [label for label, _, _ in buffers]
 
 
 def _configuration_3d(topology='Gyroid', pair=('air', 'water'), mode='cfd_smooth'):

@@ -10,7 +10,7 @@ from engineering.scripts import build_native_dependencies as native
 MANIFESTS = {
     'solver': ('native/bindings/solver.exports', ['_PyInit__tm1_solver']),
     'geometry': ('native/bindings/geometry.exports', ['_PyInit__tm1_geometry']),
-    'preparation': ('native/bindings/preparation.exports', ['_PyInit__tm1_preparation', '_tpmshx_preparation_abi_version_v1']),
+    'preparation': ('native/bindings/preparation.exports', ['_PyInit__tm1_preparation']),
     'result': ('native/bindings/result.exports', ['_PyInit__tm1_result']),
 }
 WINDOWS_EXCEPTION = '?restore@python_error@abi1@nanobind@@QEAAXXZ'

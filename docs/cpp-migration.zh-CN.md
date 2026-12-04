@@ -29,7 +29,7 @@ Linux x86_64 仅支持独立结果评估。
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 2：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
-| 准备扩展 | [preprocess](../native/preprocess/) | 准备扩展接口 1（`_tm1_preparation`，nanobind 查询）与同一镜像内保留的 Preparation ABI 5 及 Quick Design 准备 v3 C 入口：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
+| 准备扩展 | [preprocess](../native/preprocess/) | 准备扩展接口 2（`_tm1_preparation`，nanobind）：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
 | 求解库 | [solver](../native/solver/) | 求解扩展接口 1（`_tm1_solver`）：Quick Design、完整二维（`Run2D`）与完整三维（`Run3D` 及 `take_result()` 所有权约定）。 |
 | 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
 
@@ -101,11 +101,11 @@ Python wheel 仅包含 Python 模块与模型资源，不含原生库。
 ## 原生准备核心
 
 [preprocess](../native/preprocess/) 中的独立准备核心计算流体物性、Nu 闭合、固定 D-F 表、实验修正、行投影及完整二维／三维／Quick 准备。
-其 CMake 目标（`tpmshx_preparation`、`tpmshx_preparation_entries`、`_tm1_preparation`）复用几何核心、共享物性实现、锁定的 CoolProp 静态库与 nanobind。
+其 CMake 目标（`tpmshx_preparation`、`_tm1_preparation`）复用几何核心、共享物性实现、锁定的 CoolProp 静态库与 nanobind。
 该工程不依赖求解器运行库、`run_state`、SuperLU 或 AMG。
 
-`python/cpp_interface/stage_libraries.py` 按需独立加载 preparation ABI 5。
-Preparation ABI 5 采用扁平的 `(abi_version, struct_size)` 输入结构、统一的 `tpmshx_preparation_callbacks_v3` 以及简洁的 `v1` 族入口名称。
+`python/cpp_interface/extensions.py` 按需独立加载 `_tm1_preparation`（接口 2）。
+准备入口接收结构化 Python 输入与可选回调，在原生计算期间释放 GIL，并返回具独立所有权的 nanobind 句柄（`PreparedFlow2D`、`PreparedCase2D`、`SigmoidPrefix`、`PreparedFlow3D`、`PreparedCase3D`、`QuickPrepared`），在复制或分离后确定性关闭。
 状态码 0 表示成功，1 表示输入无效，2 表示分配失败，3 表示运行时错误。
 状态码 10、11、12 分别表示水、CO2、sCO2 状态错误。
 流动和快速设计准备入口在标量除零时返回状态码 13。
@@ -115,8 +115,8 @@ Preparation ABI 5 采用扁平的 `(abi_version, struct_size)` 输入结构、�
 - [空间几何总质量流量](native-stages.zh-CN.md#空间几何总质量流量)：均匀、连续 XY、离散分区与 sigmoid 输入的容量查询、流量解析和完整二维准备。
 - 准备扩展持有入口与 sigmoid 表缓存。[准备缓存与观测](native-stages.zh-CN.md#准备缓存与观测)
 - [既有偏移几何](native-stages.zh-CN.md#既有偏移几何)：非零 `delta_levelset` 的名义热侧几何与分流规则。
-- [均匀三维准备](native-stages.zh-CN.md#均匀三维准备)：基于 `preparation_case_3d_c_api.h` 的均匀、连续 XY/XYZ 与 XY 网格矩形三维准备。
-- [Quick Design 阶段](native-stages.zh-CN.md#quick-design-阶段)：`tpmshx_prepare_quick_design_v3`、`tpmshx_quick_pressure_fractions_v3`。
+- [均匀三维准备](native-stages.zh-CN.md#均匀三维准备)：基于 `_tm1_preparation.prepare_3d_*` 的均匀、连续 XY/XYZ 与 XY 网格矩形三维准备。
+- [Quick Design 阶段](native-stages.zh-CN.md#quick-design-阶段)：`_tm1_preparation.prepare_quick_design`、`_tm1_preparation.quick_pressure_fractions`。
 
 共享 JSON 与 CSV 权威来源见[模型资源](model-resources.md#当前资源与研究输出)。
 二维与三维准备共用 `_tm1_preparation.df_experiment_scope` 执行布局与 HX 实验域检查。

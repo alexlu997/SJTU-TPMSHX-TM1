@@ -55,8 +55,8 @@ Each bound geometry operation returns one status. The geometry and field familie
 
 ### Preparation and inlet queries
 
-`native/preprocess/preparation_case.cpp` owns 2D and 3D case preparation (`tpmshx_preparation_2d_*_v1`, `tpmshx_preparation_3d_*_v1`) and the scalar inlet query (`_tm1_preparation.query_inlet_properties`).
-`python/cpp_interface/preparation_host.py` shares unified `tpmshx_preparation_callbacks_v3` observers, range-record decoding, and D-F application decoding across 2D and 3D.
+`native/preprocess/preparation_case.cpp` owns 2D and 3D case preparation (`_tm1_preparation.prepare_2d_*`, `_tm1_preparation.prepare_3d_*`) and the scalar inlet query (`_tm1_preparation.query_inlet_properties`).
+`python/cpp_interface/preparation_host.py` shares unified nanobind callback observers, range-record decoding, and D-F application decoding across 2D and 3D.
 `_tm1_preparation.df_experiment_scope` shares experimental D-F layout and HX campaign-domain checks between 2D/3D preparation and static Python preflight.
 See [preparation builds](cpp-migration.md#native-preparation-core) and [inlet-property query](native-stages.md#inlet-property-query).
 
@@ -78,7 +78,7 @@ Before native release, `take_result()` copies captured fields, records, executio
 | True enthalpy (T-SOU) | Default `temperature_sou` for any ordered pair containing CO2 or sCO2 in uniform or continuous geometry. Uses guarded HEOS PT updates, `0.6` whole-block Picard damping, and SOU recipe 2 six-sample Anderson proposals. Defaults: 2D `12000` (water) / `5000` (other) iterations; 3D `1500` iterations; `5` sweeps, `omega = 0.2`, `1e-8 K` update gate, `0.001` coupled and equation gates. Air/water sides use integral `h(T)` and CO2/sCO2 sides use HEOS `h(T,P)`. Full 3D runs zero temperature sweeps before each EOS solve. |
 | Model enthalpy (model-h) | Air/water integral `h(T)` transport with signed mass faces, minmod SOU on both sides, and `MODEL_H_RELAXATION = 0.2`. 2D includes symmetric unzoned water/water; 3D (`Nz > 1`) includes all ordered air/water pairs (water/water and asymmetric geometry use the strict boundary contract). Both dimensions share the accelerated chunk owner (strict 3D: 5 sweeps/block, 16 Anderson samples; other calls: 25 sweeps/block, 6 samples). Optional `SolverConfig` overrides (`model_h_max_iterations`, `model_h_temperature_tol_K`, `model_h_q_relative_tol`) apply to main and refined calls. |
 | Strict fullCC temperature | Air/water full 2D and full 3D `Nz = 1` (`model_h_tface_sou_fou_strict_v3`) and `Nz > 1` (`model_h_tface_sou_sou_strict_v3`) reuse strict model-h drivers (`<= 1e-7` complete-boundary ledgers). See [shared finite-volume consumers](cpp-migration.md#shared-finite-volume-temperature-consumers). |
-| Quick Design | Prescribed-flow LTNE approximation (`quick_design_prepare_v2.cpp`, `quick_design_run.cpp`) with fixed analytical inlet pressure fractions, one const pass or two mean passes, and liquid-water guards after each pass. Length search (`solve_Lx`) accepts only cold-start converged feasible candidates. |
+| Quick Design | Prescribed-flow LTNE approximation (`quick_design_prepare.cpp`, `quick_design_run.cpp`) with fixed analytical inlet pressure fractions, one const pass or two mean passes, and liquid-water guards after each pass. Length search (`solve_Lx`) accepts only cold-start converged feasible candidates. |
 
 - **Result evaluation (`native/postprocess/result_stage.cpp`)**: `python/postprocess/api.py` routes full 2D/3D and Quick Design evaluation, applicability, physical balance, and qualification queries to `_tm1_result.query`. Postprocessing reads only recorded evidence and never reruns a solver.
 

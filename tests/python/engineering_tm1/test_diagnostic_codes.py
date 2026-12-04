@@ -1,6 +1,5 @@
 """Mapping tests for installed names, native status codes, and typed records."""
 import errno
-import ctypes as ct
 import json
 import os
 import subprocess
@@ -75,15 +74,12 @@ def test_budget_stop_and_operation_specific_overflow():
 ])
 def test_preparation_failure_copies_ordered_causes(
         status, outer_kind, outer_type, code, second_kind, second_type, second_code):
-    from tm1.cpp_interface import _native_preparation_case as wire, preparation_host
-    failure = wire._Failure(kind=outer_kind, side=1, cause_count=2)
-    for item, kind, message in zip(failure.causes, (1, second_kind), (b'first', b'second'), strict=True):
-        item.kind, item.message = kind, message
+    from tm1.cpp_interface import preparation_host
+    failure = (outer_kind, 1, False, None, ((1, 'first'), (second_kind, 'second')))
     with pytest.raises(outer_type) as caught:
         preparation_host._check_status('tpmshx_preparation_2d_uniform_prepare_case_v1', status,
-                                       ct.create_string_buffer(b'outer'), failure, diagnostics.WaterStateError,
+                                       'outer', failure, diagnostics.WaterStateError,
                                        chi_error=ValueError('invalid chi'))
-    failure.causes[0].message = b'released'
     outer = caught.value
     assert type(outer) is outer_type and outer.diagnostic['code'] == code
     assert outer.diagnostic['details']['side'] == 'B'
@@ -96,10 +92,10 @@ def test_preparation_failure_copies_ordered_causes(
 
 @pytest.mark.parametrize('status,kind', [(99, 2), (1, 0)])
 def test_unknown_preparation_identity_keeps_raw_status_and_kind(status, kind):
-    from tm1.cpp_interface import _native_preparation_case as wire, preparation_host
+    from tm1.cpp_interface import preparation_host
     with pytest.raises(RuntimeError) as caught:
         preparation_host._check_status('tpmshx_preparation_2d_uniform_prepare_case_v1', status,
-                                       ct.create_string_buffer(b'error'), wire._Failure(kind=kind),
+                                       'error', (kind, 2, False, None, ()),
                                        diagnostics.WaterStateError)
     record = caught.value.diagnostic
     assert type(caught.value) is RuntimeError and caught.value.args == ('error',)

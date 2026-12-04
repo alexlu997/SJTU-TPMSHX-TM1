@@ -2,7 +2,6 @@
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
-import ctypes as ct
 from dataclasses import asdict, fields, is_dataclass, replace
 from itertools import product
 from pathlib import Path
@@ -202,7 +201,7 @@ def test_no_target_resolution_keeps_identity_without_library(monkeypatch):
 def test_missing_library_is_reported(monkeypatch):
     config = native_preparation_abi._configuration_mass_flow()
     monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', '/missing/preparation/library')
-    with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
+    with pytest.raises(FileNotFoundError):
         api.prepare_case(config, case_id='missing')
 
 
@@ -247,19 +246,15 @@ def test_nonzero_delta_uses_native_thermal_geometry(monkeypatch):
 def test_callback_exception_restores_scope_and_releases_owner(monkeypatch):
     from tm1.cpp_interface import preparation_host as binding
     config = native_preparation_abi._configuration_mass_flow()
-    actual = binding._Bindings
-    released = []
+    original_call = binding._call_2d
+    exited = []
 
-    def bindings(path):
-        value = actual(path)
-        for key, release in value.releases.items():
-            def checked(pointer, release=release):
-                released.append(True)
-                release(pointer)
-            value.releases[key] = checked
-        return value
+    def tracked_call(*args, **kwargs):
+        status, message, failure, handle = original_call(*args, **kwargs)
+        exited.append((status, handle is None))
+        return status, message, failure, handle
 
-    monkeypatch.setattr(binding, '_bindings', bindings)
+    monkeypatch.setattr(binding, '_call_2d', tracked_call)
     monkeypatch.setenv('TPMSHX_CHI_S', 'invalid')
     parent = {('parent',): 'parent'}
     with warning_scope(parent):
@@ -267,7 +262,7 @@ def test_callback_exception_restores_scope_and_releases_owner(monkeypatch):
             api.prepare_case(config, case_id='release')
         assert current_warnings() is parent
         assert parent == {('parent',): 'parent'}
-    assert released == [True]
+    assert exited and all(no_handle for _, no_handle in exited)
 
 
 @pytest.mark.parametrize('field', ['parameter_version', 'source', 'applicability'])
@@ -373,43 +368,30 @@ def test_property_cache_wrapper_keeps_warning_source(entry):
 def test_case_and_binding_values_survive_release_and_second_call(monkeypatch):
     config = native_preparation_abi._configuration_continuous()
     original, assemble = preparation_host.operation, preparation._case
-    releases, evidence, model_names = [], [], []
-    buffers = []
+    closed_handles, evidence, model_names = [], [], []
 
     @contextmanager
-    def replace_buffers(*args, **kwargs):
+    def observe_handle(*args, **kwargs):
         with original(*args, **kwargs) as result:
-            source = result.prepared
-            model_names.append(ct.string_at(source.models[0].name.data, source.models[0].name.size).decode())
-            views = (source.dx, source.cell_length, source.sides[0].inlet_profile, source.models[0].name)
-            replacements = []
-            for view in views:
-                saved = type(view).from_buffer_copy(view)
-                size = view.size * ct.sizeof(view.data._type_)
-                storage = ct.create_string_buffer(ct.string_at(view.data, size))
-                # Keep these buffers live for the checks after release.
-                buffers.append(storage)
-                view.data = ct.cast(storage, type(view.data))
-                replacements.append((view, saved, storage))
-            try:
-                yield result
-            finally:
-                for view, saved, storage in replacements:
-                    ct.memset(storage, 0, ct.sizeof(storage))
-                    ct.memmove(ct.byref(view), ct.byref(saved), ct.sizeof(view))
-        releases.append(result.owner)
+            models, _, _ = result.metadata()
+            model_names.append(models[0][0])
+            yield result
+        assert result.closed
+        closed_handles.append(result)
 
     def keep_copy(values, *args):
         evidence.append(values)
         return assemble(values, *args)
 
-    monkeypatch.setattr(preparation_host, 'operation', replace_buffers)
+    monkeypatch.setattr(preparation_host, 'operation', observe_handle)
     monkeypatch.setattr(preparation, '_case', keep_copy)
     with warning_scope({}):
         first = preparation.prepare_case(config, case_id='first')
         config.solver.Nx += 1
         preparation.prepare_case(config, case_id='second')
-    assert releases == [None, None]
+    assert len(closed_handles) == 2 and all(handle.closed for handle in closed_handles)
+    with pytest.raises(ValueError, match='closed'):
+        closed_handles[0].snapshot()
     assert first.case_id == 'first' and len(first.grid['dx']) != evidence[1].prepared.nx
     first_values = evidence[0].prepared
     for values, saved in ((first_values.dx, first.grid['dx']),
@@ -423,19 +405,21 @@ def test_case_and_binding_values_survive_release_and_second_call(monkeypatch):
 def test_invalid_first_model_precedes_second_model_decode(monkeypatch):
     operation = preparation_host.operation
 
+    class _DamagedHandle:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def metadata(self):
+            models, raw_evidence, notices = self._inner.metadata()
+            return (('', models[0][1], models[0][2]), *models[1:]), raw_evidence, notices
+
     @contextmanager
     def damaged_models(*args, **kwargs):
         with operation(*args, **kwargs) as result:
-            first, second = result.prepared.models[0].name, result.prepared.models[1].name
-            first_size, saved_second = first.size, type(second).from_buffer_copy(second)
-            bad_name = ct.create_string_buffer(b'\xff')
-            first.size = 0
-            second.data, second.size = ct.cast(bad_name, type(second.data)), 1
-            try:
-                yield result
-            finally:
-                first.size = first_size
-                ct.memmove(ct.byref(second), ct.byref(saved_second), ct.sizeof(second))
+            yield _DamagedHandle(result)
 
     monkeypatch.setattr(preparation_host, 'operation', damaged_models)
     with warning_scope({}), pytest.raises(ValueError, match='^ModelRef requires a name and a version$') as caught:
@@ -446,38 +430,33 @@ def test_invalid_first_model_precedes_second_model_decode(monkeypatch):
 @pytest.mark.parametrize('fault', ['range', 'copy', 'model'])
 def test_fault_keeps_exception_and_releases_once(monkeypatch, fault):
     marker = StopIteration(fault)
-    releases = []
-    original = preparation_host._Bindings
+    observed_handles = []
+    original_call = preparation_host._call_2d
 
-    def bindings(path):
-        owner = original(path)
-        for kind, release in owner.releases.items():
-            def checked(pointer, kind=kind, release=release):
-                view = ct.cast(pointer, ct.POINTER(kind)).contents
-                previous = bool(view.owner)
-                release(pointer)
-                releases.append((previous, bool(view.owner)))
-            owner.releases[kind] = checked
-        return owner
+    def tracked_call(*args, **kwargs):
+        status, message, failure, handle = original_call(*args, **kwargs)
+        observed_handles.append(handle)
+        return status, message, failure, handle
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise marker
 
-    monkeypatch.setattr(preparation_host, '_bindings', bindings)
+    monkeypatch.setattr(preparation_host, '_call_2d', tracked_call)
     if fault == 'copy':
-        monkeypatch.setattr(native_preparation, 'copy_array', fail)
+        monkeypatch.setattr(native_preparation, '_copy_bytes', fail)
     elif fault == 'range':
         monkeypatch.setattr(shared.PreparationObservers, 'observe_range', fail)
     else:
-        read = native_preparation.read_text
+        original_meta = native_preparation._copy_metadata
 
-        def read_model(value):
-            text = read(value)
-            if text == 'fluid':
-                raise marker
-            return text
+        def read_model(result, accept_model):
+            def failing_accept(index, name, version):
+                if name == 'fluid':
+                    raise marker
+                return accept_model(index, name, version)
+            return original_meta(result, failing_accept)
 
-        monkeypatch.setattr(native_preparation, 'read_text', read_model)
+        monkeypatch.setattr(native_preparation, '_copy_metadata', read_model)
     with warning_scope({}):
         with pytest.raises(StopIteration if fault == 'copy' else RuntimeError) as caught:
             preparation.prepare_case(native_preparation_abi._configuration_mass_flow(), case_id=fault)
@@ -485,7 +464,10 @@ def test_fault_keeps_exception_and_releases_once(monkeypatch, fault):
         assert caught.value is marker and caught.value.__cause__ is None
     else:
         assert str(caught.value) == 'generator raised StopIteration' and caught.value.__cause__ is marker
-    assert releases == [(fault != 'range', False)]
+    if fault == 'range':
+        assert not observed_handles
+    else:
+        assert len(observed_handles) == 1 and observed_handles[0].closed
 
 
 def test_direct_preparation_replays_model_notices_at_the_stage(monkeypatch):

@@ -37,11 +37,11 @@ No physical model, coefficient source or external numerical dependency is added.
 `prepare_capacities` and `resolve_speeds` reuse `native/preprocess/preparation_flow.cpp` for capacity and target arithmetic.
 Final preparation keeps the physical grid, spatial geometry and per-call cache, with the original requested-grid observations.
 Discrete design smoothing, sigmoid LUT geometry, thermal geometry and row D-F keep their separate owners and operation order.
-`native/preprocess/preparation_case_c_api.cpp` exposes the v10 inputs and owned views. The v8 and v9 input layouts stay nested in them.
+`native/bindings/preparation_cases.cpp` exposes the 2D and 3D preparation entries and owned handles (`PreparedFlow2D`, `PreparedCase2D`, `SigmoidPrefix`, `PreparedFlow3D`, `PreparedCase3D`) on `_tm1_preparation`.
 
 ## Preparation caches
 
-Preparation ABI 5 shares standard geometry, CO₂/sCO₂ scalar properties, full inlets and sigmoid tables.
+Preparation interface 2 (`_tm1_preparation`) shares standard geometry, CO₂/sCO₂ scalar properties, full inlets and sigmoid tables.
 The inlet key preserves the fluid and geometry choices, resolved velocity and optional Nu settings.
 Each caller applies its own material and binds the saved source records to its warning scope.
 The preparation image owns sigmoid tables and both interpolation flags.

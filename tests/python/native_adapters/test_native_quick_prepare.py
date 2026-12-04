@@ -1,5 +1,4 @@
 """Check float64 Quick preparation and pressure-fraction contracts against pure formulas."""
-import ctypes
 from dataclasses import replace
 from inspect import getsourcelines
 from pathlib import Path
@@ -342,28 +341,27 @@ def test_first_inlet_observer_failure_keeps_preceding_record_only():
 
 
 def test_prepared_values_survive_release_and_a_second_preparation(monkeypatch):
-    bindings = wire._bindings(wire.preparation_library.path())
-    release = bindings.release
-    snapshots = []
+    from contextlib import contextmanager
+    original = wire._native_result
+    closed_handles, snapshots = [], []
 
-    def overwrite_then_release(pointer):
-        output = ctypes.cast(pointer, ctypes.POINTER(wire._Prepared)).contents
-        buffers = (*output.widths, *output.edges, output.epsilon, output.epsilon_a, output.solid_conductivity)
-        values = []
-        for buffer in buffers:
-            array = np.ctypeslib.as_array(buffer.data, shape=(buffer.size,))
-            values.append(array.tobytes())
-            array.fill(np.nan)
-        snapshots.append((values, output.geometry.area_density_per_m, tuple(output.fractions), output.controls.alpha))
-        output.geometry.area_density_per_m = output.controls.alpha = np.nan
-        output.fractions[:] = (np.nan, np.nan)
-        release(pointer)
-        assert output.owner is None
+    @contextmanager
+    def observe_handle(state, observe):
+        with original(state, observe) as result:
+            snap = result.snapshot()
+            shape, raw_axes, eps_raw, eps_a_raw, cond_raw, raw_controls, fractions, _, _, area, _ = snap
+            values = [*(w for w, _ in raw_axes), *(e for _, e in raw_axes), eps_raw, eps_a_raw, cond_raw]
+            snapshots.append((values, area, tuple(fractions), raw_controls[4]))
+            yield result
+        assert result.closed
+        closed_handles.append(result)
 
-    monkeypatch.setattr(bindings, 'release', overwrite_then_release)
+    monkeypatch.setattr(wire, '_native_result', observe_handle)
     first = production.prepare_values(**_args())
     second = production.prepare_values(**_args(topo='Gyroid', height=.042), k_s=21.)
-    assert len(snapshots) == 2
+    assert len(snapshots) == 2 and len(closed_handles) == 2
+    with pytest.raises(ValueError, match='closed'):
+        closed_handles[0].snapshot()
     for (state, grid, fields, controls, fractions), (values, area, pressure, alpha) in zip((first, second), snapshots):
         arrays = [*(grid['d' + axis] for axis in 'xyz'), *(grid[axis + '_edges'] for axis in 'xyz'),
                   fields['eps'], fields['eps_A'], fields['K_ss']]
@@ -376,47 +374,57 @@ def test_prepared_values_survive_release_and_a_second_preparation(monkeypatch):
 
 
 def test_axis_copy_stop_iteration_preserves_exception_and_releases_owner(monkeypatch):
-    bindings = wire._bindings(wire.preparation_library.path())
-    release, copy_array = bindings.release, wire.copy_array
-    released = []
+    from contextlib import contextmanager
+    original, copy_bytes = wire._native_result, wire._copy_bytes
+    handles = []
     failure = StopIteration('axis copy interrupted')
 
     def interrupt_axis(value, shape=None):
         if shape is None:
             raise failure
-        return copy_array(value, shape)
+        return copy_bytes(value, shape)
 
-    def record_release(pointer):
-        released.append(bool(ctypes.cast(pointer, ctypes.POINTER(wire._Prepared)).contents.owner))
-        release(pointer)
+    @contextmanager
+    def track_handle(state, observe):
+        with original(state, observe) as result:
+            handles.append(result)
+            yield result
 
-    monkeypatch.setattr(wire, 'copy_array', interrupt_axis)
-    monkeypatch.setattr(bindings, 'release', record_release)
+    monkeypatch.setattr(wire, '_copy_bytes', interrupt_axis)
+    monkeypatch.setattr(wire, '_native_result', track_handle)
     with pytest.raises(StopIteration) as caught:
         prepare_quick_design(**_args(), case_id='axis-copy')
     assert caught.value is failure
     assert caught.value.__cause__ is None
-    assert released == [True]
+    assert len(handles) == 1 and handles[0].closed
 
 
 @pytest.mark.parametrize('pressure', [False, True], ids=['full', 'sizing'])
 def test_stop_iteration_from_preparation_preserves_cause_and_release(monkeypatch, pressure):
     from tm1.applications.design.sizing import dP_fracs
-    bindings = wire._bindings(wire.preparation_library.path())
-    release = bindings.release
-    released = []
+    from tm1.cpp_interface import extensions
+    loaded = extensions.load('preparation')
+    real_prepare = loaded.module.prepare_quick_design
+    handles = []
 
-    def record_release(pointer):
-        released.append(bool(ctypes.cast(pointer, ctypes.POINTER(wire._Prepared)).contents.owner))
-        release(pointer)
+    class _ModuleProxy:
+        def __getattr__(self, name):
+            if name == 'prepare_quick_design':
+                def tracked(*args, **kwargs):
+                    status, message, reason, handle = real_prepare(*args, **kwargs)
+                    if handle is not None:
+                        handles.append(handle)
+                    return status, message, reason, handle
+                return tracked
+            return getattr(loaded.module, name)
 
+    monkeypatch.setattr(wire, '_loaded_module', lambda: type('Loaded', (), {'module': _ModuleProxy()})())
     failure = StopIteration("overflow warning")
 
     def stop_warning(message, category, *args, **kwargs):
         assert category is RuntimeWarning and str(message) == 'overflow encountered in power'
         raise failure
 
-    monkeypatch.setattr(bindings, 'release', record_release)
     arguments = _args()
     with warnings.catch_warnings(), np.errstate(over='warn'):
         arguments['case'] = _case(mdot_h=1e180)
@@ -428,7 +436,10 @@ def test_stop_iteration_from_preparation_preserves_cause_and_release(monkeypatch
             else:
                 prepare_quick_design(**arguments, case_id='interrupted')
     assert type(caught.value) is RuntimeError and caught.value.__cause__ is failure
-    assert released == ([] if pressure else [True])
+    if pressure:
+        assert not handles
+    else:
+        assert len(handles) == 1 and handles[0].closed
 
 
 def _host_site(function, statement):
@@ -554,6 +565,7 @@ def test_public_and_pressure_floating_warnings_keep_their_repeat_counts(monkeypa
 
 
 def test_prepare_and_pressure_observe_ranges_without_result_or_solver(monkeypatch, tmp_path):
+    from tm1.cpp_interface import extensions
     for name in ('RESULT_EXTENSION', 'GEOMETRY_EXTENSION', 'NATIVE_SOLVER_EXTENSION', 'SOLVER_EXTENSION'):
         monkeypatch.setenv(f'TPMSHX_{name}', str(tmp_path / 'absent'))
     code = '''
@@ -585,12 +597,12 @@ for fluid in (_case(T_in_h=1200.), _case(hot_fluid='sco2', T_in_c=1200.),
     rows = case.metadata['applicability_inputs']
     if list(rows) != list(range_observations(records)) or not any(row['high'] for row in rows):
         raise SystemExit('range observations differ')
-if set(images) != {Path(sys.argv[1]).resolve()}:
-    raise SystemExit(str(images))
-extensions = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
-if extensions != ['tm1.cpp_interface._tm1_preparation']:
-    raise SystemExit(str(extensions))
+if images:
+    raise SystemExit(f'unexpected ctypes.dlopen: {images}')
+loaded_exts = [name for name in sys.modules if name.startswith('tm1.cpp_interface._tm1_')]
+if loaded_exts != ['tm1.cpp_interface._tm1_preparation']:
+    raise SystemExit(str(loaded_exts))
 if Path(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__).resolve() != Path(sys.argv[1]).resolve():
     raise SystemExit(sys.modules['tm1.cpp_interface._tm1_preparation'].__file__)
 '''
-    subprocess.run([sys.executable, '-c', code, wire.preparation_library.path()], check=True, timeout=60)
+    subprocess.run([sys.executable, '-c', code, str(extensions.load('preparation').path)], check=True, timeout=60)

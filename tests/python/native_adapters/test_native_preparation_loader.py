@@ -1,15 +1,11 @@
 """Preparation extension selection remains explicit and lazy."""
-from pathlib import Path
-from types import SimpleNamespace
+from importlib.machinery import ModuleSpec
+import sys
+from types import ModuleType
 
 import pytest
 
-from tm1.cpp_interface import extensions, stage_libraries as native
-
-
-class LibraryStub(SimpleNamespace):
-    def __getitem__(self, name):
-        return getattr(self, name)
+from tm1.cpp_interface import extensions
 
 
 @pytest.mark.parametrize('system,machine,host,name', [
@@ -23,26 +19,28 @@ def test_default_and_frozen_paths(tmp_path, monkeypatch, system, machine, host, 
     selected = tmp_path / 'native/lib' / host / name
     selected.parent.mkdir(parents=True)
     selected.write_bytes(b'prebuilt placeholder')
-    assert native.preparation_library.path() == str(selected.resolve())
+    assert extensions._path('preparation', None) == selected.resolve()
     frozen = tmp_path / 'bundle/native' / name
     frozen.parent.mkdir(parents=True)
     frozen.write_bytes(b'frozen prebuilt placeholder')
     monkeypatch.setattr(extensions.sys, 'frozen', True, raising=False)
     monkeypatch.setattr(extensions.sys, '_MEIPASS', str(frozen.parent.parent), raising=False)
-    assert native.preparation_library.path() == str(frozen.resolve())
+    assert extensions._path('preparation', None) == frozen.resolve()
 
 
 def test_explicit_override_and_missing_runtime_errors(tmp_path, monkeypatch):
     selected = tmp_path / 'selected extension'
     selected.write_bytes(b'prebuilt placeholder')
     monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', str(selected))
-    assert native.preparation_library.path() == str(selected.resolve())
+    assert extensions._path('preparation', None) == selected.resolve()
     monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', '')
     with pytest.raises(RuntimeError, match='must name a prebuilt preparation extension'):
-        native.preparation_library.path()
+        extensions._path('preparation', None)
     monkeypatch.setenv('TPMSHX_PREPARATION_EXTENSION', str(tmp_path / 'absent'))
-    with pytest.raises(FileNotFoundError, match='prebuilt native preparation extension is missing'):
-        native.preparation_library.path()
+    monkeypatch.setattr(extensions, '_loaded', {})
+    monkeypatch.setattr(extensions, '_changed', {})
+    with pytest.raises(FileNotFoundError):
+        extensions.load('preparation')
 
 
 def test_unsupported_host_does_not_select_a_solver_runtime(monkeypatch):
@@ -50,35 +48,48 @@ def test_unsupported_host_does_not_select_a_solver_runtime(monkeypatch):
     monkeypatch.setattr(extensions.sys, 'platform', 'linux')
     monkeypatch.setattr(extensions.platform, 'machine', lambda: 'x86_64')
     with pytest.raises(RuntimeError, match='no default preparation extension'):
-        native.preparation_library.path()
+        extensions._path('preparation', None)
 
 
-def _loaded(handle):
-    return extensions._SplitLoaded(
-        SimpleNamespace(INTERFACE_VERSION=1), Path('/prebuilt'), '0' * 64, None, set(), cdll=handle)
+@pytest.mark.parametrize('version', [0, 1, 3, 5])
+def test_wrong_interface_version_is_rejected(tmp_path, monkeypatch, version):
+    path = tmp_path / '_tm1_preparation.pyd'
+    path.write_bytes(b'wrong interface placeholder')
+    monkeypatch.setattr(extensions, '_loaded', {})
+    monkeypatch.setattr(extensions, '_changed', {})
+    monkeypatch.delitem(sys.modules, 'tm1.cpp_interface._tm1_preparation', raising=False)
+
+    class Loader:
+        def create_module(self, spec):
+            return ModuleType(spec.name)
+
+        def exec_module(self, module):
+            module.INTERFACE_VERSION = version
+
+    monkeypatch.setattr(extensions.importlib.util, 'spec_from_file_location',
+                        lambda name, loc: ModuleSpec(name, Loader()))
+    with pytest.raises(RuntimeError, match='unsupported preparation interface'):
+        extensions.load('preparation', path)
+    assert 'preparation' not in extensions._loaded
+    assert 'tm1.cpp_interface._tm1_preparation' not in sys.modules
 
 
-@pytest.mark.parametrize('version', [0, 2, 3, 4])
-def test_wrong_abi_is_rejected_before_function_binding(monkeypatch, version):
-    handle = LibraryStub(tpmshx_preparation_abi_version_v1=lambda: version)
-    monkeypatch.setattr(extensions, 'load', lambda stage, path=None: _loaded(handle))
-    with pytest.raises(ValueError, match='unsupported native preparation ABI'):
-        native.preparation_library.open('/prebuilt')
+def test_load_failure_is_explicit_and_leaves_no_partial_state(tmp_path, monkeypatch):
+    path = tmp_path / '_tm1_preparation.pyd'
+    path.write_bytes(b'invalid image placeholder')
+    monkeypatch.setattr(extensions, '_loaded', {})
+    monkeypatch.setattr(extensions, '_changed', {})
+    monkeypatch.delitem(sys.modules, 'tm1.cpp_interface._tm1_preparation', raising=False)
 
+    class Loader:
+        def create_module(self, spec):
+            raise OSError('wrong architecture')
 
-def test_missing_symbols_and_load_failure_are_explicit(monkeypatch):
-    monkeypatch.setattr(extensions, 'load', lambda stage, path=None: _loaded(LibraryStub()))
-    with pytest.raises(ValueError, match='lacks tpmshx_preparation_abi_version_v1'):
-        native.preparation_library.open('/prebuilt')
-    handle = LibraryStub(tpmshx_preparation_abi_version_v1=lambda: 5)
-    monkeypatch.setattr(extensions, 'load', lambda stage, path=None: _loaded(handle))
-    owner = native.preparation_library.open('/prebuilt')
-    with pytest.raises(ValueError, match='lacks a_required_function'):
-        owner.bind('a_required_function', [])
+        def exec_module(self, module):
+            pass
 
-    def fail(stage, path=None):
-        raise OSError('wrong architecture')
-
-    monkeypatch.setattr(extensions, 'load', fail)
+    monkeypatch.setattr(extensions.importlib.util, 'spec_from_file_location',
+                        lambda name, loc: ModuleSpec(name, Loader()))
     with pytest.raises(OSError, match='wrong architecture'):
-        native.preparation_library.open('/prebuilt')
+        extensions.load('preparation', path)
+    assert 'preparation' not in extensions._loaded

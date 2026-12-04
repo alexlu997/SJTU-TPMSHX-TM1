@@ -97,15 +97,21 @@ def resolve_inlet_flow_config(config: ComputeConfig) -> ComputeConfig:
     return resolve(config)
 
 
+from tm1.data_types.numeric_inputs import reject_boolean
+
+
 def _fixed_mass_flow_inputs(config, flow_a, flow_b):
     config = deepcopy(config)
     if config.fluid_A is None or config.fluid_B is None:
         raise ValueError('fixed mass flow requires a dual-fluid ComputeConfig')
-    if not config.is_3d and (config.geometry.Lz_m is None or not isfinite(config.geometry.Lz_m)
-                             or config.geometry.Lz_m <= 0):
-        raise ValueError('2D total mass flow requires a positive physical Lz_m')
+    if not config.is_3d:
+        if config.geometry.Lz_m is not None:
+            reject_boolean(config.geometry.Lz_m)
+        if config.geometry.Lz_m is None or not isfinite(config.geometry.Lz_m) or config.geometry.Lz_m <= 0:
+            raise ValueError('2D total mass flow requires a positive physical Lz_m')
     targets = {'A': flow_a, 'B': flow_b}
     for side, target in targets.items():
+        reject_boolean(target)
         if not isfinite(target) or target <= 0:
             raise ValueError(f'mass_flow_{side}_kg_s must be finite and positive')
     # The batch's explicit flow arguments own its input, including GUI mass-mode drafts.

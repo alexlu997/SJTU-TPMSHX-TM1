@@ -79,7 +79,7 @@ After changing C++ functions or compiled model data, rebuild and restart the pro
 Old checkpoints still need their exact matching solver runtime.
 
 The preparation extension loads on demand from the same platform directory. The GUI prewarm and standalone scalar geometry queries share its cache with case preparation.
-Its interface version is 1 (carrying the remaining case preparation C ABI 5 entries in the same image).
+Its interface version is 2 (nanobind for all queries and 2D/3D/Quick preparation).
 Its name is `_tm1_preparation.abi3.so` on macOS and `_tm1_preparation.pyd` on Windows.
 `TPMSHX_PREPARATION_EXTENSION` overrides its runtime path. `--native-library` still selects only the solver.
 Historical result reading and independent postprocessing do not load preparation.

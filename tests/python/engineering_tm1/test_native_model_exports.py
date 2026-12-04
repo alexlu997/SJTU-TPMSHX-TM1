@@ -10,12 +10,11 @@ def test_private_model_image_gate(tmp_path, monkeypatch, host, fault):
     root = tmp_path/'project'
     manifest = root/'native/bindings/preparation.exports'
     manifest.parent.mkdir(parents=True)
-    manifest.write_text('_PyInit__tm1_preparation\n_tpmshx_preparation_abi_version_v1\n')
+    manifest.write_text('_PyInit__tm1_preparation\n')
     windows_exception = '?restore@python_error@abi1@nanobind@@QEAAXXZ'
     (root/'native/bindings/nanobind-windows.exports').write_text(windows_exception + '\n')
     monkeypatch.setattr(native, 'ROOT', root)
-    export_symbols = ['PyInit__tm1_preparation'] if fault == 'missing-c-export' else [
-        'PyInit__tm1_preparation', 'tpmshx_preparation_abi_version_v1']
+    export_symbols = [] if fault == 'missing-c-export' else ['PyInit__tm1_preparation']
     if host == 'windows-x64':
         export_symbols.append(windows_exception)
     if fault == 'extra-cpp-export':

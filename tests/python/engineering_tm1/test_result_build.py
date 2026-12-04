@@ -191,9 +191,8 @@ def write_metadata(tmp_path, host, stage):
         if name == f'_tm1_{stage}':
             sources[0]['compileGroupIndex'] = 0
             groups[0]['defines'] = [dict(define='Py_LIMITED_API=0x030C0000')]
-        target_json = dict(sources=sources, compileGroups=groups, link=dict(language=sorted(languages[name])[-1]))
-        if name != 'tpmshx_preparation_entries':
-            target_json['artifacts'] = [dict(path=image.name)]
+        target_json = dict(sources=sources, compileGroups=groups, link=dict(language=sorted(languages[name])[-1]),
+                           artifacts=[dict(path=image.name)])
         (reply/(name+'.json')).write_text(json.dumps(target_json))
     (build/'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS_RELEASE:STRING=actual release options\n'
         f'CMAKE_OSX_SYSROOT:STRING={sdk}\nCMAKE_SYSTEM_VERSION:STRING=actual-system-version\n')
@@ -213,13 +212,12 @@ def test_solver_record_covers_numerical_stage_and_extension(tmp_path, host):
 
 
 @pytest.mark.parametrize('host', ['windows-x64', 'macos-arm64'])
-def test_preparation_record_covers_static_entries_and_extension(tmp_path, host):
+def test_preparation_record_covers_static_and_extension(tmp_path, host):
     cache, _, build, _, _, _ = write_metadata(tmp_path, host, 'preparation')
     native.record_extension_build(cache, host, 'preparation')
     record = native.extension_build_record(cache, host, 'preparation')
     assert Path(record['library']) == build / native.image_name(host, 'preparation')
-    assert set(record['targets']) == {'tpmshx_preparation', 'tpmshx_preparation_entries', '_tm1_preparation'}
-    assert record['targets']['tpmshx_preparation_entries']['artifacts'] == []
+    assert set(record['targets']) == {'tpmshx_preparation', '_tm1_preparation'}
 
 
 @pytest.fixture(params=HOSTS)
