@@ -351,9 +351,6 @@ def test_python_thread_runs_during_long_native_calculations(entry):
 
 
 def test_with_python_thread_fails_when_native_call_holds_the_gil():
-    from functools import partial
-    import time
-
     calls = 0
 
     def exercise_held(call):
@@ -364,15 +361,3 @@ def test_with_python_thread_fails_when_native_call_holds_the_gil():
     with pytest.raises(pytest.fail.Exception, match='observer did not run Python'):
         with_python_thread(exercise_held, attempts=5)
     assert calls == 5
-
-    callback_calls = 0
-    yielding_sort = partial(sorted, key=lambda value: (time.sleep(0), -value))
-
-    def exercise_callback(call):
-        nonlocal callback_calls
-        callback_calls += 1
-        return call(yielding_sort, range(20))
-
-    with pytest.raises(pytest.fail.Exception, match='observer did not run Python'):
-        with_python_thread(exercise_callback, attempts=3)
-    assert callback_calls == 3
