@@ -364,7 +364,7 @@ Quick Design 和完整二维／三维求解的构建及能力边界见
 [C++ 说明](cpp-migration.zh-CN.md#cpp-core-scope)。各批实现范围与交付记录集中在该文档。
 可见桌面交付、完整性能与实验精度分别验收。
 
-完整二维接口为 ABI 2，必须同步分发库、头文件和适配器。
+完整二维、完整三维与 Quick Design 使用求解扩展接口 1，必须同步分发扩展、头文件和适配器。
 Python 数值后端、混合 sweep 入口及 Python 专用研究入口均已退役。
 旧结果仍可读取；旧研究 Case 不再执行，普通工况须通过当前 `ComputeConfig` 准备。
 OpenFOAM、REFPROP 等提供器、扩展 h/f/PEC 定义与伴随能力继续按
