@@ -336,14 +336,32 @@ class CaseFiles:
         combos = preset.get('combos', {})
         if not isinstance(combos, dict):
             raise ValueError('Invalid combos.')
+
+        def _preset_fluid(side):
+            from tm1.applications.gui.ui.window_config import _parse_fluid_label
+            combo_name = f'combo_fluid{side}'
+            widget = getattr(window, combo_name, None)
+            if combo_name in combos:
+                idx = combos[combo_name]
+                if type(idx) is not int or widget is None or not 0 <= idx < widget.count():
+                    raise ValueError(f'Unsupported selection: {combo_name}')
+                label = widget.itemText(idx).strip().lower().replace('₂', '2')
+                if label in ('air', 'water', 'sco2', 'co2'):
+                    return label
+                raise ValueError(f'Unsupported fluid label {widget.itemText(idx)!r}')
+            return _parse_fluid_label(widget)
+
         conditions = preset.get('optimization_conditions')
         requirements = preset.get('optimization_mass_requirements')
         if conditions is not None or requirements is not None:
-            from tm1.applications.optimization.optimization_job import validate_condition_table
+            from tm1.applications.optimization.optimization_job import (
+                validate_condition_air_pressures, validate_condition_table,
+            )
             table = {'conditions': conditions}
             if requirements is not None:
                 table['mass_requirements'] = requirements
-            validate_condition_table(table)
+            validated_rows = validate_condition_table(table)
+            validate_condition_air_pressures(validated_rows, _preset_fluid('A'), _preset_fluid('B'))
         if 'optimization_bounds' in preset:
             from tm1.data_types.compute_config import ZoneInputConfig
             bounds = preset['optimization_bounds']
@@ -418,23 +436,12 @@ class CaseFiles:
                         if not (math.isfinite(kelvin) and kelvin > 0):
                             raise ValueError(f'{name}: Must be above 0 K')
                     if name in ('le_PinA', 'le_PinB'):
-                        from tm1.applications.gui.ui.window_config import _parse_fluid_label
-                        from tm1.model_configs.model_parameters import (
-                            air_max_pressure_pa, air_pressure_limit_error,
-                        )
+                        from tm1.model_configs.model_parameters import air_max_pressure_pa
                         side = name[-1]
-                        combo_name = f'combo_fluid{side}'
-                        widget = getattr(window, combo_name, None)
-                        if combo_name in combos:
-                            idx = combos[combo_name]
-                            if type(idx) is int and widget is not None and 0 <= idx < widget.count():
-                                is_air = widget.itemText(idx).strip().lower() == 'air'
-                            else:
-                                is_air = idx == 0
-                        else:
-                            is_air = _parse_fluid_label(widget) == 'air'
-                        if is_air and number >= air_max_pressure_pa():
-                            raise ValueError(f'{name}: {air_pressure_limit_error(side)}')
+                        if _preset_fluid(side) == 'air' and number >= air_max_pressure_pa():
+                            raise ValueError(
+                                f'{name}: 空气流体 {side} 入口压力须 < {air_max_pressure_pa()/1e6:g} MPa'
+                            )
                 if section == 'combos':
                     widget = getattr(window, name, None)
                     if name in ('combo_dirA', 'combo_dirB'):

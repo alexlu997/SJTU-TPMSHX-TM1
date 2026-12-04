@@ -56,6 +56,8 @@ def run_design(
         raise ValueError('height must be finite and positive')
     if completed:
         raise ValueError('completed must be empty for each design run')
+    from .cases import validate_design_cases
+    validate_design_cases(cases)
     results = [] if completed is None else completed
     control = RunControl() if control is None else control
 

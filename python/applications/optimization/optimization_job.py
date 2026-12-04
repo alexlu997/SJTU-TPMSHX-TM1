@@ -53,12 +53,18 @@ def validate_condition_table(payload):
     return deepcopy(rows)
 
 
-def _validate_condition_air_pressures(config, rows):
+def validate_condition_air_pressures(rows, fluid_a, fluid_b):
+    """Reject BO condition rows whose ideal-gas air inlet pressure is at or above the limit."""
+    fluids = {'A': fluid_a, 'B': fluid_b}
     for row in rows:
         for side in 'AB':
-            if getattr(config, f'fluid_{side}').type == 'air':
+            if fluids[side] == 'air':
                 validate_air_inlet_pressure(
                     row[f'P_in_{side}_Pa'], side=side, field=f'fluid_{side}.P_in_Pa')
+
+
+def _validate_condition_air_pressures(config, rows):
+    validate_condition_air_pressures(rows, config.fluid_A.type, config.fluid_B.type)
 
 
 def condition_inputs(cfg, rows):
@@ -256,8 +262,9 @@ def _search(run, args, context):
             return failed_outcome('job.output_exists', error)
         diagnostic = getattr(error, 'diagnostic', None)
         if diagnostic is not None:
-            return dict(state='failed', outputs={}, summary={}, error=diagnostic)
-        outcome = failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
+            outcome = dict(state='failed', outputs={}, summary={}, error=diagnostic)
+        else:
+            outcome = failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
     if context.output_directory is not None:
         outcome['outputs'] = {role: str(directory / name) for role, name in
                               [('input', 'optimization-input.json'), ('report', 'optimization.json')]

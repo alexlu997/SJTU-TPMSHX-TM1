@@ -1444,6 +1444,9 @@ class OptimizationPage(QWidget):
             with open(path, encoding="utf-8") as source:
                 payload = json.load(source)
                 rows = study.validate_condition_table(payload)
+                from tm1.applications.gui.ui.window_config import fluid_types_from_window
+                fluids = fluid_types_from_window(self._form)
+                study.validate_condition_air_pressures(rows, fluids["A"], fluids["B"])
         except (OSError, ValueError, TypeError) as exc:
             self._report_notice("工况导入失败", str(exc), kind="err")
             return

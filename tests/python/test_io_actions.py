@@ -1569,39 +1569,75 @@ def test_optimization_volume_copy_and_export_require_current_render(
         win.result_export.refresh_export_button()
 
 
-def test_gui_air_pressure_limit_rejects_form_preset_and_sensitivity(win, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_gui_air_pressure_limit_rejects_form_preset_and_sensitivity(win, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
     from tm1.applications.gui.ui.sensitivity import SensitivityDialog
     from tm1.model_configs.model_parameters import air_max_pressure_pa
 
     saved_preset = win.case_files.capture_current_preset('restore')
     try:
-        win.combo_fluidA.setCurrentIndex(0)  # Air
-        win.le_PinA.setText(str(int(air_max_pressure_pa())))
-        win._field_validators['le_PinA']()
-        assert win.le_PinA.property('inpError') == 'true'
-        assert '10 MPa' in win.le_PinA.toolTip()
+        # R8: Chinese help hint and error text naming the limit and MPa.
+        assert '空气' in win._AIR_PRESSURE_HELP and '10 MPa' in win._AIR_PRESSURE_HELP
 
+        # R7: Direct submit while le_PinA still has focus (no manual _field_validators call).
+        win.combo_fluidA.setCurrentIndex(0)  # Air
+        win.le_PinA.setFocus()
+        win.le_PinA.setText(str(int(air_max_pressure_pa())))
+        preflight_calls = []
+        monkeypatch.setattr(win.single_run, 'preflight_grid', lambda cfg: preflight_calls.append(cfg))
         monkeypatch.setattr(QMessageBox, 'exec', lambda self: QMessageBox.StandardButton.Ok)
-        assert not win.single_run.validate_inputs()
+        win.single_run.submit()
+        assert not preflight_calls
+        assert win.le_PinA.property('inpError') == 'true'
+        assert '空气' in win.le_PinA.toolTip() and '10 MPa' in win.le_PinA.toolTip()
 
         bad_preset = win.case_files.capture_current_preset('bad-air')
-        with pytest.raises(ValueError, match=r'10 MPa'):
+        with pytest.raises(ValueError, match=r'空气.*10 MPa'):
             win.case_files.validate_preset(bad_preset)
 
+        # R3: Invalid fluid combo index must be rejected rather than guessed as Air.
+        bad_idx_preset = dict(bad_preset, combos={**bad_preset['combos'], 'combo_fluidA': 99})
+        with pytest.raises(ValueError, match=r'Unsupported selection: combo_fluidA'):
+            win.case_files.validate_preset(bad_idx_preset)
+
+        # R3: BO row import and preset load reject 10 MPa air row even with valid main form.
+        win.le_PinA.setText('101325')
+        win._field_validators['le_PinA']()
+        win.optimization.use_current_condition()
+        bo_row = dict(condition_id='c1', T_in_A_K=400.0, P_in_A_Pa=float(air_max_pressure_pa()),
+                      mass_flow_A_kg_s=0.01, T_in_B_K=300.0, P_in_B_Pa=200000.0, mass_flow_B_kg_s=0.01)
+        bo_file = tmp_path / 'bo_air_10mpa.json'
+        bo_file.write_text(json.dumps({'conditions': [bo_row]}), encoding='utf-8')
+        monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a, **k: (str(bo_file), 'JSON (*.json)'))
+        win.optimization.import_conditions()
+        assert win.optimization.conditions is None
+
+        bad_bo_preset = win.case_files.capture_current_preset('bad-bo-air')
+        bad_bo_preset['optimization_conditions'] = [bo_row]
+        with pytest.raises(ValueError, match=r'10 MPa'):
+            win.case_files.validate_preset(bad_bo_preset)
+
+        # Sensitivity dialog rejects 10 MPa air with Chinese error text.
+        win.le_PinA.setText(str(int(air_max_pressure_pa())))
         dialog = SensitivityDialog(win)
         try:
-            with pytest.raises(ValueError, match=r'10 MPa'):
+            with pytest.raises(ValueError, match=r'空气.*10 MPa'):
                 dialog._collect_fixed_params(('L_cell', 't'))
         finally:
             dialog.close()
             dialog.deleteLater()
 
-        # sCO2 at 12 MPa remains valid in both form and preset validation.
+        # sCO2 at 12 MPa remains valid in form, BO import, and preset validation.
         win.combo_fluidA.setCurrentIndex(2)
         win.le_PinA.setText('12000000')
         win._field_validators['le_PinA']()
         assert win.le_PinA.property('inpError') == 'false'
+        sco2_row = dict(bo_row, P_in_A_Pa=12_000_000.0)
+        sco2_file = tmp_path / 'bo_sco2_12mpa.json'
+        sco2_file.write_text(json.dumps({'conditions': [sco2_row]}), encoding='utf-8')
+        monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a, **k: (str(sco2_file), 'JSON (*.json)'))
+        win.optimization.import_conditions()
+        assert win.optimization.conditions is not None and len(win.optimization.conditions) == 1
         win.case_files.validate_preset(win.case_files.capture_current_preset('valid-sco2'))
     finally:
         win.case_files.apply_user_preset(saved_preset, show_notice=False)

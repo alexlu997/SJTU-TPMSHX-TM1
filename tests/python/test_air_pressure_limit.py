@@ -1,20 +1,27 @@
 """Ideal-gas air inlet pressure limit (< 10 MPa) across all non-GUI entry points."""
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
+import math
+import os
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from tm1.applications.design import sizing
 from tm1.applications.design.cases import DesignCase, load_cases
 from tm1.applications.design.sensitivity import sweep
-from tm1.applications.optimization.optimization_job import condition_inputs, study_arguments
+from tm1.applications.design.workflow import run_design
+from tm1.applications.optimization.optimization_job import _search, condition_inputs, study_arguments
 from tm1.applications.protocol.catalog import Catalog
-from tm1.applications.worker import query as worker_query
+from tm1.applications.worker import control as worker_control
 from tm1.data_types.case_data import CaseData
-from tm1.data_types.compute_config import AIR_MAX_P_PA, ComputeConfig, FluidConfig, GeometryConfig, SolverConfig
-from tm1.data_types.persistence_validation import validate_case
+from tm1.data_types.compute_config import (
+    AIR_MAX_P_PA, ComputeConfig, FluidConfig, GeometryConfig, Sco2NuConfig, SolverConfig,
+)
+from tm1.data_types.persistence_validation import validate_case, validate_case_air_pressures
 from tm1.file_io.case_io import load_case, save_case
 from tm1.model_configs.model_parameters import (
     air_max_pressure_pa, air_pressure_limit_error, load_model_parameters,
@@ -23,6 +30,8 @@ from tm1.physical_models.tpms_calc import compute as tpms_compute
 from tm1.preprocess.api import prepare_quick_design, resolve_inlet_flow_config
 from tm1.preprocess.preflight import preflight_config
 from tm1.preprocess.quick_design import pressure_fractions
+from tm1.run_control.diagnostics import diagnosed
+from tm1.run_control.module_ports import RunControl
 from tm1.solvers.full_3d import validate_saved_case as validate_saved_3d
 from tm1.solvers.quick_design import _saved_case as validate_saved_quick
 
@@ -63,7 +72,8 @@ def test_single_owner_limit_and_boundary():
     assert air_max_pressure_pa() == AIR_MAX_P_PA == 10_000_000.0
     assert '10' in air_pressure_limit_error('A') and 'MPa' in air_pressure_limit_error('A')
 
-    _air_config(p_a=AIR_MAX_P_PA - 1.0, p_b=AIR_MAX_P_PA - 1.0).validate()
+    below = math.nextafter(AIR_MAX_P_PA, 0.0)
+    _air_config(p_a=below, p_b=below).validate()
     _air_config(fluid_a='sco2', p_a=12e6, fluid_b='water', p_b=2e6).validate()
 
     for side, kwargs in (('A', {'p_a': AIR_MAX_P_PA}), ('B', {'p_b': 12e6})):
@@ -73,76 +83,133 @@ def test_single_owner_limit_and_boundary():
         assert f'fluid {side}' in str(exc.value)
 
 
-def test_config_from_dict_and_cli_reject_high_pressure_air(tmp_path):
+def test_config_from_dict_string_pressures_and_cli(tmp_path):
     from main import main as cli_main
 
-    raw = _air_config().to_dict()
-    raw['fluid_A']['P_in_Pa'] = AIR_MAX_P_PA
-    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        ComputeConfig.from_dict(raw)
-    _assert_input_invalid(exc)
+    raw_ok = _air_config().to_dict()
+    raw_ok['fluid_A']['P_in_Pa'] = '9999999'
+    ok_file = tmp_path / 'air_ok_str.json'
+    ok_file.write_text(json.dumps(raw_ok), encoding='utf-8')
+    assert float(ComputeConfig.from_json(ok_file).fluid_A.P_in_Pa) == 9999999.0
+    assert cli_main(['summary', str(ok_file), '--dry-run']) == 0
 
-    config_file = tmp_path / 'air_10mpa.json'
-    config_file.write_text(json.dumps(raw), encoding='utf-8')
-    with pytest.raises(ValueError, match=LIMIT_PATTERN):
-        ComputeConfig.from_json(config_file)
-    with pytest.raises(ValueError, match=LIMIT_PATTERN):
-        cli_main(['summary', str(config_file), '--dry-run'])
-    with pytest.raises(ValueError, match=LIMIT_PATTERN):
-        cli_main(['prepare', str(config_file), str(tmp_path / 'case.yaml'), '--case-id', 'air-hi'])
+    for raw_pressure, expected_float in ((AIR_MAX_P_PA, 10_000_000.0), ('10000000', 10_000_000.0), ('12000000', 12_000_000.0)):
+        raw = _air_config().to_dict()
+        raw['fluid_A']['P_in_Pa'] = raw_pressure
+        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+            ComputeConfig.from_dict(raw)
+        _assert_input_invalid(exc)
+        assert exc.value.diagnostic['details']['P_abs_Pa'] == expected_float
+
+        config_file = tmp_path / f'air_{expected_float:.0f}.json'
+        config_file.write_text(json.dumps(raw), encoding='utf-8')
+        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+            ComputeConfig.from_json(config_file)
+        _assert_input_invalid(exc)
+        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+            cli_main(['summary', str(config_file), '--dry-run'])
+        _assert_input_invalid(exc)
+        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+            cli_main(['prepare', str(config_file), str(tmp_path / 'case.yaml'), '--case-id', 'air-hi'])
+        _assert_input_invalid(exc)
 
 
-def test_saved_cases_reject_high_pressure_air(tmp_path):
-    valid = _air_config()
+def test_saved_cases_validate_executed_parameters_not_snapshot(tmp_path):
+    from tm1.file_io.hdf5_data import write_record
+
     grid_2d = dict(dimension=2, length_unit='m', axis_order=('x', 'y'),
                    dx=np.array([0.025, 0.025]), x_edges=np.array([0.0, 0.025, 0.05]),
                    dy=np.array([0.02, 0.02]), y_edges=np.array([0.0, 0.02, 0.04]))
-    bad_snapshot = valid.to_dict()
-    bad_snapshot['fluid_B']['P_in_Pa'] = AIR_MAX_P_PA
-    case_2d = CaseData(case_id='air-2d', config_snapshot=bad_snapshot, grid=grid_2d,
-                       design_fields={}, parameters={}, model_refs=(), metadata={})
+    # 2D executed parameters: omitted fluid type defaults to 'air' per FluidConfig decoding;
+    # empty provenance config_snapshot must not hide the invalid executed pressure.
+    bad_2d = CaseData(
+        case_id='air-2d-default-type', config_snapshot={}, grid=grid_2d, design_fields={},
+        parameters={'run_settings': {'fluid_A': {'P_in_Pa': AIR_MAX_P_PA}, 'fluid_B': {'P_in_Pa': 101325.0}}},
+        model_refs=(), metadata={},
+    )
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        validate_case(case_2d)
+        validate_case(bad_2d)
     _assert_input_invalid(exc)
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        save_case(case_2d, tmp_path / 'bad.h5')
+        save_case(bad_2d, tmp_path / 'bad2d.h5')
+    _assert_input_invalid(exc)
+    h5_2d = write_record(tmp_path / 'legacy_2d.h5', bad_2d, 'CaseData')
+    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+        load_case(h5_2d)
     _assert_input_invalid(exc)
 
-    # Saved case written directly to HDF5 (e.g. from an older build) must fail on load_case.
-    from tm1.file_io.hdf5_data import write_record
-    h5_path = write_record(tmp_path / 'legacy_air.h5', case_2d, 'CaseData')
-    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        load_case(h5_path)
-    _assert_input_invalid(exc)
-
-    # In-memory 3D and Quick Design cases also fail solver-side validation.
+    # 3D archive variant: provenance config_snapshot with 10 MPa must NOT false-reject a
+    # valid executed 3D archive (192362 Pa), while invalid executed P_inA=10 MPa IS rejected.
     grid_3d = dict(dimension=3, length_unit='m', axis_order=('x', 'y', 'z'),
                    dx=np.array([0.025, 0.025]), x_edges=np.array([0.0, 0.025, 0.05]),
                    dy=np.array([0.02, 0.02]), y_edges=np.array([0.0, 0.02, 0.04]),
                    dz=np.array([0.02, 0.02]), z_edges=np.array([0.0, 0.02, 0.04]))
-    case_3d = CaseData(case_id='air-3d', config_snapshot={}, grid=grid_3d, design_fields={},
-                       parameters=dict(fluid_type_A='air', P_inA=AIR_MAX_P_PA), model_refs=(), metadata={})
+    stale_snapshot = {'fluid_A': {'type': 'air', 'P_in_Pa': AIR_MAX_P_PA}}
+    valid_3d = CaseData(
+        case_id='air-3d-stale-snapshot', config_snapshot=stale_snapshot, grid=grid_3d, design_fields={},
+        parameters=dict(fluid_type_A='air', P_inA=192362.0, fluid_type_B='water', P_inB=200000.0),
+        model_refs=(), metadata={},
+    )
+    validate_case(valid_3d)
+    saved_3d = save_case(valid_3d, tmp_path / 'valid3d.h5')
+    assert load_case(saved_3d).parameters['P_inA'] == 192362.0
+
+    bad_3d = CaseData(
+        case_id='air-3d-bad-exec', config_snapshot={}, grid=grid_3d, design_fields={},
+        parameters=dict(fluid_type_A='air', P_inA=AIR_MAX_P_PA), model_refs=(), metadata={},
+    )
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        validate_saved_3d(case_3d)
+        validate_saved_3d(bad_3d)
     _assert_input_invalid(exc)
 
-    case_quick = CaseData(case_id='air-qd', config_snapshot={}, grid=grid_3d, design_fields={},
-                          parameters=dict(operating_point=dict(hot_fluid='air', P_in_h=12e6,
-                                                               cold_fluid='water', P_in_c=2e5)),
-                          model_refs=(), metadata=dict(model='plug_ltne_analytic_dp_v1'))
+    # Quick Design: provenance snapshot does not false-reject; executed operating_point is enforced.
+    valid_quick = CaseData(
+        case_id='air-qd-stale-snapshot', config_snapshot={'hot_fluid': 'air', 'P_in_h': 12e6},
+        grid=grid_3d, design_fields={},
+        parameters=dict(operating_point=dict(hot_fluid='air', P_in_h=200000.0, cold_fluid='water', P_in_c=2e5)),
+        model_refs=(), metadata=dict(model='plug_ltne_analytic_dp_v1'),
+    )
+    validate_case_air_pressures(valid_quick)
+
+    bad_quick = CaseData(
+        case_id='air-qd-bad-exec', config_snapshot={}, grid=grid_3d, design_fields={},
+        parameters=dict(operating_point=dict(hot_fluid='air', P_in_h=12e6, cold_fluid='water', P_in_c=2e5)),
+        model_refs=(), metadata=dict(model='plug_ltne_analytic_dp_v1'),
+    )
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        validate_saved_quick(case_quick)
+        validate_saved_quick(bad_quick)
     _assert_input_invalid(exc)
 
 
-def test_quick_design_and_cli_design_reject_high_pressure_air(tmp_path):
+def test_quick_design_and_mutated_case_reject_before_work(tmp_path, monkeypatch):
     from main import main as cli_main
 
-    DesignCase(**_quick_case_kwargs(P_in_h=AIR_MAX_P_PA - 1.0, P_in_c=AIR_MAX_P_PA - 1.0))
+    below = math.nextafter(AIR_MAX_P_PA, 0.0)
+    DesignCase(**_quick_case_kwargs(P_in_h=below, P_in_c=below))
     for field in ('P_in_h', 'P_in_c'):
         with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
             DesignCase(**_quick_case_kwargs(**{field: AIR_MAX_P_PA}))
         _assert_input_invalid(exc)
+
+    # Mutated DesignCase must fail in run_design BEFORE any geometry or t_target work starts.
+    mutated = DesignCase(**_quick_case_kwargs())
+    mutated.P_in_c = AIR_MAX_P_PA
+    calls = {'geometry': 0, 't_target': 0}
+
+    def forbid_geometry(*args, **kwargs):
+        calls['geometry'] += 1
+        raise AssertionError('tpms_geometry must not be called for invalid air pressure')
+
+    def forbid_t_target(*args, **kwargs):
+        calls['t_target'] += 1
+        raise AssertionError('t_target must not be called for invalid air pressure')
+
+    monkeypatch.setattr(sizing, 'tpms_geometry', forbid_geometry)
+    monkeypatch.setattr(sizing, 't_target', forbid_t_target)
+    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+        run_design([mutated], mode='fixed', cell=('Gyroid', 7.0, 0.6))
+    _assert_input_invalid(exc)
+    assert calls == {'geometry': 0, 't_target': 0}
 
     csv_path = tmp_path / 'cases.csv'
     csv_path.write_text(
@@ -165,7 +232,7 @@ def test_quick_design_and_cli_design_reject_high_pressure_air(tmp_path):
     _assert_input_invalid(exc)
 
 
-def test_worker_catalog_queries_and_optimization_reject_high_pressure_air():
+def test_worker_catalog_real_validation_and_optimization_outputs(tmp_path):
     catalog = Catalog()
     bad_cfg = _air_config(p_a=AIR_MAX_P_PA)
     bad_dict = bad_cfg.to_dict()
@@ -174,28 +241,36 @@ def test_worker_catalog_queries_and_optimization_reject_high_pressure_air():
         tpms_compute('Gyroid', 7.0, 0.6, 5.0, 400.0, AIR_MAX_P_PA, 16.0, fluid_type='air')
     _assert_input_invalid(exc)
 
-    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        catalog.handler('model.tpms_point')(
+    # Dispatch through real v1 Catalog schema validation + handler + JSON-RPC error reply.
+    queries = (
+        ('model.tpms_point', dict(
             topology='Gyroid', L_cell_mm=7.0, t_wall_mm=0.6, u_mps=5.0, T_in_K=400.0,
             P_in_Pa=AIR_MAX_P_PA, k_s_W_mK=16.0, fluid='air',
-            sco2_nu={}, co2_geometry=False, df_mode='cfd_smooth',
-        )
-    _assert_input_invalid(exc)
+            sco2_nu=asdict(Sco2NuConfig()), co2_geometry=False, df_mode='cfd_smooth',
+        )),
+        ('case.preflight', dict(config=bad_dict)),
+        ('case.resolve_inlet_flow', dict(config=bad_dict)),
+        ('design.sensitivity_sweep', dict(
+            topology='Gyroid',
+            fixed=dict(L_cell_mm=7.0, t_wall_mm=0.6, u_A_mps=5.0, T_in_K=400.0, P_in_Pa=AIR_MAX_P_PA),
+            x_axis='L_cell_mm', y_axis='t_wall_mm', metric='Q_per_vol', steps=3,
+        )),
+    )
+    for method, params in queries:
+        catalog.validate(method, 'params', params)
+        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+            catalog.handler(method)(**params)
+        _assert_input_invalid(exc)
+        reply = worker_control._exception_reply(1, exc.value)
+        assert reply['error']['code'] == -32000
+        assert reply['error']['data']['code'] == 'input.invalid'
 
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         preflight_config(bad_cfg)
     _assert_input_invalid(exc)
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        worker_query.preflight(bad_dict)
-    _assert_input_invalid(exc)
-
-    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         resolve_inlet_flow_config(bad_cfg)
     _assert_input_invalid(exc)
-    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        worker_query.resolve_inlet_flow(bad_dict)
-    _assert_input_invalid(exc)
-
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         sweep('Gyroid', dict(L_cell_mm=7.0, t_wall_mm=0.6, u_A_mps=5.0,
                              T_in_K=400.0, P_in_Pa=AIR_MAX_P_PA),
@@ -212,15 +287,54 @@ def test_worker_catalog_queries_and_optimization_reject_high_pressure_air():
         study_arguments(good_cfg, bad_rows, {}, 'sobol', 2, 2, 1, 0, None)
     _assert_input_invalid(exc)
 
+    # _search must preserve structured diagnostics AND collect any already-written input/report outputs.
+    def _context(out_dir):
+        return SimpleNamespace(
+            output_directory=out_dir, job_directory=None, control=RunControl(),
+            pause_check=lambda: False, emit=lambda *a, **k: None, cause=None,
+        )
 
-def test_native_preparation_rejects_high_pressure_air():
+    def _fail_before_write(**_kwargs):
+        raise diagnosed(ValueError('Air fluid A inlet pressure must be < 10 MPa'), 'input.invalid',
+                        field='fluid_A.P_in_Pa', side='A', P_abs_Pa=AIR_MAX_P_PA, max_Pa=AIR_MAX_P_PA)
+
+    pre_dir = tmp_path / 'bo-pre-fail'
+    pre_outcome = _search(_fail_before_write, {'output_dir': str(pre_dir)}, _context(pre_dir))
+    assert pre_outcome['state'] == 'failed'
+    assert pre_outcome['error']['code'] == 'input.invalid'
+    assert pre_outcome['outputs'] == {}
+
+    post_dir = tmp_path / 'bo-post-fail'
+
+    def _fail_after_write(**_kwargs):
+        post_dir.mkdir(parents=True, exist_ok=True)
+        (post_dir / 'optimization-input.json').write_text('{}', encoding='utf-8')
+        (post_dir / 'optimization.json').write_text('{"status": "failed"}', encoding='utf-8')
+        raise diagnosed(ValueError('Air fluid A inlet pressure must be < 10 MPa'), 'input.invalid',
+                        field='fluid_A.P_in_Pa', side='A', P_abs_Pa=AIR_MAX_P_PA, max_Pa=AIR_MAX_P_PA)
+
+    post_outcome = _search(_fail_after_write, {'output_dir': str(post_dir)}, _context(post_dir))
+    assert post_outcome['state'] == 'failed'
+    assert post_outcome['error']['code'] == 'input.invalid'
+    assert set(post_outcome['outputs']) == {'input', 'report'}
+
+
+def test_native_preparation_rejects_before_geometry_cache():
     from tm1.cpp_interface import extensions, inlet_properties, native_preparation, quick_preparation
+    from tm1.physical_models import tpms_calc, tpms_geometry
     from tm1.run_control.diagnostics import WaterStateError
 
     try:
         extensions.load('preparation')
-    except (FileNotFoundError, RuntimeError):
-        pytest.skip('native preparation extension is not available in this environment')
+    except (FileNotFoundError, RuntimeError) as error:
+        if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_PREPARATION_EXTENSION' in os.environ:
+            pytest.fail(str(error))
+        pytest.skip(str(error))
+
+    tpms_calc.compute.cache_clear()
+    tpms_geometry.compute_geometry.cache_clear()
+    before = tpms_geometry.compute_geometry.cache_info()
+    assert before.misses == 0 and before.currsize == 0
 
     with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
         inlet_properties.query_values(
@@ -229,6 +343,21 @@ def test_native_preparation_rejects_high_pressure_air():
         )
     _assert_input_invalid(exc, code='stage.invalid_input')
     assert exc.value.diagnostic['details'].get('side') is None
+    assert tpms_geometry.compute_geometry.cache_info().misses == 0
+    assert tpms_geometry.compute_geometry.cache_info().currsize == 0
+
+    # Hot water (350 K) + cold air (10 MPa) must reject BEFORE geometry cache or hot-side property work.
+    for full in (False, True):
+        quick_state = SimpleNamespace(
+            full=full, topo='Gyroid', arrangement='counter', prop_model='exact' if not full else 'const',
+            fluids=('water', 'air'), chi=None, strict=True, init=None, l=7.0, t=0.6,
+            values=(7.0, 0.6, 0.05, 0.05, 0.04, 16.0, 1e-6, 0.01, 0.01, 350.0, 300.0, 200000.0, AIR_MAX_P_PA),
+        )
+        with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
+            quick_preparation.run_preparation(quick_state, observe=lambda *_: None)
+        _assert_input_invalid(exc, code='stage.invalid_input')
+        assert tpms_geometry.compute_geometry.cache_info().misses == 0
+        assert tpms_geometry.compute_geometry.cache_info().currsize == 0
 
     policy = SimpleNamespace(observe_range=None, observe_notice=None, observe_event=None, chi_error=None)
     bad_2d = _air_config(p_a=AIR_MAX_P_PA)
@@ -250,12 +379,3 @@ def test_native_preparation_rejects_high_pressure_air():
         )
     _assert_input_invalid(exc, code='stage.invalid_input')
     assert exc.value.diagnostic['details'].get('side') == 'B'
-
-    quick_state = SimpleNamespace(
-        full=False, topo='Gyroid', arrangement='counter', prop_model='exact',
-        fluids=('air', 'air'), chi=None, strict=True, init=None, l=7.0, t=0.6,
-        values=(7.0, 0.6, 0.05, 0.05, 0.04, 16.0, 1e-6, 0.01, 0.01, 450.0, 300.0, AIR_MAX_P_PA, 200000.0),
-    )
-    with pytest.raises(ValueError, match=LIMIT_PATTERN) as exc:
-        quick_preparation.run_preparation(quick_state, observe=lambda *_: None)
-    _assert_input_invalid(exc, code='stage.invalid_input')

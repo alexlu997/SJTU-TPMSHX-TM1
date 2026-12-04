@@ -359,6 +359,8 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     control.check_cancelled()
     if not math.isfinite(rho_s) or rho_s <= 0:
         raise ValueError('rho_s must be finite and positive')
+    from .cases import validate_design_cases
+    validate_design_cases(cases)
     geo = tpms_geometry(topo, l, t, k_s, N=GEOM_N); EPS = geo["epsilon"]
     def _sz(sv):
         return sv if height is None else height        # z(高)向跨度 (方形=s)

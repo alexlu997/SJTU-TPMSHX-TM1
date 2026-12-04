@@ -103,14 +103,11 @@ def validate_air_inlet_pressure(pressure, *, side=None, field=None):
         value = float(pressure)
     except (TypeError, ValueError):
         return
-    if value >= AIR_MAX_P_PA:
-        from tm1.run_control.diagnostics import diagnosed, record_value
-        recorded = record_value(pressure)
-        if isinstance(recorded, bool):
-            recorded = int(recorded)
+    if isfinite(value) and value >= AIR_MAX_P_PA:
+        from tm1.run_control.diagnostics import diagnosed
         raise diagnosed(
             ValueError(air_pressure_limit_error(side)), 'input.invalid',
-            field=field, side=side, P_abs_Pa=recorded, max_Pa=AIR_MAX_P_PA,
+            field=field, side=side, P_abs_Pa=value, max_Pa=AIR_MAX_P_PA,
         )
 
 

@@ -57,6 +57,8 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
     并行只加入完整成功的 wave，失败 wave 的局部结果不在返回范围内。"""
     if completed:
         raise ValueError('completed must be empty for each selection run')
+    from .cases import validate_design_cases
+    validate_design_cases(cases)
     nd = nodes or NODES
     combos = [(topo, l, t) for topo in nd["topo"]
               for l in nd["l"] for t in nd["t"]]

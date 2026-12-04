@@ -710,6 +710,9 @@ template<class Geometry>
 PreparationInletCache cached_inlet(const PreparationInletKey& key, Geometry geometry, const PreparationCallbacks& callbacks,
                                   const std::string& side, const std::string& layout, std::uint32_t notice_side,
                                   bool standalone=false) {
+    if (key.fluid==Fluid::air && key.pressure_Pa>=data::air_max_pressure_pa)
+        throw PreparationError(1,std::string("Air inlet pressure must be < ")+data::air_max_pressure_limit,1,
+                               standalone?2u:notice_side);
     if (auto saved=find_inlet(key)) return *saved;
     PreparationInletCache value;
     value.geometry=geometry();

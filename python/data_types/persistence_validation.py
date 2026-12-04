@@ -71,7 +71,11 @@ def _check_fluid_sides(mapping):
     from tm1.data_types.compute_config import validate_air_inlet_pressure
     for side in ('A', 'B'):
         fluid = mapping.get('fluid_' + side)
-        if isinstance(fluid, Mapping) and _is_air_fluid(fluid.get('type')):
+        if not isinstance(fluid, Mapping):
+            continue
+        # Match ComputeConfig/FluidConfig decoding: omitted 'type' defaults to 'air'.
+        fluid_type = fluid['type'] if 'type' in fluid else 'air'
+        if _is_air_fluid(fluid_type):
             validate_air_inlet_pressure(fluid.get('P_in_Pa'), side=side, field=f'fluid_{side}.P_in_Pa')
 
 
@@ -84,24 +88,25 @@ def _check_quick_sides(mapping):
 
 
 def validate_case_air_pressures(case):
-    """Reject saved cases that configure ideal-gas air at or above its limit."""
+    """Reject saved cases whose executed parameters set air inlet pressure at or above the limit.
+
+    ``config_snapshot`` is provenance only per the 2D, 3D, and Quick Design
+    contracts and is not checked here.
+    """
     from tm1.data_types.compute_config import validate_air_inlet_pressure
-    snapshot = getattr(case, 'config_snapshot', None)
-    if isinstance(snapshot, Mapping):
-        _check_fluid_sides(snapshot)
-        _check_quick_sides(snapshot)
     parameters = getattr(case, 'parameters', None)
-    if isinstance(parameters, Mapping):
-        run_settings = parameters.get('run_settings')
-        if isinstance(run_settings, Mapping):
-            _check_fluid_sides(run_settings)
-        for side in ('A', 'B'):
-            if _is_air_fluid(parameters.get('fluid_type_' + side)):
-                validate_air_inlet_pressure(
-                    parameters.get('P_in' + side), side=side, field=f'fluid_{side}.P_in_Pa')
-        operating = parameters.get('operating_point')
-        if isinstance(operating, Mapping):
-            _check_quick_sides(operating)
+    if not isinstance(parameters, Mapping):
+        return
+    run_settings = parameters.get('run_settings')
+    if isinstance(run_settings, Mapping):
+        _check_fluid_sides(run_settings)
+    for side in ('A', 'B'):
+        if _is_air_fluid(parameters.get('fluid_type_' + side)):
+            validate_air_inlet_pressure(
+                parameters.get('P_in' + side), side=side, field=f'fluid_{side}.P_in_Pa')
+    operating = parameters.get('operating_point')
+    if isinstance(operating, Mapping):
+        _check_quick_sides(operating)
 
 
 def validate_case(case):
