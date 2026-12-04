@@ -77,7 +77,7 @@ GUI 的普通计算、快速设计和优化统一使用 C++，保留计算线程
 `native/lib/macos-arm64/_tm1_solver.abi3.so`，Windows 为
 `native/lib/windows-x64/_tm1_solver.pyd`。使用默认库时，表目录默认为
 `.cache/native-deps/tables`；显式参数优先。匹配库就位后无需后端参数。
-CLI、独立 C 调用和 CI 通过不代替两平台可见桌面验收。
+CLI、独立 C++ 调用和 CI 通过不代替两平台可见桌面验收。
 
 几何扩展默认位于同一平台目录，接口版本为 2。macOS 名称为 `_tm1_geometry.abi3.so`，
 Windows 名称为 `_tm1_geometry.pyd`。运行时用 `TPMSHX_GEOMETRY_EXTENSION`

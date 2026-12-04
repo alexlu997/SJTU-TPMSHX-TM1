@@ -232,7 +232,7 @@ CMake 对实例化该共享行的每个源文件施加文件级禁止浮点收�
 | 交错／MAC 研究 | 保留既有投影、缓存与热容面准备，不继承 fullCC 积分焓资格。 |
 | True-h | `enthalpy_driver.cpp` 默认 T-SOU，保持独立 EOS 关系与物理门槛。 |
 
-FullCC 在后续流场更新前通过 `tpmshx_full_{2d,3d}_get_model_enthalpy_evidence_v1` 捕获 `model_enthalpy_temperature_v1`。
+FullCC 在后续流场更新前捕获 `model_enthalpy_temperature_v1`，并通过 `Run2D.take_result()` 与 `Run3D.take_result()` 返回。
 每个求解流体记录二次 `cp(T)` 的 `[c0, c1, c2, Tbase, Tref]`、求解相标志、残差、源／热库功率以及外法向 `m*h(T_face)` 和傅里叶平面。
 非零 fullCC 制造体积源仍不受支持；给定 B 侧保留热库功率，不伪造已解 B 残差证书。
 历史 N3、N5 与 N3 之前资格记录见[C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
