@@ -182,8 +182,8 @@ _FULL_3D_FORBIDDEN_SIBLINGS = {"full_2d_stage", "quick_design", "native_preparat
 _QUICK_PREPARATION_IMPORTS = {"tm1.cpp_interface.quick_preparation"}
 # Shared ABI layouts use wire types from _native_df and _native_result.
 _FULL_PREPARATION_WIRE_MODULES = {
-    "native_preparation", "preparation_host", "inlet_properties", "_native_lut", "stage_libraries",
-    "extensions", "_native_preparation_case", "_native_preparation_3d", "_native_values",
+    "native_preparation", "preparation_host", "inlet_properties", "_native_lut",
+    "extensions", "_native_preparation_3d", "_native_values",
     "_native_properties", "_native_df", "_native_result", "_native_diagnostics",
 }
 _TYPE_GUARDS = {"typing.TYPE_CHECKING", "typing_extensions.TYPE_CHECKING"}
@@ -485,7 +485,7 @@ def _stage_boundary_violations(path, tree, package):
         label, binding, operations = "solver API", "solver_api", set()
     elif (preparation_api or path == PKG / "preprocess/two_d/preparation.py" or path.parent == PKG / "cpp_interface"
             and path.stem in {"native_preparation", "preparation_host", "inlet_properties", "_native_lut",
-                              "_native_preparation_3d", "_native_preparation_case"}):
+                              "_native_preparation_3d"}):
         label, binding = "full preparation", "native_preparation"
         operations = set() if preparation_api else {"", "pack_input", "run_preparation"}
     elif path == PKG / "preprocess/three_d/preparation.py":

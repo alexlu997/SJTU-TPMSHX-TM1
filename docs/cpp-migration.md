@@ -29,7 +29,7 @@ Four CPython extensions run the production numerical calculations.
 | Native image | Source directory | Interface and role |
 | --- | --- | --- |
 | Geometry | [geometry](../native/geometry/) | Geometry extension interface 2: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
-| Preparation | [preprocess](../native/preprocess/) | Preparation extension interface 1 (`_tm1_preparation`, nanobind queries) plus Preparation ABI 5 and Quick Design preparation v3 C entries in one image: properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
+| Preparation | [preprocess](../native/preprocess/) | Preparation extension interface 2 (`_tm1_preparation`, nanobind): properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
 | Solver | [solver](../native/solver/) | Solver extension interface 1 (`_tm1_solver`): Quick Design, saved 2D (`Run2D`), and saved 3D (`Run3D`, with `take_result()` ownership). |
 | Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |
 
@@ -101,11 +101,11 @@ Desktop packaging requires all four prebuilt images; see [desktop builds](deskto
 ## Native preparation core
 
 The independent preparation core in [preprocess](../native/preprocess/) calculates fluid properties, Nu closures, fixed D-F tables, experiment corrections, row projection, and complete 2D/3D/Quick preparation.
-Its CMake targets (`tpmshx_preparation`, `tpmshx_preparation_entries`, `_tm1_preparation`) reuse geometry and shared property implementations with the locked CoolProp static library and nanobind.
+Its CMake targets (`tpmshx_preparation`, `_tm1_preparation`) reuse geometry and shared property implementations with the locked CoolProp static library and nanobind.
 This project needs no solver runtime, `run_state`, SuperLU, or AMG.
 
-`python/cpp_interface/stage_libraries.py` loads preparation ABI 5 independently on demand.
-Preparation ABI 5 uses flat `(abi_version, struct_size)` input structs, unified `tpmshx_preparation_callbacks_v3`, and clean `v1` family entry names.
+`python/cpp_interface/extensions.py` loads `_tm1_preparation` (interface 2) independently on demand.
+Preparation entries take structured Python inputs and optional callbacks, release the GIL during native work, and return owned nanobind handles (`PreparedFlow2D`, `PreparedCase2D`, `SigmoidPrefix`, `PreparedFlow3D`, `PreparedCase3D`, `QuickPrepared`) closed deterministically after copy or detachment.
 Status 0 indicates success, 1 invalid input, 2 allocation failure, and 3 a runtime error.
 Status 10, 11, or 12 indicates a water, CO2, or sCO2 state error, respectively.
 The flow and Quick Design preparation entries return status 13 for scalar division by zero.
@@ -115,8 +115,8 @@ See [native stages](native-stages.md) for every active 2D, 3D, inlet-query, and 
 - [Spatial total mass flow](native-stages.md#spatial-total-mass-flow): capacity, flow resolution, and complete 2D preparation for uniform, continuous XY, discrete zone, and sigmoid inputs.
 - The preparation extension owns the inlet and sigmoid caches. [Preparation caches and observations](native-stages.md#preparation-caches-and-observations)
 - [Existing offset geometry](native-stages.md#existing-offset-geometry): nonzero `delta_levelset` nominal thermal-side geometry and split rules.
-- [Uniform 3D preparation](native-stages.md#uniform-3d-preparation): uniform, continuous XY/XYZ, and XY grid-rectangle 3D preparation with `preparation_case_3d_c_api.h`.
-- [Quick Design stage](native-stages.md#quick-design-stage): `tpmshx_prepare_quick_design_v3` and `tpmshx_quick_pressure_fractions_v3`.
+- [Uniform 3D preparation](native-stages.md#uniform-3d-preparation): uniform, continuous XY/XYZ, and XY grid-rectangle 3D preparation via `_tm1_preparation.prepare_3d_*`.
+- [Quick Design stage](native-stages.md#quick-design-stage): `_tm1_preparation.prepare_quick_design` and `_tm1_preparation.quick_pressure_fractions`.
 
 Shared JSON and CSV authorities live in [model-resources.en.md](model-resources.en.md#当前资源与研究输出).
 2D and 3D preparation share `_tm1_preparation.df_experiment_scope` for layout and HX campaign-domain checks.

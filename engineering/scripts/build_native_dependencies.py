@@ -39,9 +39,9 @@ ROOT = Path(__file__).resolve().parents[2]
 LOCK = tomllib.loads((ROOT / "engineering/native_build/dependencies-lock.toml").read_text())
 PREPARATION_CALLERS = (
     "preparation_kernel_smoke",
-    "preparation_case_c_static",
-    "preparation_case_3d_c_static",
-    "quick_prepare_c_static",
+    "preparation_case_smoke",
+    "preparation_case_3d_smoke",
+    "quick_prepare_smoke",
 )
 # Published images and their build records, in publication order.
 PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.json"),
@@ -52,7 +52,6 @@ EXTENSIONS = {
     "geometry": ("native/geometry", {"tpmshx_grid": {"CXX"}, "tpmshx_xy_fitpack": {"C"}, "tpmshx_fields": {"CXX"},
                                      "tpmshx_geometry": {"CXX"}, "_tm1_geometry": {"CXX"}}),
     "preparation": ("native/preprocess", {"tpmshx_preparation": {"CXX"},
-                                          "tpmshx_preparation_entries": {"CXX"},
                                           "_tm1_preparation": {"CXX"}}),
     "result": ("native/postprocess", {"tpmshx_result": {"CXX"}, "_tm1_result": {"CXX"}}),
 }
@@ -528,12 +527,7 @@ def verify_model_exports(build_dir: Path, host: str, component: str, log: Path) 
     extension = component in EXTENSIONS
     folder = 'bindings' if extension else {'preparation': 'preprocess'}.get(component, component)
     expected = set((ROOT / "native" / folder / (component + '.exports')).read_text().splitlines())
-    if component == 'preparation':
-        # B5a split stage: nanobind init symbol plus the 36 case/Quick C exports retained until B5b.
-        valid = (f'_PyInit__tm1_{component}' in expected
-                 and len(expected) > 1
-                 and all(name == f'_PyInit__tm1_{component}' or name.startswith('_tpmshx_') for name in expected))
-    elif extension:
+    if extension:
         valid = expected == {f'_PyInit__tm1_{component}'}
     else:
         valid = bool(expected) and all(name.startswith('_tpmshx_') for name in expected)

@@ -414,28 +414,27 @@ def test_f2_identity_checks_cannot_be_bypassed_and_active_quick_keeps_pinned_loa
 import os
 from pathlib import Path
 import numpy as np
-from tm1.cpp_interface import _native_df, quick_preparation
-from tm1.cpp_interface.stage_libraries import preparation_library
+from tm1.cpp_interface import _native_df, _native_flow, extensions
 
 path_a = Path(os.environ['TEST_PREP_A'])
 path_b = Path(os.environ['TEST_PREP_B'])
 
 os.environ['TPMSHX_PREPARATION_EXTENSION'] = str(path_a)
-owner_a = preparation_library.get()
-quick_b = quick_preparation._bindings(str(path_a))
+loaded_a = extensions.load('preparation')
+mod_a = loaded_a.module
 
-# Byte-identical alias path B reuses the same Loaded and BoundLibrary.
+# Byte-identical alias path B reuses the same Loaded object.
 os.environ['TPMSHX_PREPARATION_EXTENSION'] = str(path_b)
-owner_b = preparation_library.get()
-assert owner_b is owner_a and owner_b.loaded is owner_a.loaded
+loaded_b = extensions.load('preparation')
+assert loaded_b is loaded_a and loaded_b.module is mod_a
 
 # Replace path B with distinct bytes (different build).
 with path_b.open('ab') as stream:
-    stream.write(b'TM1-B5a-second-build')
+    stream.write(b'TM1-B5b-second-build')
 
 for call in (
-    lambda: preparation_library.get(),
-    lambda: preparation_library.load(str(path_b)),
+    lambda: extensions.load('preparation'),
+    lambda: extensions.load('preparation', path_b),
     lambda: _native_df.experiment_scope('Gyroid', ('air', 'water'), 0, 7.0, 0.6, True, (0.182, 0.042)),
 ):
     try:
@@ -445,9 +444,9 @@ for call in (
     else:
         raise AssertionError('replaced image was accepted')
 
-# Changing environment to a missing path must not break an active Quick _Bindings object.
+# Changing environment to a missing path must not break an active module reference.
 os.environ['TPMSHX_PREPARATION_EXTENSION'] = str(path_a.parent / 'absent-image')
-sample = quick_b.collect_range(np.array([1.0, 2.0]), 0.5, 1.5)
+sample = _native_flow.collect_range(np.array([1.0, 2.0]), 0.5, 1.5, module=mod_a)
 assert sample.have_finite == 1 and sample.minimum == 1.0 and sample.maximum == 2.0 and sample.high == 1
 '''
     env = dict(os.environ, TEST_PREP_A=str(path_a), TEST_PREP_B=str(path_b))
@@ -499,21 +498,18 @@ def test_buffer_protocol_only_lifetime_gc_and_interrupt_propagation():
     np.testing.assert_array_equal(area, 1300.0)
 
 
-def test_loaded_cdll_is_restricted_to_preparation_only():
-    for stage in ('result', 'geometry', 'solver'):
-        assert not hasattr(extensions.load(stage), 'cdll')
-    prep = extensions.load('preparation')
-    assert prep.cdll is not None and prep.module is not None
+def test_no_loaded_stage_exposes_cdll():
+    for stage in ('result', 'geometry', 'preparation', 'solver'):
+        loaded = extensions.load(stage)
+        assert not hasattr(loaded, 'cdll') and loaded.module is not None
 
 
-def test_split_stage_same_image_and_shared_caches_across_boundaries(tmp_path):
-    """Verify one _tm1_preparation image backs both nanobind queries and ctypes case entries."""
+def test_single_image_and_shared_caches_across_queries_and_cases(tmp_path):
+    """Verify one pure-nanobind _tm1_preparation image backs queries and case preparation without ctypes.dlopen."""
     code = r'''
 from pathlib import Path
 import sys
-import numpy as np
-from tm1.cpp_interface import _native_lut, extensions
-from tm1.cpp_interface.stage_libraries import preparation_library
+from tm1.cpp_interface import extensions
 from tm1.physical_models.tpms_geometry import compute_geometry
 from tm1.preprocess import api
 from tests.python import native_preparation_abi
@@ -525,11 +521,9 @@ def audit(event, args):
 sys.addaudithook(audit)
 
 loaded = extensions.load('preparation')
-owner = preparation_library.get()
-assert loaded.cdll is not None and owner.loaded is loaded and owner.library is loaded.cdll
-assert set(images) == {loaded.path}
+assert not hasattr(loaded, 'cdll') and not images
 
-# 1. Populate geometry cache via nanobind, hit via ctypes 2D case preparation.
+# 1. Populate geometry cache via standalone query, hit via 2D case preparation.
 compute_geometry.cache_clear()
 compute_geometry('Gyroid', 6.0, 0.4, 128)
 before = compute_geometry.cache_info()
@@ -541,12 +535,13 @@ api.prepare_case(cfg, case_id='shared-cache-check')
 after = compute_geometry.cache_info()
 assert after[0] > before[0], (before, after)
 
-# 2. Clear via nanobind and verify ctypes populates the same cache.
+# 2. Clear via standalone query and verify case preparation populates the same cache.
 compute_geometry.cache_clear()
 assert compute_geometry.cache_info() == (0, 0, 32768, 0)
 api.prepare_case(cfg, case_id='shared-cache-repopulate')
 repop = compute_geometry.cache_info()
 assert repop[1] >= 1 and repop[3] >= 1, repop
+assert not images
 '''
     env = dict(os.environ, TPMSHX_PREPARATION_EXTENSION=str(extensions.load('preparation').path))
     process = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,

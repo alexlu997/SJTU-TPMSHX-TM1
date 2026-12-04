@@ -1,0 +1,192 @@
+#include "tpmshx/preparation_case.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using std::fabs;
+using std::isfinite;
+namespace p = tpmshx::preparation;
+
+#define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "3D preparation case smoke failed at line %d\n", __LINE__); return 1; } } while (0)
+
+namespace {
+
+p::CaseInput3D base_input() {
+    p::CaseInput3D value{};
+    value.grid.lengths = {.12, .06, .04};
+    value.grid.counts = {4, 4, 2};
+    value.grid.max_cells = 2000000;
+    value.grid.port_wall_refine = false;
+    value.geometry = {tpmshx::Topology::gyroid, 6., .4, 16., 0.};
+    tpmshx::grid::Port port_a{0, true, {{{0., 0., std::nullopt, std::nullopt}, {0., 0., std::nullopt, std::nullopt}}}};
+    tpmshx::grid::Port port_b{3, true, {{{0., 0., std::nullopt, std::nullopt}, {0., 0., std::nullopt, std::nullopt}}}};
+    value.sides[0] = {tpmshx::Fluid::air, 5., 420., 2e5, port_a, std::nullopt};
+    value.sides[1] = {tpmshx::Fluid::air, 4., 310., 2e5, port_b, std::nullopt};
+    value.geometry_mode = 0;
+    value.df_mode = 0;
+    return value;
+}
+
+struct AbortSignal {};
+
+struct CallbackLog {
+    std::size_t events = 0;
+    std::size_t host_calls = 0;
+    std::size_t ranges = 0;
+    std::size_t notices = 0;
+    bool abort_on_first_host = false;
+};
+
+void on_event(void* ctx, const p::PreparationEvent&) {
+    ++static_cast<CallbackLog*>(ctx)->events;
+}
+
+void on_host(void* ctx, std::uint32_t, std::uint32_t) {
+    auto& log = *static_cast<CallbackLog*>(ctx);
+    ++log.host_calls;
+    if (log.abort_on_first_host) throw AbortSignal{};
+}
+
+void on_range(void* ctx, const p::PreparationRange&, bool, std::optional<double>) {
+    ++static_cast<CallbackLog*>(ctx)->ranges;
+}
+
+void on_notice(void* ctx, std::uint32_t, std::uint32_t, double, const std::string&) {
+    ++static_cast<CallbackLog*>(ctx)->notices;
+}
+
+p::PreparationCallbacks make_callbacks(CallbackLog& log) {
+    return {on_event, &log, on_host, on_range, on_notice, nullptr};
+}
+
+int check_uniform_and_offset() {
+    auto cfg = base_input();
+    CallbackLog log;
+    const auto cb = make_callbacks(log);
+    const auto out = p::prepare_flow_case_3d({cfg, std::nullopt}, {}, cb, p::CaseScope3D::spatial_v4);
+    const std::size_t cells = out.prepared.widths[0].size() * out.prepared.widths[1].size() * out.prepared.widths[2].size();
+    CHECK(cells == 32);
+    CHECK(out.prepared.cell_length.size() == cells && out.prepared.total_porosity.size() == cells);
+    CHECK(out.prepared.permeability.size() == cells && out.prepared.forchheimer.size() == cells);
+    CHECK(out.prepared.solid_conductivity.size() == cells);
+    CHECK(out.prepared.uniform_geometry.geometry.epsilon_a == out.prepared.side_porosity[0]);
+    CHECK(out.prepared.thermal_sides.split_a == 0.5 && !out.prepared.thermal_sides.sides.has_value());
+    CHECK(log.host_calls >= 1 && log.ranges >= 1);
+
+    // Max-cells cap rejection.
+    auto capped = base_input();
+    capped.grid.max_cells = 31;
+    bool cap_rejected = false;
+    try {
+        (void)p::prepare_flow_case_3d({capped, std::nullopt}, {}, {}, p::CaseScope3D::spatial_v4);
+    } catch (const std::exception& err) {
+        cap_rejected = std::string(err.what()).find("exceeds the 31-cell cap") != std::string::npos;
+    }
+    CHECK(cap_rejected);
+
+    // Capacities and resolved targets match prepared velocity exactly.
+    const auto caps = p::prepare_inlet_mass_capacities_3d(cfg, {}, {}, p::CaseScope3D::spatial_v4);
+    CHECK(caps.have_capacities && caps.capacities[0] > 0. && caps.capacities[1] > 0.);
+    const std::array<double, 2> targets{0.01, 0.02};
+    const std::array<double, 2> expected_speeds{targets[0] / caps.capacities[0], targets[1] / caps.capacities[1]};
+    const auto resolved = p::resolve_inlet_flow_3d({cfg, targets}, {}, {}, p::CaseScope3D::spatial_v4);
+    CHECK(resolved.speeds[0] == expected_speeds[0] && resolved.speeds[1] == expected_speeds[1]);
+    const auto prepared_mass = p::prepare_flow_case_3d({cfg, targets}, {}, {}, p::CaseScope3D::spatial_v4);
+    CHECK(prepared_mass.prepared.input.sides[0].velocity_m_s == resolved.speeds[0]);
+    CHECK(prepared_mass.prepared.input.sides[1].velocity_m_s == resolved.speeds[1]);
+
+    // Offset levelset splits side porosities cleanly.
+    cfg.geometry.delta_levelset = 0.1;
+    const auto offset = p::prepare_flow_case_3d({cfg, std::nullopt}, {}, {}, p::CaseScope3D::spatial_v4);
+    const double split = offset.prepared.thermal_sides.split_a;
+    CHECK(split > 0. && split < 1. && split != 0.5 && offset.prepared.thermal_sides.sides.has_value());
+    CHECK(offset.prepared.side_b_porosity.size() == cells);
+    for (std::size_t i = 0; i < cells; ++i) {
+        CHECK(offset.prepared.side_porosity[i] == offset.prepared.total_porosity[i] * split);
+        CHECK(offset.prepared.side_b_porosity[i] == offset.prepared.total_porosity[i] * (1. - split));
+    }
+
+    // Callback abort unwinds cleanly.
+    CallbackLog abort_log;
+    abort_log.abort_on_first_host = true;
+    bool aborted = false;
+    try {
+        (void)p::prepare_flow_case_3d({base_input(), std::nullopt}, {}, make_callbacks(abort_log),
+                                      p::CaseScope3D::spatial_v4);
+    } catch (const AbortSignal&) {
+        aborted = true;
+    }
+    CHECK(aborted && abort_log.host_calls == 1);
+    return 0;
+}
+
+int check_continuous_xy_and_xyz() {
+    auto cfg = base_input();
+    cfg.geometry_mode = 1;
+    p::ContinuousControls3D ctrl{};
+    ctrl.nx = 3;
+    ctrl.ny = 3;
+    ctrl.order = 2;
+    ctrl.symmetric_y = true;
+    ctrl.cell_bounds_mm = {4., 8.};
+    ctrl.wall_bounds_mm = {.3, .6};
+    ctrl.decision_mm.assign(12, 6.0);
+    for (std::size_t i = 6; i < 12; ++i) ctrl.decision_mm[i] = .45;
+    cfg.continuous = ctrl;
+    const auto xy = p::prepare_flow_case_3d({cfg, std::nullopt});
+    CHECK(xy.prepared.area_density.size() == 32 && xy.prepared.thermal_porosity.size() == 32);
+
+    // 3D XYZ controls.
+    ctrl.nz = 2;
+    ctrl.decision_mm.assign(24, 6.0);
+    for (std::size_t i = 12; i < 24; ++i) ctrl.decision_mm[i] = .45;
+    cfg.continuous = ctrl;
+    cfg.grid.lengths = {.182, .042, .042};
+    cfg.geometry.cell_length_mm = 7.;
+    cfg.geometry.wall_thickness_mm = .6;
+    cfg.df_mode = 1;
+    cfg.sides[0].temperature_K = 350.;
+    cfg.sides[0].velocity_m_s = 14.;
+    cfg.sides[1].fluid = tpmshx::Fluid::water;
+    cfg.sides[1].temperature_K = 320.;
+    cfg.sides[1].velocity_m_s = .12;
+    const p::PreparationOptions allow{std::nullopt, true, false};
+    const auto xyz = p::prepare_flow_case_3d({cfg, std::nullopt}, allow);
+    CHECK(xyz.prepared.area_density.size() == 32 && isfinite(xyz.prepared.area_density[0]));
+    CHECK(!xyz.prepared.sides[0].drag_evidence.transfer_policy.empty());
+    CHECK(!xyz.prepared.sides[1].drag_evidence.transfer_policy.empty());
+    return 0;
+}
+
+int check_spatial_grid_cells() {
+    auto cfg = base_input();
+    cfg.geometry_mode = 2;
+    cfg.grid_cells = {
+        {{0., 1., 0., .5}, 6.0, 0.4},
+        {{0., 1., .5, 1.}, 7.0, 0.5},
+    };
+    const auto out = p::prepare_flow_case_3d({cfg, std::nullopt}, {}, {}, p::CaseScope3D::spatial_v4);
+    CHECK(out.prepared.area_density.size() == 32 && out.prepared.hydraulic_diameter.size() == 32);
+    CHECK(out.prepared.thermal_porosity.size() == 32);
+    return 0;
+}
+
+}  // namespace
+
+int main() {
+    try {
+        if (check_uniform_and_offset()) return 1;
+        if (check_continuous_xy_and_xyz()) return 1;
+        if (check_spatial_grid_cells()) return 1;
+    } catch (const std::exception& err) {
+        std::fprintf(stderr, "3D preparation case smoke uncaught: %s\n", err.what());
+        return 1;
+    }
+    std::puts("3D preparation C++ smoke: uniform, offset, continuous XY/XYZ, spatial grid and callbacks passed");
+    return 0;
+}

@@ -319,6 +319,10 @@ struct PreparedZonedFlowCase2D {
     PreparedZonedCase2D prepared;
     ZonedInletFlow2D flow;
 };
+struct PreparedStripeFlowCase2D {
+    PreparedZonedFlowCase2D zoned;
+    std::vector<double> region_hydraulic_radii_m;
+};
 
 struct InletFlowRequest3D {
     CaseInput3D input;
@@ -386,6 +390,8 @@ ZonedInletFlow2D prepare_zoned_inlet_mass_capacities_2d(const ZonedInput2D&,
 ZonedInletFlow2D resolve_zoned_inlet_flow_2d(const ZonedFlowRequest2D&,
     const PreparationOptions& = {},const PreparationCallbacks& = {});
 PreparedZonedFlowCase2D prepare_zoned_flow_case_2d(const ZonedFlowRequest2D&,
+    const PreparationOptions& = {},const PreparationCallbacks& = {});
+PreparedStripeFlowCase2D prepare_stripe_flow_case_2d(const ZonedFlowRequest2D&,
     const PreparationOptions& = {},const PreparationCallbacks& = {});
 
 }  // namespace tpmshx::preparation

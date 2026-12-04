@@ -148,6 +148,63 @@ def preparation_report():
     finally:
         table.close()
 
+    from tm1.applications.design.cases import DesignCase
+    from tm1.data_types.compute_config import ComputeConfig
+    from tm1.preprocess.api import prepare_case as prepare_full_case, prepare_quick_design
+    from tm1.preprocess.quick_design import pressure_fractions
+
+    cfg2d = ComputeConfig()
+    cfg2d.geometry.tpms = 'Gyroid'
+    cfg2d.solver.Nx, cfg2d.solver.Ny = 4, 4
+    cfg2d.flags.port_wall_refine = False
+    cfg2d.extrap.allow = True
+    cfg2d.bc_B.dir = 3
+    for fluid, temperature in ((cfg2d.fluid_A, 360.), (cfg2d.fluid_B, 320.)):
+        fluid.type, fluid.T_in_K, fluid.P_in_Pa, fluid.u_mps = 'air', temperature, 2e5, 6.
+    case2d = prepare_full_case(cfg2d, case_id='probe-prep-2d')
+    prep_2d = dict(
+        dx=case2d.grid['dx'].tolist(),
+        dy=case2d.grid['dy'].tolist(),
+        eps=case2d.design_fields['eps_arr'].tolist(),
+        K_ss=case2d.design_fields['K_ss_arr'].tolist(),
+        rho_A=float(case2d.parameters['static_properties']['A']['rho']),
+        rho_B=float(case2d.parameters['static_properties']['B']['rho']),
+    )
+
+    cfg3d = ComputeConfig()
+    cfg3d.geometry.tpms = 'Gyroid'
+    cfg3d.geometry.Lz_m = .02
+    cfg3d.solver.Nx, cfg3d.solver.Ny, cfg3d.solver.Nz = 3, 3, 2
+    cfg3d.flags.port_wall_refine = False
+    cfg3d.extrap.allow = True
+    cfg3d.bc_B.dir = 3
+    for fluid, temperature in ((cfg3d.fluid_A, 360.), (cfg3d.fluid_B, 320.)):
+        fluid.type, fluid.T_in_K, fluid.P_in_Pa, fluid.u_mps = 'air', temperature, 2e5, 6.
+    case3d = prepare_full_case(cfg3d, case_id='probe-prep-3d')
+    prep_3d = dict(
+        dx=case3d.grid['dx'].tolist(),
+        dy=case3d.grid['dy'].tolist(),
+        dz=case3d.grid['dz'].tolist(),
+        eps=case3d.design_fields['eps_arr'].tolist(),
+        eps_A=case3d.design_fields['eps_A'].tolist(),
+        K_ss=case3d.design_fields['K_ss'].tolist(),
+    )
+
+    point = DesignCase(1, 'air', 380., 2e5, .04, 'water', 300., 2e5, .2, 1000., .075, .05)
+    quick_dp = list(pressure_fractions(point, 'Diamond', 7., .5, .084, .025, 'counter', height=.06))
+    quick_case_data = prepare_quick_design(point, 'Diamond', 7., .5, .084, .025, 'counter',
+                                           case_id='probe-prep-quick', prop_model='const', height=.06)
+    prep_quick = dict(
+        fractions=quick_dp,
+        case_fractions=dict(quick_case_data.parameters['inlet_pressure_fractions']),
+        shape=list(quick_case_data.design_fields['eps'].shape),
+        eps_0=float(quick_case_data.design_fields['eps'].flat[0]),
+        eps_A_0=float(quick_case_data.design_fields['eps_A'].flat[0]),
+        K_ss_0=float(quick_case_data.design_fields['K_ss'].flat[0]),
+        A_0=float(quick_case_data.parameters['A_0']),
+        D_h=float(quick_case_data.parameters['D_h']),
+    )
+
     cache_stats = dict(
         geometry=list(tpms_geometry.compute_geometry.cache_info()),
         co2=list(co2_props._scalar.cache_info()),
@@ -193,6 +250,9 @@ def preparation_report():
         inlet_cached_cold=inlet_cold,
         inlet_cached_warm=inlet_warm,
         lut=[eps.tolist(), area.tolist()],
+        prep_2d=prep_2d,
+        prep_3d=prep_3d,
+        prep_quick=prep_quick,
         cache_stats=cache_stats,
     ))
 

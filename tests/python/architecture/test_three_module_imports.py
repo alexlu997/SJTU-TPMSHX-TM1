@@ -284,7 +284,7 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
     ('solvers/quick_design.py', 'from ..cpp_interface.quick_design import *\ncopy_ranges = closure_records',
      'Quick solve boundary -> tm1.cpp_interface.quick_design.*', 1),
     ('cpp_interface/quick_design.py', 'from .solver_library.stage_capture import stage_closures\n'
-     'from ._native_preparation_case import _QuickInputV2, _QuickPreparedV2', 'VIOLATIONS (0)', 0),
+     'from .extensions import load', 'VIOLATIONS (0)', 0),
     ('cpp_interface/quick_preparation.py', 'from ..physical_models import co2_props as eos',
      'Quick preparation boundary -> tm1.physical_models', 1),
     ('cpp_interface/native_preparation.py', 'def cache():\n    from ..physical_models import sigmoid_field',
@@ -301,9 +301,9 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
      'full preparation boundary -> tm1.cpp_interface.result_evaluation', 1),
     ('cpp_interface/preparation_host.py', 'from . import *',
      'full preparation boundary -> tm1.cpp_interface.*', 1),
-    ('cpp_interface/inlet_properties.py', 'from ._native_preparation_case import *',
-     'full preparation boundary -> tm1.cpp_interface._native_preparation_case.*', 1),
-    ('cpp_interface/inlet_properties.py', 'from ._native_preparation_case import _InletQueryInput\n'
+    ('cpp_interface/inlet_properties.py', 'from .preparation_host import *',
+     'full preparation boundary -> tm1.cpp_interface.preparation_host.*', 1),
+    ('cpp_interface/inlet_properties.py', 'from .preparation_host import FLUIDS\n'
      'from ..run_control import run_warnings', 'VIOLATIONS (0)', 0),
     ('cpp_interface/inlet_properties.py', 'from typing import TYPE_CHECKING\n'
      'if TYPE_CHECKING:\n    from ..data_types.case_data import CaseData', 'VIOLATIONS (0)', 0),
@@ -318,8 +318,8 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
      'VIOLATIONS (0)', 0),
     ('preprocess/three_d/preparation.py', 'from tm1.cpp_interface import _native_preparation_3d as three',
      'full 3D preparation boundary -> tm1.cpp_interface._native_preparation_3d', 1),
-    ('preprocess/three_d/preparation.py', 'def pack():\n    from ...cpp_interface._native_preparation_case import _Options',
-     'full 3D preparation boundary -> tm1.cpp_interface._native_preparation_case', 1),
+    ('preprocess/three_d/preparation.py', 'def pack():\n    from ...cpp_interface.preparation_host import FLUIDS',
+     'full 3D preparation boundary -> tm1.cpp_interface.preparation_host', 1),
     ('preprocess/three_d/preparation.py', 'from ...cpp_interface._native_values import GridPort',
      'full 3D preparation boundary -> tm1.cpp_interface._native_values', 1),
     ('preprocess/three_d/preparation.py', 'from ...cpp_interface import preparation_host as host\nhost._geometry_values(None)',
@@ -346,17 +346,9 @@ def test_layer_discovery_ignores_cache_and_data_only_directories(tmp_path, monke
     ('cpp_interface/_native_preparation_3d.py', 'from ..preprocess.three_d import preparation',
      'full preparation boundary -> tm1.preprocess', 1),
     ('cpp_interface/_native_preparation_3d.py',
-     'from . import _native_preparation_case as native, preparation_host as host\n'
-     'from ._native_values import GridPort, real_scalar\n'
+     'from . import preparation_host as host\n'
+     'from ._native_values import real_scalar\n'
      'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from ..data_types.case_data import CaseData',
-     'VIOLATIONS (0)', 0),
-    ('cpp_interface/_native_preparation_case.py', 'from ..preprocess.three_d import preparation',
-     'full preparation boundary -> tm1.preprocess', 1),
-    ('cpp_interface/_native_preparation_case.py', 'from ..data_types.case_data import CaseData',
-     'full preparation boundary -> tm1.data_types.case_data.CaseData', 1),
-    ('cpp_interface/_native_preparation_case.py',
-     'from ._native_df import pressure_gradient\nfrom ._native_properties import cache_controls\n'
-     'from ._native_values import DoubleArray, Text',
      'VIOLATIONS (0)', 0),
     ('preprocess/api.py', 'from .. import cpp_interface as wire\nprepare = wire.native_preparation.run_preparation',
      'full preparation boundary -> tm1.cpp_interface.native_preparation', 1),

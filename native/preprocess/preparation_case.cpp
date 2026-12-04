@@ -1875,6 +1875,78 @@ PreparedZonedFlowCase2D prepare_zoned_flow_case_2d(const ZonedFlowRequest2D& req
     const PreparationOptions& options,const PreparationCallbacks& callbacks) {
     return finish_zoned(start_zoned(request,ZonedOperation::prepare,options,callbacks,false),callbacks);
 }
+PreparedStripeFlowCase2D prepare_stripe_flow_case_2d(const ZonedFlowRequest2D& request,
+    const PreparationOptions& options,const PreparationCallbacks& callbacks) {
+    if (request.input.kind!=0) throw std::invalid_argument("preparation requires stripe regions");
+    PreparedStripeFlowCase2D result{prepare_zoned_flow_case_2d(request,options,callbacks),{}};
+    const auto& regions=result.zoned.prepared.regions;
+    result.region_hydraulic_radii_m.reserve(regions.size());
+    for (const auto& zone:regions)
+        result.region_hydraulic_radii_m.push_back(
+            geometry::hydraulic_radius(zone.property_geometry[0].hydraulic_diameter));
+    return result;
+}
+TableValue resolve_sigmoid_resume_table(const ZonedPreparation& state,Topology topology,
+    std::size_t resolution,const TableValue& table) {
+    if (state.requested_axes.cell_mm.empty() || !table)
+        throw std::invalid_argument("invalid sigmoid resume request");
+    const auto& axes=state.requested_axes;
+    const auto nx=axes.cell_mm.size(),ny=axes.wall_mm.size();
+    if (nx && ny>std::numeric_limits<std::size_t>::max()/nx)
+        throw std::invalid_argument("array extent overflows size_t");
+    const auto size=nx*ny;
+    const auto& lut=table->lut;
+    if (topology!=state.flow.input.input.geometry.topology || resolution!=256
+        || lut.cell_mm.size()!=nx || lut.wall_mm.size()!=ny
+        || lut.porosity.size()!=size || lut.area_density.size()!=size
+        || !std::equal(axes.cell_mm.begin(),axes.cell_mm.end(),lut.cell_mm.begin())
+        || !std::equal(axes.wall_mm.begin(),axes.wall_mm.end(),lut.wall_mm.begin()))
+        throw std::invalid_argument("sigmoid resume table does not match the request");
+    for (double v:lut.porosity) if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+    for (double v:lut.area_density) if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+    return table;
+}
+TableValue resolve_sigmoid_resume_raw(const ZonedPreparation& state,Topology topology,
+    std::size_t resolution,ArrayView<const double> cell_mm,ArrayView<const double> wall_mm,
+    ArrayView<const double> porosity,ArrayView<const double> area_density,
+    std::uint32_t porosity_fast,std::uint32_t area_fast) {
+    if (state.requested_axes.cell_mm.empty())
+        throw std::invalid_argument("invalid sigmoid resume request");
+    if (porosity_fast>1 || area_fast>1)
+        throw std::invalid_argument("preparation case flags require 0 or 1");
+    if (!cell_mm.size || !wall_mm.size || !porosity.size || !area_density.size
+        || !cell_mm.data || !wall_mm.data || !porosity.data || !area_density.data)
+        throw std::invalid_argument("invalid sigmoid resume request");
+    const auto& axes=state.requested_axes;
+    const auto nx=axes.cell_mm.size(),ny=axes.wall_mm.size();
+    if (nx && ny>std::numeric_limits<std::size_t>::max()/nx)
+        throw std::invalid_argument("array extent overflows size_t");
+    const auto size=nx*ny;
+    if (topology!=state.flow.input.input.geometry.topology || resolution!=256
+        || cell_mm.size!=nx || wall_mm.size!=ny
+        || porosity.size!=size || area_density.size!=size
+        || !std::equal(axes.cell_mm.begin(),axes.cell_mm.end(),cell_mm.data)
+        || !std::equal(axes.wall_mm.begin(),axes.wall_mm.end(),wall_mm.data))
+        throw std::invalid_argument("sigmoid resume table does not match the request");
+    TableValue resolved_table=peek_table(state.flow.input.input.geometry.topology,256,axes);
+    const bool same_cached=resolved_table
+        && resolved_table->lut.porosity_fast==porosity_fast
+        && resolved_table->lut.area_fast==area_fast
+        && resolved_table->lut.porosity.size()==size
+        && resolved_table->lut.area_density.size()==size
+        && std::equal(resolved_table->lut.porosity.begin(),resolved_table->lut.porosity.end(),porosity.data)
+        && std::equal(resolved_table->lut.area_density.begin(),resolved_table->lut.area_density.end(),area_density.data);
+    if (!same_cached) {
+        SigmoidLUT2D lut{axes.cell_mm,axes.wall_mm,
+            std::vector<double>(porosity.data,porosity.data+size),
+            std::vector<double>(area_density.data,area_density.data+size),
+            porosity_fast,area_fast};
+        for (double v:lut.porosity) if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+        for (double v:lut.area_density) if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sigmoid table value");
+        resolved_table=std::make_shared<const CachedTable>(CachedTable{std::move(lut),{}});
+    }
+    return resolved_table;
+}
 
 namespace {
 

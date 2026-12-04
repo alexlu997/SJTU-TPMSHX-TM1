@@ -271,7 +271,7 @@ def test_raw_spatial_model_rejects_invalid_conductivity(monkeypatch, tmp_path, v
 
     def invalid(*args, **kwargs):
         source, error = original(*args, **kwargs)
-        source.model.solid_conductivity_W_mK = value
+        source.model = (value, source.model[1], source.model[2])
         return source, error
 
     monkeypatch.setattr(native_preparation, 'pack_input', invalid)

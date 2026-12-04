@@ -1,14 +1,10 @@
-"""Verify 2D offset preparation invariants, float64 normalization, and C ABI guards."""
-import ctypes as ct
+"""Verify 2D offset preparation invariants and float64 normalization."""
 from dataclasses import asdict, replace
 from itertools import product
 
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import _native_preparation_case as native, preparation_host
-from tm1.cpp_interface import native_preparation as binding
-from tm1.preprocess.two_d import preparation
 from tm1.physical_models.fluid_props import WaterStateError
 from tm1.physical_models.tpms_calc import compute
 from tm1.physical_models.tpms_geometry import compute_geometry
@@ -146,37 +142,6 @@ def test_nonair_spatial_guard_reports_failure(monkeypatch, tmp_path, mode, failu
         _capture(monkeypatch, api, 'full', config)
 
 
-@pytest.mark.parametrize('mode', ['uniform', 'x', 'sigmoid'])
-@pytest.mark.parametrize('destination', ['error', 'failure'])
-@pytest.mark.parametrize('invalid', [None, 'source', 'result'])
-def test_offset_owned_buffers_survive_diagnostic_aliases(monkeypatch, tmp_path, mode, destination, invalid):
-    config = (native_preparation_abi._configuration_mass_flow('Gyroid', ('air', 'water')) if mode == 'uniform'
-              else configuration(monkeypatch, tmp_path, mode))
-    config.geometry.delta_levelset = .2
-    source, problem = binding.pack_input(config, None, lambda fluid: fluid.u_mps, preparation._spatial_rows)
-    assert problem is None
-    family = 'uniform' if mode == 'uniform' else 'sigmoid' if mode == 'sigmoid' else 'zoned'
-    result_type = (native._UniformCase if mode == 'uniform' else
-                   native._SigmoidCase if mode == 'sigmoid' else native._ZonedCase)
-    result = result_type(1, ct.sizeof(result_type))
-    bindings = preparation_host._bindings(preparation_host.preparation_library.path())
-    call = bindings.operations[family, 'prepare_flow_case'].call
-    options = native._Options(1, ct.sizeof(native._Options), 0, 1, 0.)
-    failure, error = native._Failure(2, ct.sizeof(native._Failure)), ct.create_string_buffer(4096)
-    assert call(ct.byref(source), ct.byref(options), None,
-                ct.byref(result), ct.byref(failure), error, len(error)) == 0, error.value.decode()
-    try:
-        if invalid is not None:
-            (source if invalid == 'source' else result).abi_version = 0
-        def rejected(failure, error, capacity):
-            return call(ct.byref(source), ct.byref(options), None,
-                        ct.byref(result), ct.cast(failure, ct.POINTER(native._Failure)), error, capacity)
-        assert native_preparation_abi._check_owned_aliases_spatial(rejected, result, destination)
-    finally:
-        bindings.releases[result_type](ct.byref(result))
-        assert not result.owner
-
-
 @pytest.mark.parametrize('dtype', [np.float16, np.float32])
 def test_offset_narrow_endpoint_keeps_df_rejection(monkeypatch, dtype):
     config = native_preparation_abi._configuration_mass_flow('Gyroid', ('air', 'water'))
@@ -184,35 +149,3 @@ def test_offset_narrow_endpoint_keeps_df_rejection(monkeypatch, dtype):
     config.geometry.t_wall_mm = dtype(.6)
     with pytest.raises(ValueError, match='V2 geometry must lie inside the CFD grid'):
         _capture(monkeypatch, api, 'full', config)
-
-
-@pytest.mark.parametrize('mode', ['uniform', 'x', 'sigmoid'])
-@pytest.mark.parametrize('field', ['abi_version', 'struct_size'])
-def test_offset_nested_headers_preserve_result(monkeypatch, tmp_path, mode, field):
-    config = (native_preparation_abi._configuration_mass_flow('Gyroid', ('air', 'water')) if mode == 'uniform'
-              else configuration(monkeypatch, tmp_path, mode))
-    config.geometry.delta_levelset = .2
-    source, problem = binding.pack_input(config, None, lambda fluid: fluid.u_mps, preparation._spatial_rows)
-    assert problem is None
-    family = 'uniform' if mode == 'uniform' else 'sigmoid' if mode == 'sigmoid' else 'zoned'
-    result_type = (native._UniformCase if mode == 'uniform' else
-                   native._SigmoidCase if mode == 'sigmoid' else native._ZonedCase)
-    result = result_type(1, ct.sizeof(result_type))
-    bindings = preparation_host._bindings(preparation_host.preparation_library.path())
-    call = bindings.operations[family, 'prepare_flow_case'].call
-    options = native._Options(1, ct.sizeof(native._Options), 0, 1, 0.)
-    failure, error = native._Failure(2, ct.sizeof(native._Failure)), ct.create_string_buffer(4096)
-    targets = [source, source.input]
-    for target in [*targets, result]:
-        previous = getattr(target, field)
-        setattr(target, field, 0)
-        before = bytes(result)
-        error.value = b''
-        try:
-            status = call(ct.byref(source), ct.byref(options), None,
-                          ct.byref(result), ct.byref(failure), error, len(error))
-            assert status == 1 and error.value and bytes(result) == before
-        finally:
-            setattr(target, field, previous)
-            if result.owner:
-                bindings.releases[result_type](ct.byref(result))

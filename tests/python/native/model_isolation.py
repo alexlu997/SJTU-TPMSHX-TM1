@@ -241,18 +241,20 @@ def child(plan_file):
             assert {key: python_oracle[key] for key in ('version', 'revision')} == plan['coolprop']
         import numpy as np
         from tm1.cpp_interface import _native_properties
-        from tm1.cpp_interface.stage_libraries import preparation_library
         roles = (['prep-0'] if plan['mode'] == 'prep-reference' else ['solver-0']
                  if plan['mode'] == 'solver-reference' else ['prep-0', 'solver-0']
                  if plan['mode'] == 'pair' else ['prep-0', 'prep-1']
                  if plan['mode'] == 'prep-pair' else ['solver-0', 'solver-1'])
         trace = NativeTrace(roles, plan['coolprop']['version'])
-        original_load, original_mod = preparation_library.load, _native_properties._module
+        original_load, original_mod = extensions.load, _native_properties._module
 
-        def monitored_load(path):
-            assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
-            assert Path(path).resolve() == Path(plan['preparation']).resolve()
-            return original_load(path)
+        def monitored_load(stage, path=None):
+            if stage == 'preparation':
+                assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
+                loaded = original_load(stage, path)
+                assert loaded.path.resolve() == Path(plan['preparation']).resolve()
+                return loaded
+            return original_load(stage, path)
 
         class _TracedModule:
             def __init__(self, module):
@@ -272,7 +274,7 @@ def child(plan_file):
             assert plan['mode'] != 'solver-reference', 'solver-only execution loaded the preparation image'
             return _TracedModule(original_mod())
 
-        preparation_library.load = monitored_load
+        extensions.load = monitored_load
         _native_properties._module = traced_mod
         from tm1.physical_models import fluid_props, co2_props, sco2_props
         from tm1.file_io.case_io import load_case

@@ -83,7 +83,7 @@ def test_default_and_frozen_paths_use_only_the_result_image(tmp_path, monkeypatc
     assert extensions._path('result', None) == frozen.resolve()
 
 
-@pytest.mark.parametrize('stage', ['result', 'solver'] if sys.platform in ('darwin', 'win32') else ['result'])
+@pytest.mark.parametrize('stage', ['result', 'preparation', 'solver'] if sys.platform in ('darwin', 'win32') else ['result'])
 def test_selection_failures_and_two_builds_in_separate_processes(tmp_path, stage):
     import shutil
 
@@ -130,6 +130,8 @@ first = builds[0]
 assert all(build is first for build in builds)
 assert first.module is sys.modules[f'tm1.cpp_interface._tm1_{stage}']
 assert extensions.load(stage, retained) is first
+if stage == 'preparation':
+    assert not hasattr(first, 'cdll')
 if stage == 'solver':
     from tm1.cpp_interface import full_2d_stage, full_3d_stage
     from tm1.cpp_interface.quick_design import QuickSolver

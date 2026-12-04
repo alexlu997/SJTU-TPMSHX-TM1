@@ -1,6 +1,6 @@
 """Supported fluid identifiers and independent material-property checks."""
 from tm1.physical_models.tpms_calc import validate_fluid_type
-from tm1.cpp_interface._native_preparation_case import _FLUIDS
+from tm1.cpp_interface.preparation_host import FLUIDS as _FLUIDS
 
 
 

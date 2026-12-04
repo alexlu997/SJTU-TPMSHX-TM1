@@ -55,8 +55,8 @@ Python 在 [python](../python/) 下负责公共 API、配置、不可变 DTO、�
 
 ### 前处理与入口查询
 
-`native/preprocess/preparation_case.cpp` 负责二维／三维工况准备（`tpmshx_preparation_2d_*_v1`、`tpmshx_preparation_3d_*_v1`）与标量入口查询（`_tm1_preparation.query_inlet_properties`）。
-`python/cpp_interface/preparation_host.py` 在二维与三维间共享统一的 `tpmshx_preparation_callbacks_v3` 观测回调、范围记录解码与 D-F 应用解码。
+`native/preprocess/preparation_case.cpp` 负责二维／三维工况准备（`_tm1_preparation.prepare_2d_*`、`_tm1_preparation.prepare_3d_*`）与标量入口查询（`_tm1_preparation.query_inlet_properties`）。
+`python/cpp_interface/preparation_host.py` 在二维与三维间共享统一的 nanobind 观测回调、范围记录解码与 D-F 应用解码。
 `_tm1_preparation.df_experiment_scope` 在二维／三维准备与静态 Python 预检间共享实验 D-F 布局与 HX 实验域检查。
 详见[原生准备核心](cpp-migration.zh-CN.md#native-preparation-core)和[入口物性查询](native-stages.zh-CN.md#入口物性查询)。
 
@@ -76,7 +76,7 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展�
 | 真焓（T-SOU） | 任一侧含 CO2 或 sCO2 的均匀／连续几何默认采用 `temperature_sou`。使用受保护 HEOS PT 更新、`0.6` 整块 Picard 阻尼与 SOU 配方 2 六样本 Anderson 提议。默认值：二维 `12000`（含水）／`5000`（其他）步，三维 `1500` 步，`5` 次扫描，`omega = 0.2`，`1e-8 K` 温度更新门，`0.001` 耦合与方程门。空气／水侧用积分 `h(T)`，CO2/sCO2 侧用 HEOS `h(T,P)`。完整三维每次 EOS 求解前执行零次温度扫描。 |
 | 模型焓（model-h） | 空气／水积分 `h(T)` 输运，双侧采用有符号质量面、minmod SOU 与 `MODEL_H_RELAXATION = 0.2`。二维含无分区对称水／水；三维（`Nz > 1`）支持全部空气／水有序配对（水／水与非对称几何走严格边界契约）。两维共享加速块所有者（严格三维：5 扫描／块、16 Anderson 样本；其他调用：25 扫描／块、6 样本）。可选 `SolverConfig` 覆盖项（`model_h_max_iterations`、`model_h_temperature_tol_K`、`model_h_q_relative_tol`）同时作用于主／细网格调用。 |
 | 严格 fullCC 温度 | 空气／水完整二维与完整三维 `Nz = 1`（`model_h_tface_sou_fou_strict_v3`）及完整三维 `Nz > 1`（`model_h_tface_sou_sou_strict_v3`）复用严格 model-h 驱动（完整边界账本比例 `<= 1e-7`）。见[共享有限体积使用方](cpp-migration.zh-CN.md#shared-finite-volume-temperature-consumers)。 |
-| Quick Design | 规定流量 LTNE 尺寸近似（`quick_design_prepare_v2.cpp`、`quick_design_run.cpp`），保留固定解析入口压降分数、定物性单次或均物性两次扫描及每次扫描后的液态水检查。长度搜索（`solve_Lx`）仅接受冷启动收敛的可行候选。 |
+| Quick Design | 规定流量 LTNE 尺寸近似（`quick_design_prepare.cpp`、`quick_design_run.cpp`），保留固定解析入口压降分数、定物性单次或均物性两次扫描及每次扫描后的液态水检查。长度搜索（`solve_Lx`）仅接受冷启动收敛的可行候选。 |
 
 - **结果评估（`native/postprocess/result_stage.cpp`）**：`python/postprocess/api.py` 将完整二维／三维与 Quick Design 的评估、适用性、物理平衡和资格查询全部路由至 `_tm1_result.query`。后处理仅读取已记录证据，永不重跑求解器。
 

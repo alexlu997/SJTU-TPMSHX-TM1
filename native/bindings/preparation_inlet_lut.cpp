@@ -3,111 +3,15 @@
 
 #include <algorithm>
 #include <array>
-#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace tpmshx::bindings {
 namespace {
 using namespace nb::literals;
-
-struct CallbackAbort {};
-
-nb::tuple pack_range(const prep::PreparationRange& range) {
-    nb::list source;
-    for (const auto& item : range.source) source.append(nb::cast(item));
-    nb::list shape;
-    for (const auto dim : range.shape) shape.append(nb::cast(dim));
-    return nb::make_tuple(
-        nb::tuple(source), range.side, range.stage, range.layout,
-        range.label, range.quantity, range.unit,
-        nb::make_tuple(range.bounds[0], range.bounds[1]),
-        nb::tuple(shape),
-        pack_range_sample(range.sample),
-        pack_range_sample(range.last));
-}
-
-struct InletCallbacks {
-    nb::object on_event;
-    nb::object on_validate;
-    nb::object on_range;
-    nb::object on_notice;
-    std::exception_ptr error;
-
-    template<class Fn> void invoke(Fn&& fn) {
-        nb::gil_scoped_acquire lock;
-        if (error) throw CallbackAbort{};
-        try {
-            fn();
-        } catch (...) {
-            if (!error) error = std::current_exception();
-            throw CallbackAbort{};
-        }
-    }
-
-    static void emit_event(void* ctx, const prep::PreparationEvent& item) {
-        auto& host = *static_cast<InletCallbacks*>(ctx);
-        if (host.on_event.is_none()) return;
-        host.invoke([&] {
-            host.on_event(static_cast<std::uint32_t>(item.kind),
-                          item.logger, item.message, item.floating_event);
-        });
-    }
-
-    static void validate_host(void* ctx, std::uint32_t stage, std::uint32_t step) {
-        auto& host = *static_cast<InletCallbacks*>(ctx);
-        if (host.on_validate.is_none()) return;
-        host.invoke([&] { host.on_validate(stage, step); });
-    }
-
-    static void observe_range(void* ctx, const prep::PreparationRange& range,
-                              bool cached, std::optional<double> scalar) {
-        auto& host = *static_cast<InletCallbacks*>(ctx);
-        if (host.on_range.is_none()) return;
-        host.invoke([&] {
-            nb::object scalar_obj = scalar ? nb::cast(*scalar) : nb::none();
-            host.on_range(pack_range(range), range.bounds_list, cached, scalar_obj);
-        });
-    }
-
-    static void observe_notice(void* ctx, std::uint32_t kind, std::uint32_t side,
-                               double value, const std::string& message) {
-        auto& host = *static_cast<InletCallbacks*>(ctx);
-        if (host.on_notice.is_none()) return;
-        host.invoke([&] { host.on_notice(kind, side, value, message); });
-    }
-
-    prep::PreparationCallbacks sink() {
-        return {
-            on_event.is_none() ? nullptr : emit_event,
-            this,
-            on_validate.is_none() ? nullptr : validate_host,
-            on_range.is_none() ? nullptr : observe_range,
-            on_notice.is_none() ? nullptr : observe_notice,
-            nullptr,
-        };
-    }
-};
-
-prep::Sco2NuSelection unpack_sco2_nu(nb::handle obj) {
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 5) throw nb::value_error("sco2_nu requires 5 fields");
-    prep::Sco2NuSelection value;
-    value.mode = strict_number<std::uint32_t>(row[0]);
-    auto alphas = nb::cast<nb::tuple>(row[1], false);
-    if (alphas.size() != 2) throw nb::value_error("sco2_nu alpha requires 2 values");
-    for (std::size_t i = 0; i < 2; ++i) {
-        if (!alphas[i].is_none()) value.alpha[i] = strict_number<double>(alphas[i]);
-    }
-    value.parameter_version = nb::cast<std::string>(row[2], false);
-    value.source = nb::cast<std::string>(row[3], false);
-    value.applicability = nb::cast<std::string>(row[4], false);
-    return value;
-}
 
 prep::PreparationInletKey unpack_inlet_key(nb::handle obj) {
     auto row = nb::cast<nb::tuple>(obj, false);
@@ -127,104 +31,22 @@ prep::PreparationInletKey unpack_inlet_key(nb::handle obj) {
     return key;
 }
 
-InletCallbacks unpack_callbacks(nb::handle obj) {
-    InletCallbacks host{nb::none(), nb::none(), nb::none(), nb::none(), {}};
-    if (obj.is_none()) return host;
-    auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 4) throw nb::value_error("inlet callbacks require 4 entries");
-    host.on_event = nb::borrow<nb::object>(row[0]);
-    host.on_validate = nb::borrow<nb::object>(row[1]);
-    host.on_range = nb::borrow<nb::object>(row[2]);
-    host.on_notice = nb::borrow<nb::object>(row[3]);
-    return host;
-}
-
-struct InletFailure {
-    std::uint32_t kind = 0;
-    std::uint32_t side = 2;
-    bool have_property = false;
-    prep::PropertyFailure property;
-    std::vector<prep::PreparationFailureCause> causes;
-};
-
-nb::tuple pack_inlet_failure(const InletFailure& failure) {
-    nb::list causes;
-    for (const auto& item : failure.causes)
-        causes.append(nb::make_tuple(item.kind, item.message));
-    return nb::make_tuple(
-        failure.kind, failure.side, failure.have_property,
-        failure.have_property ? pack_property_failure(failure.property) : nb::none(),
-        nb::tuple(causes));
-}
-
-template<class Work>
-nb::tuple run_inlet_call(InletCallbacks& host, Work&& work) {
-    using Value = std::invoke_result_t<Work&>;
-    std::optional<Value> result;
-    int status = 0;
-    std::string message;
-    InletFailure failure;
-    {
-        nb::gil_scoped_release release;
-        try {
-            result.emplace(work());
-        } catch (const CallbackAbort&) {
-            // Re-throw the captured Python exception after GIL re-acquisition.
-        } catch (const tpmshx::geometry::ScalarGeometryError& problem) {
-            status = 1;
-            message = problem.what();
-            failure.kind = 1;
-            failure.have_property = true;
-            failure.property.reason = static_cast<std::uint32_t>(problem.reason);
-        } catch (const prep::PropertyError& problem) {
-            status = problem.status;
-            message = problem.what();
-            failure.kind = problem.status == 3 ? 3u : 1u;
-            failure.have_property = true;
-            failure.property = problem.failure;
-            if (problem.cause_offset != std::string::npos && problem.cause_offset < message.size())
-                failure.causes.push_back({1u, message.substr(problem.cause_offset)});
-        } catch (const prep::PreparationError& problem) {
-            status = problem.status;
-            message = problem.what();
-            failure.kind = problem.kind;
-            failure.side = problem.side;
-            failure.have_property = problem.have_property;
-            if (problem.have_property) {
-                const auto& p = problem.property;
-                failure.property = {p.reason, p.input, p.index, p.first_t_index, p.first_p_index,
-                                    p.temperature, p.pressure, p.detail, p.fp};
-            }
-            failure.causes = problem.causes;
-        } catch (const std::invalid_argument& problem) {
-            status = 1;
-            message = problem.what();
-            failure.kind = 1;
-        } catch (const std::bad_alloc&) {
-            status = 2;
-            message = "preparation allocation failed";
-            failure.kind = 3;
-        } catch (const std::exception& problem) {
-            status = 3;
-            message = problem.what();
-            failure.kind = 3;
-        }
-    }
-    if (host.error) std::rethrow_exception(host.error);
-    if (status) return nb::make_tuple(status, message, pack_inlet_failure(failure), nb::none());
-    return nb::make_tuple(0, message, nb::none(), nb::cast(std::move(*result)));
-}
-
 class SigmoidTable {
 public:
     SigmoidTable(std::uint32_t topology, std::size_t resolution, prep::TableValue value)
         : topology_(topology), resolution_(resolution), value_(std::move(value)) {}
 
+    bool closed() const { return !value_; }
     void close() { value_.reset(); }
 
     const prep::CachedTable& require() const {
         if (!value_) throw nb::value_error("sigmoid table is closed");
         return *value_;
+    }
+
+    prep::TableValue share_value() const {
+        if (!value_) throw nb::value_error("sigmoid table is closed");
+        return value_;
     }
 
     std::uint32_t topology() const {
@@ -326,6 +148,14 @@ private:
 };
 }  // namespace
 
+prep::TableValue extract_sigmoid_table(nb::handle obj, std::uint32_t& topology, std::size_t& resolution) {
+    const auto& table = nb::cast<const SigmoidTable&>(obj, false);
+    auto value = table.share_value();
+    topology = table.topology();
+    resolution = table.resolution();
+    return value;
+}
+
 void bind_preparation_inlet_lut(nb::module_& module) {
     module.def("query_inlet_properties", [](nb::handle key_obj, nb::handle diameter_obj,
                                             nb::handle epsilon_a_obj, nb::handle exact_co2_obj,
@@ -337,9 +167,14 @@ void bind_preparation_inlet_lut(nb::module_& module) {
         request.exact_co2_drag = strict_bool(exact_co2_obj);
         auto host = unpack_callbacks(callbacks_obj);
         const auto sink = host.sink();
-        return run_inlet_call(host, [&] {
-            return prep::query_inlet_properties(request, sink);
+        std::optional<prep::InletQueryResult> result;
+        std::string message;
+        PreparationFailureInfo failure;
+        const int status = run_preparation_guarded(host, failure, message, [&] {
+            result.emplace(prep::query_inlet_properties(request, sink));
         });
+        if (status) return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
+        return nb::make_tuple(0, message, nb::none(), nb::cast(std::move(*result)));
     }, "key"_a, "hydraulic_diameter_m"_a, "epsilon_a"_a, "exact_co2_drag"_a, "callbacks"_a.none());
 
     module.def("query_cached_inlet", [](nb::handle key_obj, nb::handle callbacks_obj) {
@@ -347,57 +182,12 @@ void bind_preparation_inlet_lut(nb::module_& module) {
         auto host = unpack_callbacks(callbacks_obj);
         const auto sink = host.sink();
         std::optional<prep::PreparationInletCache> cached;
-        int status = 0;
         std::string message;
-        InletFailure failure;
-        {
-            nb::gil_scoped_release release;
-            try {
-                cached.emplace(prep::query_cached_inlet(key, sink));
-            } catch (const CallbackAbort&) {
-                // Re-throw captured Python exception after GIL re-acquisition.
-            } catch (const tpmshx::geometry::ScalarGeometryError& problem) {
-                status = 1;
-                message = problem.what();
-                failure.kind = 1;
-                failure.have_property = true;
-                failure.property.reason = static_cast<std::uint32_t>(problem.reason);
-            } catch (const prep::PropertyError& problem) {
-                status = problem.status;
-                message = problem.what();
-                failure.kind = problem.status == 3 ? 3u : 1u;
-                failure.have_property = true;
-                failure.property = problem.failure;
-                if (problem.cause_offset != std::string::npos && problem.cause_offset < message.size())
-                    failure.causes.push_back({1u, message.substr(problem.cause_offset)});
-            } catch (const prep::PreparationError& problem) {
-                status = problem.status;
-                message = problem.what();
-                failure.kind = problem.kind;
-                failure.side = problem.side;
-                failure.have_property = problem.have_property;
-                if (problem.have_property) {
-                    const auto& p = problem.property;
-                    failure.property = {p.reason, p.input, p.index, p.first_t_index, p.first_p_index,
-                                        p.temperature, p.pressure, p.detail, p.fp};
-                }
-                failure.causes = problem.causes;
-            } catch (const std::invalid_argument& problem) {
-                status = 1;
-                message = problem.what();
-                failure.kind = 1;
-            } catch (const std::bad_alloc&) {
-                status = 2;
-                message = "preparation allocation failed";
-                failure.kind = 3;
-            } catch (const std::exception& problem) {
-                status = 3;
-                message = problem.what();
-                failure.kind = 3;
-            }
-        }
-        if (host.error) std::rethrow_exception(host.error);
-        if (status) return nb::make_tuple(status, message, pack_inlet_failure(failure), nb::none());
+        PreparationFailureInfo failure;
+        const int status = run_preparation_guarded(host, failure, message, [&] {
+            cached.emplace(prep::query_cached_inlet(key, sink));
+        });
+        if (status) return nb::make_tuple(status, message, pack_preparation_failure(failure), nb::none());
         const auto& g = cached->geometry;
         const auto& q = cached->properties;
         const auto geom = nb::make_tuple(g.epsilon, g.epsilon_a, g.epsilon_b,
@@ -416,6 +206,7 @@ void bind_preparation_inlet_lut(nb::module_& module) {
     }, "key"_a, "callbacks"_a.none());
 
     nb::class_<SigmoidTable>(module, "SigmoidTable")
+        .def_prop_ro("closed", &SigmoidTable::closed)
         .def_prop_ro("topology", &SigmoidTable::topology)
         .def_prop_ro("resolution", &SigmoidTable::resolution)
         .def_prop_ro("fast_flags", &SigmoidTable::fast_flags)

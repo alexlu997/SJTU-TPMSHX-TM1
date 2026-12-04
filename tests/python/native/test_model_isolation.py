@@ -1,7 +1,6 @@
 """Keep preparation and solver model images independent in fresh processes."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import tomllib
 
@@ -10,14 +9,14 @@ import pytest
 from tests.python.native import model_isolation as isolation
 from tests.python.native.shared_library import library_path
 from tests.python.native.test_native_execution import _config
-from tm1.cpp_interface.stage_libraries import preparation_library
+from tm1.cpp_interface import extensions
 
 
 @pytest.fixture(scope='module')
 def model_libraries():
     solver = library_path().resolve()
     try:
-        preparation = Path(preparation_library.path())
+        preparation = extensions.load('preparation').path
     except (FileNotFoundError, RuntimeError) as error:
         if os.environ.get('TPMSHX_REQUIRE_NATIVE_DEPS_TESTS') == '1' or 'TPMSHX_PREPARATION_EXTENSION' in os.environ:
             pytest.fail(str(error))

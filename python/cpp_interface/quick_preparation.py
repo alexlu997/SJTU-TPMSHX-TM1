@@ -1,114 +1,102 @@
 """Pack native Quick Design preparation inputs and copy the returned data."""
 from contextlib import contextmanager
-import ctypes as ct
-import threading
 from types import SimpleNamespace
 
 import numpy as np
 
-from . import _native_flow, _native_properties
-from ._native_preparation_case import (_QuickInputV2 as _Input, _QuickPreparedV2 as _Prepared,
-                                       _QuickPressureV2 as _Pressure)
-from ._native_values import DoubleArray as _Array, borrow_text, copy_array, real_scalar
-from .stage_libraries import BoundLibrary, preparation_library
+from . import _native_flow, _native_properties, extensions
+from ._native_values import real_array, real_scalar
 
 
-_U, _S, _D = ct.c_uint32, ct.c_size_t, ct.c_double
 _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c',
           'T_in_h', 'T_in_c', 'P_in_h', 'P_in_c')
 
 
-class _Bindings:
-    def __init__(self, path):
-        self.owner = path if isinstance(path, BoundLibrary) else preparation_library.load(path)
-        arguments = [ct.POINTER(_Input), ct.POINTER(_U)]
-        self.prepare = self.owner.bind('tpmshx_prepare_quick_design_v3',
-            [*arguments, ct.POINTER(_Prepared), ct.POINTER(ct.c_char), _S])
-        self.pressure = self.owner.bind('tpmshx_quick_pressure_fractions_v3',
-            [*arguments, ct.POINTER(_Pressure), ct.POINTER(ct.c_char), _S])
-        self.release = self.owner.bind('tpmshx_quick_prepared_release_v2', [ct.POINTER(_Prepared)], None)
-
-    def collect_range(self, values, lower, upper):
-        return _native_flow.collect_range(values, lower, upper, module=self.owner.loaded.module)
-
-
-_BINDINGS_LOCK = threading.Lock()
-_QUICK_BINDINGS: _Bindings | None = None
-
-
-def _bindings(path):
-    global _QUICK_BINDINGS
-    owner = preparation_library.load(path)
-    with _BINDINGS_LOCK:
-        if _QUICK_BINDINGS is not None and _QUICK_BINDINGS.owner is owner:
-            return _QUICK_BINDINGS
-        created = _Bindings(owner)
-        _QUICK_BINDINGS = created
-        return created
+def _copy_bytes(raw, shape=None):
+    result = np.frombuffer(raw, dtype=np.float64).copy() if raw else np.empty(0, dtype=np.float64)
+    return result if shape is None else result.reshape(shape)
 
 
 def _copy_prepared(output):
-    shape = tuple(output.shape)
-    controls = output.controls
+    (shape, raw_axes, eps_raw, eps_a_raw, cond_raw, raw_controls,
+     fractions, cell_length_m, wall_thickness_m,
+     area_density_per_m, hydraulic_diameter_m) = output.snapshot()
     # A generator would convert StopIteration from the copier into RuntimeError.
-    axes = [(copy_array(widths), copy_array(edges)) for widths, edges in zip(output.widths, output.edges)]
+    axes = [(_copy_bytes(widths), _copy_bytes(edges)) for widths, edges in raw_axes]
+    (dir_b, ny, nz, max_iterations, alpha, q_relative_tolerance,
+     chunk_iterations, have_q_relative_tolerance, have_chunk_iterations) = raw_controls
+    controls = SimpleNamespace(
+        dir_b=dir_b, ny=ny, nz=nz, max_iterations=max_iterations, alpha=alpha,
+        q_relative_tolerance=q_relative_tolerance, chunk_iterations=chunk_iterations,
+        have_q_relative_tolerance=int(have_q_relative_tolerance),
+        have_chunk_iterations=int(have_chunk_iterations),
+    )
     return SimpleNamespace(
         axes=tuple(axes),
-        epsilon=copy_array(output.epsilon, shape), epsilon_a=copy_array(output.epsilon_a, shape),
-        solid_conductivity=copy_array(output.solid_conductivity, shape),
-        controls=SimpleNamespace(**{name: getattr(controls, name) for name, _ in controls._fields_}),
-        fractions=tuple(output.fractions), cell_length_m=output.cell_length_m, wall_thickness_m=output.wall_thickness_m,
-        area_density_per_m=output.geometry.area_density_per_m, hydraulic_diameter_m=output.geometry.hydraulic_diameter_m)
+        epsilon=_copy_bytes(eps_raw, shape),
+        epsilon_a=_copy_bytes(eps_a_raw, shape),
+        solid_conductivity=_copy_bytes(cond_raw, shape),
+        controls=controls,
+        fractions=tuple(fractions),
+        cell_length_m=cell_length_m,
+        wall_thickness_m=wall_thickness_m,
+        area_density_per_m=area_density_per_m,
+        hydraulic_diameter_m=hydraulic_diameter_m,
+    )
+
+
+def _loaded_module():
+    return extensions.load('preparation')
 
 
 @contextmanager
 def _native_result(state, observe):
     """Keep the native output live until the binding has copied it."""
-    bindings = _bindings(preparation_library.path())
-    keepalive = []
-    source = _Input(2, ct.sizeof(_Input))
-    for n, value in enumerate(state.values):
-        source.values[n] = real_scalar(value, name='quick-design ' + _NAMES[n])
-    for name, value in (('topology', state.topo), ('arrangement', state.arrangement),
-                        ('property_mode', state.prop_model)):
-        setattr(source, name, borrow_text(str(value), keepalive))
-    for index, fluid in enumerate(state.fluids):
-        source.fluids[index] = borrow_text(fluid, keepalive)
-    source.have_height = 1
-    source.have_chi, source.chi = state.chi is not None, 0. if state.chi is None else real_scalar(state.chi, name='chi_s')
-    source.strict = int(bool(state.strict))
+    loaded = _loaded_module()
+    module = loaded.module
+    values = tuple(real_scalar(value, name='quick-design ' + _NAMES[n])
+                   for n, value in enumerate(state.values))
+    chi = None if state.chi is None else real_scalar(state.chi, name='chi_s')
+    initial = None
     if state.init is not None:
-        arrays = [np.array(value, dtype=np.float64, order='C', copy=True) for value in state.init]
-        keepalive.extend(arrays)
-        source.warm_start = 1
-        source.initial_shape[:] = arrays[0].shape if arrays[0].ndim == 3 else (0, 0, 0)
-        for n, array in enumerate(arrays):
-            source.initial[n] = _Array(array.ctypes.data_as(ct.POINTER(_D)), array.size)
-    reason = _U()
-    result_type = _Prepared if state.full else _Pressure
-    result, error = result_type(2, ct.sizeof(result_type)), ct.create_string_buffer(4096)
+        arrays = [real_array(value, name='quick-design warm start', allow_nonfinite=True)
+                  for value in state.init]
+        shape = arrays[0].shape if arrays[0].ndim == 3 else (0, 0, 0)
+        initial = (shape, tuple(arrays))
+    handle = None
     try:
-        call = bindings.prepare if state.full else bindings.pressure
-        status = call(
-            ct.byref(source), ct.byref(reason), ct.byref(result), error, len(error))
-        if status:
-            if status == 1 and reason.value:
-                _native_properties.raise_geometry_error(call.__name__, reason.value, state.topo, state.l, state.t,
-                                                        error.value.decode('utf-8', errors='replace'))
-            _native_flow._check_status(call.__name__, status, error)
-        ranges = [(item.label, item.side, tuple(item.bounds), item.temperature_K)
-                  for item in result.ranges[:result.range_count]]
-        pressures = [(tuple(item.floating_events), item.no_positive_outlet, item.outlet_squared)
-                     for item in result.inlet_pressure]
-        observe(tuple(ranges), tuple(result.floating_events), tuple(pressures), bindings.collect_range,
-                _native_properties._floating_events)
-        yield result
-    finally:
         if state.full:
-            bindings.release(ct.byref(result))
+            operation = 'tpmshx_prepare_quick_design_v3'
+            status, message, reason, handle = module.prepare_quick_design(
+                values, str(state.topo), str(state.arrangement), str(state.prop_model),
+                tuple(state.fluids), True, chi, bool(state.strict), initial)
+            if status:
+                if status == 1 and reason:
+                    _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
+                _native_flow._check_status(operation, status, message)
+            _fractions, ranges, floating_events, pressures = handle.pressure_info()
+            payload = handle
+        else:
+            operation = 'tpmshx_quick_pressure_fractions_v3'
+            status, message, reason, payload = module.quick_pressure_fractions(
+                values, str(state.topo), str(state.arrangement), str(state.prop_model),
+                tuple(state.fluids), True, chi, bool(state.strict))
+            if status:
+                if status == 1 and reason:
+                    _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
+                _native_flow._check_status(operation, status, message)
+            _fractions, ranges, floating_events, pressures = payload
+        def collect_range(arr, lower, upper):
+            return _native_flow.collect_range(arr, lower, upper, module=module)
+        observe(tuple(ranges), tuple(floating_events), tuple(pressures), collect_range,
+                _native_properties._floating_events)
+        yield payload
+    finally:
+        if handle is not None:
+            handle.close()
 
 
 def run_preparation(state, *, observe):
     """Return copied preparation data or the two pressure fractions."""
     with _native_result(state, observe) as result:
-        return _copy_prepared(result) if state.full else tuple(result.fractions)
+        return _copy_prepared(result) if state.full else tuple(result[0])

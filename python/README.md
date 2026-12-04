@@ -28,13 +28,13 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 
 ### 现行原生阶段绑定
 
-四个阶段均调用 nanobind CPython 扩展；`_tm1_preparation` 在同一镜像内保留 36 个算例与 Quick Design C 入口直至 B5b。
+四个阶段均调用 nanobind CPython 扩展（`_tm1_geometry` 接口 2、`_tm1_preparation` 接口 2、`_tm1_solver` 接口 1 与 `_tm1_result` 接口 3）。
 
-- **前处理准备（`native/bindings/`、`native/preprocess/`，接口 1／ABI 5）**：`python/cpp_interface/native_preparation.py` 与 `python/cpp_interface/preparation_host.py` 绑定保留的扁平二维和三维 `v1` 族入口及统一的 `tpmshx_preparation_callbacks_v3`。`python/preprocess/two_d/preparation.py` 使用绑定在释放前复制的数组与元数据构造不可变的二维 `CaseData`。`python/preprocess/three_d/preparation.py` 使用绑定在释放前复制的数组与元数据构造不可变的三维 `CaseData`。`python/physical_models/zone_units.py` 负责保存分区数据的单位转换。
+- **前处理准备（`native/bindings/`、`native/preprocess/`，接口 2）**：`python/cpp_interface/native_preparation.py`、`python/cpp_interface/_native_preparation_3d.py` 与 `python/cpp_interface/preparation_host.py` 绑定 `_tm1_preparation` 上的二维和三维 nanobind 入口及回调。`python/preprocess/two_d/preparation.py` 使用绑定在句柄释放前复制的数组与元数据构造不可变的二维 `CaseData`。`python/preprocess/three_d/preparation.py` 使用绑定在句柄释放前分离的 `bytes` 支撑数组与元数据构造不可变的三维 `CaseData`。`python/physical_models/zone_units.py` 负责保存分区数据的单位转换。
 - **入口物性查询**使用 `python/cpp_interface/inlet_properties.py` 的两个 nanobind 入口。独立的 `physical_models.tpms_calc.compute` 调用 `_tm1_preparation.query_cached_inlet`。调用方提供几何时使用 `_tm1_preparation.query_inlet_properties`。准备扩展持有共享缓存。Python 选择注册流体及查询路径，逐次计算 `K_ss` 并处理警告。见[入口物性查询](../docs/native-stages.zh-CN.md#入口物性查询)。
 - **完整二维与三维执行**。Python 求解宿主校验已保存工况、重放警告并组装 `FieldResult`。二维绑定通过 `_tm1_solver.Run2D`、三维绑定通过 `_tm1_solver.Run3D` 执行求解、恢复检查点并复制捕获数据。两个绑定均按诊断目录翻译失败原因。
 - **执行与适用性记录**：保存态二维／三维运行在原生结果释放前分离适用性分组、闭合记录与账本。`python/cpp_interface/solver_library/stage_capture.py` 以纯 Python 规范化分离后的捕获记录，`python/solvers/stage_execution.py` 将原生报告关联到可移植模型角色，`python/data_types/field_result.py` 发布 `execution_record`（`full_execution_v1`）及带 `scope_notes` 的 `applicability_evidence`。`python/solvers/execution_record.py` 仅在非阶段或测试构造的 `FieldResult` 缺少该字段时补充组装 `full_execution_v1`。
-- **Quick Design（`quick_design_prepare_v2.cpp`、`quick_design_run.cpp`）**：准备宿主 `python/preprocess/quick_design.py` 组装 `CaseData` 并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 调用 `tpmshx_prepare_quick_design_v3` 和 `tpmshx_quick_pressure_fractions_v3`。求解宿主 `python/solvers/quick_design.py` 校验已保存准备算例的结构并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 调用 `_tm1_solver.run_quick` 和 `QuickRun.report`，在释放原生结果前复制场、逐遍收敛结论与通知。默认值统一来自 `python/model_configs/model_parameters_v1.json` 及生成的 C++ 常量。
+- **Quick Design（`quick_design_prepare.cpp`、`quick_design_run.cpp`）**：准备宿主 `python/preprocess/quick_design.py` 组装 `CaseData` 并提供定尺所用的压降分数查询。绑定 `python/cpp_interface/quick_preparation.py` 调用 `_tm1_preparation.prepare_quick_design` 和 `_tm1_preparation.quick_pressure_fractions`。求解宿主 `python/solvers/quick_design.py` 校验已保存准备算例的结构并组装 `FieldResult`。绑定 `python/cpp_interface/quick_design.py` 调用 `_tm1_solver.run_quick` 和 `QuickRun.report`，在释放原生结果前复制场、逐遍收敛结论与通知。默认值统一来自 `python/model_configs/model_parameters_v1.json` 及生成的 C++ 常量。
 - **结果评估**通过 `python/postprocess/api.py` 处理完整二维、完整三维和 Quick Design。Python 宿主将记录的证据传给 `_tm1_result.query` 并发出浮点警告。`python/postprocess/evaluation.py` 组装指标和公开报告，`python/postprocess/export.py` 负责导出。
 
 已退役的 `v1`–`v11` 入口和直接 Python 驱动见[C++ 迁移与 ABI 演进历史](../docs/history/cpp-migration-history.zh-CN.md)。
@@ -56,11 +56,11 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 | 指标与物理平衡 | `pressure_face`、`boundary_enthalpy_duty`（[result_metrics.cpp](../native/postprocess/result_metrics.cpp)）。`mass`、`energy`、`ports_complete` 与 `zone_std`（[result_balance.cpp](../native/postprocess/result_balance.cpp)）。 |
 | 适用性、守恒与设计终验 | `collect_range`、`phase2a` 与 `final_condition`（[result_checks.cpp](../native/postprocess/result_checks.cpp)）。已保存的收敛条件按 `saved_gate_names` 的顺序判定（[result_checks.hpp](../native/include/tpmshx/result_checks.hpp)）。 |
 | 完整阶段准备与执行 | [preparation_case.cpp](../native/preprocess/preparation_case.cpp): `prepare_case_2d`, `prepare_zoned_flow_case_2d`, `prepare_thermal_sides`, `prepare_case_3d`; [stage_run.cpp](../native/solver/stage_run.cpp): `SavedPlaneRun`; [stage_capture_2d.cpp](../native/solver/stage_capture_2d.cpp): `capture_2d`, `plane_report`; [stage_run_3d.cpp](../native/solver/stage_run_3d.cpp): `SavedVolumeRun`, `admit_volume_flow`; [stage_capture_3d.cpp](../native/solver/stage_capture_3d.cpp): `capture_3d`, `volume_summary`, `volume_report` |
-| Quick Design 阶段准备与执行 | [quick_design_prepare_v2.cpp](../native/preprocess/quick_design_prepare_v2.cpp): `tpmshx_prepare_quick_design_v3`, `tpmshx_quick_pressure_fractions_v3`; `QuickRun::run` ([quick_design_run.cpp](../native/solver/quick_design_run.cpp)), `_tm1_solver.run_quick` / `QuickRun.report` ([solver_module.cpp](../native/bindings/solver_module.cpp)) |
+| Quick Design 阶段准备与执行 | [quick_design_prepare.cpp](../native/preprocess/quick_design_prepare.cpp)、[preparation_quick.cpp](../native/bindings/preparation_quick.cpp)：`_tm1_preparation.prepare_quick_design`、`_tm1_preparation.quick_pressure_fractions`；`QuickRun::run`（[quick_design_run.cpp](../native/solver/quick_design_run.cpp)），`_tm1_solver.run_quick` / `QuickRun.report`（[solver_module.cpp](../native/bindings/solver_module.cpp)） |
 | 阶段评估与资格判断 | [result_stage.cpp](../native/postprocess/result_stage.cpp): `evaluate`, `evaluate_applicability`, `evaluate_physical_balance`, `evaluate_qualification` |
 
 几何扩展使用接口版本 2。
-准备扩展使用接口版本 1（查询）及保留的 preparation ABI 5 和 Quick Design 准备 v3 C 入口。
+准备扩展使用接口版本 2（`_tm1_preparation`，纯 nanobind）。
 结果扩展使用接口版本 3。
 求解器内部边界见[C++ 接入说明](../docs/cpp-migration.zh-CN.md)，Python 保留职责见[架构说明](../docs/architecture.zh-CN.md#retained-python-responsibilities)。
 
