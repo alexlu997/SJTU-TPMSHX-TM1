@@ -82,13 +82,13 @@ class Client:
 
 
 @contextmanager
-def worker(store, *, catalog=None, native_library=None, native_table_directory=None):
-    args = [sys.executable, str(ROOT / 'main.py'), 'worker', '--job-store', str(store)]
+def worker(store, *, catalog=None, native_library=None, native_table_directory=None, executable=None, env=None):
+    args = [executable or sys.executable, str(ROOT / 'main.py'), 'worker', '--job-store', str(store)]
     if native_library:
         args.extend(('--native-library', str(native_library)))
     if native_table_directory:
         args.extend(('--native-table-directory', str(native_table_directory)))
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as process:
         client = Client(process, catalog or Catalog())
         try:
             yield client

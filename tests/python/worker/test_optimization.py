@@ -1,9 +1,11 @@
 """Check study routes, revisioned reports and the BO child process."""
 from copy import deepcopy
 from functools import lru_cache
+import os
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -259,6 +261,16 @@ def _windows_apis():
             ('Buffer', ctypes.c_void_p),
         ]
 
+    class PROCESS_BASIC_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ('ExitStatus', wintypes.LONG),
+            ('PebBaseAddress', ctypes.c_void_p),
+            ('AffinityMask', ctypes.c_size_t),
+            ('BasePriority', wintypes.LONG),
+            ('UniqueProcessId', ctypes.c_size_t),
+            ('InheritedFromUniqueProcessId', ctypes.c_size_t),
+        ]
+
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -278,29 +290,42 @@ def _windows_apis():
         wintypes.HANDLE, wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
     )
     ntdll.NtQueryInformationProcess.restype = wintypes.ULONG
-    return ctypes, wintypes, kernel32, ntdll, PROCESSENTRY32W, UNICODE_STRING
+    return ctypes, wintypes, kernel32, ntdll, PROCESSENTRY32W, UNICODE_STRING, PROCESS_BASIC_INFORMATION
 
 
 def _open_windows_process(pid):
-    _, _, kernel32, _, _, _ = _windows_apis()
+    _, _, kernel32, _, _, _, _ = _windows_apis()
     # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
     return kernel32.OpenProcess(0x00101000, False, pid)
 
 
 def _close_windows_handles(handles):
-    _, _, kernel32, _, _, _ = _windows_apis()
+    _, _, kernel32, _, _, _, _ = _windows_apis()
     for handle in handles:
         if handle:
             kernel32.CloseHandle(handle)
 
 
 def _windows_process_exited(handle, timeout_ms=0):
-    _, _, kernel32, _, _, _ = _windows_apis()
+    _, _, kernel32, _, _, _, _ = _windows_apis()
     return kernel32.WaitForSingleObject(handle, timeout_ms) == 0
 
 
+def _windows_parent_pid(handle):
+    ctypes, wintypes, _, ntdll, _, _, PROCESS_BASIC_INFORMATION = _windows_apis()
+    info = PROCESS_BASIC_INFORMATION()
+    needed = wintypes.ULONG(0)
+    # ProcessBasicInformation (0)
+    status = ntdll.NtQueryInformationProcess(
+        handle, 0, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(needed),
+    )
+    if status != 0:
+        return None
+    return int(info.InheritedFromUniqueProcessId)
+
+
 def _windows_command_line(handle):
-    ctypes, wintypes, _, ntdll, _, UNICODE_STRING = _windows_apis()
+    ctypes, wintypes, _, ntdll, _, UNICODE_STRING, _ = _windows_apis()
     size = 1024
     for _ in range(4):
         buf = ctypes.create_string_buffer(size)
@@ -320,7 +345,7 @@ def _windows_command_line(handle):
 
 
 def _windows_child_map():
-    ctypes, wintypes, kernel32, _, PROCESSENTRY32W, _ = _windows_apis()
+    ctypes, wintypes, kernel32, _, PROCESSENTRY32W, _, _ = _windows_apis()
     snap = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
     invalid = wintypes.HANDLE(-1).value
     if not snap or snap == invalid:
@@ -355,7 +380,9 @@ def _windows_spawn_pool_handles(launcher):
         handle = _open_windows_process(pid)
         if not handle:
             continue
-        if not _windows_process_exited(handle, 0) and '--job-child' in (_windows_command_line(handle) or ''):
+        if (not _windows_process_exited(handle, 0)
+                and _windows_parent_pid(handle) == launcher
+                and '--job-child' in (_windows_command_line(handle) or '')):
             interpreter = pid
             interpreter_handle = handle
             candidates = by_parent.get(interpreter, ())
@@ -376,7 +403,9 @@ def _windows_spawn_pool_handles(launcher):
             handle = _open_windows_process(pid)
             if not handle:
                 continue
-            if not _windows_process_exited(handle, 0) and 'spawn_main' in (_windows_command_line(handle) or ''):
+            if (not _windows_process_exited(handle, 0)
+                    and _windows_parent_pid(handle) == interpreter
+                    and 'spawn_main' in (_windows_command_line(handle) or '')):
                 handles[pid] = handle
                 spawn_pids.append(pid)
             else:
@@ -413,6 +442,37 @@ def _assert_windows_processes_exited(handles, timeout_s=5.0):
     assert not still_alive, f'Processes still running after job end: {still_alive}'
 
 
+def _windows_direct_worker_launch():
+    """Return the base Python executable and environment without a Windows venv redirector.
+
+    A Windows venv launcher wraps its child interpreter in its own kill-on-close Job Object.
+    That launcher job hides a missing TerminateJobObject call in TM1. Launching the base
+    interpreter with the active venv site-packages on PYTHONPATH matches the frozen desktop
+    process tree, where no venv redirector exists.
+    """
+    if sys.prefix == sys.base_prefix:
+        return sys.executable, None
+    executable = getattr(sys, '_base_executable', sys.executable)
+    assert Path(executable).is_file(), executable
+    venv_root = Path(sys.prefix).resolve()
+    entries = [str(ROOT)]
+    for candidate in (sysconfig.get_path('purelib'), sysconfig.get_path('platlib'), *sys.path):
+        if not candidate:
+            continue
+        path = Path(candidate).resolve()
+        if path == venv_root or venv_root in path.parents:
+            text = str(path)
+            if text not in entries:
+                entries.append(text)
+    existing = os.environ.get('PYTHONPATH')
+    if existing:
+        for item in existing.split(os.pathsep):
+            if item and item not in entries:
+                entries.append(item)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(entries))
+    return executable, env
+
+
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows Job Object acceptance')
 def test_locked_bo_windows_process_exit_check_rejects_live_child():
     """Negative control: the process-exit check fails while a watched child stays alive."""
@@ -420,6 +480,7 @@ def test_locked_bo_windows_process_exit_check_rejects_live_child():
     handle = _open_windows_process(child.pid)
     assert handle
     try:
+        assert _windows_parent_pid(handle) == os.getpid()
         with pytest.raises(AssertionError, match=str(child.pid)):
             _assert_windows_processes_exited({child.pid: handle}, timeout_s=0.1)
         child.kill()
@@ -437,7 +498,8 @@ def test_locked_bo_windows_spawn_pool_ends_with_its_child(tmp_path, kill):
     args = study_settings(tmp_path / 'study')
     args['conditions'].append(dict(args['conditions'][0], condition_id='second'))
     args.update(workers=2, method='sobol', n_iter=0, n_init=2)
-    with worker(tmp_path / 'store') as client:
+    executable, env = _windows_direct_worker_launch()
+    with worker(tmp_path / 'store', executable=executable, env=env) as client:
         identifier = submit(client, 'optimization.study', args, cpu_limit=2)
         state = client.wait_state(identifier, {'running'})
         launcher = state['child_pid']
@@ -459,6 +521,8 @@ def test_locked_bo_windows_spawn_pool_ends_with_its_child(tmp_path, kill):
                     next_status = now + 0.25
                 assert now < deadline, (state, interpreter, children)
                 sleep(0.02)
+            # No venv redirector sits above --job-child, so production TerminateJobObject is under test.
+            assert interpreter == launcher, (launcher, interpreter)
             if kill:
                 subprocess.run(['taskkill', '/F', '/PID', str(interpreter)], check=True, capture_output=True)
             terminal = client.wait_state(identifier, TERMINAL)
