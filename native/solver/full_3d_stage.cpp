@@ -80,7 +80,7 @@ Full3DControl controls(const VolumeControl& c, const VolumeCallbacks* callbacks)
         c.refined_port_energy, c.red_black_energy, c.sco2_local_pressure_a, c.coarse_bootstrap, c.has_initial_solid_temperature,
         c.simple.ideal_gas, c.simple.massflux_inlet, c.simple.second_order_upwind, c.simple.adaptive_pressure_tolerance, c.simple.track_momentum})
         if (flag > 1) throw std::invalid_argument("full 3D boolean control must be 0 or 1");
-    if (c.roughness_mode > 2 || c.envelope_mode > 2 || c.simple.ordering > 1)
+    if (c.envelope_mode > 2 || c.simple.ordering > 1)
         throw std::invalid_argument("invalid full 3D resolved mode");
     Full3DControl r;
     r.max_outer = c.max_outer; r.initial_simple_iterations = c.initial_simple_iterations;
@@ -90,8 +90,8 @@ Full3DControl controls(const VolumeControl& c, const VolumeCallbacks* callbacks)
     r.strict_mass_balance = c.strict_mass_balance; r.force_cell_centered = c.force_cell_centered;
     r.refined_port_energy = c.refined_port_energy; r.red_black_energy = c.red_black_energy;
     r.sco2_local_pressure_a = c.sco2_local_pressure_a; r.coarse_bootstrap = c.coarse_bootstrap;
-    r.coarse_iterations = c.coarse_iterations; r.roughness_mode = static_cast<int>(c.roughness_mode);
-    r.envelope_mode = static_cast<int>(c.envelope_mode); r.roughness_height = c.roughness_height;
+    r.coarse_iterations = c.coarse_iterations;
+    r.envelope_mode = static_cast<int>(c.envelope_mode);
     if (c.has_initial_solid_temperature) r.initial_solid_temperature = c.initial_solid_temperature;
     auto& s = r.simple; const auto& p = c.simple;
     s.max_iterations = p.max_iterations; s.inner_sweeps = p.inner_sweeps; s.pressure_rebuild_every = p.pressure_rebuild_every;

@@ -1,4 +1,4 @@
-"""Fixed geometry and roughness cross the Case boundary as validated data."""
+"""Fixed geometry crosses the Case boundary as validated data."""
 from dataclasses import replace
 import numpy as np
 import pytest
@@ -18,7 +18,7 @@ def _first_state(case):
 
 
 @pytest.mark.parametrize('mode', ['asymmetric', 'experimental'])
-def test_prepared_geometry_and_roughness_are_consumed(monkeypatch, mode):
+def test_prepared_geometry_is_consumed(monkeypatch, mode):
     cfg = small_air_config()
     cfg.solver = replace(cfg.solver, max_outer_ltne=2, max_iter_simple=500)
     cfg = replace(cfg, geometry=replace(cfg.geometry, delta_levelset=.05 if mode == 'asymmetric' else 0.),
@@ -32,7 +32,7 @@ def test_prepared_geometry_and_roughness_are_consumed(monkeypatch, mode):
     case = prepare_case(cfg, case_id=mode + '-geometry')
     prepared = case.parameters['prepared']
     def forbidden(*args, **kwargs):
-        raise AssertionError('execution queried fixed geometry or receiver roughness')
+        raise AssertionError('execution queried fixed geometry')
     from tm1.physical_models import tpms_props, tpms_geometry
     from tm1.cpp_interface import _native_geometry
     geometry_call = _native_geometry._call

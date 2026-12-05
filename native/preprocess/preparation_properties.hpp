@@ -15,7 +15,6 @@ namespace tpmshx::preparation {
 
 using tpmshx::Empirical;
 using tpmshx::NuRoute;
-using tpmshx::RoughnessQuantity;
 using tpmshx::property_event_count;
 static_assert(property_event_count == TPMSHX_PREPARATION_FP_EVENT_COUNT);
 
@@ -75,7 +74,6 @@ PropertyResult nu_inputs(NuRoute route,PropertyInput re,PropertyInput pr,Propert
     PropertyInput diameter,PropertyInput floor,std::array<double,4>& extrema);
 PropertyResult nusselt(NuRoute route,Topology topology,PropertyInput re,PropertyInput pr,
     PropertyInput cell,PropertyInput diameter,double alpha);
-PropertyResult roughness(RoughnessQuantity quantity,PropertyInput first,PropertyInput second);
 PropertyResult reynolds(PropertyInput rho,PropertyInput speed,PropertyInput diameter,PropertyInput mu);
 PropertyResult prandtl(PropertyInput mu,PropertyInput cp,PropertyInput conductivity);
 PropertyResult surface_transfer(PropertyInput nu,PropertyInput conductivity,PropertyInput diameter);

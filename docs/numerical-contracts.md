@@ -62,7 +62,7 @@ See [preparation builds](cpp-migration.md#native-preparation-core) and [inlet-pr
 
 ### Full 2D, full 3D, and Quick Design execution
 
-Python binds only the saved-stage lifecycle in `full_2d_stage.py` (solver extension interface 1, `Run2D`), `full_3d_stage.py` (solver extension interface 1, `Run3D`), and `quick_design.py` (solver extension interface 1).
+Python binds only the saved-stage lifecycle in `full_2d_stage.py` (solver extension interface 2, `Run2D`), `full_3d_stage.py` (solver extension interface 2, `Run3D`), and `quick_design.py` (solver extension interface 2).
 Both full bindings validate and borrow aligned `float64` case arrays through one C++ mesh validator.
 They pass unset tolerances as absent so C++ resolves defaults from `model_parameters_v1.json`.
 Before native release, `take_result()` copies captured fields, records, execution views, and scalar reports.

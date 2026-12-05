@@ -33,7 +33,7 @@ def table(name, coefficients, columns):
 def header():
     parameters = load_model_parameters()
     constants, nu = parameters['constants'], parameters['nu']
-    roughness, air = parameters['roughness'], parameters['air']
+    air = parameters['air']
     water, sco2 = parameters['water'], parameters['sco2']
     envelope, controls = parameters['envelope'], parameters['native_controls']
     states, co2 = parameters['design_nu_reference_states'], load_co2_coefficients()
@@ -60,8 +60,6 @@ def header():
                         ("inlet_pressure_relative_tolerance", controls['inlet_pressure_relative_tolerance']),
                         ("envelope_r_air", envelope['r_air_default']),
                         ("envelope_gamma_air", envelope['gamma_air']),
-                        ("roughness_nu_power", roughness['nu_gain_power']),
-                        ("roughness_nu_baseline", nu['roughness_factor']),
                         ("enthalpy_temperature_tol_K", controls['enthalpy_temperature_tol_K']),
                         ("model_h_relaxation", controls['model_h_relaxation'])):
         lines.append(f"inline constexpr double {name} = {float(value)!r};")
@@ -90,8 +88,6 @@ def header():
             suffix = 'dir_b' if key == 'dirB' else key
             lines.append(f'inline constexpr {native_type} quick_design_{arrangement}_{suffix}{{{value}}};')
     vectors = {
-        "roughness_petukhov": roughness['petukhov'],
-        "roughness_haaland": roughness['haaland'],
         "air_sutherland": air['sutherland'],  # T0, mu0, S
         "air_conductivity": air['conductivity'],  # k0, T0, exponent
         "model_h_air": (*air['cp_coefficients'], constants['celsius_zero_K'],

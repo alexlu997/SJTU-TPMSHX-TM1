@@ -65,8 +65,6 @@ struct Full3DControl {
     std::size_t coarse_iterations = bootstrap_recursive_iterations;
     // Full execution resolves the current options; no environment lookup is
     // performed in native code. Until each option is qualified it is rejected.
-    int roughness_mode = 0;  // 0 baseline, 1 retained norris_1a, 2 bhatti_shah_1b
-    double roughness_height = 1e-4;
     int envelope_mode = 0;   // 0 raise, 1 warn, 2 off; all retain gate truth
     Simple3DControl simple{2000,1,100,.5,.2,.3,0.,model_coefficients::envelope_r_air,.05,
         true,true,false,true,false,Simple3DOrdering::natural,

@@ -23,15 +23,15 @@ Missing native libraries, ABI mismatches, or missing active symbols fail explici
 
 ## Four native images
 
-All four stages use nanobind CPython extensions. Preparation queries and 2D, 3D, and Quick case preparation use preparation extension interface 2 (`_tm1_preparation`).
-Quick Design, full 2D, and full 3D use solver extension interface 1.
+All four stages use nanobind CPython extensions. Preparation queries and 2D, 3D, and Quick case preparation use preparation extension interface 3 (`_tm1_preparation`).
+Quick Design, full 2D, and full 3D use solver extension interface 2.
 An explicit `RunControl.native_library` selects the solver. A process can use byte-identical copies of its selected build. A different build requires a new process.
 
 | Native image | Source | Interface and role |
 | --- | --- | --- |
 | `_tm1_geometry` | [native/bindings/](../native/bindings/) and [native/geometry/](../native/geometry/) | Geometry interface 2: TPMS cell geometry, chi/Kss, material values from LUT porosity and area, grids, ports, splines, sigmoid fields, and zones. |
-| `_tm1_preparation` | [native/bindings/](../native/bindings/) and [native/preprocess/](../native/preprocess/) | Preparation interface 2 (nanobind). Properties, Nu, fixed D-F, 2D/3D/Quick preparation, inlet queries, sigmoid table interpolation, and shared inlet, sigmoid, scalar geometry and EOS caches. |
-| `_tm1_solver` | [native/bindings/](../native/bindings/) and [native/solver/](../native/solver/) | Solver interface 1 (`Run2D`, `Run3D`, and Quick Design): SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
+| `_tm1_preparation` | [native/bindings/](../native/bindings/) and [native/preprocess/](../native/preprocess/) | Preparation interface 3 (nanobind). Properties, Nu, fixed D-F, 2D/3D/Quick preparation, inlet queries, sigmoid table interpolation, and shared inlet, sigmoid, scalar geometry and EOS caches. |
+| `_tm1_solver` | [native/bindings/](../native/bindings/) and [native/solver/](../native/solver/) | Solver interface 2 (`Run2D`, `Run3D`, and Quick Design): SIMPLE flow, model-h, temperature, and T-SOU conservative energy. |
 | `_tm1_result` | [native/bindings/](../native/bindings/) and [native/postprocess/](../native/postprocess/) | Result interface 3 (`float64` arrays and `int32` zone labels): metrics, physical balances, applicability checks, zone statistics, and qualification. |
 
 Shared coefficients, bounds, and defaults come from [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json).

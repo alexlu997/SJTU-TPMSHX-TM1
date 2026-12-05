@@ -4,14 +4,14 @@
 
 ## Active native interfaces
 
-All four native stages use pure nanobind extensions: geometry interface 2 (`_tm1_geometry`), preparation interface 2 (`_tm1_preparation`), solver interface 1 (`_tm1_solver`), and result interface 3 (`_tm1_result`).
+All four native stages use pure nanobind extensions: geometry interface 2 (`_tm1_geometry`), preparation interface 3 (`_tm1_preparation`), solver interface 2 (`_tm1_solver`), and result interface 3 (`_tm1_result`).
 All stage numeric buffers use `float64`, and zone labels use `int32`.
 Every extension exports only `PyInit__tm1_<stage>` (plus the locked nanobind runtime exports on Windows) and no C ABI entry.
 
 | Stage | Active nanobind entries (`_tm1_preparation`) |
 | --- | --- |
-| 2D preparation (interface 2) | `prepare_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,case}`, `prepare_2d_stripe_case` |
-| 3D preparation (interface 2) | `prepare_3d_{continuous,spatial}_{capacities,resolve_flow,case}` |
+| 2D preparation (interface 3) | `prepare_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,case}`, `prepare_2d_stripe_case` |
+| 3D preparation (interface 3) | `prepare_3d_{continuous,spatial}_{capacities,resolve_flow,case}` |
 | Quick Design preparation | `prepare_quick_design`, `quick_pressure_fractions` |
 
 Owned results return handle objects (`PreparedFlow2D`, `PreparedCase2D`, `SigmoidPrefix`, `PreparedFlow3D`, `PreparedCase3D`, `QuickPrepared`) closed deterministically via `.close()` after copying or detaching data.

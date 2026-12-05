@@ -403,24 +403,6 @@ void bind_preparation_properties(nb::module_& module) {
             return publish_result(value, out, re.size);
         });
     }, "route"_a, "topology"_a, "re"_a, "pr"_a, "cell"_a.none(), "diameter"_a.none(), "alpha"_a, "out"_a);
-
-    module.def("roughness", [](nb::handle quantity_obj, nb::handle first_obj, nb::handle second_obj,
-                               nb::handle out_obj) {
-        const auto quantity = strict_number<std::uint32_t>(quantity_obj);
-        const auto first = quantity == 5 ? DoubleReadView{} : DoubleReadView::from(first_obj, "first");
-        const bool paired = quantity == 1 || quantity == 2 || quantity == 3;
-        const auto second = paired ? DoubleReadView::from(second_obj, "second") : DoubleReadView{};
-        const auto out = DoubleWriteView::from(out_obj, "out");
-        return call_property([&] {
-            if (quantity > 5) throw std::invalid_argument("unknown roughness quantity");
-            const auto count = quantity == 5 ? std::size_t{1} : first.size;
-            if (out.size != count) throw std::invalid_argument("property output element count is incorrect");
-            reject_output_overlap(out, first, second);
-            const auto value = prep::roughness(static_cast<prep::RoughnessQuantity>(quantity),
-                                               first.prop_input(), second.prop_input());
-            return publish_result(value, out, count);
-        });
-    }, "quantity"_a, "first"_a.none(), "second"_a.none(), "out"_a);
 }
 
 }  // namespace tpmshx::bindings

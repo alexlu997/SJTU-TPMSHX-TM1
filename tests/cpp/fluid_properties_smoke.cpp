@@ -4,7 +4,6 @@
 //        id water water T_K P_Pa
 //        id nu fluid Diamond|Gyroid Re L_m Dh_m
 //        id fullnu fluid Diamond|Gyroid Re L_m Dh_m Pr C_eff
-//        id roughness air baseline|norris_1a|bhatti_shah_1b Re eps_m Dh_m
 // stdout TSV: id/status/rho/mu/k/cp/Pr/Nu/melting_K/error_hex.
 #include "tpmshx/fluid_properties.hpp"
 
@@ -26,7 +25,6 @@ struct Request {
     std::string id, operation, error;
     tpmshx::Fluid fluid = tpmshx::Fluid::air;
     tpmshx::Topology topology = tpmshx::Topology::diamond;
-    tpmshx::RoughnessMode roughness=tpmshx::RoughnessMode::baseline;
     double a = nan, b = nan, c = nan, pr=nan, multiplier=1.;
 };
 struct Result {
@@ -68,14 +66,6 @@ Request parse(const std::string& line, std::size_t index) {
             else if (topology == "Gyroid") row.topology = tpmshx::Topology::gyroid;
             else throw std::invalid_argument("unsupported property topology");
             row.c = real(c);
-        } else if (row.operation=="roughness") {
-            std::string mode;
-            if (!(input>>mode>>a>>b>>c) || input>>extra) throw std::invalid_argument("expected roughness mode Re eps_m Dh_m");
-            if (mode=="baseline") row.roughness=tpmshx::RoughnessMode::baseline;
-            else if (mode=="norris_1a") row.roughness=tpmshx::RoughnessMode::norris_1a;
-            else if (mode=="bhatti_shah_1b") row.roughness=tpmshx::RoughnessMode::bhatti_shah_1b;
-            else throw std::invalid_argument("unknown roughness mode");
-            row.c=real(c);
         } else if (row.operation == "props" || row.operation == "water" || row.operation=="transport") {
             if (!(input >> a >> b) || input >> extra)
                 throw std::invalid_argument("expected temperature_K pressure_Pa");
@@ -97,8 +87,6 @@ Result evaluate(tpmshx::PropertyEvaluator& context, const Request& request) {
             result.values = {value.rho,value.mu,value.k,value.cp,value.pr,nan,nan};
         } else if (request.operation == "water") {
             result.values[6] = context.check_water(request.a,request.b);
-        } else if (request.operation=="roughness") {
-            result.values[5]=tpmshx::nu_extra_roughness_factor(request.a,request.roughness,request.b,request.c);
         } else if (request.operation=="fullnu") {
             result.values[5]=tpmshx::fluid_nusselt(request.fluid,request.topology,request.a,
                                                 request.pr,request.b,request.c,request.multiplier);

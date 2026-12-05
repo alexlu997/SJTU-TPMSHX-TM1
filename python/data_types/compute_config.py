@@ -45,9 +45,6 @@ follow the read timing stated below.
   Captured by ``preprocess/three_d/preparation.py`` (cfg keys win).
   Phase B / inner SIMPLE Anderson is retired; explicit enablement raises.
 - ``TPMSHX_PREINIT_3D`` (0) — prewarm 3D panel at startup; ``applications/gui/ui/main_window.py``.
-- ``TPMSHX_ROUGH_MODE`` (baseline; UI path defaults norris_1a) +
-  ``TPMSHX_ROUGH_EPS_UM`` (100) — roughness model; single helper
-  ``models.roughness.resolve_mode_from_env``.
 - ``TPMSHX_VAR_RHOCP`` (unset) — overrides the 3D local-density thermal
   transport setting; defaults ON. The desktop fixes its config ON, while
   an explicit captured environment override still takes precedence.
@@ -143,6 +140,10 @@ def reject_retired_research_options(config):
         raise ValueError(
             f'B-side participation experiments are retired: {retired}. '
             'Remove these research options; physical port boundaries remain supported.')
+    roughness = sorted(key for key in config if key in ('rough_mode', 'roughness_resolved'))
+    if roughness:
+        raise ValueError(
+            f'Air roughness overrides are retired: {roughness}. Remove these research options.')
 
 
 # ── dataclasses ──────────────────────────────────────────────────────
@@ -202,11 +203,10 @@ class SolverConfig:
     - ``max_iter_simple``: SIMPLE inner iteration cap.
       Auto = 10000 (2D) / per-stage 600–2000 (3D).
 
-    ``alpha_T`` (numerics-internal relaxation) and ``rough_mode`` (the
-    bhatti_shah_1b option is the ledger-ROUGH-X double-count trap) were
-    REMOVED from the user surface; ``from_dict`` drops them from legacy
-    JSONs with a notice. Roughness sweeps remain possible via the
-    ``TPMSHX_ROUGH_MODE`` env (research escape hatch).
+    ``alpha_T`` (numerics-internal relaxation) was removed from the user
+    surface; ``from_dict`` drops it from legacy JSONs with a notice. The
+    retired ``rough_mode`` and ``roughness_resolved`` research overrides are
+    rejected directly.
 
     ``T_s_init_K=None`` uses the default seed
     ``0.5 * (T_inA + T_inB)`` in the native full 2D and 3D solvers.
@@ -996,7 +996,7 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
     reject_retired_research_options(so_d)
     # Old case files may contain retired controls. Report their
     # removal once at this import boundary, never in runtime APIs.
-    _dropped = [k for k in ('alpha_T', 'rough_mode', 'tol_simple') if k in so_d]
+    _dropped = [k for k in ('alpha_T', 'tol_simple') if k in so_d]
     for key in _dropped:
         del so_d[key]
     if _dropped:

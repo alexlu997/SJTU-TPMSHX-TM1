@@ -109,13 +109,11 @@ not consumed by execution.
 The solver does not invoke tpms_compute again. Missing prepared execution fields fail explicitly. Previous intermediate Case files
 must be prepared again rather than silently rebuilt inside the solver.
 
-`roughness_resolved` records the selected mode and roughness length `eps_m` in
-metres. Receiver environment settings cannot replace it. Experimental
-`df_application.A/B` records the resolved positive scalar correction factors
-and campaign/applicability metadata, or is null in CFD mode. Runtime applies
-those fixed factors to the supplied K/cF fields and reports the actual base and
-applied coefficients. It does not reselect or reevaluate calibration. Changing a
-valid K field stays an effective numerical input.
+Experimental `df_application.A/B` records the resolved positive scalar
+correction factors and campaign/applicability metadata, or is null in CFD mode.
+Runtime applies those fixed factors to the supplied K/cF fields and reports the
+actual base and applied coefficients. It does not reselect or reevaluate
+calibration. Changing a valid K field stays an effective numerical input.
 
 Both existing grid zones
 and continuous designs keep complete local K/cF arrays for both fluid sides.

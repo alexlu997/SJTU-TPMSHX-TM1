@@ -203,10 +203,8 @@ def run_controls(options, cfg):
         options['sco2_local_pressure_a'] = local_pressure.lower() in ('1', 'true', 'yes')
     if 'coarse_bootstrap_max_iter' in cfg:
         options['coarse_iterations'] = _iteration_count(cfg['coarse_bootstrap_max_iter'])
-    options['roughness_mode'] = ('baseline', 'norris_1a', 'bhatti_shah_1b').index(cfg['roughness_resolved']['mode'])
     if 'envelope_mode' in cfg:
         options['envelope_mode'] = ('raise', 'warn', 'off').index(cfg['envelope_mode'])
-    options['roughness_height_m'] = number(cfg['roughness_resolved']['eps_m'])
     solid = cfg.get('T_s_init')
     if solid is not None:
         options['solid_seed_K'] = number(solid)

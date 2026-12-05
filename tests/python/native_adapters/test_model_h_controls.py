@@ -72,8 +72,7 @@ def test_native_iteration_options_preserve_call_budgets():
     from tm1.cpp_interface.solver_library import saved_volume
 
     base = dict(fluid_type_A='air', fluid_type_B='water',
-                prepared=dict(max_outer=None, ltne_max_iter=10),
-                roughness_resolved=dict(mode='norris_1a', eps_m=1e-4))
+                prepared=dict(max_outer=None, ltne_max_iter=10))
     options = saved_volume.request({**base, **STRICT})
     assert options['model_h'] == (24000, 1e-5, 1e-8)
     assert 'model_h' not in saved_volume.request(base)

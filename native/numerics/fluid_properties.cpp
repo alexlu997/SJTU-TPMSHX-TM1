@@ -204,14 +204,6 @@ double PropertyEvaluator::quick_design_nu(Fluid fluid, Topology topology, double
     return fluid_nusselt(fluid,topology,re,pr,cell_length_m,hydraulic_diameter_m);
 }
 
-double nu_extra_roughness_factor(double re,RoughnessMode mode,double roughness_m,double diameter) {
-    if (mode==RoughnessMode::baseline || mode==RoughnessMode::norris_1a) return 1.;
-    if (mode!=RoughnessMode::bhatti_shah_1b) throw std::invalid_argument("unsupported roughness mode");
-    if (!std::isfinite(re) || re<0. || !std::isfinite(roughness_m) || roughness_m<0.
-        || !std::isfinite(diameter) || diameter<=0.) throw std::invalid_argument("invalid roughness inputs");
-    return native_roughness_factor(re,roughness_m,diameter);
-}
-
 namespace {
 using Number=PropertyNumber;
 }  // namespace
@@ -226,7 +218,6 @@ Number PropertyArithmetic::divide(Number a,Number b) {return apply(4,[&]{volatil
 // std::pow returns NaN and raises FE_INVALID, as NumPy float64 power does.
 Number PropertyArithmetic::power(Number a,Number b) {return apply(5,[&]{volatile double x=a,y=b;return std::pow(x,y);});}
 Number PropertyArithmetic::logarithm(Number a) {return apply(6,[&]{volatile double x=a;return std::log(x);});}
-Number PropertyArithmetic::logarithm10(Number a) {return apply(9,[&]{volatile double x=a;return std::log10(x);});}
 Number PropertyArithmetic::exponential(Number a) {return apply(7,[&]{volatile double x=a;return std::exp(x);});}
 template<class Function> Number PropertyArithmetic::apply(std::uint32_t operation,Function function) {
     if (node_>=property_event_count) throw std::logic_error("property expression event extent exceeded");
@@ -244,60 +235,6 @@ template<class Function> Number PropertyArithmetic::apply(std::uint32_t operatio
 namespace {
 using Calculation=PropertyArithmetic;
 }  // namespace
-
-namespace {
-Number petukhov(Calculation& calc,Number re) {
-    const auto& p=data::roughness_petukhov;
-    const auto logarithm=calc.logarithm(re);
-    const auto product=calc.multiply(p[0],logarithm);
-    return calc.power(calc.subtract(product,p[1]),-2.);
-}
-Number haaland(Calculation& calc,Number re,Number ratio) {
-    const auto& h=data::roughness_haaland;
-    const auto relative=calc.divide(ratio,h[1]);
-    const auto powered=calc.power(relative,h[2]);
-    const auto inverse_re=calc.divide(h[3],re);
-    const auto sum=calc.add(powered,inverse_re);
-    const auto logarithm=calc.logarithm10(sum);
-    const auto denominator=calc.multiply(-h[0],logarithm);
-    return calc.power(calc.divide(1.,denominator),2.);
-}
-}  // namespace
-
-PropertyNumber roughness_point(RoughnessQuantity quantity,Number first,Number second,
-    std::array<std::uint32_t,property_event_count>& events,bool observe) {
-    Calculation calc(events,observe);
-    switch (quantity) {
-    case RoughnessQuantity::petukhov:return petukhov(calc,first);
-    case RoughnessQuantity::haaland:return haaland(calc,first,second);
-    case RoughnessQuantity::height_ratio:return calc.divide(calc.multiply(first,1e-3),second);
-    case RoughnessQuantity::friction_gain: {
-        const auto rough=haaland(calc,first,second),smooth=petukhov(calc,first);
-        return calc.divide(rough,smooth);
-    }
-    case RoughnessQuantity::extra_nu: {
-        const auto gain=calc.power(first,data::roughness_nu_power);
-        return calc.divide(gain,data::roughness_nu_baseline);
-    }
-    case RoughnessQuantity::identity:return 1.;
-    }
-    throw std::invalid_argument("unknown roughness quantity");
-}
-
-double native_roughness_factor(double re,double roughness_m,double diameter_m) {
-    std::array<std::uint32_t,property_event_count> events{};
-    Calculation calc(events,false);
-    const auto smooth=petukhov(calc,re);
-    // Preserve the solver's m to micrometre/mm operation order.
-    const auto micrometres=calc.multiply(roughness_m,1e6);
-    const auto height=calc.multiply(micrometres,1e-3);
-    const auto diameter=calc.multiply(diameter_m,1000.);
-    const auto ratio=calc.divide(height,diameter);
-    const auto rough=haaland(calc,re,ratio);
-    const auto gain=calc.divide(rough,smooth);
-    const auto powered=calc.power(gain,data::roughness_nu_power);
-    return calc.divide(powered,data::roughness_nu_baseline);
-}
 
 PropertyNumber empirical_point(Empirical getter,PropertyNumber temperature,PropertyNumber pressure,
     std::array<std::uint32_t,property_event_count>& events,bool observe) {

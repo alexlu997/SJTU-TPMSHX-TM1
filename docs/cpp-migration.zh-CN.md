@@ -29,8 +29,8 @@ Linux x86_64 仅支持独立结果评估。
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 2：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
-| 准备扩展 | [preprocess](../native/preprocess/) | 准备扩展接口 2（`_tm1_preparation`，nanobind）：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
-| 求解库 | [solver](../native/solver/) | 求解扩展接口 1（`_tm1_solver`）：Quick Design、完整二维（`Run2D`）与完整三维（`Run3D` 及 `take_result()` 所有权约定）。 |
+| 准备扩展 | [preprocess](../native/preprocess/) | 准备扩展接口 3（`_tm1_preparation`，nanobind）：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
+| 求解库 | [solver](../native/solver/) | 求解扩展接口 2（`_tm1_solver`）：Quick Design、完整二维（`Run2D`）与完整三维（`Run3D` 及 `take_result()` 所有权约定）。 |
 | 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |
 
 所有现行 C++ 阶段接口均将数值缓冲区规范化为 `float64`，分区标签规范化为 `int32`。
@@ -104,7 +104,7 @@ Python wheel 仅包含 Python 模块与模型资源，不含原生库。
 其 CMake 目标（`tpmshx_preparation`、`_tm1_preparation`）复用几何核心、共享物性实现、锁定的 CoolProp 静态库与 nanobind。
 该工程不依赖求解器运行库、`run_state`、SuperLU 或 AMG。
 
-`python/cpp_interface/extensions.py` 按需独立加载 `_tm1_preparation`（接口 2）。
+`python/cpp_interface/extensions.py` 按需独立加载 `_tm1_preparation`（接口 3）。
 准备入口接收结构化 Python 输入与可选回调，在原生计算期间释放 GIL，并返回具独立所有权的 nanobind 句柄（`PreparedFlow2D`、`PreparedCase2D`、`SigmoidPrefix`、`PreparedFlow3D`、`PreparedCase3D`、`QuickPrepared`），在复制或分离后确定性关闭。
 状态码 0 表示成功，1 表示输入无效，2 表示分配失败，3 表示运行时错误。
 状态码 10、11、12 分别表示水、CO2、sCO2 状态错误。

@@ -68,7 +68,7 @@ def _parameters(config, uniform, context):
         continuous_field=deepcopy(config.zones.config) if continuous else None,
         fluid_type_A=config.fluid_A.type, fluid_type_B=config.fluid_B.type,
         df_mode=config.df_mode, sco2_nu=asdict(config.sco2_nu), extrap_reasons=context['extrap_reasons'],
-        roughness_resolved=context['roughness'], _environment=context['environment'])
+        _environment=context['environment'])
     for name in ('ltne_enthalpy_outer', 'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega',
                  'ltne_enthalpy_tol', 'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol',
                  'model_h_max_iterations', 'model_h_temperature_tol_K', 'model_h_q_relative_tol',
@@ -183,10 +183,6 @@ def _execute(config, action, *, targets=None, case_id=None, start_observations=N
             if cell_cap < 0:
                 shape = config.solver.Nx, config.solver.Ny, config.solver.Nz
                 raise ValueError(f'3D grid {shape[0]}x{shape[1]}x{shape[2]} exceeds the {cell_cap}-cell cap')
-        elif stage == 15:
-            from tm1.physical_models.roughness import resolve_mode_from_env
-            mode, eps_um = resolve_mode_from_env(default='norris_1a')
-            context['roughness'] = {'mode': mode, 'eps_m': eps_um * 1e-6}
         elif stage == 16:
             if 'cells' in input_errors:
                 raise input_errors['cells']

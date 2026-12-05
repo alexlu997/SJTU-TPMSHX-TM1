@@ -27,7 +27,6 @@ inline double model_heat_capacity(double t,const std::array<double,5>& cp) {
 }
 double nusselt_floor(Fluid fluid);
 enum class Topology { diamond, gyroid };
-enum class RoughnessMode { baseline, norris_1a, bhatti_shah_1b };
 
 struct FluidProperties {
     double rho, mu, k, cp, pr;  // kg/m3, Pa s, W/(m K), J/(kg K), dimensionless
@@ -44,12 +43,6 @@ double fluid_nusselt(Fluid fluid, Topology topology, double re, double pr,
 // source units, without converting a rounded SI length back to millimetres.
 double fluid_nusselt_ratio(Fluid fluid, Topology topology, double re, double pr,
                           double hydraulic_to_cell_ratio, double sco2_multiplier = 1.);
-// Optional original air-side addition. The caller preserves the registry's
-// air-only applicability and inlet-scalar Re sampling. Modes baseline/norris
-// are exact identity. Nonfinite numerical results remain visible to the
-// subsequent field guards, including the original Re==0 singular behavior.
-double nu_extra_roughness_factor(double re, RoughnessMode mode,
-                                 double roughness_m, double hydraulic_diameter_m);
 
 class WaterStateError : public std::invalid_argument {
 public:
