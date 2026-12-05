@@ -77,15 +77,10 @@ The [Python layer owners](#python-layer-owners) table gives the responsibilities
 
 ## Binding import limits
 
-Bindings in `python/cpp_interface/` obey these import limits.
-`python -m tm1.development.runs.tools.audit_import_graph --fail-on-violations` checks them.
-The same audit rejects import cycles between the modules of the `ui` owner and of the `solvers` owner.
+`python -m tm1.development.runs.tools.audit_import_graph --fail-on-violations` is the single executable source for layer, cycle, and boundary checks:
 
-- A binding can import `run_control`, `model_configs`, and `data_types` modules, but not the modules of the stage data types.
-- The stage data types are `CaseData`, `ModelRef`, `FieldResult`, `MetricSpec`, `MetricValue`, and `PerformanceResult`.
-  A binding does not build these types. It imports them only under `TYPE_CHECKING`.
-- The exception is `python/cpp_interface/preparation_host.py`. It imports `ModelRef` for the check of a saved model reference.
-- A binding does not import stage, application, physical-model, file I/O, `compute`, or development modules.
+- Import layer direction, `ui` and `solvers` cycle rejection, and `python/cpp_interface/` stage/DTO binding limits (only `preparation_host.py` imports `ModelRef` at run time; other bindings import stage DTOs under `TYPE_CHECKING` only).
+- Full-tree Qt and smoke-tool allowlists, stage DTO construction ownership (`CaseData`, `FieldResult`, `PerformanceResult`), `extensions.py` loading, GUI temperature-unit and `main_thread_gc` guards, and the `tests/python/` hash-test ban.
 
 <a id="retained-python-responsibilities"></a>
 
