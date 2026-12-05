@@ -571,6 +571,160 @@ def check_cycles(modules: dict[str, Path]) -> None:
     TopologicalSorter(graph).prepare()
 
 
+# Allowed Qt owners under python/: GUI packages and offscreen GUI smoke tools.
+_QT_PACKAGES = frozenset({"PySide6", "PyQt6", "qtpy", "shiboken6"})
+_QT_GUI_UNITS = frozenset({"ui", "controllers", "main"})
+_SMOKE_BOOT = Path("development/runs/_smoke_boot.py")
+_SMOKES_DIR = Path("development/runs/smokes")
+_NATIVE_EXTENSIONS = frozenset({"_tm1_geometry", "_tm1_preparation", "_tm1_solver", "_tm1_result"})
+_DTO_CONSTRUCTOR_OWNERS = {
+    "CaseData": ("preprocess", Path("file_io/case_io.py"), Path("data_types/case_data.py")),
+    "FieldResult": ("solvers", Path("file_io/result_io.py"), Path("data_types/field_result.py")),
+    "PerformanceResult": ("postprocess", Path("file_io/metrics_io.py"), Path("data_types/performance_result.py")),
+}
+# Tests allowed to import hashlib because they verify build or protocol SHA-256 contracts.
+HASH_TEST_ALLOWLIST = frozenset({"tests/python/worker/test_queries.py"})
+
+
+def _dotted_name(node: ast.AST) -> str | None:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: str) -> list[str]:
+    """Check Qt, smoke-tool, stage-DTO, extension-loader, GC, GUI-temperature, and hash-test rules."""
+    rel_repo = py.relative_to(REPO).as_posix()
+    violations: list[str] = []
+
+    if src_unit == "tests":
+        if rel_repo.startswith("tests/python/") and rel_repo not in HASH_TEST_ALLOWLIST:
+            for node in ast.walk(tree):
+                for name in import_targets(node, package):
+                    if name == "hashlib" or name.startswith("hashlib."):
+                        violations.append(
+                            f"{rel_repo}:{node.lineno}: hash/digest/checksum test import -> {name} "
+                            "(AGENTS.md section 4 forbids hash-based tests; add SHA-256 contract tests to HASH_TEST_ALLOWLIST)"
+                        )
+                        break
+                if isinstance(node, ast.Call):
+                    dotted = _dotted_name(node.func)
+                    if dotted in {"zlib.crc32", "zlib.adler32", "binascii.crc32", "crc32", "adler32"}:
+                        violations.append(
+                            f"{rel_repo}:{node.lineno}: hash/digest/checksum test call -> {dotted}"
+                        )
+        return violations
+
+    if not py.is_relative_to(PKG):
+        return violations
+
+    rel_pkg = py.relative_to(PKG)
+    in_gui = src_unit in _QT_GUI_UNITS
+    in_smokes = rel_pkg == _SMOKE_BOOT or rel_pkg.is_relative_to(_SMOKES_DIR)
+    in_extensions = rel_pkg == Path("cpp_interface/extensions.py")
+    in_main_thread_gc = rel_pkg == Path("applications/gui/controllers/main_thread_gc.py")
+
+    dto_aliases: dict[str, str] = {name: name for name in _DTO_CONSTRUCTOR_OWNERS}
+    gc_aliases: set[str] = set()
+    mtgc_install_aliases: set[str] = set()
+    has_qapp_call = False
+    has_main_thread_gc_install = False
+
+    for node in ast.walk(tree):
+        names = import_targets(node, package)
+        for name in names:
+            root = name.split(".", 1)[0]
+            if root in _QT_PACKAGES and not (in_gui or in_smokes):
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: Qt import outside GUI/smokes -> {name}"
+                )
+            if not in_smokes and (
+                name in {"tm1.development.runs._smoke_boot", "tm1.development.runs.smokes"}
+                or name.startswith("tm1.development.runs._smoke_boot.")
+                or name.startswith("tm1.development.runs.smokes.")
+            ):
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: smoke-tool import outside smokes/tests -> {name}"
+                )
+            if not in_extensions and root in _NATIVE_EXTENSIONS:
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: direct native extension import outside extensions.py -> {name}"
+                )
+            if in_gui and (name == "CELSIUS_ZERO_K" or name.endswith(".CELSIUS_ZERO_K")):
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: GUI imports CELSIUS_ZERO_K; use tm1.data_types.validator helpers"
+                )
+
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if alias.name in _DTO_CONSTRUCTOR_OWNERS:
+                    dto_aliases[local] = alias.name
+                if mod == "gc" and alias.name in {"collect", "enable"}:
+                    gc_aliases.add(local)
+                if mod.endswith("main_thread_gc") and alias.name == "install":
+                    mtgc_install_aliases.add(local)
+
+        if in_gui and isinstance(node, ast.Constant) and node.value in (273.15, "273.15"):
+            violations.append(
+                f"{rel_repo}:{node.lineno}: raw 273.15 temperature conversion in GUI; "
+                "use tm1.data_types.validator helpers"
+            )
+
+        if not isinstance(node, ast.Call):
+            continue
+
+        dotted = _dotted_name(node.func)
+        if not dotted:
+            continue
+
+        parts = dotted.split(".")
+        # Stage DTO construction boundary: only owning stage package and file_io restore may construct.
+        dto_hit = None
+        if parts[0] in dto_aliases:
+            dto_hit = dto_aliases[parts[0]]
+        elif parts[-1] in _DTO_CONSTRUCTOR_OWNERS:
+            dto_hit = parts[-1]
+        elif len(parts) >= 2 and parts[-2] in _DTO_CONSTRUCTOR_OWNERS:
+            dto_hit = parts[-2]
+        if dto_hit is not None:
+            owner_unit, io_path, def_path = _DTO_CONSTRUCTOR_OWNERS[dto_hit]
+            allowed = (src_unit == owner_unit or rel_pkg == io_path or rel_pkg == def_path)
+            if not allowed:
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: stage DTO construction outside {owner_unit}/{io_path.as_posix()} -> {dotted}()"
+                )
+
+        if not in_extensions and parts[-1] in {"spec_from_file_location", "import_module"}:
+            if node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in _NATIVE_EXTENSIONS:
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: native extension load outside extensions.py -> {node.args[0].value}"
+                )
+
+        if not in_main_thread_gc and (dotted in {"gc.collect", "gc.enable"} or dotted in gc_aliases):
+            violations.append(
+                f"{rel_repo}:{node.lineno}: {dotted}() outside main_thread_gc.py (hazard H1)"
+            )
+
+        if parts[-1] == "QApplication":
+            has_qapp_call = True
+        if dotted.endswith("main_thread_gc.install") or dotted in mtgc_install_aliases:
+            has_main_thread_gc_install = True
+
+    if has_qapp_call and not has_main_thread_gc_install:
+        violations.append(
+            f"{rel_repo}: QApplication() created without main_thread_gc.install() (hazard H1)"
+        )
+
+    return violations
+
+
 def main() -> int:
     units = discover_units()
     edges: Counter[tuple[str, str]] = Counter()
@@ -589,6 +743,7 @@ def main() -> int:
         package = ('.'.join(py.relative_to(PKG.parent).parts[:-1]) if src_unit == 'tests' and not py.is_relative_to(PKG)
                    else '.'.join(('tm1', *py.relative_to(PKG).parts[:-1])))
         violations.extend(_stage_boundary_violations(py, tree, package))
+        violations.extend(_python_policy_violations(py, tree, src_unit, package))
         for node in ast.walk(tree):
             names = _policy_targets(node, package)
             if violation := _worker_boundary(py, src_unit, names):
