@@ -226,7 +226,7 @@ def test_eos_scalar_caches_share_external_warming_and_clear(pressure, fluid):
 @pytest.mark.parametrize('cell,wall,message', [
     (0., .5, 'L_mm must be positive, got 0.0'),
     (7., 0., 't_mm must be positive, got 0.0'),
-    (7., 3.5, 'Wall thickness t=3.5mm >= L=7.0mm, no pore space'),
+    (7., 3.5, 'Wall thickness must satisfy 2*t < L, with usable pore space (t=3.5mm, L=7.0mm)'),
 ])
 def test_scalar_geometry_errors_preserve_public_order(cell, wall, message):
     with pytest.raises(ValueError) as standalone:
@@ -235,6 +235,34 @@ def test_scalar_geometry_errors_preserve_public_order(cell, wall, message):
         production.pressure_fractions(**_args(l=cell, t=wall))
     assert str(standalone.value) == str(pressure.value) == message
     assert compute_geometry.cache_info().currsize == 0
+
+
+def test_scalar_no_pore_diagnostic_uses_evaluated_float64_dimensions():
+    with pytest.raises(ValueError) as caught:
+        compute_geometry('Diamond', 2**53 + 1, 2**52)
+    details = caught.value.diagnostic['details']
+    assert details['L_cell_mm'] == 9007199254740992.0
+    assert details['t_wall_mm'] == 4503599627370496.0
+    assert str(caught.value) == (
+        'Wall thickness must satisfy 2*t < L, with usable pore space '
+        '(t=4503599627370496.0mm, L=9007199254740992.0mm)'
+    )
+
+
+def test_zoned_preparation_no_pore_uses_geometry_owner_condition():
+    from tm1.data_types.compute_config import ComputeConfig, ExtrapPolicy, ZoneInputConfig
+    from tm1.physical_models.zone_config import ZoneConfig
+    from tm1.preprocess.two_d.preparation import prepare_case
+
+    config = ComputeConfig(df_mode='cfd_smooth', extrap=ExtrapPolicy(allow=True))
+    config.solver.Nx = config.solver.Ny = 4
+    config.zones = ZoneInputConfig(
+        enabled=True,
+        config=ZoneConfig.single_zone(2., 1., config.geometry.tpms, config.geometry.k_s_W_mK),
+    )
+    with pytest.raises(ValueError) as caught:
+        prepare_case(config, case_id='zoned-no-pore')
+    assert str(caught.value) == 'Wall thickness must satisfy 2*t < L, with usable pore space (t=1.0mm, L=2.0mm)'
 
 
 def test_sco2_missing_pressure_raises_value_error():

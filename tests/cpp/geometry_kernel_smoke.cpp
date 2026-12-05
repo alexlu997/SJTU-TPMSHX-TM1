@@ -260,15 +260,27 @@ void check_sides(const g::PhiIndex& index) {
     check(samples[0] == 0. && std::fabs(samples[4] - 1.) < 1e-15, "signed wall phase changed");
     for (std::size_t i = 0; i < deltas.size(); ++i)
         check(lower[i] == deltas[i] - threshold && upper[i] == deltas[i] + threshold, "signed wall limits changed");
+    const char* half_cell = "Wall thickness must satisfy 2*t < L, with usable pore space";
+    const double below = std::nextafter(3.5, 0.);
+    const double above = std::nextafter(3.5, 4.);
+    const std::vector<double> cell_seven{7.};
+    const std::vector<double> wall_below{below}, wall_equal{3.5}, wall_above{above};
+    g::validate_standard_dimensions(view(cell_seven), view(wall_below));
+    invalid([&] { g::validate_standard_dimensions(view(cell_seven), view(wall_equal)); }, half_cell);
+    invalid([&] { g::validate_standard_dimensions(view(cell_seven), view(wall_above)); }, half_cell);
+    g::signed_wall_grid(Topology::diamond, 7., box, {2, 2, 2}, view(wall_below), {deltas.data(), 1},
+                        {samples.data(), 8}, {lower.data(), 8}, {upper.data(), 8});
     std::fill(samples.begin(), samples.end(), -77.);
     std::fill(lower.begin(), lower.end(), -77.);
     std::fill(upper.begin(), upper.end(), -77.);
     std::vector<double> local(8, .4);
-    local[7] = 7. / 2.;
-    rejects<std::invalid_argument>([&] {
-        g::signed_wall_grid(Topology::diamond, 7., box, {2, 2, 2}, view(local), {deltas.data(), 1},
-                            {samples.data(), 8}, {lower.data(), 8}, {upper.data(), 8});
-    }, "wall without pore space was accepted");
+    for (const double rejected : {3.5, above}) {
+        local[7] = rejected;
+        invalid([&] {
+            g::signed_wall_grid(Topology::diamond, 7., box, {2, 2, 2}, view(local), {deltas.data(), 1},
+                                {samples.data(), 8}, {lower.data(), 8}, {upper.data(), 8});
+        }, half_cell);
+    }
     check(all_equal(samples, -77.) && all_equal(lower, -77.) && all_equal(upper, -77.),
           "failed signed wall grid changed its outputs");
 

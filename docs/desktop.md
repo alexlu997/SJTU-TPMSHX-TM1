@@ -79,7 +79,7 @@ GUI 的普通计算、快速设计和优化统一使用 C++，保留计算线程
 `.cache/native-deps/tables`；显式参数优先。匹配库就位后无需后端参数。
 CLI、独立 C++ 调用和 CI 通过不代替两平台可见桌面验收。
 
-几何扩展默认位于同一平台目录，接口版本为 2。macOS 名称为 `_tm1_geometry.abi3.so`，
+几何扩展默认位于同一平台目录，接口版本为 3。macOS 名称为 `_tm1_geometry.abi3.so`，
 Windows 名称为 `_tm1_geometry.pyd`。运行时用 `TPMSHX_GEOMETRY_EXTENSION`
 覆盖几何扩展路径；`--native-library` 只选择求解扩展。几何扩展按需加载，没有数值回退。
 历史结果回读和独立后处理不加载几何扩展。修改 C++ 函数或编译时模型数据后，

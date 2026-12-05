@@ -1,4 +1,6 @@
 """Batch geometry keeps exact scalar arithmetic, units and result ownership."""
+import math
+
 import numpy as np
 import pytest
 
@@ -121,6 +123,41 @@ def test_empty_geometry_fields_keep_shape(shape):
 def test_geometry_fields_reject_invalid_inputs(lengths, walls, match):
     with pytest.raises(ValueError, match=match):
         tpms_geometry.compute_geometry_fields('Gyroid', lengths, walls)
+
+
+def test_geometry_fields_half_cell_boundary_and_error_order():
+    from tm1.cpp_interface import _native_geometry
+
+    expected = 'Wall thickness must satisfy 2*t < L, with usable pore space'
+    below = math.nextafter(3.5, 0.)
+    above = math.nextafter(3.5, math.inf)
+    with pytest.raises(ValueError, match='Degenerate TPMS geometry'):
+        tpms_geometry.compute_geometry_fields('Gyroid', [7.], [below])
+    for resolution in (0, 2**22):
+        for wall in (3.5, above):
+            with pytest.raises(ValueError) as caught:
+                tpms_geometry.compute_geometry_fields('Gyroid', [7.], [wall], N=resolution)
+            assert str(caught.value) == expected
+            assert caught.value.diagnostic['code'] == 'stage.invalid_input'
+        for lengths, walls, match in (
+            ([7., np.nan], [3.5, .4], 'L/t fields must be finite'),
+            ([7., 0.], [3.5, .4], 'L_mm must be positive'),
+            ([7., 8.], [3.5, 0.], 't_mm must be positive'),
+        ):
+            with pytest.raises(ValueError, match=match):
+                tpms_geometry.compute_geometry_fields('Gyroid', lengths, walls, N=resolution)
+    with pytest.raises(ValueError, match='positive representable dimensions'):
+        tpms_geometry.compute_geometry_fields('Gyroid', [7.], [.4], N=2**22)
+
+    _native_geometry._cached_index.cache_clear()
+    tpms_geometry.compute_geometry_fields('Gyroid', [7.], [.4], N=32)
+    tpms_geometry.compute_geometry_fields('Gyroid', [7.], [.4], N=33)
+    with pytest.raises(ValueError) as caught:
+        tpms_geometry.compute_geometry_fields('Gyroid', [7.], [3.5], N=16)
+    assert str(caught.value) == expected
+    tpms_geometry.compute_geometry_fields('Gyroid', [7.], [.4], N=32)
+    info = _native_geometry._cached_index.cache_info()
+    assert (info.hits, info.misses) == (1, 2)
 
 
 def test_geometry_fields_reject_unknown_topology():
