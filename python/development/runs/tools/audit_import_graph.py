@@ -645,7 +645,7 @@ def _resolve_dotted(dotted: str, aliases: dict[str, set[str]]) -> set[str]:
 
 def _iter_scope_nodes(stmts: list[ast.AST]):
     """Yield AST nodes in one scope without descending into nested function or class bodies."""
-    stack = list(stmts)
+    stack = [stmt for stmt in stmts if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     while stack:
         node = stack.pop()
         yield node
