@@ -67,6 +67,15 @@ def test_checker_resolves_relative_imports_and_allows_shared_models():
     assert not forbidden_imports('from tm1.physical_models.catalog import resolve_model', ('solvers',))
 
 
+def test_mcp_server_and_agent_tests_have_separate_import_owners():
+    adapter = ROOT / 'applications/mcp_server.py'
+    integration = REPO / 'tests/agent_mcp/test_stdio.py'
+    assert unit_of(adapter) == 'mcp_server' and LAYERS['mcp_server'] == 5
+    assert unit_of(integration) == 'tests' and integration in audit.source_paths()
+    for unit, module in [('protocol', 'mcp.server'), ('worker', 'openai'), ('mcp_server', 'matplotlib')]:
+        assert audit._worker_boundary(adapter, unit, [module])
+
+
 @pytest.mark.parametrize('source, forbidden', [
     ('run_control.run_warnings', 'cpp_interface'),
     ('cpp_interface.native_preparation', 'preprocess.api'),

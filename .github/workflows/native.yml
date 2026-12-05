@@ -759,6 +759,58 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  agent-mcp:
+    needs: native-build
+    if: ${{ !cancelled() && (inputs.reuse || needs.native-build.result == 'success') }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(inputs.os == 'windows-2022' && '["3.12","3.13"]' || '["3.13"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            engineering/requirements/base.txt
+            engineering/requirements/agent.txt
+      - name: Install and check the source agent environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/tm1-agent"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            interpreter="$RUNNER_TEMP/tm1-agent/Scripts/python.exe"
+          else
+            interpreter="$RUNNER_TEMP/tm1-agent/bin/python"
+          fi
+          echo "$interpreter" > .venv-path
+          echo "CI_PYTHON=$interpreter" >> "$GITHUB_ENV"
+          "$interpreter" -m pip install --no-compile -r engineering/requirements/agent.txt
+          "$interpreter" -m tm1.development.runs.tools.check_locked_environment engineering/requirements/agent.txt
+          "$interpreter" -m pip check
+      - uses: actions/download-artifact@v8
+        with:
+          name: *test-runtime
+          path: .cache/ci-native-build
+      - *restore-full-runtime
+      - name: Exercise the official MCP client and the worker boundary
+        shell: bash
+        run: >-
+          "$CI_PYTHON" -X utf8 -m pytest tests/agent_mcp -q -s -ra
+          --timeout=180 --timeout-method=thread --junitxml=.cache/agent-mcp/pytest.xml
+      - name: Save the agent test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-mcp-${{ inputs.os }}-py${{ matrix.python }}
+          path: .cache/agent-mcp/pytest.xml
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
   frozen-load:
     needs: native-build
     if: ${{ !cancelled() && (inputs.reuse || needs.native-build.result == 'success') }}

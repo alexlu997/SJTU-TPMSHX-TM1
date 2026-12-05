@@ -7,6 +7,32 @@ The desktop application starts one worker for each window. The source command is
 The window uses a new UUID under the session manager's `jobs/` directory. The worker appends
 diagnostics to `worker.log` there. The CLI calculation modes run in their own process.
 
+## Read-only MCP client access
+
+The source command `<agent Python> -X utf8 <checkout>/main.py mcp` serves MCP as one UTF-8 JSON-RPC
+message per line. The official SDK handles discovery and the earlier `initialize` handshake. The adapter
+starts one worker in the checkout and exchanges length-prefixed frames with that worker. Its private
+`protocol.hello` checks the operation set and all four native publications before discovery or a tool call.
+
+| MCP tool | Caller supplies | Result scope |
+| --- | --- | --- |
+| `tm1_model_tpms_geometry` | `topology`, `L_cell_mm`, `t_wall_mm`, `k_s_W_mK` | Void fractions, specific surface, hydraulic diameter in m and solid conductivity. |
+| `tm1_model_tpms_point` | All four geometry fields and `fluid`, `u_mps`, `T_in_K`, `P_in_Pa` (absolute) | One inlet, including Re, Nu, the correlation's Reynolds window and the pressure gradient in Pa/m. Exchanger heat duty requires a full case calculation. Design qualification requires separate evidence. |
+
+The input and output schemas come from the worker catalog. The host supplies the model settings from
+the tracked public air example. Each successful call returns the validated result as JSON text and as
+`structuredContent`, with the units and scope in a second text entry. The read-only hint describes the tool.
+The server checks the same two-tool scope for listing and calling.
+
+Invalid known-tool arguments give `isError: true` and `protocol.invalid_arguments` before a worker call.
+A physical rejection gives `input.invalid`. For example, water at 600 K and 101325 Pa needs a valid
+`T_in_K` and `P_in_Pa` pair. An unknown tool gives JSON-RPC `-32602` and an unknown method gives `-32601`.
+Raw diagnostics stay in the local session's `jobs/worker.log`.
+
+The worker hello, read and shutdown limits are 60 s, 120 s and 10 s. Cancellation stops that read's wait.
+The adapter discards its late reply by request ID. Closing the MCP input shuts down the owned worker. After
+a loss, restart the source command for a new session and job store. See the [source setup](first-run.en.md).
+
 ## Connection
 
 Each frame contains a four-byte unsigned big-endian length and that many bytes of UTF-8 JSON.
