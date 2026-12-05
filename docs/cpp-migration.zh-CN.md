@@ -120,7 +120,7 @@ Python wheel 仅包含 Python 模块与模型资源，不含原生库。
 
 共享 JSON 与 CSV 权威来源见[模型资源](model-resources.md#当前资源与研究输出)。
 二维与三维准备共用 `_tm1_preparation.df_experiment_scope` 执行布局与 HX 实验域检查。
-私有 `scalar_range_samples.hpp` 每侧最多保留 8 个空气场标量观测值（原始通知、极值与末次采样），完整数组记录仍覆盖全部单元。
+私有 `native/numerics/scalar_range_samples.hpp` 每侧最多保留 8 个空气场标量观测值（原始通知、极值与末次采样），完整数组记录仍覆盖全部单元。
 
 单独发布准备库需要同一缓存中的锁定源码、锁定 CMake 与已构建的 CoolProp 静态库。
 若缺少 CoolProp，先运行 `fetch` 与 `build --component coolprop`。
@@ -177,7 +177,7 @@ CI 除完整 macOS/Windows 构建外，还在 Ubuntu 24.04 与 26.04 上构建�
 
 - **完整二维**通过 `_tm1_solver.Run2D` 启动或恢复已保存工况。`saved_plane.hpp` 中的 C++ 阶段负责定密度 Anderson 的 SIMPLE、入口压力打靶、物性／热学耦合、Richardson 细化及最终证书，主换热量单位为 W/m。
 - **完整三维**通过 `_tm1_solver.Run3D` 启动或恢复已保存工况。`saved_volume.hpp` 中的 C++ 阶段负责 XYZ SIMPLE、可选粗网格引导、热学优先外耦合及最终证书，主换热量单位为 W。
-- **Quick Design（`quick_design_driver.hpp`、`quick_design_stage.hpp`）**：`_tm1_solver.run_quick` 在保存的准备场上执行定物性或平均物性扫描，保留固定解析压降分数与 `physical_validation=not_established`。
+- **Quick Design（`native/include/tpmshx/quick_design_driver.hpp`、`quick_design_stage.hpp`）**：`_tm1_solver.run_quick` 在保存的准备场上执行定物性或平均物性扫描，保留固定解析压降分数与 `physical_validation=not_established`。
 - **执行报告（`execution_report.cpp`）**：`Run2D.take_result()` 与 `Run3D.take_result()` 返回解析网格、流体、状态、物性采样、`effective_settings` 与 model-h 平衡。二维报告增加 `solver_notices`，三维报告增加 `solver_warnings` 和 `cfd` 标签。`QuickRun.report` 返回 Quick 的 `effective_settings`、`passes` 与 `notices`。已退役的直接求解与 C 求解入口记录于 [C++ 迁移与 ABI 演进历史](history/cpp-migration-history.zh-CN.md)。
 
 所有权、检查点恢复与默认控制见[运行续算](native-stages.zh-CN.md#运行续算)和[原生三维执行](native-stages.zh-CN.md#原生三维执行)。
@@ -201,7 +201,7 @@ result = run_case(prepared_case, RunControl(
 
 ### T-SOU 保守能量与真实态审计
 
-`enthalpy_driver.hpp` 中的 `solve_enthalpy` 在双流体 true-h 路线上执行 `EnthalpyAlgorithm::temperature_sou`（T-SOU）。
+`native/include/tpmshx/enthalpy_driver.hpp` 中的 `solve_enthalpy` 在双流体 true-h 路线上执行 `EnthalpyAlgorithm::temperature_sou`（T-SOU）。
 每步非线性迭代冻结真实 `h`、`T` 和 `cp` 数组，以 minmod 焓面重构执行交替的 A、B 与固体扫描，并对整块增量施加 `0.6` 阻尼。
 随后通过受保护的 HEOS PT 更新刷新真实焓值再检查残差与边界热负荷，不使用 BICUBIC 表、H-to-T 反演或焓截断。
 SOU 配方 2 采用六样本 Anderson 提议，仅当提议严格降低归一化耦合与方程残差最大值时才接受。

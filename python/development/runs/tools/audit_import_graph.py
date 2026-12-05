@@ -571,6 +571,300 @@ def check_cycles(modules: dict[str, Path]) -> None:
     TopologicalSorter(graph).prepare()
 
 
+# Allowed Qt owners under python/: GUI packages and offscreen GUI smoke tools.
+_QT_PACKAGES = frozenset({"PySide6", "PyQt6", "qtpy", "shiboken6"})
+_QT_GUI_UNITS = frozenset({"ui", "controllers", "main"})
+_SMOKE_BOOT = Path("development/runs/_smoke_boot.py")
+_SMOKES_DIR = Path("development/runs/smokes")
+_QAPP_ALLOWED_FILES = frozenset({Path("applications/gui/main.py"), _SMOKE_BOOT})
+_NATIVE_EXTENSIONS = frozenset({"_tm1_geometry", "_tm1_preparation", "_tm1_solver", "_tm1_result"})
+_DTO_CONSTRUCTOR_OWNERS = {
+    "CaseData": ("preprocess", Path("file_io/case_io.py"), Path("data_types/case_data.py")),
+    "FieldResult": ("solvers", Path("file_io/result_io.py"), Path("data_types/field_result.py")),
+    "PerformanceResult": ("postprocess", Path("file_io/metrics_io.py"), Path("data_types/performance_result.py")),
+}
+_DTO_SOURCE_MODULES = {
+    "CaseData": frozenset({"tm1.data_types", "tm1.data_types.case_data", "data_types", "data_types.case_data"}),
+    "FieldResult": frozenset({"tm1.data_types", "tm1.data_types.field_result", "data_types", "data_types.field_result"}),
+    "PerformanceResult": frozenset({
+        "tm1.data_types", "tm1.data_types.performance_result", "data_types", "data_types.performance_result",
+    }),
+}
+_CHECKSUM_CALLS = frozenset({"zlib.crc32", "zlib.adler32", "binascii.crc32"})
+_LOADER_FUNCS = frozenset({"importlib.import_module", "importlib.util.spec_from_file_location"})
+# Tests allowed to import hashlib because they verify build or protocol SHA-256 contracts.
+HASH_TEST_ALLOWLIST = frozenset({"tests/python/worker/test_queries.py"})
+
+
+def _dotted_name(node: ast.AST) -> str | None:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _loader_target_name(node: ast.Call) -> str | None:
+    """Return the literal module name passed positionally or via name= to a dynamic loader."""
+    if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+        return node.args[0].value
+    for kw in node.keywords:
+        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+            return kw.value.value
+    return None
+
+
+def _bind_import(node: ast.AST, package: str, aliases: dict[str, set[str]]) -> None:
+    if isinstance(node, ast.Import):
+        for item in node.names:
+            if item.asname:
+                aliases[item.asname].add(item.name)
+            else:
+                root = item.name.partition(".")[0]
+                aliases[root].add(root)
+    elif isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        if node.level:
+            module = resolve_name("." * node.level + module, package)
+        for item in node.names:
+            if item.name == "*":
+                continue
+            target = f"{module}.{item.name}" if module else item.name
+            aliases[item.asname or item.name].add(target)
+
+
+def _resolve_dotted(dotted: str, aliases: dict[str, set[str]]) -> set[str]:
+    head, sep, tail = dotted.partition(".")
+    bases = aliases.get(head)
+    if not bases:
+        return {dotted}
+    return {f"{base}.{tail}" if sep else base for base in bases}
+
+
+def _def_header_exprs(node: ast.AST) -> list[ast.AST]:
+    """Return header expressions of a def or class evaluated in the enclosing scope."""
+    exprs: list[ast.AST] = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        exprs.extend(node.decorator_list)
+        exprs.extend(node.args.defaults)
+        exprs.extend(d for d in node.args.kw_defaults if d is not None)
+        if node.returns is not None:
+            exprs.append(node.returns)
+        all_args = (
+            *node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+            node.args.vararg, node.args.kwarg,
+        )
+        exprs.extend(a.annotation for a in all_args if a is not None and a.annotation is not None)
+    elif isinstance(node, ast.ClassDef):
+        exprs.extend(node.decorator_list)
+        exprs.extend(node.bases)
+        exprs.extend(kw.value for kw in node.keywords)
+    return exprs
+
+
+def _iter_scope_nodes(stmts: list[ast.AST]):
+    """Yield AST nodes in one scope, scanning nested def/class headers without entering their bodies."""
+    stack: list[ast.AST] = []
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack.extend(_def_header_exprs(stmt))
+        else:
+            stack.append(stmt)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stack.extend(_def_header_exprs(child))
+            else:
+                stack.append(child)
+
+
+def _collect_scopes(
+    tree: ast.AST, package: str,
+) -> list[tuple[str, list[ast.AST], dict[str, set[str]]]]:
+    """Return (label, stmts, scope_aliases) for module and every nested function or class."""
+    scopes: list[tuple[str, list[ast.AST], dict[str, set[str]]]] = []
+
+    def visit_scope(
+        label: str,
+        stmts: list[ast.AST],
+        parent_aliases: dict[str, set[str]],
+        shadowed: set[str],
+    ) -> None:
+        local = defaultdict(set, {k: set(v) for k, v in parent_aliases.items() if k not in shadowed})
+        # Collect imports directly inside this scope (excluding nested def/class bodies).
+        for node in _iter_scope_nodes(stmts):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                _bind_import(node, package, local)
+        scopes.append((label, stmts, local))
+        # Descend into every nested def/class anywhere inside compound statements.
+        stack = list(stmts)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = node.args
+                params = {
+                    a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+                    if a is not None
+                }
+                visit_scope(f"{node.name}()", node.body, local, params)
+            elif isinstance(node, ast.ClassDef):
+                visit_scope(node.name, node.body, local, set())
+            else:
+                for child in ast.iter_child_nodes(node):
+                    stack.append(child)
+
+    if isinstance(tree, ast.Module):
+        visit_scope("module", tree.body, {}, set())
+    return scopes
+
+
+def _is_qapp_call(node: ast.Call, aliases: dict[str, set[str]]) -> bool:
+    dotted = _dotted_name(node.func)
+    if not dotted:
+        return False
+    return any(
+        t.split(".")[0] in _QT_PACKAGES and t.split(".")[-1] == "QApplication"
+        for t in _resolve_dotted(dotted, aliases)
+    )
+
+
+def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: str) -> list[str]:
+    """Check Qt, smoke-tool, stage-DTO, extension-loader, GC, GUI-temperature, and hash-test rules."""
+    rel_repo = py.relative_to(REPO).as_posix()
+    violations: list[str] = []
+    scopes = _collect_scopes(tree, package)
+
+    if py.is_relative_to(REPO / "tests"):
+        if rel_repo not in HASH_TEST_ALLOWLIST:
+            for _, stmts, aliases in scopes:
+                for node in _iter_scope_nodes(stmts):
+                    for name in import_targets(node, package):
+                        if name == "hashlib" or name.startswith("hashlib."):
+                            violations.append(
+                                f"{rel_repo}:{node.lineno}: hash/digest/checksum test import -> {name} "
+                                "(AGENTS.md forbids hash-based tests; add SHA-256 contract tests to HASH_TEST_ALLOWLIST)"
+                            )
+                            break
+                    if not isinstance(node, ast.Call):
+                        continue
+                    dotted = _dotted_name(node.func)
+                    if not dotted:
+                        continue
+                    resolved = _resolve_dotted(dotted, aliases)
+                    checksum_hit = next((target for target in resolved if target in _CHECKSUM_CALLS), None)
+                    if checksum_hit:
+                        violations.append(
+                            f"{rel_repo}:{node.lineno}: hash/digest/checksum test call -> {checksum_hit}"
+                        )
+                    if resolved & _LOADER_FUNCS:
+                        arg = _loader_target_name(node)
+                        if arg and (arg == "hashlib" or arg.startswith("hashlib.")):
+                            violations.append(
+                                f"{rel_repo}:{node.lineno}: hash/digest/checksum dynamic import -> {arg}"
+                            )
+        return violations
+
+    if not py.is_relative_to(PKG):
+        return violations
+
+    rel_pkg = py.relative_to(PKG)
+    in_gui = src_unit in _QT_GUI_UNITS
+    in_smokes = rel_pkg == _SMOKE_BOOT or rel_pkg.is_relative_to(_SMOKES_DIR)
+    in_extensions = rel_pkg == Path("cpp_interface/extensions.py")
+    in_main_thread_gc = rel_pkg == Path("applications/gui/controllers/main_thread_gc.py")
+
+    for scope_name, stmts, aliases in scopes:
+        for node in _iter_scope_nodes(stmts):
+            names = import_targets(node, package)
+            for name in names:
+                parts = name.split(".")
+                if parts[0] in _QT_PACKAGES and not (in_gui or in_smokes):
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: Qt import outside GUI/smokes -> {name}"
+                    )
+                if not in_smokes and (
+                    name in {"tm1.development.runs._smoke_boot", "tm1.development.runs.smokes"}
+                    or name.startswith("tm1.development.runs._smoke_boot.")
+                    or name.startswith("tm1.development.runs.smokes.")
+                ):
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: smoke-tool import outside smokes/tests -> {name}"
+                    )
+                if not in_extensions and _NATIVE_EXTENSIONS.intersection(parts):
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: direct native extension import outside extensions.py -> {name}"
+                    )
+                if in_gui and parts[-1] == "CELSIUS_ZERO_K":
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: GUI imports CELSIUS_ZERO_K; use tm1.data_types.validator helpers"
+                    )
+
+            if in_gui and isinstance(node, ast.Attribute) and node.attr == "CELSIUS_ZERO_K":
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: GUI reads CELSIUS_ZERO_K; use tm1.data_types.validator helpers"
+                )
+
+            if in_gui and isinstance(node, ast.Constant) and node.value in (273.15, "273.15"):
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: raw 273.15 temperature conversion in GUI; "
+                    "use tm1.data_types.validator helpers"
+                )
+
+            if not isinstance(node, ast.Call):
+                continue
+
+            dotted = _dotted_name(node.func)
+            if not dotted:
+                continue
+            resolved = _resolve_dotted(dotted, aliases)
+
+            # Stage DTO construction boundary: match calls resolved to tm1.data_types DTOs only.
+            for target in sorted(resolved):
+                t_parts = target.split(".")
+                dto_hit = None
+                for idx, part in enumerate(t_parts):
+                    if part in _DTO_CONSTRUCTOR_OWNERS:
+                        prefix = ".".join(t_parts[:idx])
+                        if prefix in _DTO_SOURCE_MODULES[part]:
+                            dto_hit = part
+                            break
+                if dto_hit is not None:
+                    owner_unit, io_path, def_path = _DTO_CONSTRUCTOR_OWNERS[dto_hit]
+                    if not (src_unit == owner_unit or rel_pkg == io_path or rel_pkg == def_path):
+                        violations.append(
+                            f"{rel_repo}:{node.lineno}: stage DTO construction outside "
+                            f"{owner_unit}/{io_path.as_posix()} -> {target}()"
+                        )
+                        break
+
+            if not in_extensions and (resolved & _LOADER_FUNCS):
+                target_mod = _loader_target_name(node)
+                if target_mod and _NATIVE_EXTENSIONS.intersection(target_mod.split(".")):
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: native extension load outside extensions.py -> {target_mod}"
+                    )
+
+            if not in_main_thread_gc:
+                gc_hit = next((t for t in resolved if t in {"gc.collect", "gc.enable"}), None)
+                if gc_hit:
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: {gc_hit}() outside main_thread_gc.py (hazard H1)"
+                    )
+
+            if rel_pkg not in _QAPP_ALLOWED_FILES and _is_qapp_call(node, aliases):
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: QApplication() outside allowed GUI entry points "
+                    "(applications/gui/main.py, development/runs/_smoke_boot.py; hazard H1)"
+                )
+
+    return violations
+
+
 def main() -> int:
     units = discover_units()
     edges: Counter[tuple[str, str]] = Counter()
@@ -589,6 +883,7 @@ def main() -> int:
         package = ('.'.join(py.relative_to(PKG.parent).parts[:-1]) if src_unit == 'tests' and not py.is_relative_to(PKG)
                    else '.'.join(('tm1', *py.relative_to(PKG).parts[:-1])))
         violations.extend(_stage_boundary_violations(py, tree, package))
+        violations.extend(_python_policy_violations(py, tree, src_unit, package))
         for node in ast.walk(tree):
             names = _policy_targets(node, package)
             if violation := _worker_boundary(py, src_unit, names):

@@ -89,10 +89,8 @@ Python 3.13 汇总门 SHALL 验证原生分片完整且互斥，再验证应用�
 
 ### Requirement: Public interface type gate
 `pyproject.toml` 的 `[tool.mypy].files` SHALL 显式列出公共接口与数据契约检查范围，包含当前 envelope
-实现、三模块 API 和数据对象，同时保留仍有消费者的兼容入口。`pyproject.toml`
-SHALL 对 envelope、前处理 API、求解 API、后处理 API 和后处理 metrics 启用无注解函数体检查。
-对每个非 `docs` 层级的变更，`.github/workflows/ci.yml` 的 `scope` 作业 SHALL 执行一次 `ruff check .`，
-并以 `--platform darwin` 和 `--platform win32` 执行 `engineering.scripts.check_types`。pytest 分片 SHALL NOT 重复执行 ruff 或 mypy。
+实现、三模块 API 和数据对象，同时保留仍有消费者的兼容入口。`pyproject.toml` SHALL 对 envelope、前处理 API、求解 API、后处理 API、后处理 evaluation 及相关原生结果边界启用无注解函数体检查。
+对每个非 `docs` 层级的变更，`.github/workflows/ci.yml` 的 `scope` 作业 SHALL 执行一次 `ruff check .`、`engineering.scripts.check_types`（`--platform darwin` 和 `--platform win32`）以及 `tm1.development.runs.tools.audit_import_graph --fail-on-violations`。pytest 分片 SHALL NOT 重复执行 ruff、mypy 或导入审计。
 
 ### Requirement: Parallel local gate
 本地全量门 SHALL 支持 pytest-xdist 并行：`pytest tests/python/ -q -n auto --dist loadscope`，且在启动 Python 前设置 `PYTHONHASHSEED=0` 和 BLAS/OMP 单线程。`--dist loadscope` 为本机文档默认，worker 数可按资源改为固定值。解释器、环境检查和完整命令集中在[验证指南](../../../docs/verification.md)。pytest-xdist 位于共同依赖锁中。

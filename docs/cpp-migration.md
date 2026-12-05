@@ -120,7 +120,7 @@ See [native stages](native-stages.md) for every active 2D, 3D, inlet-query, and 
 
 Shared JSON and CSV authorities live in [model-resources.en.md](model-resources.en.md#当前资源与研究输出).
 2D and 3D preparation share `_tm1_preparation.df_experiment_scope` for layout and HX campaign-domain checks.
-Private `scalar_range_samples.hpp` keeps at most eight air-field scalar observations per side (original notices, extrema, and last sample) while full raw-array records keep all cells.
+Private `native/numerics/scalar_range_samples.hpp` keeps at most eight air-field scalar observations per side (original notices, extrema, and last sample) while full raw-array records keep all cells.
 
 Separate preparation publication needs locked sources, locked CMake, and a built CoolProp archive in the same cache.
 Run `fetch` and `build --component coolprop` first if CoolProp is absent.
@@ -181,7 +181,7 @@ The solver hosts in `python/solvers/full_2d.py`, `python/solvers/full_3d.py`, an
 
 - **Full 2D** uses `_tm1_solver.Run2D` to start or restore a saved case. The C++ stage in `saved_plane.hpp` owns SIMPLE with fixed-density Anderson, inlet pressure shooting, property/thermal coupling, Richardson refinement, and final certificates. Main heat duty uses W/m.
 - **Full 3D** uses `_tm1_solver.Run3D` to start or restore a saved case. The C++ stage in `saved_volume.hpp` owns XYZ SIMPLE, optional coarse bootstrap, thermal-first outer coupling, and final certificates. Main heat duty uses W.
-- **Quick Design (`quick_design_driver.hpp`, `quick_design_stage.hpp`)**: `_tm1_solver.run_quick` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
+- **Quick Design (`native/include/tpmshx/quick_design_driver.hpp`, `quick_design_stage.hpp`)**: `_tm1_solver.run_quick` runs const or mean property passes on saved prepared fields with fixed analytical pressure fractions and `physical_validation=not_established`.
 - **Execution reports (`execution_report.cpp`)**: `Run2D.take_result()` and `Run3D.take_result()` return resolved grids, fluids, states, property samples, `effective_settings`, and model-h balances. The 2D report adds `solver_notices`, and the 3D report adds `solver_warnings` and `cfd` labels. `QuickRun.report` gives Quick `effective_settings`, `passes`, and `notices`. The [C++ migration history](history/cpp-migration-history.md) records the retired direct-solve and C solver entries.
 
 See [run continuation](native-stages.md#run-continuation) and [native 3D execution](native-stages.md#native-3d-execution) for exact ownership, checkpoint restoration, and control defaults.
@@ -205,7 +205,7 @@ Source CLI execution uses:
 
 ### T-SOU conservative energy and actual-state audit
 
-`solve_enthalpy` in `enthalpy_driver.hpp` runs `EnthalpyAlgorithm::temperature_sou` (T-SOU) for two-fluid true-h routes.
+`solve_enthalpy` in `native/include/tpmshx/enthalpy_driver.hpp` runs `EnthalpyAlgorithm::temperature_sou` (T-SOU) for two-fluid true-h routes.
 Each nonlinear step freezes actual `h`, `T`, and `cp` arrays, then runs alternating A, B, and solid sweeps with minmod enthalpy face reconstruction.
 The driver damps each completed block increment by `0.6`.
 Guarded HEOS PT updates refresh actual enthalpy before residual and boundary-duty checks, with no BICUBIC table, H-to-T inversion, or enthalpy clipping.

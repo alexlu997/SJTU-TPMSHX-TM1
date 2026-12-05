@@ -83,15 +83,10 @@ Python 目录的职责见 [Python 分层所有者](#python-分层所有者)表�
 
 ## 绑定层导入限制
 
-`python/cpp_interface/` 中的绑定遵守以下导入限制。
-`python -m tm1.development.runs.tools.audit_import_graph --fail-on-violations` 检查这些限制。
-该审计也拒绝 `ui` 归属和 `solvers` 归属内各模块之间的导入环。
+`python -m tm1.development.runs.tools.audit_import_graph --fail-on-violations` 是分层、循环导入与边界规则的唯一可执行检查来源：
 
-- 绑定可以导入 `run_control`、`model_configs` 和 `data_types` 模块，但不导入各阶段数据类型所在的模块。
-- 阶段数据类型为 `CaseData`、`ModelRef`、`FieldResult`、`MetricSpec`、`MetricValue` 和 `PerformanceResult`。
-  绑定不构建这些类型，仅在 `TYPE_CHECKING` 下导入它们。
-- 例外是 `python/cpp_interface/preparation_host.py`，它导入 `ModelRef` 以检查已保存的模型引用。
-- 绑定不导入阶段、应用、物理模型、文件 I/O、`compute` 或开发模块。
+- 检查分层方向、`ui` 与 `solvers` 无导入环，以及 `python/cpp_interface/` 绑定层导入限制（仅 `preparation_host.py` 可在运行期导入 `ModelRef`，其余绑定仅在 `TYPE_CHECKING` 下引用阶段 DTO）。
+- 检查全树 Qt 与 smoke 工具白名单、阶段 DTO（`CaseData`、`FieldResult`、`PerformanceResult`）构造归属、`extensions.py` 单一加载入口、GUI 温度换算与 `main_thread_gc` 守卫，以及 `tests/` 禁止 hash 测试规则。
 
 <a id="retained-python-responsibilities"></a>
 
