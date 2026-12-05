@@ -16,7 +16,7 @@ USAGE = """Start TM1: the desktop GUI (default) or one command-line mode.
 Usage from the repository root:
 
     python main.py [gui] [GUI options]
-    python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR]
+    python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR] [--example-records DIR]
     python main.py mcp [--help]
     python main.py {prepare,solve,postprocess,run,resume} ...
     python main.py summary CONFIG [--dry-run] [--json]

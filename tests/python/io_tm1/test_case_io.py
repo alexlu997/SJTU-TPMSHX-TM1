@@ -1,4 +1,5 @@
 """Real YAML/HDF5 files with synthetic, explicitly non-physical test data."""
+from dataclasses import replace
 import json
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tm1.file_io.case_io import load_case, save_case
+from tm1.file_io.case_io import load_case, load_case_header, save_case
 from tests.python.io_tm1.io_support import sample_case
 
 
@@ -81,3 +82,34 @@ def test_yaml_failure_preserves_previous_case_and_allows_retry(tmp_path, monkeyp
     monkeypatch.setattr(case_io, 'write_text', original)
     save_case(new, target)
     assert load_case(target).case_id == new.case_id
+
+
+def test_case_header_reads_only_the_descriptor_with_an_array_in_a_model_reference(tmp_path, monkeypatch):
+    case = sample_case()
+    ref = replace(case.model_refs[0], parameters={'field': np.arange(3.)})
+    manifest = tmp_path / 'case.yaml'
+    payload = manifest.with_suffix('.h5')
+    save_case(replace(case, model_refs=(ref,)), manifest)
+    reads = []
+    original = h5py.Dataset.__getitem__
+
+    def observe(dataset, key, *args, **kwargs):
+        reads.append(dataset.name)
+        return original(dataset, key, *args, **kwargs)
+
+    monkeypatch.setattr(h5py.Dataset, '__getitem__', observe)
+    restored = load_case(manifest)
+    np.testing.assert_array_equal(restored.model_refs[0].parameters['field'], np.arange(3.))
+    assert any(name.startswith('/arrays/') for name in reads)
+    reads.clear()
+    header = load_case_header(manifest, payload)
+    assert (header.case_id, header.dimension) == (restored.case_id, restored.grid['dimension'])
+    assert reads == ['/descriptor']
+    with pytest.raises(ValueError, match='admitted file'):
+        load_case_header(manifest, tmp_path / 'unenrolled.h5')
+    with h5py.File(payload, 'r+') as data:
+        descriptor = json.loads(data['descriptor'].asstr()[()])
+        descriptor['mapping']['case_id'] = ''
+        data['descriptor'][()] = json.dumps(descriptor)
+    with pytest.raises(ValueError, match='same nonempty case ID'):
+        load_case_header(manifest, payload)

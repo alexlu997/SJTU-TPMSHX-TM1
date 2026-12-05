@@ -3,7 +3,7 @@
 [English](protocol.md)
 
 桌面应用为每个窗口启动一个工作进程。源码入口为
-`python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR]`。
+`python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR] [--example-records DIR]`。
 窗口在会话管理器的 `jobs/` 目录下使用新的 UUID。工作进程将诊断信息追加到该目录的
 `worker.log`。CLI 计算模式仍在各自的进程内执行。
 
@@ -53,13 +53,13 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 回复带有相同的 ID，以及 `result` 或 `error`。握手返回协议、软件包版本、已注册处理函数的
 公开操作和路由，以及 `native_libraries` 的四条记录。每条记录给出库名、ABI 版本和匹配发布记录的
 `source_commit`。值为 null 表示所选库缺少匹配的发布记录。握手字段不含库路径或存储路径。
-本版提供十三个公开操作和七条路由。下方路由表列出各路由支持的停止操作。
+本版提供十五个公开操作和七条路由。下方路由表列出各路由支持的停止操作。
 
 ## 操作
 
 [模式文件](../python/applications/protocol/schemas/v1)给出字段定义。每个操作文件均含
 `$defs/params` 和 `$defs/result`。工作进程按 JSON Schema Draft 2020-12 使用本地引用验证输入，
-契约测试同时验证回复。每个浮点数定义用 `x-unit` 标出单位。计数使用整数。
+契约测试同时验证回复。每个浮点数定义用 `x-unit` 标出固定单位，或用 `x-unit-from` 指定同一行内的单位字段。计数使用整数。
 整数字段只接受不带小数点和指数的 JSON 整数，例如 `2`。工作进程以 `protocol.invalid_arguments` 拒绝 `2.0`、`2e0` 和 `true`。
 标准 Draft 2020-12 将 `2.0`、`2e0` 等整值数字视为整数，不将布尔值视为整数。
 归一化配置沿用 `ComputeConfig.to_dict()` 的字段名。
@@ -73,6 +73,8 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 | `case.resolve_inlet_flow` | 归一化配置 | 两侧入口速度，单位为 m/s |
 | `case.preflight` | 归一化配置 | 错误、警告和提示。每项含代码、消息和详情。仅有文本的项使用 null 代码。 |
 | `design.sensitivity_sweep` | 拓扑、固定参数、两个不同的扫描轴、评价指标及 3 至 25 个步数 | 坐标和先按 y 后按 x 索引的网格。失败点为 null，另附失败总数、首条错误及适用范围说明。 |
+| `record.list` | 可选整数 `limit`（1 至 20，默认 10）及不透明游标 `cursor` | 公开摘要和可为 null 的 `next_cursor`。 |
+| `record.read` | 列表中的一个不透明引用 `ref` | 公开标识、保存的状态、指标、判定依据和场名称。 |
 | `optimization.load_design` | `study_dir`、`design_index` 和 `current_config` | 校核几何、连续场和质量流量后，在 `config` 中返回归档的连续场算例。 |
 
 两项 TPMS 查询的数值输入都必须大于零。入口使用绝对温度和绝对压力。壁厚须小于胞元尺寸，几何模型还会检查孔隙或插值表范围。各字段的范围与单位见[几何模式](../python/applications/protocol/schemas/v1/public/model.tpms_geometry.json)和[单点模式](../python/applications/protocol/schemas/v1/public/model.tpms_point.json)。
@@ -82,6 +84,37 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 GUI 在事件循环中接收回复，表单在显示结果前核对版本。手动输入的网格数保留。
 预检令牌保留至最后一次确认。修改表单、取消或关闭窗口后，旧确认框不能启动该次计算。
 载入所选方案时，优化页确认主表单版本未变才应用结果。载入错误在优化页内显示；关闭窗口后丢弃回复。
+
+### 公开记录发布
+
+可信启动器可以向工作进程传入 `--example-records DIR`。工作进程启动时只读取
+`DIR/manifest.json`。目录或清单不存在时，列表为空。清单无效、选择项重复或声明的文件缺失时，
+工作进程停止启动。请使用专用公开工作树。在其根目录配置好原生扩展后，运行
+`python -m engineering.scripts.publish_public_air`。该命令用随源码发布的二维空气输入计算一次，
+核对保存的标识与指标，然后在 `.cache/agent-public` 新建只读发布目录。
+
+UTF-8 清单包含 `format`（固定为 `tm1_public_records_v1`）和 `entries`。每项给出 `kind`、主文件
+`file` 和来源 `origin`（`air_2d` 或 `synthetic`）。仅发布受版本控制的公开输入或经过审查的合成样例。
+路径都相对于发布目录，每项只允许读取自己声明的文件。读取器拒绝未知键、上级目录跳转和链接。
+
+| 类型 | 每项的文件与选择条件 |
+| --- | --- |
+| `field_result` | `file` 为结果 HDF5，另给出 `case_manifest`、`case_payload`，可选 `metrics_file`。 |
+| `run` | 已结束的 `run.json`、`case_manifest`、`case_payload` 和可选的 `result_file`。声明 `metrics_file` 时必须同时声明 `result_file`。 |
+| `quick_design` | `quick_design.json` 和从零开始的候选行号 `row`。 |
+| `bo_condition` | 已结束的 `optimization.json`、从零开始的 `history_index`、`batch_file` 和唯一的 `condition_id`。可选的 `result_file` 为所选工况提供依据。 |
+
+`record.list` 仅返回可公开的摘要。把 `next_cursor` 传给下一次调用即可继续读取。引用与游标仅在当前工作进程会话内有效。
+未知或已失效的引用及游标均返回 `protocol.invalid_arguments`，原因为 `unknown_reference`。
+每条完整记录回复最多 64 KiB。工作进程在最后一个能完整放入回复的条目处结束该页。
+单项超限时返回 `protocol.frame_too_large`。
+
+`record.read` 分别报告执行、收敛、设计合格性、优化和研究验收结果。每个指标带有数值、单位、状态和原因。
+配对成功时，二维换热量单位为 W/m，三维为 W。指标文件缺失或不匹配时返回 `not_recorded`。
+快速设计中保存为 `NaN`、`Infinity` 或 `-Infinity` 的数值返回 null，原因为 `nonfinite`。
+设计判据为 null 表示原记录未给出结论。失败运行可能缺少场结果判定。场结果缺少合格性依据时，判定为未核实。
+区间状态 `within_margin` 表示使用了外推。当前实验验证状态为 `not_established`。
+记录仅返回场名称和标量依据，数组保存在本地文件中。
 
 ## 错误和关闭
 

@@ -3,7 +3,7 @@
 [中文](protocol.zh-CN.md)
 
 The desktop application starts one worker for each window. The source command is
-`python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR]`.
+`python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR] [--example-records DIR]`.
 The window uses a new UUID under the session manager's `jobs/` directory. The worker appends
 diagnostics to `worker.log` there. The CLI calculation modes run in their own process.
 
@@ -64,7 +64,7 @@ The handshake gives the selected protocol, the package version, the public opera
 with handlers, and four entries in `native_libraries`. Each entry contains the library name,
 its ABI version and `source_commit` from the matching library publication record. A null
 `source_commit` means that the selected library has no matching publication record. The
-handshake contains no library or store path. The worker advertises thirteen operations and seven routes.
+handshake contains no library or store path. The worker advertises fifteen operations and seven routes.
 The route table below gives the stop actions for each route.
 
 ## Operations
@@ -72,7 +72,7 @@ The route table below gives the stop actions for each route.
 The [schema files](../python/applications/protocol/schemas/v1) specify the fields.
 Each operation file has `$defs/params` and `$defs/result`. The worker validates input with
 JSON Schema Draft 2020-12 and local references. The contract tests also validate responses.
-Each number schema gives its unit in `x-unit`. A count is an integer.
+A number schema gives a fixed unit in `x-unit` or names a sibling unit field in `x-unit-from`. A count is an integer.
 An integer field accepts only a JSON integer without a decimal point or an exponent, for example `2`.
 The worker rejects `2.0`, `2e0` and `true` with `protocol.invalid_arguments`. Standard Draft 2020-12 accepts
 an integral number such as `2.0` or `2e0` as an integer, and it does not accept a boolean.
@@ -87,6 +87,8 @@ The normalized configuration uses the field names from `ComputeConfig.to_dict()`
 | `case.resolve_inlet_flow` | Normalized configuration | Both inlet speeds in m/s |
 | `case.preflight` | Normalized configuration | Errors, warnings and information. Each finding has a code, message and details. A text-only finding has a null code. |
 | `design.sensitivity_sweep` | Topology, fixed inputs, two different axes, screening metric and 3–25 steps | Axis values and a grid indexed by y, then x. A failed point is null. The response gives the failure count, first failure and scope note. |
+| `record.list` | Optional integer `limit` (1–20, default 10) and opaque `cursor` | Public summaries and nullable `next_cursor`. |
+| `record.read` | One opaque `ref` from the public list | Public identity, saved state, metric and claim evidence, and field names. |
 | `optimization.load_design` | `study_dir`, `design_index` and `current_config` | The saved continuous-field case in `config`, after the geometry, field and mass-flow checks. |
 
 For the two TPMS queries, each numeric input must be greater than zero. Use absolute inlet
@@ -103,6 +105,42 @@ counts. A run retains its preflight token until the last confirmation. An edit, 
 or a window close prevents an old confirmation from starting the run.
 The optimization page applies a selected design only if the main form still has the same revision.
 It shows load errors on the page. Closing the window discards the reply.
+
+### Public record publication
+
+The trusted launcher can set `--example-records DIR` on the worker. It reads exactly
+`DIR/manifest.json` at startup. A missing directory or manifest gives an empty list. An invalid manifest,
+duplicate selector or missing declared file stops startup. Use a dedicated public checkout. To prepare
+the tracked 2D air example, run `python -m engineering.scripts.publish_public_air` from its root with
+the configured native extensions. The command runs the case once, checks the saved IDs and metrics,
+and creates a new read-only publication in `.cache/agent-public`.
+
+The UTF-8 manifest has two keys, `format` (the literal `tm1_public_records_v1`) and `entries`.
+Each entry specifies a `kind`, its main `file`, and an `origin` of `air_2d` or `synthetic`.
+Use only tracked public inputs or reviewed synthetic fixtures. All paths are relative to the publication.
+Each entry admits only its declared files. The reader rejects unknown keys, parent traversal and links.
+
+| Kind | Files and selector for one entry |
+| --- | --- |
+| `field_result` | Result HDF5 as `file`, plus `case_manifest`, `case_payload` and optional `metrics_file`. |
+| `run` | Final `run.json`, `case_manifest`, `case_payload` and optional `result_file`. A `metrics_file` requires a `result_file`. |
+| `quick_design` | `quick_design.json` and the zero-based candidate `row`. |
+| `bo_condition` | Final `optimization.json`, zero-based `history_index`, `batch_file` and unique `condition_id`. An optional `result_file` supplies evidence for that condition. |
+
+`record.list` returns only public summaries. Pass `next_cursor` to read the next page. Each
+reference and cursor belongs to that worker session. An unknown or expired reference or cursor gives
+`protocol.invalid_arguments` with reason `unknown_reference`. A complete worker record reply fits
+within 64 KiB. The worker ends a page at the last complete item that fits. A single oversized item
+gives `protocol.frame_too_large`.
+
+`record.read` separates execution, convergence, design qualification, optimization and study acceptance.
+Each metric has a value, unit, status and reason. Matched heat duty is in W/m for 2D and W for 3D.
+A missing or mismatched metrics file gives `not_recorded`. A Quick Design value saved as `NaN`,
+`Infinity` or `-Infinity` gives a null value and reason `nonfinite`. A null design gate means that
+the owner supplied no verdict. A failed run can have no field claim. A field without qualification
+has an unverified claim. A range status of `within_margin` records extrapolation. The current
+experimental validation status is `not_established`. The record returns field names and scalar
+evidence. Arrays stay in the saved files.
 
 ## Errors and shutdown
 

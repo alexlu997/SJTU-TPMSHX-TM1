@@ -85,13 +85,18 @@ def _reply_frame(identifier, message):
                                     exception=type(exc).__name__, notes=[]).reply(identifier))
 
 
-def _queries(catalog, args, queries, events):
+def _queries(catalog, args, records, queries, events):
     from .query import warm_geometry
     while item := queries.get():
         identifier, method, params = item
         try:
             handler = catalog.handler(method)
-            result = handler(catalog, args, **params) if method == 'protocol.hello' else handler(**params)
+            if method == 'protocol.hello':
+                result = handler(catalog, args, **params)
+            elif method.startswith('record.'):
+                result = handler(records, identifier, **params)
+            else:
+                result = handler(**params)
             message = dict(jsonrpc='2.0', id=identifier, result=result)
         except Exception as exc:
             message = _exception_reply(identifier, exc)
@@ -424,11 +429,14 @@ def cancel(service, job_id):
 
 
 def serve(reader, writer, args):
+    from .record_scope import RecordScope
+
     catalog = Catalog()
+    records = RecordScope(args.example_records, catalog)
     events, queries = Queue(), Queue()
     service = Service(args, catalog, events, writer)
     Thread(target=_read, args=(reader, catalog, events), name='client-reader', daemon=True).start()
-    Thread(target=_queries, args=(catalog, args, queries, events), name='query', daemon=True).start()
+    Thread(target=_queries, args=(catalog, args, records, queries, events), name='query', daemon=True).start()
     try:
         while not service.closing or service.children or service.store.recovering:
             service.tick()
