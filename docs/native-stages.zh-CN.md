@@ -4,14 +4,14 @@
 
 ## 现行原生接口
 
-四个原生阶段均使用纯 nanobind 扩展：几何扩展接口 2（`_tm1_geometry`）、准备扩展接口 2（`_tm1_preparation`）、求解扩展接口 1（`_tm1_solver`）与结果扩展接口 3（`_tm1_result`）。
+四个原生阶段均使用纯 nanobind 扩展：几何扩展接口 2（`_tm1_geometry`）、准备扩展接口 3（`_tm1_preparation`）、求解扩展接口 2（`_tm1_solver`）与结果扩展接口 3（`_tm1_result`）。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
 每个扩展仅导出 `PyInit__tm1_<stage>`（Windows 上另含锁定的 nanobind 运行时导出），不再导出任何 C ABI 入口。
 
 | 阶段 | 现行 nanobind 入口（`_tm1_preparation`） |
 | --- | --- |
-| 二维准备（接口 2） | `prepare_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,case}`、`prepare_2d_stripe_case` |
-| 三维准备（接口 2） | `prepare_3d_{continuous,spatial}_{capacities,resolve_flow,case}` |
+| 二维准备（接口 3） | `prepare_2d_{uniform,continuous,zoned,sigmoid}_{capacities,resolve_flow,case}`、`prepare_2d_stripe_case` |
+| 三维准备（接口 3） | `prepare_3d_{continuous,spatial}_{capacities,resolve_flow,case}` |
 | Quick Design 准备 | `prepare_quick_design`、`quick_pressure_fractions` |
 
 持有动态存储的结果返回具独立所有权的句柄对象（`PreparedFlow2D`、`PreparedCase2D`、`SigmoidPrefix`、`PreparedFlow3D`、`PreparedCase3D`、`QuickPrepared`），复制或分离数据后调用 `.close()` 确定性释放。

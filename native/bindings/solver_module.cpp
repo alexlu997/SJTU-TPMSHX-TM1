@@ -135,7 +135,7 @@ void bind_volume(nb::module_& module);
 void bind_solver(nb::module_& module) {
     bind_plane(module);
     bind_volume(module);
-    module.attr("INTERFACE_VERSION") = 1;
+    module.attr("INTERFACE_VERSION") = 2;
     module.attr("BUILD_ID") = TPMSHX_STATE_BUILD_ID;
     nb::class_<QuickRun>(module, "QuickRun")
         .def_ro("status", &QuickRun::status)

@@ -564,7 +564,7 @@ def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path):
     save_result(result, tmp_path / 'unconverged.h5')
     restored = load_result(tmp_path / 'unconverged.h5')
     assert restored.run_status == result.run_status
-    assert restored.metadata['native']['solver_abi'] == 1
+    assert restored.metadata['native']['solver_abi'] == 2
 
 
 def test_water_error_preserves_a_truncated_native_cause():

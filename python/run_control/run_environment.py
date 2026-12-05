@@ -13,7 +13,17 @@ RUN_OVERRIDES = (
 )
 
 
+RETIRED_ROUGHNESS_OVERRIDES = ('TPMSHX_ROUGH_MODE', 'TPMSHX_ROUGH_EPS_UM')
+
+
+def reject_retired_roughness_env():
+    for name in RETIRED_ROUGHNESS_OVERRIDES:
+        if os.environ.get(name) is not None:
+            raise ValueError(f'{name} has been retired; remove this environment override')
+
+
 def capture_environment():
+    reject_retired_roughness_env()
     return {name: os.environ.get(name) for name in RUN_OVERRIDES}
 
 

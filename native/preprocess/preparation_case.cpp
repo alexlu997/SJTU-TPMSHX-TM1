@@ -2129,19 +2129,18 @@ void physical_grid_3d(PreparedCase3D& output,Records& records) {
             " exceeds the "+std::to_string(input.max_cells)+"-cell cap");
 }
 
-void prepare_thermal_sides_3d(PreparedCase3D& output,Records& records) {
+void prepare_thermal_sides_3d(PreparedCase3D& output) {
     material_geometry(output.input,output.options);
 
     const auto& model=output.input.geometry;
     if (model.delta_levelset!=0.)
         output.thermal_sides=geometry::asym::prepare_from_index(*geometry_index(model.topology,128),
             geometry::calibration(model.topology),model.cell_length_mm,model.wall_thickness_mm,model.delta_levelset);
-    host_3d(records,15);
 }
 
-void store_spatial_fields_3d(PreparedCase3D& output,std::vector<double> cell_mm,std::vector<double> wall_mm,Records& records) {
+void store_spatial_fields_3d(PreparedCase3D& output,std::vector<double> cell_mm,std::vector<double> wall_mm) {
     const auto& model=output.input.geometry;
-    prepare_thermal_sides_3d(output,records);
+    prepare_thermal_sides_3d(output);
     const auto cells=cell_mm.size();
     output.side_porosity=geometry::asym::split_porosity({output.total_porosity.data(),cells},.5).a;
     const auto drag=fixed_df_batch(static_cast<std::uint32_t>(model.topology),
@@ -2240,7 +2239,7 @@ void continuous_geometry_3d(PreparedCase3D& output,Records& records) {
     auto cell_mm=extrude(std::move(sampled[0])),wall_mm=extrude(std::move(sampled[1]));
     output.total_porosity=extrude(std::move(epsilon));output.area_density=extrude(std::move(area));
     output.hydraulic_diameter=extrude(std::move(diameter));output.thermal_porosity=extrude(std::move(thermal_epsilon));
-    store_spatial_fields_3d(output,std::move(cell_mm),std::move(wall_mm),records);
+    store_spatial_fields_3d(output,std::move(cell_mm),std::move(wall_mm));
 }
 
 void grid_geometry_3d(PreparedCase3D& output,Records& records) {
@@ -2281,7 +2280,7 @@ void grid_geometry_3d(PreparedCase3D& output,Records& records) {
         output.area_density[i]=geometry.area_density;output.hydraulic_diameter[i]=geometry.hydraulic_diameter;
         output.thermal_porosity[i]=geometry.epsilon;
     }
-    store_spatial_fields_3d(output,std::move(cell_mm),std::move(wall_mm),records);
+    store_spatial_fields_3d(output,std::move(cell_mm),std::move(wall_mm));
 }
 
 void air_spatial_ranges_3d(const PreparedCase3D& output,std::size_t side,Records& records) {
@@ -2324,7 +2323,7 @@ void prepare_geometry_3d(PreparedCase3D& output,Records& records,bool check_spee
     if (input.continuous) continuous_geometry_3d(output,records);
     else if (input.geometry_mode==2) grid_geometry_3d(output,records);
     else {
-        prepare_thermal_sides_3d(output,records);
+        prepare_thermal_sides_3d(output);
         output.total_porosity.assign(cells,uniform.epsilon);
         output.side_porosity.assign(cells,uniform.epsilon_a);
         const auto drag=fixed_df_batch(static_cast<std::uint32_t>(model.topology),

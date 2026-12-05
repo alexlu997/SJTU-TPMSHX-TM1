@@ -88,18 +88,23 @@ def test_fixed_and_configured_flows_agree_with_capacities(monkeypatch, mode, exp
 
 
 @pytest.mark.parametrize('mode', ['uniform', 'xy', 'xyz', 'grid', 'offset'])
-@pytest.mark.parametrize('selection', ['cap', 'cap-negative', 'roughness', 'chi'])
+@pytest.mark.parametrize('selection', ['cap', 'cap-negative', 'roughness-mode', 'roughness-eps', 'chi'])
 def test_host_environment_errors_are_reported(monkeypatch, mode, selection):
     config = _configuration(mode)
+    pattern = None
     if selection == 'cap':
         monkeypatch.setenv('TPMSHX_MAX_CELLS_3D', 'bad')
     elif selection == 'cap-negative':
         monkeypatch.setenv('TPMSHX_MAX_CELLS_3D', '-5')
-    elif selection == 'roughness':
-        monkeypatch.setenv('TPMSHX_ROUGH_EPS_UM', 'bad')
+    elif selection == 'roughness-mode':
+        monkeypatch.setenv('TPMSHX_ROUGH_MODE', 'bhatti_shah_1b')
+        pattern = r'TPMSHX_ROUGH_MODE.*retired'
+    elif selection == 'roughness-eps':
+        monkeypatch.setenv('TPMSHX_ROUGH_EPS_UM', '100')
+        pattern = r'TPMSHX_ROUGH_EPS_UM.*retired'
     else:
         monkeypatch.setenv('TPMSHX_CHI_S', 'bad')
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=pattern):
         api.prepare_case(config, case_id='env-error')
 
 

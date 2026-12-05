@@ -17,11 +17,11 @@ struct VolumeRequest {
     tpmshx_stage_size_option_v1 max_iter_simple, max_outer_ltne, thermal_iterations;
     tpmshx_stage_size_option_v1 coarse_iterations, parallel_threshold;
     tpmshx_stage_double_option_v1 outer_tol_K, thermal_relaxation, simple_velocity_relaxation;
-    tpmshx_stage_double_option_v1 mom_tol, mass_local_tol, mass_global_tol, solid_seed_K, roughness_height_m;
+    tpmshx_stage_double_option_v1 mom_tol, mass_local_tol, mass_global_tol, solid_seed_K;
     VolumeUintOption pressure_shooting, variable_rho_cp, conservative;
     VolumeUintOption strict_mass_balance, force_cell_centered, refined_port_energy;
     VolumeUintOption sco2_local_pressure_a, coarse_bootstrap, adaptive_pressure_tolerance, track_momentum;
-    VolumeUintOption roughness_mode, envelope_mode;
+    VolumeUintOption envelope_mode;
     const char* convergence_mode;
     tpmshx_model_h_iteration_options_v1 model_h;
     const tpmshx_energy_options_v1* energy;

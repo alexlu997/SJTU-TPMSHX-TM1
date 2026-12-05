@@ -13,7 +13,6 @@ tests/python/design/test_sizing_inner.py
 tests/python/design/test_sizing_outer.py
 tests/python/design/test_wall_thickness_nodes.py
 tests/python/engineering_tm1/test_benchmark_main_compute.py
-tests/python/engineering_tm1/test_render_tool_failures.py
 tests/python/engineering_tm1/test_retained_tool_imports.py
 tests/python/engineering_tm1/test_smoke_boot.py
 tests/python/execution_tm1/test_cli_result_status.py

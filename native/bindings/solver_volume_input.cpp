@@ -174,7 +174,6 @@ void VolumeInputHolder::options(nb::dict data) {
     o.mass_local_tol = scalar("mass_local_tol");
     o.mass_global_tol = scalar("mass_global_tol");
     o.solid_seed_K = scalar("solid_seed_K");
-    o.roughness_height_m = scalar("roughness_height_m");
     o.energy_omega = scalar("energy_omega");
     o.energy_update_tolerance = scalar("energy_update_tolerance");
     o.energy_coupled_tolerance = scalar("energy_coupled_tolerance");
@@ -189,7 +188,6 @@ void VolumeInputHolder::options(nb::dict data) {
     o.coarse_bootstrap = flag_opt("coarse_bootstrap");
     o.adaptive_pressure_tolerance = flag_opt("adaptive_pressure_tolerance");
     o.track_momentum = flag_opt("track_momentum");
-    o.roughness_mode = mode_opt("roughness_mode");
     o.envelope_mode = mode_opt("envelope_mode");
     if (data.contains("convergence_mode")) o.convergence_mode = text(data["convergence_mode"]).data;
     if (data.contains("energy")) {

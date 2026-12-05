@@ -27,7 +27,7 @@ sys.path.insert(0,sys.argv[1])
 import CoolProp.CoolProp as CP
 from tests.python.property_reference import fluid_props,fluid_nu,fluid_model
 from tests.python.eos_reference import check_water_state
-from tests.python.nu_reference import nu_from_Re,nu_water_topo,nu_sco2_selected,nu_extra_factor
+from tests.python.nu_reference import nu_from_Re,nu_water_topo,nu_sco2_selected
 from tm1.data_types.compute_config import Sco2NuConfig
 from tm1.run_control.run_warnings import warning_scope,warning_messages
 payload=json.load(sys.stdin)
@@ -71,8 +71,6 @@ for inp in payload['rows']:
                         parameter_version='qualification',source='qualification',applicability='qualification')
                     value=nu_sco2_selected(inp['topology'],a,pr,b*1000.,c*1000.,settings=settings)
                 row['values'][5]=float(value)
-            elif op=='roughness':
-                row['values'][5]=nu_extra_factor(a,inp['roughness'],eps_um=b*1e6,D_h_mm=c*1000.)
             else: raise ValueError('unknown reference operation')
         except (ValueError,RuntimeError) as error:
             row.update(status=1,error=str(error),values=[float('nan')]*7)
@@ -120,8 +118,6 @@ def native_properties(property_program):
                           else '{a:.17g} {b:.17g}').format(**row)
                 if row['op']=='fullnu':
                     suffix+=' {pr:.17g} {multiplier:.17g}'.format(**row)
-                elif row['op']=='roughness':
-                    suffix='{roughness} {a:.17g} {b:.17g} {c:.17g}'.format(**row)
                 lines.append('{id} {op} {fluid} '.format(**row)+suffix+'\n')
             text=''.join(lines)
         process=subprocess.run([str(path),'--workers',str(workers)],cwd=ROOT,env=env,
@@ -159,7 +155,7 @@ def equal_rows(actual,expected,requests):
             for value,target,atol in zip(got['values'][:5],want['values'][:5],PROPERTY_ATOL):
                 assert value == pytest.approx(target,rel=2e-10,abs=atol)
             assert np.isnan(got['values'][5:]).all()
-        elif request['op'] in ('nu','fullnu','roughness'):
+        elif request['op'] in ('nu','fullnu'):
             np.testing.assert_allclose(got['values'][5],want['values'][5],rtol=2e-10,atol=1e-10,equal_nan=True)
             assert np.isnan(got['values'][:5]+got['values'][6:]).all()
         else:
@@ -270,20 +266,6 @@ def test_full_nu_invalid_actual_pr_or_multiplier_recovers(native_properties):
     assert [r['status'] for r in actual]==[1,1,1,0]
     assert all(np.isnan(r['values']).all() for r in actual[:3])
     assert actual[-1]['values'][5]>0
-
-
-@pytest.mark.parametrize('mode',['baseline','norris_1a','bhatti_shah_1b'])
-def test_optional_air_roughness_preserves_original_formula(native_properties,python_properties,mode):
-    rows=[dict(id=str(i),op='roughness',fluid='air',roughness=mode,a=re,b=eps,c=diameter)
-          for i,(re,eps,diameter) in enumerate((
-              (0.,1e-4,.003),(1.,0.,.001),(3000.,0.,.003),(10000.,3.1e-5,.003),
-              (50000.,1e-4,.004),(1e6,1e-5,.006)))]
-    actual=native_properties(rows)
-    equal_rows(actual,python_properties(rows),rows)
-    if mode!='bhatti_shah_1b':
-        assert all(r['values'][5]==1 for r in actual)
-    else:
-        assert np.isnan(actual[0]['values'][5])  # no invented zero-Re fallback
 
 
 def test_full_transport_keeps_actual_water_phase_guard_separate(native_properties,python_properties):

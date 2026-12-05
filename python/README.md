@@ -28,9 +28,9 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 
 ### 现行原生阶段绑定
 
-四个阶段均调用 nanobind CPython 扩展（`_tm1_geometry` 接口 2、`_tm1_preparation` 接口 2、`_tm1_solver` 接口 1 与 `_tm1_result` 接口 3）。
+四个阶段均调用 nanobind CPython 扩展（`_tm1_geometry` 接口 2、`_tm1_preparation` 接口 3、`_tm1_solver` 接口 2 与 `_tm1_result` 接口 3）。
 
-- **前处理准备（`native/bindings/`、`native/preprocess/`，接口 2）**：`python/cpp_interface/native_preparation.py`、`python/cpp_interface/_native_preparation_3d.py` 与 `python/cpp_interface/preparation_host.py` 绑定 `_tm1_preparation` 上的二维和三维 nanobind 入口及回调。`python/preprocess/two_d/preparation.py` 使用绑定在句柄释放前复制的数组与元数据构造不可变的二维 `CaseData`。`python/preprocess/three_d/preparation.py` 使用绑定在句柄释放前分离的 `bytes` 支撑数组与元数据构造不可变的三维 `CaseData`。`python/physical_models/zone_units.py` 负责保存分区数据的单位转换。
+- **前处理准备（`native/bindings/`、`native/preprocess/`，接口 3）**：`python/cpp_interface/native_preparation.py`、`python/cpp_interface/_native_preparation_3d.py` 与 `python/cpp_interface/preparation_host.py` 绑定 `_tm1_preparation` 上的二维和三维 nanobind 入口及回调。`python/preprocess/two_d/preparation.py` 使用绑定在句柄释放前复制的数组与元数据构造不可变的二维 `CaseData`。`python/preprocess/three_d/preparation.py` 使用绑定在句柄释放前分离的 `bytes` 支撑数组与元数据构造不可变的三维 `CaseData`。`python/physical_models/zone_units.py` 负责保存分区数据的单位转换。
 - **入口物性查询**使用 `python/cpp_interface/inlet_properties.py` 的两个 nanobind 入口。独立的 `physical_models.tpms_calc.compute` 调用 `_tm1_preparation.query_cached_inlet`。调用方提供几何时使用 `_tm1_preparation.query_inlet_properties`。准备扩展持有共享缓存。Python 选择注册流体及查询路径，逐次计算 `K_ss` 并处理警告。见[入口物性查询](../docs/native-stages.zh-CN.md#入口物性查询)。
 - **完整二维与三维执行**。Python 求解宿主校验已保存工况、重放警告并组装 `FieldResult`。二维绑定通过 `_tm1_solver.Run2D`、三维绑定通过 `_tm1_solver.Run3D` 执行求解、恢复检查点并复制捕获数据。两个绑定均按诊断目录翻译失败原因。
 - **执行与适用性记录**：保存态二维／三维运行在原生结果释放前分离适用性分组、闭合记录与账本。`python/cpp_interface/solver_library/stage_capture.py` 以纯 Python 规范化分离后的捕获记录，`python/solvers/stage_execution.py` 将原生报告关联到可移植模型角色，`python/data_types/field_result.py` 发布 `execution_record`（`full_execution_v1`）及带 `scope_notes` 的 `applicability_evidence`。`python/solvers/execution_record.py` 仅在非阶段或测试构造的 `FieldResult` 缺少该字段时补充组装 `full_execution_v1`。
@@ -60,7 +60,7 @@ compute -> preprocess.api.prepare_case -> CaseData -> solvers.api.run_case -> Fi
 | 阶段评估与资格判断 | [result_stage.cpp](../native/postprocess/result_stage.cpp): `evaluate`, `evaluate_applicability`, `evaluate_physical_balance`, `evaluate_qualification` |
 
 几何扩展使用接口版本 2。
-准备扩展使用接口版本 2（`_tm1_preparation`，纯 nanobind）。
+准备扩展使用接口版本 3（`_tm1_preparation`，纯 nanobind）。
 结果扩展使用接口版本 3。
 求解器内部边界见[C++ 接入说明](../docs/cpp-migration.zh-CN.md)，Python 保留职责见[架构说明](../docs/architecture.zh-CN.md#retained-python-responsibilities)。
 

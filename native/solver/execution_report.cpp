@@ -227,7 +227,6 @@ Report effective_settings(const SavedVolume& saved, const VolumeResultView& resu
         if (controls.alpha_solid!=controls.alpha_a) settings.emplace("solid_relaxation", controls.alpha_solid);
     }
     constexpr const char* envelopes[]{"raise", "warn", "off"};
-    constexpr const char* roughness[]{"baseline", "norris_1a", "bhatti_shah_1b"};
     Object startup{{"used", bool(raw.outer_count && raw.outer[0].startup_total_iterations)}};
     if (raw.outer_count && raw.outer[0].startup_total_iterations && run.model_h.count)
         startup.emplace("first_call_iteration_cap", run.model_h.records[0].max_iterations);
@@ -237,8 +236,7 @@ Report effective_settings(const SavedVolume& saved, const VolumeResultView& resu
          {"warm_iterations", c.warm_simple_iterations}, {"simple_velocity_relaxation", c.simple.alpha_velocity},
          {"pressure_relaxation", c.simple.alpha_pressure}, {"density_relaxation", c.simple.alpha_density},
          {"pressure_shooting", bool(c.pressure_shooting)}, {"adaptive_pressure_tolerance", bool(c.simple.adaptive_pressure_tolerance)},
-         {"envelope_mode", envelopes[c.envelope_mode]}, {"roughness_mode", roughness[c.roughness_mode]},
-         {"roughness_height_m", c.roughness_height},
+         {"envelope_mode", envelopes[c.envelope_mode]},
          {"sco2_local_pressure_A", bool(c.sco2_local_pressure_a)}, {"coarse_bootstrap", bool(c.coarse_bootstrap)},
          {"coarse_iterations", c.coarse_iterations}, {"strict_mass_balance", bool(c.strict_mass_balance)}},
         {{"method", result.evidence.thermal_mode}, {"algorithm", text(run.algorithm)}, {"variable_rho_cp", bool(c.variable_rho_cp)},

@@ -1,5 +1,5 @@
 """Fixed-flow preparation and equal-weight multi-condition objectives."""
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -12,7 +12,7 @@ from uuid import uuid4
 import numpy as np
 
 from tm1.run_control.cancellation import CancelledError
-from tm1.data_types.compute_config import ComputeConfig
+from tm1.data_types.compute_config import ComputeConfig, reject_retired_research_options
 from tm1.data_types.field_result import FieldResult
 from tm1.data_types.metric_spec import full_metric_version
 from tm1.run_control.module_ports import RunControl
@@ -34,7 +34,30 @@ ConditionInput = tuple[str, ComputeConfig, float, float]
 _METRICS = ('Q_B', 'dP_A', 'dP_B')
 
 
+def _reject_retired_result_inputs(field, prefix=None):
+    """Reject stored results carrying retired roughness inputs from optimization."""
+    metadata = field.metadata
+    parameters = metadata.get('parameters')
+    if isinstance(parameters, Mapping):
+        try:
+            reject_retired_research_options(parameters)
+        except ValueError as exc:
+            detail = str(exc).replace('Remove these research options', 'Recompute with the current model')
+            raise ValueError(f'{prefix}: {detail}' if prefix else detail) from None
+    execution = metadata.get('execution_record')
+    for settings in (metadata.get('effective_settings'),
+                     execution.get('effective_settings') if isinstance(execution, Mapping) else None):
+        if isinstance(settings, Mapping):
+            flow = settings.get('flow')
+            if isinstance(flow, Mapping):
+                retired = sorted(key for key in flow if key in ('roughness_mode', 'roughness_height_m'))
+                if retired:
+                    detail = f'Air roughness overrides are retired: {retired}. Recompute with the current model.'
+                    raise ValueError(f'{prefix}: {detail}' if prefix else detail)
+
+
 def _full_result_metadata(field):
+    _reject_retired_result_inputs(field)
     metadata = field.metadata
     dimension = metadata.get('dimension')
     if (dimension not in (2, 3) or field.grid['dimension'] != dimension
@@ -73,7 +96,7 @@ def _check_baseline_case(reference, case, flow_a, flow_b):
         fixed_keys = ('L', 'H', 'Lz', 'tpms_type', 'k_s', 'delta_levelset',
                 'fluid_type_A', 'fluid_type_B', 'T_inA', 'T_inB', 'P_inA', 'P_inB',
                 'fluid_A_cfg', 'fluid_B_cfg', 'df_mode', 'sco2_nu',
-                'variable_rho_cp', 'envelope_mode', '_environment', 'roughness_resolved')
+                'variable_rho_cp', 'envelope_mode', '_environment')
     for key in fixed_keys:
         if parameters[key] != case.parameters[key]:
             raise ValueError(f'baseline and candidate differ in fixed input {key}')
@@ -923,6 +946,7 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
                     and metric.spec.unit != ('W/m' if dimension == 2 else 'W')):
                 raise ValueError(f'{prefix}: Q_B unit disagrees with the result dimension')
         if qualify:
+            _reject_retired_result_inputs(field, prefix)
             from tm1.postprocess.api import evaluate_qualification
             qualification = evaluate_qualification(field, performance.metrics)
             acceptance = _optimization_acceptance(field, qualification, allow_nu_re_extrapolation)

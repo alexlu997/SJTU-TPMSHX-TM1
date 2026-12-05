@@ -25,15 +25,15 @@ Quick Design、保存态工况运行、离线评估和运行恢复分别从对�
 
 ## 四个原生镜像
 
-四个阶段均使用 nanobind CPython 扩展。前处理查询及二维、三维与 Quick 算例准备均使用前处理扩展接口 2（`_tm1_preparation`）。
-Quick Design、完整二维与完整三维运行均使用求解扩展接口 1。
+四个阶段均使用 nanobind CPython 扩展。前处理查询及二维、三维与 Quick 算例准备均使用前处理扩展接口 3（`_tm1_preparation`）。
+Quick Design、完整二维与完整三维运行均使用求解扩展接口 2。
 显式传入的 `RunControl.native_library` 选择本次求解镜像。同一进程可以接受该构建字节相同的副本，切换不同构建需要新进程。
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
 | `_tm1_geometry` | [native/bindings/](../native/bindings/) 与 [native/geometry/](../native/geometry/) | 几何接口 2：TPMS 单元几何、chi/Kss、由 LUT 孔隙率与面积计算的材料值、网格、端口、样条、sigmoid 场与分区。 |
-| `_tm1_preparation` | [native/bindings/](../native/bindings/) 与 [native/preprocess/](../native/preprocess/) | 前处理接口 2（nanobind）。负责物性、Nu、固定 D-F、二维／三维／Quick 准备、入口查询、sigmoid 表插值及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
-| `_tm1_solver` | [native/bindings/](../native/bindings/) 与 [native/solver/](../native/solver/) | 求解扩展接口 1（`Run2D`、`Run3D` 与 Quick Design）：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
+| `_tm1_preparation` | [native/bindings/](../native/bindings/) 与 [native/preprocess/](../native/preprocess/) | 前处理接口 3（nanobind）。负责物性、Nu、固定 D-F、二维／三维／Quick 准备、入口查询、sigmoid 表插值及共享的入口、sigmoid 表、标量几何与 EOS 缓存。 |
+| `_tm1_solver` | [native/bindings/](../native/bindings/) 与 [native/solver/](../native/solver/) | 求解扩展接口 2（`Run2D`、`Run3D` 与 Quick Design）：SIMPLE 流动、model-h、温度与 T-SOU 保守能量。 |
 | `_tm1_result` | [native/bindings/](../native/bindings/) 与 [native/postprocess/](../native/postprocess/) | 结果接口 3（`float64` 数组与 `int32` 分区标签）：工程指标、物理平衡、适用性检查、分区统计与资格判断。 |
 
 共享系数、范围与默认值统一来自 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) 与 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json)。
