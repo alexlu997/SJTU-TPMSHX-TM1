@@ -382,25 +382,40 @@ def test_windows_crt_rejects_mixed_x86_dll_and_replaced_collected_product(tmp_pa
     (internal / 'PySide6').mkdir()
     (internal / 'PySide6' / 'MSVCP140_1.dll').write_bytes(_minimal_pe(0x8664, b'satellite'))
     records = verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
-    assert [item['rel_path'] for item in records] == list(REQUIRED_CRT_DLLS)
+    assert [item['rel_path'] for item in records] == [f'_internal/{name}' for name in REQUIRED_CRT_DLLS]
     assert all(item['machine'] == '0x8664' and item['version'] == '14.53.38000.0' for item in records)
 
-    # Duplicate base name under PySide6 must be rejected.
+    # Correct three files in _internal plus an old DLL next to the EXE must be rejected.
+    exe_sibling = bundle / 'MSVCP140.DLL'
+    exe_sibling.write_bytes(_minimal_pe(0x8664, b'old-14.44-msvcp140'))
+    with pytest.raises(ValueError, match=r"Duplicate Windows CRT base name msvcp140\.dll.*_internal/msvcp140\.dll.*MSVCP140\.DLL"):
+        verify_collected_windows_crt(
+            bundle,
+            collected,
+            read_version=lambda path: (14, 44, 35211, 0) if path == exe_sibling else (14, 53, 38000, 0),
+        )
+    exe_sibling.unlink()
+
+    # Duplicate base name under _internal/PySide6 must be rejected with paths relative to bundle_root.
     dup = internal / 'PySide6' / 'MSVCP140.dll'
     shutil.copy2(crt_dir / 'msvcp140.dll', dup)
-    with pytest.raises(ValueError, match='Duplicate Windows CRT base name msvcp140.dll'):
+    with pytest.raises(ValueError, match=r"Duplicate Windows CRT base name msvcp140\.dll.*_internal/msvcp140\.dll.*_internal/PySide6/MSVCP140\.dll"):
         verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
     dup.unlink()
 
     # Replaced product file (different hash, same valid version and x64 machine) must be rejected.
     (internal / 'msvcp140.dll').write_bytes(_minimal_pe(0x8664, b'tampered-msvcp140'))
-    with pytest.raises(ValueError, match='SHA-256.*differs from source'):
+    with pytest.raises(ValueError, match=r'_internal/msvcp140\.dll SHA-256.*differs from source'):
         verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
 
-    # Misplaced CRT DLL outside _internal root must be rejected.
+    # Misplaced CRT DLL outside _internal root (both in PySide6 and next to EXE) must be rejected.
     (internal / 'msvcp140.dll').unlink()
     shutil.copy2(crt_dir / 'msvcp140.dll', internal / 'PySide6' / 'msvcp140.dll')
-    with pytest.raises(ValueError, match='must reside at _internal root'):
+    with pytest.raises(ValueError, match=r'must reside at _internal root, found _internal/PySide6/msvcp140\.dll'):
+        verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
+    (internal / 'PySide6' / 'msvcp140.dll').unlink()
+    shutil.copy2(crt_dir / 'msvcp140.dll', bundle / 'msvcp140.dll')
+    with pytest.raises(ValueError, match=r'must reside at _internal root, found msvcp140\.dll'):
         verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
 
 

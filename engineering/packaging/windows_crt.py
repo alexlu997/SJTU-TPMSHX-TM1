@@ -245,7 +245,7 @@ def verify_collected_windows_crt(
         raise ValueError(f'Unexpected collected CRT source set: missing={missing}, extra={extra}')
 
     matches: dict[str, list[Path]] = {name: [] for name in REQUIRED_CRT_DLLS}
-    for candidate in internal.rglob('*'):
+    for candidate in root.rglob('*'):
         if candidate.is_file():
             key = candidate.name.lower()
             if key in matches:
@@ -253,14 +253,14 @@ def verify_collected_windows_crt(
 
     records: list[dict[str, object]] = []
     for name in REQUIRED_CRT_DLLS:
-        found = sorted(matches[name], key=lambda item: item.relative_to(internal).as_posix().lower())
+        found = sorted(matches[name], key=lambda item: item.relative_to(root).as_posix().lower())
         if not found:
-            raise FileNotFoundError(f'Missing collected Windows CRT DLL under {internal}: {name}')
+            raise FileNotFoundError(f'Missing collected Windows CRT DLL under {root}: {name}')
         if len(found) > 1:
-            rels = [item.relative_to(internal).as_posix() for item in found]
-            raise ValueError(f'Duplicate Windows CRT base name {name} under {internal}: {rels}')
+            rels = [item.relative_to(root).as_posix() for item in found]
+            raise ValueError(f'Duplicate Windows CRT base name {name} under {root}: {rels}')
         product = found[0]
-        rel = product.relative_to(internal).as_posix()
+        rel = product.relative_to(root).as_posix()
         if product.parent != internal:
             raise ValueError(
                 f'Collected Windows CRT DLL {name} must reside at {contents_directory} root, found {rel}'
