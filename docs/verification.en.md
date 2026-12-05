@@ -50,7 +50,9 @@ CI renders a real 3D volume in a separate Qt process. It checks field changes, P
 
 Current macOS CI uses the `macos-15` arm64 image. GitHub [retired macOS 14 images](https://github.com/actions/runner-images/issues/13518) on 2026-11-02.
 The protected summary check keeps its name, `tests (macos-14, 3.13)`. It still requires the current macOS jobs and all existing checks.
-Branch protection and the required check set stay unchanged.
+Current Windows CI uses the `windows-2025` x64 image with Visual Studio 2026 (toolset `v145`, generator `Visual Studio 18 2026`).
+The protected summary checks keep their names, `tests (windows-2022, 3.12)` and `tests (windows-2022, 3.13)`. They still require the current Windows jobs and all existing checks.
+Branch protection and the required check set stay unchanged. Windows source runs require the x64 Microsoft Visual C++ Redistributable (`>= 14.52`).
 
 GitHub workflows use checkout v7, setup-python v7, upload-artifact v7, and download-artifact v8 for shard gates. Action runtimes do not change solver Python environments. Each `minimal-postprocess-run` job in `ci` validates real files from a complete environment in a separate minimal environment. Base and separate BO runs cover macOS/Python 3.13 and Windows/Python 3.12 and 3.13. The `bo-tests` job runs on Windows for all runtime tiers and on macOS for the `application` tier.
 
@@ -74,7 +76,7 @@ To compare the published images with the export manifests, run one of these comm
 ```
 
 The check does not build, load, or replace an image. It uses `nm` and `otool` on macOS, and `nm` and `readelf` on Linux.
-On Windows, it uses `dumpbin`. Run it from a Visual Studio developer shell.
+On Windows, it uses `dumpbin`. Run it from a Visual Studio 2026 developer shell.
 With `--directory`, the check compares the images with the manifests of the checkout that runs the script.
 For each image, the check prints the inspected path, `source_commit`, and the number of `source_changes` from the build record.
 A `WARNING: dirty build` line identifies an image that was built from a checkout with tracked changes.

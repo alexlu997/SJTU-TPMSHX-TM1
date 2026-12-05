@@ -349,7 +349,17 @@ def _record_coolprop_build(cache: Path, host: str, role: str) -> None:
 
 
 def coolprop_build_record(cache: Path, host: str, role: str) -> dict:
-    return build_coolprop.coolprop_build_record(cache, host, role, LOCK)
+    record = build_coolprop.coolprop_build_record(cache, host, role, LOCK)
+    if host == "windows-x64":
+        expected_generator = LOCK["cmake"][host]["generator"]
+        cmake_cache = record.get("sdk", {}).get("cmake_cache", {})
+        actual_generator = cmake_cache.get("CMAKE_GENERATOR") if isinstance(cmake_cache, dict) else None
+        if actual_generator != expected_generator:
+            raise RuntimeError(
+                f"CoolProp build record generator {actual_generator!r} differs from locked generator "
+                f"{expected_generator!r}: {record['record_source']}"
+            )
+    return record
 
 
 def build(cache: Path, host: str, python: Path, lock: Path, component: str) -> None:
