@@ -28,7 +28,6 @@ public:
     PropertyNumber divide(PropertyNumber first,PropertyNumber second);
     PropertyNumber power(PropertyNumber first,PropertyNumber second);
     PropertyNumber logarithm(PropertyNumber value);
-    PropertyNumber logarithm10(PropertyNumber value);
     PropertyNumber exponential(PropertyNumber value);
 private:
     template<class Function> PropertyNumber apply(std::uint32_t operation,Function function);

@@ -180,6 +180,24 @@ def test_partial_stage_protocol_is_rejected_before_execution(monkeypatch):
         run_case(case, _control())
 
 
+def test_saved_3d_case_with_retired_roughness_resolved_is_rejected(monkeypatch, tmp_path):
+    config = native_stage_support.volume_configuration(('air', 'water'), 'uniform')
+    case = prepare_case(config, case_id='saved-retired-roughness')
+    parameters = mutable_data(case.parameters)
+    parameters['roughness_resolved'] = {
+        'mode': 'bhatti_shah_1b', 'eps_um': 100.0, 'eps_m': 1e-4,
+    }
+    saved = tmp_path / 'retired_roughness_case.h5'
+    save_case(replace(case, parameters=parameters), saved)
+    reloaded = load_case(saved)
+    assert 'roughness_resolved' in reloaded.parameters
+    def forbidden(*args, **kwargs):
+        pytest.fail('retired saved 3D case must not reach native execution')
+    monkeypatch.setattr(full_3d_stage, 'run_stage', forbidden)
+    with pytest.raises(ValueError, match='roughness_resolved'):
+        run_case(reloaded, _control())
+
+
 @pytest.mark.parametrize('extras,message', [
     ({'use_anderson': True, 'tpms_type': 'Primitive'},
      '^use_anderson=True in SIMPLE has been retired; disable TPMSHX_PHASE_B/use_anderson$'),

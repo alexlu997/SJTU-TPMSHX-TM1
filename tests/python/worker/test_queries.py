@@ -38,7 +38,7 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
         paths = {name: extensions._path(name, None) for name in ('geometry', 'preparation', 'result')}
         paths['solver'] = Path(resolve_control(RunControl()).native_library)
-        versions = dict(geometry=2, preparation=2, solver=1, result=3)
+        versions = dict(geometry=2, preparation=3, solver=2, result=3)
         for row in answer['native_libraries']:
             name = row['name']
             revision = None

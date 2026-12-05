@@ -88,7 +88,7 @@ def test_flow_model_mapping():
 
 def test_embeds_roughness_flags():
     assert fp.get('air').embeds_roughness is False
-    assert fp.get('water').embeds_roughness is True   # experiment-trained D-F closure; skip air roughness modes
+    assert fp.get('water').embeds_roughness is True   # experiment-trained D-F closure; roughness is embedded
 
 
 @pytest.mark.parametrize('topo', ('Diamond', 'Gyroid'))

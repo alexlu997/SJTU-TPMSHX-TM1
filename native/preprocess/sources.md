@@ -41,7 +41,7 @@ Discrete design smoothing, sigmoid LUT geometry, thermal geometry and row D-F ke
 
 ## Preparation caches
 
-Preparation interface 2 (`_tm1_preparation`) shares standard geometry, CO₂/sCO₂ scalar properties, full inlets and sigmoid tables.
+Preparation interface 3 (`_tm1_preparation`) shares standard geometry, CO₂/sCO₂ scalar properties, full inlets and sigmoid tables.
 The inlet key preserves the fluid and geometry choices, resolved velocity and optional Nu settings.
 Each caller applies its own material and binds the saved source records to its warning scope.
 The preparation image owns sigmoid tables and both interpolation flags.

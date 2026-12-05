@@ -30,9 +30,9 @@ See [capabilities](../docs/capabilities.en.md) for approximation modes and exten
 
 ### Active native stage bindings
 
-All four stages use nanobind CPython extensions (`_tm1_geometry` interface 2, `_tm1_preparation` interface 2, `_tm1_solver` interface 1, and `_tm1_result` interface 3).
+All four stages use nanobind CPython extensions (`_tm1_geometry` interface 2, `_tm1_preparation` interface 3, `_tm1_solver` interface 2, and `_tm1_result` interface 3).
 
-- **Preparation (`native/bindings/`, `native/preprocess/`, interface 2)**: `python/cpp_interface/native_preparation.py`, `python/cpp_interface/_native_preparation_3d.py`, and `python/cpp_interface/preparation_host.py` bind the 2D and 3D nanobind entries and callbacks on `_tm1_preparation`. `python/preprocess/two_d/preparation.py` builds the immutable 2D `CaseData` from arrays and metadata that the binding copies before handle release. `python/preprocess/three_d/preparation.py` builds the immutable 3D `CaseData` from `bytes`-backed arrays and metadata that the binding detaches before handle release. `python/physical_models/zone_units.py` owns saved zone-unit conversion.
+- **Preparation (`native/bindings/`, `native/preprocess/`, interface 3)**: `python/cpp_interface/native_preparation.py`, `python/cpp_interface/_native_preparation_3d.py`, and `python/cpp_interface/preparation_host.py` bind the 2D and 3D nanobind entries and callbacks on `_tm1_preparation`. `python/preprocess/two_d/preparation.py` builds the immutable 2D `CaseData` from arrays and metadata that the binding copies before handle release. `python/preprocess/three_d/preparation.py` builds the immutable 3D `CaseData` from `bytes`-backed arrays and metadata that the binding detaches before handle release. `python/physical_models/zone_units.py` owns saved zone-unit conversion.
 - **Inlet-property queries** use two nanobind entries in `python/cpp_interface/inlet_properties.py`. Standalone `physical_models.tpms_calc.compute` uses `_tm1_preparation.query_cached_inlet`. Queries with supplied geometry use `_tm1_preparation.query_inlet_properties`. The preparation extension owns the shared caches. Python selects the registered fluid and query route, calculates `K_ss` for each call, and handles warnings. See [inlet-property query](../docs/native-stages.md#inlet-property-query).
 - **Full 2D and 3D execution.** The Python solver hosts validate saved cases, replay warnings, and build `FieldResult`. The 2D binding uses `_tm1_solver.Run2D` and the 3D binding uses `_tm1_solver.Run3D` for complete runs, checkpoint recovery, and detached capture. Both bindings translate failures with the diagnostic catalog.
 - **Execution and applicability records**: Saved 2D and 3D runs detach applicability groups, closure records, and ledgers before native release. `python/cpp_interface/solver_library/stage_capture.py` normalizes the detached capture records in pure Python. `python/solvers/stage_execution.py` links native reports to portable model roles, and `python/data_types/field_result.py` publishes `execution_record` (`full_execution_v1`) and `applicability_evidence` with `scope_notes`. `python/solvers/execution_record.py` assembles `full_execution_v1` only when a non-stage or test `FieldResult` omits it.
@@ -62,7 +62,7 @@ Use this table to find the C++ owner of a numerical rule.
 | Stage evaluation and qualification | [result_stage.cpp](../native/postprocess/result_stage.cpp): `evaluate`, `evaluate_applicability`, `evaluate_physical_balance`, `evaluate_qualification` |
 
 Geometry uses extension interface 2.
-Preparation uses extension interface 2 (`_tm1_preparation`, pure nanobind).
+Preparation uses extension interface 3 (`_tm1_preparation`, pure nanobind).
 Results use extension interface 3.
 See [C++ interfaces](../docs/cpp-migration.md) for solver internals and [kept Python responsibilities](../docs/architecture.md#retained-python-responsibilities) for the Python boundary.
 

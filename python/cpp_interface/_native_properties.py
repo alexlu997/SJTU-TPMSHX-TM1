@@ -97,7 +97,7 @@ def _restore(values, events, shape):
 
 
 _OPERATIONS = {1: 'add', 2: 'subtract', 3: 'multiply', 4: 'divide',
-               5: 'power', 6: 'log', 7: 'exp', 9: 'log10'}
+               5: 'power', 6: 'log', 7: 'exp'}
 _FLAGS = ((2, 'divide', 'divide by zero'), (4, 'over', 'overflow'),
           (8, 'under', 'underflow'), (1, 'invalid', 'invalid value'))
 

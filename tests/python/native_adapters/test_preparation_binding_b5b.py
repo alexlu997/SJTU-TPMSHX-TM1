@@ -42,7 +42,7 @@ class _FakeDLPackOnly:
 
 def test_b5b_module_surface_and_export_manifest():
     mod = extensions.load('preparation').module
-    assert mod.INTERFACE_VERSION == 2
+    assert mod.INTERFACE_VERSION == 3
     expected_entries = (
         'prepare_2d_uniform_capacities', 'prepare_2d_uniform_resolve_flow', 'prepare_2d_uniform_case',
         'prepare_2d_continuous_capacities', 'prepare_2d_continuous_resolve_flow', 'prepare_2d_continuous_case',

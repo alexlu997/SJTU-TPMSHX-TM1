@@ -51,13 +51,17 @@ def test_unsupported_host_does_not_select_a_solver_runtime(monkeypatch):
         extensions._path('preparation', None)
 
 
-@pytest.mark.parametrize('version', [0, 1, 3, 5])
-def test_wrong_interface_version_is_rejected(tmp_path, monkeypatch, version):
-    path = tmp_path / '_tm1_preparation.pyd'
+@pytest.mark.parametrize('stage,version', [
+    ('preparation', 0), ('preparation', 1), ('preparation', 2), ('preparation', 4),
+    ('solver', 0), ('solver', 1), ('solver', 3),
+])
+def test_wrong_interface_version_is_rejected(tmp_path, monkeypatch, stage, version):
+    path = tmp_path / f'_tm1_{stage}.pyd'
     path.write_bytes(b'wrong interface placeholder')
     monkeypatch.setattr(extensions, '_loaded', {})
     monkeypatch.setattr(extensions, '_changed', {})
-    monkeypatch.delitem(sys.modules, 'tm1.cpp_interface._tm1_preparation', raising=False)
+    module_name = f'tm1.cpp_interface._tm1_{stage}'
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
 
     class Loader:
         def create_module(self, spec):
@@ -68,10 +72,10 @@ def test_wrong_interface_version_is_rejected(tmp_path, monkeypatch, version):
 
     monkeypatch.setattr(extensions.importlib.util, 'spec_from_file_location',
                         lambda name, loc: ModuleSpec(name, Loader()))
-    with pytest.raises(RuntimeError, match='unsupported preparation interface'):
-        extensions.load('preparation', path)
-    assert 'preparation' not in extensions._loaded
-    assert 'tm1.cpp_interface._tm1_preparation' not in sys.modules
+    with pytest.raises(RuntimeError, match=f'unsupported {stage} interface'):
+        extensions.load(stage, path)
+    assert stage not in extensions._loaded
+    assert module_name not in sys.modules
 
 
 def test_load_failure_is_explicit_and_leaves_no_partial_state(tmp_path, monkeypatch):

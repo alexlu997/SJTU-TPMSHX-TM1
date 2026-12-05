@@ -218,7 +218,6 @@ Number PropertyArithmetic::divide(Number a,Number b) {return apply(4,[&]{volatil
 // std::pow returns NaN and raises FE_INVALID, as NumPy float64 power does.
 Number PropertyArithmetic::power(Number a,Number b) {return apply(5,[&]{volatile double x=a,y=b;return std::pow(x,y);});}
 Number PropertyArithmetic::logarithm(Number a) {return apply(6,[&]{volatile double x=a;return std::log(x);});}
-Number PropertyArithmetic::logarithm10(Number a) {return apply(9,[&]{volatile double x=a;return std::log10(x);});}
 Number PropertyArithmetic::exponential(Number a) {return apply(7,[&]{volatile double x=a;return std::exp(x);});}
 template<class Function> Number PropertyArithmetic::apply(std::uint32_t operation,Function function) {
     if (node_>=property_event_count) throw std::logic_error("property expression event extent exceeded");

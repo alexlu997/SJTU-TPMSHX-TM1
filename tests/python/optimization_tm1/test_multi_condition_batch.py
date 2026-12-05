@@ -266,6 +266,69 @@ def test_historical_batch_grid_recovery_never_prepares_again(tmp_path, monkeypat
     assert {path.relative_to(source): path.read_bytes() for path in source.rglob('*') if path.is_file()} == before
 
 
+def test_retired_roughness_3d_baseline_fails_batch_and_current_baseline_passes(
+        tmp_path, monkeypatch, native_control):
+    from tm1.file_io.result_io import save_result
+
+    cond_id, config, flow_a, flow_b = _conditions(1)[0]
+    uniform = [(cond_id, replace(config, zones=ZoneInputConfig()), flow_a, flow_b)]
+    current_baseline = _baseline(uniform)
+    _, current_field, current_perf = current_baseline[0]
+
+    old_meta = mutable_data(current_field.metadata)
+    old_meta['parameters']['roughness_resolved'] = {
+        'mode': 'bhatti_shah_1b', 'eps_um': 100.0, 'eps_m': 1e-4,
+    }
+    old_meta['effective_settings'] = {
+        'flow': {'roughness_mode': 'bhatti_shah_1b', 'roughness_height_m': 1e-4},
+    }
+    old_field = replace(current_field, metadata=old_meta)
+    saved_old = tmp_path / 'old_baseline.h5'
+    save_result(old_field, saved_old)
+    loaded_old = load_result(saved_old)
+    old_perf = postprocess.evaluate(loaded_old)
+    assert loaded_old.metadata['parameters']['roughness_resolved']['mode'] == 'bhatti_shah_1b'
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('retired baseline must fail comparison before solving')
+
+    _patch_solve(monkeypatch, forbidden)
+    in_memory = batch.evaluate_condition_batch(
+        uniform, output_dir=tmp_path / 'in_memory',
+        baseline=[(cond_id, loaded_old, old_perf)], control=native_control, workers=1)
+    assert in_memory['status'] == 'failed' and in_memory['objectives'] is None
+    assert 'roughness_resolved' in in_memory['conditions'][0]['reason']
+
+    compact_baseline = {
+        cond_id: dict(case_id=loaded_old.case_id, result_id=loaded_old.result_id,
+                      result_file=saved_old, performance=old_perf),
+    }
+    compact = batch.evaluate_compact_condition_batch(
+        uniform, output_dir=tmp_path / 'compact',
+        baseline=compact_baseline, control=native_control, workers=1)
+    assert compact['status'] == 'failed' and compact['objectives'] is None
+    assert 'roughness_resolved' in compact['conditions'][0]['reason']
+
+    with pytest.raises(ValueError, match='roughness_resolved'):
+        batch.aggregate_multi_condition([cond_id], [(cond_id, loaded_old, old_perf)], current_baseline)
+
+    flow_only_meta = mutable_data(current_field.metadata)
+    flow_only_meta['effective_settings'] = {
+        'flow': {'roughness_mode': 'bhatti_shah_1b', 'roughness_height_m': 1e-4},
+    }
+    flow_only_field = replace(current_field, metadata=flow_only_meta)
+    with pytest.raises(ValueError, match='roughness_mode'):
+        batch.aggregate_multi_condition(
+            [cond_id], [(cond_id, flow_only_field, current_perf)], current_baseline)
+
+    _patch_solve(monkeypatch, lambda case, control: _native(case))
+    passed = batch.evaluate_condition_batch(
+        uniform, output_dir=tmp_path / 'current',
+        baseline=current_baseline, control=native_control, workers=1)
+    assert passed['status'] == 'completed'
+    assert passed['objectives'] == pytest.approx({'heat_gain_percent': 0.0, 'pressure_ratio': 1.0})
+
+
 def test_historical_batch_without_saved_grid_cannot_use_a_new_constructor(tmp_path, monkeypatch, native_control):
     from tm1.run_control.paused_run import PausedRun
     source = tmp_path / 'source'
