@@ -26,6 +26,8 @@ def native_stages(monkeypatch):
         key: MetricValue(1., MetricSpec(kind, unit)) for key, kind, unit in
         (('Q', 'Q', 'W/m'), ('dP_A', 'dP', 'Pa'), ('dP_B', 'dP', 'Pa'),
          ('T_out_A', 'T_out', 'K'), ('T_out_B', 'T_out', 'K'))})
+    # Import recovery before the patch so its top-level stage bindings stay unchanged.
+    import_module('tm1.applications.execution.recovery')
     calls = []
     for module, name, value in (
         ('tm1.preprocess.api', 'prepare_case', case),

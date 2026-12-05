@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import pytest
 
 from tm1.applications.design.cases import DesignCase
@@ -27,6 +28,8 @@ def test_page_reads_launch_control_and_keeps_results_between_visits(win, monkeyp
         limits.append(control.cpu_threads)
         return Design(True, topo='Diamond', l=7., t=.5, V=.001)
 
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', size)
     jobs = InProcessJobs(win.worker_link, monkeypatch)
@@ -292,6 +295,8 @@ def test_thread_result_warnings_reach_table(make_page, monkeypatch):
     from tm1.applications.design.sizing import Design
     d = Design(True, topo='Diamond', l=5., t=.5, s=.1, Lx=.1,
                percase=[_condition(case=2, warnings=['final-source'])])
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', lambda *a, **kw: d)
     w = make_page('fixed')
@@ -325,6 +330,8 @@ def test_all_validity_warnings_wrap_in_the_compact_selected_design_drawer(win, m
     validity = ';'.join(sorted(_FINAL_WARNINGS))
     d = Design(True, topo='Diamond', l=5., t=.5, s=.1, Lx=.1, V=.001, validity=validity,
                percase=[_condition(case=2, warnings=['final-source'])])
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_CASE])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', lambda *a, **kw: d)
     InProcessJobs(win.worker_link, monkeypatch)
@@ -526,6 +533,8 @@ def test_cli_and_gui_share_unified_defaults_and_density(make_page, monkeypatch, 
     from tm1.applications.cli import design as cli
     from tm1.applications.design import sizing
 
+    # Import workflow before the patch so workflow and select keep the real sizing bindings.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr(sizing, 'RHO_S', 2700.)
     monkeypatch.setattr(sizing, 'K_STEEL', 150.)
     seen = []

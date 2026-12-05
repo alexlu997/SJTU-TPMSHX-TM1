@@ -526,6 +526,7 @@ def test_close_cancels_live_pipeline_without_destroying_its_callbacks(win, monke
 
 
 def test_quick_design_page_keeps_its_job_across_navigation(win, monkeypatch):
+    import importlib
     from tm1.applications.design.cases import DesignCase
     from tm1.applications.design.sizing import Design
     from tests.python.gui_worker_support import InProcessJobs
@@ -536,6 +537,8 @@ def test_quick_design_page_keeps_its_job_across_navigation(win, monkeypatch):
         control.check_cancelled()
         return Design(False)
     case = DesignCase(1, 'air', 500., 200000., .1, 'water', 300., 200000., .1, 10000., .05, .06)
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [case])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', candidate)
     jobs = InProcessJobs(win.worker_link, monkeypatch)
