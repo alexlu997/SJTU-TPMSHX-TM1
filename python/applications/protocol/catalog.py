@@ -13,6 +13,7 @@ HANDLER_PACKAGES = tuple('tm1.' + name + '.' for name in (
     'applications.execution', 'applications.design', 'applications.optimization',
     'applications.worker', 'preprocess', 'physical_models'))
 
+
 def _finite_number(checker, value):
     if not Draft202012Validator.TYPE_CHECKER.is_type(value, 'number'):
         return False
@@ -22,11 +23,11 @@ def _finite_number(checker, value):
         return False
 
 
-# The worker wire carries finite numbers. Its integer inputs require a Python int.
-Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine_many({
-    'number': _finite_number,
-    'integer': lambda checker, value: isinstance(value, int) and not isinstance(value, bool),
-}))
+# JSON Schema accepts 2.0 as an integer. The worker requires a Python int.
+Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    'integer', lambda checker, value: isinstance(value, int) and not isinstance(value, bool)))
+# A directly called tool must reject nonfinite values before it writes a worker frame.
+_ToolValidator = validators.extend(Validator, type_checker=Validator.TYPE_CHECKER.redefine('number', _finite_number))
 
 
 def validate_value(validator, part, value):
@@ -63,7 +64,8 @@ class Catalog:
                         self.routes.append(name)
         self.registry = Registry().with_resources(resources)
         for identifier, resource in resources:
-            validator = Validator(resource.contents, registry=self.registry)
+            validator_type = _ToolValidator if resource.contents.get('x-tm1-tool') else Validator
+            validator = validator_type(resource.contents, registry=self.registry)
             name = identifier.rsplit('/', 1)[1]
             for part in resource.contents['$defs']:
                 self.validators[name, part] = validator.evolve(schema={'$ref': identifier + '#/$defs/' + part})
