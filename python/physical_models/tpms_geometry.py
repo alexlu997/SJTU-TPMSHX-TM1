@@ -89,15 +89,5 @@ def compute_geometry_fields(tpms_type: str, L_field_mm, t_field_mm,
     wall = np.asarray(reject_boolean(t_field_mm), dtype=np.float64)
     if length.ndim == 0 or wall.ndim == 0 or length.shape != wall.shape:
         raise ValueError('L/t fields must have the same array shape')
-    if not np.all(np.isfinite(length) & np.isfinite(wall)):
-        raise ValueError('L/t fields must be finite')
-    if np.any(length <= 0.):
-        raise ValueError('L_mm must be positive')
-    if np.any(wall <= 0.):
-        raise ValueError('t_mm must be positive')
-    if np.any(2. * wall >= length):
-        raise ValueError('Wall thickness must satisfy 2*t < L, with usable pore space')
-    if isinstance(N, (bool, np.bool_)) or not isinstance(N, (int, np.integer)) or N < 1:
-        raise ValueError('geometry resolution N must be a positive integer')
     values = _native_geometry.standard_fields(tpms_type, length, wall, 1., N=N)
     return {key: values[key] for key in _GEOMETRY_KEYS}

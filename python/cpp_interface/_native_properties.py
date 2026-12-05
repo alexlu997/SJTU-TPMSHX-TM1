@@ -200,11 +200,11 @@ def raise_geometry_error(operation, reason, topology, cell, wall, text):
     evidence = dict(topology=topology, L_cell_mm=float(cell), t_wall_mm=float(wall),
                     reason={1: 'cell', 2: 'wall', 3: 'no_pore', 4: 'degenerate'}[reason])
     if reason == 1:
-        message = f'L_mm must be positive, got {cell}'
+        message = f'{text}, got {cell}'
     elif reason == 2:
-        message = f't_mm must be positive, got {wall}'
+        message = f'{text}, got {wall}'
     elif reason == 3:
-        message = f'Wall thickness t={wall}mm >= L={cell}mm, no pore space'
+        message = f"{text} (t={evidence['t_wall_mm']}mm, L={evidence['L_cell_mm']}mm)"
     else:
         message = (f'Degenerate TPMS geometry: {topology} L={cell}mm t={wall}mm '
                    'has no usable pore space. Reduce t or increase L.')

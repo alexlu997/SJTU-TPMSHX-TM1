@@ -217,6 +217,12 @@ void bind_cells(nb::module_& module) {
             fill(local, out);
         });
     }, "diameter"_a.noconvert(), "out"_a.noconvert());
+    module.def("validate_standard_dimensions", [](const Input& cells, const Input& walls) {
+        return call<Family::geometry>([&] {
+            same_count(cells, walls);
+            g::validate_standard_dimensions(view(cells), view(walls));
+        });
+    }, "cells"_a.noconvert(), "walls"_a.noconvert());
     module.def("standard_batch", [](const Index& index, std::uint32_t code, const Input& cells,
                                     const Input& walls, double conductivity,
                                     std::optional<double> chi, const Output& out) {
@@ -516,7 +522,7 @@ void bind_fields(nb::module_& module) {
 }
 
 void bind_geometry(nb::module_& module) {
-    module.attr("INTERFACE_VERSION") = 2;
+    module.attr("INTERFACE_VERSION") = 3;
     module.attr("BUILD_ID") = TPMSHX_BINDING_BUILD_ID;
     bind_cells(module);
     bind_sides(module);

@@ -4,7 +4,7 @@
 
 ## 现行原生接口
 
-四个原生阶段均使用纯 nanobind 扩展：几何扩展接口 2（`_tm1_geometry`）、准备扩展接口 3（`_tm1_preparation`）、求解扩展接口 2（`_tm1_solver`）与结果扩展接口 3（`_tm1_result`）。
+四个原生阶段均使用纯 nanobind 扩展：几何扩展接口 3（`_tm1_geometry`）、准备扩展接口 3（`_tm1_preparation`）、求解扩展接口 2（`_tm1_solver`）与结果扩展接口 3（`_tm1_result`）。
 所有阶段数值缓冲区均使用 `float64`，分区标签使用 `int32`。
 每个扩展仅导出 `PyInit__tm1_<stage>`（Windows 上另含锁定的 nanobind 运行时导出），不再导出任何 C ABI 入口。
 
