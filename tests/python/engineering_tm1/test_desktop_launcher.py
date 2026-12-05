@@ -419,6 +419,70 @@ def test_windows_crt_rejects_mixed_x86_dll_and_replaced_collected_product(tmp_pa
         verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
 
 
+def test_windows_crt_rejects_unreadable_bundle_subdirectory(tmp_path, monkeypatch):
+    import os
+    import shutil
+    from engineering.packaging.windows_crt import (
+        REQUIRED_CRT_DLLS,
+        collect_windows_crt,
+        verify_collected_windows_crt,
+    )
+
+    crt_dir = tmp_path / 'crt'
+    crt_dir.mkdir()
+    for name in REQUIRED_CRT_DLLS:
+        (crt_dir / name).write_bytes(_minimal_pe(0x8664, name.encode()))
+    collected = collect_windows_crt(crt_dir, read_version=lambda _: (14, 52, 37029, 0))
+
+    bundle = tmp_path / 'dist' / 'SJTU-TPMSHX'
+    internal = bundle / '_internal'
+    internal.mkdir(parents=True)
+    for src, _ in collected:
+        shutil.copy2(src, internal / Path(src).name)
+    plugins = bundle / 'plugins'
+    plugins.mkdir()
+    (plugins / 'MSVCP140.DLL').write_bytes(_minimal_pe(0x8664, b'old-14.44-msvcp140'))
+
+    if sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        invalid_handle = wintypes.HANDLE(-1).value
+        handle = kernel32.CreateFileW(
+            str(plugins), 0x80000000, 0, None, 3, 0x02000000, None,
+        )
+        assert handle != invalid_handle, f'CreateFileW failed: {ctypes.get_last_error()}'
+        try:
+            with pytest.raises(OSError, match=r'Cannot enumerate collected desktop directory plugins'):
+                verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 52, 37029, 0))
+        finally:
+            kernel32.CloseHandle(handle)
+    else:
+        real_scandir = os.scandir
+        target = plugins.resolve()
+
+        def fail_plugins(path='.'):
+            if Path(path).resolve() == target:
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real_scandir(path)
+
+        monkeypatch.setattr(os, 'scandir', fail_plugins)
+        with pytest.raises(OSError, match=r'Cannot enumerate collected desktop directory plugins'):
+            verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 52, 37029, 0))
+
+    # Once readable again, the hidden duplicate DLL in plugins is caught.
+    with pytest.raises(ValueError, match=r"Duplicate Windows CRT base name msvcp140\.dll.*_internal/msvcp140\.dll.*plugins/MSVCP140\.DLL"):
+        verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 52, 37029, 0))
+
+
 def test_desktop_spec_verifies_collected_windows_crt():
     import ast
 

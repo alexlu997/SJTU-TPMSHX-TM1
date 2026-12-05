@@ -244,12 +244,23 @@ def verify_collected_windows_crt(
         extra = sorted(set(sources) - set(REQUIRED_CRT_DLLS))
         raise ValueError(f'Unexpected collected CRT source set: missing={missing}, extra={extra}')
 
+    def _raise_walk_error(error: OSError) -> None:
+        failed_path = getattr(error, 'filename', None)
+        if failed_path:
+            try:
+                location = Path(failed_path).resolve(strict=False).relative_to(root).as_posix()
+            except ValueError:
+                location = str(failed_path)
+        else:
+            location = '.'
+        raise OSError(f'Cannot enumerate collected desktop directory {location}: {error}') from error
+
     matches: dict[str, list[Path]] = {name: [] for name in REQUIRED_CRT_DLLS}
-    for candidate in root.rglob('*'):
-        if candidate.is_file():
-            key = candidate.name.lower()
+    for directory, _, filenames in root.walk(on_error=_raise_walk_error):
+        for filename in filenames:
+            key = filename.lower()
             if key in matches:
-                matches[key].append(candidate)
+                matches[key].append(directory / filename)
 
     records: list[dict[str, object]] = []
     for name in REQUIRED_CRT_DLLS:
