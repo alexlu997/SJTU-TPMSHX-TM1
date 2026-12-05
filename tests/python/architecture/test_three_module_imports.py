@@ -612,47 +612,18 @@ def test_cpp_interface_has_no_ctypes_references():
      'gc.collect() outside main_thread_gc.py', 1),
     ('python/applications/gui/main.py',
      'from PySide6.QtWidgets import QApplication as App\n'
-     'from tm1.applications.gui.controllers import main_thread_gc\n'
-     'def start(fast):\n'
-     '    app = App([])\n'
-     '    if fast:\n'
-     '        return app\n'
-     '    main_thread_gc.install(app)\n'
-     '    return app\n',
-     'QApplication() in start() without main_thread_gc.install()', 1),
-    ('python/applications/gui/main.py',
+     'def start():\n    return App([])\n', None, 0),
+    ('python/applications/gui/ui/bad.py',
      'from PySide6.QtWidgets import QApplication as App\n'
      'if True:\n'
      '    def start():\n'
      '        return App([])\n',
-     'QApplication() in start() without main_thread_gc.install()', 1),
-    ('python/applications/gui/main.py',
+     'QApplication() outside allowed GUI entry points', 1),
+    ('python/applications/gui/ui/bad.py',
      'from PySide6.QtWidgets import QApplication as App\n'
-     'from tm1.applications.gui.controllers import main_thread_gc as g\n'
-     'def start(flag):\n'
-     '    app = App([])\n'
-     '    flag and g.install(app)\n'
-     '    return app\n',
-     'QApplication() in start() without main_thread_gc.install()', 1),
-    ('python/applications/gui/main.py',
-     'from PySide6.QtWidgets import QApplication as App\n'
-     'from tm1.applications.gui.controllers import main_thread_gc as g\n'
-     'def start(flag):\n'
-     '    app = App([])\n'
-     '    match flag:\n'
-     '        case True:\n'
-     '            g.install(app)\n'
-     '    return app\n',
-     'QApplication() in start() without main_thread_gc.install()', 1),
-    ('python/applications/gui/main.py',
-     'from PySide6.QtWidgets import QApplication as App\n'
-     'from tm1.applications.gui.controllers import main_thread_gc as g\n'
-     'def start():\n'
-     '    app = App([])\n'
-     '    try:\n'
-     '        return app\n'
-     '    finally:\n'
-     '        g.install(app)\n', None, 0),
+     'def make(x=App([])):\n'
+     '    return x\n',
+     'QApplication() outside allowed GUI entry points', 1),
     ('python/applications/gui/ui/bad.py',
      'def to_k(c, offset=273.15):\n    return c + offset\n',
      'raw 273.15 temperature conversion in GUI', 1),

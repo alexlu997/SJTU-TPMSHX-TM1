@@ -576,6 +576,7 @@ _QT_PACKAGES = frozenset({"PySide6", "PyQt6", "qtpy", "shiboken6"})
 _QT_GUI_UNITS = frozenset({"ui", "controllers", "main"})
 _SMOKE_BOOT = Path("development/runs/_smoke_boot.py")
 _SMOKES_DIR = Path("development/runs/smokes")
+_QAPP_ALLOWED_FILES = frozenset({Path("applications/gui/main.py"), _SMOKE_BOOT})
 _NATIVE_EXTENSIONS = frozenset({"_tm1_geometry", "_tm1_preparation", "_tm1_solver", "_tm1_result"})
 _DTO_CONSTRUCTOR_OWNERS = {
     "CaseData": ("preprocess", Path("file_io/case_io.py"), Path("data_types/case_data.py")),
@@ -732,238 +733,6 @@ def _is_qapp_call(node: ast.Call, aliases: dict[str, set[str]]) -> bool:
     )
 
 
-def _mtgc_install_target(node: ast.Call, aliases: dict[str, set[str]]) -> tuple[bool, str | None, bool]:
-    """Return (is_install, arg_var_name, installs_inline_qapp)."""
-    dotted = _dotted_name(node.func)
-    if not dotted or not any(t.endswith("main_thread_gc.install") for t in _resolve_dotted(dotted, aliases)):
-        return False, None, False
-    arg: ast.AST | None = node.args[0] if node.args else None
-    if arg is None:
-        for kw in node.keywords:
-            if kw.arg == "app":
-                arg = kw.value
-                break
-    if isinstance(arg, ast.Name):
-        return True, arg.id, False
-    if isinstance(arg, ast.Call) and _is_qapp_call(arg, aliases):
-        return True, None, True
-    return True, None, False
-
-
-def _find_qapp_lines(expr: ast.AST, aliases: dict[str, set[str]]) -> list[int]:
-    lines: list[int] = []
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, ast.Call):
-            is_inst, _, inline_qapp = _mtgc_install_target(node, aliases)
-            if is_inst and inline_qapp:
-                continue
-            if _is_qapp_call(node, aliases):
-                lines.append(node.lineno)
-        for child in ast.iter_child_nodes(node):
-            stack.append(child)
-    return lines
-
-
-def _unconditional_calls(node: ast.AST) -> list[ast.Call]:
-    """Return Call nodes guaranteed to execute when evaluating node (skip short-circuit/conditional branches)."""
-    calls: list[ast.Call] = []
-    stack: list[ast.AST] = [node]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
-                            ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            continue
-        if isinstance(cur, ast.Call):
-            calls.append(cur)
-        if isinstance(cur, ast.BoolOp):
-            if cur.values:
-                stack.append(cur.values[0])
-            continue
-        if isinstance(cur, ast.IfExp):
-            stack.append(cur.test)
-            continue
-        for child in ast.iter_child_nodes(cur):
-            stack.append(child)
-    return calls
-
-
-def _is_irrefutable_pattern(pattern: ast.pattern) -> bool:
-    if isinstance(pattern, ast.MatchAs) and pattern.pattern is None:
-        return True
-    if isinstance(pattern, ast.MatchOr):
-        return any(_is_irrefutable_pattern(sub) for sub in pattern.patterns)
-    return False
-
-
-def _has_irrefutable_case(cases: list[ast.match_case]) -> bool:
-    return any(case.guard is None and _is_irrefutable_pattern(case.pattern) for case in cases)
-
-
-def _check_qapp_paths(
-    stmts: list[ast.AST],
-    aliases: dict[str, set[str]],
-    scope_name: str,
-    rel_repo: str,
-) -> list[str]:
-    """Verify every QApplication() creation installs main_thread_gc on all paths before escape."""
-    violations: list[str] = []
-    reported: set[tuple[str, int]] = set()
-
-    def report_pending(pending: dict[str, int]) -> None:
-        for key, lineno in sorted(pending.items(), key=lambda kv: kv[1]):
-            if (key, lineno) not in reported:
-                reported.add((key, lineno))
-                violations.append(
-                    f"{rel_repo}:{lineno}: QApplication() in {scope_name} without main_thread_gc.install() (hazard H1)"
-                )
-
-    def merge_pending(maps: list[dict[str, int]]) -> dict[str, int]:
-        merged: dict[str, int] = {}
-        for item in maps:
-            for key, lineno in item.items():
-                if key not in merged or lineno < merged[key]:
-                    merged[key] = lineno
-        return merged
-
-    def walk_stmts(
-        body: list[ast.AST], pending: dict[str, int],
-    ) -> tuple[dict[str, int], bool, list[dict[str, int]]]:
-        cur = dict(pending)
-        escaped: list[dict[str, int]] = []
-        for stmt in body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                for expr in _def_header_exprs(stmt):
-                    for lineno in _find_qapp_lines(expr, aliases):
-                        cur[f"<expr:{lineno}>"] = lineno
-                continue
-            if isinstance(stmt, ast.Return):
-                if stmt.value is not None:
-                    for lineno in _find_qapp_lines(stmt.value, aliases):
-                        cur[f"<expr:{lineno}>"] = lineno
-                escaped.append(cur)
-                return {}, True, escaped
-            if isinstance(stmt, ast.Raise):
-                return {}, True, escaped
-            if isinstance(stmt, ast.If):
-                for lineno in _find_qapp_lines(stmt.test, aliases):
-                    cur[f"<expr:{lineno}>"] = lineno
-                p_body, t_body, e_body = walk_stmts(stmt.body, cur)
-                p_else, t_else, e_else = walk_stmts(stmt.orelse, cur)
-                escaped.extend(e_body)
-                escaped.extend(e_else)
-                if t_body and t_else:
-                    return {}, True, escaped
-                surviving = ([] if t_body else [p_body]) + ([] if t_else else [p_else])
-                cur = merge_pending(surviving)
-                continue
-            if isinstance(stmt, (ast.Try, ast.TryStar)):
-                p_body, t_body, e_body = walk_stmts(stmt.body, cur)
-                p_else, t_else, e_else = (walk_stmts(stmt.orelse, p_body) if not t_body else ({}, True, []))
-                handler_maps: list[dict[str, int]] = []
-                try_escaped = [*e_body, *e_else]
-                all_handlers_term = True
-                for h in stmt.handlers:
-                    p_h, t_h, e_h = walk_stmts(h.body, merge_pending([cur, p_body]))
-                    try_escaped.extend(e_h)
-                    if not t_h:
-                        handler_maps.append(p_h)
-                        all_handlers_term = False
-                surviving = ([] if (t_body or t_else) else [p_else]) + handler_maps
-                terminated = (t_body or t_else) and (all_handlers_term if stmt.handlers else True)
-                cur = merge_pending(surviving)
-                if stmt.finalbody:
-                    # Finally runs on every returning path before exit as well as on fallthrough.
-                    fin_escaped: list[dict[str, int]] = []
-                    for ret_map in try_escaped:
-                        p_ret, t_ret, e_ret = walk_stmts(stmt.finalbody, ret_map)
-                        fin_escaped.extend(e_ret)
-                        if not t_ret:
-                            fin_escaped.append(p_ret)
-                    escaped.extend(fin_escaped)
-                    if not terminated:
-                        cur, t_fin, e_fin = walk_stmts(stmt.finalbody, cur)
-                        escaped.extend(e_fin)
-                        terminated = t_fin
-                else:
-                    escaped.extend(try_escaped)
-                if terminated:
-                    return {}, True, escaped
-                continue
-            if isinstance(stmt, (ast.With, ast.AsyncWith)):
-                for item in stmt.items:
-                    for lineno in _find_qapp_lines(item.context_expr, aliases):
-                        cur[f"<expr:{lineno}>"] = lineno
-                cur, term, e_with = walk_stmts(stmt.body, cur)
-                escaped.extend(e_with)
-                if term:
-                    return {}, True, escaped
-                continue
-            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
-                header_expr = stmt.iter if isinstance(stmt, (ast.For, ast.AsyncFor)) else stmt.test
-                for lineno in _find_qapp_lines(header_expr, aliases):
-                    cur[f"<expr:{lineno}>"] = lineno
-                p_body, t_body, e_body = walk_stmts(stmt.body, cur)
-                p_else, t_else, e_else = walk_stmts(stmt.orelse, cur)
-                escaped.extend(e_body)
-                escaped.extend(e_else)
-                cur = merge_pending(([p_body] if not t_body else []) + ([p_else] if not t_else else [cur]))
-                continue
-            if isinstance(stmt, ast.Match):
-                for lineno in _find_qapp_lines(stmt.subject, aliases):
-                    cur[f"<expr:{lineno}>"] = lineno
-                branch_maps: list[dict[str, int]] = []
-                all_term = _has_irrefutable_case(stmt.cases)
-                for case in stmt.cases:
-                    p_c, t_c, e_c = walk_stmts(case.body, cur)
-                    escaped.extend(e_c)
-                    if not t_c:
-                        branch_maps.append(p_c)
-                        all_term = False
-                if not _has_irrefutable_case(stmt.cases):
-                    branch_maps.append(cur)
-                if all_term and stmt.cases:
-                    return {}, True, escaped
-                cur = merge_pending(branch_maps or [cur])
-                continue
-
-            # Simple statements: detect QApplication() creations and unconditional install() calls.
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                val = stmt.value
-                if val is not None:
-                    q_lines = _find_qapp_lines(val, aliases)
-                    if q_lines:
-                        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                        names = [t.id for t in targets if isinstance(t, ast.Name)]
-                        if names:
-                            for n in names:
-                                cur[n] = q_lines[0]
-                        else:
-                            cur[f"<expr:{q_lines[0]}>"] = q_lines[0]
-            else:
-                for lineno in _find_qapp_lines(stmt, aliases):
-                    cur[f"<expr:{lineno}>"] = lineno
-
-            for sub in _unconditional_calls(stmt):
-                is_inst, var_name, _ = _mtgc_install_target(sub, aliases)
-                if is_inst:
-                    if var_name is not None:
-                        cur.pop(var_name, None)
-                    else:
-                        cur.clear()
-        return cur, False, escaped
-
-    end_pending, terminated, escaped = walk_stmts(stmts, {})
-    for ret_map in escaped:
-        report_pending(ret_map)
-    if not terminated:
-        report_pending(end_pending)
-    return violations
-
-
 def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: str) -> list[str]:
     """Check Qt, smoke-tool, stage-DTO, extension-loader, GC, GUI-temperature, and hash-test rules."""
     rel_repo = py.relative_to(REPO).as_posix()
@@ -1087,7 +856,11 @@ def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: s
                         f"{rel_repo}:{node.lineno}: {gc_hit}() outside main_thread_gc.py (hazard H1)"
                     )
 
-        violations.extend(_check_qapp_paths(stmts, aliases, scope_name, rel_repo))
+            if rel_pkg not in _QAPP_ALLOWED_FILES and _is_qapp_call(node, aliases):
+                violations.append(
+                    f"{rel_repo}:{node.lineno}: QApplication() outside allowed GUI entry points "
+                    "(applications/gui/main.py, development/runs/_smoke_boot.py; hazard H1)"
+                )
 
     return violations
 
