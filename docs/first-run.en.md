@@ -55,6 +55,113 @@ For a dependency upgrade, create and prewarm a separate environment. Keep the ol
 
 CO₂ interpolation tables are separated by CoolProp version. Python defaults to `XDG_CACHE_HOME/coolprop/CoolProp-8.0.0`. An explicit `COOLPROP_ALTERNATIVE_TABLES_DIRECTORY` or C++ table path supplies the cache root; the solver adds `CoolProp-8.0.0`. Previous tables stay in place. First use of a new version generates its tables locally.
 
+<a id="agent-mcp"></a>
+
+## Use the two read-only MCP tools
+
+The source service answers TPMS geometry and single-inlet questions. It returns hydraulic diameter in m and the inlet pressure gradient in Pa/m.
+Re and the correlation's lower and upper Reynolds limits are dimensionless. Exchanger heat duty needs a full calculation. Design qualification needs separate evidence. [Tool inputs, results and errors](protocol.md#read-only-mcp-client-access)
+
+Use only public inputs in a cloud conversation. You are responsible for the prompt, files and design values you enter. The provider can receive your prompt before TM1 runs. Tool results can reveal the input design. Keep unpublished values on this machine.
+
+### Install the source service
+
+Start from a repository at the approved revision. Create a separate linked worktree for public examples.
+Give it its own agent environment. Keep private data, directory junctions and research settings outside this worktree.
+
+**Windows x64, PowerShell** (Python 3.12 or 3.13)
+
+```powershell
+git worktree add --detach 'E:\Workspace\projects\TM1-public' HEAD
+Set-Location -LiteralPath 'E:\Workspace\projects\TM1-public'
+py -3.13 -m venv .venv
+$tm1Python = (Resolve-Path .venv\Scripts\python.exe).Path
+[System.IO.File]::WriteAllText((Join-Path $PWD '.venv-path'), $tm1Python + [Environment]::NewLine)
+$tm1Python = Get-Content .venv-path -TotalCount 1
+& $tm1Python -m pip install -r engineering/requirements/agent.txt
+& $tm1Python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/agent.txt
+& $tm1Python -m pip check
+& $tm1Python -X utf8 (Resolve-Path main.py).Path mcp --help
+```
+
+**macOS arm64, Terminal** (Python 3.13)
+
+```bash
+git worktree add --detach ../TM1-public HEAD
+cd ../TM1-public
+python3.13 -m venv .venv
+printf '%s\n' "$PWD/.venv/bin/python" > .venv-path
+tm1_python="$(head -n 1 .venv-path)"
+"$tm1_python" -m pip install -r engineering/requirements/agent.txt
+"$tm1_python" -m tm1.development.runs.tools.check_locked_environment engineering/requirements/agent.txt
+"$tm1_python" -m pip check
+"$tm1_python" -X utf8 "$PWD/main.py" mcp --help
+```
+
+Copy the four qualified images and their adjacent build records into `native/lib/windows-x64/` or `native/lib/macos-arm64/` in the public worktree.
+The images are `_tm1_geometry`, `_tm1_preparation`, `_tm1_solver` and `_tm1_result`, with suffix `.pyd` on Windows or `.abi3.so` on macOS.
+The records are `geometry-build.json`, `preparation-build.json`, `build.json` and `result-build.json`, respectively.
+Verify each image's hash, host, interface and source compatibility. Keep the source revisions in the local trial record. [Native publication](#native-libraries)
+
+Give the MCP client the absolute agent Python path and the arguments `-X utf8 <absolute-main.py> mcp`.
+The server takes its root from the launched `main.py`. The frozen desktop and the base environment require a separate source agent installation.
+The operator can set `--geometry-extension`, `--preparation-extension`, `--solver-extension`, `--result-extension` and `--native-table-directory`.
+Each option takes one absolute path. The default table directory is `<checkout>/.cache/native-deps/tables`, including when an image path changes.
+The public air example needs no EOS tables.
+
+### Run a public Windows session with DeepSeek Harness
+
+Use DeepSeek Harness Desktop `0.2.2-rc.5` for this trial. Verify the file version before launch.
+Set the environment for its launcher in PowerShell. Open only the public worktree in Harness.
+Use a fresh `DSH_HOME` outside Git and a new conversation.
+
+```powershell
+$env:DSH_HOME = 'E:\Workspace\cache\TM1-dsh-public'
+$env:DSH_TELEMETRY_DISABLED = '1'
+$env:DSH_TELEMETRY_MODE = 'DISABLED'
+```
+
+Save this patch as `$DSH_HOME/profiles/desktop/cordis.patch.yml`.
+
+```yaml
+- insert:
+    - id: preset-tm1-public
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tm1-public
+        plugins:
+          - id: tm1-mcp
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: tm1
+              transport: stdio
+              command: 'E:\Workspace\projects\TM1-public\.venv\Scripts\python.exe'
+              args: ['-X', 'utf8', 'E:\Workspace\projects\TM1-public\main.py', 'mcp']
+              cwd: 'E:\Workspace\projects\TM1-public'
+              env: {}
+              startupTimeoutMs: 90000
+              toolCallTimeoutMs: 135000
+              closeTimeoutMs: 15000
+              reconnect: {enabled: false}
+```
+
+1. First route the DeepSeek API Key provider to the offline recorder at its loopback `DEEPSEEK_BASE_URL`. Use a synthetic credential and select `deepseek-flash`. Verify that telemetry is disabled and no exporter starts.
+2. Select `tm1-public`, `read-only` permissions and `ask` approval. Decline workspace reads and edits, shell commands, web access, computer use, memory and elevated permissions.
+3. Verify registration of the nested MCP client. If registration fails, move its single `tm1-mcp` entry into the top-level `insert` list. Set the preset's `plugins` to `[]`. Start a new conversation and repeat the offline check.
+4. Inspect the complete outgoing provider request, including its system text, messages, tools, attachments and metadata. Require exactly `mcp__tm1__tm1_model_tpms_geometry` and `mcp__tm1__tm1_model_tpms_point`. Require zero automatically attached workspace contents. Stop the cloud trial if either condition fails or inspection is incomplete. Record the failed check.
+5. After a successful offline check, start a fresh public session with the official DeepSeek provider endpoint. Select the DeepSeek API Key provider and `deepseek-flash`. Keep your own key in the Harness credential store. Verify the provider's current model ID. Record the displayed reasoning effort, or “not exposed” if the client omits it. [DeepSeek model IDs](https://api-docs.deepseek.com/quick_start/pricing/)
+
+Use this public prompt in each trial session. The tools accept the visible inputs in their schemas. [Public air case](../examples/three_module/air_2d.json)
+
+> 请分别调用 TM1 的几何和入口工具。公开 air_2d 算例采用 Gyroid，胞元 7 mm，壁厚 0.4 mm，固体导热系数 16 W/(m·K)。A 侧为空气，入口速度 10 m/s、温度 600 K、压力 101325 Pa。请给出水力直径（m）、入口 Re 和关联式的 Re 适用区间。
+
+Inspect both calls, their units and their scope. Compare `D_h_m`, `Re` and `re_window` at the displayed precision with direct worker results on the same images.
+A rejected water point at 600 K and 101325 Pa returns `input.invalid`. Correct `T_in_K` and `P_in_Pa` before the next query.
+
+Close the client session to stop its worker. Each launch creates `<checkout>/.cache/agent-mcp/sessions/<uuid>/jobs/worker.log`.
+After a connection loss, keep that local log and restart the source command for a new session.
+Keep logs, build paths and unpublished inputs on this machine. Apply the project limits to closed stores. [Storage and retention](collaboration.md#storage-retention)
+
 <a id="跑通小算例"></a>
 
 <a id="examples"></a>

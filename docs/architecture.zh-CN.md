@@ -46,7 +46,7 @@ Quick Design、完整二维与完整三维运行均使用求解扩展接口 2。
 | --- | --- |
 | 源码目录 [python/](../python/) | 存放 Python 源码树；[pyproject.toml](../pyproject.toml) 中的 `[tool.setuptools.package-dir]` 将 `tm1` 映射到 `python`。 |
 | 导入名 `tm1` | 仓库内全部导入与 CLI 模块命令使用的公开包名。 |
-| 应用启动入口 [main.py](../main.py) | 唯一的应用启动入口，也是冻结包入口；在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design`、`optimize` 和 `worker`。命令行模式以 UTF-8 写入标准输出和标准错误。 |
+| 应用启动入口 [main.py](../main.py) | 源码和冻结应用共用的启动入口。可选择 `gui`（默认）、CLI 阶段、`summary`、`design`、`optimize`、`worker` 或仅源码可用的 `mcp`。命令行模式以 UTF-8 写入标准输出和标准错误。 |
 | 检出加载器 [tm1.py](../tm1.py) | 从仓库根目录执行命令时，将 `python/__init__.py` 作为 `tm1` 加载；源码检出中的 `main.py`、`tm1` 工具的模块命令和 pytest 使用它。 |
 | 安装态 wheel 布局 `tm1/` | 打包 Python 模块及 `pyproject.toml` 声明的 JSON、CSV 与图标资源，不含原生库。[check_types.py](../engineering/scripts/check_types.py) 通过 [python_source.py](../engineering/packaging/python_source.py) 构建相同目录树供 `mypy` 检查。 |
 | 现行原生库目录 `native/lib/<host>/` | 被 Git 忽略的目录，由 [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) 为源码运行发布四个原生镜像。`provenance.py` 定义 `PUBLISHED_LIBRARY_DIR`，`extensions.py` 与 `module_ports.py` 读取该目录；冻结桌面包从 `native/` 加载。使用 `.venv-path` 解释器运行 `build_native_dependencies.py verify-published` 执行[已发布原生库检查](verification.md#published-native-images)；该命令将已发布导出符号与几何、准备、求解和结果库的 `.exports` 清单比对，并输出各库构建记录（`build.json` 与 `*-build.json`）。 |
@@ -75,6 +75,7 @@ Python 目录的职责见 [Python 分层所有者](#python-分层所有者)表�
 | [python/file_io/](../python/file_io/)、[python/run_control/](../python/run_control/) | 文件 I/O 与运行控制。 |
 | [python/cpp_interface/](../python/cpp_interface/) | 原生调用。 |
 | [tests/python/](../tests/python/) | Python 测试。 |
+| [tests/agent_mcp/](../tests/agent_mcp/) | 源码 MCP 集成测试。只有 `agent-mcp` CI 作业收集这些测试，使用独立的 agent 环境和恢复的原生运行时。 |
 | [python/development/](../python/development/) | 验证与工具。 |
 | [engineering/](../engineering/) | 构建脚本、打包与依赖锁。 |
 
@@ -99,9 +100,19 @@ Python 目录的职责见 [Python 分层所有者](#python-分层所有者)表�
 Python 在 [python/](../python/) 下负责公共 API、配置、不可变 DTO、文件 I/O、警告格式化与应用工作流。
 Python 校验与写入 sigmoid NPZ 文件。准备库与独立查询共用入口、sigmoid 表、标量几何及 CO₂／sCO₂ 物性缓存。
 数值代码保持不依赖 Qt。在 GUI 之外，只有离屏 GUI 冒烟工具 `python/development/runs/_smoke_boot.py` 和 `python/development/runs/smokes/` 导入 Qt。
-GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window.py`）和 `python/applications/gui/controllers/`。根目录 [main.py](../main.py) 是唯一的应用启动入口：先调用 `freeze_support()`，再在任何路由导入 Qt、VTK、Matplotlib 或 Torch 之前分派 `gui`（默认）、CLI 阶段、`summary`、`design`、`optimize` 和 `worker`。GUI 路由调用 `python/applications/gui/main.py`。
+GUI 代码位于 `python/applications/gui/ui/`（`Main_Menu` 位于 `main_window.py`）和 `python/applications/gui/controllers/`。根目录 [main.py](../main.py) 是唯一的应用启动入口。它先调用 `freeze_support()`，再选择模式。所选模式按需导入 Qt、VTK、Matplotlib 或 Torch。GUI 路由调用 `python/applications/gui/main.py`。
 主窗口组装 `SingleRun`、`OptimizationPage` 和 `QuickDesignPage`。每个所有者启动和取消各自的作业，并跟踪工作进程退出。`Workbench` 选择视图，`FieldResults` 发布结果，`ResultExport` 导出数据与图表，`CaseFiles` 读写算例、预设和工作区会话。优化输入和工况解码位于无 Qt 依赖的 `applications/optimization/optimization_job.py`。
 `applications/protocol/` 管理帧编解码、消息封装和模式。`applications/worker/` 管理查询线程、作业存储和作业子进程。GUI 通过 `WorkerLink` 提交作业。子进程和 CLI 调用 `applications/execution/recovery.py` 的同一组运行处理函数。`applications/records.py` 读取已保存的应用证据。详见[工作进程协议](protocol.zh-CN.md)。
+
+仅源码提供的 `mcp` 路由将外部 UTF-8 JSON-RPC 消息交给官方 MCP SDK。
+第 5 层适配器 `applications/mcp_server.py` 持有两个工具的发布策略，并从公开空气算例读取受信设置。
+第 0 层 `applications/protocol/tool_projection.py` 从目录模式生成发现和调用共用的工具模式。
+第 4 层 `applications/worker/client.py` 通过帧协议向一个工作进程发送只读请求，并按 ID 匹配回复。
+宿主指定路径并在本地保存诊断，工作进程负责物理查询。[MCP 只读查询](protocol.zh-CN.md#通过-mcp-进行只读查询)
+
+源码导入审计将 `tests/agent_mcp/` 归为测试，解析这些文件无需安装 SDK。
+生产代码中只有源码适配器导入 MCP SDK。适配器、协议和工作进程均隔离 GUI、渲染和 BO 的依赖。
+协议和工作进程也隔离模型提供方 SDK 的依赖。
 
 `preprocess/preflight.py` 根据已捕获的 `ComputeConfig` 返回网格与几何预检结果。`applications/design/sensitivity.py` 计算仅适用于空气的筛选估算中的一行。工作进程计算各行。GUI 显示预检报告与热图，并处理单元格选择。
 

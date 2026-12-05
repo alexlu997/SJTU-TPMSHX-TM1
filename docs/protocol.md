@@ -32,7 +32,7 @@ Raw diagnostics stay in the local session's `jobs/worker.log`.
 
 The worker hello, read and shutdown limits are 60 s, 120 s and 10 s. Cancellation stops that read's wait.
 The adapter discards its late reply by request ID. Closing the MCP input shuts down the owned worker. After
-a loss, restart the source command for a new session and job store. See the [source setup](first-run.en.md).
+a loss, restart the source command for a new session and job store. See the [source setup](first-run.en.md#agent-mcp).
 
 ## Connection
 

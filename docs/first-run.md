@@ -66,6 +66,109 @@ CO₂ 插值表按 CoolProp 版本隔离。Python 默认写入 `XDG_CACHE_HOME/c
 显式 `COOLPROP_ALTERNATIVE_TABLES_DIRECTORY` 和 C++ 表参数均作为缓存根目录，
 内部追加 `CoolProp-8.0.0`。旧表保留，首次使用新版本时会在本机重新生成。
 
+<a id="agent-mcp"></a>
+
+## 使用两个只读 MCP 工具
+
+源码服务可查询 TPMS 几何和单侧入口工况。水力直径的单位为 m，入口压降梯度的单位为 Pa/m。
+入口 Re 和关联式的 Re 下限、上限均无量纲。换热器热负荷需要完整计算，设计合格判定还需要相应的验证证据。[工具输入、结果和错误](protocol.zh-CN.md#通过-mcp-进行只读查询)
+
+云端提示只用公开数据。你对发送的内容负责，未发表的设计值留在本机。提供方可能在 TM1 运行前收到提示，工具结果也可能反映输入设计。
+
+### 安装源码服务
+
+从已切换到核准版本的仓库创建公开算例专用的关联工作树，给它新建独立的 agent 环境。私有数据、目录联接和研究设置均放在工作树外。
+
+**Windows x64，PowerShell**（Python 3.12 或 3.13）
+
+```powershell
+git worktree add --detach 'E:\Workspace\projects\TM1-public' HEAD
+Set-Location -LiteralPath 'E:\Workspace\projects\TM1-public'
+py -3.13 -m venv .venv
+$tm1Python = (Resolve-Path .venv\Scripts\python.exe).Path
+[System.IO.File]::WriteAllText((Join-Path $PWD '.venv-path'), $tm1Python + [Environment]::NewLine)
+$tm1Python = Get-Content .venv-path -TotalCount 1
+& $tm1Python -m pip install -r engineering/requirements/agent.txt
+& $tm1Python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/agent.txt
+& $tm1Python -m pip check
+& $tm1Python -X utf8 (Resolve-Path main.py).Path mcp --help
+```
+
+**macOS arm64，终端**（Python 3.13）
+
+```bash
+git worktree add --detach ../TM1-public HEAD
+cd ../TM1-public
+python3.13 -m venv .venv
+printf '%s\n' "$PWD/.venv/bin/python" > .venv-path
+tm1_python="$(head -n 1 .venv-path)"
+"$tm1_python" -m pip install -r engineering/requirements/agent.txt
+"$tm1_python" -m tm1.development.runs.tools.check_locked_environment engineering/requirements/agent.txt
+"$tm1_python" -m pip check
+"$tm1_python" -X utf8 "$PWD/main.py" mcp --help
+```
+
+把四个已验证的镜像和相邻的构建记录复制到公开工作树的 `native/lib/windows-x64/` 或 `native/lib/macos-arm64/`。
+镜像依次为 `_tm1_geometry`、`_tm1_preparation`、`_tm1_solver`、`_tm1_result`。Windows 后缀为 `.pyd`，macOS 后缀为 `.abi3.so`。
+对应记录依次为 `geometry-build.json`、`preparation-build.json`、`build.json` 和 `result-build.json`。
+核对每个镜像的哈希、平台、接口和源码兼容性，在本地试验记录中保存镜像的源码版本。[原生库发布](#native-libraries)
+
+为 MCP 客户端指定 agent Python 的绝对路径与参数 `-X utf8 <main.py 的绝对路径> mcp`。
+服务按启动的 `main.py` 定位公开工作树。使用冻结桌面包或基础环境时，须另装源码 agent 环境。
+操作者可给 `--geometry-extension`、`--preparation-extension`、`--solver-extension`、`--result-extension` 或 `--native-table-directory` 指定一个绝对路径。
+覆盖任一镜像时，默认表目录仍为 `<工作树>/.cache/native-deps/tables`。公开空气算例无需生成 EOS 表。
+
+### 在 Windows 上使用 DeepSeek Harness 运行公开试验
+
+本次试验使用 DeepSeek Harness Desktop `0.2.2-rc.5`。先核对可执行文件版本。
+在 PowerShell 中设置启动环境，使用 Git 目录外的新 `DSH_HOME`。在 Harness 中只打开公开工作树，新建会话。
+
+```powershell
+$env:DSH_HOME = 'E:\Workspace\cache\TM1-dsh-public'
+$env:DSH_TELEMETRY_DISABLED = '1'
+$env:DSH_TELEMETRY_MODE = 'DISABLED'
+```
+
+把以下配置保存到 `$DSH_HOME/profiles/desktop/cordis.patch.yml`。
+
+```yaml
+- insert:
+    - id: preset-tm1-public
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tm1-public
+        plugins:
+          - id: tm1-mcp
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: tm1
+              transport: stdio
+              command: 'E:\Workspace\projects\TM1-public\.venv\Scripts\python.exe'
+              args: ['-X', 'utf8', 'E:\Workspace\projects\TM1-public\main.py', 'mcp']
+              cwd: 'E:\Workspace\projects\TM1-public'
+              env: {}
+              startupTimeoutMs: 90000
+              toolCallTimeoutMs: 135000
+              closeTimeoutMs: 15000
+              reconnect: {enabled: false}
+```
+
+1. 先把 DeepSeek API Key 提供方的 `DEEPSEEK_BASE_URL` 指向离线记录器的本机环回地址。使用合成凭据，选择 `deepseek-flash`。核对遥测已禁用，且没有启动导出器。
+2. 选择 `tm1-public` 预设、`read-only` 权限和 `ask` 审批。拒绝工作区文件读写、Shell、网页、计算机操作、记忆和提权请求。
+3. 核对嵌套预设是否注册了 MCP 客户端。若注册失败，把唯一的 `tm1-mcp` 条目移入顶层 `insert` 列表，把预设的 `plugins` 设为 `[]`。新建会话，重新执行离线检查。
+4. 查看发往提供方的完整请求，包括系统文本、消息、工具、附件和元数据。必须只有 `mcp__tm1__tm1_model_tpms_geometry` 和 `mcp__tm1__tm1_model_tpms_point` 两个工具，且自动附带的工作区内容为零。任一条件未满足或无法检查完整请求时，停止云端试验并记录原因。
+5. 离线检查通过后，使用 DeepSeek 官方接口启动新的公开会话，选择 DeepSeek API Key 提供方和 `deepseek-flash`。用户只在 Harness 的凭据存储中保存自己的密钥。核对当日提供方的实际模型标识，并记录界面所示的推理力度。若界面没有给出，记录“未公开显示”。[DeepSeek 模型标识](https://api-docs.deepseek.com/quick_start/pricing/)
+
+在离线及云端试验中使用相同的公开提示。工具接受其模式中列出的全部可见输入。[公开空气算例](../examples/three_module/air_2d.json)
+
+> 请分别调用 TM1 的几何和入口工具。公开 air_2d 算例采用 Gyroid，胞元 7 mm，壁厚 0.4 mm，固体导热系数 16 W/(m·K)。A 侧为空气，入口速度 10 m/s、温度 600 K、压力 101325 Pa。请给出水力直径（m）、入口 Re 和关联式的 Re 适用区间。
+
+查看两次调用、单位和适用范围。用同一组镜像和输入直接调用工作进程，对照 `D_h_m`、`Re`、`re_window` 及界面显示的精度。
+例如，水在 600 K、101325 Pa 时返回 `input.invalid`，修改 `T_in_K`、`P_in_Pa` 组合后再查询。
+
+关闭客户端会话会结束所属工作进程。每次启动会创建 `<工作树>/.cache/agent-mcp/sessions/<uuid>/jobs/worker.log`。
+若连接中断，保留本地日志，重新执行源码命令以建立新会话。日志、构建路径和未发表的输入均留在本机。已关闭的作业目录按项目的存储规则处理。[存储与保留](collaboration.md#storage-retention)
+
 <a id="examples"></a>
 
 ## 运行二维和三维算例
