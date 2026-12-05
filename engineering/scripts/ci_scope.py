@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 import zipfile
 
 TIERS = ('docs', 'application', 'full')
-PLATFORMS = ('macos-15', 'windows-2022')
+PLATFORMS = ('macos-15', 'windows-2025')
 # The build, generated headers, independent callers, and runtime notices.
 NATIVE_INPUTS = (
     '.gitattributes', 'LICENSE', 'native', 'tests/cpp',
@@ -331,7 +331,7 @@ def main():
         job_output(args.os.split('-')[0], json.dumps(hosted_toolchain(args.os)))
     elif args.action == 'restore-pair':
         hosts = {'macos-15': json.loads(os.environ['MACOS_HOST']),
-                 'windows-2022': json.loads(os.environ['WINDOWS_HOST'])}
+                 'windows-2025': json.loads(os.environ['WINDOWS_HOST'])}
         if restore_pair(json.loads(os.environ['NATIVE_CANDIDATES']), hosts):
             job_output('reuse', 'true')
     else:

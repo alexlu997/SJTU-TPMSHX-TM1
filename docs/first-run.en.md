@@ -168,7 +168,7 @@ Keep logs, build paths and unpublished inputs on this machine. Apply the project
 
 ## Run the 2D and 3D examples
 
-The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 MSVC developer terminal. Build the geometry, preparation, solver, and result extensions first. Record build and initial property-table times separately from solve time.
+The repository includes [air_2d.json](../examples/three_module/air_2d.json) and [air_3d.json](../examples/three_module/air_3d.json). They use bundled model resources without private `data/` or `.git`. Use the macOS C++ toolchain or a Windows x64 Visual Studio 2026 (toolset `v145`, CMake generator `Visual Studio 18 2026`) developer terminal. Windows source and virtual-environment runs require the x64 Microsoft Visual C++ Redistributable (`>= 14.52`). Build the geometry, preparation, solver, and result extensions first. Record build and initial property-table times separately from solve time.
 
 On macOS:
 
@@ -265,7 +265,11 @@ For an old layout, first prepare a new cache as described below.
 ```
 
 Keep old caches and their absolute paths while consumers still use them.
-Each CMake build directory records its source path. After the move to `native/`, use a new cache for the four components.
+Each CMake build directory records its source path and generator.
+Use a new clean cache after a move to `native/`.
+Also use a new clean cache after an upgrade to Visual Studio 2026.
+Build locked CoolProp and all four components in that new cache.
+Do not switch generators in an existing `CMakeCache.txt`.
 
 For an existing checkout, select an unused cache directory. These examples use `.cache/native-layout` and the base environment lock.
 If `.venv-path` selects a BO environment, use `engineering/requirements/bo-macos.txt` or `engineering/requirements/bo-windows.txt` for publication instead.

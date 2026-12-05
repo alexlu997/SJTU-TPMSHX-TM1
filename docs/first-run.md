@@ -176,7 +176,7 @@ $env:DSH_TELEMETRY_MODE = 'DISABLED'
 仓库自带 [air_2d.json](../examples/three_module/air_2d.json) 和
 [air_3d.json](../examples/three_module/air_3d.json)，使用随源码提供的模型资源，
 不需要私有 `data/` 或 `.git`。首次运行前先构建本机 C++ 几何扩展、准备扩展、求解扩展与结果扩展：使用 macOS C++
-工具链，或 Windows x64 的 MSVC 开发者终端。构建和物性表首次生成的耗时与求解耗时分开。
+工具链，或 Windows x64 的 Visual Studio 2026（工具集 `v145`，CMake 生成器 `Visual Studio 18 2026`）开发者终端。Windows 源码与虚拟环境运行需要 x64 Microsoft Visual C++ 可再发行组件（`>= 14.52`）。构建和物性表首次生成的耗时与求解耗时分开。
 
 macOS：
 
@@ -286,7 +286,7 @@ macOS 尚未验收。继续复用 `.venv-path` 指定的现有锁定环境，环
 "$PYTHON" engineering/scripts/build_native_dependencies.py publish
 ```
 
-保留仍有消费者的旧缓存及其绝对路径。每个 CMake 构建目录都记录其源码路径。源码移入 `native/` 后，四个组件均须使用新的构建缓存。
+保留仍有消费者的旧缓存及其绝对路径。每个 CMake 构建目录都记录其源码路径与生成器。源码移入 `native/` 后，须使用新的干净构建缓存；升级到 Visual Studio 2026 后，同样须使用新的干净构建缓存。请在该新缓存中重新构建锁定 CoolProp 和全部四个组件，不要在已有 `CMakeCache.txt` 中切换生成器。
 
 已有项目须选择一个尚未使用的缓存目录。以下以 `.cache/native-layout` 和基础环境锁为例；若 `.venv-path` 指向 BO 环境，将发布命令的锁换成对应的 `engineering/requirements/bo-macos.txt` 或 `engineering/requirements/bo-windows.txt`。
 
