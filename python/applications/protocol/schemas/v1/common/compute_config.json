@@ -295,13 +295,14 @@
     },
     "Sco2NuConfig": {
       "type": "object",
+      "description": "Run settings for the supercritical CO2 Nusselt correlation.",
       "properties": {
-        "mode": {"type": "string"},
-        "alpha_D": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
-        "alpha_G": {"anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
-        "parameter_version": {"type": "string"},
-        "source": {"type": "string"},
-        "applicability": {"type": "string"}
+        "mode": {"description": "Select cfd_smooth for the CFD correlation or experimental for the calibrated correlation.", "type": "string"},
+        "alpha_D": {"description": "Total Diamond correlation amplitude. Smooth CFD permits null.", "anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "alpha_G": {"description": "Total Gyroid correlation amplitude. Smooth CFD permits null.", "anyOf": [{"type": "number", "x-unit": "1"}, {"type": "null"}]},
+        "parameter_version": {"description": "Version of the selected correlation parameters.", "type": "string"},
+        "source": {"description": "Source of the correlation parameters.", "type": "string"},
+        "applicability": {"description": "Conditions for which the calibration applies.", "type": "string"}
       },
       "required": ["mode", "alpha_D", "alpha_G", "parameter_version", "source", "applicability"],
       "additionalProperties": false

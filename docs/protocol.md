@@ -62,6 +62,13 @@ The normalized configuration uses the field names from `ComputeConfig.to_dict()`
 | `design.sensitivity_sweep` | Topology, fixed inputs, two different axes, screening metric and 3–25 steps | Axis values and a grid indexed by y, then x. A failed point is null. The response gives the failure count, first failure and scope note. |
 | `optimization.load_design` | `study_dir`, `design_index` and `current_config` | The saved continuous-field case in `config`, after the geometry, field and mass-flow checks. |
 
+For the two TPMS queries, each numeric input must be greater than zero. Use absolute inlet
+temperature and pressure. The wall must be thinner than the cell. The geometry model applies
+its pore or table limits. See the [geometry schema](../python/applications/protocol/schemas/v1/public/model.tpms_geometry.json)
+and the [point schema](../python/applications/protocol/schemas/v1/public/model.tpms_point.json) for the limits and units.
+The point query gives the Reynolds number window of the selected Nusselt correlation.
+Exchanger heat duty requires a full case calculation. Design qualification requires separate evidence.
+
 One query thread owns native queries and cache warm-up. It processes requests in arrival order.
 A short query behind a sweep waits until the sweep finishes. The GUI receives replies in its
 event loop. Each form checks its revision before it displays a result. A manual grid keeps its
@@ -87,9 +94,12 @@ and `details`. A native diagnostic keeps the code and details of its producer.
 | Unexpected handler exception or oversized result | -32603 | Return `internal.error` and continue. |
 
 If an outgoing GUI request exceeds 16 MiB, the GUI reports `protocol.invalid_arguments` before transmission.
-The point query maps rejection by `Sco2NuConfig.validate` to `input.invalid`. Preflight maps
-`InvalidGeometryError` to the same code. An unclassified native exception gives an internal error.
-Existing exception text can contain host paths.
+The GUI checks geometry and inlet form inputs against the same parameter schemas before transmission.
+The two queries report `input.invalid` with `field=t_wall_mm` if the wall is as thick as the cell or thicker.
+A physical input error gives a geometry or inlet correction. A native input diagnostic stays in
+the causes of that correction. Specific fluid diagnostics, including `fluid.water_state`, keep their code.
+The point query also reports `input.invalid` for invalid `sco2_nu` settings. Preflight reports
+it for `InvalidGeometryError`. Unexpected exceptions give an internal error. Error text can contain host paths.
 
 The private request `sys.shutdown` takes an empty object and returns an empty object. The GUI
 sends it after active tasks stop. If the process is still running after 10 seconds, the GUI
