@@ -58,6 +58,7 @@ set_property(SOURCE
     "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/model_h_3d.cpp"
     "${TPMSHX_ROOT}/native/preprocess/preparation_flow.cpp"
+    "${TPMSHX_ROOT}/native/solver/stage_capture_2d.cpp"
     "${TPMSHX_ROOT}/native/solver/stage_capture_3d.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "${TPMSHX_ENERGY_ROW_FP_OPTION}")
 
