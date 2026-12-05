@@ -40,9 +40,12 @@ jobs:
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $installation) { throw 'The required MSVC compiler is missing' }
+          $installation = & $vswhere -version '[18.0,19.0)' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'The required Visual Studio 2026 (18.x) MSVC compiler is missing' }
+          Write-Host "Using Visual Studio installation: $installation"
           & "$installation\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          Write-Host "VCToolsVersion=$env:VCToolsVersion WindowsSDKVersion=$env:WindowsSDKVersion"
+          & cl.exe 2>&1 | Select-Object -First 2
           foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
@@ -390,7 +393,7 @@ jobs:
       matrix:
         python: ['3.13']
         part: ${{ fromJSON(inputs.os == 'macos-15' && '["fast-0","fast-1","worker"]' || '["fast-0","fast-1","integration","worker"]') }}
-        include: ${{ fromJSON(inputs.os == 'windows-2022' && '[{"python":"3.12","part":"integration"},{"python":"3.12","part":"worker"}]' || '[]') }}
+        include: ${{ fromJSON(inputs.os == 'windows-2025' && '[{"python":"3.12","part":"integration"},{"python":"3.12","part":"worker"}]' || '[]') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 60
     env:
@@ -720,8 +723,8 @@ jobs:
 
   bo-worker:
     needs: native-build
-    if: ${{ !cancelled() && inputs.os == 'windows-2022' && (inputs.reuse || needs.native-build.result == 'success') }}
-    runs-on: windows-2022
+    if: ${{ !cancelled() && inputs.os == 'windows-2025' && (inputs.reuse || needs.native-build.result == 'success') }}
+    runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       matrix:
@@ -752,7 +755,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-reports-windows-2022-py3.13-bo-worker
+          name: test-reports-windows-2025-py3.13-bo-worker
           path: .cache/ci/bo-worker/
           include-hidden-files: true
           if-no-files-found: error
@@ -767,7 +770,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJSON(inputs.os == 'windows-2022' && '["3.12","3.13"]' || '["3.13"]') }}
+        python: ${{ fromJSON(inputs.os == 'windows-2025' && '["3.12","3.13"]' || '["3.13"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -819,7 +822,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJSON(inputs.os == 'windows-2022' && '["3.12","3.13"]' || '["3.13"]') }}
+        python: ${{ fromJSON(inputs.os == 'windows-2025' && '["3.12","3.13"]' || '["3.13"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

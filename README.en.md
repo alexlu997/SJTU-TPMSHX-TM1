@@ -34,7 +34,7 @@ For fluid properties and common numerical methods, open [native/numerics/](nativ
 
 ## Run TM1
 
-Full computation and the GUI support macOS arm64 (Python 3.13) and Windows x64 (Python 3.12 or 3.13). Linux x86_64 supports independent result evaluation.
+Full computation and the GUI support macOS arm64 (Python 3.13) and Windows x64 (Python 3.12 or 3.13). Windows native builds use Visual Studio 2026 (toolset `v145`), and Windows source runs require the x64 Microsoft Visual C++ Redistributable (`>= 14.52`). Linux x86_64 supports independent result evaluation.
 
 | Task | Start here |
 | --- | --- |

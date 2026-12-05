@@ -34,7 +34,7 @@ flowchart LR
 
 ## 运行 TM1
 
-完整计算和图形界面支持 macOS arm64（Python 3.13）和 Windows x64（Python 3.12 或 3.13）。Linux x86_64 支持独立结果评估。
+完整计算和图形界面支持 macOS arm64（Python 3.13）和 Windows x64（Python 3.12 或 3.13，原生构建使用 Visual Studio 2026 / 工具集 v145，源码运行需要 x64 Microsoft Visual C++ 可再发行组件 >= 14.52）。Linux x86_64 支持独立结果评估。
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |

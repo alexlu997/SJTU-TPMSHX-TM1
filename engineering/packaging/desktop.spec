@@ -10,6 +10,11 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 root = Path(SPECPATH).parents[1]
 sys.path.insert(0, str(root))
 from engineering.packaging.python_source import build_package
+from engineering.packaging.windows_crt import (
+    collect_windows_crt,
+    reconcile_windows_crt_binaries,
+    verify_collected_windows_crt,
+)
 from engineering.scripts.build_native_dependencies import stage_native_notices
 
 with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
@@ -84,6 +89,8 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
     if not result_extension.is_file() or result_extension.name != result_name:
         raise ValueError(f'Expected the prebuilt {result_name} for this desktop target: {result_extension}')
     binaries.append((str(result_extension), 'native'))
+    windows_crt = collect_windows_crt() if sys.platform == 'win32' else []
+    binaries.extend(windows_crt)
     notices = root / '.cache/desktop/native-notices'
     for notice in stage_native_notices(root, notices):
         destination = Path('licenses/native') / notice.relative_to(notices).parent
@@ -104,12 +111,16 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
         # the SVG/PDF formats exposed by the desktop export dialog.
         hooksconfig={'matplotlib': {'backends': ['Agg', 'QtAgg', 'svg', 'pdf']}},
     )
+    if windows_crt:
+        a.binaries = reconcile_windows_crt_binaries(a.binaries, windows_crt)
     pyz = PYZ(a.pure)
     exe = EXE(
         pyz, a.scripts, [], exclude_binaries=True, name='SJTU-TPMSHX',
         debug=False, strip=False, upx=False, console=sys.platform != 'darwin',
     )
     collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='SJTU-TPMSHX')
+    if windows_crt:
+        verify_collected_windows_crt(Path(collection.name), windows_crt)
     if sys.platform == 'darwin':
         app = BUNDLE(
             collection, name='SJTU-TPMSHX.app',
