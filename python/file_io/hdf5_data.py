@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from tm1.data_types.case_data import SCHEMA_VERSION
-from tm1.data_types.model_refs import ModelRef
+from tm1.data_types.model_refs import ModelRef, freeze_mapping
 
 
 @dataclass(frozen=True)
@@ -96,8 +96,13 @@ def _decode(value, source, *, load_array: Callable[[tuple[str | int, ...]], bool
         return tuple(_decode(item, source, load_array=load_array, path=(*path, index), state=state)
                      for index, item in enumerate(value['sequence']))
     if set(value) == {'model_ref'} and isinstance(value['model_ref'], dict):
-        return ModelRef(**{key: _decode(item, source, load_array=None, path=(*path, key), state=state)
-                           for key, item in value['model_ref'].items()})
+        include_parameters = state.get('include_model_parameters', True)
+        args = {key: _decode(item, source, load_array=None if include_parameters else load_array,
+                             path=(*path, key), state=state) for key, item in value['model_ref'].items()}
+        if not include_parameters:
+            # Check the stored parameter types and dataset declarations without reading their arrays.
+            freeze_mapping(args.pop('parameters', {}), freeze=False, preserved_types=(ArrayDescriptor,))
+        return ModelRef(**args)
     if set(value) == {'bytes'}:
         return base64.b64decode(value['bytes'], validate=True)
     if set(value) == {'nonfinite'} and value['nonfinite'] in ('nan', '+inf', '-inf'):
@@ -142,12 +147,14 @@ def write_record(path, record, kind):
     return path
 
 
-def read_record_selection(path, record_type, kind, *, load_array: Callable[[tuple[str | int, ...]], bool]):
+def read_record_selection(path, record_type, kind, *, load_array: Callable[[tuple[str | int, ...]], bool],
+                          include_model_parameters: bool = True):
     """Validate an HDF5 record tree and read bytes only for selected array paths."""
     import h5py
     with h5py.File(path, 'r') as source:
         descriptor = _open_descriptor(source, kind)
-        data = _decode(descriptor, source, load_array=load_array)
+        data = _decode(descriptor, source, load_array=load_array,
+                       state={'h5py': h5py, 'include_model_parameters': include_model_parameters})
     expected = {item.name for item in fields(record_type)}
     if not isinstance(data, dict) or set(data) != expected:
         raise ValueError('record fields are missing or unknown')

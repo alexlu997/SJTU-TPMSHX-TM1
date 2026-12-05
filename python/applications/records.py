@@ -34,11 +34,11 @@ def _view(kind, fmt, body, **values):
     return result
 
 
-def _field(path, metrics_file):
+def _field(path, metrics_file, *, include_model_parameters=True):
     from tm1.applications.result_adapter import validate_result_metrics
     from tm1.file_io.metrics_io import load_metrics
     from tm1.file_io.result_io import load_result_header
-    record = load_result_header(path)
+    record = load_result_header(path, include_model_parameters=include_model_parameters)
     metrics = _missing('no metrics file was specified')
     qualification = None
     outputs = {'result': str(path)}
@@ -147,6 +147,126 @@ def _quick_design(path):
                  claims=_missing('each candidate row has its own claims'))
     view['outputs'] = {'record': str(path)}
     return view
+
+
+def _selected_field(path, metrics_path):
+    field = _field(path, metrics_path, include_model_parameters=False)
+    data = field['body']
+    metrics = data['metrics']
+    if metrics.get('status') == 'not_recorded':
+        metrics = _missing('no_matching_metrics')
+    else:
+        metrics = [dict(name=key, **value) for key, value in metrics.items()]
+    return dict(format=field['format'], state=field['state'], identity=field['identity'],
+                dimension=data['dimension'], converged=data['converged'], fields=data['fields'],
+                metrics=metrics, claims=field['claims'])
+
+
+def _selected_run_or_field(entry):
+    from tm1.file_io.case_io import load_case_header
+
+    if entry.kind == 'field_result':
+        case = load_case_header(entry.member('case_manifest'), entry.member('case_payload'))
+        selected = _selected_field(entry.member('file'),
+                                   entry.member('metrics_file') if 'metrics_file' in entry.files else None)
+    else:
+        from tm1.applications.execution.recovery import RUN_FILES, check_run_case, read_run_header
+
+        run = read_run_header(entry.member('file'))
+        case = load_case_header(entry.companion('case_manifest', 'file', RUN_FILES['case_manifest']),
+                                entry.member('case_payload'))
+        check_run_case(run, case.case_id)
+        if run['state'] not in ('completed', 'failed', 'cancelled'):
+            raise ValueError('public records require a final run')
+        selected = dict(identity={'case_id': case.case_id, 'result_id': run.get('result_id') or _missing('not_recorded')},
+                        dimension=case.dimension or _missing('not_recorded'), fields=[], claims=_missing('no_field_evidence'),
+                        metrics=_missing('no_matching_metrics'), converged=run.get('converged', _missing('not_recorded')))
+        if 'result_file' in entry.files:
+            path = entry.companion('result_file', 'file', run.get('failed_result_file', RUN_FILES['result']))
+            metrics = (entry.companion('metrics_file', 'file', RUN_FILES['metrics'])
+                       if 'metrics_file' in entry.files else None)
+            selected = _selected_field(path, metrics)
+            if run.get('result_id') and run['result_id'] != selected['identity']['result_id']:
+                raise ValueError('run and selected field result IDs disagree')
+            if 'converged' in run:
+                selected['converged'] = run['converged']
+        selected.update(format=run['format'], state=run['state'])
+        selected['identity']['run_id'] = run.get('run_id') or _missing('not_recorded')
+    if (case.case_id != selected['identity']['case_id']
+            or case.dimension is not None and selected['dimension'] != case.dimension):
+        raise ValueError('selected field and prepared case disagree')
+    return selected
+
+
+def _selected_quick(entry):
+    from tm1.applications.design import record
+
+    saved = record.read(entry.member('file'))
+    row = saved['rows'][entry.row]
+    metrics = []
+    for name, unit in record.SCREENING_METRIC_UNITS.items():
+        value = row[name]
+        nonfinite = value in ('NaN', 'Infinity', '-Infinity')
+        metrics.append(dict(name=name, unit=unit, value=None if nonfinite else value,
+                            status='unavailable' if nonfinite else 'available',
+                            reason='nonfinite' if nonfinite else ''))
+    return dict(format=saved['format'], state=saved['termination_reason'],
+                identity=dict(row=entry.row, feasible=row['feasible']),
+                dimension=_missing('not_recorded'), converged=_missing('not_recorded'), fields=[], metrics=metrics,
+                claims=claim_fields('quick_design_row', screening=row))
+
+
+def _selected_condition(entry):
+    from tm1.file_io.result_io import load_result_header
+
+    report = read_json(entry.member('file'))
+    if report.get('format') != 'optimization_v1' or report.get('status') not in ('completed', 'cancelled', 'failed'):
+        raise ValueError('public records require a final optimization report')
+    design = report['history'][entry.history_index]
+    batch = read_json(entry.companion('batch_file', 'file', design['directory'], 'batch.json'))
+    if batch.get('format') != 'condition_batch_v1':
+        raise ValueError('invalid condition batch format')
+    matches = [row for row in batch['conditions'] if row['condition_id'] == entry.condition_id]
+    if len(matches) != 1:
+        raise ValueError('expected one enrolled condition')
+    row = matches[0]
+    qualification = row.get('qualification')
+    source = (qualification or {}).get('source_result_id')
+    if source and row.get('result_id') and source != row['result_id']:
+        raise ValueError('condition and qualification result IDs disagree')
+    result_id = row.get('result_id') or source
+    case_id = row.get('case_id')
+    evidence = None
+    fields = []
+    dimension = report.get('dimension') or _missing('not_recorded')
+    converged = _missing('not_recorded')
+    if 'result_file' in entry.files:
+        header = load_result_header(entry.companion('result_file', 'batch_file', row['result_file']),
+                                    include_model_parameters=False)
+        if header.result_id == result_id and (case_id is None or case_id == header.case_id):
+            evidence = header.metadata.get('applicability_evidence')
+            fields = list(header.available_fields)
+            dimension = header.grid['dimension']
+            converged = header.run_status['converged']
+            case_id = header.case_id
+    return dict(format=report['format'], state=row.get('status', _missing('not_recorded')),
+                identity=dict(history_index=entry.history_index, condition_id=entry.condition_id,
+                              study_id=report.get('study_id') or _missing('not_recorded'), case_id=case_id or _missing('not_recorded'),
+                              result_id=result_id or _missing('not_recorded')),
+                dimension=dimension, converged=converged, fields=fields, metrics=_missing('not_recorded'),
+                claims=claim_fields('bo_condition', qualification, applicability_evidence=evidence,
+                                    study_acceptance=row.get('acceptance')))
+
+
+def read_selected_record(entry):
+    """Read only the files and row selected by this enrollment."""
+    if entry.kind == 'quick_design':
+        result = _selected_quick(entry)
+    elif entry.kind == 'bo_condition':
+        result = _selected_condition(entry)
+    else:
+        result = _selected_run_or_field(entry)
+    return dict(kind=entry.kind, **result)
 
 
 def read_record(path, *, metrics_file=None) -> RecordView:
