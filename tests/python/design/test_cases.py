@@ -83,12 +83,15 @@ def test_load_cases_ignores_extra_and_blank_columns(tmp_path, suffix):
 
 
 def test_duplicate_duty_does_not_reach_sizing(tmp_path, monkeypatch):
+    import importlib
     from tm1.applications.cli import design as cli
     from tm1.applications.design import sizing
 
     row = _input_row()
     source = tmp_path / 'duplicate.csv'
     _write_columns(source, [*row, 'Q_kW'], [*row.values(), 10.])
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr(sizing, 'size_fixed_cell',
                         lambda *a, **kw: pytest.fail('ambiguous duty reached sizing'))
     with pytest.raises(ValueError, match='重复列: Q_kW'):

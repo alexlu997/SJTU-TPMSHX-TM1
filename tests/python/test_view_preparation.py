@@ -9,6 +9,8 @@ from shiboken6 import isValid
 
 from tests.python.gui_workbench_support import _result
 from tests.python.gui_worker_support import _configure, controlled_job, _wait_for, win as win
+# Import the snapshot test module at top level so its finalize_plots_3d binding stays real.
+from tests.python.test_result_snapshot_lifecycle import _assert_export
 from tm1.applications.gui.ui import background_tasks
 
 
@@ -62,8 +64,6 @@ def test_imports_share_one_worker_and_deliver_on_gui_thread(win, imports):
 @pytest.mark.parametrize('failure', [False, True])
 def test_pending_result_publishes_once_and_remains_exportable(
         win, imports, monkeypatch, tmp_path, failure):
-    from tests.python.test_result_snapshot_lifecycle import _assert_export
-
     result = _result('3d')
     result.metadata['snapshot_marker'] = 123
     published = []
