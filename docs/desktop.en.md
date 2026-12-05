@@ -70,7 +70,7 @@ Replace the library path if it is stored elsewhere. The program does not search 
 
 Ordinary computation, Quick Design and optimization use C++. The GUI retains the compute-thread setting. Source GUI and CLI use the same host defaults: `native/lib/macos-arm64/_tm1_solver.abi3.so` on macOS and `native/lib/windows-x64/_tm1_solver.pyd` on Windows. With a default library, tables default to `.cache/native-deps/tables`. Explicit paths take priority. With the matching library present, no backend argument is needed. CLI, independent C++ caller, and CI passes do not replace visible desktop acceptance on both platforms.
 
-The geometry extension defaults to the same platform directory. Its interface version is 2.
+The geometry extension defaults to the same platform directory. Its interface version is 3.
 Its name is `_tm1_geometry.abi3.so` on macOS and `_tm1_geometry.pyd` on Windows.
 At runtime, `TPMSHX_GEOMETRY_EXTENSION` overrides its path. `--native-library` selects only the solver extension.
 The geometry extension loads on demand. No numerical fallback is available.

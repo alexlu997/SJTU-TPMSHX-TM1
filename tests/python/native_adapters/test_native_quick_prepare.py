@@ -237,6 +237,18 @@ def test_scalar_geometry_errors_preserve_public_order(cell, wall, message):
     assert compute_geometry.cache_info().currsize == 0
 
 
+def test_scalar_no_pore_diagnostic_uses_evaluated_float64_dimensions():
+    with pytest.raises(ValueError) as caught:
+        compute_geometry('Diamond', 2**53 + 1, 2**52)
+    details = caught.value.diagnostic['details']
+    assert details['L_cell_mm'] == 9007199254740992.0
+    assert details['t_wall_mm'] == 4503599627370496.0
+    assert str(caught.value) == (
+        'Wall thickness must satisfy 2*t < L, with usable pore space '
+        '(t=4503599627370496.0mm, L=9007199254740992.0mm)'
+    )
+
+
 def test_zoned_preparation_no_pore_uses_geometry_owner_condition():
     from tm1.data_types.compute_config import ComputeConfig, ExtrapPolicy, ZoneInputConfig
     from tm1.physical_models.zone_config import ZoneConfig

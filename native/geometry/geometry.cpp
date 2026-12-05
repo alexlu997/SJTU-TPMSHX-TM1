@@ -70,6 +70,13 @@ void check_pair(ArrayView<const double> cells, ArrayView<const double> walls) {
         throw std::invalid_argument("L/t fields must have the same array shape");
 }
 
+void check_half_cell_wall_limit(double cell_mm, double wall_mm) {
+    if (2.0 * wall_mm >= cell_mm)
+        throw ScalarGeometryError(
+            ScalarGeometryReason::no_pore,
+            "Wall thickness must satisfy 2*t < L, with usable pore space");
+}
+
 double hydraulic_diameter(double epsilon, double area_density) {
     return 4.0 * (0.5 * epsilon) / area_density;
 }
@@ -131,8 +138,10 @@ void signed_wall_grid(Topology topology, double cell_mm, const std::array<double
     if (!std::isfinite(cell_mm) || cell_mm <= 0.)
         throw std::invalid_argument("L_mm must be finite and positive");
     for (std::size_t i = 0; i < walls_mm.size; ++i)
-        if (!(walls_mm[i] > 0. && 2. * walls_mm[i] < cell_mm))
-            throw std::invalid_argument("wall thickness must satisfy 0 < 2*t < L");
+        if (!std::isfinite(walls_mm[i]) || walls_mm[i] <= 0.)
+            throw std::invalid_argument("t_mm must be finite and positive");
+    for (std::size_t i = 0; i < walls_mm.size; ++i)
+        check_half_cell_wall_limit(cell_mm, walls_mm[i]);
     for (std::size_t i = 0; i < delta.size; ++i)
         if (!std::isfinite(delta[i])) throw std::invalid_argument("delta must be finite");
 
@@ -236,8 +245,20 @@ RawGeometry raw_geometry(const PhiIndex& index, const Calibration& model,
 void validate_scalar_dimensions(double cell_mm, double wall_mm) {
     if (cell_mm <= 0.) throw ScalarGeometryError(ScalarGeometryReason::cell,"L_mm must be positive");
     if (wall_mm <= 0.) throw ScalarGeometryError(ScalarGeometryReason::wall,"t_mm must be positive");
-    if (2.0 * wall_mm >= cell_mm)
-        throw ScalarGeometryError(ScalarGeometryReason::no_pore,"Wall thickness must satisfy 2*t < L, with usable pore space");
+    check_half_cell_wall_limit(cell_mm, wall_mm);
+}
+
+void validate_standard_dimensions(ArrayView<const double> cells_mm, ArrayView<const double> walls_mm) {
+    check_pair(cells_mm, walls_mm);
+    for (std::size_t i = 0; i < cells_mm.size; ++i)
+        if (!std::isfinite(cells_mm[i]) || !std::isfinite(walls_mm[i]))
+            throw std::invalid_argument("L/t fields must be finite");
+    for (std::size_t i = 0; i < cells_mm.size; ++i)
+        if (cells_mm[i] <= 0.) throw std::invalid_argument("L_mm must be positive");
+    for (std::size_t i = 0; i < walls_mm.size; ++i)
+        if (walls_mm[i] <= 0.) throw std::invalid_argument("t_mm must be positive");
+    for (std::size_t i = 0; i < cells_mm.size; ++i)
+        check_half_cell_wall_limit(cells_mm[i], walls_mm[i]);
 }
 
 Geometry standard_geometry(const PhiIndex& index, const Calibration& model,
@@ -253,17 +274,7 @@ Geometry standard_geometry(const PhiIndex& index, const Calibration& model,
 std::vector<Geometry> standard_geometry_batch(const PhiIndex& index, const Calibration& model,
                                               ArrayView<const double> cells_mm,
                                               ArrayView<const double> walls_mm) {
-    check_pair(cells_mm, walls_mm);
-    for (std::size_t i = 0; i < cells_mm.size; ++i)
-        if (!std::isfinite(cells_mm[i]) || !std::isfinite(walls_mm[i]))
-            throw std::invalid_argument("L/t fields must be finite");
-    for (std::size_t i = 0; i < cells_mm.size; ++i)
-        if (cells_mm[i] <= 0.) throw std::invalid_argument("L_mm must be positive");
-    for (std::size_t i = 0; i < walls_mm.size; ++i)
-        if (walls_mm[i] <= 0.) throw std::invalid_argument("t_mm must be positive");
-    for (std::size_t i = 0; i < cells_mm.size; ++i)
-        if (2.0 * walls_mm[i] >= cells_mm[i])
-            throw std::invalid_argument("Wall thickness must satisfy 2*t < L, with usable pore space");
+    validate_standard_dimensions(cells_mm, walls_mm);
     index.resolution();
     std::vector<Geometry> result(cells_mm.size);
     for (std::size_t i = 0; i < cells_mm.size; ++i) {

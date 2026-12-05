@@ -204,7 +204,7 @@ def raise_geometry_error(operation, reason, topology, cell, wall, text):
     elif reason == 2:
         message = f'{text}, got {wall}'
     elif reason == 3:
-        message = f'{text} (t={wall}mm, L={cell}mm)'
+        message = f"{text} (t={evidence['t_wall_mm']}mm, L={evidence['L_cell_mm']}mm)"
     else:
         message = (f'Degenerate TPMS geometry: {topology} L={cell}mm t={wall}mm '
                    'has no usable pore space. Reduce t or increase L.')
