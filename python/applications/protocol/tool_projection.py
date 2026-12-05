@@ -70,6 +70,8 @@ def project_tools(catalog, operations, scope):
         params = _public_schema(owner['$defs']['params'], resolver)
         properties = params['properties']
         visible = set(selected.visible)
+        if len(visible) != len(selected.visible):
+            raise ValueError(f'Duplicate visible field in tool scope for {method}')
         if visible & selected.hidden.keys() or visible | selected.hidden.keys() != properties.keys():
             raise ValueError(f'Incomplete or overlapping tool scope for {method}')
         params.update(properties={key: properties[key] for key in selected.visible},

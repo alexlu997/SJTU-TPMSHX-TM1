@@ -84,6 +84,11 @@ def test_direct_call_checks_the_input_and_worker_reply(public_case):
     read = AsyncMock(return_value={key: 1. for key in tool.output_schema['required']})
     with pytest.raises(ProtocolError):
         asyncio.run(tool.call(dict(cell, t_wall_mm=0), read))
+    for number in (float('nan'), float('inf'), float('-inf')):
+        with pytest.raises(ProtocolError) as error:
+            asyncio.run(tool.call(dict(cell, L_cell_mm=number), read))
+        assert (error.value.number, error.value.data['code'], error.value.data['details']['path']) == (
+            -32602, 'protocol.invalid_arguments', 'params.L_cell_mm')
     read.assert_not_awaited()
     assert asyncio.run(tool.call(cell, read)) == read.return_value
     read.assert_awaited_once_with(GEOMETRY, dict(cell, geometry_model='tpms'))
@@ -95,6 +100,9 @@ def test_direct_call_checks_the_input_and_worker_reply(public_case):
 def test_projection_resolves_local_references_and_rejects_name_collisions(public_case):
     scope, _, points = public_case
     catalog = Catalog()
+    duplicate = {GEOMETRY: ToolScope((*CELL, 'topology'), scope[GEOMETRY].hidden)}
+    with pytest.raises(ValueError, match='Duplicate visible field'):
+        project_tools(catalog, catalog.operations, duplicate)
     # Expose the referenced object in this test to check its nested constraints and units.
     scope[POINT] = ToolScope((*INLET, 'sco2_nu'), {'co2_geometry': False, 'df_mode': 'cfd_smooth'})
     tool = project_tools(catalog, [POINT], scope)['tm1_model_tpms_point']

@@ -2,6 +2,7 @@
 from importlib import import_module
 from importlib.resources import files
 import json
+from math import isfinite
 
 from jsonschema import Draft202012Validator, validators
 from referencing import Registry, Resource
@@ -12,9 +13,20 @@ HANDLER_PACKAGES = tuple('tm1.' + name + '.' for name in (
     'applications.execution', 'applications.design', 'applications.optimization',
     'applications.worker', 'preprocess', 'physical_models'))
 
-# JSON Schema accepts 2.0 as an integer. The handlers need a Python int (joblib, RunControl, ranges).
-Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
-    'integer', lambda checker, value: isinstance(value, int) and not isinstance(value, bool)))
+def _finite_number(checker, value):
+    if not Draft202012Validator.TYPE_CHECKER.is_type(value, 'number'):
+        return False
+    try:
+        return isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+# The worker wire carries finite numbers. Its integer inputs require a Python int.
+Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine_many({
+    'number': _finite_number,
+    'integer': lambda checker, value: isinstance(value, int) and not isinstance(value, bool),
+}))
 
 
 def validate_value(validator, part, value):
