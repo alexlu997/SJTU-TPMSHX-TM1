@@ -82,6 +82,10 @@ def test_export_preserves_accepted_input_after_file_draft_changes(make_page, tmp
         calls.append(len(cases))
         return Design(True, topo='Diamond', l=7., t=.5, V=.001)
 
+    import importlib
+
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', candidate)
     # Actual buttons, route handler, input loader and XLSX writer; only numerical
     # sizing and the headless file chooser's selected path are substituted.

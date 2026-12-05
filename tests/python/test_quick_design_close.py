@@ -13,6 +13,7 @@ from tests.python.gui_worker_support import InProcessJobs, _wait_for, win as win
 @pytest.mark.parametrize('outcome', ['result', 'error'])
 def test_close_waits_for_the_terminal_state_of_the_job(win, monkeypatch, outcome):
     """A close request cancels the job and keeps the window until the terminal state arrives."""
+    import importlib
     from tm1.applications.design.sizing import Design
     from tm1.applications.gui.ui.background_tasks import has_active_tasks
 
@@ -26,6 +27,8 @@ def test_close_waits_for_the_terminal_state_of_the_job(win, monkeypatch, outcome
         return Design(False)
 
     case = DesignCase(1, 'air', 500., 200000., .1, 'water', 300., 200000., .1, 10000., .05, .06)
+    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
+    importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda p: [case])
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', fail_or_result)
     jobs = InProcessJobs(win.worker_link, monkeypatch)

@@ -120,8 +120,11 @@ def test_workflow_control_reaches_execution_and_cancellation_keeps_output(
     if stage == 'solve':
         monkeypatch.setattr(api, 'run_case', cancel)
     else:
-        monkeypatch.setattr(importlib.import_module('tm1.compute'),
-                            'compute', cancel)
+        # Import recovery before the patch so its top-level compute binding stays unchanged.
+        recovery = importlib.import_module('tm1.applications.execution.recovery')
+        compute_module = importlib.import_module('tm1.compute')
+        real_compute = compute_module.compute
+        monkeypatch.setattr(compute_module, 'compute', cancel)
     library, tables = tmp_path / 'solver.so', tmp_path / 'tables'
     arguments = [stage, str(source), str(output), '--backend', backend]
     if backend == 'cpp':
@@ -129,6 +132,8 @@ def test_workflow_control_reaches_execution_and_cancellation_keeps_output(
     if stage == 'run':
         arguments += ['--case-id', 'cli-control']
     assert cli.main(arguments) == 130
+    if stage == 'run':
+        assert recovery.compute is real_compute
     assert calls == [RunControl(backend=backend,
         native_library=str(library) if backend == 'cpp' else None,
         native_table_directory=str(tables) if backend == 'cpp' else None)]
