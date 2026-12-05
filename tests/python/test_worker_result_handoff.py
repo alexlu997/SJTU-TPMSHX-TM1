@@ -684,6 +684,69 @@ def test_auto_fill_uses_same_fluid_type_as_config(win, monkeypatch, side, index,
     assert getattr(cfg, f'fluid_{side}').type == fluid_type
 
 
+def test_form_queries_check_converted_geometry_and_both_inlets_before_send(request, monkeypatch, tmp_path):
+    from tm1.applications.gui.controllers import user_storage
+    from tm1.applications.gui.controllers.worker_link import WorkerLink
+    from tm1.applications.protocol.catalog import Catalog
+
+    # Capture every send at the link. The window does not need a worker process for this check.
+    monkeypatch.setattr(user_storage, '_appearance_dir', lambda: tmp_path)
+    monkeypatch.setattr(WorkerLink, 'start', lambda self: None)
+    win = request.getfixturevalue('win')
+    calls = []
+    catalog = Catalog()
+
+    def capture(method, params, receive, error):
+        catalog.validate(method, 'params', params)
+        calls.append((method, params))
+        if method == 'model.tpms_geometry':
+            receive(dict(porosity_frac=.7, a_s_1_m=100., D_h_m=.005, K_ss_W_mK=3.))
+
+    monkeypatch.setattr(win.worker_link, 'call', capture)
+    win._user_edited_grid = True
+    if win._temp_unit == 'K':
+        win._toggle_temp_unit()
+    win.le_Lcell.setText('7')
+    win.le_t.setText('0.4')
+    win.le_ks.setText('16')
+    for side, celsius in [('A', '326.85'), ('B', '26.85')]:
+        getattr(win, 'combo_fluid' + side).setCurrentIndex(0)
+        getattr(win, 'combo_inlet_mode' + side).setCurrentIndex(0)
+        getattr(win, 'le_Tin' + side).setText(celsius)
+        getattr(win, 'le_Pin' + side).setText('101325')
+        getattr(win, 'le_u' + side).setText('10')
+        getattr(win, 'auto_fill_fluid_' + side.lower())()
+    point_calls = [params for method, params in calls if method == 'model.tpms_point']
+    assert [args['T_in_K'] for args in point_calls] == [600., 300.]
+    assert all(args['P_in_Pa'] == 101325. and args['u_mps'] == 10. for args in point_calls)
+    assert any(method == 'model.tpms_geometry' for method, _ in calls)
+    assert all(args['L_cell_mm'] == 7. and args['t_wall_mm'] == .4 and args['k_s_W_mK'] == 16.
+               for _, args in calls)
+
+    for field, value, action, key in [(win.le_t, '0', win.compute_tpms, 't_wall_mm'),
+                                      (win.le_uA, 'bad', win.auto_fill_fluid_a, 'u_mps'),
+                                      (win.le_TinB, '-274', win.auto_fill_fluid_b, 'T_in_K')]:
+        previous = field.text()
+        field.setText(value)
+        calls.clear()
+        win._test_error_dialogs.clear()
+        action()
+        assert calls == []
+        (_, _, message), = win._test_error_dialogs
+        assert key in message and '请' in message
+        field.setText(previous)
+
+    win.combo_dim.setCurrentIndex(1)
+    win.combo_inlet_modeB.setCurrentIndex(win.combo_inlet_modeB.findData('mass_flow'))
+    win.le_PinB.setText('0')
+    calls.clear()
+    win._test_error_dialogs.clear()
+    win.auto_fill_fluid_b()
+    assert calls == []
+    (_, _, message), = win._test_error_dialogs
+    assert 'P_in_Pa' in message and '0 Pa' in message
+
+
 @pytest.mark.parametrize('expression,expected,invalid', [
     ('10^1000', '=10^1000', True),
     ('(10^1000)/(10^1000)', '1', False),

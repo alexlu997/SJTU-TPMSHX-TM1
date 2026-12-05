@@ -102,6 +102,59 @@ def test_warm_query_reuses_its_geometry_cache():
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
 
 
+def test_geometry_and_inlet_domain_errors_on_worker_wire(tmp_path):
+    geometry, point = 'model.tpms_geometry', 'model.tpms_point'
+    with worker(tmp_path) as client:
+        def reject(method, params, code):
+            client.catalog.validate(method, 'params', params)
+            error = client.response(client.send(method, params))['error']
+            assert (error['code'], error['data']['code']) == (-32000, code)
+            return error['data']['details']
+
+        for method, params in [(geometry, GEOMETRY), (point, dict(POINT, fluid='co2', co2_geometry=True))]:
+            for wall in (7., 8.):
+                details = reject(method, dict(params, t_wall_mm=wall), 'input.invalid')
+                assert details['field'] == 't_wall_mm'
+        pore = reject(geometry, dict(GEOMETRY, t_wall_mm=3.5), 'input.invalid')
+        assert pore['field'] == 'geometry' and pore['causes'][0]['details']['reason'] == 'no_pore'
+        reject(point, dict(POINT, fluid='water', T_in_K=600.), 'fluid.water_state')
+        for fluid, temperature, topology, size in [('air', 600., 'Gyroid', 7), ('air', 300., 'Gyroid', 7.0),
+                                                  ('water', 300., 'Diamond', 7), ('air', 450., 'Diamond', 7.0)]:
+            result = client.call(point, dict(POINT, topology=topology, L_cell_mm=size, t_wall_mm=.4,
+                                             u_mps=10., fluid=fluid, T_in_K=temperature))
+            assert result['Re'] > 0 and result['re_window'] == list(nu_re_window(fluid))
+        client.call('sys.shutdown', {})
+
+
+@pytest.mark.parametrize('method,owner,params,field', [
+    ('model.tpms_geometry', 'geometry', GEOMETRY, 'geometry'),
+    ('model.tpms_point', 'compute', POINT, 'inlet'),
+])
+def test_only_physical_input_errors_get_a_field_correction(monkeypatch, method, owner, params, field):
+    from queue import Queue
+
+    from tm1.applications.protocol.catalog import Catalog
+    from tm1.applications.protocol.framing import FrameDecoder
+    from tm1.applications.worker.control import _queries
+
+    def fail(*args, **kwargs):
+        raise problem
+
+    monkeypatch.setattr(tpms_calc, owner, fail)
+    for problem, number, code in [(ValueError('outside model range'), -32000, 'input.invalid'),
+                                  (RuntimeError('backend fault'), -32603, 'internal.error')]:
+        requests, events = Queue(), Queue()
+        requests.put(('test', method, params))
+        requests.put(None)
+        _queries(Catalog(), None, requests, events)
+        kind, frame = events.get_nowait()
+        reply, = FrameDecoder().feed(frame)
+        error = reply['error']
+        assert (kind, error['code'], error['data']['code']) == ('reply', number, code)
+        if code == 'input.invalid':
+            assert error['data']['details']['field'] == field
+
+
 @pytest.mark.parametrize('stage', ['preparation', 'result', 'solver'])
 def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path, stage):
     import shutil

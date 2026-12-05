@@ -1,4 +1,6 @@
 """Adapt form queries to their physical and design owners."""
+from contextlib import contextmanager
+
 from tm1.applications.protocol.framing import ProtocolError
 
 GEOMETRY_KEYS = {
@@ -12,12 +14,34 @@ POINT_KEYS = {
 }
 
 
+def _validate_wall_cell(cell, wall):
+    """Identify the wall field for a gross dimension error. The model owns the pore and table limits."""
+    if wall >= cell:
+        raise ProtocolError(-32000, 'input.invalid', 'Use a wall thinner than the cell length.', field='t_wall_mm')
+
+
+@contextmanager
+def _physical_input(field, correction):
+    try:
+        yield
+    except ValueError as exc:
+        diagnostic = getattr(exc, 'diagnostic', None)
+        if type(exc) is not ValueError or diagnostic is not None and diagnostic['code'] != 'stage.invalid_input':
+            raise
+        # Keep the native input diagnostic as the cause of the public field correction.
+        details = {'causes': [diagnostic]} if diagnostic is not None else {}
+        message = correction if diagnostic is not None else f'{correction} {exc}'
+        raise ProtocolError(-32000, 'input.invalid', message, field=field, **details) from exc
+
+
 def geometry(topology, L_cell_mm, t_wall_mm, k_s_W_mK, geometry_model):
+    _validate_wall_cell(L_cell_mm, t_wall_mm)
     if geometry_model == 'co2':
         from tm1.physical_models.co2_correlations import geometry as calculate
     else:
         from tm1.physical_models.tpms_calc import geometry as calculate
-    result = calculate(topology, L_cell_mm, t_wall_mm, k_s_W_mK)
+    with _physical_input('geometry', 'Check the cell length and wall thickness for this geometry model.'):
+        result = calculate(topology, L_cell_mm, t_wall_mm, k_s_W_mK)
     return {name: result[key] for key, name in GEOMETRY_KEYS.items()}
 
 
@@ -35,6 +59,7 @@ def suggest_grid(dimension, L_dom_m, H_dom_m, D_h_m, *, alpha=None, Lz_m=None, p
 
 def tpms_point(topology, L_cell_mm, t_wall_mm, u_mps, T_in_K, P_in_Pa, k_s_W_mK, fluid,
                sco2_nu, co2_geometry, df_mode):
+    _validate_wall_cell(L_cell_mm, t_wall_mm)
     from tm1.data_types.compute_config import Sco2NuConfig
     from tm1.physical_models.design_fluids import nu_re_window
     from tm1.physical_models.tpms_calc import compute
@@ -43,8 +68,9 @@ def tpms_point(topology, L_cell_mm, t_wall_mm, u_mps, T_in_K, P_in_Pa, k_s_W_mK,
         selection.validate()
     except ValueError as exc:
         raise ProtocolError(-32000, 'input.invalid', str(exc), field='sco2_nu') from exc
-    point = compute(topology, L_cell_mm, t_wall_mm, u_mps, T_in_K, P_in_Pa, k_s_W_mK,
-                    fluid_type=fluid, sco2_nu=selection, co2_geometry=co2_geometry, df_mode=df_mode)
+    with _physical_input('inlet', 'Check the cell dimensions and inlet conditions for the selected fluid.'):
+        point = compute(topology, L_cell_mm, t_wall_mm, u_mps, T_in_K, P_in_Pa, k_s_W_mK,
+                        fluid_type=fluid, sco2_nu=selection, co2_geometry=co2_geometry, df_mode=df_mode)
     return {**{name: point[key] for key, name in POINT_KEYS.items()}, 're_window': list(nu_re_window(fluid))}
 
 
