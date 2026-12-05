@@ -84,6 +84,7 @@ def test_supported_locks_satisfy_project_version_constraints(platform, python_ve
     }
     for filename, extra in (
         ('engineering/requirements/base.txt', []),
+        ('engineering/requirements/agent.txt', project['optional-dependencies']['agent']),
         (bo_lock, project['optional-dependencies']['bo']),
         ('engineering/requirements/desktop.txt', project['optional-dependencies']['desktop-build']),
     ):

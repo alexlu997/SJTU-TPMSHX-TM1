@@ -37,7 +37,7 @@ LAYERS = {
     "pipelines": 3, "optimization": 3, "workflows": 3, "compute": 3,
     "protocol": 0, "worker": 4, "controllers": 4,
     "result_adapter": 4, "records": 4,
-    "ui": 5, "main": 5, "cli": 5,
+    "ui": 5, "main": 5, "cli": 5, "mcp_server": 5,
 }
 FREE = {"validation", "runs", "tests", "poc"}       # may import anything
 
@@ -55,6 +55,7 @@ OWNERS = {
     "file_io": "io",
     "model_configs": "configs",
     "applications.cli.cli_options": "io",
+    "applications.mcp_server": "mcp_server",
     "cpp_interface": "native_values",
     **{f"applications.gui.{name}": name for name in ("main", "ui", "controllers")},
     **{f"applications.{name}": name for name in (
@@ -90,10 +91,18 @@ GUI_NATIVE_OWNERS = {
 
 def _worker_boundary(path, unit, names):
     for name in names:
-        if unit in {'ui', 'controllers', 'main'} and name.split('.')[0] in {'torch', 'botorch', 'gpytorch'}:
+        package = name.split('.')[0]
+        if unit in {'ui', 'controllers', 'main'} and package in {'torch', 'botorch', 'gpytorch'}:
             return f'{path.name}: GUI imports a BO runtime {name}'
-        if unit in {'worker', 'protocol'} and (
-                name.split('.')[0] in {'PySide6', 'PyQt6', 'qtpy', 'vtk', 'matplotlib', 'torch'}
+        if ((package in {'mcp', 'mcp_types'} and unit not in {'mcp_server', 'tests'})
+                or (package == 'openai' and unit in {'worker', 'protocol'})):
+            return f'{path.name}: {unit} imports {name}'
+        if unit == 'mcp_server' and (name == 'tm1.applications.optimization'
+                                     or name.startswith('tm1.applications.optimization.')):
+            return f'{path.name}: {unit} imports {name}'
+        if unit in {'worker', 'protocol', 'mcp_server'} and (
+                package in {'PySide6', 'PyQt6', 'qtpy', 'vtk', 'vtkmodules', 'pyvista', 'pyvistaqt', 'matplotlib',
+                            'torch', 'gpytorch', 'botorch'}
                 or name == 'tm1.applications.gui' or name.startswith('tm1.applications.gui.')):
             return f'{path.name}: {unit} imports {name}'
         if unit not in {'ui', 'controllers', 'main'} or not name.startswith('tm1.'):
@@ -111,7 +120,7 @@ def _worker_boundary(path, unit, names):
 
 
 def source_paths():
-    roots = (PKG, REPO / 'tests/python') if PKG.name == 'python' else (PKG,)
+    roots = (PKG, REPO / 'tests/python', REPO / 'tests/agent_mcp') if PKG.name == 'python' else (PKG,)
     for directory in roots:
         yield from (path for path in directory.rglob('*.py') if '__pycache__' not in path.parts)
 
@@ -121,7 +130,7 @@ def discover_units() -> set[str]:
 
 
 def unit_of(py: Path) -> str:
-    if py.is_relative_to(PKG.parent / 'tests/python'):
+    if py.is_relative_to(PKG.parent / 'tests'):
         return 'tests'
     rel = py.relative_to(PKG)
     name = '.'.join(rel.with_suffix('').parts).removesuffix('.__init__')

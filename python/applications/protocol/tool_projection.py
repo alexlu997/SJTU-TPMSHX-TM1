@@ -70,11 +70,14 @@ def project_tools(catalog, operations, scope):
         params = _public_schema(owner['$defs']['params'], resolver)
         properties = params['properties']
         visible = set(selected.visible)
+        if len(visible) != len(selected.visible):
+            raise ValueError(f'Duplicate visible field in tool scope for {method}')
         if visible & selected.hidden.keys() or visible | selected.hidden.keys() != properties.keys():
             raise ValueError(f'Incomplete or overlapping tool scope for {method}')
         params.update(properties={key: properties[key] for key in selected.visible},
                       required=list(selected.visible), additionalProperties=False)
+        validator = catalog.validators[method, 'params'].evolve(schema=params)
         tools[name] = ProjectedTool(method, owner['description'], owner['x-tm1-kind'] == 'query',
                                     params, _public_schema(owner['$defs']['result'], resolver),
-                                    selected.hidden, Validator(params), catalog)
+                                    selected.hidden, validator, catalog)
     return dict(sorted(tools.items()))

@@ -3,6 +3,7 @@ graft native
 graft tests/cpp
 include main.py tm1.py tests/__init__.py
 graft python
+graft tests/agent_mcp
 graft tests/python
 graft engineering
 graft docs

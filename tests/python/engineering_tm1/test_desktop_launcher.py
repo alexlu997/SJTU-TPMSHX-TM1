@@ -36,7 +36,7 @@ assert not heavy, heavy
 """
 
 
-@pytest.mark.parametrize('mode', [[], ['--help'], ['run'], ['resume'], ['summary'], ['design'], ['optimize']],
+@pytest.mark.parametrize('mode', [[], ['--help'], ['mcp'], ['run'], ['resume'], ['summary'], ['design'], ['optimize']],
                          ids=lambda mode: mode[0] if mode else 'spawn-child')
 def test_cli_routes_and_spawn_children_import_no_gui_or_torch(mode):
     run = subprocess.run([sys.executable, '-c', _CHILD, str(ROOT / 'main.py'), *mode],
@@ -44,7 +44,18 @@ def test_cli_routes_and_spawn_children_import_no_gui_or_torch(mode):
                          capture_output=True, encoding='utf-8', timeout=120)
     assert run.returncode == 0, run.stdout + run.stderr
     if mode == ['--help']:
-        assert all(name in run.stdout for name in ('prepare', 'summary', 'design', 'optimize'))
+        assert all(name in run.stdout for name in ('prepare', 'summary', 'design', 'optimize', 'mcp'))
+
+
+def test_mcp_needs_a_source_agent_install_and_writes_only_to_stderr(entry, monkeypatch, capsys):
+    without_site = subprocess.run([sys.executable, '-S', ROOT / 'main.py', 'mcp'], cwd=ROOT,
+                                  capture_output=True, encoding='utf-8', timeout=15)
+    assert without_site.returncode == 2 and not without_site.stdout
+    assert 'engineering/requirements/agent.txt' in without_site.stderr and 'usage:' not in without_site.stderr
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    assert entry.main(['mcp']) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err == without_site.stderr
 
 
 def test_cli_route_writes_to_a_stream_without_reconfigure(entry):
@@ -126,6 +137,13 @@ def test_bundle_resource_selection_excludes_user_state_and_jit_cache():
     from pathlib import Path, PurePath
     root = Path(__file__).resolve().parents[3]
     tree = ast.parse((root / 'engineering' / 'packaging' / 'desktop.spec').read_text(encoding='utf-8'))
+    assignments = {node.targets[0].id: node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)}
+    assert 'tm1.applications.mcp_server' in ast.literal_eval(assignments['excluded'])
+    analysis = assignments['a']
+    excludes = next(kw.value.elts for kw in analysis.keywords if kw.arg == 'excludes')
+    assert any(isinstance(part, ast.Starred) and part.value.id == 'excluded' for part in excludes)
+    assert any(isinstance(part, ast.Constant) and part.value == 'mcp' for part in excludes)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Name) and node.func.id == 'collect_data_files']
     assert len(calls) == 1

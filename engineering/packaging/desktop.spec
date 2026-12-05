@@ -17,7 +17,7 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
     sys.path.insert(0, package_tree)
     from tm1._version import __version__
 
-    excluded = ('tm1.development',)
+    excluded = ('tm1.development', 'tm1.applications.mcp_server')
     hidden = collect_submodules('tm1', filter=lambda name: not name.startswith(excluded))
     # PyVista loads VTK modules through importlib, so Analysis does not find them:
     # the modules in its class-to-module table (pyvista/_vtk.py), and the modules that
@@ -99,7 +99,7 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
         # VTK's compatibility aggregator imports every optional VTK module.
         # The app and locked PyVista use vtkmodules directly; PyVista's type hints
         # and old-version fallbacks otherwise pull the aggregator into Analysis.
-        excludes=[*excluded, 'vtk', 'torch', 'botorch', 'gpytorch', 'pytest', 'mypy', 'ruff'],
+        excludes=[*excluded, 'mcp', 'vtk', 'torch', 'botorch', 'gpytorch', 'pytest', 'mypy', 'ruff'],
         # savefig selects vector backends dynamically; static discovery misses
         # the SVG/PDF formats exposed by the desktop export dialog.
         hooksconfig={'matplotlib': {'backends': ['Agg', 'QtAgg', 'svg', 'pdf']}},

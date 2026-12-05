@@ -44,7 +44,7 @@ See [native/include/tpmshx/](../native/include/tpmshx/), [tests/cpp/](../tests/c
 | --- | --- |
 | Source folder [python/](../python/) | Contains the Python source tree. `[tool.setuptools.package-dir]` in [pyproject.toml](../pyproject.toml) maps `tm1` to `python`. |
 | Import name `tm1` | Public package name used by every repository import and CLI module command. |
-| Application start [main.py](../main.py) | The only application start, also the frozen entry. It routes `gui` (default), the CLI stages, `summary`, `design`, `optimize` and `worker` before a route imports Qt, VTK, Matplotlib or Torch. The command-line modes write UTF-8 text to standard output and standard error. |
+| Application start [main.py](../main.py) | The only entry for source and frozen applications. It selects `gui` (default), the CLI stages, `summary`, `design`, `optimize`, `worker` or source-only `mcp`. Command-line modes write UTF-8 text to standard output and standard error. |
 | Checkout loader [tm1.py](../tm1.py) | Loads `python/__init__.py` as `tm1` when commands run from the repository root. `main.py`, the module commands of the `tm1` tools and pytest use it in a source checkout. |
 | Installed wheel layout `tm1/` | Packs Python modules and declared JSON, CSV, and icon resources from `pyproject.toml`, without native libraries. [check_types.py](../engineering/scripts/check_types.py) builds the same tree through [python_source.py](../engineering/packaging/python_source.py) for `mypy`. |
 | Live library directory `native/lib/<host>/` | Git-ignored path where [build_native_dependencies.py](../engineering/scripts/build_native_dependencies.py) publishes the four images for source runs. `provenance.py` defines `PUBLISHED_LIBRARY_DIR`; `extensions.py` and `module_ports.py` read it. Frozen desktop builds load `native/`. Run `build_native_dependencies.py verify-published` with the `.venv-path` interpreter for the [published native image check](verification.en.md#published-native-images). It compares published exports against the geometry, preparation, solver, and result manifests and prints each build record (`build.json` and `*-build.json`). |
@@ -71,6 +71,7 @@ The [Python layer owners](#python-layer-owners) table gives the responsibilities
 | [python/file_io/](../python/file_io/), [python/run_control/](../python/run_control/) | File I/O and run controls. |
 | [python/cpp_interface/](../python/cpp_interface/) | Native calls. |
 | [tests/python/](../tests/python/) | Python tests. |
+| [tests/agent_mcp/](../tests/agent_mcp/) | Source MCP integration tests. Only the `agent-mcp` CI job collects them. Its clean agent environment uses the restored native runtime. |
 | [python/development/](../python/development/) | Validation and tools. |
 | [engineering/](../engineering/) | Build scripts, packaging, and dependency locks. |
 
@@ -93,9 +94,19 @@ The same audit rejects import cycles between the modules of the `ui` owner and o
 Python owns public APIs, configuration, immutable DTOs, file I/O, warning formatting, and applications under [python/](../python/).
 Python verifies and writes sigmoid NPZ files. The preparation library shares inlet, sigmoid, scalar geometry and CO₂/sCO₂ caches with standalone queries.
 Numerical code stays free of Qt. Outside the GUI, only the offscreen GUI smoke tools `python/development/runs/_smoke_boot.py` and `python/development/runs/smokes/` import Qt.
-GUI code is in `python/applications/gui/ui/` (`Main_Menu` is in `main_window.py`) and `python/applications/gui/controllers/`. The root [main.py](../main.py) is the only application start. It calls `freeze_support()` and routes `gui` (the default), the CLI stages, `summary`, `design`, `optimize` and `worker` before a route imports Qt, VTK, Matplotlib or Torch. The GUI route calls `python/applications/gui/main.py`.
+GUI code is in `python/applications/gui/ui/` (`Main_Menu` is in `main_window.py`) and `python/applications/gui/controllers/`. The root [main.py](../main.py) is the only application start. It calls `freeze_support()` before it selects a mode. The selected mode can then import Qt, VTK, Matplotlib or Torch as necessary. The GUI route calls `python/applications/gui/main.py`.
 The window creates `SingleRun`, `OptimizationPage` and `QuickDesignPage`. Each owner starts and cancels its job and tracks worker exit. `Workbench` selects views. `FieldResults` publishes results, `ResultExport` writes data and figures, and `CaseFiles` reads and writes cases, presets and workspace sessions. The Qt-free `applications/optimization/optimization_job.py` decodes study inputs and conditions.
 `applications/protocol/` owns the frame codec, message envelopes and schemas. `applications/worker/` owns the query thread, job store and job children. The GUI sends jobs through `WorkerLink`. A child and the CLI call the same run handlers in `applications/execution/recovery.py`. `applications/records.py` reads saved application evidence. See the [worker protocol](protocol.md).
+
+The source-only `mcp` route passes external UTF-8 JSON-RPC messages to the official MCP SDK.
+The layer 5 adapter, `applications/mcp_server.py`, owns the two-tool release policy and trusted settings from the public air case.
+The layer 0 `applications/protocol/tool_projection.py` projects the catalog for discovery and calls.
+The layer 4 `applications/worker/client.py` sends framed reads to one worker and matches replies by ID.
+The host supplies paths and local diagnostics. The worker owns the physical queries. [MCP access](protocol.md#read-only-mcp-client-access)
+
+The source import audit classifies `tests/agent_mcp/` as tests. It parses them without installing the SDK.
+Only the source adapter imports the MCP SDK in production. The adapter, protocol and worker keep GUI, rendering and BO dependencies outside their import boundaries.
+The protocol and worker keep model-provider SDKs outside their import boundaries.
 
 `preprocess/preflight.py` returns grid and geometry findings for a captured `ComputeConfig`. `applications/design/sensitivity.py` evaluates one row of the air-only screening estimate. The worker evaluates the rows. The GUI shows the preflight report and heatmap and handles cell selection.
 
