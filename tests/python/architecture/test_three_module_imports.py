@@ -583,6 +583,9 @@ def test_cpp_interface_has_no_ctypes_references():
      'stage DTO construction outside solvers/file_io/result_io.py', 1),
     ('python/compute.py', 'from dataclasses import replace\nreplace(obj, run_id="1")\n', None, 0),
     ('python/compute.py', 'class FieldResult:\n    pass\nFieldResult()\n', None, 0),
+    ('python/compute.py',
+     'def f():\n    from tm1.data_types.field_result import FieldResult\n    return FieldResult\n'
+     'def g(FieldResult):\n    return FieldResult()\n', None, 0),
     ('python/preprocess/two_d/preparation.py',
      'from tm1.data_types.case_data import CaseData\nCaseData.from_compute_config()\n', None, 0),
     ('python/cpp_interface/bad.py', 'import _tm1_solver\n',
@@ -593,7 +596,7 @@ def test_cpp_interface_has_no_ctypes_references():
      'direct native extension import outside extensions.py', 1),
     ('python/cpp_interface/bad.py',
      'from importlib.util import spec_from_file_location as load_spec\n'
-     'load_spec("tm1.cpp_interface._tm1_solver", "x.pyd")\n',
+     'load_spec(name="tm1.cpp_interface._tm1_solver", location="x.pyd")\n',
      'native extension load outside extensions.py', 1),
     ('python/cpp_interface/bad.py',
      'import importlib as il\nil.import_module("tm1.cpp_interface._tm1_result")\n',
@@ -610,8 +613,18 @@ def test_cpp_interface_has_no_ctypes_references():
     ('python/applications/gui/main.py',
      'from PySide6.QtWidgets import QApplication as App\n'
      'from tm1.applications.gui.controllers import main_thread_gc\n'
-     'def other(a):\n    main_thread_gc.install(a)\n'
-     'def start():\n    App([])\n',
+     'def start(fast):\n'
+     '    app = App([])\n'
+     '    if fast:\n'
+     '        return app\n'
+     '    main_thread_gc.install(app)\n'
+     '    return app\n',
+     'QApplication() in start() without main_thread_gc.install()', 1),
+    ('python/applications/gui/main.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'if True:\n'
+     '    def start():\n'
+     '        return App([])\n',
      'QApplication() in start() without main_thread_gc.install()', 1),
     ('tests/python/test_bad.py', 'import hashlib\n', 'hash/digest/checksum test import', 1),
     ('tests/python/test_bad.py', 'from zlib import crc32 as digest\ndigest(b"x")\n',
