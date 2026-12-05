@@ -153,6 +153,15 @@ def test_wire_rejections_dispatch_only_validated_inputs_and_keep_the_session(pub
 
         try:
             async with asyncio.timeout(135):
+                malformed_lines = ((b'{', -32700),
+                                   (json.dumps({'jsonrpc': '2.0', 'method': {MARKER: 1}}).encode(), -32600))
+                for invalid, code in malformed_lines:
+                    process.stdin.write(invalid + b'\n')
+                    await process.stdin.drain()
+                    line = (await process.stdout.readline()).decode('utf-8')
+                    output.append(line)
+                    error = json.loads(line)
+                    assert error['jsonrpc'] == '2.0' and error['id'] is None and error['error']['code'] == code
                 hello = await request('initialize', dict(protocolVersion='2025-11-25', capabilities={},
                                       clientInfo=dict(name='tm1-test', version='1')))
                 assert hello['result']['protocolVersion'] == '2025-11-25'

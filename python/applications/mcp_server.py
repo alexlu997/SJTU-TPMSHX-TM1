@@ -10,10 +10,12 @@ import sys
 from time import monotonic
 from uuid import uuid4
 
+from anyio.abc import ObjectReceiveStream
 from mcp import MCPError
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
+from mcp.shared.message import SessionMessage
+from mcp.types import CallToolResult, ErrorData, JSONRPCError, ListToolsResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
 from tm1.applications.protocol import VERSION
@@ -26,6 +28,34 @@ from tm1.file_io.config_io import load_config
 
 LOG = logging.getLogger(__name__)
 SERVER_ERROR = 'TM1 could not complete the request.'
+
+
+class _RequestStream(ObjectReceiveStream):
+    """Reply to SDK framing errors before discovery or request middleware."""
+
+    def __init__(self, reader, writer):
+        self.reader = reader
+        self.writer = writer
+
+    @property
+    def last_context(self):
+        return self.reader.last_context
+
+    async def receive(self):
+        while True:
+            message = await self.reader.receive()
+            if not isinstance(message, Exception):
+                return message
+            issues = (message.errors(include_input=False, include_context=False, include_url=False)
+                      if isinstance(message, ValidationError) else ())
+            if any(issue['type'] == 'json_invalid' for issue in issues):
+                error = ErrorData(code=-32700, message='Invalid JSON.')
+            else:
+                error = ErrorData(code=-32600, message='Invalid protocol request.')
+            await self.writer.send(SessionMessage(JSONRPCError(jsonrpc='2.0', id=None, error=error)))
+
+    async def aclose(self):
+        await self.reader.aclose()
 
 
 def _release_scope(root):
@@ -177,7 +207,7 @@ async def _serve(root, options, tables, jobs):
         tools = project_tools(catalog, hello['operations'], _release_scope(root))
         server = _server(tools, worker)
         async with stdio_server() as (reader, writer):
-            await server.run(reader, writer, server.create_initialization_options())
+            await server.run(_RequestStream(reader, writer), writer, server.create_initialization_options())
     finally:
         await worker.close()
 

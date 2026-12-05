@@ -27,6 +27,7 @@ The server checks the same two-tool scope for listing and calling.
 Invalid known-tool arguments give `isError: true` and `protocol.invalid_arguments` before a worker call.
 A physical rejection gives `input.invalid`. For example, water at 600 K and 101325 Pa needs a valid
 `T_in_K` and `P_in_Pa` pair. An unknown tool gives JSON-RPC `-32602` and an unknown method gives `-32601`.
+Malformed JSON gives `-32700` and an invalid message envelope gives `-32600`, with a null request ID.
 Raw diagnostics stay in the local session's `jobs/worker.log`.
 
 The worker hello, read and shutdown limits are 60 s, 120 s and 10 s. Cancellation stops that read's wait.
