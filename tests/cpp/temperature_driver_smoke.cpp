@@ -1,6 +1,7 @@
 #include "tpmshx/temperature_driver.hpp"
 #include "tpmshx/conservative_energy.hpp"
 #include "../../native/solver/temperature_faces.hpp"
+#include "../../native/solver/temperature_active_line.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,26 @@ ArrayView<double> write(Values& v) { return {v.data(),v.size()}; }
 std::array<ArrayView<const double>,3> read(const Faces& v) { return {read(v[0]),read(v[1]),read(v[2])}; }
 std::array<ArrayView<double>,3> write(Faces& v) { return {write(v[0]),write(v[1]),write(v[2])}; }
 void require(bool condition,const char* message) { if(!condition) throw std::runtime_error(message); }
+
+void active_line_factor_reuse() {
+    detail::ActiveLineWork work(1);
+    const auto solve=[&](double diagonal,double rhs) {
+        work.clear(1);
+        work.add(0,0,diagonal);
+        work.rhs[0]=rhs;
+        work.solve(1);
+        return work.rhs[0];
+    };
+    require(solve(1.,2.)==2.&&solve(1.,3.)==3.,"repeated line matrix must solve the new RHS");
+    const double changed=std::nextafter(1.,2.);
+    require(solve(changed,1.)==1./changed,"one changed coefficient bit must invalidate the factors");
+    try {
+        solve(0.,1.);
+        throw std::runtime_error("singular line matrix was accepted");
+    } catch(const std::domain_error&) {
+        require(solve(changed,1.)==1./changed,"failed factorization left stale factors");
+    }
+}
 
 void capacity_from_actual_mass() {
     const Values dx{.1,.3},dy{.2},dz{.5},cp{1000.,2000.};
@@ -232,6 +253,7 @@ int main() {
         || std::abs(tb[0]-1000./3.)>1e-7 || std::abs(converged.q_b-100./3.)>1e-7
         || std::abs((400.-ta[0])-(tb[0]-300.))>1e-7) return 4;
     capacity_from_actual_mass();
+    active_line_factor_reuse();
     direct_capacity_update_and_incomplete_boundary();
     optional_w_is_inactive_in_2d();
     for(bool three_d:{false,true})for(int direction=0;direction<(three_d?6:4);++direction)

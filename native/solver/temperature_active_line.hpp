@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <cmath>
+#include <cstring>
 #include <Eigen/SparseLU>
 
 namespace tpmshx::detail {
@@ -15,6 +16,7 @@ struct ActiveLineWork {
         Sparse matrix;
         Solver solver;
         Eigen::VectorXd solution;
+        std::vector<double> factored_values;
         explicit Layout(std::size_t count):n(count),matrix(static_cast<int>(n),static_cast<int>(n)),solution(n) {
             int nnz=0;for(std::size_t j=0;j<n;++j)nnz+=static_cast<int>(std::min(n,j+3)-(j>2?j-2:0));
             matrix.reserve(nnz);
@@ -44,8 +46,17 @@ struct ActiveLineWork {
                 w.matrix.valuePtr()[p]=value;
             }
         }
-        w.solver.factorize(w.matrix);
-        if(w.solver.info()!=Eigen::Success)throw std::domain_error("active temperature Eigen factor info="+std::to_string(static_cast<int>(w.solver.info()))+" "+w.solver.lastErrorMessage().c_str());
+        const double* values=w.matrix.valuePtr();
+        const auto entries=static_cast<std::size_t>(w.matrix.nonZeros());
+        if(w.factored_values.empty()||
+           std::memcmp(w.factored_values.data(),values,entries*sizeof(double))!=0) {
+            // A failed factorization invalidates the factors for the preceding line.
+            w.factored_values.clear();
+            w.solver.factorize(w.matrix);
+            if(w.solver.info()!=Eigen::Success)
+                throw std::domain_error("active temperature Eigen factor info="+std::to_string(static_cast<int>(w.solver.info()))+" "+w.solver.lastErrorMessage().c_str());
+            w.factored_values.assign(values,values+entries);
+        }
         const Eigen::Map<const Eigen::VectorXd> input(rhs.data(),count);
         w.solution=w.solver.solve(input);
         if(w.solver.info()!=Eigen::Success)throw std::domain_error("active temperature Eigen solve info="+std::to_string(static_cast<int>(w.solver.info()))+" "+w.solver.lastErrorMessage().c_str());
