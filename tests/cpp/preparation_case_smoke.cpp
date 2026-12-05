@@ -249,6 +249,17 @@ int check_zoned_and_stripe() {
     CHECK(threw);
     const auto rect = p::prepare_zoned_flow_case_2d(req, allow);
     CHECK(rect.prepared.zone_id.size() == cells);
+
+    auto no_pore = req;
+    no_pore.input.regions = {{"no_pore", {0., 1., 0., 1.}, 2., 1.}};
+    bool no_pore_threw = false;
+    try {
+        (void)p::prepare_zoned_flow_case_2d(no_pore, allow);
+    } catch (const std::invalid_argument& err) {
+        no_pore_threw = std::string(err.what()) ==
+            "Wall thickness must satisfy 2*t < L, with usable pore space (t=1.0mm, L=2.0mm)";
+    }
+    CHECK(no_pore_threw);
     return 0;
 }
 
