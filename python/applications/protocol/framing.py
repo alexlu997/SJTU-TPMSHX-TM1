@@ -39,9 +39,13 @@ def decode_json(payload):
                       parse_int=_integer)
 
 
-def encode(message):
-    data = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode(
+def json_bytes(message):
+    return json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode(
         'utf-8', 'backslashreplace')
+
+
+def encode(message):
+    data = json_bytes(message)
     if len(data) > MAX_FRAME:
         raise ProtocolError(-32603, 'protocol.frame_too_large', 'Frame exceeds 16 MiB')
     return struct.pack('>I', len(data)) + data

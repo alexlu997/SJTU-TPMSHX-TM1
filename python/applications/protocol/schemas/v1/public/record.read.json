@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/public/record.read",
+  "description": "Read the identity, recorded metrics, field names and qualification evidence for one public record. Use a reference from this session.",
+  "x-tm1-tool": "tm1_record_read",
+  "x-tm1-kind": "query",
+  "x-tm1-handler": "tm1.applications.worker.record_scope.read_record",
+  "x-tm1-errors": ["protocol.invalid_arguments", "protocol.frame_too_large"],
+  "$defs": {
+    "params": {
+      "type": "object",
+      "properties": {"ref": {"type": "string", "minLength": 1, "description": "Opaque reference returned by record.list."}},
+      "required": ["ref"],
+      "additionalProperties": false
+    },
+    "result": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/detail"}
+  }
+}

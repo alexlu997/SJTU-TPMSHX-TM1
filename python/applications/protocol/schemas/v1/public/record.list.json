@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/public/record.list",
+  "description": "List finished evidence items from the fixed public publication. Use the cursor from this session to request another page.",
+  "x-tm1-tool": "tm1_record_list",
+  "x-tm1-kind": "query",
+  "x-tm1-handler": "tm1.applications.worker.record_scope.list_records",
+  "x-tm1-errors": ["protocol.invalid_arguments", "protocol.frame_too_large"],
+  "$defs": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 10,
+          "description": "Maximum number of complete items. The default is ten."
+        },
+        "cursor": {"type": "string", "minLength": 1, "description": "Opaque pagination cursor from this session."}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "tm1:protocol/1/common/record_evidence#/$defs/summary",
+            "description": "One complete public summary."
+          },
+          "description": "Public identities, saved states and claim summaries."
+        },
+        "next_cursor": {"type": ["string", "null"], "description": "Cursor for the next page, or null at the end."}
+      },
+      "required": ["items", "next_cursor"],
+      "additionalProperties": false
+    }
+  }
+}

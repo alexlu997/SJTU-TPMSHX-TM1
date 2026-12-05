@@ -1,8 +1,9 @@
 """Case YAML manifest and actual HDF5 prepared-data transport."""
+from dataclasses import dataclass
 from pathlib import Path
 
 from tm1.data_types.case_data import CaseData, SCHEMA_VERSION
-from .hdf5_data import read_record, write_record
+from .hdf5_data import _open_descriptor, read_record, write_record
 from .text_file import write_text
 from .file_set import staged_files
 from tm1.data_types.persistence_validation import validate_case as validate_physical_case
@@ -46,6 +47,38 @@ def _read_case_manifest(path):
     if not isinstance(name, str) or Path(name).name != name or not name.endswith('.h5'):
         raise ValueError('Case payload must be a sibling HDF5 file')
     return manifest
+
+
+@dataclass(frozen=True)
+class CaseHeader:
+    """Saved case identity and the recorded scalar grid dimension."""
+
+    case_id: str
+    dimension: int | None
+
+
+def load_case_header(path: Path, payload: Path) -> CaseHeader:
+    """Match an admitted YAML and HDF5 pair without loading prepared arrays."""
+    import h5py
+
+    if path.parent.parts != payload.parent.parts:
+        raise ValueError('Case payload differs from the admitted file')
+    manifest = _read_case_manifest(path)
+    if manifest['hdf5'] != payload.name:
+        raise ValueError('Case payload differs from the admitted file')
+    with h5py.File(payload, 'r') as source:
+        descriptor = _open_descriptor(source, 'CaseData')
+    data = descriptor.get('mapping') if isinstance(descriptor, dict) else None
+    case_id = data.get('case_id') if isinstance(data, dict) else None
+    if not isinstance(case_id, str) or not case_id.strip() or case_id != manifest['case_id']:
+        raise ValueError('Case YAML and HDF5 must contain the same nonempty case ID')
+    grid = data.get('grid', {})
+    if not isinstance(grid, dict) or not isinstance(grid.get('mapping'), dict):
+        raise ValueError('invalid saved case grid descriptor')
+    dimension = grid['mapping'].get('dimension')
+    if dimension is not None and (type(dimension) is not int or dimension not in (2, 3)):
+        raise ValueError('invalid saved case dimension')
+    return CaseHeader(case_id, dimension)
 
 
 def load_case(path):

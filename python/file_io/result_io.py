@@ -142,13 +142,14 @@ def load_result_design_field(path, field_name: str) -> SelectedResultField:
     )
 
 
-def load_result_header(path) -> ResultHeader:
-    """Read validated result metadata, grid, and field names without field arrays."""
+def load_result_header(path, *, include_model_parameters: bool = True) -> ResultHeader:
+    """Read the grid and field inventory. A public header can omit model parameters."""
     data = read_record_selection(
         path,
         FieldResult,
         'FieldResult',
         load_array=lambda node: node[:1] == ('grid',),
+        include_model_parameters=include_model_parameters,
     )
     grid_shape = _validate_selected_result_data(data)
     design_fields = data['metadata'].get('design_fields')

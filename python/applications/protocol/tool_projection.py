@@ -19,6 +19,8 @@ def _public_schema(node, resolver):
               if key not in ('$id', '$ref', '$defs', '$schema') and not key.startswith('x-')}
     if unit := node.get('x-unit'):
         schema['description'] = f"{schema.get('description', '')} [{unit}]".strip()
+    elif unit_field := node.get('x-unit-from'):
+        schema['description'] = f"{schema.get('description', '')} Use the {unit_field} field in this row.".strip()
     if '$ref' in node:
         resolved = resolver.lookup(node['$ref'])
         target = _public_schema(resolved.contents, resolved.resolver)

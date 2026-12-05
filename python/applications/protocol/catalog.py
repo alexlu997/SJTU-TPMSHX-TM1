@@ -6,6 +6,9 @@ from math import isfinite
 
 from jsonschema import Draft202012Validator, validators
 from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
+
+from tm1.data_types.solver_fields import FULL_SOLVER_FIELDS
 
 from .framing import ProtocolError
 
@@ -62,7 +65,8 @@ class Catalog:
                         self.operations.append(name)
                     elif folder.name == 'routes':
                         self.routes.append(name)
-        self.registry = Registry().with_resources(resources)
+        field_names = DRAFT202012.create_resource({'type': 'string', 'enum': list(FULL_SOLVER_FIELDS)})
+        self.registry = Registry().with_resources(resources).with_resource('tm1:result/1/full_field_name', field_names)
         for identifier, resource in resources:
             validator_type = _ToolValidator if resource.contents.get('x-tm1-tool') else Validator
             validator = validator_type(resource.contents, registry=self.registry)

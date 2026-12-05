@@ -73,21 +73,37 @@ def test_schema_files_and_config_mapping():
     assert set(catalog.operations) == {'protocol.hello', 'model.tpms_geometry', 'model.suggest_grid',
                                        'model.tpms_point', 'case.resolve_inlet_flow', 'case.preflight',
                                        'design.sensitivity_sweep', 'optimization.load_design', 'job.submit', 'job.status', 'job.events',
-                                       'job.pause', 'job.cancel'}
+                                       'job.pause', 'job.cancel', 'record.list', 'record.read'}
     assert {p.stem for p in (schema_dir / 'private').glob('*.json')} == {'sys.shutdown', *TO_CHILD, *FROM_CHILD}
     assert catalog.routes == ['optimization.export_ntop', 'optimization.repeat', 'optimization.resume',
                               'optimization.study', 'quick_design.search', 'run.full', 'run.resume']
     for method in [*catalog.operations, *catalog.routes]:
         assert callable(catalog.handler(method))
-    def check_units(node):
+    def check_units(node, siblings=None):
         if isinstance(node, list):
             for item in node:
-                check_units(item)
-        if isinstance(node, dict):
-            if node.get('type') == 'number':
-                assert node['x-unit']
-            for value in node.values():
+                check_units(item, siblings)
+        if not isinstance(node, dict):
+            return
+        types = node.get('type', [])
+        if types == 'number' or isinstance(types, list) and 'number' in types:
+            assert ('x-unit' in node) != ('x-unit-from' in node)
+            if 'x-unit' in node:
+                assert isinstance(node['x-unit'], str) and node['x-unit'].strip()
+            else:
+                sibling = siblings[node['x-unit-from']]
+                assert sibling.get('type') == 'string' or (
+                    'enum' in sibling and any(isinstance(unit, str) for unit in sibling['enum'])
+                    and all(unit is None or isinstance(unit, str) for unit in sibling['enum']))
+        for key, value in node.items():
+            if key == 'properties':
+                for child in value.values():
+                    check_units(child, value)
+            elif key in ('anyOf', 'oneOf', 'allOf'):
+                check_units(value, siblings)
+            else:
                 check_units(value)
+
     for file in schema_dir.glob('*/*.json'):
         check_units(json.loads(file.read_text(encoding='utf-8')))
     schema = json.loads((schema_dir / 'common/compute_config.json').read_text(encoding='utf-8'))
