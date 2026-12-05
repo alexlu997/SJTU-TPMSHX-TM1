@@ -2,8 +2,10 @@
 from dataclasses import dataclass
 import json
 import ntpath
+import os
 from pathlib import Path, PureWindowsPath
 import stat
+import sys
 
 
 FORMAT = 'tm1_public_records_v1'
@@ -43,14 +45,33 @@ def _local_info(path: Path):
     return info
 
 
+def _canonical_path(path: Path) -> Path:
+    if sys.platform == 'darwin':
+        import fcntl
+
+        # A case-insensitive APFS volume preserves the on-disk spelling in F_GETPATH.
+        descriptor = os.open(path, os.O_EVTONLY | os.O_NOFOLLOW)
+        try:
+            buffer = bytes(os.fpathconf(descriptor, 'PC_PATH_MAX'))
+            name = fcntl.fcntl(descriptor, fcntl.F_GETPATH, buffer)
+            return Path(os.fsdecode(name.partition(b'\0')[0]))
+        finally:
+            os.close(descriptor)
+    return path.resolve(strict=True)
+
+
 def _file(root: Path, relative: Path):
     path = root
     for part in relative.parts:
         path = path / part
         info = _local_info(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not path.resolve(strict=True).is_relative_to(root):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError('expected an ordinary file inside the public record root')
-    return path, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    resolved = _canonical_path(path)
+    # Compare exact components, including case and long names.
+    if resolved.parts != root.parts + relative.parts:
+        raise ValueError('expected the canonical name of an ordinary file inside the public record root')
+    return resolved, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
 @dataclass(frozen=True)
@@ -74,7 +95,8 @@ class PublicEntry:
     def companion(self, role: str, owner: str, *names: str) -> Path:
         """Admit a saved relative name only if this entry declares the same member."""
         selected = self.files[owner].parent.joinpath(*(relative_name(name) for name in names))
-        if self.files.get(role) != selected:
+        enrolled = self.files.get(role)
+        if enrolled is None or selected.parts != enrolled.parts:
             raise ValueError('saved companion differs from the enrolled member')
         return self.member(role)
 
@@ -120,7 +142,7 @@ def read_publication(root: Path | None) -> list[PublicEntry]:
         return []
     if not stat.S_ISDIR(root_mode):
         raise ValueError('the public record root must be a directory')
-    root = root.resolve(strict=True)
+    root = _canonical_path(root)
     try:
         manifest, _ = _file(root, Path('manifest.json'))
     except FileNotFoundError:

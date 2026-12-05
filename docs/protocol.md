@@ -118,6 +118,7 @@ and creates a new read-only publication in `.cache/agent-public`.
 The UTF-8 manifest has two keys, `format` (the literal `tm1_public_records_v1`) and `entries`.
 Each entry specifies a `kind`, its main `file`, and an `origin` of `air_2d` or `synthetic`.
 Use only tracked public inputs or reviewed synthetic fixtures. All paths are relative to the publication.
+Use the on-disk spelling of every path component, including its case and its full Windows name.
 Each entry admits only its declared files. The reader rejects unknown keys, parent traversal and links.
 
 | Kind | Files and selector for one entry |
@@ -139,8 +140,9 @@ A missing or mismatched metrics file gives `not_recorded`. A Quick Design value 
 `Infinity` or `-Infinity` gives a null value and reason `nonfinite`. A null design gate means that
 the owner supplied no verdict. A failed run can have no field claim. A field without qualification
 has an unverified claim. A range status of `within_margin` records extrapolation. The current
-experimental validation status is `not_established`. The record returns field names and scalar
-evidence. Arrays stay in the saved files.
+experimental validation status is `not_established`. Each record returns scalar evidence and the
+full solver field names in its saved result. For an active 3D stream, these include gauge pressure
+and speed. Arrays stay in the saved files.
 
 ## Errors and shutdown
 

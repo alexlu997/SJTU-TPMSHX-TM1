@@ -12,12 +12,13 @@ from tm1.applications.protocol.catalog import Catalog
 from tm1.applications.protocol.framing import encode
 from tm1.applications.protocol.tool_projection import ToolScope, project_tools
 from tm1.applications.worker.record_scope import RecordScope, list_records, read_record
-from tm1.file_io.case_io import load_case, save_case
+from tm1.file_io.case_io import load_case, load_case_header, save_case
 from tm1.file_io.metrics_io import save_metrics
 from tm1.file_io.public_records import read_publication
 from tm1.file_io.result_io import load_result, load_result_header, save_result
 from tm1.file_io.text_file import read_json, write_json
 from tm1.postprocess.claims import claim_fields
+from tests.python.postprocess_tm1.test_applicability import sample
 from tests.python.postprocess_tm1.test_qualification import qualified_result
 from .client import worker
 from .public_record_fixtures import manifest, public_examples
@@ -85,6 +86,20 @@ def test_selected_worker_evidence_matches_independent_verdicts(tmp_path, monkeyp
     assert list_records(RecordScope(root, catalog), 'new')['items'][0]['identity']['feasible']
 
 
+def test_co2_prandtl_and_experimental_drag_ranges_survive_publication(tmp_path):
+    entries, field, _, _, _ = public_examples(tmp_path)
+    prandtl = dict(sample(.8, 1.3, (.7, 1.5)), source=('nu_pr', 'co2', 'Gyroid'), quantity='Pr')
+    velocity = dict(sample(1.5, 3., (1., 4.)), source=('df-experimental', 'air', 'Diamond'), quantity='inlet u', unit='m/s')
+    evidence = dict(field.metadata['applicability_evidence'], inlet=[velocity], final=[prandtl])
+    save_result(replace(field, metadata=dict(field.metadata, applicability_evidence=evidence)), tmp_path / 'air/results.h5')
+    manifest(tmp_path, [{key: value for key, value in entries[0].items() if key != 'metrics_file'}])
+    detail, = RecordScope(tmp_path, Catalog()).records.values()
+    ranges = detail['claims']['ranges']
+    assert ranges == claim_fields('run', applicability_evidence=evidence)['ranges']
+    assert {(row['source'][0], row['quantity'], row['unit'], row['observed_min'], row['observed_max'])
+            for row in ranges} == {('nu_pr', 'Pr', '-', .8, 1.3), ('df-experimental', 'inlet u', 'm/s', 1.5, 3.)}
+
+
 def test_metrics_identity_missing_evidence_and_selected_field_mismatch(tmp_path):
     entries, field, performance, _, _ = public_examples(tmp_path)
     catalog = Catalog()
@@ -130,6 +145,9 @@ def test_3d_run_preserves_heat_unit_and_matches_only_its_saved_result(tmp_path):
     assert detail['state'] == 'failed' and detail['converged'] is False and detail['dimension'] == 3
     heat = next(row for row in detail['metrics'] if row['name'] == 'Q')
     assert (heat['value'], heat['unit']) == (metrics['Q'].value, 'W')
+    write_json(air / 'run.json', dict(run, failed_result_file=''))
+    with pytest.raises(ValueError, match='invalid public member name'):
+        RecordScope(tmp_path, catalog)
     write_json(air / 'run.json', dict(run, result_id='other'))
     with pytest.raises(ValueError, match='result IDs disagree'):
         RecordScope(tmp_path, catalog)
@@ -211,11 +229,60 @@ def test_publication_withholds_unapproved_identity_before_paging_and_limits_diag
     page = list_records(scope, 'page', limit=1)
     assert [item['kind'] for item in page['items']] == ['field_result'] and page['next_cursor'] is None
     assert 'SYNTHETIC-FREE-TEXT' not in json.dumps(scope.records)
+    field = load_result(air / 'results.h5')
+    name = 'synthetic_extra_field'
+    save_result(replace(field, fields={**field.fields, name: field.fields['Ta']},
+                        field_metadata={**field.field_metadata, name: field.field_metadata['Ta']}), air / 'results.h5')
+    assert list_records(RecordScope(tmp_path, catalog), 'page')['items'] == []
     # A YAML companion must name the enrolled sibling even when another valid HDF5 is nearby.
     yaml = air / 'case.yaml'
     yaml.write_text(yaml.read_text(encoding='utf-8').replace('case.h5', 'unselected.h5'), encoding='utf-8')
     with pytest.raises(ValueError, match='admitted file'):
         RecordScope(tmp_path, catalog)
+
+
+def test_public_members_require_their_canonical_spelling(tmp_path):
+    directory = tmp_path / 'Public records'
+    directory.mkdir()
+    entry = dict(kind='field_result', origin='synthetic', file='Public records/result snapshot.h5',
+                 case_manifest='Public records/case.yaml', case_payload='Public records/case.h5')
+    for role in ('file', 'case_manifest', 'case_payload'):
+        (tmp_path / entry[role]).touch()
+    manifest(tmp_path, [entry])
+    member, = read_publication(tmp_path)
+    assert member.companion('case_payload', 'case_manifest', 'case.h5').samefile(directory / 'case.h5')
+    with pytest.raises(ValueError, match='enrolled member'):
+        member.companion('case_payload', 'case_manifest', 'CASE.h5')
+    with pytest.raises(ValueError, match='admitted file'):
+        load_case_header(directory / 'case.yaml', tmp_path / 'PUBLIC RECORDS/case.h5')
+    manifest(tmp_path, [dict(entry, file='PUBLIC RECORDS/result snapshot.h5')])
+    with pytest.raises((FileNotFoundError, ValueError)):
+        read_publication(tmp_path)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='NTFS short names are a Windows file-system feature')
+def test_public_member_requires_the_long_name_on_windows(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    directory = tmp_path / 'Published records'
+    directory.mkdir()
+    record = directory / 'quick_design.json'
+    record.touch()
+    get_short = ctypes.WinDLL('kernel32', use_last_error=True).GetShortPathNameW
+    get_short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    get_short.restype = wintypes.DWORD
+    size = get_short(str(directory), None, 0)
+    assert size, ctypes.get_last_error()
+    buffer = ctypes.create_unicode_buffer(size)
+    assert get_short(str(directory), buffer, size), ctypes.get_last_error()
+    alias = Path(buffer.value).name
+    if alias == directory.name:
+        pytest.skip('The test volume does not assign 8.3 names')
+    assert (tmp_path / alias / record.name).samefile(record)
+    manifest(tmp_path, [dict(kind='quick_design', origin='synthetic', file=f'{alias}/{record.name}', row=0)])
+    with pytest.raises(ValueError, match='canonical'):
+        read_publication(tmp_path)
 
 
 def test_manifest_rejects_directory_links_before_member_access(tmp_path):

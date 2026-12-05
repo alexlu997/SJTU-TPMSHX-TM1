@@ -61,8 +61,10 @@ def load_case_header(path: Path, payload: Path) -> CaseHeader:
     """Match an admitted YAML and HDF5 pair without loading prepared arrays."""
     import h5py
 
+    if path.parent.parts != payload.parent.parts:
+        raise ValueError('Case payload differs from the admitted file')
     manifest = _read_case_manifest(path)
-    if path.parent != payload.parent or manifest['hdf5'] != payload.name:
+    if manifest['hdf5'] != payload.name:
         raise ValueError('Case payload differs from the admitted file')
     with h5py.File(payload, 'r') as source:
         descriptor = _open_descriptor(source, 'CaseData')

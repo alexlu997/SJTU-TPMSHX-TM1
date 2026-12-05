@@ -121,7 +121,7 @@
         "group": {"enum": ["inlet", "final"], "description": "Stage of the recorded range check."},
         "side": {"enum": ["A", "B", "shared", "unbound", "hot", "cold"], "description": "Recorded stream or shared geometry."},
         "quantity": {
-          "enum": ["Re", "Pr", "T", "P", "cell length", "wall thickness"],
+          "enum": ["Re", "Pr", "T", "P", "cell length", "wall thickness", "inlet u"],
           "description": "Physical quantity tested against its bounds."
         },
         "source": {
@@ -138,8 +138,10 @@
               "air_cp",
               "nu",
               "nu_raw",
+              "nu_pr",
               "df",
               "df_raw",
+              "df-experimental",
               "air",
               "water",
               "co2",
@@ -168,7 +170,7 @@
         "allowed_min": {"type": ["number", "null"], "x-unit-from": "unit", "description": "Lower allowed bound."},
         "allowed_max": {"type": ["number", "null"], "x-unit-from": "unit", "description": "Upper allowed bound."},
         "unit": {
-          "enum": [null, "-", "1", "K", "Pa", "MPa", "mm", "m"],
+          "enum": [null, "-", "1", "K", "Pa", "MPa", "mm", "m", "m/s"],
           "description": "Recorded unit. A null unit means that the source supplies no physical unit."
         }
       },
@@ -377,29 +379,7 @@
         "fields": {
           "type": "array",
           "items": {
-            "enum": [
-              "Ta",
-              "Tb",
-              "Ts",
-              "P_thermal_A",
-              "P_thermal_B",
-              "P_report_A",
-              "P_report_B",
-              "h_vA",
-              "h_vB",
-              "K_ss",
-              "Ta_display",
-              "Tb_display",
-              "Ts_display",
-              "P_fA_display",
-              "P_fB_display",
-              "ucA",
-              "ucB",
-              "vcA",
-              "vcB",
-              "wcA",
-              "wcB"
-            ],
+            "$ref": "tm1:result/1/full_field_name",
             "description": "Public saved field name."
           },
           "description": "Names of the available saved fields."

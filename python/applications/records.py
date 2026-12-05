@@ -182,7 +182,7 @@ def _selected_run_or_field(entry):
                         dimension=case.dimension or _missing('not_recorded'), fields=[], claims=_missing('no_field_evidence'),
                         metrics=_missing('no_matching_metrics'), converged=run.get('converged', _missing('not_recorded')))
         if 'result_file' in entry.files:
-            path = entry.companion('result_file', 'file', run.get('failed_result_file') or RUN_FILES['result'])
+            path = entry.companion('result_file', 'file', run.get('failed_result_file', RUN_FILES['result']))
             metrics = (entry.companion('metrics_file', 'file', RUN_FILES['metrics'])
                        if 'metrics_file' in entry.files else None)
             selected = _selected_field(path, metrics)
@@ -198,20 +198,13 @@ def _selected_run_or_field(entry):
     return selected
 
 
-# Only these output quantities from the saved screening row are released.
-_SCREENING_METRICS = {
-    'weight_kg': 'kg', 'dP_hot_max_frac': '1', 'dP_cold_max_frac': '1',
-    'T_out_hot_max_K': 'K', 'Re_hot_max': '1', 'Re_cold_max': '1',
-}
-
-
 def _selected_quick(entry):
     from tm1.applications.design import record
 
     saved = record.read(entry.member('file'))
     row = saved['rows'][entry.row]
     metrics = []
-    for name, unit in _SCREENING_METRICS.items():
+    for name, unit in record.SCREENING_METRIC_UNITS.items():
         value = row[name]
         nonfinite = value in ('NaN', 'Infinity', '-Infinity')
         metrics.append(dict(name=name, unit=unit, value=None if nonfinite else value,
