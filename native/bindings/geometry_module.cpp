@@ -217,20 +217,21 @@ void bind_cells(nb::module_& module) {
             fill(local, out);
         });
     }, "diameter"_a.noconvert(), "out"_a.noconvert());
-    module.def("standard_batch", [](const Index* index, std::uint32_t code, const Input& cells,
+    module.def("validate_standard_dimensions", [](const Input& cells, const Input& walls) {
+        return call<Family::geometry>([&] {
+            same_count(cells, walls);
+            g::validate_standard_dimensions(view(cells), view(walls));
+        });
+    }, "cells"_a.noconvert(), "walls"_a.noconvert());
+    module.def("standard_batch", [](const Index& index, std::uint32_t code, const Input& cells,
                                     const Input& walls, double conductivity,
                                     std::optional<double> chi, const Output& out) {
         return call<Family::geometry>([&] {
-            topology(code);
             same_count(cells, walls);
-            if (!index) {
-                g::validate_standard_dimensions(view(cells), view(walls));
-                throw std::invalid_argument("geometry resolution N must be a positive integer within size_t");
-            }
-            fill_rows(g::standard_material_geometry_batch(index->value, model(*index, code), view(cells),
+            fill_rows(g::standard_material_geometry_batch(index.value, model(index, code), view(cells),
                                                           view(walls), conductivity, chi), out);
         });
-    }, "index"_a.none(), "code"_a.noconvert(), "cells"_a.noconvert(), "walls"_a.noconvert(), "conductivity"_a,
+    }, "index"_a, "code"_a.noconvert(), "cells"_a.noconvert(), "walls"_a.noconvert(), "conductivity"_a,
        "chi"_a.none(), "out"_a.noconvert());
     module.def("chi_batch", [](std::uint32_t code, const Input& epsilon, std::optional<double> chi,
                                const Output& out) {

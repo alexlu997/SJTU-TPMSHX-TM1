@@ -143,16 +143,12 @@ def hydraulic_radius(diameter):
 
 
 def standard_fields(topology, cells_mm, walls_mm, conductivity, *, chi_s=None, N=128):
-    code = geometry_topology(topology)
     cells, walls = _pair(cells_mm, walls_mm)
-    try:
-        resolution = _resolution(N)
-    except ValueError:
-        # The native operation reports invalid dimensions before an invalid resolution.
-        index = None
-    else:
-        index = _cached_index(code, resolution)
-    result = _rows((0,) if index is None else cells.shape, 6)
+    code = geometry_topology(topology)
+    # Validate batch dimensions in the native owner before resolution checks or index creation.
+    _invoke('tpmshx_geometry_standard_batch_v1', _module().validate_standard_dimensions, (cells, walls))
+    index = _cached_index(code, _resolution(N))
+    result = _rows(cells.shape, 6)
     _call('standard_batch', index, code, cells, walls, _scalar(conductivity), _override(chi_s), result)
     return _fields(result, _GEOMETRY_KEYS)
 

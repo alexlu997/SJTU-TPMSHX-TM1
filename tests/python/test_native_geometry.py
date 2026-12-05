@@ -286,14 +286,21 @@ def test_standard_binding_half_cell_boundary_and_error_order(geometry):
     above = math.nextafter(3.5, math.inf)
     with pytest.raises(ValueError, match='Degenerate TPMS geometry'):
         geometry.standard_fields('Diamond', [7.], [below], 16.)
-    for wall in (3.5, above):
-        with pytest.raises(ValueError) as caught:
-            geometry.standard_fields('Diamond', [7.], [wall], 16., N=0)
-        assert str(caught.value) == expected
-        assert caught.value.diagnostic['code'] == 'stage.invalid_input'
-        assert caught.value.diagnostic['details']['operation'] == 'tpmshx_geometry_standard_batch_v1'
+    for resolution in (0, 2**22):
+        for wall in (3.5, above):
+            with pytest.raises(ValueError) as caught:
+                geometry.standard_fields('Diamond', [7.], [wall], 16., N=resolution)
+            assert str(caught.value) == expected
+            assert caught.value.diagnostic['code'] == 'stage.invalid_input'
+            assert caught.value.diagnostic['details']['operation'] == 'tpmshx_geometry_standard_batch_v1'
+        with pytest.raises(ValueError, match='L/t fields must be finite'):
+            geometry.standard_fields('Diamond', [7., math.nan], [3.5, .4], 16., N=resolution)
     with pytest.raises(ValueError, match='positive integer'):
-        geometry.standard_fields('Diamond', [7.], [.4], 16., N=0)
+        geometry.standard_fields('Diamond', [7.], [.4], True, N=0)
+    with pytest.raises(ValueError, match='same array shape'):
+        geometry.standard_fields('unknown', [7., 8.], [.4], 16.)
+    with pytest.raises(ValueError, match='positive representable dimensions'):
+        geometry.standard_fields('Diamond', [7.], [.4], 16., N=2**22)
 
 
 def test_lut_binding_keeps_its_distinct_denominator_and_material_order(geometry):
