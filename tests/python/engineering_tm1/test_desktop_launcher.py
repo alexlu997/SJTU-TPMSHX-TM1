@@ -474,9 +474,10 @@ def test_windows_crt_rejects_unreadable_bundle_subdirectory(tmp_path, monkeypatc
                 raise PermissionError(13, 'Permission denied', str(path))
             return real_scandir(path)
 
-        monkeypatch.setattr(os, 'scandir', fail_plugins)
-        with pytest.raises(OSError, match=r'Cannot enumerate collected desktop directory plugins'):
-            verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 52, 37029, 0))
+        with monkeypatch.context() as context:
+            context.setattr(os, 'scandir', fail_plugins)
+            with pytest.raises(OSError, match=r'Cannot enumerate collected desktop directory plugins'):
+                verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 52, 37029, 0))
 
     # Once readable again, the hidden duplicate DLL in plugins is caught.
     with pytest.raises(ValueError, match=r"Duplicate Windows CRT base name msvcp140\.dll.*_internal/msvcp140\.dll.*plugins/MSVCP140\.DLL"):
