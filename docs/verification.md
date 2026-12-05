@@ -54,7 +54,7 @@ macOS arm64 托管机若检测到 `Apple Software Renderer`，该像素检查明
 包含此测试的 artifact 保留 OpenGL 信息、进程日志，以及成功生成的 PNG 和渲染报告。
 实体 Windows 显示器的桌面验收仍单独记录。
 
-当前 macOS CI 使用 `macos-15` arm64 镜像。GitHub 已于 2026-11-02 [退役 macOS 14 镜像](https://github.com/actions/runner-images/issues/13518)。受保护的汇总检查保留名称 `tests (macos-14, 3.13)`；它仍要求当前 macOS 作业及原有全部检查通过。分支保护规则和必需检查集合保持不变。
+当前 macOS CI 使用 `macos-15` arm64 镜像。GitHub 已于 2026-11-02 [退役 macOS 14 镜像](https://github.com/actions/runner-images/issues/13518)。受保护的汇总检查保留名称 `tests (macos-14, 3.13)`；它仍要求当前 macOS 作业及原有全部检查通过。当前 Windows CI 使用 `windows-2025` x64 镜像与 Visual Studio 2026（工具集 `v145`，`Visual Studio 18 2026`）；受保护的汇总检查保留名称 `tests (windows-2022, 3.12)` 与 `tests (windows-2022, 3.13)`，仍要求当前 Windows 作业及原有全部检查通过。分支保护规则和必需检查集合保持不变。Windows 源码运行需要 x64 Microsoft Visual C++ 可再发行组件（`>= 14.52`）。
 
 GitHub workflow 使用 checkout v7、setup-python v7、upload-artifact v7，
 分片门使用 download-artifact v8。这些 Action 的运行时不改变求解器的 Python 环境；
@@ -82,7 +82,7 @@ Python 从当前 checkout 的 `native/lib/<platform>/` 加载原生镜像。
 ```
 
 该检查不构建、不加载、也不替换镜像。macOS 使用 `nm` 和 `otool`，Linux 使用 `nm` 和 `readelf`；
-Windows 使用 `dumpbin`，须在 Visual Studio 开发者 shell 中运行。
+Windows 使用 `dumpbin`，须在 Visual Studio 2026 开发者 shell 中运行。
 使用 `--directory` 时，检查把镜像与运行该脚本的 checkout 中的清单比较。
 检查对每个镜像打印被检查的路径，以及构建记录中的 `source_commit` 和 `source_changes` 条数。
 `WARNING: dirty build` 行表示该镜像构建时源 checkout 有已跟踪的修改。

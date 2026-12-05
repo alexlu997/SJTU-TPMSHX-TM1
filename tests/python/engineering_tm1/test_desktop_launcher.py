@@ -214,6 +214,8 @@ def desktop_spec_prefix(monkeypatch):
 
 @pytest.fixture(params=['darwin', 'win32'])
 def desktop_prebuilt(request, tmp_path, monkeypatch):
+    from engineering.packaging import windows_crt
+
     names = {
         'darwin': ('_tm1_solver.abi3.so', '_tm1_geometry.abi3.so', '_tm1_preparation.abi3.so', '_tm1_result.abi3.so'),
         'win32': ('_tm1_solver.pyd', '_tm1_geometry.pyd', '_tm1_preparation.pyd', '_tm1_result.pyd'),
@@ -225,14 +227,26 @@ def desktop_prebuilt(request, tmp_path, monkeypatch):
         variable = f'TPMSHX_NATIVE_{component}_EXTENSION'
         monkeypatch.setenv(variable, str(path))
         libraries[variable] = path
-    return request.param, libraries
+    crt_files = []
+    if request.param == 'win32':
+        crt_dir = tmp_path / 'Microsoft.VC145.CRT'
+        crt_dir.mkdir()
+        for name in windows_crt.REQUIRED_CRT_DLLS:
+            dll = crt_dir / name
+            dll.write_bytes(b'v145 crt placeholder')
+            crt_files.append(dll)
+        monkeypatch.setenv('TPMSHX_WINDOWS_CRT_DIR', str(crt_dir))
+        monkeypatch.setattr(windows_crt, 'pe_file_version', lambda path: (14, 52, 37029, 0))
+    return request.param, libraries, crt_files
 
 
 def test_bundle_requires_and_collects_four_prebuilt_libraries(desktop_spec_prefix, desktop_prebuilt):
     root, evaluate = desktop_spec_prefix
-    platform, libraries = desktop_prebuilt
+    platform, libraries, crt_files = desktop_prebuilt
     namespace = evaluate(platform)
-    assert set(namespace['binaries']) == {(str(path.resolve()), 'native') for path in libraries.values()}
+    expected = {(str(path.resolve()), 'native') for path in libraries.values()}
+    expected.update((str(path.resolve()), '.') for path in crt_files)
+    assert set(namespace['binaries']) == expected
     staged = root / '.cache/desktop/native-notices'
     assert (str(staged / 'THIRD_PARTY_NOTICES.md'), 'licenses/native') in namespace['data']
     assert (str(staged / 'licenses/CoolProp.txt'), 'licenses/native/licenses') in namespace['data']
@@ -264,7 +278,7 @@ def test_bundle_requires_and_collects_four_prebuilt_libraries(desktop_spec_prefi
 def test_bundle_rejects_invalid_prebuilt_input(desktop_spec_prefix, desktop_prebuilt,
                                               monkeypatch, tmp_path, component, fault):
     _, evaluate = desktop_spec_prefix
-    platform, libraries = desktop_prebuilt
+    platform, libraries, _ = desktop_prebuilt
     variable = f'TPMSHX_NATIVE_{component}_EXTENSION'
     original = libraries[variable]
     expected = ValueError
@@ -288,3 +302,41 @@ def test_bundle_rejects_invalid_prebuilt_input(desktop_spec_prefix, desktop_preb
     with pytest.raises(expected) as error:
         evaluate(platform)
     assert message in str(error.value)
+
+
+def test_windows_crt_rejects_old_version_and_reconciles_bundle_copies(tmp_path):
+    from engineering.packaging.windows_crt import (
+        REQUIRED_CRT_DLLS,
+        collect_windows_crt,
+        reconcile_windows_crt_binaries,
+    )
+
+    crt_dir = tmp_path / 'crt'
+    crt_dir.mkdir()
+    for name in REQUIRED_CRT_DLLS:
+        (crt_dir / name).write_bytes(b'dll')
+
+    with pytest.raises(ValueError, match='>= 14.52'):
+        collect_windows_crt(crt_dir, read_version=lambda _: (14, 44, 35211, 0))
+
+    collected = collect_windows_crt(crt_dir, read_version=lambda _: (14, 52, 37029, 0))
+    toc = [
+        ('VCRUNTIME140.dll', 'C:/Python313/VCRUNTIME140.dll', 'BINARY'),
+        ('VCRUNTIME140_1.dll', 'C:/Python313/VCRUNTIME140_1.dll', 'BINARY'),
+        ('PySide6\\MSVCP140.dll', 'C:/venv/PySide6/MSVCP140.dll', 'BINARY'),
+        ('PySide6\\MSVCP140_1.dll', 'C:/venv/PySide6/MSVCP140_1.dll', 'BINARY'),
+        ('shiboken6\\VCRUNTIME140.dll', 'C:/venv/shiboken6/VCRUNTIME140.dll', 'BINARY'),
+        ('numpy.libs\\msvcp140-abc.dll', 'C:/venv/numpy.libs/msvcp140-abc.dll', 'BINARY'),
+        ('native\\_tm1_solver.pyd', 'C:/build/_tm1_solver.pyd', 'BINARY'),
+    ]
+    reconciled = reconcile_windows_crt_binaries(toc, collected)
+    names = [entry[0] for entry in reconciled]
+    assert names == [
+        'PySide6\\MSVCP140_1.dll',
+        'numpy.libs\\msvcp140-abc.dll',
+        'native\\_tm1_solver.pyd',
+        'vcruntime140.dll',
+        'vcruntime140_1.dll',
+        'msvcp140.dll',
+    ]
+    assert [entry[1] for entry in reconciled[-3:]] == [src for src, _ in collected]

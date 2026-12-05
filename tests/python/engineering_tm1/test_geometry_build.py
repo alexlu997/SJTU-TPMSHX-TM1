@@ -17,7 +17,7 @@ def geometry_build(request, tmp_path, monkeypatch):
     cmake = cache / 'tools/bin' / ('cmake.exe' if host == 'windows-x64' else 'cmake')
     cmake.parent.mkdir(parents=True)
     cmake.write_bytes(b'locked tool placeholder')
-    generator = 'Visual Studio 17 2022' if host == 'windows-x64' else 'Unix Makefiles'
+    generator = 'Visual Studio 18 2026' if host == 'windows-x64' else 'Unix Makefiles'
     monkeypatch.setattr(native, 'ROOT', root)
     monkeypatch.setattr(native, 'LOCK', {'archives': native.LOCK['archives'], 'cmake': {
         'version': '4.4.4', host: {'generator': generator,

@@ -194,7 +194,7 @@ def test_rename_from_code_to_docs_still_requires_full_ci(tmp_path, event, monkey
     hosts = {p: dict(image=p, python='3.13.17') for p in ci_scope.PLATFORMS}
     matching = {p: dict(hosts[p], id=p) for p in hosts}
     # During an image rollout, the most recent main build can match only one platform.
-    runs = {2: {**matching, 'windows-2022': dict(image='previous', python='3.13.17')}, 1: matching}
+    runs = {2: {**matching, 'windows-2025': dict(image='previous', python='3.13.17')}, 1: matching}
     monkeypatch.setattr(ci_scope, 'qualified_pair', runs.__getitem__)
     restored = []
 

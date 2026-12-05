@@ -31,7 +31,7 @@ def preparation_build(request, tmp_path, monkeypatch):
                  toolchains=[dict(language='CXX', compiler=dict(path='/actual/compiler'))],
                  sdk=dict(source='actual configured SDK'))))
     library = native.coolprop_library(cache, host, 'preparation')
-    generator = 'Visual Studio 17 2022' if host == 'windows-x64' else 'Unix Makefiles'
+    generator = 'Visual Studio 18 2026' if host == 'windows-x64' else 'Unix Makefiles'
     monkeypatch.setattr(native, 'ROOT', root)
     monkeypatch.setattr(native, 'LOCK', {
         'archives': {'nanobind': {'version': '3.1.0'}},
@@ -244,7 +244,7 @@ def test_model_source_verification_excludes_pressure_solver_inputs(tmp_path, mon
 
 def coolprop_cache_lock():
     return {'cmake': {'version': '4.4.4', 'macos-arm64': {'generator': 'Unix Makefiles'},
-                      'windows-x64': {'generator': 'Visual Studio 17 2022'}},
+                      'windows-x64': {'generator': 'Visual Studio 18 2026'}},
             'sources': {
                 'coolprop': {'version': '8.0.0', 'commit': 'locked-eos', 'cmake-options': ['A=ON', 'B=ON'],
                              'preparation-macos-options': ['OPT=-Os'], 'windows-options': ['MSVC=ON']},
