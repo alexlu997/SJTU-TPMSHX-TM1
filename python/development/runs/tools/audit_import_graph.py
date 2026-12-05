@@ -643,16 +643,43 @@ def _resolve_dotted(dotted: str, aliases: dict[str, set[str]]) -> set[str]:
     return {f"{base}.{tail}" if sep else base for base in bases}
 
 
+def _def_header_exprs(node: ast.AST) -> list[ast.AST]:
+    """Return header expressions of a def or class evaluated in the enclosing scope."""
+    exprs: list[ast.AST] = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        exprs.extend(node.decorator_list)
+        exprs.extend(node.args.defaults)
+        exprs.extend(d for d in node.args.kw_defaults if d is not None)
+        if node.returns is not None:
+            exprs.append(node.returns)
+        all_args = (
+            *node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+            node.args.vararg, node.args.kwarg,
+        )
+        exprs.extend(a.annotation for a in all_args if a is not None and a.annotation is not None)
+    elif isinstance(node, ast.ClassDef):
+        exprs.extend(node.decorator_list)
+        exprs.extend(node.bases)
+        exprs.extend(kw.value for kw in node.keywords)
+    return exprs
+
+
 def _iter_scope_nodes(stmts: list[ast.AST]):
-    """Yield AST nodes in one scope without descending into nested function or class bodies."""
-    stack = [stmt for stmt in stmts if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    """Yield AST nodes in one scope, scanning nested def/class headers without entering their bodies."""
+    stack: list[ast.AST] = []
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack.extend(_def_header_exprs(stmt))
+        else:
+            stack.append(stmt)
     while stack:
         node = stack.pop()
         yield node
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            stack.append(child)
+                stack.extend(_def_header_exprs(child))
+            else:
+                stack.append(child)
 
 
 def _collect_scopes(
@@ -741,6 +768,41 @@ def _find_qapp_lines(expr: ast.AST, aliases: dict[str, set[str]]) -> list[int]:
     return lines
 
 
+def _unconditional_calls(node: ast.AST) -> list[ast.Call]:
+    """Return Call nodes guaranteed to execute when evaluating node (skip short-circuit/conditional branches)."""
+    calls: list[ast.Call] = []
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                            ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(cur, ast.Call):
+            calls.append(cur)
+        if isinstance(cur, ast.BoolOp):
+            if cur.values:
+                stack.append(cur.values[0])
+            continue
+        if isinstance(cur, ast.IfExp):
+            stack.append(cur.test)
+            continue
+        for child in ast.iter_child_nodes(cur):
+            stack.append(child)
+    return calls
+
+
+def _is_irrefutable_pattern(pattern: ast.pattern) -> bool:
+    if isinstance(pattern, ast.MatchAs) and pattern.pattern is None:
+        return True
+    if isinstance(pattern, ast.MatchOr):
+        return any(_is_irrefutable_pattern(sub) for sub in pattern.patterns)
+    return False
+
+
+def _has_irrefutable_case(cases: list[ast.match_case]) -> bool:
+    return any(case.guard is None and _is_irrefutable_pattern(case.pattern) for case in cases)
+
+
 def _check_qapp_paths(
     stmts: list[ast.AST],
     aliases: dict[str, set[str]],
@@ -767,40 +829,46 @@ def _check_qapp_paths(
                     merged[key] = lineno
         return merged
 
-    def walk_stmts(body: list[ast.AST], pending: dict[str, int]) -> tuple[dict[str, int], bool]:
+    def walk_stmts(
+        body: list[ast.AST], pending: dict[str, int],
+    ) -> tuple[dict[str, int], bool, list[dict[str, int]]]:
         cur = dict(pending)
+        escaped: list[dict[str, int]] = []
         for stmt in body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for expr in _def_header_exprs(stmt):
+                    for lineno in _find_qapp_lines(expr, aliases):
+                        cur[f"<expr:{lineno}>"] = lineno
                 continue
             if isinstance(stmt, ast.Return):
                 if stmt.value is not None:
                     for lineno in _find_qapp_lines(stmt.value, aliases):
                         cur[f"<expr:{lineno}>"] = lineno
-                report_pending(cur)
-                return {}, True
+                escaped.append(cur)
+                return {}, True, escaped
             if isinstance(stmt, ast.Raise):
-                return {}, True
+                return {}, True, escaped
             if isinstance(stmt, ast.If):
                 for lineno in _find_qapp_lines(stmt.test, aliases):
                     cur[f"<expr:{lineno}>"] = lineno
-                p_body, t_body = walk_stmts(stmt.body, cur)
-                p_else, t_else = walk_stmts(stmt.orelse, cur)
+                p_body, t_body, e_body = walk_stmts(stmt.body, cur)
+                p_else, t_else, e_else = walk_stmts(stmt.orelse, cur)
+                escaped.extend(e_body)
+                escaped.extend(e_else)
                 if t_body and t_else:
-                    return {}, True
-                surviving = []
-                if not t_body:
-                    surviving.append(p_body)
-                if not t_else:
-                    surviving.append(p_else)
+                    return {}, True, escaped
+                surviving = ([] if t_body else [p_body]) + ([] if t_else else [p_else])
                 cur = merge_pending(surviving)
                 continue
             if isinstance(stmt, (ast.Try, ast.TryStar)):
-                p_body, t_body = walk_stmts(stmt.body, cur)
-                p_else, t_else = (walk_stmts(stmt.orelse, p_body) if not t_body else ({}, True))
-                handler_maps = []
+                p_body, t_body, e_body = walk_stmts(stmt.body, cur)
+                p_else, t_else, e_else = (walk_stmts(stmt.orelse, p_body) if not t_body else ({}, True, []))
+                handler_maps: list[dict[str, int]] = []
+                try_escaped = [*e_body, *e_else]
                 all_handlers_term = True
                 for h in stmt.handlers:
-                    p_h, t_h = walk_stmts(h.body, merge_pending([cur, p_body]))
+                    p_h, t_h, e_h = walk_stmts(h.body, merge_pending([cur, p_body]))
+                    try_escaped.extend(e_h)
                     if not t_h:
                         handler_maps.append(p_h)
                         all_handlers_term = False
@@ -808,38 +876,61 @@ def _check_qapp_paths(
                 terminated = (t_body or t_else) and (all_handlers_term if stmt.handlers else True)
                 cur = merge_pending(surviving)
                 if stmt.finalbody:
-                    cur, t_fin = walk_stmts(stmt.finalbody, cur)
-                    terminated = terminated or t_fin
+                    # Finally runs on every returning path before exit as well as on fallthrough.
+                    fin_escaped: list[dict[str, int]] = []
+                    for ret_map in try_escaped:
+                        p_ret, t_ret, e_ret = walk_stmts(stmt.finalbody, ret_map)
+                        fin_escaped.extend(e_ret)
+                        if not t_ret:
+                            fin_escaped.append(p_ret)
+                    escaped.extend(fin_escaped)
+                    if not terminated:
+                        cur, t_fin, e_fin = walk_stmts(stmt.finalbody, cur)
+                        escaped.extend(e_fin)
+                        terminated = t_fin
+                else:
+                    escaped.extend(try_escaped)
                 if terminated:
-                    return {}, True
+                    return {}, True, escaped
                 continue
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
                 for item in stmt.items:
                     for lineno in _find_qapp_lines(item.context_expr, aliases):
                         cur[f"<expr:{lineno}>"] = lineno
-                cur, term = walk_stmts(stmt.body, cur)
+                cur, term, e_with = walk_stmts(stmt.body, cur)
+                escaped.extend(e_with)
                 if term:
-                    return {}, True
+                    return {}, True, escaped
                 continue
             if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
-                p_body, t_body = walk_stmts(stmt.body, cur)
-                p_else, t_else = walk_stmts(stmt.orelse, cur)
+                header_expr = stmt.iter if isinstance(stmt, (ast.For, ast.AsyncFor)) else stmt.test
+                for lineno in _find_qapp_lines(header_expr, aliases):
+                    cur[f"<expr:{lineno}>"] = lineno
+                p_body, t_body, e_body = walk_stmts(stmt.body, cur)
+                p_else, t_else, e_else = walk_stmts(stmt.orelse, cur)
+                escaped.extend(e_body)
+                escaped.extend(e_else)
                 cur = merge_pending(([p_body] if not t_body else []) + ([p_else] if not t_else else [cur]))
                 continue
             if isinstance(stmt, ast.Match):
-                branch_maps = []
-                all_term = True
+                for lineno in _find_qapp_lines(stmt.subject, aliases):
+                    cur[f"<expr:{lineno}>"] = lineno
+                branch_maps: list[dict[str, int]] = []
+                all_term = _has_irrefutable_case(stmt.cases)
                 for case in stmt.cases:
-                    p_c, t_c = walk_stmts(case.body, cur)
+                    p_c, t_c, e_c = walk_stmts(case.body, cur)
+                    escaped.extend(e_c)
                     if not t_c:
                         branch_maps.append(p_c)
                         all_term = False
+                if not _has_irrefutable_case(stmt.cases):
+                    branch_maps.append(cur)
                 if all_term and stmt.cases:
-                    return {}, True
+                    return {}, True, escaped
                 cur = merge_pending(branch_maps or [cur])
                 continue
 
-            # Simple statements: detect QApplication() creations and main_thread_gc.install() calls.
+            # Simple statements: detect QApplication() creations and unconditional install() calls.
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
                 val = stmt.value
                 if val is not None:
@@ -856,17 +947,18 @@ def _check_qapp_paths(
                 for lineno in _find_qapp_lines(stmt, aliases):
                     cur[f"<expr:{lineno}>"] = lineno
 
-            for sub in _iter_scope_nodes([stmt]):
-                if isinstance(sub, ast.Call):
-                    is_inst, var_name, _ = _mtgc_install_target(sub, aliases)
-                    if is_inst:
-                        if var_name is not None:
-                            cur.pop(var_name, None)
-                        else:
-                            cur.clear()
-        return cur, False
+            for sub in _unconditional_calls(stmt):
+                is_inst, var_name, _ = _mtgc_install_target(sub, aliases)
+                if is_inst:
+                    if var_name is not None:
+                        cur.pop(var_name, None)
+                    else:
+                        cur.clear()
+        return cur, False, escaped
 
-    end_pending, terminated = walk_stmts(stmts, {})
+    end_pending, terminated, escaped = walk_stmts(stmts, {})
+    for ret_map in escaped:
+        report_pending(ret_map)
     if not terminated:
         report_pending(end_pending)
     return violations

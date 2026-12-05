@@ -626,6 +626,39 @@ def test_cpp_interface_has_no_ctypes_references():
      '    def start():\n'
      '        return App([])\n',
      'QApplication() in start() without main_thread_gc.install()', 1),
+    ('python/applications/gui/main.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'from tm1.applications.gui.controllers import main_thread_gc as g\n'
+     'def start(flag):\n'
+     '    app = App([])\n'
+     '    flag and g.install(app)\n'
+     '    return app\n',
+     'QApplication() in start() without main_thread_gc.install()', 1),
+    ('python/applications/gui/main.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'from tm1.applications.gui.controllers import main_thread_gc as g\n'
+     'def start(flag):\n'
+     '    app = App([])\n'
+     '    match flag:\n'
+     '        case True:\n'
+     '            g.install(app)\n'
+     '    return app\n',
+     'QApplication() in start() without main_thread_gc.install()', 1),
+    ('python/applications/gui/main.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'from tm1.applications.gui.controllers import main_thread_gc as g\n'
+     'def start():\n'
+     '    app = App([])\n'
+     '    try:\n'
+     '        return app\n'
+     '    finally:\n'
+     '        g.install(app)\n', None, 0),
+    ('python/applications/gui/ui/bad.py',
+     'def to_k(c, offset=273.15):\n    return c + offset\n',
+     'raw 273.15 temperature conversion in GUI', 1),
+    ('tests/python/test_bad.py',
+     'import pytest, zlib\n@pytest.mark.parametrize("v", [zlib.crc32(b"x")])\ndef test_v(v): pass\n',
+     'hash/digest/checksum test call', 1),
     ('tests/python/test_bad.py', 'import hashlib\n', 'hash/digest/checksum test import', 1),
     ('tests/python/test_bad.py', 'from zlib import crc32 as digest\ndigest(b"x")\n',
      'hash/digest/checksum test call', 1),
