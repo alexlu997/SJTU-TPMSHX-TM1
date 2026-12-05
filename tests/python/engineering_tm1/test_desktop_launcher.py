@@ -212,6 +212,16 @@ def desktop_spec_prefix(monkeypatch):
     return root, evaluate
 
 
+def _minimal_pe(machine: int = 0x8664, payload: bytes = b'') -> bytes:
+    """Return a minimal valid PE header with the given COFF Machine value."""
+    import struct
+
+    dos = bytearray(64)
+    dos[0:2] = b'MZ'
+    struct.pack_into('<I', dos, 0x3C, 64)
+    return bytes(dos) + b'PE\x00\x00' + struct.pack('<H', machine) + payload
+
+
 @pytest.fixture(params=['darwin', 'win32'])
 def desktop_prebuilt(request, tmp_path, monkeypatch):
     from engineering.packaging import windows_crt
@@ -233,7 +243,7 @@ def desktop_prebuilt(request, tmp_path, monkeypatch):
         crt_dir.mkdir()
         for name in windows_crt.REQUIRED_CRT_DLLS:
             dll = crt_dir / name
-            dll.write_bytes(b'v145 crt placeholder')
+            dll.write_bytes(_minimal_pe(0x8664, name.encode()))
             crt_files.append(dll)
         monkeypatch.setenv('TPMSHX_WINDOWS_CRT_DIR', str(crt_dir))
         monkeypatch.setattr(windows_crt, 'pe_file_version', lambda path: (14, 52, 37029, 0))
@@ -314,7 +324,7 @@ def test_windows_crt_rejects_old_version_and_reconciles_bundle_copies(tmp_path):
     crt_dir = tmp_path / 'crt'
     crt_dir.mkdir()
     for name in REQUIRED_CRT_DLLS:
-        (crt_dir / name).write_bytes(b'dll')
+        (crt_dir / name).write_bytes(_minimal_pe(0x8664, name.encode()))
 
     with pytest.raises(ValueError, match='>= 14.52'):
         collect_windows_crt(crt_dir, read_version=lambda _: (14, 44, 35211, 0))
@@ -340,3 +350,72 @@ def test_windows_crt_rejects_old_version_and_reconciles_bundle_copies(tmp_path):
         'msvcp140.dll',
     ]
     assert [entry[1] for entry in reconciled[-3:]] == [src for src, _ in collected]
+
+
+def test_windows_crt_rejects_mixed_x86_dll_and_replaced_collected_product(tmp_path, monkeypatch):
+    import shutil
+    from engineering.packaging.windows_crt import (
+        REQUIRED_CRT_DLLS,
+        collect_windows_crt,
+        verify_collected_windows_crt,
+    )
+
+    crt_dir = tmp_path / 'explicit-crt'
+    crt_dir.mkdir()
+    for name in REQUIRED_CRT_DLLS:
+        (crt_dir / name).write_bytes(_minimal_pe(0x8664, name.encode()))
+    # Mixed x86 DLL (0x014c) with a qualifying version must be rejected for explicit CRT directory.
+    (crt_dir / 'msvcp140.dll').write_bytes(_minimal_pe(0x014c, b'x86-msvcp140'))
+    monkeypatch.setenv('TPMSHX_WINDOWS_CRT_DIR', str(crt_dir))
+    with pytest.raises(ValueError, match='0x014c.*0x8664'):
+        collect_windows_crt(read_version=lambda _: (14, 52, 37029, 0))
+
+    # Restore valid x64 DLL and verify post-COLLECT checks.
+    (crt_dir / 'msvcp140.dll').write_bytes(_minimal_pe(0x8664, b'x64-msvcp140'))
+    collected = collect_windows_crt(read_version=lambda _: (14, 53, 38000, 0))
+    bundle = tmp_path / 'dist' / 'SJTU-TPMSHX'
+    internal = bundle / '_internal'
+    internal.mkdir(parents=True)
+    for src, _ in collected:
+        shutil.copy2(src, internal / Path(src).name)
+    # Non-matching satellite/hashed names stay allowed.
+    (internal / 'PySide6').mkdir()
+    (internal / 'PySide6' / 'MSVCP140_1.dll').write_bytes(_minimal_pe(0x8664, b'satellite'))
+    records = verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
+    assert [item['rel_path'] for item in records] == list(REQUIRED_CRT_DLLS)
+    assert all(item['machine'] == '0x8664' and item['version'] == '14.53.38000.0' for item in records)
+
+    # Duplicate base name under PySide6 must be rejected.
+    dup = internal / 'PySide6' / 'MSVCP140.dll'
+    shutil.copy2(crt_dir / 'msvcp140.dll', dup)
+    with pytest.raises(ValueError, match='Duplicate Windows CRT base name msvcp140.dll'):
+        verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
+    dup.unlink()
+
+    # Replaced product file (different hash, same valid version and x64 machine) must be rejected.
+    (internal / 'msvcp140.dll').write_bytes(_minimal_pe(0x8664, b'tampered-msvcp140'))
+    with pytest.raises(ValueError, match='SHA-256.*differs from source'):
+        verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
+
+    # Misplaced CRT DLL outside _internal root must be rejected.
+    (internal / 'msvcp140.dll').unlink()
+    shutil.copy2(crt_dir / 'msvcp140.dll', internal / 'PySide6' / 'msvcp140.dll')
+    with pytest.raises(ValueError, match='must reside at _internal root'):
+        verify_collected_windows_crt(bundle, collected, read_version=lambda _: (14, 53, 38000, 0))
+
+
+def test_desktop_spec_verifies_collected_windows_crt():
+    import ast
+
+    root = Path(__file__).resolve().parents[3]
+    source = (root / 'engineering/packaging/desktop.spec').read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    calls = [
+        (node.lineno, node.func.id)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id in ('COLLECT', 'verify_collected_windows_crt')
+    ]
+    calls.sort()
+    names = [name for _, name in calls]
+    assert names == ['COLLECT', 'verify_collected_windows_crt']

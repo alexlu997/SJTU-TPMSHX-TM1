@@ -10,7 +10,11 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 root = Path(SPECPATH).parents[1]
 sys.path.insert(0, str(root))
 from engineering.packaging.python_source import build_package
-from engineering.packaging.windows_crt import collect_windows_crt, reconcile_windows_crt_binaries
+from engineering.packaging.windows_crt import (
+    collect_windows_crt,
+    reconcile_windows_crt_binaries,
+    verify_collected_windows_crt,
+)
 from engineering.scripts.build_native_dependencies import stage_native_notices
 
 with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
@@ -115,6 +119,8 @@ with TemporaryDirectory(prefix='tm1-desktop-python-') as package_tree:
         debug=False, strip=False, upx=False, console=sys.platform != 'darwin',
     )
     collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='SJTU-TPMSHX')
+    if windows_crt:
+        verify_collected_windows_crt(Path(collection.name), windows_crt)
     if sys.platform == 'darwin':
         app = BUNDLE(
             collection, name='SJTU-TPMSHX.app',

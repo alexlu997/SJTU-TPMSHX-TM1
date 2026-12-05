@@ -18,6 +18,7 @@ def preparation_build(request, tmp_path, monkeypatch):
     cmake = cache / 'tools/bin' / ('cmake.exe' if host == 'windows-x64' else 'cmake')
     cmake.parent.mkdir(parents=True)
     cmake.write_bytes(b'locked tool placeholder')
+    generator = 'Visual Studio 18 2026' if host == 'windows-x64' else 'Unix Makefiles'
     for role in ('solver', 'preparation'):
         library = native.coolprop_library(cache, host, role)
         library.parent.mkdir(parents=True, exist_ok=True)
@@ -29,9 +30,8 @@ def preparation_build(request, tmp_path, monkeypatch):
                  compile_groups=[dict(language=language, compileCommandFragments=[dict(fragment=flags)])
                                  for language in ('C', 'CXX')],
                  toolchains=[dict(language='CXX', compiler=dict(path='/actual/compiler'))],
-                 sdk=dict(source='actual configured SDK'))))
+                 sdk=dict(source='actual configured SDK', cmake_cache=dict(CMAKE_GENERATOR=generator)))))
     library = native.coolprop_library(cache, host, 'preparation')
-    generator = 'Visual Studio 18 2026' if host == 'windows-x64' else 'Unix Makefiles'
     monkeypatch.setattr(native, 'ROOT', root)
     monkeypatch.setattr(native, 'LOCK', {
         'archives': {'nanobind': {'version': '3.1.0'}},
@@ -148,6 +148,23 @@ def test_effective_optimization_record_cannot_mislabel_solver_archive(preparatio
         native.coolprop_build_record(cache, host, 'solver')
 
 
+def test_windows_coolprop_record_rejects_mismatched_generator(preparation_build):
+    host, _, cache, python, lock, _, _, _, _ = preparation_build
+    if host != 'windows-x64':
+        return
+    path = native.coolprop_build_dir(cache, host, 'solver') / 'coolprop-build.json'
+    record = json.loads(path.read_text(encoding='utf-8'))
+    record['sdk']['cmake_cache']['CMAKE_GENERATOR'] = 'Visual Studio 17 2022'
+    path.write_text(json.dumps(record), encoding='utf-8')
+    for role in ('solver', 'preparation'):
+        with pytest.raises(RuntimeError, match='Visual Studio 17 2022.*Visual Studio 18 2026'):
+            native.coolprop_build_record(cache, host, role)
+    with pytest.raises(RuntimeError, match='Visual Studio 17 2022.*Visual Studio 18 2026'):
+        native.build(cache, host, python, lock, 'preparation')
+    with pytest.raises(RuntimeError, match='Visual Studio 17 2022.*Visual Studio 18 2026'):
+        native.publish(cache, host, python, lock, 'preparation')
+
+
 @pytest.mark.parametrize('component', ['pilot', 'all'])
 def test_full_verify_uses_independent_preparation_programs(preparation_build, monkeypatch, component):
     host, _, cache, _, _, _, _, _, _ = preparation_build
@@ -211,7 +228,9 @@ def test_coolprop_record_uses_actual_cmake_flags_and_sdk(tmp_path, monkeypatch, 
     (reply/'coolprop.json').write_text(json.dumps(dict(artifacts=[dict(path=archive.relative_to(build).as_posix())],
         compileGroups=[dict(language=language, compileCommandFragments=[dict(fragment=flags)])
                        for language in ('C', 'CXX')])))
-    (build/'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS_RELEASE:STRING='+flags+'\nCMAKE_OSX_SYSROOT:STRING=\n')
+    generator = native.LOCK['cmake'][host]['generator']
+    (build/'CMakeCache.txt').write_text(
+        f'CMAKE_CXX_FLAGS_RELEASE:STRING={flags}\nCMAKE_OSX_SYSROOT:STRING=\nCMAKE_GENERATOR:INTERNAL={generator}\n')
     if host == 'windows-x64':
         (build/'CoolProp.vcxproj').write_text('<Project><PropertyGroup><WindowsTargetPlatformVersion>10.0.1</WindowsTargetPlatformVersion></PropertyGroup></Project>')
     native._record_coolprop_build(cache, host, role)

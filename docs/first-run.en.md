@@ -265,7 +265,11 @@ For an old layout, first prepare a new cache as described below.
 ```
 
 Keep old caches and their absolute paths while consumers still use them.
-Each CMake build directory records its source path and generator. After the move to `native/` or an upgrade from an earlier Visual Studio release to Visual Studio 2026, use a new clean cache for locked CoolProp and all four components. Do not switch generators in an existing `CMakeCache.txt`.
+Each CMake build directory records its source path and generator.
+Use a new clean cache after a move to `native/`.
+Also use a new clean cache after an upgrade to Visual Studio 2026.
+Build locked CoolProp and all four components in that new cache.
+Do not switch generators in an existing `CMakeCache.txt`.
 
 For an existing checkout, select an unused cache directory. These examples use `.cache/native-layout` and the base environment lock.
 If `.venv-path` selects a BO environment, use `engineering/requirements/bo-macos.txt` or `engineering/requirements/bo-windows.txt` for publication instead.

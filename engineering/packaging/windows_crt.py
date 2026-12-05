@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 import ctypes
+import hashlib
 import os
 from pathlib import Path, PureWindowsPath
+import struct
 import subprocess
 
 REQUIRED_CRT_DLLS = ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
 MIN_CRT_VERSION = (14, 52)
+IMAGE_FILE_MACHINE_AMD64 = 0x8664
 _VS_FIXEDFILEINFO_SIGNATURE = 0xFEEF04BD
 
 
@@ -28,6 +31,46 @@ class _VSFixedFileInfo(ctypes.Structure):
         ('dwFileDateMS', ctypes.c_uint32),
         ('dwFileDateLS', ctypes.c_uint32),
     ]
+
+
+def pe_machine(path: Path) -> int:
+    """Read the PE COFF Machine header field from a Windows executable or DLL."""
+    binary = Path(path).resolve(strict=True)
+    with binary.open('rb') as stream:
+        dos_header = stream.read(64)
+        if len(dos_header) < 64 or dos_header[:2] != b'MZ':
+            raise ValueError(f'Missing DOS MZ header in PE binary: {binary}')
+        pe_offset = struct.unpack_from('<I', dos_header, 0x3C)[0]
+        stream.seek(pe_offset)
+        pe_header = stream.read(6)
+    if len(pe_header) < 6 or pe_header[:4] != b'PE\x00\x00':
+        raise ValueError(f'Missing PE signature in binary: {binary}')
+    return int(struct.unpack_from('<H', pe_header, 4)[0])
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _verify_crt_binary(
+    dll: Path,
+    *,
+    read_version: Callable[[Path], tuple[int, int, int, int]],
+    read_machine: Callable[[Path], int],
+) -> tuple[tuple[int, int, int, int], int]:
+    machine = read_machine(dll)
+    if machine != IMAGE_FILE_MACHINE_AMD64:
+        raise ValueError(
+            f'Windows CRT DLL {dll} has PE machine {machine:#06x}; '
+            f'require x64 ({IMAGE_FILE_MACHINE_AMD64:#06x})'
+        )
+    version = read_version(dll)
+    if version[:2] < MIN_CRT_VERSION:
+        formatted = '.'.join(str(part) for part in version)
+        minimum = '.'.join(str(part) for part in MIN_CRT_VERSION)
+        raise ValueError(f'Windows CRT DLL {dll} has version {formatted}; require >= {minimum}')
+    return version, machine
 
 
 def pe_file_version(path: Path) -> tuple[int, int, int, int]:
@@ -140,9 +183,11 @@ def collect_windows_crt(
     crt_dir: Path | None = None,
     *,
     read_version: Callable[[Path], tuple[int, int, int, int]] | None = None,
+    read_machine: Callable[[Path], int] | None = None,
 ) -> list[tuple[str, str]]:
-    """Verify and return (source, '.') tuples for the required v145 (>= 14.52) CRT DLLs."""
+    """Verify and return (source, '.') tuples for the required x64 v145 (>= 14.52) CRT DLLs."""
     version_reader = pe_file_version if read_version is None else read_version
+    machine_reader = pe_machine if read_machine is None else read_machine
     directory = find_windows_crt_dir() if crt_dir is None else Path(crt_dir).expanduser().resolve(strict=True)
     if not directory.is_dir():
         raise ValueError(f'Windows CRT redistributable path is not a directory: {directory}')
@@ -151,11 +196,7 @@ def collect_windows_crt(
         dll = directory / name
         if not dll.is_file():
             raise FileNotFoundError(f'Missing required Windows v145 CRT DLL: {dll}')
-        version = version_reader(dll)
-        if version[:2] < MIN_CRT_VERSION:
-            formatted = '.'.join(str(part) for part in version)
-            minimum = '.'.join(str(part) for part in MIN_CRT_VERSION)
-            raise ValueError(f'Windows CRT DLL {dll} has version {formatted}; require >= {minimum}')
+        _verify_crt_binary(dll, read_version=version_reader, read_machine=machine_reader)
         collected.append((str(dll), '.'))
     return collected
 
@@ -176,3 +217,74 @@ def reconcile_windows_crt_binaries(
         dest = name if destination in ('', '.') else f'{destination}/{name}'
         filtered.append((dest, src, 'BINARY'))
     return filtered
+
+
+def verify_collected_windows_crt(
+    bundle_root: Path,
+    crt_binaries: Iterable[tuple[str, str]],
+    *,
+    contents_directory: str = '_internal',
+    read_version: Callable[[Path], tuple[int, int, int, int]] | None = None,
+    read_machine: Callable[[Path], int] | None = None,
+) -> list[dict[str, object]]:
+    """Verify collected CRT DLLs at _internal root against their verified x64 sources."""
+    version_reader = pe_file_version if read_version is None else read_version
+    machine_reader = pe_machine if read_machine is None else read_machine
+    root = Path(bundle_root).resolve(strict=True)
+    internal = root / contents_directory
+    if not internal.is_dir():
+        raise FileNotFoundError(f'Missing collected desktop contents directory: {internal}')
+
+    sources: dict[str, Path] = {}
+    for src, _ in crt_binaries:
+        source_path = Path(src).expanduser().resolve(strict=True)
+        sources[source_path.name.lower()] = source_path
+    if set(sources) != set(REQUIRED_CRT_DLLS):
+        missing = sorted(set(REQUIRED_CRT_DLLS) - set(sources))
+        extra = sorted(set(sources) - set(REQUIRED_CRT_DLLS))
+        raise ValueError(f'Unexpected collected CRT source set: missing={missing}, extra={extra}')
+
+    matches: dict[str, list[Path]] = {name: [] for name in REQUIRED_CRT_DLLS}
+    for candidate in internal.rglob('*'):
+        if candidate.is_file():
+            key = candidate.name.lower()
+            if key in matches:
+                matches[key].append(candidate)
+
+    records: list[dict[str, object]] = []
+    for name in REQUIRED_CRT_DLLS:
+        found = sorted(matches[name], key=lambda item: item.relative_to(internal).as_posix().lower())
+        if not found:
+            raise FileNotFoundError(f'Missing collected Windows CRT DLL under {internal}: {name}')
+        if len(found) > 1:
+            rels = [item.relative_to(internal).as_posix() for item in found]
+            raise ValueError(f'Duplicate Windows CRT base name {name} under {internal}: {rels}')
+        product = found[0]
+        rel = product.relative_to(internal).as_posix()
+        if product.parent != internal:
+            raise ValueError(
+                f'Collected Windows CRT DLL {name} must reside at {contents_directory} root, found {rel}'
+            )
+        source = sources[name]
+        source_version, _ = _verify_crt_binary(source, read_version=version_reader, read_machine=machine_reader)
+        product_version, machine = _verify_crt_binary(product, read_version=version_reader, read_machine=machine_reader)
+        if product_version != source_version:
+            raise ValueError(
+                f'Collected Windows CRT DLL {rel} version {product_version} differs from source {source_version}'
+            )
+        source_sha = _file_sha256(source)
+        product_sha = _file_sha256(product)
+        if product_sha != source_sha:
+            raise ValueError(
+                f'Collected Windows CRT DLL {rel} SHA-256 {product_sha} differs from source {source_sha}'
+            )
+        records.append({
+            'name': product.name,
+            'rel_path': rel,
+            'source': str(source),
+            'version': '.'.join(str(part) for part in product_version),
+            'machine': f'{machine:#06x}',
+            'sha256': product_sha,
+            'size': product.stat().st_size,
+        })
+    return records
