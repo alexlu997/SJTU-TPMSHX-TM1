@@ -42,7 +42,8 @@ def _reject_retired_result_inputs(field, prefix=None):
         try:
             reject_retired_research_options(parameters)
         except ValueError as exc:
-            raise ValueError(f'{prefix}: {exc}' if prefix else str(exc)) from None
+            detail = str(exc).replace('Remove these research options', 'Recompute with the current model')
+            raise ValueError(f'{prefix}: {detail}' if prefix else detail) from None
     execution = metadata.get('execution_record')
     for settings in (metadata.get('effective_settings'),
                      execution.get('effective_settings') if isinstance(execution, Mapping) else None):

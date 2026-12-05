@@ -298,6 +298,8 @@ def test_retired_roughness_3d_baseline_fails_batch_and_current_baseline_passes(
         baseline=[(cond_id, loaded_old, old_perf)], control=native_control, workers=1)
     assert in_memory['status'] == 'failed' and in_memory['objectives'] is None
     assert 'roughness_resolved' in in_memory['conditions'][0]['reason']
+    assert 'Recompute with the current model.' in in_memory['conditions'][0]['reason']
+    assert 'Remove these research options' not in in_memory['conditions'][0]['reason']
 
     compact_baseline = {
         cond_id: dict(case_id=loaded_old.case_id, result_id=loaded_old.result_id,
