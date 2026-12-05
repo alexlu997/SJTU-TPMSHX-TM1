@@ -58,18 +58,20 @@ def check(root, paths):
             if not destination.exists():
                 failures.append(f'{name}: missing link target {match[2]}')
             elif target.fragment:
-                line_match = _LINE_FRAGMENT.match(unquote(target.fragment))
-                if line_match and destination.is_file():
-                    line_count = len(destination.read_text(encoding='utf-8', errors='replace').splitlines())
-                    start = int(line_match[1])
-                    end = int(line_match[2]) if line_match[2] else start
-                    if not (1 <= start <= line_count and start <= end <= line_count):
-                        failures.append(
-                            f'{name}: line anchor {match[2]} out of range (file has {line_count} lines)'
-                        )
-                elif (destination.suffix == '.md'
-                      and unquote(target.fragment) not in anchors(destination.read_text(encoding='utf-8'))):
-                    failures.append(f'{name}: missing anchor {match[2]}')
+                fragment = unquote(target.fragment)
+                if destination.suffix == '.md':
+                    if fragment not in anchors(destination.read_text(encoding='utf-8')):
+                        failures.append(f'{name}: missing anchor {match[2]}')
+                else:
+                    line_match = _LINE_FRAGMENT.match(fragment)
+                    if line_match and destination.is_file():
+                        line_count = len(destination.read_text(encoding='utf-8', errors='replace').splitlines())
+                        start = int(line_match[1])
+                        end = int(line_match[2]) if line_match[2] else start
+                        if not (1 <= start <= line_count and start <= end <= line_count):
+                            failures.append(
+                                f'{name}: line anchor {match[2]} out of range (file has {line_count} lines)'
+                            )
         for module in re.findall(r'(?:^|\s)-m\s+(tm1[\w.<>\-…]*)', text):
             if any(marker in module for marker in ('<', '>', '...', '…')):
                 continue

@@ -582,6 +582,15 @@ _DTO_CONSTRUCTOR_OWNERS = {
     "FieldResult": ("solvers", Path("file_io/result_io.py"), Path("data_types/field_result.py")),
     "PerformanceResult": ("postprocess", Path("file_io/metrics_io.py"), Path("data_types/performance_result.py")),
 }
+_DTO_SOURCE_MODULES = {
+    "CaseData": frozenset({"tm1.data_types", "tm1.data_types.case_data", "data_types", "data_types.case_data"}),
+    "FieldResult": frozenset({"tm1.data_types", "tm1.data_types.field_result", "data_types", "data_types.field_result"}),
+    "PerformanceResult": frozenset({
+        "tm1.data_types", "tm1.data_types.performance_result", "data_types", "data_types.performance_result",
+    }),
+}
+_CHECKSUM_CALLS = frozenset({"zlib.crc32", "zlib.adler32", "binascii.crc32"})
+_LOADER_FUNCS = frozenset({"importlib.import_module", "importlib.util.spec_from_file_location"})
 # Tests allowed to import hashlib because they verify build or protocol SHA-256 contracts.
 HASH_TEST_ALLOWLIST = frozenset({"tests/python/worker/test_queries.py"})
 
@@ -597,26 +606,102 @@ def _dotted_name(node: ast.AST) -> str | None:
     return None
 
 
+def _collect_import_aliases(tree: ast.AST, package: str) -> dict[str, set[str]]:
+    """Map local imported names to their resolved dotted targets."""
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.asname:
+                    aliases[item.asname].add(item.name)
+                else:
+                    root = item.name.partition(".")[0]
+                    aliases[root].add(root)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                module = resolve_name("." * node.level + module, package)
+            for item in node.names:
+                if item.name == "*":
+                    continue
+                target = f"{module}.{item.name}" if module else item.name
+                aliases[item.asname or item.name].add(target)
+    return aliases
+
+
+def _resolve_dotted(dotted: str, aliases: dict[str, set[str]]) -> set[str]:
+    head, sep, tail = dotted.partition(".")
+    bases = aliases.get(head)
+    if not bases:
+        return {dotted}
+    return {f"{base}.{tail}" if sep else base for base in bases}
+
+
+def _scope_blocks(tree: ast.AST) -> list[tuple[str, list[ast.AST]]]:
+    """Return top-level statements and each function body as separate scopes."""
+    blocks: list[tuple[str, list[ast.AST]]] = []
+
+    def walk_body(label: str, stmts: list[ast.AST]) -> None:
+        local: list[ast.AST] = []
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk_body(f"{stmt.name}()", stmt.body)
+            elif isinstance(stmt, ast.ClassDef):
+                walk_body(stmt.name, stmt.body)
+            else:
+                local.append(stmt)
+        if local:
+            blocks.append((label, local))
+
+    if isinstance(tree, ast.Module):
+        walk_body("module", tree.body)
+    return blocks
+
+
+def _iter_scope_nodes(stmts: list[ast.AST]):
+    """Yield AST nodes in one scope without descending into nested function or class bodies."""
+    stack = list(stmts)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            stack.append(child)
+
+
 def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: str) -> list[str]:
     """Check Qt, smoke-tool, stage-DTO, extension-loader, GC, GUI-temperature, and hash-test rules."""
     rel_repo = py.relative_to(REPO).as_posix()
     violations: list[str] = []
+    aliases = _collect_import_aliases(tree, package)
 
-    if src_unit == "tests":
-        if rel_repo.startswith("tests/python/") and rel_repo not in HASH_TEST_ALLOWLIST:
+    if py.is_relative_to(REPO / "tests"):
+        if rel_repo not in HASH_TEST_ALLOWLIST:
             for node in ast.walk(tree):
                 for name in import_targets(node, package):
                     if name == "hashlib" or name.startswith("hashlib."):
                         violations.append(
                             f"{rel_repo}:{node.lineno}: hash/digest/checksum test import -> {name} "
-                            "(AGENTS.md section 4 forbids hash-based tests; add SHA-256 contract tests to HASH_TEST_ALLOWLIST)"
+                            "(AGENTS.md forbids hash-based tests; add SHA-256 contract tests to HASH_TEST_ALLOWLIST)"
                         )
                         break
-                if isinstance(node, ast.Call):
-                    dotted = _dotted_name(node.func)
-                    if dotted in {"zlib.crc32", "zlib.adler32", "binascii.crc32", "crc32", "adler32"}:
+                if not isinstance(node, ast.Call):
+                    continue
+                dotted = _dotted_name(node.func)
+                if not dotted:
+                    continue
+                resolved = _resolve_dotted(dotted, aliases)
+                checksum_hit = next((target for target in resolved if target in _CHECKSUM_CALLS), None)
+                if checksum_hit:
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: hash/digest/checksum test call -> {checksum_hit}"
+                    )
+                if resolved & _LOADER_FUNCS and node.args and isinstance(node.args[0], ast.Constant):
+                    arg = node.args[0].value
+                    if isinstance(arg, str) and (arg == "hashlib" or arg.startswith("hashlib.")):
                         violations.append(
-                            f"{rel_repo}:{node.lineno}: hash/digest/checksum test call -> {dotted}"
+                            f"{rel_repo}:{node.lineno}: hash/digest/checksum dynamic import -> {arg}"
                         )
         return violations
 
@@ -629,17 +714,11 @@ def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: s
     in_extensions = rel_pkg == Path("cpp_interface/extensions.py")
     in_main_thread_gc = rel_pkg == Path("applications/gui/controllers/main_thread_gc.py")
 
-    dto_aliases: dict[str, str] = {name: name for name in _DTO_CONSTRUCTOR_OWNERS}
-    gc_aliases: set[str] = set()
-    mtgc_install_aliases: set[str] = set()
-    has_qapp_call = False
-    has_main_thread_gc_install = False
-
     for node in ast.walk(tree):
         names = import_targets(node, package)
         for name in names:
-            root = name.split(".", 1)[0]
-            if root in _QT_PACKAGES and not (in_gui or in_smokes):
+            parts = name.split(".")
+            if parts[0] in _QT_PACKAGES and not (in_gui or in_smokes):
                 violations.append(
                     f"{rel_repo}:{node.lineno}: Qt import outside GUI/smokes -> {name}"
                 )
@@ -651,25 +730,19 @@ def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: s
                 violations.append(
                     f"{rel_repo}:{node.lineno}: smoke-tool import outside smokes/tests -> {name}"
                 )
-            if not in_extensions and root in _NATIVE_EXTENSIONS:
+            if not in_extensions and _NATIVE_EXTENSIONS.intersection(parts):
                 violations.append(
                     f"{rel_repo}:{node.lineno}: direct native extension import outside extensions.py -> {name}"
                 )
-            if in_gui and (name == "CELSIUS_ZERO_K" or name.endswith(".CELSIUS_ZERO_K")):
+            if in_gui and parts[-1] == "CELSIUS_ZERO_K":
                 violations.append(
                     f"{rel_repo}:{node.lineno}: GUI imports CELSIUS_ZERO_K; use tm1.data_types.validator helpers"
                 )
 
-        if isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            for alias in node.names:
-                local = alias.asname or alias.name
-                if alias.name in _DTO_CONSTRUCTOR_OWNERS:
-                    dto_aliases[local] = alias.name
-                if mod == "gc" and alias.name in {"collect", "enable"}:
-                    gc_aliases.add(local)
-                if mod.endswith("main_thread_gc") and alias.name == "install":
-                    mtgc_install_aliases.add(local)
+        if in_gui and isinstance(node, ast.Attribute) and node.attr == "CELSIUS_ZERO_K":
+            violations.append(
+                f"{rel_repo}:{node.lineno}: GUI reads CELSIUS_ZERO_K; use tm1.data_types.validator helpers"
+            )
 
         if in_gui and isinstance(node, ast.Constant) and node.value in (273.15, "273.15"):
             violations.append(
@@ -683,44 +756,61 @@ def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: s
         dotted = _dotted_name(node.func)
         if not dotted:
             continue
+        resolved = _resolve_dotted(dotted, aliases)
 
-        parts = dotted.split(".")
-        # Stage DTO construction boundary: only owning stage package and file_io restore may construct.
-        dto_hit = None
-        if parts[0] in dto_aliases:
-            dto_hit = dto_aliases[parts[0]]
-        elif parts[-1] in _DTO_CONSTRUCTOR_OWNERS:
-            dto_hit = parts[-1]
-        elif len(parts) >= 2 and parts[-2] in _DTO_CONSTRUCTOR_OWNERS:
-            dto_hit = parts[-2]
-        if dto_hit is not None:
-            owner_unit, io_path, def_path = _DTO_CONSTRUCTOR_OWNERS[dto_hit]
-            allowed = (src_unit == owner_unit or rel_pkg == io_path or rel_pkg == def_path)
-            if not allowed:
+        # Stage DTO construction boundary: match calls resolved to tm1.data_types DTOs only.
+        for target in sorted(resolved):
+            t_parts = target.split(".")
+            dto_hit = None
+            for idx, part in enumerate(t_parts):
+                if part in _DTO_CONSTRUCTOR_OWNERS:
+                    prefix = ".".join(t_parts[:idx])
+                    if prefix in _DTO_SOURCE_MODULES[part]:
+                        dto_hit = part
+                        break
+            if dto_hit is not None:
+                owner_unit, io_path, def_path = _DTO_CONSTRUCTOR_OWNERS[dto_hit]
+                if not (src_unit == owner_unit or rel_pkg == io_path or rel_pkg == def_path):
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: stage DTO construction outside "
+                        f"{owner_unit}/{io_path.as_posix()} -> {target}()"
+                    )
+                    break
+
+        if not in_extensions and (resolved & _LOADER_FUNCS):
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                target_mod = node.args[0].value
+                if _NATIVE_EXTENSIONS.intersection(target_mod.split(".")):
+                    violations.append(
+                        f"{rel_repo}:{node.lineno}: native extension load outside extensions.py -> {target_mod}"
+                    )
+
+        if not in_main_thread_gc:
+            gc_hit = next((t for t in resolved if t in {"gc.collect", "gc.enable"}), None)
+            if gc_hit:
                 violations.append(
-                    f"{rel_repo}:{node.lineno}: stage DTO construction outside {owner_unit}/{io_path.as_posix()} -> {dotted}()"
+                    f"{rel_repo}:{node.lineno}: {gc_hit}() outside main_thread_gc.py (hazard H1)"
                 )
 
-        if not in_extensions and parts[-1] in {"spec_from_file_location", "import_module"}:
-            if node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in _NATIVE_EXTENSIONS:
-                violations.append(
-                    f"{rel_repo}:{node.lineno}: native extension load outside extensions.py -> {node.args[0].value}"
-                )
-
-        if not in_main_thread_gc and (dotted in {"gc.collect", "gc.enable"} or dotted in gc_aliases):
+    # Check each QApplication() creation site in its own scope for main_thread_gc.install().
+    for scope_name, stmts in _scope_blocks(tree):
+        qapp_lines: list[int] = []
+        has_install = False
+        for node in _iter_scope_nodes(stmts):
+            if not isinstance(node, ast.Call):
+                continue
+            dotted = _dotted_name(node.func)
+            if not dotted:
+                continue
+            resolved = _resolve_dotted(dotted, aliases)
+            if any(t.split(".")[0] in _QT_PACKAGES and t.split(".")[-1] == "QApplication" for t in resolved):
+                qapp_lines.append(node.lineno)
+            if any(t.endswith("main_thread_gc.install") for t in resolved):
+                has_install = True
+        if qapp_lines and not has_install:
             violations.append(
-                f"{rel_repo}:{node.lineno}: {dotted}() outside main_thread_gc.py (hazard H1)"
+                f"{rel_repo}:{qapp_lines[0]}: QApplication() in {scope_name} without main_thread_gc.install() (hazard H1)"
             )
-
-        if parts[-1] == "QApplication":
-            has_qapp_call = True
-        if dotted.endswith("main_thread_gc.install") or dotted in mtgc_install_aliases:
-            has_main_thread_gc_install = True
-
-    if has_qapp_call and not has_main_thread_gc_install:
-        violations.append(
-            f"{rel_repo}: QApplication() created without main_thread_gc.install() (hazard H1)"
-        )
 
     return violations
 
