@@ -300,3 +300,39 @@ def test_water_interval_search_still_cancels(monkeypatch):
     with pytest.raises(CancelledError):
         sizing.solve_Lx(_case(), 'Diamond', 7., .5, .084, 'cross', control=control)
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize('arrangement,expect_single', [('cross', True), ('counter', False)])
+def test_water_interval_search_avoids_duplicate_cold_solve_when_qtol_fixed(
+        monkeypatch, arrangement, expect_single):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+
+    case = replace(_case(), Q=150.)
+    calls = []
+
+    def thermal(case, topo, l, t, s, length, arr, **kwargs):
+        calls.append((length, kwargs['tol'], kwargs['init']))
+        if length > .3:
+            raise QuickDesignWaterFieldError('controlled water hotspot')
+        return ForwardResult(400. - length, 330., 1000. * length, 1000. * length,
+                             .001, .001, 1000., 1000.,
+                             fields=tuple(np.full((2, 2, 1), 330.) for _ in range(3)),
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    length, result = sizing.solve_Lx(case, 'Diamond', 7., .5, .084, arrangement)
+    assert .15 <= length <= .15 + sizing.TOL
+    assert result.Q_hot >= case.Q
+    # Skip the initial upper-bound call that triggers search_water_interval.
+    cold_calls = calls[1:]
+    assert all(init is None for _, _, init in cold_calls)
+    by_length = {}
+    for lx, tol, _ in cold_calls:
+        by_length.setdefault(lx, []).append(tol)
+    if expect_single:
+        assert all(tols == [sizing.LTNE_TOL] for tols in by_length.values())
+    else:
+        assert any(tols == [sizing.SIZING_TOL, sizing.LTNE_TOL] for tols in by_length.values())
+        assert by_length[length] == [sizing.SIZING_TOL, sizing.LTNE_TOL]
