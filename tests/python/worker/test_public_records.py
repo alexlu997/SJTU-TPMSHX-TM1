@@ -260,29 +260,29 @@ def test_public_members_require_their_canonical_spelling(tmp_path):
         read_publication(tmp_path)
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='NTFS short names are a Windows file-system feature')
-def test_public_member_requires_the_long_name_on_windows(tmp_path):
-    import ctypes
-    from ctypes import wintypes
+if os.name == 'nt':
+    def test_public_member_requires_the_long_name_on_windows(tmp_path):
+        import ctypes
+        from ctypes import wintypes
 
-    directory = tmp_path / 'Published records'
-    directory.mkdir()
-    record = directory / 'quick_design.json'
-    record.touch()
-    get_short = ctypes.WinDLL('kernel32', use_last_error=True).GetShortPathNameW
-    get_short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
-    get_short.restype = wintypes.DWORD
-    size = get_short(str(directory), None, 0)
-    assert size, ctypes.get_last_error()
-    buffer = ctypes.create_unicode_buffer(size)
-    assert get_short(str(directory), buffer, size), ctypes.get_last_error()
-    alias = Path(buffer.value).name
-    if alias == directory.name:
-        pytest.skip('The test volume does not assign 8.3 names')
-    assert (tmp_path / alias / record.name).samefile(record)
-    manifest(tmp_path, [dict(kind='quick_design', origin='synthetic', file=f'{alias}/{record.name}', row=0)])
-    with pytest.raises(ValueError, match='canonical'):
-        read_publication(tmp_path)
+        directory = tmp_path / 'Published records'
+        directory.mkdir()
+        record = directory / 'quick_design.json'
+        record.touch()
+        get_short = ctypes.WinDLL('kernel32', use_last_error=True).GetShortPathNameW
+        get_short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        get_short.restype = wintypes.DWORD
+        size = get_short(str(directory), None, 0)
+        assert size, ctypes.get_last_error()
+        buffer = ctypes.create_unicode_buffer(size)
+        assert get_short(str(directory), buffer, size), ctypes.get_last_error()
+        alias = Path(buffer.value).name
+        if alias == directory.name:
+            pytest.skip('The test volume does not assign 8.3 names')
+        assert (tmp_path / alias / record.name).samefile(record)
+        manifest(tmp_path, [dict(kind='quick_design', origin='synthetic', file=f'{alias}/{record.name}', row=0)])
+        with pytest.raises(ValueError, match='canonical'):
+            read_publication(tmp_path)
 
 
 def test_manifest_rejects_directory_links_before_member_access(tmp_path):
