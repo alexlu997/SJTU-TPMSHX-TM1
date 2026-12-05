@@ -28,7 +28,7 @@ Linux x86_64 仅支持独立结果评估。
 
 | 原生镜像 | 源码目录 | 接口与职责 |
 | --- | --- | --- |
-| 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 2：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
+| 几何扩展 | [geometry](../native/geometry/) | 几何扩展接口 3：单元几何、chi/Kss、网格、端口、样条、sigmoid、LUT 与分区。 |
 | 准备扩展 | [preprocess](../native/preprocess/) | 准备扩展接口 3（`_tm1_preparation`，nanobind）：物性、Nu 闭合、固定 D-F、二维／三维及 Quick 准备。 |
 | 求解库 | [solver](../native/solver/) | 求解扩展接口 2（`_tm1_solver`）：Quick Design、完整二维（`Run2D`）与完整三维（`Run3D` 及 `take_result()` 所有权约定）。 |
 | 结果扩展 | [postprocess](../native/postprocess/) | 结果扩展接口 3（`float64` + `int32` 标签）：工程指标、物理平衡、适用性、分区统计与资格判断。 |

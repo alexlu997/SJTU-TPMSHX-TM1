@@ -28,7 +28,7 @@ Four CPython extensions run the production numerical calculations.
 
 | Native image | Source directory | Interface and role |
 | --- | --- | --- |
-| Geometry | [geometry](../native/geometry/) | Geometry extension interface 2: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
+| Geometry | [geometry](../native/geometry/) | Geometry extension interface 3: cell geometry, chi/Kss, grids, ports, splines, sigmoid, LUTs, zones. |
 | Preparation | [preprocess](../native/preprocess/) | Preparation extension interface 3 (`_tm1_preparation`, nanobind): properties, Nu closures, fixed D-F, 2D/3D and Quick preparation. |
 | Solver | [solver](../native/solver/) | Solver extension interface 2 (`_tm1_solver`): Quick Design, saved 2D (`Run2D`), and saved 3D (`Run3D`, with `take_result()` ownership). |
 | Result | [postprocess](../native/postprocess/) | Result extension interface 3 (`float64` + `int32` labels): metrics, physical balances, applicability, zone statistics, and qualification. |

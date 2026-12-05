@@ -20,12 +20,7 @@
           "description": "Cell edge length.",
           "exclusiveMinimum": 0
         },
-        "t_wall_mm": {
-          "type": "number",
-          "x-unit": "mm",
-          "description": "Full wall thickness. Use t_wall_mm < L_cell_mm. Standard TPMS geometry requires 2 * t_wall_mm < L_cell_mm. The CO2 table covers cell lengths from 4 to 8 mm and wall thicknesses from 0.3 to 0.6 mm.",
-          "exclusiveMinimum": 0
-        },
+        "t_wall_mm": {"$ref": "tm1:protocol/1/public/model.tpms_geometry#/$defs/params/properties/t_wall_mm"},
         "k_s_W_mK": {
           "type": "number",
           "x-unit": "W/(m·K)",

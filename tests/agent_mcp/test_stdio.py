@@ -45,7 +45,8 @@ def session_logs(root):
 
 
 def assert_safe_output(output, checkout):
-    for item in (MARKER, 'Traceback', 'ValidationError', 'input_value=', 'no pore space', str(checkout)):
+    for item in (MARKER, 'Traceback', 'ValidationError', 'input_value=',
+                 'no pore space', 'usable pore space', '2*t < L', str(checkout)):
         assert item not in output
 
 
