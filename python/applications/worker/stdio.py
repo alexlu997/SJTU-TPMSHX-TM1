@@ -59,6 +59,8 @@ def main(argv):
     entry = parser.add_mutually_exclusive_group(required=True)
     entry.add_argument('--job-store', type=Path)
     entry.add_argument('--job-child', type=Path)
+    parser.add_argument('--example-records', type=Path, metavar='DIR',
+                        help='read the fixed publication from DIR/manifest.json')
     parser.add_argument('--native-library')
     parser.add_argument('--native-table-directory')
     args = parser.parse_args(argv)

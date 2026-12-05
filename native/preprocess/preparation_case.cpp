@@ -1209,9 +1209,9 @@ struct ZonedCache {
         } catch (const geometry::ScalarGeometryError& error) {
             using Reason=geometry::ScalarGeometryReason;
             switch (error.reason) {
-            case Reason::cell: throw std::invalid_argument("L_mm must be positive, got "+decimal(key[0]));
-            case Reason::wall: throw std::invalid_argument("t_mm must be positive, got "+decimal(key[1]));
-            case Reason::no_pore: throw std::invalid_argument("Wall thickness t="+decimal(key[1])+"mm >= L="+decimal(key[0])+"mm, no pore space");
+            case Reason::cell: throw std::invalid_argument(std::string(error.what())+", got "+decimal(key[0]));
+            case Reason::wall: throw std::invalid_argument(std::string(error.what())+", got "+decimal(key[1]));
+            case Reason::no_pore: throw std::invalid_argument(std::string(error.what())+" (t="+decimal(key[1])+"mm, L="+decimal(key[0])+"mm)");
             case Reason::degenerate: throw std::invalid_argument("Degenerate TPMS geometry: "+std::string(topology_name(model.topology))+
                 " L="+decimal(key[0])+"mm t="+decimal(key[1])+"mm has no usable pore space. Reduce t or increase L.");
             }

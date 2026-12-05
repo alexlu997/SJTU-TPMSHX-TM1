@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from tm1.data_types.solver_fields import FULL_SOLVER_FIELDS
 from tm1.run_control.diagnostics import record_value
 from . import extensions
 from ._native_diagnostics import native_error
@@ -91,6 +92,8 @@ def copy_result(capture, case, shape, cpu_threads, *, emit_audit):
     report['effective_settings'] = record_value(report['effective_settings'])
     evidence = capture['evidence']
     fields = dict(evidence['fields'])
+    if unknown := fields.keys() - FULL_SOLVER_FIELDS:
+        raise ValueError(f'Unknown field names in the full 3D solver result: {sorted(unknown)}')
     fields['K_ss'] = np.asarray(case.design_fields['K_ss'])
     declarations = {
         name: dict(unit=meta[0], state=meta[1], axes=('x', 'y', 'z'), location='cell')

@@ -1,5 +1,6 @@
 """Native geometry binding contracts, separate from kernel accuracy studies."""
 from dataclasses import replace
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -66,6 +67,22 @@ def test_signed_wall_grid_requires_sample_fields_on_the_same_axes(geometry):
         geometry.signed_wall_grid('Gyroid', 7., (8., 6., 4.), shape, .5, np.zeros(shape[::-1]))
     with pytest.raises(ValueError, match='two samples per axis'):
         geometry.signed_wall_grid('Gyroid', 7., (8., 6., 4.), (1, 3, 4), .5, 0.)
+
+
+def test_signed_wall_grid_half_cell_boundary_uses_native_owner(geometry):
+    expected = 'Wall thickness must satisfy 2*t < L, with usable pore space'
+    below = math.nextafter(3.5, 0.)
+    above = math.nextafter(3.5, math.inf)
+    samples = geometry.signed_wall_grid('Gyroid', 7., (8., 6., 4.), (2, 2, 2), below, 0.)
+    assert all(np.all(np.isfinite(field)) for field in samples.values())
+    for wall in (3.5, above):
+        with pytest.raises(ValueError) as caught:
+            geometry.signed_wall_grid('Gyroid', 7., (8., 6., 4.), (2, 2, 2), wall, 0.)
+        assert str(caught.value) == expected
+        assert caught.value.diagnostic['code'] == 'stage.invalid_input'
+    for bad in (0., -0.5, math.nan, math.inf):
+        with pytest.raises(ValueError, match='t_mm must be finite and positive'):
+            geometry.signed_wall_grid('Gyroid', 7., (8., 6., 4.), (2, 2, 2), bad, 0.)
 
 
 @pytest.fixture
@@ -261,6 +278,29 @@ def test_standard_binding_rejects_degenerate_nodes_and_keeps_empty_shapes(geomet
         geometry.standard_fields('Diamond', [7.], [.4], 16., N=1)
     empty = geometry.standard_fields('Diamond', np.empty((2, 0)), np.empty((2, 0)), 16., N=1)
     assert all(value.shape == (2, 0) and value.flags.writeable for value in empty.values())
+
+
+def test_standard_binding_half_cell_boundary_and_error_order(geometry):
+    expected = 'Wall thickness must satisfy 2*t < L, with usable pore space'
+    below = math.nextafter(3.5, 0.)
+    above = math.nextafter(3.5, math.inf)
+    with pytest.raises(ValueError, match='Degenerate TPMS geometry'):
+        geometry.standard_fields('Diamond', [7.], [below], 16.)
+    for resolution in (0, 2**22):
+        for wall in (3.5, above):
+            with pytest.raises(ValueError) as caught:
+                geometry.standard_fields('Diamond', [7.], [wall], 16., N=resolution)
+            assert str(caught.value) == expected
+            assert caught.value.diagnostic['code'] == 'stage.invalid_input'
+            assert caught.value.diagnostic['details']['operation'] == 'tpmshx_geometry_standard_batch_v1'
+        with pytest.raises(ValueError, match='L/t fields must be finite'):
+            geometry.standard_fields('Diamond', [7., math.nan], [3.5, .4], 16., N=resolution)
+    with pytest.raises(ValueError, match='positive integer'):
+        geometry.standard_fields('Diamond', [7.], [.4], True, N=0)
+    with pytest.raises(ValueError, match='same array shape'):
+        geometry.standard_fields('unknown', [7., 8.], [.4], 16.)
+    with pytest.raises(ValueError, match='positive representable dimensions'):
+        geometry.standard_fields('Diamond', [7.], [.4], 16., N=2**22)
 
 
 def test_lut_binding_keeps_its_distinct_denominator_and_material_order(geometry):

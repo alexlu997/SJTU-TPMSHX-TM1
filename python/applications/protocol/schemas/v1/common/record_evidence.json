@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/common/record_evidence",
+  "$defs": {
+    "missing": {
+      "type": "object",
+      "properties": {
+        "status": {"const": "not_recorded", "description": "Saved status from the evidence owner."},
+        "reason": {
+          "enum": ["not_recorded", "no_matching_metrics", "no_field_evidence"],
+          "description": "Reason the source has no public evidence for this value."
+        }
+      },
+      "required": ["status", "reason"],
+      "additionalProperties": false
+    },
+    "kind": {"enum": ["field_result", "run", "quick_design", "bo_condition"]},
+    "state": {
+      "anyOf": [
+        {"enum": ["completed", "failed", "cancelled", "not_run", "computed", "rejected", "not_converged"]},
+        {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}
+      ]
+    },
+    "handle": {"type": "string", "minLength": 1, "description": "Opaque value from this worker session."},
+    "identity": {
+      "type": "object",
+      "properties": {
+        "case_id": {
+          "anyOf": [{"type": "string", "minLength": 1}, {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}],
+          "description": "Saved prepared-case identity."
+        },
+        "result_id": {
+          "anyOf": [{"type": "string", "minLength": 1}, {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}],
+          "description": "Saved field identity."
+        },
+        "run_id": {
+          "anyOf": [{"type": "string", "minLength": 1}, {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}],
+          "description": "Saved run identity."
+        },
+        "study_id": {
+          "anyOf": [{"type": "string", "minLength": 1}, {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}],
+          "description": "Saved study identity."
+        },
+        "row": {"type": "integer", "minimum": 0, "description": "Zero-based candidate index."},
+        "history_index": {"type": "integer", "minimum": 0, "description": "Zero-based design index."},
+        "condition_id": {"type": "string", "minLength": 1, "description": "Public condition label enrolled by the launcher."},
+        "feasible": {"type": "boolean"}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "design_status": {"enum": ["eligible", "rejected", "unverified"]},
+    "optimization_status": {"enum": ["passed", "failed", "unverified"]},
+    "reason": {
+      "enum": [
+        "execution",
+        "convergence",
+        "physical",
+        "applicability",
+        "metrics",
+        "model_scope",
+        "full_solve",
+        "diagnostic_withheld"
+      ]
+    },
+    "design": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/design_status",
+          "description": "Saved status from the evidence owner."
+        },
+        "reasons": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/reason", "description": "One entry in reasons."},
+          "description": "Recorded reasons, with a safe code for other diagnostic text."
+        },
+        "gates": {
+          "type": "object",
+          "properties": {
+            "execution": {"type": ["boolean", "null"]},
+            "convergence": {"type": ["boolean", "null"]},
+            "physical": {"type": ["boolean", "null"]},
+            "applicability": {"type": ["boolean", "null"]},
+            "metrics": {"type": ["boolean", "null"]},
+            "model_scope": {"type": ["boolean", "null"]},
+            "full_solve": {"type": ["boolean", "null"]}
+          },
+          "required": ["execution", "convergence", "physical", "applicability", "metrics", "model_scope", "full_solve"],
+          "additionalProperties": false,
+          "description": "Independent design gates. A null gate has no recorded verdict."
+        }
+      },
+      "required": ["status", "reasons", "gates"],
+      "additionalProperties": false
+    },
+    "optimization": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/optimization_status",
+          "description": "Saved status from the evidence owner."
+        },
+        "reasons": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/reason", "description": "One entry in reasons."},
+          "description": "Recorded reasons, with a safe code for other diagnostic text."
+        },
+        "deferred": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/reason", "description": "One entry in deferred."},
+          "description": "Checks deferred by the optimization owner."
+        }
+      },
+      "required": ["status", "reasons", "deferred"],
+      "additionalProperties": false
+    },
+    "range_values": {
+      "type": "object",
+      "properties": {
+        "group": {"enum": ["inlet", "final"], "description": "Stage of the recorded range check."},
+        "side": {"enum": ["A", "B", "shared", "unbound", "hot", "cold"], "description": "Recorded stream or shared geometry."},
+        "quantity": {
+          "enum": ["Re", "Pr", "T", "P", "cell length", "wall thickness", "inlet u"],
+          "description": "Physical quantity tested against its bounds."
+        },
+        "source": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "geometry",
+              "L_field_m",
+              "t_field_m",
+              "property",
+              "property_state",
+              "air_viscosity",
+              "air_conductivity",
+              "air_cp",
+              "nu",
+              "nu_raw",
+              "nu_pr",
+              "df",
+              "df_raw",
+              "df-experimental",
+              "air",
+              "water",
+              "co2",
+              "sco2",
+              "Gyroid",
+              "Diamond",
+              "water_viscosity",
+              "water_conductivity",
+              "water_cp",
+              "water_density",
+              "sco2_viscosity",
+              "sco2_conductivity",
+              "sco2_cp",
+              "sco2_density"
+            ],
+            "description": "One entry in source."
+          },
+          "description": "Public identifiers for the model or property source."
+        },
+        "status": {
+          "enum": ["within_original", "within_margin", "outside_limit", "invalid", "unavailable", "domain_rule_required"],
+          "description": "Saved status from the evidence owner."
+        },
+        "observed_min": {"type": ["number", "null"], "x-unit-from": "unit", "description": "Lowest recorded value."},
+        "observed_max": {"type": ["number", "null"], "x-unit-from": "unit", "description": "Highest recorded value."},
+        "allowed_min": {"type": ["number", "null"], "x-unit-from": "unit", "description": "Lower allowed bound."},
+        "allowed_max": {"type": ["number", "null"], "x-unit-from": "unit", "description": "Upper allowed bound."},
+        "unit": {
+          "enum": [null, "-", "1", "K", "Pa", "MPa", "mm", "m", "m/s"],
+          "description": "Recorded unit. A null unit means that the source supplies no physical unit."
+        }
+      },
+      "required": [
+        "group",
+        "side",
+        "quantity",
+        "source",
+        "status",
+        "observed_min",
+        "observed_max",
+        "allowed_min",
+        "allowed_max",
+        "unit"
+      ]
+    },
+    "range": {
+      "type": "object",
+      "allOf": [{"$ref": "tm1:protocol/1/common/record_evidence#/$defs/range_values"}],
+      "properties": {
+        "bounds_status": {"enum": ["recorded", "unavailable", "not_recorded"], "description": "Availability of the recorded bounds."},
+        "extrapolated": {"type": "boolean", "description": "True when the owner reports extrapolation, including within the margin."},
+        "study_exception": {"type": "boolean", "description": "True when the study accepted this range through its recorded exception."}
+      },
+      "required": ["bounds_status", "extrapolated", "study_exception"],
+      "unevaluatedProperties": false
+    },
+    "study_check": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/range_values", "unevaluatedProperties": false},
+    "study": {
+      "type": "object",
+      "properties": {
+        "accepted": {"type": ["boolean", "null"], "description": "Acceptance under the recorded study rules."},
+        "strict_passed": {"type": ["boolean", "null"], "description": "Acceptance under the strict study rules."},
+        "exception": {"enum": ["nu_re_extrapolation", "none"], "description": "Recorded exception to the strict study result."},
+        "checks": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/study_check", "description": "One entry in checks."},
+          "description": "Evidence used for the study exception."
+        }
+      },
+      "required": ["accepted", "strict_passed", "exception", "checks"],
+      "additionalProperties": false
+    },
+    "claims": {
+      "type": "object",
+      "properties": {
+        "design": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/design", "description": "Independent design verdict."},
+        "optimization": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/optimization",
+          "description": "Independent optimization verdict."
+        },
+        "study": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/study",
+          "description": "Study acceptance, its strict result and any recorded exception."
+        },
+        "ranges": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/range", "description": "One entry in ranges."},
+          "description": "Complete admitted model-range checks."
+        },
+        "screening": {"type": "boolean", "description": "True for a Quick Design screening result."},
+        "extrapolated": {"type": "boolean", "description": "True when the owner reports extrapolation, including within the margin."},
+        "experimental_validation": {"const": "not_established", "description": "Experimental status supplied by the claim owner."}
+      },
+      "required": ["design", "optimization", "ranges", "screening", "extrapolated", "experimental_validation"],
+      "additionalProperties": false
+    },
+    "claim_summary": {
+      "type": "object",
+      "properties": {
+        "design": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/design_status",
+          "description": "Independent design verdict."
+        },
+        "optimization": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/optimization_status",
+          "description": "Independent optimization verdict."
+        },
+        "study": {
+          "type": "object",
+          "properties": {"accepted": {"type": ["boolean", "null"]}, "strict_passed": {"type": ["boolean", "null"]}},
+          "required": ["accepted", "strict_passed"],
+          "additionalProperties": false,
+          "description": "Study acceptance, its strict result and any recorded exception."
+        },
+        "screening": {"type": "boolean", "description": "True for a Quick Design screening result."},
+        "extrapolated": {"type": "boolean", "description": "True when the owner reports extrapolation, including within the margin."},
+        "experimental_validation": {"const": "not_established", "description": "Experimental status supplied by the claim owner."}
+      },
+      "required": ["design", "optimization", "screening", "extrapolated", "experimental_validation"],
+      "additionalProperties": false
+    },
+    "metric_name": {
+      "enum": [
+        "Q",
+        "Q_A",
+        "Q_B",
+        "Q_richardson_A",
+        "Q_richardson_B",
+        "dP_A",
+        "dP_B",
+        "T_out_A",
+        "T_out_B",
+        "mass_flow_A",
+        "mass_flow_B",
+        "mass_imbalance_rel_A",
+        "mass_imbalance_rel_B",
+        "energy_imbalance_rel",
+        "mass",
+        "P_out_A",
+        "P_out_B",
+        "weight_kg",
+        "dP_hot_max_frac",
+        "dP_cold_max_frac",
+        "T_out_hot_max_K",
+        "Re_hot_max",
+        "Re_cold_max"
+      ]
+    },
+    "metric": {
+      "type": "object",
+      "properties": {
+        "name": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/metric_name", "description": "Published metric name."},
+        "value": {
+          "type": ["number", "null"],
+          "x-unit-from": "unit",
+          "description": "Recorded numeric value. A null value has a status and reason."
+        },
+        "unit": {
+          "enum": ["W", "W/m", "Pa", "K", "kg/(s m)", "kg/(m s)", "kg/s", "kg/m", "kg", "1"],
+          "description": "Recorded physical unit for this metric."
+        },
+        "status": {
+          "enum": ["available", "insufficient_data", "unsupported", "invalid", "unavailable"],
+          "description": "Saved status from the evidence owner."
+        },
+        "reason": {
+          "enum": ["", "nonfinite", "diagnostic_withheld"],
+          "description": "Approved reason code, or an empty string for an available metric."
+        }
+      },
+      "required": ["name", "value", "unit", "status", "reason"],
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/handle",
+          "description": "Opaque reference for this item in the current session."
+        },
+        "kind": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/kind",
+          "description": "Kind of enrolled evidence item."
+        },
+        "identity": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/identity",
+          "description": "Public saved IDs and the selected row or condition."
+        },
+        "state": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/state",
+          "description": "Saved execution or termination state."
+        },
+        "claims": {
+          "anyOf": [
+            {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/claim_summary"},
+            {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}
+          ],
+          "description": "Qualification, extrapolation, screening and experimental evidence."
+        }
+      },
+      "required": ["ref", "kind", "identity", "state", "claims"],
+      "additionalProperties": false
+    },
+    "detail": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/handle",
+          "description": "Opaque reference for this item in the current session."
+        },
+        "kind": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/kind",
+          "description": "Kind of enrolled evidence item."
+        },
+        "identity": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/identity",
+          "description": "Public saved IDs and the selected row or condition."
+        },
+        "state": {
+          "$ref": "tm1:protocol/1/common/record_evidence#/$defs/state",
+          "description": "Saved execution or termination state."
+        },
+        "format": {
+          "enum": ["three_module_v1", "native_run_v1", "quick_design_record_v1", "optimization_v1"],
+          "description": "Format of the saved evidence file."
+        },
+        "dimension": {
+          "anyOf": [{"enum": [2, 3]}, {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}],
+          "description": "Recorded grid dimension."
+        },
+        "converged": {
+          "anyOf": [{"type": ["boolean", "null"]}, {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}],
+          "description": "Recorded convergence, independently of execution and qualification."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "tm1:result/1/full_field_name",
+            "description": "Public saved field name."
+          },
+          "description": "Names of the available saved fields."
+        },
+        "metrics": {
+          "anyOf": [
+            {"type": "array", "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/metric"}},
+            {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}
+          ],
+          "description": "Published numeric metrics with their units, availability and reasons."
+        },
+        "claims": {
+          "anyOf": [
+            {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/claims"},
+            {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/missing"}
+          ],
+          "description": "Qualification, extrapolation, screening and experimental evidence."
+        }
+      },
+      "required": ["ref", "kind", "identity", "state", "format", "dimension", "converged", "fields", "metrics", "claims"],
+      "additionalProperties": false
+    }
+  }
+}

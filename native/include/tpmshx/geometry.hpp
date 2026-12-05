@@ -83,6 +83,8 @@ struct MinimumGeometry {
 RawGeometry raw_geometry(const PhiIndex& index, const Calibration& model,
                          double cell_mm, double wall_mm);
 void validate_scalar_dimensions(double cell_mm, double wall_mm);
+void validate_standard_dimensions(ArrayView<const double> cells_mm,
+                                  ArrayView<const double> walls_mm);
 Geometry standard_geometry(const PhiIndex& index, const Calibration& model,
                            double cell_mm, double wall_mm);
 std::vector<Geometry> standard_geometry_batch(const PhiIndex& index, const Calibration& model,

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from tm1.data_types.solver_fields import FULL_2D_FIELDS
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record, record_value
 from tm1.run_control.module_ports import RunControl, resolve_control
@@ -203,12 +204,11 @@ def copy_result(capture, control, cpu, resume_state):
     report = json.loads(capture['report'])
     report['effective_settings'] = record_value(report['effective_settings'])
     evidence = capture['evidence']
-    names = ('Ta', 'Tb', 'Ts', 'P_thermal_A', 'P_thermal_B', 'P_report_A', 'P_report_B',
-             'h_vA', 'h_vB', 'K_ss', 'Ta_display', 'Tb_display', 'Ts_display', 'P_fA_display',
-             'ucA', 'vcA', 'P_fB_display', 'ucB', 'vcB')
-    fields = {k: evidence['fields'][k] for k in names}
-    declarations = {k: dict(unit=v[0], state=v[1], axes=('x', 'y'), location='cell')
-                    for k in names for v in (evidence['field_metadata'][k],)}
+    fields = {name: evidence['fields'][name] for name in FULL_2D_FIELDS}
+    declarations = {}
+    for name in fields:
+        meta = evidence['field_metadata'][name]
+        declarations[name] = dict(unit=meta[0], state=meta[1], axes=('x', 'y'), location='cell')
     out = {k: capture[k] for k in ('cancelled', 'converged', 'outer_converged', 'post_after_last_thermal',
         'simple_ok', 'thermal_ok', 'envelope_ok', 'pair_balance_ok', 'model_balance_ok', 'have_fine', 'fine_accepted',
         'fine_extrapolated', 'fine_warning', 'iterations', 'fine_duty', 'extrapolated_duty', 'pressure_drop',

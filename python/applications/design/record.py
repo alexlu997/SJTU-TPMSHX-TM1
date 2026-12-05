@@ -24,6 +24,12 @@ _CANDIDATE = {
 _CANDIDATE_FLOATS = {'l', 't', 's', 'Lx', 'height', 'V', 'weight', 'dP_hot_max', 'dP_cold_max',
                      'T_out_hot_max', 'Re_hot_max', 'Re_cold_max'}
 
+# Units for the recorded screening metrics.
+SCREENING_METRIC_UNITS = {
+    'weight_kg': 'kg', 'dP_hot_max_frac': '1', 'dP_cold_max_frac': '1',
+    'T_out_hot_max_K': 'K', 'Re_hot_max': '1', 'Re_cold_max': '1',
+}
+
 # Final condition key of sizing -> record name.
 _CONDITION = {
     'case': 'case', 'hot_fluid': 'hot_fluid', 'cold_fluid': 'cold_fluid',

@@ -24,10 +24,23 @@ from tm1.file_io.result_io import save_result
 from tm1.file_io.solver_checkpoint_io import (
     load_checkpoint_case, load_solver_checkpoint, save_solver_checkpoint,
 )
-from tm1.file_io.text_file import write_text
+from tm1.file_io.text_file import read_json, write_text
 from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 from tm1.compute import compute
+
+
+def read_run_header(path):
+    """Read the run identity and state before opening any companion file."""
+    record = read_json(path)
+    if path.name != 'run.json' or not isinstance(record, dict) or record.get('format') != 'native_run_v1':
+        raise ValueError('unsupported saved run format')
+    return record
+
+
+def check_run_case(record, case_id):
+    if record.get('case_id') != case_id:
+        raise ValueError('saved run and prepared-case identity differ')
 
 
 def read_run_checkpoint(path):
@@ -35,13 +48,10 @@ def read_run_checkpoint(path):
     path = Path(path).resolve(strict=True)
     if path.name != 'checkpoint.h5':
         raise ValueError('select checkpoint.h5 from a saved run directory')
-    record = json.loads((path.parent / 'run.json').read_text(encoding='utf-8'))
-    if not isinstance(record, dict) or record.get('format') != 'native_run_v1':
-        raise ValueError('unsupported saved run format')
+    record = read_run_header(path.parent / 'run.json')
     saved = load_solver_checkpoint(path)
     case = load_checkpoint_case(saved, case_file=path.parent / 'case.h5')
-    if record.get('case_id') != case.case_id:
-        raise ValueError('saved run and prepared-case identity differ')
+    check_run_case(record, case.case_id)
     expected = f"full_{case.grid['dimension']}d_continuation_v1"
     if saved.state_format != expected:
         raise ValueError('saved run and checkpoint dimensions differ')
@@ -306,7 +316,6 @@ def _run_route(args, context, *, resume):
 def read_run_record(path):
     """Read the owner files. Take checkpoint identity and phase from its saved bytes."""
     from tm1.file_io.case_io import load_case
-    from tm1.file_io.text_file import read_json
     path = Path(path)
     if path.name == 'checkpoint.h5':
         saved, case, record = read_run_checkpoint(path)
@@ -317,13 +326,11 @@ def read_run_record(path):
         fields.update(checkpoint_build=saved.native_state['build'], checkpoint_phase=int(saved.native_state['state.phase'][0]),
                       state_format=saved.state_format, model_refs=refs)
     else:
-        record = read_json(path)
-        if path.name != 'run.json' or record.get('format') != 'native_run_v1':
-            raise ValueError('unsupported saved run format')
+        record = read_run_header(path)
         manifest = path.parent / 'case.yaml'
         case = load_case(manifest) if manifest.is_file() else None
-        if case is not None and record['case_id'] != case.case_id:
-            raise ValueError('saved run and prepared-case identity differ')
+        if case is not None:
+            check_run_case(record, case.case_id)
         fields = {key: record[key] for key in ('checkpoint_count', 'checkpoint_seconds', 'checkpoint_build',
                   'checkpoint_phase', 'state', 'result_id', 'converged') if key in record}
     for key in ('format', 'run_id', 'created_utc', 'checkpoint_interval_s', 'resumed_from', 'native_source',

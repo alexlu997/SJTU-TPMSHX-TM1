@@ -82,8 +82,11 @@ class Client:
 
 
 @contextmanager
-def worker(store, *, catalog=None, native_library=None, native_table_directory=None, executable=None, env=None):
+def worker(store, *, catalog=None, native_library=None, native_table_directory=None, executable=None, env=None,
+           example_records=None):
     args = [executable or sys.executable, str(ROOT / 'main.py'), 'worker', '--job-store', str(store)]
+    if example_records is not None:
+        args.extend(('--example-records', str(example_records)))
     if native_library:
         args.extend(('--native-library', str(native_library)))
     if native_table_directory:

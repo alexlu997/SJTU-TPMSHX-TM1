@@ -38,7 +38,7 @@ def test_hello_and_queries_match_the_owners(tmp_path):
         assert not any(name.startswith(('child.', 'sys.')) for name in answer['operations'])
         paths = {name: extensions._path(name, None) for name in ('geometry', 'preparation', 'result')}
         paths['solver'] = Path(resolve_control(RunControl()).native_library)
-        versions = dict(geometry=2, preparation=3, solver=2, result=3)
+        versions = dict(geometry=3, preparation=3, solver=2, result=3)
         for row in answer['native_libraries']:
             name = row['name']
             revision = None
@@ -146,7 +146,7 @@ def test_only_physical_input_errors_get_a_field_correction(monkeypatch, method, 
         requests, events = Queue(), Queue()
         requests.put(('test', method, params))
         requests.put(None)
-        _queries(Catalog(), None, requests, events)
+        _queries(Catalog(), None, None, requests, events)
         kind, frame = events.get_nowait()
         reply, = FrameDecoder().feed(frame)
         error = reply['error']
@@ -186,7 +186,7 @@ def hello():
     requests, responses = Queue(), Queue()
     requests.put(('hello', 'protocol.hello', HELLO))
     requests.put(None)
-    _queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), requests, responses)
+    _queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), None, requests, responses)
     kind, frame = responses.get_nowait()
     assert kind == 'reply'
     response, = FrameDecoder().feed(frame)
@@ -239,7 +239,7 @@ if 'preparation' in absent:
 requests, responses = Queue(), Queue()
 requests.put(('hello', 'protocol.hello', HELLO))
 requests.put(None)
-_queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), requests, responses)
+_queries(Catalog(), SimpleNamespace(native_library=solver, native_table_directory=None), None, requests, responses)
 kind, frame = responses.get_nowait()
 assert kind == 'reply'
 reply, = FrameDecoder().feed(frame)

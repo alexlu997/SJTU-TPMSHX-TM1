@@ -4,7 +4,7 @@
 
 ## Active native interfaces
 
-All four native stages use pure nanobind extensions: geometry interface 2 (`_tm1_geometry`), preparation interface 3 (`_tm1_preparation`), solver interface 2 (`_tm1_solver`), and result interface 3 (`_tm1_result`).
+All four native stages use pure nanobind extensions: geometry interface 3 (`_tm1_geometry`), preparation interface 3 (`_tm1_preparation`), solver interface 2 (`_tm1_solver`), and result interface 3 (`_tm1_result`).
 All stage numeric buffers use `float64`, and zone labels use `int32`.
 Every extension exports only `PyInit__tm1_<stage>` (plus the locked nanobind runtime exports on Windows) and no C ABI entry.
 

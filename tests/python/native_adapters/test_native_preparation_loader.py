@@ -52,6 +52,7 @@ def test_unsupported_host_does_not_select_a_solver_runtime(monkeypatch):
 
 
 @pytest.mark.parametrize('stage,version', [
+    ('geometry', 0), ('geometry', 2), ('geometry', 4),
     ('preparation', 0), ('preparation', 1), ('preparation', 2), ('preparation', 4),
     ('solver', 0), ('solver', 1), ('solver', 3),
 ])
