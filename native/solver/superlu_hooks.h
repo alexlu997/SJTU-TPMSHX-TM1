@@ -27,6 +27,10 @@ int tpmshx_superlu_test_solve_csr(
     int n, int nnz, const int* rowptr, const int* colind, double* values,
     double* x, int* perm_c, int* perm_r,
     const tpmshx_superlu_test_control* control, tpmshx_superlu_result* result);
+int tpmshx_superlu_test_solve_csr_colamd(
+    int n, int nnz, const int* rowptr, const int* colind, double* values,
+    double* x, int* perm_c, int* perm_r, const tpmshx_superlu_colamd* ordering,
+    const tpmshx_superlu_test_control* control, tpmshx_superlu_result* result);
 #endif
 #ifdef __cplusplus
 }
