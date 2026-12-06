@@ -22,6 +22,17 @@ std::array<ArrayView<const double>,3> read(const Faces& v) { return {read(v[0]),
 std::array<ArrayView<double>,3> write(Faces& v) { return {write(v[0]),write(v[1]),write(v[2])}; }
 void require(bool condition,const char* message) { if(!condition) throw std::runtime_error(message); }
 
+void require_linear_error(const detail::QuickTemperatureMatrix& matrix,
+        detail::QuickTemperatureGMRES& gmres, const Eigen::VectorXd& rhs) {
+    std::size_t steps = 0;
+    try {
+        (void)detail::quick_temperature_correction(matrix, gmres, rhs, steps);
+    } catch (const std::domain_error&) {
+        return;
+    }
+    throw std::runtime_error("unqualified linear correction returned a field update");
+}
+
 void true_linear_residual() {
     detail::QuickTemperatureMatrix matrix(2, 2), scale(2, 2);
     matrix.insert(0, 0) = 1.;
@@ -43,6 +54,41 @@ void true_linear_residual() {
     const auto result = detail::quick_temperature_correction(matrix, gmres, rhs, steps);
     require(steps > first_steps && steps <= 120, "missing true-residual correction");
     require((rhs - matrix * result).norm() <= 1e-8 * rhs.norm(), "incorrect true linear residual");
+
+    matrix.coeffRef(1, 1) = 4e12;
+    gmres.compute(matrix);
+    gmres.preconditioner().compute(scale);
+    const Eigen::VectorXd stalled = gmres.solve(rhs);
+    require(gmres.info() == Eigen::Success && (rhs - matrix * stalled).norm() >= rhs.norm(),
+            "expected inner convergence with a larger true residual");
+    require_linear_error(matrix, gmres, rhs);
+    require(gmres.info() == Eigen::Success && gmres.maxIterations() == 120,
+            "true-residual stagnation started another correction");
+}
+
+void cumulative_krylov_limit() {
+    detail::QuickTemperatureMatrix matrix(3, 3), scale(3, 3);
+    matrix.insert(0, 0) = 1.;
+    matrix.insert(1, 1) = 1e12 / 16.;
+    matrix.insert(2, 2) = 16e12;
+    scale.insert(0, 0) = 1.;
+    scale.insert(1, 1) = 1e12;
+    scale.insert(2, 2) = 1e12;
+    detail::QuickTemperatureGMRES gmres;
+    gmres.setTolerance(1e-9);
+    gmres.set_restart(1);
+    gmres.compute(matrix);
+    gmres.preconditioner().compute(scale);
+    // The first inner solve accepts the dominant equation in one step.
+    // The remaining equations have preconditioned eigenvalues 1/16 and 16.
+    const Eigen::VectorXd rhs = Eigen::Vector3d(1., 1., 1. / 256.);
+    const Eigen::VectorXd first = gmres.solve(rhs);
+    const double defect = (rhs - matrix * first).norm() / rhs.norm();
+    require(gmres.info() == Eigen::Success && gmres.iterations() == 1 && defect > 1e-8 && defect < 1.,
+            "expected one inner step before residual refinement");
+    require_linear_error(matrix, gmres, rhs);
+    require(gmres.info() == Eigen::NoConvergence && gmres.iterations() == 119,
+            "the second solve did not exhaust the remaining 119 Krylov steps");
 }
 
 void coupled_single_cell() {
@@ -329,6 +375,7 @@ int main() {
     capacity_from_actual_mass();
     active_line_factor_reuse();
     true_linear_residual();
+    cumulative_krylov_limit();
     coupled_single_cell();
     coupled_six_cells();
     direct_capacity_update_and_incomplete_boundary();

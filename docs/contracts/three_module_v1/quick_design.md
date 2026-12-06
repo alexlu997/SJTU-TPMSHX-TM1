@@ -74,8 +74,9 @@ For Quick crossflow with `nz=1`, one step updates both fluid temperatures and th
 The pass uses the current minmod face slopes and solves the linear correction with restarted GMRES and ILUT.
 It recomputes the relative residual of the original linear equations, `‖r − JΔT‖₂ / ‖r‖₂`.
 Each nonzero right-hand side must meet 1e-8 within 120 Krylov steps in total, including residual corrections.
-A zero right-hand side gives a zero increment. A failed correction raises a numerical error.
+A zero right-hand side gives a zero increment.
 The field step starts at full length and halves until the finite-volume energy defect decreases or the update is zero.
+A failed linear correction or a failed step search raises the numerical error `numeric.floating_point`.
 
 Each property pass has its own field-step budget. After two or more steps a pass can converge if all three conditions hold.
 

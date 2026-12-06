@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Full 2D | [2D stage binding](../../python/cpp_interface/full_2d_stage.py) | [Full2DRun::advance_impl](full_2d.cpp#L1095) advances through the outer, flow and thermal iteration boundaries. Start in [simple_2d.cpp](simple_2d.cpp) for changes to the velocity or pressure iterations. |
 | Full 3D | [3D stage binding](../../python/cpp_interface/full_3d_stage.py#L288) | [Full3DRun::advance_step](full_3d.cpp#L1505) solves the initial flow on both sides, then updates temperature and flow. See [simple_3d.cpp](simple_3d.cpp) for 3D SIMPLE. |
-| Quick Design | [Quick Design binding](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L116) updates fluid properties on both sides and selects the [coupled temperature solver](quick_coupled_temperature.hpp) for plane crossflow. |
+| Quick Design | [Quick Design binding](../../python/cpp_interface/quick_design.py) | [solve_quick_design](quick_design_driver.cpp#L129) updates fluid properties on both sides and selects the [coupled temperature solver](quick_coupled_temperature.hpp) for plane crossflow. |
 
 **Follow a complete 2D case.** Start in [preparation](../preprocess/preparation_case.cpp#L1021) for ports and drag on the grid. See [geometry](../geometry/geometry.cpp#L182) for porosity and hydraulic diameter. Follow the 2D solver above. Then open [evaluation](../postprocess/result_stage.cpp#L1164) for [heat duty and other metrics](../postprocess/result_metrics.cpp) and [mass and energy balances](../postprocess/result_balance.cpp).
 

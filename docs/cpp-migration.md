@@ -229,7 +229,7 @@ CMake applies a source-local no-contraction floating-point setting to every sour
 
 | Consumer | Driver and kept contract |
 | --- | --- |
-| Quick Design const/mean and standalone CC | `solve_temperature` in `temperature_driver.cpp` uses fixed pass coefficients, capacity transport, and `<= 1e-7` complete-boundary ratio. Guarded-line steps run up to 4 point sweeps plus a `0.6`-damped line-Newton trial. |
+| Quick Design const/mean and standalone CC | `solve_temperature` in `temperature_driver.cpp` uses fixed pass coefficients, capacity transport, and `<= 1e-7` complete-boundary ratio. For Quick plane crossflow (`nz=1`), the [coupled solver](../native/solver/quick_coupled_temperature.hpp) updates both fluids and the solid with GMRES and ILUT. Other cases that use guarded lines take up to 4 point sweeps and a line-Newton trial with damping `0.6`. |
 | Air/water full 2D temperature and full 3D CC (`Nz = 1`) | Strict `solve_model_h_2d`: integral `h(T)`, A-SOU/B-FOU (`model_h_tface_sou_fou_strict_v3`), prepared mass/K/`h_v`, physical depth scaling for 3D `Nz = 1`, and `<= 1e-7` complete-boundary ledger. |
 | Air/water full 3D CC (`Nz > 1`) | Strict `solve_model_h_3d`: integral `h(T)`, SOU on both sides (`model_h_tface_sou_sou_strict_v3`), prescribed B reservoir support, asymmetric geometry, strict water/water, and `<= 1e-7` complete-boundary ledger. |
 | Product model-h | Non-strict `solve_model_h_2d` / `solve_model_h_3d` with original eligibility and stopping rules. |
