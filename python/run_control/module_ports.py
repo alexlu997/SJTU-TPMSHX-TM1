@@ -102,12 +102,17 @@ class RunControl:
             if cancelled:
                 raise CancelledError("Solver cancelled by user")
 
-    def report_progress(self, percent: int) -> None:
+    def report_progress(
+        self,
+        percent: int,
+        *,
+        _observer: CallbackErrorObserver | None = None,
+    ) -> None:
         if self.progress is not None:
             try:
                 self.progress(percent)
             except BaseException as exc:
-                observer = active_callback_error_observer()
+                observer = active_callback_error_observer() if _observer is None else _observer
                 if observer is not None:
                     observer.notify(exc)
                 raise

@@ -1,4 +1,5 @@
 """Bind a saved Quick Design solve and detach its completed output."""
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -8,7 +9,7 @@ import numpy as np
 
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control.diagnostics import record_value
-from tm1.run_control.module_ports import active_callback_error_observer
+from tm1.run_control.module_ports import RunControl, active_callback_error_observer
 from tm1.run_control.run_warnings import RangeRecord
 from . import extensions
 from ._native_diagnostics import native_error
@@ -129,33 +130,35 @@ class QuickSolver:
                      (('name', ref.name), ('version', ref.version), ('fluid', ref.parameters.get('fluid', '')))),
                    len(ref.parameters)) for index, ref in enumerate(model_refs)]
         observer = active_callback_error_observer()
+
+        def cancel_probe():
+            if cancel is None:
+                return False
+            try:
+                value = cancel()
+            except BaseException as exc:
+                if observer is not None:
+                    observer.notify(exc)
+                raise
+            return bool(int(value))
+
         if observer is None:
-            run = self.module.run_quick(labels, widths, fields, initial, geometry, sides, tol, direction,
-                                   controls['maxit'], controls['chunk'], alpha, qtol, models,
-                                   lambda: cancel is not None and bool(int(cancel())), report_progress)
-        else:
-            def cancel_probe():
-                if cancel is None:
-                    return False
+            notify_progress = report_progress
+        elif (isinstance(getattr(report_progress, '__self__', None), RunControl)
+              and getattr(report_progress, '__func__', None) is RunControl.report_progress):
+            notify_progress = partial(report_progress, _observer=observer)
+        elif callable(report_progress):
+            def notify_progress(percent):
                 try:
-                    value = cancel()
+                    report_progress(percent)
                 except BaseException as exc:
                     observer.notify(exc)
                     raise
-                return bool(int(value))
-
-            if callable(report_progress):
-                def notify_progress(percent):
-                    try:
-                        report_progress(percent)
-                    except BaseException as exc:
-                        observer.notify(exc)
-                        raise
-            else:
-                notify_progress = report_progress
-            run = self.module.run_quick(labels, widths, fields, initial, geometry, sides, tol, direction,
-                                   controls['maxit'], controls['chunk'], alpha, qtol, models,
-                                   cancel_probe, notify_progress)
+        else:
+            notify_progress = report_progress
+        run = self.module.run_quick(labels, widths, fields, initial, geometry, sides, tol, direction,
+                               controls['maxit'], controls['chunk'], alpha, qtol, models,
+                               cancel_probe, notify_progress)
         if run.status:
             failure = SimpleNamespace(**run.water_failure) if run.status == 3 else None
             raise _quick_error(run.status, run.message.decode('utf-8', errors='replace'), failure, shape)

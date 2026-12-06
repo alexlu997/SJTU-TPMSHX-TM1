@@ -657,6 +657,75 @@ def test_pressure_certificate_preserves_cancel_check_identity_at_solver_entry(mo
     assert caught_thread.value.__cause__ is thread_cause
     assert thread_calls == [1] and thread_completed == []
 
+    # Non-empty-thread progress dispatch: Design A's progress callback invoked on Design B's
+    # thread while Design B's observer is active must notify only A's observer (once) and never
+    # overwrite B's recorded exception; both designs propagate their own error on entry 1.
+    a_cause, b_cause = KeyError('A progress root'), KeyError('B progress root')
+    a_err, b_err = ValueError('A progress'), ValueError('B progress')
+    a_registered = threading.Event()
+    a_done = threading.Event()
+    a_cb_box: list = []
+    a_caught_on_b: list[BaseException] = []
+    entry_counts = {'design-A': 0, 'design-B': 0}
+    outcomes: dict[str, BaseException] = {}
+    completed_by_design: dict[str, list] = {'design-A': [], 'design-B': []}
+
+    def prog_a(_percent):
+        raise a_err from a_cause
+
+    def prog_b(_percent):
+        raise b_err from b_cause
+
+    def fake_run_quick_two_designs(*args):
+        name = threading.current_thread().name
+        entry_counts[name] += 1
+        if entry_counts[name] > 1:
+            raise CancelledError(f'{name} fell back to stage 2')
+        progress_cb = args[-1]
+        if name == 'design-A':
+            a_cb_box.append(progress_cb)
+            a_registered.set()
+            assert a_done.wait(timeout=5.0)
+            raise a_caught_on_b[0]
+        assert a_registered.wait(timeout=5.0)
+        b_exc = None
+        try:
+            progress_cb(0)
+        except BaseException as exc:
+            b_exc = exc
+        assert b_exc is not None
+        try:
+            a_cb_box[0](0)
+        except BaseException as exc:
+            a_caught_on_b.append(exc)
+        finally:
+            a_done.set()
+        raise b_exc
+
+    def run_named(name, progress_fn):
+        try:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                control=RunControl(progress=progress_fn), completed=completed_by_design[name],
+            )
+        except BaseException as exc:
+            outcomes[name] = exc
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=fake_run_quick_two_designs)))
+        ta = threading.Thread(target=run_named, args=('design-A', prog_a), name='design-A')
+        tb = threading.Thread(target=run_named, args=('design-B', prog_b), name='design-B')
+        ta.start()
+        tb.start()
+        ta.join(timeout=5.0)
+        tb.join(timeout=5.0)
+        assert not ta.is_alive() and not tb.is_alive()
+    assert entry_counts == {'design-A': 1, 'design-B': 1}
+    assert outcomes['design-A'] is a_err and outcomes['design-A'].__cause__ is a_cause
+    assert outcomes['design-B'] is b_err and outcomes['design-B'].__cause__ is b_cause
+    assert completed_by_design == {'design-A': [], 'design-B': []}
+
 
 def test_run_control_preserves_warning_attribution_and_filters_without_observer(monkeypatch):
     """Without an active observer, RunControl calls callbacks directly with main warning attribution."""
@@ -715,7 +784,8 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
     assert len(received_progress) == 1
     assert getattr(received_progress[0], '__func__', None) is RunControl.report_progress
 
-    # Cancel return-value conversion errors outside cancel() must not be notified as callback errors.
+    # Cancel return-value conversion errors outside cancel() must not be notified as callback errors,
+    # and a single bound progress exception notifies an active observer exactly once.
     recorded: list[BaseException] = []
     conv_calls = [0]
 
@@ -734,6 +804,80 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
             with pytest.raises(ValueError):
                 run_case(prepared, control=RunControl(cancel_check=bad_int_cancel))
     assert recorded == []
+
+    single_err = ValueError('single progress error')
+    prog_recorded: list[BaseException] = []
+
+    def invoke_progress_run_quick(*args):
+        args[-1](0)
+        raise AssertionError('progress_cb should have raised single_err')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=invoke_progress_run_quick)))
+        with observe_callback_errors(prog_recorded.append):
+            with pytest.raises(ValueError) as caught_single:
+                run_case(prepared, control=RunControl(progress=lambda _p: (_ for _ in ()).throw(single_err)))
+    assert caught_single.value is single_err
+    assert prog_recorded == [single_err]
+
+    # Active-observer module filter and default deduplication across standalone + fixed design
+    # must match main (no extra Python frame on Quick progress and single run_quick/cancel call sites).
+    import threading
+    from tm1.applications.design import workflow
+
+    for module_pattern, expected_exc, expected_event_set in (
+        (r'^tm1\.solvers\.quick_design$', UserWarning, False),
+        (r'^tm1\.cpp_interface\.quick_design$', CancelledError, True),
+    ):
+        inner_cancel_event = threading.Event()
+        outer_seen: list[int] = []
+        inner_seen: list[int] = []
+
+        def inner_progress(percent, _ev=inner_cancel_event, _seen=inner_seen):
+            _seen.append(percent)
+            warnings.warn('inner progress', UserWarning, stacklevel=4)
+            _ev.set()
+
+        def outer_progress(percent, _ev=inner_cancel_event, _oseen=outer_seen, _iprog=inner_progress):
+            if not _oseen:
+                _oseen.append(percent)
+                run_case(prepared, control=RunControl(cancel_check=_ev.is_set, progress=_iprog))
+            raise CancelledError('stop outer')
+
+        with warnings.catch_warnings(record=True):
+            warnings.filterwarnings('error', message='inner progress', module=module_pattern)
+            with pytest.raises(expected_exc):
+                workflow.run_design(
+                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                    control=RunControl(progress=outer_progress),
+                )
+        assert outer_seen == [0] and len(inner_seen) == 1
+        assert inner_cancel_event.is_set() is expected_event_set
+
+    dedup_seen: list[int] = []
+
+    def dedup_cancel():
+        warnings.warn('dedup callback', UserWarning, stacklevel=2)
+        return bool(dedup_seen)
+
+    def dedup_progress(percent):
+        warnings.warn('dedup callback', UserWarning, stacklevel=3)
+        dedup_seen.append(percent)
+
+    with warnings.catch_warnings(record=True) as dedup_emitted:
+        warnings.simplefilter('default')
+        with pytest.raises(CancelledError):
+            run_case(prepared, control=RunControl(cancel_check=dedup_cancel, progress=dedup_progress))
+        count_standalone = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
+        dedup_seen.clear()
+        with pytest.raises(CancelledError):
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                control=RunControl(cancel_check=dedup_cancel, progress=dedup_progress),
+            )
+        count_after_design = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
+    assert (count_standalone, count_after_design - count_standalone) == (3, 0)
 
     # compute() cancel_check with stacklevel=3 must attribute warnings to tm1.compute.
     polls = [0]
