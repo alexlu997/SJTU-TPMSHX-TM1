@@ -354,13 +354,18 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                 d = sizing.size_fixed_cell(ordered, 'Gyroid', 8., .3, arrangement='cross', height=.08)
                 assert not d.feasible and d.code == 'quick.cooling_unreachable'
 
-    # Caller RunControl callback exceptions must propagate directly and not trigger Phase 2 retry.
+    # Caller RunControl callback exceptions must propagate as the original object with __cause__
+    # intact (no wrapper in __context__, no Phase 2 retry), including progress and cancel_check.
+    from tm1.run_control.cancellation import CancelledError
+
     progress_calls = []
+    root_cause = ValueError('underlying progress sink error')
+    progress_err = OSError('first progress delivery failed')
 
     def failing_progress(percent):
         progress_calls.append(percent)
         if len(progress_calls) == 1:
-            raise OSError('first progress delivery failed')
+            raise progress_err from root_cause
 
     def thermal_with_progress(*args, control=None, **kwargs):
         if control is not None:
@@ -373,12 +378,65 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
         mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
         mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
         mp.setattr(sizing, 'forward', thermal_with_progress)
-        with pytest.raises(OSError, match='first progress delivery failed'):
+        with pytest.raises(OSError) as caught:
             sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4, control=RunControl(progress=failing_progress))
+    assert caught.value is progress_err
+    assert caught.value.__cause__ is root_cause
+    assert caught.value.__context__ is None
     assert progress_calls == [100]
+
+    # One-time cancel_check OSError after progress must propagate at forward 1 without Phase 2 retry.
+    cancel_err = OSError('cancel check io error')
+    cancel_armed = [False]
+    cancel_fired = [False]
+    fwd_seen = [0]
+
+    def one_time_cancel():
+        if cancel_armed[0] and not cancel_fired[0]:
+            cancel_fired[0] = True
+            raise cancel_err
+        return False
+
+    def thermal_then_poll(*args, control=None, **kwargs):
+        fwd_seen[0] += 1
+        if control is not None:
+            control.report_progress(100)
+            cancel_armed[0] = True
+            control.check_cancelled()
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_then_poll)
+        with pytest.raises(OSError) as caught_cancel:
+            sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4,
+                                   control=RunControl(cancel_check=one_time_cancel, progress=lambda _p: None))
+    assert caught_cancel.value is cancel_err
+    assert fwd_seen[0] == 1
+
+    # A project CancelledError raised inside the pressure probe must propagate, never fall back.
+    probe_cancel = CancelledError('injected probe cancel')
+    injected = [False]
+
+    def cancelling_dp(*args, **kwargs):
+        if not injected[0]:
+            injected[0] = True
+            raise probe_cancel
+        return (.01, .01)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', cancelling_dp)
+        mp.setattr(sizing, 'forward', thermal_with_progress)
+        with pytest.raises(CancelledError) as caught_probe:
+            sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4)
+    assert caught_probe.value is probe_cancel
 
 
 def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
+    import threading
     import warnings
     import numpy as np
     from tm1.applications.design import sizing
@@ -417,23 +475,69 @@ def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch)
                 warnings.simplefilter('error')
                 d3 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
             assert d3.feasible and not predict._CHOKE_WARNED
+
+            # Caller same-line UserWarning before and after sizing must still deduplicate once
+            # under the default filter (Phase 1 probes must not bump warnings filter version).
+            def emit_caller_notice():
+                warnings.warn('caller same-line notice', UserWarning, stacklevel=1)
+
+            with warnings.catch_warnings(record=True) as caller_emitted:
+                warnings.simplefilter('default')
+                emit_caller_notice()
+                d4 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+                emit_caller_notice()
+            assert d4.feasible
+            assert [str(w.message) for w in caller_emitted] == ['caller same-line notice']
+
+            # A warning emitted by another thread during the first pressure sample must reach
+            # the caller's warning collector (Phase 1 must not swap global warnings.showwarning).
+            in_first_probe = threading.Event()
+            thread_emitted = threading.Event()
+            first_seen = [False]
+
+            def syncing_dp(*args, **kwargs):
+                if not first_seen[0]:
+                    first_seen[0] = True
+                    in_first_probe.set()
+                    thread_emitted.wait(timeout=5.0)
+                return orig_dp(*args, **kwargs)
+
+            def bg_warn():
+                if in_first_probe.wait(timeout=5.0):
+                    warnings.warn('concurrent thread notice', UserWarning, stacklevel=1)
+                    thread_emitted.set()
+
+            mp.setattr(sizing, 'dP_fracs', syncing_dp)
+            with warnings.catch_warnings(record=True) as concurrent_emitted:
+                warnings.simplefilter('default')
+                worker = threading.Thread(target=bg_warn)
+                worker.start()
+                try:
+                    d5 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+                finally:
+                    in_first_probe.set()
+                    thread_emitted.set()
+                    worker.join(timeout=5.0)
+            assert d5.feasible
+            assert [str(w.message) for w in concurrent_emitted] == ['concurrent thread notice']
     finally:
         predict._CHOKE_WARNED.clear()
         predict._CHOKE_WARNED.update(saved_choke)
 
-    # Uncertified Phase 1 probes must also isolate NumPy under='warn' floating-point events.
+    # Uncertified Phase 1 probes must keep under='warn' counts equal to main across all filters.
     undercooled = ForwardResult(395., 305., 1., 1., .01, .01, 1000., 1000.,
                                 run_status={'converged': True})
     c_uf = DesignCase(1, 'air', 400., 2e5, 1e-160, 'air', 300., 2e5, .01, 500., .05, .05)
     with monkeypatch.context() as mp:
         mp.setattr(sizing, 'forward', lambda *a, **kw: undercooled)
-        with np.errstate(under='warn'), warning_scope({}), warnings.catch_warnings(record=True) as emitted:
-            warnings.simplefilter('always')
-            d_uf = sizing.size_fixed_cell([c_uf], 'Diamond', 6., .4, arrangement='counter')
-    assert not d_uf.feasible and d_uf.code == 'quick.cooling_unreachable'
-    msgs = [str(w.message) for w in emitted]
-    assert msgs.count('underflow encountered in power') == 15
-    assert msgs.count('underflow encountered in multiply') == 15
+        for action, expected in (('always', 15), ('default', 1), ('once', 1), ('module', 1)):
+            with np.errstate(under='warn'), warning_scope({}), warnings.catch_warnings(record=True) as emitted:
+                warnings.simplefilter(action)
+                d_uf = sizing.size_fixed_cell([c_uf], 'Diamond', 6., .4, arrangement='counter')
+            assert not d_uf.feasible and d_uf.code == 'quick.cooling_unreachable'
+            msgs = [str(w.message) for w in emitted]
+            assert msgs.count('underflow encountered in power') == expected
+            assert msgs.count('underflow encountered in multiply') == expected
 
 
 def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch):

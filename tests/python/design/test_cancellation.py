@@ -116,27 +116,47 @@ def test_cancel_before_final_keeps_zero_completed_rows_after_phase1_miss(monkeyp
     assert completed == []
 
 
+@pytest.mark.parametrize('trigger', ['first_thermal', 'final_thermal', 'after_design_built'])
 @pytest.mark.parametrize('mode,cells,expected_l', [
     ('fixed', [6.], []),
     ('serial_auto', [6.], []),
     ('serial_auto', [5., 6.], [5.]),
 ])
 def test_cancel_before_publishing_certified_candidate_keeps_completed_prefix(
-        monkeypatch, mode, cells, expected_l):
+        monkeypatch, trigger, mode, cells, expected_l):
+    """Lock the user-approved 2026-12-06 H3 cancel contract for certified candidates.
+
+    On fixed and serial paths, when cancellation is observed during the single thermal solve
+    of a certified candidate (first_thermal / final_thermal) or after its feasible Design is
+    built but before publication (after_design_built), the in-flight candidate is discarded
+    while candidates completed before it remain intact.
+    """
     from threading import Event
     from tm1.applications.design import workflow
     from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control import run_warnings
 
     cancel_event = Event()
     cond = DesignCase(1, 'air', 400., 2e5, .002, 'air', 300., 2e5, .002, 100., .05, .05)
+    orig_design = sizing.Design
 
     def thermal(case, topo, l, t, s, length, arrangement, **kwargs):
         if l == 6.:
-            cancel_event.set()
+            if trigger == 'first_thermal':
+                cancel_event.set()
+            elif trigger == 'final_thermal' and run_warnings._current.get() is not None:
+                cancel_event.set()
         return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
                              run_status={'converged': True})
 
+    def wrapped_design(*args, **kwargs):
+        design = orig_design(*args, **kwargs)
+        if trigger == 'after_design_built' and design.feasible and design.l == 6.:
+            cancel_event.set()
+        return design
+
     monkeypatch.setattr(sizing, 'forward', thermal)
+    monkeypatch.setattr(sizing, 'Design', wrapped_design)
     completed = []
     control = RunControl(cancel_check=cancel_event.is_set)
     if mode == 'fixed':

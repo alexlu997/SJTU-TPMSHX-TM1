@@ -4,7 +4,6 @@
 from __future__ import annotations
 import os
 import math
-import warnings
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -567,71 +566,89 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     # Phase 1: analytical pressure-bound certificate.
     # For each width s, _pressure_length(..., lo_lx) gives the shortest length Lx_dp(s)
-    # that meets both inlet pressure limits. Analytical probes run with isolated warnings
-    # and NumPy FP policy so Phase 1 never adds probe-only warnings or registry state.
-    # Computation errors fall back to Phase 2; caller RunControl callback exceptions and
-    # CancelledError propagate directly. A certified candidate checks cancellation before
-    # returning so cancelled fixed or serial runs never publish an extra row.
-    class _Phase1CallbackError(BaseException):
-        def __init__(self, cause: BaseException):
-            self.cause = cause
-
+    # that meets both inlet pressure limits. Analytical probes use a thread-local
+    # warning_scope and np.errstate(all='ignore') without changing Python warning filters,
+    # so Phase 1 never adds probe-only warnings, registry state, or cross-thread captures.
+    # Only calculation errors fall back to Phase 2; CancelledError and exceptions from
+    # caller RunControl callbacks propagate as the original exception with its __cause__.
+    # A certified candidate checks cancellation before returning so cancelled fixed or
+    # serial runs discard the in-flight candidate while keeping previously completed rows.
     class _Phase1ProbeError(Exception):
         pass
 
-    def _guard_callback(fn):
+    callback_exc: BaseException | None = None
+
+    def _observe_callback(fn):
         if fn is None:
             return None
 
         def _wrapped(*args, **kwargs):
+            nonlocal callback_exc
             try:
                 return fn(*args, **kwargs)
-            except CancelledError:
-                raise
             except BaseException as exc:
-                raise _Phase1CallbackError(exc) from exc
+                callback_exc = exc
+                raise
 
         return _wrapped
+
+    def _from_callable(exc: BaseException, fn) -> bool:
+        if fn is None:
+            return False
+        code = getattr(fn, '__code__', None)
+        if code is None:
+            code = getattr(getattr(fn, '__func__', None), '__code__', None)
+        if code is None:
+            code = getattr(getattr(type(fn), '__call__', None), '__code__', None)
+        if code is None:
+            return False
+        tb = exc.__traceback__
+        while tb is not None:
+            if tb.tb_frame.f_code is code:
+                return True
+            tb = tb.tb_next
+        return False
 
     # Keep control.cancel_check unwrapped so native solvers and tests see the caller's exact callable.
     phase1_control = replace(
         control,
-        progress=_guard_callback(control.progress),
-        iteration=_guard_callback(control.iteration),
-        outer_iteration=_guard_callback(control.outer_iteration),
-        residual=_guard_callback(control.residual),
+        progress=_observe_callback(control.progress),
+        iteration=_observe_callback(control.iteration),
+        outer_iteration=_observe_callback(control.outer_iteration),
+        residual=_observe_callback(control.residual),
     )
 
     def _eval_s_dp(sv):
         control.check_cancelled()
-        with warning_scope({}), warnings.catch_warnings(record=True), np.errstate(all='ignore'):
+        with warning_scope({}), np.errstate(all='ignore'):
             try:
                 lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
-            except Exception as exc:
+            except (ValueError, ArithmeticError, RuntimeError) as exc:
+                if (isinstance(exc, CancelledError) or exc is callback_exc
+                        or _from_callable(exc, control.cancel_check)):
+                    raise
                 raise _Phase1ProbeError() from exc
         if lx_dp is None:
             return None, None
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
     try:
+        dp_best = _minimize_span(_eval_s_dp)
+    except _Phase1ProbeError:
+        dp_best = None
+    if dp_best is not None:
+        _, s_dp, lx_dp = dp_best
         try:
-            dp_best = _minimize_span(_eval_s_dp)
-        except _Phase1ProbeError:
-            dp_best = None
-        if dp_best is not None:
-            _, s_dp, lx_dp = dp_best
-            try:
-                cert = _finalize(s_dp, lx_dp, phase1_control)
-            except CancelledError:
+            cert = _finalize(s_dp, lx_dp, phase1_control)
+        except (ValueError, ArithmeticError, RuntimeError) as exc:
+            if (isinstance(exc, CancelledError) or exc is callback_exc
+                    or _from_callable(exc, control.cancel_check)):
                 raise
-            except Exception:
-                # Let Phase 2 establish the main rejection or error priority.
-                cert = None
-            if cert is not None and cert.feasible:
-                control.check_cancelled()
-                return cert
-    except _Phase1CallbackError as callback_error:
-        raise callback_error.cause from None
+            # Let Phase 2 establish the main rejection or error priority.
+            cert = None
+        if cert is not None and cert.feasible:
+            control.check_cancelled()
+            return cert
 
     # Phase 2: full thermal width search when Phase 1 does not certify.
     best = _minimize_span(_eval_s)
