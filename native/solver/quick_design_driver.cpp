@@ -180,6 +180,7 @@ QuickDesignResult solve_quick_design(
     const bool cross = arrangement == QuickDesignArrangement::cross;
     const auto scheme = quick_temperature_scheme(grid.nz);
     const bool plane = scheme == TemperatureScheme::cell_centered_2d;
+    result.used_coupled_temperature = cross && plane;
     std::array<double,2> evaluation{a.inlet_temperature,b.inlet_temperature};
     const std::vector<double> zero(n,0.);
     std::array<std::vector<double>,2> conductivity, hv, capacity, speed;
@@ -213,9 +214,10 @@ QuickDesignResult solve_quick_design(
             cross ? view(zero) : view(speed[1]),cross ? view(speed[1]) : view(zero),view(zero),
             {cross ? 2 : 1,b.inlet_temperature}};
         PassControl pass_control{control,index,passes};
-        TemperatureControl thermal{control.max_iterations,control.chunk_iterations,control.q_relative_tolerance,
+        TemperatureControl thermal{control.max_iterations,result.used_coupled_temperature ? 1 : control.chunk_iterations,
+            control.q_relative_tolerance,
             control.alpha,plane ? 1. : control.alpha,plane ? 1. : control.alpha,
-            control.warm_start || index > 0,!plane,cancelled,progress,&pass_control};
+            control.warm_start || index > 0,!plane,cancelled,progress,&pass_control,result.used_coupled_temperature};
         pass.thermal = solve_temperature(scheme,grid,fa,fb,geometry.k_ss,state,thermal);
         if (pass.thermal.stop == TemperatureStop::cancelled) return result;
         finite_fields(grid,state,"design thermal return");

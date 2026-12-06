@@ -25,9 +25,8 @@ This behavior does not expand the accepted labels of complete preparation or the
 The prepared data has:
 
 - Physical `grid`: dimension 3, x/y/z axes, widths and cumulative edges in m.
-  Crossflow uses 60 × 40 × 1 and the existing 2D kernel delegation. Counterflow
-  uses 60 × 1 × 2. Actual physical height is kept in both modes. The output
-  heat duties are total W, not per-depth W/m despite the Nz=1 delegation.
+  Crossflow uses 60 × 40 × 1 cells. Counterflow uses 60 × 1 × 2 cells.
+  Both routes retain the physical height and report total heat duty in W.
 - `design_fields`: uniform full porosity `eps`, one-side `eps_A=eps/2`, and
   effective solid conductivity `K_ss` in W/(m K), each on the prepared grid.
   Nonuniform or unconsumed fields are rejected in this mode.
@@ -35,11 +34,11 @@ The prepared data has:
   in Pa and prescribed mass rates in kg/s for the hot/cold streams.
 - Geometry: `L_cell_m`, `t_wall_m`, `Lx`, `s`, `height`, `D_h` in m.
   `A_0` in 1/m and `k_s` in W/(m K). The existing geometry resolution is 128.
-- `controls`: existing direction, under-relaxation, maximum iterations,
-  heat-duty tolerance and chunk size. Crossflow keeps alpha 0.7, 8000,
-  qtol 1e-4 and chunk 100. Counterflow keeps alpha 0.3, 20000 and stored
-  `qtol=None`, `chunk=None`. Execution resolves those two values with the existing kernel defaults.
-  The requested thermal `tol` stays separate.
+- `controls` stores the direction, maximum iterations and heat-duty tolerance.
+  Plane crossflow defaults to 8000 field steps per property pass and a relative duty tolerance of 1e-4.
+  The saved alpha (0.7) and chunk (100) identify the prepared input. The coupled method selects
+  a step length and checks every step. Counterflow uses alpha 0.3 and 20000 sweeps.
+  It resolves saved `qtol=None` and `chunk=None` at execution. The requested thermal `tol` is separate.
 - `initial_fields`: absent or three finite cell temperature arrays in K.
   Copies cross the contract boundary. The receiving solve uses their values.
 - `df_options`: the resolved `method` only (`cfd_full_core_3cell_fixed_v2`). It takes
@@ -64,10 +63,35 @@ the actual pass property state, not the representative Pr used by water Nu.
 The separate sCO2 Nu convention stays 480 K / 9 MPa. These conventions do not
 show experimental accuracy or extend the fluid/correlation validity limits.
 
-The quick-design ModelRef version `v2-5f1cafb` identifies the extracted composite
-closure and numerical-budget conventions. Separate fluid ModelRefs identify
-both actual fluid providers. Unknown versions and mismatching fluid identities
-are rejected. Model versions identify formulas, not experimental accuracy.
+The Quick Design ModelRef `v2-5f1cafb` identifies the composite closure. Each fluid has its own ModelRef.
+The stage rejects unknown model versions and mismatched fluid identities.
+A saved Case uses the current solution method when you run it again. A saved FieldResult retains
+the algorithm, settings and results recorded by its solver.
+
+### Plane crossflow temperature solution
+
+For Quick crossflow with `nz=1`, one step updates both fluid temperatures and the solid temperature together.
+The pass uses the current minmod face slopes and solves the linear correction with restarted GMRES and ILUT.
+It recomputes the relative residual of the original linear equations, `‖r − JΔT‖₂ / ‖r‖₂`.
+Each nonzero right-hand side must meet 1e-8 within 120 Krylov steps in total, including residual corrections.
+A zero right-hand side gives a zero increment.
+The field step starts at full length and halves until the finite-volume energy defect decreases or the update is zero.
+A failed linear correction or a failed step search raises the numerical error `numeric.floating_point`.
+
+Each property pass has its own field-step budget. After two or more steps a pass can converge if all three conditions hold.
+
+- The change in cold-side heat duty divided by `max(|Q_B|, |previous Q_B|, 1)` is below the requested relative tolerance.
+- The maximum cell temperature change across all three fields is below 0.01 K. The pass reports this change as `residual` in K.
+- The independent finite-volume equations have a complete boundary. The largest of the three phase sums of absolute cell defects
+  and the absolute boundary energy defect, divided by `max(|Q_A|, |Q_B|, 1)`, is at most 1e-7.
+
+The last property pass sets the result status. A completed solve that exhausts its final pass returns its fields
+and `quick.thermal_budget`. CLI `solve` saves the result and exits with 2. It exits with 0 for a converged solve.
+The desktop Quick table shows each case's convergence. A completed `quick_design.search` worker job reports
+`completed` with an empty summary. Its candidate record carries the status and any rejection.
+The final cold solve must still pass the water, convergence and design qualification checks.
+The result identifies `quick_fv_cc2d_tminmod_newton_gmres_ilut_v1` and `iteration_unit=coupled_field_step`.
+In `metadata.effective_settings.execution.passes`, each pass records its Krylov steps and ILUT factorizations.
 
 ## Native result and independent evaluation
 

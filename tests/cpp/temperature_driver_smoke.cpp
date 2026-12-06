@@ -1,6 +1,8 @@
 #include "tpmshx/temperature_driver.hpp"
 #include "tpmshx/conservative_energy.hpp"
 #include "../../native/solver/temperature_faces.hpp"
+#include "../../native/solver/temperature_active_line.hpp"
+#include "../../native/solver/quick_coupled_temperature.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +21,145 @@ ArrayView<double> write(Values& v) { return {v.data(),v.size()}; }
 std::array<ArrayView<const double>,3> read(const Faces& v) { return {read(v[0]),read(v[1]),read(v[2])}; }
 std::array<ArrayView<double>,3> write(Faces& v) { return {write(v[0]),write(v[1]),write(v[2])}; }
 void require(bool condition,const char* message) { if(!condition) throw std::runtime_error(message); }
+
+void require_linear_error(const detail::QuickTemperatureMatrix& matrix,
+        detail::QuickTemperatureGMRES& gmres, const Eigen::VectorXd& rhs) {
+    std::size_t steps = 0;
+    try {
+        (void)detail::quick_temperature_correction(matrix, gmres, rhs, steps);
+    } catch (const std::domain_error&) {
+        return;
+    }
+    throw std::runtime_error("unqualified linear correction returned a field update");
+}
+
+void true_linear_residual() {
+    detail::QuickTemperatureMatrix matrix(2, 2), scale(2, 2);
+    matrix.insert(0, 0) = 1.;
+    matrix.insert(1, 1) = 2e12;
+    scale.insert(0, 0) = 1.;
+    scale.insert(1, 1) = 1e12;
+    detail::QuickTemperatureGMRES gmres;
+    gmres.setTolerance(1e-9);
+    gmres.set_restart(2);
+    gmres.compute(matrix);
+    // This ILUT preconditioner weights the second equation by 1e-12.
+    gmres.preconditioner().compute(scale);
+    const Eigen::VectorXd rhs = Eigen::Vector2d::Ones();
+    const Eigen::VectorXd first = gmres.solve(rhs);
+    const auto first_steps = static_cast<std::size_t>(gmres.iterations());
+    require(gmres.info() == Eigen::Success && gmres.error() <= 1e-9, "inner residual did not qualify");
+    require((rhs - matrix * first).norm() > .1 * rhs.norm(), "first solve already met the physical equations");
+    std::size_t steps = 0;
+    const auto result = detail::quick_temperature_correction(matrix, gmres, rhs, steps);
+    require(steps > first_steps && steps <= 120, "missing true-residual correction");
+    require((rhs - matrix * result).norm() <= 1e-8 * rhs.norm(), "incorrect true linear residual");
+
+    matrix.coeffRef(1, 1) = 4e12;
+    gmres.compute(matrix);
+    gmres.preconditioner().compute(scale);
+    const Eigen::VectorXd stalled = gmres.solve(rhs);
+    require(gmres.info() == Eigen::Success && (rhs - matrix * stalled).norm() >= rhs.norm(),
+            "expected inner convergence with a larger true residual");
+    require_linear_error(matrix, gmres, rhs);
+    require(gmres.info() == Eigen::Success && gmres.maxIterations() == 120,
+            "true-residual stagnation started another correction");
+}
+
+void cumulative_krylov_limit() {
+    detail::QuickTemperatureMatrix matrix(3, 3), scale(3, 3);
+    matrix.insert(0, 0) = 1.;
+    matrix.insert(1, 1) = 1e12 / 16.;
+    matrix.insert(2, 2) = 16e12;
+    scale.insert(0, 0) = 1.;
+    scale.insert(1, 1) = 1e12;
+    scale.insert(2, 2) = 1e12;
+    detail::QuickTemperatureGMRES gmres;
+    gmres.setTolerance(1e-9);
+    gmres.set_restart(1);
+    gmres.compute(matrix);
+    gmres.preconditioner().compute(scale);
+    // The first inner solve accepts the dominant equation in one step.
+    // The remaining equations have preconditioned eigenvalues 1/16 and 16.
+    const Eigen::VectorXd rhs = Eigen::Vector3d(1., 1., 1. / 256.);
+    const Eigen::VectorXd first = gmres.solve(rhs);
+    const double defect = (rhs - matrix * first).norm() / rhs.norm();
+    require(gmres.info() == Eigen::Success && gmres.iterations() == 1 && defect > 1e-8 && defect < 1.,
+            "expected one inner step before residual refinement");
+    require_linear_error(matrix, gmres, rhs);
+    require(gmres.info() == Eigen::NoConvergence && gmres.iterations() == 119,
+            "the second solve did not exhaust the remaining 119 Krylov steps");
+}
+
+void coupled_single_cell() {
+    const Values one{1.},zero{0.},hot_speed{5.},cold_speed{3.},hot_exchange{2.},cold_exchange{6.};
+    const GridView grid{1,1,1,read(one),read(one),read(one)};
+    TemperatureFluidView a{read(zero),read(hot_exchange),read(one),read(one),
+        read(hot_speed),read(zero),{},{0,350.}};
+    TemperatureFluidView b{read(zero),read(cold_exchange),read(one),read(one),
+        read(zero),read(cold_speed),{},{2,300.}};
+    TemperatureControl control{10,1,1e-8,.7,1.,1.};
+    control.coupled_quick_crossflow=true;
+    Values ta(1),tb(1),ts(1);
+    PhysicalHeatLedger audit;
+    const auto result=solve_temperature(TemperatureScheme::cell_centered_2d,grid,a,b,read(zero),
+        {write(ta),write(tb),write(ts)},control,{},false,&audit);
+    // Both advective streams and both exchange films carry the same heat.
+    const double heat=50./(1./5.+1./3.+1./2.+1./6.);
+    require(result.stop==TemperatureStop::converged && audit.boundary_complete,"coupled cell did not qualify");
+    require(std::abs(ta[0]-(350.-heat/5.))<1e-10,"coupled hot outlet");
+    require(std::abs(tb[0]-(300.+heat/3.))<1e-10,"coupled cold outlet");
+    require(std::abs(ts[0]-(ta[0]-heat/2.))<1e-10,"coupled solid temperature");
+    require(energy_balance_error(audit)<1e-9,"coupled cell energy balance");
+}
+
+void coupled_six_cells() {
+    const Values dx(3,1.),dy(2,1.),dz{1.};
+    const GridView grid{3,2,1,read(dx),read(dy),read(dz)};
+    const Values one(6,1.),zero(6,0.),hot_speed(6,5.),cold_speed(6,3.);
+    const Values hot_film(6,2.),cold_film(6,6.),hot_k(6,.5),cold_k(6,.25);
+    const TemperatureFluidView a{read(hot_k),read(hot_film),read(one),read(one),
+        read(hot_speed),read(zero),{},{0,350.}};
+    const TemperatureFluidView b{read(cold_k),read(cold_film),read(one),read(one),
+        read(zero),read(cold_speed),{},{2,300.}};
+    TemperatureControl control{100,1,1e-11,.7,1.,1.};
+    control.coupled_quick_crossflow=true;
+    Values ta(6),tb(6),ts(6);
+    PhysicalHeatLedger audit;
+    const auto result=solve_temperature(TemperatureScheme::cell_centered_2d,grid,a,b,read(one),
+        {write(ta),write(tb),write(ts)},control,{},false,&audit);
+    // Independent face-by-face balances on this mesh select the left slope in both rows.
+    // All 18 rational equations have zero defect. The outlet in both directions is cell 5.
+    require(result.stop==TemperatureStop::converged && audit.boundary_complete,"coupled plane did not qualify");
+    require(result.linear_iterations>0,"coupled plane did not take a Krylov step");
+    require(result.iterations<=6 && result.numeric_factorizations>=2 &&
+        result.numeric_factorizations<result.iterations,"coupled plane did not settle on a limiter branch");
+    require(std::abs(ta[5]-332.2807092597808)<1e-7,"coupled hot corner");
+    require(std::abs(tb[5]-317.3363844348580)<1e-7,"coupled cold corner");
+    require(std::abs(ts[5]-320.9179417669845)<1e-7,"coupled solid corner");
+    require(std::abs(result.q_b-199.1246032501869)<1e-7,"coupled plane heat duty");
+    require(energy_balance_error(audit)<1e-7,"coupled plane energy balance");
+}
+
+void active_line_factor_reuse() {
+    detail::ActiveLineWork work(1);
+    const auto solve=[&](double diagonal,double rhs) {
+        work.clear(1);
+        work.add(0,0,diagonal);
+        work.rhs[0]=rhs;
+        work.solve(1);
+        return work.rhs[0];
+    };
+    require(solve(1.,2.)==2.&&solve(1.,3.)==3.,"repeated line matrix must solve the new RHS");
+    const double changed=std::nextafter(1.,2.);
+    require(solve(changed,1.)==1./changed,"one changed coefficient bit must invalidate the factors");
+    try {
+        solve(0.,1.);
+        throw std::runtime_error("singular line matrix was accepted");
+    } catch(const std::domain_error&) {
+        require(solve(changed,1.)==1./changed,"failed factorization left stale factors");
+    }
+}
 
 void capacity_from_actual_mass() {
     const Values dx{.1,.3},dy{.2},dz{.5},cp{1000.,2000.};
@@ -232,6 +373,11 @@ int main() {
         || std::abs(tb[0]-1000./3.)>1e-7 || std::abs(converged.q_b-100./3.)>1e-7
         || std::abs((400.-ta[0])-(tb[0]-300.))>1e-7) return 4;
     capacity_from_actual_mass();
+    active_line_factor_reuse();
+    true_linear_residual();
+    cumulative_krylov_limit();
+    coupled_single_cell();
+    coupled_six_cells();
     direct_capacity_update_and_incomplete_boundary();
     optional_w_is_inactive_in_2d();
     for(bool three_d:{false,true})for(int direction=0;direction<(three_d?6:4);++direction)

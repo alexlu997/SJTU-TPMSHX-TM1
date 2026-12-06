@@ -207,11 +207,14 @@ set(warning_targets tpmshx_run_state tpmshx_energy tpmshx_models tpmshx_temperat
     tpmshx_full_2d tpmshx_pressure tpmshx_simple)
 set_property(SOURCE
     "${TPMSHX_ROOT}/tests/cpp/conservative_energy_smoke.cpp"
+    "${TPMSHX_ROOT}/tests/cpp/temperature_driver_smoke.cpp"
     "${TPMSHX_ROOT}/tests/python/native/anderson_candidate_bridge.cpp"
     APPEND PROPERTY COMPILE_OPTIONS "${TPMSHX_ENERGY_ROW_FP_OPTION}")
 
 add_executable(temperature_driver_smoke "${TPMSHX_ROOT}/tests/cpp/temperature_driver_smoke.cpp")
 target_link_libraries(temperature_driver_smoke PRIVATE tpmshx_temperature)
+target_include_directories(temperature_driver_smoke SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(temperature_driver_smoke PRIVATE EIGEN_MPL2_ONLY)
 
 add_executable(model_h_2d_smoke "${TPMSHX_ROOT}/tests/cpp/model_h_2d_smoke.cpp")
 target_link_libraries(model_h_2d_smoke PRIVATE tpmshx_model_h_2d)

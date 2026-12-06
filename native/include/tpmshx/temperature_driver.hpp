@@ -34,6 +34,7 @@ struct TemperatureControl {
     bool (*cancel)(void*) = nullptr;
     void (*progress)(void*, std::size_t, std::size_t) = nullptr;
     void* context = nullptr;
+    bool coupled_quick_crossflow = false;
 };
 
 struct TemperatureResult {
@@ -44,6 +45,8 @@ struct TemperatureResult {
     double residual;  // last block's maximum accepted temperature change, K
     double q_b;       // interface integral: W/m in 2D, W in 3D;
                       // NaN if cancelled or no chunk was audited
+    std::size_t numeric_factorizations = 0;
+    std::size_t linear_iterations = 0;
 };
 
 enum class TemperaturePhase { idle, active, completed, cancelled, failed };

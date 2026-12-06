@@ -1,6 +1,7 @@
 #include "tpmshx/temperature_driver.hpp"
 #include "temperature_faces.hpp"
 #include "temperature_active_line.hpp"
+#include "quick_coupled_temperature.hpp"
 #include "temperature_run_state.hpp"
 
 #include <algorithm>
@@ -198,6 +199,48 @@ double actual_error(const Mesh& mesh,TemperatureEnergyPhase& a,TemperatureEnergy
     const auto ledger=energy_balance_audit(mesh.g,a.energy,b.energy,ks,state,{},prescribed);
     if(!ledger.boundary_complete) throw std::logic_error("active temperature guard lost complete boundary");
     return ledger.error;
+}
+
+double coupled_step(detail::QuickCoupledTemperature& system, const Mesh& mesh,
+        TemperatureEnergyPhase& a, TemperatureEnergyPhase& b, ArrayView<const double> ks,
+        TemperatureStateView state) {
+    const auto physical_balance = [&](TemperatureStateView temperatures) {
+        refresh_offsets(mesh, a, b, temperatures, false, {});
+        auto audit = energy_physical_audit(mesh.g, a.energy, b.energy, ks, temperatures);
+        if (!audit.boundary_complete)
+            throw std::logic_error("coupled Quick temperature lost its complete boundary");
+        return audit;
+    };
+    const auto cells = mesh.cells();
+    const auto balance = physical_balance(state);
+    const double before = energy_balance_error(balance);
+    const Eigen::VectorXd increment = system.increment(mesh, {state.a.data, cells}, balance);
+    const std::array<ArrayView<double>, 3> fields{state.a, state.b, state.solid};
+    std::array<std::vector<double>, 3> trial;
+    for (auto& field : trial) field.resize(cells);
+    const TemperatureStateView trial_state{{trial[0].data(), cells}, {trial[1].data(), cells},
+                                           {trial[2].data(), cells}};
+
+    // Evaluate each trial before committing its three fields.
+    for (double scale = 1.; scale >= 1. / 65536.; scale *= .5) {
+        double change = 0.;
+        for (int phase = 0; phase < 3; ++phase) {
+            for (std::size_t cell = 0; cell < cells; ++cell) {
+                const double old = fields[phase][cell];
+                const double next = old + scale * increment[system.index(cell, phase)];
+                if (!std::isfinite(next)) throw std::domain_error("nonfinite coupled Quick temperature");
+                trial[phase][cell] = next;
+                change = std::max(change, std::abs(next - old));
+            }
+        }
+        const double after = energy_balance_error(physical_balance(trial_state));
+        if (after < before || change == 0.) {
+            for (std::size_t phase = 0; phase < fields.size(); ++phase)
+                std::copy_n(trial[phase].data(), cells, fields[phase].data);
+            return change;
+        }
+    }
+    throw std::domain_error("coupled Quick temperature step did not reduce the physical energy error");
 }
 
 using PointCache=std::array<std::vector<detail::PointEnergyCoefficients>,3>;
@@ -408,6 +451,7 @@ struct TemperatureRun::Impl {
     std::optional<Mesh> mesh_;
     std::optional<TemperatureEnergyPhase> phase_a_,phase_b_;
     std::optional<detail::ActiveLineWork> line_work;
+    std::optional<detail::QuickCoupledTemperature> coupled_work;
     std::array<std::vector<double>,3> previous;
     bool have_previous_q=false;
     double previous_q=0.;
@@ -440,10 +484,18 @@ struct TemperatureRun::Impl {
         auto& mesh=*mesh_;
         phase_a_.emplace(mesh,a);phase_b_.emplace(mesh,b);
         auto& phase_a=*phase_a_;auto& phase_b=*phase_b_;
-        eligible=!red_black&&(detail::temperature_second_order_active(mesh,phase_a.energy.faces.capacity)
-            ||(control.second_order_b&&!prescribed_b.size&&detail::temperature_second_order_active(mesh,phase_b.energy.faces.capacity)))
-            &&complete_inflow(mesh,phase_a.energy)&&(prescribed_b.size||complete_inflow(mesh,phase_b.energy));
-        line_work.emplace(eligible?*std::max_element(mesh.count.begin(),mesh.count.end()):1U);
+        if (control.coupled_quick_crossflow) {
+            if(grid.nz!=1||a.boundary.direction!=0||b.boundary.direction!=2||control.second_order_b
+                ||prescribed_b.size||red_black||control.chunk_iterations!=1
+                ||!complete_inflow(mesh,phase_a.energy)||!complete_inflow(mesh,phase_b.energy))
+                throw std::invalid_argument("coupled Quick temperature requires a complete plane cross-flow case");
+            coupled_work.emplace(mesh,phase_a.energy,phase_b.energy,k_ss);
+        } else {
+            eligible=!red_black&&(detail::temperature_second_order_active(mesh,phase_a.energy.faces.capacity)
+                ||(control.second_order_b&&!prescribed_b.size&&detail::temperature_second_order_active(mesh,phase_b.energy.faces.capacity)))
+                &&complete_inflow(mesh,phase_a.energy)&&(prescribed_b.size||complete_inflow(mesh,phase_b.energy));
+            line_work.emplace(eligible?*std::max_element(mesh.count.begin(),mesh.count.end()):1U);
+        }
         const std::array<ArrayView<double>,3> outputs{state.a,state.b,state.solid};
         if(saved) {
             result=saved->result;
@@ -479,7 +531,15 @@ struct TemperatureRun::Impl {
             const auto cells=state.a.size;
             const std::array<ArrayView<double>,3> outputs{state.a,state.b,state.solid};
             const auto n=std::min(control.chunk_iterations,control.max_iterations-result.iterations);
-            result.residual=chunk(mesh,phase_a,phase_b,k_ss,state,control,prescribed_b.size!=0,n,red_black,eligible,prescribed_b,*line_work);
+            if (coupled_work) {
+                const auto before=coupled_work->factorizations();
+                result.residual=coupled_step(*coupled_work,mesh,phase_a,phase_b,k_ss,state);
+                result.numeric_factorizations+=coupled_work->factorizations()-before;
+                result.linear_iterations+=coupled_work->last_linear_iterations();
+            } else {
+                result.residual=chunk(mesh,phase_a,phase_b,k_ss,state,control,prescribed_b.size!=0,n,
+                    red_black,eligible,prescribed_b,*line_work);
+            }
             result.iterations+=n;
             if(control.progress) control.progress(control.context,result.iterations,control.max_iterations);
             if(cancel()) return;
@@ -497,7 +557,7 @@ struct TemperatureRun::Impl {
                     qa+=a.hv[p]*(state.a[p]-state.solid[p])*mesh.volume(mesh.coord(p));
                 const double denominator=std::max({std::abs(qa),std::abs(result.q_b),1.});
                 const bool direct=a.capacity_faces[0].size||b.capacity_faces[0].size;
-                if((!direct&&!audit.boundary_complete)
+                if((!coupled_work&&!direct&&!audit.boundary_complete)
                     ||(audit.boundary_complete&&energy_balance_error(audit)/denominator<=1e-7)) {
                     result.stop=TemperatureStop::converged;
                     if(returned_audit) *returned_audit=std::move(audit);

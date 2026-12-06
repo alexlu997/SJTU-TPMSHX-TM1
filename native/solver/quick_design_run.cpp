@@ -130,8 +130,8 @@ void execute(SavedQuickCase& input, QuickRun& run) {
     for (std::size_t i = 0; i < 8; ++i) fields[i+3].values.assign(count, uniform[i]);
     fields[12].values.assign(count, a.hv);
     fields[13].values.assign(count, b.hv);
-    run.algorithm = temperature_algorithm(quick_temperature_scheme(grid.nz) == TemperatureScheme::cell_centered_2d
-        ? TPMSHX_TEMPERATURE_CC_2D : TPMSHX_TEMPERATURE_CC_3D);
+    run.algorithm = raw.used_coupled_temperature ? "quick_fv_cc2d_tminmod_newton_gmres_ilut_v1" :
+        temperature_algorithm(plane ? TPMSHX_TEMPERATURE_CC_2D : TPMSHX_TEMPERATURE_CC_3D);
     auto settings = effective_settings(input, run, std::move(models));
     run.report = result::stage::json(Report::Object{{"effective_settings",std::move(settings)},
         {"passes",std::move(passes)},{"notices",std::move(notices)}});

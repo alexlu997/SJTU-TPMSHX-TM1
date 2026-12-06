@@ -1,7 +1,7 @@
 """Native QD property passes, component replay, and independent FV powers.
 
-Fields retain rtol2e-12/atol2e-10 K in 2D and rtol2e-11/atol2e-9 K in 3D.
-Properties retain rtol2e-10. Pass counts, warm starts, and budgets stay exact.
+Compare each physical pass with an independent energy balance. Use the shared
+line solver as a converged reference for the coupled plane cross-flow fields.
 """
 import ctypes
 from dataclasses import replace
@@ -131,8 +131,11 @@ def check_prepared(case, native, temperature):
     field = lambda value: np.array(np.broadcast_to(value,shape), dtype=np.float64, order='C')
     count = 2 if p['prop_model'] == 'mean' else 1
     assert status[1] == count and status[4] == 100
+    coupled = plane and cross
+    inlet = native(replace(case, parameters={**p, 'prop_model': 'const'})) if coupled and count == 2 else actual
+    assert inlet['code'] == 0, inlet['error']
     for index in range(count):
-        fluids, properties = [], []
+        fluids = []
         for side, suffix in enumerate(('h', 'c')):
             fluid = op['hot_fluid' if side == 0 else 'cold_fluid']
             props = fluid_props(fluid, evaluation[side], op['P_in_'+suffix])
@@ -146,37 +149,54 @@ def check_prepared(case, native, temperature):
             velocity = (speed,0.,0.) if side == 0 else (0.,speed,0.) if cross else (-speed,0.,0.)
             fluids.append([field(x) for x in (epsilon*props.k,hv,epsilon,props.rho*props.cp,*velocity)]
                           +[np.empty(0) for _ in range(3)])
-            properties.append(props)
         qtol = controls['qtol'] if controls['qtol'] is not None else (
             min(p['tol']*2e-3, 1e-3) if plane else max(p['tol']*10, 1e-4))
         # The fixed-coefficient 2D scheme uses unit depth, as the stage does.
         solver_widths = [np.ascontiguousarray(w, dtype=np.float64) for w in widths]
-        state, info = temperature(dict(shape=shape, widths=solver_widths[:2]+[np.ones(1)] if plane else solver_widths,
+        reference_budget = max(8000, controls['maxit']) if coupled else controls['maxit']
+        reference, info = temperature(dict(shape=shape, widths=solver_widths[:2]+[np.ones(1)] if plane else solver_widths,
             state=[np.empty(shape) for _ in range(3)] if seed is None else [field(x) for x in seed],
             a=fluids[0], b=fluids[1], ks=field(fixed['K_ss']), prescribed=np.empty(0),
-            directions=(0,2 if cross else 1), tin=tuple(tin), maxit=controls['maxit'], chunk=chunk, qtol=qtol,
+            directions=(0,2 if cross else 1), tin=tuple(tin), maxit=reference_budget, chunk=chunk, qtol=qtol,
             warm=seed is not None, sou_b=not plane, alpha=(.7,1.,1.) if plane else (controls['alpha'],)*3))
-        seed = [x.copy() for x in state]
-        assert status[5+index*2] == (0 if info['converged'] else 1)
-        assert status[6+index*2] == info['iterations']
-        assert metrics[40+index*2] == pytest.approx(info['residual'],rel=rtol,abs=atol)
-        assert 0 < info['iterations'] <= controls['maxit']
-        assert info['iterations'] == controls['maxit'] or info['iterations'] % chunk == 0
+        stop, iterations = status[5+index*2:7+index*2]
+        assert stop in (0, 1) and 0 < iterations <= controls['maxit']
+        if coupled:
+            returned = inlet if index == 0 else actual
+            seed = returned['fields']
+            assert returned['status'][0] == stop
+            if index == 0:
+                assert returned['status'][5:7] == (stop, iterations)
+                np.testing.assert_array_equal(returned['metrics'][40:42], metrics[40:42])
+            if stop == 0:
+                assert iterations >= 2 and 0 <= metrics[40+index*2] < .01
+                assert info['converged']
+                limit = 2e-6 if controls['maxit'] == 7 else 5e-6
+                for observed, expected in zip(seed, reference, strict=True):
+                    np.testing.assert_allclose(observed, expected, rtol=0., atol=limit)
+        else:
+            seed = reference
+            assert stop == (0 if info['converged'] else 1)
+            assert iterations == info['iterations']
+            assert metrics[40+index*2] == pytest.approx(info['residual'],rel=rtol,abs=atol)
+            assert iterations == controls['maxit'] or iterations % chunk == 0
         audit = physical(dict(shape=shape,state=seed,widths=widths,a=fluids[0],b=fluids[1],
             ks=fixed['K_ss'],prescribed=np.empty(0),directions=(0,2 if cross else 1),tin=tin,sou_b=not plane))
         assert audit['boundary_complete'] and all(np.isfinite(x).all() for x in seed)
         boundary = float(np.sum(audit['powers']))
         assert abs(float(np.sum(audit['residual']))+boundary) <= 2e-8
         assert metrics[41+index*2] == pytest.approx(audit['qb'],rel=rtol,abs=1e-8)
-        if info['converged']:
-            assert (info['iterations']+chunk-1)//chunk >= 2
+        if stop == 0:
+            if not coupled:
+                assert (iterations+chunk-1)//chunk >= 2
             assert max(np.abs(audit['residual']).reshape(3,-1).sum(axis=1).max(),abs(boundary))/audit['denominator'] <= 1e-7
         else:
-            assert info['iterations'] == controls['maxit']
+            assert iterations == controls['maxit']
         evaluation = [.5*(tin[0]+seed[0][-1].mean()),
                       .5*(tin[1]+(seed[1][:,-1] if cross else seed[1][0]).mean())]
-    for value, expected in zip(actual['fields'], seed):
-        np.testing.assert_allclose(value,expected,rtol=rtol,atol=atol)
+    if not coupled:
+        for value, expected in zip(actual['fields'], seed, strict=True):
+            np.testing.assert_allclose(value,expected,rtol=rtol,atol=atol)
     assert status[0] == status[5+2*(count-1)]
     for side,suffix in enumerate(('h','c')):
         fraction = p['inlet_pressure_fractions']['AB'[side]]
@@ -199,8 +219,17 @@ def test_external_warm_fields_and_budget_exhaustion(quick_design_native, tempera
     case = replace(case, parameters={**p, "initial_fields": seed,
                                     "controls": {**p["controls"], "maxit": 7, "chunk": 5}})
     actual = check_prepared(case, quick_design_native, temperature_driver)
-    assert actual["status"][0] == 1
-    assert actual["status"][6] == actual["status"][8] == 7
+    if arrangement == "cross":
+        assert actual["status"][0] == actual["status"][5] == actual["status"][7] == 0
+        short = replace(case, parameters={**case.parameters,
+                        "controls": {**case.parameters["controls"], "maxit": 1}})
+        exhausted = quick_design_native(short)
+        assert exhausted["code"] == 0 and exhausted["status"][5:9] == (1, 1, 1, 1)
+        for field, original in zip(seed, (345., 320., 332.), strict=True):
+            np.testing.assert_array_equal(field, np.full(shape, original))
+    else:
+        assert actual["status"][0] == 1
+        assert actual["status"][6] == actual["status"][8] == 7
 
 
 @pytest.mark.parametrize("mode", ["const", "mean"])
