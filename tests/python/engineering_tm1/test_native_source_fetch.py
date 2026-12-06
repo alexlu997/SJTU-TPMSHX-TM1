@@ -1,4 +1,5 @@
-"""Keep fixed source checks when a native dependency fetch is interrupted."""
+"""Check locked native sources during fetch and patch verification."""
+import os
 from pathlib import Path
 import subprocess
 
@@ -109,3 +110,56 @@ def test_incomplete_source_with_local_files_is_not_reset(source_fetch):
         native.fetch_eigen(cache)
     assert not state["fetches"]
     assert local.read_text() == "keep this file\n"
+
+
+def test_superlu_verification_preserves_objects_and_index(tmp_path, monkeypatch):
+    source = tmp_path / "src/SuperLU"
+    source.mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
+
+    git("init", "--quiet")
+    git("config", "core.autocrlf", "false")
+    files = ["a.c", "b.c"]
+    for name in [*files, "other.c"]:
+        (source / name).write_bytes(f"original {name}\n2\n3\n4\n5\n6\n".encode())
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "--no-gpg-sign", "-m", "original")
+    spec = {"directory": "SuperLU", "commit": git("rev-parse", "HEAD"),
+            "scipy-version": "test", "scipy-patch-files": files}
+    monkeypatch.setattr(native, "LOCK", {"sources": {"superlu": spec}})
+    for name in files:
+        path = source / name
+        path.write_bytes(path.read_bytes().replace(b"original", b"corrected"))
+    prefix = "scipy/sparse/linalg/_dsolve/SuperLU/"
+    patch = native.scipy_patch(tmp_path)
+    patch.parent.mkdir()
+    patch.write_text(git("diff", f"--src-prefix=a/{prefix}", f"--dst-prefix=b/{prefix}") + "\n",
+                     encoding="utf-8", newline="\n")
+
+    def loose_object(oid):
+        return source / ".git/objects" / oid[:2] / oid[2:]
+
+    existing = loose_object(git("hash-object", "-w", "a.c"))
+    absent = loose_object(git("hash-object", "b.c"))
+    os.utime(existing, (1_600_000_000, 1_600_000_000))
+    # An unchanged tracked file with a new timestamp can trigger an index refresh.
+    os.utime(source / "other.c", (1_600_000_000, 1_600_000_000))
+    index = source / ".git/index"
+    original_index = index.read_bytes()
+    original_times = existing.stat().st_mtime_ns, index.stat().st_mtime_ns
+    assert not absent.exists()
+    native.verify_sources(tmp_path)
+
+    for name in ("a.c", "other.c"):
+        path = source / name
+        corrected = path.read_bytes()
+        path.write_bytes(corrected + b"extra edit\n")
+        with pytest.raises(RuntimeError, match="Command failed"):
+            native.verify_sources(tmp_path)
+        path.write_bytes(corrected)
+    assert (existing.stat().st_mtime_ns, index.stat().st_mtime_ns) == original_times
+    assert index.read_bytes() == original_index
+    assert not absent.exists()

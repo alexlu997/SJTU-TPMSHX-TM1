@@ -144,6 +144,8 @@ def download(url: str, target: Path) -> None:
 
 
 def verify_sources(cache: Path, *, models_only: bool = False) -> None:
+    # A normal diff can update the source index when only a file timestamp changed.
+    diff = ["git", "-c", "diff.autoRefreshIndex=false", "diff"]
     for name, spec in LOCK["sources"].items():
         if models_only and name != "coolprop" and "cpm-name" not in spec:
             continue
@@ -153,17 +155,17 @@ def verify_sources(cache: Path, *, models_only: bool = False) -> None:
         if actual != spec["commit"]:
             raise RuntimeError(f"{name}: source commit differs from the lock")
         if name == "superlu":
-            changed = run(["git", "diff", "--name-only", "HEAD"], log, cwd=source).strip()
+            changed = run([*diff, "--name-only", "HEAD"], log, cwd=source).strip()
             if changed:
                 verify_lu_patch(cache)
         else:
-            run(["git", "diff", "--exit-code", "--ignore-submodules=untracked", "HEAD"], log, cwd=source)
+            run([*diff, "--exit-code", "--ignore-submodules=untracked", "HEAD"], log, cwd=source)
         for module in spec.get("submodules", []):
             actual = run(["git", "rev-parse", "HEAD"], log,
                          cwd=source / module["path"]).strip()
             if actual != module["commit"]:
                 raise RuntimeError(f"{name}/{module['path']}: submodule differs from the lock")
-            run(["git", "diff", "--exit-code", "--ignore-submodules=untracked", "HEAD"], log,
+            run([*diff, "--exit-code", "--ignore-submodules=untracked", "HEAD"], log,
                 cwd=source / module["path"])
 
 
@@ -173,17 +175,19 @@ def scipy_patch(cache: Path) -> Path:
 
 
 def verify_lu_patch(cache: Path) -> None:
-    """Compare the entire tracked tree with exactly the selected correction.
-
-    The temporary index does not touch the source checkout's real Git index.
-    This detects other edits even inside one of the three corrected files.
-    """
+    """Compare all tracked files with the correction. Keep Git writes in a private store."""
     spec = LOCK["sources"]["superlu"]
     source = cache / "src" / spec["directory"]
     log = cache / "logs" / "verify-superlu-corrections.log"
     (cache / "build").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="verify-superlu-", dir=cache / "build") as temporary:
-        env = {**os.environ, "GIT_INDEX_FILE": str(Path(temporary) / "index")}
+        private = Path(temporary).resolve()
+        repository = private / "superlu.git"
+        # A local clone can share object files with the source. Copy objects through Git's transport.
+        run(["git", "clone", "--bare", "--no-local", "--depth=1", "--", source.resolve(), repository],
+            log, cwd=private)
+        env = {**os.environ, "GIT_INDEX_FILE": str(private / "index"),
+               "GIT_OBJECT_DIRECTORY": str(repository / "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": ""}
         run(["git", "read-tree", "HEAD"], log, cwd=source, env=env)
         run(["git", "apply", "--cached", "-p6",
              *[f"--include={name}" for name in spec["scipy-patch-files"]], scipy_patch(cache)],
