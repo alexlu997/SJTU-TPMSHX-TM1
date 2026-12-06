@@ -548,7 +548,7 @@ def _check_resolved_controls(state, case, selection):
     assert value('control.refined_port_energy') == bool(cfg.get('port_wall_refine', False))
     if selection == 'model-controls':
         assert value('control.outer_temperature_tolerance') == .75
-        assert value('control.thermal_relaxation') == .65
+        assert value('control.thermal_relaxation') == 1.0  # 3D Model-H ignores legacy ltne_alpha_T.
         assert value('control.simple.alpha_velocity') == .4
         assert value('control.simple.convergence.momentum_tolerance') == 2e-4
         assert value('control.simple.convergence.local_mass_tolerance') == 3e-6
@@ -653,7 +653,7 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
         assert main == {key: executed[key] for key in controls}
     elif dimension == 3 and mode == 'temperature':
         assert not metadata['model_h_iterations']['records']
-        assert main['max_iterations'] == (17 if override else case.parameters['prepared']['ltne_max_iter'])
+        assert main['max_iterations'] == (17 if override else case.parameters['prepared'].get('ltne_max_iter', 20000))
         assert main['chunk_iterations'] == 250 and main['q_relative_tolerance'] == 1e-4
         assert main['relaxation'] == (.62 if override else .7)
     else:
@@ -662,12 +662,44 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
             if records:
                 settings = dict(thermal[key])
                 if dimension == 3:
-                    assert settings.pop('relaxation') == (.62 if override else .7)
-                    if override:
-                        assert settings.pop('solid_relaxation') == 1.
+                    assert 'relaxation' not in settings and 'solid_relaxation' not in settings
+                    assert 'chunk_iterations' not in settings and 'acceleration' not in settings
+                    assert settings['iteration_unit'] == 'coupled_field_step'
+                    for metric in ('total_krylov_steps', 'max_step_krylov_steps', 'factorizations',
+                                   'max_step_true_residual', 'linear_steps'):
+                        assert metric in settings
+                        settings.pop(metric)
                 assert settings == records[-1]
             elif dimension == 2:
                 assert thermal[key]['status'] == 'unavailable'
+
+
+def test_3d_model_h_ignores_legacy_sweep_settings_while_staggered_uses_them():
+    from tests.python.native import test_cpp_full_3d as volume
+
+    fresh = volume.saved_case('air-air', prepared_values={'max_outer': 1})
+    assert 'ltne_max_iter' not in fresh.parameters['prepared']
+
+    legacy = volume.saved_case('air-air', ltne_alpha_T=0.62, port_wall_refine=True,
+                               prepared_values={'max_outer': 1, 'ltne_max_iter': 20000})
+    meta_legacy = run_case(legacy, _control()).metadata
+    mh_settings = meta_legacy['model_h_iterations']['records'][-1]['settings']
+    assert mh_settings['iteration_unit'] == 'coupled_field_step'
+    assert mh_settings['total_iteration_budget'] == 100
+    assert 'chunk_iterations' not in mh_settings and 'acceleration' not in mh_settings
+
+    explicit = volume.saved_case('air-air', model_h_max_iterations=17,
+                                 prepared_values={'max_outer': 1, 'ltne_max_iter': 20000})
+    meta_explicit = run_case(explicit, _control()).metadata
+    assert meta_explicit['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 17
+
+    staggered = volume.saved_case('air-air', variable_rho_cp=False, conservative_ltne=True,
+                                  force_cc_ltne=False, ltne_alpha_T=0.62,
+                                  prepared_values={'max_outer': 1, 'ltne_max_iter': 17})
+    meta_stag = run_case(staggered, _control()).metadata
+    assert not meta_stag['model_h_iterations']['records']
+    assert meta_stag['effective_settings']['thermal']['main']['max_iterations'] == 17
+    assert meta_stag['effective_settings']['thermal']['main']['relaxation'] == 0.62
 
 
 @pytest.mark.parametrize('dimension,layout,pair', [

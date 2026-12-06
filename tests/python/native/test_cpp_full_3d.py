@@ -463,7 +463,7 @@ def test_prepared_spatial_and_asymmetric_geometry(native_path,design_mode):
     check_portable(actual, raw, prepared)
     physical_gates(actual)
     if design_mode == 'asymmetric':
-        assert actual.metadata['native']['algorithm'] == 'model_h_tface_sou_sou_strict_v3'
+        assert actual.metadata['native']['algorithm'] == 'model_h_tface_sou_sou_strict_newton_gmres_ilut_v1'
 
 
 @pytest.mark.parametrize('pair,offset', [('water-water', 0.), ('air-air', .05),
@@ -483,14 +483,15 @@ def test_two_sided_integral_defaults_keep_physics_and_saved_evidence(native_path
     physical_gates(actual)
     record = actual.metadata['execution_record']
     assert record['numerics']['thermal_mode'] == 'model_h'
-    assert record['numerics']['algorithm'] == 'model_h_tface_sou_sou_strict_v3'
+    assert record['numerics']['algorithm'] == 'model_h_tface_sou_sou_strict_newton_gmres_ilut_v1'
     for side, fluid in zip('AB', pair.split('-')):
         selected = record['sides'][side]
         assert selected['fluid'] == fluid and selected['solved']
         assert selected['energy']['relation'] == 'integral_cp_T'
         assert selected['energy']['property_provider'] == 'model_resource'
     for call in record['numerics']['model_h_iterations']['records']:
-        assert call['settings']['acceleration'] == dict(enabled=False, sweeps_per_block=5, history_limit=16)
+        assert call['settings']['iteration_unit'] == 'coupled_field_step'
+        assert 'acceleration' not in call['settings'] and 'chunk_iterations' not in call['settings']
     ledger = actual.boundary_fluxes['energy']
     assert ledger['physical_boundary_complete']
     assert all(np.isfinite(value).all() for value in ledger['residual'].values())
@@ -754,23 +755,23 @@ def test_public_model_h_controls_retain_native_calls_and_startup_budget(native_p
     from tm1.file_io.result_io import load_result, save_result
     prepared = case(pair, 2)
     prepared = replace(prepared, parameters={**prepared.parameters,
-        'model_h_max_iterations': 17, 'model_h_temperature_tol_K': 1e-5, 'model_h_q_relative_tol': 1e-8})
+        'model_h_max_iterations': 1, 'model_h_temperature_tol_K': 1e-5, 'model_h_q_relative_tol': 1e-8})
     save_case(prepared, tmp_path/'case.h5')
     result = cpp_run(load_case(tmp_path/'case.h5'), control(native_path))
     records = result.metadata['model_h_iterations']['records']
     assert records and all(row['stage'] == 'outer_thermal' for row in records)
-    assert all(row['settings']['max_iterations'] <= 17 and row['settings']['chunk_iterations'] == 250
-               for row in records)
+    assert all(row['settings']['iteration_unit'] == 'coupled_field_step'
+               and row['settings']['max_iterations'] == 1
+               and 'chunk_iterations' not in row['settings']
+               and 'acceleration' not in row['settings'] for row in records)
     assert all(row['settings']['temperature_update_tolerance_K'] == 1e-5
                and row['settings']['q_relative_tolerance'] == 1e-8 for row in records)
     assert result.metadata['execution_record']['numerics']['effective_settings'] == records[-1]['settings']
-    assert all(row['settings']['acceleration'] == dict(enabled=False, sweeps_per_block=25, history_limit=6)
-               for row in records)
     assert not result.run_status['converged']
     for row in result.metadata['diagnostics']['_ltne_info']:
         if 'coupling_startup' in row:
-            assert row['coupling_startup']['iteration_budget'] == 17
-            assert row['coupling_startup']['total_iterations'] <= 17
+            assert row['coupling_startup']['iteration_budget'] == 1
+            assert row['coupling_startup']['total_iterations'] <= 1
     save_result(result, tmp_path/'result.h5')
     assert load_result(tmp_path/'result.h5').metadata['model_h_iterations'] == result.metadata['model_h_iterations']
 
@@ -793,14 +794,18 @@ def test_integral_temperature_delegate_receives_model_h_controls(native_path, nz
     stage = run_stage(prepared, control(native_path))
     calls = stage.native['model_h_iterations']['records']
     assert len(calls) == 2
-    assert all(row['settings']['max_iterations'] == 17
-               and row['settings']['chunk_iterations'] == (500 if nz == 1 else 250)
-               and row['settings']['temperature_update_tolerance_K'] == 1e-5
-               and row['settings']['q_relative_tolerance'] == 1e-8 for row in calls)
+    for row in calls:
+        assert row['settings']['max_iterations'] == 17
+        assert row['settings']['temperature_update_tolerance_K'] == 1e-5
+        assert row['settings']['q_relative_tolerance'] == 1e-8
+        if nz == 1:
+            assert row['settings']['chunk_iterations'] == 500
+        else:
+            assert row['settings']['iteration_unit'] == 'coupled_field_step'
+            assert 'chunk_iterations' not in row['settings']
     main = dict(stage.result.metadata['effective_settings']['thermal']['main'])
-    if nz > 1:
-        assert main.pop('relaxation') == .7
-    assert main == calls[-1]['settings']
+    assert 'relaxation' not in main
+    assert {key: main[key] for key in calls[-1]['settings']} == calls[-1]['settings']
 
 
 class _PauseCheckpoint(Exception):
@@ -1130,7 +1135,7 @@ def test_checkpoint_rejects_changed_model_h_controls_before_flow(native_path, na
     assert saved['state.result.outer.0.model_h_iterations.0.total_iteration_budget'][0] == 17
     changed = replace(prepared, parameters=dict(prepared.parameters, **{name: value}))
     progress = []
-    with pytest.raises(ValueError, match='model_h_iterations'):
+    with pytest.raises(ValueError, match='model_h_iterations|thermal_iterations'):
         run_case(changed, control(native_path, residual=lambda *args: progress.append(args)), resume_state=saved)
     assert not progress
 
@@ -1207,7 +1212,7 @@ def _inner_position(state):
             path = prefix+owner+'.value.'
             result = path+('iteration.' if owner == 'staggered' else '')+'result.'
             position = int(state[result+'iterations'][0])
-            if owner.startswith('model_h') and state[path+'iteration.chunk.present'][0]:
+            if owner == 'model_h_2d' and state[path+'iteration.chunk.present'][0]:
                 position += int(state[path+'iteration.chunk.value.completed'][0])
             return owner, position
     raise AssertionError('active thermal state has no owner')
@@ -1303,7 +1308,8 @@ def test_inner_flow_checkpoint_keeps_complete_result(native_path, phase, iterati
 @pytest.mark.parametrize('damage', ['flow_budget', 'flow_monitor', 'flow_previous', 'flow_field',
                                     'thermal_budget', 'remaining_budget', 'owner', 'initial',
                                     'shared_field', 'iteration', 'thermal_input', 'record_budget', 'initial_value',
-                                    'acceleration', 'acceleration_sweeps', 'acceleration_history', 'sweep_block'])
+                                    'coupled_newton', 'ilut_state', 'ilut_anchor_empty', 'linear_telemetry',
+                                    'startup_attempt', 'startup_alpha'])
 def test_inner_checkpoint_rejects_damaged_iteration(native_path, damage):
     prepared = _inner_prepared('model_h_accelerated')
     saved = {}
@@ -1337,18 +1343,26 @@ def test_inner_checkpoint_rejects_damaged_iteration(native_path, damage):
         saved['state.thermal.value.initial.0'][0] += 1.
     elif damage == 'record_budget':
         saved['state.thermal.value.record.model_h_iterations.0.max_iterations'][0] += 1
-    elif damage in ('acceleration', 'acceleration_sweeps', 'acceleration_history'):
-        field = 'accelerate' if damage == 'acceleration' else damage
-        saved['state.thermal.value.record.model_h_iterations.0.'+field][0] = 0
-    elif damage == 'sweep_block':
-        saved['state.thermal.value.model_h_3d.value.iteration.chunk.value.sweep_block'][0] = 5
+    elif damage == 'coupled_newton':
+        saved['state.thermal.value.record.model_h_iterations.0.coupled_newton'][0] = 0
+    elif damage == 'ilut_state':
+        saved['state.thermal.value.model_h_3d.value.iteration.ilut_state'][0] = 99
+    elif damage == 'ilut_anchor_empty':
+        saved['state.thermal.value.model_h_3d.value.iteration.ilut_state'][0] = 1
+        saved['state.thermal.value.model_h_3d.value.iteration.ilut_anchor_temperature.0'] = np.empty(0)
+    elif damage == 'linear_telemetry':
+        saved['state.thermal.value.model_h_3d.value.iteration.total_krylov_steps'][0] += 7
+    elif damage == 'startup_attempt':
+        saved['state.thermal.value.startup_attempt'][0] = 2
+    elif damage == 'startup_alpha':
+        saved['state.thermal.value.startup_alpha_max'][0] = 0.5
     elif damage == 'shared_field':
         saved['state.thermal.value.model_h_3d.value.iteration.temperature.0'] = saved['state.temperature.0'].copy()
     elif damage == 'iteration':
-        saved['state.thermal.value.model_h_3d.value.iteration.chunk.value.completed'][0] = 99999
+        saved['state.thermal.value.model_h_3d.value.result.iterations'][0] = 99999
     else:
         saved['state.thermal.value.evidence.hv.0'][0] += 1.
-    with pytest.raises(ValueError, match='state|continuation|SIMPLE|model-h|chunk|monitor'):
+    with pytest.raises(ValueError, match='state|continuation|SIMPLE|model-h|chunk|monitor|ILUT|startup'):
         native_run(prepared, control(native_path), resume_state=saved)
 
 
@@ -1443,27 +1457,123 @@ def test_inner_checkpoint_continues_after_process_exit(native_path, tmp_path, ta
         _exact_resume_values(actual_metrics.metrics[key].value, metric.value, key)
 
 
-@pytest.mark.parametrize('rejected', [1, 3, 7])
-def test_inner_checkpoint_retains_water_startup_retry_budget(native_path, rejected):
-    # A physical source forces the unchanged water gate to shorten startup.
+def test_inner_checkpoint_retains_water_startup_damped_handoff_and_limits(native_path):
+    from tm1.run_control.diagnostics import WaterStateError
+    # A physical source forces outer-0 water startup to reject the full Newton solve and
+    # hand off via single-step damped retry (step_limit halved down to 2^-12).
     prepared = saved_case('water-air', counts=(3, 4, 2), max_iter_simple=40,
-                          mms_S_A_field=np.full((3, 4, 2), 1e9), prepared_values=dict(max_outer=1, ltne_max_iter=800))
+                          mms_S_A_field=np.full((3, 4, 2), 1e9),
+                          model_h_max_iterations=50, prepared_values=dict(max_outer=1))
     expected = native_run(prepared, control(native_path))
     startup = expected['outer'][0]['coupling_startup']
-    assert [row['iterations'] for row in startup['rejected_attempts']] == [250, 125, 62, 31, 15, 7, 3]
-    assert startup['total_iterations'] == 494
+    rejected_iters = [row['iterations'] for row in startup['rejected_attempts']]
+    assert len(rejected_iters) >= 1
+    assert all(count == 1 for count in rejected_iters[1:])
+    assert startup['total_iterations'] == sum(rejected_iters) + 1
+    assert not expected['outer'][0]['converged']
+
+    # Pause right at retry boundary and verify exact continuation.
     saved = {}
     def pause(state):
-        if state['state.phase'][0] == 8 and len(state['state.thermal.value.record.rejected_startup_iterations']) == rejected:
+        if state['state.phase'][0] == 8 and len(state['state.thermal.value.record.rejected_startup_iterations']) == 1:
             saved.update(state)
             raise _PauseCheckpoint
     with pytest.raises(_PauseCheckpoint):
         native_run(prepared, control(native_path), checkpoint=pause)
-    charged = sum(saved['state.thermal.value.record.rejected_startup_iterations'])
-    assert saved['state.thermal.value.remaining'][0] == 800-charged
+    charged = int(sum(saved['state.thermal.value.record.rejected_startup_iterations']))
+    assert saved['state.thermal.value.remaining'][0] == 50 - charged
+    assert saved['state.thermal.value.budget'][0] == 1
+    assert saved['state.thermal.value.startup_attempt'][0] == 1
+    assert saved['state.thermal.value.startup_alpha_max'][0] == pytest.approx(0.5)
     assert _inner_position(saved)[1] == 0
     actual = native_run(prepared, control(native_path), resume_state=saved)
     actual.pop('continuation')
+    _exact_resume_values(actual, expected)
+
+    # Budget = 1 exhausts total budget on attempt 0 rejection -> fluid.water_state.
+    budget_one = saved_case('water-air', counts=(3, 4, 2), max_iter_simple=40,
+                            mms_S_A_field=np.full((3, 4, 2), 1e9),
+                            model_h_max_iterations=1, prepared_values=dict(max_outer=1))
+    with pytest.raises(WaterStateError) as caught:
+        native_run(budget_one, control(native_path))
+    assert caught.value.diagnostic['code'] == 'fluid.water_state'
+
+    # Extreme source unrecoverable even at alpha_min = 2^-12 -> fluid.water_state.
+    extreme = saved_case('water-air', counts=(3, 4, 2), max_iter_simple=40,
+                         mms_S_A_field=np.full((3, 4, 2), 1e14),
+                         model_h_max_iterations=50, prepared_values=dict(max_outer=1))
+    with pytest.raises(WaterStateError) as caught:
+        native_run(extreme, control(native_path))
+    assert caught.value.diagnostic['code'] == 'fluid.water_state'
+
+    # Outer >= 1 disables water startup retry: attempt fails directly without damped handoff.
+    two_outer = saved_case('water-air', counts=(3, 4, 2), max_iter_simple=40,
+                           mms_S_A_field=np.full((3, 4, 2), 1e9),
+                           model_h_max_iterations=50, prepared_values=dict(max_outer=2))
+    with pytest.raises(WaterStateError) as caught:
+        native_run(two_outer, control(native_path))
+    assert caught.value.diagnostic['code'] == 'fluid.water_state'
+
+
+def test_public_3d_fault_classification_and_checkpoint_preservation(native_path):
+    # Invalid public input keeps stage.invalid_input (ValueError).
+    bad_input = saved_case('air-air', counts=(3, 4, 2),
+                           mms_S_A_field=np.full((3, 4, 2), np.nan),
+                           prepared_values=dict(max_outer=1))
+    with pytest.raises(ValueError) as caught_input:
+        cpp_run(bad_input, control(native_path))
+    assert caught_input.value.diagnostic['code'] == 'stage.invalid_input'
+
+    # Extreme overflow / non-finite numerical failure maps to numeric.floating_point
+    # without publishing a result or corrupting a previously captured checkpoint.
+    base = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40, prepared_values=dict(max_outer=2))
+    saved = {}
+    def pause(state):
+        if int(state['state.phase'][0]) in (1, 2) and int(state['state.result.outer.size'][0]) == 1:
+            saved.update(state)
+            raise _PauseCheckpoint
+    with pytest.raises(_PauseCheckpoint):
+        native_run(base, control(native_path), checkpoint=pause)
+
+    overflow = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40,
+                          mms_S_A_field=np.full((3, 4, 2), 1e300),
+                          prepared_values=dict(max_outer=1))
+    with pytest.raises(FloatingPointError) as caught_num:
+        cpp_run(overflow, control(native_path))
+    assert caught_num.value.diagnostic['code'] == 'numeric.floating_point'
+
+    # Prior checkpoint from the healthy run remains intact and resumable.
+    resumed = native_run(base, control(native_path), resume_state=saved)
+    resumed.pop('continuation')
+    _exact_resume_values(resumed, native_run(base, control(native_path)))
+
+
+@pytest.mark.parametrize('target_step,threads', [(0, 3), (1, 3), (2, 8)])
+def test_inner_ilut_anchor_states_and_cross_thread_resume(native_path, target_step, threads):
+    prepared = _inner_prepared('model_h_accelerated')
+    expected = native_run(prepared, control(native_path, cpu_threads=1))
+    saved = {}
+    def pause(state):
+        if state['state.phase'][0] != 8:
+            return
+        owner, pos = _inner_position(state)
+        if owner == 'model_h_3d' and pos == target_step:
+            saved.update(state)
+            raise _PauseCheckpoint
+    with pytest.raises(_PauseCheckpoint):
+        native_run(prepared, control(native_path, cpu_threads=1), checkpoint=pause)
+    ilut_state = int(saved['state.thermal.value.model_h_3d.value.iteration.ilut_state'][0])
+    if target_step == 0:
+        assert ilut_state == 0  # unfactorized
+        assert saved['state.thermal.value.model_h_3d.value.iteration.ilut_anchor_temperature.0'].size == 0
+    else:
+        assert ilut_state in (1, 2)  # valid (with anchor) or needs_rebuild
+        if ilut_state == 1:
+            assert saved['state.thermal.value.model_h_3d.value.iteration.ilut_anchor_temperature.0'].size > 0
+    actual = native_run(prepared, control(native_path, cpu_threads=threads), resume_state=saved)
+    actual.pop('continuation')
+    actual.pop('runtime_resources', None)
+    expected.pop('runtime_resources', None)
     _exact_resume_values(actual, expected)
 
 

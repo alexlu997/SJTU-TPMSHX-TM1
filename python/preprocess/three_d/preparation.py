@@ -126,11 +126,13 @@ def _case(detached, config, case_id, context):
                             (('rho', 'rho'), ('mu', 'mu'), ('cp', 'cp'), ('k_f', 'k'))}
         if current.drag is not None:
             drag[side] = shared.drag_application_metadata(current.drag, params['u_' + side])
-    params.update(thermal_geometry=thermal, df_application=drag or None,
-        prepared=dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
-            max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
-            ltne_max_iter=20000, compact=False,
-            geometry=uniform, axes=axes, openings=openings, properties=properties))
+    prepared = dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
+        max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
+        compact=False, geometry=uniform, axes=axes, openings=openings, properties=properties)
+    # 3D Model-H routes use coupled Newton budgets and no longer write old sweep counts.
+    if detached.co2_active or shape[2] == 1:
+        prepared['ltne_max_iter'] = 20000
+    params.update(thermal_geometry=thermal, df_application=drag or None, prepared=prepared)
     refs = tuple([ModelRef(name, version,
         {'fluid': getattr(config, 'fluid_' + 'AB'[index]).type, 'sco2_nu': asdict(config.sco2_nu)}
         if index < 2 else {'topology': config.geometry.tpms} if index == 3 else {},

@@ -46,9 +46,10 @@ def test_full_2d_identity_roundtrip(mode, tmp_path):
 
 
 @pytest.mark.parametrize('route,counts,options', [
-    ('model_h', (4, 4, 4), {}),
+    ('model_h', (4, 4, 4), {'model_h_max_iterations': 1}),
     ('cc2d', (4, 4, 1), {'variable_rho_cp': False}),
-    ('cc3d', (4, 4, 4), {'variable_rho_cp': False, 'conservative_ltne': False, 'force_cc_ltne': True}),
+    ('cc3d', (4, 4, 4), {'variable_rho_cp': False, 'conservative_ltne': False, 'force_cc_ltne': True,
+                         'model_h_max_iterations': 1}),
     ('staggered', (4, 4, 4), {'variable_rho_cp': False, 'conservative_ltne': True}),
 ])
 def test_full_3d_identity_uses_executed_route(route, counts, options):
@@ -60,9 +61,9 @@ def test_full_3d_identity_uses_executed_route(route, counts, options):
     control = stage_control()
     raw = run_stage(prepared, control).native
     assert raw['mode'] == ('model_h' if route == 'model_h' else 'temperature')
-    expected = {'model_h': 'shared_fv_model_h_3d_compensated_v1',
+    expected = {'model_h': 'shared_fv_model_h_3d_sou_newton_gmres_ilut_v1',
                 'cc2d': 'model_h_tface_sou_fou_strict_v3',
-                'cc3d': 'model_h_tface_sou_sou_strict_v3',
+                'cc3d': 'model_h_tface_sou_sou_strict_newton_gmres_ilut_v1',
                 'staggered': 'shared_fv_staggered_tminmod_picard_v1'}[route]
     assert raw['native_metadata'] == dict(abi=2, algorithm=expected, red_black=False)
 
@@ -73,11 +74,11 @@ def test_full_3d_portable_identity_roundtrip(tmp_path):
     from tm1.file_io.result_io import save_result, load_result
     prepared = case('air-air', cap=2)
     params = prepared.parameters
-    prepared = replace(prepared, parameters=dict(params, max_iter_simple=1,
+    prepared = replace(prepared, parameters=dict(params, max_iter_simple=1, model_h_max_iterations=1,
         _environment=dict(params['_environment'], TPMSHX_P_IN_SHOOT='0', TPMSHX_VAR_RHOCP=None),
-        prepared=dict(params['prepared'], max_outer=1, ltne_max_iter=1)))
+        prepared=dict(params['prepared'], max_outer=1)))
     result = run_case(prepared, control(library_path('TPMSHX_NATIVE_SOLVER_EXTENSION')))
-    assert dict(result.metadata['native']) == dict(abi=2, algorithm='shared_fv_model_h_3d_compensated_v1', red_black=False)
+    assert dict(result.metadata['native']) == dict(abi=2, algorithm='shared_fv_model_h_3d_sou_newton_gmres_ilut_v1', red_black=False)
     path = tmp_path/'identity-3d.h5'
     save_result(result, path)
     assert load_result(path).metadata['native'] == result.metadata['native']

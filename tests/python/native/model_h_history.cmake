@@ -60,4 +60,3 @@ function(_model_h_history_target dimension)
 endfunction()
 
 _model_h_history_target(2)
-_model_h_history_target(3)

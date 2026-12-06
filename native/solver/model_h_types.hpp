@@ -16,6 +16,7 @@ struct tpmshx_model_h_iteration_record_v1 {
     std::size_t max_iterations, chunk_iterations;
     double temperature_tolerance, q_relative_tolerance;
     std::size_t total_iteration_budget;
+    std::uint32_t coupled_newton;
 };
 struct tpmshx_model_h_iteration_records_v1 {
     const tpmshx_model_h_iteration_record_v1* records;
@@ -73,6 +74,11 @@ struct tpmshx_model_h_check_v1 {
     /* 2D: passed,equations_ok in [0:2]. 3D: original six phase2a gates. */
     std::uint32_t gates[6];
 };
+struct tpmshx_model_h_linear_step_v1 {
+    std::size_t newton_step, krylov_steps;
+    std::uint32_t rebuilt, rebuild_reason;
+    double row_scale_min, row_scale_max, true_residual, alpha;
+};
 struct tpmshx_model_h_result_v1 {
     std::uint32_t dimension, stop, audit_available, has_sources;
     std::size_t iterations;
@@ -81,5 +87,9 @@ struct tpmshx_model_h_result_v1 {
     tpmshx_model_h_audit_3d_v1 volume;
     const tpmshx_model_h_check_v1* finishing_checks;
     std::size_t finishing_count;
+    std::size_t total_krylov_steps, max_step_krylov_steps, factorizations;
+    double max_step_true_residual;
+    const tpmshx_model_h_linear_step_v1* linear_steps;
+    std::size_t linear_step_count;
     void* owner;  /* NULL; the full result owner keeps these views */
 };

@@ -19,19 +19,20 @@ inline void validate_iteration_overrides(const ModelHIterationOverrides& options
 }
 inline std::size_t acceleration_block(const ModelHControl2D&) { return 25; }
 inline std::size_t acceleration_history(const ModelHControl2D&) { return 6; }
-inline std::size_t acceleration_block(const ModelHControl3D& control) {
-    return control.strict_energy_balance?5:25;
-}
-inline std::size_t acceleration_history(const ModelHControl3D& control) {
-    return control.strict_energy_balance?16:6;
-}
-template<class Control> ModelHIterationSettings apply_iteration_tolerances(
-        Control& control,const ModelHIterationOverrides& options,std::size_t total_budget=0) {
+inline ModelHIterationSettings apply_iteration_tolerances(
+        ModelHControl2D& control,const ModelHIterationOverrides& options,std::size_t total_budget=0) {
     if(options.temperature_tolerance)control.temperature_tolerance=options.temperature_tolerance;
     if(options.q_relative_tolerance)control.q_relative_tolerance=options.q_relative_tolerance;
     return {control.max_iterations,control.chunk_iterations,control.temperature_tolerance,control.q_relative_tolerance,
             total_budget?total_budget:control.max_iterations,control.accelerate,
-            acceleration_block(control),acceleration_history(control)};
+            acceleration_block(control),acceleration_history(control),false};
+}
+inline ModelHIterationSettings apply_iteration_tolerances(
+        ModelHControl3D& control,const ModelHIterationOverrides& options,std::size_t total_budget=0) {
+    if(options.temperature_tolerance)control.temperature_tolerance=options.temperature_tolerance;
+    if(options.q_relative_tolerance)control.q_relative_tolerance=options.q_relative_tolerance;
+    return {control.max_iterations,0,control.temperature_tolerance,control.q_relative_tolerance,
+            total_budget?total_budget:control.max_iterations,false,0,0,true};
 }
 template <typename T> ArrayView<const double> view(const T& x) { return {x.data(), x.size()}; }
 inline ArrayView<const double> view(ArrayView<double> x) { return {x.data, x.size}; }
@@ -167,9 +168,9 @@ inline ModelHIterationState snapshot_iteration(TemperatureStateView fields,
     return state;
 }
 
-template<class Result,class Control>
+template<class Result>
 void validate_iteration_state(const ModelHIterationState& state,const Result& result,
-        const Control& control,std::size_t cells,ArrayView<const double> prescribed_b) {
+        const ModelHControl2D& control,std::size_t cells,ArrayView<const double> prescribed_b) {
     for(const auto& field:state.temperature)check(view(field),cells);
     check(view(state.previous),cells*(prescribed_b.size?2:3));
     if(result.stop!=TemperatureStop::budget_exhausted
@@ -194,6 +195,53 @@ void validate_iteration_state(const ModelHIterationState& state,const Result& re
             throw std::invalid_argument("invalid saved model-h active chunk");
         AcceleratedChunk validated(count,state.previous.size(),*state.chunk,
             acceleration_block(control),acceleration_history(control));
+    }
+}
+
+template<class Result>
+void validate_coupled_iteration_state(const ModelHIterationState& state,const Result& result,
+        const ModelHControl3D& control,std::size_t cells,ArrayView<const double> prescribed_b) {
+    for(const auto& field:state.temperature)check(view(field),cells);
+    check(view(state.previous),cells*(prescribed_b.size?2:3));
+    if(state.chunk.has_value()
+        || result.stop!=TemperatureStop::budget_exhausted
+        || (control.max_iterations?result.iterations>=control.max_iterations:result.iterations!=0)
+        || state.have_q!=(result.iterations!=0)
+        || !std::isfinite(state.previous_q) || (!state.have_q && state.previous_q!=0.)
+        || !std::isfinite(result.residual) || result.residual<0.
+        || (state.have_q?!std::isfinite(result.q_b):!std::isnan(result.q_b)))
+        throw std::invalid_argument("invalid saved model-h 3D iteration");
+    if(prescribed_b.size && !std::equal(state.temperature[1].begin(),state.temperature[1].end(),prescribed_b.data))
+        throw std::invalid_argument("saved model-h prescribed field differs");
+    if(static_cast<std::uint8_t>(state.ilut_state)>2)
+        throw std::invalid_argument("invalid saved model-h ILUT state");
+    const bool expect_anchor=state.ilut_state==ModelHIlutState::valid;
+    for(std::size_t s=0;s<3;++s) {
+        if(expect_anchor) check(view(state.ilut_anchor_temperature[s]),cells);
+        else if(!state.ilut_anchor_temperature[s].empty())
+            throw std::invalid_argument("unexpected saved model-h ILUT anchor");
+    }
+    if(expect_anchor && prescribed_b.size
+        && !std::equal(state.ilut_anchor_temperature[1].begin(),state.ilut_anchor_temperature[1].end(),prescribed_b.data))
+        throw std::invalid_argument("saved model-h ILUT anchor prescribed field differs");
+    if(result.iterations==0 && (state.ilut_state!=ModelHIlutState::unfactorized
+        || state.total_krylov_steps!=0 || state.max_step_krylov_steps!=0
+        || state.factorizations!=0 || state.max_step_true_residual!=0.))
+        throw std::invalid_argument("invalid initial saved model-h linear state");
+    if(!std::isfinite(state.max_step_true_residual) || state.max_step_true_residual<0.
+        || state.max_step_krylov_steps>state.total_krylov_steps
+        || (expect_anchor && state.factorizations==0)
+        || result.total_krylov_steps!=state.total_krylov_steps
+        || result.max_step_krylov_steps!=state.max_step_krylov_steps
+        || result.factorizations!=state.factorizations
+        || result.max_step_true_residual!=state.max_step_true_residual
+        || result.linear_steps.size()>result.iterations)
+        throw std::invalid_argument("inconsistent saved model-h linear telemetry");
+    std::size_t last=0;
+    for(const auto& check:result.finishing_checks) {
+        if(check.iterations<=last || check.iterations>result.iterations)
+            throw std::invalid_argument("invalid saved model-h finishing history");
+        last=check.iterations;
     }
 }
 

@@ -22,6 +22,15 @@ Report samples(const tpmshx_property_sampling_v1& values) {
 }
 Object model_h_settings(const tpmshx_stage_execution_v1& run, size_t i) {
     const auto& r = run.model_h.records[i];
+    if (r.coupled_newton) {
+        if (r.refined > 1 || !r.max_iterations || r.chunk_iterations || r.total_iteration_budget < r.max_iterations
+            || !std::isfinite(r.temperature_tolerance) || r.temperature_tolerance <= 0
+            || !std::isfinite(r.q_relative_tolerance) || r.q_relative_tolerance < 0)
+            throw std::invalid_argument("invalid native model-h iteration record");
+        return Object{{"iteration_unit", "coupled_field_step"}, {"max_iterations", r.max_iterations},
+            {"temperature_update_tolerance_K", r.temperature_tolerance}, {"q_relative_tolerance", r.q_relative_tolerance},
+            {"total_iteration_budget", r.total_iteration_budget}};
+    }
     if (r.refined > 1 || !r.max_iterations || !r.chunk_iterations || r.total_iteration_budget < r.max_iterations
         || !std::isfinite(r.temperature_tolerance) || r.temperature_tolerance <= 0
         || !std::isfinite(r.q_relative_tolerance) || r.q_relative_tolerance < 0)
@@ -213,23 +222,50 @@ Report effective_settings(const SavedVolume& saved, const VolumeResultView& resu
     }
     const auto& raw=result.raw;
     auto main=thermal_recipe(run, view.settings.last, false);
+    const bool coupled_3d = run.model_h.count && run.model_h.records[run.model_h.count-1].coupled_newton;
     if (raw.outer_count && p.shape[2]>1 && (raw.thermal_mode==0 || run.model_h.count)) {
-        const auto recorded=run.model_h.count ? run.model_h.records[run.model_h.count-1].total_iteration_budget : 0;
-        const auto controls=tpmshx::detail::volume_thermal_controls(c.thermal_iterations,recorded,c.thermal_relaxation,
-                                                                    raw.thermal_mode==1 && c.refined_port_energy);
-        if (!run.model_h.count) {
-            // Staggered temperature has no model-h iteration record.
-            main=Object{{"algorithm", text(run.algorithm)}, {"max_iterations", controls.max_iterations},
-                {"chunk_iterations", controls.chunk_iterations}, {"q_relative_tolerance", controls.q_relative_tolerance}};
+        if (coupled_3d) {
+            auto& settings=std::get<Object>(main.value);
+            if (raw.has_model_h) {
+                const auto& mh = raw.model_h;
+                settings.emplace("total_krylov_steps", mh.total_krylov_steps);
+                settings.emplace("max_step_krylov_steps", mh.max_step_krylov_steps);
+                settings.emplace("factorizations", mh.factorizations);
+                settings.emplace("max_step_true_residual", mh.max_step_true_residual);
+                List steps;
+                constexpr const char* reasons[]{"none", "initial", "slow_prev", "mid_budget", "stagnation"};
+                for (size_t k=0; k<mh.linear_step_count; ++k) {
+                    const auto& st = mh.linear_steps[k];
+                    const char* reason = st.rebuild_reason < 5 ? reasons[st.rebuild_reason] : "unknown";
+                    steps.emplace_back(Object{
+                        {"newton_step", st.newton_step}, {"krylov_steps", st.krylov_steps},
+                        {"rebuilt", bool(st.rebuilt)}, {"rebuild_reason", reason},
+                        {"row_scale_min", st.row_scale_min}, {"row_scale_max", st.row_scale_max},
+                        {"true_residual", st.true_residual}, {"alpha", st.alpha}
+                    });
+                }
+                settings.emplace("linear_steps", std::move(steps));
+            }
+        } else {
+            const auto recorded=run.model_h.count ? run.model_h.records[run.model_h.count-1].total_iteration_budget : 0;
+            const auto controls=tpmshx::detail::volume_thermal_controls(c.thermal_iterations,recorded,c.thermal_relaxation,
+                                                                        false);
+            if (!run.model_h.count) {
+                // Staggered temperature has no model-h iteration record.
+                main=Object{{"algorithm", text(run.algorithm)}, {"max_iterations", controls.max_iterations},
+                    {"chunk_iterations", controls.chunk_iterations}, {"q_relative_tolerance", controls.q_relative_tolerance}};
+            }
+            auto& settings=std::get<Object>(main.value);
+            settings.emplace("relaxation", controls.alpha_a);
+            if (controls.alpha_solid!=controls.alpha_a) settings.emplace("solid_relaxation", controls.alpha_solid);
         }
-        auto& settings=std::get<Object>(main.value);
-        settings.emplace("relaxation", controls.alpha_a);
-        if (controls.alpha_solid!=controls.alpha_a) settings.emplace("solid_relaxation", controls.alpha_solid);
     }
     constexpr const char* envelopes[]{"raise", "warn", "off"};
     Object startup{{"used", bool(raw.outer_count && raw.outer[0].startup_total_iterations)}};
-    if (raw.outer_count && raw.outer[0].startup_total_iterations && run.model_h.count)
+    if (raw.outer_count && raw.outer[0].startup_total_iterations && run.model_h.count) {
         startup.emplace("first_call_iteration_cap", run.model_h.records[0].max_iterations);
+        if (coupled_3d) startup.emplace("step_limit_min", 1. / 4096.);
+    }
     return numerical("full_3d", full_models(saved.models),
         {{"sides", std::move(active)}, {"df_mode", saved.df_mode ? "experimental" : "cfd_smooth"},
          {"solve_B", bool(p.solve_b)}, {"f2", f2(c.simple.convergence)}, {"initial_iterations", c.initial_simple_iterations},

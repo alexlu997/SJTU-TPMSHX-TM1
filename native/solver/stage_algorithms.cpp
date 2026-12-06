@@ -20,7 +20,7 @@ const char* model_h_algorithm(uint32_t dimension) noexcept {
     case 2:
         return "shared_fv_model_h_2d_defect_v1";
     case 3:
-        return "shared_fv_model_h_3d_compensated_v1";
+        return "shared_fv_model_h_3d_sou_newton_gmres_ilut_v1";
     default:
         return nullptr;
     }

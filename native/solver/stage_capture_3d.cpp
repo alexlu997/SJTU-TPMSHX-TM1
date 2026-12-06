@@ -349,7 +349,7 @@ public:
             executed.red_black = resolved.red_black_energy && !temperature_transport;
         } else if (raw->thermal_mode == 1) {
             executed.algorithm = temperature_ledger.algorithm ? temperature_ledger.algorithm : model_h_algorithm(3);
-            executed.red_black = resolved.red_black_energy;
+            executed.red_black = 0;
         } else executed.algorithm = true_h.energy_algorithm;
     }
     void prepared_ranges(const SavedVolume& saved) {
@@ -529,7 +529,7 @@ public:
         executed.update_scale = raw->update_scale;
         executed.model_h = raw->model_h_iterations;
         acceleration.assign(raw->model_h_acceleration, raw->model_h_acceleration + raw->model_h_acceleration_count);
-        executed.acceleration = acceleration.data();
+        executed.acceleration = acceleration.empty() ? nullptr : acceleration.data();
         finish_execution(executed, e, records);
         for (size_t i = 0; i < raw->simple_failure_count; ++i) {
             const std::string_view name = raw->simple_failures[i];

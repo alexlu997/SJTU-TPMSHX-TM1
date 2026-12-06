@@ -53,11 +53,17 @@ extern "C" TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL test_model_h_3d(
             {static_cast<int>(config[8]),values[1],v(21),v(22),{}},v(23)};
         Callbacks cb{config[9]};
         cb.capture=config[10]!=0; cb.state={out(3),out(4),out(5)};
-        ModelHControl3D control{config[0],config[1],values[2],values[3],values[4],values[5],
-            config[2]!=0,config[3]!=0,config[4]!=0,cancel,progress,&cb};
+        ModelHControl3D control{};
+        control.max_iterations=config[0];
+        control.q_relative_tolerance=values[2];
+        control.warm_start=config[2]!=0;
+        control.cancel=cancel;
+        control.progress=progress;
+        control.context=&cb;
         control.strict_energy_balance=config[11]!=0;
         control.cpu_threads=config[12];
         control.temperature_tolerance=values[6];
+        control.step_limit=values[3];
         const auto result=solve_model_h_3d(grid,a,b,v(6),v(7),{out(3),out(4),out(5)},control);
         const auto& audit=result.audit;
         const std::size_t initial[]{static_cast<std::size_t>(result.stop),result.iterations,cb.calls,cb.progress,cb.last,

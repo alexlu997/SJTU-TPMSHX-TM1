@@ -51,7 +51,11 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHIterationSettings*) {
     FIELD(max_iterations) FIELD(chunk_iterations) FIELD(temperature_tolerance) FIELD(q_relative_tolerance) FIELD(total_iteration_budget)
-    FIELD(accelerate) FIELD(acceleration_sweeps) FIELD(acceleration_history)
+    FIELD(accelerate) FIELD(acceleration_sweeps) FIELD(acceleration_history) FIELD(coupled_newton)
+}
+template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHLinearStepRecord*) {
+    FIELD(newton_step) FIELD(krylov_steps) FIELD(rebuilt) FIELD(rebuild_reason) FIELD(row_scale_min)
+    FIELD(row_scale_max) FIELD(true_residual) FIELD(alpha)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DControl*) {
     FIELD(max_outer) FIELD(initial_simple_iterations) FIELD(warm_simple_iterations) FIELD(thermal_iterations) FIELD(outer_temperature_tolerance)
@@ -152,6 +156,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHResult3D*) {
     FIELD(stop) FIELD(iterations) FIELD(residual) FIELD(q_b) FIELD(audit_available)
     FIELD(has_sources) FIELD(audit) FIELD(finishing_checks) FIELD(physical_audit_available) FIELD(energy_error_ratio)
+    FIELD(total_krylov_steps) FIELD(max_step_krylov_steps) FIELD(factorizations) FIELD(max_step_true_residual) FIELD(linear_steps)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ClipCounts*) {
     FIELD(a) FIELD(b)
@@ -232,12 +237,14 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHIterationState*) {
     FIELD(temperature) FIELD(previous) FIELD(previous_q) FIELD(have_q) FIELD(chunk)
+    FIELD(ilut_state) FIELD(ilut_anchor_temperature) FIELD(total_krylov_steps) FIELD(max_step_krylov_steps)
+    FIELD(factorizations) FIELD(max_step_true_residual)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHRunState2D*) {
     FIELD(iteration) FIELD(result)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHRunState3D*) {
-    FIELD(iteration) FIELD(result) FIELD(carry)
+    FIELD(iteration) FIELD(result)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,TemperatureRunState*) {
     FIELD(temperature) FIELD(result)
@@ -253,6 +260,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Enth
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DThermalRunState*) {
     FIELD(evidence) FIELD(record) FIELD(initial) FIELD(budget) FIELD(remaining)
+    FIELD(startup_attempt) FIELD(startup_alpha_max)
     FIELD(model_h_2d) FIELD(model_h_3d) FIELD(staggered) FIELD(enthalpy)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full2DSide*) {
@@ -404,6 +412,7 @@ int enum_max(SimpleStop) {return static_cast<int>(SimpleStop::post_closure);}
 int enum_max(TemperatureStop) {return static_cast<int>(TemperatureStop::cancelled);}
 int enum_max(EnthalpyStop) {return static_cast<int>(EnthalpyStop::cancelled);}
 int enum_max(EnthalpyAlgorithm) {return static_cast<int>(EnthalpyAlgorithm::temperature_sou);}
+int enum_max(ModelHIlutState) {return static_cast<int>(ModelHIlutState::needs_rebuild);}
 
 template<class T> T checked_number(Stored<T> value) {
     bool valid=true;

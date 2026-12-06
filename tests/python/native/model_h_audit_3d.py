@@ -256,3 +256,83 @@ def _model_h_balance(temperatures, Ts, masses, coefficients, directions, inlets,
         telescoping_error_W=float(all_residual.sum())+external+explicit,
         qualification='No physical acceptance inferred. Non-inlet inflow uses numerical self-extrapolation; its external h is unspecified.')
     return result
+
+
+def independent_energy_mass_audit_3d(
+        temperatures, Ts, masses, fluids, directions, inlets, masks,
+        conductivities, Kss, exchanges, widths, *,
+        sources=None, solid_source=None, solve_b=True):
+    """Independently verify 3D energy balance, telescoping, and SIMPLE mass divergence.
+
+    Reconstructs every face enthalpy, Fourier power, exchange, cell residual,
+    and per-cell mass divergence directly from returned temperatures and frozen
+    masses, without trusting any solver-reported pass flag.
+    """
+    from tm1.physical_models.tpms_props import model_h_coefficients
+    dx, dy, dz = (np.asarray(w, dtype=np.float64) for w in widths)
+    shape = tuple(int(w.size) for w in (dx, dy, dz))
+    zeros = np.zeros(shape, dtype=np.float64)
+    src_list = [zeros, zeros] if sources is None else [
+        np.asarray(s, dtype=np.float64) if (s is not None and np.size(s)) else zeros for s in sources]
+    src_s = zeros if (solid_source is None or not np.size(solid_source)) else np.asarray(solid_source, dtype=np.float64)
+    coeffs = tuple(model_h_coefficients(f) for f in fluids)
+    eps = (np.full(shape, 0.35), np.full(shape, 0.35))
+    balance = _model_h_balance(
+        temperatures, Ts, masses, coeffs, directions, inlets, masks,
+        conductivities, Kss, exchanges, eps, src_list, src_s, dx, dy, dz)
+
+    volume = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
+    # Recompute exact per-cell residuals and energy scale (same scale as native physical ledger).
+    t_all = [np.asarray(temperatures[0], dtype=np.float64),
+             np.asarray(temperatures[1], dtype=np.float64),
+             np.asarray(Ts, dtype=np.float64)]
+    t_span = max(float(max(x.max() for x in t_all) - min(x.min() for x in t_all)), 1.0)
+    exchange_scale = float(np.sum((np.asarray(exchanges[0]) + np.asarray(exchanges[1])) * volume) * t_span)
+    q_scales = [abs(balance['sides'][s]['convective_inward_W'] + balance['sides'][s]['inlet_diffusion_inward_W'])
+                for s in ('A', 'B')]
+    energy_scale = max(exchange_scale, max(q_scales), 1.0)
+
+    phases = ('A', 'B', 'solid') if solve_b else ('A', 'solid')
+    ledger = balance['_physical_ledger']
+    l1_ratios = {}
+    net_ratios = {}
+    for phase in phases:
+        res_field = ledger['residual'][phase]
+        l1_ratios[phase] = float(np.sum(np.abs(res_field))) / energy_scale
+        net_ratios[phase] = abs(float(np.sum(res_field))) / energy_scale
+    total_l1_ratio = sum(l1_ratios.values())
+    max_phase_l1_ratio = max(l1_ratios.values())
+    max_phase_net_ratio = max(net_ratios.values())
+    net_balance_ratio = abs(balance['full_residual_sum_W']) / energy_scale
+
+    # Direct SIMPLE mass divergence per cell from signed face mass flows.
+    mass_div_max = {}
+    for label, mass in zip(('A', 'B'), masses):
+        if label == 'B' and not solve_b:
+            mass_div_max[label] = 0.0
+            continue
+        div = _face_divergence(mass)
+        mass_div_max[label] = float(np.max(np.abs(div)))
+
+    telescoping_abs = abs(balance['telescoping_error_W'])
+    gates = dict(
+        boundary_complete=bool(balance['physical_boundary_complete']),
+        l1_ok=bool(max_phase_l1_ratio <= 1e-7),
+        net_ok=bool(max_phase_net_ratio <= 1e-7 and net_balance_ratio <= 1e-7),
+        telescoping_ok=bool(telescoping_abs <= 1e-11),
+        mass_ok=bool(max(mass_div_max.values()) <= 1e-8),
+    )
+    return dict(
+        passed=all(gates.values()),
+        gates=gates,
+        energy_scale_W=energy_scale,
+        l1_ratios=l1_ratios,
+        net_ratios=net_ratios,
+        max_phase_l1_ratio=max_phase_l1_ratio,
+        total_l1_ratio=total_l1_ratio,
+        max_phase_net_ratio=max_phase_net_ratio,
+        net_balance_ratio=net_balance_ratio,
+        telescoping_error_W=telescoping_abs,
+        mass_div_max_kg_s=mass_div_max,
+        balance=balance,
+    )

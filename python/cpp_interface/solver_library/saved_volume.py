@@ -177,7 +177,9 @@ def run_controls(options, cfg):
     iterations = cfg.get('max_iter_simple')
     if iterations is not None:
         options['max_iter_simple'] = _iteration_count(iterations)
-    options['thermal_iterations'] = _iteration_count(prepared['ltne_max_iter'])
+    ltne_max_iter = prepared.get('ltne_max_iter')
+    if ltne_max_iter is not None:
+        options['thermal_iterations'] = _iteration_count(ltne_max_iter)
     outer_tol = cfg.get('outer_tol_K')
     if outer_tol is not None:
         options['outer_tol_K'] = number(outer_tol)

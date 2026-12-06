@@ -226,8 +226,8 @@ CMake 对实例化该共享行的每个源文件施加文件级禁止浮点收�
 | --- | --- |
 | Quick Design 定／均物性与独立 CC | `temperature_driver.cpp` 中的 `solve_temperature` 在每个物性轮使用固定系数和热容输运，完整边界残差比须 `<= 1e-7`。Quick 平面交叉流（`nz=1`）通过[联立温度求解器](../native/solver/quick_coupled_temperature.hpp)用 GMRES 和 ILUT 更新两侧流体及固体温度。其他采用受保护线迭代的工况，每步最多进行 4 次点扫描，再以 `0.6` 阻尼试算一次线牛顿更新。 |
 | 空气／水完整二维温度与三维 CC（`Nz = 1`） | 严格 `solve_model_h_2d`：积分 `h(T)`、A-SOU/B-FOU（`model_h_tface_sou_fou_strict_v3`）、准备态质量／K／`h_v`、三维 `Nz = 1` 物理厚度缩放及 `<= 1e-7` 完整边界账本。 |
-| 空气／水完整三维 CC（`Nz > 1`） | 严格 `solve_model_h_3d`：积分 `h(T)`、双侧 SOU（`model_h_tface_sou_sou_strict_v3`）、给定 B 侧热源支持、非对称几何、严格水／水及 `<= 1e-7` 完整边界账本。 |
-| 生产 model-h | 非严格 `solve_model_h_2d` / `solve_model_h_3d`，保持既有资格与停止规则。 |
+| 空气／水完整三维 CC（`Nz > 1`） | 严格 `solve_model_h_3d`：积分 `h(T)`、双侧 SOU 耦合 Newton-GMRES/ILUT（`model_h_tface_sou_sou_strict_newton_gmres_ilut_v1`）、给定 B 侧热源支持、非对称几何、严格水／水及 `<= 1e-7` 完整边界账本。 |
+| 生产 model-h | 非严格 `solve_model_h_2d`（既有分块 GS）与 `solve_model_h_3d`（耦合 Newton-GMRES/ILUT，`shared_fv_model_h_3d_sou_newton_gmres_ilut_v1`），保持既有资格规则。 |
 | 完整三维 true-h 准备 | `true_h_preparation` 校验 CC 输入并投影交错面，在 EOS 求解前执行零次温度扫描。 |
 | 交错／MAC 研究 | 保留既有投影、缓存与热容面准备，不继承 fullCC 积分焓资格。 |
 | True-h | `enthalpy_driver.cpp` 默认 T-SOU，保持独立 EOS 关系与物理门槛。 |
