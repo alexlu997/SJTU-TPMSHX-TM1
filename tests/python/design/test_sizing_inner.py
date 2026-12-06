@@ -300,3 +300,126 @@ def test_water_interval_search_still_cancels(monkeypatch):
     with pytest.raises(CancelledError):
         sizing.solve_Lx(_case(), 'Diamond', 7., .5, .084, 'cross', control=control)
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize('arrangement,expect_single', [('cross', True), ('counter', False)])
+def test_water_interval_search_avoids_duplicate_cold_solve_when_qtol_fixed(
+        monkeypatch, arrangement, expect_single):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+
+    case = replace(_case(), Q=150.)
+    calls = []
+
+    def thermal(case, topo, l, t, s, length, arr, **kwargs):
+        calls.append((length, kwargs['tol'], kwargs['init']))
+        if length > .3:
+            raise QuickDesignWaterFieldError('controlled water hotspot')
+        return ForwardResult(400. - length, 330., 1000. * length, 1000. * length,
+                             .001, .001, 1000., 1000.,
+                             fields=tuple(np.full((2, 2, 1), 330.) for _ in range(3)),
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    length, result = sizing.solve_Lx(case, 'Diamond', 7., .5, .084, arrangement)
+    assert .15 <= length <= .15 + sizing.TOL
+    assert result.Q_hot >= case.Q
+    # Skip the initial upper-bound call that triggers search_water_interval.
+    cold_calls = calls[1:]
+    assert all(init is None for _, _, init in cold_calls)
+    by_length = {}
+    for lx, tol, _ in cold_calls:
+        by_length.setdefault(lx, []).append(tol)
+    if expect_single:
+        assert all(tols == [sizing.LTNE_TOL] for tols in by_length.values())
+    else:
+        assert any(tols == [sizing.SIZING_TOL, sizing.LTNE_TOL] for tols in by_length.values())
+        assert by_length[length] == [sizing.SIZING_TOL, sizing.LTNE_TOL]
+
+
+def test_water_interval_search_preserves_budget_boundary(monkeypatch):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+
+    case = replace(_case(), Q=150.)
+
+    def run_window(lo_win, hi_win):
+        calls = []
+
+        def thermal(c, topo, l, t, s, length, arr, **kwargs):
+            calls.append((length, kwargs['tol'], kwargs['init']))
+            if not (lo_win <= length <= hi_win):
+                raise QuickDesignWaterFieldError('controlled water hotspot')
+            duty = 150. + 1000. * (length - lo_win)
+            return ForwardResult(400. - length, 330., duty, duty,
+                                 .001, .001, 1000., 1000.,
+                                 fields=tuple(np.full((2, 2, 1), 330.) for _ in range(3)),
+                                 run_status={'converged': True})
+
+        monkeypatch.setattr(sizing, 'forward', thermal)
+        return calls, sizing.solve_Lx(case, 'Diamond', 7., .5, .084, 'cross')
+
+    # Target first met on attempt 64: no verification slot remains, so search exhausts.
+    with pytest.raises(QuickDesignWaterFieldError, match='water-state-search-exhausted') as caught:
+        run_window(.4294625, .4296625)
+    assert caught.value.details['cold_evaluations'] == sizing.WATER_SEARCH_EVALS
+
+    # Earlier feasible samples still consume their verification slots in the 64-slot budget.
+    calls, (length, result) = run_window(.178, .185)
+    assert length == pytest.approx(.17813867187500002, abs=0., rel=0.)
+    assert result.Q_hot >= case.Q
+    # 1 initial upper-bound failure + 59 distinct cold evaluations (5 verification slots reused).
+    assert len(calls) - 1 == 59
+
+
+@pytest.mark.parametrize('callback_kind', ['cancel', 'progress'])
+def test_water_interval_search_keeps_two_step_path_with_callbacks(monkeypatch, callback_kind):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl
+
+    case = replace(_case(), Q=10.)
+    calls = []
+    polls = 0
+    progress_events = []
+
+    def thermal(c, topo, l, t, s, length, arr, **kwargs):
+        calls.append((length, kwargs['tol'], kwargs['init']))
+        if length > .3:
+            raise QuickDesignWaterFieldError('controlled water hotspot')
+        ctrl = kwargs.get('control')
+        if ctrl is not None:
+            ctrl.report_progress(100)
+        return ForwardResult(400. - length, 330., 1000. * length, 1000. * length,
+                             .001, .001, 1000., 1000.,
+                             fields=tuple(np.full((2, 2, 1), 330.) for _ in range(3)),
+                             run_status={'converged': True})
+
+    def cancel_on_fourth_poll():
+        nonlocal polls
+        polls += 1
+        return polls >= 4
+
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    if callback_kind == 'cancel':
+        control = RunControl(cancel_check=cancel_on_fourth_poll)
+        # Poll 1: initial ev(hi); poll 2: sample(lo) SIZING_TOL; poll 3: sample(lo) LTNE_TOL;
+        # poll 4: sample(hi) triggers cancellation identically to the baseline two-step path.
+        with pytest.raises(CancelledError):
+            sizing.solve_Lx(case, 'Diamond', 7., .5, .084, 'cross', control=control)
+        assert polls == 4
+        assert [(lx, tol) for lx, tol, _ in calls[1:]] == [
+            (.014, sizing.SIZING_TOL), (.014, sizing.LTNE_TOL),
+        ]
+    else:
+        control = RunControl(progress=progress_events.append)
+        length, _ = sizing.solve_Lx(case, 'Diamond', 7., .5, .084, 'cross', control=control)
+        assert length == pytest.approx(.014)
+        assert [(lx, tol) for lx, tol, _ in calls[1:3]] == [
+            (.014, sizing.SIZING_TOL), (.014, sizing.LTNE_TOL),
+        ]
+        assert len(progress_events) == 2
