@@ -91,6 +91,7 @@ void audit(const PressureSystem& a, const std::vector<double>& x, PressureResult
 }
 
 struct DirectOrdering {
+    // A restored stream computes this order again from its current graph and pins.
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
     std::vector<int> permutation;

@@ -51,6 +51,8 @@ struct Observation {
     int status = -1;
     tpmshx_superlu_result result{};
     double maximum_error = 0., relative_residual = 0.;
+    std::vector<double> x;
+    std::vector<int> perm_c;
 };
 
 void clean(const tpmshx_superlu_result& result) {
@@ -60,22 +62,31 @@ void clean(const tpmshx_superlu_result& result) {
             "SuperLU error message is not NUL terminated");
 }
 
-Observation solve(bool rowwise, const tpmshx_superlu_test_control* control = nullptr) {
+Observation solve(bool rowwise, const tpmshx_superlu_test_control* control = nullptr,
+                  const tpmshx_superlu_colamd* ordering = nullptr) {
     System system(rowwise);
     const auto original_values = system.values;
     const auto original_rhs = system.rhs;
     Observation observation;
     const auto test_solve = rowwise ? tpmshx_superlu_test_solve_csr : tpmshx_superlu_test_solve_csc;
     const auto regular_solve = rowwise ? tpmshx_superlu_solve_csr : tpmshx_superlu_solve_csc;
-    observation.status = control
-        ? test_solve(
+    if (ordering) {
+        require(rowwise, "Raw COLAMD order requires CSR");
+        observation.status = tpmshx_superlu_test_solve_csr_colamd(
             system.n, static_cast<int>(system.values.size()), system.columns.data(),
             system.rows.data(), system.values.data(), system.rhs.data(),
-            system.perm_c.data(), system.perm_r.data(), control, &observation.result)
-        : regular_solve(
+            system.perm_c.data(), system.perm_r.data(), ordering, control, &observation.result);
+    } else if (control) {
+        observation.status = test_solve(
+            system.n, static_cast<int>(system.values.size()), system.columns.data(),
+            system.rows.data(), system.values.data(), system.rhs.data(),
+            system.perm_c.data(), system.perm_r.data(), control, &observation.result);
+    } else {
+        observation.status = regular_solve(
             system.n, static_cast<int>(system.values.size()), system.columns.data(),
             system.rows.data(), system.values.data(), system.rhs.data(),
             system.perm_c.data(), system.perm_r.data(), &observation.result);
+    }
     clean(observation.result);
     if (observation.status == TPMSHX_SUPERLU_OK && observation.result.info == 0) {
         std::vector<double> residual(system.n, 0.);
@@ -96,6 +107,8 @@ Observation solve(bool rowwise, const tpmshx_superlu_test_control* control = nul
         observation.relative_residual = std::sqrt(r2 / b2);
         require(observation.maximum_error <= 1e-12, "SuperLU known solution error exceeds gate");
         require(observation.relative_residual <= 1e-12, "SuperLU original residual exceeds gate");
+        observation.x = system.rhs;
+        observation.perm_c = system.perm_c;
     }
     // Borrowed caller buffers must remain owned and writable after failures.
     std::fill(system.values.begin(), system.values.end(), 17.);
@@ -103,8 +116,8 @@ Observation solve(bool rowwise, const tpmshx_superlu_test_control* control = nul
     return observation;
 }
 
-Observation success(bool rowwise) {
-    auto observation = solve(rowwise);
+Observation success(bool rowwise, const tpmshx_superlu_colamd* ordering = nullptr) {
+    auto observation = solve(rowwise, nullptr, ordering);
     require(observation.status == TPMSHX_SUPERLU_OK && observation.result.info == 0,
             "subsequent normal SuperLU solve did not recover");
     require(observation.result.allocation_attempts > 0 && observation.result.peak_bytes > 0,
@@ -112,8 +125,38 @@ Observation success(bool rowwise) {
     return observation;
 }
 
+void check_colamd(const Observation& reference) {
+    std::vector<int> raw(reference.perm_c.size());
+    const tpmshx_superlu_colamd compute{nullptr, raw.data()};
+    const auto first = success(true, &compute);
+    const auto original = raw;
+    const tpmshx_superlu_colamd reuse{raw.data(), nullptr};
+    const auto next = success(true, &reuse);
+    require(raw == original && raw != reference.perm_c, "Expected the raw order before tree postorder");
+    require(next.result.allocation_attempts < first.result.allocation_attempts, "COLAMD ran on cache hit");
+    for (const auto* ordering : {&compute, &reuse}) {
+        const auto& observed = ordering == &compute ? first : next;
+        require(observed.perm_c == reference.perm_c &&
+                std::memcmp(observed.x.data(), reference.x.data(), reference.x.size()*sizeof(double)) == 0,
+                "Explicit COLAMD changed the numerical solution or final column order");
+        for (std::size_t i = 1; i <= observed.result.allocation_attempts; ++i) {
+            tpmshx_superlu_test_control fault{i, nullptr, nullptr};
+            const auto failed = solve(true, &fault, ordering);
+            require(failed.status == TPMSHX_SUPERLU_ALLOCATION && failed.result.allocation_attempts == i,
+                    "COLAMD allocation failure escaped the C boundary");
+        }
+        success(true, ordering);
+        require(raw == original, "The saved COLAMD order changed during recovery");
+    }
+    raw[0] = raw[1];
+    require(solve(true, nullptr, &reuse).status == TPMSHX_SUPERLU_INVALID_ARGUMENT, "Duplicate saved column");
+    raw[0] = static_cast<int>(raw.size());
+    require(solve(true, nullptr, &reuse).status == TPMSHX_SUPERLU_INVALID_ARGUMENT, "Saved column out of range");
+}
+
 void allocations(bool rowwise) {
     const auto baseline = success(rowwise);
+    if (rowwise) check_colamd(baseline);
     const auto count = baseline.result.allocation_attempts;
     for (std::size_t ordinal = 1; ordinal <= count; ++ordinal) {
         tpmshx_superlu_test_control control{ordinal, nullptr, nullptr};
@@ -193,7 +236,19 @@ void singular(bool rowwise) {
 }
 
 void concurrent(bool rowwise) {
-    const auto count = success(rowwise).result.allocation_attempts;
+    const auto reference = success(rowwise);
+    auto saved_count = reference.result.allocation_attempts;
+    std::vector<int> orders[2];
+    tpmshx_superlu_colamd saved[2]{};
+    if (rowwise) {
+        for (int side = 0; side < 2; ++side) {
+            orders[side].resize(reference.perm_c.size());
+            const tpmshx_superlu_colamd compute{nullptr, orders[side].data()};
+            success(true, &compute);
+            saved[side].saved = orders[side].data();
+        }
+        saved_count = success(true, &saved[0]).result.allocation_attempts;
+    }
     constexpr int rounds = 40;
     std::atomic<int> arrived{0}, successes{0}, faults{0};
     std::string errors[2];
@@ -201,6 +256,7 @@ void concurrent(bool rowwise) {
     for (int worker = 0; worker < 2; ++worker) {
         workers[worker] = std::thread([&, worker] {
             for (int round = 0; round < rounds; ++round) {
+                const auto* ordering = rowwise && (round / 2) % 2 ? &saved[worker] : nullptr;
                 arrived.fetch_add(1, std::memory_order_acq_rel);
                 while (arrived.load(std::memory_order_acquire) < 2 * (round + 1))
                     std::this_thread::yield();
@@ -208,15 +264,16 @@ void concurrent(bool rowwise) {
                     // Each round overlaps one failure call with one healthy call;
                     // alternate which thread fails to check TLS reset/recovery.
                     if (worker == round % 2) {
+                        const auto count = ordering ? saved_count : reference.result.allocation_attempts;
                         const std::size_t ordinal = 1 + (static_cast<std::size_t>(round) * 7) % count;
                         tpmshx_superlu_test_control control{ordinal, nullptr, nullptr};
-                        const auto failed = solve(rowwise, &control);
+                        const auto failed = solve(rowwise, &control, ordering);
                         require(failed.status == TPMSHX_SUPERLU_ALLOCATION
                                 && failed.result.allocation_attempts == ordinal,
                                 "one thread's fault injection leaked into another context");
                         ++faults;
                     } else {
-                        success(rowwise);
+                        success(rowwise, ordering);
                         ++successes;
                     }
                 } catch (const std::exception& error) {
@@ -224,7 +281,8 @@ void concurrent(bool rowwise) {
                     if (errors[worker].empty()) errors[worker] = error.what();
                 }
             }
-            try { success(rowwise); } catch (const std::exception& error) { errors[worker] = error.what(); }
+            try { success(rowwise, rowwise ? &saved[worker] : nullptr); }
+            catch (const std::exception& error) { errors[worker] = error.what(); }
         });
     }
     for (auto& worker : workers) worker.join();

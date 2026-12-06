@@ -106,6 +106,45 @@ def test_dimension_and_exact_2000_cell_switch(pressure_executable, dimension, n,
     verify(job,result,expected,direct=method == 'superlu_colamd')
 
 
+def test_direct_order_reuse_matches_a_fresh_solve(pressure_executable):
+    n = 49
+    matrix = sparse.diags((-.4, -.8, 3.7, -1.1, -.6), (-7, -1, 0, 1, 7),
+                          shape=(n, n), format='lil')
+    for row in (0, 1):
+        matrix[row, :] = 0.
+        matrix[row, row] = 1.
+    matrix = matrix.tocsr()
+    pins = np.zeros(n, dtype=int)
+    pins[0] = 1
+    moved_pin = np.roll(pins, 1)
+    expected = np.sin(np.arange(n) * .17)
+    expected[:2] = 0.
+    varied = matrix.copy()
+    varied.data[varied.data < 0.] *= .93
+    indices = np.arange(n)
+    indices[[18, 27]] = indices[[27, 18]]
+    changed = varied[indices][:, indices]
+    changed.sort_indices()
+    assert np.array_equal(changed.indptr, varied.indptr)
+    assert not np.array_equal(changed.indices, varied.indices)
+    jobs = [request(a, a @ expected, p, dimension=2)
+            for a, p in ((matrix, pins), (varied, pins), (changed, pins), (changed, moved_pin))]
+    singular = sparse.eye(n, format='lil')
+    singular[-2, -1] = singular[-1, -2] = 1.
+    failed_job = request(singular, np.zeros(n), moved_pin, dimension=2)
+    jobs += [failed_job, jobs[-1]]
+    for job, warm in zip(jobs, run_requests(pressure_executable, jobs), strict=True):
+        cold, = run_requests(pressure_executable, [job])
+        if job is failed_job:
+            assert warm['status'] == cold['status'] == 'linear_failure'
+            assert cold['exit'] == warm['exit'] == 'singular' and warm['x'] == []
+            continue
+        assert warm['method'] == cold['method'] == 'superlu_colamd'
+        verify(job, warm, expected, direct=True)
+        assert np.asarray(warm['x']).tobytes() == np.asarray(cold['x']).tobytes()
+        assert warm['relative_residual'] == cold['relative_residual']
+
+
 @pytest.mark.parametrize('rtol', [1e-3,1e-7])
 def test_nonzero_small_rhs_and_zero_rhs_are_distinct(pressure_executable, rtol):
     matrix, expected, pins = manufactured()

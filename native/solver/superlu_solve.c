@@ -144,9 +144,7 @@ static int protected_solve(Context* context, int n, int nnz,
         if (context->ordering) {
             const tpmshx_superlu_colamd* order = context->ordering;
             /* dgssv factors the NC view of the transpose for CSR input. */
-            if (order->saved) {
-                memcpy(perm_c, order->saved, (size_t)n * sizeof(*perm_c));
-            } else {
+            if (order->computed) {
                 SuperMatrix transpose = {SLU_NC, SLU_D, SLU_GE, n, n, &column_store};
                 get_perm_c(COLAMD, &transpose, perm_c);
                 memcpy(order->computed, perm_c, (size_t)n * sizeof(*perm_c));
@@ -180,21 +178,22 @@ static int solve_sparse(Context* context, int rowwise,
     if (context->ordering) {
         const int* saved = context->ordering->saved;
         int* computed = context->ordering->computed;
-        if ((saved != NULL) == (computed != NULL) || saved == perm_c || saved == perm_r
+        if ((saved != NULL) == (computed != NULL) || perm_c == perm_r || saved == perm_c || saved == perm_r
             || computed == perm_c || computed == perm_r) {
             snprintf(result->message, sizeof(result->message), "COLAMD needs one separate saved or computed buffer");
             return TPMSHX_SUPERLU_INVALID_ARGUMENT;
         }
         if (saved) {
-            /* SuperLU uses the permutation entries as array indices. */
-            memset(perm_c, 0, (size_t)n * sizeof(*perm_c));
+            /* DOFACT sets perm_r before pivoting, so it can mark used indices here. */
+            memset(perm_r, 0, (size_t)n * sizeof(*perm_r));
             for (int i = 0; i < n; ++i) {
                 const int col = saved[i];
-                if (col < 0 || col >= n || perm_c[col]) {
+                if (col < 0 || col >= n || perm_r[col]) {
                     snprintf(result->message, sizeof(result->message), "invalid saved COLAMD permutation");
                     return TPMSHX_SUPERLU_INVALID_ARGUMENT;
                 }
-                perm_c[col] = 1;
+                perm_r[col] = 1;
+                perm_c[i] = col;
             }
         }
     }

@@ -42,9 +42,9 @@ int tpmshx_superlu_solve_csr(
     int n, int nnz, const int* rowptr, const int* colind, double* values,
     double* x, int* perm_c, int* perm_r, tpmshx_superlu_result* result);
 
-/* Raw COLAMD order, before SuperLU postorders the elimination tree. Supply
- * one buffer of n integers, separate from the working permutations. Read a
- * previous output only for the same CSR pattern, or write a new order. */
+/* Supply one buffer of n integers, separate from both working permutations.
+ * computed receives the raw COLAMD order before the elimination tree postorder.
+ * Save it only after a successful solve. Use saved for the same CSR pattern. */
 typedef struct tpmshx_superlu_colamd {
     const int* saved;
     int* computed;
