@@ -1544,7 +1544,7 @@ def test_public_3d_fault_classification_and_checkpoint_preservation(native_path,
         captured_phases.append(phase)
         if phase == 1 and not ov_ckpt_path.exists():
             save_solver_checkpoint(
-                SolverCheckpoint(ov_case_path, overflow.case_id, overflow.model_refs, state), ov_ckpt_path)
+                SolverCheckpoint(str(ov_case_path), overflow.case_id, overflow.model_refs, state), ov_ckpt_path)
     with pytest.raises(FloatingPointError) as caught_num:
         cpp_run(overflow, control(native_path), checkpoint=record_before_fault)
     assert caught_num.value.diagnostic['code'] == 'numeric.floating_point'
@@ -1560,7 +1560,7 @@ def test_public_3d_fault_classification_and_checkpoint_preservation(native_path,
     ckpt_path = tmp_path / 'healthy.ckpt.h5'
     def pause(state):
         if int(state['state.phase'][0]) in (1, 2) and int(state['state.result.outer.size'][0]) == 1:
-            save_solver_checkpoint(SolverCheckpoint(case_path, base.case_id, base.model_refs, state), ckpt_path)
+            save_solver_checkpoint(SolverCheckpoint(str(case_path), base.case_id, base.model_refs, state), ckpt_path)
             raise _PauseCheckpoint
     with pytest.raises(_PauseCheckpoint):
         native_run(base, control(native_path), checkpoint=pause)
@@ -1658,20 +1658,25 @@ def test_public_result_carries_step_records_for_all_outers_water_rejections_and_
 
 
 def test_natural_slow_step_needs_rebuild_hdf5_relocated_cross_thread_resume(native_path, tmp_path):
-    from tm1.data_types.compute_config import ComputeConfig, FluidConfig, GeometryConfig, SolverConfig, SolverFlags
+    from tm1.data_types.compute_config import ComputeConfig
     from tm1.file_io.case_io import save_case
     from tm1.file_io.result_io import load_result
     from tm1.file_io.solver_checkpoint_io import load_solver_checkpoint
 
-    # Stretched port-wall-refined thin-z air-air grid that naturally exceeds 160 Krylov steps -> needs_rebuild (2).
-    cfg = ComputeConfig(
-        geometry=GeometryConfig(L_dom_m=0.1, H_dom_m=0.1, Lz_m=0.004, L_cell_mm=4.0, t_wall_mm=0.6, k_s_W_mK=200.0),
-        fluid_A=FluidConfig(type='air', T_in_K=420.0, P_in_Pa=101325.0, u_mps=4.0),
-        fluid_B=FluidConfig(type='air', T_in_K=300.0, P_in_Pa=101325.0, u_mps=4.0),
-        solver=SolverConfig(Nx=20, Ny=20, Nz=8, max_outer_ltne=1, max_iter_simple=40, model_h_max_iterations=20),
-        flags=SolverFlags(port_wall_refine=True),
+    # Stretched port-wall-refined 30x30x30 high-k_s air-air grid that naturally exceeds 160 Krylov steps -> needs_rebuild (2).
+    base_cfg = ComputeConfig.from_json(ROOT / 'examples/three_module/air_3d.json')
+    cfg = replace(
+        base_cfg,
+        geometry=replace(base_cfg.geometry, k_s_W_mK=400.0),
+        fluid_A=replace(base_cfg.fluid_A, u_mps=1.5),
+        fluid_B=replace(base_cfg.fluid_B, u_mps=1.5),
+        solver=replace(base_cfg.solver, Nx=30, Ny=30, Nz=20, max_outer_ltne=2, max_iter_simple=25, model_h_max_iterations=10),
+        flags=replace(base_cfg.flags, port_wall_refine=True),
     )
     prepared = prepare_case(cfg, case_id='natural-needs-rebuild-e2e')
+    params = dict(prepared.parameters)
+    params['prepared'] = dict(params['prepared'], max_outer=1)
+    prepared = replace(prepared, parameters=params)
     expected = cpp_run(prepared, control(native_path, cpu_threads=1))
     assert any(st['krylov_steps'] > 160 for row in expected.metadata['model_h_iterations']['records']
                for st in row['linear_steps']), expected.metadata['model_h_iterations']['records']

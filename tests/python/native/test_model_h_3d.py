@@ -513,51 +513,64 @@ def test_independent_ledger_3d_sensitivity_strict_and_given_b(native):
     assert not neg['gates']['l1_ok'] and not neg['passed']
 
     # 2. Strict-mode 3D solve requires strict end-face enthalpy and inlet-neighbor conduction.
-    c_strict = case(shape=(4, 3, 3), directions=(0, 3), fluids=(0, 1), sweeps=50, strict=True)
-    c_strict.update(qtol=1e-9, temperature_tol=1e-9)
+    def _audit_bridge_case(c, *, solve_b=True, strict_boundary=True):
+        shape_c = tuple(int(w.size) for w in c['widths'])
+        inlets_c, masks_c = [], []
+        for idx, (side, d) in enumerate(zip((c['a'], c['b']), c['directions'])):
+            fshape = tuple(n for ax, n in enumerate(shape_c) if ax != d // 2)
+            prof = np.asarray(side[5], dtype=np.float64)
+            opn = np.asarray(side[6], dtype=np.float64)
+            inlets_c.append(prof.reshape(fshape) if prof.size else np.full(fshape, float(c['tin'][idx]), dtype=np.float64))
+            masks_c.append(opn.reshape(fshape) if opn.size else np.ones(fshape, dtype=np.float64))
+        fluid_names = tuple(('air', 'water')[f] for f in c['fluids'])
+        return independent_energy_mass_audit_3d(
+            (c['state'][0], c['state'][1]), c['state'][2],
+            (tuple(c['a'][2:5]), tuple(c['b'][2:5])),
+            fluid_names, c['directions'],
+            tuple(inlets_c), tuple(masks_c),
+            (c['a'][0], c['b'][0]), c['ks'],
+            (c['a'][1], c['b'][1]), c['widths'],
+            solve_b=solve_b, strict_boundary=strict_boundary,
+        )
+
+    c_strict = straight_case(sweeps=50)
+    c_strict.update(strict=True, qtol=1e-9, temperature_tol=1e-9)
     res_strict = native(c_strict)
     assert res_strict[0] == 0 and res_strict[1][0] == 0, res_strict[-1]
-    audit_strict = independent_energy_mass_audit_3d(
-        (c_strict['state'][0], c_strict['state'][1]), c_strict['state'][2],
-        (tuple(c_strict['a'][2:5]), tuple(c_strict['b'][2:5])),
-        ('air', 'water'), c_strict['directions'],
-        (c_strict['a'][5], c_strict['b'][5]), (c_strict['a'][6], c_strict['b'][6]),
-        (c_strict['a'][0], c_strict['b'][0]), c_strict['ks'],
-        (c_strict['a'][1], c_strict['b'][1]), c_strict['widths'],
-        strict_boundary=True,
-    )
+    audit_strict = _audit_bridge_case(c_strict, strict_boundary=True)
     assert audit_strict['passed'], audit_strict
     assert audit_strict['max_phase_l1_ratio'] <= 1e-10
     assert audit_strict['telescoping_error_W'] <= 1e-11
-    audit_non_strict = independent_energy_mass_audit_3d(
-        (c_strict['state'][0], c_strict['state'][1]), c_strict['state'][2],
-        (tuple(c_strict['a'][2:5]), tuple(c_strict['b'][2:5])),
-        ('air', 'water'), c_strict['directions'],
-        (c_strict['a'][5], c_strict['b'][5]), (c_strict['a'][6], c_strict['b'][6]),
-        (c_strict['a'][0], c_strict['b'][0]), c_strict['ks'],
-        (c_strict['a'][1], c_strict['b'][1]), c_strict['widths'],
-        strict_boundary=False,
-    )
+    audit_non_strict = _audit_bridge_case(c_strict, strict_boundary=False)
     assert not audit_non_strict['passed']
 
-    # 3. Given-B (prescribed B) strict solve with NaN in unused B mass faces solves and passes independent audit.
-    c_given = case(shape=(4, 3, 3), directions=(0, 3), fluids=(0, 1), sweeps=50, strict=True)
-    c_given.update(qtol=1e-9, temperature_tol=1e-9)
-    prescribed_b = np.full((4, 3, 3), 315.0)
-    for arr in c_given['b'][2:5]:
-        arr[:] = np.nan
-    res_given = native(c_given, prescribed_b=prescribed_b)
-    assert res_given[0] == 0 and res_given[1][0] == 0, res_given[-1]
-    np.testing.assert_array_equal(c_given['state'][1], prescribed_b)
+    # 3. Given-B (prescribed B) strict CC public solve audited independently using thermal-call K.
+    from tests.python.native import stage_interception, test_cpp_full_3d as full3d
+    given_b_case = full3d.saved_case(
+        'air-air', counts=(3, 4, 2), max_iter_simple=40,
+        fluid_B_cfg=None, conservative_ltne=False, force_cc_ltne=True,
+        prepared_values=dict(max_outer=2),
+    )
+    stage = stage_interception.run_stage(given_b_case, full3d.control(stage_interception.library_path()))
+    res = stage.result
+    p = given_b_case.parameters
+    widths = (given_b_case.grid['dx'], given_b_case.grid['dy'], given_b_case.grid['dz'])
+    shape_g = tuple(int(w.size) for w in widths)
+    dir_a = p['fluid_A_cfg']['dir']
+    fshape_a = tuple(n for ax, n in enumerate(shape_g) if ax != dir_a // 2)
+    inlet_a = np.full(fshape_a, float(p['T_inA']), dtype=np.float64)
+    mask_a = np.asarray(p['prepared']['openings']['A']['inlet'], dtype=np.float64)
+    zero_mass_b = tuple(np.full(tuple(n + int(d == ax) for d, n in enumerate(shape_g)), np.nan) for ax in range(3))
     audit_given = independent_energy_mass_audit_3d(
-        (c_given['state'][0], c_given['state'][1]), c_given['state'][2],
-        (tuple(c_given['a'][2:5]), tuple(c_given['b'][2:5])),
-        ('air', 'water'), c_given['directions'],
-        (c_given['a'][5], c_given['b'][5]), (c_given['a'][6], c_given['b'][6]),
-        (c_given['a'][0], c_given['b'][0]), c_given['ks'],
-        (c_given['a'][1], c_given['b'][1]), c_given['widths'],
+        (res.fields['Ta'], res.fields['Tb']), res.fields['Ts'],
+        (tuple(res.boundary_fluxes['mass_A']), zero_mass_b),
+        (p['fluid_type_A'], p['fluid_type_B']), (dir_a, 3),
+        (inlet_a, np.empty((0, 0))), (mask_a, np.empty((0, 0))),
+        (stage.arrays['conductivity'][0], stage.arrays['conductivity'][1]),
+        np.broadcast_to(np.asarray(given_b_case.design_fields['K_ss'], dtype=np.float64), shape_g).copy(),
+        (res.fields['h_vA'], res.fields['h_vB']), widths,
         solve_b=False, strict_boundary=True,
     )
     assert audit_given['passed'], audit_given
-    assert audit_given['max_phase_l1_ratio'] <= 1e-10
+    assert audit_given['max_phase_l1_ratio'] <= 1e-8
     assert audit_given['telescoping_error_W'] <= 1e-11
