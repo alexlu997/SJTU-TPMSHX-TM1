@@ -170,6 +170,9 @@ def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
             # Resolve a submodule's Git directory before making its private copy.
             original = source / metadata.read_text(encoding="utf-8").removeprefix("gitdir: ").strip()
             metadata = Path(shutil.copytree(original.resolve(), private / "module.git", symlinks=True))
+            # The copied core.worktree path refers to the original parent checkout.
+            run(["git", "config", "--file", metadata / "config", "--unset-all", "core.worktree"],
+                log, cwd=private, env=_git_environment(private), accepted_codes=(0, 5))
         read_env = _git_environment(snapshot)
         source_git = ["git", f"--git-dir={metadata}"]
         checkout_options = []
