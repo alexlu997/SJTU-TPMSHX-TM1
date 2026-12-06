@@ -90,18 +90,29 @@ void audit(const PressureSystem& a, const std::vector<double>& x, PressureResult
     if (!std::isfinite(result.relative_residual)) throw std::domain_error("nonfinite original pressure residual");
 }
 
-void direct(const PressureSystem& a, PressureResult& result) {
+struct DirectOrdering {
+    // A restored stream computes this order again from its current graph and pins.
+    std::vector<int> row_offsets, columns;
+    std::vector<unsigned char> pins;
+    std::vector<int> permutation;
+};
+
+void direct(const PressureSystem& a, PressureResult& result, DirectOrdering& order) {
     const auto started = Clock::now();
     const int n = static_cast<int>(a.rhs.size()), nnz = static_cast<int>(a.values.size());
     std::vector<int> perm_c(n), perm_r(n);
     std::vector<double> values = a.values, x = a.rhs;
+    const bool reuse = order.row_offsets == a.row_offsets && order.columns == a.columns && order.pins == a.pin_mask;
+    std::vector<int> computed(reuse ? 0 : n);
+    const tpmshx_superlu_colamd colamd{reuse ? order.permutation.data() : nullptr,
+                                       reuse ? nullptr : computed.data()};
     // Every potentially aborting library call is inside one pure C region;
     // errors return normally to this C++ frame, preserving vector lifetimes.
     tpmshx_superlu_result linear{};
     // spsolve receives CSR in the Python SIMPLE owner. Retain SuperLU's
     // SLU_NR/transpose route, whose rounding can affect the SOU branch history.
-    const int status = tpmshx_superlu_solve_csr(n,nnz,a.row_offsets.data(),a.columns.data(),values.data(),
-        x.data(),perm_c.data(),perm_r.data(),&linear);
+    const int status = tpmshx_superlu_solve_csr_colamd(n,nnz,a.row_offsets.data(),a.columns.data(),values.data(),
+        x.data(),perm_c.data(),perm_r.data(),&colamd,&linear);
     result.solve_seconds += seconds(started);
     const int info = linear.info;
     result.superlu_info = info;
@@ -119,12 +130,16 @@ void direct(const PressureSystem& a, PressureResult& result) {
     audit(a,x,result);
     result.success = result.relative_residual <= direct_residual_tolerance && result.pin_max_abs <= pin_tolerance;
     result.exit = result.success ? "solved" : "direct_residual_failure";
-    if (result.success) result.x = std::move(x);
+    if (result.success) {
+        if (!reuse) order = {a.row_offsets,a.columns,a.pin_mask,std::move(computed)};
+        result.x = std::move(x);
+    }
 }
 
 }  // namespace
 
 struct PressureCandidate::Impl {
+    DirectOrdering direct_order;
     std::unique_ptr<classical_detail::ClassicalAmg> hierarchy;
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
@@ -173,7 +188,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
     const auto n = a.rhs.size();
     if (control.dimension == 2 || n <= amg_gate) {
         result.method = "superlu_colamd";
-        direct(a,result);
+        direct(a,result,impl_->direct_order);
         return result;
     }
     result.method = "pyamg_classical_bicgstab";
@@ -234,7 +249,7 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
         result.x = std::move(attempt.x);
     } else {
         result.method = "superlu_after_amg";
-        direct(a,result);
+        direct(a,result,impl_->direct_order);
     }
     return result;
 }

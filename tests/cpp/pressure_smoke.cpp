@@ -161,6 +161,16 @@ int smoke() {
     if (!small.success || small.method != "superlu_colamd"
         || std::abs(small.x[0]) > 1e-12 || std::abs(small.x[1]-2.) > 1e-12
         || std::abs(small.x[2]+1.) > 1e-12) return 1;
+    PressureCandidate restored_direct;
+    const auto direct_state = solver.snapshot();
+    if (direct_state.construction || direct_state.rebuild_count) return 10;
+    restored_direct.restore(direct_state);
+    auto changed = direct;
+    changed.values[2] = 4.25;
+    changed.rhs[2] = -8.3;
+    const auto warm = solver.solve(changed), cold = restored_direct.solve(changed);
+    if (!warm.success || !cold.success || warm.x != cold.x || warm.x == small.x
+        || warm.relative_residual != cold.relative_residual) return 11;
     std::vector<double> expected;
     auto large = tridiagonal(2001,expected);
     auto iterated = solver.solve(large);
