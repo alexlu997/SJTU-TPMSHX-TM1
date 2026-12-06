@@ -1,4 +1,5 @@
-"""Keep fixed source checks when a native dependency fetch is interrupted."""
+"""Check locked native sources during fetch and patch verification."""
+import os
 from pathlib import Path
 import subprocess
 
@@ -35,7 +36,7 @@ def source_fetch(tmp_path, monkeypatch):
             pass
         elif command[1] == "rev-parse":
             code, output = (0, state["revision"] + "\n") if state["ready"] else (1, "")
-        elif command[1] == "status":
+        elif "ls-files" in command:
             output = state["dirty"]
         elif command[1] == "fetch":
             state["fetches"].append(command)
@@ -50,6 +51,7 @@ def source_fetch(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(command, code, output)
 
     monkeypatch.setattr(native.subprocess, "run", process)
+    monkeypatch.setattr(native, "_verify_checkout", lambda *args: False)
     return cache, source, spec, state, delays
 
 
@@ -109,3 +111,135 @@ def test_incomplete_source_with_local_files_is_not_reset(source_fetch):
         native.fetch_eigen(cache)
     assert not state["fetches"]
     assert local.read_text() == "keep this file\n"
+
+
+def _git(directory, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", *args],
+                                   cwd=directory, env=env, text=True).strip()
+
+
+def _snapshot(directory):
+    return {p.relative_to(directory): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+            for p in [directory, *directory.rglob("*")]}
+
+
+@pytest.fixture
+def locked_checkout(tmp_path, monkeypatch):
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--quiet")
+    _git(upstream, "config", "core.autocrlf", "false")
+    (upstream / "Eigen").mkdir()
+    (upstream / "Eigen/SparseLU").write_bytes(b"header\n")
+    (upstream / "Eigen/.gitignore").write_bytes(b"/nested.output\n")
+    (upstream / ".gitignore").write_bytes(b"*.generated\n")
+    (upstream / ".gitattributes").write_bytes(b"*.c filter=local diff=local\n")
+    for name in ("a.c", "b.c", "other.c"):
+        (upstream / name).write_bytes(f"original {name}\n2\n3\n4\n5\n6\n".encode())
+    _git(upstream, "add", ".")
+    _git(upstream, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "commit", "--quiet", "--no-gpg-sign", "-m", "original")
+    spec = {"directory": "dependency", "repository": upstream.as_uri(), "commit": _git(upstream, "rev-parse", "HEAD"),
+            "scipy-version": "test", "scipy-patch-files": ["a.c", "b.c"]}
+    monkeypatch.setattr(native, "LOCK", {"sources": {"superlu": spec}})
+    source = native.fetch_source(tmp_path, "superlu")
+    assert _git(source, "rev-parse", "--is-shallow-repository") == "true"
+    assert (source / ".git/HEAD").read_text().strip() == spec["commit"]
+    return source, spec
+
+
+def test_superlu_verification_preserves_objects_and_index(tmp_path, monkeypatch, locked_checkout):
+    source, spec = locked_checkout
+    _git(source, "config", "core.autocrlf", "true")
+    for name in spec["scipy-patch-files"]:
+        path = source / name
+        data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"original", b"corrected")
+        path.write_bytes(data.replace(b"\n", b"\r\n"))
+    prefix = "scipy/sparse/linalg/_dsolve/SuperLU/"
+    patch = native.scipy_patch(tmp_path)
+    patch.parent.mkdir()
+    patch.write_text(_git(source, "diff", f"--src-prefix=a/{prefix}", f"--dst-prefix=b/{prefix}") + "\n",
+                     encoding="utf-8", newline="\n")
+    _git(source, "restore", "--worktree", "--", *spec["scipy-patch-files"])
+    native.verify_sources(tmp_path)
+    native.apply_lu_patch(tmp_path)
+    for name in spec["scipy-patch-files"]:
+        assert (source / name).read_bytes().startswith(f"corrected {name}\r\n".encode())
+
+    oid = _git(source, "hash-object", "-w", "a.c")
+    stored = source / ".git/objects" / oid[:2] / oid[2:]
+    for target in (stored, source / ".git/index", source / "other.c"):
+        os.utime(target, (1_600_000_000, 1_600_000_000))
+
+    # Each configured helper records a call, including a server-side hook during a local clone.
+    calls = tmp_path / "helper-calls"
+    hook = tmp_path / "helper.sh"
+    hook.write_text('#!/bin/sh\nprintf called >> "$TM1_HELPER_CALLS"\nexit 1\n',
+                    encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    for key in ("core.fsmonitor", "diff.external", "diff.local.textconv", "filter.local.clean"):
+        _git(source, "config", key, hook.as_posix())
+    _git(source, "config", "core.splitIndex", "true")
+    home = tmp_path / "home"
+    home.mkdir()
+    _git(source, "config", "--file", home / ".gitconfig", "uploadpack.packObjectsHook", hook.as_posix())
+    excludes = home / "user-ignore"
+    excludes.write_bytes(b"extra.txt\n")
+    _git(source, "config", "--file", home / ".gitconfig", "core.excludesFile", excludes.as_posix())
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TM1_HELPER_CALLS", str(calls))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "wrong.git"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(source / ".git/objects"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "caller-index"))
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", str(hook))
+
+    def verify(error=None):
+        before = _snapshot(source)
+        if error:
+            with pytest.raises(RuntimeError, match=error):
+                native.verify_sources(tmp_path)
+        else:
+            native.verify_sources(tmp_path)
+            native.apply_lu_patch(tmp_path)
+        assert _snapshot(source) == before
+        assert not list((tmp_path / "build").iterdir())
+        assert not calls.exists()
+        assert not (tmp_path / "caller-index").exists()
+
+    generated = source / "header.generated"
+    generated.write_bytes(b"generated header\n")
+    (source / "Eigen/nested.output").write_bytes(b"generated output\n")
+    verify()
+    for name in ("a.c", "other.c"):
+        path = source / name
+        corrected = path.read_bytes()
+        path.write_bytes(corrected + b"extra edit\r\n")
+        verify(name)
+        path.write_bytes(corrected)
+    (source / "extra.txt").write_bytes(b"unapproved\n")
+    verify("extra.txt")
+    (source / "extra.txt").unlink()
+    local_rules = source / "local"
+    local_rules.mkdir()
+    (local_rules / ".gitignore").write_bytes(b"*\n")
+    (local_rules / "extra.c").write_bytes(b"extra\n")
+    verify("extra.c")
+    _git(source, "add", "--force", "header.generated")
+    generated.unlink()
+    verify("header.generated")
+
+
+def test_fetched_eigen_checks_all_files_without_changing_the_index(tmp_path, monkeypatch, locked_checkout):
+    source, spec = locked_checkout
+    monkeypatch.setattr(native, "LOCK", {"sources": {"eigen": spec}})
+    for path in (source / ".git/index", source / "Eigen/SparseLU"):
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+    before = _snapshot(source)
+    native.fetch_eigen(tmp_path)
+    assert _snapshot(source) == before
+    (source / "extra.c").write_bytes(b"extra\n")
+    before = _snapshot(source)
+    with pytest.raises(RuntimeError, match="extra.c"):
+        native.verify_sources(tmp_path)
+    assert _snapshot(source) == before

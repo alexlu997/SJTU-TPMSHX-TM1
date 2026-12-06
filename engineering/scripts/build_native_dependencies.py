@@ -58,7 +58,8 @@ EXTENSIONS = {
 
 
 def run(command: list[str | Path], log: Path, *, cwd: Path = ROOT,
-        input_text: str | None = None, env: dict[str, str] | None = None) -> str:
+        input_text: str | None = None, env: dict[str, str] | None = None,
+        accepted_codes: tuple[int, ...] = (0,)) -> str:
     """Preserve complete command output, including failures, in the cache."""
     command = [str(arg) for arg in command]
     print(subprocess.list2cmdline(command), flush=True)
@@ -68,7 +69,7 @@ def run(command: list[str | Path], log: Path, *, cwd: Path = ROOT,
     with log.open("a", encoding="utf-8") as stream:
         stream.write(subprocess.list2cmdline(command) + "\n" + result.stdout)
         stream.write(f"\nexit={result.returncode}\n")
-    if result.returncode:
+    if result.returncode not in accepted_codes:
         raise RuntimeError(f"Command failed ({result.returncode}); see {log}\n{result.stdout[-4000:]}")
     return result.stdout
 
@@ -143,28 +144,11 @@ def download(url: str, target: Path) -> None:
     partial.replace(target)
 
 
-def verify_sources(cache: Path, *, models_only: bool = False) -> None:
-    for name, spec in LOCK["sources"].items():
-        if models_only and name != "coolprop" and "cpm-name" not in spec:
-            continue
-        source = cache / "src" / spec["directory"]
-        log = cache / "logs" / f"verify-source-{name}.log"
-        actual = run(["git", "rev-parse", "HEAD"], log, cwd=source).strip()
-        if actual != spec["commit"]:
-            raise RuntimeError(f"{name}: source commit differs from the lock")
-        if name == "superlu":
-            changed = run(["git", "diff", "--name-only", "HEAD"], log, cwd=source).strip()
-            if changed:
-                verify_lu_patch(cache)
-        else:
-            run(["git", "diff", "--exit-code", "--ignore-submodules=untracked", "HEAD"], log, cwd=source)
-        for module in spec.get("submodules", []):
-            actual = run(["git", "rev-parse", "HEAD"], log,
-                         cwd=source / module["path"]).strip()
-            if actual != module["commit"]:
-                raise RuntimeError(f"{name}/{module['path']}: submodule differs from the lock")
-            run(["git", "diff", "--exit-code", "--ignore-submodules=untracked", "HEAD"], log,
-                cwd=source / module["path"])
+def _git_environment(directory: Path) -> dict[str, str]:
+    """Select this checkout independently of the caller's Git repository."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_CEILING_DIRECTORIES=str(directory.resolve().parent))
+    return env
 
 
 def scipy_patch(cache: Path) -> Path:
@@ -172,41 +156,105 @@ def scipy_patch(cache: Path) -> Path:
     return cache / "downloads" / f"scipy-{version}-superlu-changes.patch"
 
 
-def verify_lu_patch(cache: Path) -> None:
-    """Compare the entire tracked tree with exactly the selected correction.
+def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
+                     superlu: bool = False, require_correction: bool = False) -> bool:
+    """Compare the complete working file tree in a private repository. Return true for corrected SuperLU."""
+    build = cache / "build"
+    build.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="verify-source-", dir=build) as temporary:
+        private = Path(temporary).resolve()
+        snapshot = private / "source"
+        shutil.copytree(source, snapshot, symlinks=True)
+        metadata = snapshot / ".git"
+        read_env = _git_environment(snapshot)
+        checkout_options = []
+        for key, default in (("core.autocrlf", "false"), ("core.eol", "native"),
+                             ("core.filemode", "true"), ("core.symlinks", "true")):
+            value = run(["git", "config", "--default", default, "--get", key],
+                        log, cwd=metadata, env=read_env).strip()
+            checkout_options.extend(["-c", f"{key}={value}"])
 
-    The temporary index does not touch the source checkout's real Git index.
-    This detects other edits even inside one of the three corrected files.
-    """
+        # Only checkout rules for line endings and file modes apply to the private comparison.
+        env = {**_git_environment(private), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_ATTR_NOSYSTEM": "1"}
+        repository = private / "expected.git"
+        run(["git", "clone", "--bare", "--no-local", "--depth=1", "--", metadata, repository],
+            log, cwd=private, env=env)
+        git = ["git", "-c", f"core.attributesFile={os.devnull}", "-c", f"core.excludesFile={os.devnull}",
+               *checkout_options, f"--git-dir={repository}"]
+
+        def check(*args: str | Path, work_tree: Path = snapshot, input_text: str | None = None,
+                  accepted_codes: tuple[int, ...] = (0,)) -> str:
+            return run([*git, f"--work-tree={work_tree}", *args], log, cwd=work_tree, env=env,
+                       input_text=input_text, accepted_codes=accepted_codes)
+
+        actual_commit = check("rev-parse", "HEAD").strip()
+        if actual_commit != commit:
+            raise RuntimeError(f"{source.name}: source commit differs from the lock")
+
+        # The copied index also records forced additions of ignored files and staged-only additions.
+        for index in [metadata / "index", *metadata.glob("sharedindex.*")]:
+            shutil.copyfile(index, repository / index.name)
+        check("diff-index", "--cached", "--no-renames", "--diff-filter=A", "--name-status", "--exit-code", "HEAD", "--")
+        (repository / "index").unlink()
+        check("read-tree", "HEAD")
+        others = check("ls-files", "--others", "-z")
+        if others:
+            # Only the lock's .gitignore files define generated outputs on a previously built checkout.
+            rules = private / "ignore-rules"
+            rules.mkdir()
+            files = check("ls-files", "-z", "--", ":(glob)**/.gitignore")
+            if files:
+                check("checkout-index", f"--prefix={rules.as_posix()}/", "-z", "--stdin", input_text=files)
+            ignored = check("check-ignore", "--no-index", "-z", "--stdin", work_tree=rules,
+                            input_text=others, accepted_codes=(0, 1))
+            extras = sorted(set(others.split("\0")) - set(ignored.split("\0")))
+            if extras:
+                raise RuntimeError(f"{source.name}: extra source files: {', '.join(extras)}")
+        pristine = check("rev-parse", "HEAD^{tree}").strip()
+        check("add", "--update", "--", ".")
+        actual = check("write-tree").strip()
+        if actual == pristine and not require_correction:
+            return False
+        expected = pristine
+        if superlu:
+            check("read-tree", "HEAD")
+            files = LOCK["sources"]["superlu"]["scipy-patch-files"]
+            check("apply", "--cached", "-p6", *[f"--include={name}" for name in files], scipy_patch(cache).resolve())
+            expected = check("write-tree").strip()
+        check("diff-tree", "--no-renames", "--no-commit-id", "--name-status", "--exit-code", "-r", expected, actual)
+        return superlu
+
+
+def verify_sources(cache: Path, *, models_only: bool = False) -> None:
+    for name, spec in LOCK["sources"].items():
+        if models_only and name != "coolprop" and "cpm-name" not in spec:
+            continue
+        source = cache / "src" / spec["directory"]
+        log = cache / "logs" / f"verify-source-{name}.log"
+        _verify_checkout(cache, source, spec["commit"], log, superlu=name == "superlu")
+
+
+def verify_lu_patch(cache: Path) -> None:
+    """Require the locked source with precisely the selected correction."""
     spec = LOCK["sources"]["superlu"]
-    source = cache / "src" / spec["directory"]
-    log = cache / "logs" / "verify-superlu-corrections.log"
-    (cache / "build").mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="verify-superlu-", dir=cache / "build") as temporary:
-        env = {**os.environ, "GIT_INDEX_FILE": str(Path(temporary) / "index")}
-        run(["git", "read-tree", "HEAD"], log, cwd=source, env=env)
-        run(["git", "apply", "--cached", "-p6",
-             *[f"--include={name}" for name in spec["scipy-patch-files"]], scipy_patch(cache)],
-            log, cwd=source, env=env)
-        run(["git", "diff", "--exit-code"], log, cwd=source, env=env)
+    _verify_checkout(cache, cache / "src" / spec["directory"], spec["commit"],
+                     cache / "logs/verify-superlu-corrections.log", superlu=True, require_correction=True)
 
 
 def apply_lu_patch(cache: Path) -> None:
     spec = LOCK["sources"]["superlu"]
     source = cache / "src" / spec["directory"]
+    log = cache / "logs" / "patch-superlu.log"
     patch = scipy_patch(cache)
     if not patch.is_file():
         raise RuntimeError("Missing locked SciPy correction; run fetch first")
-    command = ["git", "apply", "-p6", *[f"--include={name}" for name in spec["scipy-patch-files"]]]
-    # Accept precisely the selected patch either unapplied or already applied.
-    ready = subprocess.run([*command, "--reverse", "--check", str(patch)], cwd=source,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if ready.returncode == 0:
-        verify_lu_patch(cache)
+    if _verify_checkout(cache, source, spec["commit"], log, superlu=True):
         return
-    log = cache / "logs" / "patch-superlu.log"
-    run([*command, "--check", patch], log, cwd=source)
-    run([*command, patch], log, cwd=source)
+    command = ["git", "apply", "-p6", *[f"--include={name}" for name in spec["scipy-patch-files"]]]
+    env = _git_environment(source)
+    run([*command, "--check", patch.resolve()], log, cwd=source, env=env)
+    run([*command, patch.resolve()], log, cwd=source, env=env)
     verify_lu_patch(cache)
 
 
@@ -214,19 +262,21 @@ def fetch_source(cache: Path, name: str) -> Path:
     spec = LOCK["sources"][name]
     source = cache / "src" / spec["directory"]
     log = cache / "logs" / f"fetch-{name}.log"
+    env = _git_environment(source)
     if not (source / ".git").exists():
         source.mkdir(parents=True, exist_ok=True)
-        run(["git", "init", source], log)
-        run(["git", "remote", "add", "origin", spec["repository"]], log, cwd=source)
+        run(["git", "init", source], log, env=env)
+        run(["git", "remote", "add", "origin", spec["repository"]], log, cwd=source, env=env)
     # A failed fetch leaves an initialized repository without HEAD.
-    head = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=source,
+    head = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=source, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if head.returncode == 1:
-        if run(["git", "status", "--porcelain", "--untracked-files=all"], log, cwd=source).strip():
+        if (any(path.name != ".git" for path in source.iterdir())
+                or run(["git", "-c", "core.fsmonitor=false", "ls-files", "--cached"], log, cwd=source, env=env).strip()):
             raise RuntimeError(f"Incomplete {name} source contains local changes")
         for attempt in range(5):
             try:
-                run(["git", "fetch", "--depth", "1", spec["repository"], spec["commit"]], log, cwd=source)
+                run(["git", "fetch", "--depth", "1", spec["repository"], spec["commit"]], log, cwd=source, env=env)
                 break
             except RuntimeError as error:
                 busy = ("GitLab is currently unable to handle this request due to load" in str(error)
@@ -236,8 +286,8 @@ def fetch_source(cache: Path, name: str) -> Path:
                 delay = 10 * 2**attempt
                 print(f"Source server is busy; retry the fixed {name} fetch in {delay} seconds", flush=True)
                 time.sleep(delay)
-        run(["git", "checkout", "--detach", spec["commit"]], log, cwd=source)
-    actual = run(["git", "rev-parse", "HEAD"], log, cwd=source).strip()
+        run(["git", "checkout", "--detach", spec["commit"]], log, cwd=source, env=env)
+    actual = run(["git", "rev-parse", "HEAD"], log, cwd=source, env=env).strip()
     if actual != spec["commit"]:
         raise RuntimeError(f"{name}: source commit differs from the lock")
     return source
@@ -247,9 +297,7 @@ def fetch_eigen(cache: Path) -> None:
     """Fetch only the fixed headers used by the EOS-free thermal library."""
     source = fetch_source(cache, "eigen")
     log = cache / "logs" / "fetch-eigen.log"
-    changed = run(["git", "status", "--porcelain", "--untracked-files=all"], log, cwd=source).strip()
-    if changed:
-        raise RuntimeError("Eigen source worktree is not clean")
+    _verify_checkout(cache, source, LOCK["sources"]["eigen"]["commit"], log)
     if not (source / "Eigen/SparseLU").is_file():
         raise RuntimeError("Locked Eigen/SparseLU header is missing")
 
@@ -709,9 +757,7 @@ def publish(cache: Path, host: str, python: Path, lock: Path, component: str = "
     source_changes = None
     # A source archive can be inside another Git checkout.
     if (ROOT / ".git").exists():
-        git_env = {key: value for key, value in os.environ.items()
-                   if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
-        git_env["GIT_CEILING_DIRECTORIES"] = str(ROOT.parent)
+        git_env = _git_environment(ROOT)
         source_commit = run(["git", "rev-parse", "HEAD"], log, cwd=ROOT, env=git_env).strip()
         source_changes = run(["git", "status", "--porcelain", "--untracked-files=no"],
                              log, cwd=ROOT, env=git_env).splitlines()
