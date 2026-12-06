@@ -44,13 +44,13 @@ public:
 };
 
 struct GmresPolicy {
-    int restart = 20;
-    int max_krylov = 250;
-    int mid_rebuild_krylov = 120;
-    int slow_invalidate_krylov = 160;
+    int restart = 30;
+    int max_krylov = static_cast<int>(model_h_common::coupled_gmres_max_krylov);
+    int mid_rebuild_krylov = static_cast<int>(model_h_common::coupled_gmres_mid_rebuild_krylov);
+    int slow_invalidate_krylov = static_cast<int>(model_h_common::coupled_gmres_slow_invalidate_krylov);
     int fill_factor = 2;
     double drop_tolerance = 1e-3;
-    double true_residual_limit = 1e-8;
+    double true_residual_limit = model_h_common::coupled_gmres_true_residual_limit;
 };
 
 struct GmresStepOutcome {
@@ -59,6 +59,7 @@ struct GmresStepOutcome {
     bool rebuilt_in_step = false;
     std::uint8_t rebuild_reason = 0;  // 0=none, 1=initial, 2=slow_prev, 3=mid_budget, 4=stagnation
     double true_residual = 0.;
+    std::size_t factor_nnz = 0;
 };
 
 struct CancelledSignal {};
@@ -299,6 +300,9 @@ GmresStepOutcome solve_coupled_gmres(
             throw std::domain_error("nonfinite coupled model-h true residual norm");
         }
         const double next_rel = next_norm / rhs_norm;
+        if (!std::isfinite(next_rel)) {
+            throw std::domain_error("nonfinite coupled model-h true residual ratio");
+        }
 
         if (next_rel <= policy.true_residual_limit) {
             out.delta = trial_delta;
@@ -1322,6 +1326,7 @@ public:
         if (rhs_norm == 0.) {
             GmresStepOutcome zero_out;
             zero_out.delta = Eigen::VectorXd::Zero(dof_);
+            zero_out.factor_nnz = static_cast<std::size_t>(factor_nnz());
             return zero_out;
         }
 
@@ -1364,6 +1369,7 @@ public:
             out.rebuilt_in_step = true;
             out.rebuild_reason = pre_rebuild_reason;
         }
+        out.factor_nnz = static_cast<std::size_t>(factor_nnz());
 
         if (static_cast<int>(out.krylov_steps) > policy_.slow_invalidate_krylov) {
             set_ilut_state_needs_rebuild();

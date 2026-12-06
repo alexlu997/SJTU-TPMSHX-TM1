@@ -225,7 +225,7 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
                 for (const auto& step : call.linear_steps) {
                     steps.push_back({step.newton_step, step.krylov_steps, static_cast<uint32_t>(step.rebuilt),
                         static_cast<uint32_t>(step.rebuild_reason), step.row_scale_min, step.row_scale_max,
-                        step.true_residual, step.alpha});
+                        step.true_residual, step.alpha, step.factor_nnz});
                 }
                 rec.linear_steps = steps.data();
                 rec.linear_step_count = steps.size();

@@ -14,6 +14,7 @@ struct tpmshx_model_h_linear_step_v1 {
     std::size_t newton_step, krylov_steps;
     std::uint32_t rebuilt, rebuild_reason;
     double row_scale_min, row_scale_max, true_residual, alpha;
+    std::size_t factor_nnz;
 };
 struct tpmshx_model_h_iteration_record_v1 {
     std::size_t outer_index, attempt;

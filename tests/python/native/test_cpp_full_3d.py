@@ -1584,10 +1584,33 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
         native_run(prepared, control(native_path, cpu_threads=1), checkpoint=pause)
 
     prefix = 'state.thermal.value.model_h_3d.value.'
+    def _forge_needs_rebuild(s):
+        s[prefix + 'iteration.ilut_state'][0] = 2
+        for idx in range(3):
+            s[prefix + f'iteration.ilut_anchor_temperature.{idx}'] = np.empty(0, dtype=np.float64)
+
+    def _forge_krylov_501(s):
+        old_k0 = int(s[prefix + 'result.linear_steps.0.krylov_steps'][0])
+        delta = 501 - old_k0
+        s[prefix + 'result.linear_steps.0.krylov_steps'][0] = 501
+        for base in ('iteration.', 'result.'):
+            s[prefix + base + 'total_krylov_steps'][0] = int(s[prefix + base + 'total_krylov_steps'][0]) + delta
+            s[prefix + base + 'max_step_krylov_steps'][0] = 501
+
+    def _forge_true_res_one(s):
+        s[prefix + 'result.linear_steps.0.true_residual'][0] = 1.0
+        s[prefix + 'iteration.max_step_true_residual'][0] = 1.0
+        s[prefix + 'result.max_step_true_residual'][0] = 1.0
+
     corruptions = (
         ('previous_q', lambda s: s[prefix + 'iteration.previous_q'].__setitem__(0, 1e20)),
         ('step_alpha_nan', lambda s: s[prefix + 'result.linear_steps.0.alpha'].__setitem__(0, np.nan)),
         ('step_alpha_zero', lambda s: s[prefix + 'result.linear_steps.0.alpha'].__setitem__(0, 0.0)),
+        ('step_alpha_tiny_illegal', lambda s: s[prefix + 'result.linear_steps.0.alpha'].__setitem__(0, 1e-20)),
+        ('forged_needs_rebuild', _forge_needs_rebuild),
+        ('krylov_over_500', _forge_krylov_501),
+        ('true_residual_one', _forge_true_res_one),
+        ('zero_factor_nnz', lambda s: s[prefix + 'result.linear_steps.0.factor_nnz'].__setitem__(0, 0)),
         ('missing_step_row', lambda s: (
             s[prefix + 'result.linear_steps.size'].__setitem__(0, 1),
             [s.pop(k) for k in list(s) if k.startswith(prefix + 'result.linear_steps.1.')],
@@ -1598,14 +1621,47 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
     for label, mutate in corruptions:
         damaged = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in saved.items()}
         mutate(damaged)
-        with pytest.raises(ValueError, match='state|continuation|model-h|linear|previous_q') as caught:
+        with pytest.raises(ValueError, match='state|continuation|model-h|linear|previous_q|ILUT') as caught:
             cpp_run(prepared, control(native_path), resume_state=damaged)
         assert caught.value.diagnostic['code'] == 'stage.invalid_input', label
+
+    # Completed outer history call corruption (e.g. outer.0.model_h_coupled_calls.0.linear_steps.0.alpha = -7)
+    # must also be rejected through the public entry.
+    outer_case = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40, prepared_values=dict(max_outer=2))
+    outer_saved = {}
+    def pause_outer(state):
+        if int(state['state.phase'][0]) == 1 and int(state['state.result.outer.size'][0]) == 1:
+            outer_saved.update({k: v.copy() if isinstance(v, np.ndarray) else v for k, v in state.items()})
+            raise _PauseCheckpoint
+    with pytest.raises(_PauseCheckpoint):
+        native_run(outer_case, control(native_path, cpu_threads=1), checkpoint=pause_outer)
+    assert outer_saved, 'outer_boundary checkpoint was not captured'
+    damaged_outer = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in outer_saved.items()}
+    damaged_outer['state.result.outer.0.model_h_coupled_calls.0.linear_steps.0.alpha'][0] = -7.0
+    with pytest.raises(ValueError, match='state|continuation|model-h|linear') as caught_outer:
+        cpp_run(outer_case, control(native_path), resume_state=damaged_outer)
+    assert caught_outer.value.diagnostic['code'] == 'stage.invalid_input'
+
+    # Legal incomplete-boundary hand-back (thermal_iterations == 1, linear_steps empty) in outer 0
+    # must still be accepted by checkpoint restore.
+    legal_incomp = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in outer_saved.items()}
+    legal_incomp['state.result.outer.0.thermal_iterations'][0] = 1
+    legal_incomp['state.result.outer.0.thermal_converged'][0] = False
+    legal_incomp['state.result.outer.0.model_h_coupled_calls.0.total_krylov_steps'][0] = 0
+    legal_incomp['state.result.outer.0.model_h_coupled_calls.0.max_step_krylov_steps'][0] = 0
+    legal_incomp['state.result.outer.0.model_h_coupled_calls.0.factorizations'][0] = 0
+    legal_incomp['state.result.outer.0.model_h_coupled_calls.0.max_step_true_residual'][0] = 0.0
+    legal_incomp['state.result.outer.0.model_h_coupled_calls.0.linear_steps.size'][0] = 0
+    for k in [k for k in legal_incomp if k.startswith('state.result.outer.0.model_h_coupled_calls.0.linear_steps.')
+              and k != 'state.result.outer.0.model_h_coupled_calls.0.linear_steps.size']:
+        legal_incomp.pop(k)
+    resumed_incomp = cpp_run(outer_case, control(native_path), resume_state=legal_incomp)
+    assert resumed_incomp.metadata['model_h_iterations']['records'][0]['linear_steps'] == []
 
 
 def test_public_result_carries_step_records_for_all_outers_water_rejections_and_strict_cc(native_path):
     step_keys = {'newton_step', 'krylov_steps', 'rebuilt', 'rebuild_reason',
-                 'row_scale_min', 'row_scale_max', 'true_residual', 'alpha'}
+                 'row_scale_min', 'row_scale_max', 'true_residual', 'alpha', 'factor_nnz'}
 
     # 1. Normal 2-outer 3D Model-H: earlier outer and final outer both carry per-step records.
     normal = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40, prepared_values=dict(max_outer=2))
@@ -1748,6 +1804,33 @@ save_result(result, result_path)
         a_arr, e_arr = actual.fields[name], expected.fields[name]
         assert a_arr.dtype == e_arr.dtype and a_arr.shape == e_arr.shape, name
         assert a_arr.tobytes() == e_arr.tobytes(), f'field {name} bytes differed after natural needs_rebuild resume'
+    # Compare boundary mass/heat fluxes, pressure evidence, and deterministic per-step diagnostics bit for bit.
+    import struct
+    def _assert_bit_exact(a_val, e_val, path):
+        if isinstance(e_val, np.ndarray):
+            assert isinstance(a_val, np.ndarray), path
+            assert a_val.dtype == e_val.dtype and a_val.shape == e_val.shape, path
+            assert a_val.tobytes() == e_val.tobytes(), f'{path} array bytes differed'
+        elif isinstance(e_val, (dict, type(expected.boundary_fluxes))):
+            assert set(a_val.keys()) == set(e_val.keys()), path
+            for k in sorted(e_val.keys(), key=str):
+                _assert_bit_exact(a_val[k], e_val[k], f'{path}.{k}')
+        elif isinstance(e_val, (list, tuple)):
+            assert len(a_val) == len(e_val), path
+            for idx, (av, ev) in enumerate(zip(a_val, e_val)):
+                _assert_bit_exact(av, ev, f'{path}[{idx}]')
+        elif isinstance(e_val, (float, np.floating)):
+            assert struct.pack('!d', float(a_val)) == struct.pack('!d', float(e_val)), f'{path}: {a_val!r} != {e_val!r}'
+        else:
+            assert a_val == e_val, f'{path}: {a_val!r} != {e_val!r}'
+    _assert_bit_exact(actual.boundary_fluxes, expected.boundary_fluxes, 'boundary_fluxes')
+    _assert_bit_exact(actual.pressure_evidence, expected.pressure_evidence, 'pressure_evidence')
+    _assert_bit_exact(actual.metadata['model_h_iterations']['records'],
+                      expected.metadata['model_h_iterations']['records'], 'model_h_iterations.records')
+    _assert_bit_exact(actual.metadata['effective_settings']['thermal']['main'],
+                      expected.metadata['effective_settings']['thermal']['main'], 'effective_settings.thermal.main')
+    assert all(st['factor_nnz'] > 0 for row in actual.metadata['model_h_iterations']['records']
+               for st in row['linear_steps'] if st['krylov_steps'] > 0)
 
 
 @pytest.mark.parametrize('target_step,threads', [(0, 3), (1, 3), (2, 8)])

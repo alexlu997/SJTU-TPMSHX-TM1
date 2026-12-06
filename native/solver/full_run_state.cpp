@@ -55,7 +55,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHLinearStepRecord*) {
     FIELD(newton_step) FIELD(krylov_steps) FIELD(rebuilt) FIELD(rebuild_reason) FIELD(row_scale_min)
-    FIELD(row_scale_max) FIELD(true_residual) FIELD(alpha)
+    FIELD(row_scale_max) FIELD(true_residual) FIELD(alpha) FIELD(factor_nnz)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHCoupledCallRecord*) {
     FIELD(total_krylov_steps) FIELD(max_step_krylov_steps) FIELD(factorizations) FIELD(max_step_true_residual)

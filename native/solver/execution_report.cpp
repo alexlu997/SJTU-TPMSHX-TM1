@@ -57,7 +57,8 @@ List linear_steps_list(const tpmshx_model_h_linear_step_v1* records, size_t coun
             {"newton_step", st.newton_step}, {"krylov_steps", st.krylov_steps},
             {"rebuilt", bool(st.rebuilt)}, {"rebuild_reason", reason},
             {"row_scale_min", st.row_scale_min}, {"row_scale_max", st.row_scale_max},
-            {"true_residual", st.true_residual}, {"alpha", st.alpha}
+            {"true_residual", st.true_residual}, {"alpha", st.alpha},
+            {"factor_nnz", st.factor_nnz}
         });
     }
     return steps;

@@ -75,7 +75,7 @@ inline void volume(tpmshx_model_h_result_v1& out,std::vector<tpmshx_model_h_chec
     for (const auto& step:r.linear_steps) {
         steps.push_back({step.newton_step,step.krylov_steps,static_cast<uint32_t>(step.rebuilt),
             static_cast<uint32_t>(step.rebuild_reason),step.row_scale_min,step.row_scale_max,
-            step.true_residual,step.alpha});
+            step.true_residual,step.alpha,step.factor_nnz});
     }
     out.linear_steps=steps.data(); out.linear_step_count=steps.size();
     if (!r.audit_available) return;

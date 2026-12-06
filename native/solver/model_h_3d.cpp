@@ -230,15 +230,7 @@ CoupledSideView make_side_view(const ModelHFluid3D& f, bool second_order, bool s
 }
 
 GmresPolicy default_3d_policy() {
-    GmresPolicy policy;
-    policy.restart = 30;
-    policy.max_krylov = 500;
-    policy.mid_rebuild_krylov = 120;
-    policy.slow_invalidate_krylov = 160;
-    policy.fill_factor = 2;
-    policy.drop_tolerance = 1e-3;
-    policy.true_residual_limit = 1e-8;
-    return policy;
+    return GmresPolicy{};
 }
 }  // namespace
 
@@ -476,7 +468,7 @@ struct ModelHRun3D::Impl {
             } else {
                 const Eigen::VectorXd saved_t = pack(t, solve_b);
                 bool accepted = false;
-                constexpr double min_alpha = 1. / 65536.;
+                constexpr double min_alpha = model_h_common::coupled_line_search_min_alpha;
                 double alpha = control.step_limit;
                 while (alpha >= min_alpha * 0.999999) {
                     if (cancelled()) {
@@ -546,7 +538,7 @@ struct ModelHRun3D::Impl {
             result.linear_steps.push_back({
                 result.iterations, gmres_out.krylov_steps, gmres_out.rebuilt_in_step,
                 gmres_out.rebuild_reason, system_->row_scale_min(), system_->row_scale_max(),
-                gmres_out.true_residual, alpha_accepted
+                gmres_out.true_residual, alpha_accepted, gmres_out.factor_nnz
             });
             if (control.progress) control.progress(control.context, result.iterations, control.max_iterations);
             if (cancelled()) throw CancelledSignal{};

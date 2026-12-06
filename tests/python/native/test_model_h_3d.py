@@ -512,6 +512,44 @@ def test_independent_ledger_3d_sensitivity_strict_and_given_b(native):
     assert neg['l1_ratios']['A'] == pytest.approx(1e-6, rel=1e-3)
     assert not neg['gates']['l1_ok'] and not neg['passed']
 
+    # 1b. Two-cell manufactured-source negative control (1 m3 cells, zero mass, zero K,
+    # Ta/Tb/Ts = 300/400/350 K, hv = 10 W/(m3*K), S_A/S_B = -500/+500 W/m3): port heat
+    # power is 0 W (scale 1 W), whereas interphase exchange is 1000 W. Perturbing Ta[0]
+    # by 1e-7 K must fail (L1 ~ 1e-6 > 1e-7) rather than pass at 1e-9.
+    dx_s, dy_s, dz_s = np.ones(2), np.ones(1), np.ones(1)
+    sh_s = (2, 1, 1)
+    zm_s = (np.zeros((3, 1, 1)), np.zeros((2, 2, 1)), np.zeros((2, 1, 2)))
+    z_s = np.zeros(sh_s)
+    hv_s = np.full(sh_s, 10.0)
+    ta_s = np.full(sh_s, 300.0)
+    tb_s = np.full(sh_s, 400.0)
+    ts_s = np.full(sh_s, 350.0)
+    src_a_s = np.full(sh_s, -500.0)
+    src_b_s = np.full(sh_s, 500.0)
+    ok_src = independent_energy_mass_audit_3d(
+        (ta_s, tb_s), ts_s, (zm_s, zm_s), ('air', 'water'), (0, 1),
+        (np.full((1, 1), 300.0), np.full((1, 1), 400.0)),
+        (np.ones((1, 1)), np.ones((1, 1))),
+        (z_s, z_s), z_s, (hv_s, hv_s), (dx_s, dy_s, dz_s),
+        sources=(src_a_s, src_b_s),
+    )
+    assert ok_src['energy_scale_W'] == pytest.approx(1.0)
+    assert ok_src['passed'] and ok_src['max_phase_l1_ratio'] <= 1e-14
+    ta_s_bad = ta_s.copy()
+    ta_s_bad[0, 0, 0] += 1e-7
+    neg_src = independent_energy_mass_audit_3d(
+        (ta_s_bad, tb_s), ts_s, (zm_s, zm_s), ('air', 'water'), (0, 1),
+        (np.full((1, 1), 300.0), np.full((1, 1), 400.0)),
+        (np.ones((1, 1)), np.ones((1, 1))),
+        (z_s, z_s), z_s, (hv_s, hv_s), (dx_s, dy_s, dz_s),
+        sources=(src_a_s, src_b_s),
+    )
+    assert neg_src['energy_scale_W'] == pytest.approx(1.0)
+    assert neg_src['port_power_W'] == {'A': 0.0, 'B': 0.0}
+    assert neg_src['l1_ratios']['A'] == pytest.approx(1e-6, rel=1e-3)
+    assert neg_src['l1_ratios']['solid'] == pytest.approx(1e-6, rel=1e-3)
+    assert not neg_src['gates']['l1_ok'] and not neg_src['passed']
+
     # 2. Strict-mode 3D solve requires strict end-face enthalpy and inlet-neighbor conduction.
     def _audit_bridge_case(c, *, solve_b=True, strict_boundary=True):
         shape_c = tuple(int(w.size) for w in c['widths'])

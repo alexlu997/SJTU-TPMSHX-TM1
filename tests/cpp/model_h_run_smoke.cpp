@@ -390,7 +390,7 @@ void invalid_states_3d() {
     owner->advance();
     const auto saved = owner->snapshot();
     require(saved.iteration.ilut_state == ModelHIlutState::valid, "3D fixture did not capture valid ILUT anchor");
-    for (int damage = 0; damage < 22; ++damage) {
+    for (int damage = 0; damage < 27; ++damage) {
         auto state = saved;
         switch (damage) {
         case 0: state.iteration.temperature[0].pop_back(); break;
@@ -415,6 +415,25 @@ void invalid_states_3d() {
         case 19: state.result.linear_steps.pop_back(); break;  // missing step row
         case 20: ++state.result.linear_steps[0].krylov_steps; break;  // disagrees with aggregate total
         case 21: state.result.linear_steps[0].rebuilt = false; break;  // disagrees with reason/factorizations
+        case 22:  // forged needs_rebuild with cleared anchors after a non-slow step
+            state.iteration.ilut_state = ModelHIlutState::needs_rebuild;
+            for (auto& anchor : state.iteration.ilut_anchor_temperature) anchor.clear();
+            break;
+        case 23:  // krylov_steps > 500 with matching aggregate totals
+            state.result.linear_steps[0].krylov_steps = 501;
+            state.iteration.total_krylov_steps = state.result.total_krylov_steps = 501;
+            state.iteration.max_step_krylov_steps = state.result.max_step_krylov_steps = 501;
+            break;
+        case 24:  // true_residual > 1e-8 with matching aggregate max
+            state.result.linear_steps[0].true_residual = 1.0;
+            state.iteration.max_step_true_residual = state.result.max_step_true_residual = 1.0;
+            break;
+        case 25:  // alpha not in allowed line-search halving sequence
+            state.result.linear_steps[0].alpha = 1e-20;
+            break;
+        case 26:  // zero factor_nnz on a positive-krylov step
+            state.result.linear_steps[0].factor_nnz = 0;
+            break;
         }
         const auto original = fixture.temperature;
         rejects<std::invalid_argument>([&] { fixture.restore(state); });
@@ -781,6 +800,39 @@ void gmres_contracts() {
                 [] { return false; });
         });
         require(rebuilds == 0, "non-finite GMRES back-substitution overflow triggered a rebuild");
+    }
+
+    // 6c. Overflow in true-residual ratio next_norm / rhs_norm on a fixed 3-row linear operator
+    // (both next_norm and rhs_norm finite, quotient +inf) must throw std::domain_error with 0 rebuilds.
+    {
+        const double h = std::ldexp(1.0, -650);
+        const double d = std::ldexp(1.0, -725);
+        const double g = std::ldexp(1.25, 800);
+        Eigen::Vector3d rhs(1.002 * h, 0.0, 0.0);
+        bool rebuilt = false;
+        int rebuilds = 0;
+        rejects<std::domain_error>([&] {
+            (void)solve_coupled_gmres(
+                rhs, policy, true,
+                [&](const Eigen::VectorXd& x) -> Eigen::VectorXd {
+                    Eigen::Vector3d y;
+                    y[0] = h * x[0];
+                    y[1] = 1.5 * g * x[1] - g * x[2];
+                    y[2] = -d * x[0] + d * x[1];
+                    return y;
+                },
+                [&](const Eigen::VectorXd& v) -> Eigen::VectorXd {
+                    if (rebuilt) return v;
+                    Eigen::Vector3d z;
+                    z[0] = v[0];
+                    z[1] = v[0] + v[1];
+                    z[2] = 1.5 * v[0] + v[2];
+                    return z;
+                },
+                [&] { rebuilt = true; ++rebuilds; },
+                [] { return false; });
+        });
+        require(rebuilds == 0, "non-finite GMRES true-residual ratio overflow triggered a rebuild");
     }
 
     // 7. Cumulative Krylov cap exhaustion throws std::domain_error.

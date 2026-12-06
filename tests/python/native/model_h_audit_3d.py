@@ -395,13 +395,15 @@ def independent_energy_mass_audit_3d(
         temperatures, Ts, masses, fluids, directions, inlets, masks,
         conductivities, Kss, exchanges, widths, *,
         sources=None, solid_source=None, solve_b=True,
-        strict_boundary=False, second_order=(True, True)):
+        strict_boundary=False, second_order=(True, True),
+        public_duties=None):
     """Independently verify 3D energy balance, telescoping, and SIMPLE mass divergence.
 
     Reconstructs every direct face enthalpy P_f = m*h(T_f), Fourier power, exchange,
     cell residual, and per-cell mass divergence directly from returned temperatures
     and frozen masses, without trusting any solver-reported pass flag or linearized split.
-    Normalizes residuals by max(|Q_A|, |Q_B|, 1 W).
+    Normalizes residuals by max(|Q_port|, 1 W) over solved sides using the reconstructed
+    outer-boundary convective enthalpy power (or explicit public duties from the same run).
     """
     import math
     from tm1.physical_models.tpms_props import model_h_coefficients
@@ -425,6 +427,7 @@ def independent_energy_mass_audit_3d(
     source_terms = []
     boundary_complete = True
     exch_to_fluid = []
+    port_power_W = {}
 
     for idx, (label, T, mass, coeff, direction, Tin, mask, K, hv, src, so) in enumerate(zip(
             ('A', 'B'), (t_a, t_b), masses, coeffs, directions, inlets, masks,
@@ -444,6 +447,7 @@ def independent_energy_mass_audit_3d(
         res = exch + src * volume - _face_divergence(p_adv) - _face_divergence(p_diff)
         res_fields[label] = res
         source_terms.extend(float(v) for v in np.ravel(src * volume))
+        side_adv_out = []
         side_out = []
         for axis in range(3):
             for end, sign in ((0, -1.0), (-1, 1.0)):
@@ -454,17 +458,24 @@ def independent_energy_mass_audit_3d(
                     boundary_complete = False
                 out_a = sign * np.take(p_adv[axis], end, axis=axis)
                 out_d = sign * np.take(p_diff[axis], end, axis=axis)
-                side_out.extend(float(v) for v in np.ravel(out_a))
+                adv_vals = [float(v) for v in np.ravel(out_a)]
+                side_adv_out.extend(adv_vals)
+                side_out.extend(adv_vals)
                 side_out.extend(float(v) for v in np.ravel(out_d))
+        port_power_W[label] = math.fsum(side_adv_out)
         outward_terms.extend(side_out)
 
     p_solid = _direct_fourier_fluxes(t_s, np.asarray(Kss, dtype=np.float64), dx, dy, dz)
     res_fields['solid'] = -(exch_to_fluid[0] + exch_to_fluid[1]) + src_s * volume - _face_divergence(p_solid)
     source_terms.extend(float(v) for v in np.ravel(src_s * volume))
 
-    q_a = abs(math.fsum(float(v) for v in np.ravel(exch_to_fluid[0])))
-    q_b = abs(math.fsum(float(v) for v in np.ravel(exch_to_fluid[1])))
-    energy_scale = max(q_a, q_b, 1.0)
+    if public_duties is not None:
+        duty_vals = [float(q) for q in public_duties]
+        if not duty_vals or not all(math.isfinite(q) for q in duty_vals):
+            raise ValueError('public_duties must contain finite heat-power values')
+        energy_scale = max(*(abs(q) for q in duty_vals), 1.0)
+    else:
+        energy_scale = max(*(abs(q) for q in port_power_W.values()), 1.0)
 
     phases = ('A', 'B', 'solid') if solve_b else ('A', 'solid')
     l1_ratios = {ph: math.fsum(abs(float(v)) for v in np.ravel(res_fields[ph])) / energy_scale for ph in phases}
@@ -496,6 +507,7 @@ def independent_energy_mass_audit_3d(
         passed=all(gates.values()),
         gates=gates,
         energy_scale_W=energy_scale,
+        port_power_W=port_power_W,
         l1_ratios=l1_ratios,
         net_ratios=net_ratios,
         max_phase_l1_ratio=max_phase_l1_ratio,

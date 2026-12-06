@@ -20,6 +20,7 @@ struct ModelHLinearStepRecord {
     double row_scale_min = 0., row_scale_max = 0.;
     double true_residual = 0.;
     double alpha = 1.;
+    std::size_t factor_nnz = 0;
 };
 
 struct ModelHIterationOverrides {
