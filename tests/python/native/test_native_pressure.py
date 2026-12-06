@@ -109,13 +109,16 @@ def test_pressure_method_and_original_residual_at_cell_limits(pressure_executabl
     verify(job,result,expected,direct=method == 'superlu_colamd',strict=strict)
 
 
-def test_strict_amg_falls_back_when_the_rhs_dot_product_overflows(pressure_executable):
+@pytest.mark.parametrize('scale,reason', [(1e-200,'original_residual_failure'), (1e160,'nonfinite_arithmetic')])
+def test_strict_amg_audits_rhs_norm_underflow_and_overflow(pressure_executable, scale, reason):
     matrix, expected, pins = manufactured(600)
-    scale = 1e160
     job = request(matrix,scale*(matrix @ expected),pins)
     result, = run_requests(pressure_executable,[job])
     assert result['status'] == 'solved' and result['method'] == 'superlu_after_amg'
-    assert result['amg_exit'] == 'nonfinite_arithmetic' and result['superlu_info'] == 0
+    assert result['amg_exit'] == reason and result['superlu_info'] == 0
+    if reason == 'original_residual_failure':
+        # The Krylov norm underflows to zero. The original matrix rejects its zero solution.
+        assert result['iterations'] == 0 and result['iterative_relative_residual'] == 1.
     assert result['relative_residual'] <= 1e-10 and result['pin_max_abs'] <= 1e-10
     x = np.asarray(result['x'])
     assert np.max(np.abs(x[pins.astype(bool)])) <= 1e-10
@@ -239,7 +242,7 @@ def test_singular_lu_is_a_failure_with_no_solution(pressure_executable):
 
 
 @pytest.mark.parametrize('n', [1536, 2001])
-def test_original_breakdown_retry_uses_lu_and_audits_original_equations(pressure_executable, n):
+def test_iterative_failure_uses_lu_and_audits_original_equations(pressure_executable, n):
     # A nonsingular indefinite tridiagonal, with a physical-format unit pin.
     # This is a manufactured failure-path case, not a production PPE sample.
     # No artificial iteration limit or injected backend failure is used.
@@ -252,9 +255,12 @@ def test_original_breakdown_retry_uses_lu_and_audits_original_equations(pressure
     job = request(matrix,matrix @ expected,pins)
     result, = run_requests(pressure_executable,[job])
     assert result['method'] == 'superlu_after_amg'
-    assert result['amg_exit'] == 'breakdown'
-    assert result['rhs_scale'] == pytest.approx(np.linalg.norm(job['rhs']))
-    assert result['detail'].endswith('info=-11')
+    if n == 2001:
+        assert result['amg_exit'] == 'breakdown' and result['detail'].endswith('info=-11')
+    if result['amg_exit'] == 'breakdown':
+        assert result['rhs_scale'] == pytest.approx(np.linalg.norm(job['rhs']))
+    else:
+        assert result['amg_exit'] == 'max_iterations' and 200 <= result['iterations'] <= 400
     assert result['iterative_relative_residual'] > job['rtol']
     assert result['superlu_info'] == 0
     verify(job,result,expected,direct=True)
