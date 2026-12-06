@@ -83,7 +83,15 @@ def test_search_pressure_records_keep_every_side_above_its_limit(
         return ratio * case.dPlim_h, ratio * case.dPlim_c
     def length(case, topo, l, t, s, *args, **kwargs):
         return (lengths[case.case - 1] if s < cool_limit else None), None
+    def thermal(case, topo, l, t, s, length_m, *args, **kwargs):
+        # Keep forward consistent with solve_Lx: shorter lengths do not meet the target.
+        from tm1.applications.design.forward import ForwardResult
+        met = s < cool_limit and length_m >= lengths[case.case - 1]
+        dph, dpc = pressure(case, topo, l, t, s, length_m, 'counter')
+        return ForwardResult(340. if met else 390., 310., 100., 100., dph, dpc,
+                             1000., 1000., run_status={'converged': True})
     monkeypatch.setattr(sizing, 'solve_Lx', length)
+    monkeypatch.setattr(sizing, 'forward', thermal)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4, arrangement='counter')
@@ -123,8 +131,13 @@ def test_all_case_water_failure_can_recover_at_another_width(monkeypatch):
             failures.append(s)
             raise QuickDesignWaterFieldError('water-state-search-exhausted: case 2')
         return .1, result
+    def thermal(case, topo, l, t, s, length_m, *args, **kwargs):
+        if case.case == 2 and (s < .2 or length_m < .1):
+            return ForwardResult(395., 330., 50., 50., .01, .01, 1000., 1000.,
+                                 run_status={'converged': True})
+        return result
     monkeypatch.setattr(sizing, 'solve_Lx', length)
-    monkeypatch.setattr(sizing, 'forward', lambda *a, **kw: result)
+    monkeypatch.setattr(sizing, 'forward', thermal)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 7., .5)
@@ -218,3 +231,560 @@ def test_sizing_caps_relaxed_via_env():
     out = _caps_in_subprocess({'TPMSHX_BUILD_S_MAX': '2.0',
                                'TPMSHX_BUILD_LX_MAX': '2.0'})
     assert out == ['2.0', '2.0']
+
+
+@pytest.mark.parametrize('with_cancel_check', [False, True])
+def test_pressure_certificate_fast_path_and_cancellation(monkeypatch, with_cancel_check):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl
+
+    case = DesignCase(1, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01, 100., .05, .05)
+    fwd_calls = []
+
+    def pressure(c, topo, l, t, s, length, arrangement, height=None):
+        # Cross-flow: hot dP grows with length/s^2, cold dP falls with length*s.
+        return (.04 * (length / .05) * (.1 / s) ** 2,
+                .05 * (.05 / length) * (.1 / s))
+
+    def thermal(c, topo, l, t, s, length, arrangement, **kwargs):
+        fwd_calls.append((s, length))
+        dph, dpc = pressure(c, topo, l, t, s, length, arrangement)
+        return ForwardResult(340., 320., 150., 150., dph, dpc, 1000., 1000.,
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', pressure)
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    control = RunControl(cancel_check=lambda: False) if with_cancel_check else None
+    design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'cross', control=control)
+    assert design.feasible
+    # Phase 1 certifies the pressure-bound optimum in one forward solve, also with GUI/worker cancel_check.
+    assert len(fwd_calls) == 1
+    assert fwd_calls[0] == (design.s, design.Lx)
+
+    if with_cancel_check:
+        polls = 0
+
+        def cancel_in_phase1():
+            nonlocal polls
+            polls += 1
+            return polls >= 3
+
+        with pytest.raises(CancelledError):
+            sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'cross',
+                                   control=RunControl(cancel_check=cancel_in_phase1))
+        assert len(fwd_calls) == 1
+
+
+def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatch):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+
+    case = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01,
+                      None, .05, .05, dT=50.)
+    lo_lx = max(2. * 7. / 1000., 1e-3)
+    fwd_calls = []
+
+    def thermal(c, topo, l, t, s, length, arrangement, **kwargs):
+        fwd_calls.append((s, length, kwargs.get('tol', sizing.LTNE_TOL)))
+        # Cooling needs length >= 0.002 / s^2, so the thermal optimum is wider than s_dp.
+        needed = .002 / (s * s)
+        drop = 50. * (length / needed)
+        return ForwardResult(400. - drop, 320., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'counter')
+    assert design.feasible and design.code is None
+    # First call must be the Phase 1 cold finalization at the pressure-bound candidate (s_dp, lo_lx).
+    # Removing the certificate path starts thermal search at LX_MAX and fails this assertion.
+    assert fwd_calls[0][0] < .035
+    assert fwd_calls[0][1] == pytest.approx(lo_lx)
+    assert fwd_calls[0][2] == sizing.LTNE_TOL
+    # Phase 2 then runs thermal search and finalizes at the wider thermal-governed geometry.
+    assert design.Lx > lo_lx
+    assert design.s > fwd_calls[0][0]
+    assert len(fwd_calls) > 2
+    assert fwd_calls[-1][:2] == (design.s, design.Lx)
+
+
+def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypatch):
+    import numpy as np
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control.module_ports import RunControl
+
+    cases = [
+        DesignCase(1, 'air', 400., 2e5, .02, 'air', 300., 2e5, .02, 500., .05, .05),
+        DesignCase(2, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05),
+    ]
+
+    def thermal(case, *args, **kwargs):
+        if case.case == 2:
+            raise ValueError('quick-design Q: unavailable: controlled second-case error')
+        return ForwardResult(395., 305., 10., 10., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal)
+        design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
+    assert not design.feasible
+    assert design.code == 'quick.cooling_unreachable'
+
+    # Analytical probe computation errors (ZeroDivisionError at dPlim=0 or underflow='raise')
+    # must fall back to Phase 2 under either condition order, preserving cooling_unreachable.
+    undercooled = ForwardResult(680., 325., 10., 10., .01, .01, 1000., 1000.,
+                                run_status={'converged': True})
+    c_gov = DesignCase(1, 'air', 688., 1_089_000., .2855, 'air', 320., 300_000., .3, 500_000., .08, .06)
+    c_zero_lim = DesignCase(2, 'air', 688., 1_089_000., .2855, 'air', 320., 300_000., .3, 1., .08, 0.0)
+    c_tiny_flow = DesignCase(2, 'air', 688., 1_089_000., .2855, 'air', 320., 300_000., 1e-156, 1., .08, .06)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'forward', lambda *a, **kw: undercooled)
+        for ordered in ([c_gov, c_zero_lim], [c_zero_lim, c_gov]):
+            d = sizing.size_fixed_cell(ordered, 'Gyroid', 8., .3, arrangement='cross', height=.08)
+            assert not d.feasible and d.code == 'quick.cooling_unreachable'
+        with np.errstate(under='raise'):
+            for ordered in ([c_gov, c_tiny_flow], [c_tiny_flow, c_gov]):
+                d = sizing.size_fixed_cell(ordered, 'Gyroid', 8., .3, arrangement='cross', height=.08)
+                assert not d.feasible and d.code == 'quick.cooling_unreachable'
+
+    # Caller RunControl callback exceptions must propagate as the original object with __cause__
+    # intact (no wrapper in __context__, no water-state diagnosis, no Phase 2 retry).
+    from functools import partial
+    from types import SimpleNamespace
+    from tm1.applications.design import workflow
+    from tm1.cpp_interface.quick_design import _quick_error
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+    from tm1.run_control.cancellation import CancelledError
+
+    progress_calls = []
+    root_cause = ValueError('underlying progress sink error')
+    progress_err = OSError('first progress delivery failed')
+
+    def failing_progress(percent):
+        progress_calls.append(percent)
+        if len(progress_calls) == 1:
+            raise progress_err from root_cause
+
+    def thermal_with_progress(*args, control=None, **kwargs):
+        if control is not None:
+            control.report_progress(100)
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_with_progress)
+        with pytest.raises(OSError) as caught:
+            sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4, control=RunControl(progress=failing_progress))
+    assert caught.value is progress_err
+    assert caught.value.__cause__ is root_cause
+    assert caught.value.__context__ is None
+    assert progress_calls == [100]
+
+    # One-time cancel_check OSError after progress must propagate at forward 1 without Phase 2 retry.
+    cancel_err = OSError('cancel check io error')
+    cancel_armed = [False]
+    cancel_fired = [False]
+    fwd_seen = [0]
+
+    def one_time_cancel():
+        if cancel_armed[0] and not cancel_fired[0]:
+            cancel_fired[0] = True
+            raise cancel_err
+        return False
+
+    def thermal_then_poll(*args, control=None, **kwargs):
+        fwd_seen[0] += 1
+        if control is not None:
+            control.report_progress(100)
+            cancel_armed[0] = True
+            control.check_cancelled()
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_then_poll)
+        with pytest.raises(OSError) as caught_cancel:
+            sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4,
+                                   control=RunControl(cancel_check=one_time_cancel, progress=lambda _p: None))
+    assert caught_cancel.value is cancel_err
+    assert fwd_seen[0] == 1
+
+    # functools.partial cancel_check raising ValueError with explicit KeyError cause inside forward
+    # must propagate at forward 1 and leave fixed completed empty (not fall back to Phase 2).
+    partial_cause = KeyError('partial cancel root')
+    partial_err = ValueError('partial cancel failure')
+    partial_state = {'armed': False, 'fired': False}
+    partial_fwds = [0]
+
+    def bound_cancel(state):
+        if state['armed'] and not state['fired']:
+            state['fired'] = True
+            raise partial_err from partial_cause
+        return False
+
+    def thermal_real_poll(*args, control=None, **kwargs):
+        partial_fwds[0] += 1
+        partial_state['armed'] = True
+        if control is not None:
+            control.check_cancelled()
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    partial_completed = []
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_real_poll)
+        with pytest.raises(ValueError) as caught_partial:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4),
+                control=RunControl(cancel_check=partial(bound_cancel, partial_state)),
+                completed=partial_completed,
+            )
+    assert caught_partial.value is partial_err
+    assert caught_partial.value.__cause__ is partial_cause
+    assert caught_partial.value.__context__ is None
+    assert partial_fwds == [1] and partial_completed == []
+
+    # A progress callback raising a QuickDesignWaterFieldError built by _quick_error(3, ...)
+    # with its cause must propagate as-is before water-state diagnosis, leaving completed empty.
+    water_failure = SimpleNamespace(
+        cause=b'water state outside liquid table', side=1, eos_failure=True,
+        phase=1, index=(0, 0, 0), temperature_K=500.0, pressure_Pa=1e5,
+        evaluation_K=((400.0, 320.0), (400.0, 320.0)),
+        reynolds=((1000.0, 1000.0), (1000.0, 1000.0)),
+    )
+    water_err = _quick_error(3, 'water state invalid in callback', water_failure, (60, 40, 1))
+    assert isinstance(water_err, QuickDesignWaterFieldError)
+    water_cause = water_err.__cause__
+    assert water_cause is not None
+    water_prog_fired = [False]
+    water_completed = []
+
+    def water_raising_progress(_percent):
+        if not water_prog_fired[0]:
+            water_prog_fired[0] = True
+            raise water_err
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_with_progress)
+        with pytest.raises(QuickDesignWaterFieldError) as caught_water:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4),
+                control=RunControl(progress=water_raising_progress),
+                completed=water_completed,
+            )
+    assert caught_water.value is water_err
+    assert caught_water.value.__cause__ is water_cause
+    assert water_completed == []
+
+    # Shared decorator on both cancel_check (returning False) and thermal calculation:
+    # a second-case ValueError from thermal calculation must still fall back to cooling_unreachable.
+    def shared_logger(fn):
+        def logged(*args, **kwargs):
+            return fn(*args, **kwargs)
+        return logged
+
+    shared_cancel = shared_logger(lambda: False)
+    shared_thermal = shared_logger(thermal)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', shared_thermal)
+        d_shared = sizing.size_fixed_cell(cases, 'Diamond', 6., .4,
+                                          control=RunControl(cancel_check=shared_cancel))
+    assert not d_shared.feasible and d_shared.code == 'quick.cooling_unreachable'
+
+    # A project CancelledError raised inside the first _pressure_length call (called by _eval_s_dp)
+    # must propagate with its explicit cause at 0 forward calls, never fall back to Phase 2.
+    probe_cause = RuntimeError('probe cancel cause')
+    probe_cancel = CancelledError('injected probe cancel')
+    orig_pressure_length = sizing._pressure_length
+    injected = [False]
+    probe_fwds = [0]
+
+    def cancelling_pressure_length(*args, **kwargs):
+        if not injected[0]:
+            injected[0] = True
+            raise probe_cancel from probe_cause
+        return orig_pressure_length(*args, **kwargs)
+
+    def counted_thermal(*args, **kwargs):
+        probe_fwds[0] += 1
+        return thermal_with_progress(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, '_pressure_length', cancelling_pressure_length)
+        mp.setattr(sizing, 'forward', counted_thermal)
+        with pytest.raises(CancelledError) as caught_probe:
+            sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4)
+    assert caught_probe.value is probe_cancel
+    assert caught_probe.value.__cause__ is probe_cause
+    assert probe_fwds == [0]
+
+
+def test_pressure_certificate_preserves_cancel_check_identity_at_solver_entry(monkeypatch):
+    """Phase 1 must pass the caller's original cancel_check object to QuickSolver.run and propagate adapter errors."""
+    from functools import partial
+    import threading
+    from types import SimpleNamespace
+    from tm1.applications.design import sizing, workflow
+    from tm1.cpp_interface.quick_design import QuickSolver
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl
+
+    class _CallableCancel:
+        def __call__(self):
+            return False
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+    stop = CancelledError('stop at QuickSolver.run entry')
+    callables = [
+        lambda: False,
+        threading.Event().is_set,
+        _CallableCancel(),
+        partial(lambda _flag: False, 1),
+    ]
+
+    for original in callables:
+        seen = []
+
+        def fake_run(self, *args, cancel=None, **kwargs):
+            seen.append(cancel)
+            raise stop
+
+        with monkeypatch.context() as mp:
+            mp.setattr(QuickSolver, '__init__', lambda self, path: None)
+            mp.setattr(QuickSolver, 'run', fake_run)
+            with pytest.raises(CancelledError) as caught:
+                sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4, prop_model='mean',
+                                       control=RunControl(cancel_check=original))
+        assert caught.value is stop
+        assert len(seen) == 1 and seen[0] is original
+
+    # An exception raised by a functools.partial cancel_check inside QuickSolver.run's native poll
+    # must be marked at the adapter call site and propagate without Phase 2 fallback.
+    adapter_cause = KeyError('native adapter cancel root')
+    adapter_err = ValueError('native adapter cancel failure')
+    adapter_state = {'armed': False, 'fired': False}
+    adapter_calls = [0]
+    adapter_completed = []
+
+    def bound_adapter_cancel(state):
+        if state['armed'] and not state['fired']:
+            state['fired'] = True
+            raise adapter_err from adapter_cause
+        return False
+
+    def fake_run_quick(*args):
+        adapter_calls[0] += 1
+        cancel_cb = args[-2]
+        adapter_state['armed'] = True
+        cancel_cb()
+        raise AssertionError('cancel_cb should have raised adapter_err')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=fake_run_quick)))
+        with pytest.raises(ValueError) as caught_adapter:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                control=RunControl(cancel_check=partial(bound_adapter_cancel, adapter_state)),
+                completed=adapter_completed,
+            )
+    assert caught_adapter.value is adapter_err
+    assert caught_adapter.value.__cause__ is adapter_cause
+    assert caught_adapter.value.__context__ is None
+    assert adapter_calls == [1] and adapter_completed == []
+
+
+def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
+    import warnings
+    import numpy as np
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.df_surrogate import predict
+    from tm1.run_control.run_warnings import warning_scope
+
+    # Certified case where Phase 1 analytical probes see choke at narrow widths, but the
+    # certified optimum does not: no probe-only df_choke warning or registry mutation may leak.
+    c_h2 = DesignCase(1, 'air', 400., 2e5, .025, 'air', 300., 2e5, .01, 100., .1, .0044)
+    l0 = 0.04980665303308937
+    orig_dp = sizing.dP_fracs
+
+    def thermal_h2(case, topo, l, t, s, length, arrangement, **kwargs):
+        dph, dpc = orig_dp(case, topo, l, t, s, length, arrangement)
+        q = 100.0 * (length / l0)
+        return ForwardResult(340., 330., q, q, dph, dpc, 1000., 1000., run_status={'converged': True})
+
+    saved_choke = set(predict._CHOKE_WARNED)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sizing, 'solve_Lx', lambda *a, **kw: (l0, None))
+            mp.setattr(sizing, 'forward', thermal_h2)
+            predict._CHOKE_WARNED.clear()
+            with warning_scope({}) as outer:
+                d1 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+            assert d1.feasible and not any(k[0] == 'df_choke' for k in outer)
+            assert not predict._CHOKE_WARNED
+
+            with warnings.catch_warnings(record=True) as emitted:
+                warnings.simplefilter('always')
+                d2 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+            assert d2.feasible and emitted == [] and not predict._CHOKE_WARNED
+
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                d3 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+            assert d3.feasible and not predict._CHOKE_WARNED
+
+            # Caller same-line UserWarning before and after sizing must still deduplicate once
+            # under the default filter (Phase 1 probes must not bump warnings filter version).
+            def emit_caller_notice():
+                warnings.warn('caller same-line notice', UserWarning, stacklevel=1)
+
+            with warnings.catch_warnings(record=True) as caller_emitted:
+                warnings.simplefilter('default')
+                emit_caller_notice()
+                d4 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+                emit_caller_notice()
+            assert d4.feasible
+            assert [str(w.message) for w in caller_emitted] == ['caller same-line notice']
+    finally:
+        predict._CHOKE_WARNED.clear()
+        predict._CHOKE_WARNED.update(saved_choke)
+
+    # Uncertified Phase 1 probes must keep under='warn' counts equal to main across all filters.
+    undercooled = ForwardResult(395., 305., 1., 1., .01, .01, 1000., 1000.,
+                                run_status={'converged': True})
+    c_uf = DesignCase(1, 'air', 400., 2e5, 1e-160, 'air', 300., 2e5, .01, 500., .05, .05)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'forward', lambda *a, **kw: undercooled)
+        for action, expected in (('always', 15), ('default', 1), ('once', 1), ('module', 1)):
+            with np.errstate(under='warn'), warning_scope({}), warnings.catch_warnings(record=True) as emitted:
+                warnings.simplefilter(action)
+                d_uf = sizing.size_fixed_cell([c_uf], 'Diamond', 6., .4, arrangement='counter')
+            assert not d_uf.feasible and d_uf.code == 'quick.cooling_unreachable'
+            msgs = [str(w.message) for w in emitted]
+            assert msgs.count('underflow encountered in power') == expected
+            assert msgs.count('underflow encountered in multiply') == expected
+
+
+def test_pressure_certificate_does_not_capture_other_thread_warnings(monkeypatch):
+    """A warning emitted by another thread during Phase 1's _pressure_length probe must reach the caller."""
+    import threading
+    import warnings
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.df_surrogate import predict
+
+    c_h2 = DesignCase(1, 'air', 400., 2e5, .025, 'air', 300., 2e5, .01, 100., .1, .0044)
+    l0 = 0.04980665303308937
+    orig_dp = sizing.dP_fracs
+    orig_pressure_length = sizing._pressure_length
+
+    def thermal_h2(case, topo, l, t, s, length, arrangement, **kwargs):
+        dph, dpc = orig_dp(case, topo, l, t, s, length, arrangement)
+        q = 100.0 * (length / l0)
+        return ForwardResult(340., 330., q, q, dph, dpc, 1000., 1000., run_status={'converged': True})
+
+    ready = threading.Condition()
+    state = {'in_probe': False, 'stop': False}
+    thread_emitted = threading.Event()
+    first_seen = [False]
+
+    def syncing_pressure_length(*args, **kwargs):
+        if not first_seen[0]:
+            first_seen[0] = True
+            with ready:
+                state['in_probe'] = True
+                ready.notify_all()
+            assert thread_emitted.wait(timeout=5.0)
+        return orig_pressure_length(*args, **kwargs)
+
+    def bg_warn():
+        with ready:
+            ready.wait_for(lambda: state['in_probe'] or state['stop'], timeout=5.0)
+            if not state['in_probe']:
+                return
+        warnings.warn('concurrent thread notice', UserWarning, stacklevel=1)
+        thread_emitted.set()
+
+    saved_choke = set(predict._CHOKE_WARNED)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sizing, 'solve_Lx', lambda *a, **kw: (l0, None))
+            mp.setattr(sizing, 'forward', thermal_h2)
+            mp.setattr(sizing, '_pressure_length', syncing_pressure_length)
+            predict._CHOKE_WARNED.clear()
+            with warnings.catch_warnings(record=True) as concurrent_emitted:
+                warnings.simplefilter('default')
+                worker = threading.Thread(target=bg_warn)
+                worker.start()
+                try:
+                    design = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+                finally:
+                    with ready:
+                        state['stop'] = True
+                        ready.notify_all()
+                    worker.join(timeout=5.0)
+                    assert not worker.is_alive()
+        assert first_seen[0]
+        assert design.feasible
+        assert thread_emitted.is_set()
+        assert [str(w.message) for w in concurrent_emitted] == ['concurrent thread notice']
+    finally:
+        predict._CHOKE_WARNED.clear()
+        predict._CHOKE_WARNED.update(saved_choke)
+
+
+def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch):
+    """Lock the 68.6 kW cross-flow air rectangular Design under the approved Phase 1 contract."""
+    from tm1.applications.design import sizing, workflow
+    from tm1.run_control.module_ports import RunControl
+
+    case = DesignCase(1, 'air', 688.0, 1_089_000.0, 0.2855,
+                      'air', 320.0, 300_000.0, 0.3, 68587.06818505522, 0.08, 0.06)
+    orig_fwd = sizing.forward
+    calls = []
+
+    def counted_fwd(*args, **kwargs):
+        calls.append((args[4], args[5]))
+        return orig_fwd(*args, **kwargs)
+
+    monkeypatch.setattr(sizing, 'forward', counted_fwd)
+    control = RunControl(cpu_threads=1, cancel_check=lambda: False)
+    designs, best = workflow.run_design(
+        [case], mode='fixed', cell=('Gyroid', 6.0, 0.4),
+        arrangement='cross', prop_model='const', height=0.08, control=control,
+    )
+    assert len(designs) == 1
+    d = designs[0]
+    assert best is d and d.feasible and d.code is None and d.details == ()
+    assert calls == [(d.s, d.Lx)]
+    assert d.s == pytest.approx(0.0909392000940485, rel=1e-12, abs=0.0)
+    assert d.Lx == pytest.approx(0.18784056538411686, rel=1e-12, abs=0.0)
+    assert d.V == pytest.approx(0.0013665656608996325, rel=1e-12, abs=0.0)
+    assert d.weight == pytest.approx(2.2291518483584785, rel=1e-12, abs=0.0)
+    assert d.dP_hot_max == pytest.approx(0.07855173940103287, rel=1e-12, abs=0.0)
+    assert d.dP_cold_max == pytest.approx(0.06, rel=1e-12, abs=0.0)
+    pc = d.percase[0]
+    assert pc['Q_W'] >= 68587.06818505522
+    assert pc['Q_W'] == pytest.approx(68587.06818654423, rel=1e-9, abs=0.0)
+    assert pc['run_status']['converged'] is True
+    assert pc['acceptance_reasons'] == [] and pc['warnings'] == []
