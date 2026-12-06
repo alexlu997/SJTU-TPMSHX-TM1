@@ -91,6 +91,30 @@ int main() {
                 || reservoir[p]!=fixed[p])
                 throw std::runtime_error("strict affine two-cell steady state changed");
     }
+    // Reuse the input storage across solves. Change one physical input at a time.
+    double conductivity=.25, prescribed_t=310.;
+    auto diffusing=a;
+    diffusing.conductivity={&conductivity,1};
+    diffusing.mass_x={my,2};
+    auto reservoir=b;
+    reservoir.mass_x={my,2};
+    const auto check_diffusion=[&] {
+        ta[0]=320.; ts[0]=340.; tb[0]=300.;
+        const double h=hv[0]*(dx[0]*dy[0]), inlet=2.*conductivity*dy[0]/dx[0];
+        const double next_a=ta[0]+.2*(h*(ts[0]-ta[0])+inlet*(350.-ta[0]))/(h+inlet);
+        const double next_s=ts[0]+(h*(next_a-ts[0])+h*(prescribed_t-ts[0]))/(h+h);
+        solve_model_h_2d(grid,diffusing,reservoir,{zero,1},{{ta,1},{tb,1},{ts,1}},
+                         strict_control,{&prescribed_t,1});
+        if (ta[0]!=next_a || ts[0]!=next_s || tb[0]!=prescribed_t)
+            throw std::runtime_error("diffusion or prescribed temperature from another solve");
+    };
+    check_diffusion();
+    conductivity=.5;
+    check_diffusion();
+    dx[0]=.025;
+    check_diffusion();
+    prescribed_t=305.;
+    check_diffusion();
     std::printf("model-h 2D independent caller: arithmetic, audit, zero enthalpy reference, inlet identity and alias guard passed\n");
     return 0;
 }
