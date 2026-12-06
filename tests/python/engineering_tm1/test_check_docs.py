@@ -34,3 +34,17 @@ def test_invalid_document_reference_fails(tmp_path, body):
 def test_inline_code_is_not_a_document_link(tmp_path):
     (tmp_path / 'README.md').write_text('`[sample](missing.md)`')
     assert check(tmp_path, ['README.md']) == (0, 0)
+
+
+def test_line_number_links_pass_in_range_and_fail_out_of_range(tmp_path):
+    (tmp_path / 'code.py').write_text('a = 1\nb = 2\n', encoding='utf-8')
+    (tmp_path / 'empty.py').write_text('', encoding='utf-8')
+    (tmp_path / 'doc.md').write_text('<a id="L999"></a>\n# Short\n', encoding='utf-8')
+    (tmp_path / 'README.md').write_text(
+        '[ok](code.py#L1-L2)\n[single](code.py#L2)\n[md-anchor](doc.md#L999)\n', encoding='utf-8')
+    assert check(tmp_path, ['README.md']) == (3, 0)
+
+    for bad in ('[over](code.py#L3)', '[reversed](code.py#L2-L1)', '[zero](code.py#L0)', '[empty](empty.py#L1)'):
+        (tmp_path / 'README.md').write_text(bad, encoding='utf-8')
+        with pytest.raises(ValueError, match='out of range'):
+            check(tmp_path, ['README.md'])

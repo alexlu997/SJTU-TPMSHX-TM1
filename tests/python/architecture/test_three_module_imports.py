@@ -569,3 +569,93 @@ def test_cpp_interface_has_no_ctypes_references():
             if 'ctypes' in line:
                 offenders.append(f'{path.relative_to(REPO)}:{lineno}')
     assert not offenders, f'ctypes references remain in python/cpp_interface/: {offenders}'
+
+
+@pytest.mark.parametrize('relpath,source,expected,exit_code', [
+    ('python/solvers/bad.py', 'import PySide6.QtCore\n', 'Qt import outside GUI/smokes', 1),
+    ('python/development/runs/_smoke_boot.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'from tm1.applications.gui.controllers import main_thread_gc as mtgc\n'
+     'def boot():\n    app = App([])\n    mtgc.install(app)\n', None, 0),
+    ('python/development/validation/bad.py',
+     'from tm1.development.runs import _smoke_boot\n', 'smoke-tool import outside smokes/tests', 1),
+    ('python/compute.py', 'from tm1.data_types.field_result import FieldResult\nFieldResult()\n',
+     'stage DTO construction outside solvers/file_io/result_io.py', 1),
+    ('python/compute.py', 'from dataclasses import replace\nreplace(obj, run_id="1")\n', None, 0),
+    ('python/compute.py', 'class FieldResult:\n    pass\nFieldResult()\n', None, 0),
+    ('python/compute.py',
+     'def f():\n    from tm1.data_types.field_result import FieldResult\n    return FieldResult\n'
+     'def g(FieldResult):\n    return FieldResult()\n', None, 0),
+    ('python/preprocess/two_d/preparation.py',
+     'from tm1.data_types.case_data import CaseData\nCaseData.from_compute_config()\n', None, 0),
+    ('python/cpp_interface/bad.py', 'import _tm1_solver\n',
+     'direct native extension import outside extensions.py', 1),
+    ('python/solvers/bad.py', 'from tm1.cpp_interface import _tm1_solver\n',
+     'direct native extension import outside extensions.py', 1),
+    ('python/cpp_interface/bad.py', 'from . import _tm1_solver\n',
+     'direct native extension import outside extensions.py', 1),
+    ('python/cpp_interface/bad.py',
+     'from importlib.util import spec_from_file_location as load_spec\n'
+     'load_spec(name="tm1.cpp_interface._tm1_solver", location="x.pyd")\n',
+     'native extension load outside extensions.py', 1),
+    ('python/cpp_interface/bad.py',
+     'import importlib as il\nil.import_module("tm1.cpp_interface._tm1_result")\n',
+     'native extension load outside extensions.py', 1),
+    ('python/applications/gui/ui/bad.py', 'def c_to_k(c):\n    return c + 273.15\n',
+     'raw 273.15 temperature conversion in GUI', 1),
+    ('python/applications/gui/ui/bad.py', 'from tm1.model_configs.units import CELSIUS_ZERO_K\n',
+     'GUI imports CELSIUS_ZERO_K', 1),
+    ('python/applications/gui/ui/bad.py',
+     'from tm1.model_configs import units\ndef c_to_k(c):\n    return c + units.CELSIUS_ZERO_K\n',
+     'GUI reads CELSIUS_ZERO_K', 1),
+    ('python/applications/gui/ui/bad.py', 'import gc as collector\ncollector.collect()\n',
+     'gc.collect() outside main_thread_gc.py', 1),
+    ('python/applications/gui/main.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'def start():\n    return App([])\n', None, 0),
+    ('python/applications/gui/ui/bad.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'if True:\n'
+     '    def start():\n'
+     '        return App([])\n',
+     'QApplication() outside allowed GUI entry points', 1),
+    ('python/applications/gui/ui/bad.py',
+     'from PySide6.QtWidgets import QApplication as App\n'
+     'def make(x=App([])):\n'
+     '    return x\n',
+     'QApplication() outside allowed GUI entry points', 1),
+    ('python/applications/gui/ui/bad.py',
+     'def to_k(c, offset=273.15):\n    return c + offset\n',
+     'raw 273.15 temperature conversion in GUI', 1),
+    ('tests/python/test_bad.py',
+     'import pytest, zlib\n@pytest.mark.parametrize("v", [zlib.crc32(b"x")])\ndef test_v(v): pass\n',
+     'hash/digest/checksum test call', 1),
+    ('tests/python/test_bad.py', 'import hashlib\n', 'hash/digest/checksum test import', 1),
+    ('tests/python/test_bad.py', 'from zlib import crc32 as digest\ndigest(b"x")\n',
+     'hash/digest/checksum test call', 1),
+    ('tests/agent_mcp/test_bad.py', 'import importlib\nimportlib.import_module("hashlib")\n',
+     'hash/digest/checksum dynamic import', 1),
+    ('tests/python/worker/test_queries.py', 'import hashlib\n', None, 0),
+])
+def test_python_policy_audit_checks_code_and_test_boundaries(tmp_path, monkeypatch, capsys,
+                                                             relpath, source, expected, exit_code):
+    pkg = tmp_path / 'python'
+    for sub in ('solvers', 'preprocess/two_d', 'cpp_interface', 'applications/gui/ui',
+                'development/runs', 'development/validation'):
+        (pkg / sub).mkdir(parents=True, exist_ok=True)
+        (pkg / sub / '__init__.py').touch()
+    (tmp_path / 'tests/python/worker').mkdir(parents=True, exist_ok=True)
+    (tmp_path / 'tests/agent_mcp').mkdir(parents=True, exist_ok=True)
+    path = tmp_path / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source, encoding='utf-8')
+    monkeypatch.setattr(audit, 'PKG', pkg)
+    monkeypatch.setattr(audit, 'REPO', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['audit_import_graph', '--fail-on-violations'])
+
+    assert audit.main() == exit_code
+    output = ' '.join(capsys.readouterr().out.split())
+    if expected is None:
+        assert 'VIOLATIONS (0)' in output
+    else:
+        assert expected in output
