@@ -135,7 +135,10 @@ def _case(detached, config, case_id, context):
     solve_b = params.get('fluid_B_cfg') is not None
     conservative = bool(params.get('conservative_ltne', True))
     force_cc = bool(params.get('force_cc_ltne', True))
-    uses_model_h_3d = (not (solve_b and detached.co2_active)) and shape[2] > 1 and (
+    true_h = solve_b and (
+        params.get('fluid_type_A') in ('sco2', 'co2') or params.get('fluid_type_B') in ('sco2', 'co2')
+    )
+    uses_model_h_3d = (not true_h) and shape[2] > 1 and (
         (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc)
     )
     if not uses_model_h_3d:

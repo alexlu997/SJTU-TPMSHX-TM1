@@ -729,6 +729,11 @@ def test_3d_model_h_ignores_legacy_sweep_settings_while_staggered_uses_them(monk
     assert not meta_env['model_h_iterations']['records']
     assert meta_env['effective_settings']['thermal']['main']['max_iterations'] == 20000
 
+    # sCO2 3D EOS preparer also keeps ltne_max_iter=20000 (not routed to Model-H 3D).
+    cfg_sco2 = native_stage_support.volume_configuration(('sco2', 'water'), 'uniform')
+    prep_sco2 = prepare_case(cfg_sco2, case_id='sco2-3d-keeps-ltne')
+    assert prep_sco2.parameters['prepared']['ltne_max_iter'] == 20000
+
     # Nz=1 3D delegate keeps 2D sweep controls (chunk_iterations=500, explicit ltne_max_iter=17).
     prep_nz1 = volume.saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
                                  conservative_ltne=False, force_cc_ltne=True,
