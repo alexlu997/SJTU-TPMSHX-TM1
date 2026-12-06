@@ -4,7 +4,8 @@ The native executable owns no production solver binding. Direct LU compares
 at rtol=1e-10/atol=1e-12 Pa, with original relative residual <=1e-10.
 AMG ports locked PyAMG 5.3 modified classical interpolation, symmetric GS,
 and pseudo-inverse, plus the SciPy 1.17.1 BiCGStab sequence. It retains 200
-iterations per attempt, the original breakdown retry and rtol in [1e-7,1e-3].
+iterations per attempt and the original breakdown retry. Small 3D AMG uses
+rtol=1e-10. Above 2,000 cells it uses the configured rtol in [1e-7,1e-3].
 """
 from copy import deepcopy
 import json
@@ -69,7 +70,7 @@ def manufactured(n=2001):
     return matrix, expected, pins
 
 
-def verify(job, result, expected, *, direct=False, scale=1.):
+def verify(job, result, expected, *, direct=False, strict=False, scale=1.):
     assert result['status'] == 'solved', result
     matrix = sparse.csr_matrix((job['val'],job['col'],job['ptr']), shape=(job['n'],job['n']))
     x = np.asarray(result['x'])
@@ -79,7 +80,7 @@ def verify(job, result, expected, *, direct=False, scale=1.):
                          for i in range(job['n'])])
     bnorm = np.linalg.norm(job['rhs'])
     relative = np.linalg.norm(residual) / bnorm if bnorm else np.linalg.norm(residual)
-    assert relative <= (1e-10 if direct else job['rtol'])
+    assert relative <= (1e-10 if direct or strict else job['rtol'])
     assert result['relative_residual'] == pytest.approx(relative, rel=1e-5, abs=1e-14)
     assert np.max(np.abs(x[job['pins'].astype(bool)])) <= 1e-10
     if direct:
@@ -96,14 +97,31 @@ def test_standalone_known_equations_and_tiny_rhs(pressure_executable):
     assert json.loads(completed.stdout)['status'] == 'passed'
 
 
-@pytest.mark.parametrize('dimension,n,method', [
-    (2,2001,'superlu_colamd'), (3,2000,'superlu_colamd'), (3,2001,'pyamg_classical_bicgstab')])
-def test_dimension_and_exact_2000_cell_switch(pressure_executable, dimension, n, method):
+@pytest.mark.parametrize('dimension,n,method,strict', [
+    (2,10336,'superlu_colamd',False), (3,479,'superlu_colamd',False),
+    (3,480,'pyamg_classical_bicgstab',True), (3,2000,'pyamg_classical_bicgstab',True),
+    (3,2001,'pyamg_classical_bicgstab',False)])
+def test_pressure_method_and_original_residual_at_cell_limits(pressure_executable, dimension, n, method, strict):
     matrix, expected, pins = manufactured(n)
-    job = request(matrix,matrix @ expected,pins,dimension=dimension)
+    job = request(matrix,matrix @ expected,pins,dimension=dimension,rtol=1e-3 if strict else 1e-7)
     result, = run_requests(pressure_executable,[job])
     assert result['method'] == method
-    verify(job,result,expected,direct=method == 'superlu_colamd')
+    verify(job,result,expected,direct=method == 'superlu_colamd',strict=strict)
+
+
+def test_strict_amg_falls_back_when_the_rhs_dot_product_overflows(pressure_executable):
+    matrix, expected, pins = manufactured(600)
+    scale = 1e160
+    job = request(matrix,scale*(matrix @ expected),pins)
+    result, = run_requests(pressure_executable,[job])
+    assert result['status'] == 'solved' and result['method'] == 'superlu_after_amg'
+    assert result['amg_exit'] == 'nonfinite_arithmetic' and result['superlu_info'] == 0
+    assert result['relative_residual'] <= 1e-10 and result['pin_max_abs'] <= 1e-10
+    x = np.asarray(result['x'])
+    assert np.max(np.abs(x[pins.astype(bool)])) <= 1e-10
+    scaled_rhs = job['rhs']/scale
+    assert np.linalg.norm(matrix @ (x/scale) - scaled_rhs) <= 1e-10*np.linalg.norm(scaled_rhs)
+    np.testing.assert_allclose(x/scale,expected,rtol=1e-10,atol=1e-12)
 
 
 def test_direct_order_reuse_matches_a_fresh_solve(pressure_executable):
@@ -220,11 +238,11 @@ def test_singular_lu_is_a_failure_with_no_solution(pressure_executable):
     assert row['relative_residual'] is None
 
 
-def test_original_breakdown_retry_uses_lu_and_audits_original_equations(pressure_executable):
+@pytest.mark.parametrize('n', [1536, 2001])
+def test_original_breakdown_retry_uses_lu_and_audits_original_equations(pressure_executable, n):
     # A nonsingular indefinite tridiagonal, with a physical-format unit pin.
     # This is a manufactured failure-path case, not a production PPE sample.
     # No artificial iteration limit or injected backend failure is used.
-    n = 2001
     matrix = sparse.diags((-np.ones(n-1),np.full(n,1.001),-np.ones(n-1)),
                           (-1,0,1),format='lil')
     matrix[0,:] = 0.; matrix[0,0] = 1.

@@ -290,8 +290,11 @@ TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1 \
 `fetch` provisions locked archives; `build` and `verify` run offline and install no Python packages.
 SuperLU calls run behind a pure-C error boundary with a thread-local allocation ledger so allocation failures and `ABORT` return bounded errors after cleanup.
 macOS SuperLU links system Accelerate BLAS; Windows links locked portable CBLAS sources.
-Pressure systems with at most 2,000 cells use SuperLU/COLAMD.
-Larger 3D systems use classical algebraic multigrid with BiCGStab (200-iteration budget, L2-scaled retry on breakdown).
+All 2D pressure systems and 3D systems with fewer than 480 cells use SuperLU/COLAMD.
+From 480 through 2,000 cells, 3D uses classical algebraic multigrid with BiCGStab.
+The solver checks the original relative pressure residual and the absolute pressure correction at every reference cell.
+Both limits are 1e-10. A failed iterative solve or nonfinite AMG calculation selects SuperLU on the original system.
+Above 2,000 cells, 3D uses the configured AMG tolerance. Both AMG ranges allow 200 iterations per attempt and retry a breakdown with an L2-normalized right-hand side.
 Every `TPMSHX_TRUE_H_KERNEL` override (`numba`, `cpp_sweeps_v1`) is retired and fails before flow execution.
 `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` turns any missing native library or caller into a test failure.
 A local macOS pass does not establish Windows compilation, execution, or desktop acceptance.
