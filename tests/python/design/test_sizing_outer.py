@@ -313,8 +313,10 @@ def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatc
 
 
 def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypatch):
+    import numpy as np
     from tm1.applications.design import sizing
     from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control.module_ports import RunControl
 
     cases = [
         DesignCase(1, 'air', 400., 2e5, .02, 'air', 300., 2e5, .02, 500., .05, .05),
@@ -327,12 +329,111 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
         return ForwardResult(395., 305., 10., 10., .01, .01, 1000., 1000.,
                              run_status={'converged': True})
 
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
-    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
-    monkeypatch.setattr(sizing, 'forward', thermal)
-    design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal)
+        design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
     assert not design.feasible
     assert design.code == 'quick.cooling_unreachable'
+
+    # Analytical probe computation errors (ZeroDivisionError at dPlim=0 or underflow='raise')
+    # must fall back to Phase 2 under either condition order, preserving cooling_unreachable.
+    undercooled = ForwardResult(680., 325., 10., 10., .01, .01, 1000., 1000.,
+                                run_status={'converged': True})
+    c_gov = DesignCase(1, 'air', 688., 1_089_000., .2855, 'air', 320., 300_000., .3, 500_000., .08, .06)
+    c_zero_lim = DesignCase(2, 'air', 688., 1_089_000., .2855, 'air', 320., 300_000., .3, 1., .08, 0.0)
+    c_tiny_flow = DesignCase(2, 'air', 688., 1_089_000., .2855, 'air', 320., 300_000., 1e-156, 1., .08, .06)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'forward', lambda *a, **kw: undercooled)
+        for ordered in ([c_gov, c_zero_lim], [c_zero_lim, c_gov]):
+            d = sizing.size_fixed_cell(ordered, 'Gyroid', 8., .3, arrangement='cross', height=.08)
+            assert not d.feasible and d.code == 'quick.cooling_unreachable'
+        with np.errstate(under='raise'):
+            for ordered in ([c_gov, c_tiny_flow], [c_tiny_flow, c_gov]):
+                d = sizing.size_fixed_cell(ordered, 'Gyroid', 8., .3, arrangement='cross', height=.08)
+                assert not d.feasible and d.code == 'quick.cooling_unreachable'
+
+    # Caller RunControl callback exceptions must propagate directly and not trigger Phase 2 retry.
+    progress_calls = []
+
+    def failing_progress(percent):
+        progress_calls.append(percent)
+        if len(progress_calls) == 1:
+            raise OSError('first progress delivery failed')
+
+    def thermal_with_progress(*args, control=None, **kwargs):
+        if control is not None:
+            control.report_progress(100)
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_with_progress)
+        with pytest.raises(OSError, match='first progress delivery failed'):
+            sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4, control=RunControl(progress=failing_progress))
+    assert progress_calls == [100]
+
+
+def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
+    import warnings
+    import numpy as np
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.df_surrogate import predict
+    from tm1.run_control.run_warnings import warning_scope
+
+    # Certified case where Phase 1 analytical probes see choke at narrow widths, but the
+    # certified optimum does not: no probe-only df_choke warning or registry mutation may leak.
+    c_h2 = DesignCase(1, 'air', 400., 2e5, .025, 'air', 300., 2e5, .01, 100., .1, .0044)
+    l0 = 0.04980665303308937
+    orig_dp = sizing.dP_fracs
+
+    def thermal_h2(case, topo, l, t, s, length, arrangement, **kwargs):
+        dph, dpc = orig_dp(case, topo, l, t, s, length, arrangement)
+        q = 100.0 * (length / l0)
+        return ForwardResult(340., 330., q, q, dph, dpc, 1000., 1000., run_status={'converged': True})
+
+    saved_choke = set(predict._CHOKE_WARNED)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sizing, 'solve_Lx', lambda *a, **kw: (l0, None))
+            mp.setattr(sizing, 'forward', thermal_h2)
+            predict._CHOKE_WARNED.clear()
+            with warning_scope({}) as outer:
+                d1 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+            assert d1.feasible and not any(k[0] == 'df_choke' for k in outer)
+            assert not predict._CHOKE_WARNED
+
+            with warnings.catch_warnings(record=True) as emitted:
+                warnings.simplefilter('always')
+                d2 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+            assert d2.feasible and emitted == [] and not predict._CHOKE_WARNED
+
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                d3 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+            assert d3.feasible and not predict._CHOKE_WARNED
+    finally:
+        predict._CHOKE_WARNED.clear()
+        predict._CHOKE_WARNED.update(saved_choke)
+
+    # Uncertified Phase 1 probes must also isolate NumPy under='warn' floating-point events.
+    undercooled = ForwardResult(395., 305., 1., 1., .01, .01, 1000., 1000.,
+                                run_status={'converged': True})
+    c_uf = DesignCase(1, 'air', 400., 2e5, 1e-160, 'air', 300., 2e5, .01, 500., .05, .05)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'forward', lambda *a, **kw: undercooled)
+        with np.errstate(under='warn'), warning_scope({}), warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter('always')
+            d_uf = sizing.size_fixed_cell([c_uf], 'Diamond', 6., .4, arrangement='counter')
+    assert not d_uf.feasible and d_uf.code == 'quick.cooling_unreachable'
+    msgs = [str(w.message) for w in emitted]
+    assert msgs.count('underflow encountered in power') == 15
+    assert msgs.count('underflow encountered in multiply') == 15
 
 
 def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch):

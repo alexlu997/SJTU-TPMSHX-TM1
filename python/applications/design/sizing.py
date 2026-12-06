@@ -4,8 +4,10 @@
 from __future__ import annotations
 import os
 import math
-from dataclasses import dataclass, field
+import warnings
+from dataclasses import dataclass, field, replace
 
+import numpy as np
 from scipy.optimize import brentq
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record
@@ -483,20 +485,21 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         _upd(s_hi, *eval_fn(s_hi))
         return best
 
-    def _finalize(s_sel, lx_sel) -> Design:
+    def _finalize(s_sel, lx_sel, run_control=None) -> Design:
+        active_control = control if run_control is None else run_control
         # 全 K 工况终验 (一次 forward/工况, 既出 percase 明细又汇总; 不再重复 dP_fracs)
         percase, dPh, dPc, Tout_max = [], 0.0, 0.0, 0.0
         failures, rejected = [], []
         re_h_max = re_c_max = 0.0
         warns = set()                                   # A 外推 + B 退化 标记
         for c in cases:
-            control.check_cancelled()
+            active_control.check_cancelled()
             condition = _candidate(topo, l, t, 'final', 'final_forward', condition_id=c.case,
                                    span_m=s_sel, Lx_m=lx_sel)
             try:
                 with warning_scope({}) as records:
                     r = forward(c, topo, l, t, s_sel, lx_sel, arrangement, k_s=k_s,
-                                prop_model=prop_model, height=height, control=control)
+                                prop_model=prop_model, height=height, control=active_control)
             except QuickDesignWaterFieldError as exc:
                 reason = f'water-state-invalid@final: {exc}'
                 failures.append(f'case {c.case}: {reason}')
@@ -564,41 +567,71 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     # Phase 1: analytical pressure-bound certificate.
     # For each width s, _pressure_length(..., lo_lx) gives the shortest length Lx_dp(s)
-    # that meets both inlet pressure limits. If the candidate (s_dp, Lx_dp) that minimizes
-    # V_dp(s) passes full all-condition final acceptance, return it directly without running
-    # thermal search trials. Otherwise Phase 2 runs the full thermal span search and finalizes
-    # freshly, keeping the main cancellation boundary and error priority.
-    dp_warn_spans, seen_dp_warns = [], set()
+    # that meets both inlet pressure limits. Analytical probes run with isolated warnings
+    # and NumPy FP policy so Phase 1 never adds probe-only warnings or registry state.
+    # Computation errors fall back to Phase 2; caller RunControl callback exceptions and
+    # CancelledError propagate directly. A certified candidate checks cancellation before
+    # returning so cancelled fixed or serial runs never publish an extra row.
+    class _Phase1CallbackError(BaseException):
+        def __init__(self, cause: BaseException):
+            self.cause = cause
+
+    class _Phase1ProbeError(Exception):
+        pass
+
+    def _guard_callback(fn):
+        if fn is None:
+            return None
+
+        def _wrapped(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except CancelledError:
+                raise
+            except BaseException as exc:
+                raise _Phase1CallbackError(exc) from exc
+
+        return _wrapped
+
+    # Keep control.cancel_check unwrapped so native solvers and tests see the caller's exact callable.
+    phase1_control = replace(
+        control,
+        progress=_guard_callback(control.progress),
+        iteration=_guard_callback(control.iteration),
+        outer_iteration=_guard_callback(control.outer_iteration),
+        residual=_guard_callback(control.residual),
+    )
 
     def _eval_s_dp(sv):
         control.check_cancelled()
-        # Capture Phase 1 analytical warnings in an isolated scope so uncertified
-        # candidates leave the caller scope and warning registry untouched before Phase 2.
-        with warning_scope({}) as probe_records:
-            lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
-        new_keys = probe_records.keys() - seen_dp_warns
-        if new_keys:
-            seen_dp_warns.update(new_keys)
-            dp_warn_spans.append(sv)
+        with warning_scope({}), warnings.catch_warnings(record=True), np.errstate(all='ignore'):
+            try:
+                lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
+            except Exception as exc:
+                raise _Phase1ProbeError() from exc
         if lx_dp is None:
             return None, None
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
-    dp_best = _minimize_span(_eval_s_dp)
-    if dp_best is not None:
-        _, s_dp, lx_dp = dp_best
+    try:
         try:
-            cert = _finalize(s_dp, lx_dp)
-        except CancelledError:
-            raise
-        except Exception:
-            # Let Phase 2 establish the main rejection or error priority.
-            cert = None
-        if cert is not None and cert.feasible:
-            for warn_s in dp_warn_spans:
-                # Replay Phase 1 pressure-limit warnings in the caller's scope once certified.
-                _pressure_length(cases, topo, l, t, warn_s, arrangement, lo_lx, height=height)
-            return cert
+            dp_best = _minimize_span(_eval_s_dp)
+        except _Phase1ProbeError:
+            dp_best = None
+        if dp_best is not None:
+            _, s_dp, lx_dp = dp_best
+            try:
+                cert = _finalize(s_dp, lx_dp, phase1_control)
+            except CancelledError:
+                raise
+            except Exception:
+                # Let Phase 2 establish the main rejection or error priority.
+                cert = None
+            if cert is not None and cert.feasible:
+                control.check_cancelled()
+                return cert
+    except _Phase1CallbackError as callback_error:
+        raise callback_error.cause from None
 
     # Phase 2: full thermal width search when Phase 1 does not certify.
     best = _minimize_span(_eval_s)

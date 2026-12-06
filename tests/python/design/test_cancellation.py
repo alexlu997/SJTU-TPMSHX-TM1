@@ -114,3 +114,38 @@ def test_cancel_before_final_keeps_zero_completed_rows_after_phase1_miss(monkeyp
             workflow.run_design([cond], mode='auto', nodes=dict(topo=['Diamond'], l=[6.], t=[.4]),
                                 n_jobs=1, control=control, completed=completed)
     assert completed == []
+
+
+@pytest.mark.parametrize('mode,cells,expected_l', [
+    ('fixed', [6.], []),
+    ('serial_auto', [6.], []),
+    ('serial_auto', [5., 6.], [5.]),
+])
+def test_cancel_before_publishing_certified_candidate_keeps_completed_prefix(
+        monkeypatch, mode, cells, expected_l):
+    from threading import Event
+    from tm1.applications.design import workflow
+    from tm1.applications.design.forward import ForwardResult
+
+    cancel_event = Event()
+    cond = DesignCase(1, 'air', 400., 2e5, .002, 'air', 300., 2e5, .002, 100., .05, .05)
+
+    def thermal(case, topo, l, t, s, length, arrangement, **kwargs):
+        if l == 6.:
+            cancel_event.set()
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    completed = []
+    control = RunControl(cancel_check=cancel_event.is_set)
+    if mode == 'fixed':
+        with pytest.raises(CancelledError):
+            workflow.run_design([cond], mode='fixed', cell=('Diamond', cells[0], .4),
+                                arrangement='counter', control=control, completed=completed)
+    else:
+        with pytest.raises(select.SelectionCancelled) as exc:
+            workflow.run_design([cond], mode='auto', nodes=dict(topo=['Diamond'], l=cells, t=[.4]),
+                                arrangement='counter', n_jobs=1, control=control, completed=completed)
+        assert [d.l for d in exc.value.results] == expected_l
+    assert [d.l for d in completed] == expected_l
