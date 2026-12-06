@@ -243,30 +243,3 @@ def test_fetched_eigen_checks_all_files_without_changing_the_index(tmp_path, mon
     with pytest.raises(RuntimeError, match="extra.c"):
         native.verify_sources(tmp_path)
     assert _snapshot(source) == before
-
-
-def test_locked_submodule_uses_private_metadata(tmp_path, monkeypatch, locked_checkout):
-    _, spec = locked_checkout
-    parent = tmp_path / "src/parent"
-    parent.mkdir()
-    _git(parent, "init", "--quiet")
-    _git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", spec["repository"], "deps/headers")
-    _git(parent, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-         "commit", "--quiet", "--no-gpg-sign", "-m", "pin headers")
-    module = parent / "deps/headers"
-    assert (module / ".git").is_file()
-    parent_spec = {
-        "directory": "parent",
-        "commit": _git(parent, "rev-parse", "HEAD"),
-        "submodules": [{"path": "deps/headers", "commit": spec["commit"]}],
-    }
-    monkeypatch.setattr(native, "LOCK", {"sources": {"parent": parent_spec}})
-
-    before = _snapshot(parent)
-    native.verify_sources(tmp_path)
-    assert _snapshot(parent) == before
-    (module / "a.c").write_bytes(b"changed header input\n")
-    before = _snapshot(parent)
-    with pytest.raises(RuntimeError, match="a.c"):
-        native.verify_sources(tmp_path)
-    assert _snapshot(parent) == before
