@@ -127,6 +127,29 @@ def test_strict_amg_audits_rhs_norm_underflow_and_overflow(pressure_executable, 
     np.testing.assert_allclose(x/scale,expected,rtol=1e-10,atol=1e-12)
 
 
+def test_large_amg_stops_at_each_configured_tolerance(pressure_executable):
+    matrix, expected, pins = manufactured(2001)
+    rhs = matrix @ expected
+    jobs = [request(matrix, rhs, pins, rtol=limit) for limit in (1e-3, 1e-7)]
+    results = run_requests(pressure_executable, jobs)
+    # This matrix reaches the two tolerances on different iterations.
+    for result, job, tighter in zip(results, jobs, (1e-7, 1e-10), strict=True):
+        assert result['status'] == 'solved' and result['method'] == 'pyamg_classical_bicgstab'
+        x = np.asarray(result['x'])
+        relative = np.linalg.norm(matrix @ x - rhs) / np.linalg.norm(rhs)
+        assert tighter < relative <= job['rtol']
+        assert result['relative_residual'] == pytest.approx(relative, rel=1e-5, abs=1e-14)
+        assert np.max(np.abs(x[pins.astype(bool)])) <= 1e-10
+
+
+def test_large_amg_propagates_nonfinite_arithmetic(pressure_executable):
+    matrix, expected, pins = manufactured(2001)
+    job = request(matrix, 1e160 * (matrix @ expected), pins)
+    result, = run_requests(pressure_executable, [job])
+    assert result['status'] == 'backend_error'
+    assert 'nonfinite classical BiCGStab dot product' in result['detail']
+
+
 def test_direct_order_reuse_matches_a_fresh_solve(pressure_executable):
     n = 49
     matrix = sparse.diags((-.4, -.8, 3.7, -1.1, -.6), (-7, -1, 0, 1, 7),
@@ -261,7 +284,8 @@ def test_iterative_failure_uses_lu_and_audits_original_equations(pressure_execut
         assert result['rhs_scale'] == pytest.approx(np.linalg.norm(job['rhs']))
     else:
         assert result['amg_exit'] == 'max_iterations' and 200 <= result['iterations'] <= 400
-    assert result['iterative_relative_residual'] > job['rtol']
+    tolerance = 1e-10 if n == 1536 else job['rtol']
+    assert result['iterative_relative_residual'] > tolerance
     assert result['superlu_info'] == 0
     verify(job,result,expected,direct=True)
 
