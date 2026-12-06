@@ -112,6 +112,12 @@ public:
     std::size_t factorizations() const { return factorizations_; }
     std::size_t last_linear_iterations() const { return last_linear_iterations_; }
 
+    // The GMRES solver holds a reference to this object's active matrix.
+    QuickCoupledTemperature(const QuickCoupledTemperature&) = delete;
+    QuickCoupledTemperature& operator=(const QuickCoupledTemperature&) = delete;
+    QuickCoupledTemperature(QuickCoupledTemperature&&) = delete;
+    QuickCoupledTemperature& operator=(QuickCoupledTemperature&&) = delete;
+
     QuickCoupledTemperature(const EnergyMesh& mesh, const EnergyPhase& a, const EnergyPhase& b,
                             ArrayView<const double> ks) {
         const auto cells = mesh.cells();
