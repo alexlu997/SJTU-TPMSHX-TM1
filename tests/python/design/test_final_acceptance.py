@@ -197,8 +197,9 @@ def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch
     good = ForwardResult(340., 330., 600., 600., .01, .01, 1000., 1000.,
                          run_status={'converged': True})
     calls = []
-    def final(case, *args, **kwargs):
-        calls.append(case.case)
+    def final(case, topo, l, t, s, length, *args, **kwargs):
+        if length >= .09:
+            calls.append(case.case)
         if case.case == 1:
             record_sample(key, sample)
             raise _water_error()
@@ -292,7 +293,12 @@ def test_unresolved_water_candidate_keeps_identity_without_aborting_selection(mo
         problem = QuickDesignWaterFieldError('water-state-search-exhausted: controlled field failure')
         problem.details = dict(condition_id=case.case, cold_evaluations=64, Lx_bounds_m=(.012, .45))
         raise problem from _water_error()
+    def unresolved_forward(case, *args, **kwargs):
+        if case.case == failed:
+            raise _water_error()
+        return good
     monkeypatch.setattr(sizing, 'solve_Lx', unresolved)
+    monkeypatch.setattr(sizing, 'forward', unresolved_forward)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)

@@ -83,7 +83,15 @@ def test_search_pressure_records_keep_every_side_above_its_limit(
         return ratio * case.dPlim_h, ratio * case.dPlim_c
     def length(case, topo, l, t, s, *args, **kwargs):
         return (lengths[case.case - 1] if s < cool_limit else None), None
+    def thermal(case, topo, l, t, s, length_m, *args, **kwargs):
+        # Keep forward consistent with solve_Lx: shorter lengths do not meet the target.
+        from tm1.applications.design.forward import ForwardResult
+        met = s < cool_limit and length_m >= lengths[case.case - 1]
+        dph, dpc = pressure(case, topo, l, t, s, length_m, 'counter')
+        return ForwardResult(340. if met else 390., 310., 100., 100., dph, dpc,
+                             1000., 1000., run_status={'converged': True})
     monkeypatch.setattr(sizing, 'solve_Lx', length)
+    monkeypatch.setattr(sizing, 'forward', thermal)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4, arrangement='counter')
@@ -123,8 +131,13 @@ def test_all_case_water_failure_can_recover_at_another_width(monkeypatch):
             failures.append(s)
             raise QuickDesignWaterFieldError('water-state-search-exhausted: case 2')
         return .1, result
+    def thermal(case, topo, l, t, s, length_m, *args, **kwargs):
+        if case.case == 2 and (s < .2 or length_m < .1):
+            return ForwardResult(395., 330., 50., 50., .01, .01, 1000., 1000.,
+                                 run_status={'converged': True})
+        return result
     monkeypatch.setattr(sizing, 'solve_Lx', length)
-    monkeypatch.setattr(sizing, 'forward', lambda *a, **kw: result)
+    monkeypatch.setattr(sizing, 'forward', thermal)
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 7., .5)
@@ -218,3 +231,68 @@ def test_sizing_caps_relaxed_via_env():
     out = _caps_in_subprocess({'TPMSHX_BUILD_S_MAX': '2.0',
                                'TPMSHX_BUILD_LX_MAX': '2.0'})
     assert out == ['2.0', '2.0']
+
+
+@pytest.mark.parametrize('callback_kind', [None, 'progress', 'cancel'])
+def test_pressure_certificate_fast_path_and_callback_guard(monkeypatch, callback_kind):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control.module_ports import RunControl
+
+    case = DesignCase(1, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01, 100., .05, .05)
+    fwd_calls = []
+
+    def pressure(c, topo, l, t, s, length, arrangement, height=None):
+        # Cross-flow: hot dP grows with length/s^2, cold dP falls with length*s.
+        return (.04 * (length / .05) * (.1 / s) ** 2,
+                .05 * (.05 / length) * (.1 / s))
+
+    def thermal(c, topo, l, t, s, length, arrangement, **kwargs):
+        fwd_calls.append((s, length))
+        dph, dpc = pressure(c, topo, l, t, s, length, arrangement)
+        return ForwardResult(340., 320., 150., 150., dph, dpc, 1000., 1000.,
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', pressure)
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    control = (
+        RunControl(progress=lambda _: None) if callback_kind == 'progress'
+        else RunControl(cancel_check=lambda: False) if callback_kind == 'cancel'
+        else None
+    )
+    design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'cross', control=control)
+    assert design.feasible
+    if callback_kind is None:
+        # Phase 1 certifies the pressure-bound optimum in one forward solve.
+        assert len(fwd_calls) == 1
+        assert fwd_calls[0] == (design.s, design.Lx)
+    else:
+        # Callbacks keep the full Phase 2 search call sequence.
+        assert len(fwd_calls) > 1
+
+
+def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatch):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+
+    case = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01,
+                      None, .05, .05, dT=50.)
+    fwd_calls = []
+
+    def thermal(c, topo, l, t, s, length, arrangement, **kwargs):
+        fwd_calls.append((s, length))
+        # Cooling needs length >= 0.02 / s^2, so the thermal optimum is wider than s_dp.
+        needed = .002 / (s * s)
+        drop = 50. * (length / needed)
+        return ForwardResult(400. - drop, 320., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'counter')
+    assert design.feasible
+    # Phase 1 checks the pressure lower bound (lo_lx), sees under-cooling, and Phase 2 solves.
+    assert design.Lx > max(2. * 7. / 1000., 1e-3)
+    assert len(fwd_calls) > 2
