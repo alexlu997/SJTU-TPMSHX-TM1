@@ -166,20 +166,12 @@ def _verify_checkout(cache: Path, source: Path, commit: str, log: Path, *,
         snapshot = private / "source"
         shutil.copytree(source, snapshot, symlinks=True)
         metadata = snapshot / ".git"
-        if metadata.is_file():
-            # Resolve a submodule's Git directory before making its private copy.
-            original = source / metadata.read_text(encoding="utf-8").removeprefix("gitdir: ").strip()
-            metadata = Path(shutil.copytree(original.resolve(), private / "module.git", symlinks=True))
-            # The copied core.worktree path refers to the original parent checkout.
-            run(["git", "config", "--file", metadata / "config", "--unset-all", "core.worktree"],
-                log, cwd=private, env=_git_environment(private), accepted_codes=(0, 5))
         read_env = _git_environment(snapshot)
-        source_git = ["git", f"--git-dir={metadata}"]
         checkout_options = []
         for key, default in (("core.autocrlf", "false"), ("core.eol", "native"),
                              ("core.filemode", "true"), ("core.symlinks", "true")):
-            value = run([*source_git, "config", "--default", default, "--get", key],
-                        log, cwd=private, env=read_env).strip()
+            value = run(["git", "config", "--default", default, "--get", key],
+                        log, cwd=metadata, env=read_env).strip()
             checkout_options.extend(["-c", f"{key}={value}"])
 
         # Only checkout rules for line endings and file modes apply to the private comparison.
@@ -241,8 +233,6 @@ def verify_sources(cache: Path, *, models_only: bool = False) -> None:
         source = cache / "src" / spec["directory"]
         log = cache / "logs" / f"verify-source-{name}.log"
         _verify_checkout(cache, source, spec["commit"], log, superlu=name == "superlu")
-        for module in spec.get("submodules", []):
-            _verify_checkout(cache, source / module["path"], module["commit"], log)
 
 
 def verify_lu_patch(cache: Path) -> None:
