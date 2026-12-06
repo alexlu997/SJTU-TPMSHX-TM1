@@ -283,7 +283,11 @@ TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1 \
 `fetch` 下载锁定归档；`build` 与 `verify` 离线运行且不安装 Python 包。
 SuperLU 调用位于纯 C 错误边界与线程局部分配账本之后，内存分配失败或 `ABORT` 在清理后返回有界错误。
 macOS SuperLU 链接系统 Accelerate BLAS，Windows 链接锁定的可移植 CBLAS 源码。
-单元数不超过 2,000 的压力方程使用 SuperLU/COLAMD；更大三维规模使用经典代数多重网格配合 BiCGStab（200 步预算，数值崩溃时按 L2 缩放重试）。
+二维压力方程和少于 480 格的三维压力方程使用 SuperLU/COLAMD。
+三维 480 至 2,000 格（含两端）使用经典代数多重网格配合 BiCGStab。
+求解器在原方程上复算相对残差，并核对每个定压点的压力修正绝对值，两项上限均为 1e-10。
+迭代失败或 AMG 算术出现非有限值时，使用 SuperLU 重新求解原方程。
+超过 2,000 格的三维网格使用已配置的 AMG 容差。两个 AMG 区间每次均允许 200 次迭代，发生数值崩溃时按右端项的 L2 范数归一化后重试。
 所有 `TPMSHX_TRUE_H_KERNEL` 覆盖（`numba`、`cpp_sweeps_v1`）均已退役，在流动求解前显式报错。
 设置 `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` 后，缺少原生库或调用程序会导致测试失败。
 本地 macOS 通过不代表 Windows 编译、运行或桌面验收通过。
