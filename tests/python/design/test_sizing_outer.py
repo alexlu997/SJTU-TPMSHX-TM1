@@ -355,7 +355,12 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                 assert not d.feasible and d.code == 'quick.cooling_unreachable'
 
     # Caller RunControl callback exceptions must propagate as the original object with __cause__
-    # intact (no wrapper in __context__, no Phase 2 retry), including progress and cancel_check.
+    # intact (no wrapper in __context__, no water-state diagnosis, no Phase 2 retry).
+    from functools import partial
+    from types import SimpleNamespace
+    from tm1.applications.design import workflow
+    from tm1.cpp_interface.quick_design import _quick_error
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
     from tm1.run_control.cancellation import CancelledError
 
     progress_calls = []
@@ -416,27 +421,124 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
     assert caught_cancel.value is cancel_err
     assert fwd_seen[0] == 1
 
-    # A project CancelledError raised inside the pressure probe must propagate, never fall back.
-    probe_cancel = CancelledError('injected probe cancel')
-    injected = [False]
+    # functools.partial cancel_check raising ValueError with explicit KeyError cause inside forward
+    # must propagate at forward 1 and leave fixed completed empty (not fall back to Phase 2).
+    partial_cause = KeyError('partial cancel root')
+    partial_err = ValueError('partial cancel failure')
+    partial_state = {'armed': False, 'fired': False}
+    partial_fwds = [0]
 
-    def cancelling_dp(*args, **kwargs):
-        if not injected[0]:
-            injected[0] = True
-            raise probe_cancel
-        return (.01, .01)
+    def bound_cancel(state):
+        if state['armed'] and not state['fired']:
+            state['fired'] = True
+            raise partial_err from partial_cause
+        return False
+
+    def thermal_real_poll(*args, control=None, **kwargs):
+        partial_fwds[0] += 1
+        partial_state['armed'] = True
+        if control is not None:
+            control.check_cancelled()
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    partial_completed = []
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', thermal_real_poll)
+        with pytest.raises(ValueError) as caught_partial:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4),
+                control=RunControl(cancel_check=partial(bound_cancel, partial_state)),
+                completed=partial_completed,
+            )
+    assert caught_partial.value is partial_err
+    assert caught_partial.value.__cause__ is partial_cause
+    assert caught_partial.value.__context__ is None
+    assert partial_fwds == [1] and partial_completed == []
+
+    # A progress callback raising a QuickDesignWaterFieldError built by _quick_error(3, ...)
+    # with its cause must propagate as-is before water-state diagnosis, leaving completed empty.
+    water_failure = SimpleNamespace(
+        cause=b'water state outside liquid table', side=1, eos_failure=True,
+        phase=1, index=(0, 0, 0), temperature_K=500.0, pressure_Pa=1e5,
+        evaluation_K=((400.0, 320.0), (400.0, 320.0)),
+        reynolds=((1000.0, 1000.0), (1000.0, 1000.0)),
+    )
+    water_err = _quick_error(3, 'water state invalid in callback', water_failure, (60, 40, 1))
+    assert isinstance(water_err, QuickDesignWaterFieldError)
+    water_cause = water_err.__cause__
+    assert water_cause is not None
+    water_prog_fired = [False]
+    water_completed = []
+
+    def water_raising_progress(_percent):
+        if not water_prog_fired[0]:
+            water_prog_fired[0] = True
+            raise water_err
 
     with monkeypatch.context() as mp:
         mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
-        mp.setattr(sizing, 'dP_fracs', cancelling_dp)
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
         mp.setattr(sizing, 'forward', thermal_with_progress)
+        with pytest.raises(QuickDesignWaterFieldError) as caught_water:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4),
+                control=RunControl(progress=water_raising_progress),
+                completed=water_completed,
+            )
+    assert caught_water.value is water_err
+    assert caught_water.value.__cause__ is water_cause
+    assert water_completed == []
+
+    # Shared decorator on both cancel_check (returning False) and thermal calculation:
+    # a second-case ValueError from thermal calculation must still fall back to cooling_unreachable.
+    def shared_logger(fn):
+        def logged(*args, **kwargs):
+            return fn(*args, **kwargs)
+        return logged
+
+    shared_cancel = shared_logger(lambda: False)
+    shared_thermal = shared_logger(thermal)
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', shared_thermal)
+        d_shared = sizing.size_fixed_cell(cases, 'Diamond', 6., .4,
+                                          control=RunControl(cancel_check=shared_cancel))
+    assert not d_shared.feasible and d_shared.code == 'quick.cooling_unreachable'
+
+    # A project CancelledError raised inside the first _pressure_length call (called by _eval_s_dp)
+    # must propagate with its explicit cause at 0 forward calls, never fall back to Phase 2.
+    probe_cause = RuntimeError('probe cancel cause')
+    probe_cancel = CancelledError('injected probe cancel')
+    orig_pressure_length = sizing._pressure_length
+    injected = [False]
+    probe_fwds = [0]
+
+    def cancelling_pressure_length(*args, **kwargs):
+        if not injected[0]:
+            injected[0] = True
+            raise probe_cancel from probe_cause
+        return orig_pressure_length(*args, **kwargs)
+
+    def counted_thermal(*args, **kwargs):
+        probe_fwds[0] += 1
+        return thermal_with_progress(*args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, '_pressure_length', cancelling_pressure_length)
+        mp.setattr(sizing, 'forward', counted_thermal)
         with pytest.raises(CancelledError) as caught_probe:
             sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4)
     assert caught_probe.value is probe_cancel
+    assert caught_probe.value.__cause__ is probe_cause
+    assert probe_fwds == [0]
 
 
 def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
-    import threading
     import warnings
     import numpy as np
     from tm1.applications.design import sizing
@@ -488,38 +590,6 @@ def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch)
                 emit_caller_notice()
             assert d4.feasible
             assert [str(w.message) for w in caller_emitted] == ['caller same-line notice']
-
-            # A warning emitted by another thread during the first pressure sample must reach
-            # the caller's warning collector (Phase 1 must not swap global warnings.showwarning).
-            in_first_probe = threading.Event()
-            thread_emitted = threading.Event()
-            first_seen = [False]
-
-            def syncing_dp(*args, **kwargs):
-                if not first_seen[0]:
-                    first_seen[0] = True
-                    in_first_probe.set()
-                    thread_emitted.wait(timeout=5.0)
-                return orig_dp(*args, **kwargs)
-
-            def bg_warn():
-                if in_first_probe.wait(timeout=5.0):
-                    warnings.warn('concurrent thread notice', UserWarning, stacklevel=1)
-                    thread_emitted.set()
-
-            mp.setattr(sizing, 'dP_fracs', syncing_dp)
-            with warnings.catch_warnings(record=True) as concurrent_emitted:
-                warnings.simplefilter('default')
-                worker = threading.Thread(target=bg_warn)
-                worker.start()
-                try:
-                    d5 = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
-                finally:
-                    in_first_probe.set()
-                    thread_emitted.set()
-                    worker.join(timeout=5.0)
-            assert d5.feasible
-            assert [str(w.message) for w in concurrent_emitted] == ['concurrent thread notice']
     finally:
         predict._CHOKE_WARNED.clear()
         predict._CHOKE_WARNED.update(saved_choke)
@@ -538,6 +608,65 @@ def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch)
             msgs = [str(w.message) for w in emitted]
             assert msgs.count('underflow encountered in power') == expected
             assert msgs.count('underflow encountered in multiply') == expected
+
+
+def test_pressure_certificate_does_not_capture_other_thread_warnings(monkeypatch):
+    """A warning emitted by another thread during Phase 1's _pressure_length probe must reach the caller."""
+    import threading
+    import warnings
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.df_surrogate import predict
+
+    c_h2 = DesignCase(1, 'air', 400., 2e5, .025, 'air', 300., 2e5, .01, 100., .1, .0044)
+    l0 = 0.04980665303308937
+    orig_dp = sizing.dP_fracs
+    orig_pressure_length = sizing._pressure_length
+
+    def thermal_h2(case, topo, l, t, s, length, arrangement, **kwargs):
+        dph, dpc = orig_dp(case, topo, l, t, s, length, arrangement)
+        q = 100.0 * (length / l0)
+        return ForwardResult(340., 330., q, q, dph, dpc, 1000., 1000., run_status={'converged': True})
+
+    in_first_probe = threading.Event()
+    thread_emitted = threading.Event()
+    first_seen = [False]
+
+    def syncing_pressure_length(*args, **kwargs):
+        if not first_seen[0]:
+            first_seen[0] = True
+            in_first_probe.set()
+            assert thread_emitted.wait(timeout=5.0)
+        return orig_pressure_length(*args, **kwargs)
+
+    def bg_warn():
+        if in_first_probe.wait(timeout=5.0):
+            warnings.warn('concurrent thread notice', UserWarning, stacklevel=1)
+            thread_emitted.set()
+
+    saved_choke = set(predict._CHOKE_WARNED)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sizing, 'solve_Lx', lambda *a, **kw: (l0, None))
+            mp.setattr(sizing, 'forward', thermal_h2)
+            mp.setattr(sizing, '_pressure_length', syncing_pressure_length)
+            predict._CHOKE_WARNED.clear()
+            with warnings.catch_warnings(record=True) as concurrent_emitted:
+                warnings.simplefilter('default')
+                worker = threading.Thread(target=bg_warn)
+                worker.start()
+                try:
+                    design = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
+                finally:
+                    in_first_probe.set()
+                    thread_emitted.set()
+                    worker.join(timeout=5.0)
+        assert design.feasible
+        assert thread_emitted.is_set()
+        assert [str(w.message) for w in concurrent_emitted] == ['concurrent thread notice']
+    finally:
+        predict._CHOKE_WARNED.clear()
+        predict._CHOKE_WARNED.update(saved_choke)
 
 
 def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch):

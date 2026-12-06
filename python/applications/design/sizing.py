@@ -356,6 +356,32 @@ def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None):
         return hi, {}
     return None, _pressure_evidence(hi, hot, cold)
 
+
+class _ObservedCallback:
+    """Record an exception at the exact callback call boundary while keeping callable equality."""
+
+    __slots__ = ('_fn', '_record')
+
+    def __init__(self, fn, record):
+        self._fn = fn
+        self._record = record
+
+    def __call__(self, *args, **kwargs):
+        try:
+            return self._fn(*args, **kwargs)
+        except BaseException as exc:
+            self._record(exc)
+            raise
+
+    def __eq__(self, other):
+        if isinstance(other, _ObservedCallback):
+            return self._fn == other._fn
+        return self._fn == other
+
+    def __hash__(self):
+        return hash(self._fn)
+
+
 def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     k_s=K_STEEL, prop_model="const", height=None,
                     control: RunControl | None = None) -> Design:
@@ -484,7 +510,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         _upd(s_hi, *eval_fn(s_hi))
         return best
 
-    def _finalize(s_sel, lx_sel, run_control=None) -> Design:
+    def _finalize(s_sel, lx_sel, run_control=None, is_callback_error=None) -> Design:
         active_control = control if run_control is None else run_control
         # 全 K 工况终验 (一次 forward/工况, 既出 percase 明细又汇总; 不再重复 dP_fracs)
         percase, dPh, dPc, Tout_max = [], 0.0, 0.0, 0.0
@@ -500,6 +526,8 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     r = forward(c, topo, l, t, s_sel, lx_sel, arrangement, k_s=k_s,
                                 prop_model=prop_model, height=height, control=active_control)
             except QuickDesignWaterFieldError as exc:
+                if is_callback_error is not None and is_callback_error(exc):
+                    raise
                 reason = f'water-state-invalid@final: {exc}'
                 failures.append(f'case {c.case}: {reason}')
                 facts = exc.details
@@ -578,54 +606,32 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     callback_exc: BaseException | None = None
 
+    def _record_callback_error(exc: BaseException) -> None:
+        nonlocal callback_exc
+        callback_exc = exc
+
+    def _is_callback_error(exc: BaseException) -> bool:
+        return exc is callback_exc
+
     def _observe_callback(fn):
-        if fn is None:
-            return None
+        return None if fn is None else _ObservedCallback(fn, _record_callback_error)
 
-        def _wrapped(*args, **kwargs):
-            nonlocal callback_exc
-            try:
-                return fn(*args, **kwargs)
-            except BaseException as exc:
-                callback_exc = exc
-                raise
-
-        return _wrapped
-
-    def _from_callable(exc: BaseException, fn) -> bool:
-        if fn is None:
-            return False
-        code = getattr(fn, '__code__', None)
-        if code is None:
-            code = getattr(getattr(fn, '__func__', None), '__code__', None)
-        if code is None:
-            code = getattr(getattr(type(fn), '__call__', None), '__code__', None)
-        if code is None:
-            return False
-        tb = exc.__traceback__
-        while tb is not None:
-            if tb.tb_frame.f_code is code:
-                return True
-            tb = tb.tb_next
-        return False
-
-    # Keep control.cancel_check unwrapped so native solvers and tests see the caller's exact callable.
     phase1_control = replace(
         control,
         progress=_observe_callback(control.progress),
+        cancel_check=_observe_callback(control.cancel_check),
         iteration=_observe_callback(control.iteration),
         outer_iteration=_observe_callback(control.outer_iteration),
         residual=_observe_callback(control.residual),
     )
 
     def _eval_s_dp(sv):
-        control.check_cancelled()
+        phase1_control.check_cancelled()
         with warning_scope({}), np.errstate(all='ignore'):
             try:
                 lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
             except (ValueError, ArithmeticError, RuntimeError) as exc:
-                if (isinstance(exc, CancelledError) or exc is callback_exc
-                        or _from_callable(exc, control.cancel_check)):
+                if isinstance(exc, CancelledError) or _is_callback_error(exc):
                     raise
                 raise _Phase1ProbeError() from exc
         if lx_dp is None:
@@ -633,22 +639,24 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
     try:
-        dp_best = _minimize_span(_eval_s_dp)
-    except _Phase1ProbeError:
-        dp_best = None
-    if dp_best is not None:
-        _, s_dp, lx_dp = dp_best
         try:
-            cert = _finalize(s_dp, lx_dp, phase1_control)
-        except (ValueError, ArithmeticError, RuntimeError) as exc:
-            if (isinstance(exc, CancelledError) or exc is callback_exc
-                    or _from_callable(exc, control.cancel_check)):
-                raise
-            # Let Phase 2 establish the main rejection or error priority.
-            cert = None
-        if cert is not None and cert.feasible:
-            control.check_cancelled()
-            return cert
+            dp_best = _minimize_span(_eval_s_dp)
+        except _Phase1ProbeError:
+            dp_best = None
+        if dp_best is not None:
+            _, s_dp, lx_dp = dp_best
+            try:
+                cert = _finalize(s_dp, lx_dp, phase1_control, _is_callback_error)
+            except (ValueError, ArithmeticError, RuntimeError) as exc:
+                if isinstance(exc, CancelledError) or _is_callback_error(exc):
+                    raise
+                # Let Phase 2 establish the main rejection or error priority.
+                cert = None
+            if cert is not None and cert.feasible:
+                phase1_control.check_cancelled()
+                return cert
+    finally:
+        callback_exc = None
 
     # Phase 2: full thermal width search when Phase 1 does not certify.
     best = _minimize_span(_eval_s)
