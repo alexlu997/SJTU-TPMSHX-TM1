@@ -21,6 +21,7 @@ union Allocation {
 typedef struct {
     jmp_buf jump;
     int armed, status, rowwise;
+    const tpmshx_superlu_colamd* ordering;
     Allocation* blocks;
     size_t live_blocks, live_bytes, peak_bytes, attempts;
 #ifdef TPMSHX_SUPERLU_TESTING
@@ -140,6 +141,16 @@ static int protected_solve(Context* context, int n, int nnz,
             else ABORT(context->test->abort_message);
         }
 #endif
+        if (context->ordering) {
+            const tpmshx_superlu_colamd* order = context->ordering;
+            /* dgssv factors the NC view of the transpose for CSR input. */
+            if (order->computed) {
+                SuperMatrix transpose = {SLU_NC, SLU_D, SLU_GE, n, n, &column_store};
+                get_perm_c(COLAMD, &transpose, perm_c);
+                memcpy(order->computed, perm_c, (size_t)n * sizeof(*perm_c));
+            }
+            options.ColPerm = MY_PERMC;
+        }
         dgssv(&options, &matrix, perm_c, perm_r, &lower, &upper, &rhs, &statistics, &info);
         context->output->info = (int)info;
         StatFree(&statistics);
@@ -163,6 +174,28 @@ static int solve_sparse(Context* context, int rowwise,
         || colptr[0] != 0 || colptr[n] != nnz) {
         snprintf(result->message, sizeof(result->message), "invalid SuperLU sparse arguments");
         return TPMSHX_SUPERLU_INVALID_ARGUMENT;
+    }
+    if (context->ordering) {
+        const int* saved = context->ordering->saved;
+        int* computed = context->ordering->computed;
+        if ((saved != NULL) == (computed != NULL) || perm_c == perm_r || saved == perm_c || saved == perm_r
+            || computed == perm_c || computed == perm_r) {
+            snprintf(result->message, sizeof(result->message), "COLAMD needs one separate saved or computed buffer");
+            return TPMSHX_SUPERLU_INVALID_ARGUMENT;
+        }
+        if (saved) {
+            /* DOFACT sets perm_r before pivoting, so it can mark used indices here. */
+            memset(perm_r, 0, (size_t)n * sizeof(*perm_r));
+            for (int i = 0; i < n; ++i) {
+                const int col = saved[i];
+                if (col < 0 || col >= n || perm_r[col]) {
+                    snprintf(result->message, sizeof(result->message), "invalid saved COLAMD permutation");
+                    return TPMSHX_SUPERLU_INVALID_ARGUMENT;
+                }
+                perm_r[col] = 1;
+                perm_c[i] = col;
+            }
+        }
     }
     context->output = result;
     context->rowwise = rowwise;
@@ -188,7 +221,15 @@ int tpmshx_superlu_solve_csc(
 int tpmshx_superlu_solve_csr(
     int n, int nnz, const int* rowptr, const int* colind, double* values,
     double* x, int* perm_c, int* perm_r, tpmshx_superlu_result* result) {
+    return tpmshx_superlu_solve_csr_colamd(n, nnz, rowptr, colind, values, x, perm_c, perm_r, NULL, result);
+}
+
+int tpmshx_superlu_solve_csr_colamd(
+    int n, int nnz, const int* rowptr, const int* colind, double* values,
+    double* x, int* perm_c, int* perm_r, const tpmshx_superlu_colamd* ordering,
+    tpmshx_superlu_result* result) {
     Context context = {0};
+    context.ordering = ordering;
     return solve_sparse(&context, 1, n, nnz, rowptr, colind, values, x, perm_c, perm_r, result);
 }
 
@@ -206,8 +247,17 @@ int tpmshx_superlu_test_solve_csr(
     int n, int nnz, const int* rowptr, const int* colind, double* values,
     double* x, int* perm_c, int* perm_r,
     const tpmshx_superlu_test_control* control, tpmshx_superlu_result* result) {
+    return tpmshx_superlu_test_solve_csr_colamd(n, nnz, rowptr, colind, values, x,
+        perm_c, perm_r, NULL, control, result);
+}
+
+int tpmshx_superlu_test_solve_csr_colamd(
+    int n, int nnz, const int* rowptr, const int* colind, double* values,
+    double* x, int* perm_c, int* perm_r, const tpmshx_superlu_colamd* ordering,
+    const tpmshx_superlu_test_control* control, tpmshx_superlu_result* result) {
     Context context = {0};
     context.test = control;
+    context.ordering = ordering;
     return solve_sparse(&context, 1, n, nnz, rowptr, colind, values, x, perm_c, perm_r, result);
 }
 #endif

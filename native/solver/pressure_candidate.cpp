@@ -13,7 +13,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr double direct_residual_tolerance = 1e-10;
 constexpr double pin_tolerance = 1e-10;
-constexpr std::size_t amg_gate = 2000, iteration_limit = 200;
+constexpr std::size_t minimum_amg_cells = 480, maximum_strict_amg_cells = 2000;
+constexpr std::size_t iteration_limit = 200;
 
 double seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now()-start).count();
@@ -90,18 +91,29 @@ void audit(const PressureSystem& a, const std::vector<double>& x, PressureResult
     if (!std::isfinite(result.relative_residual)) throw std::domain_error("nonfinite original pressure residual");
 }
 
-void direct(const PressureSystem& a, PressureResult& result) {
+struct DirectOrdering {
+    // A restored stream computes this order again from its current graph and pins.
+    std::vector<int> row_offsets, columns;
+    std::vector<unsigned char> pins;
+    std::vector<int> permutation;
+};
+
+void direct(const PressureSystem& a, PressureResult& result, DirectOrdering& order) {
     const auto started = Clock::now();
     const int n = static_cast<int>(a.rhs.size()), nnz = static_cast<int>(a.values.size());
     std::vector<int> perm_c(n), perm_r(n);
     std::vector<double> values = a.values, x = a.rhs;
+    const bool reuse = order.row_offsets == a.row_offsets && order.columns == a.columns && order.pins == a.pin_mask;
+    std::vector<int> computed(reuse ? 0 : n);
+    const tpmshx_superlu_colamd colamd{reuse ? order.permutation.data() : nullptr,
+                                       reuse ? nullptr : computed.data()};
     // Every potentially aborting library call is inside one pure C region;
     // errors return normally to this C++ frame, preserving vector lifetimes.
     tpmshx_superlu_result linear{};
     // spsolve receives CSR in the Python SIMPLE owner. Retain SuperLU's
     // SLU_NR/transpose route, whose rounding can affect the SOU branch history.
-    const int status = tpmshx_superlu_solve_csr(n,nnz,a.row_offsets.data(),a.columns.data(),values.data(),
-        x.data(),perm_c.data(),perm_r.data(),&linear);
+    const int status = tpmshx_superlu_solve_csr_colamd(n,nnz,a.row_offsets.data(),a.columns.data(),values.data(),
+        x.data(),perm_c.data(),perm_r.data(),&colamd,&linear);
     result.solve_seconds += seconds(started);
     const int info = linear.info;
     result.superlu_info = info;
@@ -119,12 +131,16 @@ void direct(const PressureSystem& a, PressureResult& result) {
     audit(a,x,result);
     result.success = result.relative_residual <= direct_residual_tolerance && result.pin_max_abs <= pin_tolerance;
     result.exit = result.success ? "solved" : "direct_residual_failure";
-    if (result.success) result.x = std::move(x);
+    if (result.success) {
+        if (!reuse) order = {a.row_offsets,a.columns,a.pin_mask,std::move(computed)};
+        result.x = std::move(x);
+    }
 }
 
 }  // namespace
 
 struct PressureCandidate::Impl {
+    DirectOrdering direct_order;
     std::unique_ptr<classical_detail::ClassicalAmg> hierarchy;
     std::vector<int> row_offsets, columns;
     std::vector<unsigned char> pins;
@@ -149,7 +165,7 @@ void PressureCandidate::restore(const PressureState& state) {
     auto restored=std::make_unique<Impl>();
     if (state.construction) {
         const auto& a=*state.construction;
-        if (a.rhs.size()<=amg_gate || !state.rebuild_count
+        if (a.rhs.size()<minimum_amg_cells || !state.rebuild_count
             || state.rebuild_count==std::numeric_limits<std::size_t>::max())
             throw std::invalid_argument("invalid saved pressure hierarchy state");
         restored->diagonal=validate(a,PressureControl{});
@@ -171,12 +187,34 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
     PressureResult result;
     result.rebuild_count = impl_->rebuild_count;
     const auto n = a.rhs.size();
-    if (control.dimension == 2 || n <= amg_gate) {
+    if (control.dimension == 2 || n < minimum_amg_cells) {
         result.method = "superlu_colamd";
-        direct(a,result);
+        direct(a,result,impl_->direct_order);
         return result;
     }
     result.method = "pyamg_classical_bicgstab";
+    const bool strict = n <= maximum_strict_amg_cells;
+    const double tolerance = strict ? direct_residual_tolerance : control.relative_tolerance;
+    const auto started = Clock::now();
+    try {
+        solve_amg(a,control,current_diagonal,tolerance,result);
+    } catch (const std::domain_error& error) {
+        if (!strict) throw;
+        result.amg_exit = "nonfinite_arithmetic";
+        result.detail = error.what();
+        result.solve_seconds = seconds(started) - result.build_seconds;
+    }
+    if (!result.success) {
+        result.method = "superlu_after_amg";
+        direct(a,result,impl_->direct_order);
+    }
+    return result;
+}
+
+void PressureCandidate::solve_amg(const PressureSystem& a, const PressureControl& control,
+                                 const std::vector<double>& current_diagonal, double tolerance,
+                                 PressureResult& result) {
+    const auto n = a.rhs.size();
     if (!impl_->hierarchy) result.rebuild_reason = "cold";
     else if (impl_->row_offsets != a.row_offsets || impl_->columns != a.columns || impl_->pins != a.pin_mask)
         result.rebuild_reason = "pattern_or_pins_changed";
@@ -206,11 +244,11 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
         audit(a,result.x,result);
         result.success = true;
         result.exit = result.amg_exit = "zero_rhs";
-        return result;
+        return;
     }
     const auto started = Clock::now();
     result.rhs_scale=1.;
-    auto attempt=impl_->hierarchy->solve(a,a.rhs,control.relative_tolerance,iteration_limit);
+    auto attempt=impl_->hierarchy->solve(a,a.rhs,tolerance,iteration_limit);
     result.iterations=attempt.iterations;
     if(attempt.info<0) {
         // Original owner retries only an actual SciPy eps^2 breakdown, using
@@ -218,13 +256,13 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
         result.rhs_scale=rhs_norm;
         std::vector<double> scaled_rhs(n);
         for(std::size_t i=0;i<n;++i)scaled_rhs[i]=a.rhs[i]/rhs_norm;
-        attempt=impl_->hierarchy->solve(a,scaled_rhs,control.relative_tolerance,iteration_limit);
+        attempt=impl_->hierarchy->solve(a,scaled_rhs,tolerance,iteration_limit);
         result.iterations+=attempt.iterations;
         for(double& value:attempt.x)value*=rhs_norm;
     }
     audit(a,attempt.x,result);
     result.iterative_relative_residual=result.relative_residual;
-    result.success=attempt.info==0 && result.relative_residual<=control.relative_tolerance && result.pin_max_abs<=pin_tolerance;
+    result.success=attempt.info==0 && result.relative_residual<=tolerance && result.pin_max_abs<=pin_tolerance;
     result.amg_exit=result.success?"solved":attempt.info<0?"breakdown":attempt.info>0?"max_iterations":"original_residual_failure";
     if(attempt.info<0)result.detail="SciPy-compatible BiCGStab breakdown info="+std::to_string(attempt.info);
     result.hierarchy_bytes=impl_->hierarchy->bytes();
@@ -232,10 +270,6 @@ PressureResult PressureCandidate::solve(const PressureSystem& a, const PressureC
     if (result.success) {
         result.exit = "solved";
         result.x = std::move(attempt.x);
-    } else {
-        result.method = "superlu_after_amg";
-        direct(a,result);
     }
-    return result;
 }
 }  // namespace tpmshx

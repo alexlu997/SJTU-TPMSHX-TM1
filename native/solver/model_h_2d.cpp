@@ -12,6 +12,9 @@ using namespace model_h_common;
 using Vector = std::vector<double>;
 using Faces = std::array<Vector, 2>;
 
+struct Diffusion {
+    std::vector<detail::EnergyDiffusion> a, b, solid;
+};
 
 struct Mesh {
     const GridView& g;
@@ -126,7 +129,7 @@ void update(ArrayView<double> t, std::size_t p, double value, double& change) {
 
 double sweeps(const Mesh& mesh, Side& a, Side& b, ArrayView<const double> ks,
               TemperatureStateView t, Vector& last_a, Vector& last_b,
-              std::size_t count, bool red_black, bool solve_b) {
+              std::size_t count, bool red_black, bool solve_b, const Diffusion& diffusion) {
     const auto& g=mesh.g;
     const detail::EnergyMesh energy_mesh(g);
     const auto phase_a=a.energy(mesh),phase_b=b.energy(mesh);
@@ -144,17 +147,19 @@ double sweeps(const Mesh& mesh, Side& a, Side& b, ArrayView<const double> ks,
                     || (a.f.boundary.direction==3 && b.f.boundary.direction==0)) ? g.ny-1-jj : jj;
                 if (red_black && (i+j)%2!=color) continue;
                 const auto p=mesh.cell(i,j);
-                const auto row_a=detail::fluid_energy_defect_row(energy_mesh,phase_a,view(t.a),view(t.solid),p);
+                const auto row_a=detail::fluid_energy_defect_row(energy_mesh,phase_a,
+                    view(t.a),view(t.solid),p,0.,&diffusion.a[p]);
                 if (!std::isfinite(row_a.diagonal) || row_a.diagonal<=0)
                     throw std::domain_error("invalid model-h fluid equation");
                 update(t.a,p,t.a[p]+model_coefficients::model_h_relaxation*row_a.rhs/row_a.diagonal,change);
                 const auto row_s=detail::solid_energy_defect_row(energy_mesh,ks,a.f.hv,b.f.hv,
-                    view(t.a),view(t.b),view(t.solid),{},p);
+                    view(t.a),view(t.b),view(t.solid),{},p,&diffusion.solid[p]);
                 if (!std::isfinite(row_s.diagonal) || row_s.diagonal<=0)
                     throw std::domain_error("invalid model-h solid equation");
                 update(t.solid,p,t.solid[p]+row_s.rhs/row_s.diagonal,change);
                 if (solve_b) {
-                    const auto row_b=detail::fluid_energy_defect_row(energy_mesh,phase_b,view(t.b),view(t.solid),p);
+                    const auto row_b=detail::fluid_energy_defect_row(energy_mesh,phase_b,
+                        view(t.b),view(t.solid),p,0.,&diffusion.b[p]);
                     if (!std::isfinite(row_b.diagonal) || row_b.diagonal<=0)
                         throw std::domain_error("invalid model-h fluid equation");
                     update(t.b,p,t.b[p]+model_coefficients::model_h_relaxation*row_b.rhs/row_b.diagonal,change);
@@ -314,6 +319,7 @@ struct ModelHRun2D::Impl {
     ModelHResult2D result{};
     std::optional<Mesh> mesh_;
     std::optional<Side> side_a_,side_b_;
+    Diffusion diffusion;
     std::optional<AcceleratedChunk> chunk;
     Eigen::VectorXd previous;
     double previous_q=0.;
@@ -359,6 +365,18 @@ struct ModelHRun2D::Impl {
         mesh_.emplace(Mesh{g,g.nx*g.ny});
         side_a_.emplace(*mesh_,a,c.second_order_a,true,c.strict_energy_balance);
         side_b_.emplace(*mesh_,b,c.second_order_b,solve_b,c.strict_energy_balance);
+        if (!c.max_iterations) return;
+        // Geometry, conductivity and inlet openings are fixed for this run.
+        const detail::EnergyMesh energy_mesh(g);
+        const auto phase_a=side_a_->energy(*mesh_),phase_b=side_b_->energy(*mesh_);
+        diffusion.a.reserve(mesh_->n);
+        diffusion.solid.reserve(mesh_->n);
+        if (solve_b) diffusion.b.reserve(mesh_->n);
+        for (std::size_t p=0;p<mesh_->n;++p) {
+            diffusion.a.push_back(detail::energy_diffusion(energy_mesh,phase_a,p));
+            diffusion.solid.push_back(detail::energy_diffusion(energy_mesh,ks,p));
+            if (solve_b) diffusion.b.push_back(detail::energy_diffusion(energy_mesh,phase_b,p));
+        }
     }
     bool strict_audit() {
         const auto& mesh=*mesh_;auto& side_a=*side_a_;auto& side_b=*side_b_;
@@ -378,7 +396,8 @@ struct ModelHRun2D::Impl {
     double step(std::size_t count) {
         const auto& mesh=*mesh_;auto& side_a=*side_a_;auto& side_b=*side_b_;
         if (cancelled()) throw Cancelled{};
-        const double change=sweeps(mesh,side_a,side_b,ks,t,result.last_a,result.last_b,count,c.red_black,solve_b);
+        const double change=sweeps(mesh,side_a,side_b,ks,t,result.last_a,result.last_b,
+                                   count,c.red_black,solve_b,diffusion);
         if (cancelled()) throw Cancelled{};
         return change;
     }
