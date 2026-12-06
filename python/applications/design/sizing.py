@@ -566,23 +566,24 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     # that satisfies both inlet pressure limits, so V(s, Lx) >= V_dp(s) for all Lx >= lo_lx.
     # If the pressure-bound optimum (s_dp, Lx_dp) passes full all-condition final acceptance,
     # it attains the lower bound and is globally optimal; otherwise Phase 2 runs the full
-    # thermal width search. Keep the original call sequence when callbacks are supplied.
+    # thermal width search. Keep Phase 1 active with cancel_check so GUI and worker runs
+    # (which always pass cancel_check) get the full speedup while honoring cancellation.
     cert_trial = None
-    has_callbacks = control.progress is not None or control.cancel_check is not None
-    if not has_callbacks:
-        def _eval_s_dp(sv):
-            lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
-            if lx_dp is None:
-                return None, None
-            return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
-        dp_best = _minimize_span(_eval_s_dp)
-        if dp_best is not None:
-            _, s_dp, lx_dp = dp_best
-            cert = _finalize(s_dp, lx_dp)
-            if cert.feasible:
-                return cert
-            cert_trial = (s_dp, lx_dp, cert)
+    def _eval_s_dp(sv):
+        control.check_cancelled()
+        lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
+        if lx_dp is None:
+            return None, None
+        return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
+
+    dp_best = _minimize_span(_eval_s_dp)
+    if dp_best is not None:
+        _, s_dp, lx_dp = dp_best
+        cert = _finalize(s_dp, lx_dp)
+        if cert.feasible:
+            return cert
+        cert_trial = (s_dp, lx_dp, cert)
 
     # Phase 2: full thermal width search when Phase 1 does not certify.
     best = _minimize_span(_eval_s)

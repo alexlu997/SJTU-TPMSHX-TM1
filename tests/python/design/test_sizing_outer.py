@@ -233,10 +233,11 @@ def test_sizing_caps_relaxed_via_env():
     assert out == ['2.0', '2.0']
 
 
-@pytest.mark.parametrize('callback_kind', [None, 'progress', 'cancel'])
-def test_pressure_certificate_fast_path_and_callback_guard(monkeypatch, callback_kind):
+@pytest.mark.parametrize('with_cancel_check', [False, True])
+def test_pressure_certificate_fast_path_and_cancellation(monkeypatch, with_cancel_check):
     from tm1.applications.design import sizing
     from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control.cancellation import CancelledError
     from tm1.run_control.module_ports import RunControl
 
     case = DesignCase(1, 'air', 400., 2e5, .01, 'water', 300., 2e5, .01, 100., .05, .05)
@@ -256,20 +257,25 @@ def test_pressure_certificate_fast_path_and_callback_guard(monkeypatch, callback
     monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
     monkeypatch.setattr(sizing, 'forward', thermal)
-    control = (
-        RunControl(progress=lambda _: None) if callback_kind == 'progress'
-        else RunControl(cancel_check=lambda: False) if callback_kind == 'cancel'
-        else None
-    )
+    control = RunControl(cancel_check=lambda: False) if with_cancel_check else None
     design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'cross', control=control)
     assert design.feasible
-    if callback_kind is None:
-        # Phase 1 certifies the pressure-bound optimum in one forward solve.
+    # Phase 1 certifies the pressure-bound optimum in one forward solve, also with GUI/worker cancel_check.
+    assert len(fwd_calls) == 1
+    assert fwd_calls[0] == (design.s, design.Lx)
+
+    if with_cancel_check:
+        polls = 0
+
+        def cancel_in_phase1():
+            nonlocal polls
+            polls += 1
+            return polls >= 3
+
+        with pytest.raises(CancelledError):
+            sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'cross',
+                                   control=RunControl(cancel_check=cancel_in_phase1))
         assert len(fwd_calls) == 1
-        assert fwd_calls[0] == (design.s, design.Lx)
-    else:
-        # Callbacks keep the full Phase 2 search call sequence.
-        assert len(fwd_calls) > 1
 
 
 def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatch):
