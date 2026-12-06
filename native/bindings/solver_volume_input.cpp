@@ -160,15 +160,26 @@ void VolumeInputHolder::options(nb::dict data) {
         return data.contains(key) ? stages::VolumeUintOption{1, number<uint32_t>(data[key])} : stages::VolumeUintOption{};
     };
     auto& o = request;
+    o.variable_rho_cp = flag_opt("variable_rho_cp");
+    o.conservative = flag_opt("conservative");
+    o.force_cell_centered = flag_opt("force_cell_centered");
+    const bool true_h = input.solve_b && (input.sides[0].fluid >= 2 || input.sides[1].fluid >= 2);
+    const bool var_rho_cp = o.variable_rho_cp.present ? (o.variable_rho_cp.value != 0) : true;
+    const bool conservative = o.conservative.present ? (o.conservative.value != 0) : true;
+    const bool force_cc = o.force_cell_centered.present ? (o.force_cell_centered.value != 0) : true;
+    const bool uses_model_h_3d = !true_h && input.shape[2] > 1
+        && ((var_rho_cp && input.solve_b && conservative) || (!conservative && force_cc));
     o.max_iter_simple = count("max_iter_simple");
     o.max_outer_ltne = count("max_outer_ltne");
-    o.thermal_iterations = count("thermal_iterations");
+    if (!uses_model_h_3d) {
+        o.thermal_iterations = count("thermal_iterations");
+        o.thermal_relaxation = scalar("thermal_relaxation");
+    }
     o.coarse_iterations = count("coarse_iterations");
     o.parallel_threshold = count("parallel_threshold");
     o.energy_iterations = count("energy_iterations");
     o.energy_sweeps = count("energy_sweeps");
     o.outer_tol_K = scalar("outer_tol_K");
-    o.thermal_relaxation = scalar("thermal_relaxation");
     o.simple_velocity_relaxation = scalar("simple_velocity_relaxation");
     o.mom_tol = scalar("mom_tol");
     o.mass_local_tol = scalar("mass_local_tol");
@@ -179,10 +190,7 @@ void VolumeInputHolder::options(nb::dict data) {
     o.energy_coupled_tolerance = scalar("energy_coupled_tolerance");
     o.energy_equation_tolerance = scalar("energy_equation_tolerance");
     o.pressure_shooting = flag_opt("pressure_shooting");
-    o.variable_rho_cp = flag_opt("variable_rho_cp");
-    o.conservative = flag_opt("conservative");
     o.strict_mass_balance = flag_opt("strict_mass_balance");
-    o.force_cell_centered = flag_opt("force_cell_centered");
     o.refined_port_energy = flag_opt("refined_port_energy");
     o.sco2_local_pressure_a = flag_opt("sco2_local_pressure_a");
     o.coarse_bootstrap = flag_opt("coarse_bootstrap");

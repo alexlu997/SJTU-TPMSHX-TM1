@@ -488,3 +488,76 @@ def test_parallel_strict_and_normal_equivalence(native, strict, threads):
     c = straight_case(sweeps=10)
     c["strict"] = strict
     assert_thread_equivalence(native, c, threads)
+
+
+def test_independent_ledger_3d_sensitivity_strict_and_given_b(native):
+    from tests.python.native.model_h_audit_3d import independent_energy_mass_audit_3d
+
+    # 1. Review 2-cell 1e-6 K perturbation negative control (normalized by max(|Q_A|, |Q_B|, 1 W)).
+    dx, dy, dz = np.array([1.0]), np.array([1.0]), np.array([1.0, 1.0])
+    shape = (1, 1, 2)
+    zeros = np.zeros(shape)
+    ones = np.ones(shape)
+    zero_mass = (np.zeros((2, 1, 2)), np.zeros((1, 2, 2)), np.zeros((1, 1, 3)))
+    t_base = np.array([[[300.0, 400.0]]])
+    t_a_bad = t_base.copy()
+    t_a_bad[0, 0, 0] += 1e-6
+    neg = independent_energy_mass_audit_3d(
+        (t_a_bad, t_base.copy()), t_base.copy(), (zero_mass, zero_mass),
+        ('air', 'water'), (0, 1), (np.full((1, 2), 300.0), np.full((1, 2), 300.0)),
+        (np.ones((1, 2)), np.ones((1, 2))),
+        (zeros, zeros), zeros, (ones, ones), (dx, dy, dz),
+    )
+    assert neg['energy_scale_W'] == pytest.approx(1.0)
+    assert neg['l1_ratios']['A'] == pytest.approx(1e-6, rel=1e-3)
+    assert not neg['gates']['l1_ok'] and not neg['passed']
+
+    # 2. Strict-mode 3D solve requires strict end-face enthalpy and inlet-neighbor conduction.
+    c_strict = case(shape=(4, 3, 3), directions=(0, 3), fluids=(0, 1), sweeps=50, strict=True)
+    c_strict.update(qtol=1e-9, temperature_tol=1e-9)
+    res_strict = native(c_strict)
+    assert res_strict[0] == 0 and res_strict[1][0] == 0, res_strict[-1]
+    audit_strict = independent_energy_mass_audit_3d(
+        (c_strict['state'][0], c_strict['state'][1]), c_strict['state'][2],
+        (tuple(c_strict['a'][2:5]), tuple(c_strict['b'][2:5])),
+        ('air', 'water'), c_strict['directions'],
+        (c_strict['a'][5], c_strict['b'][5]), (c_strict['a'][6], c_strict['b'][6]),
+        (c_strict['a'][0], c_strict['b'][0]), c_strict['ks'],
+        (c_strict['a'][1], c_strict['b'][1]), c_strict['widths'],
+        strict_boundary=True,
+    )
+    assert audit_strict['passed'], audit_strict
+    assert audit_strict['max_phase_l1_ratio'] <= 1e-10
+    assert audit_strict['telescoping_error_W'] <= 1e-11
+    audit_non_strict = independent_energy_mass_audit_3d(
+        (c_strict['state'][0], c_strict['state'][1]), c_strict['state'][2],
+        (tuple(c_strict['a'][2:5]), tuple(c_strict['b'][2:5])),
+        ('air', 'water'), c_strict['directions'],
+        (c_strict['a'][5], c_strict['b'][5]), (c_strict['a'][6], c_strict['b'][6]),
+        (c_strict['a'][0], c_strict['b'][0]), c_strict['ks'],
+        (c_strict['a'][1], c_strict['b'][1]), c_strict['widths'],
+        strict_boundary=False,
+    )
+    assert not audit_non_strict['passed']
+
+    # 3. Given-B (prescribed B) strict solve with NaN in unused B mass faces solves and passes independent audit.
+    c_given = case(shape=(4, 3, 3), directions=(0, 3), fluids=(0, 1), sweeps=50, strict=True)
+    c_given.update(qtol=1e-9, temperature_tol=1e-9)
+    prescribed_b = np.full((4, 3, 3), 315.0)
+    for arr in c_given['b'][2:5]:
+        arr[:] = np.nan
+    res_given = native(c_given, prescribed_b=prescribed_b)
+    assert res_given[0] == 0 and res_given[1][0] == 0, res_given[-1]
+    np.testing.assert_array_equal(c_given['state'][1], prescribed_b)
+    audit_given = independent_energy_mass_audit_3d(
+        (c_given['state'][0], c_given['state'][1]), c_given['state'][2],
+        (tuple(c_given['a'][2:5]), tuple(c_given['b'][2:5])),
+        ('air', 'water'), c_given['directions'],
+        (c_given['a'][5], c_given['b'][5]), (c_given['a'][6], c_given['b'][6]),
+        (c_given['a'][0], c_given['b'][0]), c_given['ks'],
+        (c_given['a'][1], c_given['b'][1]), c_given['widths'],
+        solve_b=False, strict_boundary=True,
+    )
+    assert audit_given['passed'], audit_given
+    assert audit_given['max_phase_l1_ratio'] <= 1e-10
+    assert audit_given['telescoping_error_W'] <= 1e-11

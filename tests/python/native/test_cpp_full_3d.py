@@ -1516,7 +1516,11 @@ def test_inner_checkpoint_retains_water_startup_damped_handoff_and_limits(native
     assert caught.value.diagnostic['code'] == 'fluid.water_state'
 
 
-def test_public_3d_fault_classification_and_checkpoint_preservation(native_path):
+def test_public_3d_fault_classification_and_checkpoint_preservation(native_path, tmp_path):
+    from tm1.data_types.solver_checkpoint import SolverCheckpoint
+    from tm1.file_io.case_io import save_case
+    from tm1.file_io.solver_checkpoint_io import load_solver_checkpoint, save_solver_checkpoint
+
     # Invalid public input keeps stage.invalid_input (ValueError).
     bad_input = saved_case('air-air', counts=(3, 4, 2),
                            mms_S_A_field=np.full((3, 4, 2), np.nan),
@@ -1525,28 +1529,220 @@ def test_public_3d_fault_classification_and_checkpoint_preservation(native_path)
         cpp_run(bad_input, control(native_path))
     assert caught_input.value.diagnostic['code'] == 'stage.invalid_input'
 
-    # Extreme overflow / non-finite numerical failure maps to numeric.floating_point
-    # without publishing a result or corrupting a previously captured checkpoint.
-    base = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40, prepared_values=dict(max_outer=2))
-    saved = {}
-    def pause(state):
-        if int(state['state.phase'][0]) in (1, 2) and int(state['state.result.outer.size'][0]) == 1:
-            saved.update(state)
-            raise _PauseCheckpoint
-    with pytest.raises(_PauseCheckpoint):
-        native_run(base, control(native_path), checkpoint=pause)
-
+    # On ONE single run, capture a real checkpoint before the thermal fault (initial flow boundary),
+    # then let the same run enter thermal and fail with numeric.floating_point. Verify no terminal
+    # result is published, the prior checkpoint on disk stays intact, and a healthy outer-0 checkpoint
+    # resumes bit-identically.
     overflow = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40,
                           mms_S_A_field=np.full((3, 4, 2), 1e300),
                           prepared_values=dict(max_outer=1))
+    ov_case_path = save_case(overflow, tmp_path / 'overflow.case.h5')
+    ov_ckpt_path = tmp_path / 'overflow.ckpt.h5'
+    captured_phases = []
+    def record_before_fault(state):
+        phase = int(state['state.phase'][0])
+        captured_phases.append(phase)
+        if phase == 1 and not ov_ckpt_path.exists():
+            save_solver_checkpoint(
+                SolverCheckpoint(ov_case_path, overflow.case_id, overflow.model_refs, state), ov_ckpt_path)
     with pytest.raises(FloatingPointError) as caught_num:
-        cpp_run(overflow, control(native_path))
+        cpp_run(overflow, control(native_path), checkpoint=record_before_fault)
     assert caught_num.value.diagnostic['code'] == 'numeric.floating_point'
+    assert 1 in captured_phases and ov_ckpt_path.exists()
+    ov_loaded = load_solver_checkpoint(ov_ckpt_path)
+    assert int(ov_loaded.native_state['state.phase'][0]) == 1
+    with pytest.raises(FloatingPointError) as caught_resumed:
+        cpp_run(overflow, control(native_path), resume_state=ov_loaded.native_state)
+    assert caught_resumed.value.diagnostic['code'] == 'numeric.floating_point'
 
-    # Prior checkpoint from the healthy run remains intact and resumable.
-    resumed = native_run(base, control(native_path), resume_state=saved)
+    base = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40, prepared_values=dict(max_outer=2))
+    case_path = save_case(base, tmp_path / 'healthy.case.h5')
+    ckpt_path = tmp_path / 'healthy.ckpt.h5'
+    def pause(state):
+        if int(state['state.phase'][0]) in (1, 2) and int(state['state.result.outer.size'][0]) == 1:
+            save_solver_checkpoint(SolverCheckpoint(case_path, base.case_id, base.model_refs, state), ckpt_path)
+            raise _PauseCheckpoint
+    with pytest.raises(_PauseCheckpoint):
+        native_run(base, control(native_path), checkpoint=pause)
+    loaded_ckpt = load_solver_checkpoint(ckpt_path)
+    resumed = native_run(base, control(native_path), resume_state=loaded_ckpt.native_state)
     resumed.pop('continuation')
     _exact_resume_values(resumed, native_run(base, control(native_path)))
+
+
+def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
+    prepared = _inner_prepared('model_h_accelerated')
+    saved = {}
+    def pause(state):
+        if state['state.phase'][0] != 8:
+            return
+        owner, pos = _inner_position(state)
+        if owner == 'model_h_3d' and pos == 2:
+            saved.update({k: v.copy() if isinstance(v, np.ndarray) else v for k, v in state.items()})
+            raise _PauseCheckpoint
+    with pytest.raises(_PauseCheckpoint):
+        native_run(prepared, control(native_path, cpu_threads=1), checkpoint=pause)
+
+    prefix = 'state.thermal.value.model_h_3d.value.'
+    corruptions = (
+        ('previous_q', lambda s: s[prefix + 'iteration.previous_q'].__setitem__(0, 1e20)),
+        ('step_alpha_nan', lambda s: s[prefix + 'result.linear_steps.0.alpha'].__setitem__(0, np.nan)),
+        ('step_alpha_zero', lambda s: s[prefix + 'result.linear_steps.0.alpha'].__setitem__(0, 0.0)),
+        ('missing_step_row', lambda s: (
+            s[prefix + 'result.linear_steps.size'].__setitem__(0, 1),
+            [s.pop(k) for k in list(s) if k.startswith(prefix + 'result.linear_steps.1.')],
+        )),
+        ('mismatch_krylov_sum', lambda s: s[prefix + 'result.linear_steps.0.krylov_steps'].__setitem__(
+            0, int(s[prefix + 'result.linear_steps.0.krylov_steps'][0]) + 1)),
+    )
+    for label, mutate in corruptions:
+        damaged = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in saved.items()}
+        mutate(damaged)
+        with pytest.raises(ValueError, match='state|continuation|model-h|linear|previous_q') as caught:
+            cpp_run(prepared, control(native_path), resume_state=damaged)
+        assert caught.value.diagnostic['code'] == 'stage.invalid_input', label
+
+
+def test_public_result_carries_step_records_for_all_outers_water_rejections_and_strict_cc(native_path):
+    step_keys = {'newton_step', 'krylov_steps', 'rebuilt', 'rebuild_reason',
+                 'row_scale_min', 'row_scale_max', 'true_residual', 'alpha'}
+
+    # 1. Normal 2-outer 3D Model-H: earlier outer and final outer both carry per-step records.
+    normal = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40, prepared_values=dict(max_outer=2))
+    res_norm = cpp_run(normal, control(native_path))
+    recs_norm = res_norm.metadata['model_h_iterations']['records']
+    assert len(recs_norm) >= 2
+    for row in recs_norm:
+        assert row['linear_steps'], row
+        assert sum(st['krylov_steps'] for st in row['linear_steps']) == row['total_krylov_steps']
+        for idx, st in enumerate(row['linear_steps'], start=1):
+            assert set(st) == step_keys and st['newton_step'] == idx
+    ltne_norm = res_norm.metadata['diagnostics']['_ltne_info']
+    assert len(ltne_norm) == len(recs_norm)
+    assert all(row.get('linear_steps') for row in ltne_norm)
+    assert res_norm.metadata['effective_settings']['thermal']['main']['linear_steps'] == recs_norm[-1]['linear_steps']
+
+    # 2. Rejected water startup attempts AND accepted attempt in outer 0 all carry step records.
+    water = saved_case('water-air', counts=(3, 4, 2), max_iter_simple=40,
+                       mms_S_A_field=np.full((3, 4, 2), 1e9),
+                       model_h_max_iterations=50, prepared_values=dict(max_outer=1))
+    res_water = cpp_run(water, control(native_path))
+    recs_water = res_water.metadata['model_h_iterations']['records']
+    assert len(recs_water) >= 2
+    for attempt_idx, row in enumerate(recs_water):
+        assert row['outer_index'] == 0 and row['attempt'] == attempt_idx
+        assert row['linear_steps'], row
+        for st in row['linear_steps']:
+            assert set(st) == step_keys
+    startup = res_water.metadata['diagnostics']['_ltne_info'][0]['coupling_startup']
+    assert startup['rejected_attempts']
+    for idx, rej in enumerate(startup['rejected_attempts']):
+        assert rej['linear_steps'] == recs_water[idx]['linear_steps']
+    assert res_water.metadata['diagnostics']['_ltne_info'][0]['linear_steps'] == recs_water[-1]['linear_steps']
+
+    # 3. Strict CC route carries step records in every outer AND effective_settings.thermal.main.
+    strict_cc = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40,
+                           conservative_ltne=False, force_cc_ltne=True,
+                           prepared_values=dict(max_outer=2))
+    res_cc = cpp_run(strict_cc, control(native_path))
+    recs_cc = res_cc.metadata['model_h_iterations']['records']
+    assert len(recs_cc) >= 2
+    for row in recs_cc:
+        assert row['linear_steps'], row
+        for idx, st in enumerate(row['linear_steps'], start=1):
+            assert set(st) == step_keys and st['newton_step'] == idx
+    assert all(row.get('linear_steps') for row in res_cc.metadata['diagnostics']['_ltne_info'])
+    main_cc = res_cc.metadata['effective_settings']['thermal']['main']
+    assert main_cc['linear_steps'] == recs_cc[-1]['linear_steps']
+    assert main_cc['total_krylov_steps'] == recs_cc[-1]['total_krylov_steps']
+
+
+def test_natural_slow_step_needs_rebuild_hdf5_relocated_cross_thread_resume(native_path, tmp_path):
+    from tm1.data_types.compute_config import ComputeConfig, FluidConfig, GeometryConfig, SolverConfig, SolverFlags
+    from tm1.file_io.case_io import save_case
+    from tm1.file_io.result_io import load_result
+    from tm1.file_io.solver_checkpoint_io import load_solver_checkpoint
+
+    # Stretched port-wall-refined thin-z air-air grid that naturally exceeds 160 Krylov steps -> needs_rebuild (2).
+    cfg = ComputeConfig(
+        geometry=GeometryConfig(L_dom_m=0.1, H_dom_m=0.1, Lz_m=0.004, L_cell_mm=4.0, t_wall_mm=0.6, k_s_W_mK=200.0),
+        fluid_A=FluidConfig(type='air', T_in_K=420.0, P_in_Pa=101325.0, u_mps=4.0),
+        fluid_B=FluidConfig(type='air', T_in_K=300.0, P_in_Pa=101325.0, u_mps=4.0),
+        solver=SolverConfig(Nx=20, Ny=20, Nz=8, max_outer_ltne=1, max_iter_simple=40, model_h_max_iterations=20),
+        flags=SolverFlags(port_wall_refine=True),
+    )
+    prepared = prepare_case(cfg, case_id='natural-needs-rebuild-e2e')
+    expected = cpp_run(prepared, control(native_path, cpu_threads=1))
+    assert any(st['krylov_steps'] > 160 for row in expected.metadata['model_h_iterations']['records']
+               for st in row['linear_steps']), expected.metadata['model_h_iterations']['records']
+
+    orig_dir = tmp_path / 'orig'
+    reloc_dir = tmp_path / 'relocated'
+    orig_dir.mkdir(); reloc_dir.mkdir()
+    case_path = save_case(prepared, orig_dir / 'case.h5')
+    ckpt_path = orig_dir / 'ckpt.h5'
+
+    interrupt_script = r'''
+import os, sys
+from tm1.run_control.module_ports import RunControl
+from tm1.data_types.solver_checkpoint import SolverCheckpoint
+from tm1.file_io.case_io import load_case
+from tm1.file_io.solver_checkpoint_io import save_solver_checkpoint
+from tm1.solvers.full_3d import run_case
+case_path, ckpt_path, library, tables = sys.argv[1:]
+case = load_case(case_path)
+ctrl = RunControl(backend='cpp', native_library=library, native_table_directory=tables, cpu_threads=1)
+def stop(state):
+    if int(state['state.phase'][0]) == 8 and state['state.thermal.value.model_h_3d.present'][0]:
+        if int(state['state.thermal.value.model_h_3d.value.iteration.ilut_state'][0]) == 2:
+            save_solver_checkpoint(SolverCheckpoint(case_path, case.case_id, case.model_refs, state), ckpt_path)
+            os._exit(23)
+run_case(case, ctrl, checkpoint=stop)
+raise RuntimeError('natural needs_rebuild boundary was not reached')
+'''
+    stopped = subprocess.run(
+        [sys.executable, '-c', interrupt_script, str(case_path), str(ckpt_path),
+         str(native_path), control(native_path).native_table_directory],
+        cwd=ROOT, capture_output=True, text=True, timeout=180,
+    )
+    assert stopped.returncode == 23, stopped.stderr
+    saved = load_solver_checkpoint(ckpt_path)
+    assert int(saved.native_state['state.thermal.value.model_h_3d.value.iteration.ilut_state'][0]) == 2
+    assert saved.native_state['state.thermal.value.model_h_3d.value.iteration.ilut_anchor_temperature.0'].size == 0
+
+    # Relocate both case.h5 and ckpt.h5 into a brand-new directory and remove orig_dir.
+    moved_case = reloc_dir / 'case.h5'
+    moved_ckpt = reloc_dir / 'ckpt.h5'
+    moved_result = reloc_dir / 'result.h5'
+    moved_case.write_bytes(case_path.read_bytes())
+    moved_ckpt.write_bytes(ckpt_path.read_bytes())
+    case_path.unlink(); ckpt_path.unlink(); orig_dir.rmdir()
+
+    resume_script = r'''
+import sys
+from tm1.run_control.module_ports import RunControl
+from tm1.file_io.case_io import load_case
+from tm1.file_io.result_io import save_result
+from tm1.file_io.solver_checkpoint_io import load_solver_checkpoint
+from tm1.solvers.full_3d import run_case
+case_path, ckpt_path, result_path, library, tables = sys.argv[1:]
+ctrl = RunControl(backend='cpp', native_library=library, native_table_directory=tables, cpu_threads=4)
+saved = load_solver_checkpoint(ckpt_path)
+result = run_case(load_case(case_path), ctrl, resume_state=saved.native_state)
+save_result(result, result_path)
+'''
+    finished = subprocess.run(
+        [sys.executable, '-c', resume_script, str(moved_case), str(moved_ckpt), str(moved_result),
+         str(native_path), control(native_path).native_table_directory],
+        cwd=ROOT, capture_output=True, text=True, timeout=180,
+    )
+    assert finished.returncode == 0, finished.stderr
+    actual = load_result(moved_result)
+    assert actual.fields.keys() == expected.fields.keys()
+    for name in sorted(expected.fields):
+        a_arr, e_arr = actual.fields[name], expected.fields[name]
+        assert a_arr.dtype == e_arr.dtype and a_arr.shape == e_arr.shape, name
+        assert a_arr.tobytes() == e_arr.tobytes(), f'field {name} bytes differed after natural needs_rebuild resume'
 
 
 @pytest.mark.parametrize('target_step,threads', [(0, 3), (1, 3), (2, 8)])

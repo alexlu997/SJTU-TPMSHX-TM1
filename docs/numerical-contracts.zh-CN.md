@@ -107,7 +107,7 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展�
 
 二维 model-h 在换热量和温度变化稳定后触发非线性 A/B/固体单元平衡；各相最大单元残差相对平均单元换热量（下限 `1 W/m`）不得超过 `1%`。
 无源三维 model-h 在稳定后触发严格证书（全局／单元最大残差与 LTNE 源不平衡相对 `max(abs(Q_sA), abs(Q_sB), 1 W)` 均不超过 `1%`）。
-水侧首次 model-h 扫描至多 250 步即交还流动更新，若离开液态区则减半试步区间重试。
+二维水侧首次 model-h 扫描至多 250 步即交还流动更新，若离开液态区则减半试步区间重试；三维水侧首次 model-h 运行耦合 Newton-GMRES，若离开液态区则恢复初场、在总 Newton 预算内逐半缩减步长上限（至 `2^-12`）做单步阻尼试探交接。
 末次热学扫描未收敛时，外层场变化稳定不能判定外循环收敛。
 独立物理适用范围见[能力范围](capabilities.md)、[模型适用性](model-resources.md)和[数据来源](data-catalog.md)。
 
@@ -160,10 +160,10 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 ## 原生二维与三维续算
 
 `Full2DRun.advance_step` 与 `Full3DRun.advance_step` 经由 `full_run_state.cpp` 的共享带类型归档（原生状态格式 2）暴露 SIMPLE、热学与控制器内层安全边界。
-快照覆盖初始与后更新 SIMPLE 调用、model-h 选择（含 Anderson 历史与水启动重试）、温度块、EOS Picard 迭代及二维细化网格。
+快照覆盖初始与后更新 SIMPLE 调用、model-h 选择（含二维 Anderson 历史、三维 ILUT 锚点态与水启动重试）、温度块、EOS Picard 迭代及二维细化网格。
 恢复按原输入重建派生矩阵与视图而不重复已计费迭代，要求完全相同的原生构建、平台、准备输入与数值控制。
 
-- **CPU 线程上限（`RunControl.cpu_threads`）**：仅作用于运行期的可选上限（原生默认最多 8 逻辑 CPU），恢复时允许更改。供 T-SOU 并行 EOS 计算与双流体扫描、三维 model-h 波前线扫描及成对二维 SIMPLE 工作线程使用（设为 `1` 时串行化），并记录于 `runtime_resources`。
+- **CPU 线程上限（`RunControl.cpu_threads`）**：仅作用于运行期的可选上限（原生默认最多 8 逻辑 CPU），恢复时允许更改。供 T-SOU 并行 EOS 计算与双流体扫描、三维交错波前线扫描及成对二维 SIMPLE 工作线程使用（设为 `1` 时串行化），并记录于 `runtime_resources`。
 - **检查点与恢复**：`SolverCheckpoint`（`full_2d_continuation_v1` / `full_3d_continuation_v1`）通过 `python/file_io/solver_checkpoint_io.py` 原子写入。`applications.execution.recovery` 管理运行目录、固定快照硬链接共享（`file_io.file_snapshot`）、`PausedRun`（CLI Ctrl+C 退出码 3；GUI 60 秒间隔）及后处理失败时的 `failed-result.h5` 保留。
 
 <a id="cooperative-cancellation"></a>

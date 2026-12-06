@@ -15,7 +15,7 @@ inline tpmshx_model_h_iteration_record_v1 iteration_record(const ModelHIteration
         std::size_t outer,std::size_t attempt=0,bool refined=false) {
     return {outer,attempt,static_cast<uint32_t>(refined),s.max_iterations,s.chunk_iterations,
             s.temperature_tolerance,s.q_relative_tolerance,s.total_iteration_budget,
-            static_cast<uint32_t>(s.coupled_newton)};
+            static_cast<uint32_t>(s.coupled_newton),0,0,0,0.,nullptr,0};
 }
 inline tpmshx_model_h_array_v1 owned(const std::vector<double>& x) { return {x.data(),x.size()}; }
 inline void side_2d(tpmshx_model_h_side_2d_v1& out,const ModelHSideAudit2D& s) {

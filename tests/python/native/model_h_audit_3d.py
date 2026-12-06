@@ -258,7 +258,8 @@ def _model_h_balance(temperatures, Ts, masses, coefficients, directions, inlets,
     return result
 
 
-def _direct_model_h_power(T, mass, coefficients, direction, Tin, ifrac, dx, dy, dz):
+def _direct_model_h_power(T, mass, coefficients, direction, Tin, ifrac, dx, dy, dz, *,
+                          second_order=True, strict_boundary=False):
     """Direct face enthalpy power P_f = m * h(T_f) without linearized F*T_up splitting."""
     power = tuple(np.empty_like(m, dtype=np.float64) for m in mass)
     widths = (dx, dy, dz)
@@ -277,27 +278,58 @@ def _direct_model_h_power(T, mass, coefficients, direction, Tin, ifrac, dx, dy, 
                     u = pos - 1 if m >= 0.0 else pos
                     u = min(max(u, 0), count - 1)
                     up = (u, j, k) if axis == 0 else ((i, u, k) if axis == 1 else (i, j, u))
+                    at_low = pos == 0
+                    at_high = pos == count
+                    if at_low or at_high:
+                        inward = (m > 0.0) if at_low else (m < 0.0)
+                        if inward:
+                            patch = (j, k) if axis == 0 else ((i, k) if axis == 1 else (i, j))
+                            declared_inlet = (
+                                axis == direction // 2
+                                and pos == (0 if direction % 2 == 0 else count)
+                                and float(ifrac[patch]) > 0.0
+                            )
+                            t_face = float(Tin[patch]) if declared_inlet else float(T[up])
+                            power[axis][face] = m * _model_h(t_face, coefficients)
+                            continue
                     t = float(T[up])
+                    offset = (0.5 if m >= 0.0 else -0.5) * float(w[u])
                     inc = 0.0
-                    if 0 < pos < count and 0 < u < count - 1:
+                    if second_order and 0 < pos < count and 0 < u < count - 1:
                         prev = (u - 1, j, k) if axis == 0 else ((i, u - 1, k) if axis == 1 else (i, j, u - 1))
                         nxt = (u + 1, j, k) if axis == 0 else ((i, u + 1, k) if axis == 1 else (i, j, u + 1))
-                        dm = 0.5 * (w[u - 1] + w[u])
-                        dp = 0.5 * (w[u] + w[u + 1])
-                        half = 0.5 * w[u]
-                        inc = limited_face_increment(float(T[prev]), t, float(T[nxt]), dm, dp,
-                                                     half if m >= 0.0 else -half)
-                    if axis == direction // 2 and pos == (0 if direction % 2 == 0 else count):
+                        dm = 0.5 * (float(w[u - 1]) + float(w[u]))
+                        dp = 0.5 * (float(w[u]) + float(w[u + 1]))
+                        inc = limited_face_increment(float(T[prev]), t, float(T[nxt]), dm, dp, offset)
+                    elif strict_boundary and second_order and count > 1 and not (at_low and m > 0.0) and not (at_high and m < 0.0):
+                        low = (u == 0)
+                        nb = (u + 1) if low else (u - 1)
+                        b_pos = 0 if low else count
+                        b_face = (b_pos, j, k) if axis == 0 else ((i, b_pos, k) if axis == 1 else (i, j, b_pos))
+                        b_mass = float(mass[axis][b_face])
                         patch = (j, k) if axis == 0 else ((i, k) if axis == 1 else (i, j))
-                        inward = m if direction % 2 == 0 else -m
-                        if ifrac[patch] > 0.0 and inward > 0.0:
-                            t = float(Tin[patch])
-                            inc = 0.0
+                        known = (
+                            axis == direction // 2
+                            and (direction % 2 == (0 if low else 1))
+                            and float(ifrac[patch]) > 0.0
+                            and ((b_mass if low else -b_mass) > 0.0)
+                        )
+                        near = (nb, j, k) if axis == 0 else ((i, nb, k) if axis == 1 else (i, j, nb))
+                        dist = 0.5 * (float(w[u]) + float(w[nb]))
+                        if known:
+                            t_in = float(Tin[patch])
+                            half_w = 0.5 * float(w[u])
+                            if low:
+                                inc = limited_face_increment(t_in, t, float(T[near]), half_w, dist, offset)
+                            else:
+                                inc = limited_face_increment(float(T[near]), t, t_in, dist, half_w, offset)
+                        else:
+                            inc = ((float(T[near]) - t) if low else (t - float(T[near]))) / dist * offset
                     power[axis][face] = m * _model_h(t + inc, coefficients)
     return power
 
 
-def _direct_fourier_fluxes(T, K, dx, dy, dz, direction=None, Tin=None, ifrac=None):
+def _direct_fourier_fluxes(T, K, dx, dy, dz, direction=None, Tin=None, ifrac=None, *, strict_boundary=False):
     """Direct harmonic-series Fourier face heat flows (outward positive along +axis) and inlet diffusion."""
     Ax = dy[None, :, None] * dz[None, None, :]
     Ay = dx[:, None, None] * dz[None, None, :]
@@ -320,15 +352,41 @@ def _direct_fourier_fluxes(T, K, dx, dy, dz, direction=None, Tin=None, ifrac=Non
         np.divide(kl * kr, denom, out=cond, where=(kl > 0.0) & (kr > 0.0))
         q[mid] = cond * np.broadcast_to(areas[axis], T.shape)[lo] * (T[lo] - T[hi])
         if direction is not None and axis == direction // 2:
-            end_cell = 0 if direction % 2 == 0 else -1
+            end_cell = 0 if direction % 2 == 0 else T.shape[axis] - 1
             end_face = 0 if direction % 2 == 0 else T.shape[axis]
             sl_c = [slice(None)] * 3; sl_c[axis] = end_cell
             sl_f = [slice(None)] * 3; sl_f[axis] = end_face
             area = np.broadcast_to(areas[axis], T.shape)[tuple(sl_c)]
-            dn = w[end_cell]
-            din = 2.0 * K[tuple(sl_c)] * area * ifrac / dn
-            # Positive along +axis: at low boundary (dir even), heat from Tin into cell flows along +axis.
-            q[tuple(sl_f)] = din * (Tin - T[tuple(sl_c)]) if direction % 2 == 0 else din * (T[tuple(sl_c)] - Tin)
+            dn = float(w[end_cell])
+            kp = K[tuple(sl_c)]
+            g0 = 2.0 * kp * area * ifrac / dn
+            if strict_boundary and T.shape[axis] > 1:
+                near_cell = 1 if direction % 2 == 0 else T.shape[axis] - 2
+                sl_n = [slice(None)] * 3; sl_n[axis] = near_cell
+                kn = K[tuple(sl_n)]
+                h0, h1 = dn, float(w[near_cell])
+                length = max(h0, h1)
+                x = h0 / length
+                y = h1 / length
+                active_n = (ifrac > 0.0) & (kp > 0.0) & (kn > 0.0)
+                k_min = np.minimum(kp, kn)
+                r0 = np.zeros_like(kp); r1 = np.zeros_like(kp)
+                np.divide(x * k_min, kp, out=r0, where=active_n)
+                np.divide(y * k_min, kn, out=r1, where=active_n)
+                res = np.maximum(r0, r1)
+                rp = np.zeros_like(kp); rn = np.zeros_like(kp)
+                np.divide(r0, res, out=rp, where=active_n)
+                np.divide(r1, res, out=rn, where=active_n)
+                den = 2.0 * x * rp + (3.0 * x + y) * rn
+                gb = g0.copy()
+                gn = np.zeros_like(g0)
+                gb = np.where(active_n, g0 * (1.0 + x * (rp + rn) / np.where(active_n, den, 1.0)), g0)
+                gn = np.where(active_n, g0 * (x * rp / np.where(active_n, den, 1.0)), 0.0)
+                outward_q = gb * (T[tuple(sl_c)] - Tin) + gn * (T[tuple(sl_c)] - T[tuple(sl_n)])
+                q[tuple(sl_f)] = -outward_q if direction % 2 == 0 else outward_q
+            else:
+                # Positive along +axis: at low boundary (dir even), heat from Tin into cell flows along +axis.
+                q[tuple(sl_f)] = g0 * (Tin - T[tuple(sl_c)]) if direction % 2 == 0 else g0 * (T[tuple(sl_c)] - Tin)
         fluxes.append(q)
     return tuple(fluxes)
 
@@ -336,12 +394,14 @@ def _direct_fourier_fluxes(T, K, dx, dy, dz, direction=None, Tin=None, ifrac=Non
 def independent_energy_mass_audit_3d(
         temperatures, Ts, masses, fluids, directions, inlets, masks,
         conductivities, Kss, exchanges, widths, *,
-        sources=None, solid_source=None, solve_b=True):
+        sources=None, solid_source=None, solve_b=True,
+        strict_boundary=False, second_order=(True, True)):
     """Independently verify 3D energy balance, telescoping, and SIMPLE mass divergence.
 
     Reconstructs every direct face enthalpy P_f = m*h(T_f), Fourier power, exchange,
     cell residual, and per-cell mass divergence directly from returned temperatures
     and frozen masses, without trusting any solver-reported pass flag or linearized split.
+    Normalizes residuals by max(|Q_A|, |Q_B|, 1 W).
     """
     import math
     from tm1.physical_models.tpms_props import model_h_coefficients
@@ -351,7 +411,7 @@ def independent_energy_mass_audit_3d(
     src_list = [zeros, zeros] if sources is None else [
         np.asarray(s, dtype=np.float64) if (s is not None and np.size(s)) else zeros for s in sources]
     src_s = zeros if (solid_source is None or not np.size(solid_source)) else np.asarray(solid_source, dtype=np.float64)
-    coeffs = tuple(model_h_coefficients(f) for f in fluids)
+    coeffs = tuple(None if (idx == 1 and not solve_b) else model_h_coefficients(f) for idx, f in enumerate(fluids))
     volume = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
 
     t_a = np.asarray(temperatures[0], dtype=np.float64)
@@ -364,18 +424,22 @@ def independent_energy_mass_audit_3d(
     outward_terms = []
     source_terms = []
     boundary_complete = True
-    q_scales = []
     exch_to_fluid = []
 
-    for idx, (label, T, mass, coeff, direction, Tin, mask, K, hv, src) in enumerate(zip(
+    for idx, (label, T, mass, coeff, direction, Tin, mask, K, hv, src, so) in enumerate(zip(
             ('A', 'B'), (t_a, t_b), masses, coeffs, directions, inlets, masks,
-            conductivities, (hv_a, hv_b), src_list)):
+            conductivities, (hv_a, hv_b), src_list, second_order)):
         exch = hv * volume * (t_s - T)
         exch_to_fluid.append(exch)
         if idx == 1 and not solve_b:
             continue
-        p_adv = _direct_model_h_power(T, mass, coeff, direction, Tin, mask, dx, dy, dz)
-        p_diff = _direct_fourier_fluxes(T, K, dx, dy, dz, direction, Tin, mask)
+        p_adv = _direct_model_h_power(
+            T, mass, coeff, direction, Tin, mask, dx, dy, dz,
+            second_order=so, strict_boundary=strict_boundary,
+        )
+        p_diff = _direct_fourier_fluxes(
+            T, K, dx, dy, dz, direction, Tin, mask, strict_boundary=strict_boundary,
+        )
         # Residual r = rhs - D*T = exch + src*V - div(p_adv) - div(p_diff)
         res = exch + src * volume - _face_divergence(p_adv) - _face_divergence(p_diff)
         res_fields[label] = res
@@ -393,15 +457,14 @@ def independent_energy_mass_audit_3d(
                 side_out.extend(float(v) for v in np.ravel(out_a))
                 side_out.extend(float(v) for v in np.ravel(out_d))
         outward_terms.extend(side_out)
-        q_scales.append(abs(math.fsum(side_out)))
 
     p_solid = _direct_fourier_fluxes(t_s, np.asarray(Kss, dtype=np.float64), dx, dy, dz)
     res_fields['solid'] = -(exch_to_fluid[0] + exch_to_fluid[1]) + src_s * volume - _face_divergence(p_solid)
     source_terms.extend(float(v) for v in np.ravel(src_s * volume))
 
-    t_span = max(float(max(x.max() for x in (t_a, t_b, t_s)) - min(x.min() for x in (t_a, t_b, t_s))), 1.0)
-    exchange_scale = float(np.sum((hv_a + hv_b) * volume) * t_span)
-    energy_scale = max(exchange_scale, max(q_scales, default=1.0), 1.0)
+    q_a = abs(math.fsum(float(v) for v in np.ravel(exch_to_fluid[0])))
+    q_b = abs(math.fsum(float(v) for v in np.ravel(exch_to_fluid[1])))
+    energy_scale = max(q_a, q_b, 1.0)
 
     phases = ('A', 'B', 'solid') if solve_b else ('A', 'solid')
     l1_ratios = {ph: math.fsum(abs(float(v)) for v in np.ravel(res_fields[ph])) / energy_scale for ph in phases}

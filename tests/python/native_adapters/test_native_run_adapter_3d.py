@@ -674,25 +674,63 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
                 assert thermal[key]['status'] == 'unavailable'
 
 
-def test_3d_model_h_ignores_legacy_sweep_settings_while_staggered_uses_them():
+def test_3d_model_h_ignores_legacy_sweep_settings_while_staggered_uses_them(monkeypatch):
     from tests.python.native import test_cpp_full_3d as volume
 
+    # 1. Fresh 3D Model-H preparer omits ltne_max_iter.
     fresh = volume.saved_case('air-air', prepared_values={'max_outer': 1})
     assert 'ltne_max_iter' not in fresh.parameters['prepared']
 
-    legacy = volume.saved_case('air-air', ltne_alpha_T=0.62, port_wall_refine=True,
-                               prepared_values={'max_outer': 1, 'ltne_max_iter': 20000})
+    # 2. Old Model-H prepared case with non-decodable legacy controls (ltne_max_iter=0, string ltne_alpha_T)
+    # must NOT read or decode them and must solve with coupled Newton defaults (100).
+    legacy = volume.saved_case('air-air', ltne_alpha_T='legacy_unused', port_wall_refine=True,
+                               prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
     meta_legacy = run_case(legacy, _control()).metadata
     mh_settings = meta_legacy['model_h_iterations']['records'][-1]['settings']
     assert mh_settings['iteration_unit'] == 'coupled_field_step'
     assert mh_settings['total_iteration_budget'] == 100
     assert 'chunk_iterations' not in mh_settings and 'acceleration' not in mh_settings
 
+    # 3. Strict CC 3D route also ignores non-decodable legacy controls.
+    strict_cc = volume.saved_case('air-air', conservative_ltne=False, force_cc_ltne=True,
+                                  ltne_alpha_T='legacy_unused',
+                                  prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
+    meta_strict = run_case(strict_cc, _control()).metadata
+    assert meta_strict['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 100
+
+    # 4. Explicit model_h_max_iterations works and invalid explicit 0 is still rejected.
     explicit = volume.saved_case('air-air', model_h_max_iterations=17,
-                                 prepared_values={'max_outer': 1, 'ltne_max_iter': 20000})
+                                 prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
     meta_explicit = run_case(explicit, _control()).metadata
     assert meta_explicit['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 17
+    bad_explicit = volume.saved_case('air-air', model_h_max_iterations=0, prepared_values={'max_outer': 1})
+    with pytest.raises(ValueError, match='model_h_max_iterations'):
+        run_case(bad_explicit, _control())
 
+    # 5. Staggered preparer keeps ltne_max_iter=20000 for variable_rho_cp=False, TPMSHX_VAR_RHOCP=0, and Nz=1.
+    cfg_base = native_stage_support.volume_configuration(('air', 'air'), 'uniform')
+    cfg_vrho_false = replace(cfg_base, flags=replace(cfg_base.flags, variable_rho_cp=False),
+                             solver=replace(cfg_base.solver, max_outer_ltne=1, max_iter_simple=40))
+    prep_vrho_false = prepare_case(cfg_vrho_false, case_id='staggered-vrho-false')
+    assert prep_vrho_false.parameters['prepared']['ltne_max_iter'] == 20000
+    meta_vrho_false = run_case(prep_vrho_false, _control()).metadata
+    assert not meta_vrho_false['model_h_iterations']['records']
+    assert meta_vrho_false['effective_settings']['thermal']['main']['max_iterations'] == 20000
+
+    monkeypatch.setenv('TPMSHX_VAR_RHOCP', '0')
+    cfg_env = replace(cfg_base, solver=replace(cfg_base.solver, max_outer_ltne=1, max_iter_simple=40))
+    prep_env = prepare_case(cfg_env, case_id='staggered-env-vrho0')
+    monkeypatch.delenv('TPMSHX_VAR_RHOCP', raising=False)
+    assert prep_env.parameters['prepared']['ltne_max_iter'] == 20000
+    meta_env = run_case(prep_env, _control()).metadata
+    assert not meta_env['model_h_iterations']['records']
+    assert meta_env['effective_settings']['thermal']['main']['max_iterations'] == 20000
+
+    cfg_nz1 = replace(cfg_base, solver=replace(cfg_base.solver, Nz=1, max_outer_ltne=1, max_iter_simple=40))
+    prep_nz1 = prepare_case(cfg_nz1, case_id='nz1-delegate')
+    assert prep_nz1.parameters['prepared']['ltne_max_iter'] == 20000
+
+    # 6. Staggered explicit ltne_max_iter and ltne_alpha_T remain active.
     staggered = volume.saved_case('air-air', variable_rho_cp=False, conservative_ltne=True,
                                   force_cc_ltne=False, ltne_alpha_T=0.62,
                                   prepared_values={'max_outer': 1, 'ltne_max_iter': 17})

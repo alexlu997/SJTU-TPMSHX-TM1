@@ -150,8 +150,17 @@ struct Full3DThermalEvidence {
     std::optional<PhysicalHeatLedger> physical_audit;
 };
 
+struct ModelHCoupledCallRecord {
+    std::size_t total_krylov_steps = 0;
+    std::size_t max_step_krylov_steps = 0;
+    std::size_t factorizations = 0;
+    double max_step_true_residual = 0.;
+    std::vector<ModelHLinearStepRecord> linear_steps;
+};
+
 struct Full3DOuterRecord {
     std::vector<ModelHIterationSettings> model_h_iterations;
+    std::vector<ModelHCoupledCallRecord> model_h_coupled_calls;
     std::size_t outer_index = 0, thermal_iterations = 0;
     double thermal_residual = 0.;
     std::array<double,3> temperature_change{};

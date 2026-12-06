@@ -109,7 +109,7 @@ Execution completion, solver convergence, metric availability, and optimization 
 In 2D model-h, stable heat and temperature changes trigger nonlinear A/B/solid cell balances.
 Each phase's max cell residual normalized by average cell exchange (floor `1 W/m`) must be `<= 1%`.
 In source-free 3D model-h, stable changes trigger the strict certificate (`<= 1%` global/cellmax residual and LTNE source imbalance over `max(abs(Q_sA), abs(Q_sB), 1 W)`).
-The first water model-h pass yields to flow after at most 250 sweeps and halves the trial interval if water leaves the liquid range.
+The first 2D water model-h pass yields to flow after at most 250 sweeps and halves the trial interval if water leaves the liquid range; the first 3D water model-h pass runs coupled Newton-GMRES and, if water leaves the liquid range, restores the initial field, halves the step limit down to `2^-12`, and tests single-step damped handoff within the total Newton budget.
 Outer field stability cannot end the loop while the last thermal pass is unconverged.
 See [capabilities](capabilities.en.md), [model applicability](model-resources.en.md), and [data provenance](data-catalog.en.md) for separate physical scope.
 
@@ -160,10 +160,10 @@ The separate `optimization` verdict permits sCO2 studies by postponing only that
 ## Native 2D and 3D continuation
 
 `Full2DRun.advance_step` and `Full3DRun.advance_step` expose inner SIMPLE, thermal, and controller step boundaries using the shared typed archive in `full_run_state.cpp` (native state format 2).
-Snapshots cover initial and post-update SIMPLE calls, model-h selections (including Anderson history and water startup retries), temperature chunks, EOS Picard iterations, and 2D refinement grids.
+Snapshots cover initial and post-update SIMPLE calls, model-h selections (including 2D Anderson history, 3D ILUT anchor state, and water startup retries), temperature chunks, EOS Picard iterations, and 2D refinement grids.
 Restore rebuilds derived matrices and views without repeating charged iterations; it requires the exact same native build, platform, prepared inputs, and numerical controls.
 
-- **CPU thread limit (`RunControl.cpu_threads`)**: optional runtime-only limit (native default up to 8 logical CPUs) that can change on restore. Used by T-SOU parallel EOS evaluation and two-fluid sweeps, 3D model-h wavefront line sweeps, and paired 2D SIMPLE workers (`1` serializes). Recorded in `runtime_resources`.
+- **CPU thread limit (`RunControl.cpu_threads`)**: optional runtime-only limit (native default up to 8 logical CPUs) that can change on restore. Used by T-SOU parallel EOS evaluation and two-fluid sweeps, 3D staggered wavefront line sweeps, and paired 2D SIMPLE workers (`1` serializes). Recorded in `runtime_resources`.
 - **Checkpoints and recovery**: `SolverCheckpoint` (`full_2d_continuation_v1` / `full_3d_continuation_v1`) writes atomically through `python/file_io/solver_checkpoint_io.py`. `applications.execution.recovery` owns run directories, fixed-snapshot hard-link sharing (`file_io.file_snapshot`), `PausedRun` (CLI Ctrl+C exit code 3; GUI 60 s interval), and `failed-result.h5` preservation if postprocessing fails.
 
 ### Cooperative cancellation

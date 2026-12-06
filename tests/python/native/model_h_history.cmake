@@ -17,22 +17,16 @@ function(_model_h_observer_replace needle replacement)
 endfunction()
 
 function(_model_h_history_target dimension)
+    if(NOT dimension EQUAL 2)
+        message(FATAL_ERROR "Model-h history observer supports only the 2D sweep driver")
+    endif()
     set(original "${TPMSHX_ROOT}/native/solver/model_h_${dimension}d.cpp")
     set(observed "${CMAKE_CURRENT_BINARY_DIR}/model_h_${dimension}d_history.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
     file(READ "${original}" observed_source)
-    if(dimension EQUAL 2)
-        set(entry "    ModelHRun2D run(g,a,b,ks,t,c,prescribed_b,physical_audit);")
-        set(sweep "count,c.red_black,solve_b,diffusion);")
-        set(fields "t,result.last_a,result.last_b")
-    else()
-        set(entry "    ModelHRun3D run(grid,a,b,ks,source_s,t,control,prescribed_b,physical_audit);")
-        set(sweep "        const double change=sweeps(mesh,side_a,side_b,ks,source_s,t,control,count,line_axis,line_work,carry,diffusion,solve_b);")
-        set(fields "t")
-        _model_h_observer_replace(
-            "        for(auto& field:carry)std::fill(field.begin(),field.end(),0.);"
-            "        double before=0.;\n        for(const auto& field:carry) for(double value:field) before=std::max(before,std::abs(value));\n        for(auto& field:carry) std::fill(field.begin(),field.end(),0.);\n        observe_model_h_carry(carry,before);")
-    endif()
+    set(entry "    ModelHRun2D run(g,a,b,ks,t,c,prescribed_b,physical_audit);")
+    set(sweep "count,c.red_black,solve_b,diffusion);")
+    set(fields "t,result.last_a,result.last_b")
     _model_h_observer_replace("${entry}"
         "    model_h_trace.clear();observed_steps=0;\n${entry}")
     _model_h_observer_replace("${sweep}"

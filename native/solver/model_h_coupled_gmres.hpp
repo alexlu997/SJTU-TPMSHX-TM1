@@ -187,6 +187,9 @@ GmresStepOutcome solve_coupled_gmres(
             H(k + 1, k) = h_next;
             if (h_next > 0.) {
                 V[static_cast<std::size_t>(k + 1)] = w / h_next;
+                if (!V[static_cast<std::size_t>(k + 1)].allFinite()) {
+                    throw std::domain_error("nonfinite coupled model-h Arnoldi vector");
+                }
             } else {
                 V[static_cast<std::size_t>(k + 1)].setZero();
             }
@@ -196,6 +199,9 @@ GmresStepOutcome solve_coupled_gmres(
                 const double tmp = cs[i] * H(i, k) + sn[i] * H(i + 1, k);
                 H(i + 1, k) = -sn[i] * H(i, k) + cs[i] * H(i + 1, k);
                 H(i, k) = tmp;
+                if (!std::isfinite(H(i, k)) || !std::isfinite(H(i + 1, k))) {
+                    throw std::domain_error("nonfinite coupled model-h Hessenberg entry");
+                }
             }
 
             // Compute new Givens rotation for (H(k, k), H(k + 1, k)).
@@ -217,6 +223,9 @@ GmresStepOutcome solve_coupled_gmres(
             const double gk = g[k];
             g[k] = cs[k] * gk;
             g[k + 1] = -sn[k] * gk;
+            if (!std::isfinite(H(k, k)) || !std::isfinite(g[k]) || !std::isfinite(g[k + 1])) {
+                throw std::domain_error("nonfinite coupled model-h Givens update");
+            }
 
             ++total_steps;
             const double est_rel = std::abs(g[k + 1]) / rhs_norm;
@@ -230,6 +239,7 @@ GmresStepOutcome solve_coupled_gmres(
         }
 
         // Back-substitute upper triangular H(0:k, 0:k) * y = g(0:k).
+        // Non-finite Hessenberg diagonals or back-substitution values fail at once with zero rebuilds.
         bool singular_h = false;
         y_vec.head(k).setZero();
         for (int i = k - 1; i >= 0; --i) {
@@ -237,15 +247,20 @@ GmresStepOutcome solve_coupled_gmres(
             for (int j = i + 1; j < k; ++j) {
                 rhs_i -= H(i, j) * y_vec[j];
             }
+            if (!std::isfinite(rhs_i)) {
+                throw std::domain_error("nonfinite coupled model-h GMRES back-substitution");
+            }
             const double diag = H(i, i);
-            if (!std::isfinite(diag) || diag == 0.) {
+            if (!std::isfinite(diag)) {
+                throw std::domain_error("nonfinite coupled model-h GMRES Hessenberg diagonal");
+            }
+            if (diag == 0.) {
                 singular_h = true;
                 break;
             }
             y_vec[i] = rhs_i / diag;
             if (!std::isfinite(y_vec[i])) {
-                singular_h = true;
-                break;
+                throw std::domain_error("nonfinite coupled model-h GMRES back-substitution");
             }
         }
 
@@ -261,6 +276,9 @@ GmresStepOutcome solve_coupled_gmres(
         w.setZero();
         for (int i = 0; i < k; ++i) {
             w.noalias() += y_vec[i] * V[static_cast<std::size_t>(i)];
+        }
+        if (!w.allFinite()) {
+            throw std::domain_error("nonfinite coupled model-h Krylov combination");
         }
         z = apply_precond(w);
         if (!z.allFinite()) {
@@ -961,10 +979,16 @@ public:
         }
         auto make_phase = [&](int s) {
             const auto& side = *sides[s];
+            const std::array<ArrayView<const double>, 3> power_views{
+                model_h_common::view(power_buf_[s][0]),
+                model_h_common::view(power_buf_[s][1]),
+                model_h_common::view(power_buf_[s][2])
+            };
+            // Prescribed B keeps zero inactive transport views so unused B face values are ignored.
             return PhysicalEnergyPhase{
                 side.conductivity, side.hv, side.source,
-                side.mass,
-                {model_h_common::view(power_buf_[s][0]), model_h_common::view(power_buf_[s][1]), model_h_common::view(power_buf_[s][2])},
+                (s == 1 && !solve_b_) ? power_views : side.mass,
+                power_views,
                 side.boundary, true, side.strict_boundary
             };
         };
@@ -1266,7 +1290,8 @@ public:
         TemperatureStateView t,
         const Eigen::VectorXd& r,
         std::size_t& logical_factorizations,
-        CancelCheck&& is_cancelled) {
+        CancelCheck&& is_cancelled,
+        bool exact_already_assembled = false) {
         // Materialize a restored ILUT anchor lazily before solving, without charging
         // logical_factorizations or emitting extra callbacks.
         if (ilut_state_ == ModelHIlutState::valid && !ilut_factor_materialized_) {
@@ -1282,10 +1307,13 @@ public:
             };
             assemble_exact_jacobian(anchor_state);
             factorize_at(anchor_views, false);
+            exact_already_assembled = false;
         }
 
-        assemble_exact_jacobian(t);
-        check_exact_rows(r);
+        if (!exact_already_assembled) {
+            assemble_exact_jacobian(t);
+            check_exact_rows(r);
+        }
 
         const double rhs_norm = r.stableNorm();
         if (!std::isfinite(rhs_norm)) {

@@ -57,6 +57,10 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
     FIELD(newton_step) FIELD(krylov_steps) FIELD(rebuilt) FIELD(rebuild_reason) FIELD(row_scale_min)
     FIELD(row_scale_max) FIELD(true_residual) FIELD(alpha)
 }
+template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHCoupledCallRecord*) {
+    FIELD(total_krylov_steps) FIELD(max_step_krylov_steps) FIELD(factorizations) FIELD(max_step_true_residual)
+    FIELD(linear_steps)
+}
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DControl*) {
     FIELD(max_outer) FIELD(initial_simple_iterations) FIELD(warm_simple_iterations) FIELD(thermal_iterations) FIELD(outer_temperature_tolerance)
     FIELD(thermal_relaxation) FIELD(pressure_shooting) FIELD(variable_rho_cp) FIELD(conservative) FIELD(strict_mass_balance)
@@ -198,6 +202,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Full
     FIELD(outer_index) FIELD(thermal_iterations) FIELD(thermal_residual) FIELD(temperature_change) FIELD(inlet_pressure)
     FIELD(pressure_reference) FIELD(pressure_range) FIELD(thermal_converged) FIELD(coupling_converged) FIELD(rejected_startup_iterations)
     FIELD(rejected_startup_reasons) FIELD(startup_total_iterations) FIELD(model_h) FIELD(true_h) FIELD(model_h_iterations)
+    FIELD(model_h_coupled_calls)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,NuObservation*) {
     FIELD(available) FIELD(cells) FIELD(floor_cells) FIELD(raw_min) FIELD(raw_max)

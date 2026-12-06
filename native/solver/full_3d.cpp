@@ -989,7 +989,7 @@ void ThermalRun::begin(std::size_t outer) {
     const bool uses_3d_mh=uses_model_h_3d_route(input,control);
     run.remaining=uses_3d_mh ? model_h_3d_budget(control)
         : detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
-            control.thermal_relaxation,false).max_iterations;
+            control.thermal_relaxation).max_iterations;
     run.startup_attempt=0;
     run.startup_alpha_max=1.;
     run.budget=mode==Full3DThermalMode::true_h?0:run.remaining;
@@ -1002,7 +1002,7 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
     if(saved && saved->enthalpy) {start_enthalpy(&*saved->enthalpy);return;}
     const bool uses_3d_mh=uses_model_h_3d_route(input,control);
     auto tc=detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
-        control.thermal_relaxation,false);
+        control.thermal_relaxation);
     const auto total=uses_3d_mh ? model_h_3d_budget(control) : tc.max_iterations;
     tc.max_iterations=run.budget;tc.cancel=control.cancel;tc.context=control.context;
     std::array<TemperatureBoundary,2> bc;
@@ -1182,6 +1182,12 @@ bool ThermalRun::advance() {
         if(model_h_3d->phase()==ModelHPhase::active && model_h_3d->advance()==ModelHPhase::active)return false;
         auto value=model_h_3d->take_result();model_h_3d.reset();
         solved={value.stop,value.iterations,value.residual,value.q_b};
+        if(value.stop!=TemperatureStop::cancelled) {
+            record.model_h_coupled_calls.push_back({
+                value.total_krylov_steps, value.max_step_krylov_steps, value.factorizations,
+                value.max_step_true_residual, value.linear_steps
+            });
+        }
         if(!value.physical_audit_available)e.physical_audit.reset();
         if(mode==Full3DThermalMode::model_h) {
             if(strict_model_h(input))e.temperature_algorithm="model_h_tface_sou_sou_strict_newton_gmres_ilut_v1";
@@ -1636,8 +1642,13 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
     if(state.result.outer_ok!=completed
        || state.result.stop!=(completed?Full3DStop::converged:Full3DStop::iteration_limit))
         throw std::invalid_argument("full 3D continuation exit differs from its history");
-    for(std::size_t i=0;i<outer;++i) if(state.result.outer[i].outer_index!=i)
-        throw std::invalid_argument("invalid full 3D continuation history");
+    const bool expect_coupled_3d=uses_model_h_3d_route(input,control);
+    for(std::size_t i=0;i<outer;++i) {
+        const auto& rec=state.result.outer[i];
+        if(rec.outer_index!=i
+           || rec.model_h_coupled_calls.size()!=(expect_coupled_3d?rec.model_h_iterations.size():std::size_t{0}))
+            throw std::invalid_argument("invalid full 3D continuation history");
+    }
     auto check=[&](const Values& values,std::size_t size,bool positive=false) {
         if(values.size()!=size || !finite(values) || (positive && !std::all_of(values.begin(),values.end(),[](double v){return v>0.;})))
             throw std::invalid_argument("invalid full 3D continuation field");
@@ -1749,7 +1760,8 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
             throw std::invalid_argument("invalid full 3D continuation startup history");
         if(run.remaining!=remaining || run.budget!=budget
            || run.startup_attempt!=record.rejected_startup_iterations.size()
-           || run.startup_alpha_max!=expected_alpha)
+           || run.startup_alpha_max!=expected_alpha
+           || record.model_h_coupled_calls.size()!=(uses_3d_mh?record.rejected_startup_iterations.size():std::size_t{0}))
             throw std::invalid_argument("invalid full 3D continuation thermal budget");
         for(std::size_t field=0;field<3;++field) {
             check(run.initial[field],n,true);check(e.temperature[field],0);

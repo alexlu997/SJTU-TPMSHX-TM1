@@ -8,6 +8,7 @@
 #include "temperature_c_views.hpp"
 #include "simple_3d_c_views.hpp"
 #include <algorithm>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 
@@ -26,6 +27,7 @@ struct VolumeBuffers {
     std::vector<std::vector<tpmshx_model_h_check_v1>> outer_finishing;
     std::vector<tpmshx_model_h_linear_step_v1> linear_steps;
     std::vector<std::vector<tpmshx_model_h_linear_step_v1>> outer_linear_steps;
+    std::deque<std::vector<tpmshx_model_h_linear_step_v1>> iteration_linear_steps;
     std::vector<std::vector<const char*>> startup_reasons;
     std::vector<const char*> failures, warnings, envelope_reasons;
     std::vector<tpmshx_range_observation_v1> ranges, last_ranges;
@@ -211,7 +213,24 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
     for (const auto& h : r.outer) {
         for (std::size_t attempt = 0; attempt < h.model_h_iterations.size(); ++attempt) {
             const auto& settings = h.model_h_iterations[attempt];
-            o.model_h_iterations.push_back(model_h_c_views::iteration_record(settings, h.outer_index, attempt));
+            auto rec = model_h_c_views::iteration_record(settings, h.outer_index, attempt);
+            if (settings.coupled_newton && attempt < h.model_h_coupled_calls.size()) {
+                const auto& call = h.model_h_coupled_calls[attempt];
+                rec.total_krylov_steps = call.total_krylov_steps;
+                rec.max_step_krylov_steps = call.max_step_krylov_steps;
+                rec.factorizations = call.factorizations;
+                rec.max_step_true_residual = call.max_step_true_residual;
+                auto& steps = o.iteration_linear_steps.emplace_back();
+                steps.reserve(call.linear_steps.size());
+                for (const auto& step : call.linear_steps) {
+                    steps.push_back({step.newton_step, step.krylov_steps, static_cast<uint32_t>(step.rebuilt),
+                        static_cast<uint32_t>(step.rebuild_reason), step.row_scale_min, step.row_scale_max,
+                        step.true_residual, step.alpha});
+                }
+                rec.linear_steps = steps.data();
+                rec.linear_step_count = steps.size();
+            }
+            o.model_h_iterations.push_back(rec);
             if (!settings.coupled_newton) {
                 o.model_h_acceleration.push_back({static_cast<uint32_t>(settings.accelerate),
                     settings.acceleration_sweeps, settings.acceleration_history});

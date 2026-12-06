@@ -168,6 +168,20 @@ def admit_options(cfg):
     return options
 
 
+def _uses_model_h_3d(cfg, options):
+    """Return True when the 3D thermal route executes coupled 3D Model-H Newton-GMRES."""
+    prepared = cfg['prepared']
+    solve_b = cfg.get('fluid_B_cfg') is not None
+    true_h = solve_b and (
+        cfg.get('fluid_type_A') in ('sco2', 'co2') or cfg.get('fluid_type_B') in ('sco2', 'co2')
+    )
+    nz = int(prepared['Nz'])
+    var_rho_cp = options.get('variable_rho_cp', True)
+    conservative = options.get('conservative', True)
+    force_cc = options.get('force_cell_centered', True)
+    return (not true_h) and nz > 1 and ((var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc))
+
+
 def run_controls(options, cfg):
     """Add optional 3D solver controls to ``options`` after input admission."""
     prepared = cfg['prepared']
@@ -177,14 +191,9 @@ def run_controls(options, cfg):
     iterations = cfg.get('max_iter_simple')
     if iterations is not None:
         options['max_iter_simple'] = _iteration_count(iterations)
-    ltne_max_iter = prepared.get('ltne_max_iter')
-    if ltne_max_iter is not None:
-        options['thermal_iterations'] = _iteration_count(ltne_max_iter)
     outer_tol = cfg.get('outer_tol_K')
     if outer_tol is not None:
         options['outer_tol_K'] = number(outer_tol)
-    if 'ltne_alpha_T' in cfg:
-        options['thermal_relaxation'] = number(cfg['ltne_alpha_T'])
     shooting = run_environment(cfg, 'TPMSHX_P_IN_SHOOT')
     if shooting is not None:
         options['pressure_shooting'] = shooting != '0'
@@ -200,6 +209,12 @@ def run_controls(options, cfg):
             ('track_momentum', 'track_momentum_residual')):
         if source in cfg:
             options[target] = bool(cfg[source])
+    if not _uses_model_h_3d(cfg, options):
+        ltne_max_iter = prepared.get('ltne_max_iter')
+        if ltne_max_iter is not None:
+            options['thermal_iterations'] = _iteration_count(ltne_max_iter)
+        if 'ltne_alpha_T' in cfg:
+            options['thermal_relaxation'] = number(cfg['ltne_alpha_T'])
     local_pressure = run_environment(cfg, 'TPMSHX_SCO2_COMPRESSIBLE')
     if local_pressure is not None:
         options['sco2_local_pressure_a'] = local_pressure.lower() in ('1', 'true', 'yes')

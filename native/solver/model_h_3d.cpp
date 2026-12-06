@@ -305,7 +305,34 @@ struct ModelHRun3D::Impl {
                 has_sources = has_sources || src[p] != 0.;
         if (saved.result.has_sources != has_sources)
             throw std::invalid_argument("saved model-h source state differs");
+        // Verify saved previous temperature and previous_q agree with saved temperature state before mutating t.
+        const std::size_t n = t.a.size;
+        const auto check_prev_slice = [&](std::size_t side, std::size_t slot) {
+            const auto& field = saved.iteration.temperature[side];
+            if (!std::equal(field.begin(), field.end(), saved.iteration.previous.begin() + static_cast<std::ptrdiff_t>(slot * n)))
+                throw std::invalid_argument("saved model-h previous state disagrees with saved temperature");
+        };
+        check_prev_slice(0, 0);
+        if (solve_b) {
+            check_prev_slice(1, 1);
+            check_prev_slice(2, 2);
+        } else {
+            check_prev_slice(2, 1);
+        }
         prepare();
+        if (saved.iteration.have_q) {
+            const auto& mesh = *mesh_;
+            double expected_q = 0.;
+            for (std::size_t p = 0; p < mesh.n; ++p) {
+                expected_q += b.hv[p] * (saved.iteration.temperature[2][p] - saved.iteration.temperature[1][p])
+                    * mesh.volume(mesh.point(p));
+            }
+            const double q_tol = 1e-12 * std::max(std::abs(expected_q), 1.0);
+            if (!std::isfinite(expected_q)
+                || std::abs(saved.iteration.previous_q - expected_q) > q_tol
+                || std::abs(saved.result.q_b - expected_q) > q_tol)
+                throw std::invalid_argument("saved model-h previous_q disagrees with saved temperature");
+        }
         result = saved.result;
         previous_q = saved.iteration.previous_q;
         have_q = saved.iteration.have_q;
@@ -401,8 +428,13 @@ struct ModelHRun3D::Impl {
             result.audit_available = false;
             result.physical_audit_available = false;
 
-            // 2. Known incomplete boundary (!boundary_complete) hands back immediately
-            // before zero-update stagnation or descent checks.
+            // 2. Assemble exact J_SOU and verify current equation rows before unknown-inflow exit.
+            const Eigen::VectorXd r = system_->pack_residual(cur_ledger);
+            system_->assemble_exact_jacobian(t);
+            system_->check_exact_rows(r);
+
+            // 3. Known incomplete boundary (!boundary_complete) hands back immediately
+            // after exact-row validation and before zero-update stagnation or descent checks.
             if (!cur_ledger.boundary_complete) {
                 ++result.iterations;
                 result.residual = 0.;
@@ -422,10 +454,9 @@ struct ModelHRun3D::Impl {
                 return;
             }
 
-            // 3. Assemble exact J_SOU and solve J_SOU * delta = r on complete boundary.
-            const Eigen::VectorXd r = system_->pack_residual(cur_ledger);
+            // 4. Solve J_SOU * delta = r on complete boundary.
             auto gmres_out = system_->solve_newton_direction(
-                t, r, result.factorizations, [&]() { return cancelled(); });
+                t, r, result.factorizations, [&]() { return cancelled(); }, true);
 
             result.total_krylov_steps += gmres_out.krylov_steps;
             result.max_step_krylov_steps = std::max(result.max_step_krylov_steps, gmres_out.krylov_steps);
@@ -491,7 +522,11 @@ struct ModelHRun3D::Impl {
                         throw;
                     }
                     const double cand_err = energy_balance_error(cand_ledger);
-                    if (std::isfinite(cand_err) && cand_err < cur_err) {
+                    if (!std::isfinite(cand_err)) {
+                        restore(t, saved_t, solve_b);
+                        throw std::domain_error("nonfinite coupled model-h candidate energy balance");
+                    }
+                    if (cand_err < cur_err) {
                         next_ledger = std::move(cand_ledger);
                         step_change = max_diff;
                         alpha_accepted = alpha;

@@ -277,6 +277,26 @@ void continuation_3d() {
         require(res.factorizations >= 2, "needs_rebuild state did not trigger fresh factorization");
     }
 
+    // Prescribed B with NaN in unused B mass faces must still solve cleanly (ignoring inactive B transport).
+    {
+        Fixture<3> expected(false, true, false, true, 15, true, false);
+        expected.control.q_relative_tolerance = 1e-4;
+        expected.control.temperature_tolerance = .01;
+        const auto ref = expected.solve();
+        require(ref.stop == TemperatureStop::converged, "3D prescribed-B baseline did not converge");
+
+        Fixture<3> with_nan(false, true, false, true, 15, true, false);
+        with_nan.control.q_relative_tolerance = 1e-4;
+        with_nan.control.temperature_tolerance = .01;
+        const double qnan = std::numeric_limits<double>::quiet_NaN();
+        std::fill(with_nan.bx.begin(), with_nan.bx.end(), qnan);
+        std::fill(with_nan.by.begin(), with_nan.by.end(), qnan);
+        std::fill(with_nan.bz.begin(), with_nan.bz.end(), qnan);
+        const auto actual = with_nan.solve();
+        compare(actual, ref);
+        require(with_nan.temperature == expected.temperature, "prescribed-B solve depended on unused B mass faces");
+    }
+
     // Prescribed B and explicit sources continuation.
     for (bool prescribed : {false, true}) {
         Fixture<3> expected(false, prescribed, false, true, 15, prescribed, !prescribed);
@@ -370,7 +390,7 @@ void invalid_states_3d() {
     owner->advance();
     const auto saved = owner->snapshot();
     require(saved.iteration.ilut_state == ModelHIlutState::valid, "3D fixture did not capture valid ILUT anchor");
-    for (int damage = 0; damage < 14; ++damage) {
+    for (int damage = 0; damage < 22; ++damage) {
         auto state = saved;
         switch (damage) {
         case 0: state.iteration.temperature[0].pop_back(); break;
@@ -387,6 +407,14 @@ void invalid_states_3d() {
         case 11: state.iteration.ilut_state = ModelHIlutState::needs_rebuild; break;  // anchor still non-empty
         case 12: state.iteration.factorizations = 0; state.result.factorizations = 0; break;  // valid requires >=1
         case 13: ++state.iteration.total_krylov_steps; break;  // disagrees with result
+        case 14: state.iteration.previous_q = 1e20; break;  // finite previous_q disagrees with temperature
+        case 15: state.iteration.previous[0] += 1.; break;  // finite previous disagrees with temperature
+        case 16: state.result.linear_steps[0].alpha = std::numeric_limits<double>::quiet_NaN(); break;
+        case 17: state.result.linear_steps[0].alpha = 0.; break;
+        case 18: state.result.linear_steps[0].alpha = 2.; break;
+        case 19: state.result.linear_steps.pop_back(); break;  // missing step row
+        case 20: ++state.result.linear_steps[0].krylov_steps; break;  // disagrees with aggregate total
+        case 21: state.result.linear_steps[0].rebuilt = false; break;  // disagrees with reason/factorizations
         }
         const auto original = fixture.temperature;
         rejects<std::invalid_argument>([&] { fixture.restore(state); });
@@ -535,6 +563,11 @@ void exact_jacobian_and_branches() {
         const Eigen::VectorXd jv_fd = -(eval_at(eps) - eval_at(-eps)) / (2. * eps);
         const double rel_err = (jv_exact - jv_fd).norm() / std::max(jv_fd.norm(), 1.0);
         require(rel_err < 1e-8, "exact J_SOU directional derivative disagreed with finite difference");
+        for (Eigen::Index row = 0; row < sys.dof(); ++row) {
+            const double row_scale = std::max({std::abs(jv_fd[row]), std::abs(jv_exact[row]), 1.0});
+            require(std::abs(jv_exact[row] - jv_fd[row]) <= 1e-7 * row_scale,
+                "exact J_SOU row directional derivative disagreed with finite difference");
+        }
     }
 
     // Equal-magnitude minmod kink one-sided directional derivative check on 3x1x2 uniform grid.
@@ -728,6 +761,26 @@ void gmres_contracts() {
                 [] { return false; });
         });
         require(rebuilds == 0, "non-finite preconditioner solve triggered a rebuild");
+    }
+
+    // 6b. Overflow in GMRES upper-Hessenberg back-substitution (J=I, r=1e200, reused P^-1=1e-200*I)
+    // must throw std::domain_error immediately with zero rebuilds.
+    {
+        Eigen::VectorXd rhs = Eigen::VectorXd::Zero(4);
+        rhs[0] = 1e200;
+        bool rebuilt = false;
+        int rebuilds = 0;
+        rejects<std::domain_error>([&] {
+            (void)solve_coupled_gmres(
+                rhs, policy, true,
+                [](const Eigen::VectorXd& x) { return x; },
+                [&](const Eigen::VectorXd& v) -> Eigen::VectorXd {
+                    return rebuilt ? v : (1e-200 * v);
+                },
+                [&] { rebuilt = true; ++rebuilds; },
+                [] { return false; });
+        });
+        require(rebuilds == 0, "non-finite GMRES back-substitution overflow triggered a rebuild");
     }
 
     // 7. Cumulative Krylov cap exhaustion throws std::domain_error.

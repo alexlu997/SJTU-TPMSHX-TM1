@@ -231,15 +231,37 @@ void validate_coupled_iteration_state(const ModelHIterationState& state,const Re
     if(!std::isfinite(state.max_step_true_residual) || state.max_step_true_residual<0.
         || state.max_step_krylov_steps>state.total_krylov_steps
         || (expect_anchor && state.factorizations==0)
+        || (state.ilut_state==ModelHIlutState::needs_rebuild && (result.iterations==0 || state.factorizations==0))
         || result.total_krylov_steps!=state.total_krylov_steps
         || result.max_step_krylov_steps!=state.max_step_krylov_steps
         || result.factorizations!=state.factorizations
         || result.max_step_true_residual!=state.max_step_true_residual
-        || result.linear_steps.size()>result.iterations)
+        || result.linear_steps.size()!=result.iterations)
         throw std::invalid_argument("inconsistent saved model-h linear telemetry");
+    std::size_t sum_krylov=0,max_krylov=0,rebuilt_steps=0;
+    double max_true_res=0.;
+    for(std::size_t k=0;k<result.linear_steps.size();++k) {
+        const auto& st=result.linear_steps[k];
+        if(st.newton_step!=k+1 || st.rebuild_reason>4
+            || st.rebuilt!=(st.rebuild_reason!=0)
+            || !std::isfinite(st.row_scale_min) || st.row_scale_min<=0.
+            || !std::isfinite(st.row_scale_max) || st.row_scale_max<st.row_scale_min
+            || !std::isfinite(st.true_residual) || st.true_residual<0.
+            || !std::isfinite(st.alpha) || st.alpha<=0. || st.alpha>control.step_limit
+            || st.krylov_steps>std::numeric_limits<std::size_t>::max()-sum_krylov)
+            throw std::invalid_argument("invalid saved model-h linear step record");
+        sum_krylov+=st.krylov_steps;
+        max_krylov=std::max(max_krylov,st.krylov_steps);
+        max_true_res=std::max(max_true_res,st.true_residual);
+        if(st.rebuilt)++rebuilt_steps;
+    }
+    if(sum_krylov!=state.total_krylov_steps || max_krylov!=state.max_step_krylov_steps
+        || max_true_res!=state.max_step_true_residual || rebuilt_steps!=state.factorizations)
+        throw std::invalid_argument("saved model-h linear steps disagree with totals");
     std::size_t last=0;
     for(const auto& check:result.finishing_checks) {
-        if(check.iterations<=last || check.iterations>result.iterations)
+        if(check.iterations<=last || check.iterations>result.iterations
+            || !std::isfinite(check.energy_error_ratio) || check.energy_error_ratio<0.)
             throw std::invalid_argument("invalid saved model-h finishing history");
         last=check.iterations;
     }
