@@ -572,7 +572,10 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     def _eval_s_dp(sv):
         control.check_cancelled()
-        lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
+        # Keep Phase 1 analytical probes out of the standalone warning registry so
+        # uncertified candidates do not emit extra choke warnings before Phase 2.
+        with warning_scope({}):
+            lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
         if lx_dp is None:
             return None, None
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
