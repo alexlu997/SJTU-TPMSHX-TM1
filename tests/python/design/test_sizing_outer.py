@@ -877,7 +877,9 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
                 control=RunControl(cancel_check=dedup_cancel, progress=dedup_progress),
             )
         count_after_design = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
-    assert (count_standalone, count_after_design - count_standalone) == (3, 0)
+    assert (count_standalone, count_after_design - count_standalone) == (3, 0), [
+        (Path(w.filename).name, w.lineno, str(w.message)) for w in dedup_emitted
+    ]
 
     # compute() cancel_check with stacklevel=3 must attribute warnings to tm1.compute.
     polls = [0]
