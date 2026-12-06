@@ -569,13 +569,18 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     # thermal width search. Keep Phase 1 active with cancel_check so GUI and worker runs
     # (which always pass cancel_check) get the full speedup while honoring cancellation.
     cert_trial = None
+    dp_warn_spans, seen_dp_warns = [], set()
 
     def _eval_s_dp(sv):
         control.check_cancelled()
-        # Keep Phase 1 analytical probes out of the standalone warning registry so
-        # uncertified candidates do not emit extra choke warnings before Phase 2.
-        with warning_scope({}):
+        # Capture Phase 1 analytical warnings in an isolated scope so uncertified
+        # candidates leave the standalone warning registry untouched before Phase 2.
+        with warning_scope({}) as probe_records:
             lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
+        new_keys = probe_records.keys() - seen_dp_warns
+        if new_keys:
+            seen_dp_warns.update(new_keys)
+            dp_warn_spans.append(sv)
         if lx_dp is None:
             return None, None
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
@@ -585,6 +590,9 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         _, s_dp, lx_dp = dp_best
         cert = _finalize(s_dp, lx_dp)
         if cert.feasible:
+            for warn_s in dp_warn_spans:
+                # Replay Phase 1 pressure-limit warnings in the caller's scope once certified.
+                _pressure_length(cases, topo, l, t, warn_s, arrangement, lo_lx, height=height)
             return cert
         cert_trial = (s_dp, lx_dp, cert)
 
