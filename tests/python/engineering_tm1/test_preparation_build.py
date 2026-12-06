@@ -252,11 +252,10 @@ def test_model_source_verification_excludes_pressure_solver_inputs(tmp_path, mon
                        'amgcl': {'directory': 'AMG', 'commit': 'locked'}}}
     monkeypatch.setattr(native, 'LOCK', lock)
 
-    def run(command, log, *, cwd):
-        checked.append(cwd.name)
-        return 'locked\n' if 'rev-parse' in command else ''
+    def verify(cache, source, commit, log, **options):
+        checked.append(source.name)
 
-    monkeypatch.setattr(native, 'run', run)
+    monkeypatch.setattr(native, '_verify_checkout', verify)
     native.verify_sources(tmp_path, models_only=True)
     assert set(checked) == {'CP', 'Eigen'}
 
