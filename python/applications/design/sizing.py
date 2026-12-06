@@ -108,7 +108,11 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
         states a residual sign. A bounded interval search can be unresolved;
         that is distinct from proving the cooling target unreachable.
         """
-        fixed_qtol = _QUICK_PARAMETERS['arrangements'].get(arrangement, {}).get('qtol') is not None
+        has_callbacks = control.progress is not None or control.cancel_check is not None
+        fixed_qtol = (
+            not has_callbacks
+            and _QUICK_PARAMETERS['arrangements'].get(arrangement, {}).get('qtol') is not None
+        )
         samples, intervals = {}, [(lo, hi)]
         used, best, last_error = 0, None, first_error
 
@@ -116,23 +120,17 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
             nonlocal used, best, last_error
             used += 1
             try:
-                if fixed_qtol:
-                    # This arrangement uses a fixed qtol, so SIZING_TOL and LTNE_TOL give
-                    # the same cold solve. Do one cold solve with LTNE_TOL.
-                    result = ev(length, LTNE_TOL, cold=True)
-                    value = deficit(result)
-                    if value <= 0 and (best is None or length < best[0]):
-                        best = (length, result)
-                else:
-                    result = ev(length, SIZING_TOL, cold=True)
-                    value = deficit(result)
-                    if value <= 0 and used < WATER_SEARCH_EVALS:
-                        # Also reject final-pass phase failure or target drift.
-                        used += 1
+                result = ev(length, LTNE_TOL if fixed_qtol else SIZING_TOL, cold=True)
+                value = deficit(result)
+                if value <= 0 and used < WATER_SEARCH_EVALS:
+                    # Fixed qtol uses the same cold solve for both tolerances, so reuse result
+                    # and still consume the verification slot in the search budget.
+                    used += 1
+                    if not fixed_qtol:
                         result = ev(length, LTNE_TOL, cold=True)
                         value = deficit(result)
-                        if value <= 0 and (best is None or length < best[0]):
-                            best = (length, result)
+                    if value <= 0 and (best is None or length < best[0]):
+                        best = (length, result)
                 samples[length] = value
             except QuickDesignWaterFieldError as exc:
                 last_error = exc
