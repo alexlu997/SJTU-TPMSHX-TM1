@@ -4,14 +4,14 @@
 from __future__ import annotations
 import os
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import brentq
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.run_warnings import RangeRecord, range_diagnostics, warning_scope, warning_messages
-from tm1.run_control.module_ports import RunControl
+from tm1.run_control.module_ports import RunControl, observe_callback_errors
 
 from tm1.physical_models.tpms_calc import geometry as tpms_geometry
 from tm1.physical_models.design_fluids import fluid_props, nu_re_window
@@ -357,31 +357,6 @@ def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None):
     return None, _pressure_evidence(hi, hot, cold)
 
 
-class _ObservedCallback:
-    """Record an exception at the exact callback call boundary while keeping callable equality."""
-
-    __slots__ = ('_fn', '_record')
-
-    def __init__(self, fn, record):
-        self._fn = fn
-        self._record = record
-
-    def __call__(self, *args, **kwargs):
-        try:
-            return self._fn(*args, **kwargs)
-        except BaseException as exc:
-            self._record(exc)
-            raise
-
-    def __eq__(self, other):
-        if isinstance(other, _ObservedCallback):
-            return self._fn == other._fn
-        return self._fn == other
-
-    def __hash__(self):
-        return hash(self._fn)
-
-
 def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     k_s=K_STEEL, prop_model="const", height=None,
                     control: RunControl | None = None) -> Design:
@@ -510,21 +485,20 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         _upd(s_hi, *eval_fn(s_hi))
         return best
 
-    def _finalize(s_sel, lx_sel, run_control=None, is_callback_error=None) -> Design:
-        active_control = control if run_control is None else run_control
+    def _finalize(s_sel, lx_sel, is_callback_error=None) -> Design:
         # 全 K 工况终验 (一次 forward/工况, 既出 percase 明细又汇总; 不再重复 dP_fracs)
         percase, dPh, dPc, Tout_max = [], 0.0, 0.0, 0.0
         failures, rejected = [], []
         re_h_max = re_c_max = 0.0
         warns = set()                                   # A 外推 + B 退化 标记
         for c in cases:
-            active_control.check_cancelled()
+            control.check_cancelled()
             condition = _candidate(topo, l, t, 'final', 'final_forward', condition_id=c.case,
                                    span_m=s_sel, Lx_m=lx_sel)
             try:
                 with warning_scope({}) as records:
                     r = forward(c, topo, l, t, s_sel, lx_sel, arrangement, k_s=k_s,
-                                prop_model=prop_model, height=height, control=active_control)
+                                prop_model=prop_model, height=height, control=control)
             except QuickDesignWaterFieldError as exc:
                 if is_callback_error is not None and is_callback_error(exc):
                     raise
@@ -613,20 +587,8 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     def _is_callback_error(exc: BaseException) -> bool:
         return exc is callback_exc
 
-    def _observe_callback(fn):
-        return None if fn is None else _ObservedCallback(fn, _record_callback_error)
-
-    phase1_control = replace(
-        control,
-        progress=_observe_callback(control.progress),
-        cancel_check=_observe_callback(control.cancel_check),
-        iteration=_observe_callback(control.iteration),
-        outer_iteration=_observe_callback(control.outer_iteration),
-        residual=_observe_callback(control.residual),
-    )
-
     def _eval_s_dp(sv):
-        phase1_control.check_cancelled()
+        control.check_cancelled()
         with warning_scope({}), np.errstate(all='ignore'):
             try:
                 lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
@@ -639,22 +601,23 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
     try:
-        try:
-            dp_best = _minimize_span(_eval_s_dp)
-        except _Phase1ProbeError:
-            dp_best = None
-        if dp_best is not None:
-            _, s_dp, lx_dp = dp_best
+        with observe_callback_errors(_record_callback_error):
             try:
-                cert = _finalize(s_dp, lx_dp, phase1_control, _is_callback_error)
-            except (ValueError, ArithmeticError, RuntimeError) as exc:
-                if isinstance(exc, CancelledError) or _is_callback_error(exc):
-                    raise
-                # Let Phase 2 establish the main rejection or error priority.
-                cert = None
-            if cert is not None and cert.feasible:
-                phase1_control.check_cancelled()
-                return cert
+                dp_best = _minimize_span(_eval_s_dp)
+            except _Phase1ProbeError:
+                dp_best = None
+            if dp_best is not None:
+                _, s_dp, lx_dp = dp_best
+                try:
+                    cert = _finalize(s_dp, lx_dp, _is_callback_error)
+                except (ValueError, ArithmeticError, RuntimeError) as exc:
+                    if isinstance(exc, CancelledError) or _is_callback_error(exc):
+                        raise
+                    # Let Phase 2 establish the main rejection or error priority.
+                    cert = None
+                if cert is not None and cert.feasible:
+                    control.check_cancelled()
+                    return cert
     finally:
         callback_exc = None
 

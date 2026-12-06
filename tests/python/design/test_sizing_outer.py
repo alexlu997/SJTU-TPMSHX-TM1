@@ -538,6 +538,81 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
     assert probe_fwds == [0]
 
 
+def test_pressure_certificate_preserves_cancel_check_identity_at_solver_entry(monkeypatch):
+    """Phase 1 must pass the caller's original cancel_check object to QuickSolver.run and propagate adapter errors."""
+    from functools import partial
+    import threading
+    from types import SimpleNamespace
+    from tm1.applications.design import sizing, workflow
+    from tm1.cpp_interface.quick_design import QuickSolver
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl
+
+    class _CallableCancel:
+        def __call__(self):
+            return False
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+    stop = CancelledError('stop at QuickSolver.run entry')
+    callables = [
+        lambda: False,
+        threading.Event().is_set,
+        _CallableCancel(),
+        partial(lambda _flag: False, 1),
+    ]
+
+    for original in callables:
+        seen = []
+
+        def fake_run(self, *args, cancel=None, **kwargs):
+            seen.append(cancel)
+            raise stop
+
+        with monkeypatch.context() as mp:
+            mp.setattr(QuickSolver, '__init__', lambda self, path: None)
+            mp.setattr(QuickSolver, 'run', fake_run)
+            with pytest.raises(CancelledError) as caught:
+                sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4, prop_model='mean',
+                                       control=RunControl(cancel_check=original))
+        assert caught.value is stop
+        assert len(seen) == 1 and seen[0] is original
+
+    # An exception raised by a functools.partial cancel_check inside QuickSolver.run's native poll
+    # must be marked at the adapter call site and propagate without Phase 2 fallback.
+    adapter_cause = KeyError('native adapter cancel root')
+    adapter_err = ValueError('native adapter cancel failure')
+    adapter_state = {'armed': False, 'fired': False}
+    adapter_calls = [0]
+    adapter_completed = []
+
+    def bound_adapter_cancel(state):
+        if state['armed'] and not state['fired']:
+            state['fired'] = True
+            raise adapter_err from adapter_cause
+        return False
+
+    def fake_run_quick(*args):
+        adapter_calls[0] += 1
+        cancel_cb = args[-2]
+        adapter_state['armed'] = True
+        cancel_cb()
+        raise AssertionError('cancel_cb should have raised adapter_err')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=fake_run_quick)))
+        with pytest.raises(ValueError) as caught_adapter:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                control=RunControl(cancel_check=partial(bound_adapter_cancel, adapter_state)),
+                completed=adapter_completed,
+            )
+    assert caught_adapter.value is adapter_err
+    assert caught_adapter.value.__cause__ is adapter_cause
+    assert caught_adapter.value.__context__ is None
+    assert adapter_calls == [1] and adapter_completed == []
+
+
 def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
     import warnings
     import numpy as np
@@ -628,21 +703,27 @@ def test_pressure_certificate_does_not_capture_other_thread_warnings(monkeypatch
         q = 100.0 * (length / l0)
         return ForwardResult(340., 330., q, q, dph, dpc, 1000., 1000., run_status={'converged': True})
 
-    in_first_probe = threading.Event()
+    ready = threading.Condition()
+    state = {'in_probe': False, 'stop': False}
     thread_emitted = threading.Event()
     first_seen = [False]
 
     def syncing_pressure_length(*args, **kwargs):
         if not first_seen[0]:
             first_seen[0] = True
-            in_first_probe.set()
+            with ready:
+                state['in_probe'] = True
+                ready.notify_all()
             assert thread_emitted.wait(timeout=5.0)
         return orig_pressure_length(*args, **kwargs)
 
     def bg_warn():
-        if in_first_probe.wait(timeout=5.0):
-            warnings.warn('concurrent thread notice', UserWarning, stacklevel=1)
-            thread_emitted.set()
+        with ready:
+            ready.wait_for(lambda: state['in_probe'] or state['stop'], timeout=5.0)
+            if not state['in_probe']:
+                return
+        warnings.warn('concurrent thread notice', UserWarning, stacklevel=1)
+        thread_emitted.set()
 
     saved_choke = set(predict._CHOKE_WARNED)
     try:
@@ -658,9 +739,12 @@ def test_pressure_certificate_does_not_capture_other_thread_warnings(monkeypatch
                 try:
                     design = sizing.size_fixed_cell([c_h2], 'Diamond', 7., .5, arrangement='cross')
                 finally:
-                    in_first_probe.set()
-                    thread_emitted.set()
+                    with ready:
+                        state['stop'] = True
+                        ready.notify_all()
                     worker.join(timeout=5.0)
+                    assert not worker.is_alive()
+        assert first_seen[0]
         assert design.feasible
         assert thread_emitted.is_set()
         assert [str(w.message) for w in concurrent_emitted] == ['concurrent thread notice']

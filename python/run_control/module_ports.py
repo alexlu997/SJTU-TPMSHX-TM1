@@ -1,14 +1,50 @@
 """Non-persistent controls shared by numerical execution entry points."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import sys
-from typing import Callable
+from typing import Any, Callable, Iterator
 
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR, SOURCE_ROOT
+
+_CALLBACK_ERROR_OBSERVER: ContextVar[Callable[[BaseException], None] | None] = ContextVar(
+    'tm1_callback_error_observer', default=None,
+)
+
+
+@contextmanager
+def observe_callback_errors(record: Callable[[BaseException], None]) -> Iterator[None]:
+    """Observe exceptions raised directly by RunControl callbacks in this context."""
+    previous = _CALLBACK_ERROR_OBSERVER.get()
+    if previous is None:
+        observer = record
+    else:
+        def observer(exc: BaseException) -> None:
+            record(exc)
+            previous(exc)
+    token = _CALLBACK_ERROR_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _CALLBACK_ERROR_OBSERVER.reset(token)
+
+
+def call_run_control_callback(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call a RunControl callback and report direct exceptions to any active observer."""
+    observer = _CALLBACK_ERROR_OBSERVER.get()
+    if observer is None:
+        return fn(*args, **kwargs)
+    try:
+        return fn(*args, **kwargs)
+    except BaseException as exc:
+        observer(exc)
+        raise
+
 
 @dataclass(frozen=True)
 class RunControl:
@@ -36,12 +72,12 @@ class RunControl:
         return min(self.cpu_threads or 8, os.cpu_count() or 1)
 
     def check_cancelled(self) -> None:
-        if self.cancel_check is not None and self.cancel_check():
+        if self.cancel_check is not None and call_run_control_callback(self.cancel_check):
             raise CancelledError("Solver cancelled by user")
 
     def report_progress(self, percent: int) -> None:
         if self.progress is not None:
-            self.progress(percent)
+            call_run_control_callback(self.progress, percent)
 
 
 def resolve_control(control):

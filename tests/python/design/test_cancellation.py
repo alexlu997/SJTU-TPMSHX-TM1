@@ -44,7 +44,7 @@ def test_sizing_cancels_inside_forward(monkeypatch, stage):
     with pytest.raises(CancelledError) as caught:
         sizing.size_fixed_cell([case], 'Diamond', 7., .5, prop_model='mean', control=control)
     assert caught.value is cancellation
-    assert calls == [control.cancel_check]
+    assert len(calls) == 1 and calls[0] is control.cancel_check
 
 
 @pytest.mark.parametrize('n_jobs', [1, 2])
