@@ -1,4 +1,5 @@
 #include "tpmshx/pressure_candidate.hpp"
+#include "../../native/solver/classical_amg.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -206,7 +207,19 @@ int smoke() {
     resumed.restore({});
     if (resumed.snapshot().construction || resumed.snapshot().rebuild_count) return 8;
     if (resumed.solve(large).rebuild_reason!="cold") return 9;
-    std::cout << "{\"status\":\"passed\",\"checks\":[\"analytical_lu\",\"amg_above_2000\",\"tiny_rhs_original_residual\",\"hierarchy_reuse\",\"saved_hierarchy_resume\",\"invalid_state_retains_owner\"]}" << std::endl;
+    // The smaller singular value is about 5e-311. Its reciprocal overflows.
+    const PressureSystem coarse{{0,2,4},{0,1,0,1},{1e-307,-1e-307,-1e-307,1.001e-307},{1.,0.},{}};
+    tpmshx::classical_detail::ClassicalAmg hierarchy(coarse);
+    for (int attempt=0; attempt<2; ++attempt) {
+        try {
+            hierarchy.solve(coarse,coarse.rhs,1e-10,1);
+        } catch (const std::domain_error& error) {
+            if (std::string(error.what()) == "nonfinite classical AMG coarse pseudo-inverse") continue;
+            throw;
+        }
+        return 12;
+    }
+    std::cout << "{\"status\":\"passed\",\"checks\":[\"analytical_lu\",\"amg_above_2000\",\"tiny_rhs_original_residual\",\"hierarchy_reuse\",\"saved_hierarchy_resume\",\"invalid_state_retains_owner\",\"coarse_inverse_retry\"]}" << std::endl;
     return 0;
 }
 }  // namespace

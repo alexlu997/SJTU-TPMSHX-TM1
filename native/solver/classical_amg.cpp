@@ -195,9 +195,9 @@ struct ClassicalAmg::Impl {
                     for(__LAPACK_int i=0;i<n;++i)u(i,j)*=inverse;
                 }
                 // SciPy 1.18 pinv: Vh.T @ ((1/s)[:,None] * U.T), in C order.
-                coarse_inverse=CoarseMatrix::Zero(n,n);
+                CoarseMatrix inverse_matrix=CoarseMatrix::Zero(n,n);
                 cblas_dgemm(CblasRowMajor,CblasNoTrans,CblasNoTrans,n,n,n,1.,vt.data(),n,
-                            u.data(),n,0.,coarse_inverse->data(),n);
+                            u.data(),n,0.,inverse_matrix.data(),n);
 #else
                 Eigen::JacobiSVD<Eigen::MatrixXd> svd(dense,Eigen::ComputeThinU|Eigen::ComputeThinV);
                 const auto singular=svd.singularValues();
@@ -206,9 +206,10 @@ struct ClassicalAmg::Impl {
                 Eigen::MatrixXd left=svd.matrixU();
                 for(Eigen::Index j=0;j<singular.size();++j)
                     left.col(j)*=singular[j]>threshold?1./singular[j]:0.;
-                coarse_inverse=svd.matrixV()*left.transpose();
+                CoarseMatrix inverse_matrix=svd.matrixV()*left.transpose();
 #endif
-                if(!coarse_inverse->allFinite())throw std::domain_error("nonfinite classical AMG coarse pseudo-inverse");
+                if(!inverse_matrix.allFinite())throw std::domain_error("nonfinite classical AMG coarse pseudo-inverse");
+                coarse_inverse.emplace(std::move(inverse_matrix));
             }
             const Eigen::Map<const Eigen::VectorXd> rhs(b.data(),static_cast<Eigen::Index>(b.size()));
 #ifdef __APPLE__
