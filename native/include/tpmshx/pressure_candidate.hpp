@@ -21,8 +21,8 @@ struct PressureSystem {
 };
 
 struct PressureControl {
-    int dimension = 3;  // 2D always LU; 3D uses AMG only for N>2000.
-    double relative_tolerance = 1e-7;  // resolved SIMPLE value in [1e-7,1e-3]
+    int dimension = 3;  // 2D uses LU. The 3D solver depends on the cell count.
+    double relative_tolerance = 1e-7;  // SIMPLE tolerance for 3D grids above 2,000 cells.
     // The SIMPLE caller passes its existing 100-iteration cadence here.
     bool force_rebuild = false;
     double diagonal_drift_threshold = .05;  // zero disables drift rebuilding
@@ -54,8 +54,10 @@ struct PressureState {
 // pseudo-inverse. SciPy 1.17.1 BiCGStab starts from zero, permits 200 iterations
 // per attempt and retries a breakdown on an L2-normalized RHS, preserving the
 // same hierarchy and tolerance. It is accepted only after the ORIGINAL Ax-b and
-// pins pass. Known iterative nonconvergence/breakdown may fall back to LU;
-// invalid inputs, unknown backend exceptions and nonfinite arithmetic do not.
+// pins pass. A failed iterative solve selects direct LU.
+// From 480 to 2,000 cells, 3D uses the direct residual limit
+// (1e-10). Nonfinite AMG arithmetic in this range also selects direct LU.
+// Invalid inputs and unknown backend errors propagate to the caller.
 class PressureCandidate {
 public:
     PressureCandidate();
@@ -66,6 +68,8 @@ public:
     PressureState snapshot() const;
     void restore(const PressureState&);
 private:
+    void solve_amg(const PressureSystem&, const PressureControl&,
+                   const std::vector<double>& current_diagonal, double tolerance, PressureResult&);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

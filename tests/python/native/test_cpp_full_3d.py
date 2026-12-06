@@ -1094,8 +1094,9 @@ def test_checkpoint_callback_error_keeps_original_exception(native_path):
     assert caught.value is original
 
 
-def test_full_checkpoint_keeps_active_pressure_hierarchies(native_path):
-    prepared = saved_case('air-air', counts=(14, 14, 14), max_iter_simple=3,
+@pytest.mark.parametrize('counts', [(10, 8, 6), (14, 14, 14)])
+def test_full_checkpoint_keeps_active_pressure_hierarchies(native_path, counts):
+    prepared = saved_case('air-air', counts=counts, max_iter_simple=3,
                           prepared_values=dict(max_outer=2, ltne_max_iter=10))
     expected = native_run(prepared, control(native_path))
     saved = {}
