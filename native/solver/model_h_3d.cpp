@@ -231,8 +231,8 @@ CoupledSideView make_side_view(const ModelHFluid3D& f, bool second_order, bool s
 
 GmresPolicy default_3d_policy() {
     GmresPolicy policy;
-    policy.restart = 20;
-    policy.max_krylov = 250;
+    policy.restart = 30;
+    policy.max_krylov = 500;
     policy.mid_rebuild_krylov = 120;
     policy.slow_invalidate_krylov = 160;
     policy.fill_factor = 2;
@@ -370,6 +370,7 @@ struct ModelHRun3D::Impl {
             }
         }
         phase = ModelHPhase::completed;
+        system_.reset();
     }
 
     void advance() {

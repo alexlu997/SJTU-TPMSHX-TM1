@@ -28,6 +28,12 @@ class NaturalIlut : public Eigen::IncompleteLUT<double, int> {
 public:
     Eigen::Index factor_nnz() const { return m_lu.nonZeros(); }
 
+    void release_factors() {
+        m_lu.resize(0, 0);
+        m_lu.data().squeeze();
+        m_factorizationIsOk = false;
+    }
+
     void set_natural_ordering(int size) {
         m_P.setIdentity(size);
         m_Pinv.setIdentity(size);
@@ -521,12 +527,14 @@ class CoupledModelHSystem {
     ArrayView<const double> ks_, source_s_, prescribed_b_;
     GmresPolicy policy_;
 
-    SparseMatrix base_sou_;
     SparseMatrix active_sou_;
+    std::vector<double> base_sou_values_;
+    bool base_matrix_built_ = false;
     Eigen::VectorXd row_scale_;
     double row_scale_min_ = 1., row_scale_max_ = 1.;
     NaturalIlut ilut_;
     ModelHIlutState ilut_state_ = ModelHIlutState::unfactorized;
+    bool ilut_factor_materialized_ = false;
     std::array<std::vector<double>, 3> ilut_anchor_;
     bool compatibility_checked_ = false;
 
@@ -562,138 +570,168 @@ class CoupledModelHSystem {
         }
     }
 
+    struct RowAccum {
+        std::array<std::pair<int, double>, 48> entries{};
+        int count = 0;
+
+        void clear() { count = 0; }
+
+        void add(int col, double val) {
+            for (int i = 0; i < count; ++i) {
+                if (entries[static_cast<std::size_t>(i)].first == col) {
+                    entries[static_cast<std::size_t>(i)].second += val;
+                    return;
+                }
+            }
+            if (count >= static_cast<int>(entries.size())) {
+                throw std::logic_error("coupled model-h row accumulator overflow");
+            }
+            entries[static_cast<std::size_t>(count++)] = {col, val};
+        }
+
+        void sort() {
+            std::sort(entries.begin(), entries.begin() + count,
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+    };
+
+    void ensure_base_matrix() {
+        if (!base_matrix_built_) {
+            build_base_matrix();
+            base_matrix_built_ = true;
+        }
+    }
+
     void build_base_matrix() {
-        const std::size_t est_per_cell = g_.nz > 1 ? 40U : 28U;
+        const std::size_t est_per_cell = g_.nz > 1 ? 36U : 24U;
         const std::size_t max_size = std::numeric_limits<std::size_t>::max();
         if (n_ > max_size / est_per_cell) {
-            throw std::overflow_error("coupled model-h sparse triplet count overflow");
+            throw std::overflow_error("coupled model-h sparse entry count overflow");
         }
         check_32bit_capacity(est_per_cell * n_);
 
-        std::vector<Eigen::Triplet<double, int>> terms;
-        terms.reserve(est_per_cell * n_);
-
         const EnergyPhase epa{side_a_.conductivity, side_a_.hv, side_a_.source, {}, side_a_.boundary, true, side_a_.strict_boundary};
         const EnergyPhase epb{side_b_.conductivity, side_b_.hv, side_b_.source, {}, side_b_.boundary, true, side_b_.strict_boundary};
+        const CoupledSideView* sides[]{&side_a_, &side_b_};
 
+        active_sou_.resize(dof_, dof_);
+        active_sou_.reserve(static_cast<Eigen::Index>(est_per_cell * n_));
+        RowAccum row_acc;
+
+        auto emit_row = [&](int row) {
+            row_acc.sort();
+            active_sou_.startVec(row);
+            for (int i = 0; i < row_acc.count; ++i) {
+                const auto& kv = row_acc.entries[static_cast<std::size_t>(i)];
+                active_sou_.insertBackByOuterInner(row, kv.first) = kv.second;
+            }
+        };
+
+        auto add_diffusion = [&](std::size_t p, const std::array<std::size_t, 3>& c, int phase,
+                                 const detail::EnergyDiffusion& diff) {
+            const int row = dof_index(p, phase);
+            double diag = 0.;
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                for (int sign : {-1, 1}) {
+                    const double G = diff.face[2 * axis + (sign > 0)];
+                    if (mesh_.inside(c, axis, sign)) {
+                        if (G != 0.) {
+                            diag += G;
+                            row_acc.add(dof_index(mesh_.neighbor(p, axis, sign), phase), -G);
+                        }
+                    } else if (G != 0.) {
+                        diag += G;
+                    }
+                }
+            }
+            if (diff.inlet.neighbor > 0.) {
+                diag += diff.inlet.neighbor;
+                row_acc.add(dof_index(diff.inlet.neighbor_cell, phase), -diff.inlet.neighbor);
+            }
+            row_acc.add(row, diag);
+        };
+
+        auto reserve_fluid_advection = [&](const std::array<std::size_t, 3>& c, int s) {
+            const auto& side = *sides[s];
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const std::size_t count = mesh_.count[axis];
+                for (std::size_t side_face = 0; side_face < 2; ++side_face) {
+                    auto fc = c;
+                    fc[axis] = c[axis] + side_face;
+                    const double mass = side.mass[axis][face_index(g_, axis, fc)];
+                    if (mass == 0.) continue;
+                    const std::size_t pos = fc[axis];
+                    const std::size_t u = mass >= 0. ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
+                    auto add_axis_col = [&](std::size_t idx_axis) {
+                        auto cc = fc;
+                        cc[axis] = idx_axis;
+                        row_acc.add(dof_index(cell_index(mesh_, cc), s), 0.);
+                    };
+                    add_axis_col(u);
+                    if (side.second_order && pos > 0 && pos < count && u > 0 && u + 1 < count) {
+                        add_axis_col(u - 1);
+                        add_axis_col(u + 1);
+                    } else if (side.strict_boundary && side.second_order && count > 1
+                               && !(pos == 0 && mass > 0.) && !(pos == count && mass < 0.)) {
+                        const std::size_t nb = (u == 0) ? u + 1 : u - 1;
+                        add_axis_col(nb);
+                    }
+                }
+            }
+        };
+
+        // Emit rows in strictly ascending DOF order: cell p, phases (0, [1], 2).
         for (std::size_t p = 0; p < n_; ++p) {
             const auto c = mesh_.coord(p);
             const double vol = mesh_.volume(c);
             const double ha = side_a_.hv[p] * vol;
             const double hb = side_b_.hv[p] * vol;
-
-            auto add_diff = [&](int phase, const detail::EnergyDiffusion& diff) {
-                const int row = dof_index(p, phase);
-                double diag = 0.;
-                for (std::size_t axis = 0; axis < 3; ++axis) {
-                    for (int sign : {-1, 1}) {
-                        const double G = diff.face[2 * axis + (sign > 0)];
-                        if (mesh_.inside(c, axis, sign)) {
-                            if (G != 0.) {
-                                diag += G;
-                                terms.emplace_back(row, dof_index(mesh_.neighbor(p, axis, sign), phase), -G);
-                            }
-                        } else if (G != 0.) {
-                            diag += G;
-                        }
-                    }
-                }
-                if (diff.inlet.neighbor > 0.) {
-                    diag += diff.inlet.neighbor;
-                    terms.emplace_back(row, dof_index(diff.inlet.neighbor_cell, phase), -diff.inlet.neighbor);
-                }
-                terms.emplace_back(row, row, diag);
-            };
-
-            add_diff(0, detail::energy_diffusion(mesh_, epa, p));
-            add_diff(2, detail::energy_diffusion(mesh_, ks_, p));
-            if (solve_b_) {
-                add_diff(1, detail::energy_diffusion(mesh_, epb, p));
-            }
-
-            // LTNE interphase exchange block. When B is prescribed, solid diagonal
-            // includes +hb exactly once and B is excluded from solved DOFs.
             const int ra = dof_index(p, 0);
             const int rs = dof_index(p, 2);
+
+            // Phase A row
+            row_acc.clear();
+            add_diffusion(p, c, 0, detail::energy_diffusion(mesh_, epa, p));
             if (ha != 0.) {
-                terms.emplace_back(ra, ra, ha);
-                terms.emplace_back(ra, rs, -ha);
-                terms.emplace_back(rs, ra, -ha);
-                terms.emplace_back(rs, rs, ha);
+                row_acc.add(ra, ha);
+                row_acc.add(rs, -ha);
+            }
+            reserve_fluid_advection(c, 0);
+            emit_row(ra);
+
+            // Phase B row (when solved)
+            if (solve_b_) {
+                const int rb = dof_index(p, 1);
+                row_acc.clear();
+                add_diffusion(p, c, 1, detail::energy_diffusion(mesh_, epb, p));
+                if (hb != 0.) {
+                    row_acc.add(rb, hb);
+                    row_acc.add(rs, -hb);
+                }
+                reserve_fluid_advection(c, 1);
+                emit_row(rb);
+            }
+
+            // Solid phase row
+            row_acc.clear();
+            add_diffusion(p, c, 2, detail::energy_diffusion(mesh_, ks_, p));
+            if (ha != 0.) {
+                row_acc.add(rs, ha);
+                row_acc.add(ra, -ha);
             }
             if (hb != 0.) {
-                terms.emplace_back(rs, rs, hb);
+                row_acc.add(rs, hb);
                 if (solve_b_) {
-                    const int rb = dof_index(p, 1);
-                    terms.emplace_back(rb, rb, hb);
-                    terms.emplace_back(rb, rs, -hb);
-                    terms.emplace_back(rs, rb, -hb);
+                    row_acc.add(dof_index(p, 1), -hb);
                 }
             }
+            emit_row(rs);
         }
 
-        // Reserve all candidate SOU and FOU advective column entries.
-        const CoupledSideView* sides[]{&side_a_, &side_b_};
-        for (int s = 0; s < 2; ++s) {
-            if (s == 1 && !solve_b_) continue;
-            const auto& side = *sides[s];
-            for (std::size_t axis = 0; axis < 3; ++axis) {
-                auto ext = mesh_.count;
-                ++ext[axis];
-                const std::size_t count = mesh_.count[axis];
-                for (std::size_t i = 0; i < ext[0]; ++i) {
-                    for (std::size_t j = 0; j < ext[1]; ++j) {
-                        for (std::size_t k = 0; k < ext[2]; ++k) {
-                            const std::array<std::size_t, 3> fc{i, j, k};
-                            const double mass = side.mass[axis][face_index(g_, axis, fc)];
-                            if (mass == 0.) continue;
-                            const std::size_t pos = fc[axis];
-                            const std::size_t u = mass >= 0. ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
-                            std::array<std::size_t, 3> c_list[3];
-                            int n_cols = 0;
-                            auto push_col = [&](std::size_t idx_axis) {
-                                auto cc = fc;
-                                cc[axis] = idx_axis;
-                                c_list[n_cols++] = cc;
-                            };
-                            push_col(u);
-                            if (side.second_order && pos > 0 && pos < count && u > 0 && u + 1 < count) {
-                                push_col(u - 1);
-                                push_col(u + 1);
-                            } else if (side.strict_boundary && side.second_order && count > 1
-                                       && !(pos == 0 && mass > 0.) && !(pos == count && mass < 0.)) {
-                                const std::size_t nb = (u == 0) ? u + 1 : u - 1;
-                                push_col(nb);
-                            }
-                            if (pos > 0 && pos < count) {
-                                auto lc = fc; lc[axis] = pos - 1;
-                                auto rc = fc; rc[axis] = pos;
-                                const int r_left = dof_index(cell_index(mesh_, lc), s);
-                                const int r_right = dof_index(cell_index(mesh_, rc), s);
-                                for (int q = 0; q < n_cols; ++q) {
-                                    const int col = dof_index(cell_index(mesh_, c_list[q]), s);
-                                    terms.emplace_back(r_left, col, 0.);
-                                    terms.emplace_back(r_right, col, 0.);
-                                }
-                            } else {
-                                auto bc = fc; bc[axis] = (pos == 0) ? 0 : count - 1;
-                                const int r_b = dof_index(cell_index(mesh_, bc), s);
-                                for (int q = 0; q < n_cols; ++q) {
-                                    const int col = dof_index(cell_index(mesh_, c_list[q]), s);
-                                    terms.emplace_back(r_b, col, 0.);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        base_sou_.resize(dof_, dof_);
-        base_sou_.setFromTriplets(terms.begin(), terms.end());
-        base_sou_.makeCompressed();
-        check_32bit_capacity(static_cast<std::size_t>(base_sou_.nonZeros()));
-        active_sou_ = base_sou_;
+        active_sou_.finalize();
+        active_sou_.makeCompressed();
+        check_32bit_capacity(static_cast<std::size_t>(active_sou_.nonZeros()));
+        base_sou_values_.assign(active_sou_.valuePtr(), active_sou_.valuePtr() + active_sou_.nonZeros());
         row_scale_.setOnes(dof_);
     }
 
@@ -720,7 +758,11 @@ public:
                 power_buf_[s][axis].assign(face_ext[axis], 0.);
             }
         }
-        build_base_matrix();
+        const std::size_t est_per_cell = g_.nz > 1 ? 36U : 24U;
+        if (n_ > std::numeric_limits<std::size_t>::max() / est_per_cell) {
+            throw std::overflow_error("coupled model-h sparse entry count overflow");
+        }
+        check_32bit_capacity(est_per_cell * n_);
         ilut_.setDroptol(policy_.drop_tolerance);
         ilut_.setFillfactor(policy_.fill_factor);
         ilut_.set_natural_ordering(dof_);
@@ -733,7 +775,7 @@ public:
     const std::array<std::vector<double>, 3>& ilut_anchor() const { return ilut_anchor_; }
     double row_scale_min() const { return row_scale_min_; }
     double row_scale_max() const { return row_scale_max_; }
-    Eigen::Index factor_nnz() const { return ilut_state_ == ModelHIlutState::valid ? ilut_.factor_nnz() : 0; }
+    Eigen::Index factor_nnz() const { return ilut_factor_materialized_ ? ilut_.factor_nnz() : 0; }
     const SparseMatrix& active_jacobian() const { return active_sou_; }
 
     int dof_index(std::size_t cell, int phase) const {
@@ -743,10 +785,13 @@ public:
 
     void set_ilut_state_needs_rebuild() {
         ilut_state_ = ModelHIlutState::needs_rebuild;
+        ilut_factor_materialized_ = false;
+        ilut_.release_factors();
         for (auto& v : ilut_anchor_) v.clear();
     }
 
     // Physical consistency gate on unanchored isolated adiabatic components.
+    // Uses flat union-find to avoid per-DOF heap allocations on large 3D grids.
     // Call only before the first solve of a positive budget so native zero-budget
     // calls preserve their exact return contract.
     void check_isolated_component_compatibility() {
@@ -754,15 +799,31 @@ public:
         compatibility_checked_ = true;
 
         std::vector<std::uint8_t> anchored(static_cast<std::size_t>(dof_), 0);
-        std::vector<std::vector<int>> adj(static_cast<std::size_t>(dof_));
+        std::vector<int> parent(static_cast<std::size_t>(dof_));
+        for (int i = 0; i < dof_; ++i) parent[static_cast<std::size_t>(i)] = i;
+
+        auto find_root = [&](int u) -> int {
+            while (parent[static_cast<std::size_t>(u)] != u) {
+                int p = parent[static_cast<std::size_t>(u)];
+                parent[static_cast<std::size_t>(u)] = parent[static_cast<std::size_t>(p)];
+                u = p;
+            }
+            return u;
+        };
+        auto link = [&](int u, int v) {
+            int ru = find_root(u);
+            int rv = find_root(v);
+            if (ru == rv) return;
+            if (ru > rv) std::swap(ru, rv);
+            parent[static_cast<std::size_t>(rv)] = ru;
+            anchored[static_cast<std::size_t>(ru)] |= anchored[static_cast<std::size_t>(rv)];
+        };
+        auto mark_anchored = [&](int u) {
+            anchored[static_cast<std::size_t>(find_root(u))] = 1;
+        };
 
         const EnergyPhase epa{side_a_.conductivity, side_a_.hv, side_a_.source, {}, side_a_.boundary, true, side_a_.strict_boundary};
         const EnergyPhase epb{side_b_.conductivity, side_b_.hv, side_b_.source, {}, side_b_.boundary, true, side_b_.strict_boundary};
-
-        auto link = [&](int u, int v) {
-            adj[static_cast<std::size_t>(u)].push_back(v);
-            adj[static_cast<std::size_t>(v)].push_back(u);
-        };
 
         for (std::size_t p = 0; p < n_; ++p) {
             const auto c = mesh_.coord(p);
@@ -773,7 +834,7 @@ public:
                 const int rb = dof_index(p, 1);
                 if (side_b_.hv[p] > 0.) link(rb, rs);
             } else if (side_b_.hv[p] > 0.) {
-                anchored[static_cast<std::size_t>(rs)] = 1;
+                mark_anchored(rs);
             }
 
             auto scan_diff = [&](int phase, const detail::EnergyDiffusion& diff) {
@@ -786,7 +847,7 @@ public:
                             if (sign > 0) link(row, dof_index(mesh_.neighbor(p, axis, sign), phase));
                         } else {
                             // Exterior inlet Fourier conductance anchors temperature.
-                            anchored[static_cast<std::size_t>(row)] = 1;
+                            mark_anchored(row);
                         }
                     }
                 }
@@ -818,7 +879,7 @@ public:
                             } else {
                                 // Any nonzero exterior mass flux couples the cell to boundary enthalpy.
                                 auto bc = fc; bc[axis] = (pos == 0) ? 0 : count - 1;
-                                anchored[static_cast<std::size_t>(dof_index(cell_index(mesh_, bc), s))] = 1;
+                                mark_anchored(dof_index(cell_index(mesh_, bc), s));
                             }
                         }
                     }
@@ -826,43 +887,39 @@ public:
             }
         }
 
-        // Traverse connected components and check net source on every unanchored component.
-        std::vector<std::uint8_t> visited(static_cast<std::size_t>(dof_), 0);
-        std::vector<int> queue;
-        queue.reserve(static_cast<std::size_t>(dof_));
-        const int phases_per_cell = solve_b_ ? 3 : 2;
-        for (int start = 0; start < dof_; ++start) {
-            if (visited[static_cast<std::size_t>(start)]) continue;
-            queue.clear();
-            queue.push_back(start);
-            visited[static_cast<std::size_t>(start)] = 1;
-            bool has_anchor = false;
-            double net_source = 0.;
-            double abs_source = 0.;
-            for (std::size_t head = 0; head < queue.size(); ++head) {
-                const int u = queue[head];
-                if (anchored[static_cast<std::size_t>(u)]) has_anchor = true;
-                const std::size_t cell = static_cast<std::size_t>(u / phases_per_cell);
-                const int slot = u % phases_per_cell;
-                const int phase = solve_b_ ? slot : (slot == 0 ? 0 : 2);
-                const double vol = mesh_.volume(mesh_.coord(cell));
-                const ArrayView<const double> src = (phase == 0) ? side_a_.source
-                    : (phase == 1 ? side_b_.source : source_s_);
-                const double sp = model_h_common::optional(src, cell, 0.) * vol;
-                net_source += sp;
-                abs_source += std::abs(sp);
-                for (int v : adj[static_cast<std::size_t>(u)]) {
-                    if (!visited[static_cast<std::size_t>(v)]) {
-                        visited[static_cast<std::size_t>(v)] = 1;
-                        queue.push_back(v);
-                    }
-                }
+        // Fast check: determine whether any unanchored component exists.
+        bool any_unanchored = false;
+        for (int u = 0; u < dof_; ++u) {
+            if (!anchored[static_cast<std::size_t>(find_root(u))]) {
+                any_unanchored = true;
+                break;
             }
-            if (!has_anchor) {
-                if (!std::isfinite(net_source) || !std::isfinite(abs_source)
-                    || std::abs(net_source) > 1e-12 * std::max(abs_source, 1.)) {
-                    throw std::domain_error("isolated adiabatic thermal component has incompatible net source");
-                }
+        }
+        if (!any_unanchored) return;
+
+        std::vector<double> net_source(static_cast<std::size_t>(dof_), 0.);
+        std::vector<double> abs_source(static_cast<std::size_t>(dof_), 0.);
+        const int phases_per_cell = solve_b_ ? 3 : 2;
+        for (int u = 0; u < dof_; ++u) {
+            const int root = find_root(u);
+            if (anchored[static_cast<std::size_t>(root)]) continue;
+            const std::size_t cell = static_cast<std::size_t>(u / phases_per_cell);
+            const int slot = u % phases_per_cell;
+            const int phase = solve_b_ ? slot : (slot == 0 ? 0 : 2);
+            const double vol = mesh_.volume(mesh_.coord(cell));
+            const ArrayView<const double> src = (phase == 0) ? side_a_.source
+                : (phase == 1 ? side_b_.source : source_s_);
+            const double sp = model_h_common::optional(src, cell, 0.) * vol;
+            net_source[static_cast<std::size_t>(root)] += sp;
+            abs_source[static_cast<std::size_t>(root)] += std::abs(sp);
+        }
+        for (int u = 0; u < dof_; ++u) {
+            if (parent[static_cast<std::size_t>(u)] != u || anchored[static_cast<std::size_t>(u)]) continue;
+            const double net = net_source[static_cast<std::size_t>(u)];
+            const double abs_s = abs_source[static_cast<std::size_t>(u)];
+            if (!std::isfinite(net) || !std::isfinite(abs_s)
+                || std::abs(net) > 1e-12 * std::max(abs_s, 1.)) {
+                throw std::domain_error("isolated adiabatic thermal component has incompatible net source");
             }
         }
     }
@@ -927,7 +984,8 @@ public:
 
     // Assemble exact J_SOU = -dr/dT at temperature state t using cp(T_f).
     void assemble_exact_jacobian(TemperatureStateView t) {
-        std::copy_n(base_sou_.valuePtr(), base_sou_.nonZeros(), active_sou_.valuePtr());
+        ensure_base_matrix();
+        std::copy_n(base_sou_values_.data(), base_sou_values_.size(), active_sou_.valuePtr());
         const CoupledSideView* sides[]{&side_a_, &side_b_};
         const ArrayView<const double> temps[]{
             {t.a.data, t.a.size},
@@ -999,87 +1057,114 @@ public:
         }
     }
 
-    // Build row-equilibrated S * J_FOU and factorize with natural-order ILUT.
-    // Temporary FOU matrix is freed immediately after factorization to limit peak memory.
+    // Build compact row-equilibrated S * J_FOU directly in CSR and factorize with natural-order ILUT.
+    // Releases any prior ILUT factor before assembly and frees temporary FOU immediately after factorization.
     void factorize_at(const std::array<ArrayView<const double>, 3>& anchor_views, bool save_anchor) {
-        SparseMatrix fou = base_sou_;
+        ensure_base_matrix();
+        ilut_.release_factors();
+        ilut_.setDroptol(policy_.drop_tolerance);
+        ilut_.setFillfactor(policy_.fill_factor);
+        ilut_.set_natural_ordering(dof_);
+
+        const EnergyPhase epa{side_a_.conductivity, side_a_.hv, side_a_.source, {}, side_a_.boundary, true, side_a_.strict_boundary};
+        const EnergyPhase epb{side_b_.conductivity, side_b_.hv, side_b_.source, {}, side_b_.boundary, true, side_b_.strict_boundary};
         const CoupledSideView* sides[]{&side_a_, &side_b_};
-        for (int s = 0; s < 2; ++s) {
-            if (s == 1 && !solve_b_) continue;
-            const auto& side = *sides[s];
-            const auto& coeff = *side.cp;
-            const auto temp = anchor_views[s];
-            const std::size_t dir = static_cast<std::size_t>(side.boundary.direction);
+
+        const std::size_t est_fou_nnz = (g_.nz > 1 ? 24U : 18U) * n_;
+        SparseMatrix fou(dof_, dof_);
+        fou.reserve(static_cast<Eigen::Index>(est_fou_nnz));
+
+        row_scale_.resize(dof_);
+        double s_min = std::numeric_limits<double>::infinity();
+        double s_max = 0.;
+        RowAccum row_acc;
+
+        auto add_diffusion = [&](std::size_t p, const std::array<std::size_t, 3>& c, int phase,
+                                 const detail::EnergyDiffusion& diff) {
+            const int row = dof_index(p, phase);
+            double diag = 0.;
             for (std::size_t axis = 0; axis < 3; ++axis) {
-                auto ext = mesh_.count;
-                ++ext[axis];
-                const std::size_t count = mesh_.count[axis];
-                for (std::size_t i = 0; i < ext[0]; ++i) {
-                    for (std::size_t j = 0; j < ext[1]; ++j) {
-                        for (std::size_t k = 0; k < ext[2]; ++k) {
-                            const std::array<std::size_t, 3> fc{i, j, k};
-                            const double mass = side.mass[axis][face_index(g_, axis, fc)];
-                            if (mass == 0.) continue;
-                            const std::size_t pos = fc[axis];
-                            const std::size_t u = mass >= 0. ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
-                            auto up_c = fc; up_c[axis] = u;
-                            const std::size_t up_cell = cell_index(mesh_, up_c);
-                            if (pos > 0 && pos < count) {
-                                const double cp_u = model_heat_capacity(temp[up_cell], coeff);
-                                const double m_cp = mass * cp_u;
-                                if (!std::isfinite(m_cp)) {
-                                    throw std::domain_error("nonfinite coupled model-h preconditioner face derivative");
-                                }
-                                auto lc = fc; lc[axis] = pos - 1;
-                                auto rc = fc; rc[axis] = pos;
-                                const int r_left = dof_index(cell_index(mesh_, lc), s);
-                                const int r_right = dof_index(cell_index(mesh_, rc), s);
-                                const int col = dof_index(up_cell, s);
-                                add_entry(fou, r_left, col, m_cp);
-                                add_entry(fou, r_right, col, -m_cp);
-                            } else {
-                                const double out_sign = (pos == 0) ? -1. : 1.;
-                                const double outward = out_sign * mass;
-                                // Omit known inflow (0 derivative) and unknown inflow negative diagonal in J_FOU only.
-                                if (outward <= 0.) {
-                                    (void)dir;
-                                    continue;
-                                }
-                                const double cp_u = model_heat_capacity(temp[up_cell], coeff);
-                                const double val = outward * cp_u;
-                                if (!std::isfinite(val)) {
-                                    throw std::domain_error("nonfinite coupled model-h preconditioner boundary derivative");
-                                }
-                                auto bc = fc; bc[axis] = (pos == 0) ? 0 : count - 1;
-                                const int r_b = dof_index(cell_index(mesh_, bc), s);
-                                add_entry(fou, r_b, dof_index(up_cell, s), val);
-                            }
+                for (int sign : {-1, 1}) {
+                    const double G = diff.face[2 * axis + (sign > 0)];
+                    if (mesh_.inside(c, axis, sign)) {
+                        if (G != 0.) {
+                            diag += G;
+                            row_acc.add(dof_index(mesh_.neighbor(p, axis, sign), phase), -G);
                         }
+                    } else if (G != 0.) {
+                        diag += G;
                     }
                 }
             }
-        }
+            if (diff.inlet.neighbor > 0.) {
+                diag += diff.inlet.neighbor;
+                row_acc.add(dof_index(diff.inlet.neighbor_cell, phase), -diff.inlet.neighbor);
+            }
+            row_acc.add(row, diag);
+        };
+
+        auto add_fou_advection = [&](const std::array<std::size_t, 3>& c, int s) {
+            const auto& side = *sides[s];
+            const auto& coeff = *side.cp;
+            const auto temp = anchor_views[s];
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const std::size_t count = mesh_.count[axis];
+                for (std::size_t side_face = 0; side_face < 2; ++side_face) {
+                    auto fc = c;
+                    fc[axis] = c[axis] + side_face;
+                    const double mass = side.mass[axis][face_index(g_, axis, fc)];
+                    if (mass == 0.) continue;
+                    const std::size_t pos = fc[axis];
+                    const std::size_t u = mass >= 0. ? (pos == 0 ? 0 : pos - 1) : std::min(pos, count - 1);
+                    auto up_c = fc;
+                    up_c[axis] = u;
+                    const std::size_t up_cell = cell_index(mesh_, up_c);
+                    if (pos > 0 && pos < count) {
+                        const double cp_u = model_heat_capacity(temp[up_cell], coeff);
+                        const double m_cp = mass * cp_u;
+                        if (!std::isfinite(m_cp)) {
+                            throw std::domain_error("nonfinite coupled model-h preconditioner face derivative");
+                        }
+                        const double sign = (side_face == 1) ? 1. : -1.;
+                        row_acc.add(dof_index(up_cell, s), sign * m_cp);
+                    } else {
+                        const double out_sign = (pos == 0) ? -1. : 1.;
+                        const double outward = out_sign * mass;
+                        // Omit known inflow (0 derivative) and unknown inflow negative diagonal in J_FOU only.
+                        if (outward <= 0.) continue;
+                        const double cp_u = model_heat_capacity(temp[up_cell], coeff);
+                        const double val = outward * cp_u;
+                        if (!std::isfinite(val)) {
+                            throw std::domain_error("nonfinite coupled model-h preconditioner boundary derivative");
+                        }
+                        row_acc.add(dof_index(up_cell, s), val);
+                    }
+                }
+            }
+        };
 
         // Fixed positive row scaling S = diag(1 / max_j |J_FOU,ij|), with a
         // preconditioner-only unit diagonal on any zero row of J_FOU so locked
         // Eigen 5.0.1 IncompleteLUT.h:327 never rejects a zero row.
-        row_scale_.resize(dof_);
-        double s_min = std::numeric_limits<double>::infinity();
-        double s_max = 0.;
-        for (int row = 0; row < dof_; ++row) {
+        auto emit_scaled_row = [&](int row) {
+            row_acc.sort();
             double row_max = 0.;
-            for (SparseMatrix::InnerIterator it(fou, row); it; ++it) {
-                const double v = std::abs(it.value());
+            for (int i = 0; i < row_acc.count; ++i) {
+                const double v = std::abs(row_acc.entries[static_cast<std::size_t>(i)].second);
                 if (!std::isfinite(v)) {
                     throw std::domain_error("nonfinite coupled model-h preconditioner entry");
                 }
                 if (v > row_max) row_max = v;
             }
+            fou.startVec(row);
             if (row_max > 0.) {
                 const double scale = 1. / row_max;
                 row_scale_[row] = scale;
-                for (SparseMatrix::InnerIterator it(fou, row); it; ++it) {
-                    it.valueRef() *= scale;
+                for (int i = 0; i < row_acc.count; ++i) {
+                    const auto& kv = row_acc.entries[static_cast<std::size_t>(i)];
+                    if (kv.second != 0.) {
+                        fou.insertBackByOuterInner(row, kv.first) = kv.second * scale;
+                    }
                 }
             } else {
                 // Fallback row scale from exact J_SOU if available; unit diagonal in S*J_FOU only.
@@ -1088,26 +1173,74 @@ public:
                     exact_max = std::max(exact_max, std::abs(it.value()));
                 }
                 row_scale_[row] = exact_max > 0. ? (1. / exact_max) : 1.;
-                for (SparseMatrix::InnerIterator it(fou, row); it; ++it) {
-                    it.valueRef() = (it.col() == row) ? 1. : 0.;
-                }
+                fou.insertBackByOuterInner(row, row) = 1.;
             }
             s_min = std::min(s_min, row_scale_[row]);
             s_max = std::max(s_max, row_scale_[row]);
+        };
+
+        for (std::size_t p = 0; p < n_; ++p) {
+            const auto c = mesh_.coord(p);
+            const double vol = mesh_.volume(c);
+            const double ha = side_a_.hv[p] * vol;
+            const double hb = side_b_.hv[p] * vol;
+            const int ra = dof_index(p, 0);
+            const int rs = dof_index(p, 2);
+
+            // Phase A row
+            row_acc.clear();
+            add_diffusion(p, c, 0, detail::energy_diffusion(mesh_, epa, p));
+            if (ha != 0.) {
+                row_acc.add(ra, ha);
+                row_acc.add(rs, -ha);
+            }
+            add_fou_advection(c, 0);
+            emit_scaled_row(ra);
+
+            // Phase B row (when solved)
+            if (solve_b_) {
+                const int rb = dof_index(p, 1);
+                row_acc.clear();
+                add_diffusion(p, c, 1, detail::energy_diffusion(mesh_, epb, p));
+                if (hb != 0.) {
+                    row_acc.add(rb, hb);
+                    row_acc.add(rs, -hb);
+                }
+                add_fou_advection(c, 1);
+                emit_scaled_row(rb);
+            }
+
+            // Solid phase row
+            row_acc.clear();
+            add_diffusion(p, c, 2, detail::energy_diffusion(mesh_, ks_, p));
+            if (ha != 0.) {
+                row_acc.add(rs, ha);
+                row_acc.add(ra, -ha);
+            }
+            if (hb != 0.) {
+                row_acc.add(rs, hb);
+                if (solve_b_) {
+                    row_acc.add(dof_index(p, 1), -hb);
+                }
+            }
+            emit_scaled_row(rs);
         }
+
         row_scale_min_ = std::isfinite(s_min) ? s_min : 1.;
         row_scale_max_ = s_max > 0. ? s_max : 1.;
 
-        fou.prune(0., 0.);
+        fou.finalize();
         fou.makeCompressed();
 
         ilut_.factorize(fou);
         if (ilut_.info() != Eigen::Success) {
             ilut_state_ = ModelHIlutState::unfactorized;
+            ilut_factor_materialized_ = false;
             for (auto& v : ilut_anchor_) v.clear();
             throw std::domain_error("coupled model-h ILUT factorization failed");
         }
         ilut_state_ = ModelHIlutState::valid;
+        ilut_factor_materialized_ = true;
         if (save_anchor) {
             for (std::size_t s = 0; s < 3; ++s) {
                 ilut_anchor_[s].assign(anchor_views[s].data, anchor_views[s].data + anchor_views[s].size);
@@ -1115,25 +1248,15 @@ public:
         }
     }
 
-    // Restore persisted ILUT state deterministically without charging logical factorizations.
+    // Record persisted ILUT state at restore() without allocating factors until first solve,
+    // avoiding peak working-set overlap with Full3DRunState during checkpoint restore.
     void restore_ilut_state(ModelHIlutState state, const std::array<std::vector<double>, 3>& anchor) {
+        ilut_state_ = state;
+        ilut_factor_materialized_ = false;
+        ilut_.release_factors();
         if (state == ModelHIlutState::valid) {
             ilut_anchor_ = anchor;
-            const std::array<ArrayView<const double>, 3> views{
-                model_h_common::view(ilut_anchor_[0]),
-                model_h_common::view(ilut_anchor_[1]),
-                model_h_common::view(ilut_anchor_[2])
-            };
-            // Match the exact J_SOU state present when the anchor factorization ran.
-            TemperatureStateView anchor_state{
-                {ilut_anchor_[0].data(), ilut_anchor_[0].size()},
-                {ilut_anchor_[1].data(), ilut_anchor_[1].size()},
-                {ilut_anchor_[2].data(), ilut_anchor_[2].size()}
-            };
-            assemble_exact_jacobian(anchor_state);
-            factorize_at(views, false);
         } else {
-            ilut_state_ = state;
             for (auto& v : ilut_anchor_) v.clear();
         }
     }
@@ -1144,6 +1267,23 @@ public:
         const Eigen::VectorXd& r,
         std::size_t& logical_factorizations,
         CancelCheck&& is_cancelled) {
+        // Materialize a restored ILUT anchor lazily before solving, without charging
+        // logical_factorizations or emitting extra callbacks.
+        if (ilut_state_ == ModelHIlutState::valid && !ilut_factor_materialized_) {
+            const std::array<ArrayView<const double>, 3> anchor_views{
+                model_h_common::view(ilut_anchor_[0]),
+                model_h_common::view(ilut_anchor_[1]),
+                model_h_common::view(ilut_anchor_[2])
+            };
+            TemperatureStateView anchor_state{
+                {ilut_anchor_[0].data(), ilut_anchor_[0].size()},
+                {ilut_anchor_[1].data(), ilut_anchor_[1].size()},
+                {ilut_anchor_[2].data(), ilut_anchor_[2].size()}
+            };
+            assemble_exact_jacobian(anchor_state);
+            factorize_at(anchor_views, false);
+        }
+
         assemble_exact_jacobian(t);
         check_exact_rows(r);
 

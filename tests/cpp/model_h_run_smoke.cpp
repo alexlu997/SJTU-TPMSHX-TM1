@@ -619,6 +619,8 @@ void gmres_contracts() {
 
     // 2. Scaling counterexample: J = diag(1, 1e8), r = (2, 1).
     // delta = (2, 0) has scaled residual ~5e-9, but original unscaled residual is 1/sqrt(5) ~= 0.447.
+    // Right-preconditioned GMRES on the original unscaled system must reject a broken
+    // preconditioner that only drives the scaled residual below 1e-8 and converge to <= 1e-8 unscaled.
     {
         Eigen::Vector2d diag(1., 1e8), rhs(2., 1.);
         Eigen::Vector2d false_delta(2., 0.);
@@ -626,6 +628,14 @@ void gmres_contracts() {
             / (rhs.cwiseQuotient(diag)).norm();
         const double orig_rel = (rhs - diag.cwiseProduct(false_delta)).norm() / rhs.norm();
         require(scaled_rel < 1e-8 && orig_rel > 0.4, "scaling counterexample setup failed");
+        rejects<std::domain_error>([&] {
+            (void)solve_coupled_gmres(
+                rhs, policy, false,
+                [&](const Eigen::VectorXd& x) { return diag.cwiseProduct(x); },
+                [](const Eigen::VectorXd& v) { return Eigen::Vector2d(v[0], 0.); },
+                [] {},
+                [] { return false; });
+        });
         const auto out = solve_coupled_gmres(
             rhs, policy, false,
             [&](const Eigen::VectorXd& x) { return diag.cwiseProduct(x); },
