@@ -258,16 +258,92 @@ def _model_h_balance(temperatures, Ts, masses, coefficients, directions, inlets,
     return result
 
 
+def _direct_model_h_power(T, mass, coefficients, direction, Tin, ifrac, dx, dy, dz):
+    """Direct face enthalpy power P_f = m * h(T_f) without linearized F*T_up splitting."""
+    power = tuple(np.empty_like(m, dtype=np.float64) for m in mass)
+    widths = (dx, dy, dz)
+    for axis in range(3):
+        count = T.shape[axis]
+        w = widths[axis]
+        for i in range(mass[axis].shape[0]):
+            for j in range(mass[axis].shape[1]):
+                for k in range(mass[axis].shape[2]):
+                    face = (i, j, k)
+                    m = float(mass[axis][face])
+                    if m == 0.0:
+                        power[axis][face] = 0.0
+                        continue
+                    pos = face[axis]
+                    u = pos - 1 if m >= 0.0 else pos
+                    u = min(max(u, 0), count - 1)
+                    up = (u, j, k) if axis == 0 else ((i, u, k) if axis == 1 else (i, j, u))
+                    t = float(T[up])
+                    inc = 0.0
+                    if 0 < pos < count and 0 < u < count - 1:
+                        prev = (u - 1, j, k) if axis == 0 else ((i, u - 1, k) if axis == 1 else (i, j, u - 1))
+                        nxt = (u + 1, j, k) if axis == 0 else ((i, u + 1, k) if axis == 1 else (i, j, u + 1))
+                        dm = 0.5 * (w[u - 1] + w[u])
+                        dp = 0.5 * (w[u] + w[u + 1])
+                        half = 0.5 * w[u]
+                        inc = limited_face_increment(float(T[prev]), t, float(T[nxt]), dm, dp,
+                                                     half if m >= 0.0 else -half)
+                    if axis == direction // 2 and pos == (0 if direction % 2 == 0 else count):
+                        patch = (j, k) if axis == 0 else ((i, k) if axis == 1 else (i, j))
+                        inward = m if direction % 2 == 0 else -m
+                        if ifrac[patch] > 0.0 and inward > 0.0:
+                            t = float(Tin[patch])
+                            inc = 0.0
+                    power[axis][face] = m * _model_h(t + inc, coefficients)
+    return power
+
+
+def _direct_fourier_fluxes(T, K, dx, dy, dz, direction=None, Tin=None, ifrac=None):
+    """Direct harmonic-series Fourier face heat flows (outward positive along +axis) and inlet diffusion."""
+    Ax = dy[None, :, None] * dz[None, None, :]
+    Ay = dx[:, None, None] * dz[None, None, :]
+    Az = dx[:, None, None] * dy[None, :, None]
+    areas = (Ax, Ay, Az)
+    widths = (dx, dy, dz)
+    fluxes = []
+    for axis in range(3):
+        w = widths[axis]
+        shape = list(T.shape)
+        shape[axis] += 1
+        q = np.zeros(shape, dtype=np.float64)
+        lo = [slice(None)] * 3; hi = lo.copy(); mid = lo.copy()
+        lo[axis] = slice(None, -1); hi[axis] = slice(1, None); mid[axis] = slice(1, -1)
+        lo, hi, mid = tuple(lo), tuple(hi), tuple(mid)
+        wshape = [1, 1, 1]; wshape[axis] = -1
+        kl, kr = K[lo], K[hi]
+        denom = 0.5 * w[:-1].reshape(wshape) * kr + 0.5 * w[1:].reshape(wshape) * kl
+        cond = np.zeros_like(kl)
+        np.divide(kl * kr, denom, out=cond, where=(kl > 0.0) & (kr > 0.0))
+        q[mid] = cond * np.broadcast_to(areas[axis], T.shape)[lo] * (T[lo] - T[hi])
+        if direction is not None and axis == direction // 2:
+            end_cell = 0 if direction % 2 == 0 else -1
+            end_face = 0 if direction % 2 == 0 else T.shape[axis]
+            sl_c = [slice(None)] * 3; sl_c[axis] = end_cell
+            sl_f = [slice(None)] * 3; sl_f[axis] = end_face
+            area = np.broadcast_to(areas[axis], T.shape)[tuple(sl_c)]
+            dn = w[end_cell]
+            din = 2.0 * K[tuple(sl_c)] * area * ifrac / dn
+            # Positive along +axis: at low boundary (dir even), heat from Tin into cell flows along +axis.
+            q[tuple(sl_f)] = din * (Tin - T[tuple(sl_c)]) if direction % 2 == 0 else din * (T[tuple(sl_c)] - Tin)
+        fluxes.append(q)
+    return tuple(fluxes)
+
+
 def independent_energy_mass_audit_3d(
         temperatures, Ts, masses, fluids, directions, inlets, masks,
         conductivities, Kss, exchanges, widths, *,
         sources=None, solid_source=None, solve_b=True):
     """Independently verify 3D energy balance, telescoping, and SIMPLE mass divergence.
 
-    Reconstructs every face enthalpy, Fourier power, exchange, cell residual,
-    and per-cell mass divergence directly from returned temperatures and frozen
-    masses, without trusting any solver-reported pass flag.
+    Reconstructs every direct face enthalpy P_f = m*h(T_f), Fourier power, exchange,
+    cell residual, and per-cell mass divergence directly from returned temperatures
+    and frozen masses, without trusting any solver-reported pass flag or linearized split.
     """
+    import math
     from tm1.physical_models.tpms_props import model_h_coefficients
     dx, dy, dz = (np.asarray(w, dtype=np.float64) for w in widths)
     shape = tuple(int(w.size) for w in (dx, dy, dz))
@@ -276,47 +352,78 @@ def independent_energy_mass_audit_3d(
         np.asarray(s, dtype=np.float64) if (s is not None and np.size(s)) else zeros for s in sources]
     src_s = zeros if (solid_source is None or not np.size(solid_source)) else np.asarray(solid_source, dtype=np.float64)
     coeffs = tuple(model_h_coefficients(f) for f in fluids)
-    eps = (np.full(shape, 0.35), np.full(shape, 0.35))
-    balance = _model_h_balance(
-        temperatures, Ts, masses, coeffs, directions, inlets, masks,
-        conductivities, Kss, exchanges, eps, src_list, src_s, dx, dy, dz)
-
     volume = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
-    # Recompute exact per-cell residuals and energy scale (same scale as native physical ledger).
-    t_all = [np.asarray(temperatures[0], dtype=np.float64),
-             np.asarray(temperatures[1], dtype=np.float64),
-             np.asarray(Ts, dtype=np.float64)]
-    t_span = max(float(max(x.max() for x in t_all) - min(x.min() for x in t_all)), 1.0)
-    exchange_scale = float(np.sum((np.asarray(exchanges[0]) + np.asarray(exchanges[1])) * volume) * t_span)
-    q_scales = [abs(balance['sides'][s]['convective_inward_W'] + balance['sides'][s]['inlet_diffusion_inward_W'])
-                for s in ('A', 'B')]
-    energy_scale = max(exchange_scale, max(q_scales), 1.0)
+
+    t_a = np.asarray(temperatures[0], dtype=np.float64)
+    t_b = np.asarray(temperatures[1], dtype=np.float64)
+    t_s = np.asarray(Ts, dtype=np.float64)
+    hv_a = np.asarray(exchanges[0], dtype=np.float64)
+    hv_b = np.asarray(exchanges[1], dtype=np.float64)
+
+    res_fields = {}
+    outward_terms = []
+    source_terms = []
+    boundary_complete = True
+    q_scales = []
+    exch_to_fluid = []
+
+    for idx, (label, T, mass, coeff, direction, Tin, mask, K, hv, src) in enumerate(zip(
+            ('A', 'B'), (t_a, t_b), masses, coeffs, directions, inlets, masks,
+            conductivities, (hv_a, hv_b), src_list)):
+        exch = hv * volume * (t_s - T)
+        exch_to_fluid.append(exch)
+        if idx == 1 and not solve_b:
+            continue
+        p_adv = _direct_model_h_power(T, mass, coeff, direction, Tin, mask, dx, dy, dz)
+        p_diff = _direct_fourier_fluxes(T, K, dx, dy, dz, direction, Tin, mask)
+        # Residual r = rhs - D*T = exch + src*V - div(p_adv) - div(p_diff)
+        res = exch + src * volume - _face_divergence(p_adv) - _face_divergence(p_diff)
+        res_fields[label] = res
+        source_terms.extend(float(v) for v in np.ravel(src * volume))
+        side_out = []
+        for axis in range(3):
+            for end, sign in ((0, -1.0), (-1, 1.0)):
+                out_m = sign * np.take(mass[axis], end, axis=axis)
+                inlet = axis == direction // 2 and end == (0 if direction % 2 == 0 else -1)
+                patch = (mask > 0.0) if inlet else np.zeros_like(out_m, dtype=bool)
+                if np.any((out_m < 0.0) & ~patch):
+                    boundary_complete = False
+                out_a = sign * np.take(p_adv[axis], end, axis=axis)
+                out_d = sign * np.take(p_diff[axis], end, axis=axis)
+                side_out.extend(float(v) for v in np.ravel(out_a))
+                side_out.extend(float(v) for v in np.ravel(out_d))
+        outward_terms.extend(side_out)
+        q_scales.append(abs(math.fsum(side_out)))
+
+    p_solid = _direct_fourier_fluxes(t_s, np.asarray(Kss, dtype=np.float64), dx, dy, dz)
+    res_fields['solid'] = -(exch_to_fluid[0] + exch_to_fluid[1]) + src_s * volume - _face_divergence(p_solid)
+    source_terms.extend(float(v) for v in np.ravel(src_s * volume))
+
+    t_span = max(float(max(x.max() for x in (t_a, t_b, t_s)) - min(x.min() for x in (t_a, t_b, t_s))), 1.0)
+    exchange_scale = float(np.sum((hv_a + hv_b) * volume) * t_span)
+    energy_scale = max(exchange_scale, max(q_scales, default=1.0), 1.0)
 
     phases = ('A', 'B', 'solid') if solve_b else ('A', 'solid')
-    ledger = balance['_physical_ledger']
-    l1_ratios = {}
-    net_ratios = {}
-    for phase in phases:
-        res_field = ledger['residual'][phase]
-        l1_ratios[phase] = float(np.sum(np.abs(res_field))) / energy_scale
-        net_ratios[phase] = abs(float(np.sum(res_field))) / energy_scale
-    total_l1_ratio = sum(l1_ratios.values())
-    max_phase_l1_ratio = max(l1_ratios.values())
-    max_phase_net_ratio = max(net_ratios.values())
-    net_balance_ratio = abs(balance['full_residual_sum_W']) / energy_scale
+    l1_ratios = {ph: math.fsum(abs(float(v)) for v in np.ravel(res_fields[ph])) / energy_scale for ph in phases}
+    net_ratios = {ph: abs(math.fsum(float(v) for v in np.ravel(res_fields[ph]))) / energy_scale for ph in phases}
+    exact_res = math.fsum(float(v) for ph in phases for v in np.ravel(res_fields[ph]))
+    exact_out = math.fsum(outward_terms)
+    exact_src = math.fsum(source_terms)
+    prescribed_res = 0.0 if solve_b else -math.fsum(float(v) for v in np.ravel(exch_to_fluid[1]))
+    telescoping_abs = abs(exact_res - (exact_src + prescribed_res - exact_out))
+    net_balance_ratio = abs(exact_res) / energy_scale
 
-    # Direct SIMPLE mass divergence per cell from signed face mass flows.
     mass_div_max = {}
     for label, mass in zip(('A', 'B'), masses):
         if label == 'B' and not solve_b:
             mass_div_max[label] = 0.0
             continue
-        div = _face_divergence(mass)
-        mass_div_max[label] = float(np.max(np.abs(div)))
+        mass_div_max[label] = float(np.max(np.abs(_face_divergence(mass))))
 
-    telescoping_abs = abs(balance['telescoping_error_W'])
+    max_phase_l1_ratio = max(l1_ratios.values())
+    max_phase_net_ratio = max(net_ratios.values())
     gates = dict(
-        boundary_complete=bool(balance['physical_boundary_complete']),
+        boundary_complete=bool(boundary_complete),
         l1_ok=bool(max_phase_l1_ratio <= 1e-7),
         net_ok=bool(max_phase_net_ratio <= 1e-7 and net_balance_ratio <= 1e-7),
         telescoping_ok=bool(telescoping_abs <= 1e-11),
@@ -329,10 +436,9 @@ def independent_energy_mass_audit_3d(
         l1_ratios=l1_ratios,
         net_ratios=net_ratios,
         max_phase_l1_ratio=max_phase_l1_ratio,
-        total_l1_ratio=total_l1_ratio,
+        total_l1_ratio=sum(l1_ratios.values()),
         max_phase_net_ratio=max_phase_net_ratio,
         net_balance_ratio=net_balance_ratio,
         telescoping_error_W=telescoping_abs,
         mass_div_max_kg_s=mass_div_max,
-        balance=balance,
     )
