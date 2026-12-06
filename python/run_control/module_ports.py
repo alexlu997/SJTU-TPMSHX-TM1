@@ -7,43 +7,62 @@ from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import sys
-from typing import Any, Callable, Iterator
+from typing import Callable, Iterator
 
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR, SOURCE_ROOT
 
-_CALLBACK_ERROR_OBSERVER: ContextVar[Callable[[BaseException], None] | None] = ContextVar(
+
+class CallbackErrorObserver:
+    """Scope-owned callback error recorder that releases its function on exit."""
+
+    __slots__ = ('_record', '_parent')
+
+    def __init__(
+        self,
+        record: Callable[[BaseException], None],
+        parent: CallbackErrorObserver | None,
+    ) -> None:
+        self._record: Callable[[BaseException], None] | None = record
+        self._parent = parent
+
+    def notify(self, exc: BaseException) -> None:
+        """Report exc to this observer and any still-active enclosing observers."""
+        current: CallbackErrorObserver | None = self
+        while current is not None:
+            record = current._record
+            if record is not None:
+                record(exc)
+            current = current._parent
+
+    def close(self) -> None:
+        """Invalidate this scope and release its recorder function."""
+        self._record = None
+
+
+_CALLBACK_ERROR_OBSERVER: ContextVar[CallbackErrorObserver | None] = ContextVar(
     'tm1_callback_error_observer', default=None,
 )
 
 
+def active_callback_error_observer() -> CallbackErrorObserver | None:
+    """Return the innermost still-active observer in this context, or None."""
+    current = _CALLBACK_ERROR_OBSERVER.get()
+    while current is not None and current._record is None:
+        current = current._parent
+    return current
+
+
 @contextmanager
 def observe_callback_errors(record: Callable[[BaseException], None]) -> Iterator[None]:
-    """Observe exceptions raised directly by RunControl callbacks in this context."""
-    previous = _CALLBACK_ERROR_OBSERVER.get()
-    if previous is None:
-        observer = record
-    else:
-        def observer(exc: BaseException) -> None:
-            record(exc)
-            previous(exc)
+    """Observe exceptions raised directly by RunControl callbacks in this scope."""
+    observer = CallbackErrorObserver(record, active_callback_error_observer())
     token = _CALLBACK_ERROR_OBSERVER.set(observer)
     try:
         yield
     finally:
+        observer.close()
         _CALLBACK_ERROR_OBSERVER.reset(token)
-
-
-def call_run_control_callback(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Call a RunControl callback and report direct exceptions to any active observer."""
-    observer = _CALLBACK_ERROR_OBSERVER.get()
-    if observer is None:
-        return fn(*args, **kwargs)
-    try:
-        return fn(*args, **kwargs)
-    except BaseException as exc:
-        observer(exc)
-        raise
 
 
 @dataclass(frozen=True)
@@ -72,12 +91,26 @@ class RunControl:
         return min(self.cpu_threads or 8, os.cpu_count() or 1)
 
     def check_cancelled(self) -> None:
-        if self.cancel_check is not None and call_run_control_callback(self.cancel_check):
-            raise CancelledError("Solver cancelled by user")
+        if self.cancel_check is not None:
+            try:
+                cancelled = self.cancel_check()
+            except BaseException as exc:
+                observer = active_callback_error_observer()
+                if observer is not None:
+                    observer.notify(exc)
+                raise
+            if cancelled:
+                raise CancelledError("Solver cancelled by user")
 
     def report_progress(self, percent: int) -> None:
         if self.progress is not None:
-            call_run_control_callback(self.progress, percent)
+            try:
+                self.progress(percent)
+            except BaseException as exc:
+                observer = active_callback_error_observer()
+                if observer is not None:
+                    observer.notify(exc)
+                raise
 
 
 def resolve_control(control):

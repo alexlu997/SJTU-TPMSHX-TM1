@@ -612,6 +612,251 @@ def test_pressure_certificate_preserves_cancel_check_identity_at_solver_entry(mo
     assert caught_adapter.value.__context__ is None
     assert adapter_calls == [1] and adapter_completed == []
 
+    # Binding the active observer when QuickSolver.run registers native callbacks keeps
+    # the same propagation if a native worker thread invokes the callback and rethrows it.
+    thread_cause = KeyError('worker thread cancel root')
+    thread_err = ValueError('worker thread cancel failure')
+    thread_state = {'armed': False, 'fired': False}
+    thread_calls = [0]
+    thread_completed = []
+
+    def thread_cancel():
+        if thread_state['armed'] and not thread_state['fired']:
+            thread_state['fired'] = True
+            raise thread_err from thread_cause
+        return False
+
+    def fake_run_quick_other_thread(*args):
+        thread_calls[0] += 1
+        cancel_cb = args[-2]
+        thread_state['armed'] = True
+        caught_on_worker: list[BaseException] = []
+
+        def worker():
+            try:
+                cancel_cb()
+            except BaseException as exc:
+                caught_on_worker.append(exc)
+
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join(timeout=5.0)
+        assert not t.is_alive() and len(caught_on_worker) == 1
+        raise caught_on_worker[0]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=fake_run_quick_other_thread)))
+        with pytest.raises(ValueError) as caught_thread:
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                control=RunControl(cancel_check=thread_cancel),
+                completed=thread_completed,
+            )
+    assert caught_thread.value is thread_err
+    assert caught_thread.value.__cause__ is thread_cause
+    assert thread_calls == [1] and thread_completed == []
+
+
+def test_run_control_preserves_warning_attribution_and_filters_without_observer(monkeypatch):
+    """Without an active observer, RunControl calls callbacks directly with main warning attribution."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import warnings
+    from tm1.compute import compute
+    from tm1.cpp_interface.quick_design import QuickSolver
+    from tm1.data_types.compute_config import ComputeConfig
+    from tm1.preprocess.api import prepare_quick_design
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl, observe_callback_errors
+    from tm1.solvers.api import run_case
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+    prepared = prepare_quick_design(
+        c_ok, 'Diamond', 6., .4, .08, .08, 'counter', case_id='r7-warn-check', prop_model='const',
+    )
+
+    progress_seen: list[int] = []
+
+    def warn_cancel():
+        warnings.warn('callback source', UserWarning, stacklevel=2)
+        return bool(progress_seen)
+
+    def warn_progress(percent):
+        warnings.warn('callback source', UserWarning, stacklevel=2)
+        progress_seen.append(percent)
+
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter('default')
+        with pytest.raises(CancelledError):
+            run_case(prepared, control=RunControl(cancel_check=warn_cancel, progress=warn_progress))
+    assert len(progress_seen) == 1
+    source_warnings = [w for w in emitted if str(w.message) == 'callback source']
+    locations = [(Path(w.filename).name, w.lineno) for w in source_warnings]
+    assert len(source_warnings) == 3
+    assert len(set(locations)) == 3
+    assert sorted(name for name, _ in locations) == ['module_ports.py', 'module_ports.py', 'quick_design.py']
+
+    # Without an active observer, QuickSolver.run passes the original progress handler to native run_quick.
+    received_progress = []
+    stop_probe = CancelledError('stop after registration')
+
+    def inspect_run_quick(*args):
+        received_progress.append(args[-1])
+        raise stop_probe
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=inspect_run_quick)))
+        control = RunControl(progress=lambda _p: None)
+        with pytest.raises(CancelledError) as caught_stop:
+            run_case(prepared, control=control)
+    assert caught_stop.value is stop_probe
+    assert len(received_progress) == 1
+    assert getattr(received_progress[0], '__func__', None) is RunControl.report_progress
+
+    # Cancel return-value conversion errors outside cancel() must not be notified as callback errors.
+    recorded: list[BaseException] = []
+    conv_calls = [0]
+
+    def bad_int_cancel():
+        conv_calls[0] += 1
+        return False if conv_calls[0] == 1 else 'not-an-int'
+
+    def invoke_cancel_run_quick(*args):
+        args[-2]()
+        raise AssertionError('cancel_cb should fail int() conversion')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=invoke_cancel_run_quick)))
+        with observe_callback_errors(recorded.append):
+            with pytest.raises(ValueError):
+                run_case(prepared, control=RunControl(cancel_check=bad_int_cancel))
+    assert recorded == []
+
+    # compute() cancel_check with stacklevel=3 must attribute warnings to tm1.compute.
+    polls = [0]
+
+    def compute_poll():
+        polls[0] += 1
+        warnings.warn('compute poll notice', UserWarning, stacklevel=3)
+        return polls[0] >= 2
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='compute poll notice', module=r'^tm1\.compute$')
+        with pytest.raises(UserWarning, match='compute poll notice'):
+            compute(ComputeConfig(), control=RunControl(cancel_check=compute_poll))
+    assert polls == [1]
+
+    polls[0] = 0
+    with warnings.catch_warnings(record=True) as compute_emitted:
+        warnings.simplefilter('default')
+        with pytest.raises(CancelledError):
+            compute(ComputeConfig(), control=RunControl(cancel_check=compute_poll))
+    assert polls == [2]
+    poll_warnings = [w for w in compute_emitted if str(w.message) == 'compute poll notice']
+    assert len(poll_warnings) == 2
+    assert {Path(w.filename).name for w in poll_warnings} == {'compute.py'}
+    assert len({w.lineno for w in poll_warnings}) == 2
+
+
+def test_observe_callback_errors_releases_recorder_on_exit_for_inherited_contexts():
+    """Exited observation scopes release recorders for inherited tasks and keep valid outer scopes."""
+    import asyncio
+    import contextvars
+    import gc
+    import weakref
+    from tm1.applications.design import workflow
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl, observe_callback_errors
+
+    class _ProbeError(ValueError):
+        pass
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+
+    async def run_suspended_task_check():
+        handled = asyncio.Event()
+        release = asyncio.Event()
+        probe_refs: list[weakref.ReferenceType] = []
+        child_tasks: list[asyncio.Task] = []
+
+        async def child():
+            def raise_probe():
+                raise _ProbeError('post-design child error')
+
+            try:
+                RunControl(cancel_check=raise_probe).check_cancelled()
+            except _ProbeError as exc:
+                probe_refs.append(weakref.ref(exc))
+            handled.set()
+            await release.wait()
+
+        def on_progress(_percent):
+            if not child_tasks:
+                child_tasks.append(asyncio.create_task(child()))
+            raise CancelledError('stop design after spawning task')
+
+        completed = []
+        with pytest.raises(CancelledError):
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='const',
+                control=RunControl(progress=on_progress), completed=completed,
+            )
+        assert completed == [] and len(child_tasks) == 1
+        await handled.wait()
+        gc.collect()
+        assert len(probe_refs) == 1 and probe_refs[0]() is None
+        release.set()
+        await child_tasks[0]
+
+    asyncio.run(run_suspended_task_check())
+
+    # Nested scopes: exiting the inner scope invalidates and releases its recorder while
+    # keeping a still-valid outer observer active for copied contexts; exiting outer invalidates both.
+    outer_seen: list[BaseException] = []
+    inner_seen: list[BaseException] = []
+
+    def make_recorder(target):
+        def record(exc):
+            target.append(exc)
+        return record
+
+    outer_rec = make_recorder(outer_seen)
+    inner_rec = make_recorder(inner_seen)
+    outer_ref = weakref.ref(outer_rec)
+    inner_ref = weakref.ref(inner_rec)
+
+    with observe_callback_errors(outer_rec):
+        del outer_rec
+        with observe_callback_errors(inner_rec):
+            del inner_rec
+            copied = contextvars.copy_context()
+        gc.collect()
+        assert inner_ref() is None
+        err1 = _ProbeError('after inner exit')
+        with pytest.raises(_ProbeError):
+            copied.run(RunControl(cancel_check=lambda: (_ for _ in ()).throw(err1)).check_cancelled)
+        assert inner_seen == [] and outer_seen == [err1]
+
+    gc.collect()
+    assert outer_ref() is None
+    err2_ref_holder: list[weakref.ReferenceType] = []
+
+    def raise_and_catch_err2():
+        def fail():
+            raise _ProbeError('after outer exit')
+        try:
+            RunControl(cancel_check=fail).check_cancelled()
+        except _ProbeError as exc:
+            err2_ref_holder.append(weakref.ref(exc))
+
+    copied.run(raise_and_catch_err2)
+    gc.collect()
+    assert len(err2_ref_holder) == 1 and err2_ref_holder[0]() is None
+    assert inner_seen == [] and outer_seen == [err1]
+
 
 def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
     import warnings
