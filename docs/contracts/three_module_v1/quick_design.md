@@ -170,6 +170,16 @@ the budget B // W, so the budgets of all processes together are at most B. A ser
 the budget B. The Quick Design native call does not take a thread count. Thus the budget limits the number of
 processes and does not set the number of native threads in a candidate.
 
+### Two-phase fixed-cell sizing search
+
+`sizing.size_fixed_cell` searches the allowed width interval `[a, s_hi]` in two phases.
+
+- **Phase 1 (analytical pressure-bound certificate)**: Golden-section search over `[a, s_hi]` plus the upper endpoint `s_hi` minimizes the analytical pressure-bound volume `V_dp(s) = V(s, Lx_dp(s))`. For each width `s`, `Lx_dp(s)` is the shortest length at least `lo_lx` that meets both inlet pressure limits for all conditions. If a feasible analytical candidate `(s_dp, Lx_dp)` exists, Phase 1 runs one cold-start all-condition finalization (`_finalize`) at `(s_dp, Lx_dp)`. If all final acceptance checks pass, sizing returns that `Design` directly without thermal search trials.
+- **Phase 2 (full thermal span search)**: If Phase 1 finds no analytical candidate, fails final acceptance, or raises a non-cancellation error, Phase 2 runs the full thermal span search and all-condition bracket, then runs a fresh `_finalize` at the selected `(s_star, Lx_star)`.
+- **Geometry contract**: Phase 1 tests `(s_dp, Lx_dp)` directly without the thermal-root margin `TOL` (`1e-4 m`). When `(s_dp, Lx_dp)` already meets the thermal target, Phase 1 can return a slightly shorter feasible length and smaller volume than a thermal-first search (for example, the 68.6 kW cross-flow air rectangular case).
+- **Warnings and progress callbacks**: When Phase 1 certifies, intermediate thermal search trials do not run. Thus an active outer `warning_scope` receives no search-trial records, and `RunControl.progress` receives only the finalization callbacks. Final per-case `warnings` and `warning_records` on the returned `Design` stay isolated in each condition's own final `warning_scope` and match Phase 2 ownership. Analytical pressure-limit notices from Phase 1 probes stay isolated during probing and replay into the caller's scope only if Phase 1 certifies.
+- **Cancellation and error priority**: `CancelledError` always stops sizing immediately. Phase 2 never reuses an uncertified Phase 1 trial, so a cancelled fixed or serial run stops at the finalization boundary before publishing the candidate. Non-cancellation errors in Phase 1 fall back to Phase 2 so main rejection priority (such as `quick.cooling_unreachable`) does not change.
+
 A pressure record of the search keeps the evidence of the search sample that rejects the width.
 The evidence has the sample length `Lx_m` and each side above its limit. For each side that the sample measures,
 it also has the governing condition, its pressure fraction and its limit. A measured zero is also evidence.

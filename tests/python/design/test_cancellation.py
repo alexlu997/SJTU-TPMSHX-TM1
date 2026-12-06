@@ -75,3 +75,42 @@ def test_partial_export_marks_scope_without_changing_feasibility(tmp_path):
     summary = list(workbook['构型汇总'].values)
     assert summary[1][summary[0].index('可行')] == '是'
     assert summary[1][summary[0].index('标记')].startswith('已完成候选内')
+
+
+@pytest.mark.parametrize('mode', ['fixed', 'serial_auto'])
+def test_cancel_before_final_keeps_zero_completed_rows_after_phase1_miss(monkeypatch, mode):
+    from threading import Event
+    from tm1.applications.design import workflow
+    from tm1.applications.design.forward import ForwardResult
+
+    bad_final = ForwardResult(340., 330., 150., 150., .06, .01, 1000., 1000.,
+                              run_status={'converged': True})
+    good_search = ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                                run_status={'converged': True})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+    monkeypatch.setattr(
+        sizing, 'forward',
+        lambda *a, tol=sizing.LTNE_TOL, **kw: bad_final if tol == sizing.LTNE_TOL else good_search,
+    )
+    cancel_event = Event()
+    orig_lx_all = sizing._Lx_all
+
+    def cancel_after_all_k(*args, **kwargs):
+        result = orig_lx_all(*args, **kwargs)
+        cancel_event.set()
+        return result
+
+    monkeypatch.setattr(sizing, '_Lx_all', cancel_after_all_k)
+    cond = DesignCase(1, 'air', 400., 101325., .01, 'air', 300., 101325., .01, 100., .05, .05)
+    completed = []
+    control = RunControl(cancel_check=cancel_event.is_set)
+    if mode == 'fixed':
+        with pytest.raises(CancelledError):
+            workflow.run_design([cond], mode='fixed', cell=('Diamond', 6., .4),
+                                control=control, completed=completed)
+    else:
+        with pytest.raises(select.SelectionCancelled):
+            workflow.run_design([cond], mode='auto', nodes=dict(topo=['Diamond'], l=[6.], t=[.4]),
+                                n_jobs=1, control=control, completed=completed)
+    assert completed == []

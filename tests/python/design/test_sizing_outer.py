@@ -284,11 +284,12 @@ def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatc
 
     case = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01,
                       None, .05, .05, dT=50.)
+    lo_lx = max(2. * 7. / 1000., 1e-3)
     fwd_calls = []
 
     def thermal(c, topo, l, t, s, length, arrangement, **kwargs):
-        fwd_calls.append((s, length))
-        # Cooling needs length >= 0.02 / s^2, so the thermal optimum is wider than s_dp.
+        fwd_calls.append((s, length, kwargs.get('tol', sizing.LTNE_TOL)))
+        # Cooling needs length >= 0.002 / s^2, so the thermal optimum is wider than s_dp.
         needed = .002 / (s * s)
         drop = 50. * (length / needed)
         return ForwardResult(400. - drop, 320., 150., 150., .01, .01, 1000., 1000.,
@@ -298,7 +299,74 @@ def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatc
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     monkeypatch.setattr(sizing, 'forward', thermal)
     design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'counter')
-    assert design.feasible
-    # Phase 1 checks the pressure lower bound (lo_lx), sees under-cooling, and Phase 2 solves.
-    assert design.Lx > max(2. * 7. / 1000., 1e-3)
+    assert design.feasible and design.code is None
+    # First call must be the Phase 1 cold finalization at the pressure-bound candidate (s_dp, lo_lx).
+    # Removing the certificate path starts thermal search at LX_MAX and fails this assertion.
+    assert fwd_calls[0][0] < .035
+    assert fwd_calls[0][1] == pytest.approx(lo_lx)
+    assert fwd_calls[0][2] == sizing.LTNE_TOL
+    # Phase 2 then runs thermal search and finalizes at the wider thermal-governed geometry.
+    assert design.Lx > lo_lx
+    assert design.s > fwd_calls[0][0]
     assert len(fwd_calls) > 2
+    assert fwd_calls[-1][:2] == (design.s, design.Lx)
+
+
+def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypatch):
+    from tm1.applications.design import sizing
+    from tm1.applications.design.forward import ForwardResult
+
+    cases = [
+        DesignCase(1, 'air', 400., 2e5, .02, 'air', 300., 2e5, .02, 500., .05, .05),
+        DesignCase(2, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05),
+    ]
+
+    def thermal(case, *args, **kwargs):
+        if case.case == 2:
+            raise ValueError('quick-design Q: unavailable: controlled second-case error')
+        return ForwardResult(395., 305., 10., 10., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
+    assert not design.feasible
+    assert design.code == 'quick.cooling_unreachable'
+
+
+def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch):
+    """Lock the 68.6 kW cross-flow air rectangular Design under the approved Phase 1 contract."""
+    from tm1.applications.design import sizing, workflow
+    from tm1.run_control.module_ports import RunControl
+
+    case = DesignCase(1, 'air', 688.0, 1_089_000.0, 0.2855,
+                      'air', 320.0, 300_000.0, 0.3, 68587.06818505522, 0.08, 0.06)
+    orig_fwd = sizing.forward
+    calls = []
+
+    def counted_fwd(*args, **kwargs):
+        calls.append((args[4], args[5]))
+        return orig_fwd(*args, **kwargs)
+
+    monkeypatch.setattr(sizing, 'forward', counted_fwd)
+    control = RunControl(cpu_threads=1, cancel_check=lambda: False)
+    designs, best = workflow.run_design(
+        [case], mode='fixed', cell=('Gyroid', 6.0, 0.4),
+        arrangement='cross', prop_model='const', height=0.08, control=control,
+    )
+    assert len(designs) == 1
+    d = designs[0]
+    assert best is d and d.feasible and d.code is None and d.details == ()
+    assert calls == [(d.s, d.Lx)]
+    assert d.s == pytest.approx(0.0909392000940485, rel=1e-12, abs=0.0)
+    assert d.Lx == pytest.approx(0.18784056538411686, rel=1e-12, abs=0.0)
+    assert d.V == pytest.approx(0.0013665656608996325, rel=1e-12, abs=0.0)
+    assert d.weight == pytest.approx(2.2291518483584785, rel=1e-12, abs=0.0)
+    assert d.dP_hot_max == pytest.approx(0.07855173940103287, rel=1e-12, abs=0.0)
+    assert d.dP_cold_max == pytest.approx(0.06, rel=1e-12, abs=0.0)
+    pc = d.percase[0]
+    assert pc['Q_W'] >= 68587.06818505522
+    assert pc['Q_W'] == pytest.approx(68587.06818654423, rel=1e-9, abs=0.0)
+    assert pc['run_status']['converged'] is True
+    assert pc['acceptance_reasons'] == [] and pc['warnings'] == []

@@ -17,19 +17,20 @@ def _case(number=1):
                       None, .1, .1, dT=50.)
 
 
-def _sized_with_notices(cases, topo, l, t, arrangement='cross', **kwargs):
+def _sized_with_notices(cases, topo, l, t, arrangement='cross', *, phase1_pass=True, **kwargs):
     # This function is serializable by loky; each worker patches only itself.
     from unittest.mock import patch
     def trial(*args, **kw):
         record_warning(('trial',), 'discarded search')
         return .1, None
-    def final(c, *args, **kw):
+    def final(c, _topo, _l, _t, _s, length, *args, **kw):
         # forward gives the preparation notice again under its own key, with the typed preparation record.
         message = f'final case {c.case}, cell {l}'
         record_warning(('quick-design', message), message)
         notice = diagnostic_record('df.pressure_limit', message, dict(
             severity='warning', route='quick_design', stage='quick_preparation', source=('df_choke',)))
-        return ForwardResult(400., 350., 10., 10., .01, .01, 1000., 1000.,
+        t_out = 400. if phase1_pass or length >= .09 else 490.
+        return ForwardResult(t_out, 350., 10., 10., .01, .01, 1000., 1000.,
                              run_status={'converged': True}, warnings=[message], diagnostic_records=(notice,))
     with patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .5}), \
          patch.object(sizing, 'dP_fracs', return_value=(.01, .01)), \
@@ -39,9 +40,25 @@ def _sized_with_notices(cases, topo, l, t, arrangement='cross', **kwargs):
 
 
 def test_final_cases_isolated_from_search_and_previous_runs():
+    # New two-phase search contract: when Phase 1 certifies the pressure-bound optimum directly,
+    # no thermal search trial runs, so the outer scope receives no search trial record.
+    # Final per-case warnings and typed records remain isolated from previous runs.
     for _ in range(2):
         with warning_scope({}) as parent:
             d = _sized_with_notices([_case(1), _case(2)], 'Diamond', 5., .5)
+        assert parent == {}
+        assert [pc['warnings'] for pc in d.percase] == [
+            ['final case 1, cell 5.0'], ['final case 2, cell 5.0']]
+        assert [[(r['code'], r['message'], r['details']['condition_id']) for r in pc['warning_records']]
+                for pc in d.percase] == [[('df.pressure_limit', 'final case 1, cell 5.0', 1)],
+                                         [('df.pressure_limit', 'final case 2, cell 5.0', 2)]]
+        assert d.validity == '' and d.code is None and d.details == ()
+
+    # When Phase 1 fails final acceptance and falls back to Phase 2, search trials still write
+    # into the outer scope and stay isolated from final per-case warnings across runs.
+    for _ in range(2):
+        with warning_scope({}) as parent:
+            d = _sized_with_notices([_case(1), _case(2)], 'Diamond', 5., .5, phase1_pass=False)
         assert parent == {('trial',): 'discarded search'}
         assert [pc['warnings'] for pc in d.percase] == [
             ['final case 1, cell 5.0'], ['final case 2, cell 5.0']]

@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass, field
 
 from scipy.optimize import brentq
+from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.diagnostics import diagnostic_record
 from tm1.run_control.run_warnings import RangeRecord, range_diagnostics, warning_scope, warning_messages
 from tm1.run_control.module_ports import RunControl
@@ -561,20 +562,18 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                       validity=";".join(sorted(warns)),
                       code=rejected[0]['code'] if rejected else None, details=tuple(rejected))
 
-    # Phase 1: analytical pressure-volume lower-bound certificate.
-    # For every width s, _pressure_length(..., lo_lx) gives the minimum length Lx_dp(s)
-    # that satisfies both inlet pressure limits, so V(s, Lx) >= V_dp(s) for all Lx >= lo_lx.
-    # If the pressure-bound optimum (s_dp, Lx_dp) passes full all-condition final acceptance,
-    # it attains the lower bound and is globally optimal; otherwise Phase 2 runs the full
-    # thermal width search. Keep Phase 1 active with cancel_check so GUI and worker runs
-    # (which always pass cancel_check) get the full speedup while honoring cancellation.
-    cert_trial = None
+    # Phase 1: analytical pressure-bound certificate.
+    # For each width s, _pressure_length(..., lo_lx) gives the shortest length Lx_dp(s)
+    # that meets both inlet pressure limits. If the candidate (s_dp, Lx_dp) that minimizes
+    # V_dp(s) passes full all-condition final acceptance, return it directly without running
+    # thermal search trials. Otherwise Phase 2 runs the full thermal span search and finalizes
+    # freshly, keeping the main cancellation boundary and error priority.
     dp_warn_spans, seen_dp_warns = [], set()
 
     def _eval_s_dp(sv):
         control.check_cancelled()
         # Capture Phase 1 analytical warnings in an isolated scope so uncertified
-        # candidates leave the standalone warning registry untouched before Phase 2.
+        # candidates leave the caller scope and warning registry untouched before Phase 2.
         with warning_scope({}) as probe_records:
             lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height)
         new_keys = probe_records.keys() - seen_dp_warns
@@ -588,13 +587,18 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     dp_best = _minimize_span(_eval_s_dp)
     if dp_best is not None:
         _, s_dp, lx_dp = dp_best
-        cert = _finalize(s_dp, lx_dp)
-        if cert.feasible:
+        try:
+            cert = _finalize(s_dp, lx_dp)
+        except CancelledError:
+            raise
+        except Exception:
+            # Let Phase 2 establish the main rejection or error priority.
+            cert = None
+        if cert is not None and cert.feasible:
             for warn_s in dp_warn_spans:
                 # Replay Phase 1 pressure-limit warnings in the caller's scope once certified.
                 _pressure_length(cases, topo, l, t, warn_s, arrangement, lo_lx, height=height)
             return cert
-        cert_trial = (s_dp, lx_dp, cert)
 
     # Phase 2: full thermal width search when Phase 1 does not certify.
     best = _minimize_span(_eval_s)
@@ -685,6 +689,4 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         Lx_floor, Lx_star = _allK(s_star)
         if Lx_star is None:                              # 安全兜底
             return _rejected(topo, l, t, arrangement, _all_condition_record("dP>lim@final"))
-    if cert_trial is not None and (s_star, Lx_star) == cert_trial[:2]:
-        return cert_trial[2]
     return _finalize(s_star, Lx_star)
