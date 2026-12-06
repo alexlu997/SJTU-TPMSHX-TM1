@@ -18,7 +18,7 @@ $(BUILD_DIR)\enthalpy_sweeps.obj: native\solver\enthalpy_sweeps.cpp native\solve
 	@if not exist "$(BUILD_DIR)" mkdir "$(BUILD_DIR)"
 	cl $(CXXFLAGS) /c native\solver\enthalpy_sweeps.cpp /Fo$@
 
-$(BUILD_DIR)\temperature_driver.obj: native\solver\temperature_driver.cpp native\solver\temperature_run_state.hpp native\solver\temperature_active_line.hpp native\solver\temperature_faces.hpp native\solver\energy_fv_rows.hpp native\include\tpmshx\temperature_driver.hpp native\include\tpmshx\conservative_energy.hpp native\include\tpmshx\enthalpy_sweeps.hpp native\include\tpmshx\finite_volume.hpp
+$(BUILD_DIR)\temperature_driver.obj: native\solver\temperature_driver.cpp native\solver\temperature_run_state.hpp native\solver\temperature_active_line.hpp native\solver\quick_coupled_temperature.hpp native\solver\temperature_faces.hpp native\solver\energy_fv_rows.hpp native\include\tpmshx\temperature_driver.hpp native\include\tpmshx\conservative_energy.hpp native\include\tpmshx\enthalpy_sweeps.hpp native\include\tpmshx\finite_volume.hpp
 	@if not exist "$(BUILD_DIR)" mkdir "$(BUILD_DIR)"
 	cl $(CXXFLAGS) $(EIGEN_CPPFLAGS) /c native\solver\temperature_driver.cpp /Fo$@
 
@@ -29,7 +29,7 @@ $(BUILD_DIR)\conservative_energy.obj: native\solver\conservative_energy.cpp nati
 $(BUILD_DIR)\tpmshx_thermal.lib: $(BUILD_DIR)\enthalpy_sweeps.obj $(BUILD_DIR)\temperature_driver.obj $(BUILD_DIR)\conservative_energy.obj
 	lib /nologo /OUT:$@ $**
 
-$(BUILD_DIR)\temperature_driver_smoke.exe: tests\cpp\temperature_driver_smoke.cpp $(BUILD_DIR)\tpmshx_thermal.lib native\solver\temperature_active_line.hpp native\solver\temperature_faces.hpp native\solver\energy_fv_rows.hpp native\include\tpmshx\temperature_driver.hpp native\include\tpmshx\conservative_energy.hpp native\include\tpmshx\finite_volume.hpp
+$(BUILD_DIR)\temperature_driver_smoke.exe: tests\cpp\temperature_driver_smoke.cpp $(BUILD_DIR)\tpmshx_thermal.lib native\solver\temperature_active_line.hpp native\solver\quick_coupled_temperature.hpp native\solver\temperature_faces.hpp native\solver\energy_fv_rows.hpp native\include\tpmshx\temperature_driver.hpp native\include\tpmshx\conservative_energy.hpp native\include\tpmshx\finite_volume.hpp
 	cl $(CXXFLAGS) $(EIGEN_CPPFLAGS) tests\cpp\temperature_driver_smoke.cpp $(BUILD_DIR)\tpmshx_thermal.lib /Fo$(BUILD_DIR)\temperature_driver_smoke.obj /Fe$@
 
 $(BUILD_DIR)\conservative_energy_smoke.exe: tests\cpp\conservative_energy_smoke.cpp $(BUILD_DIR)\tpmshx_thermal.lib native\include\tpmshx\conservative_energy.hpp

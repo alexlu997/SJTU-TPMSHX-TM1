@@ -115,10 +115,17 @@ def test_public_fields_metrics_and_pass_contract(native_control, quick_design_na
     raw = qd.check_prepared(case, quick_design_native, temperature_driver)
     actual = run_case(case, native_control)
     compare_results(actual, raw, case)
-    # Independent expectations: a plane case delegates to the 2D cell-centred temperature recipe.
     plane = len(case.grid['dz']) == 1
-    assert actual.metadata['native']['temperature_algorithm'] == (
-        'shared_fv_cc2d_tminmod_guarded_line_v1' if plane else 'shared_fv_cc3d_tminmod_guarded_line_v1')
+    if arrangement == 'cross' and plane:
+        assert actual.metadata['native']['temperature_algorithm'] == 'quick_fv_cc2d_tminmod_newton_gmres_ilut_v1'
+        settings = actual.metadata['effective_settings']
+        assert settings['thermal']['iteration_unit'] == 'coupled_field_step'
+        for item, report in zip(actual.run_status['passes'], settings['execution']['passes'], strict=True):
+            assert 1 <= report['numeric_factorizations'] <= item['iterations']
+            assert 0 < report['krylov_iterations'] <= 120 * item['iterations']
+    else:
+        method = 'shared_fv_cc2d_tminmod_guarded_line_v1' if plane else 'shared_fv_cc3d_tminmod_guarded_line_v1'
+        assert actual.metadata['native']['temperature_algorithm'] == method
     assert len(actual.fields) == 15 and actual.run_status['converged']
 
 
@@ -547,23 +554,31 @@ def test_failed_run_then_success_and_warm_input_preserved(native_control, failur
     assert status['passes'][0]['converged'] and status['converged']
 
 
-def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path):
+@pytest.mark.parametrize('budget,converged', [(7, True), (1, False)])
+def test_budget_exhaustion_is_saved_as_unconverged(native_control, tmp_path, budget, converged):
     case = prepared('cross', 'mean')
     p = case.parameters
-    case = replace(case, parameters={**p, 'controls': {**p['controls'], 'maxit': 7, 'chunk': 5}})
+    case = replace(case, parameters={**p, 'controls': {**p['controls'], 'maxit': budget, 'chunk': 5}})
     result = run_case(case, native_control)
-    assert not result.run_status['converged']
-    assert [item['iterations'] for item in result.run_status['passes']] == [7, 7]
+    assert result.run_status['execution'] == 'completed' and result.run_status['converged'] is converged
     settings = result.metadata['effective_settings']
     assert settings['route'] == 'quick_design'
-    assert settings['thermal']['chunk_iterations'] == 5 and settings['thermal']['max_iterations'] == 7
-    assert settings['execution']['completed_passes'] == 2 and settings['execution']['stop'] == 1
+    assert settings['thermal']['chunk_iterations'] == 1 and settings['thermal']['max_iterations'] == budget
+    assert settings['execution']['completed_passes'] == 2 and settings['execution']['stop'] == int(not converged)
     assert settings['thermal']['algorithm'] == result.metadata['native']['temperature_algorithm']
-    assert result.metadata['diagnostic_records'][-1]['code'] == 'quick.thermal_budget'
+    notices = [r for r in result.metadata['diagnostic_records'] if r['code'] == 'quick.thermal_budget']
+    for item in result.run_status['passes']:
+        assert item['converged'] is converged and 0 < item['iterations'] <= budget
+    if converged:
+        assert not notices
+    else:
+        assert [item['iterations'] for item in result.run_status['passes']] == [1, 1]
+        assert len(notices) == 1 and notices[0]['details']['iterations'] == 1
 
-    save_result(result, tmp_path / 'unconverged.h5')
-    restored = load_result(tmp_path / 'unconverged.h5')
+    save_result(result, tmp_path / 'result.h5')
+    restored = load_result(tmp_path / 'result.h5')
     assert restored.run_status == result.run_status
+    assert restored.metadata['effective_settings'] == settings
     assert restored.metadata['native']['solver_abi'] == 2
 
 
@@ -793,12 +808,12 @@ def test_parallel_selection_keeps_native_backend_and_infeasible_candidates(
     assert results[1] == results[0]
 
 
-@pytest.mark.parametrize('exhausted', [False, True])
-def test_saved_qd_cpp_cli_solve_postprocess_and_replay(native_control, tmp_path, exhausted):
+@pytest.mark.parametrize('budget,expected_exit', [(None, 0), (7, 0), (1, 2)])
+def test_saved_qd_cpp_cli_solve_postprocess_and_replay(native_control, tmp_path, budget, expected_exit):
     case = prepared('cross', 'mean')
-    if exhausted:
+    if budget is not None:
         case = replace(case, parameters={**case.parameters, 'controls': {
-            **case.parameters['controls'], 'maxit': 7, 'chunk': 5}})
+            **case.parameters['controls'], 'maxit': budget, 'chunk': 5}})
     source, tables = tmp_path / 'case.h5', tmp_path / 'tables'
     save_case(case, source)
     original = source.read_bytes()
@@ -811,10 +826,10 @@ def test_saved_qd_cpp_cli_solve_postprocess_and_replay(native_control, tmp_path,
                    '--native-library', native_control.native_library,
                    '--native-table-directory', str(tables)]
         process = subprocess.run(command, cwd=ROOT, capture_output=True, encoding='utf-8', timeout=60)
-        assert process.returncode == (2 if exhausted else 0), process.stdout + process.stderr
+        assert process.returncode == expected_exit, process.stdout + process.stderr
         result = load_result(output)
         assert result.backend_id == 'cpp' and result.run_status == expected.run_status
-        assert result.run_status['converged'] is (not exhausted)
+        assert result.run_status['converged'] is (expected_exit == 0)
         for name in expected.fields:
             np.testing.assert_array_equal(result.fields[name], expected.fields[name])
         assert result.pressure_evidence == expected.pressure_evidence

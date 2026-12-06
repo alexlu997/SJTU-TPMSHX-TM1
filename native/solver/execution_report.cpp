@@ -273,17 +273,31 @@ Report effective_settings(const SavedQuickCase& input, const QuickRun& result, R
     const size_t shape[]{input.grid.nx,input.grid.ny,input.grid.nz};
     const auto& raw=result.raw;
     List passes;
-    for (size_t i=0; i<raw.completed_passes; ++i)
-        passes.emplace_back(Object{{"pass", i ? "mean" : "inlet"}, {"stop", static_cast<unsigned>(raw.passes[i].thermal.stop)},
-            {"iterations", raw.passes[i].thermal.iterations}});
+    for (size_t i = 0; i < raw.completed_passes; ++i) {
+        const auto& pass = raw.passes[i].thermal;
+        Object record{{"pass", i ? "mean" : "inlet"}, {"stop", static_cast<unsigned>(pass.stop)},
+                      {"iterations", pass.iterations}};
+        if (raw.used_coupled_temperature) {
+            record.emplace("numeric_factorizations", pass.numeric_factorizations);
+            record.emplace("krylov_iterations", pass.linear_iterations);
+        }
+        passes.emplace_back(std::move(record));
+    }
+    Object thermal{{"algorithm", result.algorithm}, {"shape", values(shape)},
+         {"delegated_to_2d", shape[2]==1}, {"prop_model", input.property_mode},
+         {"tol", input.tolerance}, {"chunk_iterations", raw.used_coupled_temperature ? size_t{1} : c.chunk_iterations},
+         {"q_relative_tolerance", c.q_relative_tolerance}, {"max_iterations", c.max_iterations},
+         {"warm_start", bool(c.warm_start)}, {"duty_unit", "W"}};
+    if (raw.used_coupled_temperature) {
+        thermal.emplace("initial_step_fraction", 1.);
+        thermal.emplace("step_control", "halve_until_physical_energy_error_decreases");
+        thermal.emplace("iteration_unit", "coupled_field_step");
+    } else {
+        thermal.emplace("relaxation", c.alpha);
+    }
     auto report=numerical("quick_design", std::move(models),
         {{"pressure_model", "inlet_state_analytic_df"}, {"arrangement", input.arrangement},
-         {"direction_B", input.arrangement=="cross" ? "+y" : "-x"}, {"topology", input.topology}},
-        {{"algorithm", result.algorithm}, {"shape", values(shape)},
-         {"delegated_to_2d", shape[2]==1}, {"prop_model", input.property_mode},
-         {"tol", input.tolerance}, {"chunk_iterations", c.chunk_iterations}, {"q_relative_tolerance", c.q_relative_tolerance},
-         {"relaxation", c.alpha}, {"max_iterations", c.max_iterations}, {"warm_start", bool(c.warm_start)},
-         {"duty_unit", "W"}});
+         {"direction_B", input.arrangement=="cross" ? "+y" : "-x"}, {"topology", input.topology}},std::move(thermal));
     report.emplace("execution", Object{{"completed_passes", raw.completed_passes}, {"passes", std::move(passes)}, {"stop", static_cast<unsigned>(raw.stop)}});
     return report;
 }
