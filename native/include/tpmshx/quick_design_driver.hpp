@@ -68,6 +68,7 @@ struct QuickDesignResult {
     std::size_t completed_passes;
     std::array<QuickDesignPass,2> passes;
     std::array<QuickDesignPressure,2> pressure;
+    bool used_coupled_temperature = false;
 };
 
 // Complete prepared plug-LTNE property-pass execution. const executes one
