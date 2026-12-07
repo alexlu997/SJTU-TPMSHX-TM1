@@ -1661,6 +1661,7 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
     # corrupted factor_nnz must reject on immediate snapshot(); clean chain shares the factor
     # across immediate snapshot() and subsequent drive() with factorizations == 1 and zero error callbacks.
     from contextlib import closing
+    import json
     from tm1.cpp_interface.solver_library import stage_capture
     from tests.python import native_stage_support
     ctrl_1t = control(native_path, cpu_threads=1)
@@ -1680,7 +1681,7 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
         status = good_run.drive(None)
         assert status == 0
         cap = good_run.take_result(False)
-        mh_recs = cap['execution']['model_h_iterations']['records']
+        mh_recs = json.loads(cap['report'])['model_h_iterations']['records']
         assert mh_recs[-1]['factorizations'] == 1
         assert mh_recs[-1]['linear_steps'][0]['factor_nnz'] == mh_recs[-1]['linear_steps'][1]['factor_nnz'] > 0
 
@@ -1803,7 +1804,7 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
     # Negative (a): wipe earlier outer 1 (which has real non-zero temperature_change) to an empty hand-back.
     bad_strict_early = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in strict_cc_snap.items()}
     p1 = 'state.result.outer.1.'
-    assert any(float(bad_strict_early[p1 + f'temperature_change.{f}'][0]) > 0.0 for f in range(3))
+    assert any(float(x) > 0.0 for x in bad_strict_early[p1 + 'temperature_change'])
     bad_strict_early[p1 + 'thermal_iterations'][0] = 1
     bad_strict_early[p1 + 'thermal_converged'][0] = False
     bad_strict_early[p1 + 'thermal_residual'][0] = 0.0
