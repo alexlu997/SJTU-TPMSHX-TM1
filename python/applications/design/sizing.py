@@ -17,9 +17,13 @@ from tm1.physical_models.tpms_calc import geometry as tpms_geometry
 from tm1.physical_models.design_fluids import fluid_props, nu_re_window
 from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
 from .forward import forward
-from tm1.model_configs.model_parameters import load_quick_design_parameters
+from tm1.model_configs.model_parameters import load_model_parameters, load_quick_design_parameters
 from tm1.preprocess.quick_design import pressure_fractions as dP_fracs
 
+_MODEL_PARAMETERS = load_model_parameters()
+_AIR_CP_RANGE = tuple(_MODEL_PARAMETERS['air']['cp_temperature_range_K'])
+_QUICK_FLUIDS = tuple(name for name in ('air', 'water', 'sco2')
+                      if f'{name}_re_range' in _MODEL_PARAMETERS['nu'])
 _QUICK_PARAMETERS = load_quick_design_parameters()
 K_STEEL = _QUICK_PARAMETERS['k_s']
 GEOM_N = _QUICK_PARAMETERS['geometry_resolution']
@@ -357,6 +361,42 @@ def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None):
     return None, _pressure_evidence(hi, hot, cold)
 
 
+def _certificate_inputs_allowed(cases, geo, s_lo, lo_lx, arrangement, k_s, prop_model, height) -> bool:
+    """Return True only when all input-only gates permit the Phase 1 pressure certificate."""
+    if arrangement == 'cross' and (isinstance(k_s, bool) or k_s != K_STEEL):
+        return False
+    eps_a = geo.get('epsilon_A')
+    d_h = geo.get('D_h')
+    h_min = s_lo if height is None else height
+    a_min_hot = s_lo * h_min
+    a_min_cold = (lo_lx if arrangement == 'cross' else s_lo) * h_min
+    for c in cases:
+        for fluid, t_in, p_in, mdot, a_min in (
+            (c.hot_fluid, c.T_in_h, c.P_in_h, c.mdot_h, a_min_hot),
+            (c.cold_fluid, c.T_in_c, c.P_in_c, c.mdot_c, a_min_cold),
+        ):
+            if type(fluid) is not str or fluid not in _QUICK_FLUIDS:
+                return False
+            if prop_model == 'mean' and fluid == 'sco2':
+                return False
+            if fluid == 'air' and not (math.isfinite(t_in) and _AIR_CP_RANGE[0] <= t_in <= _AIR_CP_RANGE[1]):
+                return False
+            if eps_a is not None and d_h is not None:
+                if not (math.isfinite(mdot) and mdot > 0.0 and math.isfinite(a_min) and a_min > 0.0):
+                    return False
+                with warning_scope({}), np.errstate(all='ignore'):
+                    try:
+                        mu_in = fluid_props(fluid, t_in, p_in).mu
+                        if not (math.isfinite(mu_in) and mu_in > 0.0):
+                            return False
+                        re_max = mdot * d_h / (eps_a * a_min * mu_in)
+                    except (ValueError, ArithmeticError, RuntimeError):
+                        return False
+                if not (math.isfinite(re_max) and re_max >= nu_re_window(fluid)[0]):
+                    return False
+    return True
+
+
 def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     k_s=K_STEEL, prop_model="const", height=None,
                     control: RunControl | None = None) -> Design:
@@ -604,15 +644,13 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                       code=None, details=())
 
     # Phase 1: analytical pressure-bound certificate.
+    # Run Phase 1 only inside the input-only gated range (_certificate_inputs_allowed).
     # For each width s, _pressure_length(..., lo_lx) gives the shortest length Lx_dp(s)
-    # that meets both inlet pressure limits. Skip Phase 1 for prop_model='mean' with any
-    # sCO2 side because Pass 2 mean-temperature evaluation can cross the 280-700 K table
-    # bounds differently from the thermal search. Analytical probes run under a thread-local
+    # that meets both inlet pressure limits. Analytical probes run under a thread-local
     # warning_scope and np.errstate(all='ignore') without changing Python warning filters,
     # so Phase 1 never adds probe-only warnings, registry state, or cross-thread captures.
     # Ordered certification checks cool_gov first and stops immediately on the first
-    # acceptance failure or QuickDesignWaterFieldError (without reading native grid fields),
-    # preserving main rejection priority without catching caller RunControl callback errors.
+    # acceptance failure or QuickDesignWaterFieldError (without reading native grid fields).
     # A certified candidate checks cancellation before returning so cancelled fixed or
     # serial runs discard the in-flight candidate while keeping previously completed rows.
     class _Phase1ProbeError(Exception):
@@ -631,11 +669,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             return None, None
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
-    has_mean_sco2 = prop_model == 'mean' and any(
-        isinstance(fluid, str) and fluid.strip().lower() == 'sco2'
-        for c in cases for fluid in (c.hot_fluid, c.cold_fluid)
-    )
-    if not has_mean_sco2:
+    if _certificate_inputs_allowed(cases, geo, s_lo, lo_lx, arrangement, k_s, prop_model, height):
         try:
             dp_best = _minimize_span(_eval_s_dp)
         except _Phase1ProbeError:

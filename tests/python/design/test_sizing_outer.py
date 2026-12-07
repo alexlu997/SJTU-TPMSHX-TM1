@@ -500,7 +500,6 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
 
 def test_pressure_certificate_propagates_callback_errors_and_handles_water_search(monkeypatch):
     """Caller callback errors propagate on native entry 1, and water-search errors fall back cleanly."""
-    import json
     from tm1.applications.design import sizing, workflow
     from tm1.applications.design.forward import ForwardResult
     from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
@@ -585,8 +584,7 @@ def test_pressure_certificate_propagates_callback_errors_and_handles_water_searc
     assert stateful_entries == [1] and stateful_completed == []
     assert 0 in observed_reads
 
-    # R10-2: QuickDesignWaterFieldError without native grid fields (e.g. inner solve_Lx
-    # exhaustion inside a progress or cancel callback, or without details) must fall back
+    # R10-2: QuickDesignWaterFieldError without native grid fields must fall back
     # cleanly to Phase 2 instead of raising KeyError('pass') or AttributeError.
     no_detail_fired = [False]
 
@@ -604,49 +602,151 @@ def test_pressure_certificate_propagates_callback_errors_and_handles_water_searc
         d_nodetail = sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4)
     assert d_nodetail.feasible and no_detail_fired[0]
 
-    r10_2_script = (
-        "import json\n"
-        "from tm1.applications.design.cases import DesignCase\n"
-        "from tm1.applications.design.sizing import solve_Lx\n"
-        "from tm1.applications.design.workflow import run_design\n"
-        "from tm1.run_control.module_ports import RunControl\n"
-        "outer = DesignCase(1, 'air', 400., 200000., .01, 'air', 300., 200000., .01, 10., .05, .05)\n"
-        "inner = DesignCase(1, 'air', 500., 200000., .01, 'water', 290., 2300., .01, 1., .05, .25)\n"
-        "def trigger_water_exhaustion():\n"
-        "    solve_Lx(inner, 'Diamond', 6., .4, 0.18671752079254478, 'cross', prop_model='mean')\n"
-        "out = {}\n"
-        "fired = [False]\n"
-        "def on_progress(p):\n"
-        "    if p == 0 and not fired[0]:\n"
-        "        fired[0] = True\n"
-        "        trigger_water_exhaustion()\n"
-        "rows_p, best_p = run_design([outer], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',\n"
-        "                            prop_model='mean', control=RunControl(cpu_threads=1, progress=on_progress))\n"
-        "out['progress'] = [len(rows_p), bool(best_p and best_p.feasible), best_p.s, best_p.Lx]\n"
-        "seen_p0, fired_c = [False], [False]\n"
-        "def mark_p(p):\n"
-        "    if p == 0:\n"
-        "        seen_p0[0] = True\n"
-        "def on_cancel():\n"
-        "    if seen_p0[0] and not fired_c[0]:\n"
-        "        fired_c[0] = True\n"
-        "        trigger_water_exhaustion()\n"
-        "    return False\n"
-        "rows_c, best_c = run_design([outer], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',\n"
-        "                            prop_model='mean', control=RunControl(cpu_threads=1, progress=mark_p, cancel_check=on_cancel))\n"
-        "out['cancel'] = [len(rows_c), bool(best_c and best_c.feasible), best_c.s, best_c.Lx]\n"
-        "print(json.dumps(out))\n"
+
+@pytest.mark.parametrize('trigger', ('progress', 'cancel'))
+def test_pressure_certificate_callback_water_exhaustion_falls_back(monkeypatch, trigger):
+    """Inner solve_Lx water-search exhaustion raised inside a callback falls back cleanly."""
+    from tm1.applications.design import sizing, workflow
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+    from tm1.run_control.module_ports import RunControl
+
+    outer = DesignCase(1, 'air', 400., 200000., .01, 'air', 300., 200000., .01, 10., .05, .05)
+    inner = DesignCase(1, 'air', 500., 200000., .01, 'water', 290., 2300., .01, 1., .05, .25)
+    monkeypatch.setattr(sizing, 'LX_MAX', 0.01205)
+
+    inner_water_errors = [0]
+
+    def trigger_water_exhaustion():
+        try:
+            sizing.solve_Lx(inner, 'Diamond', 6., .4, 0.18671752079254478, 'cross', prop_model='mean')
+        except QuickDesignWaterFieldError:
+            inner_water_errors[0] += 1
+            raise
+
+    fired = [False]
+    if trigger == 'progress':
+        def on_progress(percent):
+            if percent == 0 and not fired[0]:
+                fired[0] = True
+                trigger_water_exhaustion()
+
+        control = RunControl(cpu_threads=1, progress=on_progress)
+    else:
+        seen_p0 = [False]
+
+        def mark_p0(percent):
+            if percent == 0:
+                seen_p0[0] = True
+
+        def on_cancel():
+            if seen_p0[0] and not fired[0]:
+                fired[0] = True
+                trigger_water_exhaustion()
+            return False
+
+        control = RunControl(cpu_threads=1, progress=mark_p0, cancel_check=on_cancel)
+
+    rows, best = workflow.run_design(
+        [outer], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',
+        prop_model='mean', control=control,
     )
-    env = dict(os.environ, PYTHONPATH=str(ROOT), TPMSHX_BUILD_LX_MAX='0.01205')
-    proc = subprocess.run(
-        [sys.executable, '-c', r10_2_script], cwd=str(ROOT), env=env, capture_output=True, text=True, check=True,
-    )
-    r10_2_out = json.loads(proc.stdout.strip().splitlines()[-1])
-    for key in ('progress', 'cancel'):
-        count, ok, span_m, lx_m = r10_2_out[key]
-        assert count == 1 and ok is True
-        assert span_m == pytest.approx(0.05680810298379903, rel=1e-12, abs=0.0)
-        assert lx_m == pytest.approx(0.012, rel=1e-12, abs=0.0)
+    assert inner_water_errors == [1]
+    assert len(rows) == 1 and best is rows[0] and best.feasible is True
+    assert best.s == pytest.approx(0.05680810298379903, rel=1e-12, abs=0.0)
+    assert best.Lx == pytest.approx(0.012, rel=1e-12, abs=0.0)
+
+
+def test_pressure_certificate_input_gates_and_benchmark_coverage(monkeypatch):
+    """Input-only gates restore main on R11-1/R11-2 while allowing all 40 P3/D1 geometries."""
+    import json
+    from tm1.applications.design import select, sizing, workflow
+    from tm1.run_control.module_ports import RunControl
+
+    # R11-1 row 1: low-Re air/air in const and mean returns main's 13 solves and rejection.
+    air_low_re = DesignCase(1, 'air', 350., 800000., 5e-7, 'air', 290., 800000., 5e-7, 1., .05, .05)
+    orig_fwd = sizing.forward
+    for prop_model in ('const', 'mean'):
+        fwd_calls = []
+
+        def counted_fwd(*args, _calls=fwd_calls, **kwargs):
+            _calls.append(1)
+            return orig_fwd(*args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(sizing, 'forward', counted_fwd)
+            rows, best = workflow.run_design(
+                [air_low_re], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',
+                height=.08, k_s=sizing.K_STEEL, prop_model=prop_model,
+                control=RunControl(cpu_threads=1),
+            )
+        assert len(fwd_calls) == 13
+        assert best is None and len(rows) == 1 and not rows[0].feasible
+        assert rows[0].code == 'quick.cooling_unreachable'
+        facts = rows[0].details[0]['details']
+        assert (facts['phase'], facts['stage']) == ('span_search', 'governing_condition')
+
+    # R11-1 rows 2 and 3: low-Re sCO2/sCO2 (const) and non-default k_s water/water (const, mean)
+    # return main's first-entry native FloatingPointError (status 4) with 0 published rows.
+    for fluid, pressure, mdot, duty, k_s, prop_model in (
+        ('sco2', 9e6, 1e-6, 0.01, sizing.K_STEEL, 'const'),
+        ('water', 8e5, 0.001, 1.0, 2000.0, 'const'),
+        ('water', 8e5, 0.001, 1.0, 2000.0, 'mean'),
+    ):
+        case = DesignCase(1, fluid, 350., pressure, mdot, fluid, 290., pressure, mdot, duty, .05, .05)
+        completed = []
+        with monkeypatch.context() as mp:
+            entries = _count_native_quick_entries(mp)
+            with pytest.raises(FloatingPointError) as caught:
+                workflow.run_design(
+                    [case], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',
+                    height=.08, k_s=k_s, prop_model=prop_model,
+                    control=RunControl(cpu_threads=1), completed=completed,
+                )
+        assert entries == [1] and completed == []
+        diag = caught.value.diagnostic
+        assert diag['code'] == 'numeric.floating_point'
+        assert diag['details']['stage'] == 'quick' and diag['details']['status'] == 4
+
+    # R11-2: second-case air outside cp fit range [250, 1000] K or non-Quick fluid ('co2')
+    # skips Phase 1 and restores main's 143 case-1 solves and pressure rejection row.
+    g_case = DesignCase(1, 'air', 500., 800000., .1, 'air', 320., 800000., .05, 7370., .0001082, .0754)
+    for second in (
+        DesignCase(2, 'air', 6500., 800000., .004, 'air', 300., 800000., .004, .001, .05, .05, dT=.1),
+        DesignCase(2, 'air', 450., 800000., .004, 'co2', 350., 8000000., .004, 1., .05, .05),
+    ):
+        fwd_case_ids = []
+
+        def track_case_id(case, *args, _ids=fwd_case_ids, **kwargs):
+            _ids.append(case.case)
+            return orig_fwd(case, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(sizing, 'forward', track_case_id)
+            rows, best = workflow.run_design(
+                [g_case, second], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',
+                height=.08, k_s=sizing.K_STEEL, prop_model='mean',
+                control=RunControl(cpu_threads=1),
+            )
+        assert fwd_case_ids == [1] * 143
+        assert best is None and len(rows) == 1 and not rows[0].feasible
+        assert rows[0].code == 'quick.pressure_at_max_span'
+        facts = rows[0].details[0]['details']
+        assert (facts['phase'], facts['stage']) == ('span_search', 'pressure_length')
+
+    # Benchmark coverage: none of the 40 P3/D1 geometries triggers an input gate.
+    from itertools import product
+    spec = json.loads((ROOT / 'engineering' / 'scripts' / 'restructure_cases.json').read_text(encoding='utf-8'))
+    p3_case = DesignCase(**spec['quick_design'])
+    geometries = list(product(select.NODES['topo'], select.NODES['l'], select.NODES['t']))
+    assert len(geometries) == 40
+    for topo, l_mm, t_mm in geometries:
+        geo = sizing.tpms_geometry(topo, l_mm, t_mm, sizing.K_STEEL, N=sizing.GEOM_N)
+        s_lo = max(0.010, sizing.N_MIN * l_mm / 1000.0)
+        lo_lx = max(2.0 * l_mm / 1000.0, 1e-3)
+        for prop_model in ('const', 'mean'):
+            assert sizing._certificate_inputs_allowed(
+                [p3_case], geo, s_lo, lo_lx, 'cross', sizing.K_STEEL, prop_model, None
+            ) is True
 
 
 def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):
