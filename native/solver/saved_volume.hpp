@@ -101,6 +101,7 @@ public:
     ~SavedVolumeRun();
     Full3DPhase phase() const;
     Full3DPhase advance();
+    Full3DPhase advance_complete();
     int drive(tpmshx_checkpoint_due_v1, void*);
     RunStateRecord snapshot() const;
     OwnedCapture3D take_result();

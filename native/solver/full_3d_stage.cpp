@@ -370,6 +370,7 @@ void SavedVolumeRun::initialize(const VolumeInput* in, const VolumeControl* c,
 
 Full3DPhase SavedVolumeRun::phase() const { return impl_->run->phase(); }
 Full3DPhase SavedVolumeRun::advance() { return volume_work([&] { return impl_->run->advance_step(); }); }
+Full3DPhase SavedVolumeRun::advance_complete() { return volume_work([&] { return impl_->run->advance(); }); }
 
 RunStateRecord SavedVolumeRun::snapshot() const {
     return volume_work([&] { return export_full_3d_state(impl_->data, impl_->control, impl_->run->snapshot()); });
