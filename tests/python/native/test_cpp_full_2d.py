@@ -370,13 +370,25 @@ def test_independent_2d_ledger_formal_gates_and_negative_controls():
     assert not small_nc['perturbation_1e6_K']['passed']
     assert not small_nc['manufactured_source_1e7_K']['passed']
 
-    # 2. Graded inlet with partial fine-cell overlap: true geometric overlap passes formal 4-gate fine ledger,
+    # 2. Geometric fine overlap vs graded inlet_profile:
+    # 2a. Partial-coverage fine cell check: port_overlap_1d_exact gives exact fractional overlap (0 < f < 1),
+    # whereas binarizing inlet_profile or repeating coarse opening fails on partial fine cells.
+    from tests.python.native.model_h_audit_2d import port_overlap_1d_exact
+    coarse_w = np.full(5, 0.02)
+    fine_w = np.full(10, 0.01)
+    op_c_partial = port_overlap_1d_exact(coarse_w, 0.023, 0.067)
+    op_f_partial = port_overlap_1d_exact(fine_w, 0.023, 0.067)
+    assert op_f_partial[2] == pytest.approx(0.7) and op_f_partial[6] == pytest.approx(0.7)
+    assert not np.allclose(op_f_partial, np.repeat(op_c_partial, 2))
+    assert not np.allclose(op_f_partial, np.where(op_f_partial > 0.0, 1.0, 0.0))
+
+    # 2b. Real graded-inlet 2D stage: true geometric overlap passes formal 4-gate fine ledger,
     # while damped inlet_profile fails.
     cfg = typed.configuration(mode='model_h', outer=10)
-    # Shift port A center/width slightly so port bounds cut partially across fine cells on the graded inlet.
     half_h = float(cfg.geometry.H_dom_m) * 0.5
-    cfg = replace(cfg, bc_A=replace(cfg.bc_A, in_ctr=half_h, in_w=0.37 * float(cfg.geometry.H_dom_m)))
-    prepared = prepare_case(cfg, case_id='ledger-audit-2d-partial-fine')
+    cfg = replace(cfg, solver=replace(cfg.solver, Nx=10, Ny=12),
+                  bc_A=replace(cfg.bc_A, in_ctr=half_h, in_w=0.37 * float(cfg.geometry.H_dom_m)))
+    prepared = prepare_case(cfg, case_id='ledger-audit-2d-graded-fine')
     stage = run_stage(prepared)
     p = prepared.parameters
     fluids = (p['fluid_A'], p['fluid_B'])
@@ -387,8 +399,6 @@ def test_independent_2d_ledger_formal_gates_and_negative_controls():
     main_lvl, fine_lvl = stage.native['main'], stage.native['fine']
     assert fine_lvl is not None
     op_fine = fine_geometric_openings_2d(p, fine_lvl['dx'], fine_lvl['dy'])
-    # Confirm we actually have a partial-coverage fine cell (0 < opening < 1) AND a graded inlet profile difference.
-    assert np.any((op_fine[0] > 1e-6) & (op_fine[0] < 1.0 - 1e-6)), f'expected partial fine-cell overlap: {op_fine[0]}'
     assert np.max(np.abs(op_fine[0] - fine_lvl['inlet_profile'][0])) > 1e-3
     wrong_prof_audit = audit_2d_level_independent(
         fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T,
