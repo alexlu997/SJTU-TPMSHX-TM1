@@ -266,7 +266,7 @@ void continuation_2d() {
     // snapshot reproduces the uncancelled full solve byte-for-byte.
     {
         struct RestartFixture2D {
-            static constexpr std::size_t nx = 32, ny = 32, n = nx * ny;
+            enum : std::size_t { nx = 32, ny = 32, n = nx * ny };
             Vector dx = Vector(nx, 0.002), dy = Vector(ny, 0.002), dz = Vector{1.0};
             Vector ka = Vector(n, 0.03), kb = Vector(n, 0.6), ks = Vector(n, 200.0);
             Vector hva = Vector(n, 5.0e5), hvb = Vector(n, 5.0e5);
@@ -346,7 +346,7 @@ void continuation_2d() {
             "2D restart cancel-restore fixture did not converge in >= 2 steps");
 
         // Find a step >= 1 (so a prior complete snapshot exists) that crosses the first GMRES(30) cycle.
-        const std::size_t restart_len = static_cast<std::size_t>(model_h_common::gmres_policy_2d().restart);
+        const std::size_t restart_len = static_cast<std::size_t>(model_h_coupled::gmres_policy_2d().restart);
         std::size_t target_idx = reference.linear_steps.size();
         for (std::size_t idx = 1; idx < reference.linear_steps.size(); ++idx) {
             if (reference.linear_steps[idx].krylov_steps > restart_len) {
