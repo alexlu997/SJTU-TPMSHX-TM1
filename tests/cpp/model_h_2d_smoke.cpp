@@ -154,7 +154,7 @@ void check_exact_2d_jacobian_and_policy() {
         }
     }
 
-    // Check 2D cumulative 400-Krylov cap enforcement via solve_coupled_gmres.
+    // Check 2D cumulative 1200-Krylov cap enforcement via solve_coupled_gmres.
     {
         auto capped = p2d;
         capped.restart = 1;
@@ -166,7 +166,7 @@ void check_exact_2d_jacobian_and_policy() {
                 [](const Eigen::VectorXd& v) { return v; },
                 [] {},
                 [] { return false; });
-        }, "2D GMRES cumulative 400-Krylov cap did not throw on cap exhaustion");
+        }, "2D GMRES cumulative 1200-Krylov cap did not throw on cap exhaustion");
     }
 }
 }  // namespace

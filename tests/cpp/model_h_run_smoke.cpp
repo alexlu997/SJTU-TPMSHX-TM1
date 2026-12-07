@@ -1244,17 +1244,23 @@ void gmres_contracts() {
                 [](const Eigen::VectorXd& v) { return v; },
                 [] {},
                 [] { return false; },
-                GmresDiagnosticContext{"refined_thermal", 2});
+                GmresDiagnosticContext{"model_h_2d", 2});
         } catch (const std::domain_error& e) {
             msg = e.what();
         }
         require(msg.find("coupled model-h linear residual exceeded its limit") != std::string::npos
-                && msg.find("level=refined_thermal") != std::string::npos
+                && msg.find("level=model_h_2d") != std::string::npos
                 && msg.find("newton_step=2") != std::string::npos
                 && msg.find("krylov_steps=4/4") != std::string::npos
                 && msg.find("true_residual=") != std::string::npos
-                && msg.find("limit=1.000e-08") != std::string::npos,
+                && msg.find("limit=1.000000e-08") != std::string::npos,
                 "cap exhaustion diagnostic message missed required fields");
+        const auto outer_msg = model_h_common::rewrite_coupled_model_h_level(msg, "outer_thermal", 3);
+        require(outer_msg.find("level=outer_thermal, outer_index=3, newton_step=2") != std::string::npos,
+                "full-2D outer_thermal error rewrite missed stage or outer_index");
+        const auto fine_msg = model_h_common::rewrite_coupled_model_h_level(msg, "refined_thermal", 5);
+        require(fine_msg.find("level=refined_thermal, outer_index=5, newton_step=2") != std::string::npos,
+                "full-2D refined_thermal error rewrite missed stage or outer_index");
     }
 }
 }  // namespace

@@ -100,7 +100,7 @@ inline std::string format_gmres_error(
         oss << "newton_step=" << diag.newton_step << ", ";
     }
     oss << "krylov_steps=" << krylov_steps << '/' << max_krylov
-        << ", true_residual=" << std::scientific << std::setprecision(3) << true_residual
+        << ", true_residual=" << std::scientific << std::setprecision(6) << true_residual
         << ", limit=" << limit << ')';
     return oss.str();
 }

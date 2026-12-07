@@ -334,20 +334,37 @@ def _assert_exact_bytes(actual, expected, path=''):
             assert actual == expected, path
 
 
-def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):
-    """Synthetic high-Peclet 2D side-port water-air fine solve (>400 Krylov, failing old 400 cap; >360 -> slow_prev) survives relocated HDF5 cross-thread restore byte-for-byte."""
+def _synthetic_high_pe_2d_water_air_config(water_u_mps: float):
     from tm1.data_types.compute_config import ComputeConfig
     cfg = ComputeConfig.from_json(ROOT / 'examples/three_module/air_2d.json')
-    cfg = replace(
+    return replace(
         cfg,
         geometry=replace(cfg.geometry, k_s_W_mK=2.5, L_dom_m=0.18, H_dom_m=0.04),
         fluid_A=replace(cfg.fluid_A, u_mps=24.0, T_in_K=380.0, P_in_Pa=3.0e5),
-        fluid_B=replace(cfg.fluid_B, type='water', u_mps=0.25, T_in_K=310.0, P_in_Pa=1.2e5),
+        fluid_B=replace(cfg.fluid_B, type='water', u_mps=water_u_mps, T_in_K=310.0, P_in_Pa=1.2e5),
         bc_B=replace(cfg.bc_B, in_ctr=0.15, in_w=0.04, out_ctr=0.03, out_w=0.04, uniform_inlet_2d=True),
         solver=replace(cfg.solver, Nx=80, Ny=24),
         flags=replace(cfg.flags, port_wall_refine=True),
     )
-    prepared = prepare_case(cfg, case_id='full2d-natural-slow-step-water')
+
+
+def test_synthetic_2d_high_pe_water_air_exceeds_legacy_400_cap():
+    """Synthetic public 2D side-port water-air case (0.24 m/s, fails legacy 400 cap with FloatingPointError) converges cleanly."""
+    prepared = prepare_case(_synthetic_high_pe_2d_water_air_config(0.24), case_id='full2d-high-pe-past-400')
+    res = run_case(prepared, stage_control(cpu_threads=2))
+    assert res.run_status['converged'] is True
+    fine_recs = [r for r in res.metadata['model_h_iterations']['records'] if r['stage'] == 'refined_thermal']
+    assert len(fine_recs) == 1
+    fine_rec = fine_recs[0]
+    assert int(fine_rec['max_step_krylov_steps']) > 400, (
+        f"expected synthetic 0.24 m/s 2D regression to exceed legacy 400-step cap: {fine_rec['linear_steps']}"
+    )
+    assert any(st['rebuild_reason'] == 'slow_prev' for st in fine_rec['linear_steps'])
+
+
+def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):
+    """Synthetic 2D side-port water-air fine solve (0.25 m/s, >360 Krylov -> slow_prev with post-rebuild step) survives relocated HDF5 cross-thread restore byte-for-byte."""
+    prepared = prepare_case(_synthetic_high_pe_2d_water_air_config(0.25), case_id='full2d-natural-slow-step-water')
     expected = run_case(prepared, stage_control(cpu_threads=2))
     assert expected.run_status['converged'] is True
     fine_recs = [r for r in expected.metadata['model_h_iterations']['records'] if r['stage'] == 'refined_thermal']
@@ -356,9 +373,6 @@ def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_
     expected_fine_outer = int(expected.run_status['outer_index'])
     assert (fine_rec['outer_index'], fine_rec['attempt'], fine_rec['stage']) == (expected_fine_outer, 0, 'refined_thermal')
     assert expected.boundary_fluxes['fine']['model_h_balance']['outer_index'] == expected_fine_outer
-    assert int(fine_rec['max_step_krylov_steps']) > 400, (
-        f"expected synthetic 2D regression to exceed legacy 400-step cap: {fine_rec['linear_steps']}"
-    )
     slow_steps = [st for st in fine_rec['linear_steps'] if st['krylov_steps'] > 360]
     assert slow_steps, f"expected natural >360 Krylov step in synthetic 2D fine solve: {fine_rec['linear_steps']}"
     cut_step = int(slow_steps[0]['newton_step'])

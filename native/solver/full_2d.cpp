@@ -577,7 +577,7 @@ void prepare_thermal(const Full2DProblem& p,const std::array<SidePhysics,2>& phy
 struct ThermalRun {
     const Full2DProblem& p;
     Full2DThermalState& t;
-    std::string stage_name;
+    std::string error_level;
     std::size_t outer_index;
     std::array<Vector,2> epsilon;
     Vector z;
@@ -585,21 +585,22 @@ struct ThermalRun {
     std::unique_ptr<ModelHRun2D> model_h;
     std::unique_ptr<EnthalpyRun> enthalpy;
     ThermalRun(const Full2DProblem& problem,const std::array<SidePhysics,2>& physics,
-               const Full2DControl& c,Full2DThermalState& thermal,std::size_t outer,const char* stage,
+               const Full2DControl& c,Full2DThermalState& thermal,std::size_t outer,
+               const char* sampling_stage,const char* diag_level,
                const Full2DThermalRunState* saved=nullptr)
-        :p(problem),t(thermal),stage_name(stage?stage:""),outer_index(outer) {
+        :p(problem),t(thermal),error_level(diag_level?diag_level:""),outer_index(outer) {
         const auto& g=p.grid;const std::size_t n=g.nx*g.ny;
         const auto budget=c.model_h_iterations.max_iterations?c.model_h_iterations.max_iterations:c.thermal_iterations;
         if(!saved) {
             t.physical_audit.reset();t.model_h_iterations.reset();t.model_h_coupled_call.reset();
             for(std::size_t side=0;side<2;++side)
-                record_property_samples(t.property_sampling,side,static_cast<std::int64_t>(outer),stage,
+                record_property_samples(t.property_sampling,side,static_cast<std::int64_t>(outer),sampling_stage,
                     physics[side].eos_energy()?"HEOS":"model_resource","current_thermal_iterate",
                     physics[side].eos_energy()?"last_thermal_input_absolute":nullptr,
                     physics[side].eos_energy()?"local_evaluation":"integral_cp_T",{"energy_relation"});
             for(std::size_t side=0;side<2;++side)
                 if(physics[side].conductivity==ConductivitySource::local_eos)
-                    record_property_samples(t.property_sampling,side,static_cast<std::int64_t>(outer),stage,
+                    record_property_samples(t.property_sampling,side,static_cast<std::int64_t>(outer),sampling_stage,
                         "HEOS","current_thermal_iterate","last_thermal_input_absolute","local_evaluation",{"conductivity"});
         }
         const TemperatureStateView fields{writable(t.temperature[0]),writable(t.temperature[1]),writable(t.temperature[2])};
@@ -713,15 +714,9 @@ struct ThermalRun {
             try {
                 model_h->advance();
             } catch(const std::domain_error& e) {
-                if(!stage_name.empty()) {
-                    std::string msg=e.what();
-                    const std::string tag="level=model_h_2d";
-                    const auto pos=msg.find(tag);
-                    if(pos!=std::string::npos) {
-                        msg.replace(pos,tag.size(),"level="+stage_name+", outer_index="+std::to_string(outer_index));
-                        throw std::domain_error(msg);
-                    }
-                }
+                const std::string rewritten=model_h_common::rewrite_coupled_model_h_level(
+                    e.what(),error_level,outer_index);
+                if(rewritten!=e.what())throw std::domain_error(rewritten);
                 throw;
             }
         } else if(enthalpy)enthalpy->advance();
@@ -810,7 +805,7 @@ void Runtime::finish_flow() {
         for (std::size_t side=0;side<2;++side)
             temperature_state(result.range_observations,p.sides[side].fluid,side,"main-warm",g,
                               view(result.thermal.temperature[side]));
-    thermal=std::make_unique<ThermalRun>(p,physics,c,result.thermal,outer,"thermal");
+    thermal=std::make_unique<ThermalRun>(p,physics,c,result.thermal,outer,"thermal","outer_thermal");
 }
 
 void Runtime::finish_thermal() {
@@ -978,7 +973,7 @@ void Runtime::begin_refinement() {
     }
     fine.thermal.temperature[2]=interpolate(view(r.thermal.temperature[2]));
     bind_refinement();
-    thermal=std::make_unique<ThermalRun>(*fine_problem,physics,refinement_control(),fine.thermal,r.iterations-1,"refined_thermal");
+    thermal=std::make_unique<ThermalRun>(*fine_problem,physics,refinement_control(),fine.thermal,r.iterations-1,"refined_thermal","refined_thermal");
 }
 
 Full2DControl Runtime::refinement_control() const {
@@ -1470,9 +1465,9 @@ Full2DRun::Full2DRun(const Full2DProblem& input,const Full2DControl& control,con
         if(state.phase==Full2DPhase::refinement_boundary) {
             r.bind_refinement();
             r.thermal=std::make_unique<ThermalRun>(*r.fine_problem,r.physics,r.refinement_control(),
-                r.result.refined->thermal,r.result.iterations-1,"refined_thermal",&*state.thermal);
+                r.result.refined->thermal,r.result.iterations-1,"refined_thermal","refined_thermal",&*state.thermal);
         } else r.thermal=std::make_unique<ThermalRun>(impl_->input,r.physics,impl_->control,
-            r.result.thermal,r.result.iterations,"thermal",&*state.thermal);
+            r.result.thermal,r.result.iterations,"thermal","outer_thermal",&*state.thermal);
     }
 }
 

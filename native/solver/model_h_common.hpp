@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace tpmshx::model_h_common {
@@ -117,6 +119,18 @@ constexpr std::size_t coupled_gmres_mid_rebuild_krylov = coupled_gmres_limits_3d
 constexpr std::size_t coupled_gmres_slow_invalidate_krylov = coupled_gmres_limits_3d.slow_invalidate_krylov;
 constexpr double coupled_gmres_true_residual_limit = 1e-8;
 constexpr double coupled_line_search_min_alpha = 1. / 65536.;
+
+// Replace the generic 2D solver level tag with the caller's full-2D stage and outer index.
+inline std::string rewrite_coupled_model_h_level(
+        std::string msg, std::string_view level, std::size_t outer_index) {
+    if(level.empty()) return msg;
+    const std::string_view tag="level=model_h_2d";
+    const auto pos=msg.find(tag);
+    if(pos==std::string::npos) return msg;
+    msg.replace(pos,tag.size(),
+        "level="+std::string(level)+", outer_index="+std::to_string(outer_index));
+    return msg;
+}
 
 inline bool is_allowed_line_search_alpha(double alpha,double step_limit) {
     if(!std::isfinite(alpha) || !std::isfinite(step_limit) || step_limit<=0.)return false;
