@@ -248,6 +248,7 @@ public:
     Full3DRunState snapshot() const;
     Full3DResult take_result();
 private:
+    Full3DPhase advance_step(bool drain_flow);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

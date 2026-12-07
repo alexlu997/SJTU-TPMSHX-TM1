@@ -163,7 +163,7 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 快照覆盖初始与后更新 SIMPLE 调用、model-h 选择（含二维 Anderson 历史、三维 ILUT 锚点态与水启动重试）、温度块、EOS Picard 迭代及二维细化网格。
 恢复按原输入重建派生矩阵与视图而不重复已计费迭代，要求完全相同的原生构建、平台、准备输入与数值控制。
 
-- **CPU 线程上限（`RunControl.cpu_threads`）**：仅作用于运行期的可选上限（原生默认最多 8 逻辑 CPU），恢复时允许更改。供 T-SOU 并行 EOS 计算与双流体扫描、三维交错波前线扫描及成对二维 SIMPLE 工作线程使用（设为 `1` 时串行化），并记录于 `runtime_resources`。
+- **CPU 线程上限（`RunControl.cpu_threads`）** 是可选的运行期设置。原生默认最多使用 8 个逻辑 CPU。求解器将上限记录于 `runtime_resources`，恢复时允许更改。该上限用于 T-SOU 物性计算与双流体扫描、三维交错波前线扫描和二维成对 SIMPLE 工作线程。完整三维求解启用两侧且上限至少为 2 时，驱动线程推进 A 侧，一个工作线程推进 B 侧。启用检查点或原生 SIMPLE 内步进度回调时，三维流动按原顺序逐步执行。上限为 1 时串行执行。
 - **检查点与恢复**：`SolverCheckpoint`（`full_2d_continuation_v1` / `full_3d_continuation_v1`）通过 `python/file_io/solver_checkpoint_io.py` 原子写入。`applications.execution.recovery` 管理运行目录、固定快照硬链接共享（`file_io.file_snapshot`）、`PausedRun`（CLI Ctrl+C 退出码 3；GUI 60 秒间隔）及后处理失败时的 `failed-result.h5` 保留。
 
 <a id="cooperative-cancellation"></a>

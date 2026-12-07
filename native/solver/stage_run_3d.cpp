@@ -262,7 +262,8 @@ int SavedVolumeRun::drive(tpmshx_checkpoint_due_v1 due, void* context) {
             if (decision == 1) return TPMSHX_DRIVE_CHECKPOINT;
             if (decision != 0) throw VolumeError(4, "checkpoint predicate failed");
         }
-        advance();
+        if(due)advance();
+        else advance_complete();
         advanced = true;
     }
 }
