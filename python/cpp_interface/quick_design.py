@@ -8,13 +8,6 @@ import numpy as np
 
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control.diagnostics import record_value
-from tm1.run_control.module_ports import (
-    RunControl,
-    active_callback_error_observer,
-    bind_callback_error_observer,
-    enter_callback_error_dispatch,
-    exit_callback_error_dispatch,
-)
 from tm1.run_control.run_warnings import RangeRecord
 from . import extensions
 from ._native_diagnostics import native_error
@@ -134,49 +127,9 @@ class QuickSolver:
         models = [(*(_model_text(model_refs, index, key, value) for key, value in
                      (('name', ref.name), ('version', ref.version), ('fluid', ref.parameters.get('fluid', '')))),
                    len(ref.parameters)) for index, ref in enumerate(model_refs)]
-        observer = active_callback_error_observer()
-
-        def cancel_probe():
-            if cancel is None:
-                return False
-            active = None
-            prev_boundary = None
-            obs_token = None
-            if observer is not None:
-                active, prev_boundary, obs_token = enter_callback_error_dispatch(observer)
-            try:
-                value = cancel()
-            except BaseException as exc:
-                if active is not None:
-                    active.notify(exc, stop_at=prev_boundary)
-                raise
-            finally:
-                if obs_token is not None:
-                    exit_callback_error_dispatch(prev_boundary, obs_token)
-            return bool(int(value))
-
-        owner = getattr(report_progress, '__self__', None)
-        func = getattr(report_progress, '__func__', None)
-        if observer is None:
-            notify_progress = report_progress
-        elif isinstance(owner, RunControl) and func is not None:
-            notify_progress = func.__get__(bind_callback_error_observer(owner, observer), type(owner))
-        elif callable(report_progress):
-            def notify_progress(percent):
-                active, prev_boundary, obs_token = enter_callback_error_dispatch(observer)
-                try:
-                    report_progress(percent)
-                except BaseException as exc:
-                    if active is not None:
-                        active.notify(exc, stop_at=prev_boundary)
-                    raise
-                finally:
-                    exit_callback_error_dispatch(prev_boundary, obs_token)
-        else:
-            notify_progress = report_progress
         run = self.module.run_quick(labels, widths, fields, initial, geometry, sides, tol, direction,
                                controls['maxit'], controls['chunk'], alpha, qtol, models,
-                               cancel_probe, notify_progress)
+                               lambda: cancel is not None and bool(int(cancel())), report_progress)
         if run.status:
             failure = SimpleNamespace(**run.water_failure) if run.status == 3 else None
             raise _quick_error(run.status, run.message.decode('utf-8', errors='replace'), failure, shape)
