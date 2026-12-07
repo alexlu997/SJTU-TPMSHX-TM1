@@ -9,7 +9,10 @@
 #include "closure_ranges.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -567,6 +570,7 @@ struct FlowRun {
     TransportProperties& properties;
     RangeRecorder& ranges;
     std::array<std::unique_ptr<Simple3DSolver>,2> simple;
+    std::atomic<bool> stop_second{false};
     std::array<double,2> drag_k{},drag_cf{},mass_flux{};
     const Full3DSide& side(std::size_t s) const { return s?input.b:input.a; }
     FlowRun(const Full3DInput& i,const Full3DControl& c,Full3DResult& r,
@@ -582,10 +586,13 @@ struct FlowRun {
         }
     }
     void initialize(std::size_t s);
-    void start(std::size_t s,std::size_t cap,const Simple3DRunState* saved=nullptr);
+    void start(std::size_t s,std::size_t cap,const Simple3DRunState* saved=nullptr,bool worker=false);
     bool advance(std::size_t s,const std::string& stage);
+    void finish(std::size_t s,const std::string& stage);
+    void drain(std::size_t s);
+    void advance_pair(const std::string& stage);
     void refresh(std::size_t s,std::size_t outer,const std::optional<PressurePortState>& pressure,
-                 const Values& temperature);
+                 const Values& temperature,bool worker=false);
     void snapshot(Full3DRunState& state) const;
     void restore(const Full3DRunState& state);
 };
@@ -645,7 +652,7 @@ void FlowRun::initialize(std::size_t s) {
         uses_co2_eos(a.fluid)?"HEOS":"model_resource","inlet","inlet","scalar_evaluation",{"viscosity"});
 }
 
-void FlowRun::start(std::size_t s,std::size_t cap,const Simple3DRunState* saved) {
+void FlowRun::start(std::size_t s,std::size_t cap,const Simple3DRunState* saved,bool worker) {
     auto& v=result.flow[s];const auto& a=side(s);auto c=control.simple;
     c.max_iterations=cap;c.ideal_gas=a.fluid==Fluid::air;c.pressure_reference_absolute=v.pressure_reference;
     c.cancel=control.cancel;c.context=control.context;
@@ -658,6 +665,11 @@ void FlowRun::start(std::size_t s,std::size_t cap,const Simple3DRunState* saved)
     const Simple3DBoundaryView boundary{view(v.outlet_u_fraction),view(v.outlet_w_fraction)};
     const Simple3DStateView fields{writable(v.u),writable(v.v),writable(v.w),writable(v.pressure),writable(v.pressure_correction),
         writable(v.d_u),writable(v.d_v),writable(v.d_w),writable(v.density),writable(v.inlet_velocity)};
+    if(worker) {
+        stop_second.store(false);
+        c.cancel=[](void* context) {return static_cast<std::atomic<bool>*>(context)->load();};
+        c.context=&stop_second;
+    }
     if(saved)simple[s]->restore_active(material,boundary,fields,c,*saved);
     else simple[s]->start(material,boundary,fields,c);
     if(simple[s]->phase()==SimplePhase::cancelled)throw Cancelled{};
@@ -665,6 +677,11 @@ void FlowRun::start(std::size_t s,std::size_t cap,const Simple3DRunState* saved)
 
 bool FlowRun::advance(std::size_t s,const std::string& stage) {
     if(simple[s]->phase()==SimplePhase::active && simple[s]->advance()==SimplePhase::active)return false;
+    finish(s,stage);
+    return true;
+}
+
+void FlowRun::finish(std::size_t s,const std::string& stage) {
     auto& v=result.flow[s];const auto& a=side(s);v.last=simple[s]->take_result();
     if(v.last.stop==SimpleStop::cancelled) throw Cancelled{};
     if(v.last.stop==SimpleStop::pressure_failure) throw std::runtime_error("full 3D SIMPLE pressure solve failed: "+v.last.linear.detail);
@@ -673,10 +690,33 @@ bool FlowRun::advance(std::size_t s,const std::string& stage) {
         result.simple_failures.push_back(std::string(s?"B@":"A@")+stage+"["+simple_stop_name(v.last.stop)+"]");
     }
     update_real(input.geometry.grid,a,v);v.inlet_pressure=inlet_state(a,v);
-    return true;
 }
 
-void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<PressurePortState>& pressure,const Values& temperature) {
+void FlowRun::drain(std::size_t s) {
+    while(simple[s]->phase()==SimplePhase::active)simple[s]->advance();
+}
+
+void FlowRun::advance_pair(const std::string& stage) {
+    // B operates only on its own SIMPLE state. The driver runs callbacks and
+    // publishes both sides in the same order as a single-threaded run.
+    auto second=std::async(std::launch::async,[this] {drain(1);});
+    try {
+        drain(0);
+        finish(0,stage);
+        if(control.cancel) {
+            while(second.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready)
+                cancel(control);
+        }
+        second.get();
+    } catch(...) {
+        stop_second.store(true);
+        if(second.valid())second.wait();
+        throw;
+    }
+    finish(1,stage);
+}
+
+void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<PressurePortState>& pressure,const Values& temperature,bool worker) {
     const auto& a=side(s);auto& flow=result.flow[s];const auto& g=input.geometry.grid;
     const bool air=a.fluid==Fluid::air;
     const bool local_sco2=s==0 && a.fluid==Fluid::sco2 && control.sco2_local_pressure_a;
@@ -763,7 +803,7 @@ void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<Pressu
             for(std::size_t p=0;p<flow.viscosity.size();++p) flow.effective_viscosity[p]=flow.viscosity[p]/flow.epsilon[p];
         }
     }
-    start(s,control.warm_simple_iterations);
+    start(s,control.warm_simple_iterations,nullptr,worker);
 }
 
 void FlowRun::snapshot(Full3DRunState& state) const {
@@ -833,7 +873,8 @@ struct ThermalRun {
     void start_enthalpy(const EnthalpyRunState* saved=nullptr);
     bool advance();
     void finish();
-    void refresh_properties(std::size_t outer);
+    void refresh_properties(std::size_t outer,bool defer_a_density=false);
+    void finish_deferred_a_density();
     void snapshot(Full3DRunState& state) const;
     void restore_fields(const Full3DRunState& state);
     void restore_active(const std::optional<Full3DThermalRunState>& state);
@@ -1263,7 +1304,7 @@ void ThermalRun::finish() {
     }
 }
 
-void ThermalRun::refresh_properties(std::size_t outer) {
+void ThermalRun::refresh_properties(std::size_t outer,bool defer_a_density) {
     const auto& g=input.geometry.grid;
     for(std::size_t s=0;s<2;++s) {
         const auto& a=side(s);
@@ -1285,12 +1326,19 @@ void ThermalRun::refresh_properties(std::size_t outer) {
             // non-air branch samples unrelaxed inlet-pressure properties here,
             // before B's subsequent flow update. Air refreshes before thermal.
             if(s==0 && control.variable_rho_cp && a.fluid!=Fluid::air) {
-                rho_cp[s][p]=result.flow[s].density_real[p]*property.cp;
+                rho_cp[s][p]=defer_a_density?property.cp:result.flow[s].density_real[p]*property.cp;
             } else if(!(control.variable_rho_cp && a.fluid==Fluid::air && active(s))) {
                 rho_cp[s][p]=property.rho*property.cp;
             }
         }
     }
+}
+
+void ThermalRun::finish_deferred_a_density() {
+    if(!control.variable_rho_cp || input.a.fluid==Fluid::air)return;
+    // The property refresh stored cp until A returned its new density.
+    for(std::size_t p=0;p<rho_cp[0].size();++p)
+        rho_cp[0][p]=result.flow[0].density_real[p]*rho_cp[0][p];
 }
 
 void ThermalRun::snapshot(Full3DRunState& state) const {
@@ -1536,11 +1584,15 @@ bool saved_boundary(Full3DPhase phase) {
 } // namespace
 
 Full3DPhase Full3DRun::advance() {
-    do {advance_step();}while(impl_->phase>=Full3DPhase::initial_flow_a);
+    do {advance_step(true);}while(impl_->phase>=Full3DPhase::initial_flow_a);
     return impl_->phase;
 }
 
 Full3DPhase Full3DRun::advance_step() {
+    return advance_step(false);
+}
+
+Full3DPhase Full3DRun::advance_step(bool drain_flow) {
     auto& runtime=impl_->runtime;const auto& input=impl_->input;const auto& control=impl_->control;
     if(!impl_->boundary)throw std::logic_error("unfinished full 3D step cannot advance");
     if(impl_->phase==Full3DPhase::completed || impl_->phase==Full3DPhase::cancelled)return impl_->phase;
@@ -1561,8 +1613,19 @@ Full3DPhase Full3DRun::advance_step() {
             if(const auto side=active_flow(impl_->phase)) {
                 const bool initial=initial_flow(impl_->phase);
                 const auto outer=runtime.result.outer.size();
-                if(!runtime.flow.advance(*side,initial?"init":"outer"+std::to_string(outer-1)))return;
-                if(*side==0) {
+                const std::string stage=initial?"init":"outer"+std::to_string(outer-1);
+                const bool pair=drain_flow && *side==0 && input.solve_b && control.enthalpy.cpu_threads>1
+                    && !control.simple.progress;
+                if(pair) {
+                    if(initial)runtime.flow.start(1,control.initial_simple_iterations,nullptr,true);
+                    else {
+                        runtime.thermal.refresh_properties(outer-1,true);
+                        runtime.flow.refresh(1,outer-1,runtime.result.outer.back().inlet_pressure[1],runtime.thermal.temperature[1],true);
+                    }
+                    runtime.flow.advance_pair(stage);
+                    if(!initial)runtime.thermal.finish_deferred_a_density();
+                } else if(!runtime.flow.advance(*side,stage))return;
+                else if(*side==0) {
                     if(initial) {
                         if(input.solve_b) {
                             runtime.flow.start(1,control.initial_simple_iterations);
@@ -1963,7 +2026,7 @@ Full3DResult Full3DRun::take_result() {
 
 Full3DResult solve_full_3d(const Full3DInput& input,const Full3DControl& control) {
     Full3DRun run(input,control);
-    while(run.phase()!=Full3DPhase::completed && run.phase()!=Full3DPhase::cancelled)run.advance_step();
+    while(run.phase()!=Full3DPhase::completed && run.phase()!=Full3DPhase::cancelled)run.advance();
     return run.take_result();
 }
 

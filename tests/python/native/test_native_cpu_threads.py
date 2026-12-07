@@ -1,5 +1,6 @@
 """Thread budgets preserve complete numerical results."""
 from dataclasses import replace
+from threading import get_ident
 
 import pytest
 
@@ -26,6 +27,23 @@ def test_complete_serial_and_parallel_results_are_exact(native_path, dimension, 
 @pytest.mark.parametrize('threads', [2, 8])
 def test_complete_model_h_thread_results_are_exact(native_path, pair, threads):
     assert_complete_thread_equivalence(native_path, configuration('3d-' + pair), threads)
+
+
+def test_two_side_flow_matches_stepwise_water_density_and_calls_back_on_driver(native_path):
+    prepared = spatial.saved_case('water-air', variable_rho_cp=True, prepared_values={'max_outer': 3})
+    settings = spatial.control(native_path, cpu_threads=2)
+    driver = get_ident()
+    callback_threads = set()
+
+    def keep_running():
+        callback_threads.add(get_ident())
+        return False
+
+    paired = spatial.native_run(prepared, replace(settings, cancel_check=keep_running))
+    stepwise = spatial.native_run(
+        prepared, settings, checkpoint=lambda _: pytest.fail('unexpected checkpoint'), checkpoint_due=lambda: False)
+    assert callback_threads == {driver}
+    spatial._exact_resume_values(paired, stepwise)
 
 
 def assert_complete_thread_equivalence(native_path, value, threads):
