@@ -50,8 +50,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
     FIELD(max_iterations) FIELD(temperature_tolerance) FIELD(q_relative_tolerance)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHIterationSettings*) {
-    FIELD(max_iterations) FIELD(chunk_iterations) FIELD(temperature_tolerance) FIELD(q_relative_tolerance) FIELD(total_iteration_budget)
-    FIELD(accelerate) FIELD(acceleration_sweeps) FIELD(acceleration_history) FIELD(coupled_newton)
+    FIELD(max_iterations) FIELD(temperature_tolerance) FIELD(q_relative_tolerance) FIELD(total_iteration_budget)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHLinearStepRecord*) {
     FIELD(newton_step) FIELD(krylov_steps) FIELD(rebuilt) FIELD(rebuild_reason) FIELD(row_scale_min)
@@ -237,11 +236,8 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Full
 template<class Archive,class Value> void walk(Archive& archive,Value& value,SimpleF2State*) {
     FIELD(minimum_iterations) FIELD(streak) FIELD(window_start_iteration) FIELD(momentum_at_window_start) FIELD(previous)
 }
-template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHChunkState*) {
-    FIELD(count) FIELD(completed) FIELD(acceleration) FIELD(sweep_block)
-}
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHIterationState*) {
-    FIELD(temperature) FIELD(previous) FIELD(previous_q) FIELD(have_q) FIELD(chunk)
+    FIELD(temperature) FIELD(previous) FIELD(previous_q) FIELD(have_q)
     FIELD(ilut_state) FIELD(ilut_anchor_temperature) FIELD(total_krylov_steps) FIELD(max_step_krylov_steps)
     FIELD(factorizations) FIELD(max_step_true_residual)
 }
@@ -288,8 +284,8 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Simp
     FIELD(close_outlet_on_exit) FIELD(convergence) FIELD(accelerate_fixed_density)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full2DControl*) {
-    FIELD(flow) FIELD(outer_iterations) FIELD(thermal_iterations) FIELD(thermal_chunk) FIELD(outer_temperature_tolerance)
-    FIELD(outer_density_tolerance) FIELD(outer_relaxation) FIELD(thermal_q_tolerance) FIELD(pressure_shooting) FIELD(thermal_red_black)
+    FIELD(flow) FIELD(outer_iterations) FIELD(thermal_iterations) FIELD(outer_temperature_tolerance)
+    FIELD(outer_density_tolerance) FIELD(outer_relaxation) FIELD(thermal_q_tolerance) FIELD(pressure_shooting)
     FIELD(envelope_mode) FIELD(enthalpy) FIELD(model_h_iterations)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Simple2DResult*) {
@@ -324,16 +320,17 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHResult2D*) {
     FIELD(stop) FIELD(iterations) FIELD(residual) FIELD(q_b) FIELD(audit_available)
     FIELD(audit) FIELD(finishing_checks) FIELD(last_a) FIELD(last_b) FIELD(physical_audit_available)
-    FIELD(energy_error_ratio)
+    FIELD(energy_error_ratio) FIELD(total_krylov_steps) FIELD(max_step_krylov_steps)
+    FIELD(factorizations) FIELD(max_step_true_residual) FIELD(linear_steps)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full2DThermalState*) {
-    FIELD(model_h_iterations) FIELD(property_sampling) FIELD(temperature) FIELD(hv) FIELD(conductivity)
+    FIELD(model_h_iterations) FIELD(model_h_coupled_call) FIELD(property_sampling) FIELD(temperature) FIELD(hv) FIELD(conductivity)
     FIELD(pressure) FIELD(rho_cp) FIELD(mass_x) FIELD(mass_y) FIELD(inlet_capacity)
     FIELD(solid_conductivity) FIELD(h_a) FIELD(h_b) FIELD(actual_conductivity) FIELD(enthalpy_boundary_power)
     FIELD(result) FIELD(temperature_cp_coefficients) FIELD(temperature_algorithm) FIELD(physical_audit)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full2DOuterRecord*) {
-    FIELD(model_h_iterations) FIELD(iteration) FIELD(thermal_iterations) FIELD(thermal_converged) FIELD(outer_converged)
+    FIELD(model_h_iterations) FIELD(model_h_coupled_call) FIELD(iteration) FIELD(thermal_iterations) FIELD(thermal_residual) FIELD(thermal_converged) FIELD(outer_converged)
     FIELD(relative_density_change) FIELD(temperature_change) FIELD(enthalpy_algorithm) FIELD(thermal_temperature_update) FIELD(thermal_picard_relaxation)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full2DRefinedState*) {

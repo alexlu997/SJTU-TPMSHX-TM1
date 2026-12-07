@@ -10,7 +10,7 @@ from tm1.solvers.full_2d import _fine_evidence
 
 def test_main_and_fine_ordering_survive_fine_capture():
     fine_shape = (6, 8)
-    algorithm = 'model_h_tface_sou_fou_strict_v3'
+    algorithm = 'model_h_tface_sou_fou_strict_newton_gmres_ilut_v1'
     raw = dict(main=dict(temperature_evidence=dict(algorithm=algorithm)),
                fine=dict(temperature_evidence=dict(algorithm=algorithm)))
     _set_native_metadata(raw, 2, 'shared_fv_cc2d_tminmod_guarded_line_v1', (False, True))

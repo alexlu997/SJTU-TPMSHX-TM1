@@ -273,7 +273,8 @@ def test_saved_stage_states_and_resume(spatial, pair):
         saved = dict(stage_states[2])
         budget = 'state.result.outer_history.0.model_h_iterations.value.max_iterations'
         saved[budget] = np.zeros_like(saved[budget])
-        with pytest.raises(RuntimeError, match='invalid native model-h iteration record'):
+        with pytest.raises((ValueError, RuntimeError),
+                           match='invalid full 2D continuation coupled history settings|invalid native model-h iteration record'):
             full_2d.run_case(case, runtime, resume_state=saved)
 
 

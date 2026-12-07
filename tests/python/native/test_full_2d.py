@@ -104,8 +104,8 @@ def inputs(record):
         int(cfg['cfgA'].get('uniform_inlet_2d', False)), int(cfg['cfgB'].get('uniform_inlet_2d', False)),
         int(cfg['p_in_shooting']), 0,
         1, 1, solver.max_iter_simple or 10000,
-        2, solver.max_outer_ltne or 10, 12000 if has_water else 5000,
-        500 if mode != 'true_h' else 3,
+        2, solver.max_outer_ltne or 10, (12000 if has_water else 5000) if mode == 'true_h' else 100,
+        3 if mode == 'true_h' else 0,
         monitor.n_confirm, monitor.mom_every, monitor.stall_window, 0, int(z is not None)]
     scalars.extend([.7, .3, .3, 287.05, 0.,
         monitor.mom_tol, monitor.mass_local_tol, monitor.mass_global_tol, monitor.backflow_max,
@@ -367,19 +367,3 @@ def without_timing(value):
     if isinstance(value, list):
         return [without_timing(item) for item in value]
     return value
-
-
-@pytest.mark.parametrize('partial', [False, True])
-def test_true_h_red_black_control_preserves_actual_state(native, partial):
-    """The global red-black opt-in keeps the small-grid true-h temperature_sou state."""
-    case = prepare_case(configuration(mode='true_h', outer=2, partial=partial), case_id='energy2d-red-black')
-    reference = prepared_record(case)
-    request = dict(inputs(reference), full=1)
-    status, error, expected = native(request)
-    assert status == 0, error
-    request['flags'] = [*request['flags'][:11], 1, *request['flags'][12:]]
-    status, error, actual = native(request)
-    assert status == 0, error
-    np.testing.assert_equal(without_timing(actual), without_timing(expected))
-    assert actual['thermal']['result']['mode'] == 'true_h'
-    audit_coarse(actual, reference, full=True)

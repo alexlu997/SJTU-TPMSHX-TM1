@@ -253,23 +253,28 @@ def test_model_h_budget_reaches_main_refined_and_saved_result(tmp_path):
     from tm1.file_io.case_io import load_case, save_case
     from tm1.file_io.result_io import load_result, save_result
     cfg = typed.configuration(outer=2)
-    cfg = replace(cfg, fluid_A=replace(cfg.fluid_A, type='water', T_in_K=300.),
-                  solver=replace(cfg.solver, T_s_init_K=300., model_h_max_iterations=17,
-                                 model_h_temperature_tol_K=1e-5, model_h_q_relative_tol=1e-8))
+    cfg = replace(cfg, solver=replace(cfg.solver, model_h_max_iterations=1,
+                                      model_h_temperature_tol_K=1e-5, model_h_q_relative_tol=1e-8))
     prepared = prepare_case(cfg, case_id='model-h-controls-2d')
     save_case(prepared, tmp_path/'case.h5')
     prepared = load_case(tmp_path/'case.h5')
     stage = run_stage(prepared)
     raw, result = stage.native, stage.result
-    assert raw['main']['iterations'] == raw['fine']['iterations'] == 17
+    assert raw['main']['iterations'] == raw['fine']['iterations'] == 1
     assert not raw['thermal_ok'] and not raw['converged']
+    assert not raw['fine_accepted'] and not raw['fine_extrapolated']
     records = raw['model_h_iterations']['records']
     assert len(records) == len(raw['outer_history']) + 1
     assert records[-1]['stage'] == 'refined_thermal'
-    expected = dict(max_iterations=17, chunk_iterations=500,
-                    temperature_update_tolerance_K=1e-5, q_relative_tolerance=1e-8, total_iteration_budget=17)
+    expected = dict(iteration_unit='coupled_field_step', max_iterations=1,
+                    temperature_update_tolerance_K=1e-5, q_relative_tolerance=1e-8, total_iteration_budget=1)
     assert all(row['settings'] == expected for row in records)
+    assert all(len(row['linear_steps']) == 1 and row['factorizations'] == 1 for row in records)
     assert result.metadata['execution_record']['numerics']['effective_settings'] == expected
+    main_eff = result.metadata['effective_settings']['thermal']['main']
+    fine_eff = result.metadata['effective_settings']['thermal']['fine']
+    assert [dict(x) for x in main_eff['linear_steps']] == records[-2]['linear_steps']
+    assert [dict(x) for x in fine_eff['linear_steps']] == records[-1]['linear_steps']
     save_result(result, tmp_path/'result.h5')
     restored = load_result(tmp_path/'result.h5')
     assert restored.metadata['model_h_iterations'] == result.metadata['model_h_iterations']
@@ -283,12 +288,12 @@ def test_model_h_unset_budget_preserves_main_and_refined_defaults(mode):
     raw = run_stage(prepare_case(cfg, case_id='model-h-defaults-2d')).native
     records = raw['model_h_iterations']['records']
     assert records and records[-1]['stage'] == 'refined_thermal'
-    # Both routes have Fluid B water, so the outer 2D thermal budget is 12000.
-    assert all(row['settings']['max_iterations'] == 12000
-               for row in records if row['stage'] == 'outer_thermal')
-    assert records[-1]['settings']['max_iterations'] == (12000 if mode == 'model_h' else 5000)
+    # Both 2D model-h and strict temperature routes default to 100 coupled Newton steps on main and fine.
+    assert all(row['settings']['max_iterations'] == 100 and row['settings']['iteration_unit'] == 'coupled_field_step'
+               for row in records)
     assert records[-1]['settings']['q_relative_tolerance'] == .001
     assert all(row['settings']['temperature_update_tolerance_K'] == 1e-5 for row in records)
+    assert all(row['factorizations'] >= 1 and len(row['linear_steps']) >= 1 for row in records)
 
 
 @pytest.mark.parametrize('relaxation', [None, .35])

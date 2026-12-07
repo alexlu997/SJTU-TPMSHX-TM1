@@ -50,11 +50,16 @@ struct ModelHResult2D {
     bool audit_available;
     ModelHAudit2D audit;
     std::vector<ModelHFinishingCheck2D> finishing_checks;
-    // Last actual GS linearization, including restoration after rejected trials.
+    // Start-of-last-accepted-step temperatures used for linearization_defect.
     std::vector<double> last_a, last_b;
     // Independent common ledger; never promotes fullCC to model-h eligibility.
     bool physical_audit_available = false;
     double energy_error_ratio = std::numeric_limits<double>::quiet_NaN();
+    std::size_t total_krylov_steps = 0;
+    std::size_t max_step_krylov_steps = 0;
+    std::size_t factorizations = 0;
+    double max_step_true_residual = 0.;
+    std::vector<ModelHLinearStepRecord> linear_steps;
 };
 
 struct ModelHRunState2D {
@@ -77,7 +82,7 @@ public:
     ~ModelHRun2D();
     ModelHRun2D(const ModelHRun2D&)=delete;
     ModelHRun2D& operator=(const ModelHRun2D&)=delete;
-    // Advance one complete selection, or one nonaccelerated chunk.
+    // Advance one coupled Newton-GMRES step.
     ModelHPhase advance();
     ModelHPhase phase() const;
     ModelHRunState2D snapshot() const;
@@ -88,10 +93,10 @@ private:
 };
 
 // Complete fixed-flow 2D model-h thermal driver, in W/m and kg/(s m).
-// A -> solid -> B, with frozen-face SOU by default on both fluids.
-// Serial or two-color GS, original 0.2 fluid damping, optional existing
-// Anderson policy, charged chunk/trial budgets and final nonlinear audit.
-// Grid requires nz==1,dz==1. Coefficients and signed full mass faces are
+// Solves the coupled A/solid/B enthalpy-balance system with exact SOU Newton
+// steps, right-preconditioned restarted GMRES(30), row-equilibrated natural
+// FOU-ILUT preconditioning, backtracking line search, and final nonlinear audit.
+// Grid requires nz==1, dz==1. Coefficients and signed full mass faces are
 // caller-owned immutable inputs; state arrays must not alias each other or
 // inputs. Progress/cancel callbacks must not mutate any borrowed arrays.
 // No EOS, SIMPLE or outer property refresh is performed here. In particular,
@@ -104,7 +109,7 @@ private:
 // half-cell distance and one-sided outflow reconstruction; a one-cell axis
 // retains FOU. The default model-h boundary reconstruction is unchanged.
 // Optional prescribed B requires this strict mode;
-// B is copied once, then excluded from updates, Anderson and solved equations.
+// B is copied once, then excluded from updates and solved equations.
 // A zero-budget or cancelled strict call has no physical audit.
 ModelHResult2D solve_model_h_2d(const GridView& grid, const ModelHFluid2D& a,
                               const ModelHFluid2D& b, ArrayView<const double> k_ss,

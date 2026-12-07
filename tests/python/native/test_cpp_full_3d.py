@@ -41,11 +41,11 @@ def case(pair='air-air', cap=30):
 
 
 def saved_case(pair='air-air', *, prepared_values=(), environment=(), directions=None, counts=None, mesh=None,
-               **parameters):
+               lz_m=None, full_z=False, **parameters):
     """Return a prepared 3D case with changed saved parameters, environment and run limits."""
     from tm1.data_types.portable_data import mutable_data
     from tests.python.native.test_full_3d import prepared_case
-    base = prepared_case(pair, directions=directions, counts=counts, mesh=mesh)
+    base = prepared_case(pair, directions=directions, counts=counts, mesh=mesh, lz_m=lz_m, full_z=full_z)
     values = mutable_data(base.parameters)
     values.update(parameters)
     values['prepared'].update(prepared_values)
@@ -795,17 +795,66 @@ def test_integral_temperature_delegate_receives_model_h_controls(native_path, nz
     calls = stage.native['model_h_iterations']['records']
     assert len(calls) == 2
     for row in calls:
+        assert row['settings']['iteration_unit'] == 'coupled_field_step'
         assert row['settings']['max_iterations'] == 17
         assert row['settings']['temperature_update_tolerance_K'] == 1e-5
         assert row['settings']['q_relative_tolerance'] == 1e-8
-        if nz == 1:
-            assert row['settings']['chunk_iterations'] == 500
-        else:
-            assert row['settings']['iteration_unit'] == 'coupled_field_step'
-            assert 'chunk_iterations' not in row['settings']
+        assert 'chunk_iterations' not in row['settings']
+        assert 'acceleration' not in row['settings']
+        assert row['linear_steps'] and row['factorizations'] >= 1
     main = dict(stage.result.metadata['effective_settings']['thermal']['main'])
     assert 'relaxation' not in main
     assert {key: main[key] for key in calls[-1]['settings']} == calls[-1]['settings']
+    assert main['total_krylov_steps'] == calls[-1]['total_krylov_steps']
+    assert main['factorizations'] == calls[-1]['factorizations']
+    assert [dict(x) for x in main['linear_steps']] == calls[-1]['linear_steps']
+
+
+def test_nz1_delegate_physical_thickness_scaling_and_coupled_telemetry(native_path):
+    """Verify Nz=1 coupled 2D delegate divides mass by Lz and scales returned powers and ledger by Lz."""
+    c_thin = saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
+                        lz_m=0.04, full_z=True, prepared_values=dict(max_outer=2))
+    c_thick = saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
+                         lz_m=0.08, full_z=True, prepared_values=dict(max_outer=2))
+    s_thin = run_stage(c_thin, control(native_path))
+    s_thick = run_stage(c_thick, control(native_path))
+    for stage in (s_thin, s_thick):
+        assert stage.native['native_metadata']['algorithm'] == 'model_h_tface_sou_fou_strict_newton_gmres_ilut_v1'
+        calls = stage.native['model_h_iterations']['records']
+        assert calls and all(row['settings']['iteration_unit'] == 'coupled_field_step' for row in calls)
+        assert all(row['settings']['total_iteration_budget'] == 100 for row in calls)
+        assert all('chunk_iterations' not in row['settings'] for row in calls)
+        main = stage.result.metadata['effective_settings']['thermal']['main']
+        assert main['total_krylov_steps'] == calls[-1]['total_krylov_steps']
+        assert main['factorizations'] == calls[-1]['factorizations']
+        for side in (0, 1):
+            # Active z-boundary mass faces must stay zero on Nz=1.
+            assert np.all(stage.native['mass'][side][2] == 0.)
+    # Identical 2D planar problem with 2x physical thickness must yield matching temperatures and 2x duties/ledger
+    # within 3D SIMPLE flow stopping tolerance.
+    np.testing.assert_allclose(s_thick.result.fields['Ta'], s_thin.result.fields['Ta'], rtol=1e-6, atol=5e-4)
+    np.testing.assert_allclose(s_thick.result.fields['Tb'], s_thin.result.fields['Tb'], rtol=1e-6, atol=5e-4)
+    np.testing.assert_allclose(s_thick.result.fields['Ts'], s_thin.result.fields['Ts'], rtol=1e-6, atol=5e-4)
+    m_thin, m_thick = evaluate(s_thin.result).metrics, evaluate(s_thick.result).metrics
+    np.testing.assert_allclose(m_thick['Q_A'].value, 2. * m_thin['Q_A'].value, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(m_thick['Q_B'].value, 2. * m_thin['Q_B'].value, rtol=1e-5, atol=1e-6)
+    e_thin = evaluate_physical_balance(s_thin.result)['energy']
+    e_thick = evaluate_physical_balance(s_thick.result)['energy']
+    for energy in (e_thin, e_thick):
+        assert energy['status'] == 'available' and energy['physical_boundary_complete']
+        assert energy['relative_external_imbalance'] < 1e-12
+        for phase in ('A', 'B', 'solid'):
+            assert energy['phases'][phase]['advective_out']['z-'] == 0.
+            assert energy['phases'][phase]['advective_out']['z+'] == 0.
+            assert energy['phases'][phase]['diffusive_out']['z-'] == 0.
+            assert energy['phases'][phase]['diffusive_out']['z+'] == 0.
+    for phase in ('A', 'B'):
+        np.testing.assert_allclose(
+            e_thick['phases'][phase]['advective_out_sum'],
+            2. * e_thin['phases'][phase]['advective_out_sum'], rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(
+            e_thick['phases'][phase]['diffusive_out_sum'],
+            2. * e_thin['phases'][phase]['diffusive_out_sum'], rtol=1e-5, atol=1e-6)
 
 
 class _PauseCheckpoint(Exception):
@@ -1213,8 +1262,6 @@ def _inner_position(state):
             path = prefix+owner+'.value.'
             result = path+('iteration.' if owner == 'staggered' else '')+'result.'
             position = int(state[result+'iterations'][0])
-            if owner == 'model_h_2d' and state[path+'iteration.chunk.present'][0]:
-                position += int(state[path+'iteration.chunk.value.completed'][0])
             return owner, position
     raise AssertionError('active thermal state has no owner')
 
@@ -1309,7 +1356,7 @@ def test_inner_flow_checkpoint_keeps_complete_result(native_path, phase, iterati
 @pytest.mark.parametrize('damage', ['flow_budget', 'flow_monitor', 'flow_previous', 'flow_field',
                                     'thermal_budget', 'remaining_budget', 'owner', 'initial',
                                     'shared_field', 'iteration', 'thermal_input', 'record_budget', 'initial_value',
-                                    'coupled_newton', 'ilut_state', 'ilut_anchor_empty', 'linear_telemetry',
+                                    'total_budget', 'ilut_state', 'ilut_anchor_empty', 'linear_telemetry',
                                     'startup_attempt', 'startup_alpha'])
 def test_inner_checkpoint_rejects_damaged_iteration(native_path, damage):
     prepared = _inner_prepared('model_h_accelerated')
@@ -1344,8 +1391,8 @@ def test_inner_checkpoint_rejects_damaged_iteration(native_path, damage):
         saved['state.thermal.value.initial.0'][0] += 1.
     elif damage == 'record_budget':
         saved['state.thermal.value.record.model_h_iterations.0.max_iterations'][0] += 1
-    elif damage == 'coupled_newton':
-        saved['state.thermal.value.record.model_h_iterations.0.coupled_newton'][0] = 0
+    elif damage == 'total_budget':
+        saved['state.thermal.value.record.model_h_iterations.0.total_iteration_budget'][0] += 1
     elif damage == 'ilut_state':
         saved['state.thermal.value.model_h_3d.value.iteration.ilut_state'][0] = 99
     elif damage == 'ilut_anchor_empty':

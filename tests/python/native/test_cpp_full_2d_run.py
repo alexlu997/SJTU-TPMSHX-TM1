@@ -220,7 +220,8 @@ def inner_case(route, *, simple=40):
     cfg = configuration(mode='true_h' if eos else route, outer=2, simple_max=simple, partial=not eos)
     settings = (dict(ltne_enthalpy_outer=12, ltne_enthalpy_nsweep=3,
                      enthalpy_algorithm=route if route.startswith('temperature_') else 'temperature_sou')
-                if eos else dict(model_h_max_iterations=79))
+                if eos else dict(model_h_max_iterations=8, model_h_temperature_tol_K=1e-12,
+                                 model_h_q_relative_tol=1e-12))
     cfg = replace(cfg, solver=replace(cfg.solver, Nx=4, Ny=3 if eos else 6, **settings))
     return prepare_case(cfg, case_id='full2d-inner-'+route)
 
@@ -229,10 +230,7 @@ def inner_position(state):
     prefix = 'state.thermal.value.'
     owner = 'model_h' if state[prefix+'model_h.present'][0] else 'enthalpy'
     prefix += owner+'.value.'
-    position = int(state[prefix+'result.iterations'][0])
-    if owner == 'model_h' and state[prefix+'iteration.chunk.present'][0]:
-        position += int(state[prefix+'iteration.chunk.value.completed'][0])
-    return position
+    return int(state[prefix+'result.iterations'][0])
 
 
 def compare_native(actual, expected):
@@ -257,7 +255,7 @@ def test_inner_thermal_checkpoint_keeps_complete_result(route, after_update):
 
 
 @pytest.mark.parametrize('route', ['temperature', 'model_h'])
-@pytest.mark.parametrize('position', [0, 25, 50])
+@pytest.mark.parametrize('position', [0, 1, 2])
 def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
     prepared = inner_case(route)
     expected = raw(prepared)
@@ -272,6 +270,14 @@ def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
     assert saved[fine+'thermal.mass_x.0'].size > saved['state.result.thermal.mass_x.0'].size
     assert saved[fine+'thermal.temperature.0'].size == 4*saved['state.result.thermal.temperature.0'].size
     compare_native(raw(prepared, resume_state=saved), expected)
+    # Immediate snapshot + double restore at refinement_boundary must stay bit-exact.
+    resumed_snap = {}
+    def snap_immediately(state):
+        resumed_snap.update(state)
+        raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        raw(prepared, resume_state=saved, checkpoint=snap_immediately)
+    compare_native(raw(prepared, resume_state=resumed_snap), expected)
 
 
 @pytest.mark.parametrize('outer', [0, 1])
@@ -323,16 +329,19 @@ def test_inner_flow_keeps_two_workers_and_original_callback_positions():
 @pytest.mark.parametrize('damage', ['flow_budget', 'flow_monitor', 'flow_previous', 'flow_field',
     'flow_shared_field', 'flow_geometry', 'flow_owner', 'flow_acceleration',
     'flow_acceleration_extent', 'flow_acceleration_budget', 'thermal_owner', 'thermal_field',
-    'thermal_shared_field', 'thermal_budget', 'thermal_settings', 'thermal_input', 'fine_grid', 'fine_port'])
+    'thermal_shared_field', 'thermal_budget', 'thermal_ilut_state', 'thermal_factor_nnz_zero',
+    'thermal_mid_budget_201', 'thermal_over_400', 'thermal_settings', 'thermal_input',
+    'fine_grid', 'fine_port', 'fine_factor_nnz_zero', 'fine_factor_nnz_mismatch', 'fine_stop_reason'])
 def test_inner_checkpoint_rejects_damaged_iteration(damage):
     prepared = inner_case('model_h')
+    need_pos = 2 if damage == 'fine_factor_nnz_mismatch' else 1
     saved = {}
     def pause(state):
         phase = 6 if damage.startswith('flow') else 8 if damage.startswith('fine') else 7
         if state['state.phase'][0] != phase:
             return
         position = state['state.flow.value.0.iteration.value.result.iterations'][0] if phase == 6 else inner_position(state)
-        if position > 0:
+        if position >= need_pos:
             saved.update(state)
             raise PauseCheckpoint
     with pytest.raises(PauseCheckpoint):
@@ -366,7 +375,29 @@ def test_inner_checkpoint_rejects_damaged_iteration(damage):
     elif damage == 'thermal_shared_field':
         saved[thermal+'iteration.temperature.0'] = saved['state.result.thermal.temperature.0'].copy()
     elif damage == 'thermal_budget':
-        saved[thermal+'iteration.chunk.value.completed'][0] = 99999
+        saved[thermal+'result.iterations'][0] = 99999
+    elif damage == 'thermal_ilut_state':
+        saved[thermal+'iteration.ilut_state'][0] = 9
+    elif damage in ('thermal_factor_nnz_zero', 'fine_factor_nnz_zero'):
+        saved[thermal+'result.linear_steps.0.factor_nnz'][0] = 0
+    elif damage == 'fine_factor_nnz_mismatch':
+        saved[thermal+'result.linear_steps.1.factor_nnz'][0] += 1
+    elif damage == 'fine_stop_reason':
+        saved[thermal+'result.stop'][0] = 0
+    elif damage == 'thermal_mid_budget_201':
+        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 201
+        saved[thermal+'result.linear_steps.0.rebuilt'][0] = 0
+        saved[thermal+'result.linear_steps.0.rebuild_reason'][0] = 0
+        saved[thermal+'iteration.total_krylov_steps'][0] = 201
+        saved[thermal+'iteration.max_step_krylov_steps'][0] = 201
+        saved[thermal+'result.total_krylov_steps'][0] = 201
+        saved[thermal+'result.max_step_krylov_steps'][0] = 201
+    elif damage == 'thermal_over_400':
+        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 401
+        saved[thermal+'iteration.total_krylov_steps'][0] = 401
+        saved[thermal+'iteration.max_step_krylov_steps'][0] = 401
+        saved[thermal+'result.total_krylov_steps'][0] = 401
+        saved[thermal+'result.max_step_krylov_steps'][0] = 401
     elif damage == 'thermal_settings':
         saved['state.result.thermal.model_h_iterations.value.max_iterations'][0] += 1
     elif damage == 'thermal_input':
@@ -375,7 +406,7 @@ def test_inner_checkpoint_rejects_damaged_iteration(damage):
         saved['state.result.refined.value.dx'][0] *= .99
     else:
         saved['state.result.refined.value.inlet_profile.0'][0] += .1
-    with pytest.raises(ValueError, match='state|continuation|SIMPLE|model-h|chunk|monitor'):
+    with pytest.raises(ValueError, match='state|continuation|SIMPLE|model-h|ILUT|monitor|range|iteration|linear'):
         raw(prepared, resume_state=saved)
 
 

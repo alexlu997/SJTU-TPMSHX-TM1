@@ -36,7 +36,7 @@ def test_full_2d_identity_roundtrip(mode, tmp_path):
     stage = run_stage(case, control)
     raw, result = stage.native, stage.result
     assert raw['main']['mode'] == mode
-    expected = 'shared_fv_model_h_2d_defect_v1' if mode == 'model_h' else 'model_h_tface_sou_fou_strict_v3'
+    expected = 'shared_fv_model_h_2d_sou_newton_gmres_ilut_v1' if mode == 'model_h' else 'model_h_tface_sou_fou_strict_newton_gmres_ilut_v1'
     assert raw['effective_settings']['thermal']['algorithm'] == expected
     assert raw['native_metadata'] == dict(abi=2, algorithm=expected, red_black=False)
     assert dict(result.metadata['native']) == raw['native_metadata']
@@ -62,7 +62,7 @@ def test_full_3d_identity_uses_executed_route(route, counts, options):
     raw = run_stage(prepared, control).native
     assert raw['mode'] == ('model_h' if route == 'model_h' else 'temperature')
     expected = {'model_h': 'shared_fv_model_h_3d_sou_newton_gmres_ilut_v1',
-                'cc2d': 'model_h_tface_sou_fou_strict_v3',
+                'cc2d': 'model_h_tface_sou_fou_strict_newton_gmres_ilut_v1',
                 'cc3d': 'model_h_tface_sou_sou_strict_newton_gmres_ilut_v1',
                 'staggered': 'shared_fv_staggered_tminmod_picard_v1'}[route]
     assert raw['native_metadata'] == dict(abi=2, algorithm=expected, red_black=False)

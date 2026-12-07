@@ -15,7 +15,6 @@
 namespace tpmshx::stages {
 struct VolumeBuffers {
     std::vector<tpmshx_model_h_iteration_record_v1> model_h_iterations;
-    std::vector<tpmshx_model_h_acceleration_v1> model_h_acceleration;
     Full3DResult result;
     std::array<std::vector<VolumePressureIteration>, 2> pressure;
     std::array<std::vector<double>, 2> momentum;
@@ -214,7 +213,7 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
         for (std::size_t attempt = 0; attempt < h.model_h_iterations.size(); ++attempt) {
             const auto& settings = h.model_h_iterations[attempt];
             auto rec = model_h_c_views::iteration_record(settings, h.outer_index, attempt);
-            if (settings.coupled_newton && attempt < h.model_h_coupled_calls.size()) {
+            if (attempt < h.model_h_coupled_calls.size()) {
                 const auto& call = h.model_h_coupled_calls[attempt];
                 rec.total_krylov_steps = call.total_krylov_steps;
                 rec.max_step_krylov_steps = call.max_step_krylov_steps;
@@ -231,10 +230,6 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
                 rec.linear_step_count = steps.size();
             }
             o.model_h_iterations.push_back(rec);
-            if (!settings.coupled_newton) {
-                o.model_h_acceleration.push_back({static_cast<uint32_t>(settings.accelerate),
-                    settings.acceleration_sweeps, settings.acceleration_history});
-            }
         }
         VolumeOuter record{}; record.outer_index = h.outer_index; record.thermal_iterations = h.thermal_iterations;
         record.thermal_residual = h.thermal_residual;
@@ -423,8 +418,6 @@ std::unique_ptr<VolumeRaw> SavedVolumeRun::transfer() {
                             r.stop == Full3DStop::cancelled ? 0 : o.last_ranges.size()};
         out->sampling = {o.property_sampling.data(), o.property_sampling.size()};
         out->model_h_iterations = {o.model_h_iterations.data(), o.model_h_iterations.size()};
-        out->model_h_acceleration = o.model_h_acceleration.data();
-        out->model_h_acceleration_count = o.model_h_acceleration.size();
         return out;
     });
 }

@@ -53,6 +53,18 @@ struct GmresPolicy {
     double true_residual_limit = model_h_common::coupled_gmres_true_residual_limit;
 };
 
+inline GmresPolicy gmres_policy_2d() {
+    GmresPolicy policy;
+    policy.restart = 30;
+    policy.max_krylov = static_cast<int>(model_h_common::coupled_gmres_limits_2d.max_krylov);
+    policy.mid_rebuild_krylov = static_cast<int>(model_h_common::coupled_gmres_limits_2d.mid_rebuild_krylov);
+    policy.slow_invalidate_krylov = static_cast<int>(model_h_common::coupled_gmres_limits_2d.slow_invalidate_krylov);
+    policy.fill_factor = 3;
+    policy.drop_tolerance = 1e-4;
+    policy.true_residual_limit = model_h_common::coupled_gmres_true_residual_limit;
+    return policy;
+}
+
 struct GmresStepOutcome {
     Eigen::VectorXd delta;
     std::size_t krylov_steps = 0;

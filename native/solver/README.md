@@ -28,7 +28,7 @@
 - 压力修正、候选解与收敛判据
   - [simple_pressure.cpp](simple_pressure.cpp) · [pressure_candidate.cpp](pressure_candidate.cpp) · [simple_convergence.cpp](simple_convergence.cpp)
 - model-h 热方程
-  - [model_h_2d.cpp](model_h_2d.cpp) · [model_h_3d.cpp](model_h_3d.cpp) · [model_h_common.hpp](model_h_common.hpp)
+  - [model_h_2d.cpp](model_h_2d.cpp) · [model_h_3d.cpp](model_h_3d.cpp) · [model_h_coupled_gmres.hpp](model_h_coupled_gmres.hpp) · [model_h_common.hpp](model_h_common.hpp)
 - 焓方程、状态方程和扫掠
   - [enthalpy_driver.cpp](enthalpy_driver.cpp) · [enthalpy_eos.cpp](enthalpy_eos.cpp) · [enthalpy_sweeps.cpp](enthalpy_sweeps.cpp)
 - 温度方程与交错网格离散

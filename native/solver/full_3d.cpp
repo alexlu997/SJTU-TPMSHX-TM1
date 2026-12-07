@@ -201,10 +201,11 @@ Full3DThermalMode thermal_mode(const Full3DInput& in,const Full3DControl& c) {
     return Full3DThermalMode::temperature;
 }
 
-bool uses_model_h_3d_route(const Full3DInput& in,const Full3DControl& c) {
+bool uses_coupled_model_h_route(const Full3DInput& in,const Full3DControl& c) {
     const auto mode=thermal_mode(in,c);
     if(mode==Full3DThermalMode::model_h)return true;
-    return mode==Full3DThermalMode::temperature && in.geometry.grid.nz>1 && !c.conservative && c.force_cell_centered;
+    return mode==Full3DThermalMode::temperature
+        && (in.geometry.grid.nz==1 || (!c.conservative && c.force_cell_centered));
 }
 
 std::size_t model_h_3d_budget(const Full3DControl& c) {
@@ -273,11 +274,11 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
         if(!integral)throw std::invalid_argument("model-h iteration controls require an integral h(T) route");
     }
     if(!c.enthalpy.cpu_threads)throw std::invalid_argument("CPU thread count must be positive");
-    const bool uses_3d_mh=uses_model_h_3d_route(in,c);
+    const bool uses_mh=uses_coupled_model_h_route(in,c);
     if(!c.max_outer || !c.initial_simple_iterations || !c.warm_simple_iterations
-       || (!uses_3d_mh && !c.thermal_iterations)
+       || (!uses_mh && !c.thermal_iterations)
        || !std::isfinite(c.outer_temperature_tolerance) || c.outer_temperature_tolerance<=0.
-       || (!uses_3d_mh && (!std::isfinite(c.thermal_relaxation) || c.thermal_relaxation<=0. || c.thermal_relaxation>1.)))
+       || (!uses_mh && (!std::isfinite(c.thermal_relaxation) || c.thermal_relaxation<=0. || c.thermal_relaxation>1.)))
         throw std::invalid_argument("invalid full 3D iteration controls");
     if(c.envelope_mode<0 || c.envelope_mode>2)
         throw std::invalid_argument("invalid full 3D resolved mode");
@@ -301,7 +302,7 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
     // These existing options are implemented in subsequent qualified slices;
     // failing before state initialization prevents a silent substitute solve.
     if(g.nz==1) {
-        if(c.thermal_relaxation!=.7 || in.a.direction>3 || (in.solve_b && in.b.direction>3))
+        if((!uses_mh && c.thermal_relaxation!=.7) || in.a.direction>3 || (in.solve_b && in.b.direction>3))
             throw std::invalid_argument("Nz=1 uses the original 2D thermal direction and relaxation contract");
         if(std::any_of(in.sources.begin(),in.sources.end(),[](auto x){return x.size>0;}))
             throw std::invalid_argument("Nz=1 thermal delegate has no MMS source hooks");
@@ -1027,8 +1028,8 @@ void ThermalRun::begin(std::size_t outer) {
     run.evidence=prepare(outer>0 || control.initial_solid_temperature.has_value(),outer);
     run.record.outer_index=outer;run.evidence.outer_index=outer;
     run.initial=temperature;
-    const bool uses_3d_mh=uses_model_h_3d_route(input,control);
-    run.remaining=uses_3d_mh ? model_h_3d_budget(control)
+    const bool uses_mh=uses_coupled_model_h_route(input,control);
+    run.remaining=uses_mh ? model_h_3d_budget(control)
         : detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
             control.thermal_relaxation).max_iterations;
     run.startup_attempt=0;
@@ -1041,10 +1042,10 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
     auto& run=*pending;auto& e=run.evidence;const auto& g=input.geometry.grid;
     const auto& geo=input.geometry;const bool true_h=mode==Full3DThermalMode::true_h;
     if(saved && saved->enthalpy) {start_enthalpy(&*saved->enthalpy);return;}
-    const bool uses_3d_mh=uses_model_h_3d_route(input,control);
+    const bool uses_mh=uses_coupled_model_h_route(input,control);
     auto tc=detail::volume_thermal_controls(control.thermal_iterations,control.model_h_iterations.max_iterations,
         control.thermal_relaxation);
-    const auto total=uses_3d_mh ? model_h_3d_budget(control) : tc.max_iterations;
+    const auto total=uses_mh ? model_h_3d_budget(control) : tc.max_iterations;
     tc.max_iterations=run.budget;tc.cancel=control.cancel;tc.context=control.context;
     std::array<TemperatureBoundary,2> bc;
     for(std::size_t s=0;s<2;++s)bc[s]={active(s)?side(s).direction:3,side(s).inlet_temperature,{},
@@ -1115,8 +1116,16 @@ void ThermalRun::start(const Full3DThermalRunState* saved) {
                         planar_mass[s][axis]=e.mass[s][axis];
                         for(double& value:planar_mass[s][axis])value/=depth;
                     }
-                    ModelHControl2D mc{run.budget,500,2e-8,true,false,false,control.cancel,nullptr,control.context};
-                    mc.second_order_b=false;mc.strict_energy_balance=true;
+                    ModelHControl2D mc;
+                    mc.max_iterations=run.budget;
+                    mc.q_relative_tolerance=2e-8;
+                    mc.warm_start=true;
+                    mc.cancel=control.cancel;
+                    mc.context=control.context;
+                    mc.second_order_b=false;
+                    mc.strict_energy_balance=true;
+                    mc.step_limit=run.startup_alpha_max;
+                    mc.cpu_threads=control.enthalpy.cpu_threads;
                     const auto settings=model_h_common::apply_iteration_tolerances(mc,control.model_h_iterations,total);
                     if(!saved)run.record.model_h_iterations.push_back(settings);
                     const ModelHFluid2D a{input.a.fluid,view(conductivity[0]),view(hv[0]),view(planar_mass[0][0]),view(planar_mass[0][1]),ba};
@@ -1241,8 +1250,17 @@ bool ThermalRun::advance() {
         if(model_h_2d->phase()==ModelHPhase::active && model_h_2d->advance()==ModelHPhase::active)return false;
         const auto value=model_h_2d->take_result();model_h_2d.reset();
         solved={value.stop,value.iterations,value.residual,value.q_b};
+        if(value.stop!=TemperatureStop::cancelled) {
+            const bool call_boundary_complete=e.physical_audit
+                ? e.physical_audit->boundary_complete
+                : (!value.audit_available || value.audit.boundary_complete);
+            record.model_h_coupled_calls.push_back({
+                value.total_krylov_steps, value.max_step_krylov_steps, value.factorizations,
+                value.max_step_true_residual, call_boundary_complete, value.linear_steps
+            });
+        }
         if(!value.physical_audit_available)e.physical_audit.reset();
-        e.temperature_algorithm="model_h_tface_sou_fou_strict_v3";
+        e.temperature_algorithm="model_h_tface_sou_fou_strict_newton_gmres_ilut_v1";
         if(e.physical_audit) {
             auto& audit=*e.physical_audit;const double depth=sum(g.dz);
             for(auto& phase:audit.advective_out)for(auto& plane:phase)for(double& v:plane)v*=depth;
@@ -1708,13 +1726,14 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
     if(state.result.outer_ok!=completed
        || state.result.stop!=(completed?Full3DStop::converged:Full3DStop::iteration_limit))
         throw std::invalid_argument("full 3D continuation exit differs from its history");
-    const bool expect_coupled_3d=uses_model_h_3d_route(input,control);
+    const bool expect_coupled=uses_coupled_model_h_route(input,control);
+    const auto& gmres_limits=g.nz==1?model_h_common::coupled_gmres_limits_2d:model_h_common::coupled_gmres_limits_3d;
     const auto route_mode=thermal_mode(input,control);
     const auto coupled_total=model_h_3d_budget(control);
     const double coupled_tol=control.model_h_iterations.temperature_tolerance
         ?control.model_h_iterations.temperature_tolerance:.01;
     const double coupled_q_tol=control.model_h_iterations.q_relative_tolerance
-        ?control.model_h_iterations.q_relative_tolerance:1e-4;
+        ?control.model_h_iterations.q_relative_tolerance:(g.nz==1?2e-8:1e-4);
     const auto equal_step=[](const ModelHLinearStepRecord& a,const ModelHLinearStepRecord& b) {
         return a.newton_step==b.newton_step && a.krylov_steps==b.krylov_steps
             && a.rebuilt==b.rebuilt && a.rebuild_reason==b.rebuild_reason
@@ -1751,15 +1770,15 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
         }
         (void)model_h_common::validate_coupled_linear_steps(
             call.linear_steps,call.total_krylov_steps,call.max_step_krylov_steps,
-            call.factorizations,call.max_step_true_residual,step_limit);
+            call.factorizations,call.max_step_true_residual,step_limit,gmres_limits);
     };
     for(std::size_t i=0;i<outer;++i) {
         const auto& rec=state.result.outer[i];
         if(rec.outer_index!=i
            || rec.rejected_startup_iterations.size()!=rec.rejected_startup_reasons.size()
-           || rec.model_h_coupled_calls.size()!=(expect_coupled_3d?rec.model_h_iterations.size():std::size_t{0}))
+           || rec.model_h_coupled_calls.size()!=(expect_coupled?rec.model_h_iterations.size():std::size_t{0}))
             throw std::invalid_argument("invalid full 3D continuation history");
-        if(expect_coupled_3d) {
+        if(expect_coupled) {
             const bool allow_startup=route_mode==Full3DThermalMode::model_h
                 && (input.a.fluid==Fluid::water || input.b.fluid==Fluid::water) && i==0;
             if(rec.model_h_iterations.size()!=rec.rejected_startup_iterations.size()+1
@@ -1772,9 +1791,7 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
             double alpha=1.;
             for(std::size_t attempt=0;attempt<rec.model_h_iterations.size();++attempt) {
                 const auto& settings=rec.model_h_iterations[attempt];
-                if(!settings.coupled_newton || settings.accelerate || settings.chunk_iterations!=0
-                   || settings.acceleration_sweeps!=0 || settings.acceleration_history!=0
-                   || settings.max_iterations!=bgt || settings.temperature_tolerance!=coupled_tol
+                if(settings.max_iterations!=bgt || settings.temperature_tolerance!=coupled_tol
                    || settings.q_relative_tolerance!=coupled_q_tol || settings.total_iteration_budget!=coupled_total)
                     throw std::invalid_argument("invalid full 3D continuation coupled history settings");
                 const bool is_rejected=attempt<rec.rejected_startup_iterations.size();
@@ -1894,14 +1911,13 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
            || (run.model_h_3d && !(model || (!eos && !staggered && g.nz>1)))
            || record.rejected_startup_iterations.size()!=record.rejected_startup_reasons.size())
             throw std::invalid_argument("invalid full 3D continuation thermal owner");
-        const bool uses_3d_mh=run.model_h_3d.has_value();
-        const auto total=uses_3d_mh ? model_h_3d_budget(control)
+        const bool integral=run.model_h_2d.has_value() || run.model_h_3d.has_value();
+        const auto total=integral ? model_h_3d_budget(control)
             : (control.model_h_iterations.max_iterations
                 ?control.model_h_iterations.max_iterations:control.thermal_iterations);
         const bool startup=model && (input.a.fluid==Fluid::water || input.b.fluid==Fluid::water) && outer==0;
         auto remaining=total,budget=eos?std::size_t{0}:total;
         double expected_alpha=1.;
-        const bool integral=run.model_h_2d.has_value() || run.model_h_3d.has_value();
         if(record.model_h_iterations.size()!=(integral?record.rejected_startup_iterations.size()+1:0))
             throw std::invalid_argument("invalid full 3D continuation thermal call history");
         for(std::size_t attempt=0;attempt<record.model_h_iterations.size();++attempt) {
@@ -1910,24 +1926,13 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
                 ?control.model_h_iterations.temperature_tolerance:.01;
             const double q_tolerance=control.model_h_iterations.q_relative_tolerance
                 ?control.model_h_iterations.q_relative_tolerance:g.nz==1?2e-8:1e-4;
-            if(uses_3d_mh) {
-                if(!settings.coupled_newton || settings.accelerate || settings.chunk_iterations!=0
-                   || settings.acceleration_sweeps!=0 || settings.acceleration_history!=0
-                   || settings.max_iterations!=budget || settings.temperature_tolerance!=tolerance
-                   || settings.q_relative_tolerance!=q_tolerance || settings.total_iteration_budget!=total)
-                    throw std::invalid_argument("full 3D continuation thermal settings differ from input");
-            } else {
-                if(settings.coupled_newton || settings.accelerate
-                   || settings.acceleration_sweeps!=25 || settings.acceleration_history!=6
-                   || settings.max_iterations!=budget || settings.chunk_iterations!=500u
-                   || settings.temperature_tolerance!=tolerance || settings.q_relative_tolerance!=q_tolerance
-                   || settings.total_iteration_budget!=total)
-                    throw std::invalid_argument("full 3D continuation thermal settings differ from input");
-            }
+            if(settings.max_iterations!=budget || settings.temperature_tolerance!=tolerance
+               || settings.q_relative_tolerance!=q_tolerance || settings.total_iteration_budget!=total)
+                throw std::invalid_argument("full 3D continuation thermal settings differ from input");
             if(attempt==record.rejected_startup_iterations.size())break;
             const auto charged=record.rejected_startup_iterations[attempt];
             const double next_alpha=0.5*expected_alpha;
-            if(!startup || !uses_3d_mh || !charged || charged>budget || charged>=remaining
+            if(!startup || !run.model_h_3d.has_value() || !charged || charged>budget || charged>=remaining
                || next_alpha<water_startup_alpha_min*0.999999
                || attempt>=record.model_h_coupled_calls.size())
                 throw std::invalid_argument("invalid full 3D continuation startup history");
@@ -1942,7 +1947,7 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
            || run.remaining!=remaining || run.budget!=budget
            || run.startup_attempt!=record.rejected_startup_iterations.size()
            || run.startup_alpha_max!=expected_alpha
-           || record.model_h_coupled_calls.size()!=(uses_3d_mh?record.rejected_startup_iterations.size():std::size_t{0}))
+           || record.model_h_coupled_calls.size()!=(integral?record.rejected_startup_iterations.size():std::size_t{0}))
             throw std::invalid_argument("invalid full 3D continuation thermal budget");
         for(std::size_t field=0;field<3;++field) {
             check(run.initial[field],n,true);check(e.temperature[field],0);

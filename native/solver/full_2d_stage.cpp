@@ -17,10 +17,12 @@ using Vector=std::vector<double>;
 Array array(const Vector& x) { return {x.data(),x.size()}; }
 struct PlaneBuffers {
     std::vector<tpmshx_model_h_iteration_record_v1> model_h_iterations;
+    std::vector<std::vector<tpmshx_model_h_linear_step_v1>> model_h_linear_steps;
     Full2DResult result;
     Vector dx,dy,epsilon;
     std::array<Vector,2> inlet,outlet,momentum;
     std::array<std::vector<tpmshx_model_h_check_v1>,2> finishing;
+    std::array<std::vector<tpmshx_model_h_linear_step_v1>,2> plane_linear_steps;
     std::array<std::vector<PlanePressureStep>,2> pressure;
     std::array<std::vector<const char*>,2> envelope;
     std::vector<PlaneOuterStep> outer;
@@ -59,7 +61,7 @@ void thermal(PlaneThermal& o,PlaneBuffers& owner,const Full2DThermalState& t,
     }
     o.solid_conductivity=array(t.solid_conductivity); o.enthalpy[0]=array(t.h_a); o.enthalpy[1]=array(t.h_b);
     if (const auto* m=std::get_if<ModelHResult2D>(&t.result)) {
-        model_h_c_views::plane(o.model_h,owner.finishing[stage],*m);
+        model_h_c_views::plane(o.model_h,owner.finishing[stage],owner.plane_linear_steps[stage],*m);
         o.model_h.finishing_checks=owner.finishing[stage].data(); o.model_h.finishing_count=owner.finishing[stage].size();
     } else if (const auto* h=std::get_if<EnthalpyResult>(&t.result)) o.true_h=enthalpy_c_view(*h);
 }
@@ -133,9 +135,30 @@ void fill(PlaneRaw& o,PlaneBuffers& owner,const Full2DProblem& p) {
             o.fine_duty[side]=f.duty[side]; o.extrapolated_duty[side]=f.extrapolated_duty[side];
         }
     }
+    const auto append_model_h_record=[&](const ModelHIterationSettings& settings,
+            const std::optional<ModelHCoupledCallRecord>& call,std::size_t outer_idx,bool refined) {
+        auto rec=model_h_c_views::iteration_record(settings,outer_idx,0,refined);
+        owner.model_h_linear_steps.emplace_back();
+        if(call) {
+            rec.total_krylov_steps=call->total_krylov_steps;
+            rec.max_step_krylov_steps=call->max_step_krylov_steps;
+            rec.factorizations=call->factorizations;
+            rec.max_step_true_residual=call->max_step_true_residual;
+            auto& steps=owner.model_h_linear_steps.back();
+            steps.reserve(call->linear_steps.size());
+            for(const auto& st:call->linear_steps) {
+                steps.push_back({st.newton_step,st.krylov_steps,static_cast<uint32_t>(st.rebuilt),
+                    static_cast<uint32_t>(st.rebuild_reason),st.row_scale_min,st.row_scale_max,
+                    st.true_residual,st.alpha,st.factor_nnz});
+            }
+            rec.linear_steps=steps.data();
+            rec.linear_step_count=steps.size();
+        }
+        owner.model_h_iterations.push_back(rec);
+    };
+    owner.model_h_linear_steps.reserve(r.outer_history.size()+1);
     for (const auto& h:r.outer_history) {
-        if(h.model_h_iterations)owner.model_h_iterations.push_back(
-            model_h_c_views::iteration_record(*h.model_h_iterations,h.iteration));
+        if(h.model_h_iterations) append_model_h_record(*h.model_h_iterations,h.model_h_coupled_call,h.iteration,false);
         owner.outer.push_back({h.iteration,h.thermal_iterations,
         static_cast<uint32_t>(h.thermal_converged),static_cast<uint32_t>(h.outer_converged),
         {h.relative_density_change[0],h.relative_density_change[1]},
@@ -148,8 +171,7 @@ void fill(PlaneRaw& o,PlaneBuffers& owner,const Full2DProblem& p) {
         owner.energy_outer_settings.push_back(settings);
     }
     if(r.refined && r.refined->thermal.model_h_iterations)
-        owner.model_h_iterations.push_back(model_h_c_views::iteration_record(
-            *r.refined->thermal.model_h_iterations,r.iterations,0,true));
+        append_model_h_record(*r.refined->thermal.model_h_iterations,r.refined->thermal.model_h_coupled_call,r.iterations,true);
     o.outer_history=owner.outer.data(); o.outer_history_count=owner.outer.size();
     o.q_total=r.q_total; o.q_solid=r.q_solid; o.energy_imbalance=r.energy_imbalance;
     for (std::size_t side=0;side<2;++side) o.nu_observations[side]=nu_observation_view(r.nu_observations[side]);
@@ -166,7 +188,7 @@ void prepare(const size_t* shape,const double* const* arrays,const size_t* sizes
     const PlaneCallbacks* callbacks,Full2DProblem& p,Full2DControl& control) {
     if(!shape || !arrays || !sizes || !config)throw std::invalid_argument("null full2D argument");
     const auto& c=*config;
-    for (auto value:{c.asymmetric,c.have_solid_seed,c.pressure_shooting,c.red_black,c.spatial_geometry,
+    for (auto value:{c.asymmetric,c.have_solid_seed,c.pressure_shooting,c.spatial_geometry,
                     c.massflux_inlet,c.close_outlet_on_exit}) flag(value);
     const auto v=[&](std::size_t i) { return ArrayView<const double>{arrays[i],sizes[i]}; };
     p.grid={shape[0],shape[1],1,v(0),v(1),v(2)};
@@ -190,12 +212,12 @@ void prepare(const size_t* shape,const double* const* arrays,const size_t* sizes
         c.cf_anisotropy,true,c.massflux_inlet!=0,c.close_outlet_on_exit!=0,
         {c.f2.momentum_tolerance,c.f2.local_mass_tolerance,c.f2.global_mass_tolerance,c.f2.backflow_maximum,
          c.f2.velocity_check_tolerance,c.f2.stall_ratio,c.f2.confirmations,c.f2.momentum_interval,c.f2.stall_window}};
-    control.outer_iterations=c.outer_iterations; control.thermal_iterations=c.thermal_iterations; control.thermal_chunk=c.thermal_chunk;
+    control.outer_iterations=c.outer_iterations; control.thermal_iterations=c.thermal_iterations;
     control.outer_temperature_tolerance=c.outer_temperature_tolerance; control.outer_density_tolerance=c.outer_density_tolerance;
     control.outer_relaxation=c.outer_relaxation; control.thermal_q_tolerance=c.thermal_q_tolerance;
     control.pressure_shooting=c.pressure_shooting;
     if(model_h)control.model_h_iterations=model_h_c_views::iteration_options(*model_h);
-    control.thermal_red_black=c.red_black; control.envelope_mode=c.envelope_mode?c.envelope_mode:"raise";
+    control.envelope_mode=c.envelope_mode?c.envelope_mode:"raise";
     control.enthalpy=full_enthalpy_control(2,energy ? energy_algorithm(*energy) : default_enthalpy_algorithm,
         p.sides[0].fluid==Fluid::water || p.sides[1].fluid==Fluid::water);
     control.enthalpy.max_iterations=c.thermal_iterations;

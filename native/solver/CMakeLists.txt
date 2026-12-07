@@ -76,6 +76,8 @@ target_include_directories(tpmshx_enthalpy PUBLIC "${TPMSHX_ROOT}/native/include
 target_link_libraries(tpmshx_enthalpy PUBLIC tpmshx_models tpmshx_energy)
 add_library(tpmshx_model_h_2d STATIC "${TPMSHX_ROOT}/native/solver/model_h_2d.cpp")
 target_link_libraries(tpmshx_model_h_2d PUBLIC tpmshx_models tpmshx_energy)
+target_include_directories(tpmshx_model_h_2d SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(tpmshx_model_h_2d PRIVATE EIGEN_MPL2_ONLY)
 if(MSVC)
     target_compile_options(tpmshx_model_h_2d PRIVATE /fp:strict)
 else()
@@ -220,6 +222,9 @@ target_compile_definitions(temperature_driver_smoke PRIVATE EIGEN_MPL2_ONLY)
 
 add_executable(model_h_2d_smoke "${TPMSHX_ROOT}/tests/cpp/model_h_2d_smoke.cpp")
 target_link_libraries(model_h_2d_smoke PRIVATE tpmshx_model_h_2d)
+target_include_directories(model_h_2d_smoke PRIVATE "${TPMSHX_ROOT}/native/solver")
+target_include_directories(model_h_2d_smoke SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(model_h_2d_smoke PRIVATE EIGEN_MPL2_ONLY)
 add_library(model_h_2d_test SHARED "${TPMSHX_ROOT}/tests/python/native/model_h_2d_bridge.cpp")
 target_compile_definitions(model_h_2d_test PRIVATE TPMSHX_THERMAL_BUILD_SHARED)
 target_link_libraries(model_h_2d_test PRIVATE tpmshx_model_h_2d)
@@ -229,14 +234,14 @@ target_compile_definitions(model_h_3d_test PRIVATE TPMSHX_THERMAL_BUILD_SHARED)
 target_link_libraries(model_h_3d_test PRIVATE tpmshx_model_h_3d)
 add_executable(model_h_3d_smoke "${TPMSHX_ROOT}/tests/cpp/model_h_3d_smoke.cpp")
 target_link_libraries(model_h_3d_smoke PRIVATE tpmshx_model_h_3d)
-add_executable(model_h_chunk_smoke "${TPMSHX_ROOT}/tests/cpp/model_h_chunk_smoke.cpp")
-target_link_libraries(model_h_chunk_smoke PRIVATE tpmshx_models)
+target_include_directories(model_h_3d_smoke PRIVATE "${TPMSHX_ROOT}/native/solver")
+target_include_directories(model_h_3d_smoke SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
+target_compile_definitions(model_h_3d_smoke PRIVATE EIGEN_MPL2_ONLY)
 add_executable(model_h_run_smoke "${TPMSHX_ROOT}/tests/cpp/model_h_run_smoke.cpp")
 target_link_libraries(model_h_run_smoke PRIVATE tpmshx_model_h_2d tpmshx_model_h_3d)
 target_include_directories(model_h_run_smoke PRIVATE "${TPMSHX_ROOT}/native/solver")
 target_include_directories(model_h_run_smoke SYSTEM PRIVATE "${TPMSHX_NATIVE_DEPS_ROOT}/src/Eigen-5.0.1")
 target_compile_definitions(model_h_run_smoke PRIVATE EIGEN_MPL2_ONLY)
-include("${TPMSHX_ROOT}/tests/python/native/model_h_history.cmake")
 
 add_library(temperature_staggered_test SHARED "${TPMSHX_ROOT}/tests/python/native/temperature_staggered_bridge.cpp")
 target_compile_definitions(temperature_staggered_test PRIVATE TPMSHX_THERMAL_BUILD_SHARED)
@@ -319,7 +324,7 @@ target_include_directories(superlu_error_smoke PRIVATE "${TPMSHX_ROOT}/native/in
 target_link_libraries(superlu_error_smoke PRIVATE SuperLU::LU Threads::Threads)
 list(APPEND warning_targets temperature_driver_smoke enthalpy_driver_smoke enthalpy_driver_test
     conservative_energy_smoke conservative_energy_driver_smoke model_h_2d_test model_h_2d_smoke
-    model_h_3d_test model_h_3d_smoke model_h_chunk_smoke model_h_run_smoke temperature_staggered_test
+    model_h_3d_test model_h_3d_smoke model_h_run_smoke temperature_staggered_test
     temperature_staggered_smoke temperature_run_smoke full_3d_test refinement_2d_test full_2d_test
     side_physics_smoke simple_2d_smoke simple_2d_test simple_3d_test simple_3d_smoke simple_run_smoke
     quick_design_driver_smoke quick_design_test eos_smoke fluid_properties_smoke pressure_smoke

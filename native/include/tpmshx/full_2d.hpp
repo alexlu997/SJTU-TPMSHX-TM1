@@ -56,10 +56,10 @@ struct Full2DControl {
     // Controls are resolved from the existing caller settings. The reference
     // pressure/ideal-gas fields in flow are resolved from each side at runtime.
     Simple2DControl flow;
-    std::size_t outer_iterations, thermal_iterations, thermal_chunk;
+    std::size_t outer_iterations, thermal_iterations;
     double outer_temperature_tolerance, outer_density_tolerance, outer_relaxation;
     double thermal_q_tolerance;
-    bool pressure_shooting, thermal_red_black; // original global RB opt-in; size gate remains native
+    bool pressure_shooting;
     std::string envelope_mode;
     EnthalpyControl enthalpy = full_enthalpy_control(2);
     ModelHIterationOverrides model_h_iterations;
@@ -87,6 +87,7 @@ struct Full2DFlow {
 
 struct Full2DThermalState {
     std::optional<ModelHIterationSettings> model_h_iterations;
+    std::optional<ModelHCoupledCallRecord> model_h_coupled_call;
     std::vector<PropertySample> property_sampling;
     std::array<std::vector<double>,3> temperature;
     std::array<std::vector<double>,2> hv,conductivity,pressure,rho_cp;
@@ -106,7 +107,9 @@ struct Full2DThermalState {
 
 struct Full2DOuterRecord {
     std::optional<ModelHIterationSettings> model_h_iterations;
+    std::optional<ModelHCoupledCallRecord> model_h_coupled_call;
     std::size_t iteration,thermal_iterations;
+    double thermal_residual = 0.;
     bool thermal_converged,outer_converged;
     std::array<double,2> relative_density_change;
     std::array<double,3> temperature_change;

@@ -25,7 +25,6 @@ tests/python/native/test_temperature_mms.py::test_native_manufactured_refinement
 tests/python/native/test_cpp_full_2d_run.py::test_full_2d_checkpoint_continues_after_process_exit[temperature_sou]
 tests/python/native/test_native_engineering_acceptance.py::test_public_native_cases_keep_physical_gates[co2-water-2]
 tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T3_partial_aligned]
-tests/python/native/test_full_2d.py::test_true_h_red_black_control_preserves_actual_state[False]
 tests/python/native/test_full_3d.py::test_coarse_bootstrap_preserves_physical_ports_and_fine_gate[counts3-port_wall_refine]
 tests/python/optimization_tm1/test_multi_condition_preparation.py::test_fixed_flow_matches_native_faces_after_density_update[continuous-2]
 tests/python/test_conservation_3d_energy.py::test_strict_energy_conservation[T2_full_cross]

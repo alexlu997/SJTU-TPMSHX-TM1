@@ -155,7 +155,6 @@ public:
     tpmshx_stage_true_h_v1 true_h{};
     tpmshx_stage_true_h_certificate_v1 true_h_certificate{};
     VolumeExecution execution_view{};
-    std::vector<tpmshx_model_h_acceleration_v1> acceleration;
     tpmshx_physical_heat_ledger_v1 ledger{};
     tpmshx_model_enthalpy_evidence_v1 temperature_ledger{};
     std::array<tpmshx_stage_gate_v1, 5> gates{};
@@ -528,8 +527,6 @@ public:
         auto& executed = execution_view.execution;
         executed.update_scale = raw->update_scale;
         executed.model_h = raw->model_h_iterations;
-        acceleration.assign(raw->model_h_acceleration, raw->model_h_acceleration + raw->model_h_acceleration_count);
-        executed.acceleration = acceleration.empty() ? nullptr : acceleration.data();
         finish_execution(executed, e, records);
         for (size_t i = 0; i < raw->simple_failure_count; ++i) {
             const std::string_view name = raw->simple_failures[i];

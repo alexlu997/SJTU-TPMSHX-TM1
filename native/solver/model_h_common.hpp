@@ -1,6 +1,5 @@
 #pragma once
 // Shared by the actual 2D and 3D model-h thermal drivers.
-#include "anderson.hpp"
 #include "tpmshx/model_h_iteration.hpp"
 #include "tpmshx/temperature_driver.hpp"
 #include "tpmshx/model_coefficients.hpp"
@@ -17,22 +16,19 @@ inline void validate_iteration_overrides(const ModelHIterationOverrides& options
     for(double value:{options.temperature_tolerance,options.q_relative_tolerance})
         if(!std::isfinite(value) || value<0.)throw std::invalid_argument("invalid model-h iteration override");
 }
-inline std::size_t acceleration_block(const ModelHControl2D&) { return 25; }
-inline std::size_t acceleration_history(const ModelHControl2D&) { return 6; }
 inline ModelHIterationSettings apply_iteration_tolerances(
         ModelHControl2D& control,const ModelHIterationOverrides& options,std::size_t total_budget=0) {
     if(options.temperature_tolerance)control.temperature_tolerance=options.temperature_tolerance;
     if(options.q_relative_tolerance)control.q_relative_tolerance=options.q_relative_tolerance;
-    return {control.max_iterations,control.chunk_iterations,control.temperature_tolerance,control.q_relative_tolerance,
-            total_budget?total_budget:control.max_iterations,control.accelerate,
-            acceleration_block(control),acceleration_history(control),false};
+    return {control.max_iterations,control.temperature_tolerance,control.q_relative_tolerance,
+            total_budget?total_budget:control.max_iterations};
 }
 inline ModelHIterationSettings apply_iteration_tolerances(
         ModelHControl3D& control,const ModelHIterationOverrides& options,std::size_t total_budget=0) {
     if(options.temperature_tolerance)control.temperature_tolerance=options.temperature_tolerance;
     if(options.q_relative_tolerance)control.q_relative_tolerance=options.q_relative_tolerance;
-    return {control.max_iterations,0,control.temperature_tolerance,control.q_relative_tolerance,
-            total_budget?total_budget:control.max_iterations,false,0,0,true};
+    return {control.max_iterations,control.temperature_tolerance,control.q_relative_tolerance,
+            total_budget?total_budget:control.max_iterations};
 }
 template <typename T> ArrayView<const double> view(const T& x) { return {x.data(), x.size()}; }
 inline ArrayView<const double> view(ArrayView<double> x) { return {x.data, x.size}; }
@@ -108,99 +104,17 @@ inline double energy_scale(const GridView& g, ArrayView<const double> hv_a,
     return std::max({std::abs(qa),std::abs(qb),1.});
 }
 
-class AcceleratedChunk {
-    std::size_t count_,done_=0,sweep_block_;
-    detail::Anderson accelerator_;
-    bool boundary_=true;
-public:
-    explicit AcceleratedChunk(std::size_t count,std::size_t block=25,std::size_t history=6)
-        :count_(count),sweep_block_(block),accelerator_(history) {
-        if(!block || history<2)throw std::invalid_argument("invalid model-h acceleration policy");
-    }
-    AcceleratedChunk(std::size_t count,std::size_t fields,const ModelHChunkState& state,
-                     std::size_t block=25,std::size_t history=6)
-        :AcceleratedChunk(count,block,history) {
-        done_=state.completed;
-        if(state.count!=count || done_>count || state.sweep_block!=block
-            || state.acceleration.history_limit!=history
-            || state.acceleration.condition_limit!=1e10
-            || ((done_==0)!=state.acceleration.x.empty()))
-            throw std::invalid_argument("invalid saved model-h chunk");
-        accelerator_.restore(state.acceleration);
-        if(!accelerator_.x.empty() && static_cast<std::size_t>(accelerator_.x.front().size())!=fields)
-            throw std::invalid_argument("saved model-h chunk field extent differs");
-    }
-    bool complete() const { return done_==count_; }
-    ModelHChunkState snapshot() const {
-        if(!boundary_)throw std::logic_error("model-h chunk has no complete save boundary");
-        return {count_,done_,accelerator_.snapshot(),sweep_block_};
-    }
-    template<class Step,class Trial>
-    void advance(TemperatureStateView fields,bool solve_b,Step&& step,Trial&& trial,double& residual) {
-        if(!boundary_)throw std::logic_error("failed model-h chunk cannot advance");
-        if(complete())return;
-        boundary_=false;
-        auto before=pack(fields,solve_b);
-        const auto count=std::min(sweep_block_,count_-done_);
-        residual=step(count);done_+=count;
-        auto picard=pack(fields,solve_b);
-        accelerator_.push(std::move(before),picard);
-        Eigen::VectorXd candidate;
-        if(accelerator_.candidate(picard,candidate) && count_-done_>=2) {
-            const double selected=trial(picard,candidate);
-            done_+=2;residual=selected;
-        }
-        boundary_=true;
-    }
+struct CoupledGmresLimits {
+    std::size_t max_krylov;
+    std::size_t mid_rebuild_krylov;
+    std::size_t slow_invalidate_krylov;
 };
 
-
-inline ModelHIterationState snapshot_iteration(TemperatureStateView fields,
-        const Eigen::VectorXd& previous,double previous_q,bool have_q,
-        const std::optional<AcceleratedChunk>& chunk) {
-    ModelHIterationState state;
-    const ArrayView<double> values[]{fields.a,fields.b,fields.solid};
-    for(std::size_t i=0;i<3;++i)
-        state.temperature[i].assign(values[i].data,values[i].data+values[i].size);
-    state.previous.assign(previous.data(),previous.data()+previous.size());
-    state.previous_q=previous_q;state.have_q=have_q;
-    if(chunk)state.chunk=chunk->snapshot();
-    return state;
-}
-
-template<class Result>
-void validate_iteration_state(const ModelHIterationState& state,const Result& result,
-        const ModelHControl2D& control,std::size_t cells,ArrayView<const double> prescribed_b) {
-    for(const auto& field:state.temperature)check(view(field),cells);
-    check(view(state.previous),cells*(prescribed_b.size?2:3));
-    if(result.stop!=TemperatureStop::budget_exhausted
-        || (control.max_iterations?result.iterations>=control.max_iterations:result.iterations!=0)
-        || result.iterations%control.chunk_iterations || state.have_q!=(result.iterations!=0)
-        || !std::isfinite(state.previous_q) || (!state.have_q && state.previous_q!=0.)
-        || !std::isfinite(result.residual) || result.residual<0.
-        || (state.have_q?!std::isfinite(result.q_b):!std::isnan(result.q_b)))
-        throw std::invalid_argument("invalid saved model-h iteration");
-    if(prescribed_b.size && !std::equal(state.temperature[1].begin(),state.temperature[1].end(),prescribed_b.data))
-        throw std::invalid_argument("saved model-h prescribed field differs");
-    std::size_t last=0;
-    for(const auto& check:result.finishing_checks) {
-        if(check.iterations<=last || check.iterations>result.iterations
-            || check.iterations%control.chunk_iterations)
-            throw std::invalid_argument("invalid saved model-h finishing history");
-        last=check.iterations;
-    }
-    if(state.chunk) {
-        const auto count=std::min(control.chunk_iterations,control.max_iterations-result.iterations);
-        if(!control.accelerate || !state.chunk->completed || state.chunk->completed>=count)
-            throw std::invalid_argument("invalid saved model-h active chunk");
-        AcceleratedChunk validated(count,state.previous.size(),*state.chunk,
-            acceleration_block(control),acceleration_history(control));
-    }
-}
-
-constexpr std::size_t coupled_gmres_max_krylov = 500;
-constexpr std::size_t coupled_gmres_mid_rebuild_krylov = 120;
-constexpr std::size_t coupled_gmres_slow_invalidate_krylov = 160;
+constexpr CoupledGmresLimits coupled_gmres_limits_3d{500, 120, 160};
+constexpr CoupledGmresLimits coupled_gmres_limits_2d{400, 200, 240};
+constexpr std::size_t coupled_gmres_max_krylov = coupled_gmres_limits_3d.max_krylov;
+constexpr std::size_t coupled_gmres_mid_rebuild_krylov = coupled_gmres_limits_3d.mid_rebuild_krylov;
+constexpr std::size_t coupled_gmres_slow_invalidate_krylov = coupled_gmres_limits_3d.slow_invalidate_krylov;
 constexpr double coupled_gmres_true_residual_limit = 1e-8;
 constexpr double coupled_line_search_min_alpha = 1. / 65536.;
 
@@ -218,11 +132,12 @@ inline bool is_allowed_line_search_alpha(double alpha,double step_limit) {
 inline ModelHIlutState validate_coupled_linear_steps(
         const std::vector<ModelHLinearStepRecord>& steps,
         std::size_t total_krylov_steps,std::size_t max_step_krylov_steps,
-        std::size_t factorizations,double max_step_true_residual,double step_limit) {
+        std::size_t factorizations,double max_step_true_residual,double step_limit,
+        const CoupledGmresLimits& limits=coupled_gmres_limits_3d) {
     if(!std::isfinite(max_step_true_residual) || max_step_true_residual<0.
         || max_step_true_residual>coupled_gmres_true_residual_limit
         || max_step_krylov_steps>total_krylov_steps
-        || max_step_krylov_steps>coupled_gmres_max_krylov)
+        || max_step_krylov_steps>limits.max_krylov)
         throw std::invalid_argument("inconsistent saved model-h linear telemetry");
     std::size_t sum_krylov=0,max_krylov=0,rebuilt_steps=0,prev_factor_nnz=0;
     double max_true_res=0.;
@@ -231,7 +146,7 @@ inline ModelHIlutState validate_coupled_linear_steps(
         const auto& st=steps[k];
         if(st.newton_step!=k+1 || st.rebuild_reason>4
             || st.rebuilt!=(st.rebuild_reason!=0)
-            || st.krylov_steps>coupled_gmres_max_krylov
+            || st.krylov_steps>limits.max_krylov
             || !std::isfinite(st.row_scale_min) || st.row_scale_min<=0.
             || !std::isfinite(st.row_scale_max) || st.row_scale_max<st.row_scale_min
             || !std::isfinite(st.true_residual) || st.true_residual<0.
@@ -254,15 +169,15 @@ inline ModelHIlutState validate_coupled_linear_steps(
                     throw std::invalid_argument("invalid saved model-h slow-step rebuild transition");
             } else {
                 if(!st.rebuilt) {
-                    if(st.rebuild_reason!=0 || st.krylov_steps>coupled_gmres_mid_rebuild_krylov
+                    if(st.rebuild_reason!=0 || st.krylov_steps>limits.mid_rebuild_krylov
                         || st.factor_nnz!=prev_factor_nnz)
                         throw std::invalid_argument("invalid saved model-h reused factor step");
-                } else if(!((st.rebuild_reason==3 && st.krylov_steps>=coupled_gmres_mid_rebuild_krylov)
+                } else if(!((st.rebuild_reason==3 && st.krylov_steps>=limits.mid_rebuild_krylov)
                     || st.rebuild_reason==4)) {
                     throw std::invalid_argument("invalid saved model-h rebuild reason");
                 }
             }
-            if(st.krylov_steps>coupled_gmres_slow_invalidate_krylov) {
+            if(st.krylov_steps>limits.slow_invalidate_krylov) {
                 factor_state=ModelHIlutState::needs_rebuild;
                 prev_factor_nnz=0;
             } else {
@@ -281,19 +196,19 @@ inline ModelHIlutState validate_coupled_linear_steps(
     return factor_state;
 }
 
-template<class Result>
+template<class Result,class Control>
 void validate_coupled_iteration_state(const ModelHIterationState& state,const Result& result,
-        const ModelHControl3D& control,std::size_t cells,ArrayView<const double> prescribed_b) {
+        const Control& control,std::size_t cells,ArrayView<const double> prescribed_b,
+        const CoupledGmresLimits& limits=coupled_gmres_limits_3d) {
     for(const auto& field:state.temperature)check(view(field),cells);
     check(view(state.previous),cells*(prescribed_b.size?2:3));
-    if(state.chunk.has_value()
-        || result.stop!=TemperatureStop::budget_exhausted
+    if(result.stop!=TemperatureStop::budget_exhausted
         || (control.max_iterations?result.iterations>=control.max_iterations:result.iterations!=0)
         || state.have_q!=(result.iterations!=0)
         || !std::isfinite(state.previous_q) || (!state.have_q && state.previous_q!=0.)
         || !std::isfinite(result.residual) || result.residual<0.
         || (state.have_q?!std::isfinite(result.q_b):!std::isnan(result.q_b)))
-        throw std::invalid_argument("invalid saved model-h 3D iteration");
+        throw std::invalid_argument("invalid saved model-h iteration");
     if(prescribed_b.size && !std::equal(state.temperature[1].begin(),state.temperature[1].end(),prescribed_b.data))
         throw std::invalid_argument("saved model-h prescribed field differs");
     if(static_cast<std::uint8_t>(state.ilut_state)>2)
@@ -319,7 +234,7 @@ void validate_coupled_iteration_state(const ModelHIterationState& state,const Re
         throw std::invalid_argument("inconsistent saved model-h linear telemetry");
     const auto expected_ilut_state=validate_coupled_linear_steps(
         result.linear_steps,state.total_krylov_steps,state.max_step_krylov_steps,
-        state.factorizations,state.max_step_true_residual,control.step_limit);
+        state.factorizations,state.max_step_true_residual,control.step_limit,limits);
     if(state.ilut_state!=expected_ilut_state)
         throw std::invalid_argument("saved model-h ILUT state disagrees with step history");
     std::size_t last=0;

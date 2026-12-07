@@ -9,7 +9,7 @@ native_plane = plane.native
 native_volume = volume.native
 
 
-def _case(dimension, swap, red_black):
+def _case(dimension, swap):
     nx, ny, nz = 24, 12, 2
     dx = np.full(nx, .18 / nx)
     w = np.geomspace(2e-5, .02, ny // 2)
@@ -47,20 +47,19 @@ def _case(dimension, swap, red_black):
              for s in (a, b)]
     c = dict(shape=shape, widths=[dx, dy, np.ones(1)] if dimension == 2 else [dx, dy, dz],
              state=[np.zeros(shape) for _ in range(3)], ks=np.full(shape, 2.), a=sides[0], b=sides[1],
-             directions=(a[4], b[4]), fluids=(a[-1], b[-1]), tin=(a[0], b[0]), maxit=5000, chunk=250,
-             qtol=1e-10, warm=False, accelerate=True, rb=red_black)
+             directions=(a[4], b[4]), fluids=(a[-1], b[-1]), tin=(a[0], b[0]), maxit=100,
+             qtol=1e-10, temperature_tol=1e-8, warm=False, step_limit=1.0)
     if dimension == 3:
-        c.update(source_s=empty, alpha=(.7, .7, .7))
+        c.update(source_s=empty)
     return c
 
 
 @pytest.mark.parametrize('dimension', [2, 3])
-@pytest.mark.parametrize('red_black', [False, True])
-def test_turning_flow_converges_and_labels_preserve_the_solution(request, dimension, red_black):
+def test_turning_flow_converges_and_labels_preserve_the_solution(request, dimension):
     native = request.getfixturevalue('native_plane' if dimension == 2 else 'native_volume')
     results = []
     for swap in (False, True):
-        c = _case(dimension, swap, red_black)
+        c = _case(dimension, swap)
         code, status, metrics, _, error = native(c)
         assert code == 0, error
         assert status[0] == 0, (status, metrics[0])  # converged

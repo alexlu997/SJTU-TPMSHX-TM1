@@ -28,7 +28,7 @@ For the velocity used in local Re and Nu, see the [2D](full_2d.cpp#L539) and [3D
 - Pressure correction, candidate selection and convergence
   - [simple_pressure.cpp](simple_pressure.cpp) · [pressure_candidate.cpp](pressure_candidate.cpp) · [simple_convergence.cpp](simple_convergence.cpp)
 - Model-h thermal equations
-  - [model_h_2d.cpp](model_h_2d.cpp) · [model_h_3d.cpp](model_h_3d.cpp) · [model_h_common.hpp](model_h_common.hpp)
+  - [model_h_2d.cpp](model_h_2d.cpp) · [model_h_3d.cpp](model_h_3d.cpp) · [model_h_coupled_gmres.hpp](model_h_coupled_gmres.hpp) · [model_h_common.hpp](model_h_common.hpp)
 - Enthalpy driver, equation of state and sweeps
   - [enthalpy_driver.cpp](enthalpy_driver.cpp) · [enthalpy_eos.cpp](enthalpy_eos.cpp) · [enthalpy_sweeps.cpp](enthalpy_sweeps.cpp)
 - Temperature equations and staggered discretization

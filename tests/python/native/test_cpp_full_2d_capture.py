@@ -261,7 +261,7 @@ def test_capped_temperature_capture_uses_current_full_cc_enthalpy():
                     *(np.abs(value).sum() for value in ledger['residual'].values()))
         assert error / scale <= 1e-7
     fine = actual.boundary_fluxes['fine']
-    assert fine['native'] == dict(abi=2, algorithm='model_h_tface_sou_fou_strict_v3', red_black=False)
+    assert fine['native'] == dict(abi=2, algorithm='model_h_tface_sou_fou_strict_newton_gmres_ilut_v1', red_black=False)
     assert fine['mass_unit'] == 'kg/(s m)'
     for index, side in enumerate('AB'):
         compare(fine['mass_' + side], (raw['fine']['mass_x'][index], raw['fine']['mass_y'][index]))

@@ -661,14 +661,13 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
             records = [row['settings'] for row in metadata['model_h_iterations']['records'] if row['stage'] == stage]
             if records:
                 settings = dict(thermal[key])
-                if dimension == 3:
-                    assert 'relaxation' not in settings and 'solid_relaxation' not in settings
-                    assert 'chunk_iterations' not in settings and 'acceleration' not in settings
-                    assert settings['iteration_unit'] == 'coupled_field_step'
-                    for metric in ('total_krylov_steps', 'max_step_krylov_steps', 'factorizations',
-                                   'max_step_true_residual', 'linear_steps'):
-                        assert metric in settings
-                        settings.pop(metric)
+                assert 'relaxation' not in settings and 'solid_relaxation' not in settings
+                assert 'chunk_iterations' not in settings and 'acceleration' not in settings
+                assert settings['iteration_unit'] == 'coupled_field_step'
+                for metric in ('total_krylov_steps', 'max_step_krylov_steps', 'factorizations',
+                               'max_step_true_residual', 'linear_steps'):
+                    assert metric in settings
+                    settings.pop(metric)
                 assert settings == records[-1]
             elif dimension == 2:
                 assert thermal[key]['status'] == 'unavailable'
@@ -734,13 +733,28 @@ def test_3d_model_h_ignores_legacy_sweep_settings_while_staggered_uses_them(monk
     prep_sco2 = prepare_case(cfg_sco2, case_id='sco2-3d-keeps-ltne')
     assert prep_sco2.parameters['prepared']['ltne_max_iter'] == 20000
 
-    # Nz=1 3D delegate keeps 2D sweep controls (chunk_iterations=500, explicit ltne_max_iter=17).
-    prep_nz1 = volume.saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
-                                 conservative_ltne=False, force_cc_ltne=True,
-                                 prepared_values={'max_outer': 1, 'ltne_max_iter': 17})
-    meta_nz1 = run_case(prep_nz1, _control()).metadata
-    assert meta_nz1['model_h_iterations']['records'][-1]['settings']['chunk_iterations'] == 500
-    assert meta_nz1['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 17
+    # Nz=1 3D delegate uses coupled Newton-GMRES (default 100 steps, skips undecodable legacy sweep controls,
+    # respects explicit model_h_max_iterations, and rejects invalid model_h_max_iterations=0).
+    prep_nz1_legacy = volume.saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
+                                        ltne_alpha_T='legacy_unused',
+                                        prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
+    meta_nz1 = run_case(prep_nz1_legacy, _control()).metadata
+    nz1_settings = meta_nz1['model_h_iterations']['records'][-1]['settings']
+    assert nz1_settings['iteration_unit'] == 'coupled_field_step'
+    assert nz1_settings['total_iteration_budget'] == 100
+    assert 'chunk_iterations' not in nz1_settings and 'acceleration' not in nz1_settings
+
+    prep_nz1_explicit = volume.saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
+                                          model_h_max_iterations=1, ltne_alpha_T='legacy_unused',
+                                          prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
+    meta_nz1_1 = run_case(prep_nz1_explicit, _control()).metadata
+    assert meta_nz1_1['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 1
+    assert meta_nz1_1['diagnostics']['_ltne_info'][-1]['iters'] == 1
+
+    bad_nz1 = volume.saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
+                                model_h_max_iterations=0, prepared_values={'max_outer': 1})
+    with pytest.raises(ValueError, match='model_h_max_iterations'):
+        run_case(bad_nz1, _control())
 
     # 6. Staggered explicit ltne_max_iter and ltne_alpha_T remain active.
     staggered = volume.saved_case('air-air', variable_rho_cp=False, conservative_ltne=True,
