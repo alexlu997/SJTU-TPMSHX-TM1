@@ -855,11 +855,10 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
         assert outer_seen == [0] and len(inner_seen) == 1
         assert inner_cancel_event.is_set() is expected_event_set
 
-    import traceback
-    import tm1.cpp_interface.quick_design as qd_mod
-    import tm1.run_control.module_ports as mp_mod
+    from tm1.run_control.provenance import study_source
 
     dedup_seen: list[int] = []
+    study_snapshot: dict = {}
 
     def dedup_cancel():
         warnings.warn('dedup callback', UserWarning, stacklevel=2)
@@ -869,42 +868,24 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
         warnings.warn('dedup callback', UserWarning, stacklevel=3)
         dedup_seen.append(percent)
 
-    mut_events: list[str] = []
-    orig_mutated = warnings._filters_mutated
-
-    def traced_mutated():
-        mut_events.append(
-            f'thread={threading.current_thread().name}\n' + ''.join(traceback.format_stack(limit=10))
-        )
-        return orig_mutated()
-
     with warnings.catch_warnings(record=True) as dedup_emitted:
         warnings.simplefilter('default')
-        with monkeypatch.context() as mp_trace:
-            mp_trace.setattr(warnings, '_filters_mutated', traced_mutated)
+        # Run workflow.run_design first so study_source() finishes its Git lookup
+        # before warnings are recorded. On POSIX, subprocess.Popen calls
+        # os.get_exec_path(), which mutates warnings.filters and clears registries.
+        with pytest.raises(CancelledError):
+            workflow.run_design(
+                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                control=RunControl(cancel_check=dedup_cancel, progress=dedup_progress),
+                provenance=study_snapshot,
+            )
+        count_design = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
+        dedup_seen.clear()
+        with study_source(study_snapshot):
             with pytest.raises(CancelledError):
                 run_case(prepared, control=RunControl(cancel_check=dedup_cancel, progress=dedup_progress))
-            v1_mp = dict(getattr(mp_mod, '__warningregistry__', {}))
-            v1_qd = dict(getattr(qd_mod, '__warningregistry__', {}))
-            f1 = list(warnings.filters[:4])
-            count_standalone = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
-            dedup_seen.clear()
-            with pytest.raises(CancelledError):
-                workflow.run_design(
-                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
-                    control=RunControl(cancel_check=dedup_cancel, progress=dedup_progress),
-                )
-            v2_mp = dict(getattr(mp_mod, '__warningregistry__', {}))
-            v2_qd = dict(getattr(qd_mod, '__warningregistry__', {}))
-            f2 = list(warnings.filters[:4])
-            count_after_design = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
-    if (count_standalone, count_after_design - count_standalone) != (3, 0):
-        pytest.fail(
-            f'counts={(count_standalone, count_after_design - count_standalone)}\n'
-            f'emitted={[(w.filename, w.lineno, str(w.message)) for w in dedup_emitted]}\n'
-            f'v1_mp={v1_mp}\nv1_qd={v1_qd}\nv2_mp={v2_mp}\nv2_qd={v2_qd}\n'
-            f'f1={f1}\nf2={f2}\nmuts={len(mut_events)}\n' + '\n---\n'.join(mut_events)
-        )
+        count_after_standalone = sum(1 for w in dedup_emitted if str(w.message) == 'dedup callback')
+    assert (count_design, count_after_standalone - count_design) == (3, 0)
 
     # compute() cancel_check with stacklevel=3 must attribute warnings to tm1.compute.
     polls = [0]
