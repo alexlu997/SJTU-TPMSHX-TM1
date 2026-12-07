@@ -44,7 +44,7 @@ def test_sizing_cancels_inside_forward(monkeypatch, stage):
     with pytest.raises(CancelledError) as caught:
         sizing.size_fixed_cell([case], 'Diamond', 7., .5, prop_model='mean', control=control)
     assert caught.value is cancellation
-    assert calls == [control.cancel_check]
+    assert len(calls) == 1 and calls[0] is control.cancel_check
 
 
 @pytest.mark.parametrize('n_jobs', [1, 2])
@@ -75,3 +75,97 @@ def test_partial_export_marks_scope_without_changing_feasibility(tmp_path):
     summary = list(workbook['构型汇总'].values)
     assert summary[1][summary[0].index('可行')] == '是'
     assert summary[1][summary[0].index('标记')].startswith('已完成候选内')
+
+
+@pytest.mark.parametrize('mode', ['fixed', 'serial_auto'])
+def test_cancel_before_final_keeps_zero_completed_rows_after_phase1_miss(monkeypatch, mode):
+    from threading import Event
+    from tm1.applications.design import workflow
+    from tm1.applications.design.forward import ForwardResult
+
+    bad_final = ForwardResult(340., 330., 150., 150., .06, .01, 1000., 1000.,
+                              run_status={'converged': True})
+    good_search = ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                                run_status={'converged': True})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
+    monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+    monkeypatch.setattr(
+        sizing, 'forward',
+        lambda *a, tol=sizing.LTNE_TOL, **kw: bad_final if tol == sizing.LTNE_TOL else good_search,
+    )
+    cancel_event = Event()
+    orig_lx_all = sizing._Lx_all
+
+    def cancel_after_all_k(*args, **kwargs):
+        result = orig_lx_all(*args, **kwargs)
+        cancel_event.set()
+        return result
+
+    monkeypatch.setattr(sizing, '_Lx_all', cancel_after_all_k)
+    cond = DesignCase(1, 'air', 400., 101325., .01, 'air', 300., 101325., .01, 100., .05, .05)
+    completed = []
+    control = RunControl(cancel_check=cancel_event.is_set)
+    if mode == 'fixed':
+        with pytest.raises(CancelledError):
+            workflow.run_design([cond], mode='fixed', cell=('Diamond', 6., .4),
+                                control=control, completed=completed)
+    else:
+        with pytest.raises(select.SelectionCancelled):
+            workflow.run_design([cond], mode='auto', nodes=dict(topo=['Diamond'], l=[6.], t=[.4]),
+                                n_jobs=1, control=control, completed=completed)
+    assert completed == []
+
+
+@pytest.mark.parametrize('trigger', ['first_thermal', 'final_thermal', 'after_design_built'])
+@pytest.mark.parametrize('mode,cells,expected_l', [
+    ('fixed', [6.], []),
+    ('serial_auto', [6.], []),
+    ('serial_auto', [5., 6.], [5.]),
+])
+def test_cancel_before_publishing_certified_candidate_keeps_completed_prefix(
+        monkeypatch, trigger, mode, cells, expected_l):
+    """Lock the user-approved 2026-12-06 H3 cancel contract for certified candidates.
+
+    On fixed and serial paths, when cancellation is observed during the single thermal solve
+    of a certified candidate (first_thermal / final_thermal) or after its feasible Design is
+    built but before publication (after_design_built), the in-flight candidate is discarded
+    while candidates completed before it remain intact.
+    """
+    from threading import Event
+    from tm1.applications.design import workflow
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.run_control import run_warnings
+
+    cancel_event = Event()
+    cond = DesignCase(1, 'air', 400., 2e5, .002, 'air', 300., 2e5, .002, 100., .05, .05)
+    orig_design = sizing.Design
+
+    def thermal(case, topo, l, t, s, length, arrangement, **kwargs):
+        if l == 6.:
+            if trigger == 'first_thermal':
+                cancel_event.set()
+            elif trigger == 'final_thermal' and run_warnings._current.get() is not None:
+                cancel_event.set()
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    def wrapped_design(*args, **kwargs):
+        design = orig_design(*args, **kwargs)
+        if trigger == 'after_design_built' and design.feasible and design.l == 6.:
+            cancel_event.set()
+        return design
+
+    monkeypatch.setattr(sizing, 'forward', thermal)
+    monkeypatch.setattr(sizing, 'Design', wrapped_design)
+    completed = []
+    control = RunControl(cancel_check=cancel_event.is_set)
+    if mode == 'fixed':
+        with pytest.raises(CancelledError):
+            workflow.run_design([cond], mode='fixed', cell=('Diamond', cells[0], .4),
+                                arrangement='counter', control=control, completed=completed)
+    else:
+        with pytest.raises(select.SelectionCancelled) as exc:
+            workflow.run_design([cond], mode='auto', nodes=dict(topo=['Diamond'], l=cells, t=[.4]),
+                                arrangement='counter', n_jobs=1, control=control, completed=completed)
+        assert [d.l for d in exc.value.results] == expected_l
+    assert [d.l for d in completed] == expected_l
