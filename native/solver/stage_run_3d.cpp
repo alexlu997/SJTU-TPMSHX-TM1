@@ -170,14 +170,26 @@ struct Controls3D {
         admit_volume_flow(r.use_anderson);
         auto& c = values;
         c.max_outer = count(r.max_outer_ltne, 12); c.initial_simple_iterations = count(r.max_iter_simple, 2000);
-        c.warm_simple_iterations = count(r.max_iter_simple, 600); c.thermal_iterations = count(r.thermal_iterations, 20000);
-        c.outer_temperature_tolerance = number(r.outer_tol_K, .5); c.thermal_relaxation = number(r.thermal_relaxation, .7);
+        c.warm_simple_iterations = count(r.max_iter_simple, 600);
+        c.outer_temperature_tolerance = number(r.outer_tol_K, .5);
         c.pressure_shooting = choice(r.pressure_shooting, 1); c.variable_rho_cp = choice(r.variable_rho_cp, 1);
         c.conservative = choice(r.conservative, 1); c.strict_mass_balance = choice(r.strict_mass_balance, 1);
         c.force_cell_centered = choice(r.force_cell_centered, 1); c.refined_port_energy = choice(r.refined_port_energy, 0);
         const auto cells = boundary::product(boundary::product(input.shape[0], input.shape[1]), input.shape[2]);
         const bool true_h = input.solve_b && (input.sides[0].fluid >= 2 || input.sides[1].fluid >= 2);
-        c.red_black_energy = cells > 30000 && !(selected.algorithm && true_h);
+        const bool uses_model_h_3d = !true_h && input.shape[2] > 1
+            && ((c.variable_rho_cp && input.solve_b && c.conservative)
+                || (!c.conservative && c.force_cell_centered));
+        if (uses_model_h_3d) {
+            // Model-H 3D routes ignore old sweep budget, relaxation, acceleration, and red-black settings.
+            c.thermal_iterations = model_h.max_iterations ? model_h.max_iterations : 100u;
+            c.thermal_relaxation = 1.;
+            c.red_black_energy = 0;
+        } else {
+            c.thermal_iterations = count(r.thermal_iterations, 20000);
+            c.thermal_relaxation = number(r.thermal_relaxation, .7);
+            c.red_black_energy = cells > 30000 && !(selected.algorithm && true_h);
+        }
         c.sco2_local_pressure_a = choice(r.sco2_local_pressure_a, 0); c.coarse_bootstrap = choice(r.coarse_bootstrap, 0);
         c.coarse_iterations = count(r.coarse_iterations, 200);
         c.envelope_mode = choice(r.envelope_mode, 0, 2);

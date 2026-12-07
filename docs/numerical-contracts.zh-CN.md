@@ -74,8 +74,8 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展�
 | 路线 | 实现与适用范围 |
 | --- | --- |
 | 真焓（T-SOU） | 任一侧含 CO2 或 sCO2 的均匀／连续几何默认采用 `temperature_sou`。使用受保护 HEOS PT 更新、`0.6` 整块 Picard 阻尼与 SOU 配方 2 六样本 Anderson 提议。默认值：二维 `12000`（含水）／`5000`（其他）步，三维 `1500` 步，`5` 次扫描，`omega = 0.2`，`1e-8 K` 温度更新门，`0.001` 耦合与方程门。空气／水侧用积分 `h(T)`，CO2/sCO2 侧用 HEOS `h(T,P)`。完整三维每次 EOS 求解前执行零次温度扫描。 |
-| 模型焓（model-h） | 空气／水积分 `h(T)` 输运，双侧采用有符号质量面、minmod SOU 与 `MODEL_H_RELAXATION = 0.2`。二维含无分区对称水／水；三维（`Nz > 1`）支持全部空气／水有序配对（水／水与非对称几何走严格边界契约）。两维共享加速块所有者（严格三维：5 扫描／块、16 Anderson 样本；其他调用：25 扫描／块、6 样本）。可选 `SolverConfig` 覆盖项（`model_h_max_iterations`、`model_h_temperature_tol_K`、`model_h_q_relative_tol`）同时作用于主／细网格调用。 |
-| 严格 fullCC 温度 | 空气／水完整二维与完整三维 `Nz = 1`（`model_h_tface_sou_fou_strict_v3`）及完整三维 `Nz > 1`（`model_h_tface_sou_sou_strict_v3`）复用严格 model-h 驱动（完整边界账本比例 `<= 1e-7`）。见[共享有限体积使用方](cpp-migration.zh-CN.md#shared-finite-volume-temperature-consumers)。 |
+| 模型焓（model-h） | 空气／水积分 `h(T)` 输运，双侧采用有符号质量面与 minmod SOU。二维含无分区对称水／水，暂保留既有加速块所有者（`MODEL_H_RELAXATION = 0.2`，25 扫描／块、6 样本）。三维（`Nz > 1`，普通模式 `shared_fv_model_h_3d_sou_newton_gmres_ilut_v1`，水／水与非对称几何走严格模式 `model_h_tface_sou_sou_strict_newton_gmres_ilut_v1`）采用耦合全场 Newton 步（`iteration_unit = "coupled_field_step"`，默认 `100` 步）、行均衡自然序 FOU-ILUT 右预条件重启 GMRES（`m = 30`，单步累计上限 `500`，原系统真残差 `<= 1e-8`）及基于直接 `m*h(T_face)` 能量误差的回溯线搜索。三维 Model-H 路线不读取旧扫法设置（忽略 `ltne_max_iter`、`ltne_alpha_T`、`accelerate`、`red_black`、`chunk`、`alpha_*`），仅在显式提供 `model_h_max_iterations` 时覆盖默认预算；外轮 0 含水重试采用单步受限部分步交接（下限 `alpha_min = 2^-12`）。 |
+| 严格 fullCC 温度 | 空气／水完整二维与完整三维 `Nz = 1`（`model_h_tface_sou_fou_strict_v3`）复用严格二维 model-h；完整三维 `Nz > 1`（`model_h_tface_sou_sou_strict_newton_gmres_ilut_v1`）复用严格三维耦合 Newton-GMRES model-h（完整边界账本比例 `<= 1e-7`）。见[共享有限体积使用方](cpp-migration.zh-CN.md#shared-finite-volume-temperature-consumers)。 |
 | Quick Design | 规定流量 LTNE 尺寸近似（`quick_design_prepare.cpp`、`quick_design_run.cpp`），保留固定解析入口压降分数、定物性单次或均物性两次扫描及每次扫描后的液态水检查。平面交叉流采用[联立 GMRES/ILUT 全场步](contracts/three_module_v1/quick_design.zh-CN.md#平面交叉流温度求解)。长度搜索（`solve_Lx`）仅接受冷启动收敛的可行候选。 |
 
 - **结果评估（`native/postprocess/result_stage.cpp`）**：`python/postprocess/api.py` 将完整二维／三维与 Quick Design 的评估、适用性、物理平衡和资格查询全部路由至 `_tm1_result.query`。后处理仅读取已记录证据，永不重跑求解器。
@@ -107,7 +107,7 @@ Python 仅绑定保存态阶段生命周期：`full_2d_stage.py`（求解扩展�
 
 二维 model-h 在换热量和温度变化稳定后触发非线性 A/B/固体单元平衡；各相最大单元残差相对平均单元换热量（下限 `1 W/m`）不得超过 `1%`。
 无源三维 model-h 在稳定后触发严格证书（全局／单元最大残差与 LTNE 源不平衡相对 `max(abs(Q_sA), abs(Q_sB), 1 W)` 均不超过 `1%`）。
-水侧首次 model-h 扫描至多 250 步即交还流动更新，若离开液态区则减半试步区间重试。
+二维水侧首次 model-h 扫描至多 250 步即交还流动更新，若离开液态区则减半试步区间重试；三维水侧首次 model-h 运行耦合 Newton-GMRES，若离开液态区则恢复初场、在总 Newton 预算内逐半缩减步长上限（至 `2^-12`）做单步阻尼试探交接。
 末次热学扫描未收敛时，外层场变化稳定不能判定外循环收敛。
 独立物理适用范围见[能力范围](capabilities.md)、[模型适用性](model-resources.md)和[数据来源](data-catalog.md)。
 
@@ -160,10 +160,10 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 ## 原生二维与三维续算
 
 `Full2DRun.advance_step` 与 `Full3DRun.advance_step` 经由 `full_run_state.cpp` 的共享带类型归档（原生状态格式 2）暴露 SIMPLE、热学与控制器内层安全边界。
-快照覆盖初始与后更新 SIMPLE 调用、model-h 选择（含 Anderson 历史与水启动重试）、温度块、EOS Picard 迭代及二维细化网格。
+快照覆盖初始与后更新 SIMPLE 调用、model-h 选择（含二维 Anderson 历史、三维 ILUT 锚点态与水启动重试）、温度块、EOS Picard 迭代及二维细化网格。
 恢复按原输入重建派生矩阵与视图而不重复已计费迭代，要求完全相同的原生构建、平台、准备输入与数值控制。
 
-- **CPU 线程上限（`RunControl.cpu_threads`）**：仅作用于运行期的可选上限（原生默认最多 8 逻辑 CPU），恢复时允许更改。供 T-SOU 并行 EOS 计算与双流体扫描、三维 model-h 波前线扫描及成对二维 SIMPLE 工作线程使用（设为 `1` 时串行化），并记录于 `runtime_resources`。
+- **CPU 线程上限（`RunControl.cpu_threads`）**：仅作用于运行期的可选上限（原生默认最多 8 逻辑 CPU），恢复时允许更改。供 T-SOU 并行 EOS 计算与双流体扫描、三维交错波前线扫描及成对二维 SIMPLE 工作线程使用（设为 `1` 时串行化），并记录于 `runtime_resources`。
 - **检查点与恢复**：`SolverCheckpoint`（`full_2d_continuation_v1` / `full_3d_continuation_v1`）通过 `python/file_io/solver_checkpoint_io.py` 原子写入。`applications.execution.recovery` 管理运行目录、固定快照硬链接共享（`file_io.file_snapshot`）、`PausedRun`（CLI Ctrl+C 退出码 3；GUI 60 秒间隔）及后处理失败时的 `failed-result.h5` 保留。
 
 <a id="cooperative-cancellation"></a>

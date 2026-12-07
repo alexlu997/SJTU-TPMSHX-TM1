@@ -10,7 +10,7 @@ from tm1.data_types.case_data import CaseData
 from tm1.data_types.compute_config import ComputeConfig, TPMSType
 from tm1.data_types.model_refs import ModelRef
 from tm1.physical_models.fluid_props import WaterStateError, validate_fluid_type
-from tm1.run_control.run_environment import capture_environment
+from tm1.run_control.run_environment import capture_environment, run_environment
 from .. import preparation as shared
 
 
@@ -126,11 +126,24 @@ def _case(detached, config, case_id, context):
                             (('rho', 'rho'), ('mu', 'mu'), ('cp', 'cp'), ('k_f', 'k'))}
         if current.drag is not None:
             drag[side] = shared.drag_application_metadata(current.drag, params['u_' + side])
-    params.update(thermal_geometry=thermal, df_application=drag or None,
-        prepared=dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
-            max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
-            ltne_max_iter=20000, compact=False,
-            geometry=uniform, axes=axes, openings=openings, properties=properties))
+    prepared = dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
+        max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
+        compact=False, geometry=uniform, axes=axes, openings=openings, properties=properties)
+    # 3D Model-H routes use coupled Newton budgets; all other routes (EOS, Nz=1, staggered) keep ltne_max_iter.
+    vrho_env = run_environment(params, 'TPMSHX_VAR_RHOCP')
+    var_rho_cp = (vrho_env == '1') if vrho_env in ('0', '1') else bool(params.get('variable_rho_cp', True))
+    solve_b = params.get('fluid_B_cfg') is not None
+    conservative = bool(params.get('conservative_ltne', True))
+    force_cc = bool(params.get('force_cc_ltne', True))
+    true_h = solve_b and (
+        params.get('fluid_type_A') in ('sco2', 'co2') or params.get('fluid_type_B') in ('sco2', 'co2')
+    )
+    uses_model_h_3d = (not true_h) and shape[2] > 1 and (
+        (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc)
+    )
+    if not uses_model_h_3d:
+        prepared['ltne_max_iter'] = 20000
+    params.update(thermal_geometry=thermal, df_application=drag or None, prepared=prepared)
     refs = tuple([ModelRef(name, version,
         {'fluid': getattr(config, 'fluid_' + 'AB'[index]).type, 'sco2_nu': asdict(config.sco2_nu)}
         if index < 2 else {'topology': config.geometry.tpms} if index == 3 else {},

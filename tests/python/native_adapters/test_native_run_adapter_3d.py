@@ -548,7 +548,7 @@ def _check_resolved_controls(state, case, selection):
     assert value('control.refined_port_energy') == bool(cfg.get('port_wall_refine', False))
     if selection == 'model-controls':
         assert value('control.outer_temperature_tolerance') == .75
-        assert value('control.thermal_relaxation') == .65
+        assert value('control.thermal_relaxation') == 1.0  # 3D Model-H ignores legacy ltne_alpha_T.
         assert value('control.simple.alpha_velocity') == .4
         assert value('control.simple.convergence.momentum_tolerance') == 2e-4
         assert value('control.simple.convergence.local_mass_tolerance') == 3e-6
@@ -653,7 +653,7 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
         assert main == {key: executed[key] for key in controls}
     elif dimension == 3 and mode == 'temperature':
         assert not metadata['model_h_iterations']['records']
-        assert main['max_iterations'] == (17 if override else case.parameters['prepared']['ltne_max_iter'])
+        assert main['max_iterations'] == (17 if override else case.parameters['prepared'].get('ltne_max_iter', 20000))
         assert main['chunk_iterations'] == 250 and main['q_relative_tolerance'] == 1e-4
         assert main['relaxation'] == (.62 if override else .7)
     else:
@@ -662,12 +662,94 @@ def test_thermal_settings_describe_executed_pass(dimension, mode, override):
             if records:
                 settings = dict(thermal[key])
                 if dimension == 3:
-                    assert settings.pop('relaxation') == (.62 if override else .7)
-                    if override:
-                        assert settings.pop('solid_relaxation') == 1.
+                    assert 'relaxation' not in settings and 'solid_relaxation' not in settings
+                    assert 'chunk_iterations' not in settings and 'acceleration' not in settings
+                    assert settings['iteration_unit'] == 'coupled_field_step'
+                    for metric in ('total_krylov_steps', 'max_step_krylov_steps', 'factorizations',
+                                   'max_step_true_residual', 'linear_steps'):
+                        assert metric in settings
+                        settings.pop(metric)
                 assert settings == records[-1]
             elif dimension == 2:
                 assert thermal[key]['status'] == 'unavailable'
+
+
+def test_3d_model_h_ignores_legacy_sweep_settings_while_staggered_uses_them(monkeypatch):
+    from tests.python.native import test_cpp_full_3d as volume
+
+    # 1. Fresh 3D Model-H preparer omits ltne_max_iter.
+    fresh = volume.saved_case('air-air', prepared_values={'max_outer': 1})
+    assert 'ltne_max_iter' not in fresh.parameters['prepared']
+
+    # 2. Old Model-H prepared case with non-decodable legacy controls (ltne_max_iter=0, string ltne_alpha_T)
+    # must NOT read or decode them and must solve with coupled Newton defaults (100).
+    legacy = volume.saved_case('air-air', ltne_alpha_T='legacy_unused', port_wall_refine=True,
+                               prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
+    meta_legacy = run_case(legacy, _control()).metadata
+    mh_settings = meta_legacy['model_h_iterations']['records'][-1]['settings']
+    assert mh_settings['iteration_unit'] == 'coupled_field_step'
+    assert mh_settings['total_iteration_budget'] == 100
+    assert 'chunk_iterations' not in mh_settings and 'acceleration' not in mh_settings
+
+    # 3. Strict CC 3D route also ignores non-decodable legacy controls.
+    strict_cc = volume.saved_case('air-air', conservative_ltne=False, force_cc_ltne=True,
+                                  ltne_alpha_T='legacy_unused',
+                                  prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
+    meta_strict = run_case(strict_cc, _control()).metadata
+    assert meta_strict['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 100
+
+    # 4. Explicit model_h_max_iterations works and invalid explicit 0 is still rejected.
+    explicit = volume.saved_case('air-air', model_h_max_iterations=17,
+                                 prepared_values={'max_outer': 1, 'ltne_max_iter': 0})
+    meta_explicit = run_case(explicit, _control()).metadata
+    assert meta_explicit['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 17
+    bad_explicit = volume.saved_case('air-air', model_h_max_iterations=0, prepared_values={'max_outer': 1})
+    with pytest.raises(ValueError, match='model_h_max_iterations'):
+        run_case(bad_explicit, _control())
+
+    # 5. Staggered preparer keeps ltne_max_iter=20000 for variable_rho_cp=False, TPMSHX_VAR_RHOCP=0, and Nz=1.
+    cfg_base = native_stage_support.volume_configuration(('air', 'air'), 'uniform')
+    staggered_solver = replace(
+        cfg_base.solver, max_outer_ltne=2, max_iter_simple=40,
+        model_h_max_iterations=None, model_h_temperature_tol_K=None, model_h_q_relative_tol=None)
+    cfg_vrho_false = replace(
+        cfg_base, flags=replace(cfg_base.flags, variable_rho_cp=False), solver=staggered_solver)
+    prep_vrho_false = prepare_case(cfg_vrho_false, case_id='staggered-vrho-false')
+    assert prep_vrho_false.parameters['prepared']['ltne_max_iter'] == 20000
+    meta_vrho_false = run_case(prep_vrho_false, _control()).metadata
+    assert not meta_vrho_false['model_h_iterations']['records']
+    assert meta_vrho_false['effective_settings']['thermal']['main']['max_iterations'] == 20000
+
+    monkeypatch.setenv('TPMSHX_VAR_RHOCP', '0')
+    cfg_env = replace(cfg_base, solver=staggered_solver)
+    prep_env = prepare_case(cfg_env, case_id='staggered-env-vrho0')
+    monkeypatch.delenv('TPMSHX_VAR_RHOCP', raising=False)
+    assert prep_env.parameters['prepared']['ltne_max_iter'] == 20000
+    meta_env = run_case(prep_env, _control()).metadata
+    assert not meta_env['model_h_iterations']['records']
+    assert meta_env['effective_settings']['thermal']['main']['max_iterations'] == 20000
+
+    # sCO2 3D EOS preparer also keeps ltne_max_iter=20000 (not routed to Model-H 3D).
+    cfg_sco2 = native_stage_support.volume_configuration(('sco2', 'water'), 'uniform')
+    prep_sco2 = prepare_case(cfg_sco2, case_id='sco2-3d-keeps-ltne')
+    assert prep_sco2.parameters['prepared']['ltne_max_iter'] == 20000
+
+    # Nz=1 3D delegate keeps 2D sweep controls (chunk_iterations=500, explicit ltne_max_iter=17).
+    prep_nz1 = volume.saved_case('air-air', directions=(0, 3), counts=(4, 4, 1),
+                                 conservative_ltne=False, force_cc_ltne=True,
+                                 prepared_values={'max_outer': 1, 'ltne_max_iter': 17})
+    meta_nz1 = run_case(prep_nz1, _control()).metadata
+    assert meta_nz1['model_h_iterations']['records'][-1]['settings']['chunk_iterations'] == 500
+    assert meta_nz1['model_h_iterations']['records'][-1]['settings']['total_iteration_budget'] == 17
+
+    # 6. Staggered explicit ltne_max_iter and ltne_alpha_T remain active.
+    staggered = volume.saved_case('air-air', variable_rho_cp=False, conservative_ltne=True,
+                                  force_cc_ltne=False, ltne_alpha_T=0.62,
+                                  prepared_values={'max_outer': 1, 'ltne_max_iter': 17})
+    meta_stag = run_case(staggered, _control()).metadata
+    assert not meta_stag['model_h_iterations']['records']
+    assert meta_stag['effective_settings']['thermal']['main']['max_iterations'] == 17
+    assert meta_stag['effective_settings']['thermal']['main']['relaxation'] == 0.62
 
 
 @pytest.mark.parametrize('dimension,layout,pair', [

@@ -303,6 +303,7 @@ def run_stage(driver, case, shape, cell_mm, wall_mm, nu, control, *,
     create = 'tpmshx_stage_run_3d_' + ('create' if resume_state is None else 'restore') + '_saved_v4'
     run = _call(module, complete if ordinary else create, driver.run_type, saved, options, case.case_id,
                 driver.table_directory, cpu_threads, *callbacks, stage_capture.state_dict(resume_state))
+    resume_state = None
     take = complete if ordinary else 'tpmshx_stage_run_3d_take_result_v1'
     with closing(run):
         predicate = None if checkpoint is None else lambda: checkpoint_due is None or bool(checkpoint_due())

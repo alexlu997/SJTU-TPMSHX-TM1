@@ -8,6 +8,7 @@
 #include "temperature_c_views.hpp"
 #include "simple_3d_c_views.hpp"
 #include <algorithm>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 
@@ -24,6 +25,9 @@ struct VolumeBuffers {
     std::vector<tpmshx_energy_effective_settings_v1> energy_outer_settings;
     std::vector<tpmshx_model_h_check_v1> finishing;
     std::vector<std::vector<tpmshx_model_h_check_v1>> outer_finishing;
+    std::vector<tpmshx_model_h_linear_step_v1> linear_steps;
+    std::vector<std::vector<tpmshx_model_h_linear_step_v1>> outer_linear_steps;
+    std::deque<std::vector<tpmshx_model_h_linear_step_v1>> iteration_linear_steps;
     std::vector<std::vector<const char*>> startup_reasons;
     std::vector<const char*> failures, warnings, envelope_reasons;
     std::vector<tpmshx_range_observation_v1> ranges, last_ranges;
@@ -199,18 +203,38 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
         out.nu_observations[s] = nu_observation_view(r.nu_observations[s]);
     }
     if (e.model_h) {
-        out.has_model_h = 1; model_h_c_views::volume(out.model_h, o.finishing, *e.model_h);
+        out.has_model_h = 1; model_h_c_views::volume(out.model_h, o.finishing, o.linear_steps, *e.model_h);
         out.model_h.dimension = 3; out.model_h.finishing_checks = o.finishing.data();
         out.model_h.finishing_count = o.finishing.size();
     }
     if (e.true_h) { out.has_true_h = 1; out.true_h = enthalpy_c_view(*e.true_h); }
-    o.outer_finishing.resize(r.outer.size()); o.startup_reasons.resize(r.outer.size());
+    o.outer_finishing.resize(r.outer.size()); o.outer_linear_steps.resize(r.outer.size());
+    o.startup_reasons.resize(r.outer.size());
     for (const auto& h : r.outer) {
         for (std::size_t attempt = 0; attempt < h.model_h_iterations.size(); ++attempt) {
             const auto& settings = h.model_h_iterations[attempt];
-            o.model_h_iterations.push_back(model_h_c_views::iteration_record(settings, h.outer_index, attempt));
-            o.model_h_acceleration.push_back({static_cast<uint32_t>(settings.accelerate),
-                settings.acceleration_sweeps, settings.acceleration_history});
+            auto rec = model_h_c_views::iteration_record(settings, h.outer_index, attempt);
+            if (settings.coupled_newton && attempt < h.model_h_coupled_calls.size()) {
+                const auto& call = h.model_h_coupled_calls[attempt];
+                rec.total_krylov_steps = call.total_krylov_steps;
+                rec.max_step_krylov_steps = call.max_step_krylov_steps;
+                rec.factorizations = call.factorizations;
+                rec.max_step_true_residual = call.max_step_true_residual;
+                auto& steps = o.iteration_linear_steps.emplace_back();
+                steps.reserve(call.linear_steps.size());
+                for (const auto& step : call.linear_steps) {
+                    steps.push_back({step.newton_step, step.krylov_steps, static_cast<uint32_t>(step.rebuilt),
+                        static_cast<uint32_t>(step.rebuild_reason), step.row_scale_min, step.row_scale_max,
+                        step.true_residual, step.alpha, step.factor_nnz});
+                }
+                rec.linear_steps = steps.data();
+                rec.linear_step_count = steps.size();
+            }
+            o.model_h_iterations.push_back(rec);
+            if (!settings.coupled_newton) {
+                o.model_h_acceleration.push_back({static_cast<uint32_t>(settings.accelerate),
+                    settings.acceleration_sweeps, settings.acceleration_history});
+            }
         }
         VolumeOuter record{}; record.outer_index = h.outer_index; record.thermal_iterations = h.thermal_iterations;
         record.thermal_residual = h.thermal_residual;
@@ -229,7 +253,8 @@ void fill(VolumeRaw& out, VolumeBuffers& o) {
         record.rejected_startup_reasons = reasons.data();
         if (h.model_h) {
             record.has_model_h = 1; auto& checks = o.outer_finishing[o.outer.size()];
-            model_h_c_views::volume(record.model_h, checks, *h.model_h); record.model_h.dimension = 3;
+            auto& steps = o.outer_linear_steps[o.outer.size()];
+            model_h_c_views::volume(record.model_h, checks, steps, *h.model_h); record.model_h.dimension = 3;
             record.model_h.finishing_checks = checks.data(); record.model_h.finishing_count = checks.size();
         }
         if (h.true_h) { record.has_true_h = 1; record.true_h = enthalpy_c_view(*h.true_h); }

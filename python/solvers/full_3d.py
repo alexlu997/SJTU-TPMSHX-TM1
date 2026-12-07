@@ -189,12 +189,41 @@ def capture_result(case, cfg, p, r, abi):
     df_metadata, strict = captured['df_metadata'], captured['strict_ratios']
     model_h_calls = r['model_h_iterations']['records']
     thermal_budget = (model_h_calls[-1]['settings']['total_iteration_budget'] if model_h_calls else r['thermal_iterations'])
+    coupled_calls = {(call['outer_index'], call['attempt']): call for call in model_h_calls if 'linear_steps' in call}
+    coupled_by_outer = {}
+    for call in model_h_calls:
+        if 'linear_steps' in call:
+            coupled_by_outer.setdefault(call['outer_index'], []).append(call)
     ltne = []
     for h in r['outer']:
         row = {key: h[key] for key in ('outer', 'iters', 'converged', 'residual')}
         for key in ('coupling_startup', 'energy_finishing_checks', 'model_h_balance'):
             if key in h:
                 row[key] = h[key]
+        if 'coupling_startup' in row and 'rejected_attempts' in row['coupling_startup']:
+            enriched = []
+            for idx, attempt_row in enumerate(row['coupling_startup']['rejected_attempts']):
+                call = coupled_calls.get((h['outer'], idx))
+                if call is not None:
+                    enriched.append({
+                        **attempt_row,
+                        'total_krylov_steps': call['total_krylov_steps'],
+                        'max_step_krylov_steps': call['max_step_krylov_steps'],
+                        'factorizations': call['factorizations'],
+                        'max_step_true_residual': call['max_step_true_residual'],
+                        'linear_steps': call['linear_steps'],
+                    })
+                else:
+                    enriched.append(attempt_row)
+            row['coupling_startup'] = {**row['coupling_startup'], 'rejected_attempts': enriched}
+        outer_calls = coupled_by_outer.get(h['outer'])
+        if outer_calls:
+            accepted_call = outer_calls[-1]
+            row['total_krylov_steps'] = accepted_call['total_krylov_steps']
+            row['max_step_krylov_steps'] = accepted_call['max_step_krylov_steps']
+            row['factorizations'] = accepted_call['factorizations']
+            row['max_step_true_residual'] = accepted_call['max_step_true_residual']
+            row['linear_steps'] = accepted_call['linear_steps']
         if 'true_h_info' in h:
             info = h['true_h_info']
             row['true_h_balance'] = dict(Q_A=info['Q_A'], Q_B=info['Q_B'], units='W', outer_index=h['outer'],
