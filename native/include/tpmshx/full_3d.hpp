@@ -150,8 +150,18 @@ struct Full3DThermalEvidence {
     std::optional<PhysicalHeatLedger> physical_audit;
 };
 
+struct ModelHCoupledCallRecord {
+    std::size_t total_krylov_steps = 0;
+    std::size_t max_step_krylov_steps = 0;
+    std::size_t factorizations = 0;
+    double max_step_true_residual = 0.;
+    bool boundary_complete = true;
+    std::vector<ModelHLinearStepRecord> linear_steps;
+};
+
 struct Full3DOuterRecord {
     std::vector<ModelHIterationSettings> model_h_iterations;
+    std::vector<ModelHCoupledCallRecord> model_h_coupled_calls;
     std::size_t outer_index = 0, thermal_iterations = 0;
     double thermal_residual = 0.;
     std::array<double,3> temperature_change{};
@@ -197,6 +207,8 @@ struct Full3DThermalRunState {
     Full3DOuterRecord record;
     std::array<std::vector<double>,3> initial;
     std::size_t budget=0,remaining=0;
+    std::size_t startup_attempt=0;
+    double startup_alpha_max=1.;
     // Shared physical fields stay in the full owner. These component copies
     // retain only their distinct iteration history and work state.
     std::optional<ModelHRunState2D> model_h_2d;

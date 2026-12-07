@@ -1,7 +1,6 @@
-"""Audit the initial flow and thermal stages on the prepared 30-cubed grid.
+"""Audit the initial flow and coupled Newton thermal stages on the prepared 30-cubed grid.
 
-Keep the original 20000-iteration limit, the 25/250-step probes, and the
-six thermal gates. Candidate algebra is covered in test_anderson_candidate.
+Keep the 100-step coupled Newton limit and all six thermal gates.
 """
 import copy
 
@@ -20,13 +19,12 @@ def first_thermal_entry(native_full):
     cfg, p = full.prepared('air-air', counts=(30, 30, 30), mesh='port_wall_refine')
     p['max_outer'] = 1
     assert tuple(p['N'+axis] for axis in 'xyz') == (30, 30, 30)
-    assert p['ltne_max_iter'] == 20000
+    assert 'ltne_max_iter' not in p
     actual = native_full.run(cfg, p)
     full.audit_full(actual, cfg, p)
     assert actual[202][3] and not actual[202][1]
     case = full.thermal_case(actual, cfg, p)
-    case.update(maxit=20000, chunk=250, warm=False, accelerate=True,
-                rb=False, alpha=(.7, 1., .7), qtol=1e-4)
+    case.update(maxit=100, warm=False, qtol=1e-4, step_limit=1.0)
     case['state'] = [np.full(case['shape'], value) for value in (*case['tin'], .5*sum(case['tin']))]
     return cfg, p, actual, case
 
@@ -51,21 +49,21 @@ def test_refined_first_thermal_from_identical_inputs(native_thermal, first_therm
     actual = native_thermal(case, history=history)
     model_h.assert_actual_state(case, actual)
     model_h.assert_finishing_history(case, actual, history)
-    assert actual[1][0] == 0 and 0 < actual[1][1] <= 20000
+    assert actual[1][0] == 0 and 0 < actual[1][1] <= 100
     assert actual[1][1] == full_result[200][0, 1]
     for side in range(3):
         np.testing.assert_allclose(case['state'][side].ravel(), full_result[side], rtol=2e-10, atol=2e-8)
 
 
-@pytest.mark.parametrize('count,accelerate', [(25, False), (250, True)])
-def test_refined_first_chunk_returned_equations(native_thermal, first_thermal_entry, count, accelerate):
+@pytest.mark.parametrize('count', [1, 3])
+def test_refined_first_steps_returned_equations(native_thermal, first_thermal_entry, count):
     case = copy.deepcopy(first_thermal_entry[3])
     assert case['shape'] == (30, 30, 30)
-    assert (case['maxit'], case['chunk'], case['alpha']) == (20000, 250, (.7, 1., .7))
-    case.update(maxit=count, accelerate=accelerate)
+    assert (case['maxit'], case['step_limit']) == (100, 1.0)
+    case.update(maxit=count)
     history = []
     result = native_thermal(case, history=history)
     assert result[0] == 0, result[-1]
-    assert result[1][1] == count
+    assert 0 < result[1][1] <= count
     model_h.assert_actual_state(case, result)
     model_h.assert_finishing_history(case, result, history)

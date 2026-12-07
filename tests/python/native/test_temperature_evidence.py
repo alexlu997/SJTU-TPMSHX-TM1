@@ -28,14 +28,14 @@ def test_full_3d_cc_captured_powers_survive_owner_release_and_portable_replay(mo
     prepared = case('air-air', cap=2)
     params = prepared.parameters
     prepared = replace(prepared, parameters=dict(params, max_iter_simple=1, variable_rho_cp=False,
-        conservative_ltne=False, force_cc_ltne=True,
+        conservative_ltne=False, force_cc_ltne=True, model_h_max_iterations=1,
         _environment=dict(params['_environment'], TPMSHX_P_IN_SHOOT='0', TPMSHX_VAR_RHOCP=None),
-        prepared=dict(params['prepared'], max_outer=1, ltne_max_iter=1)))
+        prepared=dict(params['prepared'], max_outer=1)))
     result = run_case(prepared, control(Path(path)))
     raw, = returned
     assert raw['mode'] == 'temperature'
     assert result.metadata['temperature_transport'] == 'model_enthalpy_temperature_v1'
-    assert result.metadata['native']['algorithm'] == 'model_h_tface_sou_sou_strict_v3'
+    assert result.metadata['native']['algorithm'] == 'model_h_tface_sou_sou_strict_newton_gmres_ilut_v1'
     archive = save_result(result, tmp_path / 'full-cc3d.h5')
     before = evaluate(result).metrics
     for source in (result, load_result(archive)):

@@ -91,7 +91,7 @@ class NativeFull3D:
         simple_cap = cfg.get("max_iter_simple")
         f[8:12] = [prepared["max_outer"] if prepared["max_outer"] is not None else 12,
                    simple_cap if simple_cap is not None else 2000, simple_cap if simple_cap is not None else 600,
-                   prepared["ltne_max_iter"]]
+                   prepared.get("ltne_max_iter") or 20000]
         f[12] = run_environment(cfg, "TPMSHX_P_IN_SHOOT", "1") != "0"
         vrho = run_environment(cfg, "TPMSHX_VAR_RHOCP")
         f[13] = vrho == "1" if vrho in ("0", "1") else bool(cfg.get("variable_rho_cp", True))
@@ -538,7 +538,7 @@ def test_refined_real_grid_and_existing_energy_acceleration(native, record_prope
     cfg, p = prepared('air-air', counts=(30, 30, 30), mesh='port_wall_refine')
     p['max_outer'] = 2
     assert tuple(p['N'+axis] for axis in 'xyz') == (30, 30, 30)
-    assert p['ltne_max_iter'] == 20000
+    assert 'ltne_max_iter' not in p
     actual = native.run(cfg, p)
     audit_full(actual, cfg, p)
     stats, history, checks = actual[202], actual[200], actual[203]
@@ -546,9 +546,8 @@ def test_refined_real_grid_and_existing_energy_acceleration(native, record_prope
     assert stats[2] == stats[3] == stats[5] == stats[7] == 1
     assert stats[9] == 1 and history.shape == (2, 16)
     np.testing.assert_array_equal(history[:, 3], [True, True])
-    assert np.all((history[:, 1] > 0) & (history[:, 1] <= p['ltne_max_iter']))
-    assert np.all(history[:, 1] % 250 == 0)
-    assert np.all(np.diff(checks[:, 0]) > 0) and np.all(checks[:, 0] % 250 == 0)
+    assert np.all((history[:, 1] > 0) & (history[:, 1] <= 100))
+    assert np.all(np.diff(checks[:, 0]) > 0)
     assert np.all((checks[:, 0] > 0) & (checks[:, 0] <= history[-1, 1]))
     assert np.all((checks[:, 1:] == 0) | (checks[:, 1:] == 1))
     np.testing.assert_array_equal(checks[-1, 1:], np.ones(6))

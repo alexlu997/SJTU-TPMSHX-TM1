@@ -71,10 +71,17 @@ def test_native_iteration_options_preserve_call_budgets():
     import sys
     from tm1.cpp_interface.solver_library import saved_volume
 
-    base = dict(fluid_type_A='air', fluid_type_B='water',
-                prepared=dict(max_outer=None, ltne_max_iter=10))
+    base = dict(
+        fluid_type_A='air', fluid_type_B='water',
+        fluid_A_cfg=dict(dir=0, in_ctr=0.5, in_w=1.0, out_ctr=0.5, out_w=1.0,
+                         in_z_ctr=0.5, in_z_w=1.0, out_z_ctr=0.5, out_z_w=1.0),
+        fluid_B_cfg=dict(dir=1, in_ctr=0.5, in_w=1.0, out_ctr=0.5, out_w=1.0,
+                         in_z_ctr=0.5, in_z_w=1.0, out_z_ctr=0.5, out_z_w=1.0),
+        prepared=dict(Nx=4, Ny=4, Nz=3, max_outer=None, ltne_max_iter=10),
+    )
     options = saved_volume.request({**base, **STRICT})
     assert options['model_h'] == (24000, 1e-5, 1e-8)
+    assert 'thermal_iterations' not in options
     assert 'model_h' not in saved_volume.request(base)
     with pytest.raises(ValueError, match='model_h_max_iterations'):
         saved_volume.request({**base, 'model_h_max_iterations': sys.maxsize * 2 + 2})

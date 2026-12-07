@@ -489,15 +489,18 @@ def test_interrupt_after_candidate_native_return_releases_owner(native_path, mon
     assert released == [None]
 
 
-@pytest.mark.parametrize('air_sco2', [True, False])
-def test_large_grid_packing_keeps_legacy_rb_and_candidate_serial(native_path, air_sco2):
+@pytest.mark.parametrize('route, expected_rb', [('air_sco2', 0), ('model_h', 0), ('staggered', 1)])
+def test_large_grid_packing_keeps_legacy_rb_and_candidate_serial(native_path, route, expected_rb):
     config = _config(3, air_sco2=True)
-    if not air_sco2:
+    if route != 'air_sco2':
         config.fluid_B.type = 'water'
         config.fluid_B.P_in_Pa = 2e6
     config = replace(config, solver=replace(config.solver, Nx=32, Ny=32, Nz=32,
                                             enthalpy_algorithm='temperature_sou'))
     prepared = prepare_case(config, case_id='large-grid-control-temperature_sou')
+    if route == 'staggered':
+        prepared = replace(prepared, parameters={
+            **prepared.parameters, 'conservative_ltne': False, 'force_cc_ltne': False})
 
     class ControlsCaptured(Exception):
         pass
@@ -511,7 +514,7 @@ def test_large_grid_packing_keeps_legacy_rb_and_candidate_serial(native_path, ai
     with pytest.raises(ControlsCaptured):
         full_3d.run_case(prepared, control(native_path), checkpoint=capture)
     assert tuple(seen['input.geometry.grid.d' + axis].size for axis in 'xyz') == (32, 32, 32)
-    assert seen['control.red_black_energy'][0] == (0 if air_sco2 else 1)
+    assert seen['control.red_black_energy'][0] == expected_rb
     assert (seen['control.enthalpy.max_iterations'][0], seen['control.enthalpy.sweeps'][0]) == (1500, 5)
     assert (seen['control.enthalpy.omega'][0], seen['control.enthalpy.update_tolerance'][0]) == (.2, 1e-3)
 

@@ -1,4 +1,4 @@
-"""Native model-h equations, state ownership, budgets and physical gates."""
+"""Native 3D coupled Newton-GMRES/ILUT model-h equations, budgets and physical gates."""
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import ctypes
@@ -12,8 +12,7 @@ import pytest
 from tests.python.native.result_reference.shared_math import compute_phase2a
 from tm1.physical_models.tpms_props import model_h_coefficients
 from tests.python.native.model_h_history import (
-    compare_shadow, driver_function, heat_in_driver_order, n4_solved_case,
-    read_progress, read_trace, stable_chunks,
+    driver_function, heat_in_driver_order, read_progress, stable_chunks,
 )
 from tests.python.native import model_h_audit_3d as energy
 
@@ -45,22 +44,13 @@ def native():
     function = driver_function(official_library, 3)
     dp = ctypes.POINTER(ctypes.c_double)
 
-    def run(c, *, cancel_at=0, bad_size=None, alias=False, history=None, shadow=False, trace=None):
-        active_library, active_function = official_library, function
-        if shadow:
-            override_history = os.environ.get("TPMSHX_MODEL_H_3D_HISTORY_LIBRARY")
-            observed_path = Path(override_history) if override_history else library.with_name(name.replace("_test", "_history_test"))
-            if not observed_path.is_file():
-                pytest.fail(f"native model-h history library not built: {observed_path}")
-            active_library = ctypes.CDLL(str(observed_path))
-            active_function = driver_function(active_library, 3)
-
+    def run(c, *, cancel_at=0, bad_size=None, alias=False, history=None):
         output = [np.full(c["shape"], np.nan) for _ in range(3)]
         output += [np.full(tuple(n for axis, n in enumerate(c["shape"]) if axis != direction//2), np.nan)
                    for direction in c["directions"]]
         output += [np.full(tuple(n for ax, n in enumerate(c["shape"]) if ax != axis), np.nan)
                    for _side in range(2) for axis in range(3) for _end in range(2)]
-        output += [np.full(7*(c["maxit"]//max(c["chunk"], 1)+1), np.nan)]
+        output += [np.full(7*(c["maxit"]+1), np.nan)]
         arrays = [*c["widths"], *c["state"], c["ks"], c["source_s"], *c["a"], *c["b"], *output]
         assert len(arrays) == 42
         assert all(x.dtype == np.float64 and x.flags.c_contiguous for x in arrays)
@@ -71,22 +61,21 @@ def native():
         if alias:
             pointers[6] = pointers[3]
         dimensions = (ctypes.c_size_t*3)(*c["shape"])
-        config = (ctypes.c_size_t*13)(c["maxit"], c["chunk"], c["warm"], c["accelerate"],
-                                    c["rb"], *c["fluids"], *c["directions"], cancel_at, history is not None, c.get("strict", False), c.get("cpu_threads", 1))
-        values = (ctypes.c_double*7)(*c["tin"], c["qtol"], *c["alpha"], c.get("temperature_tol", .01))
+        config = (ctypes.c_size_t*13)(c["maxit"], 0, c["warm"], 0,
+                                      0, *c["fluids"], *c["directions"], cancel_at,
+                                      history is not None, c.get("strict", False), c.get("cpu_threads", 1))
+        values = (ctypes.c_double*7)(*c["tin"], c["qtol"], c.get("step_limit", 1.0), 0.0, 0.0,
+                                     c.get("temperature_tol", .01))
         status, metrics, error = (ctypes.c_size_t*30)(), (ctypes.c_double*84)(), ctypes.create_string_buffer(512)
-        code = active_function(dimensions, pointers, sizes, config, values, status, metrics, error, len(error))
+        code = function(dimensions, pointers, sizes, config, values, status, metrics, error, len(error))
         if history is not None:
-            history[:] = read_progress(active_library, c["shape"])
-        if trace is not None:
-            assert shadow
-            trace[:] = read_trace(active_library, c["shape"])
+            history[:] = read_progress(official_library, c["shape"])
         return code, tuple(status), np.array(metrics), output, error.value.decode()
 
     return run
 
 
-def case(shape=(4, 3, 3), directions=(0, 2), fluids=(0, 1), sweeps=17, chunk=5):
+def case(shape=(4, 3, 3), directions=(0, 2), fluids=(0, 1), sweeps=20):
     rng = np.random.default_rng(1862)
     widths = [rng.uniform(.005, .025, n) for n in shape]
     sides = []
@@ -103,43 +92,39 @@ def case(shape=(4, 3, 3), directions=(0, 2), fluids=(0, 1), sweeps=17, chunk=5):
         sides.append([*fields, *masses, profile, opening, np.empty(0)])
     return dict(shape=shape, widths=widths, a=sides[0], b=sides[1], source_s=np.empty(0),
                 state=[rng.uniform(310, 340, shape) for _ in range(3)], ks=rng.uniform(.5, 4, shape),
-                tin=(355., 300.), directions=directions, fluids=fluids, maxit=sweeps, chunk=chunk,
-                warm=True, accelerate=False, rb=False, alpha=(.7, .7, .7), qtol=1e-4)
-
-
+                tin=(355., 300.), directions=directions, fluids=fluids, maxit=sweeps,
+                warm=True, step_limit=1.0, qtol=1e-4)
 
 
 def assert_finishing_history(c, actual, history):
-    """Recompute stability and the six original gates at each accepted chunk."""
+    """Recompute stability and physical gates at each accepted Newton step."""
     _, status, metrics, output, _ = actual
     assert not c.get("strict", False)
-    expected_done = list(range(c["chunk"], status[1]+1, c["chunk"]))
-    if status[1] % c["chunk"]:
-        expected_done.append(status[1])
+    expected_done = list(range(1, status[1]+1))
     assert [done for done, _ in history] == expected_done
     assert len(history) == status[3]
     has_sources = any(np.any(source != 0) for source in (c["a"][7], c["b"][7], c["source_s"]))
     checks = []
     for done, state, stable in stable_chunks(c, history):
         assert all(np.all(np.isfinite(field)) for field in state)
+        info = returned_model_info(dict(c, state=state))
+        if not info["model_h_balance"]["physical_boundary_complete"]:
+            certificate = compute_phase2a(dict(info, _audit_fB=True))
+            checks.append([done, *(passed for _, passed in certificate["gates"])])
+            assert done == status[1] and status[0] == 1
+            break
         if not stable:
             continue
-        if has_sources:
-            assert status[0] == 0 and done == status[1]
-            continue
-        info = returned_model_info(dict(c, state=state))
         certificate = compute_phase2a(dict(info, _audit_fB=True))
         gates = [passed for _, passed in certificate["gates"]]
         checks.append([done, *gates])
-        if all(gates) or not info["model_h_balance"]["physical_boundary_complete"]:
-            assert done == status[1] and status[0] == (0 if all(gates) else 1)
+        if done == status[1] and status[0] == 0 and not has_sources:
+            assert all(gates)
     assert status[29] == len(checks)
     np.testing.assert_array_equal(output[-1][:7*status[29]].reshape(-1, 7),
                                   np.asarray(checks).reshape(-1, 7))
     if history:
         assert metrics[1] == pytest.approx(heat_in_driver_order(c, history[-1][1]), rel=2e-9, abs=2e-9)
-
-
 
 
 def returned_model_info(c):
@@ -165,74 +150,6 @@ def returned_model_info(c):
         info[f"eps_{side}_strict_cellmax"] = data["residual_max_abs_W"]*c["state"][0].size/scale
         info[f"Q_s{side}"] = data["fluid_solid_exchange_to_fluid_W"]
     return info
-
-
-def assert_equivalent(c, actual, expected):
-    code, status, metrics, output, error = actual
-    assert code == 0, error
-    info = expected[3]
-    balance = info["model_h_balance"]
-    certificate = compute_phase2a(dict(info, _audit_fB=True))
-    assert status[0] == (0 if info["converged"] else 1)
-    assert status[1] == info["iterations"]
-    assert status[5] == 1
-    assert status[7] == balance["physical_boundary_complete"]
-    assert status[8] == all(passed for _, passed in certificate["gates"])
-    assert status[9:15] == tuple(passed for _, passed in certificate["gates"])
-    assert status[15:17] == tuple(balance["sides"][s]["physical_boundary_complete"] for s in ("A", "B"))
-    assert status[17:29] == tuple(balance["sides"][s]["faces"][f]["unknown_inflow_count"]
-                                   for s in ("A", "B") for f in FACES)
-    rtol, atol = (2e-10, 2e-8) if c["accelerate"] else (2e-11, 2e-9)
-    for actual, target in zip(c["state"], expected[:3]):
-        np.testing.assert_allclose(actual, target, rtol=rtol, atol=atol)
-    assert metrics[0] == pytest.approx(info["residual"], rel=rtol, abs=atol)
-    scalars = []
-    for side in ("A", "B"):
-        data = balance["sides"][side]
-        scalars.extend(data["temperature_range_K"])
-        scalars.extend(data[key] for key in SIDE_KEYS)
-        scalars.extend([info[f"eps_{side}_strict"], info[f"eps_{side}_strict_cellmax"]])
-    scalars.extend(balance["sides"][side]["faces"][face][key]
-                   for side in ("A", "B") for face in FACES for key in FACE_KEYS)
-    scalars.extend(balance[key] for key in TOTAL_KEYS)
-    scalars.append(certificate["eps_LTNE"])
-    np.testing.assert_allclose(metrics[2:], scalars, rtol=2e-9, atol=2e-9)
-    for i, side in enumerate(("A", "B")):
-        for f, name in enumerate(FACES):
-            np.testing.assert_allclose(output[5+6*i+f], info["_native_model_h"][side][name], rtol=2e-9, atol=2e-9)
-    # Compare every actual-state equation, not only maxima/integrated sums.
-    zeros, eps = np.zeros(c["shape"]), np.full(c["shape"], .35)
-    zero_faces = tuple(np.zeros_like(face) for face in c["a"][2:5])
-    exchange = []
-    for i, key in enumerate(("a", "b")):
-        side, direction = c[key], c["directions"][i]
-        face_shape = tuple(n for axis, n in enumerate(c["shape"]) if axis != direction//2)
-        inlet = side[5] if side[5].size else np.full(face_shape, c["tin"][i])
-        opening = side[6] if side[6].size else np.ones(face_shape)
-        residual, source, diffusion = energy._conservation_residual_sum(
-            expected[i], expected[2], *zero_faces, eps, side[0], zeros, side[1], *c["widths"],
-            direction, inlet, opening, side[7] if side[7].size else zeros,
-            model_mass=tuple(side[2:5]), model_cp=model_h_coefficients(("air", "water")[c["fluids"][i]]),
-            return_field=True)
-        exchange.append(source)
-        np.testing.assert_allclose(output[i], residual, rtol=2e-9, atol=2e-9)
-        np.testing.assert_allclose(output[3+i], diffusion, rtol=2e-9, atol=2e-9)
-    solid, _, _ = energy._conservation_residual_sum(
-        expected[2], expected[2], *zero_faces, eps, c["ks"], zeros, zeros, *c["widths"],
-        0, expected[2][0], np.zeros_like(expected[2][0]), c["source_s"] if c["source_s"].size else zeros,
-        return_field=True)
-    np.testing.assert_allclose(output[2], solid+exchange[0]+exchange[1], rtol=2e-9, atol=2e-9)
-    checks = info["energy_finishing_checks"]
-    assert status[29] == len(checks)
-    np.testing.assert_array_equal(output[-1][:7*len(checks)].reshape(-1, 7),
-        np.array([[x["iterations"], *(passed for _, passed in x["gates"])] for x in checks]).reshape(-1, 7))
-    if c["maxit"]:
-        volume = c["widths"][0][:, None, None] * c["widths"][1][None, :, None] * c["widths"][2][None, None, :]
-        q = np.sum(c["b"][1]*(expected[2]-expected[1])*volume)
-        assert metrics[1] == pytest.approx(q, rel=2e-9, abs=2e-9)
-    else:
-        assert np.isnan(metrics[1])
-    return status, metrics, output
 
 
 def assert_actual_state(c, actual):
@@ -288,17 +205,16 @@ def assert_actual_state(c, actual):
         c["source_s"] if c["source_s"].size else zeros, return_field=True)
     np.testing.assert_allclose(output[2], solid+exchange[0]+exchange[1], rtol=2e-9, atol=2e-9)
     checks = output[-1][:7*status[29]].reshape(-1, 7)
-    assert len(checks) == status[29] <= (status[1]+c["chunk"]-1)//c["chunk"]
+    assert len(checks) == status[29] <= status[1]
     if len(checks):
         assert np.all(np.isfinite(checks))
         assert np.all((checks[:, 1:] == 0) | (checks[:, 1:] == 1))
         assert np.all(np.diff(checks[:, 0]) > 0)
         assert np.all((checks[:, 0] > 0) & (checks[:, 0] <= status[1]))
-        assert np.all((checks[:, 0] % c["chunk"] == 0) | (checks[:, 0] == c["maxit"]))
-    if has_sources:
-        assert status[29] == 0  # Preserve the old source-bearing stopping rule.
-    elif status[0] == 0:
-        assert status[8] == 1 and len(checks) > 0
+    if status[0] == 0:
+        assert len(checks) > 0
+        if not has_sources:
+            assert status[8] == 1
         np.testing.assert_array_equal(checks[-1], [status[1], *(passed for _, passed in certificate["gates"])])
     elif status[1] < c["maxit"]:
         assert not balance["physical_boundary_complete"]
@@ -311,8 +227,6 @@ def assert_actual_state(c, actual):
     return status, metrics, output
 
 
-
-
 def equivalent(c, native):
     history = []
     actual = native(c, history=history)
@@ -322,10 +236,8 @@ def equivalent(c, native):
 
 
 @pytest.mark.parametrize("directions", [(0, 2), (1, 3), (2, 4), (3, 5), (4, 1), (5, 0)])
-@pytest.mark.parametrize("rb", [False, True])
-def test_six_directions_nonuniform_partial_sou(native, directions, rb):
+def test_six_directions_nonuniform_partial_sou(native, directions):
     c = case(directions=directions)
-    c["rb"] = rb
     equivalent(c, native)
 
 
@@ -339,9 +251,9 @@ def test_thin_grids_cold_start(native, fluids, shape):
     equivalent(c, native)
 
 
-def straight_case(sweeps=6000, accelerate=False, rb=False):
-    c = case(shape=(8, 3, 3), directions=(0, 1), sweeps=sweeps, chunk=100)
-    c.update(accelerate=accelerate, rb=rb, warm=False, qtol=1e-5)
+def straight_case(sweeps=100):
+    c = case(shape=(8, 3, 3), directions=(0, 1), sweeps=sweeps)
+    c.update(warm=False, qtol=1e-5, step_limit=1.0)
     for key, mass in (("a", .000007), ("b", -.00002)):
         c[key][0][:] = .03 if key == "a" else .2
         c[key][1][:] = 25000
@@ -352,55 +264,57 @@ def straight_case(sweeps=6000, accelerate=False, rb=False):
     return c
 
 
-@pytest.mark.parametrize("accelerate", [False, True])
-@pytest.mark.parametrize("rb", [False, True])
-def test_complete_solve_preserves_acceptance(native, accelerate, rb):
-    c = straight_case(accelerate=accelerate, rb=rb)
+def test_complete_solve_preserves_acceptance(native):
+    c = straight_case()
     status, _, _ = equivalent(c, native)
     assert status[0] == 0 and status[8] == 1
-    assert status[1] < c["maxit"]
+    assert 0 < status[1] < c["maxit"]
 
 
-def test_smaller_explicit_relaxation_retained(native):
-    c = case(sweeps=23)
-    c["alpha"] = (.11, .4, .13)
-    assert_actual_state(c, native(c))
-    # The 3D API requires nz>1. With zero transport/conduction, these two
-    # cells are independent one-CV equations, so no line-solver oracle is needed.
-    probe = case(shape=(1, 1, 2), sweeps=1, chunk=1)
-    probe.update(alpha=c["alpha"], widths=[np.ones(n) for n in probe["shape"]],
-                 state=[np.full(probe["shape"], value) for value in (350., 300., 325.)])
-    probe["ks"][:] = 0.
-    for key in ("a", "b"):
-        side = probe[key]
-        side[0][:] = 0.
-        side[1][:] = 1.
-        side[2][:] = side[3][:] = side[4][:] = 0.
-        side[5] = side[6] = np.empty(0)
-    result = native(probe)
-    status, metrics, _ = assert_actual_state(probe, result)
-    assert status[0] == 1 and status[1] == 1
-    # A=350+.11*(325-350); S=325+.4*((A+300)/2-325);
-    # B=300+.13*(S-300). The fluid .2 ceiling must preserve smaller alphas.
-    for field, expected in zip(probe["state"], (347.25, 303.1785, 324.45)):
-        np.testing.assert_allclose(field, expected, rtol=0., atol=1e-12)
-    assert metrics[0] == pytest.approx(3.1785, rel=0., abs=1e-12)
+def test_step_limit_damps_single_newton_step(native):
+    full = straight_case(sweeps=1)
+    damped = copy.deepcopy(full)
+    damped["step_limit"] = 0.25
+    status_full, metrics_full, _ = equivalent(full, native)
+    status_damped, metrics_damped, _ = equivalent(damped, native)
+    assert status_full[0] == 1 and status_full[1] == 1
+    assert status_damped[0] == 1 and status_damped[1] == 1
+    assert metrics_damped[0] < metrics_full[0]
 
 
-def test_anderson_budget_remainder(native):
-    c = straight_case(sweeps=139, accelerate=True)
-    c["chunk"] = 67
-    actual, history, decisions, trace = compare_shadow(c, native, 3)
-    status, _, _ = assert_actual_state(c, actual)
-    assert_finishing_history(c, actual, history)
-    assert status[0] == 1 and status[1] == 139
-    assert len(decisions) == 2
-    assert sum(row[0] == 0 and row[1] == 1 for row in trace) == 4
-    fixed = n4_solved_case(case, 3)
-    n4, _, choices, trace = compare_shadow(fixed, native, 3)
-    assert n4[1][0] == 1 and n4[1][1] == 139
-    assert any(choices) and not all(choices)
-    assert sum(int(row[1]) for row in trace if row[0] == 0) == 139
+@pytest.mark.parametrize("strict", [False, True])
+def test_isolated_source_zero_budget_vs_positive_budget(native, strict):
+    def isolated(sweeps, sa, sb):
+        c = case(shape=(1, 1, 2), directions=(0, 1), fluids=(0, 0), sweeps=sweeps)
+        c.update(strict=strict, warm=True, widths=[np.ones(1), np.ones(1), np.full(2, 0.5)],
+                 state=[np.full((1, 1, 2), value) for value in (350., 300., 325.)])
+        c["ks"][:] = 0.
+        for side in (c["a"], c["b"]):
+            side[0][:] = 0.
+            side[1][:] = 2.
+            side[2][:] = side[3][:] = side[4][:] = 0.
+            side[5] = side[6] = np.empty(0)
+        c["a"][7] = np.full((1, 1, 2), sa)
+        c["b"][7] = np.full((1, 1, 2), sb)
+        return c
+
+    zero = isolated(0, 2.0, 0.0)
+    before = copy.deepcopy(zero["state"])
+    res_zero = native(zero)
+    assert res_zero[0] == 0, res_zero[-1]
+    assert res_zero[1][0] == 1 and res_zero[1][1] == 0
+    assert np.isnan(res_zero[2][1])
+    for actual, target in zip(zero["state"], before):
+        np.testing.assert_array_equal(actual, target)
+
+    pos_incompat = isolated(10, 2.0, 0.0)
+    res_incompat = native(pos_incompat)
+    assert res_incompat[0] == 2, res_incompat[-1]
+
+    pos_balanced = isolated(20, 2.0, -2.0)
+    res_balanced = native(pos_balanced)
+    assert res_balanced[0] == 0 and res_balanced[1][0] == 0, res_balanced[-1]
+
 
 @pytest.mark.parametrize("sources", [False, True])
 def test_zero_budget_final_audit(native, sources):
@@ -416,41 +330,41 @@ def test_zero_budget_final_audit(native, sources):
         np.testing.assert_array_equal(actual, target)
 
 
-@pytest.mark.parametrize("rb", [False, True])
-def test_manufactured_sources_keep_own_stopping_rule(native, rb):
-    c = straight_case(accelerate=True, rb=rb)
+def test_manufactured_sources_converge_with_physical_gate(native):
+    c = straight_case()
     c["a"][7] = np.full(c["shape"], 2400.)
     c["b"][7] = np.full(c["shape"], -900.)
     c["source_s"] = np.full(c["shape"], -700.)
     status, _, _ = equivalent(c, native)
-    assert status[0] == 0 and status[6] == 1 and status[29] == 0
+    assert status[0] == 0 and status[6] == 1 and status[29] > 0
 
 
 def test_short_budget_partial_openings_with_sources_keep_certificate(native):
-    c = case(sweeps=31)
+    c = case(sweeps=1)
     c["a"][7] = np.full(c["shape"], 31.)
     c["b"][7] = np.full(c["shape"], -29.)
     c["source_s"] = np.full(c["shape"], 3.)
     assert_actual_state(c, native(c))
 
 
-def test_unknown_inflow_does_not_gain_certificate(native):
-    c = straight_case(accelerate=True)
+def test_unknown_inflow_hands_back_immediately_without_certificate(native):
+    c = straight_case()
     c["a"][2][-1] = -.000001
     status, _, _ = equivalent(c, native)
-    assert status[0] == 1 and status[7:9] == (0, 0)
+    assert status[0] == 1 and status[1] == 1 and status[7:9] == (0, 0)
 
 
-@pytest.mark.parametrize("cancel_at", [1, 4, 7, 13])
+@pytest.mark.parametrize("cancel_at", [1, 2, 3, 5])
 def test_cancel_and_recovery(native, cancel_at):
-    result = native(straight_case(accelerate=True), cancel_at=cancel_at)
+    result = native(straight_case(), cancel_at=cancel_at)
     assert result[0] == 0 and result[1][0] == 2 and result[1][5] == 0
     assert np.isnan(result[2][1])
-    successful = native(straight_case(accelerate=True))
+    successful = native(straight_case())
     assert successful[0] == 0 and successful[1][0] == 0
 
 
-@pytest.mark.parametrize("invalid", ["extent", "nan", "alias", "WW", "co2", "opening", "alpha", "chunk", "threads"])
+@pytest.mark.parametrize("invalid", ["extent", "nan", "alias", "WW", "co2", "opening",
+                                     "step_limit_zero", "step_limit_high", "threads"])
 def test_invalid_inputs_leave_fields_unchanged(native, invalid):
     c = case()
     options = {}
@@ -466,10 +380,10 @@ def test_invalid_inputs_leave_fields_unchanged(native, invalid):
         c["fluids"] = (2, 0)
     elif invalid == "opening":
         c["a"][6][0, 0] = 1.1
-    elif invalid == "alpha":
-        c["alpha"] = (.2, 0., .2)
-    elif invalid == "chunk":
-        c["chunk"] = 0
+    elif invalid == "step_limit_zero":
+        c["step_limit"] = 0.0
+    elif invalid == "step_limit_high":
+        c["step_limit"] = 1.5
     elif invalid == "threads":
         c["cpu_threads"] = 0
     before = copy.deepcopy(c["state"])
@@ -481,8 +395,8 @@ def test_invalid_inputs_leave_fields_unchanged(native, invalid):
 
 def test_parallel_state_and_cancel_isolation(native):
     with ThreadPoolExecutor(2) as pool:
-        cancelled = pool.submit(native, straight_case(accelerate=True), cancel_at=4)
-        successful = pool.submit(native, straight_case(accelerate=True))
+        cancelled = pool.submit(native, straight_case(), cancel_at=2)
+        successful = pool.submit(native, straight_case())
         assert cancelled.result()[1][0] == 2
         assert successful.result()[1][0] == 0
 
@@ -511,7 +425,7 @@ def test_zero_duty_source_gate_matches_existing_strict_energy_scale(native, resi
 def test_field_change_control_changes_finishing_without_relaxing_physical_gates(native):
     counts = []
     for tolerance in (1e6, 1e-12):
-        c = case(sweeps=19, chunk=5)
+        c = straight_case(sweeps=2)
         c.update(qtol=1e6, temperature_tol=tolerance)
         history = []
         actual = native(c, history=history)
@@ -530,15 +444,6 @@ def test_invalid_field_change_control_preserves_input_state(native, tolerance):
     assert actual[0] == 1 and 'control' in actual[-1]
     for field, expected in zip(c['state'], original):
         np.testing.assert_array_equal(field, expected)
-
-
-@pytest.mark.parametrize("axis", range(3))
-@pytest.mark.parametrize("direction", range(6))
-@pytest.mark.parametrize("threads", [2, 4, 8, 14])
-def test_wavefront_matches_natural_line_sweeps(native, axis, direction, threads):
-    c = case(shape=(4, 5, 6), directions=(direction, (direction+2) % 6), sweeps=7, chunk=1)
-    c["widths"][axis] *= .02
-    assert_thread_equivalence(native, c, threads)
 
 
 def assert_thread_equivalence(native, c, threads, *, cancel_at=0):
@@ -560,19 +465,150 @@ def assert_thread_equivalence(native, c, threads, *, cancel_at=0):
             assert result.tobytes() == expected.tobytes()
 
 
+@pytest.mark.parametrize("direction", range(6))
+@pytest.mark.parametrize("threads", [2, 4, 8])
+def test_parallel_coupled_matches_single_thread(native, direction, threads):
+    c = case(shape=(4, 5, 6), directions=(direction, (direction+2) % 6), sweeps=5)
+    assert_thread_equivalence(native, c, threads)
+
+
 @pytest.mark.parametrize("shape", [(1, 4, 3), (4, 1, 3), (2, 2, 2)])
-@pytest.mark.parametrize("cancel_at", [0, 3])
-def test_wavefront_thin_cold_cancel_and_sources(native, shape, cancel_at):
-    c = case(shape=shape, sweeps=31, chunk=7)
+@pytest.mark.parametrize("cancel_at", [0, 2])
+def test_parallel_thin_cold_cancel_and_sources(native, shape, cancel_at):
+    c = case(shape=shape, sweeps=10)
     c["warm"] = False
     c["source_s"] = np.full(shape, 120.)
     c["a"][7] = np.full(shape, -20.)
-    assert_thread_equivalence(native, c, 14, cancel_at=cancel_at)
+    assert_thread_equivalence(native, c, 8, cancel_at=cancel_at)
 
 
 @pytest.mark.parametrize("strict", [False, True])
-@pytest.mark.parametrize("threads", [2, 4, 14])
-def test_wavefront_anderson_history(native, strict, threads):
-    c = case(sweeps=57, chunk=53)
-    c.update(accelerate=True, strict=strict)
+@pytest.mark.parametrize("threads", [2, 4, 8])
+def test_parallel_strict_and_normal_equivalence(native, strict, threads):
+    c = straight_case(sweeps=10)
+    c["strict"] = strict
     assert_thread_equivalence(native, c, threads)
+
+
+def test_independent_ledger_3d_sensitivity_strict_and_given_b(native):
+    from tests.python.native.model_h_audit_3d import independent_energy_mass_audit_3d
+
+    # 1. Review 2-cell 1e-6 K perturbation negative control (normalized by max(|Q_A|, |Q_B|, 1 W)).
+    dx, dy, dz = np.array([1.0]), np.array([1.0]), np.array([1.0, 1.0])
+    shape = (1, 1, 2)
+    zeros = np.zeros(shape)
+    ones = np.ones(shape)
+    zero_mass = (np.zeros((2, 1, 2)), np.zeros((1, 2, 2)), np.zeros((1, 1, 3)))
+    t_base = np.array([[[300.0, 400.0]]])
+    t_a_bad = t_base.copy()
+    t_a_bad[0, 0, 0] += 1e-6
+    neg = independent_energy_mass_audit_3d(
+        (t_a_bad, t_base.copy()), t_base.copy(), (zero_mass, zero_mass),
+        ('air', 'water'), (0, 1), (np.full((1, 2), 300.0), np.full((1, 2), 300.0)),
+        (np.ones((1, 2)), np.ones((1, 2))),
+        (zeros, zeros), zeros, (ones, ones), (dx, dy, dz),
+    )
+    assert neg['energy_scale_W'] == pytest.approx(1.0)
+    assert neg['l1_ratios']['A'] == pytest.approx(1e-6, rel=1e-3)
+    assert not neg['gates']['l1_ok'] and not neg['passed']
+
+    # 1b. Two-cell manufactured-source negative control (1 m3 cells, zero mass, zero K,
+    # Ta/Tb/Ts = 300/400/350 K, hv = 10 W/(m3*K), S_A/S_B = -500/+500 W/m3): port heat
+    # power is 0 W (scale 1 W), whereas interphase exchange is 1000 W. Perturbing Ta[0]
+    # by 1e-7 K must fail (L1 ~ 1e-6 > 1e-7) rather than pass at 1e-9.
+    dx_s, dy_s, dz_s = np.ones(2), np.ones(1), np.ones(1)
+    sh_s = (2, 1, 1)
+    zm_s = (np.zeros((3, 1, 1)), np.zeros((2, 2, 1)), np.zeros((2, 1, 2)))
+    z_s = np.zeros(sh_s)
+    hv_s = np.full(sh_s, 10.0)
+    ta_s = np.full(sh_s, 300.0)
+    tb_s = np.full(sh_s, 400.0)
+    ts_s = np.full(sh_s, 350.0)
+    src_a_s = np.full(sh_s, -500.0)
+    src_b_s = np.full(sh_s, 500.0)
+    ok_src = independent_energy_mass_audit_3d(
+        (ta_s, tb_s), ts_s, (zm_s, zm_s), ('air', 'water'), (0, 1),
+        (np.full((1, 1), 300.0), np.full((1, 1), 400.0)),
+        (np.ones((1, 1)), np.ones((1, 1))),
+        (z_s, z_s), z_s, (hv_s, hv_s), (dx_s, dy_s, dz_s),
+        sources=(src_a_s, src_b_s),
+    )
+    assert ok_src['energy_scale_W'] == pytest.approx(1.0)
+    assert ok_src['passed'] and ok_src['max_phase_l1_ratio'] <= 1e-14
+    ta_s_bad = ta_s.copy()
+    ta_s_bad[0, 0, 0] += 1e-7
+    neg_src = independent_energy_mass_audit_3d(
+        (ta_s_bad, tb_s), ts_s, (zm_s, zm_s), ('air', 'water'), (0, 1),
+        (np.full((1, 1), 300.0), np.full((1, 1), 400.0)),
+        (np.ones((1, 1)), np.ones((1, 1))),
+        (z_s, z_s), z_s, (hv_s, hv_s), (dx_s, dy_s, dz_s),
+        sources=(src_a_s, src_b_s),
+    )
+    assert neg_src['energy_scale_W'] == pytest.approx(1.0)
+    assert neg_src['port_power_W'] == {'A': 0.0, 'B': 0.0}
+    assert neg_src['l1_ratios']['A'] == pytest.approx(1e-6, rel=1e-3)
+    assert neg_src['l1_ratios']['solid'] == pytest.approx(1e-6, rel=1e-3)
+    assert not neg_src['gates']['l1_ok'] and not neg_src['passed']
+
+    # 2. Strict-mode 3D solve requires strict end-face enthalpy and inlet-neighbor conduction.
+    def _audit_bridge_case(c, *, solve_b=True, strict_boundary=True):
+        shape_c = tuple(int(w.size) for w in c['widths'])
+        inlets_c, masks_c = [], []
+        for idx, (side, d) in enumerate(zip((c['a'], c['b']), c['directions'])):
+            fshape = tuple(n for ax, n in enumerate(shape_c) if ax != d // 2)
+            prof = np.asarray(side[5], dtype=np.float64)
+            opn = np.asarray(side[6], dtype=np.float64)
+            inlets_c.append(prof.reshape(fshape) if prof.size else np.full(fshape, float(c['tin'][idx]), dtype=np.float64))
+            masks_c.append(opn.reshape(fshape) if opn.size else np.ones(fshape, dtype=np.float64))
+        fluid_names = tuple(('air', 'water')[f] for f in c['fluids'])
+        return independent_energy_mass_audit_3d(
+            (c['state'][0], c['state'][1]), c['state'][2],
+            (tuple(c['a'][2:5]), tuple(c['b'][2:5])),
+            fluid_names, c['directions'],
+            tuple(inlets_c), tuple(masks_c),
+            (c['a'][0], c['b'][0]), c['ks'],
+            (c['a'][1], c['b'][1]), c['widths'],
+            solve_b=solve_b, strict_boundary=strict_boundary,
+        )
+
+    c_strict = straight_case(sweeps=50)
+    c_strict.update(strict=True, qtol=1e-9, temperature_tol=1e-9)
+    res_strict = native(c_strict)
+    assert res_strict[0] == 0 and res_strict[1][0] == 0, res_strict[-1]
+    audit_strict = _audit_bridge_case(c_strict, strict_boundary=True)
+    assert audit_strict['passed'], audit_strict
+    assert audit_strict['max_phase_l1_ratio'] <= 1e-10
+    assert audit_strict['telescoping_error_W'] <= 1e-11
+    audit_non_strict = _audit_bridge_case(c_strict, strict_boundary=False)
+    assert not audit_non_strict['passed']
+
+    # 3. Given-B (prescribed B) strict CC public solve audited independently using thermal-call K.
+    from tests.python.native import stage_interception, test_cpp_full_3d as full3d
+    given_b_case = full3d.saved_case(
+        'air-air', counts=(3, 4, 2), max_iter_simple=40,
+        fluid_B_cfg=None, conservative_ltne=False, force_cc_ltne=True,
+        prepared_values=dict(max_outer=2),
+    )
+    stage = stage_interception.run_stage(given_b_case, full3d.control(stage_interception.library_path()))
+    res = stage.result
+    p = given_b_case.parameters
+    widths = (given_b_case.grid['dx'], given_b_case.grid['dy'], given_b_case.grid['dz'])
+    shape_g = tuple(int(w.size) for w in widths)
+    dir_a = p['fluid_A_cfg']['dir']
+    fshape_a = tuple(n for ax, n in enumerate(shape_g) if ax != dir_a // 2)
+    inlet_a = np.full(fshape_a, float(p['T_inA']), dtype=np.float64)
+    mask_a = np.asarray(p['prepared']['openings']['A']['inlet'], dtype=np.float64)
+    zero_mass_b = tuple(np.full(tuple(n + int(d == ax) for d, n in enumerate(shape_g)), np.nan) for ax in range(3))
+    audit_given = independent_energy_mass_audit_3d(
+        (res.fields['Ta'], res.fields['Tb']), res.fields['Ts'],
+        (tuple(res.boundary_fluxes['mass_A']), zero_mass_b),
+        (p['fluid_type_A'], p['fluid_type_B']), (dir_a, 3),
+        (inlet_a, np.empty((0, 0))), (mask_a, np.empty((0, 0))),
+        (stage.arrays['conductivity'][0], stage.arrays['conductivity'][1]),
+        np.broadcast_to(np.asarray(given_b_case.design_fields['K_ss'], dtype=np.float64), shape_g).copy(),
+        (res.fields['h_vA'], res.fields['h_vB']), widths,
+        solve_b=False, strict_boundary=True,
+    )
+    assert audit_given['passed'], audit_given
+    assert audit_given['max_phase_l1_ratio'] <= 1e-8
+    assert audit_given['telescoping_error_W'] <= 1e-11

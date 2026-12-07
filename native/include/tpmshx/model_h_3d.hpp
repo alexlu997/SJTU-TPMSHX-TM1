@@ -62,12 +62,16 @@ struct ModelHResult3D {
     std::vector<ModelHFinishingCheck3D> finishing_checks;
     bool physical_audit_available=false;
     double energy_error_ratio=std::numeric_limits<double>::quiet_NaN();
+    std::size_t total_krylov_steps=0;
+    std::size_t max_step_krylov_steps=0;
+    std::size_t factorizations=0;
+    double max_step_true_residual=0.;
+    std::vector<ModelHLinearStepRecord> linear_steps;
 };
 
 struct ModelHRunState3D {
     ModelHIterationState iteration;
     ModelHResult3D result;
-    std::array<std::vector<double>,3> carry;
 };
 
 // Caller arrays remain live. The caller must not change them between calls.
@@ -85,7 +89,7 @@ public:
     ~ModelHRun3D();
     ModelHRun3D(const ModelHRun3D&)=delete;
     ModelHRun3D& operator=(const ModelHRun3D&)=delete;
-    // Advance one complete selection, or one nonaccelerated chunk.
+    // Advance one coupled full-field Newton step.
     ModelHPhase advance();
     ModelHPhase phase() const;
     ModelHRunState3D snapshot() const;
@@ -98,18 +102,17 @@ private:
 // Complete fixed-flow symmetric AA/AW/WA model-h thermal driver, nz>1.
 // The caller supplies real-axis completed SIMPLE raw mass faces; this call
 // performs no MAC projection, mass correction, EOS or outer property refresh.
-// Both fluids use minmod SOU and the original capped fluid relaxation.
-// Natural line GS supports wavefront workers; two-color GS stays serial.
-// Anderson acceleration is optional. Explicit sources
-// retain their original field/Q stopping policy, with a final audit returned
-// separately; a manufactured-source solve is not a source-free certificate.
+// Both fluids use minmod SOU and coupled Newton steps with row-equilibrated
+// natural-order FOU-ILUT right-preconditioned restarted GMRES.
+// Explicit sources require complete boundaries and <=1e-7 source-inclusive
+// ledger balance; a manufactured-source solve is not a source-free certificate.
 // Borrowed inputs remain immutable through callbacks. State must not alias.
 // Exceptions invalidate partial state; cancelled returns have no final audit.
 // FullCC strict mode and prescribed B follow the 2D control/ledger contract.
 // Strict calls also support full-compute water-water and asymmetric consumers.
 // The non-strict entry still rejects water-water.
-// A prescribed B is never part of the iteration/Anderson vector or equation
-// certificate; its exchange with the solid is external reservoir power.
+// A prescribed B is never part of the solved vector or equation certificate;
+// its exchange with the solid is external reservoir power.
 ModelHResult3D solve_model_h_3d(const GridView& grid, const ModelHFluid3D& a,
                               const ModelHFluid3D& b, ArrayView<const double> k_ss,
                               ArrayView<const double> solid_source,
