@@ -1669,7 +1669,8 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
     with closing(mod.Run3D(*bad_args)) as bad_run:
         with pytest.raises(mod.VolumeError) as snap_err:
             bad_run.snapshot()
-        assert snap_err.value.args[0] == 2  # stage.invalid_input
+        assert snap_err.value.args[0] == 1  # stage.invalid_input
+        assert 'factor nnz' in str(snap_err.value)
     good_args = [*base_args[:-1], stage_capture.state_dict(step1_saved)]
     with closing(mod.Run3D(*good_args)) as good_run:
         imm_snap = good_run.snapshot()
