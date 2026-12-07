@@ -746,6 +746,23 @@ def test_pressure_certificate_input_gates_and_benchmark_coverage(monkeypatch):
             [water_hi_re], geo_d64, s_lo_d64, lo_lx_d64, 'cross', 2000.0, prop_model, .08
         ) is False
 
+    # R13-1: a case-folding str subclass with uppercase 'AIR' content compares equal to 'air'
+    # via __eq__, but the gate must inspect base str.__str__ text and skip Phase 1.
+    class _FoldedStr(str):
+        def __eq__(self, other):
+            return str.__str__(self).lower() == str(other).lower()
+
+        def __hash__(self):
+            return hash(str.__str__(self).lower())
+
+    folded_upper = _FoldedStr('AIR')
+    assert folded_upper == 'air'
+    case_folded = DesignCase(1, folded_upper, 688.0, 1_089_000.0, 0.2855,
+                             folded_upper, 320.0, 300_000.0, 0.3, 68587.06818505522, 0.08, 0.06)
+    assert sizing._certificate_inputs_allowed(
+        [case_folded], geo_d64, s_lo_d64, lo_lx_d64, 'cross', sizing.K_STEEL, 'const', .08
+    ) is False
+
     # Benchmark coverage: none of the 40 P3/D1 geometries triggers an input gate.
     from itertools import product
     spec = json.loads((ROOT / 'engineering' / 'scripts' / 'restructure_cases.json').read_text(encoding='utf-8'))

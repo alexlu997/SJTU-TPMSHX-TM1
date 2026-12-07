@@ -377,23 +377,26 @@ def _certificate_inputs_allowed(cases, geo, s_lo, lo_lx, arrangement, k_s, prop_
             (c.hot_fluid, c.T_in_h, c.P_in_h, c.mdot_h, a_min_hot),
             (c.cold_fluid, c.T_in_c, c.P_in_c, c.mdot_c, a_min_cold),
         ):
-            if not isinstance(fluid, str) or fluid not in _QUICK_FLUIDS:
+            if not isinstance(fluid, str):
                 return False
-            if prop_model == 'mean' and fluid == 'sco2':
+            label = str.__str__(fluid)
+            if label not in _QUICK_FLUIDS:
                 return False
-            if fluid == 'air' and not (math.isfinite(t_in) and _AIR_CP_RANGE[0] <= t_in <= _AIR_CP_RANGE[1]):
+            if prop_model == 'mean' and label == 'sco2':
+                return False
+            if label == 'air' and not (math.isfinite(t_in) and _AIR_CP_RANGE[0] <= t_in <= _AIR_CP_RANGE[1]):
                 return False
             if not (math.isfinite(mdot) and mdot > 0.0 and math.isfinite(a_min) and a_min > 0.0):
                 return False
             with warning_scope({}), np.errstate(all='ignore'):
                 try:
-                    mu_in = fluid_props(fluid, t_in, p_in).mu
+                    mu_in = fluid_props(label, t_in, p_in).mu
                     if not (math.isfinite(mu_in) and mu_in > 0.0):
                         return False
                     re_max = mdot * d_h / (eps_a * a_min * mu_in)
                 except (ValueError, ArithmeticError, RuntimeError):
                     return False
-            if not (math.isfinite(re_max) and re_max >= nu_re_window(fluid)[0]):
+            if not (math.isfinite(re_max) and re_max >= nu_re_window(label)[0]):
                 return False
     return True
 
