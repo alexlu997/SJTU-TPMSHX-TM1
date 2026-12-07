@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
+from copy import copy
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import sys
+import threading
 from typing import Callable, Iterator
 
 from tm1.run_control.cancellation import CancelledError
@@ -26,10 +28,15 @@ class CallbackErrorObserver:
         self._record: Callable[[BaseException], None] | None = record
         self._parent = parent
 
-    def notify(self, exc: BaseException) -> None:
-        """Report exc to this observer and any still-active enclosing observers."""
+    def notify(
+        self,
+        exc: BaseException,
+        *,
+        stop_at: CallbackErrorObserver | None = None,
+    ) -> None:
+        """Report exc to this observer and active enclosing observers before stop_at."""
         current: CallbackErrorObserver | None = self
-        while current is not None:
+        while current is not None and current is not stop_at:
             record = current._record
             if record is not None:
                 record(exc)
@@ -43,14 +50,52 @@ class CallbackErrorObserver:
 _CALLBACK_ERROR_OBSERVER: ContextVar[CallbackErrorObserver | None] = ContextVar(
     'tm1_callback_error_observer', default=None,
 )
+_DISPATCH_LOCAL = threading.local()
+
+
+def _active_from(current: CallbackErrorObserver | None) -> CallbackErrorObserver | None:
+    while current is not None and current._record is None:
+        current = current._parent
+    return current
 
 
 def active_callback_error_observer() -> CallbackErrorObserver | None:
     """Return the innermost still-active observer in this context, or None."""
-    current = _CALLBACK_ERROR_OBSERVER.get()
-    while current is not None and current._record is None:
-        current = current._parent
-    return current
+    return _active_from(_CALLBACK_ERROR_OBSERVER.get())
+
+
+def bind_callback_error_observer(
+    control: RunControl,
+    observer: CallbackErrorObserver,
+) -> RunControl:
+    """Return a shallow copy of control bound to observer for one native run."""
+    bound = copy(control)
+    object.__setattr__(bound, '_callback_error_observer', observer)
+    return bound
+
+
+def enter_callback_error_dispatch(
+    observer: CallbackErrorObserver,
+) -> tuple[
+    CallbackErrorObserver | None,
+    CallbackErrorObserver | None,
+    Token[CallbackErrorObserver | None],
+]:
+    """Activate observer's live chain for one callback dispatch on this thread."""
+    active = _active_from(observer)
+    prev_boundary: CallbackErrorObserver | None = getattr(_DISPATCH_LOCAL, 'boundary', None)
+    obs_token = _CALLBACK_ERROR_OBSERVER.set(active)
+    _DISPATCH_LOCAL.boundary = active
+    return active, prev_boundary, obs_token
+
+
+def exit_callback_error_dispatch(
+    prev_boundary: CallbackErrorObserver | None,
+    obs_token: Token[CallbackErrorObserver | None],
+) -> None:
+    """Restore the executing thread's observer and boundary after one callback dispatch."""
+    _DISPATCH_LOCAL.boundary = prev_boundary
+    _CALLBACK_ERROR_OBSERVER.reset(obs_token)
 
 
 @contextmanager
@@ -92,30 +137,45 @@ class RunControl:
 
     def check_cancelled(self) -> None:
         if self.cancel_check is not None:
+            observer: CallbackErrorObserver | None = getattr(self, '_callback_error_observer', None)
+            if observer is None:
+                observer = active_callback_error_observer()
+            active: CallbackErrorObserver | None = None
+            prev_boundary: CallbackErrorObserver | None = None
+            obs_token: Token[CallbackErrorObserver | None] | None = None
+            if observer is not None:
+                active, prev_boundary, obs_token = enter_callback_error_dispatch(observer)
             try:
                 cancelled = self.cancel_check()
             except BaseException as exc:
-                observer = active_callback_error_observer()
-                if observer is not None:
-                    observer.notify(exc)
+                if active is not None:
+                    active.notify(exc, stop_at=prev_boundary)
                 raise
+            finally:
+                if obs_token is not None:
+                    exit_callback_error_dispatch(prev_boundary, obs_token)
             if cancelled:
                 raise CancelledError("Solver cancelled by user")
 
-    def report_progress(
-        self,
-        percent: int,
-        *,
-        _observer: CallbackErrorObserver | None = None,
-    ) -> None:
+    def report_progress(self, percent: int) -> None:
         if self.progress is not None:
+            observer: CallbackErrorObserver | None = getattr(self, '_callback_error_observer', None)
+            if observer is None:
+                observer = active_callback_error_observer()
+            active: CallbackErrorObserver | None = None
+            prev_boundary: CallbackErrorObserver | None = None
+            obs_token: Token[CallbackErrorObserver | None] | None = None
+            if observer is not None:
+                active, prev_boundary, obs_token = enter_callback_error_dispatch(observer)
             try:
                 self.progress(percent)
             except BaseException as exc:
-                observer = active_callback_error_observer() if _observer is None else _observer
-                if observer is not None:
-                    observer.notify(exc)
+                if active is not None:
+                    active.notify(exc, stop_at=prev_boundary)
                 raise
+            finally:
+                if obs_token is not None:
+                    exit_callback_error_dispatch(prev_boundary, obs_token)
 
 
 def resolve_control(control):

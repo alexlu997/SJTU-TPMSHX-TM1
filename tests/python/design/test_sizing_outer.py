@@ -657,74 +657,95 @@ def test_pressure_certificate_preserves_cancel_check_identity_at_solver_entry(mo
     assert caught_thread.value.__cause__ is thread_cause
     assert thread_calls == [1] and thread_completed == []
 
-    # Non-empty-thread progress dispatch: Design A's progress callback invoked on Design B's
-    # thread while Design B's observer is active must notify only A's observer (once) and never
-    # overwrite B's recorded exception; both designs propagate their own error on entry 1.
-    a_cause, b_cause = KeyError('A progress root'), KeyError('B progress root')
-    a_err, b_err = ValueError('A progress'), ValueError('B progress')
-    a_registered = threading.Event()
-    a_done = threading.Event()
-    a_cb_box: list = []
-    a_caught_on_b: list[BaseException] = []
-    entry_counts = {'design-A': 0, 'design-B': 0}
-    outcomes: dict[str, BaseException] = {}
-    completed_by_design: dict[str, list] = {'design-A': [], 'design-B': []}
+    # Non-empty-thread dispatch (direct and forwarded to another RunControl):
+    # Design A's callback invoked on Design B's thread while Design B's observer is active
+    # must notify only A's observer (once) and never overwrite B's recorded exception.
+    for cb_kind, forwarded in (('progress', False), ('progress', True), ('cancel', True)):
+        a_cause, b_cause = KeyError(f'A {cb_kind} root'), KeyError(f'B {cb_kind} root')
+        a_err, b_err = ValueError(f'A {cb_kind}'), ValueError(f'B {cb_kind}')
+        a_registered = threading.Event()
+        a_done = threading.Event()
+        a_cb_box: list = []
+        a_caught_on_b: list[BaseException] = []
+        entry_counts = {'design-A': 0, 'design-B': 0}
+        armed = {'design-A': False, 'design-B': False}
+        outcomes: dict[str, BaseException] = {}
+        completed_by_design: dict[str, list] = {'design-A': [], 'design-B': []}
 
-    def prog_a(_percent):
-        raise a_err from a_cause
+        def _make_ctrl(name, err_obj, cause_obj, use_forward):
+            if cb_kind == 'progress':
+                def _leaf(_percent, _e=err_obj, _c=cause_obj):
+                    raise _e from _c
+                prog = RunControl(progress=_leaf).report_progress if use_forward else _leaf
+                return RunControl(progress=prog)
 
-    def prog_b(_percent):
-        raise b_err from b_cause
+            def _cancel_leaf(_n=name, _e=err_obj, _c=cause_obj):
+                if armed[_n]:
+                    armed[_n] = False
+                    raise _e from _c
+                return False
 
-    def fake_run_quick_two_designs(*args):
-        name = threading.current_thread().name
-        entry_counts[name] += 1
-        if entry_counts[name] > 1:
-            raise CancelledError(f'{name} fell back to stage 2')
-        progress_cb = args[-1]
-        if name == 'design-A':
-            a_cb_box.append(progress_cb)
-            a_registered.set()
-            assert a_done.wait(timeout=5.0)
-            raise a_caught_on_b[0]
-        assert a_registered.wait(timeout=5.0)
-        b_exc = None
-        try:
-            progress_cb(0)
-        except BaseException as exc:
-            b_exc = exc
-        assert b_exc is not None
-        try:
-            a_cb_box[0](0)
-        except BaseException as exc:
-            a_caught_on_b.append(exc)
-        finally:
-            a_done.set()
-        raise b_exc
+            if use_forward:
+                inner_ctrl = RunControl(cancel_check=_cancel_leaf)
+                def _fwd_cancel(_inner=inner_ctrl):
+                    _inner.check_cancelled()
+                    return False
+                return RunControl(cancel_check=_fwd_cancel)
+            return RunControl(cancel_check=_cancel_leaf)
 
-    def run_named(name, progress_fn):
-        try:
-            workflow.run_design(
-                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
-                control=RunControl(progress=progress_fn), completed=completed_by_design[name],
-            )
-        except BaseException as exc:
-            outcomes[name] = exc
+        def fake_run_quick_two_designs(*args):
+            name = threading.current_thread().name
+            entry_counts[name] += 1
+            if entry_counts[name] > 1:
+                raise CancelledError(f'{name} fell back to stage 2')
+            cb = args[-1] if cb_kind == 'progress' else args[-2]
+            if name == 'design-A':
+                armed['design-A'] = True
+                a_cb_box.append(cb)
+                a_registered.set()
+                assert a_done.wait(timeout=5.0)
+                raise a_caught_on_b[0]
+            assert a_registered.wait(timeout=5.0)
+            armed['design-B'] = True
+            b_exc = None
+            try:
+                cb(0) if cb_kind == 'progress' else cb()
+            except BaseException as exc:
+                b_exc = exc
+            assert b_exc is not None
+            try:
+                a_cb_box[0](0) if cb_kind == 'progress' else a_cb_box[0]()
+            except BaseException as exc:
+                a_caught_on_b.append(exc)
+            finally:
+                a_done.set()
+            raise b_exc
 
-    with monkeypatch.context() as mp:
-        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
-            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=fake_run_quick_two_designs)))
-        ta = threading.Thread(target=run_named, args=('design-A', prog_a), name='design-A')
-        tb = threading.Thread(target=run_named, args=('design-B', prog_b), name='design-B')
-        ta.start()
-        tb.start()
-        ta.join(timeout=5.0)
-        tb.join(timeout=5.0)
-        assert not ta.is_alive() and not tb.is_alive()
-    assert entry_counts == {'design-A': 1, 'design-B': 1}
-    assert outcomes['design-A'] is a_err and outcomes['design-A'].__cause__ is a_cause
-    assert outcomes['design-B'] is b_err and outcomes['design-B'].__cause__ is b_cause
-    assert completed_by_design == {'design-A': [], 'design-B': []}
+        def run_named(name, ctrl):
+            try:
+                workflow.run_design(
+                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                    control=ctrl, completed=completed_by_design[name],
+                )
+            except BaseException as exc:
+                outcomes[name] = exc
+
+        with monkeypatch.context() as mp:
+            mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+                self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=fake_run_quick_two_designs)))
+            ctrl_a = _make_ctrl('design-A', a_err, a_cause, forwarded)
+            ctrl_b = _make_ctrl('design-B', b_err, b_cause, False)
+            ta = threading.Thread(target=run_named, args=('design-A', ctrl_a), name='design-A')
+            tb = threading.Thread(target=run_named, args=('design-B', ctrl_b), name='design-B')
+            ta.start()
+            tb.start()
+            ta.join(timeout=5.0)
+            tb.join(timeout=5.0)
+            assert not ta.is_alive() and not tb.is_alive()
+        assert entry_counts == {'design-A': 1, 'design-B': 1}
+        assert outcomes['design-A'] is a_err and outcomes['design-A'].__cause__ is a_cause
+        assert outcomes['design-B'] is b_err and outcomes['design-B'].__cause__ is b_cause
+        assert completed_by_design == {'design-A': [], 'design-B': []}
 
 
 def test_run_control_preserves_warning_attribution_and_filters_without_observer(monkeypatch):
@@ -805,55 +826,78 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
                 run_case(prepared, control=RunControl(cancel_check=bad_int_cancel))
     assert recorded == []
 
-    single_err = ValueError('single progress error')
-    prog_recorded: list[BaseException] = []
-
     def invoke_progress_run_quick(*args):
         args[-1](0)
         raise AssertionError('progress_cb should have raised single_err')
 
-    with monkeypatch.context() as mp:
-        mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
-            self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=invoke_progress_run_quick)))
-        with observe_callback_errors(prog_recorded.append):
-            with pytest.raises(ValueError) as caught_single:
-                run_case(prepared, control=RunControl(progress=lambda _p: (_ for _ in ()).throw(single_err)))
-    assert caught_single.value is single_err
-    assert prog_recorded == [single_err]
+    for use_forward in (False, True):
+        single_err = ValueError(f'single progress error fwd={use_forward}')
+        prog_recorded: list[BaseException] = []
+
+        def _raise_single(_p, _e=single_err):
+            raise _e
+
+        prog_cb = RunControl(progress=_raise_single).report_progress if use_forward else _raise_single
+        with monkeypatch.context() as mp:
+            mp.setattr(QuickSolver, '__init__', lambda self, path: setattr(
+                self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=invoke_progress_run_quick)))
+            with observe_callback_errors(prog_recorded.append):
+                with pytest.raises(ValueError) as caught_single:
+                    run_case(prepared, control=RunControl(progress=prog_cb))
+        assert caught_single.value is single_err
+        assert prog_recorded == [single_err]
 
     # Active-observer module filter and default deduplication across standalone + fixed design
-    # must match main (no extra Python frame on Quick progress and single run_quick/cancel call sites).
+    # must match main (no extra Python frame on Quick progress, also for RunControl subclass overrides).
     import threading
     from tm1.applications.design import workflow
 
-    for module_pattern, expected_exc, expected_event_set in (
-        (r'^tm1\.solvers\.quick_design$', UserWarning, False),
-        (r'^tm1\.cpp_interface\.quick_design$', CancelledError, True),
-    ):
-        inner_cancel_event = threading.Event()
-        outer_seen: list[int] = []
-        inner_seen: list[int] = []
+    subclass_logged: list[int] = []
 
-        def inner_progress(percent, _ev=inner_cancel_event, _seen=inner_seen):
-            _seen.append(percent)
-            warnings.warn('inner progress', UserWarning, stacklevel=4)
-            _ev.set()
+    class _LoggingControl(RunControl):
+        def report_progress(self, percent):
+            subclass_logged.append(percent)
+            return super().report_progress(percent)
 
-        def outer_progress(percent, _ev=inner_cancel_event, _oseen=outer_seen, _iprog=inner_progress):
-            if not _oseen:
-                _oseen.append(percent)
-                run_case(prepared, control=RunControl(cancel_check=_ev.is_set, progress=_iprog))
-            raise CancelledError('stop outer')
+    for use_subclass, warn_stacklevel in ((False, 4), (True, 5)):
+        for module_pattern, expected_exc, expected_event_set in (
+            (r'^tm1\.solvers\.quick_design$', UserWarning, False),
+            (r'^tm1\.cpp_interface\.quick_design$', CancelledError, True),
+        ):
+            inner_cancel_event = threading.Event()
+            outer_seen: list[int] = []
+            inner_seen: list[int] = []
+            subclass_logged.clear()
 
-        with warnings.catch_warnings(record=True):
-            warnings.filterwarnings('error', message='inner progress', module=module_pattern)
-            with pytest.raises(expected_exc):
-                workflow.run_design(
-                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
-                    control=RunControl(progress=outer_progress),
-                )
-        assert outer_seen == [0] and len(inner_seen) == 1
-        assert inner_cancel_event.is_set() is expected_event_set
+            def inner_progress(percent, _ev=inner_cancel_event, _seen=inner_seen, _sl=warn_stacklevel):
+                _seen.append(percent)
+                warnings.warn('inner progress', UserWarning, stacklevel=_sl)
+                _ev.set()
+
+            def outer_progress(
+                percent,
+                _ev=inner_cancel_event,
+                _oseen=outer_seen,
+                _iprog=inner_progress,
+                _sub=use_subclass,
+            ):
+                if not _oseen:
+                    _oseen.append(percent)
+                    ctrl_cls = _LoggingControl if _sub else RunControl
+                    run_case(prepared, control=ctrl_cls(cancel_check=_ev.is_set, progress=_iprog))
+                raise CancelledError('stop outer')
+
+            with warnings.catch_warnings(record=True):
+                warnings.filterwarnings('error', message='inner progress', module=module_pattern)
+                with pytest.raises(expected_exc):
+                    workflow.run_design(
+                        [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                        control=RunControl(progress=outer_progress),
+                    )
+            assert outer_seen == [0] and len(inner_seen) == 1
+            assert inner_cancel_event.is_set() is expected_event_set
+            if use_subclass:
+                assert subclass_logged == inner_seen
 
     from tm1.run_control.provenance import study_source
 
@@ -911,6 +955,448 @@ def test_run_control_preserves_warning_attribution_and_filters_without_observer(
     assert len(poll_warnings) == 2
     assert {Path(w.filename).name for w in poll_warnings} == {'compute.py'}
     assert len({w.lineno for w in poll_warnings}) == 2
+
+
+@pytest.mark.parametrize('form', [
+    'plain_function',
+    'lambda',
+    'bound_method',
+    'partial',
+    'callable_instance',
+    'subclass_super',
+    'forward_same_thread',
+    'forward_other_thread',
+    'compute_forwarding',
+    'nested_designs',
+])
+@pytest.mark.parametrize('kind', ['progress', 'cancel'])
+def test_quick_callback_forms_preserve_main_parity(monkeypatch, form, kind):
+    """All progress and cancel callback forms keep main framing, dedup, propagation, and single notification."""
+    from functools import partial
+    import threading
+    from types import SimpleNamespace
+    import warnings
+    from tm1.applications.design import workflow
+    from tm1.compute import compute
+    from tm1.cpp_interface.quick_design import QuickSolver
+    from tm1.data_types.compute_config import ComputeConfig
+    from tm1.preprocess.api import prepare_quick_design
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl, observe_callback_errors
+    from tm1.run_control.provenance import study_source
+    from tm1.solvers.api import run_case
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+    prepared = prepare_quick_design(
+        c_ok, 'Diamond', 6., .4, .08, .08, 'counter', case_id=f'r9-{form}-{kind}', prop_model='const',
+    )
+
+    class _Holder:
+        def __init__(self, leaf):
+            self._leaf = leaf
+
+        def progress(self, percent):
+            return self._leaf(percent)
+
+        def cancel(self):
+            return self._leaf()
+
+    class _Callable:
+        __hash__ = None
+
+        def __init__(self, leaf):
+            self._leaf = leaf
+
+        def __call__(self, *args):
+            return self._leaf(*args)
+
+    class _SubControl(RunControl):
+        def report_progress(self, percent):
+            return super().report_progress(percent)
+
+        def check_cancelled(self):
+            return super().check_cancelled()
+
+    def _partial_call(leaf, _tag, *args):
+        return leaf(*args)
+
+    def _build_control(cb_kind, leaf, other_cancel=None, other_progress=None):
+        if cb_kind == 'progress':
+            if form == 'plain_function':
+                return RunControl(cancel_check=other_cancel, progress=leaf), 0
+            if form == 'lambda':
+                return RunControl(cancel_check=other_cancel, progress=lambda p: leaf(p)), 1
+            if form == 'bound_method':
+                return RunControl(cancel_check=other_cancel, progress=_Holder(leaf).progress), 1
+            if form == 'partial':
+                return RunControl(cancel_check=other_cancel, progress=partial(_partial_call, leaf, 'p')), 1
+            if form == 'callable_instance':
+                return RunControl(cancel_check=other_cancel, progress=_Callable(leaf)), 1
+            if form == 'subclass_super':
+                return _SubControl(cancel_check=other_cancel, progress=leaf), 1
+            return RunControl(cancel_check=other_cancel, progress=RunControl(progress=leaf).report_progress), 1
+        if form == 'plain_function':
+            return RunControl(cancel_check=leaf, progress=other_progress), 0
+        if form == 'lambda':
+            return RunControl(cancel_check=lambda: leaf(), progress=other_progress), 1
+        if form == 'bound_method':
+            return RunControl(cancel_check=_Holder(leaf).cancel, progress=other_progress), 1
+        if form == 'partial':
+            return RunControl(cancel_check=partial(_partial_call, leaf, 'c'), progress=other_progress), 1
+        if form == 'callable_instance':
+            return RunControl(cancel_check=_Callable(leaf), progress=other_progress), 1
+        if form == 'subclass_super':
+            return _SubControl(cancel_check=leaf, progress=other_progress), 0
+        inner_ctrl = RunControl(cancel_check=leaf)
+
+        def _fwd_cancel():
+            inner_ctrl.check_cancelled()
+            return False
+
+        return RunControl(cancel_check=_fwd_cancel, progress=other_progress), 2
+
+    # 1. Module-filter attribution on the real native Quick solve.
+    for pat, expected_exc, expected_event in (
+        (r'^tm1\.solvers\.quick_design$', UserWarning, False),
+        (r'^tm1\.cpp_interface\.quick_design$', CancelledError, True),
+    ):
+        ev = threading.Event()
+        outer_seen: list[int] = []
+        calls = [0]
+        if form == 'compute_forwarding':
+            if kind == 'progress':
+                def _leaf_p(_p, _ev=ev):
+                    warnings.warn('parity warn', UserWarning, stacklevel=6)
+                    _ev.set()
+
+                def _outer_p(p, _os=outer_seen, _ev=ev, _lp=_leaf_p):
+                    if not _os:
+                        _os.append(p)
+                        compute(
+                            ComputeConfig(),
+                            control=RunControl(cancel_check=_ev.is_set, progress=_lp),
+                            progress_cb=lambda _x: None,
+                            prepare=lambda _cfg, case_id=None: prepared,
+                            solve=run_case,
+                            evaluate=lambda r: r,
+                        )
+                    raise CancelledError('stop outer')
+            else:
+                def _leaf_c(_ev=ev, _calls=calls):
+                    _calls[0] += 1
+                    if _calls[0] == 6:
+                        warnings.warn('parity warn', UserWarning, stacklevel=4)
+                        _ev.set()
+                        return True
+                    return False
+
+                def _outer_p(p, _os=outer_seen, _lc=_leaf_c):
+                    if not _os:
+                        _os.append(p)
+                        compute(
+                            ComputeConfig(),
+                            control=RunControl(cancel_check=_lc),
+                            progress_cb=lambda _x: None,
+                            prepare=lambda _cfg, case_id=None: prepared,
+                            solve=run_case,
+                            evaluate=lambda r: r,
+                        )
+                    raise CancelledError('stop outer')
+        elif form == 'nested_designs':
+            inner_seen: list[int] = []
+            if kind == 'progress':
+                def _inner_p(p, _ev=ev, _is=inner_seen):
+                    _is.append(p)
+                    warnings.warn('parity warn', UserWarning, stacklevel=4)
+                    _ev.set()
+
+                def _outer_p(p, _os=outer_seen, _ev=ev, _ip=_inner_p):
+                    if not _os:
+                        _os.append(p)
+                        workflow.run_design(
+                            [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                            control=RunControl(cancel_check=_ev.is_set, progress=_ip),
+                        )
+                    raise CancelledError('stop outer')
+            else:
+                def _inner_c(_ev=ev, _is=inner_seen):
+                    if _is:
+                        warnings.warn('parity warn', UserWarning, stacklevel=4)
+                        _ev.set()
+                        return True
+                    return False
+
+                def _outer_p(p, _os=outer_seen, _ic=_inner_c, _is=inner_seen):
+                    if not _os:
+                        _os.append(p)
+                        workflow.run_design(
+                            [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                            control=RunControl(cancel_check=_ic, progress=_is.append),
+                        )
+                    raise CancelledError('stop outer')
+        else:
+            if kind == 'progress':
+                _, extra = _build_control('progress', lambda _p: None)
+
+                def _leaf_p(_p, _ev=ev, _sl=4 + extra):
+                    warnings.warn('parity warn', UserWarning, stacklevel=_sl)
+                    _ev.set()
+
+                inner_ctrl, _ = _build_control('progress', _leaf_p, other_cancel=ev.is_set)
+            else:
+                _, extra = _build_control('cancel', lambda: False)
+
+                def _leaf_c(_ev=ev, _calls=calls, _sl=4 + extra):
+                    _calls[0] += 1
+                    if _calls[0] == 2:
+                        warnings.warn('parity warn', UserWarning, stacklevel=_sl)
+                        _ev.set()
+                        return True
+                    return False
+
+                inner_ctrl, _ = _build_control('cancel', _leaf_c)
+
+            def _outer_p(p, _os=outer_seen, _ic=inner_ctrl):
+                if not _os:
+                    _os.append(p)
+                    run_case(prepared, control=_ic)
+                raise CancelledError('stop outer')
+
+        with warnings.catch_warnings(record=True):
+            warnings.filterwarnings('error', message='parity warn', module=pat)
+            with pytest.raises(expected_exc):
+                workflow.run_design(
+                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                    control=RunControl(progress=_outer_p),
+                )
+        assert ev.is_set() is expected_event
+
+    # 2. Default deduplication across active-observer vs standalone calls (POSIX-safe study_source).
+    dedup_seen: list[int] = []
+    snap: dict = {}
+    with warnings.catch_warnings(record=True) as dedup_rec:
+        warnings.simplefilter('default')
+        if form == 'compute_forwarding':
+            def _dc():
+                warnings.warn('parity dedup', UserWarning, stacklevel=2)
+                return bool(dedup_seen)
+
+            def _dp(p):
+                warnings.warn('parity dedup', UserWarning, stacklevel=5)
+                dedup_seen.append(p)
+
+            with study_source():
+                with observe_callback_errors(lambda _e: None):
+                    with pytest.raises(CancelledError):
+                        compute(
+                            ComputeConfig(),
+                            control=RunControl(cancel_check=_dc, progress=_dp),
+                            progress_cb=lambda _x: None,
+                            prepare=lambda _cfg, case_id=None: prepared,
+                            solve=run_case,
+                            evaluate=lambda r: r,
+                        )
+                c1 = sum(1 for w in dedup_rec if str(w.message) == 'parity dedup')
+                dedup_seen.clear()
+                with pytest.raises(CancelledError):
+                    compute(
+                        ComputeConfig(),
+                        control=RunControl(cancel_check=_dc, progress=_dp),
+                        progress_cb=lambda _x: None,
+                        prepare=lambda _cfg, case_id=None: prepared,
+                        solve=run_case,
+                        evaluate=lambda r: r,
+                    )
+                c2 = sum(1 for w in dedup_rec if str(w.message) == 'parity dedup') - c1
+        elif form == 'nested_designs':
+            def _dc():
+                warnings.warn('parity dedup', UserWarning, stacklevel=2)
+                return bool(dedup_seen)
+
+            def _dp(p):
+                warnings.warn('parity dedup', UserWarning, stacklevel=3)
+                dedup_seen.append(p)
+
+            called_once = [False]
+
+            def _outer_dedup(_p):
+                if not called_once[0]:
+                    called_once[0] = True
+                    workflow.run_design(
+                        [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                        control=RunControl(cancel_check=_dc, progress=_dp), provenance=snap,
+                    )
+                raise CancelledError('stop outer')
+
+            with pytest.raises(CancelledError):
+                workflow.run_design(
+                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                    control=RunControl(progress=_outer_dedup),
+                )
+            c1 = sum(1 for w in dedup_rec if str(w.message) == 'parity dedup')
+            dedup_seen.clear()
+            with study_source(snap):
+                with pytest.raises(CancelledError):
+                    run_case(prepared, control=RunControl(cancel_check=_dc, progress=_dp))
+            c2 = sum(1 for w in dedup_rec if str(w.message) == 'parity dedup') - c1
+        else:
+            if kind == 'progress':
+                _, extra = _build_control('progress', lambda _p: None)
+
+                def _dp(p, _sl=3 + extra):
+                    warnings.warn('parity dedup', UserWarning, stacklevel=_sl)
+                    dedup_seen.append(p)
+
+                def _dc():
+                    warnings.warn('parity dedup', UserWarning, stacklevel=2)
+                    return bool(dedup_seen)
+
+                ctrl, _ = _build_control('progress', _dp, other_cancel=_dc)
+            else:
+                _, extra = _build_control('cancel', lambda: False)
+
+                def _dc(_sl=2 + extra):
+                    warnings.warn('parity dedup', UserWarning, stacklevel=_sl)
+                    return bool(dedup_seen)
+
+                def _dp(p):
+                    warnings.warn('parity dedup', UserWarning, stacklevel=3)
+                    dedup_seen.append(p)
+
+                ctrl, _ = _build_control('cancel', _dc, other_progress=_dp)
+
+            with pytest.raises(CancelledError):
+                workflow.run_design(
+                    [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                    control=ctrl, provenance=snap,
+                )
+            c1 = sum(1 for w in dedup_rec if str(w.message) == 'parity dedup')
+            dedup_seen.clear()
+            with study_source(snap):
+                with pytest.raises(CancelledError):
+                    run_case(prepared, control=ctrl)
+            c2 = sum(1 for w in dedup_rec if str(w.message) == 'parity dedup') - c1
+    assert (c1, c2) == (3, 0)
+
+    # 3. Native entry count, exception identity and __cause__, and exact single notification.
+    cause = KeyError(f'{form}-{kind}-cause')
+    err = ValueError(f'{form}-{kind}-err')
+    entries = [0]
+    armed = [False]
+    recorded: list[BaseException] = []
+    inner_recorded: list[BaseException] = []
+    other_thread_recorded: list[BaseException] = []
+    orig_init = QuickSolver.__init__
+
+    if form == 'forward_other_thread':
+        def _fake_other(*args):
+            entries[0] += 1
+            if entries[0] > 1:
+                raise CancelledError('fell back to stage 2')
+            armed[0] = True
+            cb = args[-1] if kind == 'progress' else args[-2]
+            box: list[BaseException] = []
+
+            def _worker():
+                with observe_callback_errors(other_thread_recorded.append):
+                    try:
+                        cb(0) if kind == 'progress' else cb()
+                    except BaseException as exc:
+                        box.append(exc)
+
+            t = threading.Thread(target=_worker)
+            t.start()
+            t.join(timeout=5.0)
+            assert not t.is_alive() and len(box) == 1
+            raise box[0]
+
+        def patch_init(self, path):
+            setattr(self, 'module', SimpleNamespace(INTERFACE_VERSION=1, run_quick=_fake_other))
+    else:
+        def patch_init(self, path):
+            orig_init(self, path)
+            real_rq = self.module.run_quick
+
+            def _wrapped(*args):
+                entries[0] += 1
+                if form != 'nested_designs' or entries[0] == 2:
+                    armed[0] = True
+                return real_rq(*args)
+
+            self.module = SimpleNamespace(INTERFACE_VERSION=self.module.INTERFACE_VERSION, run_quick=_wrapped)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QuickSolver, '__init__', patch_init)
+        with observe_callback_errors(recorded.append):
+            with pytest.raises(ValueError) as caught:
+                if form == 'compute_forwarding':
+                    if kind == 'progress':
+                        def _fail_p(_p):
+                            raise err from cause
+                        c_ctrl = RunControl(progress=_fail_p)
+                    else:
+                        def _fail_c():
+                            if armed[0]:
+                                armed[0] = False
+                                raise err from cause
+                            return False
+                        c_ctrl = RunControl(cancel_check=_fail_c)
+                    compute(
+                        ComputeConfig(),
+                        control=c_ctrl,
+                        progress_cb=lambda _x: None,
+                        prepare=lambda _cfg, case_id=None: prepared,
+                        solve=run_case,
+                        evaluate=lambda r: r,
+                    )
+                elif form == 'nested_designs':
+                    if kind == 'progress':
+                        def _inner_fail(_p):
+                            raise err from cause
+                        in_ctrl = RunControl(progress=_inner_fail)
+                    else:
+                        def _inner_fail_c():
+                            if armed[0]:
+                                armed[0] = False
+                                raise err from cause
+                            return False
+                        in_ctrl = RunControl(cancel_check=_inner_fail_c)
+
+                    def _outer_fail(_p):
+                        with observe_callback_errors(inner_recorded.append):
+                            workflow.run_design(
+                                [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                                control=in_ctrl,
+                            )
+
+                    workflow.run_design(
+                        [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                        control=RunControl(progress=_outer_fail),
+                    )
+                else:
+                    if kind == 'progress':
+                        def _leaf(_p):
+                            raise err from cause
+                        ctrl, _ = _build_control('progress', _leaf)
+                    else:
+                        def _leaf():
+                            if armed[0]:
+                                armed[0] = False
+                                raise err from cause
+                            return False
+                        ctrl, _ = _build_control('cancel', _leaf)
+                    workflow.run_design(
+                        [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
+                        control=ctrl,
+                    )
+
+    assert caught.value is err and caught.value.__cause__ is cause
+    assert entries == ([2] if form == 'nested_designs' else [1])
+    assert recorded == [err]
+    if form == 'nested_designs':
+        assert inner_recorded == [err]
+    if form == 'forward_other_thread':
+        assert other_thread_recorded == []
 
 
 def test_observe_callback_errors_releases_recorder_on_exit_for_inherited_contexts():

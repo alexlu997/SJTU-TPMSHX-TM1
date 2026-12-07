@@ -1,5 +1,4 @@
 """Bind a saved Quick Design solve and detach its completed output."""
-from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -9,7 +8,13 @@ import numpy as np
 
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.run_control.diagnostics import record_value
-from tm1.run_control.module_ports import RunControl, active_callback_error_observer
+from tm1.run_control.module_ports import (
+    RunControl,
+    active_callback_error_observer,
+    bind_callback_error_observer,
+    enter_callback_error_dispatch,
+    exit_callback_error_dispatch,
+)
 from tm1.run_control.run_warnings import RangeRecord
 from . import extensions
 from ._native_diagnostics import native_error
@@ -134,26 +139,39 @@ class QuickSolver:
         def cancel_probe():
             if cancel is None:
                 return False
+            active = None
+            prev_boundary = None
+            obs_token = None
+            if observer is not None:
+                active, prev_boundary, obs_token = enter_callback_error_dispatch(observer)
             try:
                 value = cancel()
             except BaseException as exc:
-                if observer is not None:
-                    observer.notify(exc)
+                if active is not None:
+                    active.notify(exc, stop_at=prev_boundary)
                 raise
+            finally:
+                if obs_token is not None:
+                    exit_callback_error_dispatch(prev_boundary, obs_token)
             return bool(int(value))
 
+        owner = getattr(report_progress, '__self__', None)
+        func = getattr(report_progress, '__func__', None)
         if observer is None:
             notify_progress = report_progress
-        elif (isinstance(getattr(report_progress, '__self__', None), RunControl)
-              and getattr(report_progress, '__func__', None) is RunControl.report_progress):
-            notify_progress = partial(report_progress, _observer=observer)
+        elif isinstance(owner, RunControl) and func is not None:
+            notify_progress = func.__get__(bind_callback_error_observer(owner, observer), type(owner))
         elif callable(report_progress):
             def notify_progress(percent):
+                active, prev_boundary, obs_token = enter_callback_error_dispatch(observer)
                 try:
                     report_progress(percent)
                 except BaseException as exc:
-                    observer.notify(exc)
+                    if active is not None:
+                        active.notify(exc, stop_at=prev_boundary)
                     raise
+                finally:
+                    exit_callback_error_dispatch(prev_boundary, obs_token)
         else:
             notify_progress = report_progress
         run = self.module.run_quick(labels, widths, fields, initial, geometry, sides, tol, direction,
