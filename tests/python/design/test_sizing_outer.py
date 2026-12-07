@@ -312,12 +312,33 @@ def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatc
     assert fwd_calls[-1][:2] == (design.s, design.Lx)
 
 
-def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypatch):
+def _count_native_quick_entries(monkeypatch):
+    """Wrap QuickSolver.run_quick in the current monkeypatch context and return the entry counter."""
     from types import SimpleNamespace
+    from tm1.cpp_interface.quick_design import QuickSolver
+
+    orig_init = QuickSolver.__init__
+    entries = [0]
+
+    def counting_init(self, path):
+        orig_init(self, path)
+        real_rq = self.module.run_quick
+
+        def wrapped_rq(*args):
+            entries[0] += 1
+            return real_rq(*args)
+
+        self.module = SimpleNamespace(INTERFACE_VERSION=self.module.INTERFACE_VERSION, run_quick=wrapped_rq)
+
+    monkeypatch.setattr(QuickSolver, '__init__', counting_init)
+    return entries
+
+
+def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypatch):
+    from dataclasses import replace
     import numpy as np
     from tm1.applications.design import sizing, workflow
     from tm1.applications.design.forward import ForwardResult
-    from tm1.cpp_interface.quick_design import QuickSolver
     from tm1.run_control.cancellation import CancelledError
     from tm1.run_control.module_ports import RunControl
 
@@ -342,6 +363,8 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
             mp.setattr(sizing, 'forward', thermal)
             design = sizing.size_fixed_cell(ordered, 'Diamond', 6., .4)
         assert not design.feasible and design.code == 'quick.cooling_unreachable'
+        facts = design.details[0]['details']
+        assert (facts['phase'], facts['stage'], facts['condition_id']) == ('span_search', 'governing_condition', 1)
         assert 2 not in seen_ids
 
     # 3-case chain: cool_gov passes at (s_dp, lx_dp), middle condition fails acceptance and
@@ -367,7 +390,10 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
         mp.setattr(sizing, 'forward', thermal_chain)
         d_chain = sizing.size_fixed_cell([c_gov_ok, c_mid_unreach, c_bad_err], 'Diamond', 6., .4)
     assert not d_chain.feasible and d_chain.code == 'quick.cooling_unreachable'
-    assert d_chain.details[0]['details']['condition_id'] == 2
+    chain_facts = d_chain.details[0]['details']
+    assert (chain_facts['phase'], chain_facts['stage'], chain_facts['condition_id']) == (
+        'all_condition', 'all_condition_bracket', 2,
+    )
     assert 3 not in chain_seen
 
     # Certified multi-case Design preserves original percase order even when cool_gov is not index 0.
@@ -433,25 +459,62 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
     assert caught_probe.value.__cause__ is probe_cause
     assert probe_fwds == [0]
 
-    # Direct propagation of caller RunControl callback errors on the real native Quick solve
-    # with exactly one native entry and no Phase 2 fallback.
-    orig_init = QuickSolver.__init__
+    # R10-1: prop_model='mean' with any sCO2 side skips Phase 1 and matches main on both
+    # public run_design examples (two-case fixed height 80 mm -> rejected row, 143 case-1 solves;
+    # single sCO2 case at 670 K -> first-sample native ValueError, status 1, 0 published rows).
+    g_sco2 = DesignCase(1, 'air', 500., 800000., .1, 'air', 320., 800000., .05, 7370., .0001082, .0754)
+    b_sco2 = DesignCase(2, 'air', 800., 800000., .004, ' sCO2 ', 699.95, 9000000., .004, 1., .05, .05)
+    sco2_opts = dict(
+        mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',
+        prop_model='mean', control=RunControl(cpu_threads=1),
+    )
+    orig_fwd = sizing.forward
+    fwd_case_ids = []
+
+    def tracking_fwd(case, *args, **kwargs):
+        fwd_case_ids.append(case.case)
+        return orig_fwd(case, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'forward', tracking_fwd)
+        rows, best = workflow.run_design([g_sco2, b_sco2], height=.08, **sco2_opts)
+    assert best is None and len(rows) == 1 and not rows[0].feasible
+    assert rows[0].code == 'quick.pressure_at_max_span'
+    sco2_facts = rows[0].details[0]['details']
+    assert (sco2_facts['phase'], sco2_facts['stage']) == ('span_search', 'pressure_length')
+    assert fwd_case_ids == [1] * 143
+
+    sco2_single_completed = []
+    with monkeypatch.context() as mp:
+        entries = _count_native_quick_entries(mp)
+        with pytest.raises(ValueError) as caught_sco2:
+            workflow.run_design(
+                [replace(b_sco2, case=1, cold_fluid='sco2', T_in_c=670.)],
+                completed=sco2_single_completed, **sco2_opts,
+            )
+    assert sco2_single_completed == [] and entries == [1]
+    diag = caught_sco2.value.diagnostic
+    assert diag['code'] == 'stage.invalid_input' and diag['details']['stage'] == 'quick'
+    assert diag['details']['status'] == 1
+
+
+def test_pressure_certificate_propagates_callback_errors_and_handles_water_search(monkeypatch):
+    """Caller callback errors propagate on native entry 1, and water-search errors fall back cleanly."""
+    import json
+    from tm1.applications.design import sizing, workflow
+    from tm1.applications.design.forward import ForwardResult
+    from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
+    from tm1.run_control.cancellation import CancelledError
+    from tm1.run_control.module_ports import RunControl
+
+    c_ok = DesignCase(1, 'air', 400., 2e5, .01, 'air', 300., 2e5, .01, 100., .05, .05)
+
+    # Direct propagation of caller RunControl callback errors on the real native Quick solve.
     for exc_cls in (ValueError, OSError, CancelledError):
-        entries = [0]
         completed = []
         root_cause = KeyError(f'{exc_cls.__name__} root')
         cb_err = exc_cls(f'{exc_cls.__name__} from progress')
         seen_prog = []
-
-        def counting_init(self, path, _entries=entries):
-            orig_init(self, path)
-            real_rq = self.module.run_quick
-
-            def wrapped_rq(*args):
-                _entries[0] += 1
-                return real_rq(*args)
-
-            self.module = SimpleNamespace(INTERFACE_VERSION=self.module.INTERFACE_VERSION, run_quick=wrapped_rq)
 
         def failing_progress(percent, _seen=seen_prog, _err=cb_err, _cause=root_cause):
             _seen.append(percent)
@@ -459,7 +522,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                 raise _err from _cause
 
         with monkeypatch.context() as mp:
-            mp.setattr(QuickSolver, '__init__', counting_init)
+            entries = _count_native_quick_entries(mp)
             with pytest.raises(exc_cls) as caught:
                 workflow.run_design(
                     [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
@@ -469,9 +532,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
         assert caught.value.__context__ is None
         assert entries == [1] and seen_prog == [0] and completed == []
 
-    # RunControl subclass override raising after super().report_progress() propagates directly
-    # on native entry 1 (no Phase 2 fallback).
-    sub_entries = [0]
+    # RunControl subclass override raising after super().report_progress() propagates on entry 1.
     sub_completed = []
     sub_seen = []
     sub_cause = KeyError('override root')
@@ -484,18 +545,8 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                 raise sub_err from sub_cause
             raise CancelledError('unexpected second delivery')
 
-    def sub_counting_init(self, path):
-        orig_init(self, path)
-        real_rq = self.module.run_quick
-
-        def wrapped_rq(*args):
-            sub_entries[0] += 1
-            return real_rq(*args)
-
-        self.module = SimpleNamespace(INTERFACE_VERSION=self.module.INTERFACE_VERSION, run_quick=wrapped_rq)
-
     with monkeypatch.context() as mp:
-        mp.setattr(QuickSolver, '__init__', sub_counting_init)
+        sub_entries = _count_native_quick_entries(mp)
         with pytest.raises(ValueError) as caught_sub:
             workflow.run_design(
                 [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
@@ -506,7 +557,6 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
 
     # Stateful RunControl subclass where cancel_check=self.should_cancel reads state updated
     # by report_progress shares one receiver instance and cancels on the first poll after progress 0.
-    stateful_entries = [0]
     stateful_completed = []
     observed_reads = []
 
@@ -525,18 +575,8 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
             object.__setattr__(self, 'latest', percent)
             return super().report_progress(percent)
 
-    def stateful_counting_init(self, path):
-        orig_init(self, path)
-        real_rq = self.module.run_quick
-
-        def wrapped_rq(*args):
-            stateful_entries[0] += 1
-            return real_rq(*args)
-
-        self.module = SimpleNamespace(INTERFACE_VERSION=self.module.INTERFACE_VERSION, run_quick=wrapped_rq)
-
     with monkeypatch.context() as mp:
-        mp.setattr(QuickSolver, '__init__', stateful_counting_init)
+        stateful_entries = _count_native_quick_entries(mp)
         with pytest.raises(CancelledError):
             workflow.run_design(
                 [c_ok], mode='fixed', cell=('Diamond', 6., .4), prop_model='mean',
@@ -544,6 +584,69 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
             )
     assert stateful_entries == [1] and stateful_completed == []
     assert 0 in observed_reads
+
+    # R10-2: QuickDesignWaterFieldError without native grid fields (e.g. inner solve_Lx
+    # exhaustion inside a progress or cancel callback, or without details) must fall back
+    # cleanly to Phase 2 instead of raising KeyError('pass') or AttributeError.
+    no_detail_fired = [False]
+
+    def fail_once_no_details(*args, **kwargs):
+        if not no_detail_fired[0]:
+            no_detail_fired[0] = True
+            raise QuickDesignWaterFieldError('water error without details')
+        return ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
+                             run_status={'converged': True})
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
+        mp.setattr(sizing, 'forward', fail_once_no_details)
+        d_nodetail = sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4)
+    assert d_nodetail.feasible and no_detail_fired[0]
+
+    r10_2_script = (
+        "import json\n"
+        "from tm1.applications.design.cases import DesignCase\n"
+        "from tm1.applications.design.sizing import solve_Lx\n"
+        "from tm1.applications.design.workflow import run_design\n"
+        "from tm1.run_control.module_ports import RunControl\n"
+        "outer = DesignCase(1, 'air', 400., 200000., .01, 'air', 300., 200000., .01, 10., .05, .05)\n"
+        "inner = DesignCase(1, 'air', 500., 200000., .01, 'water', 290., 2300., .01, 1., .05, .25)\n"
+        "def trigger_water_exhaustion():\n"
+        "    solve_Lx(inner, 'Diamond', 6., .4, 0.18671752079254478, 'cross', prop_model='mean')\n"
+        "out = {}\n"
+        "fired = [False]\n"
+        "def on_progress(p):\n"
+        "    if p == 0 and not fired[0]:\n"
+        "        fired[0] = True\n"
+        "        trigger_water_exhaustion()\n"
+        "rows_p, best_p = run_design([outer], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',\n"
+        "                            prop_model='mean', control=RunControl(cpu_threads=1, progress=on_progress))\n"
+        "out['progress'] = [len(rows_p), bool(best_p and best_p.feasible), best_p.s, best_p.Lx]\n"
+        "seen_p0, fired_c = [False], [False]\n"
+        "def mark_p(p):\n"
+        "    if p == 0:\n"
+        "        seen_p0[0] = True\n"
+        "def on_cancel():\n"
+        "    if seen_p0[0] and not fired_c[0]:\n"
+        "        fired_c[0] = True\n"
+        "        trigger_water_exhaustion()\n"
+        "    return False\n"
+        "rows_c, best_c = run_design([outer], mode='fixed', cell=('Diamond', 6., .4), arrangement='cross',\n"
+        "                            prop_model='mean', control=RunControl(cpu_threads=1, progress=mark_p, cancel_check=on_cancel))\n"
+        "out['cancel'] = [len(rows_c), bool(best_c and best_c.feasible), best_c.s, best_c.Lx]\n"
+        "print(json.dumps(out))\n"
+    )
+    env = dict(os.environ, PYTHONPATH=str(ROOT), TPMSHX_BUILD_LX_MAX='0.01205')
+    proc = subprocess.run(
+        [sys.executable, '-c', r10_2_script], cwd=str(ROOT), env=env, capture_output=True, text=True, check=True,
+    )
+    r10_2_out = json.loads(proc.stdout.strip().splitlines()[-1])
+    for key in ('progress', 'cancel'):
+        count, ok, span_m, lx_m = r10_2_out[key]
+        assert count == 1 and ok is True
+        assert span_m == pytest.approx(0.05680810298379903, rel=1e-12, abs=0.0)
+        assert lx_m == pytest.approx(0.012, rel=1e-12, abs=0.0)
 
 
 def test_pressure_certificate_isolates_probe_warnings_and_fp_policy(monkeypatch):

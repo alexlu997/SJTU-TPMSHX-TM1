@@ -485,7 +485,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         _upd(s_hi, *eval_fn(s_hi))
         return best
 
-    def _final_case(c, s_sel, lx_sel):
+    def _final_case(c, s_sel, lx_sel, *, record_water_failure=True):
         """Evaluate one condition at (s_sel, lx_sel) and return its acceptance tuple."""
         control.check_cancelled()
         condition = _candidate(topo, l, t, 'final', 'final_forward', condition_id=c.case,
@@ -495,6 +495,8 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 r = forward(c, topo, l, t, s_sel, lx_sel, arrangement, k_s=k_s,
                             prop_model=prop_model, height=height, control=control)
         except QuickDesignWaterFieldError as exc:
+            if not record_water_failure:
+                return None
             reason = f'water-state-invalid@final: {exc}'
             facts = exc.details
             record = diagnostic_record('quick.water_invalid_final', reason, dict(
@@ -579,8 +581,8 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         order = (gov_idx, *(i for i in range(len(cases)) if i != gov_idx))
         evaluated = {}
         for idx in order:
-            item = _final_case(cases[idx], s_sel, lx_sel)
-            if not item[0]:
+            item = _final_case(cases[idx], s_sel, lx_sel, record_water_failure=False)
+            if item is None or not item[0]:
                 return None
             evaluated[idx] = item
         percase, warns = [], set()
@@ -603,13 +605,16 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     # Phase 1: analytical pressure-bound certificate.
     # For each width s, _pressure_length(..., lo_lx) gives the shortest length Lx_dp(s)
-    # that meets both inlet pressure limits. Analytical probes run under a thread-local
+    # that meets both inlet pressure limits. Skip Phase 1 for prop_model='mean' with any
+    # sCO2 side because Pass 2 mean-temperature evaluation can cross the 280-700 K table
+    # bounds differently from the thermal search. Analytical probes run under a thread-local
     # warning_scope and np.errstate(all='ignore') without changing Python warning filters,
     # so Phase 1 never adds probe-only warnings, registry state, or cross-thread captures.
-    # Ordered certification checks cool_gov first and stops on the first acceptance failure
-    # or QuickDesignWaterFieldError, preserving main rejection priority without catching
-    # caller RunControl callback exceptions. A certified candidate checks cancellation
-    # before returning so cancelled fixed or serial runs discard the in-flight candidate.
+    # Ordered certification checks cool_gov first and stops immediately on the first
+    # acceptance failure or QuickDesignWaterFieldError (without reading native grid fields),
+    # preserving main rejection priority without catching caller RunControl callback errors.
+    # A certified candidate checks cancellation before returning so cancelled fixed or
+    # serial runs discard the in-flight candidate while keeping previously completed rows.
     class _Phase1ProbeError(Exception):
         pass
 
@@ -626,16 +631,21 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             return None, None
         return _native_flow.volume(sv, _sz(sv), lx_dp), lx_dp
 
-    try:
-        dp_best = _minimize_span(_eval_s_dp)
-    except _Phase1ProbeError:
-        dp_best = None
-    if dp_best is not None:
-        _, s_dp, lx_dp = dp_best
-        cert = _certify(s_dp, lx_dp)
-        if cert is not None:
-            control.check_cancelled()
-            return cert
+    has_mean_sco2 = prop_model == 'mean' and any(
+        isinstance(fluid, str) and fluid.strip().lower() == 'sco2'
+        for c in cases for fluid in (c.hot_fluid, c.cold_fluid)
+    )
+    if not has_mean_sco2:
+        try:
+            dp_best = _minimize_span(_eval_s_dp)
+        except _Phase1ProbeError:
+            dp_best = None
+        if dp_best is not None:
+            _, s_dp, lx_dp = dp_best
+            cert = _certify(s_dp, lx_dp)
+            if cert is not None:
+                control.check_cancelled()
+                return cert
 
     # Phase 2: full thermal width search when Phase 1 does not certify.
     best = _minimize_span(_eval_s)
