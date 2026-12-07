@@ -288,8 +288,8 @@ void continuation_2d() {
                 control.progress = progress;
                 control.context = &callbacks;
                 control.step_limit = 1.0;
-                // Add exact divergence-free interior stream-function swirl (discrete curl of psi)
-                // so ILUT(fill=25) is approximate and GMRES(30) crosses the first Krylov restart.
+                // Add an exact divergence-free interior stream-function swirl (discrete curl of psi)
+                // so ILUT(fill_factor=3) stays approximate and GMRES(30) crosses the first Krylov restart.
                 auto psi = [&](std::size_t i, std::size_t j) -> double {
                     if (i == 0 || i >= nx || j == 0 || j >= ny) return 0.0;
                     const double s = std::sin(3.141592653589793 * static_cast<double>(i) / static_cast<double>(nx))
