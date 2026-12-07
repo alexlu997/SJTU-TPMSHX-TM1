@@ -172,7 +172,7 @@ void validate(const Full2DProblem& p,const Full2DControl& c) {
     if(c.model_h_iterations.active() && (p.thermal_mode==Full2DThermalMode::true_h
         || uses_co2_eos(p.sides[0].fluid) || uses_co2_eos(p.sides[1].fluid)))
         throw std::invalid_argument("model-h iteration controls require an integral h(T) route");
-    if (!c.outer_iterations || !c.thermal_iterations || !c.thermal_chunk)
+    if (!c.outer_iterations || !c.thermal_iterations)
         throw std::invalid_argument("full2D budgets must be positive");
     for (double value:{c.outer_temperature_tolerance,c.outer_density_tolerance,c.outer_relaxation,
                        c.thermal_q_tolerance,c.enthalpy.update_tolerance})
@@ -588,7 +588,7 @@ struct ThermalRun {
         const auto& g=p.grid;const std::size_t n=g.nx*g.ny;
         const auto budget=c.model_h_iterations.max_iterations?c.model_h_iterations.max_iterations:c.thermal_iterations;
         if(!saved) {
-            t.physical_audit.reset();t.model_h_iterations.reset();
+            t.physical_audit.reset();t.model_h_iterations.reset();t.model_h_coupled_call.reset();
             for(std::size_t side=0;side<2;++side)
                 record_property_samples(t.property_sampling,side,static_cast<std::int64_t>(outer),stage,
                     physics[side].eos_energy()?"HEOS":"model_resource","current_thermal_iterate",
@@ -635,21 +635,28 @@ struct ThermalRun {
                 return ModelHFluid2D{physics[side].transport_fluid,view(t.conductivity[side]),view(t.hv[side]),
                                     view(t.mass_x[side]),view(t.mass_y[side]),boundary};
             };
-            ModelHControl2D control{budget,c.thermal_chunk,c.thermal_q_tolerance,
-                true,true,c.thermal_red_black && n>30000,c.cancel,nullptr,c.context};
-            if(p.thermal_mode==Full2DThermalMode::temperature) {
-                control.second_order_b=false;control.strict_energy_balance=true;
-            }
+            ModelHControl2D control{};
+            control.max_iterations=budget;
+            control.q_relative_tolerance=c.thermal_q_tolerance;
+            control.warm_start=true;
+            control.second_order_a=true;
+            control.second_order_b=p.thermal_mode!=Full2DThermalMode::temperature;
+            control.strict_energy_balance=p.thermal_mode==Full2DThermalMode::temperature;
+            control.step_limit=1.;
+            control.cpu_threads=c.enthalpy.cpu_threads;
+            control.cancel=c.cancel;
+            control.progress=nullptr;
+            control.context=c.context;
             const auto settings=model_h_common::apply_iteration_tolerances(control,c.model_h_iterations);
             if(saved) {
                 const auto& stored=*t.model_h_iterations;
-                if(stored.max_iterations!=settings.max_iterations || stored.chunk_iterations!=settings.chunk_iterations
+                if(stored.max_iterations!=settings.max_iterations
                     || stored.temperature_tolerance!=settings.temperature_tolerance
                     || stored.q_relative_tolerance!=settings.q_relative_tolerance
-                    || stored.total_iteration_budget!=settings.total_iteration_budget
-                    || stored.accelerate!=settings.accelerate || stored.acceleration_sweeps!=settings.acceleration_sweeps
-                    || stored.acceleration_history!=settings.acceleration_history)
+                    || stored.total_iteration_budget!=settings.total_iteration_budget)
                     throw std::invalid_argument("full 2D energy state differs from its iteration controls");
+                if(t.model_h_coupled_call)
+                    throw std::invalid_argument("unfinished full 2D energy state has a completed coupled call record");
                 auto state=*saved->model_h;
                 for(const auto& field:state.iteration.temperature)if(!field.empty())
                     throw std::invalid_argument("full 2D model energy state repeats its physical fields");
@@ -665,11 +672,19 @@ struct ThermalRun {
     void finish() {
         if(model_h && model_h->phase()!=ModelHPhase::active) {
             auto solved=model_h->take_result();model_h.reset();
+            const bool bcomplete=solved.physical_audit_available ? audit.boundary_complete
+                : (solved.audit_available ? solved.audit.boundary_complete : true);
+            if(solved.stop!=TemperatureStop::cancelled) {
+                t.model_h_coupled_call=ModelHCoupledCallRecord{
+                    solved.total_krylov_steps, solved.max_step_krylov_steps,
+                    solved.factorizations, solved.max_step_true_residual,
+                    bcomplete, solved.linear_steps};
+            }
             if(solved.physical_audit_available)t.physical_audit=std::move(audit);
             if(p.thermal_mode==Full2DThermalMode::model_h)t.result=std::move(solved);
             else {
                 t.result=TemperatureResult{solved.stop,solved.iterations,solved.residual,solved.q_b};
-                t.temperature_algorithm="model_h_tface_sou_fou_strict_v3";
+                t.temperature_algorithm="model_h_tface_sou_fou_strict_newton_gmres_ilut_v1";
             }
         }
         if(enthalpy && enthalpy->phase()!=EnthalpyPhase::active) {
@@ -794,7 +809,9 @@ void Runtime::finish_thermal() {
     for (const auto& field:result.thermal.temperature) model_h_common::check(view(field),n);
     std::array<Vector,2> density,rho_cp;
     Full2DOuterRecord record{}; record.iteration=outer; record.thermal_iterations=thermal_iterations(result.thermal);
+    record.thermal_residual=std::visit([](const auto& r) { return r.residual; },result.thermal.result);
     record.model_h_iterations=result.thermal.model_h_iterations;
+    record.model_h_coupled_call=result.thermal.model_h_coupled_call;
     record.thermal_converged=thermal_converged(result.thermal);
     if(const auto* solved=std::get_if<EnthalpyResult>(&result.thermal.result)) {
         record.enthalpy_algorithm=solved->algorithm;
@@ -947,8 +964,8 @@ void Runtime::begin_refinement() {
 }
 
 Full2DControl Runtime::refinement_control() const {
-    auto control=c;control.thermal_iterations=p.thermal_mode==Full2DThermalMode::model_h?12000:5000;
-    control.thermal_chunk=500;control.thermal_q_tolerance=.001;
+    auto control=c;control.thermal_iterations=100;
+    control.thermal_q_tolerance=.001;
     return control;
 }
 
@@ -1167,9 +1184,85 @@ void validate_continuation(const Full2DProblem& p,const Full2DControl& c,const F
     const bool converged=outer && r.outer_history.back().outer_converged;
     if(r.outer_converged!=converged || (converged && !r.outer_history.back().thermal_converged))
         throw std::invalid_argument("full 2D continuation exit differs from its history");
-    for(std::size_t i=0;i<outer;++i)
-        if(r.outer_history[i].iteration!=i || (i+1<outer && r.outer_history[i].outer_converged))
+    const bool expect_coupled=p.thermal_mode!=Full2DThermalMode::true_h;
+    const auto main_budget=c.model_h_iterations.max_iterations?c.model_h_iterations.max_iterations:c.thermal_iterations;
+    const double coupled_tol=c.model_h_iterations.temperature_tolerance?c.model_h_iterations.temperature_tolerance:.01;
+    const double coupled_q_tol=c.model_h_iterations.q_relative_tolerance?c.model_h_iterations.q_relative_tolerance:c.thermal_q_tolerance;
+    const auto equal_step=[](const ModelHLinearStepRecord& a,const ModelHLinearStepRecord& b) {
+        return a.newton_step==b.newton_step && a.krylov_steps==b.krylov_steps
+            && a.rebuilt==b.rebuilt && a.rebuild_reason==b.rebuild_reason
+            && a.row_scale_min==b.row_scale_min && a.row_scale_max==b.row_scale_max
+            && a.true_residual==b.true_residual && a.alpha==b.alpha
+            && a.factor_nnz==b.factor_nnz;
+    };
+    const auto equal_call=[&](const ModelHCoupledCallRecord& a,const ModelHCoupledCallRecord& b) {
+        return a.total_krylov_steps==b.total_krylov_steps
+            && a.max_step_krylov_steps==b.max_step_krylov_steps
+            && a.factorizations==b.factorizations
+            && a.max_step_true_residual==b.max_step_true_residual
+            && a.boundary_complete==b.boundary_complete
+            && a.linear_steps.size()==b.linear_steps.size()
+            && std::equal(a.linear_steps.begin(),a.linear_steps.end(),b.linear_steps.begin(),equal_step);
+    };
+    const auto equal_settings=[](const ModelHIterationSettings& a,const ModelHIterationSettings& b) {
+        return a.max_iterations==b.max_iterations
+            && a.temperature_tolerance==b.temperature_tolerance && a.q_relative_tolerance==b.q_relative_tolerance
+            && a.total_iteration_budget==b.total_iteration_budget;
+    };
+    const auto validate_coupled_call=[&](const ModelHCoupledCallRecord& call,
+            std::size_t call_iters,std::size_t call_budget,bool allow_empty_handback) {
+        if((call_budget>0 && call_iters==0) || call_iters>call_budget)
+            throw std::invalid_argument("invalid full 2D continuation coupled call iterations");
+        if(call.linear_steps.empty()) {
+            if(!(call_budget==0 && call_iters==0)
+               && !(allow_empty_handback && call_iters==1 && !call.boundary_complete))
+                throw std::invalid_argument("invalid full 2D continuation empty coupled step history");
+        } else {
+            if(call.linear_steps.size()!=call_iters || !call.boundary_complete)
+                throw std::invalid_argument("invalid full 2D continuation coupled call steps");
+        }
+        (void)model_h_common::validate_coupled_linear_steps(
+            call.linear_steps,call.total_krylov_steps,call.max_step_krylov_steps,
+            call.factorizations,call.max_step_true_residual,1.,model_h_common::coupled_gmres_limits_2d);
+    };
+    for(std::size_t i=0;i<outer;++i) {
+        const auto& rec=r.outer_history[i];
+        if(rec.iteration!=i || (i+1<outer && rec.outer_converged)
+           || !std::isfinite(rec.thermal_residual) || rec.thermal_residual<0.)
             throw std::invalid_argument("invalid full 2D continuation history");
+        if(expect_coupled) {
+            if(!rec.model_h_iterations || !rec.model_h_coupled_call)
+                throw std::invalid_argument("missing full 2D continuation coupled history");
+            const auto& settings=*rec.model_h_iterations;
+            if(settings.max_iterations!=main_budget || settings.temperature_tolerance!=coupled_tol
+               || settings.q_relative_tolerance!=coupled_q_tol || settings.total_iteration_budget!=main_budget)
+                throw std::invalid_argument("invalid full 2D continuation coupled history settings");
+            const auto& call=*rec.model_h_coupled_call;
+            const bool no_temp_update=i==0
+                ? (std::isinf(rec.temperature_change[0]) && rec.temperature_change[0]>0.
+                   && std::isinf(rec.temperature_change[1]) && rec.temperature_change[1]>0.
+                   && std::isinf(rec.temperature_change[2]) && rec.temperature_change[2]>0.)
+                : (rec.temperature_change[0]==0. && rec.temperature_change[1]==0. && rec.temperature_change[2]==0.);
+            const bool legal_incomp=!rec.thermal_converged && rec.thermal_residual==0.
+                && !call.boundary_complete && no_temp_update
+                && (i+1!=outer || thermal_active
+                    || (r.thermal.physical_audit.has_value() && !r.thermal.physical_audit->boundary_complete));
+            if(rec.thermal_converged) {
+                if(!call.boundary_complete || rec.thermal_iterations<2 || rec.thermal_iterations>main_budget
+                   || !(rec.thermal_residual<coupled_tol))
+                    throw std::invalid_argument("invalid full 2D continuation converged coupled history entry");
+            } else {
+                const bool legal_zero_budget=main_budget==0 && rec.thermal_iterations==0;
+                const bool legal_exhausted=call.boundary_complete && main_budget>0
+                    && rec.thermal_iterations==main_budget;
+                if(!legal_zero_budget && !legal_exhausted && !legal_incomp)
+                    throw std::invalid_argument("invalid full 2D continuation unconverged coupled history entry");
+            }
+            validate_coupled_call(call,rec.thermal_iterations,main_budget,legal_incomp);
+        } else if(rec.model_h_iterations || rec.model_h_coupled_call) {
+            throw std::invalid_argument("unexpected full 2D continuation model-h history");
+        }
+    }
     const auto check=[&](const Vector& values,std::size_t size,bool positive=false) {
         if(values.size()!=size || !std::all_of(values.begin(),values.end(),[&](double value) {
             return std::isfinite(value) && (!positive || value>0.);
@@ -1216,16 +1309,49 @@ void validate_continuation(const Full2DProblem& p,const Full2DControl& c,const F
         check(t.h_b,p.thermal_mode==Full2DThermalMode::true_h?count:0);
         if(active) {
             if(t.physical_audit)throw std::invalid_argument("unfinished full 2D energy state has a final audit");
+            if(t.model_h_coupled_call)throw std::invalid_argument("unfinished full 2D energy state has a completed coupled call");
             return;
         }
         if(t.result.index()!=static_cast<std::size_t>(p.thermal_mode)
             || (p.thermal_mode==Full2DThermalMode::temperature
-                ?t.temperature_algorithm!="model_h_tface_sou_fou_strict_v3":!t.temperature_algorithm.empty()))
+                ?t.temperature_algorithm!="model_h_tface_sou_fou_strict_newton_gmres_ilut_v1":!t.temperature_algorithm.empty()))
             throw std::invalid_argument("full 2D continuation energy relation differs from its input");
         if(const auto* h=std::get_if<EnthalpyResult>(&t.result))
             if(h->algorithm!=c.enthalpy.algorithm)
                 throw std::invalid_argument("full 2D continuation energy method differs from its input");
+        if(expect_coupled) {
+            if(!t.model_h_iterations || !t.model_h_coupled_call)
+                throw std::invalid_argument("full 2D continuation lacks coupled thermal history");
+            const auto& call=*t.model_h_coupled_call;
+            if(t.physical_audit && t.physical_audit->boundary_complete!=call.boundary_complete)
+                throw std::invalid_argument("full 2D continuation boundary completeness disagrees with ledger");
+        } else if(t.model_h_iterations || t.model_h_coupled_call) {
+            throw std::invalid_argument("unexpected full 2D continuation coupled thermal state");
+        }
+        if(const auto* h=std::get_if<TemperatureResult>(&t.result)) {
+            if(h->stop!=TemperatureStop::converged && h->stop!=TemperatureStop::budget_exhausted)
+                throw std::invalid_argument("invalid full 2D continuation temperature stop reason");
+            if(h->stop==TemperatureStop::converged
+               && (!std::isfinite(h->residual) || h->residual<0.
+                   || !(h->residual<t.model_h_iterations->temperature_tolerance)))
+                throw std::invalid_argument("invalid full 2D continuation converged temperature residual");
+        }
         if(const auto* h=std::get_if<ModelHResult2D>(&t.result)) {
+            if(h->stop!=TemperatureStop::converged && h->stop!=TemperatureStop::budget_exhausted)
+                throw std::invalid_argument("invalid full 2D continuation model-h stop reason");
+            if(h->stop==TemperatureStop::converged
+               && (!std::isfinite(h->residual) || h->residual<0.
+                   || !(h->residual<t.model_h_iterations->temperature_tolerance)))
+                throw std::invalid_argument("invalid full 2D continuation converged model-h residual");
+            const auto& call=*t.model_h_coupled_call;
+            if(h->total_krylov_steps!=call.total_krylov_steps
+               || h->max_step_krylov_steps!=call.max_step_krylov_steps
+               || h->factorizations!=call.factorizations
+               || h->max_step_true_residual!=call.max_step_true_residual
+               || h->linear_steps.size()!=call.linear_steps.size()
+               || !std::equal(h->linear_steps.begin(),h->linear_steps.end(),call.linear_steps.begin(),equal_step)
+               || (h->audit_available && h->audit.boundary_complete!=call.boundary_complete))
+                throw std::invalid_argument("full 2D continuation model-h result disagrees with coupled call record");
             check(h->last_a,count);check(h->last_b,count);
             if(h->audit_available) {
                 check(h->audit.solid_residual,count);
@@ -1272,9 +1398,23 @@ void validate_continuation(const Full2DProblem& p,const Full2DControl& c,const F
         }
     }
     if(outer || thermal_active)check_thermal(r.thermal,g,thermal_active);
-    if(outer && !thermal_active && (r.outer_history.back().thermal_iterations!=thermal_iterations(r.thermal)
-        || r.outer_history.back().thermal_converged!=thermal_converged(r.thermal)))
-        throw std::invalid_argument("full 2D continuation thermal history differs from its evidence");
+    if(outer && !thermal_active) {
+        const auto& last_rec=r.outer_history.back();
+        const double last_res=std::visit([](const auto& x) { return x.residual; },r.thermal.result);
+        if(last_rec.thermal_iterations!=thermal_iterations(r.thermal)
+            || last_rec.thermal_converged!=thermal_converged(r.thermal)
+            || last_rec.thermal_residual!=last_res)
+            throw std::invalid_argument("full 2D continuation thermal history differs from its evidence");
+        if(expect_coupled) {
+            const auto expected_stop=last_rec.thermal_converged
+                ? TemperatureStop::converged : TemperatureStop::budget_exhausted;
+            const auto actual_stop=std::visit([](const auto& x) -> int { return static_cast<int>(x.stop); },r.thermal.result);
+            if(actual_stop!=static_cast<int>(expected_stop)
+                || !equal_settings(*last_rec.model_h_iterations,*r.thermal.model_h_iterations)
+                || !equal_call(*last_rec.model_h_coupled_call,*r.thermal.model_h_coupled_call))
+                throw std::invalid_argument("full 2D continuation coupled thermal history differs from its evidence");
+        }
+    }
     if(state.thermal) {
         const auto& run=*state.thermal;
         const bool eos=p.thermal_mode==Full2DThermalMode::true_h;

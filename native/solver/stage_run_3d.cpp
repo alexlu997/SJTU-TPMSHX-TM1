@@ -177,11 +177,12 @@ struct Controls3D {
         c.force_cell_centered = choice(r.force_cell_centered, 1); c.refined_port_energy = choice(r.refined_port_energy, 0);
         const auto cells = boundary::product(boundary::product(input.shape[0], input.shape[1]), input.shape[2]);
         const bool true_h = input.solve_b && (input.sides[0].fluid >= 2 || input.sides[1].fluid >= 2);
-        const bool uses_model_h_3d = !true_h && input.shape[2] > 1
-            && ((c.variable_rho_cp && input.solve_b && c.conservative)
+        const bool uses_coupled_model_h = !true_h
+            && (input.shape[2] == 1
+                || (c.variable_rho_cp && input.solve_b && c.conservative)
                 || (!c.conservative && c.force_cell_centered));
-        if (uses_model_h_3d) {
-            // Model-H 3D routes ignore old sweep budget, relaxation, acceleration, and red-black settings.
+        if (uses_coupled_model_h) {
+            // Coupled Model-H routes (3D and Nz=1 delegate) ignore old sweep budget, relaxation, and red-black settings.
             c.thermal_iterations = model_h.max_iterations ? model_h.max_iterations : 100u;
             c.thermal_relaxation = 1.;
             c.red_black_energy = 0;

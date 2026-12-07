@@ -177,8 +177,6 @@ struct VolumeRaw {
     tpmshx_range_observations_view_v1 last_ranges;
     tpmshx_property_sampling_v1 sampling;
     tpmshx_model_h_iteration_records_v1 model_h_iterations;
-    const tpmshx_model_h_acceleration_v1* model_h_acceleration;
-    size_t model_h_acceleration_count;
     std::unique_ptr<VolumeBuffers> buffers;
     VolumeRaw() = default;
     ~VolumeRaw();

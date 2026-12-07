@@ -156,7 +156,7 @@ jobs:
           prefix, suffix = ('', '.dll') if os.name == 'nt' else ('lib', '.dylib')
           libraries = (
               'model_h_2d_test',
-              'model_h_3d_test', 'model_h_2d_history_test',
+              'model_h_3d_test',
               'temperature_staggered_test', 'full_3d_test',
               'refinement_2d_test', 'full_2d_test', 'enthalpy_driver_test',
               'quick_design_test', 'simple_2d_test', 'simple_3d_test', 'tpmshx_kernel_test',

@@ -39,13 +39,11 @@ struct tpmshx_stage_run_records_v1 {
 };
 
 /* Execution views remain valid until stage result release. Model-h settings
- * refer to the last main call. The index equals count when it is absent.
- * Acceleration, when present, has one entry per model-h record. */
+ * refer to the last main call. The index equals count when it is absent. */
 struct tpmshx_stage_execution_v1 {
     const tpmshx_stage_run_records_v1* records;
     tpmshx_energy_update_scale_v1 update_scale;
     tpmshx_model_h_iteration_records_v1 model_h;
-    const tpmshx_model_h_acceleration_v1* acceleration;
     std::size_t last_main_model_h;
     const char *unknown, *algorithm;
     const char* sco2_notices[2];

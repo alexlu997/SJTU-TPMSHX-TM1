@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -15,6 +16,10 @@ using Vector = std::vector<double>;
 template <class T> ArrayView<const double> view(const T& values) { return {values.data(), values.size()}; }
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 bool equal(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+bool same_bytes(const Vector& a, const Vector& b) {
+    return a.size() == b.size()
+        && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
 template <class Error, class Action> void rejects(Action action) {
     bool rejected = false;
     try { action(); } catch (const Error&) { rejected = true; }
@@ -52,7 +57,7 @@ template <int dimension> struct Fixture {
     bool prescribed = false;
     Vector fixed_b = Vector(n, 360.);
 
-    Fixture(bool accelerate, bool strict, bool red_black, bool warm, std::size_t budget, bool fixed = false, bool sources = false)
+    Fixture(bool strict, bool warm, std::size_t budget, bool fixed = false, bool sources = false)
         : prescribed(fixed) {
         control.max_iterations = budget;
         control.q_relative_tolerance = 0.;
@@ -62,15 +67,7 @@ template <int dimension> struct Fixture {
         control.cancel = cancel;
         control.progress = progress;
         control.context = &callbacks;
-        if constexpr (dimension == 2) {
-            control.chunk_iterations = 77;
-            control.accelerate = accelerate;
-            control.red_black = red_black;
-        } else {
-            (void)accelerate;
-            (void)red_black;
-            control.step_limit = 1.;
-        }
+        control.step_limit = 1.;
         for (std::size_t i = 0; i < n; ++i) {
             temperature[0][i] = 310. + static_cast<double>(i) / 20.;
             temperature[1][i] = 350. - static_cast<double>(i) / 30.;
@@ -136,35 +133,55 @@ template <class Result> void compare(const Result& actual, const Result& expecte
             require(a.passed == b.passed && a.equations_ok == b.equations_ok, "resumed 2D finishing gates differ");
         else require(a.gates == b.gates && a.physical_passed == b.physical_passed, "resumed 3D finishing gates differ");
     }
+    require(actual.total_krylov_steps == expected.total_krylov_steps
+        && actual.max_step_krylov_steps == expected.max_step_krylov_steps
+        && actual.factorizations == expected.factorizations
+        && equal(actual.max_step_true_residual, expected.max_step_true_residual)
+        && actual.linear_steps.size() == expected.linear_steps.size(),
+        "resumed linear telemetry differs");
+    for (std::size_t i = 0; i < actual.linear_steps.size(); ++i) {
+        const auto& la = actual.linear_steps[i];
+        const auto& lb = expected.linear_steps[i];
+        require(la.newton_step == lb.newton_step && la.krylov_steps == lb.krylov_steps
+            && la.rebuilt == lb.rebuilt && la.rebuild_reason == lb.rebuild_reason
+            && la.factor_nnz == lb.factor_nnz
+            && std::memcmp(&la.row_scale_min, &lb.row_scale_min, sizeof(double)) == 0
+            && std::memcmp(&la.row_scale_max, &lb.row_scale_max, sizeof(double)) == 0
+            && std::memcmp(&la.true_residual, &lb.true_residual, sizeof(double)) == 0
+            && std::memcmp(&la.alpha, &lb.alpha, sizeof(double)) == 0,
+            "resumed linear step bytes differ");
+    }
     if constexpr (std::is_same_v<Result, ModelHResult2D>) {
         require(actual.last_a == expected.last_a && actual.last_b == expected.last_b, "resumed linearization differs");
     } else {
-        require(actual.has_sources == expected.has_sources
-            && actual.total_krylov_steps == expected.total_krylov_steps
-            && actual.max_step_krylov_steps == expected.max_step_krylov_steps
-            && actual.factorizations == expected.factorizations
-            && equal(actual.max_step_true_residual, expected.max_step_true_residual)
-            && actual.linear_steps.size() == expected.linear_steps.size(),
-            "resumed 3D linear telemetry differs");
+        require(actual.has_sources == expected.has_sources, "resumed 3D source state differs");
     }
 }
 
 void continuation_2d() {
-    for (bool accelerate : {false, true}) for (bool strict : {false, true}) for (bool red_black : {false, true})
-    for (bool warm : {false, true}) for (std::size_t budget : {0U, 51U, 130U, 265U}) {
-        Fixture<2> expected(accelerate, strict, red_black, warm, budget);
+    for (bool strict : {false, true}) for (bool warm : {false, true})
+    for (std::size_t budget : {0U, 1U, 4U, 6U}) {
+        Fixture<2> expected(strict, warm, budget);
         const auto reference = expected.solve();
-        for (std::size_t cut = 0; cut < 8U; ++cut) {
-            Fixture<2> actual(accelerate, strict, red_black, warm, budget);
+        for (std::size_t cut = 0; cut <= std::min<std::size_t>(budget, 4U); ++cut) {
+            Fixture<2> actual(strict, warm, budget);
             auto owner = actual.start();
             rejects<std::logic_error>([&] { owner->take_result(); });
             for (std::size_t i = 0; i < cut && owner->phase() == ModelHPhase::active; ++i) owner->advance();
             if (owner->phase() == ModelHPhase::active) {
                 auto state = owner->snapshot();
-                if (state.iteration.chunk) {
-                    const auto& chunk = *state.iteration.chunk;
-                    require(chunk.sweep_block == 25U && chunk.acceleration.history_limit == 6U,
-                        "2D thermal owner used the wrong acceleration policy");
+                if (cut == 0) {
+                    require(state.iteration.ilut_state == ModelHIlutState::unfactorized
+                        && state.iteration.ilut_anchor_temperature[0].empty(),
+                        "expected 2D unfactorized state before step 1");
+                } else {
+                    require(state.iteration.ilut_state == ModelHIlutState::valid
+                        && state.iteration.ilut_anchor_temperature[0].size() == actual.n,
+                        "expected 2D valid ILUT anchor after step 1");
+                    if (cut >= 2) {
+                        require(state.iteration.ilut_anchor_temperature != state.iteration.temperature,
+                            "expected 2D stale-but-valid ILUT anchor");
+                    }
                 }
                 state.iteration.temperature[0][0] += 1.;
                 require(state.iteration.temperature != owner->snapshot().iteration.temperature, "snapshot aliases live temperatures");
@@ -186,14 +203,51 @@ void continuation_2d() {
             owner->advance();
         }
     }
+
+    // Empty-history incomplete-boundary early handback preserves physical evidence
+    // (1 step, empty linear_steps, stop=budget_exhausted, !boundary_complete).
+    for (bool strict : {false, true}) {
+        Fixture<2> incomp(strict, true, 10);
+        // Side A inlet is x- (dir=0); positive ay on y- face (j=0) is an unknown inward mass inflow.
+        incomp.ay[0] = 0.01;
+        const auto res = incomp.solve();
+        require(res.stop == TemperatureStop::budget_exhausted && res.iterations == 1
+            && res.linear_steps.empty() && res.factorizations == 0 && res.total_krylov_steps == 0
+            && res.physical_audit_available && !incomp.ledger.boundary_complete
+            && res.finishing_checks.size() == 1 && !res.finishing_checks[0].passed
+            && (strict || (res.audit_available && !res.audit.boundary_complete)),
+            "2D empty-history incomplete-boundary handback contract failed");
+    }
+
+    // Prescribed B with NaN in unused B mass faces must still solve cleanly.
+    {
+        Fixture<2> expected(true, true, 15, true, false);
+        expected.control.q_relative_tolerance = 1e-4;
+        expected.control.temperature_tolerance = .01;
+        const auto ref = expected.solve();
+        require(ref.stop == TemperatureStop::converged, "2D prescribed-B baseline did not converge");
+
+        Fixture<2> with_nan(true, true, 15, true, false);
+        with_nan.control.q_relative_tolerance = 1e-4;
+        with_nan.control.temperature_tolerance = .01;
+        const double qnan = std::numeric_limits<double>::quiet_NaN();
+        std::fill(with_nan.bx.begin(), with_nan.bx.end(), qnan);
+        std::fill(with_nan.by.begin(), with_nan.by.end(), qnan);
+        const auto actual = with_nan.solve();
+        compare(actual, ref);
+        require(with_nan.temperature == expected.temperature, "2D prescribed-B solve depended on unused B mass faces");
+    }
+
+    // Prescribed B and ordinary continuation step-by-step.
     for (bool prescribed : {false, true}) {
-        Fixture<2> expected(true, prescribed, false, true, 1000, prescribed, !prescribed);
-        expected.control.q_relative_tolerance = 1.;
-        expected.control.temperature_tolerance = 100.;
+        Fixture<2> expected(prescribed, true, 15, prescribed, false);
+        expected.control.q_relative_tolerance = 1e-4;
+        expected.control.temperature_tolerance = .01;
         const auto reference = expected.solve();
-        Fixture<2> actual(true, prescribed, false, true, 1000, prescribed, !prescribed);
-        actual.control.q_relative_tolerance = 1.;
-        actual.control.temperature_tolerance = 100.;
+        require(reference.stop == TemperatureStop::converged, "2D continuation fixture did not converge");
+        Fixture<2> actual(prescribed, true, 15, prescribed, false);
+        actual.control.q_relative_tolerance = 1e-4;
+        actual.control.temperature_tolerance = .01;
         auto owner = actual.start();
         while (owner->phase() == ModelHPhase::active) {
             owner->advance();
@@ -204,17 +258,168 @@ void continuation_2d() {
             }
         }
         compare(owner->take_result(), reference);
-        require(actual.temperature == expected.temperature, "2D source or prescribed continuation differs");
+        require(actual.temperature == expected.temperature, "2D prescribed continuation differs");
+    }
+
+    // Mid-step cancellation at Newton start, a REAL GMRES(30) restart (after completing the
+    // first 30-step Krylov cycle), and line-search trial: restoring from the prior complete
+    // snapshot reproduces the uncancelled full solve byte-for-byte.
+    {
+        struct RestartFixture2D {
+            enum : std::size_t { nx = 32, ny = 32, n = nx * ny };
+            Vector dx = Vector(nx, 0.002), dy = Vector(ny, 0.002), dz = Vector{1.0};
+            Vector ka = Vector(n, 0.03), kb = Vector(n, 0.6), ks = Vector(n, 200.0);
+            Vector hva = Vector(n, 5.0e5), hvb = Vector(n, 5.0e5);
+            Vector ax = Vector((nx + 1) * ny, 0.02), ay = Vector(nx * (ny + 1), 0.0);
+            Vector bx = Vector((nx + 1) * ny, -0.02), by = Vector(nx * (ny + 1), 0.0);
+            std::array<Vector, 3> temperature{Vector(n), Vector(n), Vector(n)};
+            GridView grid{nx, ny, 1, view(dx), view(dy), view(dz)};
+            Callbacks callbacks;
+            ModelHControl2D control{};
+            PhysicalHeatLedger ledger;
+
+            RestartFixture2D() {
+                control.max_iterations = 20;
+                control.q_relative_tolerance = 1e-4;
+                control.temperature_tolerance = 0.01;
+                control.strict_energy_balance = false;
+                control.warm_start = true;
+                control.cancel = cancel;
+                control.progress = progress;
+                control.context = &callbacks;
+                control.step_limit = 1.0;
+                // Add an exact divergence-free interior stream-function swirl (discrete curl of psi)
+                // so ILUT(fill_factor=3) stays approximate and GMRES(30) crosses the first Krylov restart.
+                auto psi = [&](std::size_t i, std::size_t j) -> double {
+                    if (i == 0 || i >= nx || j == 0 || j >= ny) return 0.0;
+                    const double s = std::sin(3.141592653589793 * static_cast<double>(i) / static_cast<double>(nx))
+                        * std::sin(3.141592653589793 * static_cast<double>(j) / static_cast<double>(ny));
+                    return 0.015 * s * s;
+                };
+                for (std::size_t i = 0; i <= nx; ++i) {
+                    for (std::size_t j = 0; j < ny; ++j) {
+                        const double d = psi(i, j + 1) - psi(i, j);
+                        ax[i * ny + j] += d;
+                        bx[i * ny + j] -= d;
+                    }
+                }
+                for (std::size_t i = 0; i < nx; ++i) {
+                    for (std::size_t j = 0; j <= ny; ++j) {
+                        const double d = -(psi(i + 1, j) - psi(i, j));
+                        ay[i * (ny + 1) + j] += d;
+                        by[i * (ny + 1) + j] -= d;
+                    }
+                }
+                for (std::size_t i = 0; i < nx; ++i) {
+                    for (std::size_t j = 0; j < ny; ++j) {
+                        const std::size_t idx = i * ny + j;
+                        const double xi = static_cast<double>(i) / static_cast<double>(nx - 1);
+                        temperature[0][idx] = 380.0 - 40.0 * xi;
+                        temperature[1][idx] = 300.0 + 40.0 * (1.0 - xi);
+                        temperature[2][idx] = 340.0;
+                    }
+                }
+            }
+            TemperatureStateView fields() {
+                return {{temperature[0].data(), n}, {temperature[1].data(), n}, {temperature[2].data(), n}};
+            }
+            ModelHFluid2D a() const { return {Fluid::air, view(ka), view(hva), view(ax), view(ay), {0, 380.0, {}, {}, {}}}; }
+            ModelHFluid2D b() const { return {Fluid::water, view(kb), view(hvb), view(bx), view(by), {1, 300.0, {}, {}, {}}}; }
+            std::unique_ptr<ModelHRun2D> start() {
+                return std::make_unique<ModelHRun2D>(grid, a(), b(), view(ks), fields(), control, ArrayView<const double>{}, &ledger);
+            }
+            std::unique_ptr<ModelHRun2D> restore(const ModelHRunState2D& state) {
+                return std::make_unique<ModelHRun2D>(grid, a(), b(), view(ks), fields(), control, state, ArrayView<const double>{}, &ledger);
+            }
+        };
+
+        RestartFixture2D expected;
+        auto ref_owner = expected.start();
+        std::vector<std::size_t> step_calls_before, step_calls_after;
+        while (ref_owner->phase() == ModelHPhase::active) {
+            step_calls_before.push_back(expected.callbacks.calls);
+            ref_owner->advance();
+            step_calls_after.push_back(expected.callbacks.calls);
+        }
+        const auto reference = ref_owner->take_result();
+        require(reference.stop == TemperatureStop::converged && reference.linear_steps.size() >= 2,
+            "2D restart cancel-restore fixture did not converge in >= 2 steps");
+
+        // Find a step >= 1 (so a prior complete snapshot exists) that crosses the first GMRES(30) cycle.
+        const std::size_t restart_len = static_cast<std::size_t>(model_h_coupled::gmres_policy_2d().restart);
+        std::size_t target_idx = reference.linear_steps.size();
+        for (std::size_t idx = 1; idx < reference.linear_steps.size(); ++idx) {
+            if (reference.linear_steps[idx].krylov_steps > restart_len) {
+                target_idx = idx;
+                break;
+            }
+        }
+        if (target_idx == reference.linear_steps.size()) {
+            // Check step 0 if later steps were warm-started under restart_len.
+            if (reference.linear_steps[0].krylov_steps > restart_len) target_idx = 0;
+        }
+        require(target_idx < reference.linear_steps.size(),
+            "2D restart cancel-restore fixture must have a step with krylov_steps > GMRES restart (30)");
+        const std::size_t step_krylov = reference.linear_steps[target_idx].krylov_steps;
+        const std::size_t step_calls = step_calls_after[target_idx] - step_calls_before[target_idx];
+        // Within one Newton step: +1 = Newton start, +2 = GMRES cycle 0 (total_steps=0),
+        // +3 = real GMRES restart (after first 30 Krylov steps), step_calls-1 = line-search trial,
+        // step_calls = post-step check (after progress callback).
+        require(step_calls >= 5, "expected >= 5 cancel checks on a restarting 2D GMRES step");
+        const std::size_t newton_start_offset = 1;
+        const std::size_t gmres_restart_offset = 3;
+        const std::size_t line_search_offset = step_calls - 1;
+        std::printf(
+            "2D mid-step cancel cutpoints: step=%zu krylov_steps=%zu restart=%zu total_step_cancel_checks=%zu "
+            "(newton_start=+%zu gmres_restart=+%zu line_search=+%zu)\n",
+            target_idx + 1, step_krylov, restart_len, step_calls,
+            newton_start_offset, gmres_restart_offset, line_search_offset);
+
+        for (std::size_t offset : {newton_start_offset, gmres_restart_offset, line_search_offset}) {
+            RestartFixture2D cancelled;
+            auto owner = cancelled.start();
+            for (std::size_t i = 0; i < target_idx; ++i) {
+                owner->advance();
+                require(owner->phase() == ModelHPhase::active, "expected active 2D run before target step");
+            }
+            const auto last_good = owner->snapshot();
+            const std::size_t prog_before = cancelled.callbacks.progress.size();
+            cancelled.callbacks.cancel_at = cancelled.callbacks.calls + offset;
+            owner->advance();
+            require(owner->phase() == ModelHPhase::cancelled, "expected cancelled 2D phase");
+            require(cancelled.callbacks.progress.size() == prog_before,
+                "mid-step cancel must fire before step completion progress callback");
+            const auto cres = owner->take_result();
+            require(cres.stop == TemperatureStop::cancelled
+                && !cres.audit_available && !cres.physical_audit_available,
+                "expected clean cancelled 2D stop without audit");
+
+            RestartFixture2D resumed;
+            auto restored = resumed.restore(last_good);
+            while (restored->phase() == ModelHPhase::active) restored->advance();
+            compare(restored->take_result(), reference);
+            for (std::size_t f = 0; f < 3; ++f) {
+                require(same_bytes(resumed.temperature[f], expected.temperature[f]),
+                    "2D post-cancel restored temperature bytes differ");
+                require(same_bytes(resumed.ledger.residual[f], expected.ledger.residual[f]),
+                    "2D post-cancel restored ledger residual bytes differ");
+                for (std::size_t face = 0; face < 6; ++face) {
+                    require(same_bytes(resumed.ledger.advective_out[f][face], expected.ledger.advective_out[f][face])
+                        && same_bytes(resumed.ledger.diffusive_out[f][face], expected.ledger.diffusive_out[f][face]),
+                        "2D post-cancel restored boundary flux bytes differ");
+                }
+            }
+        }
     }
 }
 
 void continuation_3d() {
     for (bool strict : {false, true}) for (bool warm : {false, true})
     for (std::size_t budget : {0U, 1U, 4U, 6U}) {
-        Fixture<3> expected(false, strict, false, warm, budget);
+        Fixture<3> expected(strict, warm, budget);
         const auto reference = expected.solve();
         for (std::size_t cut = 0; cut <= std::min<std::size_t>(budget, 4U); ++cut) {
-            Fixture<3> actual(false, strict, false, warm, budget);
+            Fixture<3> actual(strict, warm, budget);
             auto owner = actual.start();
             rejects<std::logic_error>([&] { owner->take_result(); });
             for (std::size_t i = 0; i < cut && owner->phase() == ModelHPhase::active; ++i) owner->advance();
@@ -258,7 +463,7 @@ void continuation_3d() {
     // Verify a valid slow-step (>160 Krylov) needs_rebuild snapshot round-trips cleanly
     // and forces a fresh logical factorization with rebuild_reason == 2 (slow_prev).
     {
-        Fixture<3> base(false, false, false, true, 5);
+        Fixture<3> base(false, true, 5);
         auto owner = base.start();
         owner->advance();
         auto state = owner->snapshot();
@@ -284,13 +489,13 @@ void continuation_3d() {
 
     // Prescribed B with NaN in unused B mass faces must still solve cleanly (ignoring inactive B transport).
     {
-        Fixture<3> expected(false, true, false, true, 15, true, false);
+        Fixture<3> expected(true, true, 15, true, false);
         expected.control.q_relative_tolerance = 1e-4;
         expected.control.temperature_tolerance = .01;
         const auto ref = expected.solve();
         require(ref.stop == TemperatureStop::converged, "3D prescribed-B baseline did not converge");
 
-        Fixture<3> with_nan(false, true, false, true, 15, true, false);
+        Fixture<3> with_nan(true, true, 15, true, false);
         with_nan.control.q_relative_tolerance = 1e-4;
         with_nan.control.temperature_tolerance = .01;
         const double qnan = std::numeric_limits<double>::quiet_NaN();
@@ -304,12 +509,12 @@ void continuation_3d() {
 
     // Prescribed B and explicit sources continuation.
     for (bool prescribed : {false, true}) {
-        Fixture<3> expected(false, prescribed, false, true, 15, prescribed, !prescribed);
+        Fixture<3> expected(prescribed, true, 15, prescribed, !prescribed);
         expected.control.q_relative_tolerance = 1e-4;
         expected.control.temperature_tolerance = .01;
         const auto reference = expected.solve();
         require(reference.stop == TemperatureStop::converged, "3D prescribed/source fixture did not converge");
-        Fixture<3> actual(false, prescribed, false, true, 15, prescribed, !prescribed);
+        Fixture<3> actual(prescribed, true, 15, prescribed, !prescribed);
         actual.control.q_relative_tolerance = 1e-4;
         actual.control.temperature_tolerance = .01;
         auto owner = actual.start();
@@ -329,8 +534,8 @@ void continuation_3d() {
 void parallel_continuation() {
     for (std::size_t threads : {2U, 4U, 8U})
     for (bool prescribed : {false, true}) {
-        Fixture<3> expected(false, prescribed, false, true, 5, prescribed, !prescribed);
-        Fixture<3> actual(false, prescribed, false, true, 5, prescribed, !prescribed);
+        Fixture<3> expected(prescribed, true, 5, prescribed, !prescribed);
+        Fixture<3> actual(prescribed, true, 5, prescribed, !prescribed);
         actual.control.cpu_threads = threads;
         auto reference = expected.start(), parallel = actual.start();
         bool restored = false;
@@ -361,36 +566,158 @@ void parallel_continuation() {
 }
 
 void invalid_states_2d() {
-    Fixture<2> fixture(true, false, false, true, 265);
+    Fixture<2> fixture(false, true, 10);
     auto owner = fixture.start();
     owner->advance();
     const auto saved = owner->snapshot();
-    require(saved.iteration.chunk.has_value(), "2D fixture missed an inner thermal boundary");
-    for (int damage = 0; damage < 13; ++damage) {
+    require(saved.iteration.ilut_state == ModelHIlutState::valid, "2D fixture did not capture valid ILUT anchor");
+    for (int damage = 0; damage < 28; ++damage) {
         auto state = saved;
         switch (damage) {
         case 0: state.iteration.temperature[0].pop_back(); break;
         case 1: state.iteration.temperature[2][0] = std::numeric_limits<double>::infinity(); break;
         case 2: state.iteration.previous.pop_back(); break;
         case 3: state.iteration.previous_q = std::numeric_limits<double>::quiet_NaN(); break;
-        case 4: state.iteration.have_q = true; break;
-        case 5: state.result.iterations = 265; break;
+        case 4: state.iteration.have_q = false; break;
+        case 5: state.result.iterations = 10; break;
         case 6: state.result.stop = TemperatureStop::converged; break;
         case 7: state.result.residual = -1.; break;
-        case 8: state.iteration.chunk->completed = 0; break;
-        case 9: state.iteration.chunk->acceleration.r[0][0] = std::numeric_limits<double>::infinity(); break;
-        case 10: ++state.iteration.chunk->count; break;
-        case 11: state.result.last_a.pop_back(); break;
-        case 12: state.iteration.chunk->sweep_block = 5; break;
+        case 8: state.iteration.ilut_state = static_cast<ModelHIlutState>(9); break;
+        case 9: state.iteration.ilut_anchor_temperature[0].pop_back(); break;
+        case 10: state.iteration.ilut_anchor_temperature[1][0] = std::numeric_limits<double>::quiet_NaN(); break;
+        case 11: state.iteration.ilut_state = ModelHIlutState::needs_rebuild; break;
+        case 12: state.iteration.factorizations = 0; state.result.factorizations = 0; break;
+        case 13: ++state.iteration.total_krylov_steps; break;
+        case 14: state.iteration.previous_q = 1e20; break;
+        case 15: state.iteration.previous[0] += 1.; break;
+        case 16: state.result.linear_steps[0].alpha = std::numeric_limits<double>::quiet_NaN(); break;
+        case 17: state.result.linear_steps[0].alpha = 0.; break;
+        case 18: state.result.linear_steps[0].alpha = 2.; break;
+        case 19: state.result.linear_steps.pop_back(); break;
+        case 20: ++state.result.linear_steps[0].krylov_steps; break;
+        case 21: state.result.linear_steps[0].rebuilt = false; break;
+        case 22:
+            state.iteration.ilut_state = ModelHIlutState::needs_rebuild;
+            for (auto& anchor : state.iteration.ilut_anchor_temperature) anchor.clear();
+            break;
+        case 23:  // krylov_steps > 400 (2D cap) with matching totals
+            state.result.linear_steps[0].krylov_steps = 401;
+            state.iteration.total_krylov_steps = state.result.total_krylov_steps = 401;
+            state.iteration.max_step_krylov_steps = state.result.max_step_krylov_steps = 401;
+            break;
+        case 24:
+            state.result.linear_steps[0].true_residual = 1.0;
+            state.iteration.max_step_true_residual = state.result.max_step_true_residual = 1.0;
+            break;
+        case 25: state.result.linear_steps[0].alpha = 1e-20; break;
+        case 26: state.result.linear_steps[0].factor_nnz = 0; break;
+        case 27: state.result.last_a.pop_back(); break;
         }
         const auto original = fixture.temperature;
         rejects<std::invalid_argument>([&] { fixture.restore(state); });
         require(original == fixture.temperature, "invalid 2D state changed destination fields");
     }
+
+    // Reused-factor 'none' step with krylov_steps == 200 is valid under 2D policy (200/240/400),
+    // while 201/none must be rejected (distinguishing 2D 200 cap from 3D 120 cap).
+    {
+        Fixture<2> f2(false, true, 10);
+        auto o2 = f2.start();
+        o2->advance();
+        o2->advance();
+        auto s2 = o2->snapshot();
+        require(s2.result.linear_steps.size() == 2 && !s2.result.linear_steps[1].rebuilt,
+            "expected 2D reused-factor step 2");
+        const auto old_k1 = s2.result.linear_steps[1].krylov_steps;
+        auto ok200 = s2;
+        ok200.result.linear_steps[1].krylov_steps = 200;
+        ok200.iteration.total_krylov_steps += (200 - old_k1);
+        ok200.result.total_krylov_steps += (200 - old_k1);
+        ok200.iteration.max_step_krylov_steps = ok200.result.max_step_krylov_steps = 200;
+        (void)f2.restore(ok200);
+
+        auto bad201 = s2;
+        bad201.result.linear_steps[1].krylov_steps = 201;
+        bad201.iteration.total_krylov_steps += (201 - old_k1);
+        bad201.result.total_krylov_steps += (201 - old_k1);
+        bad201.iteration.max_step_krylov_steps = bad201.result.max_step_krylov_steps = 201;
+        rejects<std::invalid_argument>([&] { f2.restore(bad201); });
+    }
+
+    // Corrupted saved factor_nnz on valid 2D anchor must fail before first snapshot and before advance;
+    // clean restore -> immediate snapshot -> step -> restore -> finish keeps factorizations == 1.
+    {
+        Fixture<2> bad_fix(false, true, 10);
+        auto bad_state = saved;
+        bad_state.result.linear_steps[0].factor_nnz += 1;
+        auto restored = bad_fix.restore(bad_state);
+        const auto before_t = bad_fix.temperature;
+        rejects<std::invalid_argument>([&] { (void)restored->snapshot(); });
+        rejects<std::invalid_argument>([&] { restored->advance(); });
+        require(restored->phase() == ModelHPhase::failed && bad_fix.temperature == before_t,
+            "2D anchor factor_nnz mismatch did not fail cleanly before stepping");
+        rejects<std::logic_error>([&] { (void)restored->snapshot(); });
+
+        Fixture<2> ok_fix(false, true, 10);
+        auto r1 = ok_fix.restore(saved);
+        const auto imm_snap = r1->snapshot();
+        require(imm_snap.result.factorizations == 1 && imm_snap.result.linear_steps.size() == 1
+            && imm_snap.result.linear_steps[0].factor_nnz == saved.result.linear_steps[0].factor_nnz,
+            "2D immediate snapshot after clean anchor restore altered factorizations or factor_nnz");
+        r1->advance();
+        const auto step2 = r1->snapshot();
+        require(step2.result.factorizations == 1 && step2.result.linear_steps.size() == 2
+            && step2.result.linear_steps[0].factor_nnz == step2.result.linear_steps[1].factor_nnz,
+            "2D clean anchor resume added logical factorization or changed factor_nnz");
+        r1.reset();
+        auto r2 = ok_fix.restore(step2);
+        while (r2->phase() == ModelHPhase::active) r2->advance();
+        require(r2->take_result().factorizations == 1, "2D second anchor resume added logical factorization");
+    }
+
+    // Cancellation at start, GMRES restart, line-search trial, and post-step with snapshot/restore.
+    for (std::size_t cancel_at : {1U, 2U, 3U, 5U, 9U}) {
+        Fixture<2> actual(false, true, 10), expected(false, true, 10);
+        actual.callbacks.cancel_at = cancel_at;
+        expected.callbacks.cancel_at = cancel_at;
+        const auto reference = expected.solve();
+        auto active = actual.start();
+        while (active->phase() == ModelHPhase::active) {
+            active->advance();
+            if (active->phase() == ModelHPhase::active) {
+                const auto state = active->snapshot();
+                active.reset();
+                active = actual.restore(state);
+            }
+        }
+        require(active->phase() == ModelHPhase::cancelled, "cancelled 2D run remained active");
+        const auto res = active->take_result();
+        require(!res.audit_available && !res.physical_audit_available, "cancelled 2D run published audit");
+        compare(res, reference);
+        require(actual.temperature == expected.temperature && actual.callbacks.calls == expected.callbacks.calls,
+            "2D resume changed cancellation timing");
+        rejects<std::logic_error>([&] { active->snapshot(); });
+    }
+
+    // Progress callback re-entrancy guards.
+    Fixture<2> observed(false, true, 3);
+    struct Observer { ModelHRun2D* run = nullptr; std::size_t calls = 0; } observer;
+    observed.control.cancel = nullptr;
+    observed.control.context = &observer;
+    observed.control.progress = [](void* context, std::size_t, std::size_t) {
+        auto& observation = *static_cast<Observer*>(context);
+        ++observation.calls;
+        rejects<std::logic_error>([&] { observation.run->snapshot(); });
+        rejects<std::logic_error>([&] { observation.run->advance(); });
+    };
+    auto observed_run = observed.start();
+    observer.run = observed_run.get();
+    while (observed_run->phase() == ModelHPhase::active) observed_run->advance();
+    require(observer.calls == 3, "2D progress callback missed expected calls");
 }
 
 void invalid_states_3d() {
-    Fixture<3> fixture(false, false, false, true, 10);
+    Fixture<3> fixture(false, true, 10);
     auto owner = fixture.start();
     owner->advance();
     const auto saved = owner->snapshot();
@@ -447,7 +774,7 @@ void invalid_states_3d() {
 
     // Reused-factor 'none' step with krylov_steps > 120 (e.g. 161/none with needs_rebuild) must be rejected.
     {
-        Fixture<3> f2(false, false, false, true, 10);
+        Fixture<3> f2(false, true, 10);
         auto o2 = f2.start();
         o2->advance();
         o2->advance();
@@ -468,7 +795,7 @@ void invalid_states_3d() {
     // Corrupted saved factor_nnz on a valid anchor must be rejected when rebuilding the anchor
     // before any new snapshot or step; clean chain shares the anchor across snapshot and advance with factorizations == 1.
     {
-        Fixture<3> bad_fix(false, false, false, true, 10);
+        Fixture<3> bad_fix(false, true, 10);
         auto bad_state = saved;
         bad_state.result.linear_steps[0].factor_nnz += 1;
         auto restored = bad_fix.restore(bad_state);
@@ -480,7 +807,7 @@ void invalid_states_3d() {
         rejects<std::logic_error>([&] { (void)restored->snapshot(); });
 
         // Clean step-1 -> restore -> immediate snapshot -> step-2 -> restore -> finish keeps logical factorizations == 1.
-        Fixture<3> ok_fix(false, false, false, true, 10);
+        Fixture<3> ok_fix(false, true, 10);
         auto r1 = ok_fix.restore(saved);
         const auto imm_snap = r1->snapshot();
         require(imm_snap.result.factorizations == 1 && imm_snap.result.linear_steps.size() == 1
@@ -499,7 +826,7 @@ void invalid_states_3d() {
 
     // Cancellation at start, GMRES restart, line-search trial, and post-step.
     for (std::size_t cancel_at : {1U, 2U, 3U, 5U, 9U}) {
-        Fixture<3> actual(false, false, false, true, 10), expected(false, false, false, true, 10);
+        Fixture<3> actual(false, true, 10), expected(false, true, 10);
         actual.callbacks.cancel_at = cancel_at;
         expected.callbacks.cancel_at = cancel_at;
         actual.control.cpu_threads = 4;
@@ -523,7 +850,7 @@ void invalid_states_3d() {
     }
 
     // Progress callback re-entrancy guards.
-    Fixture<3> observed(false, false, false, true, 3);
+    Fixture<3> observed(false, true, 3);
     struct Observer { ModelHRun3D* run = nullptr; std::size_t calls = 0; } observer;
     observed.control.cancel = nullptr;
     observed.control.context = &observer;
@@ -539,7 +866,7 @@ void invalid_states_3d() {
     require(observer.calls == 3, "3D progress callback missed expected calls");
 
     // Failed run (incompatible zero solid row with source) locks failed phase.
-    Fixture<3> failing(false, false, false, true, 5, false, true);
+    Fixture<3> failing(false, true, 5, false, true);
     std::fill(failing.ks.begin(), failing.ks.end(), 0.);
     std::fill(failing.hv.begin(), failing.hv.end(), 0.);
     auto broken = failing.start();

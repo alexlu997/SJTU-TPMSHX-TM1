@@ -385,7 +385,7 @@ public:
             if(!thermal[level])continue;
             const auto& t=*thermal[level];
             const auto cells=solver::buffers::product(t.nx,t.ny);
-            summary.red_black[level]=resolved.red_black && cells>30000;
+            summary.red_black[level]=0;
             if(t.mode==1) {
                 summary.model_h_available[level]=1;summary.model_h_cell_count[level]=cells;
                 const tpmshx::result::Array dx(*array(t.dx,{t.nx})),dy(*array(t.dy,{t.ny}));

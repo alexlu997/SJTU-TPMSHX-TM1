@@ -1,517 +1,668 @@
 #include "tpmshx/model_h_2d.hpp"
 #include "model_h_common.hpp"
-#include "energy_fv_rows.hpp"
+#include "model_h_coupled_gmres.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace tpmshx {
 namespace {
 using namespace model_h_common;
+using namespace model_h_coupled;
 using Vector = std::vector<double>;
 using Faces = std::array<Vector, 2>;
 
-struct Diffusion {
-    std::vector<detail::EnergyDiffusion> a, b, solid;
-};
-
-struct Mesh {
+struct Mesh2D {
     const GridView& g;
     std::size_t n;
-    Vector zero_z = Vector(2*n);
-    std::size_t cell(std::size_t i, std::size_t j) const { return i*g.ny+j; }
+    Vector zero_z;
+    explicit Mesh2D(const GridView& grid)
+        : g(grid), n(grid.nx * grid.ny), zero_z(2 * grid.nx * grid.ny, 0.) {}
+    std::size_t cell(std::size_t i, std::size_t j) const { return i * g.ny + j; }
     std::size_t face(std::size_t axis, std::size_t i, std::size_t j) const {
-        return i*(axis==0 ? g.ny : g.ny+1)+j;
+        return i * (axis == 0 ? g.ny : g.ny + 1) + j;
     }
-    double volume(std::size_t i, std::size_t j) const { return g.dx[i]*g.dy[j]; }
+    double volume(std::size_t i, std::size_t j) const { return g.dx[i] * g.dy[j]; }
     double divergence(const Faces& f, std::size_t i, std::size_t j) const {
-        return f[0][face(0,i+1,j)]-f[0][face(0,i,j)]
-             + f[1][face(1,i,j+1)]-f[1][face(1,i,j)];
+        return f[0][face(0, i + 1, j)] - f[0][face(0, i, j)]
+             + f[1][face(1, i, j + 1)] - f[1][face(1, i, j)];
     }
 };
 
-struct Side {
-    const ModelHFluid2D& f;
-    const std::array<double,5>* cp;
-    bool second_order, strict_boundary;
-    Faces capacity, deferred;
-    Side(const Mesh&, const ModelHFluid2D& fluid, bool order, bool solved, bool strict)
-        : f(fluid), cp(solved ? &model_h_coefficients(f.fluid) : nullptr), second_order(order), strict_boundary(strict),
-          capacity{Vector(f.mass_x.size),Vector(f.mass_y.size)},
-          deferred{Vector(f.mass_x.size),Vector(f.mass_y.size)} {}
-    EnergyPhase energy(const Mesh& mesh) const {
-        return {f.conductivity,f.hv,{},
-            {{view(capacity[0]),view(capacity[1]),view(mesh.zero_z)},
-             {view(deferred[0]),view(deferred[1]),{}}},f.boundary,true,strict_boundary};
+std::array<Vector, 4> boundaries(const Mesh2D& mesh, ArrayView<const double> x, ArrayView<const double> y) {
+    std::array<Vector, 4> out{Vector(mesh.g.ny), Vector(mesh.g.ny), Vector(mesh.g.nx), Vector(mesh.g.nx)};
+    for (std::size_t j = 0; j < mesh.g.ny; ++j) {
+        out[0][j] = -x[j];
+        out[1][j] = x[mesh.g.nx * mesh.g.ny + j];
     }
-    PhysicalEnergyPhase physical(const Mesh& mesh) const {
-        return {f.conductivity,f.hv,{},
-            {view(capacity[0]),view(capacity[1]),view(mesh.zero_z)},
-            {view(deferred[0]),view(deferred[1]),view(mesh.zero_z)},f.boundary,true,strict_boundary};
-    }
-    ArrayView<const double> mass(std::size_t axis) const { return axis==0 ? f.mass_x : f.mass_y; }
-    double inlet(std::size_t patch) const { return optional(f.boundary.profile,patch,f.boundary.inlet_temperature); }
-    double opening(std::size_t patch) const { return optional(f.boundary.opening,patch,1); }
-};
-
-template<bool physical=false>
-void faces(const Mesh& mesh, Side& side, ArrayView<const double> t) {
-    const auto& g=mesh.g;
-    const auto& coefficients=*side.cp;
-    const auto dir=static_cast<std::size_t>(side.f.boundary.direction);
-    for (std::size_t axis=0; axis<2; ++axis) {
-        const auto count=axis==0 ? g.nx : g.ny, ni=g.nx+(axis==0), nj=g.ny+(axis==1);
-        const auto width=axis==0 ? g.dx : g.dy;
-        for (std::size_t i=0; i<ni; ++i) for (std::size_t j=0; j<nj; ++j) {
-            const auto p=mesh.face(axis,i,j), pos=axis==0 ? i : j;
-            const double mass=side.mass(axis)[p];
-            const auto u=mass>=0 ? (pos==0 ? 0 : pos-1) : std::min(pos,count-1);
-            const auto up=axis==0 ? mesh.cell(u,j) : mesh.cell(i,u);
-            double temperature=t[up], inc=0;
-            if (side.second_order && pos>0 && pos<count && u>0 && u+1<count) {
-                const auto stride=axis==0 ? g.ny : 1;
-                inc=increment(t[up-stride],temperature,t[up+stride],.5*(width[u-1]+width[u]),
-                              .5*(width[u]+width[u+1]),(mass>=0 ? .5 : -.5)*width[u]);
-            } else if (side.strict_boundary && side.second_order && count>1
-                       && !(pos==0 && mass>0) && !(pos==count && mass<0)) {
-                const bool low=u==0;
-                const auto neighbor=low ? u+1 : u-1, end=low ? 0 : count;
-                const auto patch=axis==0 ? j : i;
-                const auto boundary_face=axis==0 ? mesh.face(axis,end,j) : mesh.face(axis,i,end);
-                const double boundary_mass=side.mass(axis)[boundary_face];
-                const bool known=axis==dir/2 && dir%2==(low ? 0U : 1U)
-                    && side.opening(patch)>0 && (low ? boundary_mass : -boundary_mass)>0;
-                const auto near=axis==0 ? mesh.cell(neighbor,j) : mesh.cell(i,neighbor);
-                inc=boundary_increment(temperature,t[near],.5*(width[u]+width[neighbor]),
-                    known ? side.inlet(patch) : 0.,.5*width[u],known,low,
-                    (mass>=0 ? .5 : -.5)*width[u]);
-            }
-            if (axis==dir/2 && pos==(dir%2==0 ? 0 : count)) {
-                const auto patch=axis==0 ? j : i;
-                if (side.opening(patch)>0 && (dir%2==0 ? mass : -mass)>0) temperature=side.inlet(patch);
-            }
-            const double x=temperature-coefficients[3], cp=coefficients[0]+coefficients[1]*x+coefficients[2]*x*x;
-            side.capacity[axis][p]=mass*cp;
-            if constexpr (physical)
-                side.deferred[axis][p]=mass*model_enthalpy(temperature+inc,coefficients);
-            else side.deferred[axis][p]=mass*(model_enthalpy(temperature+inc,coefficients)-cp*temperature);
-        }
-    }
-}
-
-Faces fluxes(const Mesh& mesh, const Side& side, ArrayView<const double> t) {
-    Faces flux{Vector(side.f.mass_x.size),Vector(side.f.mass_y.size)};
-    const auto& g=mesh.g;
-    const auto dir=static_cast<std::size_t>(side.f.boundary.direction);
-    for (std::size_t axis=0; axis<2; ++axis) {
-        const auto count=axis==0 ? g.nx : g.ny;
-        for (std::size_t i=0; i<g.nx+(axis==0); ++i) for (std::size_t j=0; j<g.ny+(axis==1); ++j) {
-            const auto p=mesh.face(axis,i,j), pos=axis==0 ? i : j;
-            const double mass=side.mass(axis)[p];
-            const auto up=mass>=0 ? (pos==0 ? 0 : pos-1) : std::min(pos,count-1);
-            double temperature=axis==0 ? t[mesh.cell(up,j)] : t[mesh.cell(i,up)];
-            if (axis==dir/2 && pos==(dir%2==0 ? 0 : count)) {
-                const auto patch=axis==0 ? j : i;
-                if (side.opening(patch)>0 && (dir%2==0 ? mass : -mass)>0) temperature=side.inlet(patch);
-            }
-            flux[axis][p]=side.capacity[axis][p]*temperature+side.deferred[axis][p];
-        }
-    }
-    return flux;
-}
-
-void update(ArrayView<double> t, std::size_t p, double value, double& change) {
-    if (!std::isfinite(value)) throw std::domain_error("nonfinite model-h update");
-    change=std::max(change,std::abs(value-t[p]));
-    t[p]=value;
-}
-
-double sweeps(const Mesh& mesh, Side& a, Side& b, ArrayView<const double> ks,
-              TemperatureStateView t, Vector& last_a, Vector& last_b,
-              std::size_t count, bool red_black, bool solve_b, const Diffusion& diffusion) {
-    const auto& g=mesh.g;
-    const detail::EnergyMesh energy_mesh(g);
-    const auto phase_a=a.energy(mesh),phase_b=b.energy(mesh);
-    double change=0;
-    for (std::size_t it=0; it<count; ++it) {
-        last_a.assign(t.a.data,t.a.data+t.a.size);
-        last_b.assign(t.b.data,t.b.data+t.b.size);
-        faces(mesh,a,view(last_a));
-        if (solve_b) faces(mesh,b,view(last_b));
-        change=0;
-        for (std::size_t color=0; color<(red_black ? 2U : 1U); ++color)
-            for (std::size_t ii=0; ii<g.nx; ++ii) for (std::size_t jj=0; jj<g.ny; ++jj) {
-                const auto i=!red_black && a.f.boundary.direction==1 ? g.nx-1-ii : ii;
-                const auto j=!red_black && (b.f.boundary.direction==3
-                    || (a.f.boundary.direction==3 && b.f.boundary.direction==0)) ? g.ny-1-jj : jj;
-                if (red_black && (i+j)%2!=color) continue;
-                const auto p=mesh.cell(i,j);
-                const auto row_a=detail::fluid_energy_defect_row(energy_mesh,phase_a,
-                    view(t.a),view(t.solid),p,0.,&diffusion.a[p]);
-                if (!std::isfinite(row_a.diagonal) || row_a.diagonal<=0)
-                    throw std::domain_error("invalid model-h fluid equation");
-                update(t.a,p,t.a[p]+model_coefficients::model_h_relaxation*row_a.rhs/row_a.diagonal,change);
-                const auto row_s=detail::solid_energy_defect_row(energy_mesh,ks,a.f.hv,b.f.hv,
-                    view(t.a),view(t.b),view(t.solid),{},p,&diffusion.solid[p]);
-                if (!std::isfinite(row_s.diagonal) || row_s.diagonal<=0)
-                    throw std::domain_error("invalid model-h solid equation");
-                update(t.solid,p,t.solid[p]+row_s.rhs/row_s.diagonal,change);
-                if (solve_b) {
-                    const auto row_b=detail::fluid_energy_defect_row(energy_mesh,phase_b,
-                        view(t.b),view(t.solid),p,0.,&diffusion.b[p]);
-                    if (!std::isfinite(row_b.diagonal) || row_b.diagonal<=0)
-                        throw std::domain_error("invalid model-h fluid equation");
-                    update(t.b,p,t.b[p]+model_coefficients::model_h_relaxation*row_b.rhs/row_b.diagonal,change);
-                }
-            }
-        if (change==0.) break;
-    }
-    return change;
-}
-
-std::array<Vector,4> boundaries(const Mesh& mesh, ArrayView<const double> x, ArrayView<const double> y) {
-    std::array<Vector,4> out{Vector(mesh.g.ny),Vector(mesh.g.ny),Vector(mesh.g.nx),Vector(mesh.g.nx)};
-    for (std::size_t j=0; j<mesh.g.ny; ++j) { out[0][j]=-x[j]; out[1][j]=x[mesh.g.nx*mesh.g.ny+j]; }
-    for (std::size_t i=0; i<mesh.g.nx; ++i) {
-        out[2][i]=-y[i*(mesh.g.ny+1)]; out[3][i]=y[i*(mesh.g.ny+1)+mesh.g.ny];
+    for (std::size_t i = 0; i < mesh.g.nx; ++i) {
+        out[2][i] = -y[i * (mesh.g.ny + 1)];
+        out[3][i] = y[i * (mesh.g.ny + 1) + mesh.g.ny];
     }
     return out;
 }
-ModelHAudit2D audit(const Mesh& mesh, Side& a, Side& b, ArrayView<const double> ks,
-                   TemperatureStateView t, const Vector& last_a, const Vector& last_b,
-                   PhysicalHeatLedger* physical_audit) {
+
+// Build the public 2D Model-H audit from the exact m*h(T_f) ledger and compute
+// the Newton linearization defect against the start-of-last-accepted-step state.
+ModelHAudit2D build_audit_2d(
+    const Mesh2D& mesh,
+    const CoupledSideView& side_a,
+    const CoupledSideView& side_b,
+    TemperatureStateView t,
+    const Vector& last_a,
+    const Vector& last_b,
+    const PhysicalHeatLedger& ledger) {
     ModelHAudit2D result{};
-    faces(mesh,a,view(t.a)); faces(mesh,b,view(t.b));
-    auto ledger=energy_physical_audit(mesh.g,a.energy(mesh),b.energy(mesh),ks,t);
-    if (physical_audit) *physical_audit=ledger;
-    result.finite=true; result.boundary_complete=ledger.boundary_complete;
-    result.solid_residual=std::move(ledger.residual[2]);
-    Side* sides[]{&a,&b};
-    const ArrayView<const double> temperature[]{view(t.a),view(t.b)}, snapshot[]{view(last_a),view(last_b)};
-    for (std::size_t index=0; index<2; ++index) {
-        auto& s=*sides[index]; auto& out=result.sides[index]; const auto temp=temperature[index];
-        out.cp_coefficients=*s.cp;
-        faces(mesh,s,temp); out.h_faces=fluxes(mesh,s,temp);
-        faces(mesh,s,snapshot[index]); const auto linear=fluxes(mesh,s,temp);
-        out.residual=std::move(ledger.residual[index]); out.linearization_defect.resize(mesh.n);
-        for (std::size_t i=0; i<mesh.g.nx; ++i) for (std::size_t j=0; j<mesh.g.ny; ++j) {
-            const auto p=mesh.cell(i,j);
-            const double exchange=s.f.hv[p]*(t.solid[p]-temp[p])*mesh.volume(i,j);
-            const double div=mesh.divergence(out.h_faces,i,j);
-            out.linearization_defect[p]=mesh.divergence(linear,i,j)-div;
-            out.exchange+=exchange;
-            const double mass=s.f.mass_x[mesh.face(0,i+1,j)]-s.f.mass_x[mesh.face(0,i,j)]
-                             +s.f.mass_y[mesh.face(1,i,j+1)]-s.f.mass_y[mesh.face(1,i,j)];
-            out.mass_net+=mass; out.mass_local_max=std::max(out.mass_local_max,std::abs(mass));
+    const detail::EnergyMesh energy_mesh(mesh.g);
+    result.finite = true;
+    result.boundary_complete = ledger.boundary_complete;
+    result.solid_residual = ledger.residual[2];
+    const CoupledSideView* sides[]{&side_a, &side_b};
+    const ArrayView<const double> temperature[]{view(t.a), view(t.b)};
+    const ArrayView<const double> snapshot[]{view(last_a), view(last_b)};
+    for (std::size_t index = 0; index < 2; ++index) {
+        const auto& side = *sides[index];
+        const auto& coeff = *side.cp;
+        auto& out = result.sides[index];
+        const auto temp = temperature[index];
+        const auto prev = snapshot[index];
+        out.cp_coefficients = coeff;
+        out.h_faces = {Vector((mesh.g.nx + 1) * mesh.g.ny, 0.), Vector(mesh.g.nx * (mesh.g.ny + 1), 0.)};
+        Faces linear{Vector((mesh.g.nx + 1) * mesh.g.ny, 0.), Vector(mesh.g.nx * (mesh.g.ny + 1), 0.)};
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            const std::size_t ni = mesh.g.nx + (axis == 0);
+            const std::size_t nj = mesh.g.ny + (axis == 1);
+            for (std::size_t i = 0; i < ni; ++i) {
+                for (std::size_t j = 0; j < nj; ++j) {
+                    const auto fp = mesh.face(axis, i, j);
+                    const double mass = side.mass[axis][fp];
+                    if (mass == 0.) continue;
+                    const std::array<std::size_t, 3> fc{i, j, 0};
+                    const auto fd_cur = reconstruct_face_derivative(energy_mesh, side, temp, axis, fc, mass);
+                    out.h_faces[axis][fp] = mass * model_enthalpy(fd_cur.temperature, coeff);
+                    const auto fd_prev = reconstruct_face_derivative(energy_mesh, side, prev, axis, fc, mass);
+                    double dt_lin = 0.;
+                    for (int q = 0; q < fd_prev.count; ++q) {
+                        dt_lin += fd_prev.weights[q] * (temp[fd_prev.cells[q]] - prev[fd_prev.cells[q]]);
+                    }
+                    linear[axis][fp] = mass * (model_enthalpy(fd_prev.temperature, coeff)
+                        + model_heat_capacity(fd_prev.temperature, coeff) * dt_lin);
+                }
+            }
         }
-        const auto dir=static_cast<std::size_t>(s.f.boundary.direction), npatch=dir<2 ? mesh.g.ny : mesh.g.nx;
+        out.residual = ledger.residual[index];
+        out.linearization_defect.resize(mesh.n);
+        for (std::size_t i = 0; i < mesh.g.nx; ++i) {
+            for (std::size_t j = 0; j < mesh.g.ny; ++j) {
+                const auto p = mesh.cell(i, j);
+                const double exchange = side.hv[p] * (t.solid[p] - temp[p]) * mesh.volume(i, j);
+                const double div = mesh.divergence(out.h_faces, i, j);
+                out.linearization_defect[p] = mesh.divergence(linear, i, j) - div;
+                out.exchange += exchange;
+                const double mass = side.mass[0][mesh.face(0, i + 1, j)] - side.mass[0][mesh.face(0, i, j)]
+                                  + side.mass[1][mesh.face(1, i, j + 1)] - side.mass[1][mesh.face(1, i, j)];
+                out.mass_net += mass;
+                out.mass_local_max = std::max(out.mass_local_max, std::abs(mass));
+            }
+        }
+        const auto dir = static_cast<std::size_t>(side.boundary.direction);
+        const auto npatch = dir < 2 ? mesh.g.ny : mesh.g.nx;
         out.inlet_conduction_faces.resize(npatch);
-        for (std::size_t patch=0; patch<npatch; ++patch) {
-            const double value=-ledger.diffusive_out[index][dir][patch];
-            out.inlet_conduction_faces[patch]=value; out.inlet_conduction+=value;
+        for (std::size_t patch = 0; patch < npatch; ++patch) {
+            const double value = -ledger.diffusive_out[index][dir][patch];
+            out.inlet_conduction_faces[patch] = value;
+            out.inlet_conduction += value;
         }
-        out.boundary_mass_out=boundaries(mesh,s.f.mass_x,s.f.mass_y);
-        for (std::size_t f=0; f<4; ++f)
-            out.boundary_h_out[f]=std::move(ledger.advective_out[index][f]);
-        for (std::size_t f=0; f<4; ++f) for (std::size_t p=0; p<out.boundary_mass_out[f].size(); ++p) {
-            const double mass=out.boundary_mass_out[f][p];
-            if (mass<0 && (f!=dir || s.opening(p)<=0)) ++out.unknown_inflow_faces;
-            out.mass_in+=std::max(-mass,0.0); out.mass_out+=std::max(mass,0.0);
-            out.q_advective-=out.boundary_h_out[f][p];
+        out.boundary_mass_out = boundaries(mesh, side.mass[0], side.mass[1]);
+        for (std::size_t f = 0; f < 4; ++f) out.boundary_h_out[f] = ledger.advective_out[index][f];
+        for (std::size_t f = 0; f < 4; ++f) {
+            for (std::size_t p = 0; p < out.boundary_mass_out[f].size(); ++p) {
+                const double mass = out.boundary_mass_out[f][p];
+                if (mass < 0. && (f != dir || side.opening(p) <= 0.)) ++out.unknown_inflow_faces;
+                out.mass_in += std::max(-mass, 0.0);
+                out.mass_out += std::max(mass, 0.0);
+                out.q_advective -= out.boundary_h_out[f][p];
+            }
         }
-        for (std::size_t p=0; p<mesh.n; ++p) {
-            const double r=out.residual[p], defect=out.linearization_defect[p], lin=r-defect;
-            out.residual_sum+=r; out.residual_max=std::max(out.residual_max,std::abs(r));
-            out.defect_sum+=defect; out.defect_max=std::max(out.defect_max,std::abs(defect));
-            out.linearized_sum+=lin; out.linearized_max=std::max(out.linearized_max,std::abs(lin));
-            result.finite=result.finite && std::isfinite(r) && std::isfinite(defect);
+        for (std::size_t p = 0; p < mesh.n; ++p) {
+            const double r = out.residual[p], defect = out.linearization_defect[p], lin = r - defect;
+            out.residual_sum += r;
+            out.residual_max = std::max(out.residual_max, std::abs(r));
+            out.defect_sum += defect;
+            out.defect_max = std::max(out.defect_max, std::abs(defect));
+            out.linearized_sum += lin;
+            out.linearized_max = std::max(out.linearized_max, std::abs(lin));
+            result.finite = result.finite && std::isfinite(r) && std::isfinite(defect);
         }
-        out.normalization=std::max(std::abs(out.exchange),1.0);
-        out.cell_ratio=out.residual_max*static_cast<double>(mesh.n)/out.normalization;
-        result.net_boundary_in+=out.q_advective+out.inlet_conduction;
-        result.residual_sum+=out.residual_sum;
-        result.boundary_complete=result.boundary_complete && out.unknown_inflow_faces==0;
+        out.normalization = std::max(std::abs(out.exchange), 1.0);
+        out.cell_ratio = out.residual_max * static_cast<double>(mesh.n) / out.normalization;
+        result.net_boundary_in += out.q_advective + out.inlet_conduction;
+        result.residual_sum += out.residual_sum;
+        result.boundary_complete = result.boundary_complete && out.unknown_inflow_faces == 0;
     }
-    for (double r:result.solid_residual) {
-        result.solid_sum+=r; result.solid_max=std::max(result.solid_max,std::abs(r));
-        result.finite=result.finite && std::isfinite(r);
+    for (double r : result.solid_residual) {
+        result.solid_sum += r;
+        result.solid_max = std::max(result.solid_max, std::abs(r));
+        result.finite = result.finite && std::isfinite(r);
     }
-    result.finite=result.finite && std::isfinite(result.net_boundary_in);
-    result.denominator=std::max({std::abs(result.sides[0].exchange),std::abs(result.sides[1].exchange),1.0});
-    result.solid_cell_ratio=result.solid_max*static_cast<double>(mesh.n)/result.denominator;
-    result.residual_sum+=result.solid_sum;
-    result.telescoping_error=result.residual_sum-result.net_boundary_in;
-    result.energy_imbalance=std::abs(result.net_boundary_in)/result.denominator;
-    result.solid_imbalance=std::abs(result.solid_sum)/result.denominator;
-    const bool valid=result.finite && result.boundary_complete;
-    result.energy_ok=valid && result.energy_imbalance<=.005;
-    result.solid_ok=valid && result.solid_imbalance<=.01;
-    result.equations_ok=valid && result.solid_cell_ratio<=.01
-        && result.sides[0].cell_ratio<=.01 && result.sides[1].cell_ratio<=.01;
-    result.passed=result.energy_ok && result.solid_ok && result.equations_ok;
+    result.finite = result.finite && std::isfinite(result.net_boundary_in);
+    result.denominator = std::max({std::abs(result.sides[0].exchange), std::abs(result.sides[1].exchange), 1.0});
+    result.solid_cell_ratio = result.solid_max * static_cast<double>(mesh.n) / result.denominator;
+    result.residual_sum += result.solid_sum;
+    result.telescoping_error = result.residual_sum - result.net_boundary_in;
+    result.energy_imbalance = std::abs(result.net_boundary_in) / result.denominator;
+    result.solid_imbalance = std::abs(result.solid_sum) / result.denominator;
+    const bool valid = result.finite && result.boundary_complete;
+    result.energy_ok = valid && result.energy_imbalance <= .005;
+    result.solid_ok = valid && result.solid_imbalance <= .01;
+    result.equations_ok = valid && result.solid_cell_ratio <= .01
+        && result.sides[0].cell_ratio <= .01 && result.sides[1].cell_ratio <= .01;
+    result.passed = result.energy_ok && result.solid_ok && result.equations_ok;
     return result;
 }
-
 
 void validate(const GridView& g, const ModelHFluid2D& a, const ModelHFluid2D& b,
               ArrayView<const double> ks, TemperatureStateView t, const ModelHControl2D& c,
               ArrayView<const double> prescribed_b) {
-    const auto n=product(g.nx,g.ny);
-    if (g.nz!=1 || g.nx==std::numeric_limits<std::size_t>::max() || g.ny==std::numeric_limits<std::size_t>::max())
+    const auto n = product(g.nx, g.ny);
+    if (g.nz != 1 || g.nx == std::numeric_limits<std::size_t>::max()
+        || g.ny == std::numeric_limits<std::size_t>::max())
         throw std::invalid_argument("model-h 2D requires a unit-depth grid");
-    product(g.nx+1,g.ny); product(g.nx,g.ny+1);
-    if (n>static_cast<std::size_t>(std::numeric_limits<Eigen::Index>::max())/3)
+    product(g.nx + 1, g.ny);
+    product(g.nx, g.ny + 1);
+    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max()) / 3)
         throw std::invalid_argument("model-h state is too large");
-    coefficient(g.dx,g.nx,true); coefficient(g.dy,g.ny,true); coefficient(g.dz,1,true);
-    if (g.dz[0]!=1) throw std::invalid_argument("model-h 2D requires dz=1");
-    coefficient(ks,n);
-    if (!c.chunk_iterations || !std::isfinite(c.q_relative_tolerance) || c.q_relative_tolerance<0
-        || !std::isfinite(c.temperature_tolerance) || c.temperature_tolerance<=0.)
+    coefficient(g.dx, g.nx, true);
+    coefficient(g.dy, g.ny, true);
+    coefficient(g.dz, 1, true);
+    if (g.dz[0] != 1) throw std::invalid_argument("model-h 2D requires dz=1");
+    coefficient(ks, n);
+    if (!c.cpu_threads || !std::isfinite(c.q_relative_tolerance) || c.q_relative_tolerance < 0.
+        || !std::isfinite(c.temperature_tolerance) || c.temperature_tolerance <= 0.
+        || !std::isfinite(c.step_limit) || c.step_limit <= 0. || c.step_limit > 1.)
         throw std::invalid_argument("invalid model-h control");
-    const ArrayView<double> states[]{t.a,t.b,t.solid};
-    for (auto state:states) check(state,n,c.warm_start);
+    const ArrayView<double> states[]{t.a, t.b, t.solid};
+    for (auto state : states) check(state, n, c.warm_start);
     if (prescribed_b.size) {
         if (!c.strict_energy_balance)
             throw std::invalid_argument("prescribed model-h B requires strict energy mode");
-        check(prescribed_b,n);
-        for (auto state:states) disjoint(view(state),prescribed_b);
+        check(prescribed_b, n);
+        for (auto state : states) disjoint(view(state), prescribed_b);
     }
-    for (std::size_t i=0; i<3; ++i) {
-        for (std::size_t j=i+1; j<3; ++j) disjoint(view(states[i]),view(states[j]));
-        for (auto input:{g.dx,g.dy,g.dz,ks}) disjoint(view(states[i]),input);
+    for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t j = i + 1; j < 3; ++j) disjoint(view(states[i]), view(states[j]));
+        for (auto input : {g.dx, g.dy, g.dz, ks}) disjoint(view(states[i]), input);
     }
-    for (const auto* f:{&a,&b}) {
-        const bool solved=f==&a || !prescribed_b.size;
+    for (const auto* f : {&a, &b}) {
+        const bool solved = (f == &a) || !prescribed_b.size;
         if (solved) model_h_coefficients(f->fluid);
-        coefficient(f->conductivity,n); coefficient(f->hv,n);
-        check(f->mass_x,(g.nx+1)*g.ny,solved); check(f->mass_y,g.nx*(g.ny+1),solved);
-        const auto& bc=f->boundary;
-        if (bc.direction<0 || bc.direction>3 || !std::isfinite(bc.inlet_temperature)
-            || (solved && bc.inlet_temperature<=0) || bc.capacity_flux.size)
+        coefficient(f->conductivity, n);
+        coefficient(f->hv, n);
+        check(f->mass_x, (g.nx + 1) * g.ny, solved);
+        check(f->mass_y, g.nx * (g.ny + 1), solved);
+        const auto& bc = f->boundary;
+        if (bc.direction < 0 || bc.direction > 3 || !std::isfinite(bc.inlet_temperature)
+            || (solved && bc.inlet_temperature <= 0.) || bc.capacity_flux.size)
             throw std::invalid_argument("invalid model-h boundary");
-        const auto count=bc.direction<2 ? g.ny : g.nx;
+        const auto count = bc.direction < 2 ? g.ny : g.nx;
         if (bc.profile.size) {
-            if (solved) coefficient(bc.profile,count,true);
-            else check(bc.profile,count);
+            if (solved) coefficient(bc.profile, count, true);
+            else check(bc.profile, count);
         }
         if (bc.opening.size) {
-            coefficient(bc.opening,count);
-            for (std::size_t p=0; p<count; ++p)
-                if (bc.opening[p]>1) throw std::invalid_argument("invalid model-h opening fraction");
+            coefficient(bc.opening, count);
+            for (std::size_t p = 0; p < count; ++p)
+                if (bc.opening[p] > 1.) throw std::invalid_argument("invalid model-h opening fraction");
         }
-        for (auto state:states) for (auto input:{f->conductivity,f->hv,f->mass_x,f->mass_y,bc.profile,bc.opening})
-            disjoint(view(state),input);
+        for (auto state : states)
+            for (auto input : {f->conductivity, f->hv, f->mass_x, f->mass_y, bc.profile, bc.opening})
+                disjoint(view(state), input);
     }
+}
+
+CoupledSideView make_side_view(const ModelHFluid2D& f, const Mesh2D& mesh,
+                               bool second_order, bool solved, bool strict) {
+    CoupledSideView side;
+    side.fluid = f.fluid;
+    side.cp = solved ? &model_h_coefficients(f.fluid) : nullptr;
+    side.conductivity = f.conductivity;
+    side.hv = f.hv;
+    side.source = {};
+    side.mass = {f.mass_x, f.mass_y, view(mesh.zero_z)};
+    side.boundary = f.boundary;
+    side.second_order = second_order;
+    side.strict_boundary = strict;
+    side.solved = solved;
+    return side;
 }
 }  // namespace
 
 struct ModelHRun2D::Impl {
     GridView g;
-    ModelHFluid2D a,b;
+    ModelHFluid2D a, b;
     ArrayView<const double> ks;
     TemperatureStateView t;
     ModelHControl2D c;
     ArrayView<const double> prescribed_b;
     PhysicalHeatLedger* physical_audit;
-    bool solve_b,strict_boundary_complete=true,have_q=false,taken=false,boundary=true;
-    ModelHPhase phase=ModelHPhase::active;
+    bool solve_b, have_q = false, taken = false, boundary = true;
+    ModelHPhase phase = ModelHPhase::active;
     ModelHResult2D result{};
-    std::optional<Mesh> mesh_;
-    std::optional<Side> side_a_,side_b_;
-    Diffusion diffusion;
-    std::optional<AcceleratedChunk> chunk;
+    std::optional<Mesh2D> mesh_;
+    CoupledSideView side_a_{}, side_b_{};
+    std::unique_ptr<CoupledModelHSystem> system_;
     Eigen::VectorXd previous;
-    double previous_q=0.;
-    struct Cancelled {};
+    double previous_q = 0.;
+
     bool cancelled() const { return c.cancel && c.cancel(c.context); }
 
-    Impl(const GridView& input_grid,const ModelHFluid2D& input_a,const ModelHFluid2D& input_b,
-        ArrayView<const double> input_ks,TemperatureStateView fields,
-        const ModelHControl2D& input_control,ArrayView<const double> input_prescribed,
-        PhysicalHeatLedger* output)
-        :g(input_grid),a(input_a),b(input_b),ks(input_ks),t(fields),c(input_control),
-         prescribed_b(input_prescribed),physical_audit(output),solve_b(!prescribed_b.size) {
-        validate(g,a,b,ks,t,c,prescribed_b);
-        result.stop=TemperatureStop::budget_exhausted;
-        result.q_b=std::numeric_limits<double>::quiet_NaN();
-        if(cancelled()) { result.stop=TemperatureStop::cancelled;phase=ModelHPhase::cancelled;return; }
+    Impl(const GridView& input_grid, const ModelHFluid2D& input_a, const ModelHFluid2D& input_b,
+         ArrayView<const double> input_ks, TemperatureStateView fields,
+         const ModelHControl2D& input_control, ArrayView<const double> input_prescribed,
+         PhysicalHeatLedger* output)
+        : g(input_grid), a(input_a), b(input_b), ks(input_ks), t(fields), c(input_control),
+          prescribed_b(input_prescribed), physical_audit(output), solve_b(prescribed_b.size == 0) {
+        validate(g, a, b, ks, t, c, prescribed_b);
+        result.stop = TemperatureStop::budget_exhausted;
+        result.q_b = std::numeric_limits<double>::quiet_NaN();
+        if (cancelled()) {
+            result.stop = TemperatureStop::cancelled;
+            phase = ModelHPhase::cancelled;
+            return;
+        }
         if (!c.warm_start) {
-            std::fill_n(t.a.data,t.a.size,a.boundary.inlet_temperature);
-            if (solve_b) std::fill_n(t.b.data,t.b.size,b.boundary.inlet_temperature);
-            std::fill_n(t.solid.data,t.solid.size,.5*(a.boundary.inlet_temperature+b.boundary.inlet_temperature));
+            std::fill_n(t.a.data, t.a.size, a.boundary.inlet_temperature);
+            if (solve_b) std::fill_n(t.b.data, t.b.size, b.boundary.inlet_temperature);
+            std::fill_n(t.solid.data, t.solid.size, .5 * (a.boundary.inlet_temperature + b.boundary.inlet_temperature));
         }
-        if (!solve_b) std::copy_n(prescribed_b.data,prescribed_b.size,t.b.data);
-        result.last_a.assign(t.a.data,t.a.data+t.a.size); result.last_b.assign(t.b.data,t.b.data+t.b.size);
-        prepare();previous=pack(t,solve_b);
-    }
-    Impl(const GridView& input_grid,const ModelHFluid2D& input_a,const ModelHFluid2D& input_b,
-        ArrayView<const double> input_ks,TemperatureStateView fields,
-        const ModelHControl2D& input_control,ArrayView<const double> input_prescribed,
-        PhysicalHeatLedger* output,const ModelHRunState2D& saved)
-        :g(input_grid),a(input_a),b(input_b),ks(input_ks),t(fields),c(input_control),
-         prescribed_b(input_prescribed),physical_audit(output),solve_b(!prescribed_b.size) {
-        validate(g,a,b,ks,t,c,prescribed_b);
-        validate_iteration_state(saved.iteration,saved.result,c,t.a.size,prescribed_b);
-        check(view(saved.result.last_a),t.a.size);check(view(saved.result.last_b),t.b.size);
+        if (!solve_b) std::copy_n(prescribed_b.data, prescribed_b.size, t.b.data);
+        result.last_a.assign(t.a.data, t.a.data + t.a.size);
+        result.last_b.assign(t.b.data, t.b.data + t.b.size);
         prepare();
-        result=saved.result;previous_q=saved.iteration.previous_q;have_q=saved.iteration.have_q;
-        previous=Eigen::Map<const Eigen::VectorXd>(saved.iteration.previous.data(),
-            static_cast<Eigen::Index>(saved.iteration.previous.size()));
-        if(saved.iteration.chunk)chunk.emplace(saved.iteration.chunk->count,saved.iteration.previous.size(),*saved.iteration.chunk);
-        restore_iteration(t,saved.iteration);
+        previous = pack(t, solve_b);
     }
-    void prepare() {
-        mesh_.emplace(Mesh{g,g.nx*g.ny});
-        side_a_.emplace(*mesh_,a,c.second_order_a,true,c.strict_energy_balance);
-        side_b_.emplace(*mesh_,b,c.second_order_b,solve_b,c.strict_energy_balance);
-        if (!c.max_iterations) return;
-        // Geometry, conductivity and inlet openings are fixed for this run.
-        const detail::EnergyMesh energy_mesh(g);
-        const auto phase_a=side_a_->energy(*mesh_),phase_b=side_b_->energy(*mesh_);
-        diffusion.a.reserve(mesh_->n);
-        diffusion.solid.reserve(mesh_->n);
-        if (solve_b) diffusion.b.reserve(mesh_->n);
-        for (std::size_t p=0;p<mesh_->n;++p) {
-            diffusion.a.push_back(detail::energy_diffusion(energy_mesh,phase_a,p));
-            diffusion.solid.push_back(detail::energy_diffusion(energy_mesh,ks,p));
-            if (solve_b) diffusion.b.push_back(detail::energy_diffusion(energy_mesh,phase_b,p));
+
+    Impl(const GridView& input_grid, const ModelHFluid2D& input_a, const ModelHFluid2D& input_b,
+         ArrayView<const double> input_ks, TemperatureStateView fields,
+         const ModelHControl2D& input_control, ArrayView<const double> input_prescribed,
+         PhysicalHeatLedger* output, const ModelHRunState2D& saved)
+        : g(input_grid), a(input_a), b(input_b), ks(input_ks), t(fields), c(input_control),
+          prescribed_b(input_prescribed), physical_audit(output), solve_b(prescribed_b.size == 0) {
+        validate(g, a, b, ks, t, c, prescribed_b);
+        validate_coupled_iteration_state(
+            saved.iteration, saved.result, c, t.a.size, prescribed_b, coupled_gmres_limits_2d);
+        check(view(saved.result.last_a), t.a.size);
+        check(view(saved.result.last_b), t.b.size);
+        if (!solve_b && !std::equal(saved.result.last_b.begin(), saved.result.last_b.end(), prescribed_b.data))
+            throw std::invalid_argument("saved model-h prescribed last_b differs");
+        if (saved.result.iterations == 0
+            && (saved.result.last_a != saved.iteration.temperature[0]
+                || saved.result.last_b != saved.iteration.temperature[1]))
+            throw std::invalid_argument("saved model-h initial last temperature differs");
+        // Verify saved previous temperature and previous_q agree with saved temperature before mutating t.
+        const std::size_t n = t.a.size;
+        const auto check_prev_slice = [&](std::size_t side, std::size_t slot) {
+            const auto& field = saved.iteration.temperature[side];
+            if (!std::equal(field.begin(), field.end(),
+                            saved.iteration.previous.begin() + static_cast<std::ptrdiff_t>(slot * n)))
+                throw std::invalid_argument("saved model-h previous state disagrees with saved temperature");
+        };
+        check_prev_slice(0, 0);
+        if (solve_b) {
+            check_prev_slice(1, 1);
+            check_prev_slice(2, 2);
+        } else {
+            check_prev_slice(2, 1);
         }
-    }
-    bool strict_audit() {
-        const auto& mesh=*mesh_;auto& side_a=*side_a_;auto& side_b=*side_b_;
-        // Reuse the deferred buffers for actual m*h, avoiding C*T+B
-        // cancellation. Every subsequent numerical sweep rebuilds C/B first.
-        faces<true>(mesh,side_a,view(t.a));
-        if (solve_b) faces<true>(mesh,side_b,view(t.b));
-        auto ledger=energy_physical_audit(g,side_a.physical(mesh),side_b.physical(mesh),ks,t,{},prescribed_b);
-        result.energy_error_ratio=energy_balance_error(ledger)/energy_scale(g,a.hv,b.hv,t);
-        strict_boundary_complete=ledger.boundary_complete;
-        result.physical_audit_available=true;
-        const bool passed=ledger.boundary_complete && std::isfinite(result.energy_error_ratio)
-            && result.energy_error_ratio<=1e-7;
-        if (physical_audit) *physical_audit=std::move(ledger);
-        return passed;
-    }
-    double step(std::size_t count) {
-        const auto& mesh=*mesh_;auto& side_a=*side_a_;auto& side_b=*side_b_;
-        if (cancelled()) throw Cancelled{};
-        const double change=sweeps(mesh,side_a,side_b,ks,t,result.last_a,result.last_b,
-                                   count,c.red_black,solve_b,diffusion);
-        if (cancelled()) throw Cancelled{};
-        return change;
-    }
-    double trial(Eigen::VectorXd& picard,const Eigen::VectorXd& candidate) {
-        const double ordinary=step(1);
-        picard=pack(t,solve_b);
-        const auto saved_a=result.last_a,saved_b=result.last_b;
-        restore(t,candidate,solve_b);
-        const double proposed=step(1);
-        const bool accepted=std::isfinite(proposed) && proposed<=ordinary;
-        if(!accepted) {
-            restore(t,picard,solve_b);result.last_a=saved_a;result.last_b=saved_b;
-        }
-        return accepted?proposed:ordinary;
-    }
-    void finish() {
-        const auto& mesh=*mesh_;auto& side_a=*side_a_;auto& side_b=*side_b_;
-        if (c.strict_energy_balance) {
-            if (!result.physical_audit_available && result.iterations) strict_audit();
-        } else if (!result.audit_available) {
-            result.audit=audit(mesh,side_a,side_b,ks,t,result.last_a,result.last_b,physical_audit);
-            result.audit_available=true;
-        }
-        if (physical_audit && !c.strict_energy_balance)
-            result.physical_audit_available=result.audit_available;
-        phase=ModelHPhase::completed;
-    }
-    void advance() {
-        if(phase==ModelHPhase::failed)throw std::logic_error("failed model-h run cannot advance");
-        if(phase!=ModelHPhase::active)return;
-        if(!boundary)throw std::logic_error("model-h run is already advancing");
-        boundary=false;
-        try {
-            if(result.iterations==c.max_iterations) { finish();return; }
-            const auto count=std::min(c.chunk_iterations,c.max_iterations-result.iterations);
-            if(!chunk && cancelled())throw Cancelled{};
-            if(c.accelerate) {
-                if(!chunk)chunk.emplace(count);
-                chunk->advance(t,solve_b,[&](std::size_t n){return step(n);},
-                    [&](Eigen::VectorXd& x,const Eigen::VectorXd& candidate){return trial(x,candidate);},result.residual);
-                if(!chunk->complete()) { boundary=true;return; }
-                chunk.reset();
-            } else result.residual=step(count);
-            const auto& mesh=*mesh_;auto& side_a=*side_a_;auto& side_b=*side_b_;
-            result.audit_available=false;
-            result.physical_audit_available=false;
-            result.iterations+=count;
-            if (c.progress) c.progress(c.context,result.iterations,c.max_iterations);
-            if (cancelled()) throw Cancelled{};
-            double q=0;
-            for (std::size_t i=0; i<g.nx; ++i) for (std::size_t j=0; j<g.ny; ++j) {
-                const auto p=mesh.cell(i,j);
-                q+=b.hv[p]*(t.solid[p]-t.b[p])*mesh.volume(i,j);
-            }
-            result.q_b=q;
-            const auto current=pack(t,solve_b);
-            if (have_q && std::abs(q-previous_q)/std::max({std::abs(q),std::abs(previous_q),1.0})<c.q_relative_tolerance
-                && (current-previous).cwiseAbs().maxCoeff()<c.temperature_tolerance) {
-                if (c.strict_energy_balance) {
-                    const bool passed=strict_audit();
-                    result.finishing_checks.push_back({result.iterations,passed,passed,result.energy_error_ratio});
-                    if (passed) result.stop=TemperatureStop::converged;
-                    if (passed || !strict_boundary_complete) { finish();return; }
-                } else {
-                    result.audit=audit(mesh,side_a,side_b,ks,t,result.last_a,result.last_b,physical_audit);
-                    result.audit_available=true;
-                    result.finishing_checks.push_back({result.iterations,result.audit.passed,result.audit.equations_ok});
-                    if (result.audit.passed) result.stop=TemperatureStop::converged;
-                    if (result.audit.passed || !result.audit.boundary_complete) { finish();return; }
+        prepare();
+        if (saved.iteration.have_q) {
+            const auto& mesh = *mesh_;
+            double expected_q = 0.;
+            for (std::size_t i = 0; i < g.nx; ++i) {
+                for (std::size_t j = 0; j < g.ny; ++j) {
+                    const auto p = mesh.cell(i, j);
+                    expected_q += b.hv[p] * (saved.iteration.temperature[2][p] - saved.iteration.temperature[1][p])
+                        * mesh.volume(i, j);
                 }
             }
-            previous_q=q; have_q=true; previous=current;
-            if(result.iterations==c.max_iterations)finish();
-            boundary=true;
-        } catch(const Cancelled&) {
-            result.stop=TemperatureStop::cancelled;
-            result.audit_available=false; result.q_b=std::numeric_limits<double>::quiet_NaN();
-            result.physical_audit_available=false;
-            result.energy_error_ratio=std::numeric_limits<double>::quiet_NaN();
-            phase=ModelHPhase::cancelled;
-        } catch(...) { phase=ModelHPhase::failed;throw; }
+            const double q_tol = 1e-12 * std::max(std::abs(expected_q), 1.0);
+            if (!std::isfinite(expected_q)
+                || std::abs(saved.iteration.previous_q - expected_q) > q_tol
+                || std::abs(saved.result.q_b - expected_q) > q_tol)
+                throw std::invalid_argument("saved model-h previous_q disagrees with saved temperature");
+        }
+        result = saved.result;
+        previous_q = saved.iteration.previous_q;
+        have_q = saved.iteration.have_q;
+        previous = Eigen::Map<const Eigen::VectorXd>(
+            saved.iteration.previous.data(), static_cast<Eigen::Index>(saved.iteration.previous.size()));
+        restore_iteration(t, saved.iteration);
+        const std::size_t expected_nnz = (saved.iteration.ilut_state == ModelHIlutState::valid
+            && !saved.result.linear_steps.empty()) ? saved.result.linear_steps.back().factor_nnz : 0;
+        system_->restore_ilut_state(saved.iteration.ilut_state, saved.iteration.ilut_anchor_temperature, expected_nnz);
     }
+
+    void prepare() {
+        mesh_.emplace(g);
+        side_a_ = make_side_view(a, *mesh_, c.second_order_a, true, c.strict_energy_balance);
+        side_b_ = make_side_view(b, *mesh_, c.second_order_b, solve_b, c.strict_energy_balance);
+        system_ = std::make_unique<CoupledModelHSystem>(
+            g, side_a_, side_b_, ks, ArrayView<const double>{}, prescribed_b, gmres_policy_2d());
+    }
+
+    double compute_qb() const {
+        const auto& mesh = *mesh_;
+        double q = 0.;
+        for (std::size_t i = 0; i < g.nx; ++i) {
+            for (std::size_t j = 0; j < g.ny; ++j) {
+                const auto p = mesh.cell(i, j);
+                q += b.hv[p] * (t.solid[p] - t.b[p]) * mesh.volume(i, j);
+            }
+        }
+        return q;
+    }
+
+    bool physical_gates_satisfied(const PhysicalHeatLedger& ledger, double ratio) const {
+        if (!ledger.boundary_complete || !std::isfinite(ratio) || ratio > 1e-7) return false;
+        if (c.strict_energy_balance) return true;
+        return build_audit_2d(*mesh_, side_a_, side_b_, t, result.last_a, result.last_b, ledger).passed;
+    }
+
+    void publish_audit_and_finish(std::optional<PhysicalHeatLedger> ledger_opt) {
+        const auto& mesh = *mesh_;
+        if (c.strict_energy_balance) {
+            if (result.iterations > 0) {
+                PhysicalHeatLedger ledger = ledger_opt ? std::move(*ledger_opt) : system_->evaluate_ledger(t);
+                result.energy_error_ratio = energy_balance_error(ledger) / energy_scale(g, a.hv, b.hv, t);
+                result.physical_audit_available = true;
+                if (physical_audit) *physical_audit = std::move(ledger);
+            }
+        } else {
+            PhysicalHeatLedger ledger = ledger_opt ? std::move(*ledger_opt) : system_->evaluate_ledger(t);
+            result.energy_error_ratio = energy_balance_error(ledger) / energy_scale(g, a.hv, b.hv, t);
+            if (!result.audit_available) {
+                result.audit = build_audit_2d(mesh, side_a_, side_b_, t, result.last_a, result.last_b, ledger);
+                result.audit_available = true;
+            }
+            if (physical_audit) {
+                *physical_audit = std::move(ledger);
+                result.physical_audit_available = true;
+            }
+        }
+        phase = ModelHPhase::completed;
+        system_.reset();
+    }
+
+    void advance() {
+        if (phase == ModelHPhase::failed) throw std::logic_error("failed model-h run cannot advance");
+        if (phase != ModelHPhase::active) return;
+        if (!boundary) throw std::logic_error("model-h run is already advancing");
+        boundary = false;
+        try {
+            if (result.iterations == c.max_iterations) {
+                publish_audit_and_finish(std::nullopt);
+                return;
+            }
+            if (cancelled()) throw CancelledSignal{};
+
+            // Isolated-component physical consistency gate runs only before the first
+            // solve of a positive budget, preserving native zero-budget returns.
+            system_->check_isolated_component_compatibility();
+
+            // 1. Evaluate current exact direct physical ledger (non-finite fails immediately).
+            PhysicalHeatLedger cur_ledger = system_->evaluate_ledger(t);
+            const double cur_err = energy_balance_error(cur_ledger);
+            const double cur_scale = energy_scale(g, a.hv, b.hv, t);
+            const double cur_ratio = cur_err / cur_scale;
+            if (!std::isfinite(cur_err) || !std::isfinite(cur_scale) || !std::isfinite(cur_ratio)) {
+                throw std::domain_error("nonfinite coupled model-h energy balance");
+            }
+
+            result.audit_available = false;
+            result.physical_audit_available = false;
+
+            // 2. Assemble exact J_SOU and verify current equation rows before unknown-inflow exit.
+            const Eigen::VectorXd r = system_->pack_residual(cur_ledger);
+            system_->assemble_exact_jacobian(t);
+            system_->check_exact_rows(r);
+
+            // 3. Known incomplete boundary (!boundary_complete) hands back immediately
+            // after exact-row validation and before zero-update stagnation or descent checks.
+            if (!cur_ledger.boundary_complete) {
+                ++result.iterations;
+                result.residual = 0.;
+                result.q_b = compute_qb();
+                result.energy_error_ratio = cur_ratio;
+                result.last_a.assign(t.a.data, t.a.data + t.a.size);
+                result.last_b.assign(t.b.data, t.b.data + t.b.size);
+                if (c.progress) c.progress(c.context, result.iterations, c.max_iterations);
+                if (cancelled()) throw CancelledSignal{};
+                if (c.strict_energy_balance) {
+                    result.finishing_checks.push_back({result.iterations, false, false, cur_ratio});
+                } else {
+                    result.audit = build_audit_2d(*mesh_, side_a_, side_b_, t, result.last_a, result.last_b, cur_ledger);
+                    result.audit_available = true;
+                    result.finishing_checks.push_back({result.iterations, false, result.audit.equations_ok, cur_ratio});
+                }
+                result.stop = TemperatureStop::budget_exhausted;
+                publish_audit_and_finish(std::move(cur_ledger));
+                return;
+            }
+
+            // 4. Solve J_SOU * delta = r on complete boundary.
+            auto gmres_out = system_->solve_newton_direction(
+                t, r, result.factorizations, [&]() { return cancelled(); }, true);
+
+            result.total_krylov_steps += gmres_out.krylov_steps;
+            result.max_step_krylov_steps = std::max(result.max_step_krylov_steps, gmres_out.krylov_steps);
+            result.max_step_true_residual = std::max(result.max_step_true_residual, gmres_out.true_residual);
+
+            // 5. Backtracking line search and zero-update / stagnation rules.
+            double step_change = 0.;
+            double alpha_accepted = c.step_limit;
+            PhysicalHeatLedger next_ledger;
+            const Eigen::VectorXd saved_t = pack(t, solve_b);
+            const double delta_max = gmres_out.delta.cwiseAbs().maxCoeff();
+            if (delta_max == 0.) {
+                if (!physical_gates_satisfied(cur_ledger, cur_ratio)) {
+                    throw std::domain_error("coupled model-h stalled with zero update before convergence");
+                }
+                next_ledger = std::move(cur_ledger);
+                step_change = 0.;
+            } else {
+                bool accepted = false;
+                constexpr double min_alpha = model_h_common::coupled_line_search_min_alpha;
+                double alpha = c.step_limit;
+                while (alpha >= min_alpha * 0.999999) {
+                    if (cancelled()) {
+                        restore(t, saved_t, solve_b);
+                        throw CancelledSignal{};
+                    }
+                    double max_diff = 0.;
+                    for (std::size_t p = 0; p < mesh_->n; ++p) {
+                        const double da = alpha * gmres_out.delta[system_->dof_index(p, 0)];
+                        const double new_a = saved_t[p] + da;
+                        const double ds = alpha * gmres_out.delta[system_->dof_index(p, 2)];
+                        const double new_s = saved_t[(solve_b ? 2 : 1) * mesh_->n + p] + ds;
+                        t.a[p] = new_a;
+                        t.solid[p] = new_s;
+                        max_diff = std::max({max_diff, std::abs(new_a - saved_t[p]),
+                                             std::abs(new_s - saved_t[(solve_b ? 2 : 1) * mesh_->n + p])});
+                        if (solve_b) {
+                            const double db = alpha * gmres_out.delta[system_->dof_index(p, 1)];
+                            const double new_b = saved_t[mesh_->n + p] + db;
+                            t.b[p] = new_b;
+                            max_diff = std::max(max_diff, std::abs(new_b - saved_t[mesh_->n + p]));
+                        }
+                    }
+                    if (!std::isfinite(max_diff)) {
+                        restore(t, saved_t, solve_b);
+                        throw std::domain_error("nonfinite coupled model-h candidate temperature");
+                    }
+                    if (max_diff == 0.) {
+                        restore(t, saved_t, solve_b);
+                        if (physical_gates_satisfied(cur_ledger, cur_ratio)) {
+                            next_ledger = std::move(cur_ledger);
+                            step_change = 0.;
+                            alpha_accepted = alpha;
+                            accepted = true;
+                        }
+                        break;
+                    }
+                    PhysicalHeatLedger cand_ledger;
+                    try {
+                        cand_ledger = system_->evaluate_ledger(t);
+                    } catch (...) {
+                        restore(t, saved_t, solve_b);
+                        throw;
+                    }
+                    const double cand_err = energy_balance_error(cand_ledger);
+                    if (!std::isfinite(cand_err)) {
+                        restore(t, saved_t, solve_b);
+                        throw std::domain_error("nonfinite coupled model-h candidate energy balance");
+                    }
+                    if (cand_err < cur_err) {
+                        next_ledger = std::move(cand_ledger);
+                        step_change = max_diff;
+                        alpha_accepted = alpha;
+                        accepted = true;
+                        break;
+                    }
+                    alpha *= 0.5;
+                }
+                if (!accepted) {
+                    restore(t, saved_t, solve_b);
+                    throw std::domain_error("coupled model-h line search failed to decrease energy error");
+                }
+            }
+
+            // Record start-of-last-accepted-step temperatures for linearization_defect.
+            result.last_a.assign(saved_t.data(), saved_t.data() + mesh_->n);
+            if (solve_b) {
+                result.last_b.assign(saved_t.data() + mesh_->n, saved_t.data() + 2 * mesh_->n);
+            } else {
+                result.last_b.assign(t.b.data, t.b.data + t.b.size);
+            }
+
+            ++result.iterations;
+            result.residual = step_change;
+            result.linear_steps.push_back({
+                result.iterations, gmres_out.krylov_steps, gmres_out.rebuilt_in_step,
+                gmres_out.rebuild_reason, system_->row_scale_min(), system_->row_scale_max(),
+                gmres_out.true_residual, alpha_accepted, gmres_out.factor_nnz
+            });
+            if (c.progress) c.progress(c.context, result.iterations, c.max_iterations);
+            if (cancelled()) throw CancelledSignal{};
+
+            const double q = compute_qb();
+            result.q_b = q;
+            const auto current = pack(t, solve_b);
+            if (have_q
+                && std::abs(q - previous_q) / std::max({std::abs(q), std::abs(previous_q), 1.0}) < c.q_relative_tolerance
+                && (current - previous).cwiseAbs().maxCoeff() < c.temperature_tolerance) {
+                const double ratio = energy_balance_error(next_ledger) / energy_scale(g, a.hv, b.hv, t);
+                result.energy_error_ratio = ratio;
+                const bool phys_ok = next_ledger.boundary_complete && std::isfinite(ratio) && ratio <= 1e-7;
+                if (c.strict_energy_balance) {
+                    result.finishing_checks.push_back({result.iterations, phys_ok, phys_ok, ratio});
+                    if (phys_ok) {
+                        result.stop = TemperatureStop::converged;
+                        publish_audit_and_finish(std::move(next_ledger));
+                        return;
+                    }
+                } else {
+                    result.audit = build_audit_2d(*mesh_, side_a_, side_b_, t, result.last_a, result.last_b, next_ledger);
+                    result.audit_available = true;
+                    const bool passed = phys_ok && result.audit.passed;
+                    result.finishing_checks.push_back({result.iterations, passed, result.audit.equations_ok, ratio});
+                    if (passed) {
+                        result.stop = TemperatureStop::converged;
+                        publish_audit_and_finish(std::move(next_ledger));
+                        return;
+                    }
+                }
+            }
+
+            previous_q = q;
+            have_q = true;
+            previous = current;
+            if (result.iterations == c.max_iterations) {
+                publish_audit_and_finish(std::move(next_ledger));
+                return;
+            }
+            boundary = true;
+        } catch (const CancelledSignal&) {
+            result.stop = TemperatureStop::cancelled;
+            result.audit_available = false;
+            result.physical_audit_available = false;
+            result.energy_error_ratio = std::numeric_limits<double>::quiet_NaN();
+            result.q_b = std::numeric_limits<double>::quiet_NaN();
+            phase = ModelHPhase::cancelled;
+        } catch (...) {
+            phase = ModelHPhase::failed;
+            throw;
+        }
+    }
+
     ModelHRunState2D snapshot() const {
-        if(phase!=ModelHPhase::active || !boundary)throw std::logic_error("model-h run has no active save boundary");
-        return {snapshot_iteration(t,previous,previous_q,have_q,chunk),result};
+        if (phase != ModelHPhase::active || !boundary)
+            throw std::logic_error("model-h run has no active save boundary");
+        system_->materialize_restored_anchor();
+        ModelHIterationState iter;
+        const ArrayView<double> values[]{t.a, t.b, t.solid};
+        for (std::size_t i = 0; i < 3; ++i)
+            iter.temperature[i].assign(values[i].data, values[i].data + values[i].size);
+        iter.previous.assign(previous.data(), previous.data() + previous.size());
+        iter.previous_q = previous_q;
+        iter.have_q = have_q;
+        iter.ilut_state = system_->ilut_state();
+        iter.ilut_anchor_temperature = system_->ilut_anchor();
+        iter.total_krylov_steps = result.total_krylov_steps;
+        iter.max_step_krylov_steps = result.max_step_krylov_steps;
+        iter.factorizations = result.factorizations;
+        iter.max_step_true_residual = result.max_step_true_residual;
+        return {std::move(iter), result};
     }
+
     ModelHResult2D take_result() {
-        if(taken || (phase!=ModelHPhase::completed && phase!=ModelHPhase::cancelled))
+        if (taken || (phase != ModelHPhase::completed && phase != ModelHPhase::cancelled))
             throw std::logic_error("model-h result is not available");
-        taken=true;return std::move(result);
+        taken = true;
+        return std::move(result);
     }
 };
 
-ModelHRun2D::ModelHRun2D(const GridView& g,const ModelHFluid2D& a,const ModelHFluid2D& b,
-        ArrayView<const double> ks,TemperatureStateView t,const ModelHControl2D& c,
-        ArrayView<const double> prescribed_b,PhysicalHeatLedger* physical_audit)
-    :impl_(std::make_unique<Impl>(g,a,b,ks,t,c,prescribed_b,physical_audit)) {}
-ModelHRun2D::ModelHRun2D(const GridView& g,const ModelHFluid2D& a,const ModelHFluid2D& b,
-        ArrayView<const double> ks,TemperatureStateView t,const ModelHControl2D& c,
-        const ModelHRunState2D& saved,ArrayView<const double> prescribed_b,PhysicalHeatLedger* physical_audit)
-    :impl_(std::make_unique<Impl>(g,a,b,ks,t,c,prescribed_b,physical_audit,saved)) {}
-ModelHRun2D::~ModelHRun2D()=default;
-ModelHPhase ModelHRun2D::advance() { impl_->advance();return impl_->phase; }
+ModelHRun2D::ModelHRun2D(const GridView& g, const ModelHFluid2D& a, const ModelHFluid2D& b,
+                         ArrayView<const double> ks, TemperatureStateView t, const ModelHControl2D& c,
+                         ArrayView<const double> prescribed_b, PhysicalHeatLedger* physical_audit)
+    : impl_(std::make_unique<Impl>(g, a, b, ks, t, c, prescribed_b, physical_audit)) {}
+
+ModelHRun2D::ModelHRun2D(const GridView& g, const ModelHFluid2D& a, const ModelHFluid2D& b,
+                         ArrayView<const double> ks, TemperatureStateView t, const ModelHControl2D& c,
+                         const ModelHRunState2D& saved, ArrayView<const double> prescribed_b,
+                         PhysicalHeatLedger* physical_audit)
+    : impl_(std::make_unique<Impl>(g, a, b, ks, t, c, prescribed_b, physical_audit, saved)) {}
+
+ModelHRun2D::~ModelHRun2D() = default;
+ModelHPhase ModelHRun2D::advance() { impl_->advance(); return impl_->phase; }
 ModelHPhase ModelHRun2D::phase() const { return impl_->phase; }
 ModelHRunState2D ModelHRun2D::snapshot() const { return impl_->snapshot(); }
 ModelHResult2D ModelHRun2D::take_result() { return impl_->take_result(); }
 
 ModelHResult2D solve_model_h_2d(const GridView& g, const ModelHFluid2D& a,
-                              const ModelHFluid2D& b, ArrayView<const double> ks,
-                              TemperatureStateView t, const ModelHControl2D& c,
-                              ArrayView<const double> prescribed_b,
-                              PhysicalHeatLedger* physical_audit) {
-    ModelHRun2D run(g,a,b,ks,t,c,prescribed_b,physical_audit);
-    while(run.phase()==ModelHPhase::active)run.advance();
+                                const ModelHFluid2D& b, ArrayView<const double> ks,
+                                TemperatureStateView t, const ModelHControl2D& c,
+                                ArrayView<const double> prescribed_b,
+                                PhysicalHeatLedger* physical_audit) {
+    ModelHRun2D run(g, a, b, ks, t, c, prescribed_b, physical_audit);
+    while (run.phase() == ModelHPhase::active) run.advance();
     return run.take_result();
 }
 }  // namespace tpmshx

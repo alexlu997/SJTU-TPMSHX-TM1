@@ -253,23 +253,34 @@ def test_model_h_budget_reaches_main_refined_and_saved_result(tmp_path):
     from tm1.file_io.case_io import load_case, save_case
     from tm1.file_io.result_io import load_result, save_result
     cfg = typed.configuration(outer=2)
-    cfg = replace(cfg, fluid_A=replace(cfg.fluid_A, type='water', T_in_K=300.),
-                  solver=replace(cfg.solver, T_s_init_K=300., model_h_max_iterations=17,
-                                 model_h_temperature_tol_K=1e-5, model_h_q_relative_tol=1e-8))
+    cfg = replace(cfg, solver=replace(cfg.solver, model_h_max_iterations=1,
+                                      model_h_temperature_tol_K=1e-5, model_h_q_relative_tol=1e-8))
     prepared = prepare_case(cfg, case_id='model-h-controls-2d')
     save_case(prepared, tmp_path/'case.h5')
     prepared = load_case(tmp_path/'case.h5')
     stage = run_stage(prepared)
     raw, result = stage.native, stage.result
-    assert raw['main']['iterations'] == raw['fine']['iterations'] == 17
+    assert raw['main']['iterations'] == raw['fine']['iterations'] == 1
     assert not raw['thermal_ok'] and not raw['converged']
+    assert not raw['fine_accepted'] and not raw['fine_extrapolated']
     records = raw['model_h_iterations']['records']
     assert len(records) == len(raw['outer_history']) + 1
     assert records[-1]['stage'] == 'refined_thermal'
-    expected = dict(max_iterations=17, chunk_iterations=500,
-                    temperature_update_tolerance_K=1e-5, q_relative_tolerance=1e-8, total_iteration_budget=17)
+    expected_fine_outer = len(raw['outer_history']) - 1
+    assert (records[-1]['outer_index'], records[-1]['attempt'], records[-1]['stage']) == (
+        expected_fine_outer, 0, 'refined_thermal')
+    assert result.boundary_fluxes['fine']['model_h_balance']['outer_index'] == expected_fine_outer
+    fine_samples = [r for r in result.metadata['property_sampling'] if r['stage'] == 'refined_thermal']
+    assert fine_samples and all(r['outer_index'] == expected_fine_outer for r in fine_samples)
+    expected = dict(iteration_unit='coupled_field_step', max_iterations=1,
+                    temperature_update_tolerance_K=1e-5, q_relative_tolerance=1e-8, total_iteration_budget=1)
     assert all(row['settings'] == expected for row in records)
+    assert all(len(row['linear_steps']) == 1 and row['factorizations'] == 1 for row in records)
     assert result.metadata['execution_record']['numerics']['effective_settings'] == expected
+    main_eff = result.metadata['effective_settings']['thermal']['main']
+    fine_eff = result.metadata['effective_settings']['thermal']['fine']
+    assert [dict(x) for x in main_eff['linear_steps']] == records[-2]['linear_steps']
+    assert [dict(x) for x in fine_eff['linear_steps']] == records[-1]['linear_steps']
     save_result(result, tmp_path/'result.h5')
     restored = load_result(tmp_path/'result.h5')
     assert restored.metadata['model_h_iterations'] == result.metadata['model_h_iterations']
@@ -283,12 +294,12 @@ def test_model_h_unset_budget_preserves_main_and_refined_defaults(mode):
     raw = run_stage(prepare_case(cfg, case_id='model-h-defaults-2d')).native
     records = raw['model_h_iterations']['records']
     assert records and records[-1]['stage'] == 'refined_thermal'
-    # Both routes have Fluid B water, so the outer 2D thermal budget is 12000.
-    assert all(row['settings']['max_iterations'] == 12000
-               for row in records if row['stage'] == 'outer_thermal')
-    assert records[-1]['settings']['max_iterations'] == (12000 if mode == 'model_h' else 5000)
+    # Both 2D model-h and strict temperature routes default to 100 coupled Newton steps on main and fine.
+    assert all(row['settings']['max_iterations'] == 100 and row['settings']['iteration_unit'] == 'coupled_field_step'
+               for row in records)
     assert records[-1]['settings']['q_relative_tolerance'] == .001
     assert all(row['settings']['temperature_update_tolerance_K'] == 1e-5 for row in records)
+    assert all(row['factorizations'] >= 1 and len(row['linear_steps']) >= 1 for row in records)
 
 
 @pytest.mark.parametrize('relaxation', [None, .35])
@@ -323,3 +334,80 @@ def test_full2d_velocity_relaxation_record_survives_storage(tmp_path, relaxation
     path = tmp_path / 'result.h5'
     save_result(actual, path)
     assert load_result(path).metadata['execution_record'] == actual.metadata['execution_record']
+
+
+def test_independent_2d_ledger_formal_gates_and_negative_controls():
+    """Verify 2D formal 4-gate ledger rejects isothermal mass flip, NOTE §3 small perturbations, and uses exact fine overlap."""
+    from tests.python.native.model_h_audit_2d import (
+        audit_2d_level_independent, fine_geometric_openings_2d,
+        verify_2d_ledger_negative_controls, verify_2d_ledger_small_perturbation_controls,
+        verify_signed_face_prolongation,
+    )
+    # 1. Isothermal 2x2 mass-flip counterexample (L1=0, local mass gap=2.0 kg/(s*m)) must fail formal gate.
+    iso = {
+        'dx': np.array([0.5, 0.5]), 'dy': np.array([0.5, 0.5]),
+        'temperature': [np.full((2, 2), 300.0)] * 3,
+        'conductivity': [np.full((2, 2), 1.0)] * 2,
+        'solid_conductivity': np.full((2, 2), 1.0),
+        'hv': [np.full((2, 2), 10.0)] * 2,
+        'mass_x': [np.full((3, 2), 1.0), np.zeros((3, 2))],
+        'mass_y': [np.zeros((2, 3)), np.full((2, 3), 1.0)],
+    }
+    base_iso = audit_2d_level_independent(
+        iso, fluids=('air', 'air'), directions=(0, 2), inlet_T=(300.0, 300.0),
+        openings=(np.ones(2), np.ones(2)), sou_b=True)
+    assert base_iso['passed']
+    flipped = {**iso, 'mass_x': [iso['mass_x'][0].copy(), iso['mass_x'][1].copy()]}
+    flipped['mass_x'][0][1, 0] = -1.0
+    res_flip = audit_2d_level_independent(
+        flipped, fluids=('air', 'air'), directions=(0, 2), inlet_T=(300.0, 300.0),
+        openings=(np.ones(2), np.ones(2)), sou_b=True)
+    assert not res_flip['passed'] and not res_flip['gates']['mass_ok']
+    assert res_flip['max_local_mass_gap_kg_s_per_m'] == pytest.approx(2.0)
+
+    # 1b. Two fixed-amplitude NOTE §3 small-perturbation 2D regressions (1e-6 K and 1e-7 K on manufactured source).
+    small_nc = verify_2d_ledger_small_perturbation_controls()
+    assert not small_nc['perturbation_1e6_K']['passed']
+    assert not small_nc['manufactured_source_1e7_K']['passed']
+
+    # 2. Geometric fine overlap vs graded inlet_profile:
+    # 2a. Partial-coverage fine cell check: port_overlap_1d_exact gives exact fractional overlap (0 < f < 1),
+    # whereas binarizing inlet_profile or repeating coarse opening fails on partial fine cells.
+    from tests.python.native.model_h_audit_2d import port_overlap_1d_exact
+    coarse_w = np.full(5, 0.02)
+    fine_w = np.full(10, 0.01)
+    op_c_partial = port_overlap_1d_exact(coarse_w, 0.023, 0.067)
+    op_f_partial = port_overlap_1d_exact(fine_w, 0.023, 0.067)
+    assert op_f_partial[2] == pytest.approx(0.7) and op_f_partial[6] == pytest.approx(0.7)
+    assert not np.allclose(op_f_partial, np.repeat(op_c_partial, 2))
+    assert not np.allclose(op_f_partial, np.where(op_f_partial > 0.0, 1.0, 0.0))
+
+    # 2b. Real graded-inlet 2D stage: true geometric overlap passes formal 4-gate fine ledger,
+    # while damped inlet_profile fails.
+    cfg = typed.configuration(mode='model_h', outer=10)
+    half_h = float(cfg.geometry.H_dom_m) * 0.5
+    cfg = replace(cfg, solver=replace(cfg.solver, Nx=10, Ny=12),
+                  bc_A=replace(cfg.bc_A, in_ctr=half_h, in_w=0.37 * float(cfg.geometry.H_dom_m)))
+    prepared = prepare_case(cfg, case_id='ledger-audit-2d-graded-fine')
+    stage = run_stage(prepared)
+    p = prepared.parameters
+    fluids = (p['fluid_A'], p['fluid_B'])
+    directions = (int(p['dir_A']), int(p['dir_B']))
+    inlet_T = (float(p['T_inA']), float(p['T_inB']))
+    op_main = (np.asarray(p['boundary_openings']['A']['in_geom_frac'], dtype=np.float64),
+               np.asarray(p['boundary_openings']['B']['in_geom_frac'], dtype=np.float64))
+    main_lvl, fine_lvl = stage.native['main'], stage.native['fine']
+    assert fine_lvl is not None
+    op_fine = fine_geometric_openings_2d(p, fine_lvl['dx'], fine_lvl['dy'])
+    assert np.max(np.abs(op_fine[0] - fine_lvl['inlet_profile'][0])) > 1e-3
+    wrong_prof_audit = audit_2d_level_independent(
+        fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T,
+        openings=(fine_lvl['inlet_profile'][0], fine_lvl['inlet_profile'][1]),
+    )
+    assert not wrong_prof_audit['passed'], 'graded inlet_profile must NOT pass as geometric opening'
+    nc_main = verify_2d_ledger_negative_controls(
+        main_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_main)
+    nc_fine = verify_2d_ledger_negative_controls(
+        fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_fine)
+    prolong = verify_signed_face_prolongation(main_lvl, fine_lvl)
+    assert nc_main['baseline']['passed'] and nc_fine['baseline']['passed'] and prolong['passed']

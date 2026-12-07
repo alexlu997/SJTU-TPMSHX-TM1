@@ -129,7 +129,7 @@ def _case(detached, config, case_id, context):
     prepared = dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
         max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
         compact=False, geometry=uniform, axes=axes, openings=openings, properties=properties)
-    # 3D Model-H routes use coupled Newton budgets; all other routes (EOS, Nz=1, staggered) keep ltne_max_iter.
+    # Coupled Model-H routes (3D and Nz=1 delegate) use coupled Newton budgets; EOS and staggered keep ltne_max_iter.
     vrho_env = run_environment(params, 'TPMSHX_VAR_RHOCP')
     var_rho_cp = (vrho_env == '1') if vrho_env in ('0', '1') else bool(params.get('variable_rho_cp', True))
     solve_b = params.get('fluid_B_cfg') is not None
@@ -138,10 +138,10 @@ def _case(detached, config, case_id, context):
     true_h = solve_b and (
         params.get('fluid_type_A') in ('sco2', 'co2') or params.get('fluid_type_B') in ('sco2', 'co2')
     )
-    uses_model_h_3d = (not true_h) and shape[2] > 1 and (
-        (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc)
+    uses_coupled_model_h = (not true_h) and (
+        shape[2] == 1 or (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc)
     )
-    if not uses_model_h_3d:
+    if not uses_coupled_model_h:
         prepared['ltne_max_iter'] = 20000
     params.update(thermal_geometry=thermal, df_application=drag or None, prepared=prepared)
     refs = tuple([ModelRef(name, version,

@@ -167,11 +167,11 @@ void VolumeInputHolder::options(nb::dict data) {
     const bool var_rho_cp = o.variable_rho_cp.present ? (o.variable_rho_cp.value != 0) : true;
     const bool conservative = o.conservative.present ? (o.conservative.value != 0) : true;
     const bool force_cc = o.force_cell_centered.present ? (o.force_cell_centered.value != 0) : true;
-    const bool uses_model_h_3d = !true_h && input.shape[2] > 1
-        && ((var_rho_cp && input.solve_b && conservative) || (!conservative && force_cc));
+    const bool uses_coupled_model_h = !true_h
+        && (input.shape[2] == 1 || (var_rho_cp && input.solve_b && conservative) || (!conservative && force_cc));
     o.max_iter_simple = count("max_iter_simple");
     o.max_outer_ltne = count("max_outer_ltne");
-    if (!uses_model_h_3d) {
+    if (!uses_coupled_model_h) {
         o.thermal_iterations = count("thermal_iterations");
         o.thermal_relaxation = scalar("thermal_relaxation");
     }

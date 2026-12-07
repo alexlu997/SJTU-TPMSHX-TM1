@@ -164,7 +164,7 @@ def native():
     return NativeFull3D(path)
 
 
-def prepared_case(pair="air-air", *, directions=None, counts=None, mesh=None):
+def prepared_case(pair="air-air", *, directions=None, counts=None, mesh=None, lz_m=None, full_z=False):
     """Prepare the saved 3D case that the bridge and stage tests share."""
     cfg = _config(3, True)
     fluids = pair.split("-")
@@ -173,6 +173,15 @@ def prepared_case(pair="air-air", *, directions=None, counts=None, mesh=None):
             T_in_K=(350. if name == "water" else 500.) if a else 300.,
             P_in_Pa=12e6 if name == "sco2" else (2e6 if name == "water" else 2e5))
     cfg = replace(cfg, fluid_A=fluid(fluids[0], True), fluid_B=fluid(fluids[1], False))
+    if lz_m is not None:
+        cfg = replace(cfg, geometry=replace(cfg.geometry, Lz_m=float(lz_m)))
+    if full_z:
+        lz = float(cfg.geometry.Lz_m)
+        cfg = replace(
+            cfg,
+            bc_A=replace(cfg.bc_A, in_z_ctr=.5 * lz, in_z_w=lz, out_z_ctr=.5 * lz, out_z_w=lz),
+            bc_B=replace(cfg.bc_B, in_z_ctr=.5 * lz, in_z_w=lz, out_z_ctr=.5 * lz, out_z_w=lz),
+        )
     if directions is not None:
         cfg = replace(cfg, bc_A=replace(cfg.bc_A, dir=directions[0]), bc_B=replace(cfg.bc_B, dir=directions[1]))
     if counts is not None:
@@ -182,6 +191,7 @@ def prepared_case(pair="air-air", *, directions=None, counts=None, mesh=None):
     if counts is not None and counts[2] == 1:
         # Explicitly exercise the 3D runtime's retained Nz=1 delegate. Public
         # automatic preparation ordinarily routes this configuration to 2D.
+        from tm1.cpp_interface import _native_grid
         from tm1.data_types.portable_data import mutable_data
         cfg_two = replace(cfg, solver=replace(cfg.solver, Nz=2))
         case = prepare_case(cfg_two, case_id="native-full3d-"+pair)
@@ -207,9 +217,10 @@ def prepared_case(pair="air-air", *, directions=None, counts=None, mesh=None):
                 real_axis = ax[key]
                 ax["d" + prefix] = widths_map["xyz"[real_axis]].copy()
                 ax["N_" + prefix] = ax["solver_init"][init_key] = counts_map[real_axis]
-            c1, c2 = ax["N_cross1"], ax["N_cross2"]
-            for end in ("inlet", "outlet"):
-                params["prepared"]["openings"][side][end] = params["prepared"]["openings"][side][end][:c1, :c2].copy()
+            inlet, outlet = _native_grid.partial_masks(
+                params["fluid_" + side + "_cfg"], ax["dcross1"], ax["dcross2"], len(ax["dcross2"]))
+            params["prepared"]["openings"][side]["inlet"] = inlet.copy()
+            params["prepared"]["openings"][side]["outlet"] = outlet.copy()
         case = replace(case, grid=grid, design_fields=design, parameters=params)
     elif mesh == "graded":
         from tm1.cpp_interface import _native_grid

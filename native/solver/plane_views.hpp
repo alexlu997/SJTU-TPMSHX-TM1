@@ -18,10 +18,10 @@ struct PlaneSide {
 };
 
 struct PlaneConfig {
-    uint32_t topology,thermal_mode,asymmetric,have_solid_seed,pressure_shooting,red_black,spatial_geometry;
+    uint32_t topology,thermal_mode,asymmetric,have_solid_seed,pressure_shooting,spatial_geometry;
     PlaneSide sides[2];
     double reference_cell_length,reference_porosity,split_a,sco2_nu_multiplier,solid_seed;
-    size_t simple_iterations,simple_sweeps,outer_iterations,thermal_iterations,thermal_chunk;
+    size_t simple_iterations,simple_sweeps,outer_iterations,thermal_iterations;
     double alpha_velocity,alpha_pressure,alpha_density,gas_constant,cf_anisotropy;
     uint32_t massflux_inlet,close_outlet_on_exit;
     tpmshx_simple_f2_v1 f2;

@@ -1,4 +1,5 @@
 """Complete 2D results retain their state across native and process boundaries."""
+from collections.abc import Mapping
 from dataclasses import replace
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import pytest
 
 from tm1.run_control.cancellation import CancelledError
 from tm1.data_types.solver_checkpoint import SolverCheckpoint
-from tm1.file_io.case_io import save_case
+from tm1.file_io.case_io import load_case, save_case
 from tm1.file_io.result_io import load_result
 from tm1.file_io.solver_checkpoint_io import (
     save_solver_checkpoint, load_solver_checkpoint, load_checkpoint_case)
@@ -220,7 +221,8 @@ def inner_case(route, *, simple=40):
     cfg = configuration(mode='true_h' if eos else route, outer=2, simple_max=simple, partial=not eos)
     settings = (dict(ltne_enthalpy_outer=12, ltne_enthalpy_nsweep=3,
                      enthalpy_algorithm=route if route.startswith('temperature_') else 'temperature_sou')
-                if eos else dict(model_h_max_iterations=79))
+                if eos else dict(model_h_max_iterations=8, model_h_temperature_tol_K=1e-12,
+                                 model_h_q_relative_tol=1e-12))
     cfg = replace(cfg, solver=replace(cfg.solver, Nx=4, Ny=3 if eos else 6, **settings))
     return prepare_case(cfg, case_id='full2d-inner-'+route)
 
@@ -229,10 +231,7 @@ def inner_position(state):
     prefix = 'state.thermal.value.'
     owner = 'model_h' if state[prefix+'model_h.present'][0] else 'enthalpy'
     prefix += owner+'.value.'
-    position = int(state[prefix+'result.iterations'][0])
-    if owner == 'model_h' and state[prefix+'iteration.chunk.present'][0]:
-        position += int(state[prefix+'iteration.chunk.value.completed'][0])
-    return position
+    return int(state[prefix+'result.iterations'][0])
 
 
 def compare_native(actual, expected):
@@ -257,7 +256,7 @@ def test_inner_thermal_checkpoint_keeps_complete_result(route, after_update):
 
 
 @pytest.mark.parametrize('route', ['temperature', 'model_h'])
-@pytest.mark.parametrize('position', [0, 25, 50])
+@pytest.mark.parametrize('position', [0, 1, 2])
 def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
     prepared = inner_case(route)
     expected = raw(prepared)
@@ -272,6 +271,134 @@ def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
     assert saved[fine+'thermal.mass_x.0'].size > saved['state.result.thermal.mass_x.0'].size
     assert saved[fine+'thermal.temperature.0'].size == 4*saved['state.result.thermal.temperature.0'].size
     compare_native(raw(prepared, resume_state=saved), expected)
+    # Step-1 checkpoint + double restore at refinement_boundary must advance exactly one step from cutpoint and finish bit-exact.
+    resumed_snap = {}
+    def snap_next_step(state):
+        resumed_snap.update(state)
+        raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        raw(prepared, resume_state=saved, checkpoint=snap_next_step)
+    assert resumed_snap['state.phase'][0] == saved['state.phase'][0] == 8
+    assert inner_position(resumed_snap) == inner_position(saved) + 1
+    compare_native(raw(prepared, resume_state=resumed_snap), expected)
+
+
+def test_refinement_checkpoint_rejects_impossible_completed_outer_history():
+    """Flipping thermal_converged or violating thermal_residual < tol on completed outer_history must be rejected."""
+    cfg = configuration(mode='model_h', outer=10)
+    cfg = replace(cfg, solver=replace(cfg.solver, Nx=4, Ny=6, model_h_max_iterations=100))
+    prepared = prepare_case(cfg, case_id='full2d-impossible-history')
+    saved = {}
+    def pause(state):
+        if state['state.phase'][0] == 8 and inner_position(state) >= 1:
+            saved.update(state)
+            raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        raw(prepared, checkpoint=pause)
+    assert int(saved['state.result.outer_history.0.thermal_converged'][0]) == 1
+    assert int(saved['state.result.outer_history.0.thermal_iterations'][0]) < 100
+    tol = float(saved['state.result.outer_history.0.model_h_iterations.value.temperature_tolerance'][0])
+    assert float(saved['state.result.outer_history.0.thermal_residual'][0]) < tol
+
+    bad_flag = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in saved.items()}
+    bad_flag['state.result.outer_history.0.thermal_converged'][0] = 0
+    with pytest.raises(ValueError, match='continuation|unconverged|history'):
+        raw(prepared, resume_state=bad_flag)
+
+    # Residual equal to tolerance (== tol) and above tolerance (5.0 K) must both be rejected on a converged entry.
+    for bad_res in (tol, 5.0):
+        bad = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in saved.items()}
+        bad['state.result.outer_history.0.thermal_residual'][0] = bad_res
+        with pytest.raises(ValueError, match='continuation|converged|history'):
+            raw(prepared, resume_state=bad)
+
+
+def _assert_exact_bytes(actual, expected, path=''):
+    if isinstance(expected, Mapping):
+        assert isinstance(actual, Mapping) and actual.keys() == expected.keys(), path
+        for key in expected:
+            _assert_exact_bytes(actual[key], expected[key], f'{path}/{key}')
+    elif isinstance(expected, (list, tuple)):
+        assert type(actual) is type(expected) and len(actual) == len(expected), path
+        for i, (a, b) in enumerate(zip(actual, expected)):
+            _assert_exact_bytes(a, b, f'{path}[{i}]')
+    elif isinstance(expected, np.ndarray):
+        assert isinstance(actual, np.ndarray), path
+        assert actual.dtype == expected.dtype and actual.shape == expected.shape, path
+        assert actual.tobytes() == expected.tobytes(), path
+    else:
+        assert type(actual) is type(expected), f'{path}: type {type(actual)} != {type(expected)}'
+        if isinstance(expected, float):
+            assert np.float64(actual).tobytes() == np.float64(expected).tobytes(), path
+        else:
+            assert actual == expected, path
+
+
+def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):
+    """Natural 2D water_2d fine step 4 (>240 Krylov -> slow_prev) survives relocated HDF5 cross-thread restore byte-for-byte."""
+    from tm1.data_types.compute_config import ComputeConfig
+    cfg = ComputeConfig.from_json(ROOT / 'examples/three_module/air_2d.json')
+    cfg = replace(cfg, fluid_B=replace(cfg.fluid_B, type='water', u_mps=0.3, T_in_K=300.0, P_in_Pa=2e6))
+    prepared = prepare_case(cfg, case_id='full2d-natural-slow-step-water')
+    expected = run_case(prepared, stage_control(cpu_threads=2))
+    fine_recs = [r for r in expected.metadata['model_h_iterations']['records'] if r['stage'] == 'refined_thermal']
+    assert len(fine_recs) == 1
+    fine_rec = fine_recs[0]
+    expected_fine_outer = int(expected.run_status['outer_index'])
+    assert (fine_rec['outer_index'], fine_rec['attempt'], fine_rec['stage']) == (expected_fine_outer, 0, 'refined_thermal')
+    assert expected.boundary_fluxes['fine']['model_h_balance']['outer_index'] == expected_fine_outer
+    slow_steps = [st for st in fine_rec['linear_steps'] if st['krylov_steps'] > 240]
+    assert slow_steps, f"expected natural >240 Krylov step in water_2d fine solve: {fine_rec['linear_steps']}"
+    cut_step = int(slow_steps[0]['newton_step'])
+    assert len(fine_rec['linear_steps']) > cut_step
+    assert fine_rec['linear_steps'][cut_step]['rebuild_reason'] == 'slow_prev'
+
+    saved = {}
+    def pause_at_slow(state):
+        if state['state.phase'][0] == 8 and inner_position(state) == cut_step:
+            saved.update(state)
+            raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        run_case(prepared, stage_control(cpu_threads=2), checkpoint=pause_at_slow)
+    ilut_key = 'state.thermal.value.model_h.value.iteration.ilut_state'
+    assert int(saved[ilut_key][0]) == 2  # needs_rebuild after natural >240 Krylov step
+
+    orig_dir, reloc_dir = tmp_path / 'orig', tmp_path / 'relocated'
+    orig_dir.mkdir(); reloc_dir.mkdir()
+    case_path = save_case(prepared, orig_dir / 'case.h5')
+    ckpt_path = orig_dir / 'checkpoint.h5'
+    save_solver_checkpoint(SolverCheckpoint(str(case_path), prepared.case_id, prepared.model_refs, saved, FORMAT), ckpt_path)
+    reloc_case = reloc_dir / 'case.h5'
+    reloc_ckpt = reloc_dir / 'checkpoint.h5'
+    reloc_case.write_bytes(case_path.read_bytes())
+    reloc_ckpt.write_bytes(ckpt_path.read_bytes())
+    case_path.unlink(); ckpt_path.unlink()
+
+    loaded = load_solver_checkpoint(reloc_ckpt)
+    reloc_prepared = load_case(reloc_case)
+    assert int(loaded.native_state['state.phase'][0]) == 8
+    assert inner_position(loaded.native_state) == cut_step
+    assert int(loaded.native_state[ilut_key][0]) == 2
+    # Advancing one step after relocated cross-thread restore must land on cut_step + 1 with slow_prev rebuild (ilut_state=1).
+    next_snap = {}
+    def snap_after_slow_rebuild(state):
+        next_snap.update(state)
+        raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=loaded.native_state, checkpoint=snap_after_slow_rebuild)
+    assert int(next_snap['state.phase'][0]) == 8 and inner_position(next_snap) == cut_step + 1 and int(next_snap[ilut_key][0]) == 1
+
+    resumed = run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=next_snap)
+    for key in ('Ta', 'Tb', 'Ts', 'P_report_A', 'P_report_B'):
+        _assert_exact_bytes(resumed.fields[key], expected.fields[key], f'fields/{key}')
+    for key in ('mass_A', 'mass_B'):
+        _assert_exact_bytes(resumed.boundary_fluxes[key], expected.boundary_fluxes[key], f'bf/{key}')
+    _assert_exact_bytes(resumed.pressure_evidence, expected.pressure_evidence, 'pressure_evidence')
+    for key in ('Ta', 'Tb', 'Ts'):
+        _assert_exact_bytes(np.asarray(resumed.boundary_fluxes['fine'][key]),
+                            np.asarray(expected.boundary_fluxes['fine'][key]), f'fine/{key}')
+    _assert_exact_bytes(resumed.boundary_fluxes['fine']['energy'], expected.boundary_fluxes['fine']['energy'], 'fine/energy')
+    assert resumed.metadata['model_h_iterations'] == expected.metadata['model_h_iterations']
 
 
 @pytest.mark.parametrize('outer', [0, 1])
@@ -323,16 +450,19 @@ def test_inner_flow_keeps_two_workers_and_original_callback_positions():
 @pytest.mark.parametrize('damage', ['flow_budget', 'flow_monitor', 'flow_previous', 'flow_field',
     'flow_shared_field', 'flow_geometry', 'flow_owner', 'flow_acceleration',
     'flow_acceleration_extent', 'flow_acceleration_budget', 'thermal_owner', 'thermal_field',
-    'thermal_shared_field', 'thermal_budget', 'thermal_settings', 'thermal_input', 'fine_grid', 'fine_port'])
+    'thermal_shared_field', 'thermal_budget', 'thermal_ilut_state', 'thermal_factor_nnz_zero',
+    'thermal_mid_budget_201', 'thermal_over_400', 'thermal_settings', 'thermal_input',
+    'fine_grid', 'fine_port', 'fine_factor_nnz_zero', 'fine_factor_nnz_mismatch', 'fine_stop_reason'])
 def test_inner_checkpoint_rejects_damaged_iteration(damage):
     prepared = inner_case('model_h')
+    need_pos = 2 if damage == 'fine_factor_nnz_mismatch' else 1
     saved = {}
     def pause(state):
         phase = 6 if damage.startswith('flow') else 8 if damage.startswith('fine') else 7
         if state['state.phase'][0] != phase:
             return
         position = state['state.flow.value.0.iteration.value.result.iterations'][0] if phase == 6 else inner_position(state)
-        if position > 0:
+        if position >= need_pos:
             saved.update(state)
             raise PauseCheckpoint
     with pytest.raises(PauseCheckpoint):
@@ -366,7 +496,29 @@ def test_inner_checkpoint_rejects_damaged_iteration(damage):
     elif damage == 'thermal_shared_field':
         saved[thermal+'iteration.temperature.0'] = saved['state.result.thermal.temperature.0'].copy()
     elif damage == 'thermal_budget':
-        saved[thermal+'iteration.chunk.value.completed'][0] = 99999
+        saved[thermal+'result.iterations'][0] = 99999
+    elif damage == 'thermal_ilut_state':
+        saved[thermal+'iteration.ilut_state'][0] = 9
+    elif damage in ('thermal_factor_nnz_zero', 'fine_factor_nnz_zero'):
+        saved[thermal+'result.linear_steps.0.factor_nnz'][0] = 0
+    elif damage == 'fine_factor_nnz_mismatch':
+        saved[thermal+'result.linear_steps.1.factor_nnz'][0] += 1
+    elif damage == 'fine_stop_reason':
+        saved[thermal+'result.stop'][0] = 0
+    elif damage == 'thermal_mid_budget_201':
+        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 201
+        saved[thermal+'result.linear_steps.0.rebuilt'][0] = 0
+        saved[thermal+'result.linear_steps.0.rebuild_reason'][0] = 0
+        saved[thermal+'iteration.total_krylov_steps'][0] = 201
+        saved[thermal+'iteration.max_step_krylov_steps'][0] = 201
+        saved[thermal+'result.total_krylov_steps'][0] = 201
+        saved[thermal+'result.max_step_krylov_steps'][0] = 201
+    elif damage == 'thermal_over_400':
+        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 401
+        saved[thermal+'iteration.total_krylov_steps'][0] = 401
+        saved[thermal+'iteration.max_step_krylov_steps'][0] = 401
+        saved[thermal+'result.total_krylov_steps'][0] = 401
+        saved[thermal+'result.max_step_krylov_steps'][0] = 401
     elif damage == 'thermal_settings':
         saved['state.result.thermal.model_h_iterations.value.max_iterations'][0] += 1
     elif damage == 'thermal_input':
@@ -375,7 +527,7 @@ def test_inner_checkpoint_rejects_damaged_iteration(damage):
         saved['state.result.refined.value.dx'][0] *= .99
     else:
         saved['state.result.refined.value.inlet_profile.0'][0] += .1
-    with pytest.raises(ValueError, match='state|continuation|SIMPLE|model-h|chunk|monitor'):
+    with pytest.raises(ValueError, match='state|continuation|SIMPLE|model-h|ILUT|monitor|range|iteration|linear'):
         raw(prepared, resume_state=saved)
 
 

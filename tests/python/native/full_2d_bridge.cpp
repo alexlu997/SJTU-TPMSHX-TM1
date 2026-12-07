@@ -132,6 +132,8 @@ void write(Json& j,const ModelHAudit2D& a) {
 void write(Json& j,const ModelHResult2D& r) {
     j.object();j.field("mode","model_h");j.field("stop",static_cast<int>(r.stop));j.field("iterations",r.iterations);
     j.field("residual",r.residual);j.field("q_b",r.q_b);j.field("audit_available",r.audit_available);
+    j.field("total_krylov_steps",r.total_krylov_steps);j.field("max_step_krylov_steps",r.max_step_krylov_steps);
+    j.field("factorizations",r.factorizations);j.field("max_step_true_residual",r.max_step_true_residual);
     j.key("audit");if(r.audit_available)write(j,r.audit);else j.out<<"null";
     j.field("last_a",r.last_a);j.field("last_b",r.last_b);j.key("finishing_checks");j.out<<'[';
     for(std::size_t i=0;i<r.finishing_checks.size();++i) {
@@ -230,10 +232,10 @@ extern "C" TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL test_full_2d_run(
             s.row_permeability=v(a);s.row_forchheimer=v(a+1);s.permeability=v(a+2);s.forchheimer=v(a+3);
             s.inlet_geometry=v(a+4);s.outlet_geometry=v(a+5);s.inlet_profile=v(a+6);s.outlet_profile=v(a+7);s.outlet_u_fraction=v(a+8);
         }
-        Full2DControl c{};c.pressure_shooting=flags[10]!=0;c.thermal_red_black=flags[11]!=0;
+        Full2DControl c{};c.pressure_shooting=flags[10]!=0;
         c.flow.massflux_inlet=flags[12]!=0;c.flow.close_outlet_on_exit=flags[13]!=0;
         c.flow.max_iterations=flags[14];c.flow.inner_sweeps=flags[15];c.outer_iterations=flags[16];
-        c.thermal_iterations=flags[17];c.thermal_chunk=flags[18];
+        c.thermal_iterations=flags[17];
         c.flow.convergence.confirmations=flags[19];c.flow.convergence.momentum_interval=flags[20];
         c.flow.convergence.stall_window=flags[21];
         c.flow.alpha_velocity=values[33];c.flow.alpha_pressure=values[34];c.flow.alpha_density=values[35];

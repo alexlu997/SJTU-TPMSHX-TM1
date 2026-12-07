@@ -261,9 +261,9 @@ struct Packed2D {
         c.outer_density_tolerance=.01;c.outer_relaxation=.7;
         if(eos) {
             c.thermal_iterations=defaults.max_iterations;c.enthalpy_update_tolerance=defaults.update_tolerance;
-            c.thermal_chunk=3;c.thermal_q_tolerance=.1*2e-3;
+            c.thermal_q_tolerance=.1*2e-3;
         } else {
-            c.thermal_iterations=water?12000:5000;c.thermal_chunk=500;c.thermal_q_tolerance=1e-3;
+            c.thermal_iterations=100;c.thermal_q_tolerance=1e-3;
             c.enthalpy_update_tolerance=water?.01:.005;
         }
         c.alpha_velocity=number(request.simple_velocity_relaxation,.7,"simple_velocity_relaxation");

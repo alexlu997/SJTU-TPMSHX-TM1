@@ -13,9 +13,9 @@ inline ModelHIterationOverrides iteration_options(const tpmshx_model_h_iteration
 }
 inline tpmshx_model_h_iteration_record_v1 iteration_record(const ModelHIterationSettings& s,
         std::size_t outer,std::size_t attempt=0,bool refined=false) {
-    return {outer,attempt,static_cast<uint32_t>(refined),s.max_iterations,s.chunk_iterations,
+    return {outer,attempt,static_cast<uint32_t>(refined),s.max_iterations,
             s.temperature_tolerance,s.q_relative_tolerance,s.total_iteration_budget,
-            static_cast<uint32_t>(s.coupled_newton),0,0,0,0.,nullptr,0};
+            0,0,0,0.,nullptr,0};
 }
 inline tpmshx_model_h_array_v1 owned(const std::vector<double>& x) { return {x.data(),x.size()}; }
 inline void side_2d(tpmshx_model_h_side_2d_v1& out,const ModelHSideAudit2D& s) {
@@ -34,9 +34,20 @@ inline void side_2d(tpmshx_model_h_side_2d_v1& out,const ModelHSideAudit2D& s) {
     out.inlet_conduction_faces=owned(s.inlet_conduction_faces); out.residual=owned(s.residual);
     out.linearization_defect=owned(s.linearization_defect);
 }
-inline void plane(tpmshx_model_h_result_v1& out,std::vector<tpmshx_model_h_check_v1>& finishing,const ModelHResult2D& r) {
+inline void plane(tpmshx_model_h_result_v1& out,std::vector<tpmshx_model_h_check_v1>& finishing,
+        std::vector<tpmshx_model_h_linear_step_v1>& steps,const ModelHResult2D& r) {
     out.dimension=2; out.stop=static_cast<uint32_t>(r.stop); out.iterations=r.iterations;
     out.residual=r.residual; out.q_b=r.q_b; out.audit_available=r.audit_available;
+    out.total_krylov_steps=r.total_krylov_steps; out.max_step_krylov_steps=r.max_step_krylov_steps;
+    out.factorizations=r.factorizations; out.max_step_true_residual=r.max_step_true_residual;
+    steps.clear();
+    steps.reserve(r.linear_steps.size());
+    for (const auto& step:r.linear_steps) {
+        steps.push_back({step.newton_step,step.krylov_steps,static_cast<uint32_t>(step.rebuilt),
+            static_cast<uint32_t>(step.rebuild_reason),step.row_scale_min,step.row_scale_max,
+            step.true_residual,step.alpha,step.factor_nnz});
+    }
+    out.linear_steps=steps.data(); out.linear_step_count=steps.size();
     if (!r.audit_available) return;
     const auto& s=r.audit; auto& a=out.plane;
     for (std::size_t i=0;i<2;++i) side_2d(a.sides[i],s.sides[i]);

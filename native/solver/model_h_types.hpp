@@ -5,7 +5,7 @@
 
 /* Optional full-solve overrides. Zero retains each route's current default.
  * Positive tolerances are finite. The budget includes charged startup trials.
- * Physical audit thresholds and chunk sizes remain unchanged. */
+ * Physical audit thresholds remain unchanged. */
 struct tpmshx_model_h_iteration_options_v1 {
     std::size_t max_iterations;
     double temperature_tolerance, q_relative_tolerance;
@@ -19,10 +19,9 @@ struct tpmshx_model_h_linear_step_v1 {
 struct tpmshx_model_h_iteration_record_v1 {
     std::size_t outer_index, attempt;
     std::uint32_t refined;
-    std::size_t max_iterations, chunk_iterations;
+    std::size_t max_iterations;
     double temperature_tolerance, q_relative_tolerance;
     std::size_t total_iteration_budget;
-    std::uint32_t coupled_newton;
     std::size_t total_krylov_steps, max_step_krylov_steps, factorizations;
     double max_step_true_residual;
     const tpmshx_model_h_linear_step_v1* linear_steps;
@@ -31,10 +30,6 @@ struct tpmshx_model_h_iteration_record_v1 {
 struct tpmshx_model_h_iteration_records_v1 {
     const tpmshx_model_h_iteration_record_v1* records;
     std::size_t count;
-};
-struct tpmshx_model_h_acceleration_v1 {
-    std::uint32_t enabled;
-    std::size_t sweeps_per_block, history_limit;
 };
 
 struct tpmshx_model_h_array_v1 { const double* data; std::size_t size; };

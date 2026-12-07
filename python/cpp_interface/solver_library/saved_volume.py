@@ -168,8 +168,8 @@ def admit_options(cfg):
     return options
 
 
-def _uses_model_h_3d(cfg, options):
-    """Return True when the 3D thermal route executes coupled 3D Model-H Newton-GMRES."""
+def _uses_coupled_model_h(cfg, options):
+    """Return True when the 3D thermal route executes coupled Model-H Newton-GMRES (including Nz=1)."""
     prepared = cfg['prepared']
     solve_b = cfg.get('fluid_B_cfg') is not None
     true_h = solve_b and (
@@ -179,7 +179,7 @@ def _uses_model_h_3d(cfg, options):
     var_rho_cp = options.get('variable_rho_cp', True)
     conservative = options.get('conservative', True)
     force_cc = options.get('force_cell_centered', True)
-    return (not true_h) and nz > 1 and ((var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc))
+    return (not true_h) and (nz == 1 or (var_rho_cp and solve_b and conservative) or ((not conservative) and force_cc))
 
 
 def run_controls(options, cfg):
@@ -209,7 +209,7 @@ def run_controls(options, cfg):
             ('track_momentum', 'track_momentum_residual')):
         if source in cfg:
             options[target] = bool(cfg[source])
-    if not _uses_model_h_3d(cfg, options):
+    if not _uses_coupled_model_h(cfg, options):
         ltne_max_iter = prepared.get('ltne_max_iter')
         if ltne_max_iter is not None:
             options['thermal_iterations'] = _iteration_count(ltne_max_iter)
