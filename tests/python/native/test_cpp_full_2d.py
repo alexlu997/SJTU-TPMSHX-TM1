@@ -363,8 +363,8 @@ def test_independent_2d_ledger_formal_gates_and_negative_controls():
     assert not res_flip['passed'] and not res_flip['gates']['mass_ok']
     assert res_flip['max_local_mass_gap_kg_s_per_m'] == pytest.approx(2.0)
 
-    # 2. Real converged 2D stage passes formal 4-gate ledger on main & fine, signed prolongation, and all negative controls.
-    cfg = typed.configuration(outer=10)
+    # 2. Real converged 2D model-h stage passes formal 4-gate ledger on main & fine, signed prolongation, and all negative controls.
+    cfg = typed.configuration(mode='model_h', outer=10)
     prepared = prepare_case(cfg, case_id='ledger-audit-2d')
     stage = run_stage(prepared)
     p = prepared.parameters
@@ -377,7 +377,9 @@ def test_independent_2d_ledger_formal_gates_and_negative_controls():
     assert fine_lvl is not None
     nc_main = verify_2d_ledger_negative_controls(
         main_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_main)
+    op_fine = (np.where(fine_lvl['inlet_profile'][0] > 0.0, 1.0, 0.0) if np.all((op_main[0] == 0.0) | (op_main[0] == 1.0)) else np.repeat(op_main[0], 2),
+               np.where(fine_lvl['inlet_profile'][1] > 0.0, 1.0, 0.0) if np.all((op_main[1] == 0.0) | (op_main[1] == 1.0)) else np.repeat(op_main[1], 2))
     nc_fine = verify_2d_ledger_negative_controls(
-        fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=tuple(fine_lvl['inlet_profile']))
+        fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_fine)
     prolong = verify_signed_face_prolongation(main_lvl, fine_lvl)
     assert nc_main['baseline']['passed'] and nc_fine['baseline']['passed'] and prolong['passed']

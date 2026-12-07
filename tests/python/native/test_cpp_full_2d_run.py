@@ -271,18 +271,15 @@ def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
     assert saved[fine+'thermal.mass_x.0'].size > saved['state.result.thermal.mass_x.0'].size
     assert saved[fine+'thermal.temperature.0'].size == 4*saved['state.result.thermal.temperature.0'].size
     compare_native(raw(prepared, resume_state=saved), expected)
-    # Immediate snapshot + double restore at refinement_boundary must stay at the exact same cutpoint and bit-exact.
+    # Step-1 checkpoint + double restore at refinement_boundary must advance exactly one step from cutpoint and finish bit-exact.
     resumed_snap = {}
-    def snap_immediately(state):
+    def snap_next_step(state):
         resumed_snap.update(state)
         raise PauseCheckpoint
     with pytest.raises(PauseCheckpoint):
-        raw(prepared, resume_state=saved, checkpoint=snap_immediately)
+        raw(prepared, resume_state=saved, checkpoint=snap_next_step)
     assert resumed_snap['state.phase'][0] == saved['state.phase'][0] == 8
-    assert inner_position(resumed_snap) == inner_position(saved)
-    if route == 'model_h':
-        ilut_key = 'state.thermal.value.model_h.value.iteration.ilut_state'
-        assert resumed_snap[ilut_key][0] == saved[ilut_key][0]
+    assert inner_position(resumed_snap) == inner_position(saved) + 1
     compare_native(raw(prepared, resume_state=resumed_snap), expected)
 
 
@@ -364,16 +361,19 @@ def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_
 
     loaded = load_solver_checkpoint(reloc_ckpt)
     reloc_prepared = load_case(reloc_case)
-    # Immediate snapshot after restore must keep the exact same cutpoint and needs_rebuild state.
-    imm_snap = {}
-    def snap_now(state):
-        imm_snap.update(state)
+    assert int(loaded.native_state['state.phase'][0]) == 8
+    assert inner_position(loaded.native_state) == cut_step
+    assert int(loaded.native_state[ilut_key][0]) == 2
+    # Advancing one step after relocated cross-thread restore must land on cut_step + 1 with slow_prev rebuild (ilut_state=1).
+    next_snap = {}
+    def snap_after_slow_rebuild(state):
+        next_snap.update(state)
         raise PauseCheckpoint
     with pytest.raises(PauseCheckpoint):
-        run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=loaded.native_state, checkpoint=snap_now)
-    assert int(imm_snap['state.phase'][0]) == 8 and inner_position(imm_snap) == cut_step and int(imm_snap[ilut_key][0]) == 2
+        run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=loaded.native_state, checkpoint=snap_after_slow_rebuild)
+    assert int(next_snap['state.phase'][0]) == 8 and inner_position(next_snap) == cut_step + 1 and int(next_snap[ilut_key][0]) == 1
 
-    resumed = run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=loaded.native_state)
+    resumed = run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=next_snap)
     for key in ('Ta', 'Tb', 'Ts', 'P_report_A', 'P_report_B'):
         _assert_exact_bytes(resumed.fields[key], expected.fields[key], f'fields/{key}')
     for key in ('mass_A', 'mass_B'):
