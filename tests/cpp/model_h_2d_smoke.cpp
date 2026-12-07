@@ -1,6 +1,6 @@
 #include "tpmshx/model_h_2d.hpp"
 #include "tpmshx/conservative_energy.hpp"
-#include "model_h_coupled_gmres.hpp"
+#include "../../native/solver/model_h_coupled_gmres.hpp"
 
 #include <cmath>
 #include <cstdio>
