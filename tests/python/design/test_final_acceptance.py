@@ -50,7 +50,7 @@ def test_final_case_controls_feasibility_and_report(monkeypatch, change, reason,
     def forward(*args, tol=sizing.LTNE_TOL, **kwargs):
         return replace(good, **change) if tol == sizing.LTNE_TOL else good
     monkeypatch.setattr(sizing, 'forward', forward)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     d = sizing.size_fixed_cell([condition], 'Diamond', 6., .4)
     assert d.feasible is (not reason)
@@ -91,7 +91,7 @@ def test_nonfinite_final_keeps_ordered_reasons_and_independent_warnings(monkeypa
                     run_status={'converged': False}, diagnostic_records=_budget())
     monkeypatch.setattr(sizing, 'solve_Lx', lambda *a, **kw: (.1, good))
     monkeypatch.setattr(sizing, 'forward', lambda *a, **kw: final)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell([condition], 'Diamond', 6., .4)
     assert design.percase[0]['acceptance_reasons'] == ['not-converged@final', 'nonfinite@final']
@@ -109,7 +109,7 @@ def test_duty_target_is_checked_against_final_duty(monkeypatch):
                            run_status={'converged': True})
     monkeypatch.setattr(sizing, 'solve_Lx', lambda *a, **kw: (.1, result))
     monkeypatch.setattr(sizing, 'forward', lambda *a, **kw: result)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     d = sizing.size_fixed_cell([condition], 'Diamond', 6., .4)
     assert not d.feasible and 'Q<target@final' in d.reason
@@ -143,7 +143,7 @@ def test_energy_diagnostic_is_reported_without_a_new_feasibility_gate(
         return result
     monkeypatch.setattr(sizing, 'solve_Lx', lambda *a, **kw: (.1, result))
     monkeypatch.setattr(sizing, 'forward', final)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell([condition], 'Diamond', 6., .4)
     assert design.feasible and design.reason == '' and calls == [1]
@@ -197,15 +197,16 @@ def test_final_water_failure_retains_failed_case_and_continues_cases(monkeypatch
     good = ForwardResult(340., 330., 600., 600., .01, .01, 1000., 1000.,
                          run_status={'converged': True})
     calls = []
-    def final(case, *args, **kwargs):
-        calls.append(case.case)
+    def final(case, topo, l, t, s, length, *args, **kwargs):
+        if length >= .09:
+            calls.append(case.case)
         if case.case == 1:
             record_sample(key, sample)
             raise _water_error()
         return good
     monkeypatch.setattr(sizing, 'solve_Lx', lambda *a, **kw: (.1, good))
     monkeypatch.setattr(sizing, 'forward', final)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
     # The workbook summary reads the warnings before the details sheet reads them again.
@@ -246,7 +247,7 @@ def _two_failed_conditions(cases, topo, l, t, arrangement='cross', **kwargs):
         return final
     with patch.object(sizing, 'solve_Lx', lambda *a, **kw: (.1, good)), \
          patch.object(sizing, 'forward', forward), \
-         patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .7}), \
+         patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .7, 'epsilon_A': .35, 'D_h': .003}), \
          patch.object(sizing, 'dP_fracs', return_value=(.01, .01)):
         return sizing.size_fixed_cell(cases, topo, l, t, arrangement, **kwargs)
 
@@ -292,8 +293,13 @@ def test_unresolved_water_candidate_keeps_identity_without_aborting_selection(mo
         problem = QuickDesignWaterFieldError('water-state-search-exhausted: controlled field failure')
         problem.details = dict(condition_id=case.case, cold_evaluations=64, Lx_bounds_m=(.012, .45))
         raise problem from _water_error()
+    def unresolved_forward(case, *args, **kwargs):
+        if case.case == failed:
+            raise _water_error()
+        return good
     monkeypatch.setattr(sizing, 'solve_Lx', unresolved)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'forward', unresolved_forward)
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4)
     assert not design.feasible and len(widths) > 1
