@@ -255,7 +255,8 @@ void continuation_3d() {
         }
     }
 
-    // Verify needs_rebuild state round-trips cleanly and forces fresh logical factorization.
+    // Verify a valid slow-step (>160 Krylov) needs_rebuild snapshot round-trips cleanly
+    // and forces a fresh logical factorization with rebuild_reason == 2 (slow_prev).
     {
         Fixture<3> base(false, false, false, true, 5);
         auto owner = base.start();
@@ -263,6 +264,9 @@ void continuation_3d() {
         auto state = owner->snapshot();
         require(state.iteration.ilut_state == ModelHIlutState::valid && state.result.factorizations == 1,
             "expected valid anchor after first step");
+        state.result.linear_steps[0].krylov_steps = 161;
+        state.iteration.total_krylov_steps = state.result.total_krylov_steps = 161;
+        state.iteration.max_step_krylov_steps = state.result.max_step_krylov_steps = 161;
         state.iteration.ilut_state = ModelHIlutState::needs_rebuild;
         for (auto& v : state.iteration.ilut_anchor_temperature) v.clear();
         owner.reset();
@@ -274,7 +278,8 @@ void continuation_3d() {
         owner->advance();
         while (owner->phase() == ModelHPhase::active) owner->advance();
         const auto res = owner->take_result();
-        require(res.factorizations >= 2, "needs_rebuild state did not trigger fresh factorization");
+        require(res.factorizations >= 2 && res.linear_steps.size() >= 2 && res.linear_steps[1].rebuild_reason == 2,
+            "needs_rebuild state did not trigger fresh slow_prev factorization");
     }
 
     // Prescribed B with NaN in unused B mass faces must still solve cleanly (ignoring inactive B transport).
