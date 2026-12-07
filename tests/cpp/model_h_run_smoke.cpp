@@ -600,10 +600,10 @@ void invalid_states_2d() {
             state.iteration.ilut_state = ModelHIlutState::needs_rebuild;
             for (auto& anchor : state.iteration.ilut_anchor_temperature) anchor.clear();
             break;
-        case 23:  // krylov_steps > 400 (2D cap) with matching totals
-            state.result.linear_steps[0].krylov_steps = 401;
-            state.iteration.total_krylov_steps = state.result.total_krylov_steps = 401;
-            state.iteration.max_step_krylov_steps = state.result.max_step_krylov_steps = 401;
+        case 23:  // krylov_steps > 1200 (2D cap) with matching totals
+            state.result.linear_steps[0].krylov_steps = 1201;
+            state.iteration.total_krylov_steps = state.result.total_krylov_steps = 1201;
+            state.iteration.max_step_krylov_steps = state.result.max_step_krylov_steps = 1201;
             break;
         case 24:
             state.result.linear_steps[0].true_residual = 1.0;
@@ -618,8 +618,8 @@ void invalid_states_2d() {
         require(original == fixture.temperature, "invalid 2D state changed destination fields");
     }
 
-    // Reused-factor 'none' step with krylov_steps == 200 is valid under 2D policy (200/240/400),
-    // while 201/none must be rejected (distinguishing 2D 200 cap from 3D 120 cap).
+    // Reused-factor 'none' step with krylov_steps == 300 is valid under 2D policy (300/360/1200),
+    // while 301/none must be rejected (distinguishing 2D 300 cap from 3D 120 cap).
     {
         Fixture<2> f2(false, true, 10);
         auto o2 = f2.start();
@@ -629,19 +629,19 @@ void invalid_states_2d() {
         require(s2.result.linear_steps.size() == 2 && !s2.result.linear_steps[1].rebuilt,
             "expected 2D reused-factor step 2");
         const auto old_k1 = s2.result.linear_steps[1].krylov_steps;
-        auto ok200 = s2;
-        ok200.result.linear_steps[1].krylov_steps = 200;
-        ok200.iteration.total_krylov_steps += (200 - old_k1);
-        ok200.result.total_krylov_steps += (200 - old_k1);
-        ok200.iteration.max_step_krylov_steps = ok200.result.max_step_krylov_steps = 200;
-        (void)f2.restore(ok200);
+        auto ok300 = s2;
+        ok300.result.linear_steps[1].krylov_steps = 300;
+        ok300.iteration.total_krylov_steps += (300 - old_k1);
+        ok300.result.total_krylov_steps += (300 - old_k1);
+        ok300.iteration.max_step_krylov_steps = ok300.result.max_step_krylov_steps = 300;
+        (void)f2.restore(ok300);
 
-        auto bad201 = s2;
-        bad201.result.linear_steps[1].krylov_steps = 201;
-        bad201.iteration.total_krylov_steps += (201 - old_k1);
-        bad201.result.total_krylov_steps += (201 - old_k1);
-        bad201.iteration.max_step_krylov_steps = bad201.result.max_step_krylov_steps = 201;
-        rejects<std::invalid_argument>([&] { f2.restore(bad201); });
+        auto bad301 = s2;
+        bad301.result.linear_steps[1].krylov_steps = 301;
+        bad301.iteration.total_krylov_steps += (301 - old_k1);
+        bad301.result.total_krylov_steps += (301 - old_k1);
+        bad301.iteration.max_step_krylov_steps = bad301.result.max_step_krylov_steps = 301;
+        rejects<std::invalid_argument>([&] { f2.restore(bad301); });
     }
 
     // Corrupted saved factor_nnz on valid 2D anchor must fail before first snapshot and before advance;
@@ -1107,13 +1107,14 @@ void gmres_contracts() {
             "old-factor finite stall did not rebuild once and recover");
     }
 
-    // 4. Fresh factor finite stall throws std::domain_error without rebuilding.
+    // 4. Fresh factor finite stall throws std::domain_error with diagnostic context and zero rebuilds.
     {
         constexpr int n = 21;
         Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n);
         rhs[0] = 1.;
         int rebuilds = 0;
-        rejects<std::domain_error>([&] {
+        std::string msg;
+        try {
             (void)solve_coupled_gmres(
                 rhs, policy, /*factor_is_reused=*/false,
                 [](const Eigen::VectorXd& x) { return x; },
@@ -1123,9 +1124,19 @@ void gmres_contracts() {
                     return shifted;
                 },
                 [&] { ++rebuilds; },
-                [] { return false; });
-        });
+                [] { return false; },
+                GmresDiagnosticContext{"model_h_2d", 3});
+        } catch (const std::domain_error& e) {
+            msg = e.what();
+        }
         require(rebuilds == 0, "fresh factor stall unexpectedly rebuilt");
+        require(msg.find("coupled model-h linear true residual stagnated") != std::string::npos
+                && msg.find("level=model_h_2d") != std::string::npos
+                && msg.find("newton_step=3") != std::string::npos
+                && msg.find("krylov_steps=") != std::string::npos
+                && msg.find("true_residual=") != std::string::npos
+                && msg.find("limit=") != std::string::npos,
+                "stagnation diagnostic message missed required fields");
     }
 
     // 5. Post-rebuild stagnation still throws std::domain_error.
@@ -1219,20 +1230,31 @@ void gmres_contracts() {
         require(rebuilds == 0, "non-finite GMRES true-residual ratio overflow triggered a rebuild");
     }
 
-    // 7. Cumulative Krylov cap exhaustion throws std::domain_error.
+    // 7. Cumulative Krylov cap exhaustion throws std::domain_error with level, step, and true residual.
     {
         GmresPolicy small = policy;
         small.restart = 1;
         small.max_krylov = 4;
         Eigen::Vector3d diag(1., 10., 100.), rhs(1., 1., 1.);
-        rejects<std::domain_error>([&] {
+        std::string msg;
+        try {
             (void)solve_coupled_gmres(
                 rhs, small, false,
                 [&](const Eigen::VectorXd& x) { return diag.cwiseProduct(x); },
                 [](const Eigen::VectorXd& v) { return v; },
                 [] {},
-                [] { return false; });
-        });
+                [] { return false; },
+                GmresDiagnosticContext{"refined_thermal", 2});
+        } catch (const std::domain_error& e) {
+            msg = e.what();
+        }
+        require(msg.find("coupled model-h linear residual exceeded its limit") != std::string::npos
+                && msg.find("level=refined_thermal") != std::string::npos
+                && msg.find("newton_step=2") != std::string::npos
+                && msg.find("krylov_steps=4/4") != std::string::npos
+                && msg.find("true_residual=") != std::string::npos
+                && msg.find("limit=1.000e-08") != std::string::npos,
+                "cap exhaustion diagnostic message missed required fields");
     }
 }
 }  // namespace

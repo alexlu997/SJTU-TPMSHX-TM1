@@ -577,6 +577,8 @@ void prepare_thermal(const Full2DProblem& p,const std::array<SidePhysics,2>& phy
 struct ThermalRun {
     const Full2DProblem& p;
     Full2DThermalState& t;
+    std::string stage_name;
+    std::size_t outer_index;
     std::array<Vector,2> epsilon;
     Vector z;
     PhysicalHeatLedger audit;
@@ -584,7 +586,8 @@ struct ThermalRun {
     std::unique_ptr<EnthalpyRun> enthalpy;
     ThermalRun(const Full2DProblem& problem,const std::array<SidePhysics,2>& physics,
                const Full2DControl& c,Full2DThermalState& thermal,std::size_t outer,const char* stage,
-               const Full2DThermalRunState* saved=nullptr):p(problem),t(thermal) {
+               const Full2DThermalRunState* saved=nullptr)
+        :p(problem),t(thermal),stage_name(stage?stage:""),outer_index(outer) {
         const auto& g=p.grid;const std::size_t n=g.nx*g.ny;
         const auto budget=c.model_h_iterations.max_iterations?c.model_h_iterations.max_iterations:c.thermal_iterations;
         if(!saved) {
@@ -706,7 +709,22 @@ struct ThermalRun {
     }
     bool done() const {return !model_h && !enthalpy;}
     void advance() {
-        if(model_h)model_h->advance();else if(enthalpy)enthalpy->advance();
+        if(model_h) {
+            try {
+                model_h->advance();
+            } catch(const std::domain_error& e) {
+                if(!stage_name.empty()) {
+                    std::string msg=e.what();
+                    const std::string tag="level=model_h_2d";
+                    const auto pos=msg.find(tag);
+                    if(pos!=std::string::npos) {
+                        msg.replace(pos,tag.size(),"level="+stage_name+", outer_index="+std::to_string(outer_index));
+                        throw std::domain_error(msg);
+                    }
+                }
+                throw;
+            }
+        } else if(enthalpy)enthalpy->advance();
         finish();
     }
     Full2DThermalRunState snapshot() const {

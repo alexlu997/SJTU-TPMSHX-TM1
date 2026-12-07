@@ -15,8 +15,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace tpmshx::model_h_coupled {
@@ -74,6 +78,33 @@ struct GmresStepOutcome {
     std::size_t factor_nnz = 0;
 };
 
+struct GmresDiagnosticContext {
+    std::string_view level{};
+    std::size_t newton_step = 0;
+};
+
+// Format linear-failure context without allocating on the normal solve path.
+inline std::string format_gmres_error(
+    const char* prefix,
+    const GmresDiagnosticContext& diag,
+    int krylov_steps,
+    int max_krylov,
+    double true_residual,
+    double limit) {
+    std::ostringstream oss;
+    oss << prefix << " (";
+    if (!diag.level.empty()) {
+        oss << "level=" << diag.level << ", ";
+    }
+    if (diag.newton_step > 0) {
+        oss << "newton_step=" << diag.newton_step << ", ";
+    }
+    oss << "krylov_steps=" << krylov_steps << '/' << max_krylov
+        << ", true_residual=" << std::scientific << std::setprecision(3) << true_residual
+        << ", limit=" << limit << ')';
+    return oss.str();
+}
+
 struct CancelledSignal {};
 
 // Right-preconditioned restarted GMRES(m) with DGKS re-orthogonalization on the
@@ -95,7 +126,8 @@ GmresStepOutcome solve_coupled_gmres(
     ApplyA&& apply_a,
     ApplyPrecond&& apply_precond,
     RebuildPrecond&& rebuild_precond,
-    CancelCheck&& is_cancelled) {
+    CancelCheck&& is_cancelled,
+    const GmresDiagnosticContext& diag_ctx = {}) {
     const Eigen::Index n = rhs.size();
     if (!rhs.allFinite()) {
         throw std::domain_error("nonfinite coupled model-h residual vector");
@@ -282,7 +314,9 @@ GmresStepOutcome solve_coupled_gmres(
             if (total_steps < policy.max_krylov && try_rebuild(4)) {
                 continue;
             }
-            throw std::domain_error("coupled model-h GMRES upper Hessenberg breakdown");
+            throw std::domain_error(format_gmres_error(
+                "coupled model-h GMRES upper Hessenberg breakdown",
+                diag_ctx, total_steps, policy.max_krylov, r_norm / rhs_norm, policy.true_residual_limit));
         }
 
         // Accumulate y * V and apply single right preconditioner inverse per cycle.
@@ -328,7 +362,9 @@ GmresStepOutcome solve_coupled_gmres(
             if (total_steps < policy.max_krylov && try_rebuild(4)) {
                 continue;
             }
-            throw std::domain_error("coupled model-h linear true residual stagnated");
+            throw std::domain_error(format_gmres_error(
+                "coupled model-h linear true residual stagnated",
+                diag_ctx, total_steps, policy.max_krylov, next_rel, policy.true_residual_limit));
         }
 
         // Accept cycle progress.
@@ -342,7 +378,9 @@ GmresStepOutcome solve_coupled_gmres(
         }
     }
 
-    throw std::domain_error("coupled model-h linear residual exceeded its limit");
+    throw std::domain_error(format_gmres_error(
+        "coupled model-h linear residual exceeded its limit",
+        diag_ctx, total_steps, policy.max_krylov, r_norm / rhs_norm, policy.true_residual_limit));
 }
 
 struct CoupledSideView {
@@ -1338,7 +1376,8 @@ public:
         const Eigen::VectorXd& r,
         std::size_t& logical_factorizations,
         CancelCheck&& is_cancelled,
-        bool exact_already_assembled = false) {
+        bool exact_already_assembled = false,
+        const GmresDiagnosticContext& diag = {}) {
         if (materialize_restored_anchor()) {
             exact_already_assembled = false;
         }
@@ -1392,7 +1431,7 @@ public:
 
         auto out = solve_coupled_gmres(
             r, policy_, factor_reused, apply_a, apply_precond, rebuild_precond,
-            std::forward<CancelCheck>(is_cancelled));
+            std::forward<CancelCheck>(is_cancelled), diag);
 
         if (!factor_reused && !out.rebuilt_in_step) {
             out.rebuilt_in_step = true;
