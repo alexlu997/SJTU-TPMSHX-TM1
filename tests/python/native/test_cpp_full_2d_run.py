@@ -334,21 +334,47 @@ def _assert_exact_bytes(actual, expected, path=''):
             assert actual == expected, path
 
 
-def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):
-    """Natural 2D water_2d fine step 4 (>240 Krylov -> slow_prev) survives relocated HDF5 cross-thread restore byte-for-byte."""
+def _synthetic_high_pe_2d_water_air_config(water_u_mps: float):
     from tm1.data_types.compute_config import ComputeConfig
     cfg = ComputeConfig.from_json(ROOT / 'examples/three_module/air_2d.json')
-    cfg = replace(cfg, fluid_B=replace(cfg.fluid_B, type='water', u_mps=0.3, T_in_K=300.0, P_in_Pa=2e6))
-    prepared = prepare_case(cfg, case_id='full2d-natural-slow-step-water')
+    return replace(
+        cfg,
+        geometry=replace(cfg.geometry, k_s_W_mK=2.5, L_dom_m=0.18, H_dom_m=0.04),
+        fluid_A=replace(cfg.fluid_A, u_mps=24.0, T_in_K=380.0, P_in_Pa=3.0e5),
+        fluid_B=replace(cfg.fluid_B, type='water', u_mps=water_u_mps, T_in_K=310.0, P_in_Pa=1.2e5),
+        bc_B=replace(cfg.bc_B, in_ctr=0.15, in_w=0.04, out_ctr=0.03, out_w=0.04, uniform_inlet_2d=True),
+        solver=replace(cfg.solver, Nx=80, Ny=24),
+        flags=replace(cfg.flags, port_wall_refine=True),
+    )
+
+
+def test_synthetic_2d_high_pe_water_air_exceeds_legacy_400_cap():
+    """Synthetic public 2D side-port water-air case (0.24 m/s, fails legacy 400 cap with FloatingPointError) converges cleanly."""
+    prepared = prepare_case(_synthetic_high_pe_2d_water_air_config(0.24), case_id='full2d-high-pe-past-400')
+    res = run_case(prepared, stage_control(cpu_threads=2))
+    assert res.run_status['converged'] is True
+    fine_recs = [r for r in res.metadata['model_h_iterations']['records'] if r['stage'] == 'refined_thermal']
+    assert len(fine_recs) == 1
+    fine_rec = fine_recs[0]
+    assert int(fine_rec['max_step_krylov_steps']) > 400, (
+        f"expected synthetic 0.24 m/s 2D regression to exceed legacy 400-step cap: {fine_rec['linear_steps']}"
+    )
+    assert any(st['rebuild_reason'] == 'slow_prev' for st in fine_rec['linear_steps'])
+
+
+def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):
+    """Synthetic 2D side-port water-air fine solve (0.25 m/s, >360 Krylov -> slow_prev with post-rebuild step) survives relocated HDF5 cross-thread restore byte-for-byte."""
+    prepared = prepare_case(_synthetic_high_pe_2d_water_air_config(0.25), case_id='full2d-natural-slow-step-water')
     expected = run_case(prepared, stage_control(cpu_threads=2))
+    assert expected.run_status['converged'] is True
     fine_recs = [r for r in expected.metadata['model_h_iterations']['records'] if r['stage'] == 'refined_thermal']
     assert len(fine_recs) == 1
     fine_rec = fine_recs[0]
     expected_fine_outer = int(expected.run_status['outer_index'])
     assert (fine_rec['outer_index'], fine_rec['attempt'], fine_rec['stage']) == (expected_fine_outer, 0, 'refined_thermal')
     assert expected.boundary_fluxes['fine']['model_h_balance']['outer_index'] == expected_fine_outer
-    slow_steps = [st for st in fine_rec['linear_steps'] if st['krylov_steps'] > 240]
-    assert slow_steps, f"expected natural >240 Krylov step in water_2d fine solve: {fine_rec['linear_steps']}"
+    slow_steps = [st for st in fine_rec['linear_steps'] if st['krylov_steps'] > 360]
+    assert slow_steps, f"expected natural >360 Krylov step in synthetic 2D fine solve: {fine_rec['linear_steps']}"
     cut_step = int(slow_steps[0]['newton_step'])
     assert len(fine_rec['linear_steps']) > cut_step
     assert fine_rec['linear_steps'][cut_step]['rebuild_reason'] == 'slow_prev'
@@ -361,7 +387,7 @@ def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_
     with pytest.raises(PauseCheckpoint):
         run_case(prepared, stage_control(cpu_threads=2), checkpoint=pause_at_slow)
     ilut_key = 'state.thermal.value.model_h.value.iteration.ilut_state'
-    assert int(saved[ilut_key][0]) == 2  # needs_rebuild after natural >240 Krylov step
+    assert int(saved[ilut_key][0]) == 2  # needs_rebuild after natural >360 Krylov step
 
     orig_dir, reloc_dir = tmp_path / 'orig', tmp_path / 'relocated'
     orig_dir.mkdir(); reloc_dir.mkdir()
@@ -451,7 +477,7 @@ def test_inner_flow_keeps_two_workers_and_original_callback_positions():
     'flow_shared_field', 'flow_geometry', 'flow_owner', 'flow_acceleration',
     'flow_acceleration_extent', 'flow_acceleration_budget', 'thermal_owner', 'thermal_field',
     'thermal_shared_field', 'thermal_budget', 'thermal_ilut_state', 'thermal_factor_nnz_zero',
-    'thermal_mid_budget_201', 'thermal_over_400', 'thermal_settings', 'thermal_input',
+    'thermal_mid_budget_301', 'thermal_over_1200', 'thermal_settings', 'thermal_input',
     'fine_grid', 'fine_port', 'fine_factor_nnz_zero', 'fine_factor_nnz_mismatch', 'fine_stop_reason'])
 def test_inner_checkpoint_rejects_damaged_iteration(damage):
     prepared = inner_case('model_h')
@@ -505,20 +531,20 @@ def test_inner_checkpoint_rejects_damaged_iteration(damage):
         saved[thermal+'result.linear_steps.1.factor_nnz'][0] += 1
     elif damage == 'fine_stop_reason':
         saved[thermal+'result.stop'][0] = 0
-    elif damage == 'thermal_mid_budget_201':
-        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 201
+    elif damage == 'thermal_mid_budget_301':
+        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 301
         saved[thermal+'result.linear_steps.0.rebuilt'][0] = 0
         saved[thermal+'result.linear_steps.0.rebuild_reason'][0] = 0
-        saved[thermal+'iteration.total_krylov_steps'][0] = 201
-        saved[thermal+'iteration.max_step_krylov_steps'][0] = 201
-        saved[thermal+'result.total_krylov_steps'][0] = 201
-        saved[thermal+'result.max_step_krylov_steps'][0] = 201
-    elif damage == 'thermal_over_400':
-        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 401
-        saved[thermal+'iteration.total_krylov_steps'][0] = 401
-        saved[thermal+'iteration.max_step_krylov_steps'][0] = 401
-        saved[thermal+'result.total_krylov_steps'][0] = 401
-        saved[thermal+'result.max_step_krylov_steps'][0] = 401
+        saved[thermal+'iteration.total_krylov_steps'][0] = 301
+        saved[thermal+'iteration.max_step_krylov_steps'][0] = 301
+        saved[thermal+'result.total_krylov_steps'][0] = 301
+        saved[thermal+'result.max_step_krylov_steps'][0] = 301
+    elif damage == 'thermal_over_1200':
+        saved[thermal+'result.linear_steps.0.krylov_steps'][0] = 1201
+        saved[thermal+'iteration.total_krylov_steps'][0] = 1201
+        saved[thermal+'iteration.max_step_krylov_steps'][0] = 1201
+        saved[thermal+'result.total_krylov_steps'][0] = 1201
+        saved[thermal+'result.max_step_krylov_steps'][0] = 1201
     elif damage == 'thermal_settings':
         saved['state.result.thermal.model_h_iterations.value.max_iterations'][0] += 1
     elif damage == 'thermal_input':

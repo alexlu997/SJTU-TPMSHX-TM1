@@ -450,7 +450,8 @@ struct ModelHRun3D::Impl {
 
             // 4. Solve J_SOU * delta = r on complete boundary.
             auto gmres_out = system_->solve_newton_direction(
-                t, r, result.factorizations, [&]() { return cancelled(); }, true);
+                t, r, result.factorizations, [&]() { return cancelled(); }, true,
+                GmresDiagnosticContext{"model_h_3d", result.iterations + 1});
 
             result.total_krylov_steps += gmres_out.krylov_steps;
             result.max_step_krylov_steps = std::max(result.max_step_krylov_steps, gmres_out.krylov_steps);

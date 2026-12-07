@@ -66,10 +66,10 @@ void check_two_cell_diffusion() {
 void check_exact_2d_jacobian_and_policy() {
     using namespace tpmshx;
     using namespace tpmshx::model_h_coupled;
-    // Check 2D policy defaults (200 / 240 / 400, restart 30, fill 3, droptol 1e-4).
+    // Check 2D policy defaults (300 / 360 / 1200, restart 30, fill 3, droptol 1e-4).
     const auto p2d = gmres_policy_2d();
-    require(p2d.restart == 30 && p2d.mid_rebuild_krylov == 200
-            && p2d.slow_invalidate_krylov == 240 && p2d.max_krylov == 400
+    require(p2d.restart == 30 && p2d.mid_rebuild_krylov == 300
+            && p2d.slow_invalidate_krylov == 360 && p2d.max_krylov == 1200
             && p2d.true_residual_limit == 1e-8,
             "2D GMRES policy constants differ from specification");
 
@@ -154,7 +154,7 @@ void check_exact_2d_jacobian_and_policy() {
         }
     }
 
-    // Check 2D cumulative 400-Krylov cap enforcement via solve_coupled_gmres.
+    // Check 2D cumulative 1200-Krylov cap enforcement via solve_coupled_gmres.
     {
         auto capped = p2d;
         capped.restart = 1;
@@ -166,7 +166,7 @@ void check_exact_2d_jacobian_and_policy() {
                 [](const Eigen::VectorXd& v) { return v; },
                 [] {},
                 [] { return false; });
-        }, "2D GMRES cumulative 400-Krylov cap did not throw on cap exhaustion");
+        }, "2D GMRES cumulative 1200-Krylov cap did not throw on cap exhaustion");
     }
 }
 }  // namespace
