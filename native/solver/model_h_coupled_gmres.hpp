@@ -557,6 +557,7 @@ class CoupledModelHSystem {
     NaturalIlut ilut_;
     ModelHIlutState ilut_state_ = ModelHIlutState::unfactorized;
     bool ilut_factor_materialized_ = false;
+    std::size_t expected_restored_factor_nnz_ = 0;
     std::array<std::vector<double>, 3> ilut_anchor_;
     bool compatibility_checked_ = false;
 
@@ -808,6 +809,7 @@ public:
     void set_ilut_state_needs_rebuild() {
         ilut_state_ = ModelHIlutState::needs_rebuild;
         ilut_factor_materialized_ = false;
+        expected_restored_factor_nnz_ = 0;
         ilut_.release_factors();
         for (auto& v : ilut_anchor_) v.clear();
     }
@@ -1278,9 +1280,11 @@ public:
 
     // Record persisted ILUT state at restore() without allocating factors until first solve,
     // avoiding peak working-set overlap with Full3DRunState during checkpoint restore.
-    void restore_ilut_state(ModelHIlutState state, const std::array<std::vector<double>, 3>& anchor) {
+    void restore_ilut_state(ModelHIlutState state, const std::array<std::vector<double>, 3>& anchor,
+                            std::size_t expected_factor_nnz = 0) {
         ilut_state_ = state;
         ilut_factor_materialized_ = false;
+        expected_restored_factor_nnz_ = (state == ModelHIlutState::valid) ? expected_factor_nnz : 0;
         ilut_.release_factors();
         if (state == ModelHIlutState::valid) {
             ilut_anchor_ = anchor;
@@ -1311,6 +1315,13 @@ public:
             };
             assemble_exact_jacobian(anchor_state);
             factorize_at(anchor_views, false);
+            if (expected_restored_factor_nnz_ != 0
+                && static_cast<std::size_t>(factor_nnz()) != expected_restored_factor_nnz_) {
+                ilut_factor_materialized_ = false;
+                ilut_.release_factors();
+                throw std::invalid_argument("saved model-h ILUT anchor factor nnz disagrees with step history");
+            }
+            expected_restored_factor_nnz_ = 0;
             exact_already_assembled = false;
         }
 

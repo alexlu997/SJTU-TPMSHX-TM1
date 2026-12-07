@@ -254,7 +254,8 @@ inline ModelHIlutState validate_coupled_linear_steps(
                     throw std::invalid_argument("invalid saved model-h slow-step rebuild transition");
             } else {
                 if(!st.rebuilt) {
-                    if(st.rebuild_reason!=0 || st.factor_nnz!=prev_factor_nnz)
+                    if(st.rebuild_reason!=0 || st.krylov_steps>coupled_gmres_mid_rebuild_krylov
+                        || st.factor_nnz!=prev_factor_nnz)
                         throw std::invalid_argument("invalid saved model-h reused factor step");
                 } else if(!((st.rebuild_reason==3 && st.krylov_steps>=coupled_gmres_mid_rebuild_krylov)
                     || st.rebuild_reason==4)) {

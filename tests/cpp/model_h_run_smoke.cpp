@@ -445,6 +445,53 @@ void invalid_states_3d() {
         require(original == fixture.temperature, "invalid 3D state changed destination fields");
     }
 
+    // Reused-factor 'none' step with krylov_steps > 120 (e.g. 161/none with needs_rebuild) must be rejected.
+    {
+        Fixture<3> f2(false, false, false, true, 10);
+        auto o2 = f2.start();
+        o2->advance();
+        o2->advance();
+        auto s2 = o2->snapshot();
+        require(s2.result.linear_steps.size() == 2 && !s2.result.linear_steps[1].rebuilt,
+            "expected reused-factor step 2");
+        const auto old_k1 = s2.result.linear_steps[1].krylov_steps;
+        const auto delta = std::size_t{161} - old_k1;
+        s2.result.linear_steps[1].krylov_steps = 161;
+        s2.iteration.total_krylov_steps += delta;
+        s2.result.total_krylov_steps += delta;
+        s2.iteration.max_step_krylov_steps = s2.result.max_step_krylov_steps = 161;
+        s2.iteration.ilut_state = ModelHIlutState::needs_rebuild;
+        for (auto& anchor : s2.iteration.ilut_anchor_temperature) anchor.clear();
+        rejects<std::invalid_argument>([&] { f2.restore(s2); });
+    }
+
+    // Corrupted saved factor_nnz on a valid anchor must be rejected when rebuilding the anchor
+    // before any new step completes or any new snapshot is emitted; clean chain keeps factorizations == 1.
+    {
+        Fixture<3> bad_fix(false, false, false, true, 10);
+        auto bad_state = saved;
+        bad_state.result.linear_steps[0].factor_nnz += 1;
+        auto restored = bad_fix.restore(bad_state);
+        const auto before_t = bad_fix.temperature;
+        rejects<std::invalid_argument>([&] { restored->advance(); });
+        require(restored->phase() == ModelHPhase::failed && bad_fix.temperature == before_t,
+            "anchor factor_nnz mismatch did not fail cleanly before stepping");
+        rejects<std::logic_error>([&] { restored->snapshot(); });
+
+        // Clean step-1 -> restore -> step-2 -> restore -> finish keeps logical factorizations == 1.
+        Fixture<3> ok_fix(false, false, false, true, 10);
+        auto r1 = ok_fix.restore(saved);
+        r1->advance();
+        const auto step2 = r1->snapshot();
+        require(step2.result.factorizations == 1 && step2.result.linear_steps.size() == 2
+            && step2.result.linear_steps[0].factor_nnz == step2.result.linear_steps[1].factor_nnz,
+            "clean anchor resume added logical factorization or changed factor_nnz");
+        r1.reset();
+        auto r2 = ok_fix.restore(step2);
+        while (r2->phase() == ModelHPhase::active) r2->advance();
+        require(r2->take_result().factorizations == 1, "second anchor resume added logical factorization");
+    }
+
     // Cancellation at start, GMRES restart, line-search trial, and post-step.
     for (std::size_t cancel_at : {1U, 2U, 3U, 5U, 9U}) {
         Fixture<3> actual(false, false, false, true, 10), expected(false, false, false, true, 10);

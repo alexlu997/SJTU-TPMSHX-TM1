@@ -331,7 +331,9 @@ struct ModelHRun3D::Impl {
         previous = Eigen::Map<const Eigen::VectorXd>(
             saved.iteration.previous.data(), static_cast<Eigen::Index>(saved.iteration.previous.size()));
         restore_iteration(t, saved.iteration);
-        system_->restore_ilut_state(saved.iteration.ilut_state, saved.iteration.ilut_anchor_temperature);
+        const std::size_t expected_nnz = (saved.iteration.ilut_state == ModelHIlutState::valid
+            && !saved.result.linear_steps.empty()) ? saved.result.linear_steps.back().factor_nnz : 0;
+        system_->restore_ilut_state(saved.iteration.ilut_state, saved.iteration.ilut_anchor_temperature, expected_nnz);
     }
 
     void prepare() {

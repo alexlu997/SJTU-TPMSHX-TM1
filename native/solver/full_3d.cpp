@@ -1649,11 +1649,35 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
         ?control.model_h_iterations.temperature_tolerance:.01;
     const double coupled_q_tol=control.model_h_iterations.q_relative_tolerance
         ?control.model_h_iterations.q_relative_tolerance:1e-4;
+    const auto equal_step=[](const ModelHLinearStepRecord& a,const ModelHLinearStepRecord& b) {
+        return a.newton_step==b.newton_step && a.krylov_steps==b.krylov_steps
+            && a.rebuilt==b.rebuilt && a.rebuild_reason==b.rebuild_reason
+            && a.row_scale_min==b.row_scale_min && a.row_scale_max==b.row_scale_max
+            && a.true_residual==b.true_residual && a.alpha==b.alpha
+            && a.factor_nnz==b.factor_nnz;
+    };
+    const auto same_model_h_history=[&](const ModelHResult3D& mh,const Full3DOuterRecord& rec,
+            const ModelHCoupledCallRecord& last_call) {
+        return mh.iterations==rec.thermal_iterations
+            && (mh.stop==TemperatureStop::converged)==rec.thermal_converged
+            && mh.residual==rec.thermal_residual
+            && mh.total_krylov_steps==last_call.total_krylov_steps
+            && mh.max_step_krylov_steps==last_call.max_step_krylov_steps
+            && mh.factorizations==last_call.factorizations
+            && mh.max_step_true_residual==last_call.max_step_true_residual
+            && mh.linear_steps.size()==last_call.linear_steps.size()
+            && std::equal(mh.linear_steps.begin(),mh.linear_steps.end(),last_call.linear_steps.begin(),equal_step);
+    };
     const auto validate_coupled_call=[&](const ModelHCoupledCallRecord& call,
-            std::size_t call_iters,std::size_t call_budget,double step_limit) {
-        if(call_iters>call_budget
-           || !(call.linear_steps.size()==call_iters || (call_iters==1 && call.linear_steps.empty())))
+            std::size_t call_iters,std::size_t call_budget,double step_limit,bool allow_empty_handback) {
+        if((call_budget>0 && call_iters==0) || call_iters>call_budget)
+            throw std::invalid_argument("invalid full 3D continuation coupled call iterations");
+        if(call.linear_steps.empty()) {
+            if(!(call_budget==0 && call_iters==0) && !(allow_empty_handback && call_iters==1))
+                throw std::invalid_argument("invalid full 3D continuation empty coupled step history");
+        } else if(call.linear_steps.size()!=call_iters) {
             throw std::invalid_argument("invalid full 3D continuation coupled call steps");
+        }
         (void)model_h_common::validate_coupled_linear_steps(
             call.linear_steps,call.total_krylov_steps,call.max_step_krylov_steps,
             call.factorizations,call.max_step_true_residual,step_limit);
@@ -1667,9 +1691,13 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
         if(expect_coupled_3d) {
             const bool allow_startup=route_mode==Full3DThermalMode::model_h
                 && (input.a.fluid==Fluid::water || input.b.fluid==Fluid::water) && i==0;
-            if(rec.model_h_iterations.size()!=rec.rejected_startup_iterations.size()+1)
+            if(rec.model_h_iterations.size()!=rec.rejected_startup_iterations.size()+1
+               || (route_mode==Full3DThermalMode::model_h)!=rec.model_h.has_value())
                 throw std::invalid_argument("invalid full 3D continuation coupled history count");
+            if(!allow_startup && (!rec.rejected_startup_iterations.empty() || rec.startup_total_iterations!=0))
+                throw std::invalid_argument("invalid full 3D continuation startup total");
             auto rem=coupled_total,bgt=coupled_total;
+            std::size_t sum_rejected=0;
             double alpha=1.;
             for(std::size_t attempt=0;attempt<rec.model_h_iterations.size();++attempt) {
                 const auto& settings=rec.model_h_iterations[attempt];
@@ -1686,12 +1714,32 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
                        || next_alpha<water_startup_alpha_min*0.999999)
                         throw std::invalid_argument("invalid full 3D continuation coupled startup history");
                 }
-                validate_coupled_call(rec.model_h_coupled_calls[attempt],call_iters,bgt,alpha);
+                const bool legal_incomp=(!is_rejected) && !rec.thermal_converged && rec.thermal_residual==0.
+                    && (!rec.model_h.has_value()
+                        || (rec.model_h->stop==TemperatureStop::budget_exhausted
+                            && rec.model_h->audit_available && !rec.model_h->audit.boundary_complete))
+                    && (i+1!=outer || !state.result.thermal.physical_audit.has_value()
+                        || !state.result.thermal.physical_audit->boundary_complete);
+                validate_coupled_call(rec.model_h_coupled_calls[attempt],call_iters,bgt,alpha,legal_incomp);
                 if(is_rejected) {
+                    sum_rejected+=call_iters;
                     rem-=call_iters;
                     bgt=1;
                     alpha*=0.5;
+                } else if(allow_startup) {
+                    if(call_iters>rem || rec.startup_total_iterations!=sum_rejected+call_iters)
+                        throw std::invalid_argument("invalid full 3D continuation startup total");
                 }
+            }
+            if(rec.model_h.has_value()) {
+                if(!same_model_h_history(*rec.model_h,rec,rec.model_h_coupled_calls.back()))
+                    throw std::invalid_argument("invalid full 3D continuation model_h history mismatch");
+                if(i+1==outer && (!state.result.thermal.model_h.has_value()
+                   || !same_model_h_history(*state.result.thermal.model_h,rec,rec.model_h_coupled_calls.back())
+                   || state.result.thermal.model_h->audit_available!=rec.model_h->audit_available
+                   || (rec.model_h->audit_available
+                       && state.result.thermal.model_h->audit.boundary_complete!=rec.model_h->audit.boundary_complete)))
+                    throw std::invalid_argument("invalid full 3D continuation thermal model_h mismatch");
             }
         }
     }
@@ -1799,14 +1847,15 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
                || next_alpha<water_startup_alpha_min*0.999999
                || attempt>=record.model_h_coupled_calls.size())
                 throw std::invalid_argument("invalid full 3D continuation startup history");
-            validate_coupled_call(record.model_h_coupled_calls[attempt],charged,budget,expected_alpha);
+            validate_coupled_call(record.model_h_coupled_calls[attempt],charged,budget,expected_alpha,false);
             remaining-=charged;
             budget=1;
             expected_alpha=next_alpha;
         }
         if(!integral && !record.rejected_startup_iterations.empty())
             throw std::invalid_argument("invalid full 3D continuation startup history");
-        if(run.remaining!=remaining || run.budget!=budget
+        if(record.startup_total_iterations!=0
+           || run.remaining!=remaining || run.budget!=budget
            || run.startup_attempt!=record.rejected_startup_iterations.size()
            || run.startup_alpha_max!=expected_alpha
            || record.model_h_coupled_calls.size()!=(uses_3d_mh?record.rejected_startup_iterations.size():std::size_t{0}))
