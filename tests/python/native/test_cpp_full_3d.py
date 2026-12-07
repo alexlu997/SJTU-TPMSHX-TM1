@@ -1656,7 +1656,7 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
               and k != 'state.result.outer.0.model_h_coupled_calls.0.linear_steps.size']:
         legal_incomp.pop(k)
     resumed_incomp = cpp_run(outer_case, control(native_path), resume_state=legal_incomp)
-    assert resumed_incomp.metadata['model_h_iterations']['records'][0]['linear_steps'] == []
+    assert resumed_incomp.metadata['model_h_iterations']['records'][0]['linear_steps'] == ()
 
 
 def test_public_result_carries_step_records_for_all_outers_water_rejections_and_strict_cc(native_path):
