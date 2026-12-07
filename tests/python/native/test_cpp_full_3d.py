@@ -1657,6 +1657,32 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
     assert caught_nnz.value.diagnostic['code'] == 'stage.invalid_input'
     assert not emitted_after_bad, 'corrupted factor_nnz snapshot emitted a new checkpoint before failing'
 
+    # Also test immediate Run3D.snapshot() after restore through the real binding (R3-3):
+    # corrupted factor_nnz must reject on immediate snapshot(); clean chain shares the factor
+    # across immediate snapshot() and subsequent drive() with factorizations == 1 and zero error callbacks.
+    from contextlib import closing
+    from tm1.cpp_interface.solver_library import stage_capture
+    from tests.python import native_stage_support
+    ctrl_1t = control(native_path, cpu_threads=1)
+    mod, base_args = native_stage_support.volume_arguments(prepared, ctrl_1t)
+    bad_args = [*base_args[:-1], stage_capture.state_dict(bad_nnz)]
+    with closing(mod.Run3D(*bad_args)) as bad_run:
+        with pytest.raises(mod.VolumeError) as snap_err:
+            bad_run.snapshot()
+        assert snap_err.value.args[0] == 2  # stage.invalid_input
+    good_args = [*base_args[:-1], stage_capture.state_dict(step1_saved)]
+    with closing(mod.Run3D(*good_args)) as good_run:
+        imm_snap = good_run.snapshot()
+        assert int(imm_snap[prefix + 'result.linear_steps.0.factor_nnz'][0]) == int(
+            step1_saved[prefix + 'result.linear_steps.0.factor_nnz'][0])
+        assert int(imm_snap[prefix + 'result.factorizations'][0]) == 1
+        status = good_run.drive(None)
+        assert status == 0
+        cap = good_run.take_result(False)
+        mh_recs = cap['execution']['model_h_iterations']['records']
+        assert mh_recs[-1]['factorizations'] == 1
+        assert mh_recs[-1]['linear_steps'][0]['factor_nnz'] == mh_recs[-1]['linear_steps'][1]['factor_nnz'] > 0
+
     step2_chain = {}
     def pause_step2_chain(state):
         if state['state.phase'][0] == 8 and _inner_position(state) == ('model_h_3d', 2):
@@ -1749,8 +1775,57 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
     assert float(real_incomp['state.result.outer.0.thermal_residual'][0]) == 0.0
     assert int(real_incomp['state.result.outer.0.model_h_coupled_calls.0.linear_steps.size'][0]) == 0
     assert not bool(real_incomp['state.result.outer.0.model_h.value.audit.boundary_complete'][0])
+    # Single-field stop corruption (budget_exhausted 1 -> cancelled 2) on thermal.model_h must be rejected (R3-2).
+    bad_stop = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in real_incomp.items()}
+    bad_stop['state.result.thermal.model_h.value.stop'][0] = 2
+    with pytest.raises(ValueError, match='mismatch|continuation|model_h|history') as caught_stop:
+        cpp_run(outer_case, control(native_path), resume_state=bad_stop)
+    assert caught_stop.value.diagnostic['code'] == 'stage.invalid_input'
+
     resumed_incomp = cpp_run(outer_case, control(native_path), resume_state=real_incomp)
     assert resumed_incomp.metadata['model_h_iterations']['records'][0]['linear_steps'] == ()
+
+    # Strict cell-centered route (no per-outer rec.model_h): forging an empty hand-back on an earlier
+    # outer whose temperatures actually changed (> 0 K), or dropping physical_audit on the latest outer,
+    # must both be rejected (R3-2).
+    strict_cc_case = saved_case('air-air', counts=(3, 4, 2), max_iter_simple=40,
+                                conservative_ltne=False, force_cc_ltne=True,
+                                outer_tol_K=1e-12, prepared_values=dict(max_outer=3))
+    strict_cc_snap = {}
+    def pause_strict_cc(state):
+        if int(state['state.phase'][0]) == 2 and int(state['state.result.outer.size'][0]) == 3:
+            strict_cc_snap.update({k: v.copy() if isinstance(v, np.ndarray) else v for k, v in state.items()})
+            raise _PauseCheckpoint
+    with pytest.raises(_PauseCheckpoint):
+        native_run(strict_cc_case, control(native_path, cpu_threads=1), checkpoint=pause_strict_cc)
+    assert strict_cc_snap and int(strict_cc_snap['state.result.outer.size'][0]) == 3
+    # Negative (a): wipe earlier outer 1 (which has real non-zero temperature_change) to an empty hand-back.
+    bad_strict_early = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in strict_cc_snap.items()}
+    p1 = 'state.result.outer.1.'
+    assert any(float(bad_strict_early[p1 + f'temperature_change.{f}'][0]) > 0.0 for f in range(3))
+    bad_strict_early[p1 + 'thermal_iterations'][0] = 1
+    bad_strict_early[p1 + 'thermal_converged'][0] = False
+    bad_strict_early[p1 + 'thermal_residual'][0] = 0.0
+    bad_strict_early[p1 + 'model_h_coupled_calls.0.total_krylov_steps'][0] = 0
+    bad_strict_early[p1 + 'model_h_coupled_calls.0.max_step_krylov_steps'][0] = 0
+    bad_strict_early[p1 + 'model_h_coupled_calls.0.factorizations'][0] = 0
+    bad_strict_early[p1 + 'model_h_coupled_calls.0.max_step_true_residual'][0] = 0.0
+    bad_strict_early[p1 + 'model_h_coupled_calls.0.boundary_complete'][0] = False
+    bad_strict_early[p1 + 'model_h_coupled_calls.0.linear_steps.size'][0] = 0
+    for k in [k for k in bad_strict_early if k.startswith(p1 + 'model_h_coupled_calls.0.linear_steps.')
+              and k != p1 + 'model_h_coupled_calls.0.linear_steps.size']:
+        bad_strict_early.pop(k)
+    with pytest.raises(ValueError, match='empty|boundary|continuation|history') as caught_sc_early:
+        cpp_run(strict_cc_case, control(native_path), resume_state=bad_strict_early)
+    assert caught_sc_early.value.diagnostic['code'] == 'stage.invalid_input'
+    # Negative (b): drop optional physical_audit on the latest completed strict CC outer.
+    bad_strict_no_audit = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in strict_cc_snap.items()}
+    bad_strict_no_audit['state.result.thermal.physical_audit.present'][0] = False
+    for k in [k for k in bad_strict_no_audit if k.startswith('state.result.thermal.physical_audit.value.')]:
+        bad_strict_no_audit.pop(k)
+    with pytest.raises(ValueError, match='physical ledger|boundary|continuation') as caught_sc_audit:
+        cpp_run(strict_cc_case, control(native_path), resume_state=bad_strict_no_audit)
+    assert caught_sc_audit.value.diagnostic['code'] == 'stage.invalid_input'
 
 
 def test_public_result_carries_step_records_for_all_outers_water_rejections_and_strict_cc(native_path):

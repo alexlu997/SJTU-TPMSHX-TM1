@@ -155,6 +155,7 @@ struct ModelHCoupledCallRecord {
     std::size_t max_step_krylov_steps = 0;
     std::size_t factorizations = 0;
     double max_step_true_residual = 0.;
+    bool boundary_complete = true;
     std::vector<ModelHLinearStepRecord> linear_steps;
 };
 

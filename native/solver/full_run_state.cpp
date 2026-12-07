@@ -59,7 +59,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Mode
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,ModelHCoupledCallRecord*) {
     FIELD(total_krylov_steps) FIELD(max_step_krylov_steps) FIELD(factorizations) FIELD(max_step_true_residual)
-    FIELD(linear_steps)
+    FIELD(boundary_complete) FIELD(linear_steps)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DControl*) {
     FIELD(max_outer) FIELD(initial_simple_iterations) FIELD(warm_simple_iterations) FIELD(thermal_iterations) FIELD(outer_temperature_tolerance)

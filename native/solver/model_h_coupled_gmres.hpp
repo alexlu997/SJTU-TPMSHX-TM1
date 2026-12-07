@@ -1293,6 +1293,33 @@ public:
         }
     }
 
+    // Materialize a restored ILUT anchor on demand (before either the first snapshot or the
+    // first linear solve), verifying actual nonZeros() without charging logical_factorizations.
+    // Returns true when materialization ran (and overwrote active_sou_ at the anchor state).
+    bool materialize_restored_anchor() {
+        if (ilut_state_ != ModelHIlutState::valid || ilut_factor_materialized_) return false;
+        const std::array<ArrayView<const double>, 3> anchor_views{
+            model_h_common::view(ilut_anchor_[0]),
+            model_h_common::view(ilut_anchor_[1]),
+            model_h_common::view(ilut_anchor_[2])
+        };
+        TemperatureStateView anchor_state{
+            {ilut_anchor_[0].data(), ilut_anchor_[0].size()},
+            {ilut_anchor_[1].data(), ilut_anchor_[1].size()},
+            {ilut_anchor_[2].data(), ilut_anchor_[2].size()}
+        };
+        assemble_exact_jacobian(anchor_state);
+        factorize_at(anchor_views, false);
+        if (expected_restored_factor_nnz_ != 0
+            && static_cast<std::size_t>(factor_nnz()) != expected_restored_factor_nnz_) {
+            ilut_factor_materialized_ = false;
+            ilut_.release_factors();
+            throw std::invalid_argument("saved model-h ILUT anchor factor nnz disagrees with step history");
+        }
+        expected_restored_factor_nnz_ = 0;
+        return true;
+    }
+
     template <class CancelCheck>
     GmresStepOutcome solve_newton_direction(
         TemperatureStateView t,
@@ -1300,28 +1327,7 @@ public:
         std::size_t& logical_factorizations,
         CancelCheck&& is_cancelled,
         bool exact_already_assembled = false) {
-        // Materialize a restored ILUT anchor lazily before solving, without charging
-        // logical_factorizations or emitting extra callbacks.
-        if (ilut_state_ == ModelHIlutState::valid && !ilut_factor_materialized_) {
-            const std::array<ArrayView<const double>, 3> anchor_views{
-                model_h_common::view(ilut_anchor_[0]),
-                model_h_common::view(ilut_anchor_[1]),
-                model_h_common::view(ilut_anchor_[2])
-            };
-            TemperatureStateView anchor_state{
-                {ilut_anchor_[0].data(), ilut_anchor_[0].size()},
-                {ilut_anchor_[1].data(), ilut_anchor_[1].size()},
-                {ilut_anchor_[2].data(), ilut_anchor_[2].size()}
-            };
-            assemble_exact_jacobian(anchor_state);
-            factorize_at(anchor_views, false);
-            if (expected_restored_factor_nnz_ != 0
-                && static_cast<std::size_t>(factor_nnz()) != expected_restored_factor_nnz_) {
-                ilut_factor_materialized_ = false;
-                ilut_.release_factors();
-                throw std::invalid_argument("saved model-h ILUT anchor factor nnz disagrees with step history");
-            }
-            expected_restored_factor_nnz_ = 0;
+        if (materialize_restored_anchor()) {
             exact_already_assembled = false;
         }
 

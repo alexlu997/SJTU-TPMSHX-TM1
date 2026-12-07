@@ -1183,9 +1183,12 @@ bool ThermalRun::advance() {
         auto value=model_h_3d->take_result();model_h_3d.reset();
         solved={value.stop,value.iterations,value.residual,value.q_b};
         if(value.stop!=TemperatureStop::cancelled) {
+            const bool call_boundary_complete=e.physical_audit
+                ? e.physical_audit->boundary_complete
+                : (!value.audit_available || value.audit.boundary_complete);
             record.model_h_coupled_calls.push_back({
                 value.total_krylov_steps, value.max_step_krylov_steps, value.factorizations,
-                value.max_step_true_residual, value.linear_steps
+                value.max_step_true_residual, call_boundary_complete, value.linear_steps
             });
         }
         if(!value.physical_audit_available)e.physical_audit.reset();
@@ -1658,9 +1661,12 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
     };
     const auto same_model_h_history=[&](const ModelHResult3D& mh,const Full3DOuterRecord& rec,
             const ModelHCoupledCallRecord& last_call) {
+        const auto expected_stop=rec.thermal_converged
+            ? TemperatureStop::converged : TemperatureStop::budget_exhausted;
         return mh.iterations==rec.thermal_iterations
-            && (mh.stop==TemperatureStop::converged)==rec.thermal_converged
+            && mh.stop==expected_stop
             && mh.residual==rec.thermal_residual
+            && (!mh.audit_available || mh.audit.boundary_complete==last_call.boundary_complete)
             && mh.total_krylov_steps==last_call.total_krylov_steps
             && mh.max_step_krylov_steps==last_call.max_step_krylov_steps
             && mh.factorizations==last_call.factorizations
@@ -1673,10 +1679,12 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
         if((call_budget>0 && call_iters==0) || call_iters>call_budget)
             throw std::invalid_argument("invalid full 3D continuation coupled call iterations");
         if(call.linear_steps.empty()) {
-            if(!(call_budget==0 && call_iters==0) && !(allow_empty_handback && call_iters==1))
+            if(!(call_budget==0 && call_iters==0)
+               && !(allow_empty_handback && call_iters==1 && !call.boundary_complete))
                 throw std::invalid_argument("invalid full 3D continuation empty coupled step history");
-        } else if(call.linear_steps.size()!=call_iters) {
-            throw std::invalid_argument("invalid full 3D continuation coupled call steps");
+        } else {
+            if(call.linear_steps.size()!=call_iters || !call.boundary_complete)
+                throw std::invalid_argument("invalid full 3D continuation coupled call steps");
         }
         (void)model_h_common::validate_coupled_linear_steps(
             call.linear_steps,call.total_krylov_steps,call.max_step_krylov_steps,
@@ -1714,13 +1722,21 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
                        || next_alpha<water_startup_alpha_min*0.999999)
                         throw std::invalid_argument("invalid full 3D continuation coupled startup history");
                 }
+                const auto& call=rec.model_h_coupled_calls[attempt];
+                const bool no_temp_update=i==0
+                    ? (std::isinf(rec.temperature_change[0]) && rec.temperature_change[0]>0.
+                       && std::isinf(rec.temperature_change[1]) && rec.temperature_change[1]>0.
+                       && std::isinf(rec.temperature_change[2]) && rec.temperature_change[2]>0.)
+                    : (rec.temperature_change[0]==0. && rec.temperature_change[1]==0. && rec.temperature_change[2]==0.);
                 const bool legal_incomp=(!is_rejected) && !rec.thermal_converged && rec.thermal_residual==0.
+                    && !call.boundary_complete && no_temp_update
                     && (!rec.model_h.has_value()
                         || (rec.model_h->stop==TemperatureStop::budget_exhausted
                             && rec.model_h->audit_available && !rec.model_h->audit.boundary_complete))
-                    && (i+1!=outer || !state.result.thermal.physical_audit.has_value()
-                        || !state.result.thermal.physical_audit->boundary_complete);
-                validate_coupled_call(rec.model_h_coupled_calls[attempt],call_iters,bgt,alpha,legal_incomp);
+                    && (i+1!=outer
+                        || (state.result.thermal.physical_audit.has_value()
+                            && !state.result.thermal.physical_audit->boundary_complete));
+                validate_coupled_call(call,call_iters,bgt,alpha,legal_incomp);
                 if(is_rejected) {
                     sum_rejected+=call_iters;
                     rem-=call_iters;
@@ -1731,11 +1747,16 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
                         throw std::invalid_argument("invalid full 3D continuation startup total");
                 }
             }
+            const auto& last_call=rec.model_h_coupled_calls.back();
+            if(i+1==outer && (!state.result.thermal.physical_audit.has_value()
+               || state.result.thermal.physical_audit->boundary_complete!=last_call.boundary_complete))
+                throw std::invalid_argument("invalid full 3D continuation physical ledger boundary state");
             if(rec.model_h.has_value()) {
-                if(!same_model_h_history(*rec.model_h,rec,rec.model_h_coupled_calls.back()))
+                if(!same_model_h_history(*rec.model_h,rec,last_call))
                     throw std::invalid_argument("invalid full 3D continuation model_h history mismatch");
                 if(i+1==outer && (!state.result.thermal.model_h.has_value()
-                   || !same_model_h_history(*state.result.thermal.model_h,rec,rec.model_h_coupled_calls.back())
+                   || state.result.thermal.model_h->stop!=rec.model_h->stop
+                   || !same_model_h_history(*state.result.thermal.model_h,rec,last_call)
                    || state.result.thermal.model_h->audit_available!=rec.model_h->audit_available
                    || (rec.model_h->audit_available
                        && state.result.thermal.model_h->audit.boundary_complete!=rec.model_h->audit.boundary_complete)))

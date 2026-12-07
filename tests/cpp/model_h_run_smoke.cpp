@@ -466,21 +466,26 @@ void invalid_states_3d() {
     }
 
     // Corrupted saved factor_nnz on a valid anchor must be rejected when rebuilding the anchor
-    // before any new step completes or any new snapshot is emitted; clean chain keeps factorizations == 1.
+    // before any new snapshot or step; clean chain shares the anchor across snapshot and advance with factorizations == 1.
     {
         Fixture<3> bad_fix(false, false, false, true, 10);
         auto bad_state = saved;
         bad_state.result.linear_steps[0].factor_nnz += 1;
         auto restored = bad_fix.restore(bad_state);
         const auto before_t = bad_fix.temperature;
+        rejects<std::invalid_argument>([&] { (void)restored->snapshot(); });
         rejects<std::invalid_argument>([&] { restored->advance(); });
         require(restored->phase() == ModelHPhase::failed && bad_fix.temperature == before_t,
             "anchor factor_nnz mismatch did not fail cleanly before stepping");
-        rejects<std::logic_error>([&] { restored->snapshot(); });
+        rejects<std::logic_error>([&] { (void)restored->snapshot(); });
 
-        // Clean step-1 -> restore -> step-2 -> restore -> finish keeps logical factorizations == 1.
+        // Clean step-1 -> restore -> immediate snapshot -> step-2 -> restore -> finish keeps logical factorizations == 1.
         Fixture<3> ok_fix(false, false, false, true, 10);
         auto r1 = ok_fix.restore(saved);
+        const auto imm_snap = r1->snapshot();
+        require(imm_snap.result.factorizations == 1 && imm_snap.result.linear_steps.size() == 1
+            && imm_snap.result.linear_steps[0].factor_nnz == saved.result.linear_steps[0].factor_nnz,
+            "immediate snapshot after clean anchor restore altered factorizations or factor_nnz");
         r1->advance();
         const auto step2 = r1->snapshot();
         require(step2.result.factorizations == 1 && step2.result.linear_steps.size() == 2

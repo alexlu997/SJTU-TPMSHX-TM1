@@ -607,6 +607,7 @@ struct ModelHRun3D::Impl {
     ModelHRunState3D snapshot() const {
         if (phase != ModelHPhase::active || !boundary)
             throw std::logic_error("model-h run has no active save boundary");
+        system_->materialize_restored_anchor();
         ModelHIterationState iter;
         const ArrayView<double> values[]{t.a, t.b, t.solid};
         for (std::size_t i = 0; i < 3; ++i)
