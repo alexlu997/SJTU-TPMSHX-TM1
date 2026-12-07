@@ -260,7 +260,6 @@ struct ModelHRun2D::Impl {
     std::unique_ptr<CoupledModelHSystem> system_;
     Eigen::VectorXd previous;
     double previous_q = 0.;
-    std::optional<PhysicalHeatLedger> last_ledger_;
 
     bool cancelled() const { return c.cancel && c.cancel(c.context); }
 
@@ -408,7 +407,7 @@ struct ModelHRun2D::Impl {
         boundary = false;
         try {
             if (result.iterations == c.max_iterations) {
-                publish_audit_and_finish(std::move(last_ledger_));
+                publish_audit_and_finish(std::nullopt);
                 return;
             }
             if (cancelled()) throw CancelledSignal{};

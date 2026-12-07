@@ -266,6 +266,12 @@ def test_model_h_budget_reaches_main_refined_and_saved_result(tmp_path):
     records = raw['model_h_iterations']['records']
     assert len(records) == len(raw['outer_history']) + 1
     assert records[-1]['stage'] == 'refined_thermal'
+    expected_fine_outer = len(raw['outer_history']) - 1
+    assert (records[-1]['outer_index'], records[-1]['attempt'], records[-1]['stage']) == (
+        expected_fine_outer, 0, 'refined_thermal')
+    assert result.boundary_fluxes['fine']['model_h_balance']['outer_index'] == expected_fine_outer
+    fine_samples = [r for r in result.metadata['property_sampling'] if r['stage'] == 'refined_thermal']
+    assert fine_samples and all(r['outer_index'] == expected_fine_outer for r in fine_samples)
     expected = dict(iteration_unit='coupled_field_step', max_iterations=1,
                     temperature_update_tolerance_K=1e-5, q_relative_tolerance=1e-8, total_iteration_budget=1)
     assert all(row['settings'] == expected for row in records)
@@ -328,3 +334,50 @@ def test_full2d_velocity_relaxation_record_survives_storage(tmp_path, relaxation
     path = tmp_path / 'result.h5'
     save_result(actual, path)
     assert load_result(path).metadata['execution_record'] == actual.metadata['execution_record']
+
+
+def test_independent_2d_ledger_formal_gates_and_negative_controls():
+    """Verify 2D formal 4-gate ledger rejects isothermal mass flip and all NOTE §3 negative controls."""
+    from tests.python.native.model_h_audit_2d import (
+        audit_2d_level_independent, verify_2d_ledger_negative_controls, verify_signed_face_prolongation,
+    )
+    # 1. Isothermal 2x2 mass-flip counterexample (L1=0, local mass gap=2.0 kg/(s*m)) must fail formal gate.
+    iso = {
+        'dx': np.array([0.5, 0.5]), 'dy': np.array([0.5, 0.5]),
+        'temperature': [np.full((2, 2), 300.0)] * 3,
+        'conductivity': [np.full((2, 2), 1.0)] * 2,
+        'solid_conductivity': np.full((2, 2), 1.0),
+        'hv': [np.full((2, 2), 10.0)] * 2,
+        'mass_x': [np.full((3, 2), 1.0), np.zeros((3, 2))],
+        'mass_y': [np.zeros((2, 3)), np.full((2, 3), 1.0)],
+    }
+    base_iso = audit_2d_level_independent(
+        iso, fluids=('air', 'air'), directions=(0, 2), inlet_T=(300.0, 300.0),
+        openings=(np.ones(2), np.ones(2)), sou_b=True)
+    assert base_iso['passed']
+    flipped = {**iso, 'mass_x': [iso['mass_x'][0].copy(), iso['mass_x'][1].copy()]}
+    flipped['mass_x'][0][1, 0] = -1.0
+    res_flip = audit_2d_level_independent(
+        flipped, fluids=('air', 'air'), directions=(0, 2), inlet_T=(300.0, 300.0),
+        openings=(np.ones(2), np.ones(2)), sou_b=True)
+    assert not res_flip['passed'] and not res_flip['gates']['mass_ok']
+    assert res_flip['max_local_mass_gap_kg_s_per_m'] == pytest.approx(2.0)
+
+    # 2. Real converged 2D stage passes formal 4-gate ledger on main & fine, signed prolongation, and all negative controls.
+    cfg = typed.configuration(outer=10)
+    prepared = prepare_case(cfg, case_id='ledger-audit-2d')
+    stage = run_stage(prepared)
+    p = prepared.parameters
+    fluids = (p['fluid_A'], p['fluid_B'])
+    directions = (int(p['dir_A']), int(p['dir_B']))
+    inlet_T = (float(p['T_inA']), float(p['T_inB']))
+    op_main = (np.asarray(p['boundary_openings']['A']['in_geom_frac'], dtype=np.float64),
+               np.asarray(p['boundary_openings']['B']['in_geom_frac'], dtype=np.float64))
+    main_lvl, fine_lvl = stage.native['main'], stage.native['fine']
+    assert fine_lvl is not None
+    nc_main = verify_2d_ledger_negative_controls(
+        main_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_main)
+    nc_fine = verify_2d_ledger_negative_controls(
+        fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=tuple(fine_lvl['inlet_profile']))
+    prolong = verify_signed_face_prolongation(main_lvl, fine_lvl)
+    assert nc_main['baseline']['passed'] and nc_fine['baseline']['passed'] and prolong['passed']

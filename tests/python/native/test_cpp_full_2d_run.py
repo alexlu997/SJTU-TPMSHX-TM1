@@ -1,4 +1,5 @@
 """Complete 2D results retain their state across native and process boundaries."""
+from collections.abc import Mapping
 from dataclasses import replace
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import pytest
 
 from tm1.run_control.cancellation import CancelledError
 from tm1.data_types.solver_checkpoint import SolverCheckpoint
-from tm1.file_io.case_io import save_case
+from tm1.file_io.case_io import load_case, save_case
 from tm1.file_io.result_io import load_result
 from tm1.file_io.solver_checkpoint_io import (
     save_solver_checkpoint, load_solver_checkpoint, load_checkpoint_case)
@@ -270,14 +271,119 @@ def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
     assert saved[fine+'thermal.mass_x.0'].size > saved['state.result.thermal.mass_x.0'].size
     assert saved[fine+'thermal.temperature.0'].size == 4*saved['state.result.thermal.temperature.0'].size
     compare_native(raw(prepared, resume_state=saved), expected)
-    # Immediate snapshot + double restore at refinement_boundary must stay bit-exact.
+    # Immediate snapshot + double restore at refinement_boundary must stay at the exact same cutpoint and bit-exact.
     resumed_snap = {}
     def snap_immediately(state):
         resumed_snap.update(state)
         raise PauseCheckpoint
     with pytest.raises(PauseCheckpoint):
         raw(prepared, resume_state=saved, checkpoint=snap_immediately)
+    assert resumed_snap['state.phase'][0] == saved['state.phase'][0] == 8
+    assert inner_position(resumed_snap) == inner_position(saved)
+    if route == 'model_h':
+        ilut_key = 'state.thermal.value.model_h.value.iteration.ilut_state'
+        assert resumed_snap[ilut_key][0] == saved[ilut_key][0]
     compare_native(raw(prepared, resume_state=resumed_snap), expected)
+
+
+def test_refinement_checkpoint_rejects_impossible_completed_outer_history():
+    """Flipping thermal_converged to 0 on a complete <budget outer_history entry must be rejected on restore."""
+    cfg = configuration(mode='model_h', outer=10)
+    cfg = replace(cfg, solver=replace(cfg.solver, Nx=4, Ny=6, model_h_max_iterations=100))
+    prepared = prepare_case(cfg, case_id='full2d-impossible-history')
+    saved = {}
+    def pause(state):
+        if state['state.phase'][0] == 8 and inner_position(state) >= 1:
+            saved.update(state)
+            raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        raw(prepared, checkpoint=pause)
+    assert int(saved['state.result.outer_history.0.thermal_converged'][0]) == 1
+    assert int(saved['state.result.outer_history.0.thermal_iterations'][0]) < 100
+    saved['state.result.outer_history.0.thermal_converged'][0] = 0
+    with pytest.raises(ValueError, match='continuation|unconverged|history'):
+        raw(prepared, resume_state=saved)
+
+
+def _assert_exact_bytes(actual, expected, path=''):
+    if isinstance(expected, Mapping):
+        assert actual.keys() == expected.keys(), path
+        for key in expected:
+            _assert_exact_bytes(actual[key], expected[key], f'{path}/{key}')
+    elif isinstance(expected, (list, tuple)):
+        assert len(actual) == len(expected), path
+        for i, (a, b) in enumerate(zip(actual, expected)):
+            _assert_exact_bytes(a, b, f'{path}[{i}]')
+    elif isinstance(expected, np.ndarray):
+        assert isinstance(actual, np.ndarray), path
+        assert actual.dtype == expected.dtype and actual.shape == expected.shape, path
+        assert actual.tobytes() == expected.tobytes(), path
+    else:
+        assert actual == expected, path
+
+
+def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):
+    """Natural 2D water_2d fine step 4 (>240 Krylov -> slow_prev) survives relocated HDF5 cross-thread restore byte-for-byte."""
+    from tm1.data_types.compute_config import ComputeConfig
+    cfg = ComputeConfig.from_json(ROOT / 'examples/three_module/air_2d.json')
+    cfg = replace(cfg, fluid_B=replace(cfg.fluid_B, type='water', u_mps=0.3, T_in_K=300.0, P_in_Pa=2e6))
+    prepared = prepare_case(cfg, case_id='full2d-natural-slow-step-water')
+    expected = run_case(prepared, stage_control(cpu_threads=2))
+    fine_recs = [r for r in expected.metadata['model_h_iterations']['records'] if r['stage'] == 'refined_thermal']
+    assert len(fine_recs) == 1
+    fine_rec = fine_recs[0]
+    expected_fine_outer = int(expected.run_status['outer_index'])
+    assert (fine_rec['outer_index'], fine_rec['attempt'], fine_rec['stage']) == (expected_fine_outer, 0, 'refined_thermal')
+    assert expected.boundary_fluxes['fine']['model_h_balance']['outer_index'] == expected_fine_outer
+    slow_steps = [st for st in fine_rec['linear_steps'] if st['krylov_steps'] > 240]
+    assert slow_steps, f"expected natural >240 Krylov step in water_2d fine solve: {fine_rec['linear_steps']}"
+    cut_step = int(slow_steps[0]['newton_step'])
+    assert len(fine_rec['linear_steps']) > cut_step
+    assert fine_rec['linear_steps'][cut_step]['rebuild_reason'] == 'slow_prev'
+
+    saved = {}
+    def pause_at_slow(state):
+        if state['state.phase'][0] == 8 and inner_position(state) == cut_step:
+            saved.update(state)
+            raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        run_case(prepared, stage_control(cpu_threads=2), checkpoint=pause_at_slow)
+    ilut_key = 'state.thermal.value.model_h.value.iteration.ilut_state'
+    assert int(saved[ilut_key][0]) == 2  # needs_rebuild after natural >240 Krylov step
+
+    orig_dir, reloc_dir = tmp_path / 'orig', tmp_path / 'relocated'
+    orig_dir.mkdir(); reloc_dir.mkdir()
+    case_path = save_case(prepared, orig_dir / 'case.h5')
+    ckpt_path = orig_dir / 'checkpoint.h5'
+    save_solver_checkpoint(SolverCheckpoint(str(case_path), prepared.case_id, prepared.model_refs, saved, FORMAT), ckpt_path)
+    reloc_case = reloc_dir / 'case.h5'
+    reloc_ckpt = reloc_dir / 'checkpoint.h5'
+    reloc_case.write_bytes(case_path.read_bytes())
+    reloc_ckpt.write_bytes(ckpt_path.read_bytes())
+    case_path.unlink(); ckpt_path.unlink()
+
+    loaded = load_solver_checkpoint(reloc_ckpt)
+    reloc_prepared = load_case(reloc_case)
+    # Immediate snapshot after restore must keep the exact same cutpoint and needs_rebuild state.
+    imm_snap = {}
+    def snap_now(state):
+        imm_snap.update(state)
+        raise PauseCheckpoint
+    with pytest.raises(PauseCheckpoint):
+        run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=loaded.native_state, checkpoint=snap_now)
+    assert int(imm_snap['state.phase'][0]) == 8 and inner_position(imm_snap) == cut_step and int(imm_snap[ilut_key][0]) == 2
+
+    resumed = run_case(reloc_prepared, stage_control(cpu_threads=1), resume_state=loaded.native_state)
+    for key in ('Ta', 'Tb', 'Ts', 'P_report_A', 'P_report_B'):
+        _assert_exact_bytes(resumed.fields[key], expected.fields[key], f'fields/{key}')
+    for key in ('mass_A', 'mass_B'):
+        _assert_exact_bytes(resumed.boundary_fluxes[key], expected.boundary_fluxes[key], f'bf/{key}')
+    _assert_exact_bytes(resumed.pressure_evidence, expected.pressure_evidence, 'pressure_evidence')
+    for key in ('Ta', 'Tb', 'Ts'):
+        _assert_exact_bytes(np.asarray(resumed.boundary_fluxes['fine'][key]),
+                            np.asarray(expected.boundary_fluxes['fine'][key]), f'fine/{key}')
+    _assert_exact_bytes(resumed.boundary_fluxes['fine']['energy'], expected.boundary_fluxes['fine']['energy'], 'fine/energy')
+    assert resumed.metadata['model_h_iterations'] == expected.metadata['model_h_iterations']
 
 
 @pytest.mark.parametrize('outer', [0, 1])

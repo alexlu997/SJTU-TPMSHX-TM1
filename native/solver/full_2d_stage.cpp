@@ -171,7 +171,8 @@ void fill(PlaneRaw& o,PlaneBuffers& owner,const Full2DProblem& p) {
         owner.energy_outer_settings.push_back(settings);
     }
     if(r.refined && r.refined->thermal.model_h_iterations)
-        append_model_h_record(*r.refined->thermal.model_h_iterations,r.refined->thermal.model_h_coupled_call,r.iterations,true);
+        append_model_h_record(*r.refined->thermal.model_h_iterations,r.refined->thermal.model_h_coupled_call,
+            r.iterations>0?r.iterations-1:0,true);
     o.outer_history=owner.outer.data(); o.outer_history_count=owner.outer.size();
     o.q_total=r.q_total; o.q_solid=r.q_solid; o.energy_imbalance=r.energy_imbalance;
     for (std::size_t side=0;side<2;++side) o.nu_observations[side]=nu_observation_view(r.nu_observations[side]);

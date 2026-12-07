@@ -199,12 +199,70 @@ def _model_h_balance(Ta, Tb, Ts, K_A, K_B, K_s, hv_A, hv_B, dx, dy,
         passed=bool(equations_ok and abs(net + total_src) / scale <= 0.005 and abs(solid_sum) / scale <= 0.01))
 
 
+FORMAL_L1_TOL = 1e-7
+FORMAL_NET_TOL = 1e-7
+FORMAL_TELESCOPING_TOL_W_PER_M = 1e-11
+FORMAL_LOCAL_MASS_TOL_KG_S_PER_M = 1e-8
+
+
+def prolong_signed_mass_faces_2d(coarse_mx, coarse_my, dx, dy, fine_dx, fine_dy):
+    """Independent signed conservative prolongation of 2D coarse face mass fluxes to a fine grid."""
+    dx = np.asarray(dx, dtype=np.float64)
+    dy = np.asarray(dy, dtype=np.float64)
+    fine_dx = np.asarray(fine_dx, dtype=np.float64)
+    fine_dy = np.asarray(fine_dy, dtype=np.float64)
+    coarse_mx = np.asarray(coarse_mx, dtype=np.float64).reshape(len(dx) + 1, len(dy))
+    coarse_my = np.asarray(coarse_my, dtype=np.float64).reshape(len(dx), len(dy) + 1)
+
+    x = np.concatenate(([0.0], np.cumsum(dx)))
+    y = np.concatenate(([0.0], np.cumsum(dy)))
+    xf = np.concatenate(([0.0], np.cumsum(fine_dx)))
+    yf = np.concatenate(([0.0], np.cumsum(fine_dy)))
+    xf[-1] = x[-1]
+    yf[-1] = y[-1]
+
+    overlap_x = np.maximum(0.0, np.minimum(xf[1:, None], x[None, 1:]) - np.maximum(xf[:-1, None], x[None, :-1]))
+    overlap_y = np.maximum(0.0, np.minimum(yf[1:, None], y[None, 1:]) - np.maximum(yf[:-1, None], y[None, :-1]))
+
+    jx = np.empty((len(xf), len(dy)), dtype=np.float64)
+    for j in range(len(dy)):
+        jx[:, j] = np.interp(xf, x, coarse_mx[:, j]) / dy[j]
+    jy = np.empty((len(dx), len(yf)), dtype=np.float64)
+    for i in range(len(dx)):
+        jy[i, :] = np.interp(yf, y, coarse_my[i, :]) / dx[i]
+
+    fine_mx = jx @ overlap_y.T
+    fine_my = overlap_x @ jy
+    return fine_mx, fine_my
+
+
+def verify_signed_face_prolongation(coarse_level, fine_level, *, tol=1e-12):
+    """Verify fine signed face mass fluxes match independent coarse-to-fine prolongation on both sides."""
+    max_diffs = {}
+    for side, label in enumerate('AB'):
+        exp_mx, exp_my = prolong_signed_mass_faces_2d(
+            coarse_level['mass_x'][side], coarse_level['mass_y'][side],
+            coarse_level['dx'], coarse_level['dy'],
+            fine_level['dx'], fine_level['dy'],
+        )
+        act_mx = np.asarray(fine_level['mass_x'][side], dtype=np.float64).reshape(exp_mx.shape)
+        act_my = np.asarray(fine_level['mass_y'][side], dtype=np.float64).reshape(exp_my.shape)
+        max_diffs[label] = float(max(np.max(np.abs(act_mx - exp_mx)), np.max(np.abs(act_my - exp_my))))
+    overall = max(max_diffs.values())
+    return dict(per_side_max_abs_kg_s_per_m=max_diffs, max_abs_kg_s_per_m=overall, passed=bool(overall <= tol))
+
+
 def audit_2d_level_independent(thermal_level, *, fluids, directions, inlet_T, openings,
                                sou_b=True, sources=None):
     """Independent 2D energy/mass ledger for one thermal level (coarse main or fine Richardson).
 
     Uses the exact thermal-call K, hv, mass_x, mass_y, and returned three-field
-    temperatures of the same call, normalizing by level max(|Q_A|, |Q_B|, 1 W/m).
+    temperatures of the same call, normalizing by level max(|Q_A|, |Q_B|, 1 W/m),
+    and enforces all four approved formal gates:
+      - max_phase_l1_ratio <= 1e-7
+      - energy_error_over_port_scale <= 1e-7
+      - abs(telescoping_error_W_per_m) <= 1e-11 W/m
+      - max_local_mass_gap_kg_s_per_m <= 1e-8 kg/(s*m)
     """
     from tm1.physical_models.tpms_props import model_h_coefficients
 
@@ -231,21 +289,41 @@ def audit_2d_level_independent(thermal_level, *, fluids, directions, inlet_T, op
     q_a = bal['A']['Q_advective_W_per_m']
     q_b = bal['B']['Q_advective_W_per_m']
     port_scale = max(abs(q_a), abs(q_b), 1.0)
+    total_src = 0.0 if sources is None else sum(
+        float(np.sum(np.asarray(s, dtype=np.float64) * (dx[:, None] * dy[None, :])))
+        for s in sources if s is not None
+    )
     energy_err = max(
-        abs(bal['net_boundary_in_W_per_m'] + (0.0 if sources is None else sum(float(np.sum(s * (dx[:, None] * dy[None, :]))) for s in sources if s is not None))),
+        abs(bal['net_boundary_in_W_per_m'] + total_src),
         abs(bal['A']['residual_sum_W_per_m']),
         abs(bal['B']['residual_sum_W_per_m']),
         abs(bal['solid_residual_sum_W_per_m']),
     )
     mass_rel = {}
+    local_mass_abs = {}
     for side, label in enumerate('AB'):
         m_in = max(bal[label]['mass_in_kg_s_per_m'], 1e-30)
+        local_abs = float(bal[label]['mass_local_max_abs_kg_s_per_m'])
+        local_mass_abs[label] = local_abs
         mass_rel[label] = dict(
             global_rel=abs(bal[label]['mass_net_out_kg_s_per_m']) / m_in,
-            local_max_rel=bal[label]['mass_local_max_abs_kg_s_per_m'] / m_in,
+            local_max_rel=local_abs / m_in,
+            local_max_abs_kg_s_per_m=local_abs,
         )
+    max_local_mass_gap = max(local_mass_abs.values())
     l1_ratios = {k: v / port_scale for k, v in bal['_phase_l1_W_per_m'].items()}
     max_phase_l1_ratio = max(l1_ratios.values())
+    energy_ratio = energy_err / port_scale
+    telescoping_abs = abs(float(bal['telescoping_error_W_per_m']))
+    gates = dict(
+        finite_ok=bool(bal['finite']),
+        boundary_complete_ok=bool(bal['physical_boundary_complete']),
+        l1_ok=bool(np.isfinite(max_phase_l1_ratio) and max_phase_l1_ratio <= FORMAL_L1_TOL),
+        net_ok=bool(np.isfinite(energy_ratio) and energy_ratio <= FORMAL_NET_TOL),
+        telescoping_ok=bool(np.isfinite(telescoping_abs) and telescoping_abs <= FORMAL_TELESCOPING_TOL_W_PER_M),
+        mass_ok=bool(np.isfinite(max_local_mass_gap) and max_local_mass_gap <= FORMAL_LOCAL_MASS_TOL_KG_S_PER_M),
+    )
+    formal_passed = all(gates.values())
     return dict(
         balance=bal,
         port_scale_W_per_m=port_scale,
@@ -254,29 +332,39 @@ def audit_2d_level_independent(thermal_level, *, fluids, directions, inlet_T, op
         l1_ratios=l1_ratios,
         max_phase_l1_ratio=max_phase_l1_ratio,
         telescoping_error_W_per_m=bal['telescoping_error_W_per_m'],
-        telescoping_rel=abs(bal['telescoping_error_W_per_m']) / port_scale,
-        energy_error_over_port_scale=energy_err / port_scale,
+        telescoping_abs_W_per_m=telescoping_abs,
+        telescoping_rel=telescoping_abs / port_scale,
+        energy_error_over_port_scale=energy_ratio,
         cell_max_rel=max(bal['A']['residual_cellmax_rel'], bal['B']['residual_cellmax_rel'],
                          bal['solid_residual_cellmax_rel']),
         mass_rel=mass_rel,
+        local_mass_gap_kg_s_per_m=local_mass_abs,
+        max_local_mass_gap_kg_s_per_m=max_local_mass_gap,
         boundary_complete=bal['physical_boundary_complete'],
-        passed=bal['passed'],
+        legacy_balance_passed=bool(bal['passed']),
+        gates=gates,
+        passed=formal_passed,
     )
 
 
 def verify_2d_ledger_negative_controls(thermal_level, *, fluids, directions, inlet_T, openings, sou_b=True):
-    """Run all 4 mandatory negative controls proving the 2D independent ledger rejects defects.
+    """Run all mandatory NOTE §3 negative controls proving the formal 2D ledger gate rejects defects.
 
-    1. Non-conservative mass face perturbation -> mass_rel rises above 1e-3.
-    2. Temperature perturbation -> cell_max_rel & energy_error break gate.
-    3. Unknown non-inlet inward mass face -> boundary_complete becomes False and passed becomes False.
-    4. Unbalanced explicit volumetric source -> energy_error_over_port_scale breaks gate.
+    Baseline must pass the formal 4-gate check first, then every control must fail `r['passed']`:
+    1. 1-cell Ta perturbation -> fails L1/net gate and formal `passed`.
+    2. 1-face signed mass flip -> fails local mass gate (`> 1e-8 kg/(s*m)`) and formal `passed`.
+    3. 2-cell opposite-sign cancelling Ta perturbation -> fails L1 gate and formal `passed`.
+    4. 2-cell opposite-sign cancelling manufactured source (zero net sum!) -> preserves net balance
+       while failing L1 gate (`> 1e-7`) and formal `passed`.
+    5. Unknown non-inlet inward mass face -> fails `boundary_complete` and formal `passed`.
     """
     base = audit_2d_level_independent(
         thermal_level, fluids=fluids, directions=directions,
         inlet_T=inlet_T, openings=openings, sou_b=sou_b,
     )
-    assert base['passed'] and base['boundary_complete'], 'baseline level must pass before negative controls'
+    assert base['passed'] and base['boundary_complete'], (
+        f"baseline level must pass formal 4-gate check before negative controls: gates={base['gates']}"
+    )
 
     def clone_level():
         return {
@@ -290,39 +378,95 @@ def verify_2d_ledger_negative_controls(thermal_level, *, fluids, directions, inl
             'mass_y': [np.array(m, copy=True) for m in thermal_level['mass_y']],
         }
 
-    # Control 1: non-conservative interior mass face perturbation
+    dx = np.asarray(thermal_level['dx'], dtype=np.float64)
+    dy = np.asarray(thermal_level['dy'], dtype=np.float64)
+    shape = (len(dx), len(dy))
+    area = dx[:, None] * dy[None, :]
+    hva = np.asarray(thermal_level['hv'][0], dtype=np.float64).reshape(shape)
+    port_scale = base['port_scale_W_per_m']
+
+    # Control 1: 1-cell Ta perturbation breaking formal gate
     c1 = clone_level()
-    m_scale = max(base['balance']['A']['mass_in_kg_s_per_m'], 1e-6)
-    c1['mass_x'][0][1, 0] += 0.05 * m_scale
+    c1_cell = (min(1, shape[0] - 1), min(1, shape[1] - 1))
+    cell_sens = max(float(hva[c1_cell] * area[c1_cell]), 1e-6)
+    dt_one = max(1.0, 1e-5 * port_scale / cell_sens)
+    c1['temperature'][0][c1_cell] += dt_one
     r1 = audit_2d_level_independent(c1, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=openings, sou_b=sou_b)
-    assert r1['mass_rel']['A']['local_max_rel'] > 1e-2, 'negative control 1 (mass) failed to trigger'
+    assert (not r1['passed']) and (not r1['gates']['l1_ok']), (
+        f"negative control 1 (1-cell Ta) failed to trip formal gate: {r1['gates']}"
+    )
 
-    # Control 2: temperature perturbation breaking cell residual
+    # Control 2: 1-face mass sign flip (non-zero interior face) breaking local mass gap > 1e-8 kg/(s*m)
     c2 = clone_level()
-    c2['temperature'][0][0, 0] += 5.0
-    r2 = audit_2d_level_independent(c2, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=openings, sou_b=sou_b)
-    assert (not r2['passed']) or r2['cell_max_rel'] > 0.01 or r2['energy_error_over_port_scale'] > 1e-3, (
-        'negative control 2 (temperature) failed to trigger')
-
-    # Control 3: unknown non-inlet inward mass face
-    c3 = clone_level()
-    d0 = directions[0]
-    if d0 < 2:
-        c3['mass_y'][0][0, 0] = 0.01 * m_scale  # y- is non-inlet when direction is x-/x+
+    mx_a = c2['mass_x'][0]
+    my_a = c2['mass_y'][0]
+    interior_mx = mx_a[1:-1, :] if mx_a.shape[0] > 2 else mx_a
+    interior_my = my_a[:, 1:-1] if my_a.shape[1] > 2 else my_a
+    if float(np.max(np.abs(interior_mx))) >= float(np.max(np.abs(interior_my))) and float(np.max(np.abs(interior_mx))) > 1e-7:
+        idx = np.unravel_index(int(np.argmax(np.abs(interior_mx))), interior_mx.shape)
+        if mx_a.shape[0] > 2:
+            mx_a[idx[0] + 1, idx[1]] = -mx_a[idx[0] + 1, idx[1]]
+        else:
+            mx_a[idx] = -mx_a[idx]
+    elif float(np.max(np.abs(interior_my))) > 1e-7:
+        idx = np.unravel_index(int(np.argmax(np.abs(interior_my))), interior_my.shape)
+        if my_a.shape[1] > 2:
+            my_a[idx[0], idx[1] + 1] = -my_a[idx[0], idx[1] + 1]
+        else:
+            my_a[idx] = -my_a[idx]
     else:
-        c3['mass_x'][0][0, 0] = 0.01 * m_scale  # x- is non-inlet when direction is y-/y+
-    r3 = audit_2d_level_independent(c3, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=openings, sou_b=sou_b)
-    assert (not r3['boundary_complete']) and (not r3['passed']), 'negative control 3 (unknown inflow) failed to trigger'
+        mx_a[min(1, mx_a.shape[0] - 1), 0] += 1e-5
+    r2 = audit_2d_level_independent(c2, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=openings, sou_b=sou_b)
+    assert (not r2['passed']) and (not r2['gates']['mass_ok']) and r2['max_local_mass_gap_kg_s_per_m'] > FORMAL_LOCAL_MASS_TOL_KG_S_PER_M, (
+        f"negative control 2 (1-face mass sign flip) failed to trip formal mass gate: {r2['gates']} gap={r2['max_local_mass_gap_kg_s_per_m']}"
+    )
 
-    # Control 4: unbalanced explicit source term on the ledger
-    shape = (len(thermal_level['dx']), len(thermal_level['dy']))
-    area_total = float(np.sum(np.asarray(thermal_level['dx'])[:, None] * np.asarray(thermal_level['dy'])[None, :]))
-    src_a = np.full(shape, 0.2 * base['port_scale_W_per_m'] / max(area_total, 1e-12), dtype=np.float64)
+    # Control 3: 2-cell cancelling Ta perturbation (+dt, -dt)
+    c3 = clone_level()
+    p0 = (0, 0)
+    p1 = (0, 1) if shape[1] > 1 else (1, 0)
+    pair_sens = max(float(hva[p0] * area[p0] + hva[p1] * area[p1]), 1e-6)
+    dt_cancel = max(1e-6, 5e-6 * port_scale / pair_sens)
+    c3['temperature'][0][p0] += dt_cancel
+    c3['temperature'][0][p1] -= dt_cancel
+    r3 = audit_2d_level_independent(c3, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=openings, sou_b=sou_b)
+    assert (not r3['passed']) and (not r3['gates']['l1_ok']), (
+        f"negative control 3 (2-cell cancelling Ta) failed to trip formal L1 gate: {r3['gates']}"
+    )
+
+    # Control 4: 2-cell cancelling manufactured source (+q, -q) with exact zero total source sum
+    # Net global energy balance stays <= 1e-7, while phase L1 breaks > 1e-7 and fails formal gate!
+    src_a = np.zeros(shape, dtype=np.float64)
+    q_pert = 5e-7 * port_scale  # 2 * q_pert / port_scale = 1e-6 > 1e-7
+    src_a[p0] = +q_pert / area[p0]
+    src_a[p1] = -q_pert / area[p1]
     r4 = audit_2d_level_independent(
         thermal_level, fluids=fluids, directions=directions,
         inlet_T=inlet_T, openings=openings, sou_b=sou_b,
         sources=(src_a, np.zeros(shape), np.zeros(shape)),
     )
-    assert (not r4['passed']) and r4['energy_error_over_port_scale'] > 0.05, (
-        'negative control 4 (source imbalance) failed to trigger')
-    return {'baseline': base, 'mass_nc': r1, 'temp_nc': r2, 'inflow_nc': r3, 'source_nc': r4}
+    assert (not r4['passed']) and (not r4['gates']['l1_ok']) and r4['gates']['net_ok'], (
+        f"negative control 4 (2-cell cancelling manufactured source) failed: {r4['gates']} "
+        f"l1={r4['max_phase_l1_ratio']:.3e} net={r4['energy_error_over_port_scale']:.3e}"
+    )
+
+    # Control 5: unknown non-inlet inward mass face breaking boundary completeness
+    c5 = clone_level()
+    m_scale = max(base['balance']['A']['mass_in_kg_s_per_m'], 1e-6)
+    if directions[0] < 2:
+        c5['mass_y'][0][0, 0] = 0.01 * m_scale
+    else:
+        c5['mass_x'][0][0, 0] = 0.01 * m_scale
+    r5 = audit_2d_level_independent(c5, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=openings, sou_b=sou_b)
+    assert (not r5['boundary_complete']) and (not r5['passed']), (
+        f"negative control 5 (unknown inflow) failed to trip formal gate: {r5['gates']}"
+    )
+
+    return {
+        'baseline': base,
+        'one_cell_ta_nc': r1,
+        'mass_sign_flip_nc': r2,
+        'two_cell_cancelling_ta_nc': r3,
+        'two_cell_cancelling_source_nc': r4,
+        'unknown_inflow_nc': r5,
+    }

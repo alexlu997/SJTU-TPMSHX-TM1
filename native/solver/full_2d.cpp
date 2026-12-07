@@ -1247,6 +1247,16 @@ void validate_continuation(const Full2DProblem& p,const Full2DControl& c,const F
                 && !call.boundary_complete && no_temp_update
                 && (i+1!=outer || thermal_active
                     || (r.thermal.physical_audit.has_value() && !r.thermal.physical_audit->boundary_complete));
+            if(rec.thermal_converged) {
+                if(!call.boundary_complete || rec.thermal_iterations<2 || rec.thermal_iterations>main_budget)
+                    throw std::invalid_argument("invalid full 2D continuation converged coupled history entry");
+            } else {
+                const bool legal_zero_budget=main_budget==0 && rec.thermal_iterations==0;
+                const bool legal_exhausted=call.boundary_complete && main_budget>0
+                    && rec.thermal_iterations==main_budget;
+                if(!legal_zero_budget && !legal_exhausted && !legal_incomp)
+                    throw std::invalid_argument("invalid full 2D continuation unconverged coupled history entry");
+            }
             validate_coupled_call(call,rec.thermal_iterations,main_budget,legal_incomp);
         } else if(rec.model_h_iterations || rec.model_h_coupled_call) {
             throw std::invalid_argument("unexpected full 2D continuation model-h history");
