@@ -284,7 +284,7 @@ def test_inner_refinement_checkpoint_keeps_complete_result(route, position):
 
 
 def test_refinement_checkpoint_rejects_impossible_completed_outer_history():
-    """Flipping thermal_converged to 0 on a complete <budget outer_history entry must be rejected on restore."""
+    """Flipping thermal_converged or violating thermal_residual < tol on completed outer_history must be rejected."""
     cfg = configuration(mode='model_h', outer=10)
     cfg = replace(cfg, solver=replace(cfg.solver, Nx=4, Ny=6, model_h_max_iterations=100))
     prepared = prepare_case(cfg, case_id='full2d-impossible-history')
@@ -297,18 +297,29 @@ def test_refinement_checkpoint_rejects_impossible_completed_outer_history():
         raw(prepared, checkpoint=pause)
     assert int(saved['state.result.outer_history.0.thermal_converged'][0]) == 1
     assert int(saved['state.result.outer_history.0.thermal_iterations'][0]) < 100
-    saved['state.result.outer_history.0.thermal_converged'][0] = 0
+    tol = float(saved['state.result.outer_history.0.model_h_iterations.value.temperature_tolerance'][0])
+    assert float(saved['state.result.outer_history.0.thermal_residual'][0]) < tol
+
+    bad_flag = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in saved.items()}
+    bad_flag['state.result.outer_history.0.thermal_converged'][0] = 0
     with pytest.raises(ValueError, match='continuation|unconverged|history'):
-        raw(prepared, resume_state=saved)
+        raw(prepared, resume_state=bad_flag)
+
+    # Residual equal to tolerance (== tol) and above tolerance (5.0 K) must both be rejected on a converged entry.
+    for bad_res in (tol, 5.0):
+        bad = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in saved.items()}
+        bad['state.result.outer_history.0.thermal_residual'][0] = bad_res
+        with pytest.raises(ValueError, match='continuation|converged|history'):
+            raw(prepared, resume_state=bad)
 
 
 def _assert_exact_bytes(actual, expected, path=''):
     if isinstance(expected, Mapping):
-        assert actual.keys() == expected.keys(), path
+        assert isinstance(actual, Mapping) and actual.keys() == expected.keys(), path
         for key in expected:
             _assert_exact_bytes(actual[key], expected[key], f'{path}/{key}')
     elif isinstance(expected, (list, tuple)):
-        assert len(actual) == len(expected), path
+        assert type(actual) is type(expected) and len(actual) == len(expected), path
         for i, (a, b) in enumerate(zip(actual, expected)):
             _assert_exact_bytes(a, b, f'{path}[{i}]')
     elif isinstance(expected, np.ndarray):
@@ -316,7 +327,11 @@ def _assert_exact_bytes(actual, expected, path=''):
         assert actual.dtype == expected.dtype and actual.shape == expected.shape, path
         assert actual.tobytes() == expected.tobytes(), path
     else:
-        assert actual == expected, path
+        assert type(actual) is type(expected), f'{path}: type {type(actual)} != {type(expected)}'
+        if isinstance(expected, float):
+            assert np.float64(actual).tobytes() == np.float64(expected).tobytes(), path
+        else:
+            assert actual == expected, path
 
 
 def test_natural_2d_water_fine_slow_step_hdf5_relocated_cross_thread_resume(tmp_path):

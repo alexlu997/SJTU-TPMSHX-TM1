@@ -337,9 +337,11 @@ def test_full2d_velocity_relaxation_record_survives_storage(tmp_path, relaxation
 
 
 def test_independent_2d_ledger_formal_gates_and_negative_controls():
-    """Verify 2D formal 4-gate ledger rejects isothermal mass flip and all NOTE §3 negative controls."""
+    """Verify 2D formal 4-gate ledger rejects isothermal mass flip, NOTE §3 small perturbations, and uses exact fine overlap."""
     from tests.python.native.model_h_audit_2d import (
-        audit_2d_level_independent, verify_2d_ledger_negative_controls, verify_signed_face_prolongation,
+        audit_2d_level_independent, fine_geometric_openings_2d,
+        verify_2d_ledger_negative_controls, verify_2d_ledger_small_perturbation_controls,
+        verify_signed_face_prolongation,
     )
     # 1. Isothermal 2x2 mass-flip counterexample (L1=0, local mass gap=2.0 kg/(s*m)) must fail formal gate.
     iso = {
@@ -363,9 +365,18 @@ def test_independent_2d_ledger_formal_gates_and_negative_controls():
     assert not res_flip['passed'] and not res_flip['gates']['mass_ok']
     assert res_flip['max_local_mass_gap_kg_s_per_m'] == pytest.approx(2.0)
 
-    # 2. Real converged 2D model-h stage passes formal 4-gate ledger on main & fine, signed prolongation, and all negative controls.
+    # 1b. Two fixed-amplitude NOTE §3 small-perturbation 2D regressions (1e-6 K and 1e-7 K on manufactured source).
+    small_nc = verify_2d_ledger_small_perturbation_controls()
+    assert not small_nc['perturbation_1e6_K']['passed']
+    assert not small_nc['manufactured_source_1e7_K']['passed']
+
+    # 2. Graded inlet with partial fine-cell overlap: true geometric overlap passes formal 4-gate fine ledger,
+    # while damped inlet_profile fails.
     cfg = typed.configuration(mode='model_h', outer=10)
-    prepared = prepare_case(cfg, case_id='ledger-audit-2d')
+    # Shift port A center/width slightly so port bounds cut partially across fine cells on the graded inlet.
+    half_h = float(cfg.geometry.H_dom_m) * 0.5
+    cfg = replace(cfg, bc_A=replace(cfg.bc_A, in_ctr=half_h, in_w=0.37 * float(cfg.geometry.H_dom_m)))
+    prepared = prepare_case(cfg, case_id='ledger-audit-2d-partial-fine')
     stage = run_stage(prepared)
     p = prepared.parameters
     fluids = (p['fluid_A'], p['fluid_B'])
@@ -375,10 +386,17 @@ def test_independent_2d_ledger_formal_gates_and_negative_controls():
                np.asarray(p['boundary_openings']['B']['in_geom_frac'], dtype=np.float64))
     main_lvl, fine_lvl = stage.native['main'], stage.native['fine']
     assert fine_lvl is not None
+    op_fine = fine_geometric_openings_2d(p, fine_lvl['dx'], fine_lvl['dy'])
+    # Confirm we actually have a partial-coverage fine cell (0 < opening < 1) AND a graded inlet profile difference.
+    assert np.any((op_fine[0] > 1e-6) & (op_fine[0] < 1.0 - 1e-6)), f'expected partial fine-cell overlap: {op_fine[0]}'
+    assert np.max(np.abs(op_fine[0] - fine_lvl['inlet_profile'][0])) > 1e-3
+    wrong_prof_audit = audit_2d_level_independent(
+        fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T,
+        openings=(fine_lvl['inlet_profile'][0], fine_lvl['inlet_profile'][1]),
+    )
+    assert not wrong_prof_audit['passed'], 'graded inlet_profile must NOT pass as geometric opening'
     nc_main = verify_2d_ledger_negative_controls(
         main_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_main)
-    op_fine = (np.where(fine_lvl['inlet_profile'][0] > 0.0, 1.0, 0.0) if np.all((op_main[0] == 0.0) | (op_main[0] == 1.0)) else np.repeat(op_main[0], 2),
-               np.where(fine_lvl['inlet_profile'][1] > 0.0, 1.0, 0.0) if np.all((op_main[1] == 0.0) | (op_main[1] == 1.0)) else np.repeat(op_main[1], 2))
     nc_fine = verify_2d_ledger_negative_controls(
         fine_lvl, fluids=fluids, directions=directions, inlet_T=inlet_T, openings=op_fine)
     prolong = verify_signed_face_prolongation(main_lvl, fine_lvl)

@@ -261,45 +261,140 @@ void continuation_2d() {
         require(actual.temperature == expected.temperature, "2D prescribed continuation differs");
     }
 
-    // Mid-step cancellation at Newton start, GMRES restart, and line-search trial:
-    // restoring from the prior complete snapshot reproduces the uncancelled full solve byte-for-byte.
+    // Mid-step cancellation at Newton start, a REAL GMRES(30) restart (after completing the
+    // first 30-step Krylov cycle), and line-search trial: restoring from the prior complete
+    // snapshot reproduces the uncancelled full solve byte-for-byte.
     {
-        Fixture<2> expected(false, true, 15, false, false);
-        expected.control.q_relative_tolerance = 1e-4;
-        expected.control.temperature_tolerance = .01;
-        auto ref_owner = expected.start();
-        ref_owner->advance();
-        require(ref_owner->phase() == ModelHPhase::active, "expected active 2D run after step 1");
-        const std::size_t calls_before_step2 = expected.callbacks.calls;
-        ref_owner->advance();
-        const std::size_t calls_after_step2 = expected.callbacks.calls;
-        require(calls_after_step2 >= calls_before_step2 + 3,
-            "2D step 2 must check cancel at Newton start, GMRES restart, and line-search trial");
-        while (ref_owner->phase() == ModelHPhase::active) ref_owner->advance();
-        const auto reference = ref_owner->take_result();
-        require(reference.stop == TemperatureStop::converged && reference.iterations >= 2,
-            "2D cancel-restore fixture needs at least 2 iterations");
+        struct RestartFixture2D {
+            static constexpr std::size_t nx = 32, ny = 32, n = nx * ny;
+            Vector dx = Vector(nx, 0.002), dy = Vector(ny, 0.002), dz = Vector{1.0};
+            Vector ka = Vector(n, 0.03), kb = Vector(n, 0.6), ks = Vector(n, 200.0);
+            Vector hva = Vector(n, 5.0e5), hvb = Vector(n, 5.0e5);
+            Vector ax = Vector((nx + 1) * ny, 0.02), ay = Vector(nx * (ny + 1), 0.0);
+            Vector bx = Vector((nx + 1) * ny, -0.02), by = Vector(nx * (ny + 1), 0.0);
+            std::array<Vector, 3> temperature{Vector(n), Vector(n), Vector(n)};
+            GridView grid{nx, ny, 1, view(dx), view(dy), view(dz)};
+            Callbacks callbacks;
+            ModelHControl2D control{};
+            PhysicalHeatLedger ledger;
 
-        // Trigger cancel at Newton start (c0+1), GMRES restart (c0+2), and line-search trial (c0+3).
-        for (std::size_t offset : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
-            Fixture<2> cancelled(false, true, 15, false, false);
-            cancelled.control.q_relative_tolerance = 1e-4;
-            cancelled.control.temperature_tolerance = .01;
+            RestartFixture2D() {
+                control.max_iterations = 20;
+                control.q_relative_tolerance = 1e-4;
+                control.temperature_tolerance = 0.01;
+                control.strict_energy_balance = false;
+                control.warm_start = true;
+                control.cancel = cancel;
+                control.progress = progress;
+                control.context = &callbacks;
+                control.step_limit = 1.0;
+                // Add exact divergence-free interior stream-function swirl (discrete curl of psi)
+                // so ILUT(fill=25) is approximate and GMRES(30) crosses the first Krylov restart.
+                auto psi = [&](std::size_t i, std::size_t j) -> double {
+                    if (i == 0 || i >= nx || j == 0 || j >= ny) return 0.0;
+                    const double s = std::sin(3.141592653589793 * static_cast<double>(i) / static_cast<double>(nx))
+                        * std::sin(3.141592653589793 * static_cast<double>(j) / static_cast<double>(ny));
+                    return 0.015 * s * s;
+                };
+                for (std::size_t i = 0; i <= nx; ++i) {
+                    for (std::size_t j = 0; j < ny; ++j) {
+                        const double d = psi(i, j + 1) - psi(i, j);
+                        ax[i * ny + j] += d;
+                        bx[i * ny + j] -= d;
+                    }
+                }
+                for (std::size_t i = 0; i < nx; ++i) {
+                    for (std::size_t j = 0; j <= ny; ++j) {
+                        const double d = -(psi(i + 1, j) - psi(i, j));
+                        ay[i * (ny + 1) + j] += d;
+                        by[i * (ny + 1) + j] -= d;
+                    }
+                }
+                for (std::size_t i = 0; i < nx; ++i) {
+                    for (std::size_t j = 0; j < ny; ++j) {
+                        const std::size_t idx = i * ny + j;
+                        const double xi = static_cast<double>(i) / static_cast<double>(nx - 1);
+                        temperature[0][idx] = 380.0 - 40.0 * xi;
+                        temperature[1][idx] = 300.0 + 40.0 * (1.0 - xi);
+                        temperature[2][idx] = 340.0;
+                    }
+                }
+            }
+            TemperatureStateView fields() {
+                return {{temperature[0].data(), n}, {temperature[1].data(), n}, {temperature[2].data(), n}};
+            }
+            ModelHFluid2D a() const { return {Fluid::air, view(ka), view(hva), view(ax), view(ay), {0, 380.0, {}, {}, {}}}; }
+            ModelHFluid2D b() const { return {Fluid::water, view(kb), view(hvb), view(bx), view(by), {1, 300.0, {}, {}, {}}}; }
+            std::unique_ptr<ModelHRun2D> start() {
+                return std::make_unique<ModelHRun2D>(grid, a(), b(), view(ks), fields(), control, ArrayView<const double>{}, &ledger);
+            }
+            std::unique_ptr<ModelHRun2D> restore(const ModelHRunState2D& state) {
+                return std::make_unique<ModelHRun2D>(grid, a(), b(), view(ks), fields(), control, state, ArrayView<const double>{}, &ledger);
+            }
+        };
+
+        RestartFixture2D expected;
+        auto ref_owner = expected.start();
+        std::vector<std::size_t> step_calls_before, step_calls_after;
+        while (ref_owner->phase() == ModelHPhase::active) {
+            step_calls_before.push_back(expected.callbacks.calls);
+            ref_owner->advance();
+            step_calls_after.push_back(expected.callbacks.calls);
+        }
+        const auto reference = ref_owner->take_result();
+        require(reference.stop == TemperatureStop::converged && reference.linear_steps.size() >= 2,
+            "2D restart cancel-restore fixture did not converge in >= 2 steps");
+
+        // Find a step >= 1 (so a prior complete snapshot exists) that crosses the first GMRES(30) cycle.
+        const std::size_t restart_len = static_cast<std::size_t>(model_h_common::gmres_policy_2d().restart);
+        std::size_t target_idx = reference.linear_steps.size();
+        for (std::size_t idx = 1; idx < reference.linear_steps.size(); ++idx) {
+            if (reference.linear_steps[idx].krylov_steps > restart_len) {
+                target_idx = idx;
+                break;
+            }
+        }
+        if (target_idx == reference.linear_steps.size()) {
+            // Check step 0 if later steps were warm-started under restart_len.
+            if (reference.linear_steps[0].krylov_steps > restart_len) target_idx = 0;
+        }
+        require(target_idx < reference.linear_steps.size(),
+            "2D restart cancel-restore fixture must have a step with krylov_steps > GMRES restart (30)");
+        const std::size_t step_krylov = reference.linear_steps[target_idx].krylov_steps;
+        const std::size_t step_calls = step_calls_after[target_idx] - step_calls_before[target_idx];
+        // Within one Newton step: +1 = Newton start, +2 = GMRES cycle 0 (total_steps=0),
+        // +3 = real GMRES restart (after first 30 Krylov steps), step_calls-1 = line-search trial,
+        // step_calls = post-step check (after progress callback).
+        require(step_calls >= 5, "expected >= 5 cancel checks on a restarting 2D GMRES step");
+        const std::size_t newton_start_offset = 1;
+        const std::size_t gmres_restart_offset = 3;
+        const std::size_t line_search_offset = step_calls - 1;
+        std::printf(
+            "2D mid-step cancel cutpoints: step=%zu krylov_steps=%zu restart=%zu total_step_cancel_checks=%zu "
+            "(newton_start=+%zu gmres_restart=+%zu line_search=+%zu)\n",
+            target_idx + 1, step_krylov, restart_len, step_calls,
+            newton_start_offset, gmres_restart_offset, line_search_offset);
+
+        for (std::size_t offset : {newton_start_offset, gmres_restart_offset, line_search_offset}) {
+            RestartFixture2D cancelled;
             auto owner = cancelled.start();
-            owner->advance();
-            require(owner->phase() == ModelHPhase::active, "expected active 2D run after step 1");
+            for (std::size_t i = 0; i < target_idx; ++i) {
+                owner->advance();
+                require(owner->phase() == ModelHPhase::active, "expected active 2D run before target step");
+            }
             const auto last_good = owner->snapshot();
+            const std::size_t prog_before = cancelled.callbacks.progress.size();
             cancelled.callbacks.cancel_at = cancelled.callbacks.calls + offset;
             owner->advance();
             require(owner->phase() == ModelHPhase::cancelled, "expected cancelled 2D phase");
+            require(cancelled.callbacks.progress.size() == prog_before,
+                "mid-step cancel must fire before step completion progress callback");
             const auto cres = owner->take_result();
             require(cres.stop == TemperatureStop::cancelled
                 && !cres.audit_available && !cres.physical_audit_available,
                 "expected clean cancelled 2D stop without audit");
 
-            Fixture<2> resumed(false, true, 15, false, false);
-            resumed.control.q_relative_tolerance = 1e-4;
-            resumed.control.temperature_tolerance = .01;
+            RestartFixture2D resumed;
             auto restored = resumed.restore(last_good);
             while (restored->phase() == ModelHPhase::active) restored->advance();
             compare(restored->take_result(), reference);

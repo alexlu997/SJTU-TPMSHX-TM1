@@ -213,6 +213,34 @@ FORMAL_TELESCOPING_TOL_W_PER_M = 1e-11
 FORMAL_LOCAL_MASS_TOL_KG_S_PER_M = 1e-8
 
 
+def port_overlap_1d_exact(widths, lo, hi):
+    """Exact geometric overlap fraction of each cell width with [lo, hi] (matches native/geometry/ports.cpp)."""
+    w = np.asarray(widths, dtype=np.float64)
+    if w.ndim != 1 or w.size == 0 or not np.all(np.isfinite(w)) or np.any(w <= 0.0):
+        raise ValueError("port_overlap_1d_exact requires nonempty positive finite widths")
+    edges = np.concatenate(([0.0], np.cumsum(w)))
+    lo_f, hi_f = float(lo), float(hi)
+    if not (np.isfinite(lo_f) and np.isfinite(hi_f)):
+        raise ValueError("port_overlap_1d_exact requires finite port bounds")
+    scale = max(abs(lo_f), abs(hi_f), abs(float(edges[-1])))
+    roundoff = 8.0 * float(np.spacing(scale))
+    overlap = np.minimum(edges[1:], hi_f) - np.maximum(edges[:-1], lo_f)
+    overlap = np.where(np.abs(overlap) <= roundoff, 0.0, overlap)
+    return np.clip(overlap / w, 0.0, 1.0)
+
+
+def fine_geometric_openings_2d(case_parameters, fine_dx, fine_dy):
+    """Compute true geometric inlet opening fractions on a 2D fine grid from port bounds."""
+    out = []
+    for side in ('A', 'B'):
+        direction = int(case_parameters[f'dir_{side}'])
+        widths = fine_dy if direction < 2 else fine_dx
+        port = case_parameters[f'cfg{side}']
+        ctr, w_in = float(port['in_ctr']), float(port['in_w'])
+        out.append(port_overlap_1d_exact(widths, ctr - 0.5 * w_in, ctr + 0.5 * w_in))
+    return tuple(out)
+
+
 def prolong_signed_mass_faces_2d(coarse_mx, coarse_my, dx, dy, fine_dx, fine_dy):
     """Independent signed conservative prolongation of 2D coarse face mass fluxes to a fine grid."""
     dx = np.asarray(dx, dtype=np.float64)
@@ -478,3 +506,84 @@ def verify_2d_ledger_negative_controls(thermal_level, *, fluids, directions, inl
         'two_cell_cancelling_source_nc': r4,
         'unknown_inflow_nc': r5,
     }
+
+
+def verify_2d_ledger_small_perturbation_controls():
+    """Run the two fixed-amplitude NOTE §3 small-perturbation 2D regressions.
+
+    Both fixtures fix port normalization at 1.0 W/m and distinguish the formal 4-gate
+    ledger (rejects at L1 ~ 1.00e-6 > 1e-7) from the legacy balance check (passes):
+    1. 2-cell 2D fixture with 1e-6 K perturbation on Ta[0, 0].
+    2. 2-cell balanced manufactured-source 2D fixture (S_A=-500, S_B=+500 W/m^3,
+       interphase exchange 1000 W/m, port power 0 W/m) with 1e-7 K perturbation on Ta[0, 0].
+    """
+    # 1. Fixed 2-cell 1e-6 K perturbation (zero mass, zero K, hv = 1 W/(m^2*K), 1 m x 1 m cells).
+    shape1 = (1, 2)
+    zero_mx1, zero_my1 = np.zeros((2, 2)), np.zeros((1, 3))
+    t_base1 = np.array([[300.0, 400.0]])
+    lvl1_base = dict(
+        dx=np.array([1.0]), dy=np.array([1.0, 1.0]),
+        temperature=[t_base1.copy(), t_base1.copy(), t_base1.copy()],
+        conductivity=[np.zeros(shape1), np.zeros(shape1)],
+        solid_conductivity=np.zeros(shape1),
+        hv=[np.ones(shape1), np.ones(shape1)],
+        mass_x=[zero_mx1, zero_mx1], mass_y=[zero_my1, zero_my1],
+    )
+    ok1 = audit_2d_level_independent(
+        lvl1_base, fluids=('air', 'water'), directions=(0, 1),
+        inlet_T=(300.0, 300.0), openings=(np.ones(2), np.ones(2)), sou_b=True,
+    )
+    assert ok1['passed'] and ok1['port_scale_W_per_m'] == 1.0 and ok1['max_phase_l1_ratio'] <= 1e-14
+
+    ta_bad1 = t_base1.copy()
+    ta_bad1[0, 0] += 1e-6
+    lvl1_bad = {**lvl1_base, 'temperature': [ta_bad1, t_base1.copy(), t_base1.copy()]}
+    neg1 = audit_2d_level_independent(
+        lvl1_bad, fluids=('air', 'water'), directions=(0, 1),
+        inlet_T=(300.0, 300.0), openings=(np.ones(2), np.ones(2)), sou_b=True,
+    )
+    assert neg1['port_scale_W_per_m'] == 1.0
+    assert abs(neg1['l1_ratios']['A'] - 1e-6) <= 1e-9
+    assert abs(neg1['l1_ratios']['solid'] - 1e-6) <= 1e-9
+    assert neg1['legacy_balance_passed'] is True
+    assert (not neg1['gates']['l1_ok']) and (not neg1['passed'])
+
+    # 2. Fixed 2-cell balanced manufactured-source fixture with 1e-7 K perturbation on Ta[0, 0].
+    shape2 = (2, 1)
+    zero_mx2, zero_my2 = np.zeros((3, 1)), np.zeros((2, 2))
+    ta2 = np.full(shape2, 300.0)
+    tb2 = np.full(shape2, 400.0)
+    ts2 = np.full(shape2, 350.0)
+    src_a2 = np.full(shape2, -500.0)
+    src_b2 = np.full(shape2, 500.0)
+    lvl2_base = dict(
+        dx=np.ones(2), dy=np.ones(1),
+        temperature=[ta2.copy(), tb2.copy(), ts2.copy()],
+        conductivity=[np.zeros(shape2), np.zeros(shape2)],
+        solid_conductivity=np.zeros(shape2),
+        hv=[np.full(shape2, 10.0), np.full(shape2, 10.0)],
+        mass_x=[zero_mx2, zero_mx2], mass_y=[zero_my2, zero_my2],
+    )
+    ok2 = audit_2d_level_independent(
+        lvl2_base, fluids=('air', 'water'), directions=(0, 1),
+        inlet_T=(300.0, 400.0), openings=(np.ones(1), np.ones(1)), sou_b=True,
+        sources=(src_a2, src_b2, np.zeros(shape2)),
+    )
+    assert ok2['passed'] and ok2['port_scale_W_per_m'] == 1.0 and ok2['max_phase_l1_ratio'] <= 1e-14
+
+    ta_bad2 = ta2.copy()
+    ta_bad2[0, 0] += 1e-7
+    lvl2_bad = {**lvl2_base, 'temperature': [ta_bad2, tb2.copy(), ts2.copy()]}
+    neg2 = audit_2d_level_independent(
+        lvl2_bad, fluids=('air', 'water'), directions=(0, 1),
+        inlet_T=(300.0, 400.0), openings=(np.ones(1), np.ones(1)), sou_b=True,
+        sources=(src_a2, src_b2, np.zeros(shape2)),
+    )
+    assert neg2['port_scale_W_per_m'] == 1.0
+    assert neg2['Q_A_W_per_m'] == 0.0 and neg2['Q_B_W_per_m'] == 0.0
+    assert abs(neg2['l1_ratios']['A'] - 1e-6) <= 1e-9
+    assert abs(neg2['l1_ratios']['solid'] - 1e-6) <= 1e-9
+    assert neg2['legacy_balance_passed'] is True
+    assert (not neg2['gates']['l1_ok']) and (not neg2['passed'])
+
+    return {'perturbation_1e6_K': neg1, 'manufactured_source_1e7_K': neg2}

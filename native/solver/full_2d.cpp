@@ -1248,7 +1248,8 @@ void validate_continuation(const Full2DProblem& p,const Full2DControl& c,const F
                 && (i+1!=outer || thermal_active
                     || (r.thermal.physical_audit.has_value() && !r.thermal.physical_audit->boundary_complete));
             if(rec.thermal_converged) {
-                if(!call.boundary_complete || rec.thermal_iterations<2 || rec.thermal_iterations>main_budget)
+                if(!call.boundary_complete || rec.thermal_iterations<2 || rec.thermal_iterations>main_budget
+                   || !(rec.thermal_residual<coupled_tol))
                     throw std::invalid_argument("invalid full 2D continuation converged coupled history entry");
             } else {
                 const bool legal_zero_budget=main_budget==0 && rec.thermal_iterations==0;
@@ -1330,10 +1331,18 @@ void validate_continuation(const Full2DProblem& p,const Full2DControl& c,const F
         if(const auto* h=std::get_if<TemperatureResult>(&t.result)) {
             if(h->stop!=TemperatureStop::converged && h->stop!=TemperatureStop::budget_exhausted)
                 throw std::invalid_argument("invalid full 2D continuation temperature stop reason");
+            if(h->stop==TemperatureStop::converged
+               && (!std::isfinite(h->residual) || h->residual<0.
+                   || !(h->residual<t.model_h_iterations->temperature_tolerance)))
+                throw std::invalid_argument("invalid full 2D continuation converged temperature residual");
         }
         if(const auto* h=std::get_if<ModelHResult2D>(&t.result)) {
             if(h->stop!=TemperatureStop::converged && h->stop!=TemperatureStop::budget_exhausted)
                 throw std::invalid_argument("invalid full 2D continuation model-h stop reason");
+            if(h->stop==TemperatureStop::converged
+               && (!std::isfinite(h->residual) || h->residual<0.
+                   || !(h->residual<t.model_h_iterations->temperature_tolerance)))
+                throw std::invalid_argument("invalid full 2D continuation converged model-h residual");
             const auto& call=*t.model_h_coupled_call;
             if(h->total_krylov_steps!=call.total_krylov_steps
                || h->max_step_krylov_steps!=call.max_step_krylov_steps
