@@ -33,7 +33,7 @@ def test_width_endpoint_feasibility(monkeypatch, arrangement, n_cases, boundary)
                              1000., 1000., run_status={'converged': True})
 
     monkeypatch.setattr(sizing, 'forward', thermal)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .8})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .8, 'epsilon_A': .4, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.001, .001))
     design = sizing.size_fixed_cell(cases, 'Diamond', 7., .5,
                                     arrangement=arrangement)
@@ -92,7 +92,7 @@ def test_search_pressure_records_keep_every_side_above_its_limit(
                              1000., 1000., run_status={'converged': True})
     monkeypatch.setattr(sizing, 'solve_Lx', length)
     monkeypatch.setattr(sizing, 'forward', thermal)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
     design = sizing.size_fixed_cell(cases, 'Diamond', 6., .4, arrangement='counter')
     record, = design.details
@@ -138,7 +138,7 @@ def test_all_case_water_failure_can_recover_at_another_width(monkeypatch):
         return result
     monkeypatch.setattr(sizing, 'solve_Lx', length)
     monkeypatch.setattr(sizing, 'forward', thermal)
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     design = sizing.size_fixed_cell(cases, 'Diamond', 7., .5)
     assert failures
@@ -254,7 +254,7 @@ def test_pressure_certificate_fast_path_and_cancellation(monkeypatch, with_cance
         return ForwardResult(340., 320., 150., 150., dph, dpc, 1000., 1000.,
                              run_status={'converged': True})
 
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', pressure)
     monkeypatch.setattr(sizing, 'forward', thermal)
     control = RunControl(cancel_check=lambda: False) if with_cancel_check else None
@@ -295,7 +295,7 @@ def test_pressure_certificate_falls_into_phase2_when_thermal_governed(monkeypatc
         return ForwardResult(400. - drop, 320., 150., 150., .01, .01, 1000., 1000.,
                              run_status={'converged': True})
 
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     monkeypatch.setattr(sizing, 'forward', thermal)
     design = sizing.size_fixed_cell([case], 'Diamond', 7., .5, 'counter')
@@ -358,7 +358,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                                  run_status={'converged': True})
 
         with monkeypatch.context() as mp:
-            mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+            mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
             mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
             mp.setattr(sizing, 'forward', thermal)
             design = sizing.size_fixed_cell(ordered, 'Diamond', 6., .4)
@@ -385,7 +385,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                              run_status={'converged': True})
 
     with monkeypatch.context() as mp:
-        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
         mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
         mp.setattr(sizing, 'forward', thermal_chain)
         d_chain = sizing.size_fixed_cell([c_gov_ok, c_mid_unreach, c_bad_err], 'Diamond', 6., .4)
@@ -406,7 +406,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                              run_status={'converged': True})
 
     with monkeypatch.context() as mp:
-        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
         mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
         mp.setattr(sizing, 'forward', thermal_cert)
         d_cert = sizing.size_fixed_cell([c_minor_ok, c_gov_ok], 'Diamond', 6., .4)
@@ -450,7 +450,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
                              run_status={'converged': True})
 
     with monkeypatch.context() as mp:
-        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
         mp.setattr(sizing, '_pressure_length', cancelling_pressure_length)
         mp.setattr(sizing, 'forward', counted_thermal)
         with pytest.raises(CancelledError) as caught_probe:
@@ -596,7 +596,7 @@ def test_pressure_certificate_propagates_callback_errors_and_handles_water_searc
                              run_status={'converged': True})
 
     with monkeypatch.context() as mp:
-        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+        mp.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
         mp.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
         mp.setattr(sizing, 'forward', fail_once_no_details)
         d_nodetail = sizing.size_fixed_cell([c_ok], 'Diamond', 6., .4)
@@ -732,6 +732,19 @@ def test_pressure_certificate_input_gates_and_benchmark_coverage(monkeypatch):
         assert rows[0].code == 'quick.pressure_at_max_span'
         facts = rows[0].details[0]['details']
         assert (facts['phase'], facts['stage']) == ('span_search', 'pressure_length')
+
+    # R12-3: water at 0.1 kg/s stays above the Nu Re floor so k_s=16 allows and k_s=2000 skips.
+    water_hi_re = DesignCase(1, 'water', 350., 800000., 0.1, 'water', 290., 800000., 0.1, 100., .05, .05)
+    geo_d64 = sizing.tpms_geometry('Diamond', 6., .4, sizing.K_STEEL, N=sizing.GEOM_N)
+    s_lo_d64 = max(0.010, sizing.N_MIN * 6. / 1000.0)
+    lo_lx_d64 = max(2.0 * 6. / 1000.0, 1e-3)
+    for prop_model in ('const', 'mean'):
+        assert sizing._certificate_inputs_allowed(
+            [water_hi_re], geo_d64, s_lo_d64, lo_lx_d64, 'cross', sizing.K_STEEL, prop_model, .08
+        ) is True
+        assert sizing._certificate_inputs_allowed(
+            [water_hi_re], geo_d64, s_lo_d64, lo_lx_d64, 'cross', 2000.0, prop_model, .08
+        ) is False
 
     # Benchmark coverage: none of the 40 P3/D1 geometries triggers an input gate.
     from itertools import product
@@ -889,13 +902,16 @@ def test_pressure_certificate_does_not_capture_other_thread_warnings(monkeypatch
         predict._CHOKE_WARNED.update(saved_choke)
 
 
-def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch):
+@pytest.mark.parametrize('label_type', ('str', 'numpy_str'))
+def test_pressure_certificate_cross_air_68_6kw_baseline_contract(monkeypatch, label_type):
     """Lock the 68.6 kW cross-flow air rectangular Design under the approved Phase 1 contract."""
+    import numpy as np
     from tm1.applications.design import sizing, workflow
     from tm1.run_control.module_ports import RunControl
 
-    case = DesignCase(1, 'air', 688.0, 1_089_000.0, 0.2855,
-                      'air', 320.0, 300_000.0, 0.3, 68587.06818505522, 0.08, 0.06)
+    make_label = np.str_ if label_type == 'numpy_str' else str
+    case = DesignCase(1, make_label('air'), 688.0, 1_089_000.0, 0.2855,
+                      make_label('air'), 320.0, 300_000.0, 0.3, 68587.06818505522, 0.08, 0.06)
     orig_fwd = sizing.forward
     calls = []
 

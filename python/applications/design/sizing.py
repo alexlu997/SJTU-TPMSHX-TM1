@@ -365,8 +365,10 @@ def _certificate_inputs_allowed(cases, geo, s_lo, lo_lx, arrangement, k_s, prop_
     """Return True only when all input-only gates permit the Phase 1 pressure certificate."""
     if arrangement == 'cross' and (isinstance(k_s, bool) or k_s != K_STEEL):
         return False
-    eps_a = geo.get('epsilon_A')
-    d_h = geo.get('D_h')
+    eps_a = geo['epsilon_A']
+    d_h = geo['D_h']
+    if not (math.isfinite(eps_a) and eps_a > 0.0 and math.isfinite(d_h) and d_h > 0.0):
+        return False
     h_min = s_lo if height is None else height
     a_min_hot = s_lo * h_min
     a_min_cold = (lo_lx if arrangement == 'cross' else s_lo) * h_min
@@ -375,25 +377,24 @@ def _certificate_inputs_allowed(cases, geo, s_lo, lo_lx, arrangement, k_s, prop_
             (c.hot_fluid, c.T_in_h, c.P_in_h, c.mdot_h, a_min_hot),
             (c.cold_fluid, c.T_in_c, c.P_in_c, c.mdot_c, a_min_cold),
         ):
-            if type(fluid) is not str or fluid not in _QUICK_FLUIDS:
+            if not isinstance(fluid, str) or fluid not in _QUICK_FLUIDS:
                 return False
             if prop_model == 'mean' and fluid == 'sco2':
                 return False
             if fluid == 'air' and not (math.isfinite(t_in) and _AIR_CP_RANGE[0] <= t_in <= _AIR_CP_RANGE[1]):
                 return False
-            if eps_a is not None and d_h is not None:
-                if not (math.isfinite(mdot) and mdot > 0.0 and math.isfinite(a_min) and a_min > 0.0):
-                    return False
-                with warning_scope({}), np.errstate(all='ignore'):
-                    try:
-                        mu_in = fluid_props(fluid, t_in, p_in).mu
-                        if not (math.isfinite(mu_in) and mu_in > 0.0):
-                            return False
-                        re_max = mdot * d_h / (eps_a * a_min * mu_in)
-                    except (ValueError, ArithmeticError, RuntimeError):
+            if not (math.isfinite(mdot) and mdot > 0.0 and math.isfinite(a_min) and a_min > 0.0):
+                return False
+            with warning_scope({}), np.errstate(all='ignore'):
+                try:
+                    mu_in = fluid_props(fluid, t_in, p_in).mu
+                    if not (math.isfinite(mu_in) and mu_in > 0.0):
                         return False
-                if not (math.isfinite(re_max) and re_max >= nu_re_window(fluid)[0]):
+                    re_max = mdot * d_h / (eps_a * a_min * mu_in)
+                except (ValueError, ArithmeticError, RuntimeError):
                     return False
+            if not (math.isfinite(re_max) and re_max >= nu_re_window(fluid)[0]):
+                return False
     return True
 
 

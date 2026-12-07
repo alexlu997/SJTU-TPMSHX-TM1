@@ -32,7 +32,7 @@ def _sized_with_notices(cases, topo, l, t, arrangement='cross', *, phase1_pass=T
         t_out = 400. if phase1_pass or length >= .09 else 490.
         return ForwardResult(t_out, 350., 10., 10., .01, .01, 1000., 1000.,
                              run_status={'converged': True}, warnings=[message], diagnostic_records=(notice,))
-    with patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .5}), \
+    with patch.object(sizing, 'tpms_geometry', return_value={'epsilon': .5, 'epsilon_A': .25, 'D_h': .003}), \
          patch.object(sizing, 'dP_fracs', return_value=(.01, .01)), \
          patch.object(sizing, 'solve_Lx', trial), \
          patch.object(sizing, 'forward', final):
@@ -87,8 +87,8 @@ def test_serial_loky_and_refine_keep_selected_cases(monkeypatch):
 @pytest.mark.parametrize('hot_fluid', ['air', 'water', 'sco2'])
 def test_cli_refined_best_and_both_export_sheets(monkeypatch, tmp_path, capsys, hot_fluid):
     import openpyxl
-    base = _sized_with_notices([_case()], 'Diamond', 6., .5)
-    ref = _sized_with_notices([replace(_case(2), hot_fluid=hot_fluid)], 'Diamond', 4., .5)
+    base = _sized_with_notices([_case()], 'Diamond', 6., .5, phase1_pass=False)
+    ref = _sized_with_notices([replace(_case(2), hot_fluid=hot_fluid)], 'Diamond', 4., .5, phase1_pass=False)
     monkeypatch.setattr('tm1.applications.design.cases.load_cases', lambda path: [_case()])
     monkeypatch.setattr(select, 'enumerate_select', lambda *a, **kw: ([base], base))
     monkeypatch.setattr(optimize, 'warm_start_joint', lambda *a, **kw: ref)

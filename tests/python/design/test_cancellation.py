@@ -87,7 +87,7 @@ def test_cancel_before_final_keeps_zero_completed_rows_after_phase1_miss(monkeyp
                               run_status={'converged': True})
     good_search = ForwardResult(340., 330., 150., 150., .01, .01, 1000., 1000.,
                                 run_status={'converged': True})
-    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7})
+    monkeypatch.setattr(sizing, 'tpms_geometry', lambda *a, **kw: {'epsilon': .7, 'epsilon_A': .35, 'D_h': .003})
     monkeypatch.setattr(sizing, 'dP_fracs', lambda *a, **kw: (.01, .01))
     monkeypatch.setattr(
         sizing, 'forward',
