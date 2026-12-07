@@ -1672,18 +1672,27 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
             bad_run.snapshot()
         assert snap_err.value.args[0] == 1  # stage.invalid_input
         assert 'factor nnz' in str(snap_err.value)
+    restored_outer = int(step1_saved['state.thermal.value.record.outer_index'][0])
+    restored_attempt = int(step1_saved['state.thermal.value.startup_attempt'][0])
     good_args = [*base_args[:-1], stage_capture.state_dict(step1_saved)]
     with closing(mod.Run3D(*good_args)) as good_run:
         imm_snap = good_run.snapshot()
-        assert int(imm_snap[prefix + 'result.linear_steps.0.factor_nnz'][0]) == int(
-            step1_saved[prefix + 'result.linear_steps.0.factor_nnz'][0])
+        imm_nnz = int(imm_snap[prefix + 'result.linear_steps.0.factor_nnz'][0])
+        assert imm_nnz == int(step1_saved[prefix + 'result.linear_steps.0.factor_nnz'][0]) > 0
         assert int(imm_snap[prefix + 'result.factorizations'][0]) == 1
         status = good_run.drive(None)
         assert status == 0
         cap = good_run.take_result(False)
         mh_recs = json.loads(cap['report'])['model_h_iterations']['records']
-        assert mh_recs[-1]['factorizations'] == 1
-        assert mh_recs[-1]['linear_steps'][0]['factor_nnz'] == mh_recs[-1]['linear_steps'][1]['factor_nnz'] > 0
+        restored_matches = [
+            rec for rec in mh_recs
+            if rec['outer_index'] == restored_outer and rec['attempt'] == restored_attempt
+        ]
+        assert len(restored_matches) == 1
+        restored_rec = restored_matches[0]
+        assert restored_rec['factorizations'] == 1
+        assert len(restored_rec['linear_steps']) >= 2
+        assert all(st['factor_nnz'] == imm_nnz for st in restored_rec['linear_steps'])
 
     step2_chain = {}
     def pause_step2_chain(state):
@@ -1694,9 +1703,15 @@ def test_corrupted_model_h_3d_snapshots_rejected_by_public_entry(native_path):
         native_run(prepared, control(native_path, cpu_threads=1), resume_state=step1_saved, checkpoint=pause_step2_chain)
     assert step2_chain
     res_chain = cpp_run(prepared, control(native_path, cpu_threads=1), resume_state=step2_chain)
-    chain_rec = res_chain.metadata['model_h_iterations']['records'][-1]
+    chain_matches = [
+        rec for rec in res_chain.metadata['model_h_iterations']['records']
+        if rec['outer_index'] == restored_outer and rec['attempt'] == restored_attempt
+    ]
+    assert len(chain_matches) == 1
+    chain_rec = chain_matches[0]
     assert chain_rec['factorizations'] == 1
-    assert chain_rec['linear_steps'][0]['factor_nnz'] == chain_rec['linear_steps'][1]['factor_nnz'] > 0
+    assert len(chain_rec['linear_steps']) >= 2
+    assert all(st['factor_nnz'] == imm_nnz for st in chain_rec['linear_steps'])
 
     # Completed outer history call corruption (alpha = -7, or wiping a converged outer's step history to 0 or 1)
     # must be rejected through the public entry.
