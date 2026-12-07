@@ -514,8 +514,7 @@ def test_pressure_certificate_keeps_main_error_priority_on_phase1_error(monkeypa
         def __post_init__(self):
             super().__post_init__()
             object.__setattr__(self, 'latest', None)
-            if self.cancel_check is None:
-                object.__setattr__(self, 'cancel_check', self.should_cancel)
+            object.__setattr__(self, 'cancel_check', self.should_cancel)
 
         def should_cancel(self):
             observed_reads.append(self.latest)
