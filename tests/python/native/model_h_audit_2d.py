@@ -1,4 +1,5 @@
 """Read-only model-h residuals and independent 2D ledger audit for native states."""
+import math
 import numpy as np
 
 from tests.python.native.thermal_face_audit import _model_h
@@ -128,12 +129,13 @@ def _model_h_balance(Ta, Tb, Ts, K_A, K_B, K_s, hv_A, hv_B, dx, dy,
         diffusion.append(diff)
         unknown = sum(int(np.count_nonzero((m < 0) & (frac <= 0))) if f == direction
                       else int(np.count_nonzero(m < 0)) for f, m in enumerate(outward_mass))
-        q = -sum(float(f.sum()) for f in outward_h)
-        src_sum = float(src_term.sum())
+        q = -math.fsum(float(x) for f in outward_h for x in f.ravel())
+        inlet_cond_sum = math.fsum(float(x) for x in diffusion_in.ravel())
+        src_sum = math.fsum(float(x) for x in src_term.ravel())
         sides[label] = dict(
-            Q_advective_W_per_m=q, inlet_conduction_W_per_m=float(diffusion_in.sum()),
+            Q_advective_W_per_m=q, inlet_conduction_W_per_m=inlet_cond_sum,
             exchange_W_per_m=float(exchange.sum()), source_W_per_m=src_sum,
-            residual_sum_W_per_m=float(residual.sum()),
+            residual_sum_W_per_m=math.fsum(float(x) for x in residual.ravel()),
             residual_max_abs_W_per_m=float(np.max(np.abs(residual))),
             linearized_residual_sum_W_per_m=float((residual - defect).sum()),
             linearized_residual_max_abs_W_per_m=float(np.max(np.abs(residual - defect))),
@@ -159,11 +161,17 @@ def _model_h_balance(Ta, Tb, Ts, K_A, K_B, K_s, hv_A, hv_B, dx, dy,
         source_integrals.append(src_sum)
     solid_src = np.zeros_like(Ts) if src_s is None else src_s * area
     solid = conduction(Ts, K_s) - exchanges[0] - exchanges[1] + solid_src
-    solid_src_sum = float(solid_src.sum())
-    net = sum(s['Q_advective_W_per_m'] + s['inlet_conduction_W_per_m'] for s in sides.values())
-    total_src = sum(source_integrals) + solid_src_sum
+    solid_src_sum = math.fsum(float(x) for x in solid_src.ravel())
+    net = math.fsum(
+        [-float(x) for s_adv in advection for face in s_adv.values() for x in face.ravel()]
+        + [-float(x) for s_diff in diffusion for face in s_diff.values() for x in face.ravel()]
+    )
+    total_src = math.fsum([*source_integrals, solid_src_sum])
     scale = max(abs(sides['A']['exchange_W_per_m']), abs(sides['B']['exchange_W_per_m']), 1.0)
-    solid_sum = float(solid.sum())
+    solid_sum = math.fsum(float(x) for x in solid.ravel())
+    residual_sum_total = math.fsum(
+        [float(x) for r in residuals for x in r.ravel()] + [float(x) for x in solid.ravel()]
+    )
     finite = all(np.all(np.isfinite(a)) for a in (
         Ta, Tb, Ts, K_A, K_B, K_s, hv_A, hv_B, dx, dy,
         *mass_A, *mass_B, cp_A, cp_B, last_Ta, last_Tb,
@@ -188,8 +196,8 @@ def _model_h_balance(Ta, Tb, Ts, K_A, K_B, K_s, hv_A, hv_B, dx, dy,
         solid_residual_sum_W_per_m=solid_sum,
         solid_residual_max_abs_W_per_m=float(np.max(np.abs(solid))),
         solid_residual_cellmax_rel=solid_cellmax, equation_tolerance=0.01,
-        residual_sum_W_per_m=float(sum(r.sum() for r in residuals) + solid_sum),
-        telescoping_error_W_per_m=float(sum(r.sum() for r in residuals) + solid_sum - net - total_src),
+        residual_sum_W_per_m=residual_sum_total,
+        telescoping_error_W_per_m=float(residual_sum_total - net - total_src),
         net_boundary_in_W_per_m=net, D2_W_per_m=scale,
         energy_imbalance_rel=abs(net + total_src) / scale, solid_imbalance_rel=abs(solid_sum) / scale,
         physical_boundary_complete=complete, finite=bool(finite),
