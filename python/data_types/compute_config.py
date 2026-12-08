@@ -196,7 +196,7 @@ class SolverConfig:
     Use ``None`` to select the native default for these controls.
 
     - ``max_outer_ltne``: SIMPLE↔LTNE outer iterations.
-      The default is 10 for 2D and 12 for 3D.
+      The default is 15 for 2D and 12 for 3D.
     - ``outer_tol_K`` sets the maximum cell temperature change between outer
       iterations. The default is 0.01 K for both 2D and 3D.
     - ``max_iter_simple``: SIMPLE inner iteration cap.

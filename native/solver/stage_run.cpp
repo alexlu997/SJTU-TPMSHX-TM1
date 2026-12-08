@@ -256,7 +256,7 @@ struct Packed2D {
         c.f2={number(request.mom_tol,1e-4,"mom_tol"),number(request.mass_local_tol,1e-6,"mass_local_tol"),
             number(request.mass_global_tol,1e-6,"mass_global_tol"),tpmshx::simple_f2_backflow_maximum,1e-4,1e-3,2,5,60};
         c.simple_iterations=count(request.max_iter_simple,10000,1,"max_iter_simple");c.simple_sweeps=2;
-        c.outer_iterations=count(request.max_outer_ltne,10,2,"max_outer_ltne");
+        c.outer_iterations=count(request.max_outer_ltne,tpmshx::model_coefficients::max_outer_ltne_2d,2,"max_outer_ltne");
         c.outer_temperature_tolerance=number(request.outer_tol_K,tpmshx::model_coefficients::outer_tol_K,"outer_tol_K");
         c.outer_density_tolerance=.01;c.outer_relaxation=.7;
         if(eos) {

@@ -64,6 +64,7 @@ def header():
                         ("enthalpy_temperature_tol_K", controls['enthalpy_temperature_tol_K']),
                         ("model_h_relaxation", controls['model_h_relaxation'])):
         lines.append(f"inline constexpr double {name} = {float(value)!r};")
+    lines.append(f"inline constexpr std::size_t max_outer_ltne_2d = {controls['max_outer_ltne_2d']};")
     lines.append('template<class Algorithm> inline constexpr Algorithm full_enthalpy_algorithm = '
                  f"Algorithm::{controls['enthalpy_algorithm']};")
     for key, fluids in parameters['geometry_restrictions'].items():
