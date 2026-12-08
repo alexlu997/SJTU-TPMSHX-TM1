@@ -65,7 +65,7 @@ class NativeFull3D:
 
     def run(self, cfg, prepared, *, cancel_at=0, bad_size=None, cancel_before_thermal=False,
             resume_cut=None, invalid_resume=0, audit_prepare=False, flow_cut=None, cancel_flow_cut=False,
-            missing_b_pin=False):
+            pressure_fault=None):
         shape = (prepared["Nx"], prepared["Ny"], prepared["Nz"])
         design, thermal = prepared["design"], cfg["thermal_geometry"]
         spatial = bool(cfg.get("zone_grid_cells") or cfg.get("continuous_field"))
@@ -82,7 +82,8 @@ class NativeFull3D:
         f = np.zeros(51, dtype=np.uintp)
         if flow_cut is not None:
             f[46:49] = flow_cut
-        f[49:51] = (cancel_flow_cut, missing_b_pin)
+        f[49] = cancel_flow_cut
+        f[50] = {None: 0, "missing_b_pin": 1, "missing_post_a_pin": 2, "b_linear_failure": 3}[pressure_fault]
         f[45] = audit_prepare
         f[42] = cancel_before_thermal
         f[43] = 0 if resume_cut is None else resume_cut + 1
@@ -286,9 +287,17 @@ def test_checkpoint_cancel_at_handoff(native, cut):
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-def test_checkpoint_b_pressure_error_after_cancel_poll(native, cancel):
-    cfg, p = prepared("water-air", counts=(6, 5, 4), max_iter_simple=12)
-    actual = native.run(cfg, p, missing_b_pin=True, cancel_flow_cut=cancel)
+@pytest.mark.parametrize("pressure_fault", ["missing_b_pin", "b_linear_failure"])
+def test_checkpoint_b_pressure_error_after_cancel_poll(native, cancel, pressure_fault):
+    cfg, p = prepared("water-air", counts=(6, 5, 4), max_iter_simple=12, use_coarse_bootstrap=False)
+    actual = native.run(cfg, p, pressure_fault=pressure_fault, cancel_flow_cut=cancel)
+    assert actual["code"] == 0, actual["error"]
+
+
+def test_post_a_pressure_error_precedes_b_property_failure(native):
+    cfg, p = prepared("air-sco2", counts=(6, 5, 4), max_iter_simple=12)
+    p["max_outer"] = 2
+    actual = native.run(cfg, p, pressure_fault="missing_post_a_pin")
     assert actual["code"] == 0, actual["error"]
 
 
