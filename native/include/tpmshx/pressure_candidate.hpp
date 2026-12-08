@@ -67,6 +67,8 @@ public:
     PressureResult solve(const PressureSystem&, const PressureControl& = {});
     PressureState snapshot() const;
     void restore(const PressureState&);
+    // Copy the live ordering, hierarchy and work arrays for an independent stream.
+    void copy_live_from(const PressureCandidate&);
 private:
     void solve_amg(const PressureSystem&, const PressureControl&,
                    const std::vector<double>& current_diagonal, double tolerance, PressureResult&);

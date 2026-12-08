@@ -1,6 +1,7 @@
 // Test-only bridge for the typed prepared-data full 3D driver.
 #include "tpmshx/full_3d.hpp"
 #include "full_3d_fields.hpp"
+#include "checkpoint_flow_trial.hpp"
 #include "tpmshx/full_3d_state.hpp"
 #include "tpmshx/thermal_c_api.h"
 #include <algorithm>
@@ -13,7 +14,7 @@ struct Handle {
     tpmshx::Full3DResult result;
     std::size_t cancel_at=0,calls=0;
     bool cancel_before_thermal=false,outer_started=false;
-    std::vector<double> progress,scratch;
+    std::vector<double> progress,scratch,checkpoint_trace;
 };
 bool cancelled(void* context) {
     auto& h=*static_cast<Handle*>(context);++h.calls;
@@ -69,7 +70,14 @@ extern "C" TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL test_full_3d_run(
         auto handle=std::make_unique<Handle>();handle->cancel_at=flags[35];
         handle->cancel_before_thermal=flags[42]!=0;c.outer_iteration=outer_iteration;
         c.cancel=cancelled;c.progress=progress;c.context=handle.get();
-        if(flags[45]) {
+        if(flags[50]==2) {
+            checkpoint_flow_trial::post_a_pressure_error(input,c);
+        } else if(flags[50]==1 || flags[50]==3) {
+            handle->result=checkpoint_flow_trial::pressure_error(input,c,flags[49]!=0,flags[50]==3);
+        } else if(flags[46]) {
+            handle->result=checkpoint_flow_trial::run(input,c,static_cast<Full3DPhase>(flags[46]),
+                flags[47],flags[48],flags[49]!=0,handle->checkpoint_trace);
+        } else if(flags[45]) {
             Full3DRun run(input,c);
             if(run.advance()!=Full3DPhase::outer_boundary)
                 throw std::runtime_error("missing outer boundary");
@@ -167,6 +175,7 @@ extern "C" TPMSHX_THERMAL_API const double* TPMSHX_THERMAL_CALL test_full_3d_fie
         }
         field=&scratch;
     } else if(code==201) field=&static_cast<Handle*>(handle)->progress;
+    else if(code==204) field=&static_cast<Handle*>(handle)->checkpoint_trace;
     else if(code==203) {
         if(r.thermal.model_h) for(const auto& check:r.thermal.model_h->finishing_checks) {
             scratch.push_back(static_cast<double>(check.iterations));

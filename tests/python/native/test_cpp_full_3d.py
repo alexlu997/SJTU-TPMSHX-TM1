@@ -877,6 +877,163 @@ def _exact_resume_values(actual, expected, path=''):
         assert actual == expected, path
 
 
+@pytest.mark.parametrize('phase,raises', [(7, False), (9, False), (10, True)])
+def test_concurrent_checkpoint_matches_public_step(native_path, phase, raises):
+    from contextlib import closing
+
+    from tests.python.native_stage_support import volume_arguments, volume_state_equal
+
+    prepared = case('water-air', cap=2)
+    calls = []
+
+    def cancelled():
+        calls.append('cancel')
+        return False
+
+    module, args = volume_arguments(prepared, control(native_path, cpu_threads=2, cancel_check=cancelled))
+    with closing(module.Run3D(*args)) as serial, closing(module.Run3D(*args)) as paired:
+        calls.clear()
+        probes = 0
+        while serial.advance() not in (3, 4, 5):
+            probes += 1
+            if serial.phase == phase:
+                expected = serial.snapshot()
+                if expected['state.flow_iteration.value.iterations'][0] == 3:
+                    break
+        else:
+            pytest.fail(f'No third fine step in phase {phase}')
+        expected_polls = len(calls)
+        calls.clear()
+        observed = 0
+
+        def due():
+            nonlocal observed
+            observed += 1
+            if raises and observed == probes:
+                raise _PauseCheckpoint('B predicate failed')
+            return observed == probes
+
+        if raises:
+            with pytest.raises(_PauseCheckpoint, match='B predicate failed'):
+                paired.drive(due)
+        else:
+            assert paired.drive(due) == -1
+        assert observed == probes and len(calls) == expected_polls
+        assert paired.phase == phase
+        volume_state_equal(paired.snapshot(), expected)
+        assert paired.advance() == serial.advance()
+        volume_state_equal(paired.snapshot(), serial.snapshot())
+        if phase == 9:
+            while serial.phase == 9:
+                assert paired.advance() == serial.advance()
+            volume_state_equal(paired.snapshot(), serial.snapshot())
+        assert paired.drive((lambda: False) if phase == 9 else None) == 0
+        assert serial.drive(None) == 0
+        _exact_resume_values(paired.take_result(True), serial.take_result(True))
+
+
+def _post_a_state(module, args):
+    from contextlib import closing
+
+    with closing(module.Run3D(*args)) as original:
+        while original.phase != 9:
+            assert original.advance() not in (3, 4, 5)
+        return original.snapshot()
+
+
+@pytest.mark.parametrize("action", ["save", "cancel", "finish"])
+def test_post_flow_property_error_follows_a_boundary(native_path, action):
+    from contextlib import closing
+    from tests.python.native_stage_support import volume_arguments, volume_state_equal
+
+    prepared = saved_case("air-sco2", counts=(6, 5, 4), max_iter_simple=12,
+                          prepared_values={"max_outer": 2, "ltne_max_iter": 5})
+    module, args = volume_arguments(prepared, control(native_path, cpu_threads=2))
+    state = _post_a_state(module, args)
+
+    # A's active flow is valid. B's next thermal property request is below the EOS range.
+    state["state.temperature.1"][0] = 1.
+    observations = []
+    for paired in (False, True):
+        polls = 0
+        probes = 0
+
+        def cancelled():
+            nonlocal polls
+            polls += 1
+            return action == "cancel" and polls == 3
+
+        def due():
+            nonlocal probes
+            probes += 1
+            return action == "save" and probes == 2
+
+        module, args = volume_arguments(prepared, control(native_path, cpu_threads=2, cancel_check=cancelled))
+        args[-1] = state
+        with closing(module.Run3D(*args)) as run:
+            if action == "save":
+                if paired:
+                    assert run.drive(due) == -1
+                else:
+                    assert run.advance() == 9
+                    assert run.advance() == 9
+                assert run.phase == 9
+                frozen = run.snapshot()
+                if observations:
+                    volume_state_equal(frozen, observations[0][0])
+                assert run.advance() == 9
+            else:
+                frozen = None
+
+            if action == "cancel":
+                if paired:
+                    assert run.drive(due) == -2
+                else:
+                    while run.advance() != 4:
+                        assert run.phase == 9
+                outcome = run.take_result(True)
+            else:
+                with pytest.raises(module.VolumeError) as failure:
+                    if paired:
+                        run.drive(lambda: False)
+                    else:
+                        while run.advance() == 9:
+                            pass
+                outcome = failure.value.args
+                assert run.phase == 5
+            observations.append((frozen, polls, outcome))
+    assert observations[1][1] == observations[0][1]
+    _exact_resume_values(observations[1][2], observations[0][2])
+
+
+def test_zero_step_b_preserves_the_serial_boundary(native_path):
+    from contextlib import closing
+    from tests.python.native_stage_support import volume_arguments
+
+    prepared = saved_case("water-air", counts=(6, 5, 4), max_iter_simple=12,
+                          prepared_values={"max_outer": 2, "ltne_max_iter": 5})
+    module, args = volume_arguments(prepared, control(native_path, cpu_threads=2))
+    state = _post_a_state(module, args)
+    # Both pressure inputs are finite. Their sum overflows the next ideal-gas density.
+    largest = np.finfo(np.float64).max
+    state["state.result.flow.1.pressure"][0] = largest
+    state["state.result.flow.1.pressure_reference"][0] = largest
+    args[-1] = state
+    with closing(module.Run3D(*args)) as serial, closing(module.Run3D(*args)) as paired:
+        count = 0
+        while serial.phase == 9:
+            serial.advance()
+            count += 1
+        assert serial.phase == 10 and count > 1
+        probes = iter(range(1, count + 1))
+        assert paired.drive(lambda: next(probes) == count) == -1
+        assert paired.phase == 10
+        for run in (serial, paired):
+            with pytest.raises(module.VolumeError, match="SIMPLE has no active save boundary"):
+                run.snapshot()
+        assert paired.advance() == serial.advance()
+
+
 # Each pair and each cut occurs once. The pairs do not change the cut logic.
 @pytest.mark.parametrize('pair, cut', [('air-air', 0), ('water-air', 1), ('sco2-water', 3)])
 def test_native_checkpoint_hdf5_round_trip(native_path, tmp_path, pair, cut):

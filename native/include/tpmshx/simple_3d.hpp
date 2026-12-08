@@ -95,6 +95,10 @@ public:
     ~Simple3DSolver();
     Simple3DSolver(const Simple3DSolver&) = delete;
     Simple3DSolver& operator=(const Simple3DSolver&) = delete;
+    // Fork the persistent owner between solve calls. The caller owns the next fields.
+    std::unique_ptr<Simple3DSolver> fork_idle() const;
+    void rebind_call(const Simple3DMaterialView&, const Simple3DBoundaryView&,
+                     Simple3DStateView, const Simple3DControl&);
     Simple3DResult solve(const Simple3DMaterialView& material,
                         const Simple3DBoundaryView& boundary, Simple3DStateView state,
                         const Simple3DControl& control);

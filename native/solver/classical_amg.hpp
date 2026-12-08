@@ -16,7 +16,7 @@ class ClassicalAmg {
 public:
     explicit ClassicalAmg(const PressureSystem&);
     ~ClassicalAmg();
-    ClassicalAmg(const ClassicalAmg&)=delete;
+    ClassicalAmg(const ClassicalAmg&);
     ClassicalAmg& operator=(const ClassicalAmg&)=delete;
     KrylovResult solve(const PressureSystem&,const std::vector<double>& rhs,
                        double tolerance,std::size_t max_iterations);

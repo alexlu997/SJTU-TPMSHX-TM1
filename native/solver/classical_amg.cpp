@@ -234,6 +234,7 @@ struct ClassicalAmg::Impl {
 };
 
 ClassicalAmg::ClassicalAmg(const PressureSystem& a):impl_(std::make_unique<Impl>(a)) {}
+ClassicalAmg::ClassicalAmg(const ClassicalAmg& other):impl_(std::make_unique<Impl>(*other.impl_)) {}
 ClassicalAmg::~ClassicalAmg()=default;
 PressureSystem ClassicalAmg::construction_system() const {
     const auto& a=impl_->levels.front().a;

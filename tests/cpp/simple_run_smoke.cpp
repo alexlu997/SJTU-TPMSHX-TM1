@@ -236,6 +236,26 @@ void acceleration() {
 void hierarchy() {
     Fixture<3> expected(true,0,true);auto baseline=expected.owner();auto c=expected.control(5);c.pressure_rebuild_every=3;
     const auto answer=baseline->solve(expected.material(),expected.boundary(),expected.state(),c);
+    const auto saved_pressure=baseline->snapshot().pressure;
+    require(saved_pressure.construction.has_value(),"large SIMPLE fixture did not create an AMG hierarchy");
+    const auto& zero=*saved_pressure.construction;
+    auto forced=zero;
+    const auto free_cell=std::find(forced.pin_mask.begin(),forced.pin_mask.end(),0);
+    require(free_cell!=forced.pin_mask.end(),"pressure fixture needs a free cell");
+    forced.rhs[static_cast<std::size_t>(free_cell-forced.pin_mask.begin())]=1.;
+    std::size_t cold_bytes=0;
+    for(bool warm:{false,true}) {
+        PressureCandidate parent, fork;
+        parent.restore(saved_pressure);
+        if(warm)require(parent.solve(forced).success,"failed to warm the pressure hierarchy");
+        fork.copy_live_from(parent);
+        const auto current=parent.solve(zero);
+        require(current.exit=="zero_rhs" && current.rebuild_reason.empty(),"zero RHS rebuilt the pressure hierarchy");
+        pressure(fork.solve(zero),current);
+        if(warm)require(current.hierarchy_bytes>cold_bytes,"test omitted warm AMG work arrays");
+        else cold_bytes=current.hierarchy_bytes;
+        pressure(fork.solve(forced),parent.solve(forced));
+    }
     for(std::size_t cut:{1U,2U,4U}) {
         Fixture<3> actual(true,0,true);auto run=actual.owner();auto options=actual.control(5);options.pressure_rebuild_every=3;
         run->start(actual.material(),actual.boundary(),actual.state(),options);

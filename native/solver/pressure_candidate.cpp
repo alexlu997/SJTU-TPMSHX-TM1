@@ -151,6 +151,20 @@ struct PressureCandidate::Impl {
 PressureCandidate::PressureCandidate() : impl_(std::make_unique<Impl>()) {}
 PressureCandidate::~PressureCandidate() = default;
 
+void PressureCandidate::copy_live_from(const PressureCandidate& other) {
+    const auto& source = *other.impl_;
+    auto copy = std::make_unique<Impl>();
+    copy->direct_order = source.direct_order;
+    copy->row_offsets = source.row_offsets;
+    copy->columns = source.columns;
+    copy->pins = source.pins;
+    copy->diagonal = source.diagonal;
+    copy->rebuild_count = source.rebuild_count;
+    if (source.hierarchy)
+        copy->hierarchy = std::make_unique<classical_detail::ClassicalAmg>(*source.hierarchy);
+    impl_ = std::move(copy);
+}
+
 PressureState PressureCandidate::snapshot() const {
     PressureState state;
     state.rebuild_count=impl_->rebuild_count;
