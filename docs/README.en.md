@@ -63,9 +63,6 @@ Production CFD coefficient CSVs and MMS data used by tests stay.
 Historical `golden_3d.json`, previous gamma snapshots, stage reports and task records are available through fixed Git history.
 They are not current test resources or evidence of current accuracy.
 
-M-A completion does not show M-B completion or experimental accuracy.
-Keep the original B40 failures, frozen references and historical conclusions.
-
 <a id="双语文档与术语"></a>
 
 ## Bilingual documents and terminology
@@ -75,7 +72,7 @@ The existing path keeps its main language. Its companion uses `.en.md` or `.zh-C
 Each page gives language links.
 Historical bodies, external quotations, and license texts keep their original text.
 Historical indexes and current usage explanations have both languages.
-Agent instructions keep their original language without a separate translation.
+Agent instructions and procedures (`AGENTS.md`, `docs/collaboration.md`, `docs/agent-hazards.md`) keep English only without a Chinese companion.
 Changes to current English instructions must follow the writing rules below.
 
 English text follows the controlled-language rules of [ASD-STE100 Issue 9](https://www.asd-ste100.org/about_STE.html).

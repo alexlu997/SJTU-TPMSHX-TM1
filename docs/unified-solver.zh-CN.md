@@ -21,7 +21,7 @@
 本轮不扩展瞬态和两相方程。
 本任务不修改标定系数或原始数据。
 新数值方法集中在 C++；接口变化所需的 Python 调用者和文件读取同步更新。
-每个实现 PR 均遵循[协作流程](collaboration.zh-CN.md)。
+每个实现 PR 均遵循[协作流程](collaboration.md)。
 
 外层物性 Anderson 已退役，物性更新保留原有固定松弛和更新顺序。
 `outer_anderson`、`outer_anderson_m`、`outer_anderson_trust`、`outer_anderson_patience` 会在计算前被拒绝，包括显式关闭值。

@@ -131,7 +131,7 @@ macOS 输出 `.app`，Windows 输出包含可执行文件及依赖的目录。�
 `engineering/requirements/desktop.txt`，它包含原锁及固定版本的打包工具。
 将该环境的绝对解释器路径保存在 `.cache/desktop-build/.venv-path`；后续构建
 使用该解释器，从仓库根执行以下模块。不能将新构建依赖装入共享求解环境。
-所需构建环境缺失或检查失败时，按[环境恢复流程](collaboration.zh-CN.md#环境恢复)
+所需构建环境缺失或检查失败时，按[环境恢复流程](collaboration.md#environment-recovery)
 说明影响、保留恢复方式并通过检查后，继续已授权任务。
 
 构建前将 PyInstaller、Matplotlib 和通用缓存设在当前工作树的忽略目录，避免
