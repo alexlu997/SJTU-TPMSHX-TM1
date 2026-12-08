@@ -256,16 +256,28 @@ def test_direct_importer_tests_discovers_existing_deleted_and_unimported_modules
     assert 'tests/python/test_user_storage.py' in real_importers
     assert 'tests/python/test_gui_restore_contract.py' in real_importers
 
-    # Actual status helper reports truthful run status rather than static LIGHT_FILES membership.
-    assert pre_push_check._importer_status('tests/python/test_user_storage.py', {}) == 'not run'
+    # Actual status helper distinguishes whole-file passes from mapped-node-only partial runs (R2-3).
+    assert pre_push_check._importer_status('tests/python/test_user_storage.py', {}, set()) == 'not run'
     assert pre_push_check._importer_status(
         'tests/python/test_user_storage.py',
         {'tests/python/test_user_storage.py::test_a': ('passed', '')},
+        {'tests/python/test_user_storage.py'},
     ) == 'passed'
     assert pre_push_check._importer_status(
         'tests/python/test_gui_restore_contract.py',
         {'tests/python/test_gui_restore_contract.py::test_a': ('pending heavy', 'not light')},
+        {'tests/python/test_gui_restore_contract.py'},
     ) == 'pending heavy'
+
+    # R2-3 negative: full_2d_stage.py maps only two functions in test_native_run_ownership.py (not the whole file).
+    files, nodes, _, _ = pre_push_check.select(['python/cpp_interface/full_2d_stage.py'], lambda _: True)
+    whole_files = set(files) | {n for n in nodes if '::' not in n}
+    ownership = 'tests/python/native_adapters/test_native_run_ownership.py'
+    assert ownership in pre_push_check.direct_importer_tests(['python/cpp_interface/full_2d_stage.py'])
+    assert ownership not in whole_files
+    partial_results = {node: ('passed', '') for node in nodes}
+    status = pre_push_check._importer_status(ownership, partial_results, whole_files)
+    assert status.startswith('partial (2 mapped node(s) passed; run full file)'), status
 
     # Synthetic repo: renamed/deleted module still finds importers; unimported module returns empty.
     tests_dir = tmp_path / 'tests/python'

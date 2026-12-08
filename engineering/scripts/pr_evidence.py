@@ -403,18 +403,19 @@ def render(
 
     pre_push_summary = None
     if pre_push_record_path:
-        pre_push_summary = read_pre_push_record(pre_push_record_path, head_norm).get('summary')
-    elif mode == 'draft':
-        pre_push_summary = read_pre_push_record(RECORDS / f'{head_norm}.txt', head_norm).get('summary')
-    elif mode == 'final':
-        default_rec = RECORDS / f'{head_norm}.txt'
-        if default_rec.is_file():
-            pre_push_summary = read_pre_push_record(default_rec, head_norm).get('summary')
+        pre_push_summary = read_pre_push_record(pre_push_record_path, head_norm).get('summary', '').strip()
+        if not pre_push_summary:
+            raise ValueError(f'pre-push record missing summary: {Path(pre_push_record_path).name}')
+    elif mode in ('draft', 'final'):
+        rec_path = RECORDS / f'{head_norm}.txt'
+        pre_push_summary = read_pre_push_record(rec_path, head_norm).get('summary', '').strip()
+        if not pre_push_summary:
+            raise ValueError(f'pre-push record missing summary: {rec_path.name}')
 
     if mode == 'final' and (pr is None or run_data is None):
         raise ValueError('render --mode final requires --pr and --run-id/--run-json')
-    if mode == 'main' and run_data is None:
-        raise ValueError('render --mode main requires --run-id/--run-json')
+    if mode == 'main' and (pr is None or run_data is None):
+        raise ValueError('render --mode main requires --pr and --run-id/--run-json')
 
     pr_ci = {'status': 'pending CI'}
     merged_main_ci = {'status': 'fill after merge'}
@@ -522,6 +523,8 @@ def validate(
 
     if meta.get('schema_version') != 2:
         errors.append(f'unsupported schema_version: {meta.get("schema_version")!r}')
+    if meta.get('mode') != mode:
+        errors.append(f'metadata mode mismatch: expected {mode!r}, got {meta.get("mode")!r}')
     if _norm_sha(meta.get('head', '')) != head_norm:
         errors.append(f'metadata head mismatch: expected {head_norm}, got {meta.get("head")!r}')
 
@@ -541,6 +544,12 @@ def validate(
             errors.append('validate --mode final requires --pr <number>')
         elif meta.get('pr') != pr:
             errors.append(f'metadata PR number mismatch: expected {pr}, got {meta.get("pr")!r}')
+        pre_push_summary = str(meta.get('pre_push_summary') or '').strip()
+        expected_prefix = f'Pre-push light check: pass at {head_norm[:12]}'
+        if not pre_push_summary.startswith(expected_prefix):
+            errors.append(
+                f'final mode requires a passing pre_push_summary starting with {expected_prefix!r}'
+            )
         if run_data is None:
             errors.append('validate --mode final requires --run-id or --run-json')
         else:
@@ -572,8 +581,12 @@ def validate(
         if meta.get('merged_main_ci') != {'status': 'fill after merge'}:
             errors.append('final mode requires merged_main_ci status to be "fill after merge"')
     elif mode == 'main':
-        if pr is not None and meta.get('pr') != pr:
+        if pr is None:
+            errors.append('validate --mode main requires --pr <number>')
+        elif meta.get('pr') != pr:
             errors.append(f'metadata PR number mismatch: expected {pr}, got {meta.get("pr")!r}')
+        if meta.get('pr_ci') != {'status': 'see PR body'}:
+            errors.append('main mode requires pr_ci status to be "see PR body"')
         if run_data is None:
             errors.append('validate --mode main requires --run-id or --run-json')
         else:
@@ -672,7 +685,7 @@ def _build_parser():
     p_val = sub.add_parser('validate', help='Validate a PR body or post-merge comment')
     p_val.add_argument('pr_body', help='path to PR body Markdown file, or "-" for stdin')
     p_val.add_argument('--head', required=True, help='expected 40-char commit SHA')
-    p_val.add_argument('--pr', type=int, help='expected pull request number (required in final mode)')
+    p_val.add_argument('--pr', type=int, help='expected pull request number (required in final and main modes)')
     run_src_v = p_val.add_mutually_exclusive_group()
     run_src_v.add_argument('--run-id', type=int, help='GitHub Actions run ID to fetch via gh api')
     run_src_v.add_argument('--run-json', type=Path, help='saved GitHub Actions run+jobs JSON file')

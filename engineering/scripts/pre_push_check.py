@@ -289,16 +289,19 @@ def direct_importer_tests(paths, root=ROOT):
     return sorted(found)
 
 
-def _importer_status(rel_path, results):
-    """Report actual run status for a direct-importer test file from results."""
-    matched = [status for node, (status, _) in results.items() if matches(node, rel_path)]
+def _importer_status(rel_path, results, whole_files):
+    """Report truthful run status for a direct-importer test file without marking partial node runs as whole-file pass."""
+    matched = [(node, status) for node, (status, _) in results.items() if matches(node, rel_path)]
     if not matched:
         return 'not run'
-    if any(status in {'failed', 'skipped', 'not collected'} for status in matched):
+    statuses = [status for _, status in matched]
+    if any(status in {'failed', 'skipped', 'not collected'} for status in statuses):
         return 'failed'
-    if any(status == 'pending heavy' for status in matched):
+    if any(status == 'pending heavy' for status in statuses):
         return 'pending heavy'
-    return 'passed'
+    if rel_path in whole_files:
+        return 'passed'
+    return f'partial ({len(matched)} mapped node(s) passed; run full file)'
 
 
 class Run:
@@ -370,7 +373,7 @@ def check(base_ref, head_ref='HEAD'):
     python = (ROOT / '.venv-path').read_text(encoding='utf-8').splitlines()[0].strip()
     run = Run(python)
     run('engineering/scripts/check_docs.py', '--base', base, '--head', head)
-    results, lock, unmapped = {}, 'not checked', []
+    results, lock, unmapped, whole_files = {}, 'not checked', [], set()
     if tier != 'docs':
         lib_link_errors = check_native_lib_links(ROOT)
         run.commands.append((not lib_link_errors, 0.0, 'check native/lib for symlinks and junctions'))
@@ -393,6 +396,7 @@ def check(base_ref, head_ref='HEAD'):
                 run('-m', 'engineering.scripts.check_types', '--platform', 'win32')
                 run('-m', 'tm1.development.runs.tools.audit_import_graph', '--fail-on-violations')
                 files, nodes, heavy, ci = select(paths, exists)
+                whole_files = set(files) | {node for node in nodes if '::' not in node}
                 unmapped = [path for path in changed_python if not is_test_file(path) and not any(
                     fnmatch(path, pattern) for patterns, _ in CONSUMERS for pattern in patterns)]
                 if files or nodes:
@@ -429,7 +433,7 @@ def check(base_ref, head_ref='HEAD'):
         '', 'nodes:',
         *[f'  {result}\t{node}' + (f'\t{reason}' if reason else '') for node, (result, reason) in sorted(results.items())],
         '', UNMAPPED_HEADER, *[f'  {path}' for path in unmapped],
-        '', DIRECT_IMPORTERS_HEADER, *[f'  {_importer_status(path, results)}\t{path}' for path in importers],
+        '', DIRECT_IMPORTERS_HEADER, *[f'  {_importer_status(path, results, whole_files)}\t{path}' for path in importers],
         '', END,
     ]
     RECORDS.mkdir(parents=True, exist_ok=True)

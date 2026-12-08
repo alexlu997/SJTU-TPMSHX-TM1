@@ -368,3 +368,82 @@ def test_cli_end_to_end_and_clean_error_exit_on_missing_file(tmp_path, capsys):
     ])
     assert rc == 1
     assert 'pr_evidence validate error:' in capsys.readouterr().err
+
+
+def test_main_mode_requires_pr_and_rejects_pr_ci_overwrite_or_wrong_pr_in_body():
+    """Astra R2-1 & Opus N1: main mode requires --pr, fixes pr_ci to 'see PR body', and rejects wrong PR in body."""
+    main_run = _make_run(
+        run_id=48058933793, head_sha=MERGE_SHA, event='push', pr_numbers=(), head_branch='main',
+        pull_request={
+            'number': 512, 'state': 'closed', 'head_sha': HEAD_SHA,
+            'head_ref': 'alexlu997/feat', 'merge_commit_sha': MERGE_SHA,
+        },
+    )
+    # 1. render --mode main without --pr fails.
+    with pytest.raises(ValueError, match='requires --pr'):
+        pr_evidence.render(head=MERGE_SHA, mode='main', run_data=main_run)
+
+    # 2. Valid #512 main record passes.
+    good_body = pr_evidence.render(
+        head=MERGE_SHA, mode='main', pr=512, run_data=main_run,
+        desktop_state='not_applicable', desktop_note='post-merge',
+        expval_state='not_applicable', expval_note='post-merge',
+    )
+    assert pr_evidence.validate(good_body, head=MERGE_SHA, mode='main', pr=512, run_data=main_run) == []
+
+    # 3. Copying main CI into pr_ci and re-rendering visible lines fails validate --mode main.
+    _, meta = pr_evidence._extract_section_and_meta(good_body)
+    copied_meta = dict(meta, pr_ci=dict(meta['merged_main_ci']))
+    copied_body = pr_evidence._render_section(copied_meta)
+    errors = pr_evidence.validate(copied_body, head=MERGE_SHA, mode='main', pr=512, run_data=main_run)
+    assert any('pr_ci status to be "see PR body"' in e for e in errors), errors
+
+    # 4. Omitting --pr in validate --mode main fails even when body claims another PR (#513).
+    wrong_pr_meta = dict(meta, pr=513)
+    wrong_pr_body = pr_evidence._render_section(wrong_pr_meta)
+    errors_no_pr = pr_evidence.validate(wrong_pr_body, head=MERGE_SHA, mode='main', run_data=main_run)
+    assert any('requires --pr' in e for e in errors_no_pr), errors_no_pr
+    errors_mismatch = pr_evidence.validate(wrong_pr_body, head=MERGE_SHA, mode='main', pr=512, run_data=main_run)
+    assert any('PR number mismatch' in e for e in errors_mismatch), errors_mismatch
+
+
+def test_final_mode_requires_pre_push_record_and_summary_and_rejects_invalid_channel_inputs(tmp_path, monkeypatch):
+    """Astra R2-2 & R1-4: final mode requires a passing pre-push record/summary; invalid channel states fail."""
+    run = _make_run()
+    # Point default RECORDS to an empty temp dir so default pre-push record is missing.
+    monkeypatch.setattr(pr_evidence, 'RECORDS', tmp_path / 'empty-pre-push')
+
+    # 1. R2-2 negative: render --mode final without pre-push record fails.
+    with pytest.raises(ValueError, match='missing pre-push record'):
+        pr_evidence.render(
+            head=HEAD_SHA, mode='final', pr=512, run_data=run,
+            desktop_state='not_applicable', desktop_note='test',
+            expval_state='not_applicable', expval_note='test',
+        )
+
+    # 2. R2-2 positive: explicit archived --pre-push-record works across worktrees.
+    archived = _write_pre_push_record(tmp_path / 'pre-push-archived.txt')
+    good_body = pr_evidence.render(
+        head=HEAD_SHA, mode='final', pr=512, run_data=run, pre_push_record_path=archived,
+        desktop_state='not_run', expval_state='failed', expval_note='上海 3D 退出 1',
+    )
+    assert '#### Pre-push check' in good_body
+    assert pr_evidence.validate(good_body, head=HEAD_SHA, mode='final', pr=512, run_data=run) == []
+
+    # 3. R2-2 negative: validate --mode final rejects a body with missing pre_push_summary.
+    _, meta = pr_evidence._extract_section_and_meta(good_body)
+    no_summary_body = pr_evidence._render_section(dict(meta, pre_push_summary=None))
+    errors = pr_evidence.validate(no_summary_body, head=HEAD_SHA, mode='final', pr=512, run_data=run)
+    assert any('passing pre_push_summary' in e for e in errors), errors
+
+    # 4. R1-4 negatives: free-text state and empty not_applicable note fail.
+    with pytest.raises(ValueError, match='state must be one of'):
+        pr_evidence.render(
+            head=HEAD_SHA, mode='final', pr=512, run_data=run, pre_push_record_path=archived,
+            desktop_state='all checks passed',
+        )
+    with pytest.raises(ValueError, match='non-empty note'):
+        pr_evidence.render(
+            head=HEAD_SHA, mode='final', pr=512, run_data=run, pre_push_record_path=archived,
+            desktop_state='not_applicable', desktop_note='',
+        )
