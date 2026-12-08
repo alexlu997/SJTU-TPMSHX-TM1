@@ -72,7 +72,7 @@ The existing path keeps its main language. Its companion uses `.en.md` or `.zh-C
 Each page gives language links.
 Historical bodies, external quotations, and license texts keep their original text.
 Historical indexes and current usage explanations have both languages.
-Agent instructions and procedures (`AGENTS.md`, `docs/collaboration.md`, `docs/agent-hazards.md`) keep English only without a Chinese companion.
+Agent instructions and procedures (`AGENTS.md`, `docs/collaboration.md`, `docs/agent-hazards.md`) have an English version only.
 Changes to current English instructions must follow the writing rules below.
 
 English text follows the controlled-language rules of [ASD-STE100 Issue 9](https://www.asd-ste100.org/about_STE.html).
