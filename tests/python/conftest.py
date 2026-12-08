@@ -19,6 +19,8 @@ before any PySide6 module is imported.
 import os
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 _INHERITED_PYTHONPATH = os.environ.get('PYTHONPATH')
 os.environ['PYTHONPATH'] = os.pathsep.join(
@@ -51,6 +53,27 @@ except Exception:
 if _app is not None:
     from tm1.applications.gui.controllers import main_thread_gc as _main_thread_gc
     _main_thread_gc.install(_app)
+
+
+@pytest.fixture(scope='session', autouse=True)
+def _isolate_qt_user_storage(tmp_path_factory):
+    """Redirect Qt user storage locations into pytest tmp_path for in-process runs."""
+    try:
+        from PySide6.QtCore import QStandardPaths
+    except Exception:
+        yield
+        return
+    base = tmp_path_factory.mktemp('tm1-user-storage')
+
+    def _writable_location(location):
+        name = getattr(location, 'name', str(location))
+        target = base / name
+        target.mkdir(parents=True, exist_ok=True)
+        return str(target)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(QStandardPaths, 'writableLocation', _writable_location)
+        yield
 
 
 # The manifest lists tests with a measured call duration of at least 30 seconds.

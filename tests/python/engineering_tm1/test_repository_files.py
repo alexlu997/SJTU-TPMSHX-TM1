@@ -84,3 +84,8 @@ def test_documented_local_files_exist(repository_files):
                 line = source.count('\n', 0, match.start()) + 1
                 missing.append(f'{path.relative_to(_ROOT)}:{line}: {target}')
     assert not missing, 'missing documented local files:\n' + '\n'.join(missing)
+
+
+def test_claude_md_imports_agents_only():
+    content = (_ROOT / 'CLAUDE.md').read_text(encoding='utf-8').strip()
+    assert content == '@AGENTS.md'

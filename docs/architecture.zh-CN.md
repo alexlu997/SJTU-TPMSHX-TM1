@@ -85,8 +85,8 @@ Python 目录的职责见 [Python 分层所有者](#python-分层所有者)表�
 
 `python -m tm1.development.runs.tools.audit_import_graph --fail-on-violations` 是分层、循环导入与边界规则的唯一可执行检查来源：
 
-- 检查分层方向、`ui` 与 `solvers` 无导入环，以及 `python/cpp_interface/` 绑定层导入限制（仅 `preparation_host.py` 可在运行期导入 `ModelRef`，其余绑定仅在 `TYPE_CHECKING` 下引用阶段 DTO）。
-- 检查全树 Qt 与 smoke 工具白名单、阶段 DTO（`CaseData`、`FieldResult`、`PerformanceResult`）构造归属、`extensions.py` 单一加载入口、GUI 温度换算与 `main_thread_gc` 守卫，以及 `tests/` 禁止 hash 测试规则。
+- 检查分层方向、全部非空核心分层所有者内部无导入环，以及 `python/cpp_interface/` 绑定层导入限制（仅 `preparation_host.py` 可在运行期导入 `ModelRef`，其余绑定仅在 `TYPE_CHECKING` 下引用阶段 DTO）。
+- 检查全树 Qt 与 smoke 工具白名单、阶段 DTO（`CaseData`、`FieldResult`、`PerformanceResult`）构造归属、`extensions.py` 单一加载入口、GUI 温度换算与 `main_thread_gc` 守卫（含可子进程启动测试中的 `QApplication()` 检查）、Windows 专属测试 API 平台守卫，以及 `tests/` 禁止 hash 测试规则。
 
 <a id="retained-python-responsibilities"></a>
 

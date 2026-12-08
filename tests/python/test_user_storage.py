@@ -1,4 +1,5 @@
 """Installed desktop state survives restarts without writing into its package."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import sys
@@ -212,3 +213,118 @@ def test_preset_write_failure_is_reported_without_success_toast(win, monkeypatch
         win.case_files.save_current_as_preset()
     assert manager.load_user_presets() == original
     assert len(messages) == 1
+
+
+def _assert_qt_locations_isolated(basetemp):
+    from pathlib import Path
+
+    # Read-only Qt location checks: if session isolation regresses, fail before any Path.mkdir().
+    for loc in (
+        QStandardPaths.StandardLocation.GenericDataLocation,
+        QStandardPaths.StandardLocation.GenericConfigLocation,
+        QStandardPaths.StandardLocation.GenericCacheLocation,
+        QStandardPaths.StandardLocation.DocumentsLocation,
+    ):
+        resolved = Path(QStandardPaths.writableLocation(loc)).resolve()
+        assert resolved.is_relative_to(basetemp), (loc.name, resolved)
+
+
+def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_path_factory):
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    _assert_qt_locations_isolated(basetemp)
+
+    data_dir = user_storage.user_data_dir().resolve()
+    appearance_dir = user_storage._appearance_dir().resolve()
+    opt_dir = user_storage.optimization_output_dir().resolve()
+    session_dir = SessionManager().base_dir.resolve()
+    for path in (data_dir, appearance_dir, opt_dir, session_dir):
+        assert path.is_relative_to(basetemp), path
+
+    # Controlled fallback home with a sentinel file to verify both isolated and unisolated write paths.
+    simulated_home = tmp_path / 'simulated_user_home'
+    simulated_home.mkdir()
+    sentinel = simulated_home / 'sentinel.txt'
+    sentinel.write_text('untouched\n', encoding='utf-8')
+
+    # Under the active session fixture, real saves land inside basetemp and leave simulated_home untouched.
+    assert user_storage.save_appearance_setting('theme', 'dark')
+    assert SessionManager().save_session({'line_edits': {'le_TinA': '420'}})
+    assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
+    saved_session = json.loads((session_dir / '.last_session.json').read_text(encoding='utf-8'))
+    assert saved_session['line_edits']['le_TinA'] == '420'
+    assert sorted(p.name for p in simulated_home.iterdir()) == ['sentinel.txt']
+    assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
+
+    # Negative check: removing the session patch redirects both appearance and session saves into simulated_home.
+    with pytest.MonkeyPatch.context() as unisolated:
+        unisolated.setattr(QStandardPaths, 'writableLocation', lambda _kind: str(simulated_home))
+        assert user_storage.save_appearance_setting('theme', 'light')
+        assert SessionManager().save_session({'line_edits': {'le_TinA': '430'}})
+    sim_app = simulated_home / 'SJTU-TPMSHX-TM1'
+    assert (sim_app / '.theme').read_text(encoding='utf-8') == 'light'
+    sim_session = json.loads((sim_app / '.last_session.json').read_text(encoding='utf-8'))
+    assert sim_session['line_edits']['le_TinA'] == '430'
+    assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
+
+
+@contextmanager
+def _isolated_gui_io_window(tmp_path_factory):
+    """Run gui_io_support.win in function scope and always run registered finalizers on teardown errors."""
+    from tests.python import gui_io_support
+
+    with ExitStack() as stack:
+        class _LocalRequest:
+            def addfinalizer(self, callback):
+                stack.callback(callback)
+
+        gen = gui_io_support.win.__wrapped__(tmp_path_factory, _LocalRequest())
+        io_win = next(gen)
+        try:
+            yield io_win
+        finally:
+            try:
+                next(gen)
+            except StopIteration:
+                pass
+
+
+def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
+    """Run gui_io_support.win inside function scope so SessionManager.__init__ restores before later tests."""
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    # Check read-only Qt locations before constructing Main_Menu or calling directory getters (0 mkdirs on regression).
+    _assert_qt_locations_isolated(basetemp)
+
+    with _isolated_gui_io_window(tmp_path_factory) as io_win:
+        store_dir = io_win.case_files.store.base_dir.resolve()
+        assert store_dir.is_relative_to(basetemp)
+        assert io_win.case_files.save_session()
+        assert (store_dir / '.last_session.json').is_file()
+        appearance_dir = user_storage._appearance_dir().resolve()
+        assert appearance_dir.is_relative_to(basetemp)
+        assert user_storage.save_appearance_setting('theme', 'dark')
+        assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
+
+
+def test_gui_io_support_teardown_failure_restores_global_patches(tmp_path_factory, monkeypatch):
+    """R3-01: if window teardown raises after worker drain, both global patches still restore."""
+    from tests.python import gui_worker_support
+
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    _assert_qt_locations_isolated(basetemp)
+
+    orig_sm_init = SessionManager.__init__
+    orig_msgbox_warning = QMessageBox.warning
+    orig_wait_for = gui_worker_support._wait_for
+
+    def _failing_wait(pred, *args, **kwargs):
+        orig_wait_for(pred, *args, **kwargs)
+        raise RuntimeError('injected teardown wait failure')
+
+    monkeypatch.setattr(gui_worker_support, '_wait_for', _failing_wait)
+    with pytest.raises(RuntimeError, match='injected teardown wait failure'):
+        with _isolated_gui_io_window(tmp_path_factory) as io_win:
+            assert io_win.case_files.store.base_dir.resolve().is_relative_to(basetemp)
+
+    assert SessionManager.__init__ is orig_sm_init
+    assert QMessageBox.warning is orig_msgbox_warning
+    assert SessionManager().base_dir.resolve() == user_storage.user_data_dir().resolve()

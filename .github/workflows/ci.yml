@@ -32,7 +32,16 @@ jobs:
         with:
           fetch-depth: 0
       - name: Check document links and project commands
-        run: python engineering/scripts/check_docs.py
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE_SHA" ]]; then
+            python engineering/scripts/check_docs.py --base "$BASE_SHA" --head "$HEAD_SHA"
+          else
+            python engineering/scripts/check_docs.py
+          fi
       - name: Select required checks
         id: scope
         env:

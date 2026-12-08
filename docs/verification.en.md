@@ -105,7 +105,7 @@ The `[tool.mypy].files` setting in `pyproject.toml` lists 23 files. These files 
 Mypy checks function bodies without annotations in the envelope, the three stage APIs, and the `_metadata` module that the preparation API imports.
 The same check covers the result evaluation host, extension loader, native query and solver capture.
 
-The `scope` job in `.github/workflows/ci.yml` runs `ruff check .`, `engineering.scripts.check_types` with `--platform darwin` and `--platform win32`, and `audit_import_graph --fail-on-violations` one time for each change that is not in the `docs` tier. The audit also rejects import cycles in the `ui` and `solvers` owners and prints the cycle path. The pytest shards do not run ruff or mypy. Use the commands above for local checks. Before review and push, run the [light pre-push check](collaboration.md#synchronize-and-review).
+The `scope` job in `.github/workflows/ci.yml` runs `ruff check .`, `engineering.scripts.check_types` with `--platform darwin` and `--platform win32`, and `audit_import_graph --fail-on-violations` one time for each change that is not in the `docs` tier. The audit also rejects intra-owner import cycles across all non-empty core layer owners and prints the cycle path. The pytest shards do not run ruff or mypy. Use the commands above for local checks. Before review and push, run the [light pre-push check](collaboration.md#synchronize-and-review).
 
 The first pytest command excludes slow/heavy and `integration_tm1`. The second runs that complete integration directory one time. Neither replaces the third, complete local gate. Local commands run the unsharded subsets.
 
