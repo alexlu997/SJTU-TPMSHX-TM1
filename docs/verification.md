@@ -5,7 +5,7 @@
 ## 本地环境和检查命令
 
 本地项目执行使用 `.venv-path` 第一行的绝对解释器。任务环境缺失或检查失败时，
-先停止依赖该环境的工作，再按[环境恢复流程](collaboration.zh-CN.md#环境恢复)
+先停止依赖该环境的工作，再按[环境恢复流程](collaboration.md#environment-recovery)
 自主恢复。修改前说明影响并保留恢复方式，通过检查后再切换指针和继续工作。
 恢复使用当前适用锁；依赖版本变更须同时更新依赖声明和精确锁。
 共享 venv 只安装锁定依赖，不把当前项目 editable 安装进去，不修改使用中的环境。
@@ -111,7 +111,7 @@ mypy 检查 envelope、三个阶段 API 及前处理 API 导入的 `_metadata` �
 `.github/workflows/ci.yml` 的 `scope` 作业对每个非 `docs` 层级的变更执行一次 `ruff check .`，
 以 `--platform darwin` 和 `--platform win32` 执行 `engineering.scripts.check_types`，
 并执行 `audit_import_graph --fail-on-violations`。该审计也拒绝全部非空核心分层所有者内部的导入环，并输出环路径。
-pytest 分片不执行 ruff 或 mypy。本地检查使用上面的命令。审查和推送前，运行[轻量推送前检查](collaboration.zh-CN.md#同步与审查)。
+pytest 分片不执行 ruff 或 mypy。本地检查使用上面的命令。审查和推送前，运行[轻量推送前检查](collaboration.md#synchronize-and-review)。
 
 第一条 pytest 排除了 slow/heavy 和 `integration_tm1`，第二条单独完整执行该集成目录，
 避免重复执行其中的快测成员；两者不能代替第三条完整本地验收。
@@ -225,7 +225,7 @@ wheel 在独立环境和干净目录中运行，日志记录实际导入的包�
 ## 协作与合并
 
 Codex、Claude 和 Antigravity 共用 [AGENTS.md](../AGENTS.md) 中的项目规则。任务归属、独立工作树、
-环境选择、同步与交接使用[协作流程](collaboration.zh-CN.md)。
+环境选择、同步与交接使用[协作流程](collaboration.md)。
 
 公开契约的修改需要检查下游消费者：前处理的配置/单位/网格由求解侧复核；求解的
 原生场/边界证据/状态由后处理侧复核；指标定义及文件关联由应用/文件消费者复核。

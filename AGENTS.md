@@ -55,9 +55,7 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
   Release the GIL during long native calculations.
   Keep each callback and its input storage alive during the native call.
   Before native release, copy or detach each output that stays in use after release.
-- Automated checks enforce import layers, cycles, Qt and smoke-tool allowlists, stage DTO construction, and `extensions.py` loading.
-  They also enforce GUI temperature-unit and `main_thread_gc` guards, document links, and the hash-test ban.
-  Run `python -m engineering.scripts.pre_push_check` before review and push.
+- Run `python -m engineering.scripts.pre_push_check` before review and push.
 - Trace consumers along the actual call chain before implementation.
   Update them in the same change.
   Remove replaced code and its exclusive files in the same PR.

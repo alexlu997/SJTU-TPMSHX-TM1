@@ -1,6 +1,6 @@
 # Collaboration and task handoff
 
-[中文](collaboration.zh-CN.md) | [English](collaboration.md)
+This agent procedure has no Chinese companion.
 
 Codex, Claude, and Antigravity use the same [project rules](../AGENTS.md),
 [setup instructions](../README.en.md), and [architecture](architecture.md).
@@ -61,6 +61,14 @@ A new worktree has no published native libraries. It can have no `.venv-path`:
    - For `tests/python/native/test_cpp_quick_design.py`, set `TPMSHX_SOLVER_EXTENSION`.
    - For independent result evaluation on Linux x86_64, set only `TPMSHX_RESULT_EXTENSION`.
 4. Do not add a symbolic link to the native library directory in the worktree.
+
+On Windows, changing `LOCALAPPDATA` alone does not redirect the Qt `QStandardPaths` locations that TM1 uses (`GenericConfigLocation`, `GenericDataLocation`, `DocumentsLocation`, and `GenericCacheLocation`).
+`user_storage._directory()` creates the config, data, and optimization output directories.
+`configure_cache()` in `python/applications/gui/main.py` creates the cache directory from the active environment path.
+Before opening the GUI in a subprocess, target account, or isolated profile, confirm path isolation.
+Each writable user directory and tool cache that the run can touch must resolve inside an approved temporary root.
+Stop that acceptance run if you cannot prove isolation.
+Do not use Qt test mode.
 
 ## Multi-agent work
 
@@ -355,31 +363,17 @@ The selection base is the merge base of `origin/main` and `HEAD`. Use `--base` f
 3. Read the run record in `.cache/pre-push/<head>.txt`.
    Put its summary line in the review request and in the PR description.
 
-The check runs `check_docs.py` for each diff. For a diff that is not in the `docs` tier, it also runs these items:
-
-- The lock check, `pip check`, `ruff` on the changed Python files, and `check_types` for `darwin` and `win32`.
-- `audit_import_graph --fail-on-violations`. It includes the import cycle check.
-- The verified-light nodes of the changed test files and of the mapped consumers, with `-m "not slow and not heavy"`.
-  The verified-light list in the check names these files and nodes.
-
 The run record gives a result for each required node: passed, failed, skipped, not collected,
-pending heavy, or CI pending. A skip is not a pass. The check sets `TPMSHX_REQUIRE_NATIVE_DEPS_TESTS=1` as CI does.
-Thus a missing native library or caller is a failure.
+pending heavy, or CI pending. A skip is not a pass.
 Pending heavy nodes are not on the verified-light list, or they have the `slow` or `heavy` marker.
 Run them as step 1 tells, or let the PR CI close them.
-A failed lock check or `pip check` stops the other checks and gives a failed record.
 A CI pending item names the CI job that closes it. The PR CI of the same head closes it before merge.
 The record also lists the changed modules that have no mapped consumer. Trace their importers as step 1 tells.
 "Light check passed" and "all required checks passed" are different statements.
 
 Add a consumer node or a verified-light file to the check only after you examine its call chain.
 The chain must start no native solve and no long-running subprocess. A short Git metadata query is permitted.
-The check prints the rows of the [hazard index](agent-hazards.md) that match the changed paths.
 
-The Git hook `engineering/hooks/pre-push` accepts a complete, passing run record for the pushed commit
-and the same selection base. It examines the push destination: it checks each branch update.
-If no such record exists, the hook runs the check when the worktree is clean and at the pushed commit.
-Otherwise it stops the push. The hook ignores tags and branch deletions.
 The coordinator sets `git config core.hooksPath engineering/hooks` one time. Linked worktrees share this setting.
 Do not use `git push --no-verify` without coordinator approval. Record the reason in the PR.
 
