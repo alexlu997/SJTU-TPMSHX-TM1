@@ -63,7 +63,7 @@ CONSUMERS = (
     (('CLAUDE.md',),
      ('tests/python/engineering_tm1/test_repository_files.py::test_claude_md_imports_agents_only',)),
     (('tests/python/conftest.py', 'python/applications/gui/controllers/user_storage.py'),
-     ('tests/python/test_user_storage.py::test_session_fixture_isolates_user_storage_from_fallback_home',)),
+     ('tests/python/test_user_storage.py',)),
     (('engineering/scripts/check_docs.py',),
      ('tests/python/engineering_tm1/test_check_docs.py',)),
     (('python/development/runs/tools/audit_import_graph.py',),
@@ -76,6 +76,7 @@ LIGHT_FILES = (
     'tests/python/engineering_tm1/test_ci_scope.py',
     'tests/python/engineering_tm1/test_check_docs.py',
     'tests/python/engineering_tm1/test_repository_files.py',
+    'tests/python/test_user_storage.py',
 )
 VERIFIED = LIGHT_FILES + tuple(node for _, nodes in CONSUMERS for node in nodes)
 HEAVY_DIRECTORIES = ('tests/python/native/', 'tests/python/integration_tm1/')

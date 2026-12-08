@@ -686,6 +686,96 @@ def test_cpp_interface_has_no_ctypes_references():
     ('tests/python/test_win_class_bad.py',
      'import ctypes\nclass TestWin:\n    def test_m(self):\n        raise ctypes.WinError(1)\n',
      'Windows-only API in TestWin.test_m() without sys.platform guard', 1),
+    # R1-01 / Opus L-1: inverted platform predicates and else branches.
+    ('tests/python/test_win_inverted_if_bad.py',
+     'import ctypes, sys\n'
+     'if sys.platform != "win32":\n    K = ctypes.WinDLL("kernel32")\n',
+     'top-level Windows-only API without enclosing sys.platform guard', 1),
+    ('tests/python/test_win_else_bad.py',
+     'import ctypes, sys\n'
+     'if sys.platform == "win32":\n    pass\nelse:\n    K = ctypes.WinDLL("kernel32")\n',
+     'top-level Windows-only API without enclosing sys.platform guard', 1),
+    ('tests/python/test_win_inverted_skipif_bad.py',
+     'import ctypes, sys\nimport pytest\n'
+     '@pytest.mark.skipif(sys.platform == "win32", reason="wrong direction")\n'
+     'def test_bad():\n    return ctypes.WinDLL("kernel32")\n',
+     'Windows-only API in test_bad() without sys.platform guard', 1),
+    ('tests/python/test_win_early_return_inverted_bad.py',
+     'import ctypes, sys\n'
+     'def test_bad():\n    if sys.platform == "win32":\n        return\n    return ctypes.WinDLL("kernel32")\n',
+     'Windows-only API in test_bad() without sys.platform guard', 1),
+    # R1-02 / Opus M-1: import-time evaluation in if.test, class body, and def headers.
+    ('tests/python/test_win_if_test_bad.py',
+     'import ctypes\nif ctypes.windll.shell32.IsUserAnAdmin():\n    pass\n',
+     'top-level Windows-only API without enclosing sys.platform guard', 1),
+    ('tests/python/test_win_class_body_bad.py',
+     'import ctypes, sys\nimport pytest\n'
+     'pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="win")\n'
+     'class TestA:\n    api = ctypes.WinDLL("kernel32")\n',
+     'top-level Windows-only API without enclosing sys.platform guard', 1),
+    ('tests/python/test_win_def_default_bad.py',
+     'import ctypes, sys\nimport pytest\n'
+     'pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="win")\n'
+     'def test_load(api=ctypes.WinDLL("kernel32")):\n    return api\n',
+     'top-level Windows-only API without enclosing sys.platform guard', 1),
+    ('tests/python/test_win_guarded_class_ok.py',
+     'import ctypes, sys\n'
+     'if sys.platform == "win32":\n    class WinOnly:\n        api = ctypes.WinDLL("kernel32")\n',
+     None, 0),
+    # R1-03: helper skipif ignored; guarded class method & straight-line pytest.skip() accepted.
+    ('tests/python/test_win_helper_skipif_bad.py',
+     'import ctypes, sys\nimport pytest\n'
+     '@pytest.mark.skipif(sys.platform != "win32", reason="not collectable")\n'
+     'def _dll():\n    return ctypes.WinDLL("kernel32")\n'
+     'def test_calls():\n    return _dll()\n',
+     'test_calls() calls Windows-only helper _dll() without sys.platform guard', 1),
+    ('tests/python/test_win_class_caller_ok.py',
+     'import ctypes, sys\nimport pytest\n'
+     'def _dll():\n    return ctypes.WinDLL("kernel32")\n'
+     'class TestWin:\n    @pytest.mark.skipif(sys.platform != "win32", reason="win")\n'
+     '    def test_m(self):\n        return _dll()\n',
+     None, 0),
+    ('tests/python/test_win_straight_skip_ok.py',
+     'import ctypes, sys\nimport pytest\n'
+     'def _dll():\n    return ctypes.WinDLL("kernel32")\n'
+     'def test_m():\n    if sys.platform != "win32":\n        pytest.skip("win")\n    return _dll()\n',
+     None, 0),
+    # R1-04 / Opus N-2: walrus, reversed or-order, unreachable install after return, overwritten var, with-header.
+    ('tests/python/test_qapp_walrus_bad.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'def test_bad():\n    if (app := QApplication([])):\n        return app\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/test_qapp_reversed_or_bad.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'def test_bad():\n    app = QApplication([]) or QApplication.instance()\n    return app\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/worker/bad_after_return_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'from tm1.applications.gui.controllers import main_thread_gc\n'
+     'def run():\n    app = QApplication([])\n    return app\n    main_thread_gc.install(app)\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/worker/bad_overwrite_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'from tm1.applications.gui.controllers import main_thread_gc\n'
+     'def run():\n    app = QApplication([])\n    app = object()\n    main_thread_gc.install(app)\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/test_qapp_with_bad.py',
+     'from contextlib import nullcontext\nfrom PySide6.QtWidgets import QApplication\n'
+     'def test_bad():\n    with nullcontext(QApplication([])) as app:\n        return app\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    # R1-05: subprocess self-launch detection via __name__ f-string vs unrelated subprocess command.
+    ('tests/python/test_spawn_fstring_bad.py',
+     'import subprocess, sys\nfrom PySide6.QtWidgets import QApplication\n'
+     'def _child():\n    app = QApplication.instance() or QApplication([])\n    return app\n'
+     'def test_sub():\n    code = f"from {__name__} import _child; _child()"\n'
+     '    subprocess.run([sys.executable, "-c", code])\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/test_unrelated_subprocess_ok.py',
+     'import subprocess\nfrom PySide6.QtWidgets import QApplication\n'
+     'LOG_NAME = "test_unrelated_subprocess_ok.log"\n'
+     'def test_gui():\n    subprocess.run(["git", "--version"])\n'
+     '    app = QApplication.instance() or QApplication([])\n    return app\n',
+     None, 0),
 ])
 def test_python_policy_audit_checks_code_and_test_boundaries(tmp_path, monkeypatch, capsys,
                                                              relpath, source, expected, exit_code):

@@ -50,6 +50,10 @@ CLOSE_NODE = ('tests/python/test_workbench_navigation.py::'
     # Mapped nodes stay required when their file also changed.
     (['python/applications/gui/ui/panel_vis_3d.py', 'tests/python/test_io_actions.py'], [],
      (['tests/python/test_io_actions.py'], IO_NODES + [CLOSE_NODE], [], [])),
+    # R1-10: conftest.py and user_storage.py map to the full verified-light test_user_storage.py suite.
+    (['tests/python/conftest.py'], [], ([], ['tests/python/test_user_storage.py'], [], [])),
+    (['python/applications/gui/controllers/user_storage.py'], [],
+     ([], ['tests/python/test_user_storage.py'], [], [])),
     # A removed shard list still needs the CI coverage check.
     (['tests/python/native/test_cpp_quick_design.py', 'tests/python/integration_tm1/test_public_gui.py',
       'tests/python/_ci_shard0.txt', 'tests/python/native/_ci_suite.txt', 'tests/python/test_removed.py',

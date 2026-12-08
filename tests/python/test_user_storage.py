@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from tm1.applications.gui.controllers import user_storage
 from tm1.applications.gui.controllers.session_manager import SessionManager
+from tests.python.gui_io_support import win as io_win  # noqa: F401
 from tests.python.gui_workbench_support import win as win
 
 
@@ -215,16 +216,28 @@ def test_preset_write_failure_is_reported_without_success_toast(win, monkeypatch
 
 
 def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_path_factory):
-    basetemp = tmp_path_factory.getbasetemp().resolve()
-    for path in (
-        user_storage.user_data_dir(),
-        user_storage._appearance_dir(),
-        user_storage.optimization_output_dir(),
-        SessionManager().base_dir,
-    ):
-        assert path.resolve().is_relative_to(basetemp), path
+    from pathlib import Path
 
-    # Simulate an unisolated user home with a sentinel file to prove the session patch blocks writes there.
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+
+    # Read-only Qt location checks first: if session isolation ever regresses, fail before any Path.mkdir().
+    for loc in (
+        QStandardPaths.StandardLocation.GenericDataLocation,
+        QStandardPaths.StandardLocation.GenericConfigLocation,
+        QStandardPaths.StandardLocation.GenericCacheLocation,
+        QStandardPaths.StandardLocation.DocumentsLocation,
+    ):
+        resolved = Path(QStandardPaths.writableLocation(loc)).resolve()
+        assert resolved.is_relative_to(basetemp), (loc.name, resolved)
+
+    data_dir = user_storage.user_data_dir().resolve()
+    appearance_dir = user_storage._appearance_dir().resolve()
+    opt_dir = user_storage.optimization_output_dir().resolve()
+    session_dir = SessionManager().base_dir.resolve()
+    for path in (data_dir, appearance_dir, opt_dir, session_dir):
+        assert path.is_relative_to(basetemp), path
+
+    # Controlled fallback home with a sentinel file to verify both isolated and unisolated write paths.
     simulated_home = tmp_path / 'simulated_user_home'
     simulated_home.mkdir()
     sentinel = simulated_home / 'sentinel.txt'
@@ -233,13 +246,32 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     # Under the active session fixture, real saves land inside basetemp and leave simulated_home untouched.
     assert user_storage.save_appearance_setting('theme', 'dark')
     assert SessionManager().save_session({'line_edits': {'le_TinA': '420'}})
+    assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
+    saved_session = json.loads((session_dir / '.last_session.json').read_text(encoding='utf-8'))
+    assert saved_session['line_edits']['le_TinA'] == '420'
     assert sorted(p.name for p in simulated_home.iterdir()) == ['sentinel.txt']
     assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
 
-    # Negative check: removing the session patch redirects saves into simulated_home.
+    # Negative check: removing the session patch redirects both appearance and session saves into simulated_home.
     with pytest.MonkeyPatch.context() as unisolated:
         unisolated.setattr(QStandardPaths, 'writableLocation', lambda _kind: str(simulated_home))
         assert user_storage.save_appearance_setting('theme', 'light')
         assert SessionManager().save_session({'line_edits': {'le_TinA': '430'}})
-    assert (simulated_home / 'SJTU-TPMSHX-TM1' / '.theme').read_text(encoding='utf-8') == 'light'
-    assert (simulated_home / 'SJTU-TPMSHX-TM1' / '.last_session.json').is_file()
+    sim_app = simulated_home / 'SJTU-TPMSHX-TM1'
+    assert (sim_app / '.theme').read_text(encoding='utf-8') == 'light'
+    sim_session = json.loads((sim_app / '.last_session.json').read_text(encoding='utf-8'))
+    assert sim_session['line_edits']['le_TinA'] == '430'
+    assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
+
+
+def test_gui_io_support_appearance_saves_stay_isolated(io_win, tmp_path_factory):  # noqa: F811
+    """gui_io_support.win does not patch user_storage._appearance_dir; conftest session isolation covers it."""
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    store_dir = io_win.case_files.store.base_dir.resolve()
+    assert store_dir.is_relative_to(basetemp)
+    assert io_win.case_files.save_session()
+    assert (store_dir / '.last_session.json').is_file()
+    appearance_dir = user_storage._appearance_dir().resolve()
+    assert appearance_dir.is_relative_to(basetemp)
+    assert user_storage.save_appearance_setting('theme', 'dark')
+    assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'

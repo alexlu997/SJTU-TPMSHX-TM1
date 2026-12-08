@@ -168,6 +168,44 @@ def test_bilingual_companion_sync_diff(tmp_path):
     warnings = check_diff(tmp_path, good_prb, typo)
     assert len(warnings) == 1 and 'Advisory:' in warnings[0]
 
+    # Positive (R1-07): monolingual prose fix in a file that still keeps an unchanged retired link.
+    typo_with_old_link = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n按[环境恢复流程](collaboration.zh-CN.md#环境恢复)执行，上限 400（修字）。\n',
+        'docs/desktop.en.md': '# Desktop\n\nFollow [environment recovery](collaboration.md#environment-recovery), cap 400.\n',
+        'docs/collaboration.md': '# Collaboration\n\n## Environment recovery\n',
+        'docs/collaboration.zh-CN.md': '# 协作\n\n## 环境恢复\n',
+    }, 'reset for prose fix with retained old link')
+    prose_fix = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n按[环境恢复流程](collaboration.zh-CN.md#环境恢复)运行，上限 400（修字）。\n',
+    }, 'prose typo keeping old link')
+    warnings = check_diff(tmp_path, typo_with_old_link, prose_fix)
+    assert len(warnings) == 1 and 'Advisory:' in warnings[0]
+
+    # Negative (R1-07): retired link rewrite inside a fenced code block must hard-fail as code edit.
+    fence_base = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n```sh\nprintf "[manual](collaboration.zh-CN.md)"\n```\n',
+        'docs/desktop.en.md': '# Desktop\n\n```sh\nprintf "[manual](collaboration.md)"\n```\n',
+    }, 'fence base')
+    fence_bad = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n```sh\nprintf "[manual](collaboration.md)"\n```\n',
+    }, 'change link inside shell fence')
+    with pytest.raises(ValueError, match='one-sided structural'):
+        check_diff(tmp_path, fence_base, fence_bad)
+
+    # Negative (R1-08): one-sided sign flip, scientific exponent flip, and explicit unit swap.
+    qty_base = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n阈值 0.15，容差 1e-5，温区 280–700 K。\n',
+        'docs/desktop.en.md': '# Desktop\n\nLimit 0.15, tol 1e-5, range 280–700 K.\n',
+    }, 'quantity base')
+    for label, text in (
+        ('sign flip', '# Desktop\n\nLimit -0.15, tol 1e-5, range 280–700 K.\n'),
+        ('sci sign flip', '# Desktop\n\nLimit 0.15, tol 1e+5, range 280–700 K.\n'),
+        ('unit swap', '# Desktop\n\nLimit 0.15, tol 1e-5, range 280–700 °C.\n'),
+    ):
+        bad_qty = _git_init_and_commit(tmp_path, {'docs/desktop.en.md': text}, label)
+        with pytest.raises(ValueError, match='one-sided structural'):
+            check_diff(tmp_path, qty_base, bad_qty)
+
     # Negative: accidental deletion of a non-exempt bilingual companion.
     bad_del = _git_init_and_commit(tmp_path, {
         'docs/desktop.md': None,
@@ -182,3 +220,37 @@ def test_bilingual_companion_sync_diff(tmp_path):
     }, 'add unpaired doc')
     with pytest.raises(ValueError, match='new current doc has no bilingual companion'):
         check_diff(tmp_path, good_prb, bad_new)
+
+
+def test_check_docs_cli_rejects_deleted_required_files(tmp_path):
+    """R1-09 / Opus L-2 / N-1: real CLI --base/--head fails if CLAUDE.md or agent-hazards.md is deleted."""
+    import sys
+
+    base = _git_init_and_commit(tmp_path, {
+        'AGENTS.md': '# Agents\n',
+        'CLAUDE.md': '@AGENTS.md\n',
+        'docs/agent-hazards.md': '# Hazards\n\n<!-- retired-ids: H2, H3 -->\n\n| H1 | `a` |\n',
+    }, 'base required files')
+
+    # Deleting CLAUDE.md must fail both full-tree and diff checks via the real CLI entry point.
+    del_claude = _git_init_and_commit(tmp_path, {'CLAUDE.md': None}, 'delete CLAUDE.md')
+    proc = subprocess.run(
+        [sys.executable, '-m', 'engineering.scripts.check_docs',
+         '--root', str(tmp_path), '--base', base, '--head', del_claude],
+        capture_output=True, text=True, encoding='utf-8',
+    )
+    assert proc.returncode != 0
+    assert 'CLAUDE.md' in (proc.stdout + proc.stderr)
+
+    # Restoring CLAUDE.md and deleting docs/agent-hazards.md must also fail via the real CLI.
+    del_hazards = _git_init_and_commit(tmp_path, {
+        'CLAUDE.md': '@AGENTS.md\n',
+        'docs/agent-hazards.md': None,
+    }, 'delete hazards')
+    proc = subprocess.run(
+        [sys.executable, '-m', 'engineering.scripts.check_docs',
+         '--root', str(tmp_path), '--base', base, '--head', del_hazards],
+        capture_output=True, text=True, encoding='utf-8',
+    )
+    assert proc.returncode != 0
+    assert 'docs/agent-hazards.md' in (proc.stdout + proc.stderr)

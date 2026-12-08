@@ -11,7 +11,14 @@ _FENCE = re.compile(r'^\s*(`{3,}|~{3,})')
 _INLINE_CODE = re.compile(r'(?P<ticks>`+).*?(?P=ticks)')
 _LINE_FRAGMENT = re.compile(r'^L(\d+)(?:-L(\d+))?$')
 _HEADING = re.compile(r'^(#{1,6})\s+(.+?)\s*#*\s*$')
-_NUMBER = re.compile(r'\d+(?:[.,_eE+-]\d+)*')
+_UNIT = (
+    r'°C|W/\(m[·*]K\)|W/mK|W/m|kW|MW|W|MPa|kPa|Pa|kg/s|g/s|m/s|'
+    r'mm|cm|km|µm|μm|um|m|ms|min|hr|h|s|GiB|MiB|KiB|GB|MB|KB|B|K|%'
+)
+_QUANTITY = re.compile(
+    rf'(?:(?<![A-Za-z0-9_.])[+-])?\d+(?:[.,_]\d+)*(?:[eE][+-]?\d+)?'
+    rf'(?:[\s\u202f]*(?:{_UNIT})(?![A-Za-z0-9_/]))?'
+)
 # The public hazard index: at most 15 rows, unique stable IDs, and no local absolute paths.
 HAZARDS, HAZARD_ROWS = 'docs/agent-hazards.md', 15
 _HAZARD_ROW_ID = re.compile(r'^\s*\|\s*(H\d+)\s*\|', re.MULTILINE)
@@ -98,8 +105,11 @@ def companion_path(path, tree_files):
     return None
 
 
-def normalize_retired_links(text):
-    """Rewrite only approved retired link targets inside Markdown links."""
+_RETIRED_LINK_MAP = frozenset(RETIRED_LINK_EQUIVALENCES)
+
+
+def _apply_retired_links_in_prose(text):
+    """Rewrite approved retired Markdown link targets in prose only (never in fences or inline code)."""
     def replace_link(match):
         full, target = match.group(0), match.group(2)
         stripped = target.strip('<>')
@@ -109,7 +119,41 @@ def normalize_retired_links(text):
                 return full.replace(f']({target}', f']({replaced}', 1)
         return full
 
-    return _LINK.sub(replace_link, text)
+    out, fence = [], ''
+    for line in text.splitlines(keepends=True):
+        match = _FENCE.match(line)
+        if match:
+            marker = match[1]
+            if not fence:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = ''
+            out.append(line)
+            continue
+        if fence:
+            out.append(line)
+            continue
+        # Rewrite only outside inline code spans on prose lines.
+        parts = []
+        pos = 0
+        for code_match in _INLINE_CODE.finditer(line):
+            parts.append(_LINK.sub(replace_link, line[pos:code_match.start()]))
+            parts.append(code_match.group(0))
+            pos = code_match.end()
+        parts.append(_LINK.sub(replace_link, line[pos:]))
+        out.append(''.join(parts))
+    return ''.join(out)
+
+
+def _links_match_with_retirements(old_links, new_links):
+    if len(old_links) != len(new_links):
+        return False
+    for (old_label, old_target), (new_label, new_target) in zip(old_links, new_links):
+        if old_label != new_label:
+            return False
+        if old_target != new_target and (old_target, new_target) not in _RETIRED_LINK_MAP:
+            return False
+    return True
 
 
 def _fenced_blocks(text):
@@ -134,20 +178,26 @@ def _fenced_blocks(text):
 
 
 def _structural_tokens(lines):
-    """Extract contract-bearing tokens: headings, numbers, inline code, and Markdown links."""
-    headings, numbers, codes, links = [], [], [], []
+    """Extract contract-bearing tokens: headings, signed quantities/units, inline code, and links."""
+    headings, quantities, codes, links = [], [], [], []
     for line in lines:
         heading = _HEADING.match(line)
         if heading:
             headings.append((len(heading.group(1)), heading.group(2).strip()))
         codes.extend(match.group(0) for match in _INLINE_CODE.finditer(line))
-        links.extend((match.group(1).strip(), match.group(2).strip('<>')) for match in _LINK.finditer(line))
-        numbers.extend(_NUMBER.findall(line))
-    return headings, numbers, codes, links
+        no_code = _INLINE_CODE.sub('', line)
+        links.extend((match.group(1).strip(), match.group(2).strip('<>')) for match in _LINK.finditer(no_code))
+        no_targets = _LINK.sub(lambda match: match.group(1), no_code)
+        quantities.extend(
+            re.sub(r'[\s\u202f]+', ' ', match.group(0)).strip()
+            for match in _QUANTITY.finditer(no_targets)
+        )
+    return headings, quantities, codes, links
 
 
-def check(root, paths):
+def check(root, paths, *, require_repo_files=False):
     root = Path(root)
+    path_set = set(paths)
     failures, links, commands = [], 0, 0
     for name in paths:
         path = root / name
@@ -183,11 +233,16 @@ def check(root, paths):
             if not (location.with_suffix('.py').is_file() or (location / '__main__.py').is_file()):
                 failures.append(f'{name}: missing module command {module}')
             commands += 1
-    if CLAUDE_MD in paths or (root / CLAUDE_MD).is_file():
+    if require_repo_files:
+        if CLAUDE_MD not in path_set or not (root / CLAUDE_MD).is_file():
+            failures.append(f'{CLAUDE_MD}: required file is missing or untracked')
+        if HAZARDS not in path_set or not (root / HAZARDS).is_file():
+            failures.append(f'{HAZARDS}: required file is missing or untracked')
+    if (CLAUDE_MD in path_set or (root / CLAUDE_MD).is_file()) and (root / CLAUDE_MD).is_file():
         claude_text = (root / CLAUDE_MD).read_text(encoding='utf-8').strip()
         if claude_text != CLAUDE_MD_EXPECTED:
             failures.append(f'{CLAUDE_MD}: must contain only {CLAUDE_MD_EXPECTED!r} (got {claude_text!r})')
-    if HAZARDS in paths:
+    if HAZARDS in path_set and (root / HAZARDS).is_file():
         text = (root / HAZARDS).read_text(encoding='utf-8')
         active_ids, retired_ids, parse_errors = parse_hazard_ids(text)
         failures.extend(parse_errors)
@@ -222,10 +277,7 @@ def _git_show(root, rev, path):
 def check_diff(root, base, head='HEAD'):
     """Check cross-version hazard ID stability and bilingual companion sync between base and head."""
     root = Path(root)
-    try:
-        merge_base = _git(root, 'merge-base', base, head).strip()
-    except subprocess.CalledProcessError:
-        merge_base = base
+    merge_base = _git(root, 'merge-base', base, head).strip()
     base_files = {
         p for p in _git(root, 'ls-tree', '-r', '--name-only', '-z', merge_base).split('\0')
         if p.endswith('.md')
@@ -247,6 +299,11 @@ def check_diff(root, base, head='HEAD'):
         idx += 2
 
     failures, warnings = [], []
+
+    # 0. Required repository files must not be deleted.
+    for required in (CLAUDE_MD, HAZARDS):
+        if required in base_files and required not in head_files:
+            failures.append(f'{required}: required file was deleted')
 
     # 1. Cross-version hazard ID stability.
     if HAZARDS in base_files and HAZARDS in head_files and HAZARDS in changes:
@@ -293,20 +350,30 @@ def check_diff(root, base, head='HEAD'):
         partner = companion_path(path, head_files)
         if not partner or partner in changes:
             continue
-        old_norm_text = normalize_retired_links(_git_show(root, merge_base, path))
+        old_text = _git_show(root, merge_base, path)
         new_text = _git_show(root, head, path)
-        old_norm = old_norm_text.splitlines()
-        new_lines = new_text.splitlines()
-        if old_norm == new_lines:
+        if old_text == new_text:
             continue
-        matcher = difflib.SequenceMatcher(None, old_norm, new_lines)
+        # If the entire diff is strictly approved retired link rewrites in prose, pass silently.
+        if _apply_retired_links_in_prose(old_text) == new_text and _fenced_blocks(old_text) == _fenced_blocks(new_text):
+            continue
+        if _fenced_blocks(old_text) != _fenced_blocks(new_text):
+            failures.append(
+                f'{path}: one-sided structural, numeric, code, or link edit without companion {partner}'
+            )
+            continue
+        old_lines = prose(old_text).splitlines()
+        new_lines = prose(new_text).splitlines()
+        matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
         old_changed, new_changed = [], []
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag != 'equal':
-                old_changed.extend(old_norm[i1:i2])
+                old_changed.extend(old_lines[i1:i2])
                 new_changed.extend(new_lines[j1:j2])
-        if (_fenced_blocks(old_norm_text) != _fenced_blocks(new_text)
-                or _structural_tokens(old_changed) != _structural_tokens(new_changed)):
+        old_h, old_q, old_c, old_l = _structural_tokens(old_changed)
+        new_h, new_q, new_c, new_l = _structural_tokens(new_changed)
+        if (old_h != new_h or old_q != new_q or old_c != new_c
+                or not _links_match_with_retirements(old_l, new_l)):
             failures.append(
                 f'{path}: one-sided structural, numeric, code, or link edit without companion {partner}'
             )
@@ -321,15 +388,16 @@ def check_diff(root, base, head='HEAD'):
     return warnings
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, help='repository root to check (default: script repo root)')
     parser.add_argument('--base', help='base ref for cross-version hazard and bilingual sync checks')
     parser.add_argument('--head', default='HEAD', help='head ref for diff checks (default: HEAD)')
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[2]
+    args = parser.parse_args(argv)
+    root = args.root.resolve() if args.root else Path(__file__).resolve().parents[2]
     paths = subprocess.check_output(
         ['git', 'ls-files', '-z', '--', '*.md'], cwd=root, text=True, encoding='utf-8').split('\0')
-    links, commands = check(root, [path for path in paths if path])
+    links, commands = check(root, [path for path in paths if path], require_repo_files=True)
     warnings = check_diff(root, args.base, args.head) if args.base else []
     for warning in warnings:
         print(warning)
