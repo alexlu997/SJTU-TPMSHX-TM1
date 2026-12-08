@@ -64,7 +64,7 @@ class NativeFull3D:
         return mapped, balanced
 
     def run(self, cfg, prepared, *, cancel_at=0, bad_size=None, cancel_before_thermal=False,
-            resume_cut=None, invalid_resume=0, audit_prepare=False):
+            resume_cut=None, invalid_resume=0, audit_prepare=False, flow_cut=None):
         shape = (prepared["Nx"], prepared["Ny"], prepared["Nz"])
         design, thermal = prepared["design"], cfg["thermal_geometry"]
         spatial = bool(cfg.get("zone_grid_cells") or cfg.get("continuous_field"))
@@ -78,7 +78,9 @@ class NativeFull3D:
         arrays += [np.asarray(cfg.get("mms_S_"+side+"_field", np.empty(0))) for side in ("A", "B", "s")]
         arrays = [np.ascontiguousarray(a, dtype=np.float64) for a in arrays]
         assert len(arrays) == 19
-        f = np.zeros(46, dtype=np.uintp)
+        f = np.zeros(49, dtype=np.uintp)
+        if flow_cut is not None:
+            f[46:49] = flow_cut
         f[45] = audit_prepare
         f[42] = cancel_before_thermal
         f[43] = 0 if resume_cut is None else resume_cut + 1
@@ -251,6 +253,17 @@ def prepared_case(pair="air-air", *, directions=None, counts=None, mesh=None, lz
 
 def prepared(pair="air-air", *, directions=None, counts=None, mesh=None, **controls):
     return full_3d_record(prepared_case(pair, directions=directions, counts=counts, mesh=mesh), **controls)
+
+
+@pytest.mark.parametrize("phase,handoff,cut,cap", [
+    (6, 0, 0, 12), (6, 4, 0, 12), (6, 4, 3, 12), (6, 4, 4, 12),
+    (9, 4, 5, 12), (9, 4, 3, 12), (9, 4, 4, 4),
+])
+def test_checkpoint_handoff_and_replay(native, phase, handoff, cut, cap):
+    cfg, p = prepared("water-air", counts=(6, 5, 4), max_iter_simple=cap)
+    p["max_outer"] = 2
+    actual = native.run(cfg, p, flow_cut=(phase, handoff, cut))
+    assert actual["code"] == 0, actual["error"]
 
 
 def flow_state(actual, side):

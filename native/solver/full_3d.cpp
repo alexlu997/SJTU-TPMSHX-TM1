@@ -5,6 +5,7 @@
 #include "true_h_preparation.hpp"
 #include "model_h_common.hpp"
 #include "full_3d_fields.hpp"
+#include "checkpoint_flow_3d.hpp"
 #include "full_3d_thermal_controls.hpp"
 #include "closure_ranges.hpp"
 
@@ -1621,7 +1622,13 @@ constexpr std::array<Values Full3DFlowState::*,10> writable_flow_fields{
     &Full3DFlowState::d_w,&Full3DFlowState::density,&Full3DFlowState::inlet_velocity
 };
 
+using FlowEvent=detail::CheckpointFlowProbe::Event;
+void observe_flow(detail::CheckpointFlowProbe* probe, FlowEvent event, std::size_t step=0) {
+    if(probe)probe->observe(probe->context,event,step);
+}
+
 struct PrivateFlowB {
+    detail::CheckpointFlowProbe* probe;
     Full3DFlowState state;
     std::unique_ptr<Simple3DSolver> simple;
     std::atomic<bool> discard{false},handoff{false};
@@ -1631,6 +1638,7 @@ struct PrivateFlowB {
     bool started=false;
     std::future<void> worker;
 
+    explicit PrivateFlowB(detail::CheckpointFlowProbe* p):probe(p) {}
     static bool cancelled(void* context) {
         auto& b=*static_cast<PrivateFlowB*>(context);
         b.polled=true;
@@ -1638,12 +1646,16 @@ struct PrivateFlowB {
     }
     ~PrivateFlowB() {
         discard.store(true);
-        if(worker.valid())worker.wait();
+        if(worker.valid()) {
+            observe_flow(probe,FlowEvent::discard);
+            worker.wait();
+        }
     }
 
     void start(Runtime& r, std::size_t cap, const Full3DFlowState& prepared) {
         worker=std::async(std::launch::async,[this,&r,cap,&prepared] {
             try {
+                observe_flow(probe,FlowEvent::setup);
                 const auto& published=r.result.flow[1];
                 if(discard.load() || handoff.load())return;
                 simple=r.flow.simple[1]->fork_idle();
@@ -1668,8 +1680,10 @@ struct PrivateFlowB {
                 started=true;
                 while(!handoff.load() && !discard.load() && simple->phase()==SimplePhase::active) {
                     polled=false;
+                    observe_flow(probe,FlowEvent::before_b,polls.size()+1);
                     simple->advance();
                     polls.push_back(polled);
+                    observe_flow(probe,FlowEvent::after_b,polls.size());
                 }
             } catch(...) {
                 error=std::current_exception();
@@ -1678,7 +1692,9 @@ struct PrivateFlowB {
     }
 
     void join() {
+        observe_flow(probe,FlowEvent::before_join);
         handoff.store(true);
+        observe_flow(probe,FlowEvent::handoff);
         worker.get();
     }
 };
@@ -1687,17 +1703,19 @@ struct PrivateFlowB {
 // At the last private step it adopts the live owner and runs the tail directly.
 class CheckpointFlow {
 public:
-    CheckpointFlow(Runtime& runtime, bool initial)
-        :r(runtime),cap(initial?r.control.initial_simple_iterations:r.control.warm_simple_iterations) {
+    CheckpointFlow(Runtime& runtime, bool initial, detail::CheckpointFlowProbe* observer)
+        :r(runtime),cap(initial?r.control.initial_simple_iterations:r.control.warm_simple_iterations),probe(observer) {
         if(!initial) {
             try {
+                observe_flow(probe,FlowEvent::draft);
                 draft=std::make_unique<PostFlowDraft>(r);
             } catch(...) {
                 // Only the serial A-to-B transition can publish this error.
                 return;
             }
         }
-        work=std::make_unique<PrivateFlowB>();
+        work=std::make_unique<PrivateFlowB>(probe);
+        observe_flow(probe,FlowEvent::launch);
         work->start(r,cap,draft?draft->side:r.result.flow[1]);
     }
 
@@ -1738,6 +1756,7 @@ public:
         for(auto member:writable_flow_fields)b.*member=std::move(work->state.*member);
         r.flow.simple[1]=std::move(work->simple);
         bind(r.flow.call_control(1,cap,b));
+        observe_flow(probe,FlowEvent::adopt,position);
         work.reset();
         if(r.flow.simple[1]->phase()==SimplePhase::active)return false;
         r.flow.finish(1,stage);
@@ -1754,11 +1773,13 @@ public:
         bind(silent);
         for(std::size_t i=0;i<position;++i)r.flow.simple[1]->advance();
         bind(c);
+        observe_flow(probe,FlowEvent::replay,position);
         work.reset();
     }
 private:
     Runtime& r;
     std::size_t cap,position=0;
+    detail::CheckpointFlowProbe* probe;
     // Destroy the worker before its draft, including on an A save or exception.
     std::unique_ptr<PostFlowDraft> draft;
     std::unique_ptr<PrivateFlowB> work;
@@ -1852,7 +1873,7 @@ void Full3DRun::publish_checkpoint() {
     if(flow && active_flow(impl_->phase)==1)flow->materialize();
 }
 
-Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair) {
+Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair, detail::CheckpointFlowProbe* probe) {
     auto& runtime=impl_->runtime;const auto& input=impl_->input;const auto& control=impl_->control;
     if(!impl_->boundary)throw std::logic_error("unfinished full 3D step cannot advance");
     if(impl_->phase==Full3DPhase::completed || impl_->phase==Full3DPhase::cancelled)return impl_->phase;
@@ -1877,7 +1898,7 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair)
                 const bool eligible=*side==0 && input.solve_b && control.enthalpy.cpu_threads>1 && !control.simple.progress;
                 auto& saved=impl_->checkpoint_flow;
                 if(allow_checkpoint_pair && eligible && !saved)
-                    saved=std::make_unique<CheckpointFlow>(runtime,initial);
+                    saved=std::make_unique<CheckpointFlow>(runtime,initial,probe);
                 if(drain_flow && eligible) {
                     if(initial)runtime.flow.start(1,control.initial_simple_iterations,nullptr,true);
                     else {
@@ -1889,8 +1910,11 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair)
                 } else if(*side==1 && saved) {
                     if(!saved->advance_b(stage))return;
                     saved.reset();
-                } else if(!runtime.flow.advance(*side,stage))return;
-                else if(*side==0) {
+                } else if(*side==0) {
+                    observe_flow(probe,FlowEvent::before_a);
+                    const bool finished=runtime.flow.advance(0,stage);
+                    observe_flow(probe,FlowEvent::after_a);
+                    if(!finished)return;
                     const bool prepared=saved && saved->prepare_public_b();
                     if(initial) {
                         if(input.solve_b) {
@@ -1907,7 +1931,7 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair)
                             impl_->phase=Full3DPhase::post_flow_b;return;
                         }
                     }
-                }
+                } else if(!runtime.flow.advance(1,stage)) return;
                 if(initial)runtime.ranges.bulk(runtime.properties.inlet);
                 impl_->phase=!initial && outer==control.max_outer?Full3DPhase::ready_to_finish:Full3DPhase::outer_boundary;
                 return;

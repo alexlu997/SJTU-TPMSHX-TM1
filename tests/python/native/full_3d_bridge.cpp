@@ -1,6 +1,7 @@
 // Test-only bridge for the typed prepared-data full 3D driver.
 #include "tpmshx/full_3d.hpp"
 #include "full_3d_fields.hpp"
+#include "checkpoint_flow_trial.hpp"
 #include "tpmshx/full_3d_state.hpp"
 #include "tpmshx/thermal_c_api.h"
 #include <algorithm>
@@ -69,7 +70,9 @@ extern "C" TPMSHX_THERMAL_API int TPMSHX_THERMAL_CALL test_full_3d_run(
         auto handle=std::make_unique<Handle>();handle->cancel_at=flags[35];
         handle->cancel_before_thermal=flags[42]!=0;c.outer_iteration=outer_iteration;
         c.cancel=cancelled;c.progress=progress;c.context=handle.get();
-        if(flags[45]) {
+        if(flags[46]) {
+            handle->result=checkpoint_flow_trial::run(input,c,static_cast<Full3DPhase>(flags[46]),flags[47],flags[48]);
+        } else if(flags[45]) {
             Full3DRun run(input,c);
             if(run.advance()!=Full3DPhase::outer_boundary)
                 throw std::runtime_error("missing outer boundary");
