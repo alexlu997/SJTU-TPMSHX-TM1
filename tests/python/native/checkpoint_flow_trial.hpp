@@ -254,8 +254,13 @@ inline void post_a_pressure_error(Full3DInput input,Full3DControl c) {
         state=original.snapshot();
     }
     // Close the A outlet in the prepared input and its matching saved state.
-    auto& closed=state.result.flow[0].outlet_opening;
+    auto& flow=state.result.flow[0];
+    auto& closed=flow.outlet_opening;
     std::fill(closed.begin(),closed.end(),0.);
+    std::fill(flow.outlet_u_fraction.begin(),flow.outlet_u_fraction.end(),0.);
+    std::fill(flow.outlet_w_fraction.begin(),flow.outlet_w_fraction.end(),0.);
+    auto& support=state.simple[0]->outlet;
+    std::fill(support.begin(),support.end(),0);
     input.a.outlet_opening={closed.data(),closed.size()};
     input.a.outlet_rectangle={0.,1e-20,0.,1e-20};
     state.temperature[1][0]=1.; // B's next property request is outside the EOS range.
