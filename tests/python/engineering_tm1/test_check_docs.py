@@ -322,3 +322,38 @@ def test_check_docs_cli_rejects_deleted_required_files(tmp_path):
     )
     assert proc.returncode != 0
     assert 'docs/agent-hazards.md' in (proc.stdout + proc.stderr)
+
+
+def test_find_local_paths_catches_drive_roots_and_file_uris_while_ignoring_http_urls(tmp_path):
+    """T1-5 / R1-6 / R1-7: root drive paths, file://, compact tables, and CJK paths fail; HTTP(S) query URLs pass."""
+    from engineering.scripts.check_docs import check, find_local_paths
+
+    assert find_local_paths('See https://example.com/?path=/users/lin/tmp and python/solvers/full_2d.py\n') == []
+    # R1-6 positive: HTTPS query parameter containing file:// must pass.
+    assert find_local_paths('See https://example.com/?url=file:///tmp/demo\n') == []
+    # R1-6 negatives: compact Markdown table cell with adjacent HTTP URL must NOT swallow local paths.
+    assert find_local_paths('|https://example.org/build|C:\\work\\secret.json|\n')
+    assert find_local_paths('|https://example.org/build|/Users/lin/case.json|\n')
+    assert find_local_paths('Bad: C:\\case.json\n')
+    assert find_local_paths('Bad: E:\\file.txt\n')
+    assert find_local_paths('Bad: file:///C:/work/secret\n')
+    # R1-7 negative: real absolute path under a Chinese directory still fails.
+    assert find_local_paths('Bad: C:\\用户\\机密.txt\n')
+    assert find_local_paths('Bad: /用户/机密/报告.md\n')
+
+    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
+    (tmp_path / 'docs').mkdir()
+    (tmp_path / 'docs/agent-hazards.md').write_text(
+        '# Hazards\n\n<!-- retired-ids: H2 -->\n\n'
+        '| H1 | `a` | See https://example.com/?path=/users/lin/tmp |\n',
+        encoding='utf-8',
+    )
+    check(tmp_path, ['CLAUDE.md', 'docs/agent-hazards.md'], require_repo_files=True)
+
+    (tmp_path / 'docs/agent-hazards.md').write_text(
+        '# Hazards\n\n<!-- retired-ids: H2 -->\n\n'
+        '| H1 | `a` | |https://example.org/build|C:\\work\\secret.json| |\n',
+        encoding='utf-8',
+    )
+    with pytest.raises(ValueError, match='local absolute path'):
+        check(tmp_path, ['CLAUDE.md', 'docs/agent-hazards.md'], require_repo_files=True)
