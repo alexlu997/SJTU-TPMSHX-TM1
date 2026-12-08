@@ -165,11 +165,7 @@ def test_real_gui_compute_drafts_units_and_export(win, monkeypatch, tmp_path, di
     assert win.cache.read_field('Ta').shape[0] != 99
     np.testing.assert_allclose(
         [result.Q_W, result.dP_A_Pa, result.dP_B_Pa, result.T_out_A_K, result.T_out_B_K],
-        (AIR_PUBLIC_METRICS
-         if dimension == 2 else
-         # Physical inlet-pressure reference; previous values and native
-         # evidence: docs/history/README.md.
-         [338.32597986464316, 1944.171058451597, 3038.3756313666836, 359.2254054660597, 344.9327746483012]),
+        AIR_PUBLIC_METRICS[dimension],
         rtol=1e-10, atol=1e-10)
     output = tmp_path / 'results.csv'
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(output), 'CSV'))

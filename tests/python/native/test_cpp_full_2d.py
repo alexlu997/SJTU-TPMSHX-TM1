@@ -245,6 +245,9 @@ assert not [name for name in sys.modules if name.startswith(forbidden)]
     assert process.returncode == 0, process.stdout+process.stderr
     restored = load_result(result_path)
     assert restored.backend_id == 'cpp' and restored.run_status['converged'] == converged
+    thermal = restored.metadata['effective_settings']['thermal']
+    assert thermal['outer_iterations'] == (15 if converged else 2)
+    assert thermal['outer_temperature_tolerance_K'] == 0.01
     if not converged:
         assert len(restored.boundary_fluxes['true_h']['mass_flux_A']) == 3
 
