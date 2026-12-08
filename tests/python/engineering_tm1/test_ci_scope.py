@@ -54,6 +54,9 @@ CLOSE_NODE = ('tests/python/test_workbench_navigation.py::'
     (['tests/python/conftest.py'], [], ([], ['tests/python/test_user_storage.py'], [], [])),
     (['python/applications/gui/controllers/user_storage.py'], [],
      ([], ['tests/python/test_user_storage.py'], [], [])),
+    # T1-5: pr_evidence.py maps to verified-light test_pr_evidence.py.
+    (['engineering/scripts/pr_evidence.py'], [],
+     ([], ['tests/python/engineering_tm1/test_pr_evidence.py'], [], [])),
     # A removed shard list still needs the CI coverage check.
     (['tests/python/native/test_cpp_quick_design.py', 'tests/python/integration_tm1/test_public_gui.py',
       'tests/python/_ci_shard0.txt', 'tests/python/native/_ci_suite.txt', 'tests/python/test_removed.py',
@@ -223,3 +226,159 @@ def test_rename_from_code_to_docs_still_requires_full_ci(tmp_path, event, monkey
     (tmp_path / 'native/solver/model.cpp').write_text('changed content\n', encoding='utf-8')
     git('commit', '-qam', 'Change the source at the same path')
     assert ci_scope.native_candidates(base) == []
+
+
+def test_pre_push_hints_for_expval_and_review_tier():
+    """T1-4: advisory EXPVAL pending and review_tier_hint (never 'none')."""
+    from engineering.scripts import pre_push_check
+
+    for path in ('native/numerics/pressure_reference.cpp', 'python/physical_models/nu_correlations.py'):
+        hint = pre_push_check.expval_hint([path])
+        assert hint is not None and 'EXPVAL pending' in hint
+        assert pre_push_check.review_tier_hint([path]) == 'suggested cross-model'
+
+    for path in ('AGENTS.md', 'python/development/runs/tools/audit_import_graph.py', 'engineering/scripts/pr_evidence.py'):
+        assert pre_push_check.review_tier_hint([path]) == 'suggested dual-cross-model'
+
+    assert pre_push_check.review_tier_hint(['engineering/scripts/build_native.py']) == 'suggested cross-model'
+    assert pre_push_check.review_tier_hint(['docs/README.en.md']) == 'suggested same-model'
+    assert pre_push_check.expval_hint(['docs/README.en.md']) is None
+
+
+def test_direct_importer_tests_discovers_existing_deleted_and_unimported_modules(tmp_path):
+    """T1-4: AST direct-importer discovery covers live, renamed/deleted, unimported, and mapped modules."""
+    from engineering.scripts import pre_push_check
+
+    # Real repository module (already in CONSUMERS) finds verified-light and pending-heavy importers.
+    real_importers = dict((rel, tag) for tag, rel in pre_push_check.direct_importer_tests(
+        ['python/applications/gui/controllers/user_storage.py']
+    ))
+    assert real_importers.get('tests/python/test_user_storage.py') == 'verified-light'
+    assert real_importers.get('tests/python/test_gui_restore_contract.py') == 'pending heavy'
+
+    # Synthetic repo: renamed/deleted module still finds importers; unimported module returns empty.
+    tests_dir = tmp_path / 'tests/python'
+    tests_dir.mkdir(parents=True)
+    (tests_dir / 'test_old_consumer.py').write_text(
+        'from tm1.solvers import legacy_removed\n', encoding='utf-8'
+    )
+    (tests_dir / 'test_unrelated.py').write_text('import math\n', encoding='utf-8')
+    assert pre_push_check.direct_importer_tests(
+        ['python/solvers/legacy_removed.py'], root=tmp_path
+    ) == [('pending heavy', 'tests/python/test_old_consumer.py')]
+    assert pre_push_check.direct_importer_tests(
+        ['python/solvers/no_importers_here.py'], root=tmp_path
+    ) == []
+
+
+def test_check_native_lib_links_rejects_junction_and_symlink_without_traversing(tmp_path):
+    """T1-4: native/lib symlink or Windows directory junction fails; regular or absent directory passes."""
+    import os
+    import subprocess
+    import sys
+
+    from engineering.scripts import pre_push_check
+
+    # Absent native/lib passes cleanly.
+    assert pre_push_check.check_native_lib_links(tmp_path) == []
+
+    # Regular directory passes cleanly.
+    regular = tmp_path / 'native/lib/windows-x64'
+    regular.mkdir(parents=True)
+    assert pre_push_check.check_native_lib_links(tmp_path) == []
+
+    # Create a real directory junction on Windows or symlink on POSIX under native/lib/.
+    target = tmp_path / 'external_target'
+    target.mkdir()
+    child_link = tmp_path / 'native/lib/linked-host'
+    if sys.platform == 'win32':
+        subprocess.check_call(
+            ['cmd', '/c', 'mklink', '/J', str(child_link), str(target)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    else:
+        os.symlink(target, child_link)
+    child_errors = pre_push_check.check_native_lib_links(tmp_path)
+    assert child_errors and 'native/lib/linked-host' in child_errors[0]
+
+    # Top-level native/lib itself as a junction/symlink also fails immediately without traversing.
+    repo2 = tmp_path / 'repo2'
+    (repo2 / 'native').mkdir(parents=True)
+    top_link = repo2 / 'native/lib'
+    if sys.platform == 'win32':
+        subprocess.check_call(
+            ['cmd', '/c', 'mklink', '/J', str(top_link), str(target)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    else:
+        os.symlink(target, top_link)
+    top_errors = pre_push_check.check_native_lib_links(repo2)
+    assert top_errors and 'native/lib:' in top_errors[0]
+
+
+def test_pre_push_check_record_matches_and_hook_round_trip(tmp_path, monkeypatch, capsys):
+    """T1-4: check() writes the new record format and both record_matches() and hook() accept it."""
+    from io import StringIO
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import sys
+
+    from engineering.scripts import pre_push_check
+
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / '.venv-path').write_text(sys.executable + '\n', encoding='utf-8')
+    (repo / 'engineering/scripts').mkdir(parents=True)
+    real_root = Path(__file__).resolve().parents[3]
+    shutil.copy2(real_root / 'engineering/scripts/check_docs.py', repo / 'engineering/scripts/check_docs.py')
+    (repo / 'AGENTS.md').write_text('# Agents\n', encoding='utf-8')
+    (repo / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
+    (repo / 'docs').mkdir()
+    (repo / 'docs/agent-hazards.md').write_text(
+        '# Hazards\n\n<!-- retired-ids: H2, H3 -->\n\n| H1 | `tests/*` | s | c | a | ch | o | 2026-12-08 |\n',
+        encoding='utf-8',
+    )
+    (repo / 'docs/guide.md').write_text('# 指南\n\n原文。\n', encoding='utf-8')
+    (repo / 'docs/guide.en.md').write_text('# Guide\n\nOriginal.\n', encoding='utf-8')
+
+    def git(*args):
+        return subprocess.check_output(
+            ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', *args],
+            cwd=repo, text=True,
+        ).strip()
+
+    git('init', '-q')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    base = git('rev-parse', 'HEAD')
+    git('update-ref', 'refs/remotes/origin/main', base)
+
+    (repo / 'docs/guide.md').write_text('# 指南\n\n更新。\n', encoding='utf-8')
+    (repo / 'docs/guide.en.md').write_text('# Guide\n\nUpdated.\n', encoding='utf-8')
+    git('add', '.')
+    git('commit', '-qm', 'update docs')
+    head = git('rev-parse', 'HEAD')
+
+    monkeypatch.setattr(pre_push_check, 'ROOT', repo)
+    monkeypatch.setattr(pre_push_check, 'RECORDS', repo / '.cache/pre-push')
+    monkeypatch.setattr(pre_push_check, 'HAZARDS', repo / 'docs/agent-hazards.md')
+
+    assert pre_push_check.check('origin/main', 'HEAD') is True
+    record_file = repo / '.cache/pre-push' / f'{head}.txt'
+    record_text = record_file.read_text(encoding='utf-8')
+    assert 'review_tier_hint: suggested same-model' in record_text
+    assert pre_push_check.DIRECT_IMPORTERS_HEADER in record_text
+    assert pre_push_check.record_matches(head, base) is True
+
+    # hook() must accept the passing record without re-running check().
+    called = []
+    monkeypatch.setattr(pre_push_check, 'check', lambda *a, **k: called.append((a, k)) or False)
+    monkeypatch.setattr(sys, 'stdin', StringIO(f'refs/heads/feat {head} refs/heads/feat {"0" * 40}\n'))
+    pre_push_check.hook()
+    assert called == []
+    assert f'run record for {head[:12]} passed.' in capsys.readouterr().out
+
+    # Negative: dropping the direct-importer section invalidates record_matches().
+    record_file.write_text(record_text.replace(pre_push_check.DIRECT_IMPORTERS_HEADER, 'broken:'), encoding='utf-8')
+    assert pre_push_check.record_matches(head, base) is False

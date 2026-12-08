@@ -41,8 +41,26 @@ RETIRED_LINK_EQUIVALENCES = (
     ('collaboration.zh-CN.md#同步与审查', 'collaboration.md#synchronize-and-review'),
     ('collaboration.zh-CN.md', 'collaboration.md'),
 )
-# An absolute path: '~/', a drive letter, or a '/' that does not follow a word, a dot, ':' or '/' (URL).
-_LOCAL_PATH = re.compile(r'(?<![\w.:/~])(?:~|[A-Za-z]:)?[/\\][\w.-]+[/\\]')
+# Local absolute path and file:// URI detection (ignoring http:// and https:// URLs).
+_FILE_URI = re.compile(r'(?<![A-Za-z0-9_.])file://[^\s)\]>,"\'`]+', re.IGNORECASE)
+_HTTP_URL = re.compile(r'https?://[^\s)\]>,"\'`]+', re.IGNORECASE)
+_LOCAL_PATH = re.compile(
+    r'(?<![A-Za-z0-9_.:/~])(?:[A-Za-z]:[/\\][\w.\-]+|~[/\\][\w.\-]+|\\\\[\w.\-]+\\[\w.\-]+)'
+    r'|(?<![\w.:/~])[/\\][\w.\-]+[/\\]'
+)
+
+
+def find_local_paths(text):
+    """Return (line_number, match_text) pairs for local absolute paths or file:// URIs."""
+    hits = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for match in _FILE_URI.finditer(line):
+            hits.append((number, match.group(0)))
+        cleaned = _FILE_URI.sub(' ', line)
+        cleaned = _HTTP_URL.sub(' ', cleaned)
+        for match in _LOCAL_PATH.finditer(cleaned):
+            hits.append((number, match.group(0)))
+    return hits
 
 
 def prose(text):
@@ -274,8 +292,8 @@ def check(root, paths, *, require_repo_files=False):
             reused = sorted(seen & retired_ids)
             if reused:
                 failures.append(f'{HAZARDS}: retired row ID reused: {", ".join(reused)}')
-        failures.extend(f'{HAZARDS}:{number}: local absolute path'
-                        for number, line in enumerate(text.splitlines(), 1) if _LOCAL_PATH.search(line))
+        failures.extend(f'{HAZARDS}:{number}: local absolute path ({hit})'
+                        for number, hit in find_local_paths(text))
     if failures:
         raise ValueError('\n'.join(failures))
     return links, commands

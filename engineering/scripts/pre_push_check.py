@@ -14,6 +14,7 @@ only CI can verify stay "CI pending". The run record goes to
 .cache/pre-push/<head>.txt. The Git pre-push hook calls this module with --hook.
 """
 import argparse
+import ast
 from fnmatch import fnmatch
 import json
 import os
@@ -66,6 +67,10 @@ CONSUMERS = (
      ('tests/python/test_user_storage.py',)),
     (('engineering/scripts/check_docs.py',),
      ('tests/python/engineering_tm1/test_check_docs.py',)),
+    (('engineering/scripts/pre_push_check.py',),
+     ('tests/python/engineering_tm1/test_ci_scope.py',)),
+    (('engineering/scripts/pr_evidence.py',),
+     ('tests/python/engineering_tm1/test_pr_evidence.py',)),
     (('python/development/runs/tools/audit_import_graph.py',),
      ('tests/python/architecture/test_three_module_imports.py',)),
 )
@@ -75,6 +80,7 @@ LIGHT_FILES = (
     'tests/python/architecture/test_three_module_imports.py',
     'tests/python/engineering_tm1/test_ci_scope.py',
     'tests/python/engineering_tm1/test_check_docs.py',
+    'tests/python/engineering_tm1/test_pr_evidence.py',
     'tests/python/engineering_tm1/test_repository_files.py',
     'tests/python/test_user_storage.py',
 )
@@ -83,6 +89,45 @@ HEAVY_DIRECTORIES = ('tests/python/native/', 'tests/python/integration_tm1/')
 SHARD_LISTS = r'tests/python/(?:native/)?_ci_[^/]*\.txt'
 SHARD_JOB = 'tests (...) step "Require complete coverage and platform reports"'
 _ABSOLUTE = re.compile(r'(?<![\w.])(?:[A-Za-z]:)?[\\/][^\s\'":,)]*')
+EXPVAL_PREFIXES = (
+    'native/solver/',
+    'native/preprocess/',
+    'native/include/',
+    'native/geometry/',
+    'native/numerics/',
+    'python/physical_models/',
+    'python/model_configs/',
+)
+EXPVAL_HINT = 'EXPVAL pending (if behavior changes): Shanghai 2D 16/16, Shanghai 3D 16/16, water Nu'
+DUAL_CROSS_MODEL_PATHS = frozenset({
+    'AGENTS.md',
+    'CLAUDE.md',
+    'docs/collaboration.md',
+    'docs/agent-hazards.md',
+    'engineering/scripts/pre_push_check.py',
+    'engineering/scripts/check_docs.py',
+    'engineering/scripts/pr_evidence.py',
+    'engineering/hooks/pre-push',
+    'python/development/runs/tools/audit_import_graph.py',
+    'python/development/runs/tools/check_locked_environment.py',
+})
+CROSS_MODEL_PREFIXES = (
+    'native/',
+    'python/solvers/',
+    'python/preprocess/',
+    'python/postprocess/',
+    'python/data_types/',
+    'python/file_io/',
+    'python/cpp_interface/',
+    'python/physical_models/',
+    'python/model_configs/',
+    'python/applications/protocol/',
+    '.github/workflows/',
+    'engineering/native_build/',
+)
+CROSS_MODEL_PATTERNS = ('engineering/scripts/build_*.py',)
+DIRECT_IMPORTERS_HEADER = 'direct-importer tests (run all affected files):'
+UNMAPPED_HEADER = 'changed modules without a mapped consumer (trace their importers):'
 
 
 def git(*args):
@@ -148,6 +193,101 @@ def hazard_rows(paths):
     return rows
 
 
+def expval_hint(paths):
+    """Return the advisory experimental-validation hint when solver or closure paths change."""
+    if any(path.startswith(EXPVAL_PREFIXES) for path in paths):
+        return EXPVAL_HINT
+    return None
+
+
+def review_tier_hint(paths):
+    """Return an advisory review-tier suggestion (never 'none' and never a mandatory floor)."""
+    if any(path in DUAL_CROSS_MODEL_PATHS for path in paths):
+        return 'suggested dual-cross-model'
+    if any(path.startswith(CROSS_MODEL_PREFIXES)
+           or any(fnmatch(path, pattern) for pattern in CROSS_MODEL_PATTERNS)
+           for path in paths):
+        return 'suggested cross-model'
+    return 'suggested same-model'
+
+
+def check_native_lib_links(root=ROOT):
+    """Reject symlinks or Windows directory junctions at native/lib or its immediate children."""
+    lib_dir = Path(root) / 'native' / 'lib'
+    # Check reparse links before exists() or iterdir() so junctions are never traversed.
+    if lib_dir.is_symlink() or lib_dir.is_junction():
+        return ['native/lib: symlink or directory junction is not allowed in worktree']
+    if not lib_dir.exists() or not lib_dir.is_dir():
+        return []
+    errors = []
+    for child in sorted(lib_dir.iterdir(), key=lambda p: p.name):
+        if child.is_symlink() or child.is_junction():
+            errors.append(f'native/lib/{child.name}: symlink or directory junction is not allowed in worktree')
+    return errors
+
+
+def _module_names_for_python_path(path):
+    """Return (exact_names, package_prefixes) for a production path under python/."""
+    if not (path.startswith('python/') and path.endswith('.py')):
+        return set(), set()
+    rel = path.removeprefix('python/').removesuffix('.py')
+    is_pkg = rel == '__init__' or rel.endswith('/__init__')
+    if rel == '__init__':
+        return {'tm1'}, {'tm1'}
+    if rel.endswith('/__init__'):
+        rel = rel.removesuffix('/__init__')
+    dotted = rel.replace('/', '.')
+    names = {f'tm1.{dotted}', dotted}
+    return names, (names if is_pkg else set())
+
+
+def direct_importer_tests(paths, root=ROOT):
+    """Return sorted (tag, rel_path) pairs for tests/python/**/test_*.py importing changed python/ modules."""
+    exact_modules, pkg_prefixes = set(), set()
+    for path in paths:
+        exact, pkgs = _module_names_for_python_path(path)
+        exact_modules.update(exact)
+        pkg_prefixes.update(pkgs)
+    if not exact_modules:
+        return []
+
+    from tm1.development.runs.tools.audit_import_graph import import_targets
+
+    tests_root = Path(root) / 'tests' / 'python'
+    if not tests_root.is_dir():
+        return []
+    found = []
+    for py in sorted(tests_root.rglob('*.py')):
+        if '__pycache__' in py.parts:
+            continue
+        rel = py.relative_to(root).as_posix()
+        if not is_test_file(rel):
+            continue
+        try:
+            tree = ast.parse(py.read_text(encoding='utf-8'), filename=str(py))
+        except (OSError, SyntaxError):
+            continue
+        package = '.'.join(Path(rel).with_suffix('').parts[:-1])
+        matched = False
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            try:
+                targets = import_targets(node, package)
+            except ValueError:
+                continue
+            for target in targets:
+                if target in exact_modules or any(target == p or target.startswith(p + '.') for p in pkg_prefixes):
+                    matched = True
+                    break
+            if matched:
+                break
+        if matched:
+            tag = 'verified-light' if rel in LIGHT_FILES else 'pending heavy'
+            found.append((tag, rel))
+    return sorted(found, key=lambda item: item[1])
+
+
 class Run:
     def __init__(self, python):
         self.python = python
@@ -211,35 +351,43 @@ def check(base_ref, head_ref='HEAD'):
     start = time.monotonic()
     paths = changed_paths(base, head)
     tier = select_scope('pull_request', paths) if paths else 'docs'
+    tier_hint = review_tier_hint(paths)
+    expval = expval_hint(paths)
+    importers = direct_importer_tests(paths, ROOT)
     python = (ROOT / '.venv-path').read_text(encoding='utf-8').splitlines()[0].strip()
     run = Run(python)
     run('engineering/scripts/check_docs.py', '--base', base, '--head', head)
     results, lock, unmapped = {}, 'not checked', []
     if tier != 'docs':
-        # The applicable lock is the one that the .venv-path environment matches.
-        lock = next((name for name in LOCKS if subprocess.run(
-            [python, '-m', 'tm1.development.runs.tools.check_locked_environment', name],
-            cwd=ROOT, capture_output=True).returncode == 0), None)
-        run.commands.append((lock is not None, 0.0, 'python -m tm1.development.runs.tools.'
-                             f'check_locked_environment {lock or " / ".join(LOCKS) + " (no match)"}'))
-        # AGENTS.md section 3: a failed environment check stops the dependent work.
-        if lock and run('-m', 'pip', 'check'):
-            exists = set(git('ls-files').splitlines()).__contains__
-            changed_python = [path for path in paths if path.endswith('.py') and exists(path)]
-            if changed_python:
-                run('-m', 'ruff', 'check', *changed_python)
-            run('-m', 'engineering.scripts.check_types', '--platform', 'darwin')
-            run('-m', 'engineering.scripts.check_types', '--platform', 'win32')
-            run('-m', 'tm1.development.runs.tools.audit_import_graph', '--fail-on-violations')
-            files, nodes, heavy, ci = select(paths, exists)
-            unmapped = [path for path in changed_python if not is_test_file(path) and not any(
-                fnmatch(path, pattern) for patterns, _ in CONSUMERS for pattern in patterns)]
-            if files or nodes:
-                results.update(run_tests(run, files, nodes))
-            results.update({path: ('pending heavy', reason) for path, reason in heavy})
-            for path, reason in ci:
-                missing = tree_paths((ROOT / path).read_text(encoding='utf-8')) if exists(path) else []
-                results[path] = ('failed', f'missing paths: {missing}') if missing else ('CI pending', reason)
+        lib_link_errors = check_native_lib_links(ROOT)
+        run.commands.append((not lib_link_errors, 0.0, 'check native/lib for symlinks and junctions'))
+        for error in lib_link_errors:
+            print(f'pre-push check: {error}', file=sys.stderr)
+        if not lib_link_errors:
+            # The applicable lock is the one that the .venv-path environment matches.
+            lock = next((name for name in LOCKS if subprocess.run(
+                [python, '-m', 'tm1.development.runs.tools.check_locked_environment', name],
+                cwd=ROOT, capture_output=True).returncode == 0), None)
+            run.commands.append((lock is not None, 0.0, 'python -m tm1.development.runs.tools.'
+                                 f'check_locked_environment {lock or " / ".join(LOCKS) + " (no match)"}'))
+            # AGENTS.md section 3: a failed environment check stops the dependent work.
+            if lock and run('-m', 'pip', 'check'):
+                exists = set(git('ls-files').splitlines()).__contains__
+                changed_python = [path for path in paths if path.endswith('.py') and exists(path)]
+                if changed_python:
+                    run('-m', 'ruff', 'check', *changed_python)
+                run('-m', 'engineering.scripts.check_types', '--platform', 'darwin')
+                run('-m', 'engineering.scripts.check_types', '--platform', 'win32')
+                run('-m', 'tm1.development.runs.tools.audit_import_graph', '--fail-on-violations')
+                files, nodes, heavy, ci = select(paths, exists)
+                unmapped = [path for path in changed_python if not is_test_file(path) and not any(
+                    fnmatch(path, pattern) for patterns, _ in CONSUMERS for pattern in patterns)]
+                if files or nodes:
+                    results.update(run_tests(run, files, nodes))
+                results.update({path: ('pending heavy', reason) for path, reason in heavy})
+                for path, reason in ci:
+                    missing = tree_paths((ROOT / path).read_text(encoding='utf-8')) if exists(path) else []
+                    results[path] = ('failed', f'missing paths: {missing}') if missing else ('CI pending', reason)
     counts = {}
     for result, _ in results.values():
         counts[result] = counts.get(result, 0) + 1
@@ -262,11 +410,13 @@ def check(base_ref, head_ref='HEAD'):
                                                               if re.fullmatch(r'TPMSHX_\w*LIBRARY', k)
                                                               and k != 'TPMSHX_COOLPROP_LIBRARY'))
                                              or 'none (default build directory)'),
-        f'tier: {tier}', f'verdict: {"pass" if passed else "fail"}', f'summary: {summary}', '', 'commands:',
+        f'tier: {tier}', f'review_tier_hint: {tier_hint}', f'expval_hint: {expval or "none"}',
+        f'verdict: {"pass" if passed else "fail"}', f'summary: {summary}', '', 'commands:',
         *[f'  {"passed" if ok else "failed"}\t{seconds_} s\t{text}' for ok, seconds_, text in run.commands],
         '', 'nodes:',
         *[f'  {result}\t{node}' + (f'\t{reason}' if reason else '') for node, (result, reason) in sorted(results.items())],
-        '', 'changed modules without a mapped consumer (trace their importers):', *[f'  {path}' for path in unmapped],
+        '', UNMAPPED_HEADER, *[f'  {path}' for path in unmapped],
+        '', DIRECT_IMPORTERS_HEADER, *[f'  {tag}\t{path}' for tag, path in importers],
         '', END,
     ]
     RECORDS.mkdir(parents=True, exist_ok=True)
@@ -278,7 +428,10 @@ def check(base_ref, head_ref='HEAD'):
     print('\n'.join(lines[lines.index('commands:'):lines.index('nodes:')]))
     print('nodes other than passed:', *[f'  {result}\t{node}\t{reason}' for node, (result, reason)
                                         in sorted(results.items()) if result != 'passed'], sep='\n')
-    print('\n'.join(lines[lines.index('changed modules without a mapped consumer (trace their importers):'):-2]))
+    print('\n'.join(lines[lines.index(UNMAPPED_HEADER):-2]))
+    print(f'\nreview_tier_hint: {tier_hint}')
+    if expval:
+        print(expval)
     if rows:
         print('\nOpen hazards for the changed paths (docs/agent-hazards.md):', *rows, sep='\n')
     print(f'\n{summary}\nRun record: .cache/pre-push/{head}.txt')
@@ -291,14 +444,21 @@ def record_matches(head, base):
     if not record.exists():
         return False
     lines = record.read_text(encoding='utf-8').splitlines()
-    if lines[-1:] != [END] or 'commands:' not in lines or 'nodes:' not in lines:
+    required_headers = ('commands:', 'nodes:', UNMAPPED_HEADER, DIRECT_IMPORTERS_HEADER)
+    if lines[-1:] != [END] or any(header not in lines for header in required_headers):
+        return False
+    cmd_idx = lines.index('commands:')
+    nodes_idx = lines.index('nodes:')
+    unmapped_idx = lines.index(UNMAPPED_HEADER)
+    importers_idx = lines.index(DIRECT_IMPORTERS_HEADER)
+    if not (cmd_idx < nodes_idx < unmapped_idx < importers_idx < len(lines) - 1):
         return False
     fields = dict(line.split(': ', 1) for line in lines[1:lines.index('')])
-    commands = lines[lines.index('commands:') + 1:lines.index('nodes:') - 1]
-    nodes = lines[lines.index('nodes:') + 1:lines.index('changed modules without a mapped consumer '
-                                                        '(trace their importers):') - 1]
+    commands = lines[cmd_idx + 1:nodes_idx - 1]
+    nodes = lines[nodes_idx + 1:unmapped_idx - 1]
     return (fields.get('head') == head and fields.get('selection base') == base
             and fields.get('tree') == 'clean' and fields.get('verdict') == 'pass'
+            and bool(commands)
             and all(line.startswith('  passed\t') for line in commands)
             and all(line.split('\t')[0].strip() in {'passed', 'pending heavy', 'CI pending'} for line in nodes))
 
