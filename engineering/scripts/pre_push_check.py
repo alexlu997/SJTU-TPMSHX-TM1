@@ -103,7 +103,9 @@ DUAL_CROSS_MODEL_PATHS = frozenset({
     'AGENTS.md',
     'CLAUDE.md',
     'docs/collaboration.md',
+    'docs/collaboration.zh-CN.md',
     'docs/agent-hazards.md',
+    'engineering/scripts/ci_scope.py',
     'engineering/scripts/pre_push_check.py',
     'engineering/scripts/check_docs.py',
     'engineering/scripts/pr_evidence.py',
@@ -242,7 +244,7 @@ def _module_names_for_python_path(path):
 
 
 def direct_importer_tests(paths, root=ROOT):
-    """Return sorted (tag, rel_path) pairs for tests/python/**/test_*.py importing changed python/ modules."""
+    """Return sorted relative paths of tests/python/**/test_*.py importing changed python/ modules."""
     exact_modules, pkg_prefixes = set(), set()
     for path in paths:
         exact, pkgs = _module_names_for_python_path(path)
@@ -283,9 +285,20 @@ def direct_importer_tests(paths, root=ROOT):
             if matched:
                 break
         if matched:
-            tag = 'verified-light' if rel in LIGHT_FILES else 'pending heavy'
-            found.append((tag, rel))
-    return sorted(found, key=lambda item: item[1])
+            found.append(rel)
+    return sorted(found)
+
+
+def _importer_status(rel_path, results):
+    """Report actual run status for a direct-importer test file from results."""
+    matched = [status for node, (status, _) in results.items() if matches(node, rel_path)]
+    if not matched:
+        return 'not run'
+    if any(status in {'failed', 'skipped', 'not collected'} for status in matched):
+        return 'failed'
+    if any(status == 'pending heavy' for status in matched):
+        return 'pending heavy'
+    return 'passed'
 
 
 class Run:
@@ -416,7 +429,7 @@ def check(base_ref, head_ref='HEAD'):
         '', 'nodes:',
         *[f'  {result}\t{node}' + (f'\t{reason}' if reason else '') for node, (result, reason) in sorted(results.items())],
         '', UNMAPPED_HEADER, *[f'  {path}' for path in unmapped],
-        '', DIRECT_IMPORTERS_HEADER, *[f'  {tag}\t{path}' for tag, path in importers],
+        '', DIRECT_IMPORTERS_HEADER, *[f'  {_importer_status(path, results)}\t{path}' for path in importers],
         '', END,
     ]
     RECORDS.mkdir(parents=True, exist_ok=True)

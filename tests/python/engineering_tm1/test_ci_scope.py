@@ -246,15 +246,26 @@ def test_pre_push_hints_for_expval_and_review_tier():
 
 
 def test_direct_importer_tests_discovers_existing_deleted_and_unimported_modules(tmp_path):
-    """T1-4: AST direct-importer discovery covers live, renamed/deleted, unimported, and mapped modules."""
+    """T1-4 / Opus F5: AST direct-importer discovery returns paths and reports actual run status."""
     from engineering.scripts import pre_push_check
 
-    # Real repository module (already in CONSUMERS) finds verified-light and pending-heavy importers.
-    real_importers = dict((rel, tag) for tag, rel in pre_push_check.direct_importer_tests(
+    # Real repository module (already in CONSUMERS) finds its direct test importers.
+    real_importers = pre_push_check.direct_importer_tests(
         ['python/applications/gui/controllers/user_storage.py']
-    ))
-    assert real_importers.get('tests/python/test_user_storage.py') == 'verified-light'
-    assert real_importers.get('tests/python/test_gui_restore_contract.py') == 'pending heavy'
+    )
+    assert 'tests/python/test_user_storage.py' in real_importers
+    assert 'tests/python/test_gui_restore_contract.py' in real_importers
+
+    # Actual status helper reports truthful run status rather than static LIGHT_FILES membership.
+    assert pre_push_check._importer_status('tests/python/test_user_storage.py', {}) == 'not run'
+    assert pre_push_check._importer_status(
+        'tests/python/test_user_storage.py',
+        {'tests/python/test_user_storage.py::test_a': ('passed', '')},
+    ) == 'passed'
+    assert pre_push_check._importer_status(
+        'tests/python/test_gui_restore_contract.py',
+        {'tests/python/test_gui_restore_contract.py::test_a': ('pending heavy', 'not light')},
+    ) == 'pending heavy'
 
     # Synthetic repo: renamed/deleted module still finds importers; unimported module returns empty.
     tests_dir = tmp_path / 'tests/python'
@@ -265,7 +276,7 @@ def test_direct_importer_tests_discovers_existing_deleted_and_unimported_modules
     (tests_dir / 'test_unrelated.py').write_text('import math\n', encoding='utf-8')
     assert pre_push_check.direct_importer_tests(
         ['python/solvers/legacy_removed.py'], root=tmp_path
-    ) == [('pending heavy', 'tests/python/test_old_consumer.py')]
+    ) == ['tests/python/test_old_consumer.py']
     assert pre_push_check.direct_importer_tests(
         ['python/solvers/no_importers_here.py'], root=tmp_path
     ) == []
