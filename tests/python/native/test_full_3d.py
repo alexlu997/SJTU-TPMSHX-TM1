@@ -64,7 +64,8 @@ class NativeFull3D:
         return mapped, balanced
 
     def run(self, cfg, prepared, *, cancel_at=0, bad_size=None, cancel_before_thermal=False,
-            resume_cut=None, invalid_resume=0, audit_prepare=False, flow_cut=None):
+            resume_cut=None, invalid_resume=0, audit_prepare=False, flow_cut=None, cancel_flow_cut=False,
+            missing_b_pin=False):
         shape = (prepared["Nx"], prepared["Ny"], prepared["Nz"])
         design, thermal = prepared["design"], cfg["thermal_geometry"]
         spatial = bool(cfg.get("zone_grid_cells") or cfg.get("continuous_field"))
@@ -78,9 +79,10 @@ class NativeFull3D:
         arrays += [np.asarray(cfg.get("mms_S_"+side+"_field", np.empty(0))) for side in ("A", "B", "s")]
         arrays = [np.ascontiguousarray(a, dtype=np.float64) for a in arrays]
         assert len(arrays) == 19
-        f = np.zeros(49, dtype=np.uintp)
+        f = np.zeros(51, dtype=np.uintp)
         if flow_cut is not None:
             f[46:49] = flow_cut
+        f[49:51] = (cancel_flow_cut, missing_b_pin)
         f[45] = audit_prepare
         f[42] = cancel_before_thermal
         f[43] = 0 if resume_cut is None else resume_cut + 1
@@ -142,7 +144,10 @@ class NativeFull3D:
             return {"code": code, "error": error.value.decode()}
         result = {"code": 0, "error": ""}
         try:
-            for key in (*range(27), *range(100, 136), *range(140, 176), 200, 201, 202, 203):
+            keys = (*range(27), *range(100, 136), *range(140, 176), 200, 201, 202, 203)
+            if flow_cut is not None:
+                keys += (204,)
+            for key in keys:
                 size = ctypes.c_size_t()
                 p = self.library.test_full_3d_field(handle, key, ctypes.byref(size))
                 result[key] = np.ctypeslib.as_array(p, (size.value,)).copy() if size.value else np.empty(0)
@@ -150,6 +155,10 @@ class NativeFull3D:
             self.library.test_full_3d_destroy(handle)
         result[200] = result[200].reshape(-1, 16)
         result[203] = result[203].reshape(-1, 7)
+        if flow_cut is not None:
+            labels = ("fork_s", "private_setup_s", "join_s", "prefix_s", "replay_s", "request_s",
+                      "launches", "overlap", "adopted", "replayed")
+            result["checkpoint_trace"] = dict(zip(labels, result.pop(204).tolist(), strict=True))
         return result
 
 
@@ -263,6 +272,23 @@ def test_checkpoint_handoff_and_replay(native, phase, handoff, cut, cap):
     cfg, p = prepared("water-air", counts=(6, 5, 4), max_iter_simple=cap)
     p["max_outer"] = 2
     actual = native.run(cfg, p, flow_cut=(phase, handoff, cut))
+    assert actual["code"] == 0, actual["error"]
+
+
+@pytest.mark.parametrize("cut", [3, 4, 5])
+def test_checkpoint_cancel_at_handoff(native, cut):
+    cfg, p = prepared("water-air", counts=(6, 5, 4), max_iter_simple=12)
+    actual = native.run(cfg, p, flow_cut=(9, 4, cut), cancel_flow_cut=True)
+    assert actual["code"] == 0, actual["error"]
+    trace = actual["checkpoint_trace"]
+    assert trace["overlap"] == 1
+    assert trace["replayed"] == (cut if cut < 4 else 0)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_checkpoint_b_pressure_error_after_cancel_poll(native, cancel):
+    cfg, p = prepared("water-air", counts=(6, 5, 4), max_iter_simple=12)
+    actual = native.run(cfg, p, missing_b_pin=True, cancel_flow_cut=cancel)
     assert actual["code"] == 0, actual["error"]
 
 

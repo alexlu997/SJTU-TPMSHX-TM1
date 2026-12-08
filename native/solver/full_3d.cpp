@@ -1659,6 +1659,7 @@ struct PrivateFlowB {
                 const auto& published=r.result.flow[1];
                 if(discard.load() || handoff.load())return;
                 simple=r.flow.simple[1]->fork_idle();
+                observe_flow(probe,FlowEvent::forked);
                 for(auto member:writable_flow_fields) {
                     const auto& source=(member==&Full3DFlowState::density || member==&Full3DFlowState::inlet_velocity)
                         ?prepared:published;
@@ -1687,6 +1688,7 @@ struct PrivateFlowB {
                 }
             } catch(...) {
                 error=std::current_exception();
+                observe_flow(probe,FlowEvent::failed,polls.size());
             }
         });
     }
@@ -1696,6 +1698,7 @@ struct PrivateFlowB {
         handoff.store(true);
         observe_flow(probe,FlowEvent::handoff);
         worker.get();
+        observe_flow(probe,FlowEvent::joined);
     }
 };
 
@@ -1771,6 +1774,7 @@ public:
         silent.progress=nullptr;
         silent.context=nullptr;
         bind(silent);
+        observe_flow(probe,FlowEvent::replay_begin,position);
         for(std::size_t i=0;i<position;++i)r.flow.simple[1]->advance();
         bind(c);
         observe_flow(probe,FlowEvent::replay,position);
