@@ -1258,18 +1258,9 @@ def _scan_windows_block(
             prev_h, prev_u, prev_g = nested_info.get(fn.name, ([], set(), set()))
             nested_info[fn.name] = (prev_h + f_hits, prev_u | f_u, prev_g | f_g)
 
-        # Propagate guarded and unguarded calls across nested helpers.
+        # Propagate unguarded calls first (collecting guarded local callees entered inside them),
+        # then propagate all guarded local callees transitively to fixed point.
         local_guarded = set(guarded_calls & local_fn_names)
-        stack = list(local_guarded)
-        while stack:
-            curr = stack.pop()
-            _, f_u, f_g = nested_info.get(curr, ([], set(), set()))
-            guarded_calls.update((f_u | f_g) & fn_names)
-            for callee in (f_u | f_g) & local_fn_names:
-                if callee not in local_guarded:
-                    local_guarded.add(callee)
-                    stack.append(callee)
-
         local_unguarded = set(unguarded_calls & local_fn_names)
         stack = list(local_unguarded)
         while stack:
@@ -1281,11 +1272,17 @@ def _scan_windows_block(
                 if callee not in local_unguarded:
                     local_unguarded.add(callee)
                     stack.append(callee)
-            for callee in f_g & local_fn_names:
+            local_guarded.update(f_g & local_fn_names)
+
+        stack = list(local_guarded)
+        while stack:
+            curr = stack.pop()
+            _, f_u, f_g = nested_info.get(curr, ([], set(), set()))
+            guarded_calls.update((f_u | f_g) & fn_names)
+            for callee in (f_u | f_g) & local_fn_names:
                 if callee not in local_guarded:
                     local_guarded.add(callee)
-                    _, sub_u, sub_g = nested_info.get(callee, ([], set(), set()))
-                    guarded_calls.update((sub_u | sub_g) & fn_names)
+                    stack.append(callee)
 
         for name, (f_hits, _, _) in nested_info.items():
             if not f_hits:

@@ -1,4 +1,5 @@
 """Installed desktop state survives restarts without writing into its package."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import sys
@@ -266,25 +267,34 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
 
 
-def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
-    """Run gui_io_support.win inside function scope so SessionManager.__init__ restores before later tests."""
+@contextmanager
+def _isolated_gui_io_window(tmp_path_factory):
+    """Run gui_io_support.win in function scope and always run registered finalizers on teardown errors."""
     from tests.python import gui_io_support
 
+    with ExitStack() as stack:
+        class _LocalRequest:
+            def addfinalizer(self, callback):
+                stack.callback(callback)
+
+        gen = gui_io_support.win.__wrapped__(tmp_path_factory, _LocalRequest())
+        io_win = next(gen)
+        try:
+            yield io_win
+        finally:
+            try:
+                next(gen)
+            except StopIteration:
+                pass
+
+
+def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
+    """Run gui_io_support.win inside function scope so SessionManager.__init__ restores before later tests."""
     basetemp = tmp_path_factory.getbasetemp().resolve()
     # Check read-only Qt locations before constructing Main_Menu or calling directory getters (0 mkdirs on regression).
     _assert_qt_locations_isolated(basetemp)
 
-    finalizers = []
-
-    class _LocalRequest:
-        def addfinalizer(self, callback):
-            finalizers.append(callback)
-
-    gen = gui_io_support.win.__wrapped__(tmp_path_factory, _LocalRequest())
-    yielded = False
-    try:
-        io_win = next(gen)
-        yielded = True
+    with _isolated_gui_io_window(tmp_path_factory) as io_win:
         store_dir = io_win.case_files.store.base_dir.resolve()
         assert store_dir.is_relative_to(basetemp)
         assert io_win.case_files.save_session()
@@ -293,11 +303,28 @@ def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
         assert appearance_dir.is_relative_to(basetemp)
         assert user_storage.save_appearance_setting('theme', 'dark')
         assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
-    finally:
-        if yielded:
-            try:
-                next(gen)
-            except StopIteration:
-                pass
-        for callback in reversed(finalizers):
-            callback()
+
+
+def test_gui_io_support_teardown_failure_restores_global_patches(tmp_path_factory, monkeypatch):
+    """R3-01: if window teardown raises after worker drain, both global patches still restore."""
+    from tests.python import gui_worker_support
+
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    _assert_qt_locations_isolated(basetemp)
+
+    orig_sm_init = SessionManager.__init__
+    orig_msgbox_warning = QMessageBox.warning
+    orig_wait_for = gui_worker_support._wait_for
+
+    def _failing_wait(pred, *args, **kwargs):
+        orig_wait_for(pred, *args, **kwargs)
+        raise RuntimeError('injected teardown wait failure')
+
+    monkeypatch.setattr(gui_worker_support, '_wait_for', _failing_wait)
+    with pytest.raises(RuntimeError, match='injected teardown wait failure'):
+        with _isolated_gui_io_window(tmp_path_factory) as io_win:
+            assert io_win.case_files.store.base_dir.resolve().is_relative_to(basetemp)
+
+    assert SessionManager.__init__ is orig_sm_init
+    assert QMessageBox.warning is orig_msgbox_warning
+    assert SessionManager().base_dir.resolve() == user_storage.user_data_dir().resolve()

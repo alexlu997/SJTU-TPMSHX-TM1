@@ -813,7 +813,7 @@ def test_cpp_interface_has_no_ctypes_references():
      '    def test_x(self, api=ct.WinDLL("kernel32")):\n'
      '        return api\n',
      'top-level Windows-only API without enclosing sys.platform guard -> ctypes.WinDLL', 1),
-    # R1-03: nested helper defined in a test and called only under a Windows guard vs called unguarded.
+    # R1-03 / R3-02: nested helpers called through guarded vs unguarded local helper chains.
     ('tests/python/test_nested_helper_guarded_ok.py',
      'import ctypes, sys\n'
      'def test_nested():\n'
@@ -830,6 +830,30 @@ def test_cpp_interface_has_no_ctypes_references():
      '        return ctypes.WinDLL("kernel32")\n'
      '    return _dll()\n',
      'Windows-only API in test_nested() without sys.platform guard -> ctypes.WinDLL', 1),
+    ('tests/python/test_nested_chain_guarded_ok.py',
+     'import ctypes, sys\n'
+     'def test_nested_chain():\n'
+     '    def _dll():\n'
+     '        return ctypes.WinDLL("kernel32")\n'
+     '    def _handle():\n'
+     '        return _dll()\n'
+     '    def _platform_handle():\n'
+     '        if sys.platform == "win32":\n'
+     '            return _handle()\n'
+     '        return None\n'
+     '    return _platform_handle()\n',
+     None, 0),
+    ('tests/python/test_nested_chain_unguarded_bad.py',
+     'import ctypes\n'
+     'def test_nested_chain():\n'
+     '    def _dll():\n'
+     '        return ctypes.WinDLL("kernel32")\n'
+     '    def _handle():\n'
+     '        return _dll()\n'
+     '    def _platform_handle():\n'
+     '        return _handle()\n'
+     '    return _platform_handle()\n',
+     'Windows-only API in test_nested_chain() without sys.platform guard -> ctypes.WinDLL', 1),
     # R1-04: walrus-bound QApplication with install() vs tuple-unpack overwrite before install().
     ('tests/python/worker/good_walrus_qapp_probe.py',
      'from PySide6.QtWidgets import QApplication\n'

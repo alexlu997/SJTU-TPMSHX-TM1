@@ -185,23 +185,50 @@ def test_bilingual_companion_sync_diff(tmp_path):
     partial_base = _git_init_and_commit(tmp_path, {
         'docs/desktop.md': (
             '# 桌面\n\n'
+            '## [恢复](collaboration.zh-CN.md#环境恢复)\n\n'
             '见[环境](collaboration.zh-CN.md#环境恢复)、'
             '[测试](collaboration.zh-CN.md#测试范围)和'
             '[协作](collaboration.zh-CN.md)。\n'
         ),
-        'docs/desktop.en.md': '# Desktop\n\nSee [env](collaboration.md#environment-recovery).\n',
+        'docs/desktop.en.md': '# Desktop\n\n## [Recovery](collaboration.md#environment-recovery)\n\nSee [env](collaboration.md#environment-recovery).\n',
         'docs/collaboration.md': '# Collaboration\n\n## Environment recovery\n',
         'docs/collaboration.zh-CN.md': '# 协作\n\n## 环境恢复\n\n## 测试范围\n',
     }, 'partial link rewrite base')
     partial_rewrite = _git_init_and_commit(tmp_path, {
         'docs/desktop.md': (
             '# 桌面\n\n'
+            '## [恢复](collaboration.zh-CN.md#环境恢复)\n\n'
             '见[环境](collaboration.md#environment-recovery)、'
             '[测试](collaboration.zh-CN.md#测试范围)和'
             '[协作](collaboration.zh-CN.md)。\n'
         ),
     }, 'partial retired link rewrite 1 of 3')
     assert check_diff(tmp_path, partial_base, partial_rewrite) == []
+
+    # Positive (R3-03): approved retired-link rewrite inside a heading emits 0 errors and 0 warnings.
+    heading_rewrite = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': (
+            '# 桌面\n\n'
+            '## [恢复](collaboration.md#environment-recovery)\n\n'
+            '见[环境](collaboration.zh-CN.md#环境恢复)、'
+            '[测试](collaboration.zh-CN.md#测试范围)和'
+            '[协作](collaboration.zh-CN.md)。\n'
+        ),
+    }, 'approved retired link rewrite inside heading')
+    assert check_diff(tmp_path, partial_base, heading_rewrite) == []
+
+    # Negative (R3-03): changing a link title or image marker '!' must NOT silently pass with 0 warnings.
+    meta_base = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n见 [手册](collaboration.md "旧标题") 与 [图](image.png)。\n',
+        'docs/desktop.en.md': '# Desktop\n\nSee [manual](collaboration.md "old") and [img](image.png).\n',
+    }, 'link metadata base')
+    for label, text in (
+        ('link title edit', '# 桌面\n\n见 [手册](collaboration.md "新标题") 与 [图](image.png)。\n'),
+        ('image marker edit', '# 桌面\n\n见 [手册](collaboration.md "旧标题") 与 ![图](image.png)。\n'),
+    ):
+        meta_edit = _git_init_and_commit(tmp_path, {'docs/desktop.md': text}, label)
+        meta_warnings = check_diff(tmp_path, meta_base, meta_edit)
+        assert len(meta_warnings) == 1 and 'Advisory:' in meta_warnings[0], (label, meta_warnings)
 
     # Negative (R1-07): retired link rewrite inside a fenced code block must hard-fail as code edit.
     fence_base = _git_init_and_commit(tmp_path, {

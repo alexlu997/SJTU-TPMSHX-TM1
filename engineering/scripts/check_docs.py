@@ -108,37 +108,54 @@ def companion_path(path, tree_files):
 _RETIRED_LINK_MAP = frozenset(RETIRED_LINK_EQUIVALENCES)
 
 
+def _non_code_link_matches(line):
+    """Return _LINK matches in line that fall outside inline code spans."""
+    code_spans = [(m.start(), m.end()) for m in _INLINE_CODE.finditer(line)]
+    return [m for m in _LINK.finditer(line) if not any(cs <= m.start() < ce for cs, ce in code_spans)]
+
+
+def _line_is_pure_retired_link_rewrite(old_line, new_line):
+    """Return True if old_line -> new_line differs solely by approved retired Markdown link URLs."""
+    if old_line == new_line:
+        return True
+    old_spans = _non_code_link_matches(old_line)
+    new_spans = _non_code_link_matches(new_line)
+    if len(old_spans) != len(new_spans):
+        return False
+    rebuilt = []
+    pos = 0
+    for o_m, n_m in zip(old_spans, new_spans):
+        o_url = o_m.group(2).strip('<>')
+        n_url = n_m.group(2).strip('<>')
+        if o_url != n_url and (o_url, n_url) not in _RETIRED_LINK_MAP:
+            return False
+        # Replace only the link URL span (group 2) so '!', '[label]', angle brackets, and title must stay identical.
+        url_start, url_end = o_m.start(2), o_m.end(2)
+        if o_m.group(2).startswith('<') and o_m.group(2).endswith('>'):
+            replacement_url = f'<{n_url}>'
+        else:
+            replacement_url = n_url
+        rebuilt.append(old_line[pos:url_start])
+        rebuilt.append(replacement_url)
+        pos = url_end
+    rebuilt.append(old_line[pos:])
+    return ''.join(rebuilt) == new_line
+
+
 def _is_pure_retired_link_rewrite(old_lines, new_lines):
-    """Return True if old_lines -> new_lines differs solely by approved retired Markdown link targets."""
+    """Return True if old_lines -> new_lines differs solely by approved retired Markdown link URLs."""
     if len(old_lines) != len(new_lines):
         return False
-    for old_line, new_line in zip(old_lines, new_lines):
-        if old_line == new_line:
-            continue
-        # Walk inline-code-excluded segments and match Markdown links one-to-one.
-        old_spans = list(_LINK.finditer(old_line))
-        new_spans = list(_LINK.finditer(new_line))
-        if len(old_spans) != len(new_spans):
-            return False
-        rebuilt = []
-        pos = 0
-        for o_m, n_m in zip(old_spans, new_spans):
-            if old_line[pos:o_m.start()] != new_line[len(''.join(rebuilt)):n_m.start()]:
-                return False
-            o_label, o_target = o_m.group(1), o_m.group(2)
-            n_label, n_target = n_m.group(1), n_m.group(2)
-            if o_label != n_label:
-                return False
-            o_stripped, n_stripped = o_target.strip('<>'), n_target.strip('<>')
-            if o_stripped != n_stripped and (o_stripped, n_stripped) not in _RETIRED_LINK_MAP:
-                return False
-            rebuilt.append(old_line[pos:o_m.start()])
-            rebuilt.append(n_m.group(0))
-            pos = o_m.end()
-        rebuilt.append(old_line[pos:])
-        if ''.join(rebuilt) != new_line:
-            return False
-    return True
+    return all(_line_is_pure_retired_link_rewrite(o, n) for o, n in zip(old_lines, new_lines))
+
+
+def _headings_match_with_retirements(old_headings, new_headings):
+    if len(old_headings) != len(new_headings):
+        return False
+    return all(
+        old_level == new_level and _line_is_pure_retired_link_rewrite(old_text, new_text)
+        for (old_level, old_text), (new_level, new_text) in zip(old_headings, new_headings)
+    )
 
 
 def _links_match_with_retirements(old_links, new_links):
@@ -367,7 +384,7 @@ def check_diff(root, base, head='HEAD'):
                 new_changed.extend(new_lines[j1:j2])
         old_h, old_q, old_c, old_l = _structural_tokens(old_changed)
         new_h, new_q, new_c, new_l = _structural_tokens(new_changed)
-        if (old_h != new_h or old_q != new_q or old_c != new_c
+        if (not _headings_match_with_retirements(old_h, new_h) or old_q != new_q or old_c != new_c
                 or not _links_match_with_retirements(old_l, new_l)):
             failures.append(
                 f'{path}: one-sided structural, numeric, code, or link edit without companion {partner}'
