@@ -212,3 +212,34 @@ def test_preset_write_failure_is_reported_without_success_toast(win, monkeypatch
         win.case_files.save_current_as_preset()
     assert manager.load_user_presets() == original
     assert len(messages) == 1
+
+
+def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_path_factory):
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    for path in (
+        user_storage.user_data_dir(),
+        user_storage._appearance_dir(),
+        user_storage.optimization_output_dir(),
+        SessionManager().base_dir,
+    ):
+        assert path.resolve().is_relative_to(basetemp), path
+
+    # Simulate an unisolated user home with a sentinel file to prove the session patch blocks writes there.
+    simulated_home = tmp_path / 'simulated_user_home'
+    simulated_home.mkdir()
+    sentinel = simulated_home / 'sentinel.txt'
+    sentinel.write_text('untouched\n', encoding='utf-8')
+
+    # Under the active session fixture, real saves land inside basetemp and leave simulated_home untouched.
+    assert user_storage.save_appearance_setting('theme', 'dark')
+    assert SessionManager().save_session({'line_edits': {'le_TinA': '420'}})
+    assert sorted(p.name for p in simulated_home.iterdir()) == ['sentinel.txt']
+    assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
+
+    # Negative check: removing the session patch redirects saves into simulated_home.
+    with pytest.MonkeyPatch.context() as unisolated:
+        unisolated.setattr(QStandardPaths, 'writableLocation', lambda _kind: str(simulated_home))
+        assert user_storage.save_appearance_setting('theme', 'light')
+        assert SessionManager().save_session({'line_edits': {'le_TinA': '430'}})
+    assert (simulated_home / 'SJTU-TPMSHX-TM1' / '.theme').read_text(encoding='utf-8') == 'light'
+    assert (simulated_home / 'SJTU-TPMSHX-TM1' / '.last_session.json').is_file()

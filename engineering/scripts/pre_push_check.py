@@ -60,6 +60,14 @@ CONSUMERS = (
       'python/model_configs/diagnostic_codes_v1.json'),
      ('tests/python/native_adapters/test_native_run_ownership.py::test_saved_error_uses_operation_registry',
       'tests/python/native_adapters/test_native_run_ownership.py::test_native_experiment_cause_chain_survives_pickle')),
+    (('CLAUDE.md',),
+     ('tests/python/engineering_tm1/test_repository_files.py::test_claude_md_imports_agents_only',)),
+    (('tests/python/conftest.py', 'python/applications/gui/controllers/user_storage.py'),
+     ('tests/python/test_user_storage.py::test_session_fixture_isolates_user_storage_from_fallback_home',)),
+    (('engineering/scripts/check_docs.py',),
+     ('tests/python/engineering_tm1/test_check_docs.py',)),
+    (('python/development/runs/tools/audit_import_graph.py',),
+     ('tests/python/architecture/test_three_module_imports.py',)),
 )
 # Verified-light test files (checked like the consumer nodes). Only these files and the
 # consumer nodes run. Every other selected node is "pending heavy".
@@ -67,6 +75,7 @@ LIGHT_FILES = (
     'tests/python/architecture/test_three_module_imports.py',
     'tests/python/engineering_tm1/test_ci_scope.py',
     'tests/python/engineering_tm1/test_check_docs.py',
+    'tests/python/engineering_tm1/test_repository_files.py',
 )
 VERIFIED = LIGHT_FILES + tuple(node for _, nodes in CONSUMERS for node in nodes)
 HEAVY_DIRECTORIES = ('tests/python/native/', 'tests/python/integration_tm1/')
@@ -203,7 +212,7 @@ def check(base_ref, head_ref='HEAD'):
     tier = select_scope('pull_request', paths) if paths else 'docs'
     python = (ROOT / '.venv-path').read_text(encoding='utf-8').splitlines()[0].strip()
     run = Run(python)
-    run('engineering/scripts/check_docs.py')
+    run('engineering/scripts/check_docs.py', '--base', base, '--head', head)
     results, lock, unmapped = {}, 'not checked', []
     if tier != 'docs':
         # The applicable lock is the one that the .venv-path environment matches.

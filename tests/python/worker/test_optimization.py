@@ -544,8 +544,10 @@ def test_locked_bo_gui_is_torch_free_for_sobol_and_qlognei(tmp_path):
 
 def gui_studies(directory):
     from PySide6.QtWidgets import QApplication
+    from tm1.applications.gui.controllers import main_thread_gc
     from tests.python.gui_worker_support import _wait_for, configured_window
     app = QApplication.instance() or QApplication([])
+    main_thread_gc.install(app)
     with pytest.MonkeyPatch.context() as patch, configured_window(directory, patch, RunControl(cpu_threads=1)) as window:
         patch.setattr('tm1.applications.gui.ui.optimize_panel.optimization_output_dir', lambda: directory)
         page = window.optimization

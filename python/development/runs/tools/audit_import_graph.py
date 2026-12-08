@@ -546,13 +546,13 @@ def _stage_boundary_violations(path, tree, package):
         yield f"{path.relative_to(REPO)}:{line}: {label} boundary -> {target}"
 
 
-# Owners whose modules must have no import cycle. Module-level edges, not owner edges.
-CYCLE_OWNERS = ("solvers", "ui")
-
-
 def owner_modules(owner: str) -> dict[str, Path]:
     return {'.'.join(('tm1', *path.relative_to(PKG).with_suffix('').parts)).removesuffix('.__init__'): path
             for path in PKG.rglob('*.py') if unit_of(path) == owner}
+
+
+# Non-empty core layer owners whose modules must have no intra-owner import cycle.
+CYCLE_OWNERS = tuple(sorted(owner for owner in LAYERS if owner_modules(owner)))
 
 
 def check_cycles(modules: dict[str, Path]) -> None:
@@ -723,6 +723,13 @@ def _collect_scopes(
     return scopes
 
 
+_MAIN_THREAD_GC_INSTALL = frozenset({
+    "tm1.applications.gui.controllers.main_thread_gc.install",
+    "applications.gui.controllers.main_thread_gc.install",
+})
+_WINDOWS_CTYPES_APIS = frozenset({"ctypes.WinError", "ctypes.WinDLL", "ctypes.windll"})
+
+
 def _is_qapp_call(node: ast.Call, aliases: dict[str, set[str]]) -> bool:
     dotted = _dotted_name(node.func)
     if not dotted:
@@ -733,8 +740,420 @@ def _is_qapp_call(node: ast.Call, aliases: dict[str, set[str]]) -> bool:
     )
 
 
+def _is_qapp_instance_call(node: ast.AST, aliases: dict[str, set[str]]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    dotted = _dotted_name(node.func)
+    if not dotted:
+        return False
+    return any(
+        t.split(".")[0] in _QT_PACKAGES and t.endswith(".QApplication.instance")
+        for t in _resolve_dotted(dotted, aliases)
+    )
+
+
+def _is_subprocess_capable_test(py: Path, tree: ast.AST) -> bool:
+    """Return True if a test module can execute outside the pytest session process."""
+    name = py.name
+    if not (name.startswith("test_") or (name.startswith("gui_") and name.endswith("_support.py"))):
+        return True
+    has_subprocess = False
+    mentions_self = False
+    stem = py.stem
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            test = node.test
+            if (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+                    and test.left.id == "__name__" and len(test.comparators) == 1
+                    and isinstance(test.comparators[0], ast.Constant)
+                    and test.comparators[0].value == "__main__"):
+                return True
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.Import) and any(a.name == "subprocess" for a in node.names):
+                has_subprocess = True
+            elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+                has_subprocess = True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and stem in node.value:
+            mentions_self = True
+    return has_subprocess and mentions_self
+
+
+def _is_main_thread_gc_install(stmt: ast.AST, var_name: str, aliases: dict[str, set[str]]) -> bool:
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+        return False
+    call = stmt.value
+    dotted = _dotted_name(call.func)
+    if not dotted or not (_resolve_dotted(dotted, aliases) & _MAIN_THREAD_GC_INSTALL):
+        return False
+    if call.args and isinstance(call.args[0], ast.Name) and call.args[0].id == var_name:
+        return True
+    return any(
+        isinstance(kw.value, ast.Name) and kw.value.id == var_name
+        for kw in call.keywords
+    )
+
+
+def _stmt_qapp_calls(stmt: ast.AST, aliases: dict[str, set[str]]) -> list[tuple[ast.Call, bool, str | None]]:
+    """Return (call_node, is_instance_or_fallback, assigned_var) for QApplication calls in stmt."""
+    assigned_var: str | None = None
+    expr_roots: list[ast.AST] = []
+    if isinstance(stmt, ast.Assign):
+        if len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            assigned_var = stmt.targets[0].id
+        expr_roots.append(stmt.value)
+    elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+        if isinstance(stmt.target, ast.Name):
+            assigned_var = stmt.target.id
+        expr_roots.append(stmt.value)
+    elif isinstance(stmt, ast.Expr):
+        expr_roots.append(stmt.value)
+    elif isinstance(stmt, ast.Return) and stmt.value is not None:
+        expr_roots.append(stmt.value)
+    elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        expr_roots.extend(_def_header_exprs(stmt))
+    else:
+        return []
+
+    found: list[tuple[ast.Call, bool, str | None]] = []
+
+    def walk_expr(node: ast.AST, in_instance_or: bool, var_name: str | None) -> None:
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            has_instance = any(_is_qapp_instance_call(v, aliases) for v in node.values)
+            for value in node.values:
+                walk_expr(value, in_instance_or or has_instance, var_name)
+            return
+        if isinstance(node, ast.Call) and _is_qapp_call(node, aliases):
+            found.append((node, in_instance_or, var_name))
+            return
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                walk_expr(child, in_instance_or, None)
+
+    for root in expr_roots:
+        walk_expr(root, False, assigned_var)
+    return found
+
+
+def _test_qapp_violations(py: Path, rel_repo: str, tree: ast.AST,
+                          scopes: list[tuple[str, list[ast.AST], dict[str, set[str]]]]) -> list[str]:
+    """Enforce H1 main_thread_gc.install() for test QApplication() creation points."""
+    if not py.is_relative_to(REPO / "tests/python") or rel_repo == "tests/python/conftest.py":
+        return []
+    subprocess_capable = _is_subprocess_capable_test(py, tree)
+    violations: list[str] = []
+
+    def scan_block(stmts: list[ast.AST], aliases: dict[str, set[str]]) -> None:
+        for idx, stmt in enumerate(stmts):
+            for call, is_instance_or, var_name in _stmt_qapp_calls(stmt, aliases):
+                if is_instance_or and not subprocess_capable:
+                    continue
+                installed = var_name is not None and any(
+                    _is_main_thread_gc_install(later, var_name, aliases)
+                    for later in stmts[idx + 1:]
+                )
+                if not installed:
+                    violations.append(
+                        f"{rel_repo}:{call.lineno}: QApplication() in test without "
+                        "main_thread_gc.install() in same block (hazard H1)"
+                    )
+            if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                scan_block(stmt.body, aliases)
+                scan_block(stmt.orelse, aliases)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                scan_block(stmt.body, aliases)
+            elif isinstance(stmt, ast.Try):
+                scan_block(stmt.body, aliases)
+                for handler in stmt.handlers:
+                    scan_block(handler.body, aliases)
+                scan_block(stmt.orelse, aliases)
+                scan_block(stmt.finalbody, aliases)
+
+    for _, stmts, aliases in scopes:
+        scan_block(stmts, aliases)
+    return violations
+
+
+def _mentions_platform(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        dotted = _dotted_name(child)
+        if dotted in {"sys.platform", "os.name"}:
+            return True
+    return False
+
+
+def _is_platform_skip_decorator(decorator: ast.AST) -> bool:
+    if not isinstance(decorator, ast.Call):
+        return False
+    dotted = _dotted_name(decorator.func)
+    if not dotted or not dotted.endswith("skipif"):
+        return False
+    return _mentions_platform(decorator)
+
+
+def _body_always_skips_or_returns(stmts: list[ast.AST]) -> bool:
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return True
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            dotted = _dotted_name(stmt.value.func)
+            if dotted and dotted.endswith(".skip"):
+                return True
+    return False
+
+
+def _module_has_platform_pytestmark(tree: ast.Module) -> bool:
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in stmt.targets):
+                for node in ast.walk(stmt.value):
+                    if _is_platform_skip_decorator(node):
+                        return True
+    return False
+
+
+def _windows_api_hits_in_expr(node: ast.AST, aliases: dict[str, set[str]]) -> list[tuple[int, str]]:
+    hits: list[tuple[int, str]] = []
+    seen_lines: set[tuple[int, str]] = set()
+    for child in ast.walk(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(child, ast.Call):
+            dotted = _dotted_name(child.func)
+            if dotted:
+                hit = next((t for t in _resolve_dotted(dotted, aliases) if t in _WINDOWS_CTYPES_APIS), None)
+                if hit and (child.lineno, hit) not in seen_lines:
+                    seen_lines.add((child.lineno, hit))
+                    hits.append((child.lineno, hit))
+        elif isinstance(child, ast.Attribute):
+            dotted = _dotted_name(child)
+            if dotted:
+                hit = next(
+                    ("ctypes.windll" for t in _resolve_dotted(dotted, aliases)
+                     if t == "ctypes.windll" or t.startswith("ctypes.windll.")),
+                    None,
+                )
+                if hit and (child.lineno, hit) not in seen_lines:
+                    seen_lines.add((child.lineno, hit))
+                    hits.append((child.lineno, hit))
+    return hits
+
+
+def _unguarded_windows_hits(stmts: list[ast.AST], aliases: dict[str, set[str]],
+                            guarded: bool = False) -> list[tuple[int, str]]:
+    hits: list[tuple[int, str]] = []
+    block_guarded = guarded
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If):
+            if _mentions_platform(stmt.test):
+                if _body_always_skips_or_returns(stmt.body):
+                    block_guarded = True
+                continue
+            hits.extend(_unguarded_windows_hits(stmt.body, aliases, block_guarded))
+            hits.extend(_unguarded_windows_hits(stmt.orelse, aliases, block_guarded))
+            continue
+        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            if not block_guarded:
+                hits.extend(_windows_api_hits_in_expr(stmt.iter if not isinstance(stmt, ast.While) else stmt.test, aliases))
+            hits.extend(_unguarded_windows_hits(stmt.body, aliases, block_guarded))
+            hits.extend(_unguarded_windows_hits(stmt.orelse, aliases, block_guarded))
+            continue
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            if not block_guarded:
+                for item in stmt.items:
+                    hits.extend(_windows_api_hits_in_expr(item.context_expr, aliases))
+            hits.extend(_unguarded_windows_hits(stmt.body, aliases, block_guarded))
+            continue
+        if isinstance(stmt, ast.Try):
+            hits.extend(_unguarded_windows_hits(stmt.body, aliases, block_guarded))
+            for handler in stmt.handlers:
+                hits.extend(_unguarded_windows_hits(handler.body, aliases, block_guarded))
+            hits.extend(_unguarded_windows_hits(stmt.orelse, aliases, block_guarded))
+            hits.extend(_unguarded_windows_hits(stmt.finalbody, aliases, block_guarded))
+            continue
+        if not block_guarded:
+            hits.extend(_windows_api_hits_in_expr(stmt, aliases))
+    return hits
+
+
+def _unguarded_callees(stmts: list[ast.AST], fn_names: set[str], guarded: bool = False) -> set[str]:
+    called: set[str] = set()
+    block_guarded = guarded
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If):
+            if _mentions_platform(stmt.test):
+                if _body_always_skips_or_returns(stmt.body):
+                    block_guarded = True
+                continue
+            called.update(_unguarded_callees(stmt.body, fn_names, block_guarded))
+            called.update(_unguarded_callees(stmt.orelse, fn_names, block_guarded))
+            continue
+        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            called.update(_unguarded_callees(stmt.body, fn_names, block_guarded))
+            called.update(_unguarded_callees(stmt.orelse, fn_names, block_guarded))
+            continue
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            called.update(_unguarded_callees(stmt.body, fn_names, block_guarded))
+            continue
+        if isinstance(stmt, ast.Try):
+            called.update(_unguarded_callees(stmt.body, fn_names, block_guarded))
+            for handler in stmt.handlers:
+                called.update(_unguarded_callees(handler.body, fn_names, block_guarded))
+            called.update(_unguarded_callees(stmt.orelse, fn_names, block_guarded))
+            called.update(_unguarded_callees(stmt.finalbody, fn_names, block_guarded))
+            continue
+        if not block_guarded:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in fn_names:
+                    called.add(node.func.id)
+    return called
+
+
+def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
+                                 scopes: list[tuple[str, list[ast.AST], dict[str, set[str]]]]) -> list[str]:
+    """Require sys.platform guards for Windows-only ctypes APIs in tests."""
+    if not isinstance(tree, ast.Module):
+        return []
+    violations: list[str] = []
+    module_skip = _module_has_platform_pytestmark(tree)
+    scope_aliases = {label: aliases for label, _, aliases in scopes}
+    mod_aliases = scope_aliases.get("module", {})
+
+    # 1. Top-level import-time calls: pytestmark does NOT protect module top level.
+    for lineno, api in _unguarded_windows_hits(tree.body, mod_aliases, guarded=False):
+        violations.append(
+            f"{rel_repo}:{lineno}: top-level Windows-only API without enclosing sys.platform guard -> {api}"
+        )
+
+    # 2. Top-level functions: distinguish test_* from private helpers.
+    top_funcs = {
+        stmt.name: stmt for stmt in tree.body
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    fn_names = set(top_funcs)
+    direct_hits: dict[str, list[tuple[int, str]]] = {}
+    fn_guarded: dict[str, bool] = {}
+    unguarded_edges: dict[str, set[str]] = {}
+    for name, fn in top_funcs.items():
+        aliases = scope_aliases.get(f"{name}()", mod_aliases)
+        is_test = name.startswith("test_")
+        has_dec = any(_is_platform_skip_decorator(d) for d in fn.decorator_list)
+        fn_guarded[name] = has_dec or (is_test and module_skip)
+        direct_hits[name] = _unguarded_windows_hits(fn.body, aliases, guarded=fn_guarded[name])
+        unguarded_edges[name] = _unguarded_callees(fn.body, fn_names, guarded=fn_guarded[name])
+
+    # Top-level calls to unguarded helpers (import-time).
+    top_calls = _unguarded_callees(tree.body, fn_names, guarded=False)
+
+    # Propagate unguarded reachability to any function with direct Windows API hits.
+    win_helpers = {name for name, hits in direct_hits.items() if hits}
+
+    def reaches_win_helper(start: str) -> str | None:
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            curr = stack.pop()
+            if curr in seen:
+                continue
+            seen.add(curr)
+            if curr in win_helpers:
+                return curr
+            stack.extend(unguarded_edges.get(curr, ()))
+        return None
+
+    for name in sorted(top_calls):
+        hit_fn = reaches_win_helper(name)
+        if hit_fn:
+            lineno, api = direct_hits[hit_fn][0]
+            violations.append(
+                f"{rel_repo}:{lineno}: top-level call to Windows-only helper {name}() without sys.platform guard -> {api}"
+            )
+
+    # Check every test_* function directly or transitively calling an unguarded Windows API.
+    for name, fn in top_funcs.items():
+        if not name.startswith("test_"):
+            continue
+        if direct_hits[name]:
+            for lineno, api in direct_hits[name]:
+                violations.append(
+                    f"{rel_repo}:{lineno}: Windows-only API in {name}() without sys.platform guard -> {api}"
+                )
+        elif not fn_guarded[name]:
+            for callee in sorted(unguarded_edges[name]):
+                hit_fn = reaches_win_helper(callee)
+                if hit_fn:
+                    lineno, api = direct_hits[hit_fn][0]
+                    violations.append(
+                        f"{rel_repo}:{fn.lineno}: {name}() calls Windows-only helper {callee}() "
+                        f"without sys.platform guard -> {api} (line {lineno})"
+                    )
+                    break
+
+    # Also flag helpers with unguarded Windows API hits if they have no guarded caller in this module.
+    guarded_callees: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Walk all calls inside platform-guarded blocks or platform-decorated functions.
+            has_dec = any(_is_platform_skip_decorator(d) for d in stmt.decorator_list)
+            if has_dec or (stmt.name.startswith("test_") and module_skip):
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in fn_names:
+                        guarded_callees.add(node.func.id)
+            else:
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.If) and _mentions_platform(node.test):
+                        for inner in ast.walk(node):
+                            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) and inner.func.id in fn_names:
+                                guarded_callees.add(inner.func.id)
+    # Propagate guarded callers transitively down helper chains (e.g. guarded test -> _open -> _windows_apis).
+    stack = list(guarded_callees)
+    while stack:
+        curr = stack.pop()
+        for callee in unguarded_edges.get(curr, ()):
+            if callee not in guarded_callees:
+                guarded_callees.add(callee)
+                stack.append(callee)
+
+    for name in sorted(win_helpers):
+        if not name.startswith("test_") and not fn_guarded[name] and name not in guarded_callees:
+            for lineno, api in direct_hits[name]:
+                violations.append(
+                    f"{rel_repo}:{lineno}: Windows-only API in helper {name}() without sys.platform guard -> {api}"
+                )
+
+    # Also inspect test methods inside classes (inheriting class-level skipif decorators).
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef):
+            cls_dec = any(_is_platform_skip_decorator(d) for d in stmt.decorator_list)
+            cls_aliases = scope_aliases.get(stmt.name, mod_aliases)
+            for member in stmt.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name.startswith("test_"):
+                    mem_dec = cls_dec or module_skip or any(_is_platform_skip_decorator(d) for d in member.decorator_list)
+                    mem_aliases = scope_aliases.get(f"{member.name}()", cls_aliases)
+                    for lineno, api in _unguarded_windows_hits(member.body, mem_aliases, guarded=mem_dec):
+                        violations.append(
+                            f"{rel_repo}:{lineno}: Windows-only API in {stmt.name}.{member.name}() "
+                            f"without sys.platform guard -> {api}"
+                        )
+                    if not mem_dec:
+                        for callee in sorted(_unguarded_callees(member.body, fn_names, guarded=False)):
+                            hit_fn = reaches_win_helper(callee)
+                            if hit_fn:
+                                lineno, api = direct_hits[hit_fn][0]
+                                violations.append(
+                                    f"{rel_repo}:{member.lineno}: {stmt.name}.{member.name}() calls Windows-only "
+                                    f"helper {callee}() without sys.platform guard -> {api} (line {lineno})"
+                                )
+                                break
+
+    return violations
+
+
 def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: str) -> list[str]:
-    """Check Qt, smoke-tool, stage-DTO, extension-loader, GC, GUI-temperature, and hash-test rules."""
+    """Check Qt, smoke-tool, stage-DTO, extension-loader, GC, GUI-temperature, and test policy rules."""
     rel_repo = py.relative_to(REPO).as_posix()
     violations: list[str] = []
     scopes = _collect_scopes(tree, package)
@@ -767,6 +1186,8 @@ def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: s
                             violations.append(
                                 f"{rel_repo}:{node.lineno}: hash/digest/checksum dynamic import -> {arg}"
                             )
+        violations.extend(_test_qapp_violations(py, rel_repo, tree, scopes))
+        violations.extend(_test_windows_api_violations(rel_repo, tree, scopes))
         return violations
 
     if not py.is_relative_to(PKG):

@@ -79,8 +79,8 @@ The [Python layer owners](#python-layer-owners) table gives the responsibilities
 
 `python -m tm1.development.runs.tools.audit_import_graph --fail-on-violations` is the single executable source for layer, cycle, and boundary checks:
 
-- Import layer direction, `ui` and `solvers` cycle rejection, and `python/cpp_interface/` stage/DTO binding limits (only `preparation_host.py` imports `ModelRef` at run time; other bindings import stage DTOs under `TYPE_CHECKING` only).
-- Full-tree Qt and smoke-tool allowlists, stage DTO construction ownership (`CaseData`, `FieldResult`, `PerformanceResult`), `extensions.py` loading, GUI temperature-unit and `main_thread_gc` guards, and the `tests/` hash-test ban.
+- Import layer direction, intra-owner cycle rejection across all non-empty core layer owners, and `python/cpp_interface/` stage/DTO binding limits (only `preparation_host.py` imports `ModelRef` at run time; other bindings import stage DTOs under `TYPE_CHECKING` only).
+- Full-tree Qt and smoke-tool allowlists, stage DTO construction ownership (`CaseData`, `FieldResult`, `PerformanceResult`), `extensions.py` loading, GUI temperature-unit and `main_thread_gc` guards (including subprocess-capable test `QApplication()` checks), Windows-only test API platform guards, and the `tests/` hash-test ban.
 
 <a id="retained-python-responsibilities"></a>
 

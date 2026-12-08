@@ -110,7 +110,7 @@ mypy 检查 envelope、三个阶段 API 及前处理 API 导入的 `_metadata` �
 结果评估宿主、扩展加载器、原生查询及求解捕获模块也使用这项检查。
 `.github/workflows/ci.yml` 的 `scope` 作业对每个非 `docs` 层级的变更执行一次 `ruff check .`，
 以 `--platform darwin` 和 `--platform win32` 执行 `engineering.scripts.check_types`，
-并执行 `audit_import_graph --fail-on-violations`。该审计也拒绝 `ui` 和 `solvers` 归属内的导入环，并输出环路径。
+并执行 `audit_import_graph --fail-on-violations`。该审计也拒绝全部非空核心分层所有者内部的导入环，并输出环路径。
 pytest 分片不执行 ruff 或 mypy。本地检查使用上面的命令。审查和推送前，运行[轻量推送前检查](collaboration.zh-CN.md#同步与审查)。
 
 第一条 pytest 排除了 slow/heavy 和 `integration_tm1`，第二条单独完整执行该集成目录，

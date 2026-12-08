@@ -15,6 +15,8 @@ It is not a history log. It has no Chinese companion.
 - Use only repository-relative paths and public CI links. Do not copy local logs, local paths, or personal data.
   `engineering/scripts/check_docs.py` checks the row count and rejects local absolute paths.
 
+<!-- retired-ids: H2, H3 -->
+
 | ID | Paths | Symptom | Cause | Action | Check | Owner | Opened |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | H1 | `python/applications/gui/*`, `python/development/runs/_smoke_boot.py`, `tests/python/conftest.py`, `tests/python/integration_tm1/*` | macOS GUI tests exit with code 139 (`Fatal Python error: Segmentation fault`) inside `ExpandedNavRail._rebuild` or `ReadoutStrip._rebuild`. | Cyclic garbage collection on a worker thread releases PySide6/Shiboken6 6.12.0 wrappers of main-thread objects (use after free in `mainThreadDeletionHandler`). PR #419 is the fix: `main_thread_gc.install` disables automatic collection and collects on the Qt main thread. | Call `main_thread_gc.install` at each new `QApplication` creation point (including fresh test subprocesses). Do not enable automatic collection again, and do not call `gc.collect()` on a worker thread. If the crash occurs again, do not add retries, skips, or quarantine. Send the run link to the coordinator. | `audit_import_graph.py` limits `QApplication()` in `python/` to `applications/gui/main.py` and `development/runs/_smoke_boot.py` and forbids `gc.collect`/`gc.enable` outside `main_thread_gc.py`; `tests/python/engineering_tm1/test_desktop_launcher.py::test_gui_app_disables_automatic_gc_with_main_thread_timer`; the macOS integration step in CI. | Coordinator | 2026-11-24 |

@@ -636,6 +636,56 @@ def test_cpp_interface_has_no_ctypes_references():
     ('tests/agent_mcp/test_bad.py', 'import importlib\nimportlib.import_module("hashlib")\n',
      'hash/digest/checksum dynamic import', 1),
     ('tests/python/worker/test_queries.py', 'import hashlib\n', None, 0),
+    # T1-2 test-side H1 QApplication() checks (positives and negatives).
+    ('tests/python/worker/good_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'from tm1.applications.gui.controllers import main_thread_gc\n'
+     'def run():\n    app = QApplication([])\n    main_thread_gc.install(app)\n', None, 0),
+    ('tests/python/test_good_gui.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'def test_gui():\n    app = QApplication.instance() or QApplication([])\n    return app\n', None, 0),
+    ('tests/python/worker/bad_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'def run():\n    app = QApplication([])\n    return app\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/test_spawn_bad.py',
+     'import subprocess, sys\nfrom PySide6.QtWidgets import QApplication\n'
+     'def _child():\n    app = QApplication.instance() or QApplication([])\n    return app\n'
+     'def test_sub():\n    subprocess.run([sys.executable, "-c", "from tests.python.test_spawn_bad import _child"])\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/worker/bad_branch_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'from tm1.applications.gui.controllers import main_thread_gc\n'
+     'def run(flag):\n    app = QApplication([])\n    if flag:\n        main_thread_gc.install(app)\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    # T1-2 Windows-only ctypes API guards (positives and negatives).
+    ('tests/python/test_win_ok.py',
+     'import ctypes, sys\nimport pytest\n'
+     'def _win_api():\n    return ctypes.WinDLL("kernel32")\n'
+     '@pytest.mark.skipif(sys.platform != "win32", reason="win")\n'
+     'def test_win():\n    return _win_api()\n', None, 0),
+    ('tests/python/test_win_if_ok.py',
+     'import ctypes, sys\n'
+     'def helper():\n    if sys.platform == "win32":\n        raise ctypes.WinError(1)\n', None, 0),
+    ('tests/python/test_win_toplevel_bad.py',
+     'import ctypes, sys\nimport pytest\n'
+     'pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="win")\n'
+     'KERNEL = ctypes.WinDLL("kernel32")\n',
+     'top-level Windows-only API without enclosing sys.platform guard', 1),
+    ('tests/python/test_win_unguarded_bad.py',
+     'import ctypes\n'
+     'def test_bad():\n    raise ctypes.WinError(1)\n',
+     'Windows-only API in test_bad() without sys.platform guard', 1),
+    ('tests/python/test_win_helper_leak_bad.py',
+     'import ctypes, sys\nimport pytest\n'
+     'def _win_api():\n    return ctypes.WinDLL("kernel32")\n'
+     '@pytest.mark.skipif(sys.platform != "win32", reason="win")\n'
+     'def test_a():\n    return _win_api()\n'
+     'def test_b():\n    return _win_api()\n',
+     'test_b() calls Windows-only helper _win_api() without sys.platform guard', 1),
+    ('tests/python/test_win_class_bad.py',
+     'import ctypes\nclass TestWin:\n    def test_m(self):\n        raise ctypes.WinError(1)\n',
+     'Windows-only API in TestWin.test_m() without sys.platform guard', 1),
 ])
 def test_python_policy_audit_checks_code_and_test_boundaries(tmp_path, monkeypatch, capsys,
                                                              relpath, source, expected, exit_code):
@@ -659,3 +709,17 @@ def test_python_policy_audit_checks_code_and_test_boundaries(tmp_path, monkeypat
         assert 'VIOLATIONS (0)' in output
     else:
         assert expected in output
+
+
+def test_audit_main_detects_cycle_in_newly_covered_owner(tmp_path, monkeypatch, capsys):
+    pkg = tmp_path / 'python'
+    (pkg / 'preprocess').mkdir(parents=True)
+    (pkg / 'preprocess/__init__.py').touch()
+    (pkg / 'preprocess/alpha.py').write_text('from tm1.preprocess import beta\n', encoding='utf-8')
+    (pkg / 'preprocess/beta.py').write_text('from tm1.preprocess import alpha\n', encoding='utf-8')
+    monkeypatch.setattr(audit, 'PKG', pkg)
+    monkeypatch.setattr(audit, 'REPO', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['audit_import_graph', '--fail-on-violations'])
+    assert audit.main() == 1
+    out = capsys.readouterr().out
+    assert 'import cycle in preprocess:' in out, out

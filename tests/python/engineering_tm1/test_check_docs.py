@@ -1,7 +1,9 @@
-"""Check real document targets, anchors and command examples."""
+"""Check real document targets, anchors, CLAUDE.md, hazard IDs, and bilingual sync."""
+import subprocess
+
 import pytest
 
-from engineering.scripts.check_docs import check
+from engineering.scripts.check_docs import check, check_diff
 
 
 def test_local_links_anchors_and_module_commands(tmp_path):
@@ -48,3 +50,135 @@ def test_line_number_links_pass_in_range_and_fail_out_of_range(tmp_path):
         (tmp_path / 'README.md').write_text(bad, encoding='utf-8')
         with pytest.raises(ValueError, match='out of range'):
             check(tmp_path, ['README.md'])
+
+
+def _git_init_and_commit(root, files, message='init'):
+    if not (root / '.git').exists():
+        subprocess.run(['git', '-c', 'init.templateDir=', 'init', '-q'], cwd=root, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=root, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=root, check=True)
+    for rel, content in files.items():
+        path = root / rel
+        if content is None:
+            if path.exists():
+                path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding='utf-8')
+    subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
+    subprocess.run(['git', 'commit', '-q', '-m', message], cwd=root, check=True)
+    return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+
+
+def test_claude_md_single_source_invariant(tmp_path):
+    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\n', encoding='utf-8')
+    assert check(tmp_path, ['CLAUDE.md']) == (0, 0)
+    (tmp_path / 'CLAUDE.md').write_text('@AGENTS.md\nExtra rule\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='CLAUDE.md'):
+        check(tmp_path, ['CLAUDE.md'])
+
+
+def test_hazard_ids_uniqueness_and_cross_version_stability(tmp_path):
+    base_hazards = (
+        '# Hazards\n\n<!-- retired-ids: H2, H3 -->\n\n'
+        '| ID | Paths |\n| --- | --- |\n| H1 | `a` |\n| H4 | `b` |\n'
+    )
+    base = _git_init_and_commit(tmp_path, {'docs/agent-hazards.md': base_hazards})
+    assert check(tmp_path, ['docs/agent-hazards.md']) == (0, 0)
+
+    # Full-tree negative: missing retired-ids comment.
+    (tmp_path / 'docs/agent-hazards.md').write_text('| H1 | `a` |\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='missing <!-- retired-ids'):
+        check(tmp_path, ['docs/agent-hazards.md'])
+
+    # Full-tree negative: duplicate active ID and reused retired ID.
+    (tmp_path / 'docs/agent-hazards.md').write_text(
+        '<!-- retired-ids: H2 -->\n| H1 | `a` |\n| H1 | `b` |\n| H2 | `c` |\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='duplicate row ID H1'):
+        check(tmp_path, ['docs/agent-hazards.md'])
+
+    # Cross-version negative: deleting H4 without recording H4 in retired-ids.
+    bad_remove = _git_init_and_commit(tmp_path, {
+        'docs/agent-hazards.md': '# Hazards\n\n<!-- retired-ids: H2, H3 -->\n\n| H1 | `a` |\n',
+    }, 'drop h4 without retiring')
+    with pytest.raises(ValueError, match='removed row IDs must be added to retired-ids: H4'):
+        check_diff(tmp_path, base, bad_remove)
+
+    # Cross-version negative: dropping H2 from retired-ids and reusing H2.
+    bad_reuse = _git_init_and_commit(tmp_path, {
+        'docs/agent-hazards.md': '# Hazards\n\n<!-- retired-ids: H3, H4 -->\n\n| H1 | `a` |\n| H2 | `new` |\n',
+    }, 'reuse h2')
+    with pytest.raises(ValueError, match='retired IDs dropped since base: H2'):
+        check_diff(tmp_path, base, bad_reuse)
+
+    # Cross-version positive: removing H4 and adding H4 to retired-ids.
+    good_retire = _git_init_and_commit(tmp_path, {
+        'docs/agent-hazards.md': '# Hazards\n\n<!-- retired-ids: H2, H3, H4 -->\n\n| H1 | `a` |\n',
+    }, 'retire h4 properly')
+    assert check_diff(tmp_path, base, good_retire) == []
+
+
+def test_bilingual_companion_sync_diff(tmp_path):
+    base = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n按[环境恢复流程](collaboration.zh-CN.md#环境恢复)执行，上限 400。\n',
+        'docs/desktop.en.md': '# Desktop\n\nFollow [environment recovery](collaboration.md#environment-recovery), cap 400.\n',
+        'docs/collaboration.md': '# Collaboration\n\n## Environment recovery\n',
+        'docs/collaboration.zh-CN.md': '# 协作\n\n## 环境恢复\n',
+    })
+
+    # Positive: PR B approved retirement link-target rewrite + deleting collaboration.zh-CN.md.
+    good_prb = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n按[环境恢复流程](collaboration.md#environment-recovery)执行，上限 400。\n',
+        'docs/collaboration.zh-CN.md': None,
+    }, 'retire collaboration zh-CN')
+    assert check_diff(tmp_path, base, good_prb) == []
+
+    # Negative: arbitrary one-sided link-target swap.
+    bad_link = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\nFollow [environment recovery](other.md), cap 400.\n',
+    }, 'swap link target')
+    with pytest.raises(ValueError, match='one-sided structural'):
+        check_diff(tmp_path, good_prb, bad_link)
+
+    # Negative (Opus N-1): one-sided link-text change.
+    bad_text = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\nFollow [changed label](collaboration.md#environment-recovery), cap 400.\n',
+    }, 'change link text')
+    with pytest.raises(ValueError, match='one-sided structural'):
+        check_diff(tmp_path, good_prb, bad_text)
+
+    # Negative: one-sided numeric/unit change.
+    bad_num = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\nFollow [environment recovery](collaboration.md#environment-recovery), cap 1200.\n',
+    }, 'change cap one side')
+    with pytest.raises(ValueError, match='one-sided structural'):
+        check_diff(tmp_path, good_prb, bad_num)
+
+    # Negative: one-sided fenced code block command change.
+    bad_code = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\nFollow [environment recovery](collaboration.md#environment-recovery), cap 400.\n\n```sh\npython foo.py\n```\n',
+    }, 'add fenced command one side')
+    with pytest.raises(ValueError, match='one-sided structural'):
+        check_diff(tmp_path, good_prb, bad_code)
+
+    # Positive (Astra A8): monolingual plain-prose typo fix emits advisory warning and exits cleanly.
+    typo = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\nFollow [environment recovery](collaboration.md#environment-recovery), limit 400.\n',
+    }, 'prose typo fix')
+    warnings = check_diff(tmp_path, good_prb, typo)
+    assert len(warnings) == 1 and 'Advisory:' in warnings[0]
+
+    # Negative: accidental deletion of a non-exempt bilingual companion.
+    bad_del = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': None,
+    }, 'delete desktop zh')
+    with pytest.raises(ValueError, match='deleted bilingual companion'):
+        check_diff(tmp_path, good_prb, bad_del)
+
+    # Negative: adding an unpaired new current doc under docs/.
+    bad_new = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n按[环境恢复流程](collaboration.md#environment-recovery)执行，上限 400。\n',
+        'docs/new_guide.md': '# Guide\n',
+    }, 'add unpaired doc')
+    with pytest.raises(ValueError, match='new current doc has no bilingual companion'):
+        check_diff(tmp_path, good_prb, bad_new)
