@@ -63,6 +63,9 @@ Production CFD coefficient CSVs and MMS data used by tests stay.
 Historical `golden_3d.json`, previous gamma snapshots, stage reports and task records are available through fixed Git history.
 They are not current test resources or evidence of current accuracy.
 
+M-A completion does not show M-B completion or experimental accuracy.
+Keep the original B40 failures, frozen references and historical conclusions.
+
 <a id="双语文档与术语"></a>
 
 ## Bilingual documents and terminology

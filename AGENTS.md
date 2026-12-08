@@ -9,7 +9,7 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
 - Follow the user's task limits.
   A request for analysis or a proposal gives authority for that work only.
 - For a broad goal, investigate first.
-  Propose a direction and acceptance conditions, and get the user's direction before implementation.
+  Propose a direction and acceptance conditions before implementation.
 - Before a large refactor or an approach change, write a plan.
   Wait for user approval.
 - Implementation tasks include standing authority for branches, commits, pushes, PRs, CI fixes, and merges under [section 5](#5-review-and-delivery).
@@ -64,21 +64,20 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
 - Run the existing tests for changed files.
   Add only minimal tests for meaningful behavior changes or demonstrated failures.
   Prefer mapping checks, and avoid redundant or defensive tests.
-- Run broader numerical verification and experimental validation only when solver, closure, or pipeline behavior changes.
+- Run broader numerical validation only when solver, closure, or pipeline behavior changes.
 
 ## 5. Review and delivery
 
 - Before delivery, get an [independent review](docs/collaboration.md#independent-review) of the latest commit without a user reminder.
   Each reviewer uses a fresh context without the author's chat.
 - Some changes need a reviewer of a different model.
-  These are changes to physics, numerics, units, file formats, public or native interfaces (including test-bridge ABI), platform behavior, or project rules.
+  These are changes to physics, numerics, units, file formats, public or native interfaces, platform behavior, or project rules.
   Use two reviewers of different models for architecture plans and agent-rule changes.
-  Treat `review_tier_hint` as an advisory suggestion only.
 - Follow the round limits, exemptions, and sequential merge steps in the [delivery workflow](docs/collaboration.md#synchronize-and-review).
   Merge one PR at a time.
-  Do not force-push or bypass repository protection.
+  Do not force-push.
 - Wait for required CI on the latest PR commit and on the merged `main` commit.
-  Use `engineering/scripts/pr_evidence.py` and report PR CI, merged-main CI, desktop acceptance, and experimental validation as separate results.
+  Report PR CI, merged-main CI, desktop acceptance, and experimental validation as separate results.
   Keep the final report short.
 
 ## 6. Language
@@ -87,6 +86,6 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
   Write GUI text in Chinese.
 - Use ASD-STE100 Issue 9 for English technical text, comments, and docstrings.
   Follow the [writing rules and terms](docs/README.en.md#双语文档与术语).
-  Keep paired Chinese companions consistent.
+  Keep Chinese companions consistent.
 - Current text describes supported behavior.
   Mark historical text with its version or date.
