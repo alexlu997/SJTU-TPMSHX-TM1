@@ -16,8 +16,8 @@ _UNIT = (
     r'mm|cm|km|µm|μm|um|m|ms|min|hr|h|s|GiB|MiB|KiB|GB|MB|KB|B|K|%'
 )
 _QUANTITY = re.compile(
-    rf'(?:(?<![A-Za-z0-9_.])[+-])?\d+(?:[.,_]\d+)*(?:[eE][+-]?\d+)?'
-    rf'(?:[\s\u202f]*(?:{_UNIT})(?![A-Za-z0-9_/]))?'
+    rf'(?P<num>(?:(?<![A-Za-z0-9_.])[+\-\u2212])?\d+(?:[.,_]\d+)*(?:[eE][+\-\u2212]?\d+)?)'
+    rf'(?:[\s\u202f]*(?P<unit>{_UNIT})(?![A-Za-z0-9_/]))?'
 )
 # The public hazard index: at most 15 rows, unique stable IDs, and no local absolute paths.
 HAZARDS, HAZARD_ROWS = 'docs/agent-hazards.md', 15
@@ -108,41 +108,37 @@ def companion_path(path, tree_files):
 _RETIRED_LINK_MAP = frozenset(RETIRED_LINK_EQUIVALENCES)
 
 
-def _apply_retired_links_in_prose(text):
-    """Rewrite approved retired Markdown link targets in prose only (never in fences or inline code)."""
-    def replace_link(match):
-        full, target = match.group(0), match.group(2)
-        stripped = target.strip('<>')
-        for old, new in RETIRED_LINK_EQUIVALENCES:
-            if stripped == old:
-                replaced = f'<{new}>' if target.startswith('<') else new
-                return full.replace(f']({target}', f']({replaced}', 1)
-        return full
-
-    out, fence = [], ''
-    for line in text.splitlines(keepends=True):
-        match = _FENCE.match(line)
-        if match:
-            marker = match[1]
-            if not fence:
-                fence = marker
-            elif marker[0] == fence[0] and len(marker) >= len(fence):
-                fence = ''
-            out.append(line)
+def _is_pure_retired_link_rewrite(old_lines, new_lines):
+    """Return True if old_lines -> new_lines differs solely by approved retired Markdown link targets."""
+    if len(old_lines) != len(new_lines):
+        return False
+    for old_line, new_line in zip(old_lines, new_lines):
+        if old_line == new_line:
             continue
-        if fence:
-            out.append(line)
-            continue
-        # Rewrite only outside inline code spans on prose lines.
-        parts = []
+        # Walk inline-code-excluded segments and match Markdown links one-to-one.
+        old_spans = list(_LINK.finditer(old_line))
+        new_spans = list(_LINK.finditer(new_line))
+        if len(old_spans) != len(new_spans):
+            return False
+        rebuilt = []
         pos = 0
-        for code_match in _INLINE_CODE.finditer(line):
-            parts.append(_LINK.sub(replace_link, line[pos:code_match.start()]))
-            parts.append(code_match.group(0))
-            pos = code_match.end()
-        parts.append(_LINK.sub(replace_link, line[pos:]))
-        out.append(''.join(parts))
-    return ''.join(out)
+        for o_m, n_m in zip(old_spans, new_spans):
+            if old_line[pos:o_m.start()] != new_line[len(''.join(rebuilt)):n_m.start()]:
+                return False
+            o_label, o_target = o_m.group(1), o_m.group(2)
+            n_label, n_target = n_m.group(1), n_m.group(2)
+            if o_label != n_label:
+                return False
+            o_stripped, n_stripped = o_target.strip('<>'), n_target.strip('<>')
+            if o_stripped != n_stripped and (o_stripped, n_stripped) not in _RETIRED_LINK_MAP:
+                return False
+            rebuilt.append(old_line[pos:o_m.start()])
+            rebuilt.append(n_m.group(0))
+            pos = o_m.end()
+        rebuilt.append(old_line[pos:])
+        if ''.join(rebuilt) != new_line:
+            return False
+    return True
 
 
 def _links_match_with_retirements(old_links, new_links):
@@ -174,6 +170,8 @@ def _fenced_blocks(text):
                 current.append(line)
         elif fence:
             current.append(line)
+    if fence:
+        blocks.append('\n'.join(current))
     return blocks
 
 
@@ -189,7 +187,7 @@ def _structural_tokens(lines):
         links.extend((match.group(1).strip(), match.group(2).strip('<>')) for match in _LINK.finditer(no_code))
         no_targets = _LINK.sub(lambda match: match.group(1), no_code)
         quantities.extend(
-            re.sub(r'[\s\u202f]+', ' ', match.group(0)).strip()
+            (match.group('num').replace('\u2212', '-'), match.group('unit') or '')
             for match in _QUANTITY.finditer(no_targets)
         )
     return headings, quantities, codes, links
@@ -354,9 +352,6 @@ def check_diff(root, base, head='HEAD'):
         new_text = _git_show(root, head, path)
         if old_text == new_text:
             continue
-        # If the entire diff is strictly approved retired link rewrites in prose, pass silently.
-        if _apply_retired_links_in_prose(old_text) == new_text and _fenced_blocks(old_text) == _fenced_blocks(new_text):
-            continue
         if _fenced_blocks(old_text) != _fenced_blocks(new_text):
             failures.append(
                 f'{path}: one-sided structural, numeric, code, or link edit without companion {partner}'
@@ -377,7 +372,7 @@ def check_diff(root, base, head='HEAD'):
             failures.append(
                 f'{path}: one-sided structural, numeric, code, or link edit without companion {partner}'
             )
-        else:
+        elif not _is_pure_retired_link_rewrite(old_changed, new_changed):
             warnings.append(
                 f'Advisory: {path}: one-sided prose edit without companion {partner} '
                 '(permitted for monolingual spelling or formatting fixes only)'

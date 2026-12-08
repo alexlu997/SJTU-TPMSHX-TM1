@@ -9,7 +9,6 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from tm1.applications.gui.controllers import user_storage
 from tm1.applications.gui.controllers.session_manager import SessionManager
-from tests.python.gui_io_support import win as io_win  # noqa: F401
 from tests.python.gui_workbench_support import win as win
 
 
@@ -215,12 +214,10 @@ def test_preset_write_failure_is_reported_without_success_toast(win, monkeypatch
     assert len(messages) == 1
 
 
-def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_path_factory):
+def _assert_qt_locations_isolated(basetemp):
     from pathlib import Path
 
-    basetemp = tmp_path_factory.getbasetemp().resolve()
-
-    # Read-only Qt location checks first: if session isolation ever regresses, fail before any Path.mkdir().
+    # Read-only Qt location checks: if session isolation regresses, fail before any Path.mkdir().
     for loc in (
         QStandardPaths.StandardLocation.GenericDataLocation,
         QStandardPaths.StandardLocation.GenericConfigLocation,
@@ -229,6 +226,11 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     ):
         resolved = Path(QStandardPaths.writableLocation(loc)).resolve()
         assert resolved.is_relative_to(basetemp), (loc.name, resolved)
+
+
+def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_path_factory):
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    _assert_qt_locations_isolated(basetemp)
 
     data_dir = user_storage.user_data_dir().resolve()
     appearance_dir = user_storage._appearance_dir().resolve()
@@ -264,14 +266,38 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
 
 
-def test_gui_io_support_appearance_saves_stay_isolated(io_win, tmp_path_factory):  # noqa: F811
-    """gui_io_support.win does not patch user_storage._appearance_dir; conftest session isolation covers it."""
+def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
+    """Run gui_io_support.win inside function scope so SessionManager.__init__ restores before later tests."""
+    from tests.python import gui_io_support
+
     basetemp = tmp_path_factory.getbasetemp().resolve()
-    store_dir = io_win.case_files.store.base_dir.resolve()
-    assert store_dir.is_relative_to(basetemp)
-    assert io_win.case_files.save_session()
-    assert (store_dir / '.last_session.json').is_file()
-    appearance_dir = user_storage._appearance_dir().resolve()
-    assert appearance_dir.is_relative_to(basetemp)
-    assert user_storage.save_appearance_setting('theme', 'dark')
-    assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
+    # Check read-only Qt locations before constructing Main_Menu or calling directory getters (0 mkdirs on regression).
+    _assert_qt_locations_isolated(basetemp)
+
+    finalizers = []
+
+    class _LocalRequest:
+        def addfinalizer(self, callback):
+            finalizers.append(callback)
+
+    gen = gui_io_support.win.__wrapped__(tmp_path_factory, _LocalRequest())
+    yielded = False
+    try:
+        io_win = next(gen)
+        yielded = True
+        store_dir = io_win.case_files.store.base_dir.resolve()
+        assert store_dir.is_relative_to(basetemp)
+        assert io_win.case_files.save_session()
+        assert (store_dir / '.last_session.json').is_file()
+        appearance_dir = user_storage._appearance_dir().resolve()
+        assert appearance_dir.is_relative_to(basetemp)
+        assert user_storage.save_appearance_setting('theme', 'dark')
+        assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
+    finally:
+        if yielded:
+            try:
+                next(gen)
+            except StopIteration:
+                pass
+        for callback in reversed(finalizers):
+            callback()

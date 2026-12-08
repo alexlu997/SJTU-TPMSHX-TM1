@@ -752,12 +752,31 @@ def _is_qapp_instance_call(node: ast.AST, aliases: dict[str, set[str]]) -> bool:
     )
 
 
+_SUBPROCESS_LAUNCHERS = frozenset({
+    "subprocess.run",
+    "subprocess.Popen",
+    "subprocess.call",
+    "subprocess.check_call",
+    "subprocess.check_output",
+})
+
+
 def _target_key(node: ast.AST) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
         return _dotted_name(node)
     return None
+
+
+def _target_contains(target: ast.AST, target_key: str) -> bool:
+    if _target_key(target) == target_key:
+        return True
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_target_contains(elt, target_key) for elt in target.elts)
+    if isinstance(target, ast.Starred):
+        return _target_contains(target.value, target_key)
+    return False
 
 
 def _expr_launches_self(expr: ast.AST, stem: str, var_exprs: dict[str, list[ast.AST]],
@@ -778,13 +797,16 @@ def _expr_launches_self(expr: ast.AST, stem: str, var_exprs: dict[str, list[ast.
     return False
 
 
-def _is_subprocess_capable_test(py: Path, tree: ast.AST) -> bool:
+def _is_subprocess_capable_test(
+    py: Path,
+    tree: ast.AST,
+    scopes: list[tuple[str, list[ast.AST], dict[str, set[str]]]],
+) -> bool:
     """Return True if a test module can execute outside the pytest session process."""
     name = py.name
     if not (name.startswith("test_") or (name.startswith("gui_") and name.endswith("_support.py"))):
         return True
     stem = py.stem
-    _subprocess_funcs = {"run", "Popen", "call", "check_call", "check_output", "start"}
 
     # Collect simple variable assignments so command variables passed to subprocess calls resolve.
     var_exprs: dict[str, list[ast.AST]] = {}
@@ -804,14 +826,17 @@ def _is_subprocess_capable_test(py: Path, tree: ast.AST) -> bool:
                     and isinstance(test.comparators[0], ast.Constant)
                     and test.comparators[0].value == "__main__"):
                 return True
-        if isinstance(node, ast.Call):
+
+    for _, stmts, aliases in scopes:
+        for node in _iter_scope_nodes(stmts):
+            if not isinstance(node, ast.Call):
+                continue
             dotted = _dotted_name(node.func)
             if not dotted:
                 continue
-            leaf = dotted.rsplit(".", 1)[-1]
-            if leaf not in _subprocess_funcs:
-                continue
-            if not (dotted.startswith("subprocess.") or leaf == "Popen" or dotted.endswith(".start")):
+            resolved = _resolve_dotted(dotted, aliases)
+            is_launcher = bool(resolved & _SUBPROCESS_LAUNCHERS) or dotted.endswith(".start")
+            if not is_launcher:
                 continue
             cmd_exprs: list[ast.AST] = []
             if node.args:
@@ -839,25 +864,25 @@ def _is_main_thread_gc_install(stmt: ast.AST, target_key: str, aliases: dict[str
 
 
 def _stmt_writes_target(stmt: ast.AST, target_key: str) -> bool:
-    """Return True if stmt overwrites or deletes target_key."""
+    """Return True if stmt overwrites or deletes target_key (including unpacked targets)."""
     if isinstance(stmt, ast.Assign):
-        if any(_target_key(t) == target_key for t in stmt.targets):
+        if any(_target_contains(t, target_key) for t in stmt.targets):
             return True
     elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
-        if _target_key(stmt.target) == target_key:
+        if _target_contains(stmt.target, target_key):
             return True
     elif isinstance(stmt, ast.Delete):
-        if any(_target_key(t) == target_key for t in stmt.targets):
+        if any(_target_contains(t, target_key) for t in stmt.targets):
             return True
     elif isinstance(stmt, (ast.For, ast.AsyncFor)):
-        if _target_key(stmt.target) == target_key:
+        if _target_contains(stmt.target, target_key):
             return True
     elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-        if any(item.optional_vars is not None and _target_key(item.optional_vars) == target_key
+        if any(item.optional_vars is not None and _target_contains(item.optional_vars, target_key)
                for item in stmt.items):
             return True
     for node in ast.walk(stmt):
-        if isinstance(node, ast.NamedExpr) and _target_key(node.target) == target_key:
+        if isinstance(node, ast.NamedExpr) and _target_contains(node.target, target_key):
             return True
     return False
 
@@ -902,6 +927,9 @@ def _stmt_qapp_calls(stmt: ast.AST, aliases: dict[str, set[str]]) -> list[tuple[
     found: list[tuple[ast.Call, bool, str | None]] = []
 
     def walk_expr(node: ast.AST, in_instance_or: bool, var_key: str | None) -> None:
+        if isinstance(node, ast.NamedExpr):
+            walk_expr(node.value, in_instance_or, _target_key(node.target))
+            return
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             seen_instance = in_instance_or
             for value in node.values:
@@ -926,7 +954,7 @@ def _test_qapp_violations(py: Path, rel_repo: str, tree: ast.AST,
     """Enforce H1 main_thread_gc.install() for test QApplication() creation points."""
     if not py.is_relative_to(REPO / "tests/python") or rel_repo == "tests/python/conftest.py":
         return []
-    subprocess_capable = _is_subprocess_capable_test(py, tree)
+    subprocess_capable = _is_subprocess_capable_test(py, tree, scopes)
     violations: list[str] = []
 
     def scan_block(stmts: list[ast.AST], aliases: dict[str, set[str]]) -> None:
@@ -1057,57 +1085,69 @@ def _module_has_windows_pytestmark(tree: ast.Module) -> bool:
     return False
 
 
-def _windows_api_hits_in_expr(node: ast.AST, aliases: dict[str, set[str]]) -> list[tuple[int, str]]:
-    hits: list[tuple[int, str]] = []
-    seen_lines: set[tuple[int, str]] = set()
+def _scan_windows_expr(
+    expr: ast.AST,
+    aliases: dict[str, set[str]],
+    fn_names: set[str],
+    is_guarded: bool,
+    hits: list[tuple[int, str]],
+    unguarded_calls: set[str],
+    guarded_calls: set[str],
+    seen_hits: set[tuple[int, str]] | None = None,
+) -> None:
+    """Scan an expression or statement honoring left-to-right short-circuit platform guards."""
+    if seen_hits is None:
+        seen_hits = set(hits)
 
-    def walk(expr: ast.AST) -> None:
-        if isinstance(expr, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+    def walk(node: ast.AST, cur_guarded: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
-        if isinstance(expr, ast.Call):
-            dotted = _dotted_name(expr.func)
-            if dotted:
-                hit = next((t for t in _resolve_dotted(dotted, aliases) if t in _WINDOWS_CTYPES_APIS), None)
-                if hit and (expr.lineno, hit) not in seen_lines:
-                    seen_lines.add((expr.lineno, hit))
-                    hits.append((expr.lineno, hit))
-        elif isinstance(expr, ast.Attribute):
-            dotted = _dotted_name(expr)
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            branch_guarded = cur_guarded
+            trigger = "win_only" if isinstance(node.op, ast.And) else "non_win"
+            for val in node.values:
+                walk(val, branch_guarded)
+                if _eval_windows_predicate(val) == trigger:
+                    branch_guarded = True
+            return
+        if isinstance(node, ast.IfExp):
+            walk(node.test, cur_guarded)
+            pred = _eval_windows_predicate(node.test)
+            walk(node.body, True if pred == "win_only" else cur_guarded)
+            walk(node.orelse, True if pred == "non_win" else cur_guarded)
+            return
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in fn_names:
+                (guarded_calls if cur_guarded else unguarded_calls).add(node.func.id)
+            if not cur_guarded:
+                dotted = _dotted_name(node.func)
+                if dotted:
+                    hit = next((t for t in _resolve_dotted(dotted, aliases) if t in _WINDOWS_CTYPES_APIS), None)
+                    if hit and (node.lineno, hit) not in seen_hits:
+                        seen_hits.add((node.lineno, hit))
+                        hits.append((node.lineno, hit))
+        elif isinstance(node, ast.Attribute) and not cur_guarded:
+            dotted = _dotted_name(node)
             if dotted:
                 hit = next(
                     ("ctypes.windll" for t in _resolve_dotted(dotted, aliases)
                      if t == "ctypes.windll" or t.startswith("ctypes.windll.")),
                     None,
                 )
-                if hit and (expr.lineno, hit) not in seen_lines:
-                    seen_lines.add((expr.lineno, hit))
-                    hits.append((expr.lineno, hit))
-        for child in ast.iter_child_nodes(expr):
-            walk(child)
+                if hit and (node.lineno, hit) not in seen_hits:
+                    seen_hits.add((node.lineno, hit))
+                    hits.append((node.lineno, hit))
+        for child in ast.iter_child_nodes(node):
+            walk(child, cur_guarded)
 
-    walk(node)
-    return hits
-
-
-def _callees_in_expr(node: ast.AST, fn_names: set[str]) -> set[str]:
-    called: set[str] = set()
-
-    def walk(expr: ast.AST) -> None:
-        if isinstance(expr, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            return
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id in fn_names:
-            called.add(expr.func.id)
-        for child in ast.iter_child_nodes(expr):
-            walk(child)
-
-    walk(node)
-    return called
+    walk(expr, is_guarded)
 
 
 def _scan_windows_block(
     stmts: list[ast.AST],
     aliases: dict[str, set[str]],
     fn_names: set[str],
+    stmts_aliases: dict[int, dict[str, set[str]]],
     *,
     guarded: bool = False,
     scan_nested_defs: bool = False,
@@ -1116,97 +1156,144 @@ def _scan_windows_block(
     hits: list[tuple[int, str]] = []
     unguarded_calls: set[str] = set()
     guarded_calls: set[str] = set()
-    block_guarded = guarded
+    nested_defs: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = []
 
-    def record_expr(expr: ast.AST, is_guarded: bool) -> None:
-        if not is_guarded:
-            hits.extend(_windows_api_hits_in_expr(expr, aliases))
-            unguarded_calls.update(_callees_in_expr(expr, fn_names))
-        else:
-            guarded_calls.update(_callees_in_expr(expr, fn_names))
+    local_fn_names: set[str] = set()
+    if scan_nested_defs:
+        def _collect_local_names(block: list[ast.AST]) -> None:
+            for s in block:
+                if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    local_fn_names.add(s.name)
+                elif isinstance(s, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                    _collect_local_names(s.body)
+                    _collect_local_names(s.orelse)
+                elif isinstance(s, (ast.With, ast.AsyncWith)):
+                    _collect_local_names(s.body)
+                elif isinstance(s, ast.Try):
+                    _collect_local_names(s.body)
+                    for h in s.handlers:
+                        _collect_local_names(h.body)
+                    _collect_local_names(s.orelse)
+                    _collect_local_names(s.finalbody)
+        _collect_local_names(stmts)
+    tracked_names = fn_names | local_fn_names
 
-    def merge(sub: tuple[list[tuple[int, str]], set[str], set[str]]) -> None:
-        hits.extend(sub[0])
-        unguarded_calls.update(sub[1])
-        guarded_calls.update(sub[2])
+    def walk_block(block: list[ast.AST], cur_aliases: dict[str, set[str]], is_guarded: bool, allow_nested: bool) -> None:
+        block_guarded = is_guarded
+        for stmt in block:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for header_expr in _def_header_exprs(stmt):
+                    _scan_windows_expr(
+                        header_expr, cur_aliases, tracked_names, block_guarded,
+                        hits, unguarded_calls, guarded_calls,
+                    )
+                if allow_nested:
+                    nested_defs.append((stmt, block_guarded))
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                for header_expr in _def_header_exprs(stmt):
+                    _scan_windows_expr(
+                        header_expr, cur_aliases, tracked_names, block_guarded,
+                        hits, unguarded_calls, guarded_calls,
+                    )
+                # Class bodies execute in their own local namespace (including class-local imports).
+                cls_aliases = stmts_aliases.get(id(stmt.body), cur_aliases)
+                walk_block(stmt.body, cls_aliases, block_guarded, allow_nested=False)
+                continue
+            if isinstance(stmt, ast.If):
+                _scan_windows_expr(
+                    stmt.test, cur_aliases, tracked_names, block_guarded,
+                    hits, unguarded_calls, guarded_calls,
+                )
+                pred = _eval_windows_predicate(stmt.test)
+                if pred == "win_only":
+                    walk_block(stmt.body, cur_aliases, True, allow_nested)
+                    walk_block(stmt.orelse, cur_aliases, block_guarded, allow_nested)
+                elif pred == "non_win":
+                    walk_block(stmt.body, cur_aliases, block_guarded, allow_nested)
+                    walk_block(stmt.orelse, cur_aliases, True, allow_nested)
+                    if _body_always_skips_or_returns(stmt.body):
+                        block_guarded = True
+                else:
+                    walk_block(stmt.body, cur_aliases, block_guarded, allow_nested)
+                    walk_block(stmt.orelse, cur_aliases, block_guarded, allow_nested)
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                _scan_windows_expr(
+                    stmt.test if isinstance(stmt, ast.While) else stmt.iter,
+                    cur_aliases, tracked_names, block_guarded,
+                    hits, unguarded_calls, guarded_calls,
+                )
+                walk_block(stmt.body, cur_aliases, block_guarded, allow_nested)
+                walk_block(stmt.orelse, cur_aliases, block_guarded, allow_nested)
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    _scan_windows_expr(
+                        item.context_expr, cur_aliases, tracked_names, block_guarded,
+                        hits, unguarded_calls, guarded_calls,
+                    )
+                walk_block(stmt.body, cur_aliases, block_guarded, allow_nested)
+                continue
+            if isinstance(stmt, ast.Try):
+                walk_block(stmt.body, cur_aliases, block_guarded, allow_nested)
+                for handler in stmt.handlers:
+                    walk_block(handler.body, cur_aliases, block_guarded, allow_nested)
+                walk_block(stmt.orelse, cur_aliases, block_guarded, allow_nested)
+                walk_block(stmt.finalbody, cur_aliases, block_guarded, allow_nested)
+                continue
+            _scan_windows_expr(stmt, cur_aliases, tracked_names, block_guarded, hits, unguarded_calls, guarded_calls)
 
-    for stmt in stmts:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for header_expr in _def_header_exprs(stmt):
-                record_expr(header_expr, block_guarded)
-            if scan_nested_defs:
-                merge(_scan_windows_block(
-                    stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=True,
-                ))
-            continue
-        if isinstance(stmt, ast.ClassDef):
-            for header_expr in _def_header_exprs(stmt):
-                record_expr(header_expr, block_guarded)
-            # Class bodies execute when the class statement runs (import time at module level).
-            merge(_scan_windows_block(
-                stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=False,
-            ))
-            continue
-        if isinstance(stmt, ast.If):
-            record_expr(stmt.test, block_guarded)
-            pred = _eval_windows_predicate(stmt.test)
-            if pred == "win_only":
-                merge(_scan_windows_block(
-                    stmt.body, aliases, fn_names, guarded=True, scan_nested_defs=scan_nested_defs,
-                ))
-                merge(_scan_windows_block(
-                    stmt.orelse, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-                ))
-            elif pred == "non_win":
-                merge(_scan_windows_block(
-                    stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-                ))
-                merge(_scan_windows_block(
-                    stmt.orelse, aliases, fn_names, guarded=True, scan_nested_defs=scan_nested_defs,
-                ))
-                if _body_always_skips_or_returns(stmt.body):
-                    block_guarded = True
-            else:
-                merge(_scan_windows_block(
-                    stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-                ))
-                merge(_scan_windows_block(
-                    stmt.orelse, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-                ))
-            continue
-        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
-            record_expr(stmt.test if isinstance(stmt, ast.While) else stmt.iter, block_guarded)
-            merge(_scan_windows_block(
-                stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-            ))
-            merge(_scan_windows_block(
-                stmt.orelse, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-            ))
-            continue
-        if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            for item in stmt.items:
-                record_expr(item.context_expr, block_guarded)
-            merge(_scan_windows_block(
-                stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-            ))
-            continue
-        if isinstance(stmt, ast.Try):
-            merge(_scan_windows_block(
-                stmt.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-            ))
-            for handler in stmt.handlers:
-                merge(_scan_windows_block(
-                    handler.body, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-                ))
-            merge(_scan_windows_block(
-                stmt.orelse, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-            ))
-            merge(_scan_windows_block(
-                stmt.finalbody, aliases, fn_names, guarded=block_guarded, scan_nested_defs=scan_nested_defs,
-            ))
-            continue
-        record_expr(stmt, block_guarded)
-    return hits, unguarded_calls, guarded_calls
+    walk_block(stmts, aliases, guarded, allow_nested=scan_nested_defs)
+
+    # Analyze nested function bodies relative to their actual call sites in this function.
+    if nested_defs:
+        nested_info: dict[str, tuple[list[tuple[int, str]], set[str], set[str]]] = {}
+        for fn, def_guarded in nested_defs:
+            fn_aliases = stmts_aliases.get(id(fn.body), aliases)
+            f_hits, f_u, f_g = _scan_windows_block(
+                fn.body, fn_aliases, tracked_names, stmts_aliases,
+                guarded=def_guarded, scan_nested_defs=True,
+            )
+            prev_h, prev_u, prev_g = nested_info.get(fn.name, ([], set(), set()))
+            nested_info[fn.name] = (prev_h + f_hits, prev_u | f_u, prev_g | f_g)
+
+        # Propagate guarded and unguarded calls across nested helpers.
+        local_guarded = set(guarded_calls & local_fn_names)
+        stack = list(local_guarded)
+        while stack:
+            curr = stack.pop()
+            _, f_u, f_g = nested_info.get(curr, ([], set(), set()))
+            guarded_calls.update((f_u | f_g) & fn_names)
+            for callee in (f_u | f_g) & local_fn_names:
+                if callee not in local_guarded:
+                    local_guarded.add(callee)
+                    stack.append(callee)
+
+        local_unguarded = set(unguarded_calls & local_fn_names)
+        stack = list(local_unguarded)
+        while stack:
+            curr = stack.pop()
+            _, f_u, f_g = nested_info.get(curr, ([], set(), set()))
+            unguarded_calls.update(f_u & fn_names)
+            guarded_calls.update(f_g & fn_names)
+            for callee in f_u & local_fn_names:
+                if callee not in local_unguarded:
+                    local_unguarded.add(callee)
+                    stack.append(callee)
+            for callee in f_g & local_fn_names:
+                if callee not in local_guarded:
+                    local_guarded.add(callee)
+                    _, sub_u, sub_g = nested_info.get(callee, ([], set(), set()))
+                    guarded_calls.update((sub_u | sub_g) & fn_names)
+
+        for name, (f_hits, _, _) in nested_info.items():
+            if not f_hits:
+                continue
+            if name in local_unguarded or name not in local_guarded:
+                hits.extend(f_hits)
+
+    return hits, unguarded_calls & fn_names, guarded_calls & fn_names
 
 
 def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
@@ -1216,8 +1303,8 @@ def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
         return []
     violations: list[str] = []
     module_skip = _module_has_windows_pytestmark(tree)
-    scope_aliases = {label: aliases for label, _, aliases in scopes}
-    mod_aliases = scope_aliases.get("module", {})
+    stmts_aliases = {id(stmts): aliases for _, stmts, aliases in scopes}
+    mod_aliases = stmts_aliases.get(id(tree.body), {})
 
     top_funcs = {
         stmt.name: stmt for stmt in tree.body
@@ -1227,7 +1314,7 @@ def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
 
     # 1. Top-level import-time expressions, def headers, and class bodies (pytestmark does not guard these).
     top_hits, top_unguarded_calls, top_guarded_calls = _scan_windows_block(
-        tree.body, mod_aliases, fn_names, guarded=False, scan_nested_defs=False,
+        tree.body, mod_aliases, fn_names, stmts_aliases, guarded=False, scan_nested_defs=False,
     )
     for lineno, api in top_hits:
         violations.append(
@@ -1241,13 +1328,13 @@ def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
     guarded_callees: set[str] = set(top_guarded_calls)
 
     for name, fn in top_funcs.items():
-        aliases = scope_aliases.get(f"{name}()", mod_aliases)
+        aliases = stmts_aliases.get(id(fn.body), mod_aliases)
         is_test_entry = name.startswith("test_")
         entry_guarded = is_test_entry and (
             module_skip or any(_is_windows_skip_decorator(d) for d in fn.decorator_list)
         )
         hits, u_calls, g_calls = _scan_windows_block(
-            fn.body, aliases, fn_names, guarded=entry_guarded, scan_nested_defs=True,
+            fn.body, aliases, fn_names, stmts_aliases, guarded=entry_guarded, scan_nested_defs=True,
         )
         direct_hits[name] = hits
         unguarded_edges[name] = u_calls
@@ -1261,7 +1348,7 @@ def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
             continue
         is_test_class = stmt.name.startswith("Test")
         cls_skip = is_test_class and any(_is_windows_skip_decorator(d) for d in stmt.decorator_list)
-        cls_aliases = scope_aliases.get(stmt.name, mod_aliases)
+        cls_aliases = stmts_aliases.get(id(stmt.body), mod_aliases)
         for member in stmt.body:
             if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -1269,9 +1356,9 @@ def _test_windows_api_violations(rel_repo: str, tree: ast.AST,
             mem_guarded = is_test_method and (
                 cls_skip or module_skip or any(_is_windows_skip_decorator(d) for d in member.decorator_list)
             )
-            mem_aliases = scope_aliases.get(f"{member.name}()", cls_aliases)
+            mem_aliases = stmts_aliases.get(id(member.body), cls_aliases)
             hits, u_calls, g_calls = _scan_windows_block(
-                member.body, mem_aliases, fn_names, guarded=mem_guarded, scan_nested_defs=True,
+                member.body, mem_aliases, fn_names, stmts_aliases, guarded=mem_guarded, scan_nested_defs=True,
             )
             guarded_callees.update(g_calls)
             if is_test_method or hits:

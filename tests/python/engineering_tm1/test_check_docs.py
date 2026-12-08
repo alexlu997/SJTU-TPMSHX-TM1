@@ -181,6 +181,28 @@ def test_bilingual_companion_sync_diff(tmp_path):
     warnings = check_diff(tmp_path, typo_with_old_link, prose_fix)
     assert len(warnings) == 1 and 'Advisory:' in warnings[0]
 
+    # Positive (R1-07 round 3): partial approved retired-link rewrite (1 of 3 links on one line) emits 0 warnings.
+    partial_base = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': (
+            '# 桌面\n\n'
+            '见[环境](collaboration.zh-CN.md#环境恢复)、'
+            '[测试](collaboration.zh-CN.md#测试范围)和'
+            '[协作](collaboration.zh-CN.md)。\n'
+        ),
+        'docs/desktop.en.md': '# Desktop\n\nSee [env](collaboration.md#environment-recovery).\n',
+        'docs/collaboration.md': '# Collaboration\n\n## Environment recovery\n',
+        'docs/collaboration.zh-CN.md': '# 协作\n\n## 环境恢复\n\n## 测试范围\n',
+    }, 'partial link rewrite base')
+    partial_rewrite = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': (
+            '# 桌面\n\n'
+            '见[环境](collaboration.md#environment-recovery)、'
+            '[测试](collaboration.zh-CN.md#测试范围)和'
+            '[协作](collaboration.zh-CN.md)。\n'
+        ),
+    }, 'partial retired link rewrite 1 of 3')
+    assert check_diff(tmp_path, partial_base, partial_rewrite) == []
+
     # Negative (R1-07): retired link rewrite inside a fenced code block must hard-fail as code edit.
     fence_base = _git_init_and_commit(tmp_path, {
         'docs/desktop.md': '# 桌面\n\n```sh\nprintf "[manual](collaboration.zh-CN.md)"\n```\n',
@@ -192,19 +214,38 @@ def test_bilingual_companion_sync_diff(tmp_path):
     with pytest.raises(ValueError, match='one-sided structural'):
         check_diff(tmp_path, fence_base, fence_bad)
 
-    # Negative (R1-08): one-sided sign flip, scientific exponent flip, and explicit unit swap.
+    # Negative (R1-07 round 3): unclosed fenced code block extending to EOF must still hard-fail on command edit.
+    unclosed_base = _git_init_and_commit(tmp_path, {
+        'docs/desktop.md': '# 桌面\n\n```sh\nsleep 5\n',
+        'docs/desktop.en.md': '# Desktop\n\n```sh\nsleep 5\n',
+    }, 'unclosed fence base')
+    unclosed_bad = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\n```sh\nsleep 50\n',
+    }, 'edit inside unclosed fence')
+    with pytest.raises(ValueError, match='one-sided structural'):
+        check_diff(tmp_path, unclosed_base, unclosed_bad)
+
+    # Negative (R1-08): one-sided sign flip (ASCII and Unicode minus U+2212), scientific exponent flip, and unit swap.
     qty_base = _git_init_and_commit(tmp_path, {
         'docs/desktop.md': '# 桌面\n\n阈值 0.15，容差 1e-5，温区 280–700 K。\n',
         'docs/desktop.en.md': '# Desktop\n\nLimit 0.15, tol 1e-5, range 280–700 K.\n',
     }, 'quantity base')
     for label, text in (
         ('sign flip', '# Desktop\n\nLimit -0.15, tol 1e-5, range 280–700 K.\n'),
+        ('unicode minus sign flip', '# Desktop\n\nLimit \u22120.15, tol 1e-5, range 280–700 K.\n'),
         ('sci sign flip', '# Desktop\n\nLimit 0.15, tol 1e+5, range 280–700 K.\n'),
         ('unit swap', '# Desktop\n\nLimit 0.15, tol 1e-5, range 280–700 °C.\n'),
     ):
         bad_qty = _git_init_and_commit(tmp_path, {'docs/desktop.en.md': text}, label)
         with pytest.raises(ValueError, match='one-sided structural'):
             check_diff(tmp_path, qty_base, bad_qty)
+
+    # Positive (R1-08 round 3): spacing-only typography change 700 K -> 700K stays an advisory prose warning.
+    spacing_only = _git_init_and_commit(tmp_path, {
+        'docs/desktop.en.md': '# Desktop\n\nLimit 0.15, tol 1e-5, range 280–700K.\n',
+    }, 'spacing typography change 700 K to 700K')
+    spacing_warnings = check_diff(tmp_path, qty_base, spacing_only)
+    assert len(spacing_warnings) == 1 and 'Advisory:' in spacing_warnings[0]
 
     # Negative: accidental deletion of a non-exempt bilingual companion.
     bad_del = _git_init_and_commit(tmp_path, {

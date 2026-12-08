@@ -763,12 +763,22 @@ def test_cpp_interface_has_no_ctypes_references():
      'from contextlib import nullcontext\nfrom PySide6.QtWidgets import QApplication\n'
      'def test_bad():\n    with nullcontext(QApplication([])) as app:\n        return app\n',
      'QApplication() in test without main_thread_gc.install() in same block', 1),
-    # R1-05: subprocess self-launch detection via __name__ f-string vs unrelated subprocess command.
+    # R1-05: subprocess self-launch detection via __name__ f-string, direct/aliased imports vs unrelated subprocess command.
     ('tests/python/test_spawn_fstring_bad.py',
      'import subprocess, sys\nfrom PySide6.QtWidgets import QApplication\n'
      'def _child():\n    app = QApplication.instance() or QApplication([])\n    return app\n'
      'def test_sub():\n    code = f"from {__name__} import _child; _child()"\n'
      '    subprocess.run([sys.executable, "-c", code])\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/test_spawn_from_run_bad.py',
+     'from subprocess import run\nimport sys\nfrom PySide6.QtWidgets import QApplication\n'
+     'def _child():\n    app = QApplication.instance() or QApplication([])\n    return app\n'
+     'def test_sub():\n    run([sys.executable, "-c", f"from {__name__} import _child; _child()"])\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/test_spawn_alias_sp_bad.py',
+     'import subprocess as sp, sys\nfrom PySide6.QtWidgets import QApplication\n'
+     'def _child():\n    app = QApplication.instance() or QApplication([])\n    return app\n'
+     'def test_sub():\n    sp.Popen([sys.executable, "-c", f"from {__name__} import _child; _child()"])\n',
      'QApplication() in test without main_thread_gc.install() in same block', 1),
     ('tests/python/test_unrelated_subprocess_ok.py',
      'import subprocess\nfrom PySide6.QtWidgets import QApplication\n'
@@ -776,6 +786,74 @@ def test_cpp_interface_has_no_ctypes_references():
      'def test_gui():\n    subprocess.run(["git", "--version"])\n'
      '    app = QApplication.instance() or QApplication([])\n    return app\n',
      None, 0),
+    # R1-01: short-circuit platform guard in `and` expression vs reversed order.
+    ('tests/python/test_short_circuit_win_ok.py',
+     'import ctypes, sys\n'
+     'def test_admin():\n'
+     '    if sys.platform == "win32" and ctypes.windll.shell32.IsUserAnAdmin():\n'
+     '        return True\n'
+     '    ok = sys.platform == "win32" and ctypes.windll.shell32.IsUserAnAdmin()\n'
+     '    return ok\n',
+     None, 0),
+    ('tests/python/test_short_circuit_reversed_bad.py',
+     'import ctypes, sys\n'
+     'def test_admin():\n'
+     '    if ctypes.windll.shell32.IsUserAnAdmin() and sys.platform == "win32":\n'
+     '        return True\n',
+     'Windows-only API in test_admin() without sys.platform guard -> ctypes.windll', 1),
+    # R1-02: class-local ctypes import alias in class attribute and method default.
+    ('tests/python/test_class_local_ctypes_attr_bad.py',
+     'class TestDLL:\n'
+     '    import ctypes as ct\n'
+     '    dll = ct.WinDLL("kernel32")\n',
+     'top-level Windows-only API without enclosing sys.platform guard -> ctypes.WinDLL', 1),
+    ('tests/python/test_class_local_ctypes_default_bad.py',
+     'class TestDLL:\n'
+     '    import ctypes as ct\n'
+     '    def test_x(self, api=ct.WinDLL("kernel32")):\n'
+     '        return api\n',
+     'top-level Windows-only API without enclosing sys.platform guard -> ctypes.WinDLL', 1),
+    # R1-03: nested helper defined in a test and called only under a Windows guard vs called unguarded.
+    ('tests/python/test_nested_helper_guarded_ok.py',
+     'import ctypes, sys\n'
+     'def test_nested():\n'
+     '    def _dll():\n'
+     '        return ctypes.WinDLL("kernel32")\n'
+     '    if sys.platform == "win32":\n'
+     '        return _dll()\n'
+     '    return None\n',
+     None, 0),
+    ('tests/python/test_nested_helper_unguarded_bad.py',
+     'import ctypes\n'
+     'def test_nested():\n'
+     '    def _dll():\n'
+     '        return ctypes.WinDLL("kernel32")\n'
+     '    return _dll()\n',
+     'Windows-only API in test_nested() without sys.platform guard -> ctypes.WinDLL', 1),
+    # R1-04: walrus-bound QApplication with install() vs tuple-unpack overwrite before install().
+    ('tests/python/worker/good_walrus_qapp_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'from tm1.applications.gui.controllers import main_thread_gc\n'
+     'def run():\n'
+     '    if (app := QApplication([])) is None:\n'
+     '        return\n'
+     '    main_thread_gc.install(app)\n',
+     None, 0),
+    ('tests/python/worker/bad_walrus_no_install_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'def run():\n'
+     '    if (app := QApplication([])) is None:\n'
+     '        return\n'
+     '    return app\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
+    ('tests/python/worker/bad_tuple_unpack_overwrite_probe.py',
+     'from PySide6.QtWidgets import QApplication\n'
+     'from tm1.applications.gui.controllers import main_thread_gc\n'
+     'def run(pair):\n'
+     '    app = QApplication([])\n'
+     '    app, timer = pair\n'
+     '    main_thread_gc.install(app)\n',
+     'QApplication() in test without main_thread_gc.install() in same block', 1),
 ])
 def test_python_policy_audit_checks_code_and_test_boundaries(tmp_path, monkeypatch, capsys,
                                                              relpath, source, expected, exit_code):
