@@ -193,13 +193,12 @@ class GeometryConfig:
 class SolverConfig:
     """Grid and solver controls for full compute and multi-condition optimization.
 
-    For the production controls below, ``None``
-    means "use the dimension-specific built-in":
+    Use ``None`` to select the native default for these controls.
 
     - ``max_outer_ltne``: SIMPLE↔LTNE outer iterations.
-      Auto = 10 (2D coupling) / 12 (3D; fast_sweep profile: 3).
-    - ``outer_tol_K``: outer temperature-delta tolerance [K].
-      Auto = 1.0 (2D) / 0.5 (3D).
+      The default is 10 for 2D and 12 for 3D.
+    - ``outer_tol_K`` sets the maximum cell temperature change between outer
+      iterations. The default is 0.01 K for both 2D and 3D.
     - ``max_iter_simple``: SIMPLE inner iteration cap.
       Auto = 10000 (2D) / per-stage 600–2000 (3D).
 
@@ -224,7 +223,8 @@ class SolverConfig:
     independently of these exit gates.
     """
     max_outer_ltne: Optional[int] = None
-    outer_tol_K: Optional[float] = field(default=None, metadata=_quantity('ΔT', 'K'))
+    outer_tol_K: Optional[float] = field(
+        default=_MODEL['native_controls']['outer_tol_K'], metadata=_quantity('ΔT', 'K'))
     max_iter_simple: Optional[int] = None
     simple_velocity_relaxation: Optional[float] = None
     Nx: int = field(default=30, metadata=_quantity('N_x', '1'))

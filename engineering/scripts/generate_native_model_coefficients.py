@@ -58,6 +58,7 @@ def header():
                         ("pressure_floor_pa", envelope['pressure_floor_pa']),
                         ("air_max_pressure_pa", air['max_pressure_Pa']),
                         ("inlet_pressure_relative_tolerance", controls['inlet_pressure_relative_tolerance']),
+                        ("outer_tol_K", controls['outer_tol_K']),
                         ("envelope_r_air", envelope['r_air_default']),
                         ("envelope_gamma_air", envelope['gamma_air']),
                         ("enthalpy_temperature_tol_K", controls['enthalpy_temperature_tol_K']),

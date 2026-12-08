@@ -109,7 +109,8 @@ def inputs(record):
         monitor.n_confirm, monitor.mom_every, monitor.stall_window, 0, int(z is not None)]
     scalars.extend([.7, .3, .3, 287.05, 0.,
         monitor.mom_tol, monitor.mass_local_tol, monitor.mass_global_tol, monitor.backflow_max,
-        monitor.vtol, monitor.stall_ratio, solver.outer_tol_K or 1., .01, .7,
+        monitor.vtol, monitor.stall_ratio,
+        SolverConfig.outer_tol_K if solver.outer_tol_K is None else solver.outer_tol_K, .01, .7,
         min(thermal_tolerance * 2e-3, 1e-3), max(thermal_tolerance, 1e-8) / 100.])
     arrays.append(cell(geometry['D_h'] * 1000. / cell_mm))
     assert len(arrays) == 29 and len(flags) == 24 and len(scalars) == 49
@@ -220,7 +221,8 @@ def audit_coarse(actual, record, *, full=False):
     if actual['outer_converged']:
         assert history[-1]['thermal_converged']
         assert max(history[-1]['relative_density_change']) < .01
-        assert max(history[-1]['temperature_change']) < (solver.outer_tol_K or 1.)
+        limit = SolverConfig.outer_tol_K if solver.outer_tol_K is None else solver.outer_tol_K
+        assert max(history[-1]['temperature_change']) < limit
     for index, side in enumerate('AB'):
         flow, seed = actual['flow'][index], cfg['flow_inputs'][side]
         dx, dy = [np.asarray(flow[key]) for key in ('dx','dy')]

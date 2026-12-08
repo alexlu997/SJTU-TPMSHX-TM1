@@ -57,7 +57,7 @@ enum class Full3DStop { converged, iteration_limit, cancelled };
 struct Full3DControl {
     std::size_t max_outer = 12, initial_simple_iterations = 2000;
     std::size_t warm_simple_iterations = 600, thermal_iterations = 10000;
-    double outer_temperature_tolerance = .5, thermal_relaxation = .7;
+    double outer_temperature_tolerance = model_coefficients::outer_tol_K, thermal_relaxation = .7;
     bool pressure_shooting = true, variable_rho_cp = true;
     bool conservative = true, strict_mass_balance = true, force_cell_centered = true;
     bool refined_port_energy = false, red_black_energy = false;

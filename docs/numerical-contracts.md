@@ -106,6 +106,9 @@ Execution completion, solver convergence, metric availability, and optimization 
 | Other temperature and research routes | Route-specific stopping rules, coefficient sampling, and recorded state. | Fixed-coefficient capacity transport and staggered/MAC research do not inherit fullCC integral-h qualification. |
 | Quick Design | Explicit prescribed-flow sizing approximation. | Metrics and feasibility checks do not establish a full SIMPLE solve. |
 
+Full 2D and 3D solves require the temperature change in every cell of fluids A and B and the solid
+to be less than `solver.outer_tol_K` between consecutive outer iterations. The default is 0.01 K.
+The default outer iteration limits are 10 for 2D and 12 for 3D.
 In 2D model-h, stable heat and temperature changes trigger nonlinear A/B/solid cell balances.
 Each phase's max cell residual normalized by average cell exchange (floor `1 W/m`) must be `<= 1%`.
 In source-free 3D model-h, stable changes trigger the strict certificate (`<= 1%` global/cellmax residual and LTNE source imbalance over `max(abs(Q_sA), abs(Q_sB), 1 W)`).

@@ -5,7 +5,7 @@ import warnings as _warnings
 
 import pytest
 
-from tm1.data_types.compute_config import ComputeConfig, OptimizerConfig, SolverConfig
+from tm1.data_types.compute_config import ComputeConfig, OptimizerConfig
 from tm1.applications.gui.ui.window_config import (
     CONFIG_FIELDS, LINE_EDITS, _validate_required_widgets, config_from_window, parse_field_value,
 )
@@ -160,11 +160,12 @@ def test_pipe_widget_zero_and_blank_stay_legal():
     _validate_required_widgets(window, is_3d=False)   # must not raise
 
 
-def test_solver_knobs_default_to_auto():
-    s = SolverConfig()
+@pytest.mark.parametrize('nz', [1, 4])
+def test_solver_defaults_from_public_config(nz):
+    s = ComputeConfig.from_dict({'solver': {'Nz': nz}, 'geometry': {'Lz_m': 0.042}}).solver
     assert s.max_iter_simple is None
     assert s.max_outer_ltne is None
-    assert s.outer_tol_K is None
+    assert s.outer_tol_K == 0.01
     assert not hasattr(s, 'alpha_T')
     assert not hasattr(s, 'rough_mode')
 

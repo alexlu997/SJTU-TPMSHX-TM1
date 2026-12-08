@@ -31,7 +31,8 @@ _SCALARS = {
     'geometry': ('area_correction',),
     'quick_design': ('k_s', 'tol'),
     'co2_application': ('pressure_multiplier', 'nu_multiplier'),
-    'native_controls': ('inlet_pressure_relative_tolerance', 'model_h_relaxation', 'enthalpy_temperature_tol_K'),
+    'native_controls': ('inlet_pressure_relative_tolerance', 'outer_tol_K', 'model_h_relaxation',
+                        'enthalpy_temperature_tol_K'),
 }
 _VECTORS = {
     'air': {'cp_coefficients': 3, 'sutherland': 3, 'conductivity': 3,
