@@ -367,6 +367,33 @@ Full3DPhase SavedVolumeRun::phase() const { return impl_->run->phase(); }
 Full3DPhase SavedVolumeRun::advance() { return volume_work([&] { return impl_->run->advance_step(); }); }
 Full3DPhase SavedVolumeRun::advance_complete() { return volume_work([&] { return impl_->run->advance(); }); }
 
+int SavedVolumeRun::drive(tpmshx_checkpoint_due_v1 due, void* context) {
+    bool advanced=false;
+    auto& run=*impl_->run;
+    for(;;) {
+        const auto current=run.phase();
+        if(current==Full3DPhase::completed)return TPMSHX_DRIVE_COMPLETED;
+        if(current==Full3DPhase::cancelled)return TPMSHX_DRIVE_CANCELLED;
+        if(current==Full3DPhase::failed)throw VolumeError(4,"native run is in the failed phase");
+        const bool probe=advanced && due && (current==Full3DPhase::outer_boundary ||
+            current==Full3DPhase::ready_to_finish ||
+            (current>=Full3DPhase::initial_flow_a && current<=Full3DPhase::post_flow_b));
+        if(probe) {
+            int decision;
+            try { decision=due(context); }
+            catch(...) { volume_work([&] {run.publish_checkpoint();}); throw; }
+            if(decision!=0) {
+                volume_work([&] {run.publish_checkpoint();});
+                if(decision==1)return TPMSHX_DRIVE_CHECKPOINT;
+                throw VolumeError(4,"checkpoint predicate failed");
+            }
+        }
+        if(due)volume_work([&] {return run.advance_step(false,probe);});
+        else advance_complete();
+        advanced=true;
+    }
+}
+
 RunStateRecord SavedVolumeRun::snapshot() const {
     return volume_work([&] { return export_full_3d_state(impl_->data, impl_->control, impl_->run->snapshot()); });
 }

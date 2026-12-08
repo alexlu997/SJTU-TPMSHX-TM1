@@ -333,9 +333,12 @@ const char* port_check::energy_error(const GridView& g,const Full3DSide& side,co
 
 namespace {
 
+Simple3DMaterialView material(const Full3DFlowState& geometry, const Full3DFlowState& s) {
+    return {view(geometry.epsilon),view(s.viscosity),view(s.effective_viscosity),
+        view(geometry.permeability),view(geometry.forchheimer),view(s.temperature)};
+}
 Simple3DMaterialView material(const Full3DFlowState& s) {
-    return {view(s.epsilon),view(s.viscosity),view(s.effective_viscosity),
-        view(s.permeability),view(s.forchheimer),view(s.temperature)};
+    return material(s, s);
 }
 Simple3DBoundaryView ports(const Full3DFlowState& s) {
     return {view(s.outlet_u_fraction),view(s.outlet_w_fraction)};
@@ -380,10 +383,10 @@ Values open_intersections(const Values& fine,const Values& coarse,double lo,doub
         out[i*fine.size()+j]=std::max(std::min({c[i+1],f[j+1],hi})-std::max({c[i],f[j],lo}),0.);
     return out;
 }
-void bootstrap(const Full3DSide& a,Full3DFlowState& fine,Simple3DSolver& solver,
+void bootstrap(const Full3DSide& a,const Full3DFlowState& geometry, Full3DFlowState& fine,Simple3DSolver& solver,
                const Simple3DControl& parent,std::size_t iterations,
                Full3DFlowState::BootstrapTrace& trace,std::size_t depth=1) {
-    Full3DFlowState::Bootstrap info;const auto fg=grid(fine);const auto fn=shape(fg);
+    Full3DFlowState::Bootstrap info;const auto fg=grid(geometry);const auto fn=shape(fg);
     const std::array<std::size_t,3> cn{fg.nx/2,fg.ny/2,fg.nz/2};info.shape=cn;
     const auto level_index=trace.levels.size();trace.levels.emplace_back();
     trace.levels[level_index].depth=depth;trace.levels[level_index].fine_shape=fn;
@@ -394,11 +397,11 @@ void bootstrap(const Full3DSide& a,Full3DFlowState& fine,Simple3DSolver& solver,
     }
     try {
         Full3DFlowState c;const auto count=cn[0]*cn[1]*cn[2];
-        for(std::size_t d=0;d<3;++d)c.widths[d].assign(cn[d],sum(view(fine.widths[d]))/cn[d]);
-        const auto cg=grid(c);c.permeability=block_average(fine.permeability,fn);c.forchheimer=block_average(fine.forchheimer,fn);
-        const double eps_mean=average(fine.epsilon);double variance=0.;
-        for(double v:fine.epsilon)variance+=(v-eps_mean)*(v-eps_mean);
-        c.epsilon=std::sqrt(variance/fine.epsilon.size())>1e-12?block_average(fine.epsilon,fn):Values(count,fine.epsilon[0]);
+        for(std::size_t d=0;d<3;++d)c.widths[d].assign(cn[d],sum(view(geometry.widths[d]))/cn[d]);
+        const auto cg=grid(c);c.permeability=block_average(geometry.permeability,fn);c.forchheimer=block_average(geometry.forchheimer,fn);
+        const double eps_mean=average(geometry.epsilon);double variance=0.;
+        for(double v:geometry.epsilon)variance+=(v-eps_mean)*(v-eps_mean);
+        c.epsilon=std::sqrt(variance/geometry.epsilon.size())>1e-12?block_average(geometry.epsilon,fn):Values(count,geometry.epsilon[0]);
         const double rho=average(fine.density),mu=fine.viscosity[0];
         c.density.assign(count,rho);c.temperature.assign(count,a.inlet_temperature);c.viscosity.assign(count,mu);
         c.effective_viscosity.resize(count);for(std::size_t p=0;p<count;++p)c.effective_viscosity[p]=mu/c.epsilon[p];
@@ -419,12 +422,12 @@ void bootstrap(const Full3DSide& a,Full3DFlowState& fine,Simple3DSolver& solver,
         }
         for(std::size_t i=0;i<=cg.nx;++i) for(std::size_t k=0;k<cg.nz;++k)c.outlet_u_fraction[i*cg.nz+k]=xu[i]*zo[k];
         for(std::size_t i=0;i<cg.nx;++i) for(std::size_t k=0;k<=cg.nz;++k)c.outlet_w_fraction[i*(cg.nz+1)+k]=xo[i]*zw[k];
-        const auto ox=open_intersections(fine.widths[0],c.widths[0],a.inlet_rectangle[0],a.inlet_rectangle[1]);
-        const auto oz=open_intersections(fine.widths[2],c.widths[2],a.inlet_rectangle[2],a.inlet_rectangle[3]);
+        const auto ox=open_intersections(geometry.widths[0],c.widths[0],a.inlet_rectangle[0],a.inlet_rectangle[1]);
+        const auto oz=open_intersections(geometry.widths[2],c.widths[2],a.inlet_rectangle[2],a.inlet_rectangle[3]);
         Values mass_open(fg.nx*fg.nz);
         for(std::size_t i=0;i<fg.nx;++i) for(std::size_t k=0;k<fg.nz;++k) {
-            const auto p=i*fg.nz+k;mass_open[p]=fine.inlet_opening[p]>0.?
-                fine.fixed_inlet_massflux[p]*fine.epsilon[i*fg.ny*fg.nz+k]/fine.inlet_opening[p]:0.;
+            const auto p=i*fg.nz+k;mass_open[p]=geometry.inlet_opening[p]>0.?
+                geometry.fixed_inlet_massflux[p]*geometry.epsilon[i*fg.ny*fg.nz+k]/geometry.inlet_opening[p]:0.;
         }
         c.inlet_velocity.resize(cg.nx*cg.nz);c.fixed_inlet_massflux.resize(cg.nx*cg.nz);
         for(std::size_t i=0;i<cg.nx;++i) for(std::size_t k=0;k<cg.nz;++k) {
@@ -443,7 +446,7 @@ void bootstrap(const Full3DSide& a,Full3DFlowState& fine,Simple3DSolver& solver,
         controls.ordering=count>=200000?Simple3DOrdering::red_black:Simple3DOrdering::natural;
         if(controls.ideal_gas && controls.massflux_inlet)coarse.capture_massflux_target(view(c.fixed_inlet_massflux));
         trace.levels[level_index].child_selected=count>bootstrap_auto_cell_threshold;
-        if(count>bootstrap_auto_cell_threshold)bootstrap(a,c,coarse,controls,bootstrap_recursive_iterations,trace,depth+1);
+        if(count>bootstrap_auto_cell_threshold)bootstrap(a,c,c,coarse,controls,bootstrap_recursive_iterations,trace,depth+1);
         try {c.last=coarse.solve(material(c),ports(c),flow_view(c),controls);}
         catch(...) {
             trace.levels[level_index].charged_iterations=coarse.charged_iterations();
@@ -463,10 +466,10 @@ void bootstrap(const Full3DSide& a,Full3DFlowState& fine,Simple3DSolver& solver,
         if(finite(fine.u)&&finite(fine.v)&&finite(fine.w)&&finite(fine.pressure)&&finite(fine.density)) {
             for(std::size_t i=0;i<fg.nx;++i) for(std::size_t k=0;k<fg.nz;++k) {
                 const auto p=i*fg.nz+k;
-                if(fine.outlet_opening[p]>0.)fine.pressure[(i*fg.ny+fg.ny-1)*fg.nz+k]=pin[p];
+                if(geometry.outlet_opening[p]>0.)fine.pressure[(i*fg.ny+fg.ny-1)*fg.nz+k]=pin[p];
                 fine.v[i*(fg.ny+1)*fg.nz+k]=fine.inlet_velocity[p];
             }
-            solver.refresh_after_seed(material(fine),ports(fine),flow_view(fine),parent);
+            solver.refresh_after_seed(material(geometry,fine),ports(geometry),flow_view(fine),parent);
         }
         info.applied=true;info.converged=c.last.converged;info.iterations=c.last.iterations;
         level.applied=true;
@@ -586,6 +589,11 @@ struct FlowRun {
             for(std::size_t d=0;d<3;++d)trace.fine_shape[d]=physical[side(s).solver_axes[d]];
         }
     }
+    Simple3DControl call_control(std::size_t s, std::size_t cap, const Full3DFlowState&) const;
+    void seed(std::size_t s, const Full3DFlowState& geometry, Full3DFlowState&,
+              Simple3DSolver&, const Simple3DControl&) const;
+    void prepare(std::size_t s, std::size_t outer, const std::optional<PressurePortState>& pressure,
+                 const Values& temperature, Full3DFlowState& flow, RangeRecorder& observations);
     void initialize(std::size_t s);
     void start(std::size_t s,std::size_t cap,const Simple3DRunState* saved=nullptr,bool worker=false);
     bool advance(std::size_t s,const std::string& stage);
@@ -653,26 +661,35 @@ void FlowRun::initialize(std::size_t s) {
         uses_co2_eos(a.fluid)?"HEOS":"model_resource","inlet","inlet","scalar_evaluation",{"viscosity"});
 }
 
-void FlowRun::start(std::size_t s,std::size_t cap,const Simple3DRunState* saved,bool worker) {
-    auto& v=result.flow[s];const auto& a=side(s);auto c=control.simple;
-    c.max_iterations=cap;c.ideal_gas=a.fluid==Fluid::air;c.pressure_reference_absolute=v.pressure_reference;
-    c.cancel=control.cancel;c.context=control.context;
-    if(!saved && control.coarse_bootstrap && simple[s]->history().legacy.empty() && !v.bootstrap) {
-        if(c.ideal_gas && c.massflux_inlet)simple[s]->capture_massflux_target(view(v.fixed_inlet_massflux));
-        bootstrap(a,v,*simple[s],c,control.coarse_iterations,v.bootstrap_trace);
+Simple3DControl FlowRun::call_control(std::size_t s, std::size_t cap, const Full3DFlowState& state) const {
+    auto c=control.simple;
+    c.max_iterations=cap;
+    c.ideal_gas=side(s).fluid==Fluid::air;
+    c.pressure_reference_absolute=state.pressure_reference;
+    c.cancel=control.cancel;
+    c.context=control.context;
+    return c;
+}
+
+void FlowRun::seed(std::size_t s, const Full3DFlowState& geometry, Full3DFlowState& state,
+                   Simple3DSolver& solver, const Simple3DControl& c) const {
+    if (control.coarse_bootstrap && solver.history().legacy.empty() && !state.bootstrap) {
+        if(c.ideal_gas && c.massflux_inlet)solver.capture_massflux_target(view(geometry.fixed_inlet_massflux));
+        bootstrap(side(s),geometry,state,solver,c,control.coarse_iterations,state.bootstrap_trace);
     }
-    const Simple3DMaterialView material{view(v.epsilon),view(v.viscosity),view(v.effective_viscosity),
-        view(v.permeability),view(v.forchheimer),view(v.temperature)};
-    const Simple3DBoundaryView boundary{view(v.outlet_u_fraction),view(v.outlet_w_fraction)};
-    const Simple3DStateView fields{writable(v.u),writable(v.v),writable(v.w),writable(v.pressure),writable(v.pressure_correction),
-        writable(v.d_u),writable(v.d_v),writable(v.d_w),writable(v.density),writable(v.inlet_velocity)};
+}
+
+void FlowRun::start(std::size_t s,std::size_t cap,const Simple3DRunState* saved,bool worker) {
+    auto& v=result.flow[s];
+    auto c=call_control(s,cap,v);
+    if(!saved)seed(s,v,v,*simple[s],c);
     if(worker) {
         stop_second.store(false);
         c.cancel=[](void* context) {return static_cast<std::atomic<bool>*>(context)->load();};
         c.context=&stop_second;
     }
-    if(saved)simple[s]->restore_active(material,boundary,fields,c,*saved);
-    else simple[s]->start(material,boundary,fields,c);
+    if(saved)simple[s]->restore_active(material(v),ports(v),flow_view(v),c,*saved);
+    else simple[s]->start(material(v),ports(v),flow_view(v),c);
     if(simple[s]->phase()==SimplePhase::cancelled)throw Cancelled{};
 }
 
@@ -718,7 +735,13 @@ void FlowRun::advance_pair(const std::string& stage) {
 }
 
 void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<PressurePortState>& pressure,const Values& temperature,bool worker) {
-    const auto& a=side(s);auto& flow=result.flow[s];const auto& g=input.geometry.grid;
+    prepare(s,outer,pressure,temperature,result.flow[s],ranges);
+    start(s,control.warm_simple_iterations,nullptr,worker);
+}
+
+void FlowRun::prepare(std::size_t s, std::size_t outer, const std::optional<PressurePortState>& pressure,
+                      const Values& temperature, Full3DFlowState& flow, RangeRecorder& observations) {
+    const auto& a=side(s);const auto& geometry=result.flow[s];const auto& g=input.geometry.grid;
     const bool air=a.fluid==Fluid::air;
     const bool local_sco2=s==0 && a.fluid==Fluid::sco2 && control.sco2_local_pressure_a;
     flow.property_sampling.clear();
@@ -731,13 +754,13 @@ void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<Pressu
         "current_thermal_return",local_sco2?"previous_SIMPLE_absolute":"inlet",
         outer&&!air?"relax_0.6":"local_evaluation",{"viscosity"});
     auto next_temperature=to_solver(g,a,view(temperature));
-    const auto local_grid=grid(flow);
-    ranges.property(s,"property","property-refresh","solver-cell(cross1,stream,cross2)",
+    const auto local_grid=grid(geometry);
+    observations.property(s,"property","property-refresh","solver-cell(cross1,stream,cross2)",
         {local_grid.nx,local_grid.ny,local_grid.nz},view(next_temperature),air?2:3);
     Values rho_new(flow.density.size()),mu_new(flow.viscosity.size());
     const auto physical_shape=shape(g);
     for(std::size_t p=0;p<rho_new.size();++p) {
-        const double absolute=flow.pressure_reference+flow.pressure[p];
+        const double absolute=flow.pressure_reference+geometry.pressure[p];
         FluidProperties property;
         if(local_sco2) property=properties.evaluator.transport(a.fluid,next_temperature[p],absolute);
         else {
@@ -760,17 +783,17 @@ void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<Pressu
         flow.density[p]=outer ? .6*rho_new[p]+.4*flow.density[p]:rho_new[p];
         flow.viscosity[p]=outer ? .6*mu_new[p]+.4*flow.viscosity[p]:mu_new[p];
     }
-    for(std::size_t p=0;p<flow.viscosity.size();++p) flow.effective_viscosity[p]=flow.viscosity[p]/flow.epsilon[p];
-    const auto sg=grid(flow);
+    for(std::size_t p=0;p<flow.viscosity.size();++p) flow.effective_viscosity[p]=flow.viscosity[p]/geometry.epsilon[p];
+    const auto sg=grid(geometry);
     if(!air) for(std::size_t i=0;i<sg.nx;++i) for(std::size_t k=0;k<sg.nz;++k) {
         const auto face=i*sg.nz+k;
-        flow.inlet_velocity[face]=flow.fixed_inlet_massflux[face]/std::max(flow.density[(i*sg.ny)*sg.nz+k],1e-9);
+        flow.inlet_velocity[face]=geometry.fixed_inlet_massflux[face]/std::max(flow.density[(i*sg.ny)*sg.nz+k],1e-9);
     }
     if(air) {
         if(control.pressure_shooting) flow.pressure_reference=pressure_shooting_reference(*pressure,flow.pressure_iterations);
         else {
             const double mean=cell_average(g,temperature);
-            ranges.property(s,"property","property-refresh","mean",{},{&mean,1},2);
+            observations.property(s,"property","property-refresh","mean",{},{&mean,1},2);
             const double mu=properties.evaluator.transport(a.fluid,mean,a.inlet_pressure).mu;
             record_property_samples(flow.property_sampling,s,sample_index,"pressure_seed",provider,
                 "volume_mean_current_thermal_return","inlet","scalar_evaluation",{"viscosity"});
@@ -780,7 +803,7 @@ void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<Pressu
         }
     } else if(s==0) {
         const double mean=cell_average(g,temperature);
-        ranges.property(s,"property","property-refresh","mean",{},{&mean,1},2);
+        observations.property(s,"property","property-refresh","mean",{},{&mean,1},2);
         if(a.fluid==Fluid::water) properties.evaluator.check_water(mean,a.inlet_pressure);
         const double mu=properties.evaluator.transport(a.fluid,mean,a.inlet_pressure).mu;
         record_property_samples(flow.property_sampling,s,sample_index,"pressure_seed",provider,
@@ -801,10 +824,9 @@ void FlowRun::refresh(std::size_t s,std::size_t outer,const std::optional<Pressu
         flow.temperature=std::move(next_temperature);
         if(air) {
             flow.viscosity=std::move(mu_new);
-            for(std::size_t p=0;p<flow.viscosity.size();++p) flow.effective_viscosity[p]=flow.viscosity[p]/flow.epsilon[p];
+            for(std::size_t p=0;p<flow.viscosity.size();++p) flow.effective_viscosity[p]=flow.viscosity[p]/geometry.epsilon[p];
         }
     }
-    start(s,control.warm_simple_iterations,nullptr,worker);
 }
 
 void FlowRun::snapshot(Full3DRunState& state) const {
@@ -875,6 +897,9 @@ struct ThermalRun {
     bool advance();
     void finish();
     void refresh_properties(std::size_t outer,bool defer_a_density=false);
+    void evaluate_properties(std::size_t outer, bool defer_a_density,
+            std::array<Values,2>& next_conductivity, std::array<Values,2>& next_rho_cp,
+            std::vector<PropertySample>& sampling, RangeRecorder& observations);
     void finish_deferred_a_density();
     void snapshot(Full3DRunState& state) const;
     void restore_fields(const Full3DRunState& state);
@@ -1323,30 +1348,36 @@ void ThermalRun::finish() {
 }
 
 void ThermalRun::refresh_properties(std::size_t outer,bool defer_a_density) {
+    evaluate_properties(outer,defer_a_density,conductivity,rho_cp,result.property_sampling,ranges);
+}
+
+void ThermalRun::evaluate_properties(std::size_t outer, bool defer_a_density,
+        std::array<Values,2>& next_conductivity, std::array<Values,2>& next_rho_cp,
+        std::vector<PropertySample>& sampling, RangeRecorder& observations) {
     const auto& g=input.geometry.grid;
     for(std::size_t s=0;s<2;++s) {
         const auto& a=side(s);
-        record_property_samples(result.property_sampling,s,static_cast<std::int64_t>(outer),"property_post",
+        record_property_samples(sampling,s,static_cast<std::int64_t>(outer),"property_post",
             uses_co2_eos(a.fluid)?"HEOS":"model_resource","current_thermal_return","inlet",
             "side_porosity_times_k_plus_inlet_dispersion",{"conductivity"});
         if(!(control.variable_rho_cp && a.fluid==Fluid::air && active(s)))
-            record_property_samples(result.property_sampling,s,static_cast<std::int64_t>(outer),"property_post",
+            record_property_samples(sampling,s,static_cast<std::int64_t>(outer),"property_post",
                 uses_co2_eos(a.fluid)?"HEOS":"model_resource","current_thermal_return","inlet",
                 s==0&&control.variable_rho_cp?"current_SIMPLE_density_times_cp":"local_rho_times_cp",{"rho_cp"});
         unsigned mask=4;
         if(s==0 || !(control.variable_rho_cp && a.fluid==Fluid::air && active(s)))mask|=8;
         if((s==0 && !control.variable_rho_cp) || (s==1 && !(control.variable_rho_cp && a.fluid==Fluid::air && active(s))))mask|=1;
-        ranges.property(s,"property","property-refresh","real-cell(x,y,z)",{g.nx,g.ny,g.nz},view(temperature[s]),mask);
+        observations.property(s,"property","property-refresh","real-cell(x,y,z)",{g.nx,g.ny,g.nz},view(temperature[s]),mask);
         for(std::size_t p=0;p<temperature[s].size();++p) {
             const auto property=properties.sample(s,p,temperature[s]);
-            conductivity[s][p]=epsilon(s)[p]*property.k+dispersion[s];
+            next_conductivity[s][p]=epsilon(s)[p]*property.k+dispersion[s];
             // A consumes its freshly completed relaxed SIMPLE density. B's
             // non-air branch samples unrelaxed inlet-pressure properties here,
             // before B's subsequent flow update. Air refreshes before thermal.
             if(s==0 && control.variable_rho_cp && a.fluid!=Fluid::air) {
-                rho_cp[s][p]=defer_a_density?property.cp:result.flow[s].density_real[p]*property.cp;
+                next_rho_cp[s][p]=defer_a_density?property.cp:result.flow[s].density_real[p]*property.cp;
             } else if(!(control.variable_rho_cp && a.fluid==Fluid::air && active(s))) {
-                rho_cp[s][p]=property.rho*property.cp;
+                next_rho_cp[s][p]=property.rho*property.cp;
             }
         }
     }
@@ -1542,6 +1573,211 @@ struct Runtime {
     }
 };
 
+// Only the driver publishes a property update. An A checkpoint still owns the
+// original thermal arrays, flow B and closure records.
+struct PostFlowDraft {
+    std::array<Values,2> conductivity, rho_cp;
+    std::vector<PropertySample> sampling;
+    std::vector<RangeObservation> observations;
+    Full3DFlowState side;
+
+    explicit PostFlowDraft(Runtime& r)
+        :conductivity(r.thermal.conductivity),rho_cp(r.thermal.rho_cp),
+         sampling(r.result.property_sampling),observations(r.result.range_observations) {
+        RangeRecorder ranges{r.input,observations};
+        const auto outer=r.result.outer.size()-1;
+        r.thermal.evaluate_properties(outer,true,conductivity,rho_cp,sampling,ranges);
+        const auto& b=r.result.flow[1];
+        side.density=b.density;
+        side.viscosity=b.viscosity;
+        side.effective_viscosity.resize(b.effective_viscosity.size());
+        side.inlet_velocity=b.inlet_velocity;
+        side.pressure_reference=b.pressure_reference;
+        side.pressure_iterations=b.pressure_iterations;
+        r.flow.prepare(1,outer,r.result.outer.back().inlet_pressure[1],r.thermal.temperature[1],side,ranges);
+    }
+
+    void publish(Runtime& r) {
+        r.thermal.conductivity=std::move(conductivity);
+        r.thermal.rho_cp=std::move(rho_cp);
+        r.thermal.finish_deferred_a_density();
+        r.result.property_sampling=std::move(sampling);
+        r.result.range_observations=std::move(observations);
+        auto& b=r.result.flow[1];
+        b.temperature=std::move(side.temperature);
+        b.density=std::move(side.density);
+        b.viscosity=std::move(side.viscosity);
+        b.effective_viscosity=std::move(side.effective_viscosity);
+        b.inlet_velocity=std::move(side.inlet_velocity);
+        b.pressure_reference=side.pressure_reference;
+        b.pressure_iterations=std::move(side.pressure_iterations);
+        b.property_sampling=std::move(side.property_sampling);
+    }
+};
+
+constexpr std::array<Values Full3DFlowState::*,10> writable_flow_fields{
+    &Full3DFlowState::u,&Full3DFlowState::v,&Full3DFlowState::w,&Full3DFlowState::pressure,
+    &Full3DFlowState::pressure_correction,&Full3DFlowState::d_u,&Full3DFlowState::d_v,
+    &Full3DFlowState::d_w,&Full3DFlowState::density,&Full3DFlowState::inlet_velocity
+};
+
+struct PrivateFlowB {
+    Full3DFlowState state;
+    std::unique_ptr<Simple3DSolver> simple;
+    std::atomic<bool> discard{false},handoff{false};
+    bool polled=false;
+    std::vector<unsigned char> polls;
+    std::exception_ptr error;
+    bool started=false;
+    std::future<void> worker;
+
+    static bool cancelled(void* context) {
+        auto& b=*static_cast<PrivateFlowB*>(context);
+        b.polled=true;
+        return b.discard.load();
+    }
+    ~PrivateFlowB() {
+        discard.store(true);
+        if(worker.valid())worker.wait();
+    }
+
+    void start(Runtime& r, std::size_t cap, const Full3DFlowState& prepared) {
+        worker=std::async(std::launch::async,[this,&r,cap,&prepared] {
+            try {
+                const auto& published=r.result.flow[1];
+                if(discard.load() || handoff.load())return;
+                simple=r.flow.simple[1]->fork_idle();
+                for(auto member:writable_flow_fields) {
+                    const auto& source=(member==&Full3DFlowState::density || member==&Full3DFlowState::inlet_velocity)
+                        ?prepared:published;
+                    state.*member=source.*member;
+                }
+                state.viscosity=prepared.viscosity;
+                state.effective_viscosity=prepared.effective_viscosity;
+                state.temperature=prepared.temperature;
+                state.pressure_reference=prepared.pressure_reference;
+                state.bootstrap=published.bootstrap;
+                state.bootstrap_trace=published.bootstrap_trace;
+                if(discard.load() || handoff.load())return;
+                auto c=r.flow.call_control(1,cap,state);
+                c.cancel=cancelled;
+                c.progress=nullptr;
+                c.context=this;
+                r.flow.seed(1,published,state,*simple,c);
+                simple->start(material(published,state),ports(published),flow_view(state),c);
+                started=true;
+                while(!handoff.load() && !discard.load() && simple->phase()==SimplePhase::active) {
+                    polled=false;
+                    simple->advance();
+                    polls.push_back(polled);
+                }
+            } catch(...) {
+                error=std::current_exception();
+            }
+        });
+    }
+
+    void join() {
+        handoff.store(true);
+        worker.get();
+    }
+};
+
+// The public B owner stays at B0 while the driver delivers earlier boundaries.
+// At the last private step it adopts the live owner and runs the tail directly.
+class CheckpointFlow {
+public:
+    CheckpointFlow(Runtime& runtime, bool initial)
+        :r(runtime),cap(initial?r.control.initial_simple_iterations:r.control.warm_simple_iterations) {
+        if(!initial) {
+            try {
+                draft=std::make_unique<PostFlowDraft>(r);
+            } catch(...) {
+                // Only the serial A-to-B transition can publish this error.
+                return;
+            }
+        }
+        work=std::make_unique<PrivateFlowB>();
+        work->start(r,cap,draft?draft->side:r.result.flow[1]);
+    }
+
+    bool prepare_public_b() {
+        if(!work)return false;
+        work->join();
+        if(!draft)return false;
+        draft->publish(r);
+        draft.reset();
+        return true;
+    }
+
+    void public_b_started() {
+        if(!work)return;
+        if(work->error && !work->started)std::rethrow_exception(work->error);
+        if(!work->error && work->polls.empty())work.reset();
+    }
+
+    bool advance_b(const std::string& stage) {
+        if(!work)return r.flow.advance(1,stage);
+        if(work->error) {
+            // A failed private call can contain half-written fields. Run its
+            // clean prefix on B0, then deliver the error at the real step.
+            if(position<work->polls.size()) {
+                ++position;
+                return r.flow.advance(1,stage);
+            }
+            if(work->polled && host_cancelled())return finish_cancel(stage);
+            std::rethrow_exception(work->error);
+        }
+        if(work->polls[position] && host_cancelled()) {
+            materialize();
+            return finish_cancel(stage);
+        }
+        ++position;
+        if(position<work->polls.size())return false;
+        auto& b=r.result.flow[1];
+        for(auto member:writable_flow_fields)b.*member=std::move(work->state.*member);
+        r.flow.simple[1]=std::move(work->simple);
+        bind(r.flow.call_control(1,cap,b));
+        work.reset();
+        if(r.flow.simple[1]->phase()==SimplePhase::active)return false;
+        r.flow.finish(1,stage);
+        return true;
+    }
+
+    void materialize() {
+        if(!work || work->error || !position)return;
+        auto c=r.flow.call_control(1,cap,r.result.flow[1]);
+        auto silent=c;
+        silent.cancel=nullptr;
+        silent.progress=nullptr;
+        silent.context=nullptr;
+        bind(silent);
+        for(std::size_t i=0;i<position;++i)r.flow.simple[1]->advance();
+        bind(c);
+        work.reset();
+    }
+private:
+    Runtime& r;
+    std::size_t cap,position=0;
+    // Destroy the worker before its draft, including on an A save or exception.
+    std::unique_ptr<PostFlowDraft> draft;
+    std::unique_ptr<PrivateFlowB> work;
+
+    bool host_cancelled() const {
+        return r.control.cancel && r.control.cancel(r.control.context);
+    }
+    void bind(const Simple3DControl& c) {
+        auto& b=r.result.flow[1];
+        r.flow.simple[1]->rebind_call(material(b),ports(b),flow_view(b),c);
+    }
+    bool finish_cancel(const std::string& stage) {
+        auto c=r.flow.call_control(1,cap,r.result.flow[1]);
+        c.cancel=[](void*) {return true;};
+        bind(c);
+        return r.flow.advance(1,stage);
+    }
+};
+
 }  // namespace
 
 std::array<SidePhysics,2> resolve_full_3d_physics(const Full3DInput& input,const Full3DControl& control) {
@@ -1575,6 +1811,7 @@ struct Full3DRun::Impl {
     Full3DInput input;
     Full3DControl control;
     Runtime runtime;
+    std::unique_ptr<CheckpointFlow> checkpoint_flow;
     Full3DPhase phase=Full3DPhase::created;
     bool result_taken=false,boundary=true;
     Impl(const Full3DInput& i,const Full3DControl& c):input(i),control(c),runtime(input,control) {}
@@ -1610,7 +1847,12 @@ Full3DPhase Full3DRun::advance_step() {
     return advance_step(false);
 }
 
-Full3DPhase Full3DRun::advance_step(bool drain_flow) {
+void Full3DRun::publish_checkpoint() {
+    auto flow=std::move(impl_->checkpoint_flow);
+    if(flow && active_flow(impl_->phase)==1)flow->materialize();
+}
+
+Full3DPhase Full3DRun::advance_step(bool drain_flow, bool allow_checkpoint_pair) {
     auto& runtime=impl_->runtime;const auto& input=impl_->input;const auto& control=impl_->control;
     if(!impl_->boundary)throw std::logic_error("unfinished full 3D step cannot advance");
     if(impl_->phase==Full3DPhase::completed || impl_->phase==Full3DPhase::cancelled)return impl_->phase;
@@ -1632,9 +1874,11 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow) {
                 const bool initial=initial_flow(impl_->phase);
                 const auto outer=runtime.result.outer.size();
                 const std::string stage=initial?"init":"outer"+std::to_string(outer-1);
-                const bool pair=drain_flow && *side==0 && input.solve_b && control.enthalpy.cpu_threads>1
-                    && !control.simple.progress;
-                if(pair) {
+                const bool eligible=*side==0 && input.solve_b && control.enthalpy.cpu_threads>1 && !control.simple.progress;
+                auto& saved=impl_->checkpoint_flow;
+                if(allow_checkpoint_pair && eligible && !saved)
+                    saved=std::make_unique<CheckpointFlow>(runtime,initial);
+                if(drain_flow && eligible) {
                     if(initial)runtime.flow.start(1,control.initial_simple_iterations,nullptr,true);
                     else {
                         runtime.thermal.refresh_properties(outer-1,true);
@@ -1642,17 +1886,24 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow) {
                     }
                     runtime.flow.advance_pair(stage);
                     if(!initial)runtime.thermal.finish_deferred_a_density();
+                } else if(*side==1 && saved) {
+                    if(!saved->advance_b(stage))return;
+                    saved.reset();
                 } else if(!runtime.flow.advance(*side,stage))return;
                 else if(*side==0) {
+                    const bool prepared=saved && saved->prepare_public_b();
                     if(initial) {
                         if(input.solve_b) {
                             runtime.flow.start(1,control.initial_simple_iterations);
+                            if(saved)saved->public_b_started();
                             impl_->phase=Full3DPhase::initial_flow_b;return;
                         }
                     } else {
-                        runtime.thermal.refresh_properties(outer-1);
+                        if(!prepared)runtime.thermal.refresh_properties(outer-1);
                         if(input.solve_b) {
-                            runtime.flow.refresh(1,outer-1,runtime.result.outer.back().inlet_pressure[1],runtime.thermal.temperature[1]);
+                            if(prepared)runtime.flow.start(1,control.warm_simple_iterations);
+                            else runtime.flow.refresh(1,outer-1,runtime.result.outer.back().inlet_pressure[1],runtime.thermal.temperature[1]);
+                            if(saved)saved->public_b_started();
                             impl_->phase=Full3DPhase::post_flow_b;return;
                         }
                     }
@@ -1698,11 +1949,12 @@ Full3DPhase Full3DRun::advance_step(bool drain_flow) {
         };
         step();impl_->boundary=true;
     } catch(const Cancelled&) {
+        impl_->checkpoint_flow.reset();
         runtime.result.stop=Full3DStop::cancelled;runtime.result.converged=false;
         for(auto& flow:runtime.result.flow)
             if(flow.bootstrap_trace.available && flow.bootstrap_trace.decision=="not-started")flow.bootstrap_trace.decision="cancelled";
         impl_->phase=Full3DPhase::cancelled;impl_->boundary=true;
-    } catch(...) {impl_->phase=Full3DPhase::failed;throw;}
+    } catch(...) {impl_->checkpoint_flow.reset();impl_->phase=Full3DPhase::failed;throw;}
     return impl_->phase;
 }
 

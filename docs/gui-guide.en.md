@@ -90,7 +90,7 @@ Prepared cases replay and resume on their saved grids. Historical results remain
 Local density also affects transport-route selection for limited air/water cases. It is not a general sCO₂ variable-property switch. Loading GUI configurations with different previous settings reports the update. Subsequent saves use current settings. Allowing inlet Nu extrapolation changes only inlet-Re rejection/warning behavior.
 
 It does not relax property or geometry limits. The next calculation receives the thread setting.
-C++ limits its pointwise property workers and paired 2D flow calls. In a full 3D solve without checkpoints, a limit of at least two lets the two flow sides run at the same time. A desktop single run saves checkpoints every 60 seconds and advances the 3D flow sides in serial order. A limit of one selects serial execution.
+C++ limits its pointwise property workers and paired 2D flow calls. In a full 3D solve, a limit of at least two lets the two active flow sides run at the same time. A desktop single run checks for a save every 60 seconds. It reports each A step before the B steps for the same stage. A pause during the first B steps can repeat those steps to save the exact state. A limit of one selects serial execution.
 Small grids can use fewer threads. This setting does not limit the application, external math libraries, or the number of optimization tasks.
 The CLI accepts `--cpu-threads N`. The API accepts `RunControl(cpu_threads=N)`. Both require a positive integer.
 Without a setting, C++ uses at most eight logical CPUs on the host.

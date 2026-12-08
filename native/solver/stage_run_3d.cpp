@@ -250,25 +250,6 @@ SavedVolumeRun::SavedVolumeRun(const SavedVolume& saved, const VolumeRequest& re
     initialize(&packed_->input, &resolved_, controls.energy_pointer, controls.model_h_pointer, control, state);
 }
 
-int SavedVolumeRun::drive(tpmshx_checkpoint_due_v1 due, void* context) {
-    bool advanced = false;
-    for (;;) {
-        const auto current = phase();
-        if (current == Full3DPhase::completed) return TPMSHX_DRIVE_COMPLETED;
-        if (current == Full3DPhase::cancelled) return TPMSHX_DRIVE_CANCELLED;
-        if (current == Full3DPhase::failed) throw VolumeError(4, "native run is in the failed phase");
-        if (advanced && due && (current == Full3DPhase::outer_boundary || current == Full3DPhase::ready_to_finish
-                || (current >= Full3DPhase::initial_flow_a && current <= Full3DPhase::post_flow_b))) {
-            const int decision = due(context);
-            if (decision == 1) return TPMSHX_DRIVE_CHECKPOINT;
-            if (decision != 0) throw VolumeError(4, "checkpoint predicate failed");
-        }
-        if(due)advance();
-        else advance_complete();
-        advanced = true;
-    }
-}
-
 OwnedCapture3D SavedVolumeRun::take_result() {
     auto raw = transfer();
     return capture_3d(packed_->saved, std::move(raw), resolved_, result_id_.c_str());

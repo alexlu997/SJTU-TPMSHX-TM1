@@ -20,6 +20,8 @@
 
 namespace tpmshx {
 
+namespace stages { class SavedVolumeRun; }
+
 inline constexpr std::size_t bootstrap_auto_cell_threshold=2000;
 inline constexpr std::size_t bootstrap_recursive_iterations=200;
 inline constexpr std::size_t bootstrap_min_coarse_axis=4;
@@ -239,7 +241,9 @@ public:
     Full3DRunState snapshot() const;
     Full3DResult take_result();
 private:
-    Full3DPhase advance_step(bool drain_flow);
+    friend class stages::SavedVolumeRun;
+    Full3DPhase advance_step(bool drain_flow, bool allow_checkpoint_pair=false);
+    void publish_checkpoint();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

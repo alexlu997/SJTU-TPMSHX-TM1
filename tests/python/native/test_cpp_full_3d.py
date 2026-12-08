@@ -877,6 +877,55 @@ def _exact_resume_values(actual, expected, path=''):
         assert actual == expected, path
 
 
+@pytest.mark.parametrize('phase,raises', [(7, False), (9, False), (10, True)])
+def test_concurrent_checkpoint_matches_public_step(native_path, phase, raises):
+    from contextlib import closing
+
+    from tests.python.native_stage_support import volume_arguments, volume_state_equal
+
+    prepared = case('water-air', cap=2)
+    calls = []
+
+    def cancelled():
+        calls.append('cancel')
+        return False
+
+    module, args = volume_arguments(prepared, control(native_path, cpu_threads=2, cancel_check=cancelled))
+    with closing(module.Run3D(*args)) as serial, closing(module.Run3D(*args)) as paired:
+        calls.clear()
+        probes = 0
+        while serial.advance() not in (3, 4, 5):
+            probes += 1
+            if serial.phase == phase:
+                expected = serial.snapshot()
+                if expected['state.flow_iteration.value.iterations'][0] == 3:
+                    break
+        else:
+            pytest.fail(f'No third fine step in phase {phase}')
+        expected_polls = len(calls)
+        calls.clear()
+        observed = 0
+
+        def due():
+            nonlocal observed
+            observed += 1
+            if raises and observed == probes:
+                raise _PauseCheckpoint('B predicate failed')
+            return observed == probes
+
+        if raises:
+            with pytest.raises(_PauseCheckpoint, match='B predicate failed'):
+                paired.drive(due)
+        else:
+            assert paired.drive(due) == -1
+        assert observed == probes and len(calls) == expected_polls
+        assert paired.phase == phase
+        volume_state_equal(paired.snapshot(), expected)
+        assert paired.advance() == serial.advance()
+        volume_state_equal(paired.snapshot(), serial.snapshot())
+        assert paired.drive(None) == 0
+
+
 # Each pair and each cut occurs once. The pairs do not change the cut logic.
 @pytest.mark.parametrize('pair, cut', [('air-air', 0), ('water-air', 1), ('sco2-water', 3)])
 def test_native_checkpoint_hdf5_round_trip(native_path, tmp_path, pair, cut):

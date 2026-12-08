@@ -499,6 +499,31 @@ void Simple3DSolver::restore(const Simple3DOwnerState& state) {
 }
 
 Simple3DSolver::~Simple3DSolver()=default;
+std::unique_ptr<Simple3DSolver> Simple3DSolver::fork_idle() const {
+    const auto& source = *impl_;
+    if (source.phase == SimplePhase::active || !source.boundary)
+        throw std::logic_error("cannot fork an active SIMPLE call");
+    auto copy = std::make_unique<Simple3DSolver>(source.grid, source.opening());
+    auto& target = *copy->impl_;
+    target.pressure.copy_live_from(source.pressure);
+    target.history = source.history;
+    target.target = source.target;
+    target.pressure_clip_hits = source.pressure_clip_hits;
+    target.charged_iterations = source.charged_iterations;
+    return copy;
+}
+
+void Simple3DSolver::rebind_call(const Simple3DMaterialView& material,
+        const Simple3DBoundaryView& boundary, Simple3DStateView state,
+        const Simple3DControl& control) {
+    if (!impl_->active || !impl_->boundary)
+        throw std::logic_error("SIMPLE call has no complete boundary to rebind");
+    auto& call = *impl_->active;
+    call.material = material;
+    call.boundary = boundary;
+    call.state = state;
+    call.control = control;
+}
 const SimpleHistory& Simple3DSolver::history() const { return impl_->history; }
 const std::vector<double>& Simple3DSolver::massflux_target() const { return impl_->target; }
 void Simple3DSolver::capture_massflux_target(ArrayView<const double> target) {
@@ -651,7 +676,9 @@ Simple3DResult Simple3DSolver::take_result() {
     auto& impl=*impl_;
     if(impl.taken || !impl.boundary || (impl.phase!=SimplePhase::completed && impl.phase!=SimplePhase::cancelled))
         throw std::logic_error("SIMPLE result is not available");
-    impl.taken=true;return std::move(impl.active->result);
+    impl.taken=true;
+    auto call=std::move(impl.active);
+    return std::move(call->result);
 }
 
 Simple3DRunState Simple3DSolver::snapshot_active() const {
