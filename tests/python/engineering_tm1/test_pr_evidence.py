@@ -447,3 +447,44 @@ def test_final_mode_requires_pre_push_record_and_summary_and_rejects_invalid_cha
             head=HEAD_SHA, mode='final', pr=512, run_data=run, pre_push_record_path=archived,
             desktop_state='not_applicable', desktop_note='',
         )
+
+
+def test_rerun_drops_superseded_attempt1_matrix_placeholder_and_rejects_inflated_skip_count(tmp_path):
+    """Astra R3-1: attempt-1 skipped matrix placeholder superseded by attempt-2 matrix instances must not add a skipped job."""
+    run_id = 48089152944
+    rec = _write_pre_push_record(tmp_path / f'{HEAD_SHA}.txt')
+    # Reproduce run 48089152944: 34 passed + 4 skipped carried-over jobs, plus attempt-1 skipped placeholder
+    # 'minimal-postprocess-run' that expanded in attempt 2 into ubuntu-24.04 and ubuntu-26.04 (total: 40 passed, 4 skipped).
+    jobs = _make_jobs(run_id=run_id, extra_passed=34, skipped=4, attempt=1)
+    jobs.append({
+        'id': 147583672841, 'run_id': run_id, 'name': 'minimal-postprocess-run',
+        'status': 'completed', 'conclusion': 'skipped', 'run_attempt': 1,
+        'started_at': '2026-12-08T15:39:00Z', 'completed_at': '2026-12-08T15:39:00Z',
+    })
+    jobs.append({
+        'id': 147596056840, 'run_id': run_id, 'name': 'minimal-postprocess-run (ubuntu-24.04)',
+        'status': 'completed', 'conclusion': 'success', 'run_attempt': 2,
+        'started_at': '2026-12-08T15:57:00Z', 'completed_at': '2026-12-08T15:57:35Z',
+    })
+    jobs.append({
+        'id': 147596056969, 'run_id': run_id, 'name': 'minimal-postprocess-run (ubuntu-26.04)',
+        'status': 'completed', 'conclusion': 'success', 'run_attempt': 2,
+        'started_at': '2026-12-08T15:57:00Z', 'completed_at': '2026-12-08T15:57:48Z',
+    })
+    rerun = _make_run(run_id=run_id, pr_numbers=(514,), attempt=2, jobs=jobs)
+
+    # Render and validate produce 40 passed, 4 skipped, 0 failed (not 5 skipped).
+    body = pr_evidence.render(
+        head=HEAD_SHA, mode='final', pr=514, run_data=rerun, pre_push_record_path=rec,
+        desktop_state='not_applicable', desktop_note='Python tooling only',
+        expval_state='not_applicable', expval_note='no solver change',
+    )
+    assert '40 passed, 4 skipped, 0 failed' in body
+    assert pr_evidence.validate(body, head=HEAD_SHA, mode='final', pr=514, run_data=rerun) == []
+
+    # Inflating skipped from 4 to 5 (keeping the superseded placeholder) must be rejected.
+    _, meta = pr_evidence._extract_section_and_meta(body)
+    inflated_pr_ci = dict(meta['pr_ci'], counts=dict(meta['pr_ci']['counts'], skipped=5))
+    inflated_body = pr_evidence._render_section(dict(meta, pr_ci=inflated_pr_ci))
+    errors = pr_evidence.validate(inflated_body, head=HEAD_SHA, mode='final', pr=514, run_data=rerun)
+    assert any('metadata pr_ci does not match' in e for e in errors), errors

@@ -75,7 +75,7 @@ def fetch_github_run(run_id, repo, *, pr_number=None):
     )
     run_data = json.loads(run_raw)
     jobs_raw = subprocess.check_output(
-        ['gh', 'api', '--paginate', '--slurp', f'repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100'],
+        ['gh', 'api', '--paginate', '--slurp', f'repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100'],
         cwd=ROOT, text=True, encoding='utf-8',
     )
     pages = json.loads(jobs_raw)
@@ -261,6 +261,16 @@ def summarize_run(run_data, *, expected_head, mode, expected_pr=None, expected_r
         prev = effective.get(name)
         if prev is None or key >= prev[0]:
             effective[name] = (key, job)
+
+    # Drop earlier-attempt skipped matrix placeholders when a later attempt expanded them (e.g. minimal-postprocess-run -> ubuntu-24.04 / 26.04).
+    superseded = {
+        name for name, (key, job) in effective.items()
+        if key[0] < attempt and job.get('conclusion') == 'skipped'
+        and any(other_name.startswith(name + ' (') and other_key[0] > key[0]
+                for other_name, (other_key, _) in effective.items())
+    }
+    for name in superseded:
+        del effective[name]
 
     counts = {'passed': 0, 'skipped': 0, 'failed': 0, 'cancelled': 0, 'timed_out': 0, 'in_progress': 0}
     for _, job in effective.values():
