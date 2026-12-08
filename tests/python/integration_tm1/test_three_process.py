@@ -63,11 +63,7 @@ raise SystemExit(status)
     assert result.run_status['converged'] is True
     stage('postprocess', result_path, downstream / 'metrics.json', receiver)
     metrics = load_metrics(downstream / 'metrics.json').metrics
-    # Actual inlet-pressure reference; old values and native evidence are
-    # preserved in docs/history/README.md.
-    expected = (AIR_PUBLIC_METRICS if dimension == 2 else
-                [338.32597986464316, 1944.171058451597, 3038.3756313666836,
-                 359.2254054660597, 344.9327746483012])
+    expected = AIR_PUBLIC_METRICS[dimension]
     names = ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B')
     for name, value in zip(names, expected):
         assert metrics[name].status == 'available', metrics[name].reason

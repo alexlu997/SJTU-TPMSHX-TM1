@@ -31,7 +31,8 @@ _SCALARS = {
     'geometry': ('area_correction',),
     'quick_design': ('k_s', 'tol'),
     'co2_application': ('pressure_multiplier', 'nu_multiplier'),
-    'native_controls': ('inlet_pressure_relative_tolerance', 'model_h_relaxation', 'enthalpy_temperature_tol_K'),
+    'native_controls': ('inlet_pressure_relative_tolerance', 'outer_tol_K', 'model_h_relaxation',
+                        'enthalpy_temperature_tol_K'),
 }
 _VECTORS = {
     'air': {'cp_coefficients': 3, 'sutherland': 3, 'conductivity': 3,
@@ -88,6 +89,9 @@ def _read_model_parameters():
             _number(value, f'{section}.{name}')
             if value <= 0.:
                 raise ValueError(f'{section}.{name} must be positive')
+    outer_limit = data['native_controls'].get('max_outer_ltne_2d')
+    if type(outer_limit) is not int or outer_limit < 2:
+        raise ValueError('native_controls.max_outer_ltne_2d must be an integer of at least 2')
     if data['native_controls'].get('enthalpy_algorithm') != 'temperature_sou':
         raise ValueError('the full solver requires a supported default energy algorithm')
     for section, entries in _VECTORS.items():

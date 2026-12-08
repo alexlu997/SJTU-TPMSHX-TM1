@@ -13,7 +13,7 @@ import sys
 import numpy as np
 import pytest
 
-from tm1.data_types.compute_config import FluidConfig
+from tm1.data_types.compute_config import FluidConfig, SolverConfig
 from tm1.run_control.run_environment import run_environment
 from tm1.physical_models.field_coordinates_3d import _port_rectangles
 from tm1.preprocess.api import prepare_case
@@ -120,7 +120,7 @@ class NativeFull3D:
             nu = cfg["sco2_nu"]
             v[30+s] = (getattr(nu, "alpha_D" if f[0] == 0 else "alpha_G") if nu.mode == "experimental" else 1.)
             v[32+4*s:36+4*s] = thermal["side_geometry"][side] if f[7] else (1., 1., 1., 1.)
-        v[40:43] = [cfg.get("outer_tol_K") if cfg.get("outer_tol_K") is not None else .5,
+        v[40:43] = [cfg["outer_tol_K"] if cfg.get("outer_tol_K") is not None else SolverConfig.outer_tol_K,
                    cfg.get("ltne_alpha_T", .7), cfg.get("T_s_init") or 0.]
         v[43:55] = [.5, .2, .3, .05, cfg.get("mom_tol") or 1e-4,
                    cfg.get("mass_local_tol") or 1e-6, cfg.get("mass_global_tol") or 1e-6,

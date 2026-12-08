@@ -79,6 +79,8 @@ The 3D geometry calculation suggests counts from dimensions, hydraulic diameter,
 The cell limit controls resource use. For new geometry, compare Q, both pressure drops, outlet temperatures and peak solid temperature.
 Keep the original convergence and physical checks. Check changed directions first. A case result applies only to its checked range.
 
+The desktop uses a default outer temperature tolerance of 0.01 K for full 2D and 3D solves.
+The default limit is 15 outer iterations in 2D and 12 in 3D.
 The GUI uses uniform velocity inside openings and enables local-density thermal transport.
 
 It no longer offers historical inlet smoothing or a local-density switch.

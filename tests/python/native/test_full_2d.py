@@ -13,6 +13,7 @@ from tm1.data_types.compute_config import (
     ComputeConfig, ExtrapPolicy, FluidConfig, GeometryConfig, PartialBCConfig, SolverConfig, ZoneInputConfig,
 )
 from tm1.physical_models.grid import _port_overlap_1d, _port_fractions_1d
+from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.physical_models.tpms_props import model_h_coefficients
 from tm1.preprocess.api import prepare_case
 from tests.python.native.result_reference.shared_math import pressure_face_values
@@ -24,6 +25,7 @@ from tests.python.native.model_h_audit_2d import _model_h_balance
 from tests.python.native.kernel_inputs import full_2d_record
 
 ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_MAX_OUTER = load_model_parameters()['native_controls']['max_outer_ltne_2d']
 D = ct.POINTER(ct.c_double)
 S = ct.c_size_t
 
@@ -104,12 +106,13 @@ def inputs(record):
         int(cfg['cfgA'].get('uniform_inlet_2d', False)), int(cfg['cfgB'].get('uniform_inlet_2d', False)),
         int(cfg['p_in_shooting']), 0,
         1, 1, solver.max_iter_simple or 10000,
-        2, solver.max_outer_ltne or 10, (12000 if has_water else 5000) if mode == 'true_h' else 100,
+        2, solver.max_outer_ltne or DEFAULT_MAX_OUTER, (12000 if has_water else 5000) if mode == 'true_h' else 100,
         3 if mode == 'true_h' else 0,
         monitor.n_confirm, monitor.mom_every, monitor.stall_window, 0, int(z is not None)]
     scalars.extend([.7, .3, .3, 287.05, 0.,
         monitor.mom_tol, monitor.mass_local_tol, monitor.mass_global_tol, monitor.backflow_max,
-        monitor.vtol, monitor.stall_ratio, solver.outer_tol_K or 1., .01, .7,
+        monitor.vtol, monitor.stall_ratio,
+        SolverConfig.outer_tol_K if solver.outer_tol_K is None else solver.outer_tol_K, .01, .7,
         min(thermal_tolerance * 2e-3, 1e-3), max(thermal_tolerance, 1e-8) / 100.])
     arrays.append(cell(geometry['D_h'] * 1000. / cell_mm))
     assert len(arrays) == 29 and len(flags) == 24 and len(scalars) == 49
@@ -213,14 +216,15 @@ def audit_coarse(actual, record, *, full=False):
     assert actual['post_after_last_thermal'] == (not actual['outer_converged'])
     history = actual['outer_history']
     solver = record['settings']['solver']
-    assert len(history) == actual['iterations'] <= (solver.max_outer_ltne or 10)
+    assert len(history) == actual['iterations'] <= (solver.max_outer_ltne or DEFAULT_MAX_OUTER)
     assert [row['iteration'] for row in history] == list(range(actual['iterations']))
     assert history[-1]['outer_converged'] == actual['outer_converged']
     assert not any(row['outer_converged'] for row in history[:-1])
     if actual['outer_converged']:
         assert history[-1]['thermal_converged']
         assert max(history[-1]['relative_density_change']) < .01
-        assert max(history[-1]['temperature_change']) < (solver.outer_tol_K or 1.)
+        limit = SolverConfig.outer_tol_K if solver.outer_tol_K is None else solver.outer_tol_K
+        assert max(history[-1]['temperature_change']) < limit
     for index, side in enumerate('AB'):
         flow, seed = actual['flow'][index], cfg['flow_inputs'][side]
         dx, dy = [np.asarray(flow[key]) for key in ('dx','dy')]
