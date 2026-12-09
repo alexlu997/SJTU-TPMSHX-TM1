@@ -243,6 +243,9 @@ def test_pre_push_hints_for_expval_and_review_tier():
     assert pre_push_check.review_tier_hint(['engineering/scripts/build_native.py']) == 'suggested cross-model'
     assert pre_push_check.review_tier_hint(['docs/README.en.md']) == 'suggested same-model'
     assert pre_push_check.expval_hint(['docs/README.en.md']) is None
+    assert 'docs/collaboration.zh-CN.md' not in pre_push_check.DUAL_CROSS_MODEL_PATHS
+    missing = [path for path in pre_push_check.DUAL_CROSS_MODEL_PATHS if not (pre_push_check.ROOT / path).is_file()]
+    assert missing == []
 
 
 def test_direct_importer_tests_discovers_existing_deleted_and_unimported_modules(tmp_path):
