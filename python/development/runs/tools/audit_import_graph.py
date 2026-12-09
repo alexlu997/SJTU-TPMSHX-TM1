@@ -1457,7 +1457,8 @@ def _python_policy_violations(py: Path, tree: ast.AST, src_unit: str, package: s
                         if name == "hashlib" or name.startswith("hashlib."):
                             violations.append(
                                 f"{rel_repo}:{node.lineno}: hash/digest/checksum test import -> {name} "
-                                "(AGENTS.md forbids hash-based tests; add SHA-256 contract tests to HASH_TEST_ALLOWLIST)"
+                                "(audit_import_graph forbids hash-based tests. "
+                                "Add SHA-256 contract tests to HASH_TEST_ALLOWLIST)"
                             )
                             break
                     if not isinstance(node, ast.Call):

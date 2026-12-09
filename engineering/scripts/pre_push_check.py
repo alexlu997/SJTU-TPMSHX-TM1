@@ -103,7 +103,6 @@ DUAL_CROSS_MODEL_PATHS = frozenset({
     'AGENTS.md',
     'CLAUDE.md',
     'docs/collaboration.md',
-    'docs/collaboration.zh-CN.md',
     'docs/agent-hazards.md',
     'engineering/scripts/ci_scope.py',
     'engineering/scripts/pre_push_check.py',
