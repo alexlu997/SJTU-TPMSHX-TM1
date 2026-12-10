@@ -251,6 +251,8 @@ Keep units, model and algorithm identity and version, metric definitions, and va
 A change to a reading need does not give authority to remove a supported resume or execution interface.
 Give evidence, options, and a recommendation before the user selects a product or algorithm change.
 
+## Test scope
+
 ## Synchronize and review
 
 The owner does steps 1 to 4. The coordinator sets the merge order for steps 5 to 8.
@@ -267,9 +269,9 @@ If the user names no other coordinator, the owner is the coordinator.
    `engineering/scripts/check_docs.py` must pass. State this reason in the PR.
    Make the revisions. Update the review result after each later commit.
    Record who did the review. Do not describe an agent review as independent human approval.
-3. Push the task branch. Open or update the PR.
+3. Push the task branch. Open or update the PR. Put the delivery record in the PR description.
    Do not put local absolute paths in the PR.
-   For [batch delivery](#batch-delivery), give the reviewed branch and the evidence
+   For [batch delivery](#batch-delivery), give the reviewed branch, the evidence, and the related-change record
    to the coordinator. Open no PR. The coordinator then owns the batch PR description, CI, merge, and `main` CI.
 4. Wait for the necessary CI on the latest PR commit.
    Fix task-related failures under the standing authority.
@@ -325,9 +327,9 @@ The selection base is the merge base of `origin/main` and `HEAD`. Use `--base` f
 The run record gives a result for each required node: passed, failed, skipped, not collected,
 pending heavy, or CI pending. A skip is not a pass.
 Pending heavy nodes are not on the verified-light list, or they have the `slow` or `heavy` marker.
-Run them as step 1 tells, or let the PR CI close them.
+Run them with the [heavy-job slot](#heavy-job-slot) when needed, or let the PR CI close them.
 A CI pending item names the CI job that closes it. The PR CI of the same head closes it before merge.
-The record also lists the changed modules that have no mapped consumer. Trace their importers as step 1 tells.
+The record also lists the changed modules that have no mapped consumer. Trace their importers.
 "Light check passed" and "all required checks passed" are different statements.
 
 Add a consumer node or a verified-light file to the check only after you examine its call chain.
@@ -346,6 +348,7 @@ The coordinator can deliver two or more reviewed branches in one PR with one CI 
 4. If a conflict fix changes reviewed lines, get a narrow review of those lines.
 5. Run the integration checks that the combined changes affect.
 6. Open one PR. Add a table with each branch, base, reviewed head, reviewer model, rounds, checks, and verdict.
+   Add the related-change record of each branch.
 7. Deliver the batch PR through steps 4 to 8 of the merge procedure.
 
 ### Independent review
@@ -371,12 +374,13 @@ Select the reviewer as follows:
   Then use another independent model that differs from the author's model and covers the same scope.
 
 1. Give the reviewer the requirement, accepted constraints, worktree, base and head commits, applicable rules, and test evidence.
-   Include the summary of the light pre-push check and relevant prior decisions.
+   Include the author's related-change record, the summary of the light pre-push check, and relevant prior decisions.
    Keep the reviewed worktree unchanged until the reviewer returns.
 2. The reviewer first traces connected consumers from the requirement and diff.
+   Then the reviewer compares those findings with the author's related-change record.
    The reviewer makes sure that the pre-push run record is for the reviewed head commit.
    It must have no failed, skipped, or not collected required node.
-   If the review finds an uncovered consumer, the author adds the evidence for that consumer.
+   If the record misses a consumer, the author adds the evidence for that consumer.
    Read relevant code and model documents, including dynamic entries and saved-file consumers.
    Do not limit the review to the author's file list.
 3. Look for incomplete related changes, unnecessary code, repeated rules, extra abstractions, and incomplete retirement.
