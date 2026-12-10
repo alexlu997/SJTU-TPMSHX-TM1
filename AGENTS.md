@@ -20,6 +20,11 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
 
 ## 2. Engineering and data requirements
 
+- The user is the only developer and user of TM1.
+  Do not add old-version or old-file compatibility unless the user asks for it.
+- Do not add fallbacks, defensive wrappers, or speculative abstractions unless the user asks for them.
+  Add a dependency only when the task needs it.
+  Keep validation that protects physical correctness, data integrity, or a demonstrated failure mode.
 - If physical scope is unclear, read the model documents.
   For an open physical, data, or acceptance decision, give evidence, options, and a recommendation.
   Pause only the dependent work.
@@ -71,3 +76,8 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
 
 - Write to the user in Chinese.
   Write GUI text in Chinese.
+- Use ASD-STE100 Issue 9 for English technical text, comments, and docstrings.
+  Follow the [writing rules and terms](docs/README.en.md#双语文档与术语).
+  Keep Chinese companions consistent.
+- Current text describes supported behavior.
+  Mark historical text with its version or date.
