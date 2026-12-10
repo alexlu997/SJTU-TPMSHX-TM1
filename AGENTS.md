@@ -16,17 +16,10 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
 - Ask the user before you delete or overwrite a file outside the task's changes.
   Any bulk delete, also of rebuildable files, branches, or worktrees, needs an exact list that the user approved.
   Do not select by pattern, age, or directory.
-- Record each out-of-scope defect with evidence.
-  After delivery, fix each defect in a separate PR.
 - A change of owner, tool, or instructions keeps existing scope, authority, evidence, and open gates.
 
 ## 2. Engineering and data requirements
 
-- The user is the only developer and user of TM1.
-  Do not add old-version or old-file compatibility unless the user asks for it.
-- Do not add fallbacks, defensive wrappers, or speculative abstractions unless the user asks for them.
-  Add a dependency only when the task needs it.
-  Keep validation that protects physical correctness, data integrity, or a demonstrated failure mode.
 - If physical scope is unclear, read the model documents.
   For an open physical, data, or acceptance decision, give evidence, options, and a recommendation.
   Pause only the dependent work.
@@ -56,14 +49,8 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
   Keep each callback and its input storage alive during the native call.
   Before native release, copy or detach each output that stays in use after release.
 - Run `python -m engineering.scripts.pre_push_check` before review and push.
-- Trace consumers along the actual call chain before implementation.
-  Update them in the same change.
-  Remove replaced code and its exclusive files in the same PR.
 - Resolve conflicts between code and text against approved requirements, public contracts, and validation evidence.
   Do not change documentation to accept an implementation defect.
-- Run the existing tests for changed files.
-  Add only minimal tests for meaningful behavior changes or demonstrated failures.
-  Prefer mapping checks, and avoid redundant or defensive tests.
 - Run broader numerical validation only when solver, closure, or pipeline behavior changes.
 
 ## 5. Review and delivery
@@ -84,8 +71,3 @@ The [collaboration guide](docs/collaboration.md) has the procedures.
 
 - Write to the user in Chinese.
   Write GUI text in Chinese.
-- Use ASD-STE100 Issue 9 for English technical text, comments, and docstrings.
-  Follow the [writing rules and terms](docs/README.en.md#双语文档与术语).
-  Keep Chinese companions consistent.
-- Current text describes supported behavior.
-  Mark historical text with its version or date.

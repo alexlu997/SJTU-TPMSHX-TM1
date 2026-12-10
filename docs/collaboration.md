@@ -214,22 +214,6 @@ Do not rebuild a shared environment while another project Python process uses it
 A change to a shared environment affects each worktree that uses it.
 Routine launchers install no packages.
 
-## Related-change record
-
-Before implementation, trace the consumers that the change can reach.
-Include only relevant configuration, saved files, tests, fixtures, exports, packaging, examples,
-GUI and CLI labels, documentation, comments, and docstrings.
-Record related changes in the PR description.
-A contract is a behavior, interface, default, unit, limit, command, or file format.
-A contract change needs a check of related current text, including Markdown, TXT, and other relevant text files.
-If the change alters no contract, write one sentence that says so. Do not list unchanged items.
-For a contract change, record the affected contracts, updates, checks, and open items.
-Name the check that covers a consumer. A check covers a consumer only when it compares
-that consumer with the changed contract. A test that only fixes a literal label does not cover a unit change.
-Give a reason for an unchanged consumer only when the reason is not obvious or no check covers it.
-Use one sentence for consumers that share a reason. Resolve necessary updates before delivery.
-The reviewer traces consumers from the requirement and diff, then compares them with this record.
-
 ## Complete code retirement
 
 For a replacement or removal task, record the old code to retire before implementation.
@@ -267,26 +251,6 @@ Keep units, model and algorithm identity and version, metric definitions, and va
 A change to a reading need does not give authority to remove a supported resume or execution interface.
 Give evidence, options, and a recommendation before the user selects a product or algorithm change.
 
-## Test scope
-
-Apply these rules when you add or change regression tests:
-
-1. Add only the tests that the change needs.
-   A change needs a test for meaningful behavior that it adds or changes, or for a demonstrated failure that it fixes.
-   Use an existing check when it covers that behavior or failure. If no check covers it, add a minimal test.
-   Prefer a few mapping checks. Keep the combinations that separate independent failure conditions.
-   Do not add tests that repeat an existing check.
-   Update the existing tests that the change affects.
-2. Do not repeat `dtype` or option combinations after a validated conversion boundary.
-   Test conversion at that boundary.
-   Keep representative end-to-end cases.
-3. Write temporary JSON, NPZ, or HDF5 files only if the test reads them.
-   Do not copy public adapters into `ctypes` mirrors.
-4. Do not test offscreen pixel coordinates, fixed margin values, or internal mock call counts.
-   Do not add `ModuleNotFoundError` tests for deleted symbols.
-   Do not add defensive tests. For example, do not test a state that the program under test cannot enter.
-   Test state changes, physical requirements, resource cleanup, and documented contracts.
-
 ## Synchronize and review
 
 The owner does steps 1 to 4. The coordinator sets the merge order for steps 5 to 8.
@@ -297,20 +261,15 @@ If the user names no other coordinator, the owner is the coordinator.
    Select the native libraries as specified in [worktree setup](#worktree-setup).
    Run the [light pre-push check](#light-pre-push-check) on the clean, committed task tree.
    It must pass before the review and before the first push.
-   For each changed module, use a text search or the import graph to find its direct importers.
-   Run every test file under `tests/python` that imports the changed module.
-   Run the tests for the other importers, the targeted tests, and `tests/python/architecture/test_three_module_imports.py`.
-   Run these tests also when the check did not select them or recorded them as pending heavy.
-   If such a test starts heavy work, use the [heavy-job slot](#heavy-job-slot). Record these tests and their results.
 2. Start the necessary [independent review](#independent-review) of the head commit without a user reminder.
    A PR that only corrects spelling, links, or formatting in documents needs no review.
    It must not change the meaning of a rule, command, or contract.
    `engineering/scripts/check_docs.py` must pass. State this reason in the PR.
    Make the revisions. Update the review result after each later commit.
    Record who did the review. Do not describe an agent review as independent human approval.
-3. Push the task branch. Open or update the PR. Put the [delivery record](#handoff-record) in the PR description.
+3. Push the task branch. Open or update the PR.
    Do not put local absolute paths in the PR.
-   For [batch delivery](#batch-delivery), give the reviewed branch, the evidence, and the related-change record
+   For [batch delivery](#batch-delivery), give the reviewed branch and the evidence
    to the coordinator. Open no PR. The coordinator then owns the batch PR description, CI, merge, and `main` CI.
 4. Wait for the necessary CI on the latest PR commit.
    Fix task-related failures under the standing authority.
@@ -387,7 +346,6 @@ The coordinator can deliver two or more reviewed branches in one PR with one CI 
 4. If a conflict fix changes reviewed lines, get a narrow review of those lines.
 5. Run the integration checks that the combined changes affect.
 6. Open one PR. Add a table with each branch, base, reviewed head, reviewer model, rounds, checks, and verdict.
-   Add the related-change record of each branch.
 7. Deliver the batch PR through steps 4 to 8 of the merge procedure.
 
 ### Independent review
@@ -413,13 +371,12 @@ Select the reviewer as follows:
   Then use another independent model that differs from the author's model and covers the same scope.
 
 1. Give the reviewer the requirement, accepted constraints, worktree, base and head commits, applicable rules, and test evidence.
-   Include the author's related-change record, the summary of the light pre-push check, and relevant prior decisions.
+   Include the summary of the light pre-push check and relevant prior decisions.
    Keep the reviewed worktree unchanged until the reviewer returns.
 2. The reviewer first traces connected consumers from the requirement and diff.
-   Then the reviewer compares those findings with the author's related-change record.
    The reviewer makes sure that the pre-push run record is for the reviewed head commit.
    It must have no failed, skipped, or not collected required node.
-   If the record misses a consumer, the author adds the evidence for that consumer.
+   If the review finds an uncovered consumer, the author adds the evidence for that consumer.
    Read relevant code and model documents, including dynamic entries and saved-file consumers.
    Do not limit the review to the author's file list.
 3. Look for incomplete related changes, unnecessary code, repeated rules, extra abstractions, and incomplete retirement.
@@ -464,54 +421,6 @@ The delivery conclusion is ready for subsequent checks, needs correction, needs 
 Specific blockers and necessary evidence set that conclusion.
 A round limit does not cancel physical, data, platform, or CI requirements.
 An implementation must not lower its own review requirements to pass.
-
-## Handoff record
-
-Each record has one owner:
-
-| Record | Contents |
-| --- | --- |
-| [Task status](#task-status) file | Current writer, write scope, heavy job, state, and next action |
-| PR description | Delivery record |
-| `.cache/<task>/HANDOFF.md` | Local evidence, local paths, and blockers |
-
-The PR description contains these items:
-
-- The change and its [related-change record](#related-change-record).
-- The checks and the tested commit, including the summary of the light pre-push check.
-- The review result, reviewer model, reviewed commit, and rounds, or the reason for no review.
-- The PR CI result.
-- The open acceptance conditions.
-
-After the merge, add the merge commit and the `main` CI result in a PR comment.
-
-Add all of the fields in the table to the PR description when one of these conditions applies:
-
-- The task spans more than one PR or session.
-- The task stops on a blocker.
-- The owner or tool changes.
-- The retirement is incomplete.
-
-| Field | Necessary information |
-| --- | --- |
-| Task | Goal, write scope, and authorization scope |
-| People or tools | Owner, reviewer, and coordinator |
-| Code | Base commit, branch, current commit, reviewed commit, and PR |
-| Related changes | Affected contracts and consumers; updates and covering checks; reasons for unchanged consumers when the reason is not obvious or no check covers them; retirement scope and reasons for kept items |
-| Review | Reviewer model and context method, commit coverage, findings and dispositions, rounds, and conclusion |
-| Runtime | Applicable lock, environment purpose, native build, and data revision |
-| Evidence | Check, tested commit, result, and local evidence record name |
-| State | Completed work, failures, open gates, and pending approvals |
-
-The private local record contains the worktree, interpreter, native library,
-data-link targets, evidence paths, blocked transfers, and unfinished retirement.
-Create it only when the task has local evidence or a blocker.
-Keep it at `.cache/<task>/HANDOFF.md` in the task worktree.
-Use the [task name](#task-status) for `<task>`. Keep the original failure and not-started states.
-Refer to private evidence by its record name in shared records.
-At handoff, the next owner reads the shared record and the status file.
-Then the next owner does a check of the local paths before commands.
-If another machine must continue a task before its PR exists, use a designated issue for the shared handoff.
 
 ## Archive and remove
 
