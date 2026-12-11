@@ -128,10 +128,10 @@ def route_values(argv=None):
         values['record_file'] = a.record
     if a.verify_3d:
         verify_df_mode = a.df_mode if a.verify_df_mode is None else a.verify_df_mode
-        if a.df_mode == "experimental" and verify_df_mode != "experimental":
+        if verify_df_mode != a.df_mode:
             ap.error(
-                "--df-mode experimental cannot be paired with --verify-df-mode cfd_smooth; "
-                "Quick Design and 3D verification must use the same drag basis"
+                f"--df-mode {a.df_mode} cannot be paired with --verify-df-mode {verify_df_mode}; "
+                "Quick Design screening and 3D verification must use the same drag basis"
             )
         pwr_map = {'auto': 'auto', 'on': True, 'off': False}
         verify_spec = dict(

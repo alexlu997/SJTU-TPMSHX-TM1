@@ -209,19 +209,31 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
 
     requested_quick = args.get('df_mode') or 'cfd_smooth'
     screening_basis = next((getattr(d, 'drag_basis', None) for d in designs if getattr(d, 'drag_basis', None)), None)
+    screening_effective = (
+        screening_basis['effective_df_mode']
+        if screening_basis is not None and screening_basis.get('effective_df_mode')
+        else requested_quick
+    )
     verify_df_mode = spec.get('df_mode')
     if verify_df_mode is None:
-        verify_df_mode = requested_quick
-    if requested_quick == 'experimental' and verify_df_mode != 'experimental':
+        if requested_quick == 'experimental' and screening_basis is not None and screening_basis.get('stayed_smooth'):
+            raise ValueError(
+                "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
+                f"stayed smooth ({screening_basis.get('reason', '')}); restrict screening to one "
+                "experimental drag basis"
+            )
+        verify_df_mode = screening_effective
+    if verify_df_mode != screening_effective:
+        if requested_quick == 'experimental' and screening_basis is not None and screening_basis.get('stayed_smooth'):
+            raise ValueError(
+                "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
+                f"stayed smooth ({screening_basis.get('reason', '')}); restrict screening to one "
+                "experimental drag basis"
+            )
         raise ValueError(
-            "cannot run 3D verification with df_mode='cfd_smooth' after Quick Design requested "
-            "df_mode='experimental'; keep one drag basis across screening and 3D verification"
-        )
-    if requested_quick == 'experimental' and screening_basis is not None and screening_basis.get('stayed_smooth'):
-        raise ValueError(
-            "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
-            f"stayed smooth ({screening_basis.get('reason', '')}); restrict screening to one "
-            "experimental drag basis"
+            f"cannot run 3D verification with df_mode={verify_df_mode!r} after Quick Design screening "
+            f"used effective df_mode={screening_effective!r}; screening and 3D verification must use the "
+            "same drag basis"
         )
 
     return verify_candidates_3d(
@@ -305,6 +317,13 @@ def search(args, context):
         cases = load_cases(args['cases_file'])
         spec = args.get('verify_3d')
         if spec and spec.get('enabled', True):
+            req_quick = args.get('df_mode') or 'cfd_smooth'
+            req_verify = spec.get('df_mode')
+            if req_verify is not None and req_verify != req_quick:
+                raise ValueError(
+                    f"cannot pair Quick Design df_mode={req_quick!r} with verify_3d.df_mode={req_verify!r}; "
+                    "screening and 3D verification must use the same drag basis"
+                )
             from .verify_3d import _validate_unique_case_ids
             _validate_unique_case_ids(cases)
         control.check_cancelled()

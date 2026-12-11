@@ -354,12 +354,12 @@ def _velocity_window_record(topo, l, t, phase, stage, case, exc, **extra):
 
 
 def _window_lx_bounds(cases, topo, l, t, s, arrangement, lo_lx, lx_max, height):
-    """Return (lx_lo, lx_hi, failure, hi_clamp) keeping every case inside experimental application_u_mps."""
+    """Return (lx_lo, lx_hi, failure, hi_clamp) keeping every case inside native experimental application_u_mps."""
     lx_lo, lx_hi = lo_lx, lx_max
     hi_clamp = None
     with warning_scope({}), np.errstate(all='ignore'):
         for c in cases:
-            for _ in range(6):
+            for _ in range(8):
                 try:
                     dP_fracs(c, topo, l, t, s, lx_lo, arrangement, height=height, df_mode='experimental')
                 except QuickDesignDragVelocityError as exc:
@@ -370,13 +370,18 @@ def _window_lx_bounds(cases, topo, l, t, s, arrangement, lo_lx, lx_max, height):
                     u_obs = d['inlet_u_mps']
                     u_lo, u_hi = d['application_u_mps']
                     if u_obs > u_hi:
-                        lx_lo = max(lx_lo, lx_probe * (u_obs / u_hi) * (1.0 + 1e-11))
+                        if lx_probe >= lx_hi:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        cand_lo = lx_probe * (u_obs / u_hi)
+                        next_lo = min(lx_hi, cand_lo) if cand_lo > lx_lo else min(lx_hi, math.nextafter(lx_lo, lx_hi))
+                        if next_lo <= lx_lo:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        lx_lo = next_lo
+                        continue
                     if u_obs < u_lo:
-                        lx_hi = min(lx_hi, lx_probe * (u_obs / u_lo) * (1.0 - 1e-11))
                         hi_clamp = (c, exc)
-                    if lx_lo > lx_hi:
                         return None, None, (c, exc, lx_probe), hi_clamp
-                    continue
+                    return None, None, (c, exc, lx_probe), hi_clamp
                 try:
                     dP_fracs(c, topo, l, t, s, lx_hi, arrangement, height=height, df_mode='experimental')
                 except QuickDesignDragVelocityError as exc:
@@ -386,60 +391,91 @@ def _window_lx_bounds(cases, topo, l, t, s, arrangement, lo_lx, lx_max, height):
                     lx_probe = lx_hi
                     u_obs = d['inlet_u_mps']
                     u_lo, u_hi = d['application_u_mps']
-                    if u_obs > u_hi:
-                        lx_lo = max(lx_lo, lx_probe * (u_obs / u_hi) * (1.0 + 1e-11))
                     if u_obs < u_lo:
-                        lx_hi = min(lx_hi, lx_probe * (u_obs / u_lo) * (1.0 - 1e-11))
                         hi_clamp = (c, exc)
-                    if lx_lo > lx_hi:
-                        return None, None, (c, exc, lx_probe), hi_clamp
-                    continue
+                        if lx_probe <= lx_lo:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        cand_hi = lx_probe * (u_obs / u_lo)
+                        next_hi = max(lx_lo, cand_hi) if cand_hi < lx_hi else max(lx_lo, math.nextafter(lx_hi, lx_lo))
+                        if next_hi >= lx_hi:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        lx_hi = next_hi
+                        continue
+                    return None, None, (c, exc, lx_probe), hi_clamp
                 break
+            else:
+                return None, None, (c, QuickDesignDragVelocityError(
+                    f'failed to bracket experimental velocity window in Lx=[{lo_lx:g}, {lx_max:g}] m'), lx_lo), hi_clamp
     return lx_lo, lx_hi, None, hi_clamp
 
 
 def _window_s_bounds(cases, topo, l, t, s_lo, s_hi, arrangement, lo_lx, lx_max, height):
-    """Return (w_lo, w_hi, failure, hi_clamp) keeping every case inside experimental application_u_mps."""
+    """Return (w_lo, w_hi, failure, hi_clamp) keeping every case inside native experimental application_u_mps."""
     w_lo, w_hi = s_lo, s_hi
     s_power = 2.0 if height is None else 1.0
     hi_clamp = None
     last_err = None
 
-    def _tighten(s_probe, c, exc, lx_probe):
+    def _tighten(s_probe, is_lo_endpoint, c, exc, lx_probe):
         nonlocal w_lo, w_hi, hi_clamp, last_err
         last_err = (c, exc, s_probe)
         d = exc.details
         u_obs = d['inlet_u_mps']
         u_lo, u_hi = d['application_u_mps']
-        prev_lo, prev_hi = w_lo, w_hi
         if d['side'] == 'A' or arrangement != 'cross':
             if u_obs > u_hi:
-                w_lo = max(w_lo, s_probe * ((u_obs / u_hi) ** (1.0 / s_power)) * (1.0 + 1e-11))
+                if not is_lo_endpoint or s_probe >= w_hi:
+                    return False
+                cand_lo = s_probe * ((u_obs / u_hi) ** (1.0 / s_power))
+                next_lo = min(w_hi, cand_lo) if cand_lo > w_lo else min(w_hi, math.nextafter(w_lo, w_hi))
+                if next_lo <= w_lo:
+                    return False
+                w_lo = next_lo
+                return True
             if u_obs < u_lo:
-                w_hi = min(w_hi, s_probe * ((u_obs / u_lo) ** (1.0 / s_power)) * (1.0 - 1e-11))
                 hi_clamp = (c, exc, s_probe)
-            return w_lo > prev_lo or w_hi < prev_hi
+                if is_lo_endpoint or s_probe <= w_lo:
+                    return False
+                cand_hi = s_probe * ((u_obs / u_lo) ** (1.0 / s_power))
+                next_hi = max(w_lo, cand_hi) if cand_hi < w_hi else max(w_lo, math.nextafter(w_hi, w_lo))
+                if next_hi >= w_hi:
+                    return False
+                w_hi = next_hi
+                return True
+            return False
         # Crossflow side B: u_B = C / (sz(s) * Lx) with C = u_obs * sz(s_probe) * lx_probe.
         if height is not None:
             return False
         if u_obs > u_hi:
-            w_lo = max(w_lo, s_probe * (u_obs * lx_probe / (lx_max * u_hi)) * (1.0 + 1e-11))
+            if not is_lo_endpoint or s_probe >= w_hi:
+                return False
+            cand_lo = s_probe * (u_obs * lx_probe / (lx_max * u_hi))
+            next_lo = min(w_hi, cand_lo) if cand_lo > w_lo else min(w_hi, math.nextafter(w_lo, w_hi))
+            if next_lo <= w_lo:
+                return False
+            w_lo = next_lo
+            return True
         if u_obs < u_lo:
-            new_hi = s_probe * (u_obs * lx_probe / (lo_lx * u_lo)) * (1.0 - 1e-11)
-            if new_hi < w_hi:
-                w_hi = new_hi
-                hi_clamp = (c, exc, s_probe)
-        return w_lo > prev_lo or w_hi < prev_hi
+            hi_clamp = (c, exc, s_probe)
+            if is_lo_endpoint or s_probe <= w_lo:
+                return False
+            cand_hi = s_probe * (u_obs * lx_probe / (lo_lx * u_lo))
+            next_hi = max(w_lo, cand_hi) if cand_hi < w_hi else max(w_lo, math.nextafter(w_hi, w_lo))
+            if next_hi >= w_hi:
+                return False
+            w_hi = next_hi
+            return True
+        return False
 
-    for _ in range(16):
+    for _ in range(20):
         lo_a, _, err_lo, _ = _window_lx_bounds(cases, topo, l, t, w_lo, arrangement, lo_lx, lx_max, height)
         if lo_a is None:
-            if not _tighten(w_lo, *err_lo) or w_lo > w_hi:
+            if not _tighten(w_lo, True, *err_lo):
                 return None, None, last_err, hi_clamp
             continue
         hi_a, _, err_hi, _ = _window_lx_bounds(cases, topo, l, t, w_hi, arrangement, lo_lx, lx_max, height)
         if hi_a is None:
-            if not _tighten(w_hi, *err_hi) or w_lo > w_hi:
+            if not _tighten(w_hi, False, *err_hi):
                 return None, None, last_err, hi_clamp
             continue
         return w_lo, w_hi, None, hi_clamp
@@ -605,7 +641,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         return _window_lx_bounds(cases, topo, l, t, s, arrangement, lo_lx, lx_max, height)
 
     def _hot_screen(s):                                 # 全 K 热侧归一化 dP @Lx=lx_lo (解析, 无解)
-        """Return the max() hot-side ratio at the shortest allowed length, with its condition and pressure fraction."""
+        """Return the max() hot-side ratio at the shortest allowed length, with condition, fraction, and length."""
         lx_probe = lo_lx
         if effective_df_mode != 'cfd_smooth':
             lx_lo_s, _, _, _ = _lx_window_for(s)
@@ -618,16 +654,16 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             else:
                 dh = dP_fracs(c, topo, l, t, s, lx_probe, arrangement, height=height, df_mode=effective_df_mode)[0]
             if best is None or dh / c.dPlim_h > best[0]:
-                best = (dh / c.dPlim_h, c, dh)
+                best = (dh / c.dPlim_h, c, dh, lx_probe)
         return best
 
     def _dh_min(s):
         return _hot_screen(s)[0]
 
     def _screen_evidence(s, screen):
-        # The hot-side screen at the shortest length decides alone; the cold side does not take part.
-        ratio, case, fraction = screen
-        return dict(sample_span_m=s, Lx_m=lo_lx, limiting_sides=('A',), pressure_limit_ratio=ratio,
+        # The hot-side screen at the shortest allowed length decides alone; the cold side does not take part.
+        ratio, case, fraction, lx_sampled = screen
+        return dict(sample_span_m=s, Lx_m=lx_sampled, limiting_sides=('A',), pressure_limit_ratio=ratio,
                     dP_hot_frac=fraction, dP_hot_limit_frac=case.dPlim_h, hot_condition_id=case.case)
 
     # water_failure: (error, s) of the last bounded water search without a candidate.

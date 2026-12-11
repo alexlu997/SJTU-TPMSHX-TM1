@@ -174,6 +174,23 @@ def _speed_within_application_window(fluid: str, topology: str, u_min: float, u_
     return (lo - tol <= u_min and u_max <= hi + tol), (lo, hi)
 
 
+def _speed_outside_calibration_window(fluid: str, topology: str, u_min: float, u_max: float) -> tuple[bool, tuple[float, float] | None]:
+    """Check whether observed inlet speeds lie outside the measured HX calibration window."""
+    if fluid not in ('air', 'water', 'sco2') or topology not in ('Diamond', 'Gyroid'):
+        return False, None
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+    hx = load_preparation_df_parameters()['hx']
+    bounds = hx['runtime_u_mps'][fluid][topology]
+    tol = float(hx['velocity_absolute_tolerance_mps'])
+    lo, hi = float(bounds[0]), float(bounds[1])
+    outside = (
+        isfinite(u_min)
+        and isfinite(u_max)
+        and (u_min < lo - tol or u_max > hi + tol)
+    )
+    return outside, (lo, hi)
+
+
 def df_speed_admission(field, qualification, application, outside_rows, transfer_flags):
     """Admit Decision 1c-A speeds inside application_u_mps while preserving strict speed rejects."""
     sides: dict[str, dict[str, object]] = {}
@@ -186,28 +203,37 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
     if application.get('missing'):
         reasons.append('incomplete applicability evidence')
 
-    for row in outside_rows:
-        if not _is_df_speed_row(row):
-            continue
-        side = str(row['side'])
+    def _validate_speed_row(side: str, row: Mapping[str, object], *, require_outside_gate: bool) -> dict[str, object] | None:
         source = tuple(str(item) for item in (row.get('source') or ()))
+        if len(source) != 3 or source[0] != 'df-experimental':
+            reasons.append(f'{side}: invalid df-experimental inlet u check source {source!r}')
+            return None
         fluid, topology = source[1], source[2]
         expected_fluid, expected_topology = _side_fluid_and_topology(field, side)
-        if expected_fluid is not None and fluid != expected_fluid:
+        if expected_fluid is None or expected_topology is None:
+            reasons.append(f'{side}: missing side fluid/topology metadata for df-experimental admission')
+            return None
+        if fluid != expected_fluid:
             reasons.append(f'{side}: df-experimental fluid mismatch ({fluid} != {expected_fluid})')
-            continue
-        if expected_topology is not None and topology != expected_topology:
+            return None
+        if topology != expected_topology:
             reasons.append(f'{side}: df-experimental topology mismatch ({topology} != {expected_topology})')
-            continue
-        if row.get('status') not in ('outside_limit', 'within_margin'):
-            reasons.append(f"{side}: df-experimental status {row.get('status')!r} is not admissable")
-            continue
+            return None
+        ok_hx, hx_reason = _approved_hx_source(fluid, topology, _side_df_sources(field, side))
+        if not ok_hx:
+            reasons.append(f'{side}: {hx_reason} for df-experimental speed admission')
+            return None
+        status = str(row.get('status'))
+        valid_statuses = ('outside_limit',) if require_outside_gate else ('outside_limit', 'within_margin')
+        if status not in valid_statuses:
+            reasons.append(f'{side}: df-experimental status {status!r} is not admissable')
+            return None
         minimum = row.get('minimum')
         maximum = row.get('maximum')
         if not (isinstance(minimum, (list, tuple)) and isinstance(maximum, (list, tuple))
                 and len(minimum) >= 1 and len(maximum) >= 1):
             reasons.append(f'{side}: missing observed inlet speed for df-experimental admission')
-            continue
+            return None
         u_min, u_max = float(minimum[0]), float(maximum[0])
         within_app, app_bounds = _speed_within_application_window(fluid, topology, u_min, u_max)
         if not within_app:
@@ -215,28 +241,55 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
                 f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
                 f'outside preparation window {app_bounds}'
             )
-            continue
+            return None
+        outside_cal, cal_bounds = _speed_outside_calibration_window(fluid, topology, u_min, u_max)
+        if not outside_cal:
+            reasons.append(
+                f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                f'is inside measured calibration window {cal_bounds}'
+            )
+            return None
         allowed = row.get('allowed_bounds')
+        if status == 'outside_limit':
+            if not (isinstance(allowed, (list, tuple)) and len(allowed) == 2):
+                reasons.append(f'{side}: missing strict admission gate bounds for df-experimental admission')
+                return None
+            gate_lo, gate_hi = float(allowed[0]), float(allowed[1])
+            if not (u_min < gate_lo or u_max > gate_hi):
+                reasons.append(
+                    f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                    f'is not outside strict admission gate ({gate_lo:g}, {gate_hi:g})'
+                )
+                return None
         strict_msg = (
             f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s outside strict calibration gate '
             f'{tuple(allowed) if allowed is not None else None} m/s; {NO_MEASURED_SPEED_DATA_NOTE}'
         )
-        strict_reasons.append(strict_msg)
-        admitted_checks.append(row)
-        sides[side] = dict(
+        return dict(
             fluid=fluid,
             topology=topology,
             inlet_u_min_mps=u_min,
             inlet_u_max_mps=u_max,
             application_window_mps=list(app_bounds) if app_bounds is not None else None,
             strict_allowed_bounds_mps=list(allowed) if allowed is not None else None,
-            status=str(row.get('status')),
+            status=status,
             strict_reason=strict_msg,
             note=NO_MEASURED_SPEED_DATA_NOTE,
         )
 
-    # Also match <side>:df_velocity_extrapolated transfer flags when inside application_u_mps
-    # (including within_margin speeds between runtime_u and [0.9*lo, 1.1*hi]).
+    for row in outside_rows:
+        if not _is_df_speed_row(row):
+            continue
+        side = str(row['side'])
+        entry = _validate_speed_row(side, row, require_outside_gate=True)
+        if entry is None:
+            continue
+        strict_reasons.append(str(entry['strict_reason']))
+        admitted_checks.append(row)
+        sides[side] = entry
+
+    # Also match <side>:df_velocity_extrapolated flags against a real df-experimental inlet u check row
+    # (including within_margin speeds outside runtime_u and inside [0.9*lo, 1.1*hi]). No metadata-only approval.
     inlet_rows = application.get('checks', {}).get('inlet', ())
     for flag in transfer_flags:
         if not flag.endswith(':df_velocity_extrapolated'):
@@ -255,49 +308,13 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
             and tuple(str(x) for x in (row.get('source') or ()))[:1] == ('df-experimental',)
         ]
         if len(matched_inlet) != 1:
-            # Fallback to recorded df_application inlet_u_mps when applicability row is absent.
-            src_list = _side_df_sources(field, side)
-            fluid, topology = _side_fluid_and_topology(field, side)
-            inlet_u = next((s.get('inlet_u_mps') for s in src_list if s.get('inlet_u_mps') is not None), None)
-            if fluid is None or topology is None or inlet_u is None or isinstance(inlet_u, bool):
-                reasons.append(f'{side}: incomplete inlet speed evidence for {flag}')
-                continue
-            u_val = float(inlet_u)
-            within_app, app_bounds = _speed_within_application_window(fluid, topology, u_val, u_val)
-            if not within_app:
-                reasons.append(f'{side}: {fluid}/{topology} speed {u_val:g} m/s outside preparation window {app_bounds}')
-                continue
-            strict_msg = f'{side}: {fluid}/{topology} inlet u={u_val:g} m/s outside calibration speed window; {NO_MEASURED_SPEED_DATA_NOTE}'
-            strict_reasons.append(strict_msg)
-            sides[side] = dict(
-                fluid=fluid, topology=topology, inlet_u_min_mps=u_val, inlet_u_max_mps=u_val,
-                application_window_mps=list(app_bounds) if app_bounds is not None else None,
-                strict_allowed_bounds_mps=None, status='within_margin',
-                strict_reason=strict_msg, note=NO_MEASURED_SPEED_DATA_NOTE,
-            )
-            admitted_flags.append(flag)
+            reasons.append(f'{side}: missing df-experimental inlet u check row for {flag}')
             continue
-        row = matched_inlet[0]
-        source = tuple(str(item) for item in (row.get('source') or ()))
-        fluid, topology = source[1], source[2]
-        minimum, maximum = row.get('minimum'), row.get('maximum')
-        u_min, u_max = float(minimum[0]), float(maximum[0])
-        within_app, app_bounds = _speed_within_application_window(fluid, topology, u_min, u_max)
-        if not within_app:
-            reasons.append(f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s outside preparation window {app_bounds}')
+        entry = _validate_speed_row(side, matched_inlet[0], require_outside_gate=False)
+        if entry is None:
             continue
-        allowed = row.get('allowed_bounds')
-        strict_msg = (
-            f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s outside calibration speed window '
-            f'(strict gate {tuple(allowed) if allowed is not None else None} m/s); {NO_MEASURED_SPEED_DATA_NOTE}'
-        )
-        strict_reasons.append(strict_msg)
-        sides[side] = dict(
-            fluid=fluid, topology=topology, inlet_u_min_mps=u_min, inlet_u_max_mps=u_max,
-            application_window_mps=list(app_bounds) if app_bounds is not None else None,
-            strict_allowed_bounds_mps=list(allowed) if allowed is not None else None,
-            status=str(row.get('status')), strict_reason=strict_msg, note=NO_MEASURED_SPEED_DATA_NOTE,
-        )
+        strict_reasons.append(str(entry['strict_reason']))
+        sides[side] = entry
         admitted_flags.append(flag)
 
     passed = not reasons and bool(admitted_checks or admitted_flags)

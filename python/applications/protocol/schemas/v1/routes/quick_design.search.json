@@ -71,7 +71,45 @@
       },
       "required": ["cases_file", "mode", "arrangement", "refine", "rho_s_kg_m3", "k_s_W_mK", "prop_model"],
       "additionalProperties": false,
-      "oneOf": [{"required": ["output_dir"]}, {"required": ["workbook_file"]}]
+      "oneOf": [{"required": ["output_dir"]}, {"required": ["workbook_file"]}],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verify_3d": {
+                "type": "object",
+                "required": ["df_mode"],
+                "properties": {
+                  "enabled": {"not": {"const": false}},
+                  "df_mode": {"const": "experimental"}
+                }
+              }
+            },
+            "required": ["verify_3d"]
+          },
+          "then": {
+            "required": ["df_mode"],
+            "properties": {"df_mode": {"const": "experimental"}}
+          }
+        },
+        {
+          "if": {
+            "required": ["df_mode", "verify_3d"],
+            "properties": {
+              "df_mode": {"const": "experimental"},
+              "verify_3d": {
+                "type": "object",
+                "required": ["df_mode"],
+                "properties": {
+                  "enabled": {"not": {"const": false}},
+                  "df_mode": {"const": "cfd_smooth"}
+                }
+              }
+            }
+          },
+          "then": false
+        }
+      ]
     },
     "grid_counts": {
       "type": "array",

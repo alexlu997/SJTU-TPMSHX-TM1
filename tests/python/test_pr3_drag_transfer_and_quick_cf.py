@@ -1010,3 +1010,183 @@ def test_r1_08_claims_record_each_used_exception_separately_and_pass_schema():
     validator = jsonschema.Draft202012Validator(schema, registry=catalog.registry)
     validator.validate(claims_both)
     validator.validate(claims_tr)
+
+
+# ---------------------------------------------------------------------------
+# 7. Astra Round 2 review regressions (R2-01 .. R2-05)
+# ---------------------------------------------------------------------------
+
+def test_r2_01_speed_admission_rejects_smooth_source_and_within_original_flag():
+    # Counterexample 1: smooth-wall air field with no df-experimental inlet u check row
+    # and metadata extrapolated=True, inlet_u_mps=6.0 -> MUST NOT be admitted by 1c-A!
+    cfg_smooth = ComputeConfig(
+        fluid_A=FluidConfig(type="air", u_mps=10.0, T_in_K=400.0, P_in_Pa=150_000.0),
+        fluid_B=FluidConfig(type="air", u_mps=10.0, T_in_K=350.0, P_in_Pa=150_000.0),
+        geometry=GeometryConfig(tpms="Gyroid", L_cell_mm=7.0, t_wall_mm=0.6, L_dom_m=1.0, H_dom_m=0.5, Lz_m=0.5),
+        solver=SolverConfig(Nx=6, Ny=4, Nz=4, max_outer_ltne=15),
+        bc_A=PartialBCConfig(dir=0),
+        bc_B=PartialBCConfig(dir=2),
+        extrap=ExtrapPolicy(allow=True),
+        df_mode="cfd_smooth",
+    )
+    field_smooth = run_case(prepare_case(cfg_smooth, case_id="r2-01-smooth-base"))
+    meta_s = mutable_data(field_smooth.metadata)
+    meta_s["parameters"]["df_application"] = {
+        "A": {
+            "scope": "CFD-smooth-wall",
+            "campaign": "water-sco2-cfd-fixed-v2",
+            "extrapolated": True,
+            "inlet_u_mps": 6.0,
+        },
+        "B": {"scope": "CFD-smooth-wall", "campaign": "water-sco2-cfd-fixed-v2"},
+    }
+    field_smooth_fake = replace(field_smooth, metadata=meta_s)
+    perf_smooth_fake = evaluate(field_smooth_fake)
+    assert perf_smooth_fake.qualification["design"]["eligible"] is False
+    acc_smooth_fake = evaluate_research_acceptance(
+        field_smooth_fake, perf_smooth_fake.qualification,
+        corner_limit=0.05, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert acc_smooth_fake["passed"] is False
+    assert acc_smooth_fake["df_speed_admission"]["passed"] is False
+
+    # Counterexample 2: calibrated HX field with u inside runtime_u (status='within_original')
+    # and forced extrapolated=True -> MUST NOT be admitted by 1c-A!
+    cfg_cal = _shanghai_air_water_cfg(l_dom=0.182, h_dom=0.042, lz=0.042, air_u=18.0, water_u=0.15)
+    cfg_cal.solver = SolverConfig(Nx=6, Ny=4, Nz=2, max_outer_ltne=15)
+    field_cal = run_case(prepare_case(cfg_cal, case_id="r2-01-cal-base"))
+    meta_c = mutable_data(field_cal.metadata)
+    meta_c["parameters"]["df_application"]["A"]["extrapolated"] = True
+    field_cal_fake = replace(field_cal, metadata=meta_c)
+    perf_cal_fake = evaluate(field_cal_fake)
+    assert perf_cal_fake.qualification["design"]["eligible"] is False
+    acc_cal_fake = evaluate_research_acceptance(
+        field_cal_fake, perf_cal_fake.qualification,
+        corner_limit=0.05, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert acc_cal_fake["passed"] is False
+    assert acc_cal_fake["df_speed_admission"]["passed"] is False
+
+
+def test_r2_02_bidirectional_drag_basis_matching_at_cli_protocol_and_saved_record(tmp_path):
+    from tm1.applications.design import cli, record, workflow
+    from tm1.applications.protocol.catalog import Catalog
+
+    xlsx = tmp_path / "cases.xlsx"
+    xlsx.write_bytes(b"")
+    out_xlsx = tmp_path / "out.xlsx"
+
+    # 1. CLI rejects BOTH directions: smooth+experimental AND experimental+smooth.
+    with pytest.raises(SystemExit):
+        cli.route_values([
+            "--xlsx", str(xlsx), "--out", str(out_xlsx),
+            "--df-mode", "cfd_smooth", "--verify-3d", "--verify-df-mode", "experimental",
+        ])
+    with pytest.raises(SystemExit):
+        cli.route_values([
+            "--xlsx", str(xlsx), "--out", str(out_xlsx),
+            "--verify-3d", "--verify-df-mode", "experimental",
+        ])
+    with pytest.raises(SystemExit):
+        cli.route_values([
+            "--xlsx", str(xlsx), "--out", str(out_xlsx),
+            "--df-mode", "experimental", "--verify-3d", "--verify-df-mode", "cfd_smooth",
+        ])
+
+    # 2. Protocol schema rejects BOTH directions on quick_design.search args!
+    catalog = Catalog()
+    base_args = dict(
+        cases_file=str(xlsx), mode="auto", arrangement="cross", refine=False,
+        rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model="const", output_dir=str(tmp_path / "out"),
+    )
+    with pytest.raises(Exception):
+        catalog.validate("quick_design.search", "args", dict(
+            base_args, verify_3d=dict(enabled=True, df_mode="experimental"),
+        ))
+    with pytest.raises(Exception):
+        catalog.validate("quick_design.search", "args", dict(
+            base_args, df_mode="cfd_smooth", verify_3d=dict(enabled=True, df_mode="experimental"),
+        ))
+    with pytest.raises(Exception):
+        catalog.validate("quick_design.search", "args", dict(
+            base_args, df_mode="experimental", verify_3d=dict(enabled=True, df_mode="cfd_smooth"),
+        ))
+    # Matching pairs validate cleanly.
+    catalog.validate("quick_design.search", "args", dict(
+        base_args, df_mode="experimental", verify_3d=dict(enabled=True, df_mode="experimental"),
+    ))
+    catalog.validate("quick_design.search", "args", dict(
+        base_args, df_mode="cfd_smooth", verify_3d=dict(enabled=True, df_mode="cfd_smooth"),
+    ))
+
+    # 3. Saved-record verification rejects smooth screening paired with experimental 3D verify!
+    dc = DesignCase(
+        case=1, hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=1.0,
+        cold_fluid="air", T_in_c=350.0, P_in_c=150_000.0, mdot_c=1.0,
+        Q=20_000.0, dPlim_h=0.10, dPlim_c=0.10,
+    )
+    cand = Design(feasible=True, topo="Gyroid", l=7.0, t=0.6, s=0.5, Lx=0.5, V=0.125, weight=50.0)
+    rec_path = tmp_path / record.FILE_NAME
+    record.write(
+        rec_path, cases_file=str(xlsx), cases=[dc],
+        options=dict(mode="fixed", arrangement="cross", refine=False,
+                     rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model="const"),
+        designs=[cand], termination_reason="completed", elapsed_s=0.1,
+        provenance={"status": "not_recorded", "reason": "test"},
+    )
+    with pytest.raises(ValueError, match="same drag basis"):
+        workflow._verify_screening(
+            dict(screening_record=str(rec_path), verify_3d=dict(enabled=True, df_mode="experimental")),
+            tmp_path / "verify-out",
+            control=None,
+        )
+
+
+def test_r2_03_sizing_keeps_native_velocity_endpoint_within_tolerance():
+    # Astra R2-03 counterexample: Gyroid 7/0.6 air counterflow at s=0.45 m where u_A
+    # equals 24.549241742563385 m/s (within native 1e-12 tolerance of application_u_mps[1]).
+    dc = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=2.3925289651262647,
+        cold_fluid="air", T_in_c=350.0, P_in_c=150_000.0, mdot_c=2.3925289651262647,
+        Q=1_000.0, dPlim_h=0.99, dPlim_c=0.99,
+    )
+    # Native pressure_fractions accepts s=0.45 m cleanly.
+    frac_h, frac_c = pressure_fractions(
+        dc, "Gyroid", 7.0, 0.6, s=0.45, Lx=0.10, arrangement="counter", df_mode="experimental",
+    )
+    assert 0.0 < frac_h < 0.99 and 0.0 < frac_c < 0.99
+    # size_fixed_cell MUST NOT reject the closed singleton endpoint [0.45, 0.45] m!
+    d = size_fixed_cell(
+        [dc], "Gyroid", 7.0, 0.6,
+        arrangement="counter", prop_model="const",
+        max_span_m=0.45, max_length_m=0.45, df_mode="experimental",
+    )
+    assert d.code != "quick.df_velocity_window", f"unexpected endpoint rejection: {d.details}"
+    assert d.feasible is True
+    assert d.s == pytest.approx(0.45, rel=0.0, abs=1e-15)
+
+
+def test_r2_04_hot_screen_pressure_rejection_records_actual_sampled_length():
+    # Astra R2-04 counterexample: Gyroid 7/0.6 air crossflow where B-side velocity window
+    # raises the sampled length above lo_lx=0.014 m. Recorded Lx_m MUST replay the exact dP!
+    dc = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=0.8,
+        cold_fluid="air", T_in_c=350.0, P_in_c=150_000.0, mdot_c=0.8,
+        Q=5_000.0, dPlim_h=0.001, dPlim_c=0.99,
+    )
+    d = size_fixed_cell(
+        [dc], "Gyroid", 7.0, 0.6,
+        arrangement="cross", prop_model="const",
+        max_span_m=0.45, max_length_m=0.45, df_mode="experimental",
+    )
+    assert d.feasible is False
+    assert d.code == "quick.pressure_at_max_span"
+    ev = d.details[0]["details"]
+    assert ev["Lx_m"] > 0.014
+    replayed_h, _ = pressure_fractions(
+        dc, "Gyroid", 7.0, 0.6, s=ev["sample_span_m"], Lx=ev["Lx_m"],
+        arrangement="cross", df_mode="experimental",
+    )
+    assert replayed_h == pytest.approx(ev["dP_hot_frac"], rel=1e-12, abs=1e-15)
