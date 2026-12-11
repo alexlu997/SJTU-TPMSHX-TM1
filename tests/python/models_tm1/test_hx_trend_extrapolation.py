@@ -5,7 +5,7 @@ import pytest
 from tm1.physical_models.df_surrogate.experimental_correction import apply_correction, correction_scale
 
 
-@pytest.mark.parametrize('fluid, speed, factor', [('air', 30., 2.649010286988306),
+@pytest.mark.parametrize('fluid, speed, factor', [('air', 30., 2.8475190),
                                                 ('water', .3, 4.198913430360186)])
 def test_frozen_hx_transfer_is_explicit_and_does_not_reselect_a_geometry_fit(fluid, speed, factor):
     base_k, base_f = np.array([1e-8, 2e-8]), np.array([300., 600.])

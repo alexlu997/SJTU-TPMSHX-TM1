@@ -55,7 +55,7 @@ def test_physical_cells_feed_full_local_drag_for_every_direction(monkeypatch, di
     local_K, local_cF = predict_K_cF_vec('Gyroid', L, t, eps / 2.)
     state = native_prepared_state(case)
     for index, (side, direction, factor) in enumerate(zip(
-            ('A', 'B'), directions, (2.649010286988306, 4.198913430360186))):
+            ('A', 'B'), directions, (2.8475190, 4.198913430360186))):
         expected_K, expected_cF = ((v.T if direction < 2 else v) for v in (local_K, local_cF * factor))
         expected_eps = eps.T if direction < 2 else eps
         if direction in (1, 3):

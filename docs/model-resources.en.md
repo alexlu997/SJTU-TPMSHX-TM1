@@ -173,39 +173,25 @@ Former D/G=1.77/1.07 and anchored γ≈1.809/1.130 stay only to interpret histor
 
 ## Shanghai Gyroid air resistance calibration
 
-The production value is `sF = 2.649010286988306`, version `shanghai-air-straight-20260401-v1`. It corrects the inertial term of the fixed CFD baseline. Baseline values are `K0 = 5.370404288696783e-8 m²` and `cF0 = 199.05002405781562 m⁻¹`. Corrected `cF = sF × cF0 = 527.2855613544234 m⁻¹`. K0 stays unchanged.
+Experimental mode uses `sF = 2.8475190` for air. The resource version is `shanghai-air-straight-3d-20260401-v2`. It uses the April 1 straight-air measurements to estimate core drag. The water factor is `4.198913430360186` from straight-water measurements. Both factors multiply the inertial coefficient of the CFD model. For air, `cF0 = 199.05002405781562 m⁻¹` gives `cF = 566.7987254550872 m⁻¹`. The permeability is `K0 = 5.370404288696783e-8 m²`. Both Nu multipliers are one.
 
-The source is `water-air_G7-t0p6_shanghai_experiment_20260401.xlsx` under local `data/raw_data/experiments/water_air/`. It uses `Sheet1` rows 4–18, cases 2–16. On April 1, air travels straight along +x. Water uses staggered openings along −y. On April 7, air and water exchange channels while the specimen and other piping stay unchanged. That dataset is for transfer validation only and does not enter this fit.
+| Shanghai experiment | Straight flow along +x | Flow through staggered openings along −y |
+| --- | --- | --- |
+| April 1 | Air. This side supplied the air fit. | Water. External pipe and manifold losses contribute to the measured drop. |
+| April 7 | Water. Use the high-flow measurements to test the water factor. | Air. Use the measurements to test the air factor after the fluids exchange channels. |
 
-| Input | Source fields and conversion |
+The solver reports the static pressure drop between the core inlet and outlet. The test rig has taps on the external pipes. The straight-channel fit can absorb part of the unknown external loss. For the staggered paths, the predicted core pressure drop is normally lower than the measured pressure drop. The difference alone cannot identify pipe or manifold loss. Install pressure taps at both core faces. Keep the external taps to measure the pressure drop between each core face and its external tap.
+
+The source is `Sheet1` in the local April 1 Shanghai Gyroid water-air workbook. The coupled 3D solver used a port-refined 92 × 14 × 10 grid. It used recorded mass flows (air F×K/I and water H×L/J), inlet temperatures (AC and Y), and absolute inlet pressures (AE and AA plus 101325 Pa). The air reference was the tap difference AE − AF. The pressure fit minimized the mean squared relative error for each side with fixed permeability and Nu. The released air factor comes from that two-factor fit. The released water factor comes from its separate straight-channel calibration.
+
+The 11 air groups above the 2000 Pa development threshold were G2, G4–G6, G8–G10, G12–G14 and G16. G1 was below the threshold. G3, G7, G11 and G15 formed the retrospective holdout. April 7 was a separate transfer check. The one-dimensional air fit in `fit_experimental_effective` reproduces the earlier reference.
+
+| Quantity | Range |
 | --- | --- |
-| Mass flow | Nominal mass flow in F, kg/s |
-| Temperature | AC/AD inlet/outlet temperatures in °C, converted to K and averaged |
-| Pressure | AE/AF gauge pressures in Pa, each increased by 101325 Pa for absolute pressure |
-| Area and length | Single-channel area A = 6.50e-4 m². L = 0.182 m |
-| Air properties | R = 287.05 J/(kg K). Current air_viscosity evaluates μ at mean temperature |
+| Uniform symmetric Gyroid | Cell 7 mm, wall 0.6 mm, core 182 × 42 × 42 mm, offset δ = 0 |
+| Straight-air fit, inlet pore speed | 8.009702850800005–22.44565081891314 m/s |
+| Straight-air fit, inlet Reynolds number | 1005–10027 |
+| Straight-air fit, inlet temperature and absolute pressure | 370.66–439.44 K and 106.92–304.75 kPa |
+| Approved air computation window | 3.912822900405603–24.546710397710296 m/s |
 
-With `T̄ = (Tin + Tout)/2` and `G = ṁ/A`, the one-dimensional compressible model is:
-
-```text
-Pout² = Pin² − 2 R T̄ L (μ G/K0 + sF cF0 G²)
-Δp_pred = Pin − sqrt(Pout²)
-Objective = mean((Δp_pred/Δp_exp − 1)²)
-```
-
-K0 is fixed. Only sF is fitted. Existing Δp ≥ 2000 Pa and duplicate-row exclusions stay. Low-flow case 1 lies outside the calibration range. Its calculation, extrapolation notice, and separate error stay.
-
-It does not enter conclusions for cases 2–16. `python -m tm1.development.validation.df_refit.fit_experimental_effective` recalculates from the workbook. It outputs source file, sheet, row, and reviewed coefficients without overwriting production parameters.
-
-The geometry is a uniform, symmetric Gyroid 7/0.6 mm, 182×42×42 mm exchanger, without zones and with δ=0. [Architecture constraints](architecture.md) still validate ports and other physical limits. This effective resistance correction belongs to this experiment and model convention. It is not a universal fluid constant independent of device, area, or pressure definition.
-
-| Velocity convention | Air pore-velocity range (m/s) |
-| --- | --- |
-| Original one-dimensional calibration | 8.026110584256458–22.441995588974073 |
-| Formal inlet-density/pore-area convention for calibration extrapolation notices | 8.027855328062564–22.446874107951544 |
-| Historical approved computation range | 3.912822900405603–24.546710397710296 |
-
-Coefficient selection follows the air side. Existing nine ordered air/water/sCO₂ pairings still depend on per-side physical checks for computability. Experimental accuracy is shown only for reviewed air–water cases. Air–air and air–sCO₂ do not inherit equal accuracy. Runs outside the calibration window but inside the permitted computational range continue with an extrapolation notice.
-Permission to run does not establish qualification. The current original-range rule still applies to inlet and local samples.
-
-The correction is applied one time across pressure initialization, SIMPLE, and prepared Case resources. Previous Case replay uses saved model parameters without applying the new table again. No extra common multiplier from earlier research is adopted. This documentation work changes no coefficients, ranges, or numerical thresholds for other topologies or fluids.
+Between the fit and application limits, the solver keeps the factor and records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For water, the source fit starts at 0.10 m/s. Lower speeds inside its application window receive a warning. Smooth CFD uses the original CFD coefficients.
