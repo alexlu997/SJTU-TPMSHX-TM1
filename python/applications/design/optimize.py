@@ -19,7 +19,9 @@ from tm1.model_configs.df_domain import TRAIN_L as L_BOUNDS, TRAIN_T as T_BOUNDS
 def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
                      maxiter: int = 20, rho_s: float = RHO_S,
                      k_s: float = K_STEEL, prop_model: str = "const",
-                     height=None, control: RunControl | None = None) -> Design:
+                     height=None, control: RunControl | None = None,
+                     max_span_m: float | None = None,
+                     max_length_m: float | None = None) -> Design:
     """从 baseline (topo,l,t) warm-start, Nelder-Mead 在凸包内对 (l,t) 求 min-V。
     外形每评估由 size_fixed_cell 内定 (串行, 每次一整定尺含 all-K 校正 → 单次贵)。
     不可行/不优于 baseline → 回退 baseline。
@@ -27,6 +29,11 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
     低上限 → 早停 (避免死追 <0.5% 微改善花数倍时间)。fatol 单位 m³ (1e-6=1mL≈0.5%V)。"""
     from .cases import validate_design_cases
     validate_design_cases(cases)
+    bound_kwargs = {}
+    if max_span_m is not None:
+        bound_kwargs['max_span_m'] = max_span_m
+    if max_length_m is not None:
+        bound_kwargs['max_length_m'] = max_length_m
     topo = baseline.topo
     control = control or RunControl()
 
@@ -37,7 +44,8 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
                 and T_BOUNDS[0] <= t <= T_BOUNDS[1]):
             return 1e9
         d = size_fixed_cell(cases, topo, l, t, arrangement, rho_s=rho_s,
-                            k_s=k_s, prop_model=prop_model, height=height, control=control)
+                            k_s=k_s, prop_model=prop_model, height=height, control=control,
+                            **bound_kwargs)
         return d.V if d.feasible else 1e9
 
     res = minimize(obj, np.array([baseline.l, baseline.t]),
@@ -45,7 +53,7 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
                    options={"xatol": 0.05, "fatol": 1e-6, "maxiter": maxiter})
     d = size_fixed_cell(cases, topo, float(res.x[0]), float(res.x[1]),
                         arrangement, rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-                        height=height, control=control)
+                        height=height, control=control, **bound_kwargs)
     if (not d.feasible) or d.V >= baseline.V:      # 下界对照 → 回退
         return baseline
     return d

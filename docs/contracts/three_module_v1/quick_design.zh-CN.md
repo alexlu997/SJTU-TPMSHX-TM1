@@ -140,3 +140,19 @@ W = min(请求进程数, B, 候选数) 个 loky 进程。每个进程内各候�
 显示的提示文本及其去重不变，因此一条显示提示可以有两条记录。
 `ForwardResult.diagnostic_records` 先列准备记录，再列求解器记录。
 工作簿增加 `失败代码`（候选的代码）和 `终验代码`（各最终工况的代码）两列。
+
+## 米级包络扩展与 Top-K 三维复核
+
+`sizing.size_fixed_cell`、`select.enumerate_select`、`optimize.warm_start_joint` 和 `workflow.run_design` 支持显式参数 `max_span_m` 与 `max_length_m`（单位 m）。
+两者默认均为 `0.450 m`（`S_MAX` 与 `LX_MAX`），默认不启复核时既有算例结果保持逐位一致。
+串行路径与 `loky` 并行路径均显式透传该上限。
+CLI `main.py design` 新增 `--max-span-mm`、`--max-length-mm`、`--record`（输出 `quick_design.json`）与 `--verify-3d` 选项组。
+
+`python/applications/design/verify_3d.py` 对快速设计可行候选 Top-K（默认 `K = 3`，按体积升序、重量与构型名确定性打破并列）执行完整三维复核：
+
+- **质量流量与单一阻力口径契约**：每个候选将 `Lx`、`s`、`height`（或 `s`）映射为三维 `(L_dom_m, H_dom_m, Lz_m)`，热侧固定在 A 侧、冷侧固定在 B 侧，并通过 `prepare_fixed_mass_flow_case` 保持各工况规定总质量流量不变。同一次复核研究仅使用单一 `df_mode`（`cfd_smooth` 或 `experimental`），不在失败时回退切换阻力模型。
+- **端口模板与网格分档**：支持 `full_open`、`shanghai_staggered` 与分数局部端口模板 `partial_template`。已验证粗/细档保留上海错列口 `92x14x10` / `156x26x18`（`port_wall_refine=true`）与一米全开口 `32x16x16` / `64x32x32`（`port_wall_refine=false`）；其余几何调用 `suggest_grid_3d` 并核验 `port_wall_refine` 首层比例与拉伸比，防止米级跨度盲目套用固定 56 μm 壁面层。新端口布置可使用 `measure_three_grid_levels` 至少实测三档网格并记录耗时。
+- **双轨推荐与细网终验**：粗网三维结果按原约束与资格重排后，对入围候选执行细网终验。换热量 `Q`、双侧压降 `dP_A/dP_B` 与双侧出口温度 `T_out_A/T_out_B` 五项指标相对细网变化须均不超过 1%，且约束与资格不翻转；若首选翻转，顺延复核其余入围候选或标为 `not_final_checked`。跳过细网复核时仅标为 `pending_fine_check`（待核）。
+  - **正式推荐**：全部工况在细网上通过原约束与严格 `design_eligible`，且无迁移、外推或研究例外标志。
+  - **探索推荐**：仅在无正式推荐时触发；全部工况在细网上通过原约束与研究准入，且仅使用用户已批准的例外项（当前为通过 `python/postprocess/research_admission.py` 复用的三维 `allow_low_re_corners`，单侧无符号低 Re 热负荷占比不超过 5%）。任何未批准拒因（如空气高 Re 超出裕度上限）均不给推荐（`none`）。
+- **记录、声明与分侧精度说明**：复核通过 `record.py` 在 `quick_design.json` 写入 `verification_3d`（格式 `quick_design_verify_3d_v1`），复用 `claims.py` 字段（保持 `experimental_validation = not_established`），并在 Excel 工作簿新增 `"3D 复核对照"` 表。记录与表格分开注明空气侧与水侧精度状态，并明确水侧换热量因现有实验冷热不闭合尚未建立 10% 实物验收，绝不以直通空气 0.90% 冒充双侧精度。

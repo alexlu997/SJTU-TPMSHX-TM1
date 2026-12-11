@@ -209,3 +209,19 @@ Each notice has the side, the actual cell size and wall thickness in mm, the str
 The displayed notice text and its deduplication do not change, so one displayed notice can have two records.
 `ForwardResult.diagnostic_records` holds the preparation records, then the solver records.
 The workbook adds the columns `失败代码` (code of the candidate) and `终验代码` (codes of each final condition).
+
+## Meter-scale bounds and Top-K 3D verification
+
+`sizing.size_fixed_cell`, `select.enumerate_select`, `optimize.warm_start_joint`, and `workflow.run_design` accept optional `max_span_m` and `max_length_m` limits in meters.
+Both limits default to `0.450 m` (`S_MAX` and `LX_MAX`) so existing default runs keep bit-identical results.
+Both serial and `loky` parallel paths forward explicit limits unchanged.
+The CLI `main.py design` adds `--max-span-mm`, `--max-length-mm`, `--record` (writes `quick_design.json`), and `--verify-3d` options.
+
+`python/applications/design/verify_3d.py` verifies up to Top-K feasible screening candidates (default `K = 3`, sorted deterministically by volume, weight, and configuration ID) with the full 3D solver:
+
+- **Mass-flow and drag-basis contract**: Each candidate maps `Lx`, `s`, and `height` (or `s`) to 3D `(L_dom_m, H_dom_m, Lz_m)` with the hot stream on side A and the cold stream on side B. Preparation calls `prepare_fixed_mass_flow_case` to keep prescribed total mass flows invariant across geometry and port changes. One verification study uses one fixed `df_mode` (`cfd_smooth` or `experimental`) with no fallback between drag models.
+- **Port templates and grid tiers**: Supported port templates are `full_open`, `shanghai_staggered`, and fractional `partial_template`. Verified coarse/fine tiers use `92x14x10` / `156x26x18` (`port_wall_refine=true`) for Shanghai-scale staggered ports and `32x16x16` / `64x32x32` (`port_wall_refine=false`) for 1.0 x 0.5 x 0.5 m full-open cores. Other geometries call `suggest_grid_3d` and inspect `port_wall_refine` first-cell and stretch ratios so fixed 56 um wall layers are not applied blindly at meter scale. Use `measure_three_grid_levels` to check at least three grid levels for new port layouts.
+- **Two-track recommendation and fine-grid check**: Coarse 3D results re-rank candidates by feasibility and eligibility, then run a fine-grid check on the shortlisted design. All five engineering metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, `T_out_B`) must stay within 1% between coarse and fine grids with no constraint or eligibility flip. If the top candidate flips, verification checks the next shortlisted candidate or marks the result `not_final_checked`. Skipping the fine-grid check marks the result `pending_fine_check`.
+  - **Formal recommendation**: All conditions pass the original constraints on the fine grid, pass strict `design_eligible`, and have no transfer, extrapolation, or research-exception flag.
+  - **Exploration recommendation**: Used only when no formal recommendation exists. All conditions pass the original constraints and research admission on the fine grid using only user-approved exceptions (currently 3D `allow_low_re_corners` with per-side unsigned heat share at most 5% through `python/postprocess/research_admission.py`). Any unapproved rejection (such as high Re above the margin limit) gives no recommendation (`none`).
+- **Records, claims, and per-side accuracy**: Verification writes `verification_3d` (format `quick_design_verify_3d_v1`) into `quick_design.json` through `record.py`, attaches `claims.py` fields (`experimental_validation = not_established`), and writes a `"3D 复核对照"` sheet into the Excel workbook. Records and Excel state air-side and water-side accuracy separately and note that water-side heat duty has no 10% physical validation yet due to hot/cold imbalance in the present experiments.

@@ -43,7 +43,8 @@ def _pool_width(n_jobs, control, count):
 
 def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
                      n_jobs=1, k_s=K_STEEL, prop_model="const", height=None,
-                     control: RunControl | None = None, *, completed: list | None = None):
+                     control: RunControl | None = None, *, completed: list | None = None,
+                     max_span_m: float | None = None, max_length_m: float | None = None):
     """枚举 {拓扑×l×t}, 各跑 size_fixed_cell, 取可行件 + min-V best。
     候选彼此独立 → n_jobs!=1 时用 joblib(loky 进程, 绕 GIL)跨候选并行
     (size_fixed_cell 为顶层函数, 可 pickle); n_jobs=1 走串行(确定性/测试)。
@@ -53,12 +54,18 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
     结果顺序按 combos 不变, 故并行与串行 feasible/best 一致。
     k_s: 固体热导率 [W/(m·K)]; prop_model: 物性取值温 (const/mean), 均传入定尺。
     height: 矩形迎风高 [m] (None=方形 sz=s, 现状/UI 默认), 透传 size_fixed_cell。
+    max_span_m / max_length_m: 外包宽/长上限 [m] (None=默认 S_MAX/LX_MAX), 显式透传至串行与 loky 进程。
     completed: 本次调用的空列表；即使抛出原异常，也保留已完成候选。
     并行只加入完整成功的 wave，失败 wave 的局部结果不在返回范围内。"""
     if completed:
         raise ValueError('completed must be empty for each selection run')
     from .cases import validate_design_cases
     validate_design_cases(cases)
+    bound_kwargs = {}
+    if max_span_m is not None:
+        bound_kwargs['max_span_m'] = max_span_m
+    if max_length_m is not None:
+        bound_kwargs['max_length_m'] = max_length_m
     nd = nodes or NODES
     combos = [(topo, l, t) for topo in nd["topo"]
               for l in nd["l"] for t in nd["t"]]
@@ -72,7 +79,7 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
                 control.check_cancelled()
                 results.append(size_fixed_cell(cases, topo, l, t, arrangement,
                                                rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-                                               height=height, control=control))
+                                               height=height, control=control, **bound_kwargs))
         else:
             from joblib import Parallel, delayed
             # Finish the active wave before honouring cancellation. Host callbacks
@@ -89,7 +96,7 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
                     results.extend(parallel(
                         delayed(_in_study)(snapshot, size_fixed_cell, cases, topo, l, t, arrangement,
                                            rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-                                           height=height, control=worker_control)
+                                           height=height, control=worker_control, **bound_kwargs)
                         for topo, l, t in combos[start:start + width]))
         control.check_cancelled()
     except CancelledError as exc:

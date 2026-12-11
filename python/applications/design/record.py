@@ -137,7 +137,8 @@ def case_row(case):
     return {name: _float(getattr(case, key)) for key, name in _CASE.items()}
 
 
-def write(path, *, cases_file, cases, options, designs, termination_reason, elapsed_s, provenance):
+def write(path, *, cases_file, cases, options, designs, termination_reason, elapsed_s, provenance,
+          verification_3d=None):
     """Publish the record of one search. provenance is the study source snapshot or a not_recorded value."""
     value = dict(
         format=FORMAT,
@@ -145,6 +146,8 @@ def write(path, *, cases_file, cases, options, designs, termination_reason, elap
         termination_reason=termination_reason, partial=termination_reason != 'completed',
         elapsed_s=elapsed_s, provenance=provenance, physical_validation='not_established', screening=True,
         rows=[candidate_row(item) for item in designs])
+    if verification_3d is not None:
+        value['verification_3d'] = verification_3d
     write_text(path, json.dumps(value, ensure_ascii=False, allow_nan=False) + '\n')
 
 
@@ -153,6 +156,13 @@ def read(path):
     value = read_json(path)
     if value.get('format') != FORMAT:
         raise ValueError(f'unsupported Quick Design record format: {value.get("format")!r}')
+    if 'verification_3d' in value:
+        v = value['verification_3d']
+        if not isinstance(v, dict) or v.get('format') != 'quick_design_verify_3d_v1':
+            raise ValueError(
+                f'unsupported Quick Design 3D verification format: '
+                f'{None if not isinstance(v, dict) else v.get("format")!r}'
+            )
     return value
 
 
