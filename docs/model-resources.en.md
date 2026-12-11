@@ -178,9 +178,9 @@ Experimental mode uses `sF = 2.8475190` for air. The resource version is `shangh
 | Shanghai experiment | Straight flow along +x | Flow through staggered openings along −y |
 | --- | --- | --- |
 | April 1 | Air. This side supplied the air fit. | Water. External pipe and manifold losses contribute to the measured drop. |
-| April 7 | Water. Use this side to check the water factor at high flow. | Air. Use this side to check transfer after the port exchange. |
+| April 7 | Water. Use the high-flow measurements to test the water factor. | Air. Use the measurements to test the air factor after the fluids exchange channels. |
 
-The solver reports the static pressure drop between the core inlet and outlet. The test rig has taps on the external pipes. The straight-channel fit can absorb part of the unknown external loss. For the staggered paths, the core prediction will usually fall below the tap measurement. The difference alone cannot identify pipe or manifold loss. Install pressure taps at both core faces and retain the external taps to measure each contribution.
+The solver reports the static pressure drop between the core inlet and outlet. The test rig has taps on the external pipes. The straight-channel fit can absorb part of the unknown external loss. For the staggered paths, the predicted core pressure drop is normally lower than the measured pressure drop. The difference alone cannot identify pipe or manifold loss. Install pressure taps at both core faces. Keep the external taps to measure the pressure drop between each core face and its external tap.
 
 The source is `Sheet1` in the local April 1 Shanghai Gyroid water-air workbook. The coupled 3D solver used a port-refined 92 × 14 × 10 grid. It used recorded mass flows (air F×K/I and water H×L/J), inlet temperatures (AC and Y), and absolute inlet pressures (AE and AA plus 101325 Pa). The air reference was the tap difference AE − AF. The pressure fit minimized the mean squared relative error for each side with fixed permeability and Nu. The released air factor comes from that two-factor fit. The released water factor comes from its separate straight-channel calibration.
 
@@ -191,7 +191,7 @@ The 11 air groups above the 2000 Pa development threshold were G2, G4–G6, G8�
 | Uniform symmetric Gyroid | Cell 7 mm, wall 0.6 mm, core 182 × 42 × 42 mm, offset δ = 0 |
 | Straight-air fit, inlet pore speed | 8.009702850800005–22.44565081891314 m/s |
 | Straight-air fit, inlet Reynolds number | 1005–10027 |
-| Straight-air fit, inlet temperature and absolute pressure | 370.66–439.45 K and 106.92–304.75 kPa |
+| Straight-air fit, inlet temperature and absolute pressure | 370.66–439.44 K and 106.92–304.75 kPa |
 | Approved air computation window | 3.912822900405603–24.546710397710296 m/s |
 
 Between the fit and application limits, the solver keeps the factor and records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For water, the source fit starts at 0.10 m/s. Lower speeds inside its application window receive a warning. Smooth CFD uses the original CFD coefficients.

@@ -116,7 +116,7 @@ Custom or historical parameters can be imported with provenance, version, and ap
 
 Optimization uses continuous-field search settings. The original discrete zone table stays for single-case computation.
 
-The built-in Shanghai preset selects experimental D-F calibration by default. For Gyroid 7/0.6 mm, the straight-air 3D fit gives `sF=2.8475190`. The straight-water factor is `4.198913430360186`. The pressure drop covers the core. The taps on the external pipes also measure losses outside the core. Complete saved configurations keep the selected mode. Older sessions or presets without a resistance mode still use smooth CFD. Generic API/CLI defaults are unchanged.
+The built-in Shanghai preset selects experimental D-F calibration by default. For Gyroid 7/0.6 mm, the straight-air 3D fit gives `sF=2.8475190`. The straight-water factor is `4.198913430360186`. The solver calculates the core pressure drop. The taps on the external pipes also measure losses outside the core. Complete saved configurations keep the selected mode. Older sessions or presets without a resistance mode still use smooth CFD. Generic API/CLI defaults are unchanged.
 
 Experimental corrections have geometry, operating, and calibration limits. They do not remove each pressure-drop error. [Model resources](model-resources.en.md) records coefficients and low-flow extrapolation rules. [History](history/README.en.md) keeps 2D/3D validation of both channel arrangements.
 

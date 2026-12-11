@@ -85,7 +85,7 @@ Main-compute measurement uses a monotonic clock. Solve time includes native resu
 
 This tool does not replace first-frame or desktop interaction measurements. Organize first-run, disk-cache, and same-process warm measurements separately. Each run keeps actual jobs, data revision, budgets, and native exit states. Previous fixed lists stay in the [history index](history/README.en.md).
 
-The Gyroid HX air factor comes from 11 April 1 straight-channel groups in the coupled 3D solver. Four groups form the retrospective holdout. April 7 checks transfer after the channels exchange fluids. The 2D and 3D Shanghai validators read the production resource. The one-dimensional refit tool reports the historical Gyroid air reference and checks the current one-dimensional factors.
+The Gyroid HX air factor comes from 11 April 1 straight-channel groups in the coupled 3D solver. Four groups form the retrospective holdout. The April 7 measurements test both factors after the fluids exchange channels. The 2D and 3D Shanghai validators read the production resource. The one-dimensional refit tool reports the historical Gyroid air reference and tests the current one-dimensional factors.
 
 See [model resources](model-resources.en.md) for formulas, inputs, and applicability. History keeps candidates and research outputs.
 
