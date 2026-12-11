@@ -50,6 +50,11 @@ n_init 默认16，允许1–256；优化器 SHALL 继承当前计算配置的数
 界面 SHALL 标注这一选择；保存结果、恢复和导出 SHALL 保留严格判定及范围证据。
 默认值为 false，其他必要检查 SHALL 保持有效。
 
+研究 API 也支持完整三维空气/水算例的 `allow_low_re_corners`，默认关闭。
+逐侧比较无符号低 Re 换热份额与研究参数 `max_low_re_heat_share`（默认 0.05）。
+批次 SHALL 保留独立判定、场证据、严格资格和全部越界项。
+入口超出允许范围或末态 Re 超出裕度上限时，即便专家开关允许此工况，也 SHALL 拒绝低 Re 例外。
+
 #### Scenario: One condition exceeds a limit
 - **WHEN** 数值有效候选在任一工况超出任一限值
 - **THEN** 它保留在观察数据中，但不能成为可选择的最轻可行方案

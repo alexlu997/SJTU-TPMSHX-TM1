@@ -86,7 +86,8 @@ def condition_inputs(cfg, rows):
     return [('current', cfg, *flows)]
 
 
-def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, seed, mass_requirements):
+def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, seed, mass_requirements,
+                    **corner_policy):
     """Make a portable submission from the settings on the study page."""
     if rows is None:
         config.validate()
@@ -101,7 +102,9 @@ def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, s
             raise ValueError('芯体减重请选择 qLogNEI 或 Sobol；导入的性能要求始终有效')
     elif method == 'qlognei':
         raise ValueError('请先导入含 mass_requirements 的工况 JSON，给出密度和每个工况的性能限值')
-    return dict(config=config.to_dict(), conditions=rows, field_spec=deepcopy(field_spec), method=method,
+    from .multi_condition import low_re_corner_settings
+    policy = low_re_corner_settings(**corner_policy)
+    return dict(config=config.to_dict(), conditions=rows, field_spec=deepcopy(field_spec), method=method, **policy,
                 n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, mass_requirements=mass_requirements)
 
 

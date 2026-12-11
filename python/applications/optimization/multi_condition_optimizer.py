@@ -24,7 +24,8 @@ from tm1.file_io.text_file import write_text
 from tm1.run_control.logutil import get_logger
 from tm1.physical_models.continuous_field import decision_bounds, decision_dim
 from tm1.applications.optimization.multi_condition import (
-    condition_worker_count, evaluate_compact_condition_batch, saved_condition_config,
+    DEFAULT_MAX_LOW_RE_HEAT_SHARE, condition_worker_count, evaluate_compact_condition_batch,
+    low_re_corner_settings, saved_condition_config,
 )
 from tm1.data_types.portable_data import mutable_data
 from tm1.applications.optimization.mass_design import (
@@ -55,6 +56,11 @@ def _pareto_mask_max(Y: np.ndarray, *, valid=None) -> np.ndarray:
                 mask[i] = False
                 break
     return mask
+
+
+def _batch_failure_kind(batch):
+    return next((row['failure_kind'] for row in batch.get('conditions', ())
+                 if row.get('failure_kind')), 'other')
 
 
 def _bo_versions():
@@ -117,6 +123,9 @@ def _propose_bo(X, Y, lower, upper, ref_point, *, method, q_batch, seed, on_stag
 
 
 def _check_saved_search(record, frozen, designs, lower, upper):
+    for key in ('allow_low_re_corners', 'max_low_re_heat_share'):
+        if (key in record) != (key in frozen):
+            raise ValueError(f'saved search {key} differs from the fixed input')
     keys = constraint_keys(frozen['mass_requirements']) if 'mass_requirements' in frozen else ()
     for key, value in frozen.items():
         if key == 'conditions':
@@ -177,12 +186,14 @@ def run_multi_condition_optimization(
     conditions, *, output_dir, method='qlognehvi', n_init=16, n_iter=8,
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
     pause_check=None, mass_requirements=None, on_output_created=None,
+    allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
 ) -> dict:
     """Start a search and retain its fixed input for recovery in a new directory."""
     return _run_multi_condition_optimization(conditions, output_dir=output_dir, method=method,
         n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, field_spec=field_spec,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
-        mass_requirements=mass_requirements, on_output_created=on_output_created)
+        mass_requirements=mass_requirements, on_output_created=on_output_created,
+        allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share)
 
 
 _FIXED_SETTINGS = ('method', 'n_init', 'n_iter', 'q_batch', 'seed', 'field_spec')
@@ -227,6 +238,8 @@ def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
         resume_from=(source.parent, record, frozen), mass_requirements=frozen.get('mass_requirements'),
         on_output_created=on_output_created,
+        allow_low_re_corners=frozen.get('allow_low_re_corners', False),
+        max_low_re_heat_share=frozen.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
 
@@ -250,6 +263,8 @@ def repeat_multi_condition_optimization(input_file, *, output_dir, on_output_cre
     return _run_multi_condition_optimization(_saved_conditions(frozen), output_dir=destination,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
         mass_requirements=frozen.get('mass_requirements'), on_output_created=on_output_created,
+        allow_low_re_corners=frozen.get('allow_low_re_corners', False),
+        max_low_re_heat_share=frozen.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
 
@@ -257,6 +272,7 @@ def _run_multi_condition_optimization(
     conditions, *, output_dir, on_output_created, method='qlognehvi', n_init=16, n_iter=8,
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
     pause_check=None, resume_from=None, mass_requirements=None,
+    allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
 ) -> dict:
     """Optimize one complete XY/XYZ design across fixed operating conditions.
 
@@ -295,6 +311,7 @@ def _run_multi_condition_optimization(
     """
     if method not in ('qlognehvi', 'qlognparego', 'qlognei', 'sobol'):
         raise ValueError('method must be qlognehvi, qlognparego, qlognei or sobol')
+    corner_policy = low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
     constrained = mass_requirements is not None
     if (method == 'qlognei' and not constrained
             or constrained and method not in ('qlognei', 'sobol')):
@@ -380,6 +397,7 @@ def _run_multi_condition_optimization(
         n_init=n_init, n_iter=n_iter, q_batch=q_batch,
         conditions=[dict(condition_id=name, config=cfg.to_dict(), mass_flow_A_kg_s=a,
                          mass_flow_B_kg_s=b) for name, cfg, a, b in inputs])
+    frozen.update(corner_policy)
     if constrained:
         frozen['mass_requirements'] = mass_requirements
     if bound is not None:
@@ -536,7 +554,7 @@ def _run_multi_condition_optimization(
         # The copied archive keeps each started batch; continue it in place.
         return evaluate_compact_condition_batch(conditions, output_dir=root / directory,
             baseline=baseline, control=batch_control(unit), workers=workers, **notifications,
-            resume_saved=resume_from is not None,
+            resume_saved=resume_from is not None, **corner_policy,
             allow_nu_re_extrapolation=bool(constrained and mass_requirements.get('allow_nu_re_extrapolation', False)))
 
     def evaluate_design(x, iteration):
@@ -569,7 +587,8 @@ def _run_multi_condition_optimization(
             if result['status'] != 'completed':
                 if previous is not None and previous['status'] == 'completed':
                     raise ValueError('retained design no longer has a completed batch')
-                row.update(status='failed', reason=result.get('reason') or 'condition batch failed')
+                row.update(status='failed', reason=result.get('reason') or 'condition batch failed',
+                           failure_kind=_batch_failure_kind(result))
                 return
             objectives = result['objectives']
             if constrained:
@@ -592,7 +611,8 @@ def _run_multi_condition_optimization(
             raise
         except Exception as exc:
             primary_error = exc
-            row.update(status='failed', reason=f'{type(exc).__name__}: {exc}', objectives=None, model_y=None)
+            row.update(status='failed', failure_kind='other', reason=f'{type(exc).__name__}: {exc}',
+                       objectives=None, model_y=None)
             raise
         finally:
             row['elapsed_s'] = (previous or {}).get('elapsed_s', 0.) + perf_counter() - batch_started
@@ -619,6 +639,7 @@ def _run_multi_condition_optimization(
             batch_started = None
         record['baseline'].update(status=baseline['status'], reason=baseline.get('reason'))
         if baseline['status'] != 'completed':
+            record['baseline']['failure_kind'] = _batch_failure_kind(baseline)
             record.update(status='failed', reason='Uniform baseline batch failed')
             return record
         # Resolve replayable speeds only after the baseline has retained each
@@ -686,11 +707,11 @@ def _run_multi_condition_optimization(
     except Exception as exc:
         primary_error = exc
         if record['baseline']['status'] == 'running':
-            record['baseline'].update(status='failed', reason=f'{type(exc).__name__}: {exc}')
+            record['baseline'].update(status='failed', failure_kind='other', reason=f'{type(exc).__name__}: {exc}')
         record.update(status='failed', reason=f'{type(exc).__name__}: {exc}')
         for row in history:
             if row['status'] == 'running':
-                row.update(status='failed', reason=record['reason'])
+                row.update(status='failed', failure_kind='other', reason=record['reason'])
         raise
     finally:
         publish(primary_error)

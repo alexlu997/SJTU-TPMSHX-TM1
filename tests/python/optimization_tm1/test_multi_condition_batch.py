@@ -480,10 +480,86 @@ def test_solve_exception_keeps_failed_member_and_continues(tmp_path, monkeypatch
     assert result['backend'] == _manifest(directory)['backend'] == 'cpp'
     rows = _manifest(directory)['conditions']
     assert [row['status'] for row in rows] == ['completed', 'failed', 'completed']
+    assert [row.get('failure_kind') for row in rows] == [None, 'other', None]
+    assert all('failure_kind' not in row for row in (rows[0], rows[2]))
     assert 'injected flow failure' in rows[1]['reason']
     assert load_case(directory / rows[1]['case_file']).case_id == calls[1]
     assert not rows[1].get('result_file') and not rows[1].get('metrics_file')
     assert len(result['results']) == 2
+
+
+@pytest.mark.parametrize('hot_temperature', [300., 299.])
+def test_batch_checks_heat_direction_before_creating_files(tmp_path, native_control, hot_temperature):
+    name, cfg, a, b = _conditions(1)[0]
+    cfg = replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=hot_temperature))
+    with pytest.raises(ValueError, match='A inlet must be hotter'):
+        batch.evaluate_condition_batch([(name, cfg, a, b)], output_dir=tmp_path/'batch', control=native_control)
+    assert not (tmp_path/'batch').exists()
+
+
+def _worker_with_unwritable_result(*args):
+    from tm1.applications.execution import recovery
+    from tm1.applications.optimization.multi_condition import _run_native_condition
+    def fail_write(*args):
+        raise OSError('worker result write failed')
+    with pytest.MonkeyPatch.context() as patch:
+        _patch_solve(patch, lambda case, control: _native(case))
+        patch.setattr(recovery, 'save_result', fail_write)
+        return _run_native_condition(*args)
+
+
+def test_parallel_worker_archive_error_reaches_batch_owner(tmp_path, native_control, monkeypatch):
+    monkeypatch.setattr(batch, '_run_native_condition', _worker_with_unwritable_result)
+    directory = tmp_path/'parallel'
+    with pytest.raises(OSError, match='worker result write failed'):
+        batch.evaluate_condition_batch(_conditions(3), output_dir=directory,
+                                      control=replace(native_control, cpu_threads=2), workers=2)
+    record = _manifest(directory)
+    assert record['status'] == 'failed' and record['workers'] == 2
+    assert any(row['status'] == 'failed' and 'worker result write failed' in row['reason']
+               for row in record['conditions'][:2])
+    assert record['conditions'][2]['status'] == 'not_run'
+
+
+@pytest.mark.parametrize('failure', ['save_case', 'save_result', 'choked_flow', 'water_state'])
+def test_study_aborts_on_archive_error_and_continues_after_physical_reject(
+        tmp_path, monkeypatch, native_control, failure):
+    from tm1.applications.execution import recovery
+    from tm1.applications.optimization.multi_condition_optimizer import run_multi_condition_optimization
+    from tm1.file_io import case_io
+    from tm1.run_control.diagnostics import ChokedFlowError, WaterStateError
+
+    calls = []
+    def solve(case, control):
+        calls.append(case.case_id)
+        if len(calls) == 2 and failure in ('choked_flow', 'water_state'):
+            raise (ChokedFlowError if failure == 'choked_flow' else WaterStateError)('physical reject')
+        return _native(case)
+    _patch_solve(monkeypatch, solve)
+    owner = case_io if failure == 'save_case' else recovery
+    if failure.startswith('save_'):
+        original = getattr(owner, failure)
+        def write(data, path):
+            if 'design_0000' in Path(path).parts:
+                raise OSError('injected archive I/O error')
+            return original(data, path)
+        monkeypatch.setattr(owner, failure, write)
+    output = tmp_path / 'study'
+    def run():
+        return run_multi_condition_optimization(_conditions(1), output_dir=output, control=native_control,
+            method='sobol', workers=1, n_init=2, n_iter=0)
+    if failure.startswith('save_'):
+        with pytest.raises(OSError, match='injected archive I/O error'):
+            run()
+        report = json.loads((output/'optimization.json').read_bytes())
+        assert report['status'] == 'failed' and len(report['history']) == 1
+        assert not (output/'design_0001').exists()
+    else:
+        report = run()
+        assert [row['status'] for row in report['history']] == ['failed', 'completed']
+        assert report['history'][0]['failure_kind'] == failure
+        assert 'failure_kind' not in report['history'][1]
+    assert report['baseline']['status'] == 'completed'
 
 
 @pytest.mark.parametrize('damage', ['unconverged', 'missing_Q_B', 'missing_dP_B'])
@@ -825,6 +901,15 @@ def test_compact_batches_release_fields_before_next_solve(tmp_path, monkeypatch,
     assert baseline['status'] == 'completed'
     assert all(ref() is None for ref in references)
     assert set(baseline['summaries']) == {'low', 'mid', 'high'}
+    if failure == 'save':
+        with pytest.raises(OSError, match='result disk failure'):
+            batch.evaluate_compact_condition_batch(conditions, output_dir=tmp_path/'candidate',
+                baseline=baseline['summaries'], workers=1, control=native_control)
+        saved = _manifest(tmp_path/'candidate')
+        assert saved['status'] == 'failed' and saved['objectives'] is None
+        assert [r['status'] for r in saved['conditions']] == ['completed', 'failed', 'not_run']
+        assert call_count == 5 and all(ref() is None for ref in references + reads)
+        return
     result = batch.evaluate_compact_condition_batch(conditions, output_dir=tmp_path / 'candidate',
                                              baseline=baseline['summaries'], workers=1, control=native_control)
     assert call_count == 6
@@ -873,12 +958,14 @@ def test_compact_baseline_archive_failures_cannot_produce_objectives(tmp_path, m
         assert all(row['status'] == 'not_run' for row in saved['conditions'])
         assert all(row['result_file'] is None for row in saved['conditions'])
         return
-    result = batch.evaluate_compact_condition_batch(conditions, output_dir=tmp_path / 'candidate',
-                                             baseline=baseline['summaries'], workers=1, control=native_control)
+    with pytest.raises(ValueError, match='does not match the saved field result'):
+        batch.evaluate_compact_condition_batch(conditions, output_dir=tmp_path / 'candidate',
+                                               baseline=baseline['summaries'], workers=1, control=native_control)
+    result = _manifest(tmp_path / 'candidate')
     assert result['status'] == 'failed' and result['objectives'] is None
-    assert result['conditions'][0]['stage'] == 'comparison'
+    assert result['conditions'][0]['stage'] == 'read_baseline'
     assert result['conditions'][0]['status'] == 'failed'
-    assert result['conditions'][1]['status'] == 'completed'
+    assert result['conditions'][1]['status'] == 'not_run'
 
 
 @pytest.mark.parametrize('interrupt', ['cancel', 'pause'])

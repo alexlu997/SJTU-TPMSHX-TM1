@@ -120,6 +120,11 @@ def test_schema_files_and_config_mapping():
     study = dict(config=config, conditions=None, field_spec={}, method='sobol', n_init=2, n_iter=0,
                  q_batch=1, seed=7, mass_requirements=None, output_dir='new')
     study_files = dict(input='optimization-input.json', report='optimization.json')
+    catalog.validate('optimization.study', 'args', dict(study, allow_low_re_corners=True, max_low_re_heat_share=.03))
+    for invalid in (dict(allow_low_re_corners=1), dict(max_low_re_heat_share=-.01),
+                    dict(max_low_re_heat_share=1.01), dict(max_low_re_heat_share=True)):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.study', 'args', dict(study, **invalid))
     export = dict(study_dir='study', design_index=1, out_parent='parent', counts=[2, 3])
     export_files = dict(directory='new', csv_L='Lfield.csv', csv_t='tfield.csv', csv_geometry='geometry.csv',
                         csv_controls='controls.csv', provenance='provenance.json')

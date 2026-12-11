@@ -54,6 +54,8 @@
         "n_iter": {"type": "integer", "minimum": 0},
         "q_batch": {"type": "integer", "minimum": 1},
         "seed": {"type": "integer", "minimum": 0},
+        "allow_low_re_corners": {"type": "boolean", "default": false},
+        "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.05, "x-unit": "1"},
         "mass_requirements": {
           "anyOf": [
             {
