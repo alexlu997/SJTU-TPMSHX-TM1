@@ -314,7 +314,10 @@ def _maxnorm_dP_sides(cases, topo, l, t, s, Lx, arrangement, height=None, df_mod
     no condition gives a ratio of 0 or more."""
     hot = cold = (0.0, None, None)
     for c in cases:
-        dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height, df_mode=df_mode)
+        if df_mode == 'cfd_smooth':
+            dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height)
+        else:
+            dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height, df_mode=df_mode)
         hot, cold = _larger(hot, dh / c.dPlim_h, c, dh), _larger(cold, dc / c.dPlim_c, c, dc)
     return hot, cold
 
@@ -482,7 +485,10 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         """Return the max() hot-side ratio at the shortest length, with its condition and pressure fraction."""
         best = None
         for c in cases:
-            dh = dP_fracs(c, topo, l, t, s, lo_lx, arrangement, height=height, df_mode=effective_df_mode)[0]
+            if effective_df_mode == 'cfd_smooth':
+                dh = dP_fracs(c, topo, l, t, s, lo_lx, arrangement, height=height)[0]
+            else:
+                dh = dP_fracs(c, topo, l, t, s, lo_lx, arrangement, height=height, df_mode=effective_df_mode)[0]
             if best is None or dh / c.dPlim_h > best[0]:
                 best = (dh / c.dPlim_h, c, dh)
         return best

@@ -664,7 +664,7 @@ class ComputeConfig:
                         hx = load_preparation_df_parameters()['hx']
                     hx_domain = not (ge.delta_levelset != 0.) and all(
                         math.isclose(value, target) for value, target in zip(domain, hx['domain_m']))
-                if fl.type == 'sco2':
+                if fl.type == 'sco2' or transfer:
                     if not hx_domain:
                         raise ValueError(
                             f"experimental calibration side {side} is HX-effective "

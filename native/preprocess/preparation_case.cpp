@@ -100,7 +100,7 @@ void validate_experiment_scope(const Input& input,const std::array<Inlet,2>& sid
     for (std::size_t side=0;side<2;++side) if (sides[side].fluid!=Fluid::co2) {
         const auto selected=experiment_selection(input,sides[side],side,scope & TPMSHX_DF_HX_TRANSFER).first;
         if (!selected.scope) continue;
-        if (sides[side].fluid==Fluid::sco2) {
+        if (sides[side].fluid==Fluid::sco2 || (scope & TPMSHX_DF_HX_TRANSFER)) {
             if (!(scope & TPMSHX_DF_HX_DOMAIN))
                 throw PreparationError(1,experimental_domain_error(side),1,static_cast<std::uint32_t>(side));
         } else if (!(scope & TPMSHX_DF_SYMMETRIC)) {

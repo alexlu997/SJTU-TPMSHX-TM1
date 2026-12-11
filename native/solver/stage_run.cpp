@@ -332,7 +332,7 @@ void validate_saved_experiment(const PlaneExperiment& settings,
                 settings.cell_length_mm,settings.wall_thickness_mm,speed,
                 (scope&TPMSHX_DF_HX_TRANSFER)!=0).first;
             if (selected.scope) {
-                if (settings.fluids[side]==2) {
+                if (settings.fluids[side]==2 || (scope&TPMSHX_DF_HX_TRANSFER)) {
                     if (!(scope&TPMSHX_DF_HX_DOMAIN))
                         throw std::invalid_argument(preparation::experimental_domain_error(side));
                 } else if (!(scope&TPMSHX_DF_SYMMETRIC)) {
