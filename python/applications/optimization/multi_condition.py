@@ -966,8 +966,11 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     if _failed_condition(row, exc):
                         raise
                 finally:
-                    publish(condition_error)
-                condition_error = None
+                    try:
+                        publish(condition_error)
+                    finally:
+                        # The exception traceback holds the last member's fields.
+                        condition_error = None
                 control.report_progress(int(100 * (index + 1) / len(inputs)))
         check_stop()
         if any(row['status'] != 'completed' for row in history):
@@ -994,7 +997,10 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 _failed_condition(row, exc)
         raise
     finally:
-        publish(primary_error)
+        try:
+            publish(primary_error)
+        finally:
+            primary_error = None
     if collect_fields:
         order = {name: index for index, name in enumerate(ids)}
         results.sort(key=lambda item: order[item[0]])
