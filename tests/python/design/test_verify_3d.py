@@ -1091,3 +1091,211 @@ def test_r1_09_fine_grid_high_re_reject_with_positive_margins_gets_none(monkeypa
     assert rep['candidates'][0]['fine_check_status'] == 'flipped'
 
 
+def test_r2_01_failed_row_and_solve_failure_keep_drag_sources_and_block_mixed_study(monkeypatch):
+    # Paired regression using real native prepare_fixed_mass_flow_case on 182x42x42 mm counter air/air:
+    # t=0.5 mm selects air-specimen-friction/core-calibrated; t=0.6 mm selects shanghai/HX-effective.
+    case = DesignCase(
+        case=1, hot_fluid='air', T_in_h=370.0, P_in_h=120_000.0, mdot_h=0.012,
+        cold_fluid='air', T_in_c=300.0, P_in_c=120_000.0, mdot_c=0.012,
+        Q=500.0, dPlim_h=0.20, dPlim_c=0.20,
+    )
+    c_thin = _design('Gyroid', 7.0, 0.5, s=0.042, Lx=0.182, height=0.042, V=0.00032, arrangement='counter')
+    c_thick = _design('Gyroid', 7.0, 0.6, s=0.042, Lx=0.182, height=0.042, V=0.00033, arrangement='counter')
+
+    def run_paired(thin_mode: str):
+        def fake_run(prepared, control=None):
+            is_thin = math.isclose(prepared.config_snapshot['geometry']['t_wall_mm'], 0.5)
+            if is_thin and thin_mode == 'solve_fail':
+                raise RuntimeError('solver diverged on thin candidate')
+            missing = ('T_out_B',) if (is_thin and thin_mode == 'missing_tout_b') else ()
+            field, perf = _synthetic_3d_eval(
+                monkeypatch,
+                q_hot=100.0 if is_thin else 1_200.0,
+                q_cold_uptake=100.0 if is_thin else 1_200.0,
+                dp_hot=10_000.0,
+                dp_cold=48_000.0 if is_thin else 10_000.0,
+                pair=('air', 'air'),
+                df_application=dict(prepared.parameters.get('df_application') or {}),
+                missing_metrics=missing,
+            )
+            df_app = prepared.parameters.get('df_application') or {}
+            field.metadata['df_metadata'] = {
+                'mode': 'experimental',
+                'A': dict(df_app.get('A') or {}),
+                'B': dict(df_app.get('B') or {}),
+            }
+            field._perf = perf
+            return field
+
+        monkeypatch.setattr(verify_3d, 'run_case', fake_run)
+        monkeypatch.setattr(verify_3d, 'evaluate', lambda f: f._perf)
+        return verify_3d.verify_candidates_3d(
+            [c_thin, c_thick], [case], top_k=2,
+            df_mode='experimental', port_template='full_open', port_wall_refine=False,
+            coarse_grid=(14, 8, 4), fine_grid=(28, 16, 8),
+        )
+
+    rep_complete = run_paired('complete')
+    rep_missing = run_paired('missing_tout_b')
+    rep_solve_fail = run_paired('solve_fail')
+
+    for rep in (rep_complete, rep_missing, rep_solve_fail):
+        assert rep['drag_basis_consistent'] is False
+        assert rep['recommendation_track'] == 'none'
+        assert rep['recommended'] is None
+        assert len(rep['study_drag_sources']) == 2
+        sigs = {item['signature'] for item in rep['study_drag_sources']}
+        assert any('air-specimen-friction' in s and 'core-calibrated' in s for s in sigs)
+        assert any('HX-effective' in s for s in sigs)
+
+
+def test_r2_02_real_co2_per_side_correction_overrides_generic_smooth_label(monkeypatch):
+    case = DesignCase(
+        case=1, hot_fluid='air', T_in_h=422.0, P_in_h=192_362.0, mdot_h=1.0,
+        cold_fluid='co2', T_in_c=350.0, P_in_c=8_000_000.0, mdot_c=1.0,
+        Q=50_000.0, dPlim_h=0.10, dPlim_c=0.10,
+    )
+    meter = _design('Gyroid', 7.0, 0.6, s=0.5, Lx=1.0, height=0.5, arrangement='cross')
+    cfg = verify_3d.build_3d_config(meter, case, grid=(16, 8, 8), port_template='full_open', df_mode='cfd_smooth')
+    prepared = prepare_fixed_mass_flow_case(
+        cfg, mass_flow_A_kg_s=case.mdot_h, mass_flow_B_kg_s=case.mdot_c, case_id='co2-r2-02',
+    )
+    df_app = prepared.parameters.get('df_application') or {}
+    assert df_app['B']['scope'] == 'CO2-user-fixed'
+    assert df_app['B']['scale_K'] == pytest.approx(0.4)
+    assert df_app['B']['scale_F'] == pytest.approx(2.5)
+
+    # Even when df_metadata carries generic smooth labels (as full_3d.py does in cfd_smooth),
+    # real per-side CO2 correction from df_application must take priority.
+    field_meta = {
+        'parameters': {'df_mode': 'cfd_smooth', 'df_application': df_app},
+        'df_metadata': {
+            'mode': 'cfd_smooth',
+            'A': {'scale_K': 1.0, 'scale_F': 1.0, 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+            'B': {'scale_K': 1.0, 'scale_F': 1.0, 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+        },
+    }
+    qual = {
+        'design': {'status': 'eligible', 'eligible': True, 'reasons': [], 'requirements': {}},
+        'optimization': {'status': 'passed', 'passed': True, 'reasons': [], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    el = verify_3d.detect_transfer_and_extrapolation_flags(
+        field_meta, qual, {'extrapolated': False, 'ranges': []}, {'passed': True, 'strict_passed': True},
+    )
+    assert el['drag_sources']['A']['scope'] == 'CFD-smooth-wall'
+    assert el['drag_sources']['A']['scale_F'] == pytest.approx(1.0)
+    assert el['drag_sources']['B']['scope'] == 'CO2-user-fixed'
+    assert el['drag_sources']['B']['campaign'] == 'co2-fixed-factors-20261009-v1'
+    assert el['drag_sources']['B']['scale_K'] == pytest.approx(0.4)
+    assert el['drag_sources']['B']['scale_F'] == pytest.approx(2.5)
+
+
+def test_r2_03_deferred_fine_grid_selection_fine_check_off_and_per_candidate_budget(monkeypatch):
+    case = _sample_case(hot='air', cold='air', q_w=50_000.0)
+    meter = _design('Gyroid', 7.0, 0.6, s=0.5, Lx=1.0, height=0.5)
+
+    def ok_resolver(prepared):
+        field, perf = _synthetic_3d_eval(monkeypatch, pair=('air', 'air'))
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, ok_resolver)
+    # 1) coarse_grid=(64,32,32) with fine_check=False finishes coarse stage without failing default fine budget.
+    rep_off = verify_3d.verify_candidates_3d([meter], [case], coarse_grid=(64, 32, 32), fine_check=False)
+    assert rep_off['recommendation_track'] == 'pending_fine_check'
+    assert rep_off['final_checked'] is False
+    assert rep_off['candidates'][0]['grid_plan']['coarse_grid'] == [64, 32, 32]
+    assert rep_off['candidates'][0]['grid_plan']['fine_grid'] is None
+
+    # 2) Non-shortlisted #1/#2 needing >9000 fine cells do not abort coarse stage; shortlisted #3 fits 9000.
+    c1 = _design('Diamond', 7.0, 0.4, s=0.781, Lx=0.510, height=0.781, V=0.311)
+    c2 = _design('Diamond', 8.0, 0.6, s=0.775, Lx=0.519, height=0.775, V=0.312)
+    c3 = _design('Diamond', 8.0, 0.5, s=0.761, Lx=0.543, height=0.761, V=0.314)
+
+    def p6_like(prepared):
+        is_c3 = math.isclose(prepared.config.geometry.t_wall_mm, 0.5)
+        field, perf = _synthetic_3d_eval(
+            monkeypatch,
+            dp_cold=5_000.0 if is_c3 else 20_000.0,  # c1/c2 fail dP_cold > 0.10
+            pair=('air', 'air'),
+        )
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, p6_like)
+    rep_9k = verify_3d.verify_candidates_3d([c1, c2, c3], [case], top_k=3, fine_max_cells=9000, fine_check=True)
+    assert rep_9k['recommendation_track'] == 'formal'
+    assert rep_9k['recommended_config_id'] == 'Diamond_l8_t0.5'
+    assert rep_9k['candidates'][0]['grid_plan']['fine_cells'] <= 9000
+
+    # 3) When shortlisted candidate cannot fit fine_max_cells, keep coarse results + exact reason -> not_final_checked.
+    _patch_3d_pipeline(monkeypatch, ok_resolver)
+    rep_unavail = verify_3d.verify_candidates_3d(
+        [meter], [case], coarse_grid=(32, 16, 16), fine_max_cells=1000, fine_check=True,
+    )
+    assert rep_unavail['recommendation_track'] == 'not_final_checked'
+    assert rep_unavail['final_checked'] is False
+    assert rep_unavail['candidates'][0]['coarse_conditions'][0]['status'] == 'completed'
+    assert rep_unavail['candidates'][0]['fine_check_status'] == 'fine_grid_unavailable'
+    assert any('fine_max_cells=1000' in r for r in rep_unavail['candidates'][0]['fine_flip_reasons'])
+
+
+def test_r2_04_missing_metric_still_evaluates_available_constraints(monkeypatch):
+    case = DesignCase(
+        case=1, hot_fluid='air', T_in_h=370.0, P_in_h=120_000.0, mdot_h=0.012,
+        cold_fluid='air', T_in_c=300.0, P_in_c=120_000.0, mdot_c=0.012,
+        Q=10_000.0, dPlim_h=0.20, dPlim_c=0.20,
+    )
+    cand = _design('Gyroid', 7.0, 0.5, s=0.042, Lx=0.182, height=0.042)
+
+    def missing_with_violations(prepared):
+        field, perf = _synthetic_3d_eval(
+            monkeypatch,
+            q_hot=100.0, q_cold_uptake=100.0,
+            dp_hot=10_000.0, dp_cold=48_000.0,  # dP_cold_frac = 0.40 > 0.20
+            pair=('air', 'air'), missing_metrics=('T_out_B',),
+        )
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, missing_with_violations)
+    ver = verify_3d.verify_candidates_3d([cand], [case], top_k=1)
+    cond = ver['candidates'][0]['coarse_conditions'][0]
+    assert cond['status'] == 'failed'
+    assert cond['failure_kind'] == 'missing_metrics'
+    assert cond['result_id'] == 'res-synth'
+    assert cond['constraints']['passed'] is False
+    viols = cond['constraints']['violations']
+    assert any('Q_hot=100.00W < target=10000.00W' in v for v in viols)
+    assert any('dP_cold_frac=0.40000 > limit=0.20000' in v for v in viols)
+    assert any('missing_metric:T_out_B' in v for v in viols)
+
+    xlsx_rows = report.verification_3d_rows(ver)
+    reason_col = xlsx_rows[0]['粗网失败或拒因']
+    assert 'Q_hot=100.00W < target=10000.00W' in reason_col
+    assert 'dP_cold_frac=0.40000 > limit=0.20000' in reason_col
+    assert 'missing_metric:T_out_B' in reason_col
+
+
+def test_r2_low_exact_hard_caps_and_three_level_axis_refinement():
+    cand = _design()
+    case = _sample_case()
+    # Exact hard caps: no 1e-15 slack above 0.05 or 0.01.
+    with pytest.raises(ValueError, match='5%'):
+        verify_3d.verify_candidates_3d(
+            [cand], [case], allow_low_re_corners=True, max_low_re_heat_share=0.05000000000000001,
+        )
+    with pytest.raises(ValueError, match='0.01'):
+        verify_3d.verify_candidates_3d([cand], [case], fine_metric_tol=0.0100000000000005)
+    with pytest.raises(ValueError, match='0.01'):
+        verify_3d.compare_coarse_fine_metrics([], [], rel_tol=0.0100000000000005)
+
+    # Three-level helper rejects grids where the finest reference coarsens any axis.
+    with pytest.raises(ValueError, match='not a refinement on every axis'):
+        verify_3d.measure_three_grid_levels(
+            cand, case, [(8, 10, 12), (16, 11, 6), (32, 12, 4)],
+        )
+
+
+

@@ -145,7 +145,7 @@ def _validate_positive_int(value: Any, name: str, *, minimum: int = 1) -> int:
 def _validate_low_re_corner_policy(allow_low_re_corners: bool, max_low_re_heat_share: float) -> None:
     """Enforce PR 2a approved low-Re corner threshold (hard 5% cap at recommendation boundary)."""
     low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
-    if float(max_low_re_heat_share) > MAX_APPROVED_LOW_RE_HEAT_SHARE + 1e-15:
+    if float(max_low_re_heat_share) > MAX_APPROVED_LOW_RE_HEAT_SHARE:
         raise ValueError(
             f'max_low_re_heat_share={max_low_re_heat_share} exceeds the approved 5% '
             f'({MAX_APPROVED_LOW_RE_HEAT_SHARE}) PR 2a recommendation cap'
@@ -158,7 +158,7 @@ def _validate_fine_metric_tol(fine_metric_tol: float) -> float:
             or not isinstance(fine_metric_tol, (int, float))
             or not math.isfinite(fine_metric_tol)
             or fine_metric_tol <= 0.0
-            or float(fine_metric_tol) > FINE_METRIC_TOL + 1e-15):
+            or float(fine_metric_tol) > FINE_METRIC_TOL):
         raise ValueError(
             f'fine_metric_tol must be in (0, {FINE_METRIC_TOL}]; '
             f'the 1% final-check gate can only be tightened, got {fine_metric_tol!r}'
@@ -456,8 +456,9 @@ def select_verification_grids(
     fine_grid: Sequence[int] | None = None,
     coarse_max_cells: int | None = None,
     fine_max_cells: int | None = None,
+    require_fine: bool = True,
 ) -> dict[str, Any]:
-    """Select coarse and fine 3D verification grids and inspect port_wall_refine ratios."""
+    """Select coarse (and optionally fine) 3D verification grids and inspect port_wall_refine ratios."""
     if port_wall_refine not in ('auto', True, False):
         raise ValueError("port_wall_refine must be 'auto', True, or False")
     lengths = (float(L_dom), float(H_dom), float(Lz))
@@ -534,31 +535,33 @@ def select_verification_grids(
             )
         tier = 'suggested_full_open' if port_template_kind == 'full_open' else 'suggested_partial'
 
-    if explicit_fine is not None:
-        fine = explicit_fine
-        _validate_strict_refinement(coarse, fine)
-        if fine_max_cells is not None and math.prod(fine) > fine_max_cells:
-            raise ValueError(
-                f'fine_grid {fine} ({math.prod(fine)} cells) exceeds fine_max_cells={fine_max_cells}'
-            )
-        if use_pwr:
-            mins = port_wall_min_counts(lengths, ports)
-            if any(f < m for f, m in zip(fine, mins)):
+    fine: tuple[int, int, int] | None = None
+    if require_fine:
+        if explicit_fine is not None:
+            fine = explicit_fine
+            _validate_strict_refinement(coarse, fine)
+            if fine_max_cells is not None and math.prod(fine) > fine_max_cells:
                 raise ValueError(
-                    f'fine_grid {fine} is below port_wall_refine minimum counts {mins}'
+                    f'fine_grid {fine} ({math.prod(fine)} cells) exceeds fine_max_cells={fine_max_cells}'
                 )
-    elif tier == 'shanghai_staggered_verified' and fine_max_cells is None:
-        fine = SHANGHAI_FINE_GRID
-    elif tier == 'meter_full_open_verified' and fine_max_cells is None:
-        fine = METER_SCALE_FINE_GRID
-    else:
-        default_fine = FINE_FULL_OPEN_BUDGET if port_template_kind == 'full_open' else FINE_PARTIAL_BUDGET
-        fine_budget = default_fine if fine_max_cells is None else fine_max_cells
-        fine = _refine_grid_counts(
-            coarse, lengths, D_h, ports, port_wall_refine=use_pwr, fine_budget=fine_budget,
-        )
+            if use_pwr:
+                mins = port_wall_min_counts(lengths, ports)
+                if any(f < m for f, m in zip(fine, mins)):
+                    raise ValueError(
+                        f'fine_grid {fine} is below port_wall_refine minimum counts {mins}'
+                    )
+        elif is_shanghai_domain and use_pwr and coarse == SHANGHAI_COARSE_GRID and fine_max_cells is None:
+            fine = SHANGHAI_FINE_GRID
+        elif is_meter_full_open and not use_pwr and coarse == METER_SCALE_COARSE_GRID and fine_max_cells is None:
+            fine = METER_SCALE_FINE_GRID
+        else:
+            default_fine = FINE_FULL_OPEN_BUDGET if port_template_kind == 'full_open' else FINE_PARTIAL_BUDGET
+            fine_budget = default_fine if fine_max_cells is None else fine_max_cells
+            fine = _refine_grid_counts(
+                coarse, lengths, D_h, ports, port_wall_refine=use_pwr, fine_budget=fine_budget,
+            )
+        _validate_strict_refinement(coarse, fine)
 
-    _validate_strict_refinement(coarse, fine)
     if use_pwr:
         pwr_check = inspect_port_wall_refine(lengths, coarse, ports)
 
@@ -567,7 +570,7 @@ def select_verification_grids(
         'coarse_grid': coarse,
         'fine_grid': fine,
         'coarse_cells': int(math.prod(coarse)),
-        'fine_cells': int(math.prod(fine)),
+        'fine_cells': int(math.prod(fine)) if fine is not None else None,
         'port_wall_refine': use_pwr,
         'port_wall_refine_check': pwr_check,
     }
@@ -643,11 +646,13 @@ def _extract_optional_metric(metrics: Mapping[str, Any], name: str) -> tuple[flo
 
 
 def _drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: str | None) -> dict[str, Any]:
-    """Merge actual df_metadata and df_application fields for one side."""
+    """Merge base df_metadata with real per-side df_application, giving real corrections priority."""
     merged: dict[str, Any] = {}
     if df_mode:
         merged['mode'] = str(df_mode)
-    for src in (df_app_side, df_meta_side):
+    # R2-02: Base df_metadata fills generic fields first; real per-side df_application (such as
+    # plain co2 CO2-user-fixed factors) overrides generic smooth labels and 1.0/1.0 multipliers.
+    for src in (df_meta_side, df_app_side):
         if not isinstance(src, Mapping):
             continue
         for key in ('mode', 'campaign', 'scope', 'application_scope', 'transfer_policy',
@@ -763,6 +768,102 @@ def _evaluate_constraints(case: DesignCase, metrics_map: Mapping[str, float], co
     }
 
 
+def _evaluate_partial_constraints(
+    case: DesignCase,
+    extracted: Mapping[str, float | None],
+    converged: bool,
+    missing_metrics: Mapping[str, str],
+) -> dict[str, Any]:
+    """Evaluate every original constraint whose inputs are available; row remains failed."""
+    violations: list[str] = []
+    margins: list[float] = []
+    if not converged:
+        violations.append('not_converged')
+
+    thermal_info: dict[str, Any] | None = None
+    if case.dT is not None:
+        t_out_hot = extracted.get('T_out_hot_K')
+        if t_out_hot is not None:
+            t_target = float(case.T_in_h - case.dT)
+            thermal_margin_K = t_target - t_out_hot
+            thermal_margin_norm = thermal_margin_K / max(abs(case.dT), 1e-12)
+            thermal_passed = t_out_hot <= t_target
+            if not thermal_passed:
+                violations.append(f'T_out_hot={t_out_hot:.3f}K > target={t_target:.3f}K')
+            margins.append(thermal_margin_norm)
+            thermal_info = {
+                'kind': 'outlet_temperature',
+                'target_K': t_target,
+                'actual_K': t_out_hot,
+                'margin_K': thermal_margin_K,
+                'margin_norm': thermal_margin_norm,
+                'passed': thermal_passed,
+            }
+    else:
+        assert case.Q is not None
+        q_hot = extracted.get('Q_hot_W')
+        if q_hot is not None:
+            q_target = float(case.Q)
+            thermal_margin_W = q_hot - q_target
+            thermal_margin_norm = thermal_margin_W / max(abs(q_target), 1e-12)
+            thermal_passed = q_hot >= q_target
+            if not thermal_passed:
+                violations.append(f'Q_hot={q_hot:.2f}W < target={q_target:.2f}W')
+            margins.append(thermal_margin_norm)
+            thermal_info = {
+                'kind': 'duty',
+                'target_W': q_target,
+                'actual_hot_W': q_hot,
+                'actual_cold_uptake_W': extracted.get('Q_cold_uptake_W'),
+                'margin_W': thermal_margin_W,
+                'margin_norm': thermal_margin_norm,
+                'passed': thermal_passed,
+            }
+
+    dp_hot_info: dict[str, Any] | None = None
+    dp_hot_frac = extracted.get('dP_hot_frac')
+    if dp_hot_frac is not None:
+        dp_hot_margin = (case.dPlim_h - dp_hot_frac) / max(case.dPlim_h, 1e-12)
+        dp_hot_passed = dp_hot_frac <= case.dPlim_h
+        if not dp_hot_passed:
+            violations.append(f'dP_hot_frac={dp_hot_frac:.5f} > limit={case.dPlim_h:.5f}')
+        margins.append(dp_hot_margin)
+        dp_hot_info = {
+            'limit_frac': float(case.dPlim_h),
+            'actual_frac': dp_hot_frac,
+            'margin_norm': dp_hot_margin,
+            'passed': dp_hot_passed,
+        }
+
+    dp_cold_info: dict[str, Any] | None = None
+    dp_cold_frac = extracted.get('dP_cold_frac')
+    if dp_cold_frac is not None:
+        dp_cold_margin = (case.dPlim_c - dp_cold_frac) / max(case.dPlim_c, 1e-12)
+        dp_cold_passed = dp_cold_frac <= case.dPlim_c
+        if not dp_cold_passed:
+            violations.append(f'dP_cold_frac={dp_cold_frac:.5f} > limit={case.dPlim_c:.5f}')
+        margins.append(dp_cold_margin)
+        dp_cold_info = {
+            'limit_frac': float(case.dPlim_c),
+            'actual_frac': dp_cold_frac,
+            'margin_norm': dp_cold_margin,
+            'passed': dp_cold_passed,
+        }
+
+    for metric_name, detail in missing_metrics.items():
+        violations.append(f'missing_metric:{metric_name} ({detail})')
+
+    return {
+        'passed': False,
+        'converged': bool(converged),
+        'thermal': thermal_info,
+        'dP_hot': dp_hot_info,
+        'dP_cold': dp_cold_info,
+        'worst_margin_norm': float(min(margins)) if margins else None,
+        'violations': violations,
+    }
+
+
 def detect_transfer_and_extrapolation_flags(
     field_metadata: Mapping[str, Any],
     qualification: Mapping[str, Any],
@@ -849,7 +950,7 @@ def detect_transfer_and_extrapolation_flags(
             if isinstance(sides, Mapping) and side in sides and isinstance(sides[side], Mapping) and 'heat_share' in sides[side]:
                 val = float(sides[side]['heat_share'])
                 low_re_heat_share[side] = val
-                if not math.isfinite(val) or val > MAX_APPROVED_LOW_RE_HEAT_SHARE + 1e-15:
+                if not math.isfinite(val) or val > MAX_APPROVED_LOW_RE_HEAT_SHARE:
                     cap_violations.append(
                         f'{side}:low_re_heat_share_exceeds_5pct_cap({val:.5f}>{MAX_APPROVED_LOW_RE_HEAT_SHARE:.2f})'
                     )
@@ -858,7 +959,7 @@ def detect_transfer_and_extrapolation_flags(
             not isinstance(raw_limit, bool)
             and isinstance(raw_limit, (int, float))
             and math.isfinite(raw_limit)
-            and 0.0 <= float(raw_limit) <= MAX_APPROVED_LOW_RE_HEAT_SHARE + 1e-15
+            and 0.0 <= float(raw_limit) <= MAX_APPROVED_LOW_RE_HEAT_SHARE
         )
         if not limit_ok:
             cap_violations.append(f'low_re_corner_limit_exceeds_5pct_cap({raw_limit!r})')
@@ -1115,6 +1216,13 @@ def evaluate_3d_condition(
 
         if missing_metrics:
             miss_desc = '; '.join(f'{k} ({v})' for k, v in missing_metrics.items())
+            converged_partial = (
+                field_result.run_status.get('execution') == 'completed'
+                and field_result.run_status.get('converged') is True
+            )
+            partial_constraints = _evaluate_partial_constraints(
+                case, extracted, converged_partial, missing_metrics,
+            )
             fail_eligibility = {
                 **eligibility,
                 'formal_eligible': False,
@@ -1150,15 +1258,7 @@ def evaluate_3d_condition(
                 },
                 'metrics': partial_metrics,
                 'missing_metrics': missing_metrics,
-                'constraints': {
-                    'passed': False,
-                    'converged': bool(
-                        field_result.run_status.get('execution') == 'completed'
-                        and field_result.run_status.get('converged') is True
-                    ),
-                    'worst_margin_norm': None,
-                    'violations': [f'missing_metric:{k} ({v})' for k, v in missing_metrics.items()],
-                },
+                'constraints': partial_constraints,
                 'qualification': {
                     'design_status': qualification['design']['status'],
                     'design_eligible': qualification['design']['eligible'],
@@ -1192,15 +1292,23 @@ def evaluate_3d_condition(
             timings['solve_s'] = t_solve
         if t_post is not None:
             timings['postprocess_s'] = t_post
-        fail_drag_sources = (eligibility or {}).get('drag_sources', {})
-        if not fail_drag_sources and field_result is not None:
-            meta = getattr(field_result, 'metadata', None) or {}
-            p_meta = meta.get('parameters') or {}
-            dm = meta.get('df_metadata') or {}
-            da = p_meta.get('df_application') or {}
+        fail_drag_sources = dict((eligibility or {}).get('drag_sources') or {})
+        if not fail_drag_sources:
+            dm: Mapping[str, Any] = {}
+            da: Mapping[str, Any] = {}
+            if field_result is not None:
+                meta = getattr(field_result, 'metadata', None) or {}
+                p_meta = meta.get('parameters') or {}
+                if isinstance(meta.get('df_metadata'), Mapping):
+                    dm = meta['df_metadata']
+                if isinstance(p_meta.get('df_application'), Mapping):
+                    da = p_meta['df_application']
+            if not da and prepared is not None:
+                prep_params = getattr(prepared, 'parameters', None) or {}
+                if isinstance(prep_params.get('df_application'), Mapping):
+                    da = prep_params['df_application']
             for side in ('A', 'B'):
-                entry = _drag_source_entry(side, da.get(side) if isinstance(da, Mapping) else None,
-                                           dm.get(side) if isinstance(dm, Mapping) else None, df_mode)
+                entry = _drag_source_entry(side, da.get(side), dm.get(side), dm.get('mode') or df_mode)
                 if entry:
                     fail_drag_sources[side] = entry
         fail_row: dict[str, Any] = {
@@ -1648,6 +1756,12 @@ def verify_candidates_3d(
             'elapsed_s': perf_counter() - t_total_start,
         }
 
+    if fine_check and coarse_grid is not None and fine_grid is not None:
+        _validate_strict_refinement(
+            _validate_grid_tuple(coarse_grid, 'coarse_grid'),  # type: ignore[arg-type]
+            _validate_grid_tuple(fine_grid, 'fine_grid'),  # type: ignore[arg-type]
+        )
+
     entries: list[dict[str, Any]] = []
     for index, design in enumerate(shortlist_input):
         control.check_cancelled()
@@ -1657,14 +1771,17 @@ def verify_candidates_3d(
         bc_a, bc_b = _build_port_bcs(design.arrangement, L_dom, H_dom, Lz, template)
         ports = _ports_for_grid(bc_a, bc_b)
         D_h = float(tpms_geometry(design.topo, design.l, design.t, k_s)['D_h'])
+        # R2-03: Select only the coarse grid before coarse evaluation and ranking;
+        # fine-grid selection and fine_max_cells apply only to shortlisted candidates when fine_check=True.
         grid_plan = select_verification_grids(
             L_dom, H_dom, Lz, D_h, ports,
             port_template_kind=template['kind'],
             port_wall_refine=port_wall_refine,
             coarse_grid=coarse_grid,
-            fine_grid=fine_grid,
+            fine_grid=None,
             coarse_max_cells=coarse_max_cells,
-            fine_max_cells=fine_max_cells,
+            fine_max_cells=None,
+            require_fine=False,
         )
 
         coarse_conditions: list[dict[str, Any]] = []
@@ -1703,7 +1820,7 @@ def verify_candidates_3d(
             'grid_plan': {
                 **grid_plan,
                 'coarse_grid': list(grid_plan['coarse_grid']),
-                'fine_grid': list(grid_plan['fine_grid']),
+                'fine_grid': None,
             },
             'coarse_conditions': coarse_conditions,
             'coarse_summary': coarse_summary,
@@ -1715,28 +1832,35 @@ def verify_candidates_3d(
             'track': 'none',
             '_design': design,
             '_coarse_grid': grid_plan['coarse_grid'],
-            '_fine_grid': grid_plan['fine_grid'],
+            '_fine_grid': None,
             '_use_pwr': grid_plan['port_wall_refine'],
+            '_lengths': (L_dom, H_dom, Lz),
+            '_D_h': D_h,
+            '_ports': ports,
         })
 
-    # R1-05: Enforce one actual per-side drag source (df_metadata campaign/scope) across the study.
+    # R1-05 & R2-01: Enforce one actual per-side drag source across ALL condition rows (completed and failed).
     study_signatures: list[tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]] = []
     study_drag_sources: list[dict[str, Any]] = []
+    side_sources: dict[str, set[tuple[str | None, str | None, str | None]]] = {'A': set(), 'B': set()}
     for entry in entries:
         for row in entry['coarse_conditions']:
-            if row.get('status') != 'completed':
-                continue
             ds = row['eligibility'].get('drag_sources') or {}
             sig = _drag_source_signature(ds)
-            if sig is not None and sig not in study_signatures:
-                study_signatures.append(sig)
-                study_drag_sources.append({
-                    'signature': _format_drag_signature(sig),
-                    'A': ds.get('A'),
-                    'B': ds.get('B'),
-                })
+            if sig is not None:
+                if sig[0][1] is not None or sig[0][2] is not None:
+                    side_sources['A'].add(sig[0])
+                if sig[1][1] is not None or sig[1][2] is not None:
+                    side_sources['B'].add(sig[1])
+                if sig not in study_signatures:
+                    study_signatures.append(sig)
+                    study_drag_sources.append({
+                        'signature': _format_drag_signature(sig),
+                        'A': ds.get('A'),
+                        'B': ds.get('B'),
+                    })
 
-    drag_basis_consistent = len(study_signatures) <= 1
+    drag_basis_consistent = len(side_sources['A']) <= 1 and len(side_sources['B']) <= 1
     if not drag_basis_consistent:
         mismatch_note = 'mixed_drag_source_in_study:' + ' | '.join(_format_drag_signature(s) for s in study_signatures)
         for entry in entries:
@@ -1783,6 +1907,32 @@ def verify_candidates_3d(
                 entry['fine_check_status'] = 'not_checked_budget'
                 continue
             control.check_cancelled()
+            # R2-03: Resolve fine grid only when a shortlisted candidate needs a fine check.
+            try:
+                fine_plan = select_verification_grids(
+                    *entry['_lengths'], entry['_D_h'], entry['_ports'],
+                    port_template_kind=template['kind'],
+                    port_wall_refine=entry['_use_pwr'],
+                    coarse_grid=entry['_coarse_grid'],
+                    fine_grid=fine_grid,
+                    coarse_max_cells=coarse_max_cells,
+                    fine_max_cells=fine_max_cells,
+                    require_fine=True,
+                )
+            except ValueError as exc:
+                if fine_grid is not None:
+                    raise
+                unchecked_remaining = True
+                if entry['coarse_summary']['formal_eligible']:
+                    unchecked_formal_remaining = True
+                entry['fine_check_status'] = 'fine_grid_unavailable'
+                entry['fine_flip_reasons'] = [f'fine_grid_unavailable: {exc}']
+                entry['track'] = 'none'
+                continue
+            entry['_fine_grid'] = fine_plan['fine_grid']
+            entry['grid_plan']['fine_grid'] = list(fine_plan['fine_grid'])
+            entry['grid_plan']['fine_cells'] = fine_plan['fine_cells']
+
             checks_done += 1
             design = entry['_design']
             fine_conditions: list[dict[str, Any]] = []
@@ -1862,6 +2012,9 @@ def verify_candidates_3d(
         entry.pop('_coarse_grid', None)
         entry.pop('_fine_grid', None)
         entry.pop('_use_pwr', None)
+        entry.pop('_lengths', None)
+        entry.pop('_D_h', None)
+        entry.pop('_ports', None)
 
     recommended_summary = None
     if recommended_entry is not None:
@@ -1930,6 +2083,12 @@ def measure_three_grid_levels(
     if len(set(ordered)) < 3 or len({math.prod(g) for g in ordered}) < 3:
         raise ValueError(
             'measure_three_grid_levels requires at least 3 distinct valid grids with distinct cell counts'
+        )
+    finest_grid = ordered[-1]
+    if not all(finest_grid[axis] >= grid[axis] for grid in ordered[:-1] for axis in range(3)):
+        raise ValueError(
+            f'finest reference grid {finest_grid} is not a refinement on every axis (Nx, Ny, Nz) '
+            f'of coarser grids {ordered[:-1]}'
         )
     levels = []
     for grid in ordered:
