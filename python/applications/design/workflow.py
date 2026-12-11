@@ -33,6 +33,7 @@ def run_design(
     height: float | None = None,
     max_span_m: float | None = None,
     max_length_m: float | None = None,
+    df_mode: str = 'cfd_smooth',
     n_jobs: int | None = 1,
     control: RunControl | None = None,
     completed: list | None = None,
@@ -69,6 +70,8 @@ def run_design(
         bound_kwargs['max_span_m'] = float(max_span_m)
     if max_length_m is not None:
         bound_kwargs['max_length_m'] = float(max_length_m)
+    if df_mode != 'cfd_smooth':
+        bound_kwargs['df_mode'] = df_mode
 
     if mode == 'fixed':
         if cell is None:
@@ -128,6 +131,8 @@ def _arguments(args):
         values['max_span_m'] = args['max_span_m']
     if args.get('max_length_m') is not None:
         values['max_length_m'] = args['max_length_m']
+    if args.get('df_mode') is not None:
+        values['df_mode'] = args['df_mode']
     return values
 
 
@@ -214,6 +219,8 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
         rho_s=args['rho_s_kg_m3'],
         allow_low_re_corners=spec.get('allow_low_re_corners', False),
         max_low_re_heat_share=spec.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        allow_df_speed_admission=spec.get('allow_df_speed_admission', False),
+        allow_calibration_transfer=spec.get('allow_calibration_transfer'),
         control=control,
         artifact_dir=artifact_dir,
     )

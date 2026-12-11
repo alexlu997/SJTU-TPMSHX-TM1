@@ -146,20 +146,75 @@ def evaluate_qualification(result, metrics):
     requirements = dict(execution=completed, convergence=convergence['passed'],
         physical=physical['passed'], applicability=applicability['passed'],
         metrics=available, model_scope=scope, full_solve=True if full else None)
-    eligible = _all_known(requirements.values())
+    transfer_flags = _collect_transfer_flags(metadata)
+    has_transfer = bool(transfer_flags)
+    eligible = False if has_transfer else _all_known(requirements.values())
     # Model accuracy stays unverified when the user studies sCO2 designs.
     deferred = ['model_scope'] if recorded_sides and sco2_scope else []
     optimization_requirements = {name: passed for name, passed in requirements.items()
                                  if name not in deferred}
-    optimization = _verdict(_all_known(optimization_requirements.values()),
+    opt_values = list(optimization_requirements.values())
+    opt_reasons = [name for name, passed in optimization_requirements.items() if passed is not True]
+    opt_extra = {}
+    if has_transfer:
+        opt_values.append(False)
+        opt_reasons.append('calibration_transfer')
+        opt_extra['transfer_flags'] = list(transfer_flags)
+    optimization = _verdict(_all_known(opt_values),
         'result_qualification_v1 required optimization gates', requirements=optimization_requirements,
-        reasons=[name for name, passed in optimization_requirements.items() if passed is not True],
-        deferred=deferred)
+        reasons=opt_reasons, deferred=deferred, **opt_extra)
+    design_reasons = [name for name, passed in requirements.items() if passed is not True]
+    design = dict(status='eligible' if eligible is True else 'rejected' if eligible is False else 'unverified',
+                  eligible=eligible, requirements=requirements,
+                  reasons=design_reasons + (['calibration_transfer'] if has_transfer else []),
+                  scope='current recorded numerical and model gates; experimental and desktop acceptance remain separate')
+    if has_transfer:
+        design['transfer_flags'] = list(transfer_flags)
     return dict(definition='result_qualification_v1', source_result_id=result.result_id,
         execution=_verdict(completed, 'run_status.execution', state=execution),
         convergence=convergence, physical=physical, applicability=applicability,
         metrics=metric_verdict, model_scope=model_scope, optimization=optimization,
-        design=dict(status='eligible' if eligible is True else 'rejected' if eligible is False else 'unverified',
-                    eligible=eligible, requirements=requirements,
-                    reasons=[name for name, passed in requirements.items() if passed is not True],
-                    scope='current recorded numerical and model gates; experimental and desktop acceptance remain separate'))
+        design=design)
+
+
+def _collect_transfer_flags(metadata):
+    from collections.abc import Mapping
+    flags = []
+    if not isinstance(metadata, Mapping):
+        return flags
+    params = metadata.get('parameters')
+    df_app = params.get('df_application') if isinstance(params, Mapping) else None
+    flow_inputs = params.get('flow_inputs') if isinstance(params, Mapping) else None
+    df_meta = metadata.get('df_metadata')
+    for side in ('A', 'B'):
+        sources = []
+        if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):
+            sources.append(df_app[side])
+        if isinstance(df_meta, Mapping) and isinstance(df_meta.get(side), Mapping):
+            sources.append(df_meta[side])
+        if isinstance(flow_inputs, Mapping):
+            fi = flow_inputs.get(side)
+            if isinstance(fi, Mapping) and isinstance(fi.get('metadata'), Mapping):
+                sources.append(fi['metadata'])
+        for src in sources:
+            policy = src.get('transfer_policy')
+            if isinstance(policy, str) and policy:
+                tag = f'{side}:transfer_policy={policy}'
+                if tag not in flags:
+                    flags.append(tag)
+            for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
+                if src.get(key) is True:
+                    tag = f'{side}:{key}'
+                    if tag not in flags:
+                        flags.append(tag)
+            if src.get('extrapolated') is True:
+                tag = f'{side}:df_velocity_extrapolated'
+                if tag not in flags:
+                    flags.append(tag)
+    if isinstance(df_meta, Mapping):
+        policy = df_meta.get('transfer_policy')
+        if isinstance(policy, str) and policy:
+            tag = f'df_metadata:transfer_policy={policy}'
+            if tag not in flags:
+                flags.append(tag)
+    return flags

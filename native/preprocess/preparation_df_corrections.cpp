@@ -63,6 +63,7 @@ std::uint32_t df_experiment_scope(std::uint32_t topology, std::uint32_t fluid_a,
     if (transfer) scope |= TPMSHX_DF_HX_TRANSFER;
     if (layout) scope |= TPMSHX_DF_EXPERIMENT_LAYOUT;
     if (campaign) scope |= TPMSHX_DF_HX_DOMAIN;
+    if (symmetric) scope |= TPMSHX_DF_SYMMETRIC;
     return scope;
 }
 
@@ -96,6 +97,68 @@ std::string experimental_domain_error(std::size_t side) {
     return "experimental calibration side "+std::string(side?"B":"A")+
         " is HX-effective and requires delta=0 with the matching 0.182 x 0.042 x 0.042 m campaign domain";
 }
+std::string experimental_symmetry_error(std::size_t side) {
+    return "experimental calibration side "+std::string(side?"B":"A")+
+        " is HX-effective and requires delta=0";
+}
+
+QuickDragSelection df_quick_side_selection(std::uint32_t topology, std::uint32_t fluid,
+    double cell_length_mm, double wall_thickness_mm) {
+    QuickDragSelection out{};
+    out.campaign = data::cfd_campaign;
+    out.scope = data::cfd_scope;
+    if (topology > 1) {
+        out.reason = "experiment correction supports Diamond/Gyroid only";
+        return out;
+    }
+    if (fluid == 2) {
+        out.reason = "sCO2 experimental calibration requires the 7/0.6 mm campaign domain; quick design stays smooth";
+        return out;
+    }
+    if (fluid == 3) {
+        out.reason = "CO2 user factors modify K, cF, and Nu rather than inertial-only cF; quick design stays smooth";
+        return out;
+    }
+    if (fluid > 1) {
+        out.reason = "no approved experiment calibration for fluid; quick design stays smooth";
+        return out;
+    }
+    const bool at_hx = at_geometry({&cell_length_mm, 1}, data::hx_geometry_mm[0])
+                    && at_geometry({&wall_thickness_mm, 1}, data::hx_geometry_mm[1]);
+    if (fluid == 1) {
+        if (cell_length_mm < data::df_L_nodes.front() || cell_length_mm > data::df_L_nodes.back()
+            || wall_thickness_mm < data::df_t_nodes.front() || wall_thickness_mm > data::df_t_nodes.back()) {
+            out.reason = "water geometry outside CFD table; quick design stays smooth";
+            return out;
+        }
+        out.supported = true;
+        out.geometry_transfer = !at_hx;
+        out.scale_F = data::hx_sf[1][topology];
+        out.campaign = "water-air-hx-7-6";
+        out.scope = "HX-effective";
+        return out;
+    }
+    if (at_hx) {
+        out.supported = true;
+        out.scale_F = data::hx_sf[0][topology];
+        out.campaign = topology == 1 ? data::hx_air_calibration[0][1] : "water-air-hx-7-6";
+        out.scope = "HX-effective";
+        return out;
+    }
+    if (cell_length_mm < data::air_L_nodes.front() || cell_length_mm > data::air_L_nodes.back()
+        || wall_thickness_mm < data::air_t_nodes.front() || wall_thickness_mm > data::air_t_nodes.back()) {
+        out.reason = "air geometry outside calibrated 6-8 mm / 0.3-0.5 mm table and 7/0.6 HX; quick design stays smooth";
+        return out;
+    }
+    const double low = interpolate(wall_thickness_mm, data::air_sf[topology][0]);
+    const double high = interpolate(wall_thickness_mm, data::air_sf[topology][1]);
+    out.supported = true;
+    out.scale_F = low + (cell_length_mm - data::air_L_nodes.front()) * (high - low)
+                        / (data::air_L_nodes.back() - data::air_L_nodes.front());
+    out.campaign = "air-specimen-friction";
+    out.scope = "core-calibrated";
+    return out;
+}
 
 DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer,
     ArrayView<const double> lengths, ArrayView<const double> walls,
@@ -113,9 +176,16 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
         selected.scope = 0;
         return selected;
     }
-    if (!geometry)
+    const bool water_geometry_transfer = !transfer && fluid == 1 && !geometry;
+    if (!geometry && !water_geometry_transfer)
         throw std::invalid_argument(std::string(fluid_names[fluid])
             + " HX experiment calibration is valid only for the matching D/G-7-6 geometry (L=7 mm, t=0.6 mm)");
+    if (water_geometry_transfer) {
+        for (std::size_t i = 0; i < lengths.size; ++i)
+            if (lengths[i] < data::df_L_nodes.front() || lengths[i] > data::df_L_nodes.back()
+                || walls[i] < data::df_t_nodes.front() || walls[i] > data::df_t_nodes.back())
+                throw std::invalid_argument("water HX geometry transfer requires L/t inside the CFD table");
+    }
     if (!has_velocity)
         throw std::invalid_argument(std::string(fluid_names[fluid])
             + " HX experiment calibration requires inlet velocity");
@@ -127,7 +197,9 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
     selected.branch = 1;
     selected.campaign = fluid == 2 ? 3u : (fluid == 0 && topology == 1 ? 2u : 1u);
     selected.scope = 1;
-    selected.flags = 1u | (transfer ? 4u : 0u);
+    selected.flags = TPMSHX_DF_FLAG_HX
+        | (transfer ? TPMSHX_DF_FLAG_CONTINUOUS_TRANSFER : 0u)
+        | (water_geometry_transfer ? TPMSHX_DF_FLAG_GEOMETRY_TRANSFER : 0u);
     selected.scale_F = data::hx_sf[fluid][topology];
     for (std::size_t i = 0; i < 2; ++i) {
         selected.application_u[i] = data::application_u[fluid][topology][i];
@@ -138,7 +210,7 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
         const double speed = velocity[i];
         if (!transfer && outside_velocity_window(speed, selected.application_u))
             throw VelocityOutsideWindow();
-        if (outside_velocity_window(speed, selected.runtime_u)) selected.flags |= 2u;
+        if (outside_velocity_window(speed, selected.runtime_u)) selected.flags |= TPMSHX_DF_FLAG_VELOCITY_EXTRAP;
     }
     return selected;
 }

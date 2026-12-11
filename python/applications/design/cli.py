@@ -48,6 +48,8 @@ def route_values(argv=None):
                     help="外包宽上限 s_max [mm] (默认 450 mm；支持米级如 2000)")
     ap.add_argument("--max-length-mm", type=float, default=None,
                     help="外包流向长上限 Lx_max [mm] (默认 450 mm；支持米级如 2000)")
+    ap.add_argument("--df-mode", choices=["cfd_smooth", "experimental"], default="cfd_smooth",
+                    help="快速设计压降阻力口径 (默认 cfd_smooth；experimental 仅对惯性项 cF 乘 3D 标定因子)")
     ap.add_argument("--jobs", type=int, default=-1,
                     help="auto 枚举并行进程数请求 (-1=全核, -2=留一核, 1=串行; joblib loky)；"
                          "实际进程数不超过 CPU 线程预算 (--cpu-threads, 默认至多 8)，"
@@ -71,6 +73,8 @@ def route_values(argv=None):
                     help="3D 复核研究开关: 允许低 Re 死角热负荷占比 <= 上限 (仅用于探索推荐)")
     ap.add_argument("--verify-max-low-re-heat-share", type=float, default=MAX_APPROVED_LOW_RE_HEAT_SHARE,
                     help="低 Re 死角单侧无符号热负荷占比上限 (0..0.05, 默认 0.05)")
+    ap.add_argument("--verify-allow-df-speed-admission", action="store_true",
+                    help="3D 复核研究开关: 允许准备窗内但超标定速度门的工况进入探索排名 (决策 1c-A)")
     add_run_control_arguments(ap)
     a = ap.parse_args(argv)
     if Path(a.xlsx).resolve() == Path(a.out).resolve():
@@ -118,11 +122,13 @@ def route_values(argv=None):
         values['max_span_m'] = max_span_m
     if max_length_m is not None:
         values['max_length_m'] = max_length_m
+    if a.df_mode != "cfd_smooth":
+        values['df_mode'] = a.df_mode
     if a.record is not None:
         values['record_file'] = a.record
     if a.verify_3d:
         pwr_map = {'auto': 'auto', 'on': True, 'off': False}
-        values['verify_3d'] = dict(
+        verify_spec = dict(
             enabled=True,
             top_k=a.verify_top_k,
             df_mode=a.verify_df_mode,
@@ -132,5 +138,8 @@ def route_values(argv=None):
             allow_low_re_corners=a.verify_allow_low_re_corners,
             max_low_re_heat_share=a.verify_max_low_re_heat_share,
         )
+        if a.verify_allow_df_speed_admission:
+            verify_spec['allow_df_speed_admission'] = True
+        values['verify_3d'] = verify_spec
     Catalog().validate('quick_design.search', 'args', values)
     return values, control

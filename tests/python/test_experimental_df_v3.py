@@ -235,11 +235,10 @@ def test_prepared_gyroid_air_runtime_notice(speed, expected):
     assert row["high"] == int(expected and speed > row["bounds"][1])
 
 
-def test_water_hx_requires_matching_domain_but_allows_local_ports():
+def test_water_hx_allows_size_and_local_ports_while_sco2_keeps_campaign_domain():
     cfg = _water_air_cfg()
     cfg.geometry.L_dom_m = 0.18
-    with pytest.raises(ValueError, match="matching 0.182 x 0.042"):
-        cfg.validate()
+    cfg.validate()
     cfg = _water_air_cfg()
     cfg.bc_B = PartialBCConfig(
         dir=1, in_ctr=0.012, in_w=0.012,
@@ -247,6 +246,14 @@ def test_water_hx_requires_matching_domain_but_allows_local_ports():
         in_z_ctr=0.012, in_z_w=0.012,
         out_z_ctr=0.030, out_z_w=0.012)
     cfg.validate()
+    asym = _water_air_cfg()
+    asym.geometry.delta_levelset = 0.05
+    with pytest.raises(ValueError, match="requires delta=0"):
+        asym.validate()
+    sco2 = _sco2_cfg()
+    sco2.geometry.L_dom_m = 0.18
+    with pytest.raises(ValueError, match="matching 0.182 x 0.042"):
+        sco2.validate()
 
 
 _HX_FLUID = {
@@ -270,15 +277,15 @@ def _experimental_hx_cfg(fluid_A, fluid_B, *, dir_A=0, dir_B=1, nz=2, tpms="Diam
         df_mode="experimental")
 
 
-@pytest.mark.parametrize("wall,speed,flow,length,failure,match", [
-    (.5, 20., None, .182, None, None),
-    (.6, None, .001, .182, None, None),
-    (.6, 100., None, .182, ValueError, "HX experiment calibration requires"),
-    (.6, 20., None, .18, ValueError, "matching 0.182 x 0.042"),
-    (.6, 20., None, .182, TypeError, "must be real number"),
-], ids=["specimen", "pending-flow", "velocity", "campaign-length", "hx-depth"])
-def test_saved_text_depth_is_checked_at_hx_selection(wall, speed, flow, length, failure, match):
-    settings = _experimental_hx_cfg("air", "air").to_dict()
+@pytest.mark.parametrize("fluid,wall,speed,flow,length,failure,match", [
+    ("air", .5, 20., None, .182, None, None),
+    ("air", .6, None, .001, .182, None, None),
+    ("air", .6, 100., None, .182, ValueError, "HX experiment calibration requires"),
+    ("sco2", .6, 1.0, None, .18, ValueError, "matching 0.182 x 0.042"),
+    ("air", .6, 20., None, .182, TypeError, "must be real number"),
+], ids=["specimen", "pending-flow", "velocity", "sco2-campaign-length", "hx-depth"])
+def test_saved_text_depth_is_checked_at_hx_selection(fluid, wall, speed, flow, length, failure, match):
+    settings = _experimental_hx_cfg(fluid, fluid).to_dict()
     settings["geometry"].update(t_wall_mm=wall, L_dom_m=length, Lz_m="0.042")
     settings["fluid_A"].update(u_mps=speed, mass_flow_kg_s=flow)
     settings["fluid_B"]["mass_flow_kg_s"] = flow

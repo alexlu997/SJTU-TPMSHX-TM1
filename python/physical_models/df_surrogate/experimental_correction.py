@@ -105,10 +105,19 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
             metadata.update(transfer_policy='frozen-hx-7-0.6-trend',
                             application_scope='Exploratory Gyroid air/water geometry transfer of '
                                               'frozen 7/0.6 HX factors; accuracy unvalidated')
+        elif bool(selected.flags & 8):
+            note = 'geometry transfer of drag calibration (water, single geometry source)'
+            metadata.update(
+                geometry_extrapolation=True,
+                geometry_application='water-geometry-transfer',
+                reference_geometry_mm={'L': float(_HX['geometry_mm'][0]), 't': float(_HX['geometry_mm'][1])},
+                transfer_flags=[note],
+                application_scope=note,
+            )
         record_range(
             ('df-experimental', fluid, tpms), u, (runtime_lo, runtime_hi),
             label=(f"[D-F extrap] {fluid}/{tpms}; frozen sF; "
-                   f"{'research transfer' if allow_hx_extrapolation else 'approved application'}; "
+                   f"{'research transfer' if allow_hx_extrapolation else 'calibrated drag transfer' if bool(selected.flags & 8) else 'approved application'}; "
                    f"reference window [{lo}, {hi}] m/s; {metadata['application_scope']}"),
             quantity='inlet u', unit='m/s', absolute_tolerance=_HX['velocity_absolute_tolerance_mps'])
     return K_out, cF_out, metadata

@@ -97,14 +97,17 @@ std::vector<DfPair> fixed_df_batch(std::uint32_t topology,
 }
 
 DfPressure df_incompressible(std::uint32_t topology, double length_mm, double wall_mm,
-    double speed, double density, double viscosity, double channel_length) {
+    double speed, double density, double viscosity, double channel_length, double scale_F) {
+    if (!(std::isfinite(scale_F) && scale_F > 0.))
+        throw std::invalid_argument("inertial drag factor scale_F must be finite and positive");
     const auto drag = fixed_df(topology, length_mm, wall_mm);
     FloatingEnvironment environment;
     std::array<std::uint32_t,property_event_count> events{};
     PropertyArithmetic arithmetic(events);
     const auto viscous_product = arithmetic.multiply(viscosity,speed);
     const auto viscous = arithmetic.divide(viscous_product,drag.K);
-    const auto inertial_coefficient = arithmetic.multiply(density,drag.cF);
+    const auto inertial_cF = scale_F == 1. ? drag.cF : arithmetic.multiply(drag.cF,scale_F);
+    const auto inertial_coefficient = arithmetic.multiply(density,inertial_cF);
     const auto squared_speed = arithmetic.power(speed,2.);
     const auto inertial = arithmetic.multiply(inertial_coefficient,squared_speed);
     const auto gradient = arithmetic.add(viscous,inertial);
@@ -114,7 +117,9 @@ DfPressure df_incompressible(std::uint32_t topology, double length_mm, double wa
 
 DfPressure df_compressible(std::uint32_t topology, double length_mm, double wall_mm,
     double mass_flux, double temperature, double inlet_pressure, double viscosity,
-    double channel_length, bool strict) {
+    double channel_length, bool strict, double scale_F) {
+    if (!(std::isfinite(scale_F) && scale_F > 0.))
+        throw std::invalid_argument("inertial drag factor scale_F must be finite and positive");
     const auto drag = fixed_df(topology, length_mm, wall_mm);
     FloatingEnvironment environment;
     std::array<std::uint32_t,property_event_count> events{};
@@ -122,7 +127,8 @@ DfPressure df_compressible(std::uint32_t topology, double length_mm, double wall
     const auto viscous_product = arithmetic.multiply(viscosity,mass_flux);
     const auto viscous = arithmetic.divide(viscous_product,drag.K);
     const auto squared_flux = arithmetic.power(mass_flux,2.);
-    const auto inertial = arithmetic.multiply(drag.cF,squared_flux);
+    const auto inertial_cF = scale_F == 1. ? drag.cF : arithmetic.multiply(drag.cF,scale_F);
+    const auto inertial = arithmetic.multiply(inertial_cF,squared_flux);
     const auto force = arithmetic.add(viscous,inertial);
     const auto squared_pressure = arithmetic.power(inlet_pressure,2.);
     const auto gas_factor = arithmetic.multiply(2.,data::r_air_default);

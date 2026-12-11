@@ -40,6 +40,7 @@ struct QuickDesignInput {
     bool have_height = false;
     std::optional<double> chi;
     bool strict = false;
+    std::uint32_t df_mode = 0;
     bool warm_start = false;
     std::array<std::size_t, 3> initial_shape{};
     std::array<ArrayView<const double>, 3> initial{};
@@ -64,11 +65,21 @@ struct QuickDesignRange {
     double temperature_K = 0.;
 };
 
+struct QuickDesignDragSide {
+    double scale_F = 1.;
+    std::string campaign;
+    std::string scope;
+    bool geometry_transfer = false;
+};
+
 struct QuickDesignPressure {
     std::array<double, 2> fractions{};
     std::array<DfPressure, 2> inlet_pressure{};
     std::array<std::uint32_t, 4> floating_events{};
     std::vector<QuickDesignRange> ranges;
+    std::array<QuickDesignDragSide, 2> drag{};
+    bool stayed_smooth = false;
+    std::string drag_reason;
 };
 
 struct QuickDesignPrepared {

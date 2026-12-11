@@ -31,6 +31,7 @@ from tm1.postprocess.research_admission import (
     DEFAULT_MAX_LOW_RE_HEAT_SHARE as DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     evaluate_research_acceptance as _optimization_acceptance,
     low_re_corner_settings as low_re_corner_settings,
+    research_admission_settings as research_admission_settings,
 )
 
 
@@ -342,6 +343,8 @@ def evaluate_condition_batch(
     control: RunControl = RunControl(), workers: int | None = None,
     allow_nu_re_extrapolation: bool = False, allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    allow_df_speed_admission: bool = False,
+    allow_calibration_transfer: bool = False,
 ) -> dict:
     """Run one design's fixed conditions and keep each member's evidence.
 
@@ -370,7 +373,9 @@ def evaluate_condition_batch(
                                      control=control, collect_fields=True, workers=workers,
                                      allow_nu_re_extrapolation=allow_nu_re_extrapolation,
                                      allow_low_re_corners=allow_low_re_corners,
-                                     max_low_re_heat_share=max_low_re_heat_share)
+                                     max_low_re_heat_share=max_low_re_heat_share,
+                                     allow_df_speed_admission=allow_df_speed_admission,
+                                     allow_calibration_transfer=allow_calibration_transfer)
 
 
 def saved_condition_config(row: dict, *, prepared_grid: bool = False) -> ComputeConfig:
@@ -411,7 +416,9 @@ def resume_condition_batch(batch_file, *, output_dir, control=RunControl(backend
         control=control, collect_fields=True, workers=workers, resume_from=(path.parent, record),
         allow_nu_re_extrapolation=record.get('allow_nu_re_extrapolation', False),
         allow_low_re_corners=record.get('allow_low_re_corners', False),
-        max_low_re_heat_share=record.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE))
+        max_low_re_heat_share=record.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        allow_df_speed_admission=record.get('allow_df_speed_admission', False),
+        allow_calibration_transfer=record.get('allow_calibration_transfer', False))
 
 
 def evaluate_compact_condition_batch(
@@ -420,6 +427,7 @@ def evaluate_compact_condition_batch(
     workers: int | None = None, on_update=None, pause_check=None,
     allow_nu_re_extrapolation: bool = False, resume_saved: bool = False,
     allow_low_re_corners: bool = False, max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    allow_df_speed_admission: bool = False, allow_calibration_transfer: bool = False,
 ) -> dict:
     """Run or continue one batch and return compact member summaries.
 
@@ -449,7 +457,9 @@ def evaluate_compact_condition_batch(
     return _evaluate_condition_batch(conditions, output_dir=root, baseline=baseline,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
         allow_nu_re_extrapolation=allow_nu_re_extrapolation, allow_low_re_corners=allow_low_re_corners,
-        max_low_re_heat_share=max_low_re_heat_share, **recovery)
+        max_low_re_heat_share=max_low_re_heat_share,
+        allow_df_speed_admission=allow_df_speed_admission,
+        allow_calibration_transfer=allow_calibration_transfer, **recovery)
 
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
@@ -479,7 +489,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               control=RunControl(), collect_fields=False, workers=None, resume_from=None,
                               on_update=None, pause_check=None, keep_failed=False,
                               allow_nu_re_extrapolation=False, allow_low_re_corners=False,
-                              max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE):
+                              max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+                              allow_df_speed_admission=False, allow_calibration_transfer=False):
     """Run the batch for the public entries that select fields or compact summaries."""
     from tm1.file_io.case_io import load_case, save_case
     from tm1.file_io.result_io import load_result, save_result
@@ -492,7 +503,11 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
 
     if type(allow_nu_re_extrapolation) is not bool:
         raise ValueError('allow_nu_re_extrapolation must be a boolean')
-    corner_policy = low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
+    corner_policy = research_admission_settings(
+        allow_low_re_corners, max_low_re_heat_share,
+        allow_df_speed_admission=allow_df_speed_admission,
+        allow_calibration_transfer=allow_calibration_transfer,
+    )
     corner_limit = max_low_re_heat_share if allow_low_re_corners else None
     inputs = tuple(conditions)
     ids = tuple(row[0] for row in inputs)
@@ -538,7 +553,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         source_root = Path(source_root).resolve()
         if (source_record.get('allow_nu_re_extrapolation', False) != allow_nu_re_extrapolation
                 or source_record.get('allow_low_re_corners', False) != allow_low_re_corners
-                or source_record.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE) != max_low_re_heat_share):
+                or source_record.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE) != max_low_re_heat_share
+                or source_record.get('allow_df_speed_admission', False) != allow_df_speed_admission
+                or source_record.get('allow_calibration_transfer', False) != allow_calibration_transfer):
             raise ValueError('saved batch Nu Re acceptance differs from the requested policy')
         source_inputs = json.loads((source_root / 'batch-input.json').read_text(encoding='utf-8'))
         if (source_record.get('format') != 'condition_batch_v1' or source_record.get('backend') != 'cpp'
@@ -621,7 +638,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
             if collect_fields:
                 _condition_metrics([(condition_id, references[condition_id], reference[condition_id])],
                                    (condition_id,), 'baseline',
-                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit)
+                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit,
+                                   allow_df_speed_admission=allow_df_speed_admission,
+                                   allow_calibration_transfer=allow_calibration_transfer)
                 _check_baseline_case(references[condition_id], case, flow_a, flow_b)
             else:
                 row['stage'] = 'read_baseline'
@@ -631,7 +650,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 row['stage'] = 'comparison'
                 _condition_metrics([(condition_id, baseline_field, reference[condition_id])],
                                    (condition_id,), 'baseline',
-                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit)
+                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit,
+                                   allow_df_speed_admission=allow_df_speed_admission,
+                                   allow_calibration_transfer=allow_calibration_transfer)
                 _check_baseline_case(baseline_field, case, flow_a, flow_b)
                 del baseline_field
 
@@ -711,7 +732,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         try:
             design.update(_condition_metrics([result], (condition_id,), 'candidate',
                 allow_nu_re_extrapolation=allow_nu_re_extrapolation,
-                acceptances=acceptances, corner_limit=corner_limit))
+                acceptances=acceptances, corner_limit=corner_limit,
+                allow_df_speed_admission=allow_df_speed_admission,
+                allow_calibration_transfer=allow_calibration_transfer))
         finally:
             if condition_id in acceptances:
                 row['acceptance'] = acceptances[condition_id]
@@ -927,7 +950,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     _validate_condition_field(field, case, config)
                     check_baseline(name, case, a, b, row)
                     _condition_metrics([(name, field, performance)], (name,), 'saved',
-                        allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit)
+                        allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit,
+                        allow_df_speed_admission=allow_df_speed_admission,
+                        allow_calibration_transfer=allow_calibration_transfer)
                     if not retained:
                         shutil.copytree(source_root / previous['directory'], root / row['directory'],
                                         copy_function=copy_saved_file)
@@ -1010,7 +1035,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
 
 def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str, ...],
                        label: str, *, qualify=True, allow_nu_re_extrapolation=False,
-                       acceptances=None, corner_limit=None) -> dict[str, PerformanceResult]:
+                       acceptances=None, corner_limit=None,
+                       allow_df_speed_admission=False, allow_calibration_transfer=False) -> dict[str, PerformanceResult]:
     results = {}
     for condition_id, field, performance in rows:
         prefix = f'{label} condition {condition_id}'
@@ -1036,7 +1062,11 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
             _reject_retired_result_inputs(field, prefix)
             from tm1.postprocess.api import evaluate_qualification
             qualification = evaluate_qualification(field, performance.metrics)
-            acceptance = _optimization_acceptance(field, qualification, allow_nu_re_extrapolation, corner_limit=corner_limit)
+            acceptance = _optimization_acceptance(
+                field, qualification, allow_nu_re_extrapolation, corner_limit=corner_limit,
+                allow_df_speed_admission=allow_df_speed_admission,
+                allow_calibration_transfer=allow_calibration_transfer,
+            )
             if acceptances is not None:
                 acceptances[condition_id] = acceptance
             if not acceptance['passed']:

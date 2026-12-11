@@ -303,12 +303,18 @@ nb::tuple pack_drag_evidence(const prep::PreparationDragEvidence& d, bool contin
     for (const auto& kv : d.calibration) cal.append(nb::make_tuple(kv[0], kv[1]));
     auto details = nb::make_tuple(d.application_scope, d.fluid, cal, pack_df_selection(d.selection));
     nb::object ext = nb::none();
-    if (continuous_ext) {
+    const bool has_transfer = continuous_ext || d.size_transfer || d.port_transfer
+        || d.geometry_extrapolation || !d.transfer_policy.empty() || !d.geometry_application.empty()
+        || !d.transfer_flags.empty();
+    if (has_transfer) {
         nb::object ref = d.reference_geometry_mm
             ? nb::object(nb::make_tuple((*d.reference_geometry_mm)[0], (*d.reference_geometry_mm)[1]))
             : nb::none();
+        nb::list flags;
+        for (const auto& flag : d.transfer_flags) flags.append(nb::cast(flag));
         ext = nb::make_tuple(d.transfer_policy, d.geometry_application,
-                             d.reference_geometry_mm.has_value(), ref);
+                             d.reference_geometry_mm.has_value(), ref,
+                             d.size_transfer, d.port_transfer, d.geometry_extrapolation, nb::tuple(flags));
     }
     return nb::make_tuple(base, details, ext);
 }

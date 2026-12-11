@@ -282,7 +282,8 @@ void bind_preparation_df(nb::module_& module) {
                 throw std::invalid_argument("correction scale output extents are incorrect");
             reject_output_overlap(out_k, out_f, length, wall);
             reject_output_overlap(out_f, length, wall);
-            if (selection.branch > 1 || selection.scope > 1 || selection.campaign > 3 || selection.flags > 7)
+            if (selection.branch > 1 || selection.scope > 1 || selection.campaign > 3
+                || (selection.flags & ~TPMSHX_DF_FLAG_MASK) != 0)
                 throw std::invalid_argument("correction selection is invalid");
             const auto result = prep::df_scales(topology, selection, length.view(), wall.view());
             publish_pairs(result, out_k, out_f);
@@ -321,6 +322,18 @@ void bind_preparation_df(nb::module_& module) {
             return std::make_tuple(result.K, result.cF);
         });
     });
+
+    module.def("df_quick_side_selection", [](nb::handle topology_obj, nb::handle fluid_obj,
+                                             nb::handle cell_obj, nb::handle wall_obj) {
+        const auto topology = strict_number<std::uint32_t>(topology_obj);
+        const auto fluid = strict_number<std::uint32_t>(fluid_obj);
+        const double cell = strict_number<double>(cell_obj);
+        const double wall = strict_number<double>(wall_obj);
+        return call_df([&] {
+            const auto s = prep::df_quick_side_selection(topology, fluid, cell, wall);
+            return std::make_tuple(s.supported, s.geometry_transfer, s.scale_F, s.campaign, s.scope, s.reason);
+        });
+    }, "topology"_a, "fluid"_a, "cell"_a, "wall"_a);
 
     module.def("df_project_rows", [](nb::handle nx_obj, nb::handle ny_obj,
                                      nb::handle length_obj, nb::handle wall_obj,

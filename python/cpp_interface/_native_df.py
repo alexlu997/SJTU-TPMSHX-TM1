@@ -199,6 +199,24 @@ def co2_factors():
     return float(k), float(f)
 
 
+def quick_side_selection(topology, fluid, cell_mm, wall_mm):
+    """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
+    code = geometry_topology(topology)
+    fluid_code = next((i for i, name in enumerate(('air', 'water', 'sco2', 'co2')) if name == fluid), 4)
+    supported, geom_transfer, scale_F, campaign, scope, reason = _call(
+        'quick_side_selection', code, fluid_code,
+        real_scalar(cell_mm, name='L_cell_mm'), real_scalar(wall_mm, name='t_wall_mm'),
+    )
+    return dict(
+        supported=bool(supported),
+        geometry_transfer=bool(geom_transfer),
+        scale_F=float(scale_F),
+        campaign=str(campaign),
+        scope=str(scope),
+        reason=str(reason),
+    )
+
+
 def _column_major(value):
     # Keep the original reduction order before packing the values in C order.
     first, second = map(abs, value.strides)

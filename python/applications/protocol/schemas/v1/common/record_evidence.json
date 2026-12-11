@@ -60,6 +60,7 @@
         "metrics",
         "model_scope",
         "full_solve",
+        "calibration_transfer",
         "diagnostic_withheld"
       ]
     },

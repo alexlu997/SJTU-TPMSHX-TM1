@@ -297,6 +297,8 @@ struct Reader {
             if (fault(v)) solved.value = Recorded<bool>(error(v));
             out.executed_sides.emplace(nb::cast<std::string>(key), ExecutionSide{optional<std::string>(pair[0]), std::move(solved)});
         }
+        if (row.contains("transfer_flags"))
+            out.transfer_flags = nb::cast<std::vector<std::string>>(row["transfer_flags"]);
     }
     ResultEvidence read(const Row& row) const {
         ResultEvidence out;

@@ -1154,12 +1154,31 @@ Qualification evaluate_qualification(const ResultEvidence& result, const std::ma
         optimization_values.push_back(requirement.second);
         if (requirement.second != true) optimization_reasons.emplace_back(requirement.first);
     }
+    const bool has_transfer = !result.transfer_flags.empty();
+    if (has_transfer) {
+        optimization_values.push_back(false);
+        optimization_reasons.emplace_back("calibration_transfer");
+    }
+    Object optimization_details{{"requirements", optimization_requirements}, {"reasons", optimization_reasons}, {"deferred", deferred}};
+    if (has_transfer) {
+        List flags_list;
+        for (const auto& flag : result.transfer_flags) flags_list.emplace_back(flag);
+        optimization_details.emplace("transfer_flags", std::move(flags_list));
+    }
     out.optimization = verdict(all_known(optimization_values), "result_qualification_v1 required optimization gates",
-        {{"requirements", optimization_requirements}, {"reasons", optimization_reasons}, {"deferred", deferred}});
-    out.design_eligible = all_known(design_values);
+        std::move(optimization_details));
+    out.design_eligible = has_transfer ? Truth(false) : all_known(design_values);
+    if (has_transfer) {
+        reasons.emplace_back("calibration_transfer");
+    }
     out.design_status = out.design_eligible == true ? "eligible" : out.design_eligible == false ? "rejected" : "unverified";
     out.design_details = {{"requirements", design_requirements}, {"reasons", reasons},
         {"scope", "current recorded numerical and model gates; experimental and desktop acceptance remain separate"}};
+    if (has_transfer) {
+        List flags_list;
+        for (const auto& flag : result.transfer_flags) flags_list.emplace_back(flag);
+        out.design_details.emplace("transfer_flags", std::move(flags_list));
+    }
     return out;
 }
 

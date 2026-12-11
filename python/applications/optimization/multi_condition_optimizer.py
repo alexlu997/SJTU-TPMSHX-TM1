@@ -25,7 +25,7 @@ from tm1.run_control.logutil import get_logger
 from tm1.physical_models.continuous_field import decision_bounds, decision_dim
 from tm1.applications.optimization.multi_condition import (
     DEFAULT_MAX_LOW_RE_HEAT_SHARE, condition_worker_count, evaluate_compact_condition_batch,
-    low_re_corner_settings, saved_condition_config, validate_inlet_temperatures,
+    research_admission_settings, saved_condition_config, validate_inlet_temperatures,
 )
 from tm1.data_types.portable_data import mutable_data
 from tm1.applications.optimization.mass_design import (
@@ -187,13 +187,16 @@ def run_multi_condition_optimization(
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
     pause_check=None, mass_requirements=None, on_output_created=None,
     allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    allow_df_speed_admission=False, allow_calibration_transfer=False,
 ) -> dict:
     """Start a search and retain its fixed input for recovery in a new directory."""
     return _run_multi_condition_optimization(conditions, output_dir=output_dir, method=method,
         n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, field_spec=field_spec,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
         mass_requirements=mass_requirements, on_output_created=on_output_created,
-        allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share)
+        allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share,
+        allow_df_speed_admission=allow_df_speed_admission,
+        allow_calibration_transfer=allow_calibration_transfer)
 
 
 _FIXED_SETTINGS = ('method', 'n_init', 'n_iter', 'q_batch', 'seed', 'field_spec')
@@ -240,6 +243,8 @@ def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=
         on_output_created=on_output_created,
         allow_low_re_corners=frozen.get('allow_low_re_corners', False),
         max_low_re_heat_share=frozen.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        allow_df_speed_admission=frozen.get('allow_df_speed_admission', False),
+        allow_calibration_transfer=frozen.get('allow_calibration_transfer', False),
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
 
@@ -265,6 +270,8 @@ def repeat_multi_condition_optimization(input_file, *, output_dir, on_output_cre
         mass_requirements=frozen.get('mass_requirements'), on_output_created=on_output_created,
         allow_low_re_corners=frozen.get('allow_low_re_corners', False),
         max_low_re_heat_share=frozen.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        allow_df_speed_admission=frozen.get('allow_df_speed_admission', False),
+        allow_calibration_transfer=frozen.get('allow_calibration_transfer', False),
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
 
@@ -273,6 +280,7 @@ def _run_multi_condition_optimization(
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
     pause_check=None, resume_from=None, mass_requirements=None,
     allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    allow_df_speed_admission=False, allow_calibration_transfer=False,
 ) -> dict:
     """Optimize one complete XY/XYZ design across fixed operating conditions.
 
@@ -311,7 +319,11 @@ def _run_multi_condition_optimization(
     """
     if method not in ('qlognehvi', 'qlognparego', 'qlognei', 'sobol'):
         raise ValueError('method must be qlognehvi, qlognparego, qlognei or sobol')
-    corner_policy = low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
+    corner_policy = research_admission_settings(
+        allow_low_re_corners, max_low_re_heat_share,
+        allow_df_speed_admission=allow_df_speed_admission,
+        allow_calibration_transfer=allow_calibration_transfer,
+    )
     constrained = mass_requirements is not None
     if (method == 'qlognei' and not constrained
             or constrained and method not in ('qlognei', 'sobol')):

@@ -450,6 +450,49 @@ class _Evidence:
                 except (TypeError, ValueError) as error:
                     flag = self.fault(error)
             executed[_text(name)] = self.text(_read(row, 'fluid', None)), flag
+        output['transfer_flags'] = _collect_transfer_flags(result.metadata, parameters)
+
+
+def _collect_transfer_flags(metadata, parameters):
+    """Extract recorded D-F transfer and velocity-extrapolation flags for strict C1 blocking."""
+    flags = []
+    if not isinstance(metadata, Mapping):
+        return flags
+    df_app = parameters.get('df_application') if isinstance(parameters, Mapping) else None
+    flow_inputs = parameters.get('flow_inputs') if isinstance(parameters, Mapping) else None
+    df_meta = metadata.get('df_metadata')
+    for side in ('A', 'B'):
+        sources = []
+        if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):
+            sources.append(df_app[side])
+        if isinstance(df_meta, Mapping) and isinstance(df_meta.get(side), Mapping):
+            sources.append(df_meta[side])
+        if isinstance(flow_inputs, Mapping):
+            fi = flow_inputs.get(side)
+            if isinstance(fi, Mapping) and isinstance(fi.get('metadata'), Mapping):
+                sources.append(fi['metadata'])
+        for src in sources:
+            policy = src.get('transfer_policy')
+            if isinstance(policy, str) and policy:
+                tag = _text(f'{side}:transfer_policy={policy}')
+                if tag not in flags:
+                    flags.append(tag)
+            for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
+                if src.get(key) is True:
+                    tag = _text(f'{side}:{key}')
+                    if tag not in flags:
+                        flags.append(tag)
+            if src.get('extrapolated') is True:
+                tag = _text(f'{side}:df_velocity_extrapolated')
+                if tag not in flags:
+                    flags.append(tag)
+    if isinstance(df_meta, Mapping):
+        policy = df_meta.get('transfer_policy')
+        if isinstance(policy, str) and policy:
+            tag = _text(f'df_metadata:transfer_policy={policy}')
+            if tag not in flags:
+                flags.append(tag)
+    return flags
 
 
 def _int32(value):

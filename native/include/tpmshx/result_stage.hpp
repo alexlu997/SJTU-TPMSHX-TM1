@@ -237,6 +237,7 @@ struct ResultEvidence {
     std::array<QuickSideEvidence, 2> quick;
     Recorded<double> hydraulic_diameter;
     std::vector<std::string> absent_records;
+    std::vector<std::string> transfer_flags;
     Recorded<std::string> model_certificate_error;
 };
 struct MetricSpec {std::string name, unit, definition_version{"three_module_v1"}, description;};

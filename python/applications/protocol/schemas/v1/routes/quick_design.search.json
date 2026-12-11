@@ -62,6 +62,7 @@
         "height_m": {"anyOf": [{"type": "number", "exclusiveMinimum": 0, "x-unit": "m"}, {"type": "null"}]},
         "max_span_m": {"anyOf": [{"type": "number", "exclusiveMinimum": 0, "x-unit": "m"}, {"type": "null"}]},
         "max_length_m": {"anyOf": [{"type": "number", "exclusiveMinimum": 0, "x-unit": "m"}, {"type": "null"}]},
+        "df_mode": {"enum": ["cfd_smooth", "experimental"]},
         "jobs": {"anyOf": [{"type": "integer", "not": {"const": 0}}, {"type": "null"}]},
         "output_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
         "workbook_file": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -129,7 +130,9 @@
         "max_fine_checks": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
         "fine_metric_tol": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.01, "x-unit": "1"},
         "allow_low_re_corners": {"type": "boolean"},
-        "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 0.05, "x-unit": "1"}
+        "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 0.05, "x-unit": "1"},
+        "allow_df_speed_admission": {"type": "boolean"},
+        "allow_calibration_transfer": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
       },
       "additionalProperties": false
     },
@@ -265,7 +268,8 @@
         "code": {"type": ["string", "null"]},
         "details": {"$ref": "#/$defs/record_list"},
         "validity": {"type": "string"},
-        "percase": {"type": "array", "items": {"$ref": "#/$defs/condition"}}
+        "percase": {"type": "array", "items": {"$ref": "#/$defs/condition"}},
+        "drag_basis": {"anyOf": [{"type": "object"}, {"type": "null"}]}
       },
       "required": ["topology", "L_cell_mm", "t_wall_mm", "arrangement", "feasible", "s_m", "Lx_m", "height_m",
                    "V_m3", "weight_kg", "dP_hot_max_frac", "dP_cold_max_frac", "T_out_hot_max_K", "Re_hot_max",
@@ -295,6 +299,7 @@
                 "height_m": {"$ref": "#/$defs/search_args/properties/height_m"},
                 "max_span_m": {"$ref": "#/$defs/search_args/properties/max_span_m"},
                 "max_length_m": {"$ref": "#/$defs/search_args/properties/max_length_m"},
+                "df_mode": {"$ref": "#/$defs/search_args/properties/df_mode"},
                 "jobs": {"$ref": "#/$defs/search_args/properties/jobs"},
                 "verify_3d": {"$ref": "#/$defs/search_args/properties/verify_3d"}
               },

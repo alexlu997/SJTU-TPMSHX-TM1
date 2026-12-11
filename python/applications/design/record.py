@@ -115,6 +115,8 @@ def candidate_row(design):
         elif key == 'percase':
             value = [_condition(item) for item in value]
         row[name] = value
+    if getattr(design, 'drag_basis', None) is not None:
+        row['drag_basis'] = design.drag_basis
     return row
 
 
@@ -130,6 +132,8 @@ def design(row):
         elif key == 'details':
             value = _tuples(value)
         values[key] = value
+    if 'drag_basis' in row:
+        values['drag_basis'] = row['drag_basis']
     return Design(**values)
 
 

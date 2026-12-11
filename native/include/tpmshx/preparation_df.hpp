@@ -25,10 +25,10 @@ DfPair fixed_df(std::uint32_t topology, double length_mm, double wall_mm);
 std::vector<DfPair> fixed_df_batch(std::uint32_t topology,
     ArrayView<const double> lengths, ArrayView<const double> walls);
 DfPressure df_incompressible(std::uint32_t topology, double length_mm, double wall_mm,
-    double speed, double density, double viscosity, double channel_length);
+    double speed, double density, double viscosity, double channel_length, double scale_F = 1.);
 DfPressure df_compressible(std::uint32_t topology, double length_mm, double wall_mm,
     double mass_flux, double temperature, double inlet_pressure, double viscosity,
-    double channel_length, bool strict);
+    double channel_length, bool strict, double scale_F = 1.);
 std::uint32_t df_experiment_scope(std::uint32_t topology, std::uint32_t fluid_a,
     std::uint32_t fluid_b, std::uint32_t geometry_mode, bool symmetric,
     double cell_length_mm, double wall_thickness_mm, ArrayView<const double> domain);
@@ -37,6 +37,17 @@ inline constexpr auto experimental_layout_error =
     "continuous Shanghai Gyroid air/water fields may use "
     "the 7/0.6 calibration as an exploratory extrapolation";
 std::string experimental_domain_error(std::size_t side);
+std::string experimental_symmetry_error(std::size_t side);
+struct QuickDragSelection {
+    bool supported = false;
+    bool geometry_transfer = false;
+    double scale_F = 1.;
+    std::string campaign;
+    std::string scope;
+    std::string reason;
+};
+QuickDragSelection df_quick_side_selection(std::uint32_t topology, std::uint32_t fluid,
+    double cell_length_mm, double wall_thickness_mm);
 std::string decimal(double value);
 std::string significant(double value,int precision);
 struct DfExperimentError : std::invalid_argument {

@@ -21,7 +21,8 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
                      k_s: float = K_STEEL, prop_model: str = "const",
                      height=None, control: RunControl | None = None,
                      max_span_m: float | None = None,
-                     max_length_m: float | None = None) -> Design:
+                     max_length_m: float | None = None,
+                     df_mode: str = "cfd_smooth") -> Design:
     """从 baseline (topo,l,t) warm-start, Nelder-Mead 在凸包内对 (l,t) 求 min-V。
     外形每评估由 size_fixed_cell 内定 (串行, 每次一整定尺含 all-K 校正 → 单次贵)。
     不可行/不优于 baseline → 回退 baseline。
@@ -35,13 +36,23 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
     if max_length_m is not None:
         bound_kwargs['max_length_m'] = max_length_m
     topo = baseline.topo
+    l_bounds, t_bounds = L_BOUNDS, T_BOUNDS
+    if df_mode != "cfd_smooth":
+        from tm1.preprocess.quick_design import resolve_study_drag_basis
+        study_basis = resolve_study_drag_basis(cases, [(topo, baseline.l, baseline.t)], df_mode=df_mode)
+        bound_kwargs['df_mode'] = study_basis['effective_df_mode']
+        bound_kwargs['_study_drag_basis'] = study_basis
+        if study_basis['refine_bounds'] is not None:
+            l_bounds, t_bounds = study_basis['refine_bounds']
+            if l_bounds[0] >= l_bounds[1] and t_bounds[0] >= t_bounds[1]:
+                return baseline
     control = control or RunControl()
 
     def obj(x) -> float:
         control.check_cancelled()
         l, t = float(x[0]), float(x[1])
-        if not (L_BOUNDS[0] <= l <= L_BOUNDS[1]
-                and T_BOUNDS[0] <= t <= T_BOUNDS[1]):
+        if not (l_bounds[0] <= l <= l_bounds[1]
+                and t_bounds[0] <= t <= t_bounds[1]):
             return 1e9
         d = size_fixed_cell(cases, topo, l, t, arrangement, rho_s=rho_s,
                             k_s=k_s, prop_model=prop_model, height=height, control=control,
@@ -49,7 +60,7 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
         return d.V if d.feasible else 1e9
 
     res = minimize(obj, np.array([baseline.l, baseline.t]),
-                   method="Nelder-Mead", bounds=[L_BOUNDS, T_BOUNDS],
+                   method="Nelder-Mead", bounds=[l_bounds, t_bounds],
                    options={"xatol": 0.05, "fatol": 1e-6, "maxiter": maxiter})
     d = size_fixed_cell(cases, topo, float(res.x[0]), float(res.x[1]),
                         arrangement, rho_s=rho_s, k_s=k_s, prop_model=prop_model,

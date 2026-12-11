@@ -37,13 +37,22 @@ nb::tuple pack_quick_pressures(const std::array<prep::DfPressure, 2>& pressures)
     return nb::tuple(out);
 }
 
+nb::tuple pack_quick_drag(const prep::QuickDesignPressure& pressure) {
+    nb::list sides;
+    for (const auto& side : pressure.drag) {
+        sides.append(nb::make_tuple(side.scale_F, side.campaign, side.scope, side.geometry_transfer));
+    }
+    return nb::make_tuple(nb::tuple(sides), pressure.stayed_smooth, pressure.drag_reason);
+}
+
 nb::tuple pack_quick_pressure(const prep::QuickDesignPressure& pressure) {
     return nb::make_tuple(
         nb::make_tuple(pressure.fractions[0], pressure.fractions[1]),
         pack_quick_ranges(pressure.ranges),
         nb::make_tuple(pressure.floating_events[0], pressure.floating_events[1],
                        pressure.floating_events[2], pressure.floating_events[3]),
-        pack_quick_pressures(pressure.inlet_pressure));
+        pack_quick_pressures(pressure.inlet_pressure),
+        pack_quick_drag(pressure));
 }
 
 struct UnpackedQuickInput {
@@ -55,7 +64,7 @@ UnpackedQuickInput unpack_quick_input(nb::handle values_obj, nb::handle topology
                                       nb::handle arrangement_obj, nb::handle property_mode_obj,
                                       nb::handle fluids_obj, nb::handle have_height_obj,
                                       nb::handle chi_obj, nb::handle strict_obj,
-                                      nb::handle initial_obj) {
+                                      nb::handle initial_obj, nb::handle df_mode_obj) {
     UnpackedQuickInput out;
     auto values = nb::cast<nb::tuple>(values_obj, false);
     if (values.size() != prep::quick_value_count)
@@ -72,6 +81,7 @@ UnpackedQuickInput unpack_quick_input(nb::handle values_obj, nb::handle topology
     out.input.have_height = strict_bool(have_height_obj);
     if (!chi_obj.is_none()) out.input.chi = strict_number<double>(chi_obj);
     out.input.strict = strict_bool(strict_obj);
+    if (!df_mode_obj.is_none()) out.input.df_mode = strict_number<std::uint32_t>(df_mode_obj);
     if (!initial_obj.is_none()) {
         auto pair = nb::cast<nb::tuple>(initial_obj, false);
         if (pair.size() != 2) throw nb::value_error("quick-design initial requires (shape, buffers)");
@@ -192,26 +202,26 @@ void bind_preparation_quick(nb::module_& module) {
     module.def("prepare_quick_design",
         [](nb::handle values_obj, nb::handle topology_obj, nb::handle arrangement_obj,
            nb::handle property_mode_obj, nb::handle fluids_obj, nb::handle have_height_obj,
-           nb::handle chi_obj, nb::handle strict_obj, nb::handle initial_obj) {
+           nb::handle chi_obj, nb::handle strict_obj, nb::handle initial_obj, nb::handle df_mode_obj) {
             auto unpacked = unpack_quick_input(
                 values_obj, topology_obj, arrangement_obj, property_mode_obj,
-                fluids_obj, have_height_obj, chi_obj, strict_obj, initial_obj);
+                fluids_obj, have_height_obj, chi_obj, strict_obj, initial_obj, df_mode_obj);
             return run_quick_call([&] { return prep::prepare_quick_design(unpacked.input); });
         },
         "values"_a, "topology"_a, "arrangement"_a, "property_mode"_a, "fluids"_a,
-        "have_height"_a, "chi"_a.none(), "strict"_a, "initial"_a.none());
+        "have_height"_a, "chi"_a.none(), "strict"_a, "initial"_a.none(), "df_mode"_a = 0);
 
     module.def("quick_pressure_fractions",
         [](nb::handle values_obj, nb::handle topology_obj, nb::handle arrangement_obj,
            nb::handle property_mode_obj, nb::handle fluids_obj, nb::handle have_height_obj,
-           nb::handle chi_obj, nb::handle strict_obj) {
+           nb::handle chi_obj, nb::handle strict_obj, nb::handle df_mode_obj) {
             auto unpacked = unpack_quick_input(
                 values_obj, topology_obj, arrangement_obj, property_mode_obj,
-                fluids_obj, have_height_obj, chi_obj, strict_obj, nb::none());
+                fluids_obj, have_height_obj, chi_obj, strict_obj, nb::none(), df_mode_obj);
             return run_quick_call([&] { return prep::quick_pressure_fractions(unpacked.input); });
         },
         "values"_a, "topology"_a, "arrangement"_a, "property_mode"_a, "fluids"_a,
-        "have_height"_a, "chi"_a.none(), "strict"_a);
+        "have_height"_a, "chi"_a.none(), "strict"_a, "df_mode"_a = 0);
 }
 
 }  // namespace tpmshx::bindings

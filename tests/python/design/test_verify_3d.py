@@ -998,12 +998,11 @@ def test_r1_05_real_drag_sources_mixed_basis_and_experimental_partial_ports(monk
     c1 = _design('Gyroid', 7.0, 0.5, s=0.042, Lx=0.182, height=0.042, V=0.00032)
     c2 = _design('Gyroid', 7.0, 0.6, s=0.042, Lx=0.182, height=0.042, V=0.00033)
 
-    # Custom partial_template ports are rejected in experimental mode until PR 3.
+    # PR 3 (Decision 1a-A): custom partial_template ports are accepted in experimental mode with port_transfer.
     partial_tpl = {'kind': 'partial_template', 'side_B': {'in_ctr_frac': 0.55, 'in_w_frac': 0.6, 'out_ctr_frac': 0.65, 'out_w_frac': 0.6}}
-    with pytest.raises(ValueError, match="df_mode='experimental' does not support custom partial_template"):
-        verify_3d.build_3d_config(c1, case, grid=(16, 8, 8), port_template=partial_tpl, df_mode='experimental')
-    with pytest.raises(ValueError, match="df_mode='experimental' does not support custom partial_template"):
-        verify_3d.verify_candidates_3d([c1], [case], port_template=partial_tpl, df_mode='experimental')
+    cfg_partial = verify_3d.build_3d_config(c2, case, grid=(16, 8, 8), port_template=partial_tpl, df_mode='experimental')
+    assert cfg_partial.df_mode == 'experimental'
+    assert cfg_partial.bc_B.in_w == pytest.approx(0.6 * c2.Lx)
 
     # Mixed actual per-side drag sources (core-calibrated vs HX-effective) under same df_mode='experimental' -> rejected.
     def mixed_sources(prepared):
