@@ -457,8 +457,8 @@ class _Evidence:
 
 def _collect_c1_flags(metadata, parameters):
     """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
-    transfer_flags = []
-    speed_flags = []
+    transfer_flags: list[str] = []
+    speed_flags: list[str] = []
     if not isinstance(metadata, Mapping):
         return transfer_flags, speed_flags
     df_app = parameters.get('df_application') if isinstance(parameters, Mapping) else None
