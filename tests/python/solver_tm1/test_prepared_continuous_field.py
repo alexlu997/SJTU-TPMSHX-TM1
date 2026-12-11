@@ -308,7 +308,7 @@ def test_continuous_experimental_factors_reach_both_local_solver_fields(
             assert np.any(values[:, :, 0] != values[:, :, -1])
     parameters, state = case.parameters, native_prepared_state(case)
     for index, (side, direction, factor) in enumerate((
-            ('A', cfg.bc_A.dir, 2.649010286988306),
+            ('A', cfg.bc_A.dir, 2.8475190),
             ('B', cfg.bc_B.dir, 4.198913430360186))):
         order = ((1, 0, 2), (0, 1, 2), (0, 2, 1))[direction // 2]
         for name, field, scale in (('K_m2', 'permeability', 1.),

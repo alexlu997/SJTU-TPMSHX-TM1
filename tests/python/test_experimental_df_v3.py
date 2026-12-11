@@ -172,18 +172,18 @@ def test_hx_application_window_retains_calibration_and_warns(fluid, topology, lo
 def test_gyroid_air_straight_calibration_runtime_endpoints_and_provenance():
     from tm1.run_control.run_warnings import warning_scope, warning_messages
 
-    endpoints = np.array([8.027855328062564, 22.446874107951544])
+    endpoints = np.array([8.009702850800005, 22.44565081891314])
     with warning_scope({}) as warnings:
         K, cF, meta = apply_correction("Gyroid", "air", 7., .6, 2., 3., endpoints)
     np.testing.assert_array_equal(K, [2., 2.])
-    np.testing.assert_array_equal(cF, 3. * np.full(2, 2.649010286988306))
+    np.testing.assert_array_equal(cF, 3. * np.full(2, 2.8475190))
     assert not meta["extrapolated"] and not list(warning_messages(warnings))
-    assert meta["campaign"] == "shanghai-air-straight-20260401-v1"
+    assert meta["campaign"] == "shanghai-air-straight-3d-20260401-v2"
     assert meta["calibration"]["source"].endswith("experiment_20260401.xlsx")
-    assert meta["calibration"]["excel_rows"] == "4:18"
-    assert meta["calibration"]["cases"] == "2-16"
-    assert "other fluid pairs unvalidated" in meta["calibration"]["accuracy_scope"]
-    assert meta["calibration_velocity_window_mps"]["max"] < endpoints[-1]
+    assert meta["calibration"]["excel_rows"] == "4,6-8,10-12,14-16,18"
+    assert meta["calibration"]["cases"] == "2,4-6,8-10,12-14,16"
+    assert "External tap losses are unknown" in meta["calibration"]["accuracy_scope"]
+    assert meta["calibration_velocity_window_mps"] == dict(zip(("min", "max"), endpoints))
     # The accepted swapped-channel campaign extends above the fit window.
     with warning_scope({}) as warnings:
         _, _, outside = apply_correction("Gyroid", "air", 7., .6, 2., 3., 24.)
@@ -316,7 +316,7 @@ def test_2d_and_3d_apply_the_same_coefficients_once():
 @pytest.mark.slow
 @pytest.mark.parametrize("tpms,water_sf,air_sf", [
     ("Diamond", 4.892779870412083, 1.8024228153853061),
-    ("Gyroid", 4.198913430360186, 2.649010286988306),
+    ("Gyroid", 4.198913430360186, 2.8475190),
 ])
 def test_water_air_2d_and_3d_use_separate_hx_coefficients_once(tpms, water_sf, air_sf):
 
@@ -365,7 +365,7 @@ def test_water_air_2d_and_3d_use_separate_hx_coefficients_once(tpms, water_sf, a
     for side in ("A", "B"):
         assert (m2[side]["applied_cF"] / m2[side]["base_cF"]
                 == pytest.approx(m2[side]["scale_F"]))
-        campaign = ("shanghai-air-straight-20260401-v1"
+        campaign = ("shanghai-air-straight-3d-20260401-v2"
                     if tpms == "Gyroid" and side == "B" else "water-air-hx-7-6")
         assert m2[side]["campaign"] == m3[side]["campaign"] == campaign
     if tpms == "Gyroid":
@@ -447,7 +447,8 @@ def test_matching_hx_air_and_water_pair_use_separate_frozen_scales():
         fit_air_hx)
 
     air, quality = fit_air_hx()
-    assert (air.status == "approved").all()
+    assert dict(zip(air.topology, air.status)) == {
+        "Diamond": "approved", "Gyroid": "historical_1d_reference"}
     assert air.rmsre.max() <= 0.10
     assert air.bias.abs().max() <= 0.10
     assert dict(zip(air.topology, air.sF)) == pytest.approx({
@@ -455,6 +456,9 @@ def test_matching_hx_air_and_water_pair_use_separate_frozen_scales():
         "Gyroid": 2.649010286988306,
     }, rel=1e-9)
     gyroid = air[air.topology == "Gyroid"].iloc[0]
+    assert np.isnan(gyroid.packaged_sF)
+    assert (gyroid.u_min_mps, gyroid.u_max_mps) == pytest.approx(
+        (8.026110584256458, 22.441995588974073))
     assert gyroid.source.endswith("experiment_20260401.xlsx")
     assert gyroid.n == 15 and gyroid.n_total == 16
     assert gyroid.excluded_cases == "工况1:dp_floor"

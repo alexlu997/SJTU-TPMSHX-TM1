@@ -206,7 +206,7 @@ def fit_water_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def fit_air_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Fit the matching compressible air side of the water+air HX campaign."""
+    """Evaluate the one-dimensional air fits for the water-air experiments."""
     summaries, quality = [], []
     for tp in ("Diamond", "Gyroid"):
         K0, cF0 = FullCore3CellFixedDFV2(tp).predict(7.0, 0.6)
@@ -219,9 +219,17 @@ def fit_air_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
         P_in = P_ATM + g["空气进口压力/Pa"].to_numpy(float)
         T_in = g["空气进口温度/℃"].to_numpy(float) + CELSIUS_ZERO_K
         u_in = G * R_AIR * T_in / P_in
-        u_lo, u_hi = hx_velocity_bounds("air", tp)
-        if np.any((u_in < u_lo - 1e-12) | (u_in > u_hi + 1e-12)):
-            raise RuntimeError(f"{tp}: reviewed HX-air velocity window drifted")
+        if tp == "Gyroid":
+            # The packaged Gyroid factor uses the 3D flow and inlet density.
+            u_lo, u_hi = float(u_in.min()), float(u_in.max())
+            campaign = "shanghai-air-straight-20260401-v1"
+            packaged = np.nan
+        else:
+            u_lo, u_hi = hx_velocity_bounds("air", tp)
+            if np.any((u_in < u_lo - 1e-12) | (u_in > u_hi + 1e-12)):
+                raise RuntimeError(f"{tp}: reviewed HX-air velocity window drifted")
+            _, packaged, campaign, _ = correction_scale(
+                tp, "air", 7.0, 0.6, float(np.median(u_in)))
         measured = (g["空气进口压力/Pa"].to_numpy(float)
                     - g["空气出口压力/Pa"].to_numpy(float))
         mu = np.array([air_mu(T) for T in T_bar])
@@ -249,8 +257,9 @@ def fit_air_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
         rmsre = float(np.sqrt(np.mean(error * error)))
         bias = float(error.mean())
         passed = rmsre <= RMSRE_GATE and abs(bias) <= BIAS_GATE
-        _, packaged, campaign, _ = correction_scale(
-            tp, "air", 7.0, 0.6, float(np.median(u_in)))
+        status = "approved" if passed else "rejected_accuracy_gate"
+        if tp == "Gyroid" and passed:
+            status = "historical_1d_reference"
         excluded = [
             f"{r.case}:{_quality_reason(r)}"
             for _, r in raw.loc[~included].iterrows()
@@ -270,7 +279,7 @@ def fit_air_hx() -> tuple[pd.DataFrame, pd.DataFrame]:
                     f"{u_lo:.6g}<=u<={u_hi:.6g} m/s"),
             A_flow_m2=A_FLOW[tp], L_flow_m=L_FLOW,
             u_min_mps=u_lo, u_max_mps=u_hi,
-            status="approved" if passed else "rejected_accuracy_gate",
+            status=status,
             scope="HX-effective", campaign=campaign))
         valid_i = iter(u_in)
         for i, (_, row) in enumerate(raw.iterrows()):

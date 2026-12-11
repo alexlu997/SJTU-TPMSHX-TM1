@@ -67,7 +67,7 @@
     "sf": {
       "air": {
         "Diamond": 1.8024228153853061,
-        "Gyroid": 2.649010286988306
+        "Gyroid": 2.8475190
       },
       "water": {
         "Diamond": 4.892779870412083,
@@ -85,8 +85,8 @@
           22.759887982116293
         ],
         "Gyroid": [
-          8.026110584256458,
-          22.441995588974073
+          8.009702850800005,
+          22.44565081891314
         ]
       },
       "water": {
@@ -149,8 +149,8 @@
           22.759887982116293
         ],
         "Gyroid": [
-          8.027855328062564,
-          22.446874107951544
+          8.009702850800005,
+          22.44565081891314
         ]
       },
       "water": {
@@ -176,17 +176,17 @@
     },
     "application_scope": "7/0.6 mm, 0.182 x 0.042 x 0.042 m HX measured combinations and approved port validation; not an arbitrary T/P/mdot domain or independent cold-side sCO2 pressure-drop validation",
     "gyroid_air_calibration": {
-      "version": "shanghai-air-straight-20260401-v1",
+      "version": "shanghai-air-straight-3d-20260401-v2",
       "source": "experiments/water_air/water-air_G7-t0p6_shanghai_experiment_20260401.xlsx",
       "sheet": "Sheet1",
-      "excel_rows": "4:18",
-      "cases": "2-16",
-      "mass_flow": "F: nominal kg/s",
-      "temperature": "mean of AC/AD, degC converted to K",
-      "pressure": "AE/AF: gauge Pa; add 101325 Pa",
-      "method": "fixed CFD K0; 1D compressible dP; mean squared relative error",
-      "filter": "dP >= 2000 Pa and no duplicate row; case 1 reported separately",
-      "accuracy_scope": "reviewed Shanghai air-water cases; other fluid pairs unvalidated",
+      "excel_rows": "4,6-8,10-12,14-16,18",
+      "cases": "2,4-6,8-10,12-14,16",
+      "mass_flow": "Recorded air F*K/I and water H*L/J in kg/s",
+      "temperature": "Air inlet AC and water inlet Y in degC converted to K",
+      "pressure": "Air inlet AE and water inlet AA plus 101325 Pa. Air tap drop AE minus AF in Pa.",
+      "method": "Coupled 3D flow and heat transfer on a 92x14x10 grid. Fixed CFD K0 and Nu. Minimize mean squared relative pressure-drop error.",
+      "filter": "11 straight-air development groups with tap drop >= 2000 Pa. Holdout groups 3,7,11,15.",
+      "accuracy_scope": "Core pressure drop estimated from straight air on the Shanghai Gyroid rig. External tap losses are unknown. Other rigs and meter-scale cores are unvalidated.",
       "report": "docs/model-resources.md"
     }
   }

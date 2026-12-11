@@ -206,7 +206,7 @@ Both current tools finished with exit code 0 in a new process with previous gamm
 
 ## Gyroid HX air calibration source update, 2026-09-16
 
-`AIR_BOOKS["Gyroid"]` now selects the April 1 straight-air workbook. The original one-dimensional fixed-K0 fit uses `Sheet1` rows 4–18, cases 2–16. It reads nominal mass flow from F, mean AC/AD temperatures, and AE/AF gauge pressures. The existing 2000 Pa filter stays. Case 1 is still read and included in the complete comparison. Calibration entries and per-row reviews record source file, sheet, and Excel row.
+`AIR_BOOKS["Gyroid"]` now selects the April 1 straight-air workbook. The September one-dimensional fixed-K0 fit uses `Sheet1` rows 4–18, cases 2–16. It reads nominal mass flow from F, mean AC/AD temperatures, and AE/AF gauge pressures. The existing 2000 Pa filter stays. Case 1 is still read and included in the complete comparison. Calibration entries and per-row reviews record source file, sheet, and Excel row.
 
 The April 7 exchanged-channel workbook stays a transfer check and previous-coefficient source comparison. Load it explicitly with `load_air_cases("Gyroid", source=(relative_workbook_path, "Sheet1"))`. Diamond air, water, and sCO2 source files and calibration choices stay unchanged.
 

@@ -85,7 +85,7 @@ Main-compute measurement uses a monotonic clock. Solve time includes native resu
 
 This tool does not replace first-frame or desktop interaction measurements. Organize first-run, disk-cache, and same-process warm measurements separately. Each run keeps actual jobs, data revision, budgets, and native exit states. Previous fixed lists stay in the [history index](history/README.en.md).
 
-Current Gyroid HX air calibration uses April 1 straight-channel data. Cases 2–16 fit one-dimensional sF with fixed K0. April 7 data is for transfer checks between channel connections only. `fit_experimental_effective` writes review tables with source, sheet, and row, then validates packaged coefficients. Complete 2D/3D validation calls `benchmark_main_compute` directly and reads sF through the production resource.
+The Gyroid HX air factor comes from 11 April 1 straight-channel groups in the coupled 3D solver. Four groups form the retrospective holdout. April 7 checks transfer after the channels exchange fluids. The 2D and 3D Shanghai validators read the production resource. The one-dimensional refit tool reports the historical Gyroid air reference and checks the current one-dimensional factors.
 
 See [model resources](model-resources.en.md) for formulas, inputs, and applicability. History keeps candidates and research outputs.
 
