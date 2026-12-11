@@ -210,7 +210,14 @@ def test_gyroid_air_runtime_notice_uses_endpoint_tolerance(endpoint, direction):
 
 
 @pytest.mark.parametrize("speed,expected", [
-    (np.nextafter(22.44565081891314, np.inf), False), (22.445651, True),
+    (np.nextafter(8.009702850800005, -np.inf), False),
+    (8.009702850800005 - 1e-12, False),
+    (np.nextafter(8.009702850800005 - 1e-12, -np.inf), True),
+    (8.009702, True),
+    (np.nextafter(22.44565081891314, np.inf), False),
+    (22.44565081891314 + 1e-12, False),
+    (np.nextafter(22.44565081891314 + 1e-12, np.inf), True),
+    (22.445651, True),
 ])
 def test_prepared_gyroid_air_runtime_notice(speed, expected):
     from tm1.preprocess.api import prepare_case
@@ -224,6 +231,8 @@ def test_prepared_gyroid_air_runtime_notice(speed, expected):
             if row["source"] == ("df-experimental", "air", "Gyroid"))
     assert row["bounds"] == (8.009702850800005, 22.44565081891314)
     assert row["minimum"][0] == row["maximum"][0] == speed
+    assert row["low"] == int(expected and speed < row["bounds"][0])
+    assert row["high"] == int(expected and speed > row["bounds"][1])
 
 
 def test_water_hx_requires_matching_domain_but_allows_local_ports():
