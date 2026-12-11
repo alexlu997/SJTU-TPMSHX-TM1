@@ -401,13 +401,14 @@ struct Records {
     void range(std::vector<std::string> source,const std::string& side,const std::string& stage,
                const std::string& layout,std::string label,const char* quantity,const char* unit,
                const std::array<double,2>& limits,double value,std::vector<std::size_t> shape={},bool bounds_list=false,
-               std::optional<double> notice_scalar={}) {
+               std::optional<double> notice_scalar={},double absolute_tolerance=0.) {
         PreparationRangeSample sample;
         sample.size=1;for (const auto extent:shape) sample.size=count(sample.size,extent);
         sample.have_finite=std::isfinite(value);
         if (sample.have_finite) {
             sample.minimum=sample.maximum=value;
-            sample.low=value<limits[0]?sample.size:0;sample.high=value>limits[1]?sample.size:0;
+            sample.low=value<limits[0]-absolute_tolerance?sample.size:0;
+            sample.high=value>limits[1]+absolute_tolerance?sample.size:0;
         } else sample.nonfinite=sample.size;
         collect(std::move(source),side,stage,layout,std::move(label),quantity,unit,limits,
                 std::move(shape),sample,bounds_list,notice_scalar.value_or(value));
@@ -774,7 +775,8 @@ DfPair drag_factors(const Input& input,const Inlet& inlet,std::size_t index,Reco
                 (continuous?"research transfer":"approved application")+"; reference window ["+
                 decimal(selection.application_u[0])+", "+decimal(selection.application_u[1])+"] m/s; "+evidence.application_scope;
             records.range({"df-experimental",fluid,topology},index?"B":"A","prepared-df",layout,label,
-                "inlet u","m/s",{selection.runtime_u[0],selection.runtime_u[1]},inlet.velocity_m_s);
+                "inlet u","m/s",{selection.runtime_u[0],selection.runtime_u[1]},inlet.velocity_m_s,
+                {},false,{},df_data::hx_velocity_absolute_tolerance);
         }
     }
     return factors;

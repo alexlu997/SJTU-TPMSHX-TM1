@@ -41,10 +41,13 @@ def collect_range(values, lower, upper):
     return _RangeSample(*_raw('collect_range', native.array(values), lower, upper))
 
 
-def record_range(source, values, bounds, *, label, quantity, unit):
+def record_range(source, values, bounds, *, label, quantity, unit, absolute_tolerance=0.):
     """Record a model range with the native result collector."""
+    def collect_with_tolerance(array, lower, upper):
+        return collect_range(array, lower - absolute_tolerance, upper + absolute_tolerance)
+
     return run_warnings.record_range(source, values, bounds, label=label, quantity=quantity,
-                                     unit=unit, collect=collect_range)
+                                     unit=unit, collect=collect_with_tolerance if absolute_tolerance else collect_range)
 
 
 def scalar_samples(values, lower, upper):

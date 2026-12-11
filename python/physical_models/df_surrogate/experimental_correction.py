@@ -110,7 +110,7 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
             label=(f"[D-F extrap] {fluid}/{tpms}; frozen sF; "
                    f"{'research transfer' if allow_hx_extrapolation else 'approved application'}; "
                    f"reference window [{lo}, {hi}] m/s; {metadata['application_scope']}"),
-            quantity='inlet u', unit='m/s')
+            quantity='inlet u', unit='m/s', absolute_tolerance=_HX['velocity_absolute_tolerance_mps'])
     return K_out, cF_out, metadata
 
 
