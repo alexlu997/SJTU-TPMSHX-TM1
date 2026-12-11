@@ -1583,14 +1583,13 @@ class QuickDesignPage(QWidget):
             if path:
                 le_file.setText(path)
 
-        in_lay.addWidget(
-            self._make_rule_a_section(
-                "算例文件",
-                [("文件", le_file)],
-                first=True,
-                actions=(("从当前算例导入工况", self.import_current_case), ("浏览…", _browse)),
-            )
+        file_section = self._make_rule_a_section(
+            "算例文件", [("文件", le_file)], first=True,
+            actions=(("从当前算例导入工况", self.import_current_case), ("浏览…", _browse)),
         )
+        import_button = file_section.findChild(BandHeader)._action_buttons[0]
+        self.activity_changed.connect(lambda: import_button.setEnabled(self.is_idle()))
+        in_lay.addWidget(file_section)
 
         seg_mode = _SegmentedChoice((("自动搜索", "auto"), ("固定胞元", "fixed")))
         seg_mode.setFixedWidth(_FIELD_WIDTH_DESKTOP)

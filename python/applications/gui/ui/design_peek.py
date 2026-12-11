@@ -1133,16 +1133,24 @@ class QuickVerificationPanel(QWidget):
             recommended = verification["recommended"]
             is_winner = bool(entry and recommended and entry["rank_3d"] == recommended["rank_3d"])
             detail = []
-            if not verification["policy"]["fine_check"]:
-                caption = "待核"
-            elif entry is None:
+            if entry is None:
                 caption = "未进入本次复核范围"
+            elif not verification["policy"]["fine_check"]:
+                caption = "待核"
             elif is_winner:
                 caption = verification["recommendation_label_zh"]
                 if track == "exploration":
                     names = {"low_re_corners": "低 Re 死角热量占比（上限 5%）"}
-                    used = verification["recommended"]["exceptions_used"]
+                    used = recommended["exceptions_used"]
                     detail.append("采用的研究例外：" + "、".join(names.get(key, key) for key in used))
+                    if "low_re_corners" in used:
+                        shares = recommended["low_re_heat_share_max"]
+                        parts = []
+                        for side, name in (("A", "热侧 A"), ("B", "冷侧 B")):
+                            share = shares[side]
+                            amount = "无数据" if share is None else f"{share:.2%}"
+                            parts.append(f"{name} {amount}")
+                        detail.append("各工况最大低 Re 热量占比：" + "，".join(parts))
             elif entry["fine_check_status"] == "flipped":
                 caption = "细网终验未通过"
             elif not entry["coarse_summary"]["constraints_passed"]:
@@ -1162,6 +1170,8 @@ class QuickVerificationPanel(QWidget):
             weight = 800 if is_winner and track == "exploration" else 600
             self.label.setStyleSheet(f"color: {color}; font-weight: {weight};")
             self.details.setText("\n".join(dict.fromkeys(detail)))
+        else:
+            self.label.setStyleSheet("")
         self.details.setVisible(bool(self.details.text()))
         self.condition.blockSignals(False)
         self.condition.setVisible(entry is not None)
@@ -1198,9 +1208,12 @@ class QuickVerificationPanel(QWidget):
         )
         for cells, (quick_key, key, scale, margin) in zip(self.cells, metrics):
             values = (approx.get(quick_key), (coarse.get("metrics") or {}).get(key),
-                      (fine.get("metrics") or {}).get(key), margin.get("margin_norm"))
-            for cell, value, factor in zip(cells, values, (scale, scale, scale, 100)):
-                cell.setText(f"{value * factor:.3g}" if isinstance(value, (float, int)) else "—")
+                      (fine.get("metrics") or {}).get(key))
+            precision = ".2f" if key in ("T_out_hot_K", "T_out_cold_K") else ".3g"
+            for cell, value in zip(cells[:3], values):
+                cell.setText(format(value * scale, precision) if isinstance(value, (float, int)) else "—")
+            margin_norm = margin.get("margin_norm")
+            cells[3].setText(f"{100 * margin_norm:.3g}" if isinstance(margin_norm, (float, int)) else "—")
 
 
 class SelectedQuickDesignPanel(QWidget):
