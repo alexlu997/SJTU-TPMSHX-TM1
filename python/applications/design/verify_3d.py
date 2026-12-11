@@ -662,33 +662,99 @@ def _drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: 
     return merged
 
 
-def _drag_source_signature(drag_sources: Mapping[str, Any]) -> tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]] | None:
-    """Return canonical per-side (mode, campaign, scope) signature if recorded on at least one side."""
-    if not isinstance(drag_sources, Mapping):
+def _known_side_source_key(entry: Any) -> tuple[str | None, str | None, str | None] | None:
+    """Return canonical (mode, campaign, scope) key only when campaign or scope is known."""
+    if not isinstance(entry, Mapping):
         return None
-    sigs: list[tuple[str | None, str | None, str | None]] = []
-    has_source = False
+    if entry.get('campaign') is None and entry.get('scope') is None:
+        return None
+    return (
+        str(entry['mode']) if entry.get('mode') is not None else None,
+        str(entry['campaign']) if entry.get('campaign') is not None else None,
+        str(entry['scope']) if entry.get('scope') is not None else None,
+    )
+
+
+def _format_side_source_key(side: str, key: tuple[str | None, str | None, str | None]) -> str:
+    mode, campaign, scope = key
+    return f'{side}={campaign or mode or "unknown"}/{scope or "unknown"}'
+
+
+def _collect_per_side_drag_sources(
+    conditions: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]], bool, list[str]]:
+    """Collect known per-side drag sources and verify single-basis consistency per side.
+
+    Shared by candidate-stage and study-level checks (R3-02): a mismatch is reported
+    only when the same side (A or B) has two known and different sources; an unknown
+    side (for example after a solve failure) is never treated as a second source.
+    """
+    known_by_side: dict[str, dict[tuple[str | None, str | None, str | None], dict[str, Any]]] = {
+        'A': {}, 'B': {},
+    }
+    fallback_by_side: dict[str, dict[str, Any]] = {}
+    observed_pairs: list[tuple[tuple[tuple[str | None, str | None, str | None] | None, tuple[str | None, str | None, str | None] | None], dict[str, Any]]] = []
+    seen_pairs: set[tuple[tuple[str | None, str | None, str | None] | None, tuple[str | None, str | None, str | None] | None]] = set()
+
+    for row in conditions:
+        ds = (row.get('eligibility') or {}).get('drag_sources') or {}
+        if not isinstance(ds, Mapping):
+            continue
+        pair_keys: list[tuple[str | None, str | None, str | None] | None] = []
+        for side in ('A', 'B'):
+            entry = ds.get(side)
+            if isinstance(entry, Mapping) and entry and side not in fallback_by_side:
+                fallback_by_side[side] = dict(entry)
+            key = _known_side_source_key(entry)
+            pair_keys.append(key)
+            if key is not None and key not in known_by_side[side]:
+                known_by_side[side][key] = dict(entry)
+        pair = (pair_keys[0], pair_keys[1])
+        if (pair[0] is not None or pair[1] is not None) and pair not in seen_pairs:
+            seen_pairs.add(pair)
+            observed_pairs.append((pair, {'A': ds.get('A'), 'B': ds.get('B')}))
+
+    consistent = len(known_by_side['A']) <= 1 and len(known_by_side['B']) <= 1
+    merged_sources: dict[str, Any] = {}
     for side in ('A', 'B'):
-        entry = drag_sources.get(side)
-        if isinstance(entry, Mapping) and (entry.get('campaign') is not None or entry.get('scope') is not None):
-            has_source = True
-            sigs.append((
-                str(entry['mode']) if entry.get('mode') is not None else None,
-                str(entry['campaign']) if entry.get('campaign') is not None else None,
-                str(entry['scope']) if entry.get('scope') is not None else None,
-            ))
-        else:
-            sigs.append((None, None, None))
-    if not has_source:
-        return None
-    return (sigs[0], sigs[1])
+        if known_by_side[side]:
+            merged_sources[side] = next(iter(known_by_side[side].values()))
+        elif side in fallback_by_side:
+            merged_sources[side] = fallback_by_side[side]
 
-
-def _format_drag_signature(sig: tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]) -> str:
-    def _one(label: str, item: tuple[str | None, str | None, str | None]) -> str:
-        mode, campaign, scope = item
-        return f'{label}={campaign or mode or "unknown"}/{scope or "unknown"}'
-    return f'{_one("A", sig[0])}, {_one("B", sig[1])}'
+    records: list[dict[str, Any]] = []
+    signatures: list[str] = []
+    if consistent:
+        key_a = next(iter(known_by_side['A']), None)
+        key_b = next(iter(known_by_side['B']), None)
+        if key_a is not None or key_b is not None:
+            sig_parts = []
+            if key_a is not None:
+                sig_parts.append(_format_side_source_key('A', key_a))
+            if key_b is not None:
+                sig_parts.append(_format_side_source_key('B', key_b))
+            sig_str = ', '.join(sig_parts)
+            signatures.append(sig_str)
+            records.append({
+                'signature': sig_str,
+                'A': merged_sources.get('A'),
+                'B': merged_sources.get('B'),
+            })
+    else:
+        for (key_a, key_b), pair_ds in observed_pairs:
+            sig_parts = []
+            if key_a is not None:
+                sig_parts.append(_format_side_source_key('A', key_a))
+            if key_b is not None:
+                sig_parts.append(_format_side_source_key('B', key_b))
+            sig_str = ', '.join(sig_parts)
+            signatures.append(sig_str)
+            records.append({
+                'signature': sig_str,
+                'A': pair_ds.get('A'),
+                'B': pair_ds.get('B'),
+            })
+    return merged_sources, records, consistent, signatures
 
 
 def _evaluate_constraints(case: DesignCase, metrics_map: Mapping[str, float], converged: bool) -> dict[str, Any]:
@@ -1525,19 +1591,13 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
         ]
         low_re_max[side] = max(vals) if vals else None
 
-    # Record real per-side drag sources and reject mixed sources within one candidate stage.
-    drag_sources_first: dict[str, Any] = {}
-    signatures: list[tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]] = []
-    for row in conditions:
-        ds = row['eligibility'].get('drag_sources') or {}
-        if ds and not drag_sources_first:
-            drag_sources_first = dict(ds)
-        sig = _drag_source_signature(ds)
-        if sig is not None and sig not in signatures:
-            signatures.append(sig)
-    if len(signatures) > 1:
+    # R3-02: Shared per-side comparison; mismatch only when the same side has two known distinct sources.
+    drag_sources_first, _records, candidate_drag_consistent, drag_signatures = _collect_per_side_drag_sources(
+        conditions,
+    )
+    if not candidate_drag_consistent:
         unapproved_rejects.append(
-            'mixed_drag_source_within_candidate:' + ' | '.join(_format_drag_signature(s) for s in signatures)
+            'mixed_drag_source_within_candidate:' + ' | '.join(drag_signatures)
         )
 
     formal_eligible = (
@@ -1578,7 +1638,7 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
         'unapproved_rejects': list(dict.fromkeys(unapproved_rejects)),
         'low_re_heat_share_max': low_re_max,
         'drag_sources': drag_sources_first,
-        'drag_source_signatures': [_format_drag_signature(s) for s in signatures],
+        'drag_source_signatures': drag_signatures,
         'total_input_ready_s': total_input_ready_s,
     }
 
@@ -1666,12 +1726,16 @@ def _check_fine_grid_flips(
             flip_reasons.append(f'eligibility_flip_on_fine_grid(case={case_id}:{c_tier}->{f_tier})')
         if bool(c_row['eligibility']['design_eligible']) != bool(f_row['eligibility']['design_eligible']):
             flip_reasons.append(f'design_eligibility_flip_on_fine_grid(case={case_id})')
-        c_sig = _drag_source_signature(c_row['eligibility'].get('drag_sources') or {})
-        f_sig = _drag_source_signature(f_row['eligibility'].get('drag_sources') or {})
-        if c_sig is not None and f_sig is not None and c_sig != f_sig:
-            flip_reasons.append(
-                f'drag_source_flip_on_fine_grid(case={case_id}:{_format_drag_signature(c_sig)}->{_format_drag_signature(f_sig)})'
-            )
+        c_ds = c_row['eligibility'].get('drag_sources') or {}
+        f_ds = f_row['eligibility'].get('drag_sources') or {}
+        for side in ('A', 'B'):
+            c_key = _known_side_source_key(c_ds.get(side))
+            f_key = _known_side_source_key(f_ds.get(side))
+            if c_key is not None and f_key is not None and c_key != f_key:
+                flip_reasons.append(
+                    f'drag_source_flip_on_fine_grid(case={case_id}:'
+                    f'{_format_side_source_key(side, c_key)}->{_format_side_source_key(side, f_key)})'
+                )
 
     if coarse_summary['formal_eligible'] and not fine_summary['formal_eligible']:
         flip_reasons.append('formal_eligibility_flip_on_fine_grid')
@@ -1721,6 +1785,27 @@ def verify_candidates_3d(
         _validate_positive_int(max_fine_checks, 'max_fine_checks', minimum=1)
     tol = _validate_fine_metric_tol(fine_metric_tol)
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
+    explicit_coarse = _validate_grid_tuple(coarse_grid, 'coarse_grid')
+    if coarse_max_cells is not None:
+        _validate_positive_int(coarse_max_cells, 'coarse_max_cells', minimum=24)
+    if explicit_coarse is not None and coarse_max_cells is not None and math.prod(explicit_coarse) > coarse_max_cells:
+        raise ValueError(
+            f'coarse_grid {explicit_coarse} ({math.prod(explicit_coarse)} cells) exceeds '
+            f'coarse_max_cells={coarse_max_cells}'
+        )
+    # R3-01: When fine_check is enabled, validate fine-grid parameter types, lower limits,
+    # and global contradictions before running any coarse solves.
+    if fine_check:
+        explicit_fine = _validate_grid_tuple(fine_grid, 'fine_grid')
+        if fine_max_cells is not None:
+            _validate_positive_int(fine_max_cells, 'fine_max_cells', minimum=24)
+        if explicit_fine is not None and fine_max_cells is not None and math.prod(explicit_fine) > fine_max_cells:
+            raise ValueError(
+                f'fine_grid {explicit_fine} ({math.prod(explicit_fine)} cells) exceeds '
+                f'fine_max_cells={fine_max_cells}'
+            )
+        if explicit_coarse is not None and explicit_fine is not None:
+            _validate_strict_refinement(explicit_coarse, explicit_fine)
     control = RunControl() if control is None else control
     control.check_cancelled()
 
@@ -1755,12 +1840,6 @@ def verify_candidates_3d(
             'physical_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
             'elapsed_s': perf_counter() - t_total_start,
         }
-
-    if fine_check and coarse_grid is not None and fine_grid is not None:
-        _validate_strict_refinement(
-            _validate_grid_tuple(coarse_grid, 'coarse_grid'),  # type: ignore[arg-type]
-            _validate_grid_tuple(fine_grid, 'fine_grid'),  # type: ignore[arg-type]
-        )
 
     entries: list[dict[str, Any]] = []
     for index, design in enumerate(shortlist_input):
@@ -1839,30 +1918,13 @@ def verify_candidates_3d(
             '_ports': ports,
         })
 
-    # R1-05 & R2-01: Enforce one actual per-side drag source across ALL condition rows (completed and failed).
-    study_signatures: list[tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]] = []
-    study_drag_sources: list[dict[str, Any]] = []
-    side_sources: dict[str, set[tuple[str | None, str | None, str | None]]] = {'A': set(), 'B': set()}
-    for entry in entries:
-        for row in entry['coarse_conditions']:
-            ds = row['eligibility'].get('drag_sources') or {}
-            sig = _drag_source_signature(ds)
-            if sig is not None:
-                if sig[0][1] is not None or sig[0][2] is not None:
-                    side_sources['A'].add(sig[0])
-                if sig[1][1] is not None or sig[1][2] is not None:
-                    side_sources['B'].add(sig[1])
-                if sig not in study_signatures:
-                    study_signatures.append(sig)
-                    study_drag_sources.append({
-                        'signature': _format_drag_signature(sig),
-                        'A': ds.get('A'),
-                        'B': ds.get('B'),
-                    })
-
-    drag_basis_consistent = len(side_sources['A']) <= 1 and len(side_sources['B']) <= 1
+    # R1-05, R2-01, R3-02: Shared per-side drag-source check across ALL condition rows.
+    all_coarse_rows = [row for entry in entries for row in entry['coarse_conditions']]
+    _study_merged, study_drag_sources, drag_basis_consistent, study_drag_signatures = (
+        _collect_per_side_drag_sources(all_coarse_rows)
+    )
     if not drag_basis_consistent:
-        mismatch_note = 'mixed_drag_source_in_study:' + ' | '.join(_format_drag_signature(s) for s in study_signatures)
+        mismatch_note = 'mixed_drag_source_in_study:' + ' | '.join(study_drag_signatures)
         for entry in entries:
             cs = entry['coarse_summary']
             cs['formal_eligible'] = False
@@ -1907,7 +1969,9 @@ def verify_candidates_3d(
                 entry['fine_check_status'] = 'not_checked_budget'
                 continue
             control.check_cancelled()
-            # R2-03: Resolve fine grid only when a shortlisted candidate needs a fine check.
+            # R2-03 & R3-01: Resolve fine grid per shortlisted candidate; a globally valid
+            # fine_grid or fine_max_cells that is incompatible with this candidate keeps its
+            # coarse results and exact reason, then continues with remaining candidates.
             try:
                 fine_plan = select_verification_grids(
                     *entry['_lengths'], entry['_D_h'], entry['_ports'],
@@ -1920,8 +1984,6 @@ def verify_candidates_3d(
                     require_fine=True,
                 )
             except ValueError as exc:
-                if fine_grid is not None:
-                    raise
                 unchecked_remaining = True
                 if entry['coarse_summary']['formal_eligible']:
                     unchecked_formal_remaining = True

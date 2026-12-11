@@ -1298,4 +1298,130 @@ def test_r2_low_exact_hard_caps_and_three_level_axis_refinement():
         )
 
 
+def test_r3_01_upfront_fine_param_validation_and_per_candidate_explicit_fine_grid(monkeypatch):
+    case = _sample_case(hot='air', cold='air', q_w=50_000.0)
+    c1 = _design('Diamond', 7.0, 0.4, s=0.781, Lx=0.510, height=0.781, V=0.311)
+    c2 = _design('Diamond', 8.0, 0.6, s=0.775, Lx=0.519, height=0.775, V=0.312)
+    c3 = _design('Diamond', 8.0, 0.5, s=0.761, Lx=0.543, height=0.761, V=0.314)
+
+    calls = {'count': 0}
+
+    def counting_resolver(prepared):
+        calls['count'] += 1
+        field, perf = _synthetic_3d_eval(monkeypatch, pair=('air', 'air'))
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, counting_resolver)
+
+    # Global invalid fine parameters and global contradictions must raise BEFORE any coarse run.
+    for bad_kwargs in (
+        dict(fine_max_cells=-1),
+        dict(fine_max_cells=10),
+        dict(fine_grid=(1, 16, 16)),
+        dict(fine_grid=(64, 32, 32), fine_max_cells=1000),
+        dict(coarse_grid=(32, 16, 16), fine_grid=(32, 16, 16)),
+    ):
+        with pytest.raises(ValueError):
+            verify_3d.verify_candidates_3d([c1], [case], fine_check=True, **bad_kwargs)
+    assert calls['count'] == 0
+
+    # Valid explicit fine_grid=(40, 25, 12) incompatible with auto-coarse c1 (44x22x8) and c2 (42x20x9),
+    # compatible with c3 (33x24x9): preserves all 3 coarse records and completes c3 on fine grid.
+    rep = verify_3d.verify_candidates_3d([c1, c2, c3], [case], top_k=3, fine_grid=(40, 25, 12), fine_check=True)
+    assert rep['recommendation_track'] == 'formal'
+    assert rep['recommended_config_id'] == 'Diamond_l8_t0.5'
+    by_id = {c['config_id']: c for c in rep['candidates']}
+    assert by_id['Diamond_l7_t0.4']['coarse_conditions'][0]['status'] == 'completed'
+    assert by_id['Diamond_l7_t0.4']['fine_check_status'] == 'fine_grid_unavailable'
+    assert by_id['Diamond_l8_t0.6']['coarse_conditions'][0]['status'] == 'completed'
+    assert by_id['Diamond_l8_t0.6']['fine_check_status'] == 'fine_grid_unavailable'
+    assert by_id['Diamond_l8_t0.5']['fine_check_status'] == 'passed_formal'
+    assert by_id['Diamond_l8_t0.5']['grid_plan']['fine_grid'] == [40, 25, 12]
+
+    # Valid explicit fine_grid incompatible with ALL shortlisted candidates -> preserves coarse, not_final_checked.
+    rep_none_fit = verify_3d.verify_candidates_3d([c1], [case], top_k=1, fine_grid=(20, 12, 6), fine_check=True)
+    assert rep_none_fit['recommendation_track'] == 'not_final_checked'
+    assert rep_none_fit['final_checked'] is False
+    assert rep_none_fit['candidates'][0]['coarse_conditions'][0]['status'] == 'completed'
+    assert rep_none_fit['candidates'][0]['fine_check_status'] == 'fine_grid_unavailable'
+
+
+def test_r3_02_shared_per_side_drag_check_ignores_unknown_side_after_solve_failure(monkeypatch):
+    # Two conditions on one candidate (co2 hot / water cold, cfd_smooth) with real native prepare:
+    # condition 1 completes (A=CO2-user-fixed, B=CFD-smooth-wall); condition 2 fails in solve
+    # (retains prepared A=CO2-user-fixed, B unknown). Neither candidate nor study may report mixed drag.
+    c1 = DesignCase(
+        case=1, hot_fluid='co2', T_in_h=420.0, P_in_h=8_000_000.0, mdot_h=1.0,
+        cold_fluid='water', T_in_c=310.0, P_in_c=200_000.0, mdot_c=1.0,
+        Q=20_000.0, dPlim_h=0.20, dPlim_c=0.20,
+    )
+    c2 = DesignCase(
+        case=2, hot_fluid='co2', T_in_h=430.0, P_in_h=8_000_000.0, mdot_h=1.0,
+        cold_fluid='water', T_in_c=310.0, P_in_c=200_000.0, mdot_c=1.0,
+        Q=20_000.0, dPlim_h=0.20, dPlim_c=0.20,
+    )
+    cand = _design('Gyroid', 7.0, 0.6, s=0.5, Lx=1.0, height=0.5, arrangement='cross')
+
+    def run_co2_pair(prepared, control=None):
+        t_in_a = float(prepared.config_snapshot['fluid_A']['T_in_K'])
+        if math.isclose(t_in_a, 430.0):
+            raise RuntimeError('controlled solve failure on condition 2')
+        df_app = dict(prepared.parameters.get('df_application') or {})
+        field, perf = _synthetic_3d_eval(monkeypatch, pair=('co2', 'water'), df_application=df_app)
+        field.metadata['df_metadata'] = {
+            'mode': 'cfd_smooth',
+            'A': {'scale_K': 1.0, 'scale_F': 1.0, 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+            'B': {'scale_K': 1.0, 'scale_F': 1.0, 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+        }
+        field._perf = perf
+        return field
+
+    monkeypatch.setattr(verify_3d, 'run_case', run_co2_pair)
+    monkeypatch.setattr(verify_3d, 'evaluate', lambda f: f._perf)
+    rep = verify_3d.verify_candidates_3d([cand], [c1, c2], top_k=1, df_mode='cfd_smooth', coarse_grid=(14, 8, 4))
+    assert rep['drag_basis_consistent'] is True
+    assert len(rep['study_drag_sources']) == 1
+    assert rep['study_drag_sources'][0]['A']['scope'] == 'CO2-user-fixed'
+    assert rep['study_drag_sources'][0]['B']['scope'] == 'CFD-smooth-wall'
+    cs = rep['candidates'][0]['coarse_summary']
+    assert not any('mixed_drag_source' in r for r in cs['unapproved_rejects'])
+    assert 'solve_failed' in cs['unapproved_rejects']
+
+    # Conversely, two known and different sources on the SAME side A still flag a mix even if B is unknown.
+    row_a = {
+        'status': 'completed',
+        'constraints': {'passed': True, 'worst_margin_norm': 0.1},
+        'eligibility': {
+            'design_eligible': True, 'formal_eligible': True, 'exploration_eligible': False,
+            'research_admitted': True, 'exceptions_used': [], 'transfer_flags': [],
+            'transfer_sources': [], 'extrapolation_flags': [], 'unapproved_rejects': [],
+            'low_re_heat_share': {'A': None, 'B': None},
+            'drag_sources': {
+                'A': {'mode': 'experimental', 'campaign': 'camp-1', 'scope': 'core-calibrated'},
+                'B': {'mode': 'cfd_smooth', 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+            },
+        },
+        'timings_s': {'input_ready_s': 1.0},
+    }
+    row_b = {
+        'status': 'failed',
+        'constraints': {'passed': False, 'worst_margin_norm': None},
+        'eligibility': {
+            'design_eligible': False, 'formal_eligible': False, 'exploration_eligible': False,
+            'research_admitted': False, 'exceptions_used': [], 'transfer_flags': [],
+            'transfer_sources': [], 'extrapolation_flags': [], 'unapproved_rejects': ['solve_failed'],
+            'low_re_heat_share': {'A': None, 'B': None},
+            'drag_sources': {
+                'A': {'mode': 'experimental', 'campaign': 'camp-2', 'scope': 'HX-effective'},
+                'B': {'mode': 'cfd_smooth'},
+            },
+        },
+        'timings_s': {'input_ready_s': 1.0},
+    }
+    summary_mix = verify_3d.summarize_stage_conditions([row_a, row_b])
+    assert any('mixed_drag_source_within_candidate' in r for r in summary_mix['unapproved_rejects'])
+
+
+
 
