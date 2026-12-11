@@ -149,7 +149,8 @@ A ratio above its recorded tolerance fails its physical energy check. A failed r
 
 The `design` conclusion requires all recorded gates to pass; unresolved joint sCO2 P/T/Pr and wall heating/cooling coverage keeps `model_scope` and `design` as `unverified`.
 The separate `optimization` verdict permits sCO2 studies by postponing only that known sCO2 model-scope gap when execution, convergence, physical, parameter, and metric gates pass.
-Any recorded calibration transfer or velocity-extrapolation flag (`size_transfer`, `port_transfer`, `geometry_extrapolation`, `transfer_policy`, or `extrapolated`) forces strict `design.eligible = False`, `design.status = "rejected"`, and `optimization.passed = False` in `native/postprocess/result_stage.cpp` with reason `calibration_transfer` and the recorded `transfer_flags`, independent of the numeric gates.
+Any recorded calibration transfer flag (`size_transfer`, `port_transfer`, `geometry_extrapolation`, or `transfer_policy`) forces strict `design.eligible = False`, `design.status = "rejected"`, and `optimization.passed = False` in `native/postprocess/result_stage.cpp` with reason `calibration_transfer` and the recorded `transfer_flags`, independent of the numeric gates.
+Any recorded D-F velocity-extrapolation flag (`extrapolated`) independently forces strict `design.eligible = False`, `design.status = "rejected"`, and `optimization.passed = False` with reason `speed_extrapolation` and `speed_extrapolation_flags` (without labeling un-transferred rig cases as `calibration_transfer`).
 `experimental_validation` stays `not_established`.
 
 ## Persistent interfaces and physical state

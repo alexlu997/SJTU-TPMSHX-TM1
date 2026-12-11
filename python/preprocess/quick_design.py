@@ -7,7 +7,7 @@ import warnings
 
 import numpy as np
 
-from tm1.cpp_interface.quick_preparation import run_preparation
+from tm1.cpp_interface.quick_preparation import quick_side_selection, run_preparation
 from tm1.data_types.compute_config import validate_air_inlet_pressure
 from tm1.data_types.model_refs import ModelRef
 from tm1.data_types.numeric_inputs import reject_boolean
@@ -55,7 +55,7 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
     for topo, l_mm, t_mm in combos:
         for hot_fluid, cold_fluid in fluid_pairs:
             for side, fluid in (('A', hot_fluid), ('B', cold_fluid)):
-                sel = native_quick.quick_side_selection(topo, fluid, l_mm, t_mm)
+                sel = quick_side_selection(topo, fluid, l_mm, t_mm)
                 if not sel['supported']:
                     msg = f'{topo}({l_mm:g}/{t_mm:g}) side {side} ({fluid}): {sel["reason"]}'
                     if msg not in unsupported_reasons:

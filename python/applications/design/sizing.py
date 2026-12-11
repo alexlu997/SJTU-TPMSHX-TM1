@@ -241,7 +241,13 @@ class Design:
     validity: str = ""           # 验证域标记 (空=域内); A 外推 + B 退化
     code: str | None = None      # 首个失败记录的代码; 可行 = None
     details: tuple = ()          # 有序失败记录 {code, message, details}; 可行 = ()
-    drag_basis: dict | None = None  # 仅在 df_mode='experimental' 时记录实际阻力口径与回退说明
+
+
+def _with_drag_basis(design: Design, drag_basis: dict | None) -> Design:
+    """Attach drag_basis only when experimental drag selection was requested."""
+    if drag_basis is not None:
+        design.drag_basis = drag_basis
+    return design
 
 
 def _candidate(topo, l, t, phase, stage, **evidence):
@@ -260,8 +266,11 @@ def _search_exhausted(problem, details):
 
 
 def _rejected(topo, l, t, arrangement, record, *, drag_basis=None):
-    return Design(False, topo, l, t, arrangement=arrangement, reason=record['message'],
-                  code=record['code'], details=(record,), drag_basis=drag_basis)
+    return _with_drag_basis(
+        Design(False, topo, l, t, arrangement=arrangement, reason=record['message'],
+               code=record['code'], details=(record,)),
+        drag_basis,
+    )
 
 
 def _warning_records(records, typed_records, condition_id):
@@ -659,13 +668,15 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 Tout_max = max(Tout_max, tout_i)
                 re_h_max = max(re_h_max, reh_i); re_c_max = max(re_c_max, rec_i)
         V = _native_flow.volume(s_sel, _sz(s_sel), lx_sel)
-        return Design(not failures, topo, l, t, s_sel, lx_sel, arrangement,
-                      V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='; '.join(failures),
-                      percase=percase, height=(height or 0.0),
-                      Re_hot_max=re_h_max, Re_cold_max=re_c_max,
-                      validity=";".join(sorted(warns)),
-                      code=rejected[0]['code'] if rejected else None, details=tuple(rejected),
-                      drag_basis=drag_basis_record)
+        return _with_drag_basis(
+            Design(not failures, topo, l, t, s_sel, lx_sel, arrangement,
+                   V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='; '.join(failures),
+                   percase=percase, height=(height or 0.0),
+                   Re_hot_max=re_h_max, Re_cold_max=re_c_max,
+                   validity=";".join(sorted(warns)),
+                   code=rejected[0]['code'] if rejected else None, details=tuple(rejected)),
+            drag_basis_record,
+        )
 
     def _certify(s_sel, lx_sel) -> Design | None:
         """Check cool_gov first at (s_sel, lx_sel) and abort on the first acceptance failure."""
@@ -688,12 +699,15 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             Tout_max = max(Tout_max, tout_i)
             re_h_max = max(re_h_max, reh_i); re_c_max = max(re_c_max, rec_i)
         V = _native_flow.volume(s_sel, _sz(s_sel), lx_sel)
-        return Design(True, topo, l, t, s_sel, lx_sel, arrangement,
-                      V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='',
-                      percase=percase, height=(height or 0.0),
-                      Re_hot_max=re_h_max, Re_cold_max=re_c_max,
-                      validity=";".join(sorted(warns)),
-                      code=None, details=(), drag_basis=drag_basis_record)
+        return _with_drag_basis(
+            Design(True, topo, l, t, s_sel, lx_sel, arrangement,
+                   V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='',
+                   percase=percase, height=(height or 0.0),
+                   Re_hot_max=re_h_max, Re_cold_max=re_c_max,
+                   validity=";".join(sorted(warns)),
+                   code=None, details=()),
+            drag_basis_record,
+        )
 
     # Phase 1: analytical pressure-bound certificate.
     # Run Phase 1 only inside the input-only gated range (_certificate_inputs_allowed).

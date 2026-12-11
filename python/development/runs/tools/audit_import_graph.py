@@ -501,7 +501,7 @@ def _stage_boundary_violations(path, tree, package):
         label, binding = "full 3D preparation", "native_preparation"
         operations = {"", "pack_volume_input", "run_volume_preparation"}
     elif path in (PKG / "preprocess/quick_design.py", PKG / "cpp_interface/quick_preparation.py"):
-        label, binding, operations = "Quick preparation", "quick_preparation", {"", "run_preparation"}
+        label, binding, operations = "Quick preparation", "quick_preparation", {"", "run_preparation", "quick_side_selection"}
     elif path in (PKG / "solvers/quick_design.py", PKG / "cpp_interface/quick_design.py"):
         label, binding, operations = "Quick solve", "quick_design", {"", "QuickSolver"}
     elif path == PKG / "solvers/physical_ledger.py":

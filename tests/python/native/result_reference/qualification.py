@@ -146,9 +146,10 @@ def evaluate_qualification(result, metrics):
     requirements = dict(execution=completed, convergence=convergence['passed'],
         physical=physical['passed'], applicability=applicability['passed'],
         metrics=available, model_scope=scope, full_solve=True if full else None)
-    transfer_flags = _collect_transfer_flags(metadata)
+    transfer_flags, speed_flags = _collect_c1_flags(metadata)
     has_transfer = bool(transfer_flags)
-    eligible = False if has_transfer else _all_known(requirements.values())
+    has_speed = bool(speed_flags)
+    eligible = False if (has_transfer or has_speed) else _all_known(requirements.values())
     # Model accuracy stays unverified when the user studies sCO2 designs.
     deferred = ['model_scope'] if recorded_sides and sco2_scope else []
     optimization_requirements = {name: passed for name, passed in requirements.items()
@@ -160,16 +161,26 @@ def evaluate_qualification(result, metrics):
         opt_values.append(False)
         opt_reasons.append('calibration_transfer')
         opt_extra['transfer_flags'] = list(transfer_flags)
+    if has_speed:
+        opt_values.append(False)
+        opt_reasons.append('speed_extrapolation')
+        opt_extra['speed_extrapolation_flags'] = list(speed_flags)
     optimization = _verdict(_all_known(opt_values),
         'result_qualification_v1 required optimization gates', requirements=optimization_requirements,
         reasons=opt_reasons, deferred=deferred, **opt_extra)
     design_reasons = [name for name, passed in requirements.items() if passed is not True]
+    if has_transfer:
+        design_reasons.append('calibration_transfer')
+    if has_speed:
+        design_reasons.append('speed_extrapolation')
     design = dict(status='eligible' if eligible is True else 'rejected' if eligible is False else 'unverified',
                   eligible=eligible, requirements=requirements,
-                  reasons=design_reasons + (['calibration_transfer'] if has_transfer else []),
+                  reasons=design_reasons,
                   scope='current recorded numerical and model gates; experimental and desktop acceptance remain separate')
     if has_transfer:
         design['transfer_flags'] = list(transfer_flags)
+    if has_speed:
+        design['speed_extrapolation_flags'] = list(speed_flags)
     return dict(definition='result_qualification_v1', source_result_id=result.result_id,
         execution=_verdict(completed, 'run_status.execution', state=execution),
         convergence=convergence, physical=physical, applicability=applicability,
@@ -177,11 +188,12 @@ def evaluate_qualification(result, metrics):
         design=design)
 
 
-def _collect_transfer_flags(metadata):
+def _collect_c1_flags(metadata):
     from collections.abc import Mapping
-    flags = []
+    transfer_flags = []
+    speed_flags = []
     if not isinstance(metadata, Mapping):
-        return flags
+        return transfer_flags, speed_flags
     params = metadata.get('parameters')
     df_app = params.get('df_application') if isinstance(params, Mapping) else None
     flow_inputs = params.get('flow_inputs') if isinstance(params, Mapping) else None
@@ -200,21 +212,21 @@ def _collect_transfer_flags(metadata):
             policy = src.get('transfer_policy')
             if isinstance(policy, str) and policy:
                 tag = f'{side}:transfer_policy={policy}'
-                if tag not in flags:
-                    flags.append(tag)
+                if tag not in transfer_flags:
+                    transfer_flags.append(tag)
             for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
                 if src.get(key) is True:
                     tag = f'{side}:{key}'
-                    if tag not in flags:
-                        flags.append(tag)
+                    if tag not in transfer_flags:
+                        transfer_flags.append(tag)
             if src.get('extrapolated') is True:
                 tag = f'{side}:df_velocity_extrapolated'
-                if tag not in flags:
-                    flags.append(tag)
+                if tag not in speed_flags:
+                    speed_flags.append(tag)
     if isinstance(df_meta, Mapping):
         policy = df_meta.get('transfer_policy')
         if isinstance(policy, str) and policy:
             tag = f'df_metadata:transfer_policy={policy}'
-            if tag not in flags:
-                flags.append(tag)
-    return flags
+            if tag not in transfer_flags:
+                transfer_flags.append(tag)
+    return transfer_flags, speed_flags

@@ -66,41 +66,47 @@ def _side_df_sources(field, side: str) -> list[Mapping[str, object]]:
     return sources
 
 
-def _collect_recorded_transfer_flags(field, qualification) -> list[str]:
-    flags: list[str] = []
+def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[str]]:
+    transfer_flags: list[str] = []
+    speed_flags: list[str] = []
     for section in ('design', 'optimization'):
-        raw = (qualification.get(section) or {}).get('transfer_flags') or ()
-        for item in raw:
+        raw_transfer = (qualification.get(section) or {}).get('transfer_flags') or ()
+        for item in raw_transfer:
             text = str(item)
-            if text not in flags:
-                flags.append(text)
+            if text not in transfer_flags:
+                transfer_flags.append(text)
+        raw_speed = (qualification.get(section) or {}).get('speed_extrapolation_flags') or ()
+        for item in raw_speed:
+            text = str(item)
+            if text not in speed_flags:
+                speed_flags.append(text)
     metadata = getattr(field, 'metadata', None)
     if not isinstance(metadata, Mapping):
-        return flags
+        return transfer_flags, speed_flags
     for side in ('A', 'B'):
         for src in _side_df_sources(field, side):
             policy = src.get('transfer_policy')
             if isinstance(policy, str) and policy:
                 tag = f'{side}:transfer_policy={policy}'
-                if tag not in flags:
-                    flags.append(tag)
+                if tag not in transfer_flags:
+                    transfer_flags.append(tag)
             for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
                 if src.get(key) is True:
                     tag = f'{side}:{key}'
-                    if tag not in flags:
-                        flags.append(tag)
+                    if tag not in transfer_flags:
+                        transfer_flags.append(tag)
             if src.get('extrapolated') is True:
                 tag = f'{side}:df_velocity_extrapolated'
-                if tag not in flags:
-                    flags.append(tag)
+                if tag not in speed_flags:
+                    speed_flags.append(tag)
     df_meta = metadata.get('df_metadata')
     if isinstance(df_meta, Mapping):
         policy = df_meta.get('transfer_policy')
         if isinstance(policy, str) and policy:
             tag = f'df_metadata:transfer_policy={policy}'
-            if tag not in flags:
-                flags.append(tag)
-    return flags
+            if tag not in transfer_flags:
+                transfer_flags.append(tag)
+    return transfer_flags, speed_flags
 
 
 def _side_fluid_and_topology(field, side: str) -> tuple[str | None, str | None]:
@@ -449,7 +455,7 @@ def evaluate_research_acceptance(
     """Retain the strict verdict when a study permits approved research exceptions."""
     strict = qualification['optimization']['passed'] is True
     opt_reasons = list(qualification['optimization']['reasons'])
-    transfer_flags = _collect_recorded_transfer_flags(field, qualification)
+    transfer_flags, speed_flags = _collect_recorded_c1_flags(field, qualification)
     outside = []
     all_outside = []
     corner = None
@@ -478,20 +484,22 @@ def evaluate_research_acceptance(
         non_speed_outside = [row for row in all_outside if not _is_df_speed_row(row)]
 
         if allow_df_speed_admission and application is not None:
-            has_speed_flag = any(f.endswith(':df_velocity_extrapolated') for f in transfer_flags)
-            if df_speed_outside or has_speed_flag:
-                speed_adm = df_speed_admission(field, qualification, application, df_speed_outside, transfer_flags)
+            if df_speed_outside or speed_flags:
+                speed_adm = df_speed_admission(field, qualification, application, df_speed_outside, speed_flags)
 
-        if allow_calibration_transfer and any(not f.endswith(':df_velocity_extrapolated') for f in transfer_flags):
+        if allow_calibration_transfer and transfer_flags:
             transfer_adm = calibration_transfer_admission(field, qualification, transfer_flags)
 
         # Evaluate low-Re corners on remaining (non-df-speed) outside rows when requested.
         if corner_limit is not None and application is not None:
             if non_speed_outside or not (speed_adm and speed_adm['passed']):
                 corner_rows = non_speed_outside if (speed_adm and speed_adm['passed']) else all_outside
-                ignore = ('calibration_transfer',) if (
-                    (transfer_adm and transfer_adm['passed']) or (speed_adm and speed_adm['passed'])
-                ) else ()
+                ignore = tuple(
+                    reason for reason, ok in (
+                        ('calibration_transfer', bool(transfer_adm and transfer_adm['passed'])),
+                        ('speed_extrapolation', bool(speed_adm and speed_adm['passed'])),
+                    ) if ok
+                )
                 if corner_rows or 'applicability' in opt_reasons:
                     corner = low_re_corner_admission(
                         field, qualification, application, corner_rows, corner_limit, ignore_reasons=ignore,
@@ -500,7 +508,7 @@ def evaluate_research_acceptance(
         # Evaluate expert Nu Re extrapolation (existing BO mass-requirements toggle).
         expert_scope = (
             allow_nu_re_extrapolation
-            and set(opt_reasons) <= {'applicability', 'calibration_transfer'}
+            and set(opt_reasons) <= {'applicability', 'calibration_transfer', 'speed_extrapolation'}
             and 'applicability' in opt_reasons
             and qualification['model_scope']['passed'] is True
             and application is not None
@@ -533,16 +541,17 @@ def evaluate_research_acceptance(
                 if not (covered_speed and covered_other):
                     uncovered_reasons.append('applicability')
             elif reason == 'calibration_transfer':
-                if not transfer_flags:
+                if not transfer_flags or transfer_adm is None or not transfer_adm['passed']:
                     uncovered_reasons.append('calibration_transfer')
                     continue
-                admitted_flag_set = set()
-                if transfer_adm is not None and transfer_adm['passed']:
-                    admitted_flag_set.update(transfer_adm['admitted_flags'])
-                if speed_adm is not None and speed_adm['passed']:
-                    admitted_flag_set.update(speed_adm['admitted_flags'])
-                if not set(transfer_flags) <= admitted_flag_set:
+                if not set(transfer_flags) <= set(transfer_adm['admitted_flags']):
                     uncovered_reasons.append('calibration_transfer')
+            elif reason == 'speed_extrapolation':
+                if not speed_flags or speed_adm is None or not speed_adm['passed']:
+                    uncovered_reasons.append('speed_extrapolation')
+                    continue
+                if not set(speed_flags) <= set(speed_adm['admitted_flags']):
+                    uncovered_reasons.append('speed_extrapolation')
             else:
                 uncovered_reasons.append(reason)
 

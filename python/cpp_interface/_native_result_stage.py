@@ -450,14 +450,17 @@ class _Evidence:
                 except (TypeError, ValueError) as error:
                     flag = self.fault(error)
             executed[_text(name)] = self.text(_read(row, 'fluid', None)), flag
-        output['transfer_flags'] = _collect_transfer_flags(result.metadata, parameters)
+        transfer_flags, speed_extrapolation_flags = _collect_c1_flags(result.metadata, parameters)
+        output['transfer_flags'] = transfer_flags
+        output['speed_extrapolation_flags'] = speed_extrapolation_flags
 
 
-def _collect_transfer_flags(metadata, parameters):
-    """Extract recorded D-F transfer and velocity-extrapolation flags for strict C1 blocking."""
-    flags = []
+def _collect_c1_flags(metadata, parameters):
+    """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
+    transfer_flags = []
+    speed_flags = []
     if not isinstance(metadata, Mapping):
-        return flags
+        return transfer_flags, speed_flags
     df_app = parameters.get('df_application') if isinstance(parameters, Mapping) else None
     flow_inputs = parameters.get('flow_inputs') if isinstance(parameters, Mapping) else None
     df_meta = metadata.get('df_metadata')
@@ -475,24 +478,24 @@ def _collect_transfer_flags(metadata, parameters):
             policy = src.get('transfer_policy')
             if isinstance(policy, str) and policy:
                 tag = _text(f'{side}:transfer_policy={policy}')
-                if tag not in flags:
-                    flags.append(tag)
+                if tag not in transfer_flags:
+                    transfer_flags.append(tag)
             for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
                 if src.get(key) is True:
                     tag = _text(f'{side}:{key}')
-                    if tag not in flags:
-                        flags.append(tag)
+                    if tag not in transfer_flags:
+                        transfer_flags.append(tag)
             if src.get('extrapolated') is True:
                 tag = _text(f'{side}:df_velocity_extrapolated')
-                if tag not in flags:
-                    flags.append(tag)
+                if tag not in speed_flags:
+                    speed_flags.append(tag)
     if isinstance(df_meta, Mapping):
         policy = df_meta.get('transfer_policy')
         if isinstance(policy, str) and policy:
             tag = _text(f'df_metadata:transfer_policy={policy}')
-            if tag not in flags:
-                flags.append(tag)
-    return flags
+            if tag not in transfer_flags:
+                transfer_flags.append(tag)
+    return transfer_flags, speed_flags
 
 
 def _int32(value):

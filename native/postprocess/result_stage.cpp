@@ -1155,9 +1155,14 @@ Qualification evaluate_qualification(const ResultEvidence& result, const std::ma
         if (requirement.second != true) optimization_reasons.emplace_back(requirement.first);
     }
     const bool has_transfer = !result.transfer_flags.empty();
+    const bool has_speed_extrap = !result.speed_extrapolation_flags.empty();
     if (has_transfer) {
         optimization_values.push_back(false);
         optimization_reasons.emplace_back("calibration_transfer");
+    }
+    if (has_speed_extrap) {
+        optimization_values.push_back(false);
+        optimization_reasons.emplace_back("speed_extrapolation");
     }
     Object optimization_details{{"requirements", optimization_requirements}, {"reasons", optimization_reasons}, {"deferred", deferred}};
     if (has_transfer) {
@@ -1165,11 +1170,19 @@ Qualification evaluate_qualification(const ResultEvidence& result, const std::ma
         for (const auto& flag : result.transfer_flags) flags_list.emplace_back(flag);
         optimization_details.emplace("transfer_flags", std::move(flags_list));
     }
+    if (has_speed_extrap) {
+        List flags_list;
+        for (const auto& flag : result.speed_extrapolation_flags) flags_list.emplace_back(flag);
+        optimization_details.emplace("speed_extrapolation_flags", std::move(flags_list));
+    }
     out.optimization = verdict(all_known(optimization_values), "result_qualification_v1 required optimization gates",
         std::move(optimization_details));
-    out.design_eligible = has_transfer ? Truth(false) : all_known(design_values);
+    out.design_eligible = (has_transfer || has_speed_extrap) ? Truth(false) : all_known(design_values);
     if (has_transfer) {
         reasons.emplace_back("calibration_transfer");
+    }
+    if (has_speed_extrap) {
+        reasons.emplace_back("speed_extrapolation");
     }
     out.design_status = out.design_eligible == true ? "eligible" : out.design_eligible == false ? "rejected" : "unverified";
     out.design_details = {{"requirements", design_requirements}, {"reasons", reasons},
@@ -1178,6 +1191,11 @@ Qualification evaluate_qualification(const ResultEvidence& result, const std::ma
         List flags_list;
         for (const auto& flag : result.transfer_flags) flags_list.emplace_back(flag);
         out.design_details.emplace("transfer_flags", std::move(flags_list));
+    }
+    if (has_speed_extrap) {
+        List flags_list;
+        for (const auto& flag : result.speed_extrapolation_flags) flags_list.emplace_back(flag);
+        out.design_details.emplace("speed_extrapolation_flags", std::move(flags_list));
     }
     return out;
 }

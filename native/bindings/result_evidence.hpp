@@ -299,6 +299,8 @@ struct Reader {
         }
         if (row.contains("transfer_flags"))
             out.transfer_flags = nb::cast<std::vector<std::string>>(row["transfer_flags"]);
+        if (row.contains("speed_extrapolation_flags"))
+            out.speed_extrapolation_flags = nb::cast<std::vector<std::string>>(row["speed_extrapolation_flags"]);
     }
     ResultEvidence read(const Row& row) const {
         ResultEvidence out;

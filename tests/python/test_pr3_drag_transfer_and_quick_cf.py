@@ -307,6 +307,9 @@ def test_decision_1c_air_6mps_admitted_in_research_mode_and_24_60mps_hard_reject
     assert q["convergence"]["passed"] is True
     assert q["design"]["eligible"] is False
     assert "calibration_transfer" in q["design"]["reasons"]
+    assert "speed_extrapolation" in q["design"]["reasons"]
+    assert "A:df_velocity_extrapolated" in q["design"]["speed_extrapolation_flags"]
+    assert "A:df_velocity_extrapolated" not in q["design"]["transfer_flags"]
     assert q["applicability"]["status"] == "failed"
 
     # Without 1c-A enabled, research acceptance rejects.
@@ -428,12 +431,18 @@ def test_opus_c1_every_transfer_or_extrapolation_flag_blocks_strict_design_eligi
     q = evaluate_qualification(mutated_field, base_perf.metrics)
     assert q["design"]["eligible"] is False
     assert q["design"]["status"] == "rejected"
-    assert "calibration_transfer" in q["design"]["reasons"]
-    assert expected_tag in q["design"]["transfer_flags"]
-
-    # Check approved vs unapproved exception matching.
-    ct = calibration_transfer_admission(mutated_field, q, q["design"]["transfer_flags"])
-    assert ct["passed"] is approved_by_ct
+    if flag_name == "velocity_extrapolation":
+        assert "speed_extrapolation" in q["design"]["reasons"]
+        assert "calibration_transfer" not in q["design"]["reasons"]
+        assert expected_tag in q["design"]["speed_extrapolation_flags"]
+        assert "transfer_flags" not in q["design"]
+    else:
+        assert "calibration_transfer" in q["design"]["reasons"]
+        assert "speed_extrapolation" not in q["design"]["reasons"]
+        assert expected_tag in q["design"]["transfer_flags"]
+        assert "speed_extrapolation_flags" not in q["design"]
+        ct = calibration_transfer_admission(mutated_field, q, q["design"]["transfer_flags"])
+        assert ct["passed"] is approved_by_ct
 
 
 # ---------------------------------------------------------------------------
@@ -533,6 +542,12 @@ def test_decision_5a_quick_design_sizing_and_forward_agree_and_study_never_mixes
         max_span_m=2.0, max_length_m=2.0, df_mode="cfd_smooth",
     )
     assert d_exp.V > d_smooth.V
+    # Smooth Design must not leak a drag_basis field into asdict() or record rows (D1 parity).
+    from dataclasses import asdict
+    from tm1.applications.design.record import candidate_row
+    assert "drag_basis" not in asdict(d_smooth)
+    assert "drag_basis" not in candidate_row(d_smooth)
+    assert "drag_basis" in candidate_row(d_exp)
 
     # 2. Mixed-basis study (Gyroid 7/0.5 specimen + Gyroid 7/0.6 HX) MUST NOT mix drag bases:
     #    stays smooth for the entire study and records why!

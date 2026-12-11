@@ -399,7 +399,8 @@ def baseline_failure_details(baseline, output_dir):
         'metrics': '性能指标',
         'model_scope': '模型适用域',
         'full_solve': '完整求解',
-        'calibration_transfer': '标定迁移或外推',
+        'calibration_transfer': '标定迁移',
+        'speed_extrapolation': '标定速度外推',
     }
     fluid_names = {'water': '水', 'air': '空气', 'sco2': 'sCO₂', 'co2': 'CO₂'}
 

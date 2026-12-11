@@ -61,6 +61,7 @@
         "model_scope",
         "full_solve",
         "calibration_transfer",
+        "speed_extrapolation",
         "diagnostic_withheld"
       ]
     },

@@ -146,7 +146,7 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 
 `design` 结论要求全部已记录门槛通过；未解决的 sCO2 联合 P/T/Pr 与壁面加热／冷却覆盖缺口使 `model_scope` 与 `design` 保持 `unverified`。
 独立的 `optimization` 结论允许在所有执行、收敛、物理、参数范围与指标门槛均通过时，仅延后已知的 sCO2 模型范围缺口。
-只要存在任何已记录的标定迁移或速度外推标志（`size_transfer`、`port_transfer`、`geometry_extrapolation`、`transfer_policy` 或 `extrapolated`），`native/postprocess/result_stage.cpp` 均独立于数值门槛强制判定严格 `design.eligible = False`、`design.status = "rejected"` 与 `optimization.passed = False`，记入原因 `calibration_transfer` 及对应 `transfer_flags`；`experimental_validation` 保持 `not_established`。
+只要存在任何已记录的标定迁移标志（`size_transfer`、`port_transfer`、`geometry_extrapolation` 或 `transfer_policy`），`native/postprocess/result_stage.cpp` 均独立于数值门槛强制判定严格 `design.eligible = False`、`design.status = "rejected"` 与 `optimization.passed = False`，记入原因 `calibration_transfer` 及对应 `transfer_flags`。只要存在任何已记录的 D-F 速度外推标志（`extrapolated`），同样独立强制判定严格 `design.eligible = False`、`design.status = "rejected"` 与 `optimization.passed = False`，记入原因 `speed_extrapolation` 及 `speed_extrapolation_flags`（不将未迁移台架算例误标为 `calibration_transfer`）；`experimental_validation` 保持 `not_established`。
 
 <a id="persistent-interfaces-and-physical-state"></a>
 

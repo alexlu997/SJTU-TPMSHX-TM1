@@ -132,9 +132,10 @@ def design(row):
         elif key == 'details':
             value = _tuples(value)
         values[key] = value
+    out = Design(**values)
     if 'drag_basis' in row:
-        values['drag_basis'] = row['drag_basis']
-    return Design(**values)
+        out.drag_basis = row['drag_basis']
+    return out
 
 
 def case_row(case):

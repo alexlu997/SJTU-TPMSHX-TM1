@@ -991,6 +991,21 @@ def detect_transfer_and_extrapolation_flags(
         if flag not in transfer_flags:
             transfer_flags.append(flag)
 
+    for section in ('design', 'optimization'):
+        sec_map = qualification.get(section)
+        if not isinstance(sec_map, Mapping):
+            continue
+        for raw_flag in sec_map.get('transfer_flags') or ():
+            flag = str(raw_flag)
+            if flag not in transfer_flags:
+                transfer_flags.append(flag)
+        for raw_flag in sec_map.get('speed_extrapolation_flags') or ():
+            flag = str(raw_flag)
+            if flag not in df_extrapolation_flags:
+                df_extrapolation_flags.append(flag)
+            if flag not in extrapolation_flags:
+                extrapolation_flags.append(flag)
+
     extrapolated_range_rows: list[Mapping[str, Any]] = []
     for row in claims.get('ranges', ()):
         if not isinstance(row, Mapping):
@@ -1134,11 +1149,6 @@ def detect_transfer_and_extrapolation_flags(
         bool(df_extrapolation_flags)
         and all(flag in approved_speed_flags for flag in df_extrapolation_flags)
     )
-    calibration_transfer_covered = (
-        (not transfer_flags or all_transfer_flags_approved)
-        and (not df_extrapolation_flags or all_df_extrap_flags_approved)
-        and (bool(transfer_flags) or bool(df_extrapolation_flags))
-    )
 
     if not formal_eligible:
         unapproved_rejects.extend(cap_violations)
@@ -1159,11 +1169,10 @@ def detect_transfer_and_extrapolation_flags(
                             matched_by_low_re = True
                         if speed_approved:
                             matched_by_speed = True
-                    elif reason == 'calibration_transfer' and calibration_transfer_covered:
-                        if all_transfer_flags_approved:
-                            matched_by_transfer = True
-                        if all_df_extrap_flags_approved:
-                            matched_by_speed = True
+                    elif reason == 'calibration_transfer' and all_transfer_flags_approved:
+                        matched_by_transfer = True
+                    elif reason == 'speed_extrapolation' and all_df_extrap_flags_approved:
+                        matched_by_speed = True
                     else:
                         unapproved_rejects.append(f'design_reject:{reason}')
 
@@ -1177,11 +1186,10 @@ def detect_transfer_and_extrapolation_flags(
                             matched_by_low_re = True
                         if speed_approved:
                             matched_by_speed = True
-                    elif reason == 'calibration_transfer' and calibration_transfer_covered:
-                        if all_transfer_flags_approved:
-                            matched_by_transfer = True
-                        if all_df_extrap_flags_approved:
-                            matched_by_speed = True
+                    elif reason == 'calibration_transfer' and all_transfer_flags_approved:
+                        matched_by_transfer = True
+                    elif reason == 'speed_extrapolation' and all_df_extrap_flags_approved:
+                        matched_by_speed = True
                     else:
                         unapproved_rejects.append(f'optimization_reject:{reason}')
 
