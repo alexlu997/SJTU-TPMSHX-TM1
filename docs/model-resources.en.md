@@ -192,6 +192,6 @@ The 11 air groups above the 2000 Pa development threshold were G2, G4–G6, G8�
 | Straight-air fit, inlet pore speed | 8.009702850800005–22.44565081891314 m/s |
 | Straight-air fit, inlet Reynolds number | 1005–10027 |
 | Straight-air fit, inlet temperature and absolute pressure | 370.66–439.44 K and 106.92–304.75 kPa |
-| Approved air computation window | 3.912822900405603–24.546710397710296 m/s |
+| Approved air computation window | 3.912822900405603–24.549241742563378 m/s (April 7 G14, measured flow) |
 
-Between the fit and application limits, the solver keeps the factor and records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For water, the source fit starts at 0.10 m/s. Lower speeds inside its application window receive a warning. Smooth CFD uses the original CFD coefficients.
+The solver uses an absolute tolerance of 1e-12 m/s at both ends of the runtime calibration and application windows. Inside the application window, the solver keeps the factor. If the inlet speed is outside the calibration window by more than this tolerance, the solver records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For water, the source fit starts at 0.10 m/s. The warning at this limit uses the same tolerance. Smooth CFD uses the original CFD coefficients.

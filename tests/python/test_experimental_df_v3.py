@@ -135,7 +135,7 @@ def test_sco2_hx_velocity_window_is_explicit(topology, lower, upper):
     ("water", "Diamond", 0.013964829878811822, 0.25405479940574704),
     ("water", "Gyroid", 0.01623408984155984, 0.22587576822423192),
     ("air", "Diamond", 3.8832357133212434, 22.759887982116293),
-    ("air", "Gyroid", 3.912822900405603, 24.546710397710296),
+    ("air", "Gyroid", 3.912822900405603, 24.549241742563378),
     ("sco2", "Diamond", 0.4349250602441561, 2.53960962894522),
     ("sco2", "Gyroid", 0.3814083098626136, 2.470456518760552),
 ])
@@ -188,6 +188,51 @@ def test_gyroid_air_straight_calibration_runtime_endpoints_and_provenance():
     with warning_scope({}) as warnings:
         _, _, outside = apply_correction("Gyroid", "air", 7., .6, 2., 3., 24.)
     assert outside["extrapolated"] and list(warning_messages(warnings))
+
+
+@pytest.mark.parametrize("endpoint,direction", [
+    (8.009702850800005, -1), (22.44565081891314, 1),
+])
+def test_gyroid_air_runtime_notice_uses_endpoint_tolerance(endpoint, direction):
+    from tm1.run_control.run_warnings import range_observations, warning_messages, warning_scope
+
+    outward = direction * np.inf
+    limit = endpoint + direction * 1e-12
+    for speed, expected in ((np.nextafter(endpoint, outward), False),
+                            (limit, False), (np.nextafter(limit, outward), True)):
+        with warning_scope({}) as warnings:
+            _, _, meta = apply_correction("Gyroid", "air", 7., .6, 2., 3., speed)
+        assert meta["extrapolated"] is expected
+        assert any("[D-F extrap]" in msg for msg in warning_messages(warnings)) is expected
+        row, = range_observations(warnings)
+        assert row["bounds"] == (8.009702850800005, 22.44565081891314)
+        assert row["minimum"][0] == row["maximum"][0] == speed
+
+
+@pytest.mark.parametrize("speed,expected", [
+    (np.nextafter(8.009702850800005, -np.inf), False),
+    (8.009702850800005 - 1e-12, False),
+    (np.nextafter(8.009702850800005 - 1e-12, -np.inf), True),
+    (8.009702, True),
+    (np.nextafter(22.44565081891314, np.inf), False),
+    (22.44565081891314 + 1e-12, False),
+    (np.nextafter(22.44565081891314 + 1e-12, np.inf), True),
+    (22.445651, True),
+])
+def test_prepared_gyroid_air_runtime_notice(speed, expected):
+    from tm1.preprocess.api import prepare_case
+
+    cfg = _water_air_cfg(tpms="Gyroid", fluid_A="air", fluid_B="water", air_u=speed)
+    cfg.extrap.allow = True
+    case = prepare_case(cfg, case_id="gyroid-air-runtime-limit")
+    assert case.parameters["df_application"]["A"]["extrapolated"] is expected
+    assert any("[D-F extrap] air/Gyroid" in msg for msg in case.metadata["warnings"]) is expected
+    row, = (row for row in case.metadata["applicability_inputs"]
+            if row["source"] == ("df-experimental", "air", "Gyroid"))
+    assert row["bounds"] == (8.009702850800005, 22.44565081891314)
+    assert row["minimum"][0] == row["maximum"][0] == speed
+    assert row["low"] == int(expected and speed < row["bounds"][0])
+    assert row["high"] == int(expected and speed > row["bounds"][1])
 
 
 def test_water_hx_requires_matching_domain_but_allows_local_ports():

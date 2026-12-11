@@ -273,7 +273,7 @@ _HX_APPLICATION_U_BOUNDS = {
     ("water", "Diamond"): (0.013964829878811822, 0.25405479940574704),
     ("water", "Gyroid"): (0.01623408984155984, 0.22587576822423192),
     ("air", "Diamond"): (3.8832357133212434, 22.759887982116293),
-    ("air", "Gyroid"): (3.912822900405603, 24.546710397710296),
+    ("air", "Gyroid"): (3.912822900405603, 24.549241742563378),
     ("sco2", "Diamond"): (0.4349250602441561, 2.53960962894522),
     ("sco2", "Gyroid"): (0.3814083098626136, 2.470456518760552),
 }
@@ -415,7 +415,7 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
                         calibration_velocity_window_mps={"min": cal_lo, "max": cal_hi},
                         calibration_runtime_velocity_window_mps={"min": runtime_lo, "max": runtime_hi},
                         application_scope=_HX_APPLICATION_SCOPE,
-                        extrapolated=bool(np.any((u < runtime_lo) | (u > runtime_hi))))
+                        extrapolated=bool(np.any((u < runtime_lo - 1e-12) | (u > runtime_hi + 1e-12))))
         if allow_hx_extrapolation:
             metadata.update(transfer_policy='frozen-hx-7-0.6-trend',
                             application_scope='Exploratory Gyroid air/water geometry transfer of '
@@ -425,7 +425,7 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
             label=(f"[D-F extrap] {fluid}/{tpms}; frozen sF; "
                    f"{'research transfer' if allow_hx_extrapolation else 'approved application'}; "
                    f"reference window [{lo}, {hi}] m/s; {metadata['application_scope']}"),
-            quantity='inlet u', unit='m/s')
+            quantity='inlet u', unit='m/s', absolute_tolerance=1e-12)
     return K_out, cF_out, metadata
 
 

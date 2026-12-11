@@ -18,6 +18,10 @@ struct VelocityOutsideWindow : std::invalid_argument {
     VelocityOutsideWindow():std::invalid_argument("HX velocity outside application window") {}
 };
 constexpr const char* fluid_names[] = {"air", "water", "sco2"};
+bool outside_velocity_window(double speed, const double (&window)[2]) {
+    return speed < window[0] - data::hx_velocity_absolute_tolerance
+        || speed > window[1] + data::hx_velocity_absolute_tolerance;
+}
 bool at_geometry(ArrayView<const double> values, double target) {
     for (std::size_t i = 0; i < values.size; ++i) {
         const double value = values[i];
@@ -132,10 +136,9 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
     }
     for (std::size_t i = 0; i < velocity.size; ++i) {
         const double speed = velocity[i];
-        if (!transfer && (speed < selected.application_u[0] - data::hx_velocity_absolute_tolerance
-                       || speed > selected.application_u[1] + data::hx_velocity_absolute_tolerance))
+        if (!transfer && outside_velocity_window(speed, selected.application_u))
             throw VelocityOutsideWindow();
-        if (speed < selected.runtime_u[0] || speed > selected.runtime_u[1]) selected.flags |= 2u;
+        if (outside_velocity_window(speed, selected.runtime_u)) selected.flags |= 2u;
     }
     return selected;
 }
