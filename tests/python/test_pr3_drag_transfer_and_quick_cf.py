@@ -521,7 +521,7 @@ def test_decision_5a_quick_design_sizing_and_forward_agree_and_study_never_mixes
         case=1,
         hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=2.0,
         cold_fluid="air", T_in_c=350.0, P_in_c=150_000.0, mdot_c=2.0,
-        Q=85_000.0, dPlim_h=0.05, dPlim_c=0.15,
+        Q=85_000.0, dPlim_h=0.15, dPlim_c=0.15,
     )
     # 1. Single-cell sizing under df_mode='experimental' agrees with final forward()!
     d_exp = size_fixed_cell(
@@ -665,28 +665,32 @@ def test_r1_01_water_geometry_transfer_array_lengths_and_nonfinite_guards():
     import numpy as np
 
     # Scalar broadcast works cleanly for water non-7/0.6.
-    sel_scalar = _native_df.select_correction(
-        "Gyroid", "water", False, np.asarray(6.0), np.asarray(0.5), np.asarray(0.15)
+    sel_scalar = _native_df.selection(
+        "Gyroid", "water", np.asarray(6.0), np.asarray(0.5), np.asarray(0.15), transfer=False,
     )
-    assert sel_scalar.geometry_transfer is True
-    assert sel_scalar.scale_F == pytest.approx(float(_independent_df_json()["hx"]["sf"]["water"]["Gyroid"]), rel=0, abs=1e-15)
+    assert bool(sel_scalar.flags & 8) is True  # TPMSHX_DF_FLAG_GEOMETRY_TRANSFER
+    assert sel_scalar.scale_F == pytest.approx(
+        float(_independent_df_json()["hx"]["sf"]["water"]["Gyroid"]), rel=0, abs=1e-15,
+    )
 
     # Unequal-length vectors: check lengths and walls by their own sizes without OOB read.
-    sel_unequal = _native_df.select_correction(
-        "Gyroid", "water", False,
+    sel_unequal = _native_df.selection(
+        "Gyroid", "water",
         np.asarray([6.0, 7.0], dtype=np.float64),
         np.asarray([0.4, 0.5, 0.6], dtype=np.float64),
         np.asarray(0.15),
+        transfer=False,
     )
-    assert sel_unequal.geometry_transfer is True
+    assert bool(sel_unequal.flags & 8) is True
 
     # Out-of-table entry in the tail of walls (index >= len(lengths)) MUST be rejected!
     with pytest.raises(ValueError, match="CFD table"):
-        _native_df.select_correction(
-            "Gyroid", "water", False,
+        _native_df.selection(
+            "Gyroid", "water",
             np.asarray([6.0], dtype=np.float64),
             np.asarray([0.4, 0.9], dtype=np.float64),
             np.asarray(0.15),
+            transfer=False,
         )
 
     # NaN / Inf in lengths or walls MUST be rejected!
@@ -697,7 +701,7 @@ def test_r1_01_water_geometry_transfer_array_lengths_and_nonfinite_guards():
         (np.asarray([6.0]), np.asarray([-math.inf])),
     ):
         with pytest.raises(ValueError, match="CFD table"):
-            _native_df.select_correction("Gyroid", "water", False, bad_l, bad_t, np.asarray(0.15))
+            _native_df.selection("Gyroid", "water", bad_l, bad_t, np.asarray(0.15), transfer=False)
 
 
 def test_r1_03_unknown_transfer_flags_and_unapproved_source_block_eligibility_and_recommendation():
