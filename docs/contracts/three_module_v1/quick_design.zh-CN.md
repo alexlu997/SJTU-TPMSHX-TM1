@@ -140,3 +140,20 @@ W = min(请求进程数, B, 候选数) 个 loky 进程。每个进程内各候�
 显示的提示文本及其去重不变，因此一条显示提示可以有两条记录。
 `ForwardResult.diagnostic_records` 先列准备记录，再列求解器记录。
 工作簿增加 `失败代码`（候选的代码）和 `终验代码`（各最终工况的代码）两列。
+
+## 米级包络扩展与 Top-K 三维复核
+
+`sizing.size_fixed_cell`、`select.enumerate_select`、`optimize.warm_start_joint` 和 `workflow.run_design` 支持显式参数 `max_span_m` 与 `max_length_m`（单位 m）。
+两者默认均为 `0.450 m`（`S_MAX` 与 `LX_MAX`），默认不启复核时既有算例结果保持逐位一致。
+串行路径与 `loky` 并行路径均显式透传该上限。
+CLI `main.py design` 新增 `--max-span-mm`、`--max-length-mm`、`--record` 与 `--verify-3d` 选项组。
+`--record` 的文件名必须为 `quick_design.json`，以便 `records.read_record` 直接重开。
+
+`python/applications/design/verify_3d.py` 对快速设计可行候选 Top-K（默认 `K = 3`，按体积升序、重量与构型名确定性打破并列）执行完整三维复核；启动复核前拒绝重复的工况编号：
+
+- **质量流量与单一阻力口径契约**：每个候选将 `Lx`、`s`、`height`（或 `s`）映射为三维 `(L_dom_m, H_dom_m, Lz_m)`，热侧固定在 A 侧、冷侧固定在 B 侧，并通过 `prepare_fixed_mass_flow_case` 保持各工况规定总质量流量不变。同一次复核研究使用单一 `df_mode`（`cfd_smooth` 或 `experimental`）且要求各候选实际分侧阻力来源（`df_metadata` 与 `df_application` 的 `campaign` / `scope`，其中普通 `co2` 等实际分侧修正优先于通用光滑标签）一致；在标定迁移合入前，`experimental` 模式拒绝自定义 `partial_template` 端口布置。研究一致性汇总全部工况行（含失败行与求解失败时的准备阶段来源）；若同一研究内不同候选落入不同分侧阻力来源，复核保留全部候选与实际来源并拒绝给出推荐。
+- **端口模板与网格分档**：支持 `full_open`、`shanghai_staggered` 与分数局部端口模板 `partial_template`。已验证粗/细档保留上海错列口 `92x14x10` / `156x26x18`（`port_wall_refine=true`）与一米全开口 `32x16x16` / `64x32x32`（`port_wall_refine=false`）；其余几何调用 `suggest_grid_3d` 并核验 `port_wall_refine` 首层比例与拉伸比。显式网格预算（`coarse_max_cells`、`fine_max_cells`）严格按数值执行；细网选网与 `fine_max_cells` 仅在入围候选需要细网复核时执行，禁用细网（`fine_check=false`）时完整结束粗网阶段。细网必须在三个方向（`Nx`、`Ny`、`Nz`）全部真正加密；若入围候选无法满足细网预算，保留其粗网结果与具体原因，继续核对下一候选或标为 `not_final_checked`。`measure_three_grid_levels` 要求至少三个不同且总单元数不同的有效网格，且最细参考网在各方向上均不粗于较粗网格。
+- **双轨推荐与细网终验**：粗网三维结果按资格与体积重排后，对入围候选执行细网终验。换热量 `Q`、双侧压降 `dP_A/dP_B` 与双侧出口温度 `T_out_A/T_out_B` 五项指标相对细网变化须不超过细网容差（硬上限 `1%`，调用方仅可进一步收紧 `fine_metric_tol`）。若细网上出现约束翻转、任一方向资格翻转、阻力来源变化或五项指标超限，该候选即移出最终推荐；复核顺延检查下一个入围候选，预算耗尽时标为 `not_final_checked`。跳过细网复核时仅标为 `pending_fine_check`（待核）。
+  - **正式推荐**：全部工况在细网上通过原约束与严格 `design_eligible`，且无延后项、无迁移/外推标志及研究例外。
+  - **探索推荐**：仅在无正式推荐时触发；每项设计拒因、延后项与外推标志均须逐项匹配已启用且通过的用户批准例外（当前仅开放通过 `python/postprocess/research_admission.py` 复用的三维 `allow_low_re_corners`，且在推荐边界执行 5% 硬上限）。任何未匹配拒因、延后门、独立 `within_margin` 外推或高 Re 超界均返回 `none`。
+- **记录、声明与分侧精度说明**：复核通过 `record.py` 在 `quick_design.json` 写入 `verification_3d`（格式 `quick_design_verify_3d_v1`）。单项指标缺失时，失败行保留已有 `result_id`、其余可用指标及全部可判定约束的违反项。复核复用 `claims.py` 字段（保持 `experimental_validation = not_established`），并在 Excel 工作簿新增 `"3D 复核对照"` 表，按物理热侧 A / 冷侧 B 标注低 Re 份额、分侧阻力来源及粗细网失败/拒因。记录与表格分开注明空气侧与水侧精度状态：直通空气精度仅针对该台架且绝不代表双侧；直通水高流量段压降明示“10 组中 9 组可算，9/9 在 ±10% 内”；水侧换热量因现有实验冷热不闭合尚未建立 10% 实物验收。

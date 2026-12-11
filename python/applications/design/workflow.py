@@ -31,6 +31,8 @@ def run_design(
     k_s: float = K_STEEL,
     prop_model: str = DEFAULT_PROP_MODEL,
     height: float | None = None,
+    max_span_m: float | None = None,
+    max_length_m: float | None = None,
     n_jobs: int | None = 1,
     control: RunControl | None = None,
     completed: list | None = None,
@@ -42,24 +44,31 @@ def run_design(
     finished work if an error or cancellation stops the run.
     Put the source snapshot of this study into ``provenance`` when given.
     n_jobs None selects the automatic process count (see select.enumerate_select).
+    max_span_m and max_length_m override the default 0.450 m build envelope limits.
     """
     if provenance is not None:
         provenance.update(source_context())
     if mode not in ('auto', 'fixed'):
         raise ValueError(f'unsupported quick design mode: {mode!r}')
-    if height is not None and (
-        isinstance(height, bool)
-        or not isinstance(height, (int, float))
-        or not math.isfinite(height)
-        or height <= 0
-    ):
-        raise ValueError('height must be finite and positive')
+    for name, value in (('height', height), ('max_span_m', max_span_m), ('max_length_m', max_length_m)):
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError(f'{name} must be finite and positive')
     if completed:
         raise ValueError('completed must be empty for each design run')
     from .cases import validate_design_cases
     validate_design_cases(cases)
     results = [] if completed is None else completed
     control = RunControl() if control is None else control
+    bound_kwargs = {}
+    if max_span_m is not None:
+        bound_kwargs['max_span_m'] = float(max_span_m)
+    if max_length_m is not None:
+        bound_kwargs['max_length_m'] = float(max_length_m)
 
     if mode == 'fixed':
         if cell is None:
@@ -69,7 +78,7 @@ def run_design(
         design = sizing.size_fixed_cell(
             cases, topo, l, t, arrangement,
             rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-            height=height, control=control,
+            height=height, control=control, **bound_kwargs,
         )
         results.append(design)
         control.check_cancelled()
@@ -81,7 +90,7 @@ def run_design(
             cases, arrangement, nodes,
             rho_s=rho_s, n_jobs=n_jobs, k_s=k_s,
             prop_model=prop_model, height=height,
-            control=control, completed=results,
+            control=control, completed=results, **bound_kwargs,
         )
         if selected is not results:
             results[:] = selected
@@ -91,7 +100,7 @@ def run_design(
             refined = optimize.warm_start_joint(
                 cases, best, arrangement,
                 rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-                height=height, control=control,
+                height=height, control=control, **bound_kwargs,
             )
             if refined is not best and refined.feasible and refined.V < best.V:
                 results.append(refined)
@@ -109,12 +118,17 @@ def run_design(
 def _arguments(args):
     """Return the run_design options of the route arguments."""
     cell, nodes = args.get('cell'), args.get('nodes')
-    return dict(
+    values = dict(
         mode=args['mode'], arrangement=args['arrangement'],
         cell=None if cell is None else (cell['topology'], cell['L_cell_mm'], cell['t_wall_mm']),
         nodes=None if nodes is None else dict(topo=nodes['topologies'], l=nodes['L_cell_mm'], t=nodes['t_wall_mm']),
         refine=args['refine'], rho_s=args['rho_s_kg_m3'], k_s=args['k_s_W_mK'], prop_model=args['prop_model'],
         height=args.get('height_m'), n_jobs=args.get('jobs'))
+    if args.get('max_span_m') is not None:
+        values['max_span_m'] = args['max_span_m']
+    if args.get('max_length_m') is not None:
+        values['max_length_m'] = args['max_length_m']
+    return values
 
 
 def _failure(error):
@@ -125,7 +139,7 @@ def _failure(error):
                 details=dict(type=type(error).__name__, notes=getattr(error, '__notes__', [])))
 
 
-def _publish_workbook(path, designs, best, cases, termination_reason):
+def _publish_workbook(path, designs, best, cases, termination_reason, *, verification_3d=None):
     """Write the CLI workbook and print its summary lines. A cancelled search writes no workbook."""
     from collections import Counter
     from .report import cid, warning_text, write_xlsx
@@ -142,9 +156,11 @@ def _publish_workbook(path, designs, best, cases, termination_reason):
         print(f"[partial written] {path} · 失败前 {len(designs)} 个已完成候选，"
               "不代表完整搜索最优", file=sys.stderr)
         return dict(workbook=str(path))
-    n_total, n_feas, n_det = write_xlsx(path, designs)
+    xlsx_kwargs = {'verification_3d': verification_3d} if verification_3d is not None else {}
+    n_total, n_feas, n_det = write_xlsx(path, designs, **xlsx_kwargs)
+    sheets_label = '构型汇总 / 算例明细 / 3D 复核对照' if verification_3d is not None else '构型汇总 / 算例明细'
     print(f"[written] {path}  构型 {n_total} (可行 {n_feas}) × 算例 {len(cases)} "
-          f"→ 算例明细 {n_det} 行 (sheet: 构型汇总 / 算例明细)")
+          f"→ 算例明细 {n_det} 行 (sheet: {sheets_label})")
     if best is not None:
         best_h = getattr(best, "height", 0.0) or best.s
         print(f"best (min-V): {cid(best)}  "
@@ -157,7 +173,49 @@ def _publish_workbook(path, designs, best, cases, termination_reason):
         reasons = Counter(d.reason or '未记录失败原因' for d in designs)
         detail = '；'.join(f'{reason} ({count})' for reason, count in reasons.items())
         print(f"无可行构型：{detail or '未生成候选构型'}", file=sys.stderr)
+    if verification_3d is not None:
+        rec_id = verification_3d.get('recommended_config_id')
+        label = verification_3d.get('recommendation_label_zh', '')
+        print(f"3D 复核结论: {label}" + (f" ({rec_id})" if rec_id else ''))
     return dict(workbook=str(path))
+
+
+def _record_options(args):
+    """Return the validated option mapping written into quick_design.json."""
+    return {
+        key: value for key, value in args.items()
+        if key not in ('cases_file', 'output_dir', 'workbook_file', 'record_file')
+    }
+
+
+def _run_verification_3d(designs, cases, args, control):
+    """Execute optional Top-K 3D verification from validated route arguments."""
+    spec = args.get('verify_3d')
+    if not spec or not spec.get('enabled', True):
+        return None
+    from .verify_3d import DEFAULT_TOP_K, FINE_METRIC_TOL, verify_candidates_3d
+    from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
+
+    return verify_candidates_3d(
+        designs,
+        cases,
+        top_k=spec.get('top_k', DEFAULT_TOP_K),
+        df_mode=spec.get('df_mode', 'cfd_smooth'),
+        port_template=spec.get('port_template', 'full_open'),
+        port_wall_refine=spec.get('port_wall_refine', 'auto'),
+        coarse_grid=spec.get('coarse_grid'),
+        fine_grid=spec.get('fine_grid'),
+        coarse_max_cells=spec.get('coarse_max_cells'),
+        fine_max_cells=spec.get('fine_max_cells'),
+        fine_check=spec.get('fine_check', True),
+        max_fine_checks=spec.get('max_fine_checks'),
+        fine_metric_tol=spec.get('fine_metric_tol', FINE_METRIC_TOL),
+        k_s=args['k_s_W_mK'],
+        rho_s=args['rho_s_kg_m3'],
+        allow_low_re_corners=spec.get('allow_low_re_corners', False),
+        max_low_re_heat_share=spec.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        control=control,
+    )
 
 
 def search(args, context):
@@ -173,7 +231,7 @@ def search(args, context):
     started = perf_counter()
     control = context.control
     output_dir = args.get('output_dir')
-    designs, provenance, cases, best = [], {}, None, None
+    designs, provenance, cases, best, verification = [], {}, None, None, None
     state, error = 'completed', None
     if output_dir is not None:
         directory = Path(output_dir).resolve()
@@ -185,24 +243,47 @@ def search(args, context):
                         error=dict(code='job.output_exists', message=str(exists), details={}))
     try:
         control.check_cancelled()
+        record_file = args.get('record_file')
+        if output_dir is None and record_file is not None and Path(record_file).name != record.FILE_NAME:
+            raise ValueError(
+                f'record_file filename must be {record.FILE_NAME!r} so records.read_record can open it '
+                f'(got {Path(record_file).name!r})'
+            )
         cases = load_cases(args['cases_file'])
+        spec = args.get('verify_3d')
+        if spec and spec.get('enabled', True):
+            from .verify_3d import _validate_unique_case_ids
+            _validate_unique_case_ids(cases)
         control.check_cancelled()
         designs, best = run_design(cases, **_arguments(args), control=control, completed=designs,
                                    provenance=provenance)
+        verification = _run_verification_3d(designs, cases, args, control)
     except CancelledError as stopped:
         context.cause, state = stopped, 'cancelled'
     except Exception as failure:
         context.cause, state, error = failure, 'failed', _failure(failure)
     outputs = {}
     if cases is not None:
+        source = provenance or dict(status='not_recorded',
+                                    reason='the search stopped before it took its source snapshot')
         if output_dir is None:
-            outputs = _publish_workbook(args['workbook_file'], designs, best, cases, state)
+            outputs = _publish_workbook(
+                args['workbook_file'], designs, best, cases, state, verification_3d=verification,
+            )
+            record_file = args.get('record_file')
+            if record_file is not None and state != 'cancelled':
+                rec_path = Path(record_file)
+                rec_path.parent.mkdir(parents=True, exist_ok=True)
+                record.write(
+                    rec_path, cases_file=args['cases_file'], cases=cases, options=_record_options(args),
+                    designs=designs, termination_reason=state, elapsed_s=perf_counter() - started,
+                    provenance=source, verification_3d=verification,
+                )
+                outputs['record'] = str(rec_path)
         else:
             path = directory / record.FILE_NAME
-            options = {key: value for key, value in args.items() if key not in ('cases_file', 'output_dir')}
-            source = provenance or dict(status='not_recorded',
-                                        reason='the search stopped before it took its source snapshot')
-            record.write(path, cases_file=args['cases_file'], cases=cases, options=options, designs=designs,
-                         termination_reason=state, elapsed_s=perf_counter() - started, provenance=source)
+            record.write(path, cases_file=args['cases_file'], cases=cases, options=_record_options(args),
+                         designs=designs, termination_reason=state, elapsed_s=perf_counter() - started,
+                         provenance=source, verification_3d=verification)
             outputs = dict(record=str(path))
     return dict(state=state, outputs=outputs, summary={}, error=error)

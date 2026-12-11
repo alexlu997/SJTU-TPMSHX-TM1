@@ -267,8 +267,8 @@ CLI exit 2. A complete result with available core metrics gives exit 0. Pause gi
 gives exit 130. Other computation failures retain their original exceptions in the CLI.
 
 `quick_design.search` accepts `cases_file`, `mode`, `arrangement`, `cell`, `nodes`, `refine`, `rho_s_kg_m3`,
-`k_s_W_mK`, `prop_model`, `height_m` and `jobs`. It also needs exactly one of two outputs. A worker job gives
-`output_dir`. The CLI `design` gives `workbook_file`. A worker submit without `output_dir` gives
+`k_s_W_mK`, `prop_model`, `height_m`, optional `max_span_m`, `max_length_m`, `record_file`, `verify_3d`, and `jobs`. It also needs exactly one of two outputs. A worker job gives
+`output_dir`. The CLI `design` gives `workbook_file` (and optional `record_file` to write `quick_design.json` alongside the workbook). A worker submit without `output_dir` gives
 `protocol.invalid_arguments`, and the worker registers no job. `jobs` is a nonzero joblib request: `-1` is all CPUs
 and `-2` is all but one. A null `jobs` requests the CPU budget. The budget B is the native thread limit of the job
 CPU limit. A search with two or more candidates uses W = min(request, B, candidates) loky processes. The
@@ -276,8 +276,8 @@ CPU limit. A search with two or more candidates uses W = min(request, B, candida
 process with the budget B. These are W = 1, `jobs = 1`, fixed mode, and one or zero candidates. The Quick Design
 native call does not take a thread count, so the budget does not set native threads. The handler creates the new
 `output_dir`. An existing directory gives `job.output_exists` and no write. The worker form writes only
-`quick_design.json` in that directory, with the output role `record`. The CLI form writes only the workbook, with
-the role `workbook`. The summary is empty.
+`quick_design.json` in that directory, with the output role `record`. The CLI form writes the workbook with
+the role `workbook` (and `record` when `record_file` is given). When `verify_3d` is enabled, `quick_design.json` adds `verification_3d` (`quick_design_verify_3d_v1`) and the workbook adds the `"3D 复核对照"` sheet. The summary is empty.
 
 `quick_design.json` has the format `quick_design_record_v1`. The route schema describes it under `$defs/record`. It
 contains the cases file path, the decoded cases, the search options and the termination reason (`completed`,

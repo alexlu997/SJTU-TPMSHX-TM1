@@ -6,7 +6,8 @@ from __future__ import annotations
 import argparse, math
 from pathlib import Path
 
-from . import sizing
+from . import record, sizing
+from .verify_3d import MAX_APPROVED_LOW_RE_HEAT_SHARE
 from .workflow import DEFAULT_ARRANGEMENT, DEFAULT_PROP_MODEL
 from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
 
@@ -43,21 +44,68 @@ def route_values(argv=None):
                          "压降均用入口物性；水侧 Nu 的 Pr 均固定取 320 K / 0.2 MPa")
     ap.add_argument("--height", type=float, default=None,
                     help="矩形迎风固定高 H [mm] (默认不启用 = 方形迎风 s×s；须为有限正数)")
+    ap.add_argument("--max-span-mm", type=float, default=None,
+                    help="外包宽上限 s_max [mm] (默认 450 mm；支持米级如 2000)")
+    ap.add_argument("--max-length-mm", type=float, default=None,
+                    help="外包流向长上限 Lx_max [mm] (默认 450 mm；支持米级如 2000)")
     ap.add_argument("--jobs", type=int, default=-1,
                     help="auto 枚举并行进程数请求 (-1=全核, -2=留一核, 1=串行; joblib loky)；"
                          "实际进程数不超过 CPU 线程预算 (--cpu-threads, 默认至多 8)，"
                          "每个进程内候选得到 预算//进程数 的线程预算")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--record", default=None,
+                    help="可选输出结构化记录路径（文件名须为 quick_design.json 以便 records.read_record 重开）")
+    ap.add_argument("--verify-3d", action="store_true",
+                    help="对可行 Top-K 候选执行 3D 复核与细网核对")
+    ap.add_argument("--verify-top-k", type=int, default=3,
+                    help="3D 复核候选数 Top-K (默认 3)")
+    ap.add_argument("--verify-df-mode", choices=["cfd_smooth", "experimental"], default="cfd_smooth",
+                    help="3D 复核单一阻力口径 (默认 cfd_smooth)")
+    ap.add_argument("--verify-ports", choices=["full_open", "shanghai_staggered"], default="full_open",
+                    help="3D 复核端口布置模板 (默认 full_open)")
+    ap.add_argument("--verify-port-wall-refine", choices=["auto", "on", "off"], default="auto",
+                    help="3D 复核端口壁面加密 (默认 auto: 自动核验米级首层比例)")
+    ap.add_argument("--verify-no-fine-check", action="store_true",
+                    help="跳过细网终验 (结果仅标为待核，不可作为正式或探索推荐)")
+    ap.add_argument("--verify-allow-low-re-corners", action="store_true",
+                    help="3D 复核研究开关: 允许低 Re 死角热负荷占比 <= 上限 (仅用于探索推荐)")
+    ap.add_argument("--verify-max-low-re-heat-share", type=float, default=MAX_APPROVED_LOW_RE_HEAT_SHARE,
+                    help="低 Re 死角单侧无符号热负荷占比上限 (0..0.05, 默认 0.05)")
     add_run_control_arguments(ap)
     a = ap.parse_args(argv)
     if Path(a.xlsx).resolve() == Path(a.out).resolve():
         ap.error(f'output overlaps input: {a.out}')
-    height_m = None
-    if a.height is not None:
-        height_m = a.height / 1e3
-        if (not math.isfinite(a.height) or a.height <= 0
-                or not math.isfinite(height_m) or height_m <= 0):
-            ap.error(f'--height must be a finite positive number in mm: {a.height}')
+    if a.record is not None:
+        rec_path = Path(a.record)
+        if rec_path.name != record.FILE_NAME:
+            ap.error(
+                f'--record filename must be {record.FILE_NAME!r} so records.read_record can open it '
+                f'(got {rec_path.name!r})'
+            )
+        rec_resolved = rec_path.resolve()
+        if rec_resolved == Path(a.xlsx).resolve() or rec_resolved == Path(a.out).resolve():
+            ap.error(f'--record overlaps input or output workbook: {a.record}')
+
+    def _parse_mm(raw, flag):
+        if raw is None:
+            return None
+        meters = raw / 1e3
+        if not math.isfinite(raw) or raw <= 0 or not math.isfinite(meters) or meters <= 0:
+            ap.error(f'{flag} must be a finite positive number in mm: {raw}')
+        return meters
+
+    height_m = _parse_mm(a.height, '--height')
+    max_span_m = _parse_mm(a.max_span_mm, '--max-span-mm')
+    max_length_m = _parse_mm(a.max_length_mm, '--max-length-mm')
+    if a.verify_top_k < 1:
+        ap.error(f'--verify-top-k must be >= 1: {a.verify_top_k}')
+    if (not math.isfinite(a.verify_max_low_re_heat_share)
+            or not 0.0 <= a.verify_max_low_re_heat_share <= MAX_APPROVED_LOW_RE_HEAT_SHARE):
+        ap.error(
+            f'--verify-max-low-re-heat-share must be in [0, {MAX_APPROVED_LOW_RE_HEAT_SHARE}]: '
+            f'{a.verify_max_low_re_heat_share}'
+        )
+
     from tm1.applications.protocol.catalog import Catalog
     control = run_control_from_args(a)
     values = dict(
@@ -66,5 +114,23 @@ def route_values(argv=None):
         nodes=_parse_nodes(a.nodes) if a.mode == "auto" and a.nodes else None,
         refine=a.refine, rho_s_kg_m3=a.rho_s, k_s_W_mK=a.k_s, prop_model=a.prop_model, height_m=height_m,
         jobs=a.jobs, workbook_file=a.out)
+    if max_span_m is not None:
+        values['max_span_m'] = max_span_m
+    if max_length_m is not None:
+        values['max_length_m'] = max_length_m
+    if a.record is not None:
+        values['record_file'] = a.record
+    if a.verify_3d:
+        pwr_map = {'auto': 'auto', 'on': True, 'off': False}
+        values['verify_3d'] = dict(
+            enabled=True,
+            top_k=a.verify_top_k,
+            df_mode=a.verify_df_mode,
+            port_template=a.verify_ports,
+            port_wall_refine=pwr_map[a.verify_port_wall_refine],
+            fine_check=not a.verify_no_fine_check,
+            allow_low_re_corners=a.verify_allow_low_re_corners,
+            max_low_re_heat_share=a.verify_max_low_re_heat_share,
+        )
     Catalog().validate('quick_design.search', 'args', values)
     return values, control
