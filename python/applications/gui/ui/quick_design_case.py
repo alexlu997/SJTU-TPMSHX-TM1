@@ -94,7 +94,7 @@ def load_verified_condition(window, design, case, condition, policy):
         df_mode=policy["df_mode"], k_s=policy["k_s_W_mK"],
     )
     combos = {
-        "combo_dim": 1, "combo_tpms": window.combo_tpms.findText(config.geometry.tpms),
+        "combo_dim": 1, "combo_zone_axis": 0, "combo_tpms": window.combo_tpms.findText(config.geometry.tpms),
         "combo_grid": window.combo_grid.findData(config.flags.port_wall_refine),
         "combo_df_mode": window.combo_df_mode.findData(config.df_mode),
         "combo_sco2_nu_mode": window.combo_sco2_nu_mode.findData(config.sco2_nu.mode),
@@ -118,7 +118,10 @@ def load_verified_condition(window, design, case, condition, policy):
     mode, result, source, available = build_saved_compute_result(files["result"], metrics_file=files["metrics"])
     if mode != "3d" or source != condition["result_id"] or result.metadata["case_id"] != condition["case_id"]:
         raise ValueError("场文件与所选复核记录不一致")
-    preset = dict(line_edits=edits, combos=combos, checks=dict(chk_zones=False, chk_allow_extrap=True),
+    preset = dict(line_edits=edits, combos=combos, checks=dict(chk_zones=False, chk_allow_extrap=config.extrap.allow),
+                  zone_inputs=dict(rows=[], grid_nx=2, pareto_x_decision=None,
+                                   pareto_y_trans_inlet=config.zones.pareto_y_trans_inlet,
+                                   pareto_y_trans_outlet=config.zones.pareto_y_trans_outlet),
                   continuous_field=None, sco2_nu_parameters={}, temp_unit="K")
     window.case_files.apply_user_preset(preset, partial=True, show_notice=False,
                                         source_name=f"快速设计 · {design.topo} · 工况 {case.case}")

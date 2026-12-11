@@ -829,10 +829,13 @@ def test_import_current_case_uses_the_hot_side_and_total_mass_flow(win, monkeypa
 def test_load_verified_case_restores_ports_flows_grid_and_field_identity(win, monkeypatch):
     from tm1.applications.design.sizing import Design
     from tm1.applications.gui.ui.quick_design_case import load_verified_condition
+    from tm1.applications.gui.ui.builders_sidebar import is_result_stale
     from tm1.applications.gui.ui.window_config import config_from_window
     from tests.python.gui_workbench_support import _result
 
     win.combo_dim.setCurrentIndex(0)
+    win.combo_zone_axis.setCurrentIndex(1)
+    win._pareto_y_trans_inlet = .35
     result = _result("3d")
     result.metadata["case_id"] = "case-7"
     monkeypatch.setattr("tm1.applications.gui.controllers.result_field_loader.build_saved_compute_result",
@@ -857,3 +860,6 @@ def test_load_verified_case_restores_ports_flows_grid_and_field_identity(win, mo
     assert (cfg.fluid_A.mass_flow_kg_s, cfg.fluid_B.mass_flow_kg_s) == (.1, .1)
     assert (cfg.fluid_A.T_in_K, cfg.fluid_B.T_in_K) == (500., 300.)
     assert tabs[-1] == "3d" and win.cache.get_result("3d").metadata["case_id"] == "case-7"
+    assert not is_result_stale(win)
+    win.le_pipeA_in_w.setText("0.02")
+    assert is_result_stale(win)
