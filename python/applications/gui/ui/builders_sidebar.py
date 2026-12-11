@@ -432,8 +432,18 @@ def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
     if not _values_equal(cur_cfg.get("sco2_nu"), saved_cfg.get("sco2_nu")):
         return True
 
-    for section in ("geometry", "solver", "bc_A", "bc_B", "zones"):
+    for section in ("geometry", "solver", "zones"):
         if not _values_equal(cur_cfg.get(section), saved_cfg.get(section)):
+            return True
+
+    for section in ("bc_A", "bc_B"):
+        current_bc = dict(cur_cfg.get(section) or {})
+        saved_bc = dict(saved_cfg.get(section) or {})
+        if is_3d:
+            # This flag applies only to the 2D inlet profile.
+            current_bc.pop("uniform_inlet_2d", None)
+            saved_bc.pop("uniform_inlet_2d", None)
+        if not _values_equal(current_bc, saved_bc):
             return True
 
     cur_flags = dict(cur_cfg.get("flags") or {})

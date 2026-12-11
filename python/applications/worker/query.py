@@ -80,10 +80,20 @@ def _config(data):
     return ComputeConfig(**_decode_canonical_settings(ComputeConfig, data, prepared_grid=False))
 
 
-def resolve_inlet_flow(config):
-    from tm1.preprocess.api import resolve_inlet_flow_config
-    result = resolve_inlet_flow_config(_config(config))
-    return dict(u_A_mps=result.fluid_A.u_mps, u_B_mps=result.fluid_B.u_mps)
+def resolve_inlet_flow(config, include_mass_flows=False):
+    from tm1.preprocess.api import prepare_inlet_mass_capacities, resolve_inlet_flow_config
+
+    cfg = _config(config)
+    resolved = resolve_inlet_flow_config(cfg)
+    result = dict(u_A_mps=resolved.fluid_A.u_mps, u_B_mps=resolved.fluid_B.u_mps)
+    if include_mass_flows:
+        fluids = {'A': cfg.fluid_A, 'B': cfg.fluid_B}
+        capacities = (prepare_inlet_mass_capacities(cfg)
+                      if any(f.mass_flow_kg_s is None for f in fluids.values()) else {})
+        for side, fluid in fluids.items():
+            result[f'mass_flow_{side}_kg_s'] = (fluid.mass_flow_kg_s if fluid.mass_flow_kg_s is not None
+                                                else fluid.u_mps * capacities[side])
+    return result
 
 
 def preflight(config):

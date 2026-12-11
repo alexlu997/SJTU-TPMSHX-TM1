@@ -122,3 +122,150 @@ def test_export_preserves_accepted_input_after_file_draft_changes(make_page, tmp
     finally:
         workbook.close()
     assert source.read_bytes() == previous
+
+
+@pytest.fixture
+def screened_design(make_page, monkeypatch, tmp_path):
+    from tm1.applications.design import sizing, workflow  # Initialize the route before replacing sizing.
+
+    source = tmp_path / "conditions.csv"
+    source.write_text(
+        "case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n"
+        "7,air,430,150,0.4,water,305,200,0.11,12,0.05,0.08\n", encoding="utf-8")
+    design = sizing.Design(True, topo="Gyroid", l=7., t=.6, s=.7, Lx=1.1, V=.539, weight=80.)
+    monkeypatch.setattr(sizing, "size_fixed_cell", lambda *args, **kwargs: design)
+    page = make_page("fixed")
+    page.le_qd_file.setText(str(source))
+    page._qd_run_btn.click()
+    _wait_for(page.is_idle)
+    monkeypatch.setattr(workflow, "run_design", lambda *a, **kw: pytest.fail("Unexpected second sizing run"))
+    return page, design, source
+
+
+@pytest.mark.parametrize("track", ["formal", "exploration", "pending_fine_check"])
+def test_verify_saved_inputs_display_and_export(screened_design, monkeypatch, tmp_path, track):
+    import threading
+    from openpyxl import load_workbook
+    from PySide6.QtWidgets import QFileDialog
+    from tm1.applications.design import verify_3d
+    from tm1.applications.records import read_record
+
+    page, design, source = screened_design
+    original = page.last_result["record_path"]
+    source.write_text("changed after screening", encoding="utf-8")
+    page.le_qd_span.setText("25")
+    fine_enabled = track != "pending_fine_check"
+    calls = []
+
+    def verified(rows, cases, **options):
+        calls.append((rows, cases, options, threading.get_ident()))
+        condition = dict(case=7, metrics=dict(Q_hot_W=12500., dP_hot_frac=.035,
+                                              T_out_hot_K=357.858, T_out_cold_K=392.182),
+                         constraints=dict(passed=True))
+        fine = dict(case=7, metrics=dict(Q_hot_W=12400., dP_hot_frac=.036,
+                                         T_out_hot_K=357.688, T_out_cold_K=392.351),
+                    constraints=dict(passed=True, thermal=dict(kind="duty", margin_norm=1/30),
+                                     dP_hot=dict(margin_norm=.28)), artifacts={"result": "fine.h5"})
+        entry = dict(config_id="Gyroid_l7_t0.6", rank_3d=1, screening_rank=1,
+                     approx=dict(percase=[dict(case=7, Q_W=12100., dP_hot_frac=.03)]),
+                     coarse_conditions=[condition], fine_conditions=[fine] if fine_enabled else [],
+                     fine_check_status="passed_" + track if fine_enabled else "skipped",
+                     coarse_summary=dict(constraints_passed=True, unapproved_rejects=[]), fine_flip_reasons=[])
+        recommended = dict(rank_3d=1, exceptions_used=["low_re_corners"] if track == "exploration" else [],
+                           low_re_heat_share_max=dict(A=0., B=.0165338)) if fine_enabled else None
+        return dict(format="quick_design_verify_3d_v1", candidates=[entry], recommendation_track=track,
+                    recommended_config_id=entry["config_id"] if fine_enabled else None, recommended=recommended,
+                    recommendation_label_zh=verify_3d.RECOMMENDATION_LABELS_ZH[track],
+                    accuracy_statement=verify_3d.PER_SIDE_ACCURACY_STATEMENT,
+                    policy=dict(top_k=1, fine_check=fine_enabled))
+
+    monkeypatch.setattr(verify_3d, "verify_candidates_3d", verified)
+    panel = page.verification_panel
+    panel.fine.setChecked(fine_enabled)
+    panel.verify.click()
+    _wait_for(page.is_idle)
+    (rows, cases, options, thread), = calls
+    assert thread != threading.get_ident() and rows == [design]
+    assert (cases[0].case, cases[0].mdot_h, cases[0].mdot_c, cases[0].Q) == (7, .4, .11, 12000.)
+    assert options["fine_check"] is fine_enabled and options["artifact_dir"].name == "fields"
+    assert panel.condition.currentData() == 7
+    assert [cell.text() for cell in panel.cells[0]] == (
+        ["12.1", "12.5", "12.4", "3.33"] if fine_enabled else ["12.1", "12.5", "—", "—"])
+    assert [cell.text() for cell in panel.cells[3][1:3]] == ["357.86", "357.69" if fine_enabled else "—"]
+    assert [cell.text() for cell in panel.cells[4][1:3]] == ["392.18", "392.35" if fine_enabled else "—"]
+    assert "尚未建立10%实物验收" in panel.accuracy.text()
+    if track == "formal":
+        assert panel.label.text() == "正式推荐" and "800" not in panel.label.styleSheet()
+    elif track == "exploration":
+        assert "探索推荐" in panel.label.text() and "800" in panel.label.styleSheet()
+        assert "低 Re 死角" in panel.details.text()
+        assert "热侧 A 0.00%，冷侧 B 1.65%" in panel.details.text()
+    else:
+        assert panel.label.text() == page._status_short == "待核"
+    assert "verification_3d" not in read_record(original)["body"]
+    assert read_record(page.last_result["record_path"])["body"]["verification_3d"]["recommendation_track"] == track
+    target = tmp_path / "report.xlsx"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
+    page._qd_export_btn.click()
+    wb = load_workbook(target, read_only=True, data_only=True)
+    try:
+        header, row = list(wb["3D 复核对照"].values)
+        assert row[header.index("近似热侧Q_kW")] == 12.1
+        assert row[header.index("总推荐轨道")] == track
+    finally:
+        wb.close()
+    if not fine_enabled:
+        panel.set_result(page.last_result["verification_3d"], None)
+        assert panel.label.text() == "未进入本次复核范围"
+        assert panel.comparison.isHidden() and not panel.load.isEnabled()
+        assert page._status_short == "待核"
+    panel.fine.toggle()
+    assert page.last_result["verification_3d"] is None and not panel.load.isEnabled()
+    assert not panel.label.styleSheet() and not panel.details.text()
+    if track == "exploration":
+        assert panel.label.text() == "待核"
+
+
+@pytest.mark.parametrize("terminal", ["cancel", "error"])
+def test_verification_stop_keeps_screening_and_restores_controls(screened_design, monkeypatch, terminal):
+    from pathlib import Path
+    from threading import Event
+    from PySide6.QtWidgets import QPushButton
+    from tm1.applications.design import verify_3d
+
+    page, design, _ = screened_design
+    path = Path(page.last_result["record_path"])
+    original = path.read_bytes()
+    entered, release = Event(), Event()
+
+    def wait_for_action(*args, control, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        control.check_cancelled()
+        raise RuntimeError("复核工况读取失败")
+
+    monkeypatch.setattr(verify_3d, "verify_candidates_3d", wait_for_action)
+    panel = page.verification_panel
+    import_button = next(button for button in page._input_drawer_body.findChildren(QPushButton)
+                         if button.text() == "从当前算例导入工况")
+    panel.verify.click()
+    try:
+        _wait_for(entered.is_set)
+        assert not import_button.isEnabled() and not panel.verify.isEnabled()
+        assert page._qd_cancel_btn.isEnabled()
+        if terminal == "cancel":
+            page._qd_cancel_btn.click()
+    finally:
+        release.set()
+    _wait_for(page.is_idle)
+    message = page._qd_status.text()
+    if terminal == "cancel":
+        assert "复核已取消" in message and "已保留初筛结果" in message
+    else:
+        assert "复核工况读取失败" in message and "已保留完整初筛结果" in message
+    assert path.read_bytes() == original and page.last_result["record_path"] == str(path)
+    assert page.last_result["all"] == [design] and not page.last_result["partial"]
+    assert page.last_result["verification_3d"] is None and not panel.load.isEnabled()
+    assert not list(path.parent.parent.glob("verify-*/quick_design.json"))
+    assert import_button.isEnabled() and panel.verify.isEnabled() and page._qd_export_btn.isEnabled()
+    assert not page._qd_cancel_btn.isEnabled()

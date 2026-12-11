@@ -84,7 +84,7 @@ The normalized configuration uses the field names from `ComputeConfig.to_dict()`
 | `model.tpms_geometry` | Topology, cell size, wall thickness, solid conductivity and geometry model | Total and side void fractions, specific surface, hydraulic diameter and solid conductivity |
 | `model.suggest_grid` | Domain size and hydraulic diameter, plus 2D spacing factor or 3D ports and refinement setting | Total counts Nx, Ny and Nz. Nz is 1 in 2D. |
 | `model.tpms_point` | Cell geometry, inlet state, fluid and closure selections | Inlet properties, drag, heat transfer, Reynolds number and its correlation window |
-| `case.resolve_inlet_flow` | Normalized configuration | Both inlet speeds in m/s |
+| `case.resolve_inlet_flow` | Normalized configuration | Both inlet speeds in m/s. Set `include_mass_flows` to also return both total inlet mass flows in kg/s. |
 | `case.preflight` | Normalized configuration | Errors, warnings and information. Each finding has a code, message and details. A text-only finding has a null code. |
 | `design.sensitivity_sweep` | Topology, fixed inputs, two different axes, screening metric and 3–25 steps | Axis values and a grid indexed by y, then x. A failed point is null. The response gives the failure count, first failure and scope note. |
 | `record.list` | Optional integer `limit` (1–20, default 10) and opaque `cursor` | Public summaries and nullable `next_cursor`. |
@@ -278,6 +278,10 @@ native call does not take a thread count, so the budget does not set native thre
 `output_dir`. An existing directory gives `job.output_exists` and no write. The worker form writes only
 `quick_design.json` in that directory, with the output role `record`. The CLI form writes the workbook with
 the role `workbook` (and `record` when `record_file` is given). When `verify_3d` is enabled, `quick_design.json` adds `verification_3d` (`quick_design_verify_3d_v1`) and the workbook adds the `"3D 复核对照"` sheet. The summary is empty.
+
+For a separate 3D check, submit `screening_record`, `verify_3d` and a new `output_dir` to the same worker route.
+It reads candidates and conditions from the completed record, saves the fields under `fields/`, and publishes
+a new `quick_design.json` after the check. The original record retains the screening results.
 
 `quick_design.json` has the format `quick_design_record_v1`. The route schema describes it under `$defs/record`. It
 contains the cases file path, the decoded cases, the search options and the termination reason (`completed`,

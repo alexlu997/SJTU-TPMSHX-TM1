@@ -188,7 +188,7 @@ def _record_options(args):
     }
 
 
-def _run_verification_3d(designs, cases, args, control):
+def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     """Execute optional Top-K 3D verification from validated route arguments."""
     spec = args.get('verify_3d')
     if not spec or not spec.get('enabled', True):
@@ -215,7 +215,28 @@ def _run_verification_3d(designs, cases, args, control):
         allow_low_re_corners=spec.get('allow_low_re_corners', False),
         max_low_re_heat_share=spec.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
         control=control,
+        artifact_dir=artifact_dir,
     )
+
+
+def _verify_screening(args, directory, control):
+    """Verify the recorded shortlist without loading the case table or sizing the core again."""
+    from . import record
+
+    saved = record.read(args['screening_record'])
+    if saved['termination_reason'] != 'completed':
+        raise ValueError('3D 复核需要完整的快速设计记录')
+    inputs = saved['inputs']
+    designs = [record.design(row) for row in saved['rows']]
+    cases = [record.design_case(row) for row in inputs['cases']]
+    options = dict(inputs['options'], verify_3d=args['verify_3d'])
+    result = _run_verification_3d(designs, cases, options, control, artifact_dir=directory / 'fields')
+    control.check_cancelled()
+    path = directory / record.FILE_NAME
+    record.write(path, cases_file=inputs['cases_file'], cases=cases, options=options, designs=designs,
+                 termination_reason='completed', elapsed_s=saved['elapsed_s'], provenance=saved['provenance'],
+                 verification_3d=result)
+    return dict(state='completed', outputs=dict(record=str(path)), summary={}, error=None)
 
 
 def search(args, context):
@@ -243,6 +264,8 @@ def search(args, context):
                         error=dict(code='job.output_exists', message=str(exists), details={}))
     try:
         control.check_cancelled()
+        if 'screening_record' in args:
+            return _verify_screening(args, directory, control)
         record_file = args.get('record_file')
         if output_dir is None and record_file is not None and Path(record_file).name != record.FILE_NAME:
             raise ValueError(

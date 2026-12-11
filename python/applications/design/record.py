@@ -137,6 +137,13 @@ def case_row(case):
     return {name: _float(getattr(case, key)) for key, name in _CASE.items()}
 
 
+def design_case(row):
+    """Restore one operating condition from a Quick Design record."""
+    from .cases import DesignCase
+    return DesignCase(**{key: _read_float(row[name]) if key not in ('hot_fluid', 'cold_fluid') else row[name]
+                         for key, name in _CASE.items()})
+
+
 def write(path, *, cases_file, cases, options, designs, termination_reason, elapsed_s, provenance,
           verification_3d=None):
     """Publish the record of one search. provenance is the study source snapshot or a not_recorded value."""

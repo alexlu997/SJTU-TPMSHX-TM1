@@ -38,6 +38,7 @@ from .design_peek import (
     DesignPeekCard,
     ObjectiveCell,
     PeekDesignData,
+    QuickVerificationPanel,
     SelectedQuickDesignData,
     SelectedQuickDesignPanel,
     SpecRow,
@@ -464,6 +465,7 @@ def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
         prop_model=params["prop_model"], height_m=params["height"],
         # The desktop bundle has no loky subprocess entry point.
         jobs=1 if getattr(sys, "frozen", False) else -1,
+        max_span_m=params["max_span_m"], max_length_m=params["max_length_m"],
         output_dir=str(output_dir),
     )
 
@@ -478,12 +480,14 @@ class QuickDesignPage(QWidget):
         self._window = window
         self._key = None
         self._params = None
+        self._verifying = False
         link = window.worker_link
         link.job_snapshot.connect(self._job_snapshot)
         link.job_event.connect(self._job_event)
         link.job_error.connect(self._job_error)
         link.action_error.connect(self._action_error)
         self.last_result = None
+        self._verified_entries = {}
         self._feasible_rows: list[Any] = []
         self._feasible_tags: dict[int, list[str]] = {}
         self._selected_row: int | None = None
@@ -636,6 +640,85 @@ class QuickDesignPage(QWidget):
         )
 
     @Slot()
+    def import_current_case(self):
+        from .quick_design_case import ImportConditionDialog, write_imported_condition
+        from .window_config import config_from_window
+
+        try:
+            config = config_from_window(self._window, strict=True)
+            if config.fluid_A.T_in_K == config.fluid_B.T_in_K:
+                raise ValueError("两侧入口温度相同，无法确定热侧。")
+        except ValueError as exc:
+            self._set_status(str(exc), kind="err", short_text="工况导入失败")
+            return
+        dialog = ImportConditionDialog(config, self)
+        if not dialog.exec():
+            return
+        if dialog.depth is not None:
+            config.geometry.Lz_m = float(dialog.depth.text()) / 1000
+        source = self.le_qd_file.text()
+
+        def apply(flows):
+            if self.le_qd_file.text() != source or not self.is_idle():
+                return
+            try:
+                path = write_imported_condition(self._window.case_files.store.base_dir, config, flows, dialog)
+            except OSError as exc:
+                self._set_status(str(exc), kind="err", short_text="工况导入失败")
+                return
+            self.le_qd_file.setText(str(path))
+            self._set_status(f"已导入当前算例 · 热侧 {dialog.hot} / 冷侧 {dialog.cold}",
+                             kind="ok", short_text="已导入工况")
+
+        if all(fluid.mass_flow_kg_s is not None for fluid in (config.fluid_A, config.fluid_B)):
+            apply(dict(mass_flow_A_kg_s=config.fluid_A.mass_flow_kg_s, mass_flow_B_kg_s=config.fluid_B.mass_flow_kg_s))
+        else:
+            self._window._form_query("case.resolve_inlet_flow", dict(config=config.to_dict(), include_mass_flows=True),
+                                     apply, title="工况导入失败")
+
+    @Slot()
+    def verify_designs(self):
+        if self._window._close_pending or not self.is_idle() or not self.last_result or self.last_result["partial"]:
+            return
+        self._clear_verification()
+        directory = self._window.case_files.store.base_dir / "quick-design" / ("verify-" + uuid4().hex)
+        args = dict(screening_record=self.last_result["record_path"], output_dir=str(directory),
+                    verify_3d=self.verification_panel.options())
+        self._verifying = True
+        self._start_job(args, "正在复核快速设计候选…")
+
+    @Slot()
+    def _clear_verification(self):
+        if self.last_result is None:
+            return
+        if self.last_result.get("verification_3d"):
+            self.last_result["verification_3d"] = None
+            self._verified_entries.clear()
+            self._set_status("复核设置已更改，请重新复核。", kind="idle", short_text="待核")
+        self.verification_panel.set_result(None, None)
+
+    @Slot()
+    def load_verified_case(self):
+        from .background_tasks import has_active_tasks
+        from .quick_design_case import load_verified_condition
+
+        window = self._window
+        if window._close_pending or has_active_tasks(window):
+            self._set_status("请等待当前任务结束再载入算例。", kind="warn", short_text="任务进行中")
+            return
+        panel = self.verification_panel
+        _, coarse, fine = panel.condition_rows()
+        condition = fine or coarse
+        if not condition.get("artifacts"):
+            return
+        try:
+            load_verified_condition(window, self._feasible_rows[self._selected_row],
+                                    self.last_result["cases"][condition["case"]], condition,
+                                    panel.verification["policy"])
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            self._set_status(f"无法载入复核算例：{exc}", kind="err", short_text="载入失败")
+
+    @Slot()
     def submit(self):
         if self._window._close_pending:
             return
@@ -654,7 +737,6 @@ class QuickDesignPage(QWidget):
 
         output_dir = self._window.case_files.store.base_dir / "quick-design" / ("search-" + uuid4().hex)
         args = _route_args(params, output_dir)
-        self._key = uuid4().hex
         self._params = params
         self.last_result = None
         self._sync_export_enabled()
@@ -666,16 +748,19 @@ class QuickDesignPage(QWidget):
         self.volume_dp_view.clear()
         self.peek_card.set_design(None)
         self.selected_panel.set_data(None)
-        self._qd_run_btn.setEnabled(False)
-        self._qd_cancel_btn.setEnabled(True)
+        self.verification_panel.set_result(None, None)
+        self.verification_panel.hide()
         execution = "单进程串行（桌面包）" if args["jobs"] == 1 else "并行候选"
         if params["mode"] == "fixed":
             execution = "单候选定尺"
-        self._set_status(
-            f"运行中 · {params['mode']} · {params['arrangement']} · {execution} …",
-            kind="run",
-            short_text="运行中…",
-        )
+        self._start_job(args, f"运行中 · {params['mode']} · {params['arrangement']} · {execution} …")
+
+    def _start_job(self, args, message):
+        self._key = uuid4().hex
+        self._qd_run_btn.setEnabled(False)
+        self._qd_cancel_btn.setEnabled(True)
+        self.verification_panel.setEnabled(False)
+        self._set_status(message, kind="run", short_text="3D 复核中" if self._verifying else "运行中…")
         try:
             self._window.worker_link.submit_job(
                 self._key, "quick_design.search", args, self._window.run_control.cpu_threads)
@@ -747,7 +832,8 @@ class QuickDesignPage(QWidget):
             self._show_error(message)
         elif path is None and state == "cancelled":
             self._qd_cancel_btn.setEnabled(False)
-            self._set_status("已取消 · 未读取算例，无已完成候选", kind="warn", short_text="已取消")
+            text = "3D 复核已取消，已保留初筛结果。" if self._verifying else "已取消 · 未读取算例，无已完成候选"
+            self._set_status(text, kind="warn", short_text="已取消")
         self._release()
 
     def _read_result(self, path):
@@ -763,11 +849,15 @@ class QuickDesignPage(QWidget):
             "best": min(feasible, key=lambda design: design.V, default=None),
             "params": self._params, "termination_reason": body["termination_reason"],
             "partial": body["partial"], "case_limits": record.case_limits(body),
-            "elapsed_s": body["elapsed_s"],
+            "elapsed_s": body["elapsed_s"], "record_path": str(path),
+            "cases": {row["case"]: record.design_case(row) for row in body["inputs"]["cases"]},
+            "verification_3d": body.get("verification_3d"),
         }
 
     def _release(self):
         self._key = None
+        self._verifying = False
+        self.verification_panel.setEnabled(True)
         self._qd_cancel_btn.setEnabled(False)
         self._qd_run_btn.setEnabled(True)
         self._sync_export_enabled()
@@ -780,6 +870,22 @@ class QuickDesignPage(QWidget):
         self.last_result = result
         self._sync_export_enabled()
         feasible, best = result["feasible"], result["best"]
+        self.verification_panel.setVisible(bool(feasible) and not result["partial"])
+        self._verified_entries.clear()
+        verification = result.get("verification_3d")
+        if verification:
+            from tm1.applications.design.verify_3d import select_top_k_candidates
+            shortlist = select_top_k_candidates(result["all"], verification["policy"]["top_k"])
+            self._verified_entries = {id(shortlist[item["screening_rank"] - 1]): item
+                                      for item in verification["candidates"]}
+        if feasible:
+            from tm1.applications.design.verify_3d import DEFAULT_TOP_K
+            count = self.verification_panel.count
+            count.blockSignals(True)
+            count.setMaximum(len(feasible))
+            if not self._verifying:
+                count.setValue(min(DEFAULT_TOP_K, len(feasible)))
+            count.blockSignals(False)
         self._fill_table(feasible, partial=result["partial"])
         self._fill_energy_table(result["all"])
         self._populate_volume_dp(result)
@@ -792,9 +898,21 @@ class QuickDesignPage(QWidget):
             kind = "err" if result["termination_reason"] == "failed" else "warn"
             short_text = f"{state} · 部分结果"
         elif not feasible:
-            text = "无可行件 (≤450mm)"
+            from tm1.applications.design import sizing
+            span = result["params"]["max_span_m"] or sizing.S_MAX
+            length = result["params"]["max_length_m"] or sizing.LX_MAX
+            text = f"无可行设计 · 宽度上限 {span * 1000:g} mm · 长度上限 {length * 1000:g} mm"
             kind = "warn"
             short_text = "无可行设计"
+        elif verification is not None:
+            focus = (verification["recommended"] or {}).get("rank_3d", 1)
+            for index, design in enumerate(self._feasible_rows):
+                if self._verified_entries.get(id(design), {}).get("rank_3d") == focus:
+                    self._select_feasible_row(index)
+                    break
+            text = verification["recommendation_label_zh"] if verification["policy"]["fine_check"] else "待核"
+            kind = "ok" if verification["recommendation_track"] == "formal" else "warn"
+            short_text = text.split("（")[0]
         else:
             description = f"{best.topo} l={best.l:g} t={best.t:g} V={best.V * 1e3:.3f}L"
             text = f"完成 · {len(feasible)} 可行 · min-V: {description}"
@@ -806,7 +924,9 @@ class QuickDesignPage(QWidget):
     def _show_error(self, message):
         self._qd_cancel_btn.setEnabled(False)
         retained = ""
-        if self.last_result is not None:
+        if self._verifying:
+            retained = " · 已保留完整初筛结果"
+        elif self.last_result is not None:
             retained = (
                 f" · 保留 {len(self.last_result['all'])} 个已完成候选"
                 " · 部分结果，不代表完整搜索最优"
@@ -840,6 +960,8 @@ class QuickDesignPage(QWidget):
             "k_s": k_s,
             "prop_model": self.prop_model_selector.current_value(),
             "height": height,
+            "max_span_m": positive("le_qd_span", "宽度上限", 1000) if self.le_qd_span.text().strip() else None,
+            "max_length_m": positive("le_qd_length", "长度上限", 1000) if self.le_qd_length.text().strip() else None,
             "refine": self.chk_qd_refine.isChecked(),
         }
         if mode == "fixed":
@@ -1086,6 +1208,9 @@ class QuickDesignPage(QWidget):
                 case_rows=tuple(case_rows),
             )
         )
+        self.verification_panel.title.setText(f"三维复核 · {d.topo} · {d.l:g} / {d.t:g} mm")
+        self.verification_panel.set_result((self.last_result or {}).get("verification_3d"),
+                                           self._verified_entries.get(id(d)))
         self._sync_peek_visibility()
 
     def _sync_peek_visibility(self) -> None:
@@ -1166,7 +1291,7 @@ class QuickDesignPage(QWidget):
             self._set_status("无结果可导出", kind="warn", short_text="无结果")
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出设计结果 (双 sheet)", "quick_design_results.xlsx", "Excel (*.xlsx)"
+            self, "导出设计结果", "quick_design_results.xlsx", "Excel (*.xlsx)"
         )
         if not path:
             return
@@ -1178,7 +1303,8 @@ class QuickDesignPage(QWidget):
             partial = last["partial"]
             reason = last["termination_reason"]
             n_total, n_feas, n_det = write_xlsx(
-                path, last["all"], partial=partial, termination_reason=reason
+                path, last["all"], partial=partial, termination_reason=reason,
+                verification_3d=last.get("verification_3d"),
             )
             state = "失败中止" if reason == "failed" else "已取消"
             msg = (
@@ -1457,14 +1583,13 @@ class QuickDesignPage(QWidget):
             if path:
                 le_file.setText(path)
 
-        in_lay.addWidget(
-            self._make_rule_a_section(
-                "算例文件",
-                [("文件", le_file)],
-                first=True,
-                actions=(("浏览…", _browse),),
-            )
+        file_section = self._make_rule_a_section(
+            "算例文件", [("文件", le_file)], first=True,
+            actions=(("从当前算例导入工况", self.import_current_case), ("浏览…", _browse)),
         )
+        import_button = file_section.findChild(BandHeader)._action_buttons[0]
+        self.activity_changed.connect(lambda: import_button.setEnabled(self.is_idle()))
+        in_lay.addWidget(file_section)
 
         seg_mode = _SegmentedChoice((("自动搜索", "auto"), ("固定胞元", "fixed")))
         seg_mode.setFixedWidth(_FIELD_WIDTH_DESKTOP)
@@ -1532,12 +1657,19 @@ class QuickDesignPage(QWidget):
         self._style_input(le_height)
         chk_rect.toggled.connect(le_height.setEnabled)
 
+        self.le_qd_span = UnitLineEdit("", unit="mm")
+        self.le_qd_length = UnitLineEdit("", unit="mm")
+        for edit, cap in ((self.le_qd_span, sizing.S_MAX), (self.le_qd_length, sizing.LX_MAX)):
+            self._style_input(edit)
+            edit.setPlaceholderText(f"{cap * 1000:g}")
         in_lay.addWidget(
             self._make_rule_a_section(
                 "材料与迎风面",
                 [
                     (f"密度 {SYM['rho_s']}", le_rho),
                     (f"导热系数 {SYM['k_s']}", le_ks),
+                    ("宽度上限", self.le_qd_span),
+                    ("长度上限", self.le_qd_length),
                     (chk_rect_row, le_height),
                 ],
             )
@@ -1651,6 +1783,12 @@ class QuickDesignPage(QWidget):
         sel_lay.setContentsMargins(0, 0, 0, 0)
         sel_lay.setSpacing(0)
         self.selected_panel = SelectedQuickDesignPanel(None, tokens=t)
+        self.verification_panel = QuickVerificationPanel()
+        self.verification_panel.verify.clicked.connect(self.verify_designs)
+        self.verification_panel.load.clicked.connect(self.load_verified_case)
+        self.verification_panel.options_changed.connect(self._clear_verification)
+        self.verification_panel.hide()
+        sel_lay.addWidget(self.verification_panel)
         sel_lay.addWidget(self.selected_panel)
         sel_lay.addStretch(1)
 

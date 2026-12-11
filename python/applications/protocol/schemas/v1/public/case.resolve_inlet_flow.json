@@ -6,13 +6,21 @@
   "$defs": {
     "params": {
       "type": "object",
-      "properties": {"config": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ComputeConfig"}},
+      "properties": {
+        "config": {"$ref": "tm1:protocol/1/common/compute_config#/$defs/ComputeConfig"},
+        "include_mass_flows": {"type": "boolean"}
+      },
       "required": ["config"],
       "additionalProperties": false
     },
     "result": {
       "type": "object",
-      "properties": {"u_A_mps": {"type": "number", "x-unit": "m/s"}, "u_B_mps": {"type": "number", "x-unit": "m/s"}},
+      "properties": {
+        "u_A_mps": {"type": "number", "x-unit": "m/s"},
+        "u_B_mps": {"type": "number", "x-unit": "m/s"},
+        "mass_flow_A_kg_s": {"type": "number", "x-unit": "kg/s"},
+        "mass_flow_B_kg_s": {"type": "number", "x-unit": "kg/s"}
+      },
       "required": ["u_A_mps", "u_B_mps"],
       "additionalProperties": false
     }
