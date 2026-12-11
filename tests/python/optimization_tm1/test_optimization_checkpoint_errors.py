@@ -142,16 +142,9 @@ def test_checkpoint_io_without_active_error_is_not_suppressed(
             return search.run_multi_condition_optimization(search_conditions()[:1],
                 output_dir=output, method='sobol', n_init=1, n_iter=0)
         return batch.evaluate_condition_batch(_conditions(1), output_dir=output, workers=1, control=native_control)
-    if kind == 'batch' and save_stage == 'middle':
-        # A handled condition failure with a successful error checkpoint still
-        # follows the existing batch contract rather than becoming fail-fast.
-        result = run()
-        assert result['status'] == 'failed'
-        assert 'checkpoint write failed' in result['conditions'][0]['reason']
-    else:
-        with pytest.raises(OSError) as caught:
-            run()
-        assert caught.value is error
+    with pytest.raises(OSError) as caught:
+        run()
+    assert caught.value is error
     if save_stage == 'first':
         assert calls == [] and not (output/filename).exists()
     else:

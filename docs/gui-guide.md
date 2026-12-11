@@ -288,6 +288,7 @@ Max 必须大于 Min，且两者有限。
 此设置只接受空气/水的 Gyroid 或 Diamond Nu 关联式中有限、非负 Re 的超范围记录，其他必要检查保持有效。
 界面显示这一选择，保存结果及导出保留严格判定和每项接受的范围观察。
 此设置不代表实验精度已经验证；恢复任务沿用保存的选择。
+协议路由 `optimization.study` 也支持三维研究参数 `allow_low_re_corners`，默认关闭。其独立参数 `max_low_re_heat_share` 默认为每侧 0.05。批次保留严格资格和低 Re 单元的研究判定。结果指标、Pareto 图标题和终态标签显示已启用的研究策略。Excel 元数据包含归档中的开关和热量占比上限。详见[数值契约](numerical-contracts.zh-CN.md)。
 
 API 使用同一 `mass_requirements` 对象；`method='qlognei'` 或 `'sobol'`。
 把 L 上下界都设为 7 mm，可在固定胞元尺寸下只优化壁厚；会话保存保留这些边界。

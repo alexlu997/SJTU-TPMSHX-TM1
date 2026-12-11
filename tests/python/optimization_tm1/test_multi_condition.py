@@ -1,6 +1,7 @@
 """Complete-condition aggregation must preserve physical scores and failures."""
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from tm1.data_types.metric_spec import MetricSpec
@@ -205,3 +206,141 @@ def test_nu_re_acceptance_keeps_all_other_gates(damage):
         observed, = accepted[name]['extrapolation_checks']
         assert observed['minimum'][0] == .001 and observed['bounds'] == [100., 200.]
         assert evaluate_qualification(field, performance.metrics)['optimization']['passed'] is False
+
+
+def _corner_sample(monkeypatch, *, high_air=False, high_water=False, low_inlet=False, pair=('air', 'water'), spatial=False):
+    """Three cells have unequal volumes and heat exchange in opposite directions."""
+    from types import SimpleNamespace
+
+    shape = (3, 1, 1)
+    grid = dict(dimension=3, dx=np.array([1., 2., 3.]), dy=np.ones(1), dz=np.ones(1))
+    diameter, area, length = 1., 1., 1.
+    if spatial:
+        diameter = np.array([.6, .9, 1.2]).reshape(shape)
+        area = np.array([.8, 1.1, 1.4]).reshape(shape)
+        length = np.array([.9, 1.6, 1.3]).reshape(shape)
+    params = dict(tpms_type='Gyroid', fluid_type_A=pair[0], fluid_type_B=pair[1], continuous_field=spatial,
+                  thermal_geometry={('fields' if spatial else 'uniform'): dict(D_h=diameter, A_0=area)},
+                  prepared=dict(properties={s: dict(rho=1., mu=1., k=1., cp=1.) for s in 'AB'}))
+    field = SimpleNamespace(grid=grid, fields={'Ts': np.zeros(shape)},
+                            metadata=dict(parameters=params, design_fields=dict(L_field_m=length)))
+    checks = dict(inlet=[], final=[])
+    for side, fluid in zip('AB', pair):
+        bounds, allowed = ([400., 16000.], [360., 17600.]) if fluid == 'air' else ([90., 51000.], [81., 56100.])
+        re = np.array(([500., 18000. if high_air else 800., 1000.] if fluid == 'air' else
+                       [12., 85., 56500. if high_water else 110.])).reshape(shape)
+        # Use the specified Gyroid fits directly, independent of the production evaluator.
+        nu = (1.28 * .126 * .72**(1/3) * re**.7898 * (diameter / length)**.2409
+              if fluid == 'air' else .3941 * re**.6435)
+        hv = np.maximum(nu, 4.36) * area / diameter
+        for axis in 'uvw':
+            field.fields[axis + 'c' + side] = re / diameter - 1e-12 if axis == 'u' else np.zeros(shape)
+        field.fields['h_v' + side] = hv
+        # The three unsigned cell heats are 1, 2 and 97. Only the first two are below Re 90.
+        field.fields['T' + side.lower()] = np.array([-1., 1., -97./3]).reshape(shape) / hv
+        inlet_re = 54. if low_inlet and fluid == 'water' else 500.
+        sample = dict(side=side, quantity='Re', constraint='parameter', bounds=bounds,
+                      allowed_bounds=allowed, nonfinite=0, captured=True)
+        checks['inlet'].append(dict(sample, source=['nu', fluid, 'Gyroid'],
+            minimum=[inlet_re, []], maximum=[inlet_re, []],
+            status='outside_limit' if inlet_re < allowed[0] else 'within_original',
+            within_limit=inlet_re >= allowed[0]))
+        within = re.min() >= allowed[0] and re.max() <= allowed[1]
+        checks['final'].append(dict(sample, source=['nu_raw', fluid, 'Gyroid'],
+            size=3, shape=list(shape), low=int((re < bounds[0]).sum()), high=int((re > bounds[1]).sum()),
+            minimum=[float(re.min()), []], maximum=[float(re.max()), []],
+            status='within_original' if within else 'outside_limit', within_limit=bool(within)))
+    monkeypatch.setattr('tm1.postprocess.api.evaluate_applicability', lambda f: dict(missing=[], checks=checks))
+    qualification = dict(optimization=dict(passed=False, reasons=['applicability']),
+                         model_scope=dict(passed=True), design=dict(eligible=False))
+    return field, qualification, checks
+
+
+def test_unsigned_heat_share_uses_each_side_volume_floor_and_original_lower_bound(monkeypatch):
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    field, qualification, _ = _corner_sample(monkeypatch)
+    verdict = _optimization_acceptance(field, qualification, False, corner_limit=.05)
+    assert verdict['passed'] and verdict['strict_passed'] is False
+    corner = verdict['low_re_corners']
+    assert corner['passed'] and corner['design_eligible'] is False
+    assert corner['sides']['A']['heat_share'] == 0
+    water = corner['sides']['B']
+    assert water['cells_below'] == 2 and water['heat_share'] == pytest.approx(.03)
+    exact = water['heat_share']
+    assert _optimization_acceptance(field, qualification, False, corner_limit=exact)['passed']
+    assert not _optimization_acceptance(field, qualification, False, corner_limit=np.nextafter(exact, 0.))['passed']
+    assert not _optimization_acceptance(field, qualification, False)['passed']
+
+
+def test_nonuniform_water_air_corner_share_and_warning_isolation(monkeypatch):
+    import warnings
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    from tm1.physical_models import nu_correlations
+    from tm1.run_control.run_warnings import cache_warning_records, warning_scope
+
+    field, qualification, _ = _corner_sample(monkeypatch, pair=('water', 'air'), spatial=True)
+    monkeypatch.setattr(nu_correlations, '_WATER_NU_WARNED', set())
+    monkeypatch.setattr(nu_correlations, '_EXTRAP_WARNED', set())
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        corner = _optimization_acceptance(field, qualification, False, corner_limit=.05)['low_re_corners']
+    assert corner['passed'] and corner['sides']['A']['heat_share'] == pytest.approx(.03)
+    assert corner['sides']['B']['heat_share'] == 0.
+    with warning_scope({}) as run_notices, cache_warning_records({}) as cache_notices:
+        assert _optimization_acceptance(field, qualification, False, corner_limit=.05)['low_re_corners'] == corner
+    assert not run_notices and not cache_notices
+    assert not nu_correlations._WATER_NU_WARNED and not nu_correlations._EXTRAP_WARNED
+    field.metadata['design_fields']['L_field_m'] *= 1.2
+    assert not _optimization_acceptance(field, qualification, False, corner_limit=.05)['passed']
+
+
+@pytest.mark.parametrize('damage', ['missing_field', 'changed_hv', 'changed_low_count', 'changed_max',
+                                    'missing_inlet', 'other_fluid', '2d', 'zero_heat', 'other_gate',
+                                    'asymmetric', 'zoned', 'drag_speed'])
+def test_corner_admission_rejects_missing_or_inconsistent_evidence(monkeypatch, damage):
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    field, qualification, checks = _corner_sample(monkeypatch)
+    if damage == 'missing_field':
+        del field.fields['wcB']
+    elif damage == 'changed_hv':
+        field.fields['h_vB'][0, 0, 0] *= 1.01
+    elif damage == 'changed_low_count':
+        checks['final'][1]['low'] -= 1
+    elif damage == 'changed_max':
+        checks['final'][1]['maximum'][0] += 1
+    elif damage == 'missing_inlet':
+        checks['inlet'].pop()
+    elif damage == 'other_fluid':
+        field.metadata['parameters']['fluid_type_A'] = 'sco2'
+    elif damage == '2d':
+        field.grid['dimension'] = 2
+    elif damage == 'zero_heat':
+        field.fields['Tb'] = field.fields['Ts'].copy()
+    elif damage == 'asymmetric':
+        field.metadata['parameters']['delta_levelset'] = .1
+    elif damage == 'zoned':
+        field.metadata['parameters']['zone_grid_cells'] = [{'L': 7., 't': .6}]
+    elif damage == 'drag_speed':
+        checks['inlet'].append(dict(checks['inlet'][1], quantity='inlet u', source=['df-experimental', 'water', 'Gyroid'],
+            minimum=[.08311, []], maximum=[.08311, []], allowed_bounds=[.090, .246],
+            status='outside_limit', within_limit=False))
+    else:
+        qualification['optimization']['reasons'].append('convergence')
+    verdict = _optimization_acceptance(field, qualification, False, corner_limit=.05)
+    assert not verdict['passed'] and verdict['low_re_corners']['reasons']
+    assert verdict['low_re_corners']['outside_checks']
+
+
+@pytest.mark.parametrize('damage,group,extreme,value', [
+    ('low_inlet', 'inlet', 'minimum', 54.), ('high_air', 'final', 'maximum', 18000.),
+    ('high_water', 'final', 'maximum', 56500.)])
+def test_expert_only_admission_keeps_independent_corner_verdict(monkeypatch, damage, group, extreme, value):
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    field, qualification, _ = _corner_sample(monkeypatch, **{damage: True})
+    assert not _optimization_acceptance(field, qualification, False, corner_limit=.05)['passed']
+    verdict = _optimization_acceptance(field, qualification, True, corner_limit=.05)
+    assert verdict['passed'] and not verdict['strict_passed']
+    corner = verdict['low_re_corners']
+    assert not corner['passed'] and not corner['design_eligible']
+    rejected = [r for r in corner['outside_checks'] if r['group'] == group]
+    assert any(r[extreme][0] == value for r in rejected)

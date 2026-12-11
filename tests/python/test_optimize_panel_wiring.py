@@ -22,6 +22,41 @@ def report(window, *, status='completed'):
                 **display_report(window, status=status))
 
 
+@pytest.mark.parametrize('policy', [{}, {'allow_low_re_corners': True, 'max_low_re_heat_share': .025}])
+def test_pareto_display_and_excel_identify_the_low_re_policy(window, tmp_path, policy):
+    from openpyxl import load_workbook
+    from tm1.applications.optimization.pareto_io import export_pareto_data
+
+    page = window.optimization
+    page.report = study = dict(report(window), **policy)
+    page.show_pareto(study)
+    label = '允许低 Re 死角，单侧热量占比上限 2.5%'
+    for text in (page.kpi_q_caption.text(), page.pareto_canvas.figure.axes[0].get_title(loc='right'),
+                 page.status.text()):
+        assert (label in text) == bool(policy)
+    path = tmp_path/'pareto.xlsx'
+    export_pareto_data(study, path)
+    book = load_workbook(path, read_only=True)
+    try:
+        metadata = dict(book['metadata'].values)
+    finally:
+        book.close()
+    assert {key: metadata[key] for key in ('allow_low_re_corners', 'max_low_re_heat_share') if key in metadata} == policy
+    if policy:
+        both = panel._termination_label(dict(study, mass_requirements={'allow_nu_re_extrapolation': True}))
+        assert '允许 Nu-Re 外推' in both and label in both
+
+
+def test_baseline_archive_stages_have_chinese_labels(tmp_path):
+    stages = {'open_run': '打开计算归档', 'read_baseline': '读取基准结果', 'read_case': '读取算例', 'read_result': '读取结果'}
+    directory = tmp_path/'baseline'
+    directory.mkdir()
+    rows = [dict(condition_id=str(i), status='failed', stage=s) for i, s in enumerate(stages)]
+    (directory/'batch.json').write_text(json.dumps({'conditions': rows}), encoding='utf-8')
+    stage_summary = job_input.baseline_failure_details({'directory': 'baseline'}, tmp_path)['stage']
+    assert all(label in stage_summary and key not in stage_summary for key, label in stages.items())
+
+
 @pytest.fixture
 def route_callbacks(window, monkeypatch):
     """Execute the real route with the test's injected numerical callbacks."""

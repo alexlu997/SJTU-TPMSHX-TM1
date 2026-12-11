@@ -1908,9 +1908,11 @@ class OptimizationPage(QWidget):
             if constrained
             else ("最大换热提升 [%]", "最小相对压降 [1]")
         )
-        if constrained and report["mass_requirements"].get("allow_nu_re_extrapolation"):
-            captions = ("最小达标芯体质量 [kg]（允许 Nu-Re 外推）", captions[1])
-        self.kpi_q_caption.setText(captions[0])
+        caption = captions[0]
+        if policy := _research_policy_label(report):
+            caption = "最小达标芯体质量 [kg]" if constrained else caption
+            caption += f"（{policy}）"
+        self.kpi_q_caption.setText(caption)
         self.kpi_dp_caption.setText(captions[1])
         if constrained:
             feasible = [row for row in rows if row.get("feasible") is True]
@@ -2377,9 +2379,7 @@ class OptimizationPage(QWidget):
                 )
             )
 
-        title_note = ""
-        if constrained and report["mass_requirements"].get("allow_nu_re_extrapolation"):
-            title_note = "允许 Nu-Re 外推"
+        title_note = _research_policy_label(report)
 
         render_error = None
         if baseline_failed and not running:
@@ -2732,6 +2732,16 @@ class OptimizationPage(QWidget):
             self.volume_panel.restore_color_ranges(ranges)
 
 
+def _research_policy_label(report):
+    labels = []
+    if report.get("mass_requirements", {}).get("allow_nu_re_extrapolation"):
+        labels.append("允许 Nu-Re 外推")
+    if report.get("allow_low_re_corners"):
+        limit = 100 * report["max_low_re_heat_share"]
+        labels.append(f"允许低 Re 死角，单侧热量占比上限 {limit:g}%")
+    return "，".join(labels)
+
+
 def _termination_label(report):
     label = {
         "completed": "完成",
@@ -2741,6 +2751,6 @@ def _termination_label(report):
     }.get(report["status"], "运行中")
     if report["status"] == "completed" and report.get("stop_reason") == "mass_lower_bound":
         label += "：达到模型质量下界"
-    if report.get("mass_requirements", {}).get("allow_nu_re_extrapolation"):
-        label += "（本任务允许 Nu-Re 外推）"
+    if policy := _research_policy_label(report):
+        label += f"（本任务{policy}）"
     return label

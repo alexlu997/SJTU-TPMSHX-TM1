@@ -17,6 +17,9 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
 
 
+_INLET_TEMPERATURE_ERROR = '工况 {} 的 A 侧入口温度必须高于 B 侧，且两侧温度均须为有限值'
+
+
 def positive_number(value, label):
     try:
         result = float(value)
@@ -28,6 +31,8 @@ def positive_number(value, label):
 
 
 def validate_condition_table(payload):
+    from .multi_condition import validate_inlet_temperatures
+
     keys = {'condition_id'} | {f'{name}_{side}_{unit}' for side in 'AB'
         for name, unit in (('T_in', 'K'), ('P_in', 'Pa'), ('mass_flow', 'kg_s'))}
     if not isinstance(payload, dict) or set(payload) not in ({'conditions'}, {'conditions', 'mass_requirements'}):
@@ -47,6 +52,7 @@ def validate_condition_table(payload):
             if type(row[key]) not in (int, float):
                 raise ValueError(f'{name}: {key} must be a positive number')
             positive_number(row[key], f'{name}: {key}')
+        validate_inlet_temperatures(name, row['T_in_A_K'], row['T_in_B_K'], error_text=_INLET_TEMPERATURE_ERROR)
     if 'mass_requirements' in payload:
         from tm1.applications.optimization.mass_design import validate_mass_requirements
         validate_mass_requirements(payload['mass_requirements'], ids)
@@ -86,10 +92,15 @@ def condition_inputs(cfg, rows):
     return [('current', cfg, *flows)]
 
 
-def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, seed, mass_requirements):
+def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, seed, mass_requirements,
+                    **corner_policy):
     """Make a portable submission from the settings on the study page."""
+    from .multi_condition import low_re_corner_settings, validate_inlet_temperatures
+
     if rows is None:
         config.validate()
+        validate_inlet_temperatures('当前', config.fluid_A.T_in_K, config.fluid_B.T_in_K,
+                                    error_text=_INLET_TEMPERATURE_ERROR)
     else:
         rows = validate_condition_table({'conditions': rows})
         _validate_condition_air_pressures(config, rows)
@@ -101,7 +112,8 @@ def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, s
             raise ValueError('芯体减重请选择 qLogNEI 或 Sobol；导入的性能要求始终有效')
     elif method == 'qlognei':
         raise ValueError('请先导入含 mass_requirements 的工况 JSON，给出密度和每个工况的性能限值')
-    return dict(config=config.to_dict(), conditions=rows, field_spec=deepcopy(field_spec), method=method,
+    policy = low_re_corner_settings(**corner_policy)
+    return dict(config=config.to_dict(), conditions=rows, field_spec=deepcopy(field_spec), method=method, **policy,
                 n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, mass_requirements=mass_requirements)
 
 
@@ -367,6 +379,10 @@ def baseline_failure_details(baseline, output_dir):
         'input': '输入准备',
         'prepare': '前处理',
         'save_case': '保存算例',
+        'open_run': '打开计算归档',
+        'read_baseline': '读取基准结果',
+        'read_case': '读取算例',
+        'read_result': '读取结果',
         'solve': '原生求解',
         'validate_result': '结果核查',
         'postprocess': '后处理',

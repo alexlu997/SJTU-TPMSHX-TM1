@@ -187,6 +187,12 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 在原目录内续算时，若父进程始终未选中已保存为 `paused` 的工况，该工况保持 `paused`。
 批次只使用 1 个工作进程时（例如只有 1 个 CPU 槽位时），调用进程按输入顺序逐个运行工况，不创建管理进程。
 `run_multi_condition_optimization` 支持 `qLogNEHVI`、`qLogNParEGO` 与 `Sobol` 基于完整合格批次最大化 `(heat_gain_percent, -pressure_ratio)`，或使用 `qLogNEI` 与 `Sobol` 结合 `mass_requirements`（含可选逐工况 `T_out`/`P_out` 限制与 `allow_nu_re_extrapolation`）执行约束最小芯体质量优化。
+批次支持空气/空气、水/水及空气和水的两种排列。目标使用带符号的 `-Q_B`，因此 A 侧入口必须比 B 侧热。准备阶段检查阻力模型和端口布局。
+物理或求解拒绝将工况、候选记为 `failed`，后续候选仍可运行。仅失败行写入 `failure_kind`，取值为 `preparation`（准备）、`choked_flow`（窒息）、`water_state`（水相）、`not_converged`（未收敛）、`applicability`（适用域）或 `other`（其他）。归档读写或文件校验错误会中止研究并向上抛出。
+
+研究参数 `allow_low_re_corners=true` 启用两侧均为空气或水的完整三维算例的末态低 Re 检查，默认关闭。对每一侧，将低于原标定下限（空气 400，水 90）的单元的 `abs(h_v * (T_s - T_f) * V)` 求和，再除以该侧全部单元的对应总和。两侧的比例都须小于等于 `max_low_re_heat_share`，默认为 0.05。连续场使用准备阶段的逐格水力直径、胞元长度与比表面积。程序将重建 Re 的格数及极值与原生末态 `nu_raw` 样本核对，并逐格核对保存的 `h_v`。场证据缺失、入口超出允许范围或 Re 超出裕度上限（空气 17,600，水 56,100）均拒绝此例外。
+批次保留严格资格、越界记录，并在评估例外时将低 Re 判定写入 `acceptance.low_re_corners`。严格设计资格由 `qualification.design.eligible` 给出。独立的质量研究专家开关可允许二维或三维算例的入口及高 Re 外推；仅凭该开关通过的候选不能通过低 Re 死角准入。
+
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。
 二维点图的 Z 为 0 mm，三维点图使用实际采样的 Z 坐标。数值最多保留 17 位有效数字（`%.17g`），

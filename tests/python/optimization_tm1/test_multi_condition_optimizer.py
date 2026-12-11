@@ -15,6 +15,30 @@ from tests.python.optimization_support import _conditions, _fake_batches, _manif
 from tests.python.optimization_tm1.test_multi_condition_batch import native_control as native_control
 
 
+def test_corner_policy_reaches_baseline_designs_repeat_and_resume(tmp_path, monkeypatch):
+    from tm1.applications.optimization.optimization_job import study_arguments
+
+    _fake_batches(monkeypatch)
+    evaluate = search.evaluate_compact_condition_batch
+    seen = []
+    def collect(*args, allow_low_re_corners, max_low_re_heat_share, **kwargs):
+        seen.append((allow_low_re_corners, max_low_re_heat_share, kwargs['allow_nu_re_extrapolation']))
+        return evaluate(*args, **kwargs)
+    monkeypatch.setattr(search, 'evaluate_compact_condition_batch', collect)
+    policy = dict(allow_low_re_corners=True, max_low_re_heat_share=.025)
+    inputs = _conditions()
+    args = study_arguments(inputs[0][1], None, {}, 'sobol', 1, 0, 1, 0, None, **policy)
+    assert all(args[key] == value for key, value in policy.items())
+    directory = tmp_path/'study'
+    report = search.run_multi_condition_optimization(inputs, method='sobol', output_dir=directory,
+        n_init=1, n_iter=0, workers=1, **policy)
+    assert all(report[key] == value for key, value in policy.items())
+    for call, filename in ((search.repeat_multi_condition_optimization, 'optimization-input.json'),
+                           (search.resume_multi_condition_optimization, 'optimization.json')):
+        call(directory/filename, output_dir=tmp_path/filename, workers=1, on_output_created=lambda path: None)
+    assert seen == [(True, .025, False)] * 6
+
+
 def test_unsupported_control_count_is_rejected_before_allocating_bounds(tmp_path, monkeypatch):
     monkeypatch.setattr(search, 'decision_bounds', lambda *a, **k: pytest.fail('oversized bounds allocated'))
     with pytest.raises(ValueError, match='21201 variables'):
@@ -22,6 +46,24 @@ def test_unsupported_control_count_is_rejected_before_allocating_bounds(tmp_path
             method='sobol', n_init=1, n_iter=0,
             field_spec=dict(n_ctrl_x=99, n_ctrl_y=99, n_ctrl_z=99), workers=1)
     assert not (tmp_path / 'unused').exists()
+
+
+@pytest.mark.parametrize('hot,cold', [(300., 300.), (299., 300.), (np.inf, 300.), (350., -np.inf)])
+def test_study_checks_inlet_temperatures_before_submission_or_output(tmp_path, hot, cold):
+    from tm1.applications.optimization.optimization_job import study_arguments, validate_condition_table
+    from tests.python.optimization_support import condition
+
+    name, cfg, a, b = _conditions(2)[0]
+    cfg = replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=hot), fluid_B=replace(cfg.fluid_B, T_in_K=cold))
+    rows = [dict(condition(name), T_in_A_K=hot, T_in_B_K=cold)]
+    with pytest.raises(ValueError, match='A 侧入口温度|finite|T_in_K'):
+        validate_condition_table({'conditions': rows})
+    for inputs in (None, rows):
+        with pytest.raises(ValueError, match='A 侧入口温度|finite|T_in_K'):
+            study_arguments(cfg, inputs, {}, 'sobol', 1, 0, 1, 0, None)
+    with pytest.raises(ValueError, match='A inlet must be hotter'):
+        search.run_multi_condition_optimization([(name, cfg, a, b)], output_dir=tmp_path/'study')
+    assert not (tmp_path/'study').exists()
 
 
 @pytest.mark.parametrize('shape', [(1, 2), (1, 2, 5)])

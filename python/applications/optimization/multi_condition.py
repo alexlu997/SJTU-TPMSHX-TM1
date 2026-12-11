@@ -32,6 +32,58 @@ _log = get_logger(__name__)
 ConditionResult = tuple[str, FieldResult, PerformanceResult]
 ConditionInput = tuple[str, ComputeConfig, float, float]
 _METRICS = ('Q_B', 'dP_A', 'dP_B')
+DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05
+
+
+def validate_inlet_temperatures(condition_id, temperature_a, temperature_b, *,
+                                error_text='condition {}: the A inlet must be hotter than the B inlet '
+                                           'and both temperatures must be finite'):
+    """Check the inlet temperatures for the signed batch heat objective."""
+    if not (isfinite(temperature_a) and isfinite(temperature_b) and temperature_a > temperature_b):
+        raise ValueError(error_text.format(condition_id))
+
+
+def low_re_corner_settings(allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE):
+    """Return the optional research policy for the study archive."""
+    if type(allow_low_re_corners) is not bool:
+        raise ValueError('allow_low_re_corners must be a boolean')
+    if (type(max_low_re_heat_share) not in (int, float)
+            or not 0 <= max_low_re_heat_share <= 1):
+        raise ValueError('max_low_re_heat_share must be a fraction from 0 to 1')
+    if not allow_low_re_corners and max_low_re_heat_share == DEFAULT_MAX_LOW_RE_HEAT_SHARE:
+        return {}
+    return dict(allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share)
+
+
+def _failed_condition(row, error):
+    """Save the failed member and identify errors that stop the batch."""
+    from tm1.run_control.diagnostics import ChokedFlowError, WaterStateError
+
+    stage = row.get('stage')
+    fatal = (isinstance(error, OSError) or not isinstance(error, (ValueError, ArithmeticError, RuntimeError))
+             or stage not in ('prepare', 'solve', 'validate_result', 'postprocess', 'qualification', 'comparison'))
+    reasons = (row.get('qualification') or {}).get('optimization', {}).get('reasons', ())
+    if fatal:
+        kind = 'other'
+    elif isinstance(error, ChokedFlowError):
+        kind = 'choked_flow'
+    elif isinstance(error, WaterStateError):
+        kind = 'water_state'
+    elif stage == 'prepare':
+        kind = 'preparation'
+    elif 'convergence' in reasons or isinstance(error, _Unconverged):
+        kind = 'not_converged'
+    elif 'applicability' in reasons:
+        kind = 'applicability'
+    else:
+        kind = 'other'
+    row.update(status='failed', failure_kind=kind, reason='\n'.join(
+        (f'{type(error).__name__}: {error}', *getattr(error, '__notes__', ()))))
+    return fatal
+
+
+class _Unconverged(ValueError):
+    """The member did not complete a converged solve."""
 
 
 def _reject_retired_result_inputs(field, prefix=None):
@@ -172,16 +224,26 @@ def _solve_condition(case, config, directory, control, update, checkpoint_file=N
         update(stage='save_result')
         return performance
 
-    update(stage='solve')
+    update(stage='open_run')
+    started = False
+
+    def prepared(percent):
+        nonlocal started
+        # compute() reports 20 after it saves the prepared input.
+        if not started and percent == 20:
+            started = True
+            update(stage='solve')
     from tm1.applications.execution.recovery import compute_prepared_run, resume_run
     primary_error = None
     try:
         if checkpoint_file is None:
             _, field, performance = compute_prepared_run(case, directory / 'run',
-                checkpoint_interval_s=60., control=control, pause_check=pause_check, evaluate=evaluate_field)
+                checkpoint_interval_s=60., control=control, pause_check=pause_check,
+                evaluate=evaluate_field, progress_cb=prepared)
         else:
             _, field, performance = resume_run(checkpoint_file, directory / 'run',
-                checkpoint_interval_s=60., control=control, pause_check=pause_check, evaluate=evaluate_field)
+                checkpoint_interval_s=60., control=control, pause_check=pause_check,
+                evaluate=evaluate_field, progress_cb=prepared)
     except BaseException as error:
         primary_error = error
         raise
@@ -261,8 +323,8 @@ def _run_native_condition(index, case_file, directory, library, threads, checkpo
     except CancelledError as error:
         changes.update(status='cancelled', reason='\n'.join((str(error), *getattr(error, '__notes__', ()))))
     except Exception as error:
-        changes.update(status='failed', reason='\n'.join((f'{type(error).__name__}: {error}',
-                *getattr(error, '__notes__', ()))))
+        if _failed_condition(changes, error):
+            raise
     return changes
 
 
@@ -284,7 +346,8 @@ def evaluate_condition_batch(
     conditions: Sequence[ConditionInput], *, output_dir: str | Path,
     baseline: Sequence[ConditionResult] | None = None,
     control: RunControl = RunControl(), workers: int | None = None,
-    allow_nu_re_extrapolation: bool = False,
+    allow_nu_re_extrapolation: bool = False, allow_low_re_corners: bool = False,
+    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
 ) -> dict:
     """Run one design's fixed conditions and keep each member's evidence.
 
@@ -311,7 +374,9 @@ def evaluate_condition_batch(
     """
     return _evaluate_condition_batch(conditions, output_dir=output_dir, baseline=baseline,
                                      control=control, collect_fields=True, workers=workers,
-                                     allow_nu_re_extrapolation=allow_nu_re_extrapolation)
+                                     allow_nu_re_extrapolation=allow_nu_re_extrapolation,
+                                     allow_low_re_corners=allow_low_re_corners,
+                                     max_low_re_heat_share=max_low_re_heat_share)
 
 
 def saved_condition_config(row: dict, *, prepared_grid: bool = False) -> ComputeConfig:
@@ -350,7 +415,9 @@ def resume_condition_batch(batch_file, *, output_dir, control=RunControl(backend
                      load_metrics(path.parent / row['metrics_file'])) for row in record['baseline_files']]
     return _evaluate_condition_batch(conditions, output_dir=output_dir, baseline=baseline,
         control=control, collect_fields=True, workers=workers, resume_from=(path.parent, record),
-        allow_nu_re_extrapolation=record.get('allow_nu_re_extrapolation', False))
+        allow_nu_re_extrapolation=record.get('allow_nu_re_extrapolation', False),
+        allow_low_re_corners=record.get('allow_low_re_corners', False),
+        max_low_re_heat_share=record.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE))
 
 
 def evaluate_compact_condition_batch(
@@ -358,6 +425,7 @@ def evaluate_compact_condition_batch(
     baseline: dict[str, dict] | None = None, control: RunControl = RunControl(),
     workers: int | None = None, on_update=None, pause_check=None,
     allow_nu_re_extrapolation: bool = False, resume_saved: bool = False,
+    allow_low_re_corners: bool = False, max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
 ) -> dict:
     """Run or continue one batch and return compact member summaries.
 
@@ -386,7 +454,8 @@ def evaluate_compact_condition_batch(
         recovery = dict(resume_from=(root, record), keep_failed=True)
     return _evaluate_condition_batch(conditions, output_dir=root, baseline=baseline,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
-        allow_nu_re_extrapolation=allow_nu_re_extrapolation, **recovery)
+        allow_nu_re_extrapolation=allow_nu_re_extrapolation, allow_low_re_corners=allow_low_re_corners,
+        max_low_re_heat_share=max_low_re_heat_share, **recovery)
 
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
@@ -415,7 +484,8 @@ def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_confi
 def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               control=RunControl(), collect_fields=False, workers=None, resume_from=None,
                               on_update=None, pause_check=None, keep_failed=False,
-                              allow_nu_re_extrapolation=False):
+                              allow_nu_re_extrapolation=False, allow_low_re_corners=False,
+                              max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE):
     """Run the batch for the public entries that select fields or compact summaries."""
     from tm1.file_io.case_io import load_case, save_case
     from tm1.file_io.result_io import load_result, save_result
@@ -428,6 +498,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
 
     if type(allow_nu_re_extrapolation) is not bool:
         raise ValueError('allow_nu_re_extrapolation must be a boolean')
+    corner_policy = low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
+    corner_limit = max_low_re_heat_share if allow_low_re_corners else None
     inputs = tuple(conditions)
     ids = tuple(row[0] for row in inputs)
     if (not ids or any(not isinstance(item, str) or not item for item in ids)
@@ -437,9 +509,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
     for condition_id, config, flow_a, flow_b in inputs:
         if not isinstance(config, ComputeConfig):
             raise TypeError(f'condition {condition_id}: config must be ComputeConfig')
-        pair = (config.fluid_A.type, config.fluid_B.type)
-        if pair != ('air', 'water') and not {'co2', 'sco2'}.intersection(pair):
-            raise ValueError('condition batch requires air-A/water-B or a CO2/sCO2 side')
+        validate_inlet_temperatures(condition_id, config.fluid_A.T_in_K, config.fluid_B.T_in_K)
         if not all(isfinite(value) and value > 0 for value in (flow_a, flow_b)):
             raise ValueError(f'condition {condition_id}: mass flows must be finite and positive')
     frozen_keys = ('geometry', 'zones', 'bc_A', 'bc_B', 'flags', 'solver', 'df_mode',
@@ -472,7 +542,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
     if resume_from is not None:
         source_root, source_record = resume_from
         source_root = Path(source_root).resolve()
-        if source_record.get('allow_nu_re_extrapolation', False) != allow_nu_re_extrapolation:
+        if (source_record.get('allow_nu_re_extrapolation', False) != allow_nu_re_extrapolation
+                or source_record.get('allow_low_re_corners', False) != allow_low_re_corners
+                or source_record.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE) != max_low_re_heat_share):
             raise ValueError('saved batch Nu Re acceptance differs from the requested policy')
         source_inputs = json.loads((source_root / 'batch-input.json').read_text(encoding='utf-8'))
         if (source_record.get('format') != 'condition_batch_v1' or source_record.get('backend') != 'cpp'
@@ -514,7 +586,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
     record = dict(format='condition_batch_v1', batch_id=batch_id, backend=control.backend, status='running', reason=None,
                   conditions=history, objectives=None, workers=worker_count,
                   native_cpu_budget=control.native_cpu_threads(),
-                  allow_nu_re_extrapolation=allow_nu_re_extrapolation,
+                  allow_nu_re_extrapolation=allow_nu_re_extrapolation, **corner_policy,
                   resumed_from=str(resume_from[0]) if resume_from is not None else None)
     results = []
     summaries = {}
@@ -555,13 +627,17 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
             if collect_fields:
                 _condition_metrics([(condition_id, references[condition_id], reference[condition_id])],
                                    (condition_id,), 'baseline',
-                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation)
+                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit)
                 _check_baseline_case(references[condition_id], case, flow_a, flow_b)
             else:
+                row['stage'] = 'read_baseline'
                 baseline_field = load_result(baseline[condition_id]['result_file'])
+                if baseline_field.result_id != reference[condition_id].source_result_id:
+                    raise ValueError('baseline performance source does not match the saved field result')
+                row['stage'] = 'comparison'
                 _condition_metrics([(condition_id, baseline_field, reference[condition_id])],
                                    (condition_id,), 'baseline',
-                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation)
+                                   allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit)
                 _check_baseline_case(baseline_field, case, flow_a, flow_b)
                 del baseline_field
 
@@ -582,6 +658,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         check_stop()
         case = None
         if resume_from is not None:
+            row['stage'] = 'read_case'
             saved_input = next(item for item in source_inputs if item['condition_id'] == condition_id)
             previous = next(item for item in source_record['conditions'] if item['condition_id'] == condition_id)
             row.pop('resume_checkpoint', None)
@@ -599,8 +676,10 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 _check_saved_condition(case, config, flow_a, flow_b, row['case_id'],
                                        saved_config=saved_input['config'])
             elif saved_input['config']['flags'].get('wall_refine_3d') is True:
+                row['stage'] = 'prepare'
                 raise ValueError('wall_refine_3d is retired; this condition needs a saved grid or archived source version')
         if case is None:
+            row['stage'] = 'prepare'
             case = prepare_fixed_mass_flow_case(config, mass_flow_A_kg_s=flow_a,
                 mass_flow_B_kg_s=flow_b, case_id=row['case_id'])
         row['stage'] = 'save_case'
@@ -635,9 +714,13 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         from tm1.data_types.portable_data import mutable_data
         row['qualification'] = mutable_data(performance.qualification)
         acceptances = {}
-        design.update(_condition_metrics([result], (condition_id,), 'candidate',
-            allow_nu_re_extrapolation=allow_nu_re_extrapolation, acceptances=acceptances))
-        row['acceptance'] = acceptances[condition_id]
+        try:
+            design.update(_condition_metrics([result], (condition_id,), 'candidate',
+                allow_nu_re_extrapolation=allow_nu_re_extrapolation,
+                acceptances=acceptances, corner_limit=corner_limit))
+        finally:
+            if condition_id in acceptances:
+                row['acceptance'] = acceptances[condition_id]
         if not collect_fields:
             summaries[condition_id] = dict(case_id=case.case_id, result_id=field.result_id,
                 result_file=root / row['result_file'], performance=performance,
@@ -653,6 +736,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         from tm1.file_io.metrics_io import load_metrics
 
         def finish_saved(index, row):
+            row['stage'] = 'read_result'
             case = load_case(root / row['case_file'])
             field = load_result(root / row['result_file'])
             performance = load_metrics(root / row['metrics_file'])
@@ -710,9 +794,9 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                             error = caught
                             cancel.set()
                         except Exception as caught:
-                            row.update(status='failed', reason=f'{type(caught).__name__}: {caught}')
+                            fatal = _failed_condition(row, caught)
                             progress[index] = 100
-                            if isinstance(caught, BrokenProcessPool):
+                            if fatal or isinstance(caught, BrokenProcessPool):
                                 error = caught
                                 cancel.set()
                         publish()
@@ -745,8 +829,10 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     for future in done:
                         index = pending.pop(future)
                         row = history[index]
+                        worker_returned = False
                         try:
                             row.update(future.result())
+                            worker_returned = True
                             if row['status'] == 'computed':
                                 finish_saved(index, row)
                             elif row['status'] == 'paused':
@@ -759,10 +845,11 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                                 error = CancelledError(row['reason'])
                                 cancel.set()
                         except Exception as caught:
-                            row.update(status='failed', reason=f'{type(caught).__name__}: {caught}',
-                                       **_condition_output_paths(root / row['directory']))
-                            if isinstance(caught, BrokenProcessPool):
-                                error = caught if error is None else error
+                            row.update(_condition_output_paths(root / row['directory']))
+                            fatal = _failed_condition(row, caught)
+                            if fatal or not worker_returned:
+                                if error is None or isinstance(error, (PausedRun, CancelledError)):
+                                    error = caught
                                 cancel.set()
                         progress[index] = 100
                         publish()
@@ -846,7 +933,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     _validate_condition_field(field, case, config)
                     check_baseline(name, case, a, b, row)
                     _condition_metrics([(name, field, performance)], (name,), 'saved',
-                        allow_nu_re_extrapolation=allow_nu_re_extrapolation)
+                        allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit)
                     if not retained:
                         shutil.copytree(source_root / previous['directory'], root / row['directory'],
                                         copy_function=copy_saved_file)
@@ -857,7 +944,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     finish_condition(name, case, row, field, performance)
                     del case, field, performance
                 except Exception as error:
-                    row.update(status='failed', reason=f'{type(error).__name__}: {error}')
+                    _failed_condition(row, error)
                     raise
                 publish()
         if worker_count > 1:
@@ -883,11 +970,14 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     raise
                 except Exception as exc:
                     condition_error = exc
-                    row.update(status='failed', reason='\n'.join((f'{type(exc).__name__}: {exc}',
-                        *getattr(exc, '__notes__', ()))))
+                    if _failed_condition(row, exc):
+                        raise
                 finally:
-                    publish(condition_error)
-                condition_error = None
+                    try:
+                        publish(condition_error)
+                    finally:
+                        # The exception traceback holds the last member's fields.
+                        condition_error = None
                 control.report_progress(int(100 * (index + 1) / len(inputs)))
         check_stop()
         if any(row['status'] != 'completed' for row in history):
@@ -911,10 +1001,13 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         record.update(status='failed', reason=f'{type(exc).__name__}: {exc}', objectives=None)
         for row in history:
             if row['status'] == 'running':
-                row.update(status='failed', reason=record['reason'])
+                _failed_condition(row, exc)
         raise
     finally:
-        publish(primary_error)
+        try:
+            publish(primary_error)
+        finally:
+            primary_error = None
     if collect_fields:
         order = {name: index for index, name in enumerate(ids)}
         results.sort(key=lambda item: order[item[0]])
@@ -923,7 +1016,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
 
 def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str, ...],
                        label: str, *, qualify=True, allow_nu_re_extrapolation=False,
-                       acceptances=None) -> dict[str, PerformanceResult]:
+                       acceptances=None, corner_limit=None) -> dict[str, PerformanceResult]:
     results = {}
     for condition_id, field, performance in rows:
         prefix = f'{label} condition {condition_id}'
@@ -933,7 +1026,7 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
             raise ValueError(f'{prefix}: performance source does not match field result')
         if (field.run_status.get('execution') != 'completed'
                 or field.run_status.get('converged') is not True):
-            raise ValueError(f'{prefix}: run must be completed and converged')
+            raise _Unconverged(f'{prefix}: run must be completed and converged')
         dimension = field.grid.get('dimension', field.metadata.get('dimension'))
         for name in _METRICS:
             metric = performance.metrics.get(name)
@@ -949,7 +1042,7 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
             _reject_retired_result_inputs(field, prefix)
             from tm1.postprocess.api import evaluate_qualification
             qualification = evaluate_qualification(field, performance.metrics)
-            acceptance = _optimization_acceptance(field, qualification, allow_nu_re_extrapolation)
+            acceptance = _optimization_acceptance(field, qualification, allow_nu_re_extrapolation, corner_limit=corner_limit)
             if acceptances is not None:
                 acceptances[condition_id] = acceptance
             if not acceptance['passed']:
@@ -963,18 +1056,124 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
     return results
 
 
-def _optimization_acceptance(field, qualification, allow_nu_re_extrapolation):
+def _corner_heat_share(field, side, checks, volume):
+    """Check the last thermal sample and integrate absolute heat on one side."""
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
+    from tm1.physical_models.tpms_calc import nu_re_window
+    from tm1.run_control.run_warnings import cache_warning_records, warning_scope
+
+    parameters = field.metadata['parameters']
+    fluid = parameters['fluid_type_' + side]
+    if fluid not in ('air', 'water'):
+        raise ValueError('low Re corner admission requires air or water on both sides')
+    topology = parameters['tpms_type']
+    lower, upper = nu_re_window(fluid)
+    raw = [row for row in checks['final'] if row['side'] == side
+           and tuple(row['source']) == ('nu_raw', fluid, topology) and row['quantity'] == 'Re']
+    inlet = [row for row in checks['inlet'] if row['side'] == side
+             and tuple(row['source']) == ('nu', fluid, topology) and row['quantity'] == 'Re']
+    if (len(raw) != 1 or not inlet or any(row['captured'] is not True for row in inlet)
+            or raw[0]['captured'] is not True or raw[0]['nonfinite']
+            or tuple(raw[0]['bounds']) != (lower, upper) or tuple(raw[0]['shape']) != volume.shape
+            or raw[0]['size'] != volume.size):
+        raise ValueError(f'{side}: incomplete inlet or final Nu Re evidence')
+    raw = raw[0]
+    thermal = parameters['thermal_geometry']
+    if parameters.get('delta_levelset', 0.) != 0. or parameters.get('zone_grid_cells'):
+        raise ValueError('unverified thermal geometry for low Re corner admission')
+    spatial = bool(parameters.get('continuous_field'))
+    geometry = thermal['fields' if spatial else 'uniform']
+    diameter, area = (np.asarray(geometry[key]) for key in ('D_h', 'A_0'))
+    length = np.asarray(field.metadata['design_fields']['L_field_m'])
+    if (any(a.shape != (volume.shape if spatial else ()) for a in (diameter, area))
+            or length.shape not in ((), volume.shape) or (spatial and length.shape != volume.shape)
+            or any(not np.all(np.isfinite(a) & (a > 0)) for a in (diameter, area, length))):
+        raise ValueError(f'{side}: invalid thermal geometry')
+
+    data = field.fields
+    u, v, w, hv, ts, tf = (np.asarray(data[name]) for name in
+        ('uc' + side, 'vc' + side, 'wc' + side, 'h_v' + side, 'Ts', 'T' + side.lower()))
+    if any(a.shape != volume.shape or not np.isfinite(a).all() for a in (u, v, w, hv, ts, tf)):
+        raise ValueError(f'{side}: missing or invalid final fields')
+    props = parameters['prepared']['properties'][side]
+    rho, mu, k, cp = (props[key] for key in ('rho', 'mu', 'k', 'cp'))
+    if not all(isfinite(value) and value > 0 for value in (rho, mu, k, cp)):
+        raise ValueError(f'{side}: invalid inlet properties')
+    re = rho * (np.sqrt(u*u + v*v + w*w) + 1e-12) * diameter / mu
+    below = re < lower
+    if (not np.isfinite(re).all() or np.count_nonzero(below) != raw['low']
+            or np.count_nonzero(re > upper) != raw['high']
+            or not np.allclose([re.min(), re.max()], [raw['minimum'][0], raw['maximum'][0]],
+                               rtol=1e-12, atol=0.)):
+        raise ValueError(f'{side}: reconstructed Re differs from final nu_raw')
+    # The check reads saved evidence. Discard notices from the repeated correlation call.
+    with warning_scope({}), cache_warning_records(None):
+        nu = get(fluid).nu(topology, np.maximum(re, 1.), None, length * 1000., diameter * 1000., cp * mu / k)
+    expected = area * (np.maximum(nu, load_model_parameters()['nu']['laminar_floor']) * k / diameter)
+    if not np.allclose(hv, expected, rtol=1e-12, atol=0.) or not np.all(hv > 0):
+        raise ValueError(f'{side}: saved h_v differs from the final Nu Re sample')
+    heat = np.abs(hv * (ts - tf) * volume)
+    total = float(np.sum(heat))
+    if not isfinite(total) or total <= 0:
+        raise ValueError(f'{side}: unsigned heat is zero or nonfinite')
+    return dict(fluid=fluid, re_lower=lower, re_min=raw['minimum'][0], re_max=raw['maximum'][0],
+                cells_below=raw['low'], cells=raw['size'], heat_share=float(np.sum(heat[below])) / total,
+                hv_max_relative_error=float(np.max(np.abs(hv - expected) / hv)))
+
+
+def _low_re_corner_admission(field, qualification, application, outside, limit):
+    sides = {}
+    reasons = list(key for key in qualification['optimization']['reasons'] if key != 'applicability')
+    if qualification['model_scope']['passed'] is not True:
+        reasons.append('model_scope')
+    if application.get('missing') or not outside:
+        reasons.append('incomplete applicability evidence')
+    for row in outside:
+        source = row['source']
+        if not (row['group'] == 'final' and row['status'] == 'outside_limit'
+                and row.get('constraint', 'parameter') == 'parameter' and row['quantity'] == 'Re'
+                and len(source) == 3 and source[0] in ('nu', 'nu_raw') and row['side'] in ('A', 'B')
+                and source[1] == field.metadata.get('parameters', {}).get('fluid_type_' + row['side'])
+                and source[2] == field.metadata.get('parameters', {}).get('tpms_type')
+                and 0 <= row['minimum'][0] < row['allowed_bounds'][0]
+                and row['maximum'][0] <= row['allowed_bounds'][1]):
+            reasons.append(f"{row['group']} {row['side']} {'/'.join(source)} outside the permitted range")
+    try:
+        if field.grid['dimension'] != 3:
+            raise ValueError('low Re corner admission requires a full 3D result')
+        dx, dy, dz = (np.asarray(field.grid['d' + axis]) for axis in 'xyz')
+        if any(d.ndim != 1 or not d.size or not np.all(np.isfinite(d) & (d > 0)) for d in (dx, dy, dz)):
+            raise ValueError('invalid cell widths')
+        volume = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
+        for side in 'AB':
+            sides[side] = _corner_heat_share(field, side, application['checks'], volume)
+            if sides[side]['heat_share'] > limit:
+                reasons.append(f'{side}: low Re heat share exceeds the limit')
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        reasons.append(f'field evidence: {error}')
+    return dict(passed=not reasons, max_heat_share=limit, sides=sides, reasons=list(dict.fromkeys(reasons)),
+                outside_checks=outside, design_eligible=qualification['design']['eligible'])
+
+
+def _optimization_acceptance(field, qualification, allow_nu_re_extrapolation, *, corner_limit=None):
     """Retain the strict verdict when a study permits finite Nu Re extrapolation."""
     strict = qualification['optimization']['passed'] is True
     outside = []
-    if (allow_nu_re_extrapolation and qualification['optimization']['reasons'] == ['applicability']
-            and qualification['model_scope']['passed'] is True):
+    all_outside = []
+    expert_scope = (allow_nu_re_extrapolation and qualification['optimization']['reasons'] == ['applicability']
+                    and qualification['model_scope']['passed'] is True)
+    corner = None
+    if not strict and (corner_limit is not None or 'applicability' in qualification['optimization']['reasons']):
         from tm1.postprocess.api import evaluate_applicability
         from tm1.data_types.portable_data import mutable_data
         application = evaluate_applicability(field)
-        outside = [dict(group=group, **mutable_data(row)) for group, rows in application['checks'].items()
+        outside = [dict(group=group, **mutable_data(row)) for group, rows in application.get('checks', {}).items()
                    for row in rows if row['within_limit'] is not True]
-        if application['missing'] or not all(
+        all_outside = outside
+        if corner_limit is not None:
+            corner = _low_re_corner_admission(field, qualification, application, outside, corner_limit)
+        if not expert_scope or application.get('missing') or not all(
                 row['status'] == 'outside_limit' and row['quantity'] == 'Re'
                 and row.get('constraint', 'parameter') == 'parameter'
                 and len(row['source']) == 3 and row['source'][0] in ('nu', 'nu_raw')
@@ -982,8 +1181,14 @@ def _optimization_acceptance(field, qualification, allow_nu_re_extrapolation):
                 and row['side'] in ('A', 'B') and row['minimum'][0] >= 0.
                 for row in outside):
             outside = []
-    return dict(passed=strict or bool(outside), strict_passed=strict,
-                nu_re_extrapolated=bool(outside), extrapolation_checks=outside)
+    accepted = outside or (corner['outside_checks'] if corner and corner['passed'] else [])
+    verdict = dict(passed=strict or bool(accepted), strict_passed=strict,
+                   nu_re_extrapolated=bool(accepted), extrapolation_checks=accepted)
+    if corner is not None:
+        verdict['low_re_corners'] = corner
+    elif not verdict['passed'] and 'applicability' in qualification['optimization']['reasons']:
+        verdict['outside_checks'] = all_outside
+    return verdict
 
 
 def aggregate_multi_condition(

@@ -20,6 +20,47 @@ from tests.python.gui_worker_support import configured_window
 native_path = native_3d.native_path
 
 
+@pytest.mark.parametrize('pair', [('air', 'air'), ('water', 'water'), ('water', 'air')])
+def test_smooth_batch_for_air_water_pairs(pair, native_path, tmp_path):
+    from tm1.data_types.compute_config import ComputeConfig
+    from tm1.preprocess.api import prepare_inlet_mass_capacities
+
+    config = ComputeConfig.from_dict(json.loads((native_3d.ROOT/'examples/three_module/air_3d.json').read_bytes()))
+    config.df_mode = 'cfd_smooth'
+    for side, fluid, temperature in zip('AB', pair, (345., 300.)):
+        settings = getattr(config, 'fluid_' + side)
+        settings.type, settings.T_in_K = fluid, temperature
+        settings.u_mps = .3 if fluid == 'water' else 10.
+        settings.P_in_Pa = 180000.
+    capacity = prepare_inlet_mass_capacities(config)
+    flows = [getattr(config, 'fluid_' + s).u_mps * capacity[s] for s in 'AB']
+    batch = evaluate_condition_batch([('pair', config, *flows)], output_dir=tmp_path/'batch',
+                                     workers=1, control=native_3d.control(native_path, cpu_threads=1))
+    row, = batch['conditions']
+    assert row['status'] == 'completed', row['reason']
+    assert 'failure_kind' not in row
+    _, field, performance = batch['results'][0]
+    assert tuple(field.metadata['parameters']['fluid_type_' + s] for s in 'AB') == pair
+    assert performance.metrics['Q_B'].value < 0
+
+
+def test_reversed_experimental_continuous_layout_fails_preparation(native_path, tmp_path):
+    from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
+
+    cfg = ComputeConfig.from_dict(json.loads((native_3d.ROOT/'examples/three_module/air_3d.json').read_bytes()))
+    cfg.fluid_A = replace(cfg.fluid_A, type='water', T_in_K=345., P_in_Pa=200000.)
+    cfg.fluid_B = replace(cfg.fluid_B, type='air', T_in_K=300., P_in_Pa=180000.)
+    cfg.df_mode = 'experimental'
+    cfg.zones = ZoneInputConfig(enabled=True, axis='continuous', config=dict(n_ctrl_x=2, n_ctrl_y=2,
+        symmetric_y=False, spline_order=1, L_bounds=[6., 8.], t_bounds=[.5, .6],
+        x_decision=[6.9, 7., 7., 7.] + [.6]*4))
+    batch = evaluate_condition_batch([('reversed', cfg, .1, .001)], output_dir=tmp_path/'batch',
+        workers=1, control=native_3d.control(native_path, cpu_threads=1), allow_low_re_corners=True)
+    row, = batch['conditions']
+    assert row['status'] == 'failed' and row['failure_kind'] == 'preparation'
+    assert 'experimental calibration currently requires uniform L/t' in row['reason']
+
+
 @pytest.fixture
 def win(native_path, tmp_path, monkeypatch):
     control = native_3d.control(native_path, cpu_threads=1)
