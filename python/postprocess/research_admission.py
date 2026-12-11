@@ -66,15 +66,25 @@ def _side_df_sources(field, side: str) -> list[Mapping[str, object]]:
     return sources
 
 
+_KNOWN_TRANSFER_FLAG_TEXTS = {
+    'size transfer': 'size_transfer',
+    'unknown port transfer': 'port_transfer',
+    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+}
+
+
 def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[str]]:
     transfer_flags: list[str] = []
     speed_flags: list[str] = []
+
+    def _add_transfer(tag: str) -> None:
+        if tag not in transfer_flags:
+            transfer_flags.append(tag)
+
     for section in ('design', 'optimization'):
         raw_transfer = (qualification.get(section) or {}).get('transfer_flags') or ()
         for item in raw_transfer:
-            text = str(item)
-            if text not in transfer_flags:
-                transfer_flags.append(text)
+            _add_transfer(str(item))
         raw_speed = (qualification.get(section) or {}).get('speed_extrapolation_flags') or ()
         for item in raw_speed:
             text = str(item)
@@ -87,14 +97,22 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
         for src in _side_df_sources(field, side):
             policy = src.get('transfer_policy')
             if isinstance(policy, str) and policy:
-                tag = f'{side}:transfer_policy={policy}'
-                if tag not in transfer_flags:
-                    transfer_flags.append(tag)
+                _add_transfer(f'{side}:transfer_policy={policy}')
             for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
                 if src.get(key) is True:
-                    tag = f'{side}:{key}'
-                    if tag not in transfer_flags:
-                        transfer_flags.append(tag)
+                    _add_transfer(f'{side}:{key}')
+            raw_flags = src.get('transfer_flags')
+            if isinstance(raw_flags, (list, tuple)):
+                for item in raw_flags:
+                    label = str(item).strip()
+                    if not label:
+                        continue
+                    mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                    _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
+            elif isinstance(raw_flags, str) and raw_flags.strip():
+                label = raw_flags.strip()
+                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
             if src.get('extrapolated') is True:
                 tag = f'{side}:df_velocity_extrapolated'
                 if tag not in speed_flags:
@@ -103,9 +121,15 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
     if isinstance(df_meta, Mapping):
         policy = df_meta.get('transfer_policy')
         if isinstance(policy, str) and policy:
-            tag = f'df_metadata:transfer_policy={policy}'
-            if tag not in transfer_flags:
-                transfer_flags.append(tag)
+            _add_transfer(f'df_metadata:transfer_policy={policy}')
+        raw_top = df_meta.get('transfer_flags')
+        if isinstance(raw_top, (list, tuple)):
+            for item in raw_top:
+                label = str(item).strip()
+                if label:
+                    _add_transfer(f'df_metadata:transfer_flag={label}')
+        elif isinstance(raw_top, str) and raw_top.strip():
+            _add_transfer(f'df_metadata:transfer_flag={raw_top.strip()}')
     return transfer_flags, speed_flags
 
 
@@ -289,6 +313,34 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
     )
 
 
+def _approved_hx_source(fluid: str | None, topology: str | None, sources: list[Mapping[str, object]]) -> tuple[bool, str]:
+    """Verify that recorded side D-F metadata comes from an approved air/water HX-effective source."""
+    if fluid not in ('air', 'water'):
+        return False, f'fluid={fluid}'
+    if topology not in ('Diamond', 'Gyroid'):
+        return False, f'topology={topology}'
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+    hx = load_preparation_df_parameters()['hx']
+    expected_campaign = (
+        str(hx['gyroid_air_calibration']['version'])
+        if (fluid == 'air' and topology == 'Gyroid')
+        else 'water-air-hx-7-6'
+    )
+    matched_hx = False
+    for src in sources:
+        scope = src.get('scope')
+        campaign = src.get('campaign')
+        if scope is not None and scope != 'HX-effective':
+            return False, f'scope={scope!r} is not HX-effective'
+        if campaign is not None and campaign != expected_campaign:
+            return False, f'campaign={campaign!r} != {expected_campaign!r}'
+        if scope == 'HX-effective' and campaign == expected_campaign:
+            matched_hx = True
+    if not matched_hx:
+        return False, f'missing approved HX-effective/{expected_campaign} source'
+    return True, ''
+
+
 def calibration_transfer_admission(field, qualification, transfer_flags):
     """Evaluate approved 1a (size/port) and water 1b (geometry) calibration transfer flags."""
     reasons: list[str] = []
@@ -310,11 +362,9 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
         fluid, topology = _side_fluid_and_topology(field, side)
         sources = _side_df_sources(field, side)
         if kind in ('size_transfer', 'port_transfer'):
-            if fluid is not None and fluid not in ('air', 'water'):
-                reasons.append(f'unapproved_transfer:{flag} (fluid={fluid})')
-                continue
-            if topology is not None and topology not in ('Diamond', 'Gyroid'):
-                reasons.append(f'unapproved_transfer:{flag} (topology={topology})')
+            hx_ok, hx_why = _approved_hx_source(fluid, topology, sources)
+            if not hx_ok:
+                reasons.append(f'unapproved_transfer:{flag} ({hx_why})')
                 continue
             admitted_flags.append(flag)
             exceptions.append('size_transfer' if kind == 'size_transfer' else 'unknown_port_transfer')
@@ -323,8 +373,9 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
             if fluid != 'water' or geom_app != 'water-geometry-transfer':
                 reasons.append(f'unapproved_transfer:{flag} (water single-geometry transfer only)')
                 continue
-            if topology is not None and topology not in ('Diamond', 'Gyroid'):
-                reasons.append(f'unapproved_transfer:{flag} (topology={topology})')
+            hx_ok, hx_why = _approved_hx_source(fluid, topology, sources)
+            if not hx_ok:
+                reasons.append(f'unapproved_transfer:{flag} ({hx_why})')
                 continue
             admitted_flags.append(flag)
             exceptions.append('water_geometry_transfer')

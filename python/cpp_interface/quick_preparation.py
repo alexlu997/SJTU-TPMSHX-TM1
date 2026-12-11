@@ -4,8 +4,32 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from tm1.run_control.diagnostics import QuickDesignDragVelocityError, diagnosed
+
 from . import _native_df, _native_flow, _native_properties, extensions
 from ._native_values import real_array, real_scalar
+
+
+def _raise_quick_error(operation, status, message, reason, detail, state):
+    if status == 1 and reason:
+        _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
+    if (
+        status == 1
+        and isinstance(detail, tuple)
+        and len(detail) == 6
+        and detail[0] == 'df_velocity_window'
+    ):
+        _, side, fluid, inlet_u, lo_u, hi_u = detail
+        problem = QuickDesignDragVelocityError(message)
+        details = dict(
+            side=str(side),
+            fluid=str(fluid),
+            inlet_u_mps=float(inlet_u),
+            application_u_mps=(float(lo_u), float(hi_u)),
+        )
+        problem.details = details
+        raise diagnosed(problem, 'df.velocity_outside_application', **details) from None
+    _native_flow._check_status(operation, status, message)
 
 
 def quick_side_selection(topology, fluid, cell_mm, wall_mm):
@@ -73,13 +97,12 @@ def _native_result(state, observe):
     try:
         if state.full:
             operation = 'tpmshx_prepare_quick_design_v3'
-            status, message, reason, handle = module.prepare_quick_design(
+            status, message, reason, raw_handle = module.prepare_quick_design(
                 values, str(state.topo), str(state.arrangement), str(state.prop_model),
                 tuple(state.fluids), True, chi, bool(state.strict), initial, df_mode)
             if status:
-                if status == 1 and reason:
-                    _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
-                _native_flow._check_status(operation, status, message)
+                _raise_quick_error(operation, status, message, reason, raw_handle, state)
+            handle = raw_handle
             info = handle.pressure_info()
             _fractions, ranges, floating_events, pressures = info[:4]
             state.drag_info = info[4] if len(info) > 4 else None
@@ -90,9 +113,7 @@ def _native_result(state, observe):
                 values, str(state.topo), str(state.arrangement), str(state.prop_model),
                 tuple(state.fluids), True, chi, bool(state.strict), df_mode)
             if status:
-                if status == 1 and reason:
-                    _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
-                _native_flow._check_status(operation, status, message)
+                _raise_quick_error(operation, status, message, reason, payload, state)
             _fractions, ranges, floating_events, pressures = payload[:4]
             state.drag_info = payload[4] if len(payload) > 4 else None
         def collect_range(arr, lower, upper):

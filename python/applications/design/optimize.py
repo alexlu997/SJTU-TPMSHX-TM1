@@ -22,7 +22,8 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
                      height=None, control: RunControl | None = None,
                      max_span_m: float | None = None,
                      max_length_m: float | None = None,
-                     df_mode: str = "cfd_smooth") -> Design:
+                     df_mode: str = "cfd_smooth",
+                     _study_drag_basis: dict | None = None) -> Design:
     """从 baseline (topo,l,t) warm-start, Nelder-Mead 在凸包内对 (l,t) 求 min-V。
     外形每评估由 size_fixed_cell 内定 (串行, 每次一整定尺含 all-K 校正 → 单次贵)。
     不可行/不优于 baseline → 回退 baseline。
@@ -37,12 +38,18 @@ def warm_start_joint(cases, baseline: Design, arrangement: str = "cross",
         bound_kwargs['max_length_m'] = max_length_m
     topo = baseline.topo
     l_bounds, t_bounds = L_BOUNDS, T_BOUNDS
-    if df_mode != "cfd_smooth":
-        from tm1.preprocess.quick_design import resolve_study_drag_basis
-        study_basis = resolve_study_drag_basis(cases, [(topo, baseline.l, baseline.t)], df_mode=df_mode)
+    study_basis = _study_drag_basis
+    if study_basis is None and df_mode != "cfd_smooth":
+        baseline_basis = getattr(baseline, 'drag_basis', None)
+        if baseline_basis is not None and baseline_basis.get('stayed_smooth'):
+            study_basis = dict(baseline_basis, refine_bounds=None)
+        else:
+            from tm1.preprocess.quick_design import resolve_study_drag_basis
+            study_basis = resolve_study_drag_basis(cases, [(topo, baseline.l, baseline.t)], df_mode=df_mode)
+    if study_basis is not None:
         bound_kwargs['df_mode'] = study_basis['effective_df_mode']
         bound_kwargs['_study_drag_basis'] = study_basis
-        if study_basis['refine_bounds'] is not None:
+        if study_basis.get('refine_bounds') is not None:
             l_bounds, t_bounds = study_basis['refine_bounds']
             if l_bounds[0] >= l_bounds[1] and t_bounds[0] >= t_bounds[1]:
                 return baseline

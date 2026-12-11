@@ -61,8 +61,8 @@ def route_values(argv=None):
                     help="对可行 Top-K 候选执行 3D 复核与细网核对")
     ap.add_argument("--verify-top-k", type=int, default=3,
                     help="3D 复核候选数 Top-K (默认 3)")
-    ap.add_argument("--verify-df-mode", choices=["cfd_smooth", "experimental"], default="cfd_smooth",
-                    help="3D 复核单一阻力口径 (默认 cfd_smooth)")
+    ap.add_argument("--verify-df-mode", choices=["cfd_smooth", "experimental"], default=None,
+                    help="3D 复核单一阻力口径 (默认继承 --df-mode)")
     ap.add_argument("--verify-ports", choices=["full_open", "shanghai_staggered"], default="full_open",
                     help="3D 复核端口布置模板 (默认 full_open)")
     ap.add_argument("--verify-port-wall-refine", choices=["auto", "on", "off"], default="auto",
@@ -127,11 +127,17 @@ def route_values(argv=None):
     if a.record is not None:
         values['record_file'] = a.record
     if a.verify_3d:
+        verify_df_mode = a.df_mode if a.verify_df_mode is None else a.verify_df_mode
+        if a.df_mode == "experimental" and verify_df_mode != "experimental":
+            ap.error(
+                "--df-mode experimental cannot be paired with --verify-df-mode cfd_smooth; "
+                "Quick Design and 3D verification must use the same drag basis"
+            )
         pwr_map = {'auto': 'auto', 'on': True, 'off': False}
         verify_spec = dict(
             enabled=True,
             top_k=a.verify_top_k,
-            df_mode=a.verify_df_mode,
+            df_mode=verify_df_mode,
             port_template=a.verify_ports,
             port_wall_refine=pwr_map[a.verify_port_wall_refine],
             fine_check=not a.verify_no_fine_check,

@@ -34,13 +34,14 @@ from tm1.data_types.compute_config import (
 from tm1.data_types.portable_data import mutable_data
 from tm1.physical_models.df_surrogate.experimental_correction import apply_correction, correction_scale
 from tm1.postprocess.api import evaluate, evaluate_qualification
-from tm1.postprocess.claims import EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED
+from tm1.postprocess.claims import EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED, claim_fields
 from tm1.postprocess.research_admission import (
     calibration_transfer_admission,
     evaluate_research_acceptance,
 )
 from tm1.preprocess.api import prepare_case, prepare_quick_design
-from tm1.preprocess.quick_design import resolve_study_drag_basis
+from tm1.preprocess.quick_design import pressure_fractions, resolve_study_drag_basis
+from tm1.run_control.diagnostics import QuickDesignDragVelocityError
 from tm1.solvers.api import run_case
 
 
@@ -654,3 +655,354 @@ def test_verify_3d_real_end_to_end_approved_exceptions_and_unapproved_block(monk
     rep_bad = _run_track(bad_field, bad_perf, allow_ct=True, allow_spd=True)
     assert rep_bad["recommendation_track"] == "none"
     assert rep_bad["recommended"] is None
+
+
+# ---------------------------------------------------------------------------
+# 6. Astra Round 1 review regressions (R1-01, R1-03 .. R1-08, R1-10)
+# ---------------------------------------------------------------------------
+
+def test_r1_01_water_geometry_transfer_array_lengths_and_nonfinite_guards():
+    import numpy as np
+
+    # Scalar broadcast works cleanly for water non-7/0.6.
+    sel_scalar = _native_df.select_correction(
+        "Gyroid", "water", False, np.asarray(6.0), np.asarray(0.5), np.asarray(0.15)
+    )
+    assert sel_scalar.geometry_transfer is True
+    assert sel_scalar.scale_F == pytest.approx(float(_independent_df_json()["hx"]["sf"]["water"]["Gyroid"]), rel=0, abs=1e-15)
+
+    # Unequal-length vectors: check lengths and walls by their own sizes without OOB read.
+    sel_unequal = _native_df.select_correction(
+        "Gyroid", "water", False,
+        np.asarray([6.0, 7.0], dtype=np.float64),
+        np.asarray([0.4, 0.5, 0.6], dtype=np.float64),
+        np.asarray(0.15),
+    )
+    assert sel_unequal.geometry_transfer is True
+
+    # Out-of-table entry in the tail of walls (index >= len(lengths)) MUST be rejected!
+    with pytest.raises(ValueError, match="CFD table"):
+        _native_df.select_correction(
+            "Gyroid", "water", False,
+            np.asarray([6.0], dtype=np.float64),
+            np.asarray([0.4, 0.9], dtype=np.float64),
+            np.asarray(0.15),
+        )
+
+    # NaN / Inf in lengths or walls MUST be rejected!
+    for bad_l, bad_t in (
+        (np.asarray([math.nan]), np.asarray([0.5])),
+        (np.asarray([math.inf]), np.asarray([0.5])),
+        (np.asarray([6.0]), np.asarray([math.nan])),
+        (np.asarray([6.0]), np.asarray([-math.inf])),
+    ):
+        with pytest.raises(ValueError, match="CFD table"):
+            _native_df.select_correction("Gyroid", "water", False, bad_l, bad_t, np.asarray(0.15))
+
+
+def test_r1_03_unknown_transfer_flags_and_unapproved_source_block_eligibility_and_recommendation():
+    cfg = _shanghai_air_water_cfg(l_dom=0.182, h_dom=0.042, lz=0.042, air_u=12.0, water_u=0.15)
+    cfg.solver = SolverConfig(Nx=6, Ny=4, Nz=2, max_outer_ltne=20)
+    case = prepare_case(cfg, case_id="r1-03-base")
+    field = run_case(case)
+
+    # 1. Inject an unknown transfer flag in df_metadata -> strict ineligible AND research rejects.
+    meta_unknown = mutable_data(field.metadata)
+    meta_unknown["df_metadata"]["A"]["transfer_flags"] = ["experimental_custom_flag"]
+    field_unknown = replace(field, metadata=meta_unknown)
+    perf_unknown = evaluate(field_unknown)
+    assert perf_unknown.qualification["design"]["eligible"] is False
+    assert "calibration_transfer" in perf_unknown.qualification["design"]["reasons"]
+    assert any("experimental_custom_flag" in f for f in perf_unknown.qualification["design"]["transfer_flags"])
+    acc_unknown = evaluate_research_acceptance(
+        field_unknown, perf_unknown.qualification,
+        allow_calibration_transfer=True, allow_df_speed_admission=True,
+    )
+    assert acc_unknown["passed"] is False
+
+    # 2. Inject an unknown transfer flag in parameters.df_application -> also blocked!
+    meta_app_unknown = mutable_data(field.metadata)
+    meta_app_unknown["parameters"]["df_application"]["B"]["transfer_flags"] = ["unapproved_port_model"]
+    field_app_unknown = replace(field, metadata=meta_app_unknown)
+    perf_app_unknown = evaluate(field_app_unknown)
+    assert perf_app_unknown.qualification["design"]["eligible"] is False
+    assert evaluate_research_acceptance(
+        field_app_unknown, perf_app_unknown.qualification,
+        allow_calibration_transfer=True, allow_df_speed_admission=True,
+    )["passed"] is False
+
+    # 3. size_transfer on a CFD-smooth-wall source is NOT an approved 1a exception!
+    meta_smooth_size = mutable_data(field.metadata)
+    meta_smooth_size["parameters"]["df_application"]["A"]["scope"] = "CFD-smooth-wall"
+    meta_smooth_size["parameters"]["df_application"]["A"]["campaign"] = "water-sco2-cfd-fixed-v2"
+    meta_smooth_size["parameters"]["df_application"]["A"]["size_transfer"] = True
+    meta_smooth_size["df_metadata"]["A"]["scope"] = "CFD-smooth-wall"
+    meta_smooth_size["df_metadata"]["A"]["campaign"] = "water-sco2-cfd-fixed-v2"
+    field_smooth_size = replace(field, metadata=meta_smooth_size)
+    perf_smooth_size = evaluate(field_smooth_size)
+    assert perf_smooth_size.qualification["design"]["eligible"] is False
+    adm = calibration_transfer_admission(
+        field_smooth_size,
+        perf_smooth_size.qualification,
+        perf_smooth_size.qualification["design"]["transfer_flags"],
+    )
+    assert adm["passed"] is False
+    assert any("HX-effective" in r for r in adm["reasons"])
+    assert evaluate_research_acceptance(
+        field_smooth_size, perf_smooth_size.qualification,
+        allow_calibration_transfer=True, allow_df_speed_admission=True,
+    )["passed"] is False
+
+
+def test_r1_04_quick_design_enforces_application_u_window_without_switching_to_smooth():
+    # Direct pressure_fractions / forward reject speeds outside application_u_mps.
+    dc_slow = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=350.0, P_in_h=101_325.0, mdot_h=1.0,
+        cold_fluid="water", T_in_c=300.0, P_in_c=200_000.0, mdot_c=10.0,
+        Q=25_000.0, dPlim_h=0.05, dPlim_c=0.10,
+    )
+    # At s=1.0 m, Lx=0.5 m: air u_in ~ 2.9 m/s < 3.9128 m/s (application_u_mps lower bound).
+    with pytest.raises(QuickDesignDragVelocityError) as exc_low:
+        pressure_fractions(dc_slow, "Gyroid", 7.0, 0.6, s=1.0, Lx=0.5, arrangement="cross", df_mode="experimental")
+    assert exc_low.value.details["side"] == "A"
+    assert exc_low.value.details["fluid"] == "air"
+    assert exc_low.value.details["inlet_u_mps"] < exc_low.value.details["application_u_mps"][0]
+
+    # At s=0.10 m, Lx=0.5 m: air u_in ~ 290 m/s > 24.55 m/s (application_u_mps upper bound).
+    with pytest.raises(QuickDesignDragVelocityError) as exc_high:
+        forward(dc_slow, "Gyroid", 7.0, 0.6, s=0.10, Lx=0.5, arrangement="cross", prop_model="const", df_mode="experimental")
+    assert exc_high.value.details["side"] == "A"
+    assert exc_high.value.details["inlet_u_mps"] > exc_high.value.details["application_u_mps"][1]
+
+    # Tiny flow where NO s in [0.028, 0.45] m can reach u_in >= 3.9128 m/s -> rejected with quick.df_velocity_window,
+    # NEVER silently switched to cfd_smooth!
+    dc_impossible = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=350.0, P_in_h=101_325.0, mdot_h=1e-4,
+        cold_fluid="water", T_in_c=300.0, P_in_c=200_000.0, mdot_c=0.05,
+        Q=2.0, dPlim_h=0.50, dPlim_c=0.50,
+    )
+    d_rej = size_fixed_cell(
+        [dc_impossible], "Gyroid", 7.0, 0.6,
+        arrangement="cross", prop_model="const",
+        max_span_m=0.45, max_length_m=0.45, df_mode="experimental",
+    )
+    assert d_rej.feasible is False
+    assert d_rej.code == "quick.df_velocity_window"
+    assert d_rej.drag_basis["effective_df_mode"] == "experimental"
+    assert d_rej.drag_basis["stayed_smooth"] is False
+
+
+def test_r1_05_refinement_and_cli_verify_3d_inherit_study_drag_basis(tmp_path, monkeypatch):
+    from tm1.applications.design import cli, optimize, workflow
+
+    # Keep Nelder-Mead iterations small in unit tests while exercising the full refine=True path.
+    orig_wsj = optimize.warm_start_joint
+    seen_bases = []
+
+    def _fast_wsj(*args, **kwargs):
+        seen_bases.append(kwargs.get("_study_drag_basis"))
+        kwargs.setdefault("maxiter", 2)
+        return orig_wsj(*args, **kwargs)
+
+    monkeypatch.setattr(optimize, "warm_start_joint", _fast_wsj)
+
+    # 1. Mixed-basis auto study with refine=True MUST keep stayed_smooth through refinement!
+    dc = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=380.0, P_in_h=200_000.0, mdot_h=0.5,
+        cold_fluid="air", T_in_c=300.0, P_in_c=200_000.0, mdot_c=0.5,
+        Q=8_000.0, dPlim_h=0.10, dPlim_c=0.10,
+    )
+    mixed_nodes = dict(topo=["Gyroid"], l=[7.0], t=[0.5, 0.6])
+    res_exp, best_exp = run_design(
+        [dc], mode="auto", arrangement="cross", nodes=mixed_nodes,
+        refine=True, prop_model="const", max_span_m=0.60, max_length_m=0.60,
+        n_jobs=1, df_mode="experimental",
+    )
+    res_smooth, best_smooth = run_design(
+        [dc], mode="auto", arrangement="cross", nodes=mixed_nodes,
+        refine=True, prop_model="const", max_span_m=0.60, max_length_m=0.60,
+        n_jobs=1, df_mode="cfd_smooth",
+    )
+    assert best_exp is not None and best_smooth is not None
+    assert seen_bases[0] is not None and seen_bases[0]["stayed_smooth"] is True
+    assert [d.V for d in res_exp] == [d.V for d in res_smooth]
+    assert all(d.drag_basis["stayed_smooth"] is True for d in res_exp)
+    assert best_exp.drag_basis["effective_df_mode"] == "cfd_smooth"
+
+    # 2. CLI --df-mode experimental --verify-3d inherits experimental, never silently cfd_smooth.
+    xlsx = tmp_path / "cases.xlsx"
+    xlsx.write_bytes(b"")
+    out_xlsx = tmp_path / "out.xlsx"
+    values, _ = cli.route_values([
+        "--xlsx", str(xlsx), "--out", str(out_xlsx),
+        "--df-mode", "experimental", "--verify-3d",
+    ])
+    assert values["df_mode"] == "experimental"
+    assert values["verify_3d"]["df_mode"] == "experimental"
+
+    # 3. CLI rejects mismatched --df-mode experimental + --verify-df-mode cfd_smooth.
+    with pytest.raises(SystemExit):
+        cli.route_values([
+            "--xlsx", str(xlsx), "--out", str(out_xlsx),
+            "--df-mode", "experimental", "--verify-3d", "--verify-df-mode", "cfd_smooth",
+        ])
+
+    # 4. Workflow rejects verify_3d under experimental when screening stayed smooth!
+    with pytest.raises(ValueError, match="stayed smooth"):
+        workflow._run_verification_3d(
+            res_exp, [dc],
+            dict(df_mode="experimental", k_s_W_mK=16.0, rho_s_kg_m3=7900.0,
+                 verify_3d=dict(enabled=True, df_mode="experimental")),
+            control=None,
+        )
+
+
+def test_r1_06_per_candidate_drag_basis_records_own_scale_f_and_geometry_transfer():
+    ref = _independent_df_json()
+    # Air specimen study across L=6 and L=8 (t=0.5): distinct per-candidate scale_F!
+    dc_air = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=1.0,
+        cold_fluid="air", T_in_c=350.0, P_in_c=150_000.0, mdot_c=1.0,
+        Q=25_000.0, dPlim_h=0.10, dPlim_c=0.10,
+    )
+    res_air, _ = run_design(
+        [dc_air], mode="auto", arrangement="cross",
+        nodes=dict(topo=["Gyroid"], l=[6.0, 8.0], t=[0.5]),
+        prop_model="const", max_span_m=2.0, max_length_m=2.0,
+        n_jobs=1, df_mode="experimental",
+    )
+    assert len(res_air) == 2
+    sf_6_05 = float(ref["air_specimen"]["sf"]["Gyroid"][0][2])
+    sf_8_05 = float(ref["air_specimen"]["sf"]["Gyroid"][1][2])
+    assert sf_6_05 != sf_8_05
+    assert res_air[0].drag_basis["sides"]["A"]["scale_F"] == pytest.approx(sf_6_05, rel=0, abs=1e-15)
+    assert res_air[1].drag_basis["sides"]["A"]["scale_F"] == pytest.approx(sf_8_05, rel=0, abs=1e-15)
+
+    # Water study across 7/0.6 and 6/0.5: geometry_transfer False on 7/0.6, True on 6/0.5!
+    dc_water = DesignCase(
+        case=1,
+        hot_fluid="water", T_in_h=350.0, P_in_h=300_000.0, mdot_h=1.0,
+        cold_fluid="water", T_in_c=300.0, P_in_c=300_000.0, mdot_c=1.0,
+        Q=25_000.0, dPlim_h=0.20, dPlim_c=0.20,
+    )
+    res_w, _ = run_design(
+        [dc_water], mode="auto", arrangement="cross",
+        nodes=dict(topo=["Gyroid"], l=[6.0, 7.0], t=[0.5, 0.6]),
+        prop_model="const", max_span_m=1.0, max_length_m=1.0,
+        n_jobs=1, df_mode="experimental",
+    )
+    by_lt = {(d.l, d.t): d.drag_basis["sides"]["A"]["geometry_transfer"] for d in res_w}
+    assert by_lt[(7.0, 0.6)] is False
+    assert by_lt[(6.0, 0.5)] is True
+
+
+def test_r1_07_verify_3d_custom_ports_reject_sco2_and_co2_in_experimental_mode():
+    custom_port_a = dict(
+        kind="partial_template",
+        side_A=dict(in_ctr_frac=0.3, in_w_frac=0.2, out_ctr_frac=0.7, out_w_frac=0.2),
+    )
+    custom_port_b = dict(
+        kind="partial_template",
+        side_B=dict(in_ctr_frac=0.3, in_w_frac=0.2, out_ctr_frac=0.7, out_w_frac=0.2),
+    )
+    cand = Design(
+        feasible=True, topo="Gyroid", l=7.0, t=0.6,
+        s=0.042, Lx=0.182, arrangement="cross", height=0.042,
+    )
+    for bad_fluid in ("sco2", "co2"):
+        case_bad_a = DesignCase(
+            case=1,
+            hot_fluid=bad_fluid, T_in_h=450.0, P_in_h=10e6, mdot_h=0.5,
+            cold_fluid="water", T_in_c=300.0, P_in_c=200_000.0, mdot_c=0.5,
+            Q=5_000.0, dPlim_h=0.10, dPlim_c=0.10,
+        )
+        with pytest.raises(ValueError, match="custom partial_template port on side A"):
+            verify_3d.build_3d_config(cand, case_bad_a, grid=(8, 4, 4), port_template=custom_port_a, df_mode="experimental")
+        case_bad_b = DesignCase(
+            case=1,
+            hot_fluid="air", T_in_h=350.0, P_in_h=120_000.0, mdot_h=0.05,
+            cold_fluid=bad_fluid, T_in_c=350.0, P_in_c=10e6, mdot_c=0.5,
+            Q=5_000.0, dPlim_h=0.10, dPlim_c=0.10,
+        )
+        with pytest.raises(ValueError, match="custom partial_template port on side B"):
+            verify_3d.build_3d_config(cand, case_bad_b, grid=(8, 4, 4), port_template=custom_port_b, df_mode="experimental")
+    # Approved air/water sides succeed!
+    case_ok = DesignCase(
+        case=1,
+        hot_fluid="air", T_in_h=350.0, P_in_h=120_000.0, mdot_h=0.05,
+        cold_fluid="water", T_in_c=300.0, P_in_c=200_000.0, mdot_c=0.1,
+        Q=2_000.0, dPlim_h=0.10, dPlim_c=0.10,
+    )
+    cfg_ok = verify_3d.build_3d_config(cand, case_ok, grid=(8, 4, 4), port_template=custom_port_a, df_mode="experimental")
+    assert cfg_ok.df_mode == "experimental"
+
+
+def test_r1_08_claims_record_each_used_exception_separately_and_pass_schema():
+    import jsonschema
+    from tm1.applications.protocol.catalog import Catalog
+
+    # Meter-scale 6 m/s air/air case -> has BOTH calibration_transfer (size_transfer) AND df_speed_admission!
+    cfg_6 = ComputeConfig(
+        fluid_A=FluidConfig(type="air", u_mps=6.0, T_in_K=400.0, P_in_Pa=150_000.0),
+        fluid_B=FluidConfig(type="air", u_mps=10.0, T_in_K=350.0, P_in_Pa=150_000.0),
+        geometry=GeometryConfig(tpms="Gyroid", L_cell_mm=7.0, t_wall_mm=0.6, L_dom_m=1.0, H_dom_m=0.5, Lz_m=0.5),
+        solver=SolverConfig(Nx=8, Ny=4, Nz=4, max_outer_ltne=25),
+        bc_A=PartialBCConfig(dir=0),
+        bc_B=PartialBCConfig(dir=2),
+        extrap=ExtrapPolicy(allow=True),
+        df_mode="experimental",
+    )
+    field_6 = run_case(prepare_case(cfg_6, case_id="r1-08-both"))
+    perf_6 = evaluate(field_6)
+    acc_both = evaluate_research_acceptance(
+        field_6, perf_6.qualification,
+        corner_limit=0.05, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert acc_both["passed"] is True
+    claims_both = claim_fields(
+        "bo_condition",
+        perf_6.qualification,
+        applicability_evidence=field_6.metadata.get("applicability_evidence"),
+        study_acceptance=acc_both,
+    )
+    assert claims_both["study"]["exception"] == "multiple"
+    kinds = [entry["kind"] for entry in claims_both["study"]["exceptions"]]
+    assert kinds == ["df_speed_admission", "calibration_transfer"]
+    spd_entry, tr_entry = claims_both["study"]["exceptions"]
+    assert len(spd_entry["checks"]) >= 1
+    assert any("df_velocity_extrapolated" in f for f in spd_entry["flags"])
+    assert tr_entry["checks"] == []
+    assert any("size_transfer" in f for f in tr_entry["flags"])
+    # The inlet u range row is marked study_exception=True!
+    inlet_u_rows = [r for r in claims_both["ranges"] if r["quantity"] == "inlet u" and r["side"] == "A"]
+    assert inlet_u_rows and inlet_u_rows[0]["study_exception"] is True
+
+    # Calibration-transfer-only case (meter-scale 10 m/s) -> exception == "calibration_transfer".
+    cfg_10 = replace(cfg_6, fluid_A=FluidConfig(type="air", u_mps=10.0, T_in_K=400.0, P_in_Pa=150_000.0))
+    field_10 = run_case(prepare_case(cfg_10, case_id="r1-08-transfer-only"))
+    perf_10 = evaluate(field_10)
+    acc_tr = evaluate_research_acceptance(
+        field_10, perf_10.qualification,
+        corner_limit=0.05, allow_df_speed_admission=False, allow_calibration_transfer=True,
+    )
+    claims_tr = claim_fields(
+        "bo_condition",
+        perf_10.qualification,
+        applicability_evidence=field_10.metadata.get("applicability_evidence"),
+        study_acceptance=acc_tr,
+    )
+    assert claims_tr["study"]["exception"] == "calibration_transfer"
+    assert len(claims_tr["study"]["exceptions"]) == 1
+    assert claims_tr["study"]["exceptions"][0]["kind"] == "calibration_transfer"
+    assert any("size_transfer" in f for f in claims_tr["study"]["exceptions"][0]["flags"])
+
+    # Validate both claim dicts against the protocol JSON schema!
+    catalog = Catalog()
+    schema = {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/claims"}
+    validator = jsonschema.Draft202012Validator(schema, registry=catalog.registry)
+    validator.validate(claims_both)
+    validator.validate(claims_tr)

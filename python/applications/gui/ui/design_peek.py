@@ -1140,7 +1140,13 @@ class QuickVerificationPanel(QWidget):
             elif is_winner:
                 caption = verification["recommendation_label_zh"]
                 if track == "exploration":
-                    names = {"low_re_corners": "低 Re 死角热量占比（上限 5%）"}
+                    names = {
+                        "low_re_corners": "低 Re 死角热量占比（上限 5%）",
+                        "size_transfer": "尺寸迁移（决策 1a-A，仅芯体阻力，无实物验证）",
+                        "unknown_port_transfer": "未知/自定义端口迁移（决策 1a-A，无联箱压损与实物验证）",
+                        "water_geometry_transfer": "水侧单几何来源迁移（决策 1b 水侧）",
+                        "df_speed_admission": "准备窗内速度研究准入（决策 1c-A，该速度无实测数据）",
+                    }
                     used = recommended["exceptions_used"]
                     detail.append("采用的研究例外：" + "、".join(names.get(key, key) for key in used))
                     if "low_re_corners" in used:

@@ -61,12 +61,11 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
                     if msg not in unsupported_reasons:
                         unsupported_reasons.append(msg)
                     continue
-                key = (sel['campaign'], sel['scope'])
+                key = (fluid, sel['campaign'], sel['scope'])
                 side_keys[side].setdefault(key, sel)
                 if sample_sides[side] is None:
                     sample_sides[side] = dict(
-                        fluid=fluid, scale_F=sel['scale_F'], campaign=sel['campaign'],
-                        scope=sel['scope'], geometry_transfer=sel['geometry_transfer'],
+                        fluid=fluid, campaign=sel['campaign'], scope=sel['scope'],
                     )
 
     if unsupported_reasons:
@@ -82,7 +81,7 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
     mixed = []
     for side in ('A', 'B'):
         if len(side_keys[side]) > 1:
-            labels = ', '.join(f'{camp}/{scope}' for camp, scope in side_keys[side])
+            labels = ', '.join(f'{fluid}/{camp}/{scope}' for fluid, camp, scope in side_keys[side])
             mixed.append(f'side {side} mixes [{labels}]')
     if mixed:
         return dict(
@@ -120,6 +119,30 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
         sides=sample_sides,
         refine_bounds=((l_lo, l_hi), (t_lo, t_hi)),
     )
+
+
+def candidate_drag_basis(cases, topo: str, l_mm: float, t_mm: float, study_basis: dict | None) -> dict | None:
+    """Return this candidate's exact drag_basis record from the resolved study basis."""
+    if study_basis is None or study_basis.get('requested_df_mode', 'cfd_smooth') == 'cfd_smooth':
+        return None
+    record = {k: v for k, v in study_basis.items() if k != 'refine_bounds'}
+    if study_basis.get('stayed_smooth') or study_basis.get('effective_df_mode') != 'experimental':
+        return record
+    hot_fluid = _fluid_name(cases[0].hot_fluid)
+    cold_fluid = _fluid_name(cases[0].cold_fluid)
+    sides = {}
+    for side, fluid in (('A', hot_fluid), ('B', cold_fluid)):
+        sel = quick_side_selection(topo, fluid, l_mm, t_mm)
+        sides[side] = dict(
+            fluid=fluid,
+            scale_K=1.0,
+            scale_F=float(sel['scale_F']),
+            campaign=str(sel['campaign']),
+            scope=str(sel['scope']),
+            geometry_transfer=bool(sel['geometry_transfer']),
+        )
+    record['sides'] = sides
+    return record
 
 
 def _format_drag_basis(state) -> dict | None:

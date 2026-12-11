@@ -186,11 +186,35 @@ def _validate_strict_refinement(coarse: tuple[int, int, int], fine: tuple[int, i
         )
 
 
-def _validate_df_mode_and_ports(df_mode: str, template: Mapping[str, Any]) -> None:
+def _validate_df_mode_and_ports(
+    df_mode: str,
+    template: Mapping[str, Any],
+    cases: Sequence[DesignCase] | None = None,
+) -> None:
     if df_mode not in ('cfd_smooth', 'experimental'):
         raise ValueError(f'unsupported df_mode: {df_mode!r}')
-    if template.get('kind') not in ('full_open', 'shanghai_staggered', 'partial_template'):
-        raise ValueError(f'unsupported port_template kind: {template.get("kind")!r}')
+    kind = template.get('kind')
+    if kind not in ('full_open', 'shanghai_staggered', 'partial_template'):
+        raise ValueError(f'unsupported port_template kind: {kind!r}')
+    if df_mode == 'experimental' and kind == 'partial_template':
+        if cases is None:
+            raise ValueError(
+                'custom partial_template ports in experimental mode require operating cases '
+                'to verify per-side air/water authorization'
+            )
+        has_side_a = bool(template.get('side_A'))
+        has_side_b = bool(template.get('side_B'))
+        for item in cases:
+            if has_side_a and item.hot_fluid not in ('air', 'water'):
+                raise ValueError(
+                    f'condition {item.case}: custom partial_template port on side A in experimental mode '
+                    f'is supported only for air and water, got {item.hot_fluid!r}'
+                )
+            if has_side_b and item.cold_fluid not in ('air', 'water'):
+                raise ValueError(
+                    f'condition {item.case}: custom partial_template port on side B in experimental mode '
+                    f'is supported only for air and water, got {item.cold_fluid!r}'
+                )
 
 
 def _validate_grid_tuple(grid: Sequence[int] | None, name: str) -> tuple[int, int, int] | None:
@@ -595,7 +619,7 @@ def build_3d_config(
 ) -> ComputeConfig:
     """Build a 3D ComputeConfig for one (Design, DesignCase) pair with hot->A and cold->B."""
     template = normalize_port_template(port_template)
-    _validate_df_mode_and_ports(df_mode, template)
+    _validate_df_mode_and_ports(df_mode, template, [case])
     if not (math.isfinite(case.T_in_h) and math.isfinite(case.T_in_c) and case.T_in_h > case.T_in_c):
         raise ValueError(
             f'condition {case.case}: hot inlet temperature ({case.T_in_h} K) must exceed '
@@ -927,6 +951,13 @@ def _evaluate_partial_constraints(
     }
 
 
+_KNOWN_TRANSFER_FLAG_TEXTS = {
+    'size transfer': 'size_transfer',
+    'unknown port transfer': 'port_transfer',
+    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+}
+
+
 def detect_transfer_and_extrapolation_flags(
     field_metadata: Mapping[str, Any],
     qualification: Mapping[str, Any],
@@ -942,9 +973,12 @@ def detect_transfer_and_extrapolation_flags(
 
     params = field_metadata.get('parameters') or {}
     df_app = params.get('df_application') if isinstance(params, Mapping) else {}
+    flow_inputs = params.get('flow_inputs') if isinstance(params, Mapping) else {}
     df_meta = field_metadata.get('df_metadata') if isinstance(field_metadata, Mapping) else {}
     if not isinstance(df_app, Mapping):
         df_app = {}
+    if not isinstance(flow_inputs, Mapping):
+        flow_inputs = {}
     if not isinstance(df_meta, Mapping):
         df_meta = {}
     meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
@@ -954,7 +988,9 @@ def detect_transfer_and_extrapolation_flags(
         merged_side = _drag_source_entry(side, df_app.get(side), df_meta.get(side), meta_mode)
         if merged_side:
             drag_sources[side] = merged_side
-        for src in (df_app.get(side), df_meta.get(side)):
+        fi_side = flow_inputs.get(side)
+        fi_meta = fi_side.get('metadata') if isinstance(fi_side, Mapping) else None
+        for src in (df_app.get(side), df_meta.get(side), fi_meta):
             if not isinstance(src, Mapping):
                 continue
             policy = src.get('transfer_policy')
@@ -979,6 +1015,26 @@ def detect_transfer_and_extrapolation_flags(
                             'campaign': src.get('campaign'),
                             'scope': src.get('scope'),
                         })
+            raw_flags = src.get('transfer_flags')
+            flag_items = (
+                list(raw_flags) if isinstance(raw_flags, (list, tuple))
+                else [raw_flags] if isinstance(raw_flags, str)
+                else []
+            )
+            for item in flag_items:
+                label = str(item).strip()
+                if not label:
+                    continue
+                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                flag = f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}'
+                if flag not in transfer_flags:
+                    transfer_flags.append(flag)
+                    transfer_sources.append({
+                        'side': side,
+                        'flag': mapped or label,
+                        'campaign': src.get('campaign'),
+                        'scope': src.get('scope'),
+                    })
             if src.get('extrapolated') is True:
                 flag = f'{side}:df_velocity_extrapolated'
                 if flag not in df_extrapolation_flags:
@@ -990,6 +1046,18 @@ def detect_transfer_and_extrapolation_flags(
         flag = f'df_metadata:transfer_policy={policy}'
         if flag not in transfer_flags:
             transfer_flags.append(flag)
+    raw_top_flags = df_meta.get('transfer_flags')
+    top_items = (
+        list(raw_top_flags) if isinstance(raw_top_flags, (list, tuple))
+        else [raw_top_flags] if isinstance(raw_top_flags, str)
+        else []
+    )
+    for item in top_items:
+        label = str(item).strip()
+        if label:
+            flag = f'df_metadata:transfer_flag={label}'
+            if flag not in transfer_flags:
+                transfer_flags.append(flag)
 
     for section in ('design', 'optimization'):
         sec_map = qualification.get(section)
@@ -1886,7 +1954,7 @@ def verify_candidates_3d(
     validate_design_cases(cases)
     _validate_unique_case_ids(cases)
     template = normalize_port_template(port_template)
-    _validate_df_mode_and_ports(df_mode, template)
+    _validate_df_mode_and_ports(df_mode, template, cases)
     if type(fine_check) is not bool:
         raise ValueError('fine_check must be a boolean')
     if max_fine_checks is not None:
@@ -2253,7 +2321,7 @@ def measure_three_grid_levels(
 ) -> dict[str, Any]:
     """Measure at least three distinct valid grid levels and compare each to the finest level."""
     template = normalize_port_template(port_template)
-    _validate_df_mode_and_ports(df_mode, template)
+    _validate_df_mode_and_ports(df_mode, template, [case])
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
     if len(grids) < 3:
         raise ValueError('measure_three_grid_levels requires at least 3 distinct valid grid levels')

@@ -89,11 +89,17 @@ def run_design(
 
     try:
         control.check_cancelled()
+        study_kwargs = dict(bound_kwargs)
+        if df_mode != 'cfd_smooth':
+            from tm1.preprocess.quick_design import resolve_study_drag_basis
+            nd = nodes or select.NODES
+            combos = [(topo, l, t) for topo in nd["topo"] for l in nd["l"] for t in nd["t"]]
+            study_kwargs['_study_drag_basis'] = resolve_study_drag_basis(cases, combos, df_mode=df_mode)
         selected, best = select.enumerate_select(
             cases, arrangement, nodes,
             rho_s=rho_s, n_jobs=n_jobs, k_s=k_s,
             prop_model=prop_model, height=height,
-            control=control, completed=results, **bound_kwargs,
+            control=control, completed=results, **study_kwargs,
         )
         if selected is not results:
             results[:] = selected
@@ -103,7 +109,7 @@ def run_design(
             refined = optimize.warm_start_joint(
                 cases, best, arrangement,
                 rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-                height=height, control=control, **bound_kwargs,
+                height=height, control=control, **study_kwargs,
             )
             if refined is not best and refined.feasible and refined.V < best.V:
                 results.append(refined)
@@ -201,11 +207,28 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     from .verify_3d import DEFAULT_TOP_K, FINE_METRIC_TOL, verify_candidates_3d
     from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 
+    requested_quick = args.get('df_mode') or 'cfd_smooth'
+    screening_basis = next((getattr(d, 'drag_basis', None) for d in designs if getattr(d, 'drag_basis', None)), None)
+    verify_df_mode = spec.get('df_mode')
+    if verify_df_mode is None:
+        verify_df_mode = requested_quick
+    if requested_quick == 'experimental' and verify_df_mode != 'experimental':
+        raise ValueError(
+            "cannot run 3D verification with df_mode='cfd_smooth' after Quick Design requested "
+            "df_mode='experimental'; keep one drag basis across screening and 3D verification"
+        )
+    if requested_quick == 'experimental' and screening_basis is not None and screening_basis.get('stayed_smooth'):
+        raise ValueError(
+            "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
+            f"stayed smooth ({screening_basis.get('reason', '')}); restrict screening to one "
+            "experimental drag basis"
+        )
+
     return verify_candidates_3d(
         designs,
         cases,
         top_k=spec.get('top_k', DEFAULT_TOP_K),
-        df_mode=spec.get('df_mode', 'cfd_smooth'),
+        df_mode=verify_df_mode,
         port_template=spec.get('port_template', 'full_open'),
         port_wall_refine=spec.get('port_wall_refine', 'auto'),
         coarse_grid=spec.get('coarse_grid'),

@@ -156,6 +156,14 @@ nb::tuple run_quick_call(Work&& work) {
     int status = 0;
     std::uint32_t geometry_reason = 0;
     std::string message;
+    struct VelocityDetail {
+        std::string side;
+        std::string fluid;
+        double inlet_u = 0.;
+        double lo = 0.;
+        double hi = 0.;
+    };
+    std::optional<VelocityDetail> velocity_detail;
     {
         nb::gil_scoped_release release;
         try {
@@ -164,6 +172,13 @@ nb::tuple run_quick_call(Work&& work) {
             status = 1;
             geometry_reason = static_cast<std::uint32_t>(problem.reason);
             message = problem.what();
+        } catch (const prep::QuickDesignDragVelocityError& problem) {
+            status = 1;
+            message = problem.what();
+            velocity_detail = VelocityDetail{
+                problem.side(), problem.fluid(), problem.inlet_u_mps(),
+                problem.application_u_mps()[0], problem.application_u_mps()[1],
+            };
         } catch (const prep::QuickDesignStateError& problem) {
             status = problem.status();
             message = problem.what();
@@ -181,7 +196,19 @@ nb::tuple run_quick_call(Work&& work) {
             message = problem.what();
         }
     }
-    if (status) return nb::make_tuple(status, message, geometry_reason, nb::none());
+    if (status) {
+        nb::object detail = nb::none();
+        if (velocity_detail) {
+            detail = nb::make_tuple(
+                std::string("df_velocity_window"),
+                velocity_detail->side,
+                velocity_detail->fluid,
+                velocity_detail->inlet_u,
+                velocity_detail->lo,
+                velocity_detail->hi);
+        }
+        return nb::make_tuple(status, message, geometry_reason, detail);
+    }
     if constexpr (std::is_same_v<Value, prep::QuickDesignPrepared>) {
         return nb::make_tuple(0, message, 0u, nb::cast(std::make_unique<QuickPrepared>(std::move(*result))));
     } else {

@@ -188,6 +188,13 @@ def evaluate_qualification(result, metrics):
         design=design)
 
 
+_KNOWN_TRANSFER_FLAG_TEXTS = {
+    'size transfer': 'size_transfer',
+    'unknown port transfer': 'port_transfer',
+    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+}
+
+
 def _collect_c1_flags(metadata):
     from collections.abc import Mapping
     transfer_flags = []
@@ -198,6 +205,11 @@ def _collect_c1_flags(metadata):
     df_app = params.get('df_application') if isinstance(params, Mapping) else None
     flow_inputs = params.get('flow_inputs') if isinstance(params, Mapping) else None
     df_meta = metadata.get('df_metadata')
+
+    def _add_transfer(tag):
+        if tag not in transfer_flags:
+            transfer_flags.append(tag)
+
     for side in ('A', 'B'):
         sources = []
         if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):
@@ -211,14 +223,22 @@ def _collect_c1_flags(metadata):
         for src in sources:
             policy = src.get('transfer_policy')
             if isinstance(policy, str) and policy:
-                tag = f'{side}:transfer_policy={policy}'
-                if tag not in transfer_flags:
-                    transfer_flags.append(tag)
+                _add_transfer(f'{side}:transfer_policy={policy}')
             for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
                 if src.get(key) is True:
-                    tag = f'{side}:{key}'
-                    if tag not in transfer_flags:
-                        transfer_flags.append(tag)
+                    _add_transfer(f'{side}:{key}')
+            raw_flags = src.get('transfer_flags')
+            if isinstance(raw_flags, (list, tuple)):
+                for item in raw_flags:
+                    label = str(item).strip()
+                    if not label:
+                        continue
+                    mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                    _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
+            elif isinstance(raw_flags, str) and raw_flags.strip():
+                label = raw_flags.strip()
+                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
             if src.get('extrapolated') is True:
                 tag = f'{side}:df_velocity_extrapolated'
                 if tag not in speed_flags:
@@ -226,7 +246,13 @@ def _collect_c1_flags(metadata):
     if isinstance(df_meta, Mapping):
         policy = df_meta.get('transfer_policy')
         if isinstance(policy, str) and policy:
-            tag = f'df_metadata:transfer_policy={policy}'
-            if tag not in transfer_flags:
-                transfer_flags.append(tag)
+            _add_transfer(f'df_metadata:transfer_policy={policy}')
+        raw_top = df_meta.get('transfer_flags')
+        if isinstance(raw_top, (list, tuple)):
+            for item in raw_top:
+                label = str(item).strip()
+                if label:
+                    _add_transfer(f'df_metadata:transfer_flag={label}')
+        elif isinstance(raw_top, str) and raw_top.strip():
+            _add_transfer(f'df_metadata:transfer_flag={raw_top.strip()}')
     return transfer_flags, speed_flags

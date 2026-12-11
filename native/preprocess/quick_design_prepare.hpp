@@ -107,6 +107,25 @@ private:
     int status_;
 };
 
+class QuickDesignDragVelocityError : public std::invalid_argument {
+public:
+    QuickDesignDragVelocityError(const std::string& message, std::string side,
+                                 std::string fluid, double inlet_u_mps,
+                                 double lo_mps, double hi_mps)
+        : std::invalid_argument(message), side_(std::move(side)), fluid_(std::move(fluid)),
+          inlet_u_(inlet_u_mps), bounds_{{lo_mps, hi_mps}} {}
+    const std::string& side() const noexcept { return side_; }
+    const std::string& fluid() const noexcept { return fluid_; }
+    double inlet_u_mps() const noexcept { return inlet_u_; }
+    const std::array<double, 2>& application_u_mps() const noexcept { return bounds_; }
+
+private:
+    std::string side_;
+    std::string fluid_;
+    double inlet_u_;
+    std::array<double, 2> bounds_;
+};
+
 QuickDesignPrepared prepare_quick_design(const QuickDesignInput& input);
 QuickDesignPressure quick_pressure_fractions(const QuickDesignInput& input);
 

@@ -111,6 +111,10 @@ QuickDragSelection df_quick_side_selection(std::uint32_t topology, std::uint32_t
         out.reason = "experiment correction supports Diamond/Gyroid only";
         return out;
     }
+    if (!std::isfinite(cell_length_mm) || !std::isfinite(wall_thickness_mm)) {
+        out.reason = "geometry parameters must be finite";
+        return out;
+    }
     if (fluid == 2) {
         out.reason = "sCO2 experimental calibration requires the 7/0.6 mm campaign domain; quick design stays smooth";
         return out;
@@ -182,8 +186,10 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
             + " HX experiment calibration is valid only for the matching D/G-7-6 geometry (L=7 mm, t=0.6 mm)");
     if (water_geometry_transfer) {
         for (std::size_t i = 0; i < lengths.size; ++i)
-            if (lengths[i] < data::df_L_nodes.front() || lengths[i] > data::df_L_nodes.back()
-                || walls[i] < data::df_t_nodes.front() || walls[i] > data::df_t_nodes.back())
+            if (!std::isfinite(lengths[i]) || lengths[i] < data::df_L_nodes.front() || lengths[i] > data::df_L_nodes.back())
+                throw std::invalid_argument("water HX geometry transfer requires L/t inside the CFD table");
+        for (std::size_t i = 0; i < walls.size; ++i)
+            if (!std::isfinite(walls[i]) || walls[i] < data::df_t_nodes.front() || walls[i] > data::df_t_nodes.back())
                 throw std::invalid_argument("water HX geometry transfer requires L/t inside the CFD table");
     }
     if (!has_velocity)
@@ -225,8 +231,8 @@ std::vector<DfPair> df_scales(std::uint32_t topology, const DfSelection& selecte
         return result;
     }
     for (std::size_t i = 0; i < lengths.size; ++i)
-        if (lengths[i] < data::air_L_nodes.front() || lengths[i] > data::air_L_nodes.back()
-            || walls[i] < data::air_t_nodes.front() || walls[i] > data::air_t_nodes.back())
+        if (!std::isfinite(lengths[i]) || lengths[i] < data::air_L_nodes.front() || lengths[i] > data::air_L_nodes.back()
+            || !std::isfinite(walls[i]) || walls[i] < data::air_t_nodes.front() || walls[i] > data::air_t_nodes.back())
             throw std::invalid_argument("air experiment calibration is valid only for core specimens inside 6<=L<=8 mm and 0.3<=t<=0.5 mm; t=0.6 is not an experiment-supported extrapolation");
     for (std::size_t i = 0; i < lengths.size; ++i) {
         const double low = interpolate(walls[i], data::air_sf[topology][0]);

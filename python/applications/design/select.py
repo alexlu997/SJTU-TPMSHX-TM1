@@ -45,7 +45,7 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
                      n_jobs=1, k_s=K_STEEL, prop_model="const", height=None,
                      control: RunControl | None = None, *, completed: list | None = None,
                      max_span_m: float | None = None, max_length_m: float | None = None,
-                     df_mode: str = "cfd_smooth"):
+                     df_mode: str = "cfd_smooth", _study_drag_basis: dict | None = None):
     """枚举 {拓扑×l×t}, 各跑 size_fixed_cell, 取可行件 + min-V best。
     候选彼此独立 → n_jobs!=1 时用 joblib(loky 进程, 绕 GIL)跨候选并行
     (size_fixed_cell 为顶层函数, 可 pickle); n_jobs=1 走串行(确定性/测试)。
@@ -70,7 +70,11 @@ def enumerate_select(cases, arrangement="cross", nodes=None, rho_s=RHO_S,
     nd = nodes or NODES
     combos = [(topo, l, t) for topo in nd["topo"]
               for l in nd["l"] for t in nd["t"]]
-    if df_mode != "cfd_smooth":
+    if _study_drag_basis is not None:
+        study_basis = _study_drag_basis
+        bound_kwargs['df_mode'] = study_basis['effective_df_mode']
+        bound_kwargs['_study_drag_basis'] = study_basis
+    elif df_mode != "cfd_smooth":
         from tm1.preprocess.quick_design import resolve_study_drag_basis
         study_basis = resolve_study_drag_basis(cases, combos, df_mode=df_mode)
         bound_kwargs['df_mode'] = study_basis['effective_df_mode']

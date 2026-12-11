@@ -247,6 +247,16 @@ struct Engine {
         for (std::uint32_t side = 0; side < 2; ++side) {
             result.pressure.drag[side] = {1., df_data::cfd_campaign, df_data::cfd_scope, false};
         }
+        const bool cross = input.arrangement == "cross";
+        sections = p::quick_design_sections(result.geometry.epsilon_a, input.values[quick_value_span],
+            input.values[quick_value_length], input.values[quick_value_height], cross);
+        std::array<std::array<double, 2>, 2> side_flows{};
+        for (std::uint32_t side = 0; side < 2; ++side) {
+            const bool air = fluids[side] == 0;
+            const auto& q = properties[side];
+            side_flows[side] = p::quick_design_flow(input.values[quick_value_mass_a + side], sections[side * 2],
+                                                    air ? 0. : q[0], air);
+        }
         if (input.df_mode == 1) {
             std::array<p::QuickDragSelection, 2> sel{
                 p::df_quick_side_selection(tp, fluids[0], cell, wall),
@@ -254,9 +264,24 @@ struct Engine {
             };
             if (sel[0].supported && sel[1].supported) {
                 for (std::uint32_t side = 0; side < 2; ++side) {
-                    scales[side] = sel[side].scale_F;
+                    const bool air = fluids[side] == 0;
+                    const double u_in = air ? (side_flows[side][0] / properties[side][0]) : side_flows[side][1];
+                    try {
+                        const auto checked = p::df_experiment_side(tp, fluids[side], cell, wall, u_in, false);
+                        scales[side] = checked.second.cF;
+                    } catch (const p::DfExperimentError& problem) {
+                        const std::string side_label = side == 0 ? "A" : "B";
+                        const std::string full_msg =
+                            "experimental calibration unavailable for active side " + side_label + ": " + problem.what();
+                        if (problem.velocity_window) {
+                            const auto& win = df_data::application_u[fluids[side]][tp];
+                            throw QuickDesignDragVelocityError(
+                                full_msg, side_label, input.fluids[side], u_in, win[0], win[1]);
+                        }
+                        throw std::invalid_argument(full_msg);
+                    }
                     result.pressure.drag[side] = {
-                        sel[side].scale_F, sel[side].campaign, sel[side].scope, sel[side].geometry_transfer
+                        scales[side], sel[side].campaign, sel[side].scope, sel[side].geometry_transfer
                     };
                 }
             } else {
@@ -271,14 +296,10 @@ struct Engine {
                 result.pressure.drag_reason = std::move(reason);
             }
         }
-        const bool cross = input.arrangement == "cross";
-        sections = p::quick_design_sections(result.geometry.epsilon_a, input.values[quick_value_span],
-            input.values[quick_value_length], input.values[quick_value_height], cross);
         for (std::uint32_t side = 0; side < 2; ++side) {
             const bool air = fluids[side] == 0;
             const auto& q = properties[side];
-            const auto flow = p::quick_design_flow(input.values[quick_value_mass_a + side], sections[side * 2],
-                                                   air ? 0. : q[0], air);
+            const auto& flow = side_flows[side];
             const double length = sections[side * 2 + 1];
             result.pressure.inlet_pressure[side] = property_call([&] {
                 return air
