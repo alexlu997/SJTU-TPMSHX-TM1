@@ -85,6 +85,41 @@ def _pct(value):
     return round(float(value) * 100.0, 4)
 
 
+def _fmt_drag_source(entry) -> str:
+    if not isinstance(entry, dict) or not entry:
+        return ''
+    campaign = entry.get('campaign')
+    scope = entry.get('scope')
+    mode = entry.get('mode')
+    if campaign and scope:
+        return f'{campaign} / {scope}'
+    return str(campaign or scope or mode or '')
+
+
+def _stage_reasons(cond) -> str:
+    if not isinstance(cond, dict):
+        return ''
+    parts = []
+    reason = cond.get('reason')
+    if reason:
+        parts.append(str(reason))
+    for item in (cond.get('constraints') or {}).get('violations') or ():
+        parts.append(str(item))
+    for item in (cond.get('eligibility') or {}).get('unapproved_rejects') or ():
+        parts.append(str(item))
+    return '; '.join(dict.fromkeys(parts))
+
+
+def _fmt_missing_metrics(coarse, fine) -> str:
+    parts = []
+    for prefix, cond in (('粗网', coarse), ('细网', fine)):
+        if not isinstance(cond, dict):
+            continue
+        for name, detail in (cond.get('missing_metrics') or {}).items():
+            parts.append(f'{prefix}:{name}({detail})')
+    return '; '.join(parts)
+
+
 def verification_3d_rows(verification_3d) -> list:
     """Flatten Top-K 3D verification and fine-grid check records into Excel comparison rows."""
     acc = verification_3d.get('accuracy_statement') or {}
@@ -121,6 +156,7 @@ def verification_3d_rows(verification_3d) -> list:
         grid_plan = cand.get('grid_plan') or {}
         coarse_grid_str = _fmt_grid(grid_plan.get('coarse_grid'))
         fine_grid_str = _fmt_grid(grid_plan.get('fine_grid'))
+        cand_coarse_rejects = '; '.join((cand.get('coarse_summary') or {}).get('unapproved_rejects') or ())
         for coarse in cand.get('coarse_conditions') or ():
             case_id = coarse['case']
             approx = approx_by_case.get(case_id) or {}
@@ -133,7 +169,11 @@ def verification_3d_rows(verification_3d) -> list:
             c_el = coarse.get('eligibility') or {}
             active_el = f_el if fine is not None else c_el
             share = active_el.get('low_re_heat_share') or {}
+            drag_src = active_el.get('drag_sources') or {}
             cmp_row = cmp_by_case.get(case_id) or {}
+            coarse_detail = _stage_reasons(coarse)
+            if cand_coarse_rejects and cand_coarse_rejects not in coarse_detail:
+                coarse_detail = '; '.join(p for p in (coarse_detail, cand_coarse_rejects) if p)
             rows.append(dict(
                 三维排名=cand.get('rank_3d'),
                 初筛排名=cand.get('screening_rank'),
@@ -142,9 +182,13 @@ def verification_3d_rows(verification_3d) -> list:
                 热流体=coarse.get('hot_fluid', ''),
                 冷流体=coarse.get('cold_fluid', ''),
                 阻力口径=coarse.get('df_mode', ''),
+                热侧A阻力来源=_fmt_drag_source(drag_src.get('A')),
+                冷侧B阻力来源=_fmt_drag_source(drag_src.get('B')),
                 端口模板=port_label,
                 粗网=coarse_grid_str,
                 细网=fine_grid_str if fine is not None else '',
+                粗网状态=coarse.get('status', ''),
+                细网状态=(fine.get('status', '') if fine is not None else '未核'),
                 近似热侧Q_kW=round(approx['Q_W'] / 1e3, 3) if isinstance(approx.get('Q_W'), (int, float)) else None,
                 粗网热侧Q_kW=round(c_met['Q_hot_W'] / 1e3, 3) if isinstance(c_met.get('Q_hot_W'), (int, float)) else None,
                 细网热侧Q_kW=round(f_met['Q_hot_W'] / 1e3, 3) if isinstance(f_met.get('Q_hot_W'), (int, float)) else None,
@@ -161,7 +205,10 @@ def verification_3d_rows(verification_3d) -> list:
                 细网冷出口_K=round(f_met['T_out_cold_K'], 3) if isinstance(f_met.get('T_out_cold_K'), (int, float)) else None,
                 粗细五项最大差_pct=_pct(cmp_row.get('max_rel_diff')),
                 粗网约束='通过' if c_con.get('passed') else '不通过',
+                粗网失败或拒因=coarse_detail,
                 细网约束=('通过' if f_con.get('passed') else '不通过') if fine is not None else '未核',
+                细网失败或拒因=_stage_reasons(fine) if fine is not None else '',
+                缺失指标原因=_fmt_missing_metrics(coarse, fine),
                 细网最坏余量=round(f_con['worst_margin_norm'], 5) if isinstance(f_con.get('worst_margin_norm'), (int, float)) else None,
                 严格设计资格=('是' if active_el.get('design_eligible') else '否'),
                 研究准入=('通过' if active_el.get('research_admitted') else '拒绝'),
@@ -171,8 +218,8 @@ def verification_3d_rows(verification_3d) -> list:
                 总推荐轨道=rec_track,
                 总推荐标签=rec_label,
                 使用例外='; '.join(active_el.get('exceptions_used') or ()),
-                空气低Re热量占比_pct=_pct(share.get('A')),
-                水侧低Re热量占比_pct=_pct(share.get('B')),
+                热侧A低Re热量占比_pct=_pct(share.get('A')),
+                冷侧B低Re热量占比_pct=_pct(share.get('B')),
                 迁移标志='; '.join(active_el.get('transfer_flags') or ()),
                 外推标志='; '.join(active_el.get('extrapolation_flags') or ()),
                 粗网输入就绪耗时_s=round((coarse.get('timings_s') or {}).get('input_ready_s', 0.0), 3),

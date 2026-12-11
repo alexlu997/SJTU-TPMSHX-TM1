@@ -81,6 +81,7 @@ def _synthetic_3d_eval(
     df_application: dict | None = None,
     low_re_corner_case: str | None = None,
     pair: tuple[str, str] = ('air', 'water'),
+    missing_metrics: tuple[str, ...] = (),
 ):
     """Build deterministic synthetic 3D field + performance outputs for verify_3d tests."""
     shape = (3, 1, 1)
@@ -200,6 +201,8 @@ def _synthetic_3d_eval(
         'mass_flow_B': _metric('mass_flow_B', 0.6, 'kg/s'),
         'energy_imbalance_rel': _metric('energy_imbalance_rel', 1e-6, '1'),
     }
+    for miss in missing_metrics:
+        metrics.pop(miss, None)
     field = SimpleNamespace(
         case_id='case-synth',
         result_id='res-synth',
@@ -210,7 +213,11 @@ def _synthetic_3d_eval(
             parameters=params,
             design_fields=dict(L_field_m=length),
             applicability_evidence=app_evidence,
-            df_metadata={'mode': 'cfd_smooth'},
+            df_metadata={
+                'mode': 'cfd_smooth',
+                'A': {'scale_K': 1.0, 'scale_F': 1.0, 'campaign': 'cfd-smooth-unit', 'scope': 'core-smooth'},
+                'B': {'scale_K': 1.0, 'scale_F': 1.0, 'campaign': 'cfd-smooth-unit', 'scope': 'core-smooth'},
+            },
         ),
     )
     perf = PerformanceResult('perf-synth', 'res-synth', metrics, qualification)
@@ -606,8 +613,12 @@ def test_verification_record_schema_records_reader_and_excel_sheet(monkeypatch, 
         row = dict(zip(rows[0], rows[1]))
         assert row['总推荐轨道'] == 'formal'
         assert row['实物验证状态'] == 'not_established'
+        assert '热侧A低Re热量占比_pct' in row and '冷侧B低Re热量占比_pct' in row
+        assert '空气低Re热量占比_pct' not in row and '水侧低Re热量占比_pct' not in row
+        assert '10组中9组可算，9/9在±10%内' in row['水侧Q精度说明']
         assert '尚未建立10%实物验收' in row['水侧Q精度说明']
         assert '绝不作为双侧精度' in row['空气侧精度说明']
+        assert row['热侧A阻力来源'] == 'cfd-smooth-unit / core-smooth'
     finally:
         wb.close()
 
@@ -753,4 +764,330 @@ def test_dt_constraint_within_margin_single_drag_basis_and_three_grid_levels(mon
     bad_rec.write_text('{"format": "quick_design_record_v1", "verification_3d": {"format": "wrong"}}', encoding='utf-8')
     with pytest.raises(ValueError, match='3D verification format'):
         record.read(bad_rec)
+
+
+def test_r1_01_hard_5pct_cap_and_strict_exception_matching(tmp_path):
+    from tm1.applications.design.cli import route_values
+
+    src, out = tmp_path / 'in.xlsx', tmp_path / 'out.xlsx'
+    with pytest.raises(SystemExit):
+        route_values(['--xlsx', str(src), '--out', str(out), '--verify-3d', '--verify-max-low-re-heat-share', '0.20'])
+    with pytest.raises(ValueError, match='5%'):
+        verify_3d.verify_candidates_3d([_design()], [_sample_case()], allow_low_re_corners=True, max_low_re_heat_share=0.20)
+    with pytest.raises(Exception):
+        Catalog().validate('quick_design.search', 'args', dict(
+            cases_file=str(src), mode='auto', arrangement='cross', refine=False,
+            rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model='mean', workbook_file=str(out),
+            verify_3d=dict(enabled=True, allow_low_re_corners=True, max_low_re_heat_share=0.20),
+        ))
+
+    # Direct detect_transfer_and_extrapolation_flags boundary checks:
+    # 1) 6% heat share even if corner reports passed with max_heat_share=0.20 -> rejected.
+    corner_6pct = {
+        'passed': True, 'max_heat_share': 0.20, 'reasons': [],
+        'sides': {'A': {'heat_share': 0.0}, 'B': {'heat_share': 0.06}},
+        'outside_checks': [{
+            'group': 'final', 'side': 'B', 'quantity': 'Re',
+            'source': ['nu_raw', 'water', 'Gyroid'], 'status': 'outside_limit',
+        }],
+    }
+    qual_low_re = {
+        'design': {'status': 'rejected', 'eligible': False, 'reasons': ['applicability'],
+                   'requirements': {'applicability': False, 'model_scope': True}},
+        'optimization': {'status': 'failed', 'passed': False, 'reasons': ['applicability'], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    claims_low_re = {
+        'extrapolated': True,
+        'ranges': [{
+            'group': 'final', 'side': 'B', 'source': ['nu_raw', 'water', 'Gyroid'],
+            'status': 'outside_limit', 'extrapolated': True,
+        }],
+    }
+    el_6pct = verify_3d.detect_transfer_and_extrapolation_flags(
+        {}, qual_low_re, claims_low_re, {'passed': True, 'strict_passed': False, 'low_re_corners': corner_6pct},
+    )
+    assert el_6pct['formal_eligible'] is False
+    assert el_6pct['exploration_eligible'] is False
+    assert any('5pct_cap' in r for r in el_6pct['unapproved_rejects'])
+
+    # 2) sCO2 deferred model_scope with optimization.passed=True -> never exploration_eligible.
+    qual_sco2 = {
+        'design': {'status': 'rejected', 'eligible': False, 'reasons': ['model_scope'],
+                   'requirements': {'applicability': True, 'model_scope': False}},
+        'optimization': {'status': 'passed', 'passed': True, 'reasons': [], 'deferred': ['model_scope']},
+        'model_scope': {'passed': False},
+    }
+    el_sco2 = verify_3d.detect_transfer_and_extrapolation_flags(
+        {}, qual_sco2, {'extrapolated': False, 'ranges': []}, {'passed': True, 'strict_passed': True},
+    )
+    assert el_sco2['formal_eligible'] is False
+    assert el_sco2['exploration_eligible'] is False
+    assert 'deferred_qualification:model_scope' in el_sco2['unapproved_rejects']
+
+    # 3) Undetermined design status with optimization.passed=True -> never exploration_eligible.
+    qual_unverified = {
+        'design': {'status': 'unverified', 'eligible': None, 'reasons': [], 'requirements': {}},
+        'optimization': {'status': 'passed', 'passed': True, 'reasons': [], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    el_unv = verify_3d.detect_transfer_and_extrapolation_flags(
+        {}, qual_unverified, {'extrapolated': False, 'ranges': []}, {'passed': True, 'strict_passed': True},
+    )
+    assert el_unv['formal_eligible'] is False
+    assert el_unv['exploration_eligible'] is False
+    assert any('unverified_design_qualification' in r for r in el_unv['unapproved_rejects'])
+
+    # 4) Standalone within_margin extrapolation -> never formal and never exploration.
+    qual_margin = {
+        'design': {'status': 'eligible', 'eligible': True, 'reasons': [],
+                   'requirements': {'applicability': True, 'model_scope': True}},
+        'optimization': {'status': 'passed', 'passed': True, 'reasons': [], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    claims_margin = {
+        'extrapolated': True,
+        'ranges': [{
+            'group': 'final', 'side': 'A', 'source': ['nu_raw', 'air', 'Gyroid'],
+            'status': 'within_margin', 'extrapolated': True,
+        }],
+    }
+    el_margin = verify_3d.detect_transfer_and_extrapolation_flags(
+        {}, qual_margin, claims_margin, {'passed': True, 'strict_passed': True},
+    )
+    assert el_margin['formal_eligible'] is False
+    assert el_margin['exploration_eligible'] is False
+    assert any('within_margin' in r for r in el_margin['unapproved_rejects'])
+
+
+def test_r1_02_strict_refinement_1pct_gate_cell_budgets_and_three_distinct_grids(tmp_path):
+    from tm1.physical_models.tpms_calc import geometry as tpms_geometry
+
+    dh = float(tpms_geometry('Gyroid', 7.0, 0.6, 16.0)['D_h'])
+    full_ports = (
+        dict(dir=0, in_ctr=0.25, in_w=0.5, out_ctr=0.25, out_w=0.5),
+        dict(dir=3, in_ctr=0.5, in_w=1.0, out_ctr=0.5, out_w=1.0),
+    )
+    # Same grid or non-strict axis refinement must fail.
+    with pytest.raises(ValueError, match='strictly refine'):
+        verify_3d.select_verification_grids(1.0, 0.5, 0.5, dh, full_ports, coarse_grid=(32, 16, 16), fine_grid=(32, 16, 16))
+    with pytest.raises(ValueError, match='strictly refine'):
+        verify_3d.select_verification_grids(1.0, 0.5, 0.5, dh, full_ports, coarse_grid=(32, 16, 16), fine_grid=(64, 16, 32))
+
+    # Insufficient cell budgets must raise clear ValueError rather than silently exceeding budget.
+    with pytest.raises(ValueError, match='Grid budget 24|coarse_max_cells=24'):
+        verify_3d.select_verification_grids(1.0, 0.5, 0.5, dh, full_ports, coarse_max_cells=24)
+    with pytest.raises(ValueError, match='fine_max_cells=8192'):
+        verify_3d.select_verification_grids(
+            1.0, 0.5, 0.5, dh, full_ports, coarse_grid=(32, 16, 16), fine_max_cells=8192,
+        )
+
+    # 1% fine gate can only be tightened, never loosened (> 0.01 rejected).
+    with pytest.raises(ValueError, match='0.01'):
+        verify_3d.verify_candidates_3d([_design()], [_sample_case()], fine_metric_tol=0.02)
+    with pytest.raises(ValueError, match='0.01'):
+        verify_3d.compare_coarse_fine_metrics([], [], rel_tol=0.02)
+    with pytest.raises(Exception):
+        Catalog().validate('quick_design.search', 'args', dict(
+            cases_file=str(tmp_path / 'in.xlsx'), mode='auto', arrangement='cross', refine=False,
+            rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model='mean', workbook_file=str(tmp_path / 'out.xlsx'),
+            verify_3d=dict(enabled=True, fine_metric_tol=0.02),
+        ))
+
+    # measure_three_grid_levels rejects duplicate grids or equal-cell permutations.
+    with pytest.raises(ValueError, match='3 distinct'):
+        verify_3d.measure_three_grid_levels(_design(), _sample_case(), [(16, 8, 8), (16, 8, 8), (32, 16, 16)])
+    with pytest.raises(ValueError, match='3 distinct'):
+        verify_3d.measure_three_grid_levels(_design(), _sample_case(), [(20, 10, 10), (10, 20, 10), (10, 10, 20)])
+
+
+def test_r1_03_fine_grid_eligibility_flips_both_directions_remove_candidate(monkeypatch):
+    case = _sample_case(hot='air', cold='water', q_w=50_000.0)
+    c1 = _design('Diamond', 7.0, 0.5, V=0.20, weight=40.0)
+    c2 = _design('Gyroid', 7.0, 0.6, V=0.25, weight=50.0)
+
+    # Direction 1: coarse formal -> fine exploration removes c1 (never returns exploration when c2 unchecked).
+    def formal_to_exp(prepared):
+        is_c1 = prepared.config.geometry.tpms == 'Diamond'
+        is_fine = prepared.config.solver.Nx > 40
+        if is_c1 and is_fine:
+            field, perf = _synthetic_3d_eval(
+                monkeypatch, design_eligible=False, opt_passed=False, opt_reasons=['applicability'],
+                low_re_corner_case='admitted', pair=('air', 'water'),
+            )
+        else:
+            field, perf = _synthetic_3d_eval(monkeypatch, pair=('air', 'water'))
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, formal_to_exp)
+    rep_budget1 = verify_3d.verify_candidates_3d(
+        [c1, c2], [case], allow_low_re_corners=True, max_low_re_heat_share=0.05, max_fine_checks=1,
+    )
+    assert rep_budget1['recommendation_track'] == 'not_final_checked'
+    assert rep_budget1['final_checked'] is False
+    assert rep_budget1['recommended'] is None
+    assert rep_budget1['candidates'][0]['fine_check_status'] == 'flipped'
+    assert rep_budget1['candidates'][0]['track'] == 'none'
+    assert rep_budget1['candidates'][1]['fine_check_status'] == 'not_checked_budget'
+
+    rep_unbounded = verify_3d.verify_candidates_3d(
+        [c1, c2], [case], allow_low_re_corners=True, max_low_re_heat_share=0.05,
+    )
+    assert rep_unbounded['recommendation_track'] == 'formal'
+    assert rep_unbounded['recommended_config_id'] == 'Gyroid_l7_t0.6'
+    assert rep_unbounded['candidates'][0]['fine_check_status'] == 'flipped'
+    assert rep_unbounded['candidates'][1]['fine_check_status'] == 'passed_formal'
+
+    # Direction 2: coarse exploration -> fine formal also counts as an eligibility flip and removes c1.
+    def exp_to_formal(prepared):
+        is_fine = prepared.config.solver.Nx > 40
+        if not is_fine:
+            field, perf = _synthetic_3d_eval(
+                monkeypatch, design_eligible=False, opt_passed=False, opt_reasons=['applicability'],
+                low_re_corner_case='admitted', pair=('air', 'water'),
+            )
+        else:
+            field, perf = _synthetic_3d_eval(monkeypatch, pair=('air', 'water'))
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, exp_to_formal)
+    rep_rev = verify_3d.verify_candidates_3d(
+        [c1], [case], allow_low_re_corners=True, max_low_re_heat_share=0.05,
+    )
+    assert rep_rev['recommendation_track'] == 'none'
+    assert rep_rev['recommended'] is None
+    assert rep_rev['candidates'][0]['fine_check_status'] == 'flipped'
+    assert any('exploration->formal' in r for r in rep_rev['candidates'][0]['fine_flip_reasons'])
+
+
+def test_r1_04_duplicate_condition_ids_rejected_before_verification(tmp_path):
+    from contextlib import ExitStack
+    from tm1.applications.worker.job_child import RouteContext
+
+    dup_cases = [_sample_case(case_id=1), _sample_case(case_id=1)]
+    with pytest.raises(ValueError, match='duplicate condition IDs'):
+        verify_3d.verify_candidates_3d([_design()], dup_cases)
+    with pytest.raises(ValueError, match='duplicate condition IDs'):
+        verify_3d.compare_coarse_fine_metrics([{'case': 1}, {'case': 1}], [{'case': 1}])
+
+    src = tmp_path / 'dup.csv'
+    src.write_text(
+        'case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n'
+        '1,air,422,192.362,1.0,air,322,101.325,0.6,50,0.10,0.10\n'
+        '1,air,430,192.362,1.0,air,322,101.325,0.6,50,0.10,0.10\n',
+        encoding='utf-8',
+    )
+    worker_args = dict(
+        cases_file=str(src), mode='fixed', arrangement='cross',
+        cell=dict(topology='Gyroid', L_cell_mm=7.0, t_wall_mm=0.6), nodes=None,
+        refine=False, rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model='mean', height_m=None,
+        jobs=1, output_dir=str(tmp_path / 'worker_dup'),
+        verify_3d=dict(enabled=True, top_k=1, df_mode='cfd_smooth', port_template='full_open'),
+    )
+    with ExitStack() as stack:
+        ctx = RouteContext(RunControl(), None, None, stack)
+        outcome = Catalog().handler('quick_design.search')(worker_args, ctx)
+    assert outcome['state'] == 'failed'
+    assert 'duplicate condition IDs' in outcome['error']['message']
+
+
+def test_r1_05_real_drag_sources_mixed_basis_and_experimental_partial_ports(monkeypatch):
+    case = _sample_case(hot='air', cold='air', q_w=50_000.0)
+    c1 = _design('Gyroid', 7.0, 0.5, s=0.042, Lx=0.182, height=0.042, V=0.00032)
+    c2 = _design('Gyroid', 7.0, 0.6, s=0.042, Lx=0.182, height=0.042, V=0.00033)
+
+    # Custom partial_template ports are rejected in experimental mode until PR 3.
+    partial_tpl = {'kind': 'partial_template', 'side_B': {'in_ctr_frac': 0.55, 'in_w_frac': 0.6, 'out_ctr_frac': 0.65, 'out_w_frac': 0.6}}
+    with pytest.raises(ValueError, match="df_mode='experimental' does not support custom partial_template"):
+        verify_3d.build_3d_config(c1, case, grid=(16, 8, 8), port_template=partial_tpl, df_mode='experimental')
+    with pytest.raises(ValueError, match="df_mode='experimental' does not support custom partial_template"):
+        verify_3d.verify_candidates_3d([c1], [case], port_template=partial_tpl, df_mode='experimental')
+
+    # Mixed actual per-side drag sources (core-calibrated vs HX-effective) under same df_mode='experimental' -> rejected.
+    def mixed_sources(prepared):
+        is_t05 = math.isclose(prepared.config.geometry.t_wall_mm, 0.5)
+        src = (
+            {'campaign': 'air-specimen-friction', 'scope': 'core-calibrated', 'scale_F': 2.0465}
+            if is_t05
+            else {'campaign': 'shanghai-air-straight-3d-20260401-v2', 'scope': 'HX-effective', 'scale_F': 2.8475}
+        )
+        field, perf = _synthetic_3d_eval(monkeypatch, pair=('air', 'air'))
+        field.metadata['df_metadata'] = {'mode': 'experimental', 'A': dict(src), 'B': dict(src)}
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, mixed_sources)
+    rep = verify_3d.verify_candidates_3d([c1, c2], [case], top_k=2, df_mode='experimental', port_template='full_open')
+    assert rep['drag_basis_consistent'] is False
+    assert rep['recommendation_track'] == 'none'
+    assert rep['recommended'] is None
+    assert len(rep['study_drag_sources']) == 2
+    assert all(any('mixed_drag_source_in_study' in r for r in c['coarse_summary']['unapproved_rejects']) for c in rep['candidates'])
+
+
+def test_r1_06_r1_07_r1_08_partial_metrics_excel_reasons_side_labels_and_record_name(monkeypatch, tmp_path):
+    from tm1.applications.design.cli import route_values
+
+    # R1-08: non-standard --record filename rejected before compute.
+    src, out = tmp_path / 'in.xlsx', tmp_path / 'out.xlsx'
+    with pytest.raises(SystemExit):
+        route_values(['--xlsx', str(src), '--out', str(out), '--record', str(tmp_path / 'run-42.json')])
+
+    # R1-06: missing one metric (T_out_B) preserves result_id and all remaining available metrics.
+    case_rev = _sample_case(hot='water', cold='air', q_w=50_000.0)
+    cand = _design('Gyroid', 7.0, 0.6)
+
+    def missing_tout_b(prepared):
+        field, perf = _synthetic_3d_eval(monkeypatch, pair=('water', 'air'), missing_metrics=('T_out_B',))
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, missing_tout_b)
+    row_miss = verify_3d.evaluate_3d_condition(cand, case_rev, grid=(16, 8, 8))
+    assert row_miss['status'] == 'failed'
+    assert row_miss['failure_kind'] == 'missing_metrics'
+    assert row_miss['result_id'] == 'res-synth'
+    assert row_miss['metrics']['Q_hot_W'] == 85_000.0
+    assert row_miss['metrics']['T_out_cold_K'] is None
+    assert 'T_out_B' in row_miss['missing_metrics']
+
+    # R1-06 & R1-07: Excel carries failure/violation reasons and physical A/B side labels for water-hot / air-cold.
+    ver_miss = verify_3d.verify_candidates_3d([cand], [case_rev], top_k=1)
+    xlsx_rows = report.verification_3d_rows(ver_miss)
+    assert len(xlsx_rows) == 1
+    r0 = xlsx_rows[0]
+    assert r0['热流体'] == 'water' and r0['冷流体'] == 'air'
+    assert 'T_out_B' in r0['缺失指标原因']
+    assert 'missing_metric:T_out_B' in r0['粗网失败或拒因']
+    assert '热侧A低Re热量占比_pct' in r0 and '冷侧B低Re热量占比_pct' in r0
+    assert '空气低Re热量占比_pct' not in r0
+
+
+def test_r1_09_fine_grid_high_re_reject_with_positive_margins_gets_none(monkeypatch):
+    case = _sample_case(hot='air', cold='water', q_w=50_000.0)
+    cand = _design('Gyroid', 7.0, 0.6, s=0.042, Lx=0.182, height=0.042)
+
+    # Coarse passes exploration, fine grid has positive constraint margins but unapproved high-Re air -> none.
+    def fine_high_re(prepared):
+        is_fine = prepared.config.solver.Nx > 40
+        field, perf = _synthetic_3d_eval(
+            monkeypatch,
+            q_hot=85_000.0, q_cold_uptake=85_000.0,
+            design_eligible=False, opt_passed=False, opt_reasons=['applicability'],
+            low_re_corner_case='high_re_air' if is_fine else 'admitted',
+            pair=('air', 'water'),
+        )
+        field._perf = perf
+        return field
+
+    _patch_3d_pipeline(monkeypatch, fine_high_re)
+    rep = verify_3d.verify_candidates_3d([cand], [case], allow_low_re_corners=True, max_low_re_heat_share=0.05)
+    assert rep['recommendation_track'] == 'none'
+    assert rep['recommended'] is None
+    assert rep['candidates'][0]['fine_summary']['constraints_passed'] is True
+    assert rep['candidates'][0]['fine_summary']['unapproved_rejects']
+    assert rep['candidates'][0]['fine_check_status'] == 'flipped'
+
 

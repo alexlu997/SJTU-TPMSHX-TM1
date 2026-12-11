@@ -45,6 +45,7 @@ from .sizing import Design, K_STEEL, RHO_S
 VERIFICATION_FORMAT = 'quick_design_verify_3d_v1'
 DEFAULT_TOP_K = 3
 FINE_METRIC_TOL = 0.01
+MAX_APPROVED_LOW_RE_HEAT_SHARE = DEFAULT_MAX_LOW_RE_HEAT_SHARE
 FIVE_METRICS = ('Q_hot_W', 'dP_hot_Pa', 'dP_cold_Pa', 'T_out_hot_K', 'T_out_cold_K')
 
 METER_SCALE_COARSE_GRID = (32, 16, 16)
@@ -86,6 +87,7 @@ PER_SIDE_ACCURACY_STATEMENT: dict[str, Any] = {
         'validation_scope': 'shanghai_straight_water_2026_04_07_and_unit_cell_cfd',
         'q_validation_status': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
         'dp_high_flow_rmsre_pct': 0.99,
+        'dp_high_flow_computable': '9/10',
         'dp_high_flow_within_10pct': '9/9',
         'dp_all_positive_rmsre_pct': 15.40,
         'dp_all_positive_cases': '14/16',
@@ -96,12 +98,12 @@ PER_SIDE_ACCURACY_STATEMENT: dict[str, Any] = {
             'Water-side heat duty has no 10% physical validation yet because the present experiments '
             'have hot/cold imbalance (April 1 all 16 cases 16.67%, April 7 high-flow 20.41%; '
             'unit-cell Gyroid water Nu vs CFD 10.62%). Straight water high-flow pressure drop '
-            '(April 7 G7-G16, 9/9 within 10%) RMSRE is 0.99% (positive 14/16 RMSRE 15.40%).'
+            '(April 7 G7-G16: 9/10 computable, 9/9 within 10%) RMSRE is 0.99% (positive 14/16 RMSRE 15.40%).'
         ),
         'note_zh': (
             '水侧换热量因现有实验冷热不闭合（4月1日全组16.67%、4月7日高流量段20.41%，'
             '单胞水 Nu Gyroid 对 CFD 10.62%）尚未建立10%实物验收；'
-            '直通水高流量段（4月7日 G7–G16，9/9在±10%内）压降 RMSRE 0.99%（全段正压降14/16组15.40%）。'
+            '直通水高流量段（4月7日 G7–G16：10组中9组可算，9/9在±10%内）压降 RMSRE 0.99%（全段正压降14/16组15.40%）。'
         ),
     },
     'core_and_transfer_scope': {
@@ -138,6 +140,60 @@ def _validate_positive_int(value: Any, name: str, *, minimum: int = 1) -> int:
     if type(value) is not int or value < minimum:
         raise ValueError(f'{name} must be an integer >= {minimum}, got {value!r}')
     return value
+
+
+def _validate_low_re_corner_policy(allow_low_re_corners: bool, max_low_re_heat_share: float) -> None:
+    """Enforce PR 2a approved low-Re corner threshold (hard 5% cap at recommendation boundary)."""
+    low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
+    if float(max_low_re_heat_share) > MAX_APPROVED_LOW_RE_HEAT_SHARE + 1e-15:
+        raise ValueError(
+            f'max_low_re_heat_share={max_low_re_heat_share} exceeds the approved 5% '
+            f'({MAX_APPROVED_LOW_RE_HEAT_SHARE}) PR 2a recommendation cap'
+        )
+
+
+def _validate_fine_metric_tol(fine_metric_tol: float) -> float:
+    """Enforce the 1% final-check gate ceiling (callers may tighten, never loosen)."""
+    if (isinstance(fine_metric_tol, bool)
+            or not isinstance(fine_metric_tol, (int, float))
+            or not math.isfinite(fine_metric_tol)
+            or fine_metric_tol <= 0.0
+            or float(fine_metric_tol) > FINE_METRIC_TOL + 1e-15):
+        raise ValueError(
+            f'fine_metric_tol must be in (0, {FINE_METRIC_TOL}]; '
+            f'the 1% final-check gate can only be tightened, got {fine_metric_tol!r}'
+        )
+    return float(fine_metric_tol)
+
+
+def _validate_unique_case_ids(cases: Sequence[DesignCase]) -> None:
+    """Reject duplicate condition IDs so coarse/fine comparison, records, and exports stay unambiguous."""
+    seen: set[int] = set()
+    duplicates: list[int] = []
+    for item in cases:
+        if item.case in seen and item.case not in duplicates:
+            duplicates.append(item.case)
+        seen.add(item.case)
+    if duplicates:
+        raise ValueError(f'duplicate condition IDs are not supported in 3D verification: {duplicates}')
+
+
+def _validate_strict_refinement(coarse: tuple[int, int, int], fine: tuple[int, int, int]) -> None:
+    """Require strict refinement in every direction (Nx, Ny, Nz)."""
+    if not all(f > c for f, c in zip(fine, coarse)):
+        raise ValueError(
+            f'fine_grid {fine} must strictly refine coarse_grid {coarse} in every direction (Nx, Ny, Nz)'
+        )
+
+
+def _validate_df_mode_and_ports(df_mode: str, template: Mapping[str, Any]) -> None:
+    if df_mode not in ('cfd_smooth', 'experimental'):
+        raise ValueError(f'unsupported df_mode: {df_mode!r}')
+    if df_mode == 'experimental' and template['kind'] == 'partial_template':
+        raise ValueError(
+            "df_mode='experimental' does not support custom partial_template port layouts in PR 2a; "
+            "use df_mode='cfd_smooth' or a calibrated layout ('full_open' or 'shanghai_staggered')"
+        )
 
 
 def _validate_grid_tuple(grid: Sequence[int] | None, name: str) -> tuple[int, int, int] | None:
@@ -348,25 +404,42 @@ def _refine_grid_counts(
     port_wall_refine: bool,
     fine_budget: int,
 ) -> tuple[int, int, int]:
-    """Select a fine grid strictly finer than coarse within the cell budget."""
+    """Select a fine grid strictly finer than coarse in every direction within the cell budget."""
+    min_fine = tuple(c + 1 for c in coarse)
+    if port_wall_refine:
+        mins = port_wall_min_counts(lengths, ports)
+        min_fine = tuple(max(f, m) for f, m in zip(min_fine, mins))
+    min_fine_cells = int(math.prod(min_fine))
+    if fine_budget < min_fine_cells:
+        raise ValueError(
+            f'fine_max_cells={fine_budget} is too small to strictly refine coarse grid {coarse} '
+            f'in every direction (minimum required: {min_fine_cells} cells for {min_fine})'
+        )
     suggested = suggest_grid_3d(
         *lengths, D_h, max_cells=fine_budget, port_wall_refine=port_wall_refine, ports=ports,
     )
-    if math.prod(suggested) >= 2 * math.prod(coarse) and all(f >= c for f, c in zip(suggested, coarse)):
+    if (math.prod(suggested) <= fine_budget
+            and math.prod(suggested) >= 2 * math.prod(coarse)
+            and all(f > c for f, c in zip(suggested, coarse))):
         return suggested
-    # On compact domains suggest_grid_3d can saturate at L/D_h; scale up proportionally.
-    target_cells = max(fine_budget, 2 * math.prod(coarse))
-    scale = (target_cells / max(math.prod(coarse), 1)) ** (1.0 / 3.0)
+    # Scale up proportionally while preserving strict refinement in every axis and fine_budget.
+    scale = (fine_budget / max(math.prod(coarse), 1)) ** (1.0 / 3.0)
     scale = min(scale, 2.0)
-    fine = tuple(max(c + 2, int(round(c * scale))) for c in coarse)
-    if port_wall_refine:
-        mins = port_wall_min_counts(lengths, ports)
-        fine = tuple(max(f, m) for f, m in zip(fine, mins))
-    while math.prod(fine) > fine_budget and any(f > c + 1 for f, c in zip(fine, coarse)):
-        axis = max(range(3), key=lambda i: fine[i] - coarse[i])
+    fine = tuple(max(mf, int(round(c * scale))) for c, mf in zip(coarse, min_fine))
+    while math.prod(fine) > fine_budget:
+        reducible = [i for i in range(3) if fine[i] > min_fine[i]]
+        if not reducible:
+            break
+        axis = max(reducible, key=lambda i: fine[i] - min_fine[i])
         lst = list(fine)
         lst[axis] -= 1
         fine = (lst[0], lst[1], lst[2])
+    if math.prod(fine) > fine_budget:
+        raise ValueError(
+            f'fine_max_cells={fine_budget} cannot fit a strictly refined grid for {coarse} '
+            f'(smallest valid fine grid: {fine} with {math.prod(fine)} cells)'
+        )
+    _validate_strict_refinement(coarse, fine)
     return fine[0], fine[1], fine[2]
 
 
@@ -390,6 +463,10 @@ def select_verification_grids(
     lengths = (float(L_dom), float(H_dom), float(Lz))
     explicit_coarse = _validate_grid_tuple(coarse_grid, 'coarse_grid')
     explicit_fine = _validate_grid_tuple(fine_grid, 'fine_grid')
+    if coarse_max_cells is not None:
+        _validate_positive_int(coarse_max_cells, 'coarse_max_cells', minimum=24)
+    if fine_max_cells is not None:
+        _validate_positive_int(fine_max_cells, 'fine_max_cells', minimum=24)
 
     is_shanghai_domain = (
         port_template_kind == 'shanghai_staggered'
@@ -419,6 +496,16 @@ def select_verification_grids(
 
     if explicit_coarse is not None:
         coarse = explicit_coarse
+        if coarse_max_cells is not None and math.prod(coarse) > coarse_max_cells:
+            raise ValueError(
+                f'coarse_grid {coarse} ({math.prod(coarse)} cells) exceeds coarse_max_cells={coarse_max_cells}'
+            )
+        if use_pwr:
+            mins = port_wall_min_counts(lengths, ports)
+            if any(c < m for c, m in zip(coarse, mins)):
+                raise ValueError(
+                    f'coarse_grid {coarse} is below port_wall_refine minimum counts {mins}'
+                )
         tier = 'explicit'
     elif is_shanghai_domain and use_pwr and coarse_max_cells is None:
         coarse = SHANGHAI_COARSE_GRID
@@ -428,28 +515,50 @@ def select_verification_grids(
         tier = 'meter_full_open_verified'
     else:
         default_budget = COARSE_FULL_OPEN_BUDGET if port_template_kind == 'full_open' else COARSE_PARTIAL_BUDGET
-        budget = default_budget if coarse_max_cells is None else _validate_positive_int(
-            coarse_max_cells, 'coarse_max_cells', minimum=24)
-        min_cells = math.prod(port_wall_min_counts(lengths, ports)) if use_pwr else 14 * 8 * 3
+        budget = default_budget if coarse_max_cells is None else coarse_max_cells
+        if use_pwr:
+            mins = port_wall_min_counts(lengths, ports)
+            min_cells = int(math.prod(mins))
+            if budget < min_cells:
+                raise ValueError(
+                    f'coarse_max_cells={budget} is below the port_wall_refine minimum grid '
+                    f'({min_cells} cells for {mins})'
+                )
         coarse = suggest_grid_3d(
-            *lengths, D_h, max_cells=max(budget, min_cells), port_wall_refine=use_pwr, ports=ports,
+            *lengths, D_h, max_cells=budget, port_wall_refine=use_pwr, ports=ports,
         )
+        if math.prod(coarse) > budget:
+            raise ValueError(
+                f'coarse_max_cells={budget} is below the minimum valid 3D grid '
+                f'({math.prod(coarse)} cells for {coarse})'
+            )
         tier = 'suggested_full_open' if port_template_kind == 'full_open' else 'suggested_partial'
 
     if explicit_fine is not None:
         fine = explicit_fine
+        _validate_strict_refinement(coarse, fine)
+        if fine_max_cells is not None and math.prod(fine) > fine_max_cells:
+            raise ValueError(
+                f'fine_grid {fine} ({math.prod(fine)} cells) exceeds fine_max_cells={fine_max_cells}'
+            )
+        if use_pwr:
+            mins = port_wall_min_counts(lengths, ports)
+            if any(f < m for f, m in zip(fine, mins)):
+                raise ValueError(
+                    f'fine_grid {fine} is below port_wall_refine minimum counts {mins}'
+                )
     elif tier == 'shanghai_staggered_verified' and fine_max_cells is None:
         fine = SHANGHAI_FINE_GRID
     elif tier == 'meter_full_open_verified' and fine_max_cells is None:
         fine = METER_SCALE_FINE_GRID
     else:
         default_fine = FINE_FULL_OPEN_BUDGET if port_template_kind == 'full_open' else FINE_PARTIAL_BUDGET
-        fine_budget = default_fine if fine_max_cells is None else _validate_positive_int(
-            fine_max_cells, 'fine_max_cells', minimum=max(24, math.prod(coarse)))
+        fine_budget = default_fine if fine_max_cells is None else fine_max_cells
         fine = _refine_grid_counts(
             coarse, lengths, D_h, ports, port_wall_refine=use_pwr, fine_budget=fine_budget,
         )
 
+    _validate_strict_refinement(coarse, fine)
     if use_pwr:
         pwr_check = inspect_port_wall_refine(lengths, coarse, ports)
 
@@ -485,8 +594,8 @@ def build_3d_config(
     df_mode: str = 'cfd_smooth',
 ) -> ComputeConfig:
     """Build a 3D ComputeConfig for one (Design, DesignCase) pair with hot->A and cold->B."""
-    if df_mode not in ('cfd_smooth', 'experimental'):
-        raise ValueError(f'unsupported df_mode: {df_mode!r}')
+    template = normalize_port_template(port_template)
+    _validate_df_mode_and_ports(df_mode, template)
     if not (math.isfinite(case.T_in_h) and math.isfinite(case.T_in_c) and case.T_in_h > case.T_in_c):
         raise ValueError(
             f'condition {case.case}: hot inlet temperature ({case.T_in_h} K) must exceed '
@@ -495,7 +604,6 @@ def build_3d_config(
     if not (math.isfinite(case.mdot_h) and case.mdot_h > 0 and math.isfinite(case.mdot_c) and case.mdot_c > 0):
         raise ValueError(f'condition {case.case}: prescribed mass flows must be finite and positive')
 
-    template = normalize_port_template(port_template)
     L_dom = float(design.Lx)
     H_dom = float(design.s)
     Lz = float(design.height if getattr(design, 'height', 0.0) > 0.0 else design.s)
@@ -525,12 +633,57 @@ def build_3d_config(
     )
 
 
-def _extract_metric(metrics: Mapping[str, Any], name: str) -> float:
+def _extract_optional_metric(metrics: Mapping[str, Any], name: str) -> tuple[float | None, str | None]:
     item = metrics.get(name)
-    if item is None or item.status != 'available' or item.value is None or not math.isfinite(item.value):
-        reason = 'missing' if item is None else f'{item.status}: {item.reason}'
-        raise ValueError(f'3D metric {name} unavailable ({reason})')
-    return float(item.value)
+    if item is None:
+        return None, 'missing'
+    if item.status != 'available' or item.value is None or not math.isfinite(item.value):
+        return None, f'{item.status}: {item.reason}'
+    return float(item.value), None
+
+
+def _drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: str | None) -> dict[str, Any]:
+    """Merge actual df_metadata and df_application fields for one side."""
+    merged: dict[str, Any] = {}
+    if df_mode:
+        merged['mode'] = str(df_mode)
+    for src in (df_app_side, df_meta_side):
+        if not isinstance(src, Mapping):
+            continue
+        for key in ('mode', 'campaign', 'scope', 'application_scope', 'transfer_policy',
+                    'geometry_application', 'scale_K', 'scale_F', 'extrapolated'):
+            if key in src and src[key] is not None:
+                merged[key] = src[key]
+    return merged
+
+
+def _drag_source_signature(drag_sources: Mapping[str, Any]) -> tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]] | None:
+    """Return canonical per-side (mode, campaign, scope) signature if recorded on at least one side."""
+    if not isinstance(drag_sources, Mapping):
+        return None
+    sigs: list[tuple[str | None, str | None, str | None]] = []
+    has_source = False
+    for side in ('A', 'B'):
+        entry = drag_sources.get(side)
+        if isinstance(entry, Mapping) and (entry.get('campaign') is not None or entry.get('scope') is not None):
+            has_source = True
+            sigs.append((
+                str(entry['mode']) if entry.get('mode') is not None else None,
+                str(entry['campaign']) if entry.get('campaign') is not None else None,
+                str(entry['scope']) if entry.get('scope') is not None else None,
+            ))
+        else:
+            sigs.append((None, None, None))
+    if not has_source:
+        return None
+    return (sigs[0], sigs[1])
+
+
+def _format_drag_signature(sig: tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]) -> str:
+    def _one(label: str, item: tuple[str | None, str | None, str | None]) -> str:
+        mode, campaign, scope = item
+        return f'{label}={campaign or mode or "unknown"}/{scope or "unknown"}'
+    return f'{_one("A", sig[0])}, {_one("B", sig[1])}'
 
 
 def _evaluate_constraints(case: DesignCase, metrics_map: Mapping[str, float], converged: bool) -> dict[str, Any]:
@@ -616,102 +769,220 @@ def detect_transfer_and_extrapolation_flags(
     claims: Mapping[str, Any],
     acceptance: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Detect transfer, extrapolation, and research-exception flags from recorded 3D evidence."""
+    """Detect transfer, extrapolation, and research-exception flags with item-by-item matching."""
     transfer_flags: list[str] = []
     transfer_sources: list[dict[str, Any]] = []
     extrapolation_flags: list[str] = []
+    df_extrapolation_flags: list[str] = []
     exceptions_used: list[str] = []
 
     params = field_metadata.get('parameters') or {}
-    df_app = params.get('df_application') or {}
-    df_meta = field_metadata.get('df_metadata') or {}
+    df_app = params.get('df_application') if isinstance(params, Mapping) else {}
+    df_meta = field_metadata.get('df_metadata') if isinstance(field_metadata, Mapping) else {}
+    if not isinstance(df_app, Mapping):
+        df_app = {}
+    if not isinstance(df_meta, Mapping):
+        df_meta = {}
+    meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
+
     drag_sources: dict[str, Any] = {}
-    if isinstance(df_app, Mapping):
-        for side, entry in df_app.items():
-            if not isinstance(entry, Mapping):
+    for side in ('A', 'B'):
+        merged_side = _drag_source_entry(side, df_app.get(side), df_meta.get(side), meta_mode)
+        if merged_side:
+            drag_sources[side] = merged_side
+        for src in (df_app.get(side), df_meta.get(side)):
+            if not isinstance(src, Mapping):
                 continue
-            drag_sources[side] = {
-                key: entry[key]
-                for key in ('campaign', 'scope', 'application_scope', 'transfer_policy',
-                            'geometry_application', 'scale_K', 'scale_F', 'extrapolated')
-                if key in entry
-            }
-            policy = entry.get('transfer_policy')
+            policy = src.get('transfer_policy')
             if policy:
-                transfer_flags.append(f'{side}:transfer_policy={policy}')
-                transfer_sources.append({
-                    'side': side,
-                    'transfer_policy': policy,
-                    'campaign': entry.get('campaign'),
-                    'scope': entry.get('scope'),
-                })
-            for flag_key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
-                if entry.get(flag_key):
-                    transfer_flags.append(f'{side}:{flag_key}')
+                flag = f'{side}:transfer_policy={policy}'
+                if flag not in transfer_flags:
+                    transfer_flags.append(flag)
                     transfer_sources.append({
                         'side': side,
-                        'flag': flag_key,
-                        'campaign': entry.get('campaign'),
-                        'scope': entry.get('scope'),
+                        'transfer_policy': policy,
+                        'campaign': src.get('campaign'),
+                        'scope': src.get('scope'),
                     })
-            if entry.get('extrapolated') is True:
-                extrapolation_flags.append(f'{side}:df_velocity_extrapolated')
+            for flag_key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
+                if src.get(flag_key):
+                    flag = f'{side}:{flag_key}'
+                    if flag not in transfer_flags:
+                        transfer_flags.append(flag)
+                        transfer_sources.append({
+                            'side': side,
+                            'flag': flag_key,
+                            'campaign': src.get('campaign'),
+                            'scope': src.get('scope'),
+                        })
+            if src.get('extrapolated') is True:
+                flag = f'{side}:df_velocity_extrapolated'
+                if flag not in df_extrapolation_flags:
+                    df_extrapolation_flags.append(flag)
+                    extrapolation_flags.append(flag)
 
-    if isinstance(df_meta, Mapping) and df_meta.get('transfer_policy'):
+    if df_meta.get('transfer_policy'):
         policy = df_meta['transfer_policy']
         flag = f'df_metadata:transfer_policy={policy}'
         if flag not in transfer_flags:
             transfer_flags.append(flag)
 
-    if claims.get('extrapolated') is True:
-        for row in claims.get('ranges', ()):
-            if row.get('extrapolated'):
-                extrapolation_flags.append(
-                    f"{row['group']}:{row['side']}:{'/'.join(row['source'])}:{row['status']}"
-                )
+    extrapolated_range_rows: list[Mapping[str, Any]] = []
+    for row in claims.get('ranges', ()):
+        if not isinstance(row, Mapping):
+            continue
+        status = row.get('status')
+        if row.get('extrapolated') is True or (status is not None and status != 'within_original'):
+            extrapolated_range_rows.append(row)
+            src_str = '/'.join(str(part) for part in (row.get('source') or ()))
+            extrapolation_flags.append(f"{row.get('group')}:{row.get('side')}:{src_str}:{status}")
 
     corner = acceptance.get('low_re_corners')
     low_re_heat_share: dict[str, float | None] = {'A': None, 'B': None}
+    corner_approved = False
+    matched_corner_keys: set[tuple[str, str, tuple[str, ...], str]] = set()
+    cap_violations: list[str] = []
+
     if isinstance(corner, Mapping):
         sides = corner.get('sides') or {}
         for side in ('A', 'B'):
-            if side in sides and 'heat_share' in sides[side]:
-                low_re_heat_share[side] = float(sides[side]['heat_share'])
-        if corner.get('passed') is True and acceptance.get('strict_passed') is False:
-            exceptions_used.append('low_re_corners')
+            if isinstance(sides, Mapping) and side in sides and isinstance(sides[side], Mapping) and 'heat_share' in sides[side]:
+                val = float(sides[side]['heat_share'])
+                low_re_heat_share[side] = val
+                if not math.isfinite(val) or val > MAX_APPROVED_LOW_RE_HEAT_SHARE + 1e-15:
+                    cap_violations.append(
+                        f'{side}:low_re_heat_share_exceeds_5pct_cap({val:.5f}>{MAX_APPROVED_LOW_RE_HEAT_SHARE:.2f})'
+                    )
+        raw_limit = corner.get('max_heat_share')
+        limit_ok = (
+            not isinstance(raw_limit, bool)
+            and isinstance(raw_limit, (int, float))
+            and math.isfinite(raw_limit)
+            and 0.0 <= float(raw_limit) <= MAX_APPROVED_LOW_RE_HEAT_SHARE + 1e-15
+        )
+        if not limit_ok:
+            cap_violations.append(f'low_re_corner_limit_exceeds_5pct_cap({raw_limit!r})')
+        outside_checks = corner.get('outside_checks') or ()
+        if (corner.get('passed') is True
+                and limit_ok
+                and not cap_violations
+                and all(low_re_heat_share[s] is not None for s in ('A', 'B'))
+                and bool(outside_checks)):
+            all_low_re_checks = True
+            for chk in outside_checks:
+                if not isinstance(chk, Mapping):
+                    all_low_re_checks = False
+                    break
+                src = tuple(str(p) for p in (chk.get('source') or ()))
+                if not (chk.get('group') == 'final'
+                        and chk.get('status') == 'outside_limit'
+                        and chk.get('quantity') == 'Re'
+                        and len(src) == 3
+                        and src[0] in ('nu', 'nu_raw')
+                        and chk.get('side') in ('A', 'B')):
+                    all_low_re_checks = False
+                    break
+                matched_corner_keys.add((str(chk['group']), str(chk['side']), src, str(chk['status'])))
+            corner_approved = all_low_re_checks and bool(matched_corner_keys)
 
-    if acceptance.get('nu_re_extrapolated') is True and not exceptions_used:
-        exceptions_used.append('nu_re_extrapolation')
+    design_qual = qualification.get('design') or {}
+    opt_qual = qualification.get('optimization') or {}
+    model_scope_qual = qualification.get('model_scope') or {}
 
-    design_eligible = qualification.get('design', {}).get('eligible') is True
-    strict_opt_passed = qualification.get('optimization', {}).get('passed') is True
+    design_eligible = design_qual.get('eligible') is True
+    design_status = design_qual.get('status')
+    design_reasons = [str(r) for r in (design_qual.get('reasons') or ())]
+    design_reqs = design_qual.get('requirements') if isinstance(design_qual.get('requirements'), Mapping) else {}
+    strict_opt_passed = opt_qual.get('passed') is True
+    opt_status = opt_qual.get('status')
+    opt_reasons = [str(r) for r in (opt_qual.get('reasons') or ())]
+    opt_deferred = [str(r) for r in (opt_qual.get('deferred') or ())]
+    model_scope_ok = (not model_scope_qual) or (model_scope_qual.get('passed') is True)
     research_admitted = acceptance.get('passed') is True
-
-    # Under Decision 3=B, only user-approved exceptions (in PR 2a: 2a-A low_re_corners <= limit)
-    # may admit a result to the exploration track. Unapproved transfer flags or unapproved
-    # qualification rejections remain unapproved.
-    unapproved_rejects: list[str] = []
-    if not research_admitted:
-        opt_reasons = list(qualification.get('optimization', {}).get('reasons', ()))
-        if isinstance(corner, Mapping) and corner.get('reasons'):
-            unapproved_rejects.extend(str(r) for r in corner['reasons'])
-        elif opt_reasons:
-            unapproved_rejects.extend(str(r) for r in opt_reasons)
-        else:
-            unapproved_rejects.append('research_admission_rejected')
-    if transfer_flags:
-        unapproved_rejects.extend(f'unapproved_transfer:{f}' for f in transfer_flags)
 
     formal_eligible = (
         design_eligible
+        and (design_status is None or design_status == 'eligible')
+        and all(v is True for v in design_reqs.values())
         and strict_opt_passed
+        and not opt_deferred
+        and model_scope_ok
         and not transfer_flags
         and not extrapolation_flags
-        and not exceptions_used
+        and claims.get('extrapolated') is not True
     )
+
+    # Under Decision 3=B (PR 2a), every non-formal reject, deferred item, and extrapolation flag
+    # must match an enabled and passed user-approved exception (2a-A low_re_corners <= 5%).
+    unapproved_rejects: list[str] = []
+    matched_by_low_re = False
+
+    if not formal_eligible:
+        unapproved_rejects.extend(cap_violations)
+        for item in opt_deferred:
+            unapproved_rejects.append(f'deferred_qualification:{item}')
+        if not model_scope_ok:
+            unapproved_rejects.append('model_scope_not_passed')
+
+        if not design_eligible or (design_status is not None and design_status != 'eligible') or any(v is not True for v in design_reqs.values()):
+            non_true_gates = [str(gate) for gate, val in design_reqs.items() if val is not True]
+            combined_design_items = list(dict.fromkeys([*design_reasons, *non_true_gates]))
+            if not combined_design_items:
+                unapproved_rejects.append(f'unverified_design_qualification:{design_status or "unknown"}')
+            else:
+                for reason in combined_design_items:
+                    if reason == 'applicability' and corner_approved:
+                        matched_by_low_re = True
+                    else:
+                        unapproved_rejects.append(f'design_reject:{reason}')
+
+        if not strict_opt_passed:
+            if not opt_reasons:
+                unapproved_rejects.append(f'optimization_not_passed:{opt_status or "unknown"}')
+            else:
+                for reason in opt_reasons:
+                    if reason == 'applicability' and corner_approved:
+                        matched_by_low_re = True
+                    else:
+                        unapproved_rejects.append(f'optimization_reject:{reason}')
+
+        if not research_admitted:
+            if isinstance(corner, Mapping) and corner.get('reasons'):
+                unapproved_rejects.extend(str(r) for r in corner['reasons'])
+            elif opt_reasons:
+                unapproved_rejects.extend(str(r) for r in opt_reasons)
+            else:
+                unapproved_rejects.append('research_admission_rejected')
+
+        for flag in transfer_flags:
+            unapproved_rejects.append(f'unapproved_transfer:{flag}')
+
+        for flag in df_extrapolation_flags:
+            unapproved_rejects.append(f'unapproved_extrapolation:{flag}')
+
+        for row in extrapolated_range_rows:
+            src = tuple(str(p) for p in (row.get('source') or ()))
+            key = (str(row.get('group')), str(row.get('side')), src, str(row.get('status')))
+            if corner_approved and key in matched_corner_keys:
+                matched_by_low_re = True
+            else:
+                unapproved_rejects.append(
+                    f"unapproved_extrapolation:{key[0]}:{key[1]}:{'/'.join(src)}:{key[3]}"
+                )
+
+        if claims.get('extrapolated') is True and not extrapolated_range_rows:
+            unapproved_rejects.append('unapproved_extrapolation:unspecified')
+
+        if matched_by_low_re and corner_approved:
+            exceptions_used.append('low_re_corners')
+
+        if acceptance.get('nu_re_extrapolated') is True and not matched_by_low_re:
+            unapproved_rejects.append('unapproved_nu_re_extrapolation')
+
     exploration_eligible = (
         not formal_eligible
         and research_admitted
+        and bool(exceptions_used)
         and not unapproved_rejects
     )
 
@@ -758,7 +1029,7 @@ def evaluate_3d_condition(
     """Prepare, solve, and evaluate one 3D condition while conserving prescribed mass flows."""
     control = RunControl() if control is None else control
     control.check_cancelled()
-    low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
+    _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
 
     config = build_3d_config(
         design, case, grid=grid, port_template=port_template,
@@ -767,6 +1038,17 @@ def evaluate_3d_condition(
     case_id = str(uuid4())
     stage = 'prepare'
     t_input_ready_start = perf_counter()
+    prepared = None
+    field_result = None
+    t_prepare: float | None = None
+    t_solve: float | None = None
+    t_post: float | None = None
+    partial_metrics: dict[str, Any] | None = None
+    missing_metrics: dict[str, str] = {}
+    qualification: Mapping[str, Any] | None = None
+    claims: Mapping[str, Any] | None = None
+    eligibility: dict[str, Any] | None = None
+
     try:
         t0 = perf_counter()
         prepared = prepare_fixed_mass_flow_case(
@@ -795,39 +1077,133 @@ def evaluate_3d_condition(
             applicability_evidence=field_result.metadata.get('applicability_evidence'),
             study_acceptance=acceptance,
         )
-        metrics_map = {
-            'Q_hot_W': _extract_metric(performance.metrics, 'Q'),
-            'Q_cold_uptake_W': -_extract_metric(performance.metrics, 'Q_B'),
-            'dP_hot_Pa': _extract_metric(performance.metrics, 'dP_A'),
-            'dP_cold_Pa': _extract_metric(performance.metrics, 'dP_B'),
-            'T_out_hot_K': _extract_metric(performance.metrics, 'T_out_A'),
-            'T_out_cold_K': _extract_metric(performance.metrics, 'T_out_B'),
-            'mass_flow_A_kg_s': _extract_metric(performance.metrics, 'mass_flow_A'),
-            'mass_flow_B_kg_s': _extract_metric(performance.metrics, 'mass_flow_B'),
-        }
-        metrics_map['dP_hot_frac'] = metrics_map['dP_hot_Pa'] / float(case.P_in_h)
-        metrics_map['dP_cold_frac'] = metrics_map['dP_cold_Pa'] / float(case.P_in_c)
-        energy_metric = performance.metrics.get('energy_imbalance_rel')
-        energy_imbalance_rel = (
-            float(energy_metric.value)
-            if energy_metric is not None and energy_metric.status == 'available'
-            and energy_metric.value is not None and math.isfinite(energy_metric.value)
-            else None
+        eligibility = detect_transfer_and_extrapolation_flags(
+            field_result.metadata, qualification, claims, acceptance,
         )
+
+        raw_pairs = {
+            'Q_hot_W': ('Q', 1.0),
+            'Q_cold_uptake_W': ('Q_B', -1.0),
+            'dP_hot_Pa': ('dP_A', 1.0),
+            'dP_cold_Pa': ('dP_B', 1.0),
+            'T_out_hot_K': ('T_out_A', 1.0),
+            'T_out_cold_K': ('T_out_B', 1.0),
+            'mass_flow_A_kg_s': ('mass_flow_A', 1.0),
+            'mass_flow_B_kg_s': ('mass_flow_B', 1.0),
+        }
+        extracted: dict[str, float | None] = {}
+        for out_key, (metric_name, sign) in raw_pairs.items():
+            val, err = _extract_optional_metric(performance.metrics, metric_name)
+            if err is not None:
+                extracted[out_key] = None
+                missing_metrics[metric_name] = err
+            else:
+                assert val is not None
+                extracted[out_key] = sign * val
+        extracted['dP_hot_frac'] = (
+            extracted['dP_hot_Pa'] / float(case.P_in_h) if extracted['dP_hot_Pa'] is not None else None
+        )
+        extracted['dP_cold_frac'] = (
+            extracted['dP_cold_Pa'] / float(case.P_in_c) if extracted['dP_cold_Pa'] is not None else None
+        )
+        energy_val, _ = _extract_optional_metric(performance.metrics, 'energy_imbalance_rel')
+        extracted['energy_imbalance_rel'] = energy_val
+        partial_metrics = {key: _json_safe_float(val) for key, val in extracted.items()}
+
+        t_post = perf_counter() - t2
+        t_input_ready = perf_counter() - t_input_ready_start
+
+        if missing_metrics:
+            miss_desc = '; '.join(f'{k} ({v})' for k, v in missing_metrics.items())
+            fail_eligibility = {
+                **eligibility,
+                'formal_eligible': False,
+                'exploration_eligible': False,
+                'unapproved_rejects': list(dict.fromkeys([
+                    *eligibility['unapproved_rejects'],
+                    *(f'missing_metric:{k}' for k in missing_metrics),
+                ])),
+            }
+            return {
+                'case': case.case,
+                'hot_fluid': case.hot_fluid,
+                'cold_fluid': case.cold_fluid,
+                'status': 'failed',
+                'stage': 'postprocess',
+                'failure_kind': 'missing_metrics',
+                'reason': f'3D metrics unavailable: {miss_desc}',
+                'case_id': prepared.case_id,
+                'result_id': field_result.result_id,
+                'grid': {'Nx': grid[0], 'Ny': grid[1], 'Nz': grid[2], 'port_wall_refine': bool(port_wall_refine)},
+                'df_mode': df_mode,
+                'ports': {'A': asdict(config.bc_A), 'B': asdict(config.bc_B)},
+                'resolved_inlet_u_mps': {
+                    'A': float(prepared.parameters['u_A']),
+                    'B': float(prepared.parameters['u_B']),
+                },
+                'prescribed_mass_flow_kg_s': {'A': float(case.mdot_h), 'B': float(case.mdot_c)},
+                'timings_s': {
+                    'prepare_s': t_prepare,
+                    'solve_s': t_solve,
+                    'postprocess_s': t_post,
+                    'input_ready_s': t_input_ready,
+                },
+                'metrics': partial_metrics,
+                'missing_metrics': missing_metrics,
+                'constraints': {
+                    'passed': False,
+                    'converged': bool(
+                        field_result.run_status.get('execution') == 'completed'
+                        and field_result.run_status.get('converged') is True
+                    ),
+                    'worst_margin_norm': None,
+                    'violations': [f'missing_metric:{k} ({v})' for k, v in missing_metrics.items()],
+                },
+                'qualification': {
+                    'design_status': qualification['design']['status'],
+                    'design_eligible': qualification['design']['eligible'],
+                    'design_reasons': list(qualification['design']['reasons']),
+                    'optimization_status': qualification['optimization']['status'],
+                    'optimization_passed': qualification['optimization']['passed'],
+                    'optimization_reasons': list(qualification['optimization']['reasons']),
+                    'optimization_deferred': list(qualification['optimization'].get('deferred', ())),
+                },
+                'eligibility': fail_eligibility,
+                'claims': claims,
+                'experimental_validation': claims['experimental_validation'],
+            }
+
+        metrics_map: dict[str, float] = {
+            k: float(v) for k, v in extracted.items()
+            if k != 'energy_imbalance_rel' and v is not None
+        }
         converged = (
             field_result.run_status.get('execution') == 'completed'
             and field_result.run_status.get('converged') is True
         )
         constraints = _evaluate_constraints(case, metrics_map, converged)
-        eligibility = detect_transfer_and_extrapolation_flags(
-            field_result.metadata, qualification, claims, acceptance,
-        )
-        t_post = perf_counter() - t2
-        t_input_ready = perf_counter() - t_input_ready_start
     except (CancelledError, OSError):
         raise
     except (ValueError, ArithmeticError, RuntimeError) as exc:
-        return {
+        timings: dict[str, float] = {'input_ready_s': perf_counter() - t_input_ready_start}
+        if t_prepare is not None:
+            timings['prepare_s'] = t_prepare
+        if t_solve is not None:
+            timings['solve_s'] = t_solve
+        if t_post is not None:
+            timings['postprocess_s'] = t_post
+        fail_drag_sources = (eligibility or {}).get('drag_sources', {})
+        if not fail_drag_sources and field_result is not None:
+            meta = getattr(field_result, 'metadata', None) or {}
+            p_meta = meta.get('parameters') or {}
+            dm = meta.get('df_metadata') or {}
+            da = p_meta.get('df_application') or {}
+            for side in ('A', 'B'):
+                entry = _drag_source_entry(side, da.get(side) if isinstance(da, Mapping) else None,
+                                           dm.get(side) if isinstance(dm, Mapping) else None, df_mode)
+                if entry:
+                    fail_drag_sources[side] = entry
+        fail_row: dict[str, Any] = {
             'case': case.case,
             'hot_fluid': case.hot_fluid,
             'cold_fluid': case.cold_fluid,
@@ -835,13 +1211,14 @@ def evaluate_3d_condition(
             'stage': stage,
             'failure_kind': _failure_kind_for(stage, exc),
             'reason': f'{type(exc).__name__}: {exc}',
-            'case_id': case_id,
-            'result_id': None,
+            'case_id': prepared.case_id if prepared is not None else case_id,
+            'result_id': field_result.result_id if field_result is not None else None,
             'grid': {'Nx': grid[0], 'Ny': grid[1], 'Nz': grid[2], 'port_wall_refine': bool(port_wall_refine)},
             'df_mode': df_mode,
             'ports': {'A': asdict(config.bc_A), 'B': asdict(config.bc_B)},
-            'timings_s': {'input_ready_s': perf_counter() - t_input_ready_start},
-            'metrics': None,
+            'timings_s': timings,
+            'metrics': partial_metrics,
+            'missing_metrics': missing_metrics,
             'constraints': {'passed': False, 'converged': False, 'worst_margin_norm': None,
                             'violations': [f'{stage}_failed: {exc}']},
             'eligibility': {
@@ -849,11 +1226,20 @@ def evaluate_3d_condition(
                 'research_admitted': False, 'formal_eligible': False, 'exploration_eligible': False,
                 'exceptions_used': [], 'transfer_flags': [], 'transfer_sources': [],
                 'extrapolation_flags': [], 'unapproved_rejects': [f'{stage}_failed'],
-                'low_re_heat_share': {'A': None, 'B': None}, 'drag_sources': {},
+                'low_re_heat_share': {'A': None, 'B': None}, 'drag_sources': fail_drag_sources,
             },
-            'claims': None,
-            'experimental_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
+            'claims': claims,
+            'experimental_validation': (
+                claims['experimental_validation'] if claims is not None else EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED
+            ),
         }
+        if prepared is not None:
+            fail_row['resolved_inlet_u_mps'] = {
+                'A': float(prepared.parameters['u_A']),
+                'B': float(prepared.parameters['u_B']),
+            }
+            fail_row['prescribed_mass_flow_kg_s'] = {'A': float(case.mdot_h), 'B': float(case.mdot_c)}
+        return fail_row
 
     saved_files: dict[str, str] = {}
     if artifact_dir is not None:
@@ -896,10 +1282,8 @@ def evaluate_3d_condition(
             'postprocess_s': t_post,
             'input_ready_s': t_input_ready,
         },
-        'metrics': {
-            **{key: _json_safe_float(val) for key, val in metrics_map.items()},
-            'energy_imbalance_rel': _json_safe_float(energy_imbalance_rel),
-        },
+        'metrics': partial_metrics,
+        'missing_metrics': {},
         'constraints': constraints,
         'qualification': {
             'design_status': qualification['design']['status'],
@@ -908,6 +1292,7 @@ def evaluate_3d_condition(
             'optimization_status': qualification['optimization']['status'],
             'optimization_passed': qualification['optimization']['passed'],
             'optimization_reasons': list(qualification['optimization']['reasons']),
+            'optimization_deferred': list(qualification['optimization'].get('deferred', ())),
         },
         'eligibility': eligibility,
         'claims': claims,
@@ -923,6 +1308,11 @@ def compare_coarse_fine_metrics(
     rel_tol: float = FINE_METRIC_TOL,
 ) -> dict[str, Any]:
     """Compare Q, both dP, and both T_out between coarse and fine grids across all conditions."""
+    tol = _validate_fine_metric_tol(rel_tol)
+    coarse_ids = [row['case'] for row in coarse_conditions]
+    fine_ids = [row['case'] for row in fine_conditions]
+    if len(set(coarse_ids)) != len(coarse_ids) or len(set(fine_ids)) != len(fine_ids):
+        raise ValueError('duplicate condition IDs are not supported in coarse-to-fine comparison')
     by_case_fine = {row['case']: row for row in fine_conditions}
     per_case: list[dict[str, Any]] = []
     max_rel_diff = 0.0
@@ -934,7 +1324,8 @@ def compare_coarse_fine_metrics(
         case_id = coarse['case']
         fine = by_case_fine.get(case_id)
         if (coarse.get('status') != 'completed' or fine is None or fine.get('status') != 'completed'
-                or not coarse.get('metrics') or not fine.get('metrics')):
+                or not coarse.get('metrics') or not fine.get('metrics')
+                or any(coarse['metrics'].get(m) is None or fine['metrics'].get(m) is None for m in FIVE_METRICS)):
             all_comparable = False
             per_case.append({'case': case_id, 'comparable': False, 'within_tolerance': False, 'rel_diffs': {}})
             continue
@@ -955,14 +1346,14 @@ def compare_coarse_fine_metrics(
         per_case.append({
             'case': case_id,
             'comparable': True,
-            'within_tolerance': case_max <= rel_tol,
+            'within_tolerance': case_max <= tol,
             'max_rel_diff': case_max,
             'rel_diffs': diffs,
         })
 
     within_tol = all_comparable and bool(per_case) and all(row['within_tolerance'] for row in per_case)
     return {
-        'tolerance_rel': rel_tol,
+        'tolerance_rel': tol,
         'comparable': all_comparable and bool(per_case),
         'within_tolerance': within_tol,
         'max_rel_diff': max_rel_diff if all_comparable and per_case else None,
@@ -973,7 +1364,7 @@ def compare_coarse_fine_metrics(
 
 
 def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate constraints, eligibility, exceptions, and timings across all conditions of one stage."""
+    """Aggregate constraints, eligibility, drag sources, exceptions, and timings across one stage."""
     if not conditions:
         return {
             'all_completed': False,
@@ -989,6 +1380,8 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
             'extrapolation_flags': [],
             'unapproved_rejects': ['no_conditions'],
             'low_re_heat_share_max': {'A': None, 'B': None},
+            'drag_sources': {},
+            'drag_source_signatures': [],
             'total_input_ready_s': 0.0,
         }
     all_completed = all(row.get('status') == 'completed' for row in conditions)
@@ -1024,6 +1417,21 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
         ]
         low_re_max[side] = max(vals) if vals else None
 
+    # Record real per-side drag sources and reject mixed sources within one candidate stage.
+    drag_sources_first: dict[str, Any] = {}
+    signatures: list[tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]] = []
+    for row in conditions:
+        ds = row['eligibility'].get('drag_sources') or {}
+        if ds and not drag_sources_first:
+            drag_sources_first = dict(ds)
+        sig = _drag_source_signature(ds)
+        if sig is not None and sig not in signatures:
+            signatures.append(sig)
+    if len(signatures) > 1:
+        unapproved_rejects.append(
+            'mixed_drag_source_within_candidate:' + ' | '.join(_format_drag_signature(s) for s in signatures)
+        )
+
     formal_eligible = (
         constraints_passed
         and design_eligible
@@ -1031,11 +1439,17 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
         and not exceptions
         and not transfer_flags
         and not extrapolation_flags
+        and not unapproved_rejects
     )
     exploration_eligible = (
         constraints_passed
         and not formal_eligible
         and research_admitted
+        and all(
+            row['eligibility']['formal_eligible'] or row['eligibility']['exploration_eligible']
+            for row in conditions
+        )
+        and bool(exceptions)
         and not unapproved_rejects
     )
     total_input_ready_s = sum(
@@ -1053,8 +1467,10 @@ def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[
         'transfer_flags': transfer_flags,
         'transfer_sources': transfer_sources,
         'extrapolation_flags': extrapolation_flags,
-        'unapproved_rejects': unapproved_rejects,
+        'unapproved_rejects': list(dict.fromkeys(unapproved_rejects)),
         'low_re_heat_share_max': low_re_max,
+        'drag_sources': drag_sources_first,
+        'drag_source_signatures': [_format_drag_signature(s) for s in signatures],
         'total_input_ready_s': total_input_ready_s,
     }
 
@@ -1104,6 +1520,65 @@ def _approx_summary_for(design: Design) -> dict[str, Any]:
     }
 
 
+def _condition_eligibility_tier(cond: Mapping[str, Any]) -> str:
+    el = cond.get('eligibility') or {}
+    if el.get('formal_eligible'):
+        return 'formal'
+    if el.get('exploration_eligible'):
+        return 'exploration'
+    return 'rejected'
+
+
+def _check_fine_grid_flips(
+    coarse_conditions: Sequence[Mapping[str, Any]],
+    fine_conditions: Sequence[Mapping[str, Any]],
+    coarse_summary: Mapping[str, Any],
+    fine_summary: Mapping[str, Any],
+    comparison: Mapping[str, Any],
+    *,
+    fine_metric_tol: float,
+) -> list[str]:
+    """Detect per-condition and stage-level constraint, eligibility, drag-source, or grid-diff flips."""
+    flip_reasons: list[str] = []
+    if not fine_summary['constraints_passed']:
+        flip_reasons.append('constraint_flip_on_fine_grid')
+
+    fine_by_case = {row['case']: row for row in fine_conditions}
+    for c_row in coarse_conditions:
+        case_id = c_row['case']
+        f_row = fine_by_case.get(case_id)
+        if f_row is None or f_row.get('status') != 'completed':
+            flip_reasons.append(f'fine_condition_failed(case={case_id})')
+            continue
+        if bool(c_row['constraints']['passed']) != bool(f_row['constraints']['passed']):
+            flip_reasons.append(f'condition_constraint_flip_on_fine_grid(case={case_id})')
+        c_tier = _condition_eligibility_tier(c_row)
+        f_tier = _condition_eligibility_tier(f_row)
+        if c_tier != f_tier:
+            flip_reasons.append(f'eligibility_flip_on_fine_grid(case={case_id}:{c_tier}->{f_tier})')
+        if bool(c_row['eligibility']['design_eligible']) != bool(f_row['eligibility']['design_eligible']):
+            flip_reasons.append(f'design_eligibility_flip_on_fine_grid(case={case_id})')
+        c_sig = _drag_source_signature(c_row['eligibility'].get('drag_sources') or {})
+        f_sig = _drag_source_signature(f_row['eligibility'].get('drag_sources') or {})
+        if c_sig is not None and f_sig is not None and c_sig != f_sig:
+            flip_reasons.append(
+                f'drag_source_flip_on_fine_grid(case={case_id}:{_format_drag_signature(c_sig)}->{_format_drag_signature(f_sig)})'
+            )
+
+    if coarse_summary['formal_eligible'] and not fine_summary['formal_eligible']:
+        flip_reasons.append('formal_eligibility_flip_on_fine_grid')
+    if coarse_summary['exploration_eligible'] and not fine_summary['exploration_eligible']:
+        flip_reasons.append('exploration_eligibility_flip_on_fine_grid')
+    if not (fine_summary['formal_eligible'] or fine_summary['exploration_eligible']):
+        flip_reasons.append('eligibility_rejected_on_fine_grid')
+    if not comparison['within_tolerance']:
+        flip_reasons.append(
+            f"fine_grid_diff_exceeds_{fine_metric_tol * 100:.2g}pct"
+            f"({comparison['limiting_metric']}={comparison['max_rel_diff']})"
+        )
+    return list(dict.fromkeys(flip_reasons))
+
+
 def verify_candidates_3d(
     designs: Sequence[Design],
     cases: Sequence[DesignCase],
@@ -1129,16 +1604,15 @@ def verify_candidates_3d(
     """Run coarse 3D verification on top-K candidates, rerank, and fine-grid check the shortlist."""
     t_total_start = perf_counter()
     validate_design_cases(cases)
-    if df_mode not in ('cfd_smooth', 'experimental'):
-        raise ValueError(f'unsupported df_mode: {df_mode!r}')
+    _validate_unique_case_ids(cases)
+    template = normalize_port_template(port_template)
+    _validate_df_mode_and_ports(df_mode, template)
     if type(fine_check) is not bool:
         raise ValueError('fine_check must be a boolean')
     if max_fine_checks is not None:
         _validate_positive_int(max_fine_checks, 'max_fine_checks', minimum=1)
-    if isinstance(fine_metric_tol, bool) or not isinstance(fine_metric_tol, (int, float)) or fine_metric_tol <= 0:
-        raise ValueError('fine_metric_tol must be finite and positive')
-    low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
-    template = normalize_port_template(port_template)
+    tol = _validate_fine_metric_tol(fine_metric_tol)
+    _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
     control = RunControl() if control is None else control
     control.check_cancelled()
 
@@ -1149,7 +1623,7 @@ def verify_candidates_3d(
         'port_template': template,
         'port_wall_refine': port_wall_refine,
         'fine_check': fine_check,
-        'fine_metric_tol': float(fine_metric_tol),
+        'fine_metric_tol': tol,
         'allow_low_re_corners': allow_low_re_corners,
         'max_low_re_heat_share': float(max_low_re_heat_share),
         'rho_s_kg_m3': float(rho_s),
@@ -1161,6 +1635,8 @@ def verify_candidates_3d(
             'format': VERIFICATION_FORMAT,
             'status': 'no_feasible_candidates',
             'policy': policy,
+            'study_drag_sources': [],
+            'drag_basis_consistent': True,
             'recommendation_track': 'none',
             'recommendation_label_zh': RECOMMENDATION_LABELS_ZH['none'],
             'final_checked': True,
@@ -1243,6 +1719,32 @@ def verify_candidates_3d(
             '_use_pwr': grid_plan['port_wall_refine'],
         })
 
+    # R1-05: Enforce one actual per-side drag source (df_metadata campaign/scope) across the study.
+    study_signatures: list[tuple[tuple[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]] = []
+    study_drag_sources: list[dict[str, Any]] = []
+    for entry in entries:
+        for row in entry['coarse_conditions']:
+            if row.get('status') != 'completed':
+                continue
+            ds = row['eligibility'].get('drag_sources') or {}
+            sig = _drag_source_signature(ds)
+            if sig is not None and sig not in study_signatures:
+                study_signatures.append(sig)
+                study_drag_sources.append({
+                    'signature': _format_drag_signature(sig),
+                    'A': ds.get('A'),
+                    'B': ds.get('B'),
+                })
+
+    drag_basis_consistent = len(study_signatures) <= 1
+    if not drag_basis_consistent:
+        mismatch_note = 'mixed_drag_source_in_study:' + ' | '.join(_format_drag_signature(s) for s in study_signatures)
+        for entry in entries:
+            cs = entry['coarse_summary']
+            cs['formal_eligible'] = False
+            cs['exploration_eligible'] = False
+            cs['unapproved_rejects'] = list(dict.fromkeys([*cs['unapproved_rejects'], mismatch_note]))
+
     # Re-rank candidates by 3D coarse results: formal-eligible -> exploration-eligible -> rejected, then min-V.
     entries.sort(key=_candidate_rank_key)
     for rank, entry in enumerate(entries, start=1):
@@ -1268,6 +1770,7 @@ def verify_candidates_3d(
         best_exploration: dict[str, Any] | None = None
         checks_done = 0
         unchecked_remaining = False
+        unchecked_formal_remaining = False
         has_unchecked_formal = lambda idx: any(
             item['coarse_summary']['formal_eligible'] for item in shortlisted[idx + 1:]
         )
@@ -1275,6 +1778,8 @@ def verify_candidates_3d(
         for idx, entry in enumerate(shortlisted):
             if max_fine_checks is not None and checks_done >= max_fine_checks:
                 unchecked_remaining = True
+                if entry['coarse_summary']['formal_eligible']:
+                    unchecked_formal_remaining = True
                 entry['fine_check_status'] = 'not_checked_budget'
                 continue
             control.check_cancelled()
@@ -1301,65 +1806,49 @@ def verify_candidates_3d(
 
             fine_summary = summarize_stage_conditions(fine_conditions)
             comparison = compare_coarse_fine_metrics(
-                entry['coarse_conditions'], fine_conditions, rel_tol=fine_metric_tol,
+                entry['coarse_conditions'], fine_conditions, rel_tol=tol,
             )
             entry['fine_conditions'] = fine_conditions
             entry['fine_summary'] = fine_summary
             entry['fine_vs_coarse'] = comparison
 
             coarse_s = entry['coarse_summary']
-            flip_reasons: list[str] = []
-            if not fine_summary['constraints_passed']:
-                flip_reasons.append('constraint_flip_on_fine_grid')
-            if coarse_s['formal_eligible'] and not fine_summary['formal_eligible']:
-                flip_reasons.append('formal_eligibility_flip_on_fine_grid')
-            if not (fine_summary['formal_eligible'] or fine_summary['exploration_eligible']):
-                flip_reasons.append('eligibility_rejected_on_fine_grid')
-            if not comparison['within_tolerance']:
-                flip_reasons.append(
-                    f"fine_grid_diff_exceeds_{fine_metric_tol * 100:.2g}pct"
-                    f"({comparison['limiting_metric']}={comparison['max_rel_diff']})"
-                )
+            flip_reasons = _check_fine_grid_flips(
+                entry['coarse_conditions'], fine_conditions, coarse_s, fine_summary, comparison,
+                fine_metric_tol=tol,
+            )
             entry['fine_flip_reasons'] = flip_reasons
 
-            if (fine_summary['formal_eligible']
-                    and comparison['within_tolerance']
-                    and not flip_reasons):
+            # R1-03: Any constraint, eligibility (either direction), drag-source, or grid-diff flip
+            # removes the candidate from final recommendation; check the next shortlisted candidate.
+            if flip_reasons:
+                entry['fine_check_status'] = 'flipped'
+                entry['track'] = 'none'
+                continue
+
+            if coarse_s['formal_eligible'] and fine_summary['formal_eligible']:
                 entry['fine_check_status'] = 'passed_formal'
                 entry['track'] = 'formal'
                 recommended_entry = entry
                 recommendation_track = 'formal'
                 break
 
-            # A candidate can pass fine check as exploration only if it had no constraint flip,
-            # no grid sensitivity exceedance, and passed fine-grid research admission with only
-            # user-approved exceptions (no formal->exploration silent downgrade without recording flip).
-            if (fine_summary['exploration_eligible']
-                    and comparison['within_tolerance']
-                    and fine_summary['constraints_passed']
-                    and not coarse_s['formal_eligible']):
+            if coarse_s['exploration_eligible'] and fine_summary['exploration_eligible']:
                 entry['fine_check_status'] = 'passed_exploration'
                 entry['track'] = 'exploration'
                 if best_exploration is None:
                     best_exploration = entry
                 if not has_unchecked_formal(idx):
                     break
-            elif (fine_summary['exploration_eligible']
-                  and comparison['within_tolerance']
-                  and fine_summary['constraints_passed']
-                  and coarse_s['formal_eligible']):
-                # Formal candidate downgraded to exploration on fine grid: record the formal flip,
-                # keep as exploration fallback only if no formal candidate passes.
-                entry['fine_check_status'] = 'flipped_formal_to_exploration'
-                entry['track'] = 'exploration'
-                if best_exploration is None:
-                    best_exploration = entry
             else:
                 entry['fine_check_status'] = 'flipped'
                 entry['track'] = 'none'
 
         if recommended_entry is None:
-            if best_exploration is not None:
+            if unchecked_formal_remaining:
+                recommendation_track = 'not_final_checked'
+                final_checked = False
+            elif best_exploration is not None:
                 recommended_entry = best_exploration
                 recommendation_track = 'exploration'
             elif unchecked_remaining:
@@ -1391,6 +1880,7 @@ def verify_candidates_3d(
             'transfer_flags': fs['transfer_flags'],
             'transfer_sources': fs['transfer_sources'],
             'extrapolation_flags': fs['extrapolation_flags'],
+            'drag_sources': fs['drag_sources'],
             'fine_max_rel_diff': recommended_entry['fine_vs_coarse']['max_rel_diff'],
             'physical_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
         }
@@ -1399,6 +1889,8 @@ def verify_candidates_3d(
         'format': VERIFICATION_FORMAT,
         'status': 'completed',
         'policy': policy,
+        'study_drag_sources': study_drag_sources,
+        'drag_basis_consistent': drag_basis_consistent,
         'recommendation_track': recommendation_track,
         'recommendation_label_zh': RECOMMENDATION_LABELS_ZH[recommendation_track],
         'final_checked': final_checked,
@@ -1424,18 +1916,25 @@ def measure_three_grid_levels(
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     control: RunControl | None = None,
 ) -> dict[str, Any]:
-    """Measure at least three grid levels for a port layout and compare each to the finest level."""
+    """Measure at least three distinct valid grid levels and compare each to the finest level."""
+    template = normalize_port_template(port_template)
+    _validate_df_mode_and_ports(df_mode, template)
+    _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
     if len(grids) < 3:
-        raise ValueError('measure_three_grid_levels requires at least 3 grid levels')
+        raise ValueError('measure_three_grid_levels requires at least 3 distinct valid grid levels')
     validated = [_validate_grid_tuple(g, f'grids[{i}]') for i, g in enumerate(grids)]
     ordered = sorted(
         (g for g in validated if g is not None),
         key=lambda g: (math.prod(g), g),
     )
+    if len(set(ordered)) < 3 or len({math.prod(g) for g in ordered}) < 3:
+        raise ValueError(
+            'measure_three_grid_levels requires at least 3 distinct valid grids with distinct cell counts'
+        )
     levels = []
     for grid in ordered:
         result = evaluate_3d_condition(
-            design, case, grid=grid, port_template=port_template,
+            design, case, grid=grid, port_template=template,
             port_wall_refine=port_wall_refine, k_s=k_s, df_mode=df_mode,
             allow_low_re_corners=allow_low_re_corners,
             max_low_re_heat_share=max_low_re_heat_share,
@@ -1448,7 +1947,7 @@ def measure_three_grid_levels(
     return {
         'config_id': cid(design),
         'case': case.case,
-        'port_template': normalize_port_template(port_template),
+        'port_template': template,
         'port_wall_refine': bool(port_wall_refine),
         'df_mode': df_mode,
         'levels': levels,

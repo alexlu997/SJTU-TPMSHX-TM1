@@ -243,7 +243,17 @@ def search(args, context):
                         error=dict(code='job.output_exists', message=str(exists), details={}))
     try:
         control.check_cancelled()
+        record_file = args.get('record_file')
+        if output_dir is None and record_file is not None and Path(record_file).name != record.FILE_NAME:
+            raise ValueError(
+                f'record_file filename must be {record.FILE_NAME!r} so records.read_record can open it '
+                f'(got {Path(record_file).name!r})'
+            )
         cases = load_cases(args['cases_file'])
+        spec = args.get('verify_3d')
+        if spec and spec.get('enabled', True):
+            from .verify_3d import _validate_unique_case_ids
+            _validate_unique_case_ids(cases)
         control.check_cancelled()
         designs, best = run_design(cases, **_arguments(args), control=control, completed=designs,
                                    provenance=provenance)

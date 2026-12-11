@@ -6,7 +6,8 @@ from __future__ import annotations
 import argparse, math
 from pathlib import Path
 
-from . import sizing
+from . import record, sizing
+from .verify_3d import MAX_APPROVED_LOW_RE_HEAT_SHARE
 from .workflow import DEFAULT_ARRANGEMENT, DEFAULT_PROP_MODEL
 from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
 
@@ -53,7 +54,7 @@ def route_values(argv=None):
                          "每个进程内候选得到 预算//进程数 的线程预算")
     ap.add_argument("--out", required=True)
     ap.add_argument("--record", default=None,
-                    help="可选输出 quick_design.json 结构化记录路径")
+                    help="可选输出结构化记录路径（文件名须为 quick_design.json 以便 records.read_record 重开）")
     ap.add_argument("--verify-3d", action="store_true",
                     help="对可行 Top-K 候选执行 3D 复核与细网核对")
     ap.add_argument("--verify-top-k", type=int, default=3,
@@ -68,14 +69,20 @@ def route_values(argv=None):
                     help="跳过细网终验 (结果仅标为待核，不可作为正式或探索推荐)")
     ap.add_argument("--verify-allow-low-re-corners", action="store_true",
                     help="3D 复核研究开关: 允许低 Re 死角热负荷占比 <= 上限 (仅用于探索推荐)")
-    ap.add_argument("--verify-max-low-re-heat-share", type=float, default=0.05,
-                    help="低 Re 死角单侧无符号热负荷占比上限 (0..1, 默认 0.05)")
+    ap.add_argument("--verify-max-low-re-heat-share", type=float, default=MAX_APPROVED_LOW_RE_HEAT_SHARE,
+                    help="低 Re 死角单侧无符号热负荷占比上限 (0..0.05, 默认 0.05)")
     add_run_control_arguments(ap)
     a = ap.parse_args(argv)
     if Path(a.xlsx).resolve() == Path(a.out).resolve():
         ap.error(f'output overlaps input: {a.out}')
     if a.record is not None:
-        rec_resolved = Path(a.record).resolve()
+        rec_path = Path(a.record)
+        if rec_path.name != record.FILE_NAME:
+            ap.error(
+                f'--record filename must be {record.FILE_NAME!r} so records.read_record can open it '
+                f'(got {rec_path.name!r})'
+            )
+        rec_resolved = rec_path.resolve()
         if rec_resolved == Path(a.xlsx).resolve() or rec_resolved == Path(a.out).resolve():
             ap.error(f'--record overlaps input or output workbook: {a.record}')
 
@@ -92,8 +99,12 @@ def route_values(argv=None):
     max_length_m = _parse_mm(a.max_length_mm, '--max-length-mm')
     if a.verify_top_k < 1:
         ap.error(f'--verify-top-k must be >= 1: {a.verify_top_k}')
-    if not math.isfinite(a.verify_max_low_re_heat_share) or not 0.0 <= a.verify_max_low_re_heat_share <= 1.0:
-        ap.error(f'--verify-max-low-re-heat-share must be in [0, 1]: {a.verify_max_low_re_heat_share}')
+    if (not math.isfinite(a.verify_max_low_re_heat_share)
+            or not 0.0 <= a.verify_max_low_re_heat_share <= MAX_APPROVED_LOW_RE_HEAT_SHARE):
+        ap.error(
+            f'--verify-max-low-re-heat-share must be in [0, {MAX_APPROVED_LOW_RE_HEAT_SHARE}]: '
+            f'{a.verify_max_low_re_heat_share}'
+        )
 
     from tm1.applications.protocol.catalog import Catalog
     control = run_control_from_args(a)

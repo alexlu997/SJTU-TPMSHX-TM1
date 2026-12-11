@@ -112,9 +112,9 @@
         "fine_max_cells": {"anyOf": [{"type": "integer", "minimum": 24}, {"type": "null"}]},
         "fine_check": {"type": "boolean"},
         "max_fine_checks": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
-        "fine_metric_tol": {"type": "number", "exclusiveMinimum": 0, "x-unit": "1"},
+        "fine_metric_tol": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.01, "x-unit": "1"},
         "allow_low_re_corners": {"type": "boolean"},
-        "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 1, "x-unit": "1"}
+        "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 0.05, "x-unit": "1"}
       },
       "additionalProperties": false
     },
@@ -303,6 +303,8 @@
             "format": {"const": "quick_design_verify_3d_v1"},
             "status": {"enum": ["completed", "no_feasible_candidates"]},
             "policy": {"type": "object"},
+            "study_drag_sources": {"type": "array", "items": {"type": "object"}},
+            "drag_basis_consistent": {"type": "boolean"},
             "recommendation_track": {"enum": ["formal", "exploration", "pending_fine_check", "not_final_checked", "none"]},
             "recommendation_label_zh": {"type": "string"},
             "final_checked": {"type": "boolean"},
@@ -313,7 +315,8 @@
             "physical_validation": {"const": "not_established"},
             "elapsed_s": {"type": "number", "x-unit": "s"}
           },
-          "required": ["format", "status", "policy", "recommendation_track", "recommendation_label_zh",
+          "required": ["format", "status", "policy", "study_drag_sources", "drag_basis_consistent",
+                       "recommendation_track", "recommendation_label_zh",
                        "final_checked", "recommended_config_id", "recommended", "candidates",
                        "accuracy_statement", "physical_validation", "elapsed_s"],
           "additionalProperties": false
