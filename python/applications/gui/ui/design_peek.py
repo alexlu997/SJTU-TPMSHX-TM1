@@ -8,12 +8,17 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
     QFrame,
     QGraphicsDropShadowEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -1025,6 +1030,176 @@ class SelectedDesignPanel(QWidget):
 
             cw.addWidget(cgrid)
             self._layout.addWidget(cwrap)
+
+
+class QuickVerificationPanel(QWidget):
+    """Show the shortlist controls and the selected condition from its verification record."""
+
+    options_changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from tm1.applications.design.verify_3d import DEFAULT_TOP_K
+
+        self.entry = None
+        self.verification = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        self.title = QLabel("三维复核")
+        self.title.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.title)
+        form = QFormLayout()
+        self.count = QSpinBox()
+        self.count.setRange(1, DEFAULT_TOP_K)
+        self.count.setValue(DEFAULT_TOP_K)
+        form.addRow("按体积取前几项", self.count)
+        self.ports = QComboBox()
+        self.ports.addItem("全开口", "full_open")
+        self.ports.addItem("上海错列", "shanghai_staggered")
+        form.addRow("端口", self.ports)
+        self.drag = QComboBox()
+        self.drag.addItem("CFD 光滑壁面", "cfd_smooth")
+        self.drag.addItem("实验标定", "experimental")
+        form.addRow("阻力模型", self.drag)
+        layout.addLayout(form)
+        self.fine = QCheckBox("细网终验")
+        self.fine.setChecked(True)
+        self.verify = QPushButton("一键 3D 复核")
+        actions = QHBoxLayout()
+        actions.addWidget(self.fine)
+        actions.addWidget(self.verify, 1)
+        layout.addLayout(actions)
+        for signal in (self.count.valueChanged, self.ports.currentIndexChanged,
+                       self.drag.currentIndexChanged, self.fine.toggled):
+            signal.connect(lambda _value: self.options_changed.emit())
+
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        layout.addWidget(self.label)
+        self.details = QLabel()
+        self.details.setTextFormat(Qt.TextFormat.PlainText)
+        self.details.setWordWrap(True)
+        layout.addWidget(self.details)
+        self.condition = QComboBox()
+        self.condition.currentIndexChanged.connect(self._show_condition)
+        layout.addWidget(self.condition)
+        self.comparison = QWidget()
+        table = QGridLayout(self.comparison)
+        table.setContentsMargins(0, 0, 0, 0)
+        table.setHorizontalSpacing(4)
+        headers = ("指标", "快算", "3D 粗网", "3D 细网", "余量 %")
+        for col, caption in enumerate(headers):
+            table.addWidget(QLabel(caption), 0, col)
+        self.cells = []
+        for row, metric in enumerate(("热 Q [kW]", "热压损 [%]", "冷压损 [%]", "热出口 [K]", "冷出口 [K]"), 1):
+            table.addWidget(QLabel(metric), row, 0)
+            values = [QLabel() for _ in range(4)]
+            for col, value in enumerate(values, 1):
+                value.setAlignment(Qt.AlignmentFlag.AlignRight)
+                table.addWidget(value, row, col)
+            self.cells.append(values)
+        self.comparison.setToolTip("余量为细网相对约束余量，正数表示有余量。")
+        layout.addWidget(self.comparison)
+        self.condition_detail = QLabel()
+        self.condition_detail.setWordWrap(True)
+        self.condition_detail.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.condition_detail)
+        self.load = QPushButton("载入到三维算例")
+        layout.addWidget(self.load)
+        self.accuracy = QLabel()
+        self.accuracy.setWordWrap(True)
+        layout.addWidget(self.accuracy)
+        self.set_result(None, None)
+
+    def options(self):
+        return dict(top_k=self.count.value(), port_template=self.ports.currentData(),
+                    df_mode=self.drag.currentData(), fine_check=self.fine.isChecked(),
+                    allow_low_re_corners=True)
+
+    def set_result(self, verification, entry):
+        self.verification = verification
+        self.entry = entry
+        self.condition.blockSignals(True)
+        self.condition.clear()
+        self.label.setText("" if self.fine.isChecked() else "待核")
+        self.details.clear()
+        self.accuracy.clear()
+        if verification:
+            notes = verification["accuracy_statement"]
+            self.accuracy.setText("\n".join(notes[key]["note_zh"] for key in
+                                            ("air_side", "water_side", "core_and_transfer_scope")))
+            track = verification["recommendation_track"]
+            recommended = verification["recommended"]
+            is_winner = bool(entry and recommended and entry["rank_3d"] == recommended["rank_3d"])
+            detail = []
+            if not verification["policy"]["fine_check"]:
+                caption = "待核"
+            elif entry is None:
+                caption = "未进入本次复核范围"
+            elif is_winner:
+                caption = verification["recommendation_label_zh"]
+                if track == "exploration":
+                    names = {"low_re_corners": "低 Re 死角热量占比（上限 5%）"}
+                    used = verification["recommended"]["exceptions_used"]
+                    detail.append("采用的研究例外：" + "、".join(names.get(key, key) for key in used))
+            elif entry["fine_check_status"] == "flipped":
+                caption = "细网终验未通过"
+            elif not entry["coarse_summary"]["constraints_passed"]:
+                caption = "粗网约束未通过"
+            elif entry["coarse_summary"]["unapproved_rejects"]:
+                caption = "未通过复核资格"
+            else:
+                caption = "未获终验推荐"
+            if entry:
+                detail.extend(entry["fine_flip_reasons"])
+                detail.extend(entry["coarse_summary"]["unapproved_rejects"])
+                for condition in entry["coarse_conditions"]:
+                    self.condition.addItem(f"工况 {condition['case']}", condition["case"])
+            self.label.setText(caption)
+            theme = get_theme()
+            color = theme["warn"] if is_winner and track == "exploration" else theme["fg"]
+            weight = 800 if is_winner and track == "exploration" else 600
+            self.label.setStyleSheet(f"color: {color}; font-weight: {weight};")
+            self.details.setText("\n".join(dict.fromkeys(detail)))
+        self.details.setVisible(bool(self.details.text()))
+        self.condition.blockSignals(False)
+        self.condition.setVisible(entry is not None)
+        self.comparison.setVisible(entry is not None)
+        self.accuracy.setVisible(bool(verification))
+        self.load.setVisible(entry is not None)
+        self._show_condition()
+
+    def condition_rows(self):
+        case = self.condition.currentData()
+        if self.entry is None:
+            return {}, {}, {}
+        def matching(rows):
+            return next((row for row in rows if row["case"] == case), {})
+        return (matching(self.entry["approx"]["percase"]), matching(self.entry["coarse_conditions"]),
+                matching(self.entry["fine_conditions"]))
+
+    def _show_condition(self):
+        approx, coarse, fine = self.condition_rows()
+        selected = fine or coarse
+        reasons = [selected.get("reason"), *((selected.get("constraints") or {}).get("violations") or ())]
+        self.condition_detail.setText("\n".join(reason for reason in reasons if reason))
+        self.condition_detail.setVisible(bool(self.condition_detail.text()))
+        self.load.setEnabled(bool(selected.get("artifacts")))
+        self.load.setToolTip("载入所选工况的" + ("细网" if fine else "粗网") + "输入与场图")
+        constraints = fine.get("constraints") or {}
+        thermal = constraints.get("thermal") or {}
+        metrics = (
+            ("Q_W", "Q_hot_W", .001, thermal if thermal.get("kind") == "duty" else {}),
+            ("dP_hot_frac", "dP_hot_frac", 100, constraints.get("dP_hot") or {}),
+            ("dP_cold_frac", "dP_cold_frac", 100, constraints.get("dP_cold") or {}),
+            ("T_out_hot_K", "T_out_hot_K", 1, thermal if thermal.get("kind") == "outlet_temperature" else {}),
+            ("T_out_cold_K", "T_out_cold_K", 1, {}),
+        )
+        for cells, (quick_key, key, scale, margin) in zip(self.cells, metrics):
+            values = (approx.get(quick_key), (coarse.get("metrics") or {}).get(key),
+                      (fine.get("metrics") or {}).get(key), margin.get("margin_norm"))
+            for cell, value, factor in zip(cells, values, (scale, scale, scale, 100)):
+                cell.setText(f"{value * factor:.3g}" if isinstance(value, (float, int)) else "—")
 
 
 class SelectedQuickDesignPanel(QWidget):

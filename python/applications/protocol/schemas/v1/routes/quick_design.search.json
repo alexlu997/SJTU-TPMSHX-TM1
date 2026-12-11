@@ -5,6 +5,21 @@
   "x-tm1-handler": "tm1.applications.design.workflow.search",
   "$defs": {
     "args": {
+      "oneOf": [
+        {"$ref": "#/$defs/search_args"},
+        {
+          "type": "object",
+          "properties": {
+            "screening_record": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "output_dir": {"$ref": "#/$defs/search_args/properties/output_dir"},
+            "verify_3d": {"$ref": "#/$defs/verify_3d_options", "properties": {"enabled": {"const": true}}}
+          },
+          "required": ["screening_record", "output_dir", "verify_3d"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "search_args": {
       "type": "object",
       "properties": {
         "cases_file": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -269,19 +284,19 @@
             "options": {
               "type": "object",
               "properties": {
-                "mode": {"$ref": "#/$defs/args/properties/mode"},
-                "arrangement": {"$ref": "#/$defs/args/properties/arrangement"},
-                "cell": {"$ref": "#/$defs/args/properties/cell"},
-                "nodes": {"$ref": "#/$defs/args/properties/nodes"},
-                "refine": {"$ref": "#/$defs/args/properties/refine"},
-                "rho_s_kg_m3": {"$ref": "#/$defs/args/properties/rho_s_kg_m3"},
-                "k_s_W_mK": {"$ref": "#/$defs/args/properties/k_s_W_mK"},
-                "prop_model": {"$ref": "#/$defs/args/properties/prop_model"},
-                "height_m": {"$ref": "#/$defs/args/properties/height_m"},
-                "max_span_m": {"$ref": "#/$defs/args/properties/max_span_m"},
-                "max_length_m": {"$ref": "#/$defs/args/properties/max_length_m"},
-                "jobs": {"$ref": "#/$defs/args/properties/jobs"},
-                "verify_3d": {"$ref": "#/$defs/args/properties/verify_3d"}
+                "mode": {"$ref": "#/$defs/search_args/properties/mode"},
+                "arrangement": {"$ref": "#/$defs/search_args/properties/arrangement"},
+                "cell": {"$ref": "#/$defs/search_args/properties/cell"},
+                "nodes": {"$ref": "#/$defs/search_args/properties/nodes"},
+                "refine": {"$ref": "#/$defs/search_args/properties/refine"},
+                "rho_s_kg_m3": {"$ref": "#/$defs/search_args/properties/rho_s_kg_m3"},
+                "k_s_W_mK": {"$ref": "#/$defs/search_args/properties/k_s_W_mK"},
+                "prop_model": {"$ref": "#/$defs/search_args/properties/prop_model"},
+                "height_m": {"$ref": "#/$defs/search_args/properties/height_m"},
+                "max_span_m": {"$ref": "#/$defs/search_args/properties/max_span_m"},
+                "max_length_m": {"$ref": "#/$defs/search_args/properties/max_length_m"},
+                "jobs": {"$ref": "#/$defs/search_args/properties/jobs"},
+                "verify_3d": {"$ref": "#/$defs/search_args/properties/verify_3d"}
               },
               "required": ["mode", "arrangement", "refine", "rho_s_kg_m3", "k_s_W_mK", "prop_model"],
               "additionalProperties": false

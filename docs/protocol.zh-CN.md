@@ -70,7 +70,7 @@ GUI 通过 PySide6 的 `QProcess` 标准输出信号读取回复。PySide6 6.12 
 | `model.tpms_geometry` | 拓扑、胞元尺寸、壁厚、固体导热系数与几何模型 | 总孔隙率、两侧孔隙率、比表面积、水力直径和固体等效导热系数 |
 | `model.suggest_grid` | 域尺寸和水力直径，二维附间距系数，三维附端口及加密选项 | 总网格数 Nx、Ny、Nz。二维的 Nz 为 1。 |
 | `model.tpms_point` | 胞元几何、入口状态、流体及关联式选项 | 入口物性、阻力、传热参数、雷诺数及其关联式适用范围 |
-| `case.resolve_inlet_flow` | 归一化配置 | 两侧入口速度，单位为 m/s |
+| `case.resolve_inlet_flow` | 归一化配置 | 两侧入口速度（m/s）。设置 `include_mass_flows` 后，同时返回两侧入口总质量流量（kg/s）。 |
 | `case.preflight` | 归一化配置 | 错误、警告和提示。每项含代码、消息和详情。仅有文本的项使用 null 代码。 |
 | `design.sensitivity_sweep` | 拓扑、固定参数、两个不同的扫描轴、评价指标及 3 至 25 个步数 | 坐标和先按 y 后按 x 索引的网格。失败点为 null，另附失败总数、首条错误及适用范围说明。 |
 | `record.list` | 可选整数 `limit`（1 至 20，默认 10）及不透明游标 `cursor` | 公开摘要和可为 null 的 `next_cursor`。 |
@@ -178,6 +178,8 @@ GUI 为每次提交生成独立的 UUID 键。请求超过 8 MiB 时，参数先
 `run.full` 接收 `config`、`output_dir` 及可选的 `case_id`、`checkpoint_interval_s`、`gui_provenance`。`run.resume` 接收 `checkpoint_file`、`output_dir` 及可选的 `checkpoint_interval_s`、`resumed_from`，默认采用已保存的间隔。工作进程新建的运行目录和 CLI 新建的检查点目录在取得锁时只能包含 `.tm1-writer.lock`。读取方忽略此文件。所有写入方持有同一把独占锁直至发布完毕。普通 CLI 可复用空闲输出目录，但必须在锁内再次检查已保存运行的标志文件。发生冲突的作业返回 `job.output_exists`。计算完成后发布算例、场结果和指标，摘要给出收敛状态、缺失的核心指标和设计判定。未收敛或核心指标缺失时 CLI 退出码为 2，收敛且核心指标齐备时为 0，暂停为 3，取消为 130，其他计算错误保留原异常。
 
 `quick_design.search` 接收 `cases_file`、`mode`、`arrangement`、`cell`、`nodes`、`refine`、`rho_s_kg_m3`、`k_s_W_mK`、`prop_model`、`height_m`、可选的 `max_span_m`、`max_length_m`、`record_file`、`verify_3d` 和 `jobs`，并且必须给出两种输出中的一种：工作进程作业给出 `output_dir`，CLI `design` 给出 `workbook_file`（可选同时提供 `record_file` 输出 `quick_design.json`）。工作进程提交缺少 `output_dir` 时返回 `protocol.invalid_arguments`，工作进程不登记作业。`jobs` 为非零的 joblib 请求：`-1` 表示全部 CPU，`-2` 表示保留一个 CPU；null 表示请求全部 CPU 预算。预算 B 为作业 CPU 上限对应的原生线程上限。候选数不少于 2 时，搜索使用 W = min(请求, B, 候选数) 个 loky 进程，每个进程内各候选的 `RunControl` 得到预算 B // W。W = 1、`jobs = 1`、固定胞元模式以及只有一个或没有候选时，在路由所在进程内串行计算，预算为 B。快速设计的原生调用不接收线程数，因此该预算不设定原生线程数。处理函数新建 `output_dir`；目录已存在时返回 `job.output_exists`，不写入任何文件。工作进程形式只在该目录写入 `quick_design.json`，输出角色为 `record`；CLI 形式写工作簿（输出角色 `workbook`，提供 `record_file` 时附 `record`）。启用 `verify_3d` 时，`quick_design.json` 新增 `verification_3d`（格式 `quick_design_verify_3d_v1`），工作簿新增 `"3D 复核对照"` 表。摘要为空。
+
+单独进行 3D 复核时，向同一工作进程路由提交 `screening_record`、`verify_3d` 和新的 `output_dir`。路由读取已完成记录的候选和工况，将场文件保存到 `fields/`，并在复核完成后发布新的 `quick_design.json`。原记录保留初筛结果。
 
 `quick_design.json` 的格式为 `quick_design_record_v1`，路由模式的 `$defs/record` 描述其结构。文件包含算例文件路径、解析后的算例、搜索选项、终止原因（`completed`、`cancelled` 或 `failed`）、`partial`、`elapsed_s`、本次研究的源码快照、`physical_validation = not_established` 和 `screening = true`。每行对应一个已评估候选，按搜索顺序排列，也包括不可行和失败的候选。行内保留定尺结果的全部字段（名称带单位后缀）、失败代码及其有序记录，以及各算例的终验行及其验收记录和警告记录。浮点字段为 JSON 数字或文本 `NaN`、`Infinity`、`-Infinity`。读取算例之前失败或取消时不写记录，作业错误保留原异常类型和文本。读取算例之后失败或取消时写入部分记录，包含已完成的行（可以为零行）；研究取得源码快照之前，出处的状态为 `not_recorded`。`read_record` 以 `quick_design` 类型读取该文件，并为每行加入结论字段。GUI 由各行重建候选，并据此导出工作簿。
 

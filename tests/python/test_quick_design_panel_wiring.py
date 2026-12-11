@@ -96,6 +96,8 @@ def test_empty_length_list_through_the_worker_gives_zero_rows(win, tmp_path):
     page.le_qd_file.setText(str(source))
     page.mode_selector.set_value('auto')
     page.le_qd_l.setText('')
+    page.le_qd_span.setText('2000')
+    page.le_qd_length.setText('1800')
     page.submit()
     _wait_for(page.is_idle, timeout=60)
     terminal = outcomes[-1]
@@ -105,7 +107,9 @@ def test_empty_length_list_through_the_worker_gives_zero_rows(win, tmp_path):
     result = page.last_result
     assert result['all'] == [] and result['best'] is None and not result['partial']
     assert result['case_limits'] == [dict(case=1, dPlim_h=.1, dPlim_c=.05)]
-    assert page._qd_status.text() == '无可行件 (≤450mm)'
+    assert view['inputs']['options']['max_span_m'] == 2.0
+    assert view['inputs']['options']['max_length_m'] == 1.8
+    assert page._qd_status.text() == '无可行设计 · 宽度上限 2000 mm · 长度上限 1800 mm'
 
 
 @pytest.mark.parametrize('frozen', [False, True])
@@ -772,3 +776,84 @@ def test_cli_and_gui_match_on_shared_inputs(make_page, monkeypatch, tmp_path, ca
                 assert '100.0×750.0×100.0mm' in cli_stdout
         else:
             assert 'best (min-V):' not in cli_stdout
+
+
+def test_import_current_case_uses_the_hot_side_and_total_mass_flow(win, monkeypatch):
+    from tm1.applications.design.cases import load_cases
+    from tm1.applications.gui.ui.quick_design_case import ImportConditionDialog
+    from tm1.applications.worker import query
+
+    win.combo_dim.setCurrentIndex(0)
+    win._set_temp_K(win.le_TinA, 300.)
+    win._set_temp_K(win.le_TinB, 350.)
+    win.le_PinA.setText("130000")
+    win.le_PinB.setText("160000")
+    win.le_uA.setText("3")
+    win.le_uB.setText("4")
+    win.combo_fluidA.setCurrentIndex(0)
+    win.combo_fluidB.blockSignals(True)
+    win.combo_fluidB.setCurrentIndex(1)
+    win.combo_fluidB.blockSignals(False)
+
+    def accept(dialog):
+        assert (dialog.hot, dialog.cold) == ("B", "A")
+        dialog.depth.setText("32")
+        dialog.target_kind.setCurrentIndex(1)
+        dialog.target.setText("17")
+        dialog.hot_limit.setText("5")
+        dialog.cold_limit.setText("7.5")
+        return 1
+
+    seen = []
+
+    def capacities(cfg):
+        seen.append((cfg.geometry.Lz_m, cfg.solver.Nz))
+        return {"A": .02, "B": .04}
+
+    def dispatch(method, params, receive, **kwargs):
+        assert method == "case.resolve_inlet_flow"
+        receive(query.resolve_inlet_flow(**params))
+
+    monkeypatch.setattr(ImportConditionDialog, "exec", accept)
+    monkeypatch.setattr("tm1.preprocess.api.prepare_inlet_mass_capacities", capacities)
+    monkeypatch.setattr(win, "_form_query", dispatch)
+    page = win.quick_design
+    page.import_current_case()
+    assert seen == [(.032, 1)]
+    case, = load_cases(page.le_qd_file.text())
+    assert (case.hot_fluid, case.T_in_h, case.P_in_h, case.mdot_h) == ("water", 350, 160000, .16)
+    assert (case.cold_fluid, case.T_in_c, case.P_in_c, case.mdot_c) == ("air", 300, 130000, .06)
+    assert case.dT == 17 and case.Q is None and (case.dPlim_h, case.dPlim_c) == (.05, .075)
+
+
+def test_load_verified_case_restores_ports_flows_grid_and_field_identity(win, monkeypatch):
+    from tm1.applications.design.sizing import Design
+    from tm1.applications.gui.ui.quick_design_case import load_verified_condition
+    from tm1.applications.gui.ui.window_config import config_from_window
+    from tests.python.gui_workbench_support import _result
+
+    win.combo_dim.setCurrentIndex(0)
+    result = _result("3d")
+    result.metadata["case_id"] = "case-7"
+    monkeypatch.setattr("tm1.applications.gui.controllers.result_field_loader.build_saved_compute_result",
+                        lambda *a, **kw: ("3d", result, "field-7", ("Ta",)))
+    tabs = []
+    monkeypatch.setattr(win.workbench, "switch_tab", lambda tab, **kwargs: tabs.append(tab))
+    design = Design(True, topo="Gyroid", l=7., t=.6, arrangement="cross", s=.042, height=.042, Lx=.182)
+    condition = dict(grid=dict(Nx=92, Ny=14, Nz=10, port_wall_refine=True), case_id="case-7",
+                     result_id="field-7", artifacts=dict(result="field.h5", metrics="metrics.json"),
+                     resolved_inlet_u_mps=dict(A=2.5, B=.12), prescribed_mass_flow_kg_s=dict(A=.1, B=.1))
+    policy = dict(port_template="shanghai_staggered", df_mode="experimental", k_s_W_mK=16.)
+    with pytest.raises(ValueError, match="场文件"):
+        load_verified_condition(win, design, _CASE, dict(condition, result_id="another-field"), policy)
+    assert win.combo_dim.currentIndex() == 0
+    load_verified_condition(win, design, _CASE, condition, policy)
+    cfg = config_from_window(win, strict=True)
+    assert cfg.is_3d and cfg.df_mode == "experimental" and cfg.flags.port_wall_refine
+    assert (cfg.solver.Nx, cfg.solver.Ny, cfg.solver.Nz) == (92, 14, 10)
+    assert (cfg.geometry.L_dom_m, cfg.geometry.H_dom_m, cfg.geometry.Lz_m) == (.182, .042, .042)
+    assert (cfg.bc_A.dir, cfg.bc_B.dir) == (0, 3)
+    assert (cfg.bc_B.in_ctr, cfg.bc_B.in_w, cfg.bc_B.out_ctr) == pytest.approx((.154, .042, .028))
+    assert (cfg.fluid_A.mass_flow_kg_s, cfg.fluid_B.mass_flow_kg_s) == (.1, .1)
+    assert (cfg.fluid_A.T_in_K, cfg.fluid_B.T_in_K) == (500., 300.)
+    assert tabs[-1] == "3d" and win.cache.get_result("3d").metadata["case_id"] == "case-7"
