@@ -43,7 +43,7 @@ An explicit `mass_requirements.allow_nu_re_extrapolation` setting can permit air
 The interface MUST label this choice. Saved results, recovery, and exports MUST retain the strict verdict and range evidence.
 The default is false. All other required checks MUST remain active.
 
-The study API also accepts `allow_low_re_corners` for full 3D air/water calculations. This option defaults to false.
+The study API also accepts `allow_low_re_corners` for full 3D calculations with air or water on each side. This option defaults to false.
 Use the unsigned heat fraction on each side and the study's `max_low_re_heat_share` (default 0.05).
 Keep its independent decision, field evidence, strict verdict, and all range violations in the batch record.
 An inlet violation or a final Re above the upper margin MUST reject the low-Re exception, including when the expert option permits the run.

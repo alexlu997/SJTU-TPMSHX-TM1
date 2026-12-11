@@ -77,6 +77,9 @@ def export_pareto_data(report, path):
                     value = report.get(key)
                     metadata.append([key, json.dumps(value, ensure_ascii=False)
                                      if isinstance(value, dict) else value])
+                for key in ('allow_low_re_corners', 'max_low_re_heat_share'):
+                    if key in report:
+                        metadata.append([key, report[key]])
                 metadata.append(['x_axis', 'worst constraint residual [%]' if constrained else 'pressure_ratio [1]'])
                 metadata.append(['y_axis', 'core_mass_kg [kg]' if constrained else 'heat_gain_percent [%]'])
                 workbook.save(target)

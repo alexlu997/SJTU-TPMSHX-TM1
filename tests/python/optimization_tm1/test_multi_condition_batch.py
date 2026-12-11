@@ -524,17 +524,20 @@ def test_parallel_worker_archive_error_reaches_batch_owner(tmp_path, native_cont
 @pytest.mark.parametrize('failure', ['save_case', 'save_result', 'choked_flow', 'water_state'])
 def test_study_aborts_on_archive_error_and_continues_after_physical_reject(
         tmp_path, monkeypatch, native_control, failure):
+    import weakref
     from tm1.applications.execution import recovery
     from tm1.applications.optimization.multi_condition_optimizer import run_multi_condition_optimization
     from tm1.file_io import case_io
     from tm1.run_control.diagnostics import ChokedFlowError, WaterStateError
 
-    calls = []
+    calls, fields = [], []
     def solve(case, control):
         calls.append(case.case_id)
         if len(calls) == 2 and failure in ('choked_flow', 'water_state'):
             raise (ChokedFlowError if failure == 'choked_flow' else WaterStateError)('physical reject')
-        return _native(case)
+        field = _native(case)
+        fields.append(weakref.ref(field))
+        return field
     _patch_solve(monkeypatch, solve)
     owner = case_io if failure == 'save_case' else recovery
     if failure.startswith('save_'):
@@ -551,6 +554,7 @@ def test_study_aborts_on_archive_error_and_continues_after_physical_reject(
     if failure.startswith('save_'):
         with pytest.raises(OSError, match='injected archive I/O error'):
             run()
+        assert all(ref() is None for ref in fields)
         report = json.loads((output/'optimization.json').read_bytes())
         assert report['status'] == 'failed' and len(report['history']) == 1
         assert not (output/'design_0001').exists()
@@ -1127,3 +1131,22 @@ def test_nu_re_study_acceptance_keeps_strict_results_and_resumes(tmp_path, monke
         batch.evaluate_compact_condition_batch(conditions, output_dir=source, baseline=None,
             control=native_control, workers=1, resume_saved=True)
     assert {path.relative_to(source): path.read_bytes() for path in source.rglob('*') if path.is_file()} == before
+
+
+def test_batch_resume_preserves_and_checks_low_re_policy(tmp_path, monkeypatch, native_control):
+    conditions = _conditions(1)
+    policy = dict(allow_low_re_corners=True, max_low_re_heat_share=.025)
+    source = tmp_path/'source'
+    _patch_solve(monkeypatch, lambda case, control: _native(case))
+    batch.evaluate_compact_condition_batch(conditions, output_dir=source, control=native_control, workers=1, **policy)
+    saved = source/'batch.json'
+    before = saved.read_bytes()
+    assert all(json.loads(before)[key] == value for key, value in policy.items())
+    _patch_solve(monkeypatch, lambda *args: pytest.fail('resume solved a completed condition again'))
+    copy = batch.resume_condition_batch(saved, output_dir=tmp_path/'resume', control=native_control, workers=1)
+    assert copy['status'] == 'completed' and all(copy[key] == value for key, value in policy.items())
+    for changed in (dict(allow_low_re_corners=False), dict(max_low_re_heat_share=.05)):
+        with pytest.raises(ValueError, match='acceptance differs'):
+            batch.evaluate_compact_condition_batch(conditions, output_dir=source, control=native_control, workers=1,
+                resume_saved=True, **(policy | changed))
+        assert saved.read_bytes() == before

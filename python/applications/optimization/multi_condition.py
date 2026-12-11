@@ -35,6 +35,14 @@ _METRICS = ('Q_B', 'dP_A', 'dP_B')
 DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05
 
 
+def validate_inlet_temperatures(condition_id, temperature_a, temperature_b, *,
+                                error_text='condition {}: the A inlet must be hotter than the B inlet '
+                                           'and both temperatures must be finite'):
+    """Check the inlet temperatures for the signed batch heat objective."""
+    if not (isfinite(temperature_a) and isfinite(temperature_b) and temperature_a > temperature_b):
+        raise ValueError(error_text.format(condition_id))
+
+
 def low_re_corner_settings(allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE):
     """Return the optional research policy for the study archive."""
     if type(allow_low_re_corners) is not bool:
@@ -501,8 +509,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
     for condition_id, config, flow_a, flow_b in inputs:
         if not isinstance(config, ComputeConfig):
             raise TypeError(f'condition {condition_id}: config must be ComputeConfig')
-        if not config.fluid_A.T_in_K > config.fluid_B.T_in_K:
-            raise ValueError(f'condition {condition_id}: the A inlet must be hotter than the B inlet')
+        validate_inlet_temperatures(condition_id, config.fluid_A.T_in_K, config.fluid_B.T_in_K)
         if not all(isfinite(value) and value > 0 for value in (flow_a, flow_b)):
             raise ValueError(f'condition {condition_id}: mass flows must be finite and positive')
     frozen_keys = ('geometry', 'zones', 'bc_A', 'bc_B', 'flags', 'solver', 'df_mode',
@@ -1054,6 +1061,7 @@ def _corner_heat_share(field, side, checks, volume):
     from tm1.model_configs.model_parameters import load_model_parameters
     from tm1.physical_models.fluid_props import get
     from tm1.physical_models.tpms_calc import nu_re_window
+    from tm1.run_control.run_warnings import cache_warning_records, warning_scope
 
     parameters = field.metadata['parameters']
     fluid = parameters['fluid_type_' + side]
@@ -1099,7 +1107,9 @@ def _corner_heat_share(field, side, checks, volume):
             or not np.allclose([re.min(), re.max()], [raw['minimum'][0], raw['maximum'][0]],
                                rtol=1e-12, atol=0.)):
         raise ValueError(f'{side}: reconstructed Re differs from final nu_raw')
-    nu = get(fluid).nu(topology, np.maximum(re, 1.), None, length * 1000., diameter * 1000., cp * mu / k)
+    # The check reads saved evidence. Discard notices from the repeated correlation call.
+    with warning_scope({}), cache_warning_records(None):
+        nu = get(fluid).nu(topology, np.maximum(re, 1.), None, length * 1000., diameter * 1000., cp * mu / k)
     expected = area * (np.maximum(nu, load_model_parameters()['nu']['laminar_floor']) * k / diameter)
     if not np.allclose(hv, expected, rtol=1e-12, atol=0.) or not np.all(hv > 0):
         raise ValueError(f'{side}: saved h_v differs from the final Nu Re sample')

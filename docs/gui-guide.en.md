@@ -272,7 +272,7 @@ This accepts finite, nonnegative Re outside the air/water Gyroid or Diamond Nu r
 The interface labels this choice. Saved results and exports retain the strict verdict and each accepted range observation.
 This setting does not establish experimental accuracy. Recovery keeps the saved choice.
 
-The `optimization.study` route also accepts `allow_low_re_corners` for 3D research. The default is false. Its independent `max_low_re_heat_share` limit defaults to 0.05 per side. The batch retains both the strict verdict and the decision for the low-Re cells. See the [numerical contract](numerical-contracts.md#multi-condition-batches-and-bayesian-optimization).
+The `optimization.study` route also accepts `allow_low_re_corners` for 3D research. The default is false. Its independent `max_low_re_heat_share` limit defaults to 0.05 per side. The batch retains the strict verdict and the low-Re decision. The KPI caption, Pareto title and final status show the active study policy. Excel metadata includes the saved switch and heat-share limit. See the [numerical contract](numerical-contracts.md#multi-condition-batches-and-bayesian-optimization).
 
 The API accepts the same `mass_requirements` object with `method='qlognei'` or `'sobol'`.
 Set both L bounds to 7 mm to optimize only wall thickness at a fixed cell size. Saved sessions retain these bounds.

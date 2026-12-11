@@ -25,7 +25,7 @@ from tm1.run_control.logutil import get_logger
 from tm1.physical_models.continuous_field import decision_bounds, decision_dim
 from tm1.applications.optimization.multi_condition import (
     DEFAULT_MAX_LOW_RE_HEAT_SHARE, condition_worker_count, evaluate_compact_condition_batch,
-    low_re_corner_settings, saved_condition_config,
+    low_re_corner_settings, saved_condition_config, validate_inlet_temperatures,
 )
 from tm1.data_types.portable_data import mutable_data
 from tm1.applications.optimization.mass_design import (
@@ -330,9 +330,10 @@ def _run_multi_condition_optimization(
     if constrained:
         mass_requirements = validate_mass_requirements(mass_requirements, ids)
     keys = constraint_keys(mass_requirements) if constrained else ()
-    for _, config, flow_a, flow_b in inputs:
+    for name, config, flow_a, flow_b in inputs:
         if not isinstance(config, ComputeConfig):
             raise TypeError('condition config must be ComputeConfig')
+        validate_inlet_temperatures(name, config.fluid_A.T_in_K, config.fluid_B.T_in_K)
         if not np.all(np.isfinite([flow_a, flow_b])) or min(flow_a, flow_b) <= 0:
             raise ValueError('total mass flows must be finite and positive')
     inputs = tuple((name, replace(cfg, zones=ZoneInputConfig(),
@@ -619,7 +620,10 @@ def _run_multi_condition_optimization(
             if previous is not None and previous['status'] == 'completed':
                 row['elapsed_s'] = previous['elapsed_s']
             batch_started = None
-            publish(primary_error)
+            try:
+                publish(primary_error)
+            finally:
+                primary_error = None
 
     publish()
     primary_error = None
@@ -714,5 +718,8 @@ def _run_multi_condition_optimization(
                 row.update(status='failed', failure_kind='other', reason=record['reason'])
         raise
     finally:
-        publish(primary_error)
+        try:
+            publish(primary_error)
+        finally:
+            primary_error = None
     return record

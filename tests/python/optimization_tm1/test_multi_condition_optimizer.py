@@ -48,6 +48,24 @@ def test_unsupported_control_count_is_rejected_before_allocating_bounds(tmp_path
     assert not (tmp_path / 'unused').exists()
 
 
+@pytest.mark.parametrize('hot,cold', [(300., 300.), (299., 300.), (np.inf, 300.), (350., -np.inf)])
+def test_study_checks_inlet_temperatures_before_submission_or_output(tmp_path, hot, cold):
+    from tm1.applications.optimization.optimization_job import study_arguments, validate_condition_table
+    from tests.python.optimization_support import condition
+
+    name, cfg, a, b = _conditions(2)[0]
+    cfg = replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=hot), fluid_B=replace(cfg.fluid_B, T_in_K=cold))
+    rows = [dict(condition(name), T_in_A_K=hot, T_in_B_K=cold)]
+    with pytest.raises(ValueError, match='A 侧入口温度|finite|T_in_K'):
+        validate_condition_table({'conditions': rows})
+    for inputs in (None, rows):
+        with pytest.raises(ValueError, match='A 侧入口温度|finite|T_in_K'):
+            study_arguments(cfg, inputs, {}, 'sobol', 1, 0, 1, 0, None)
+    with pytest.raises(ValueError, match='A inlet must be hotter'):
+        search.run_multi_condition_optimization([(name, cfg, a, b)], output_dir=tmp_path/'study')
+    assert not (tmp_path/'study').exists()
+
+
 @pytest.mark.parametrize('shape', [(1, 2), (1, 2, 5)])
 def test_search_and_archive_preserve_low_and_mixed_control_counts(tmp_path, monkeypatch, shape):
     calls = _fake_batches(monkeypatch)
