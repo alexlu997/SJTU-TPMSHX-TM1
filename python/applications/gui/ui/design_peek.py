@@ -1046,6 +1046,7 @@ class QuickVerificationPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
         self.title = QLabel("三维复核")
+        self.title.setWordWrap(True)
         self.title.setStyleSheet("font-weight: 600;")
         layout.addWidget(self.title)
         form = QFormLayout()
