@@ -182,6 +182,7 @@ Active linear solves or chunks finish before returning; there is no forced threa
 
 `applications.optimization.multi_condition` evaluates ordered condition batches using `compute_prepared_run` with 60 s checkpoints and `resume_condition_batch` for recovery into a new directory.
 The optimizer uses `evaluate_compact_condition_batch`, which returns compact summaries and continues a saved batch in place. It reuses completed members and keeps failed members without running them again.
+Before each field is released, `multi_condition.py` saves full `eligibility`, `scope`, `claims`, `df_application`, `df_metadata`, and per-side `drag_sources` records in `batch.json` and in compact `summaries`. Prepared rows that fail during solve retain their prepared `df_application`, resolved inlet speeds, per-side `drag_sources`, failed `eligibility`, and `scope`.
 Default `workers = None` selects at most 4 native worker processes with at least 2 CPU slots each.
 It splits the total CPU limit, keeps input order, and uses one manager process for pause and cancel.
 If a worker exits unexpectedly during a normal parallel solve, the parent records the failed batch and raises `BrokenProcessPool`.
@@ -198,7 +199,11 @@ Set the study argument `allow_low_re_corners=true` to check final low-Re cells i
 The batch retains the strict qualification, range checks, and separate low-Re decision under `acceptance.low_re_corners` when it evaluates an exception. Strict design eligibility still comes from `qualification.design.eligible`. The independent mass-study expert switch can accept inlet or high-Re extrapolation in 2D or 3D. Its acceptance alone does not satisfy the low-Re corner check.
 In research and optimization mode (`python/postprocess/research_admission.py`), `allow_df_speed_admission=true` admits an inlet speed inside the preparation window (`application_u_mps`) but outside the strict admission gate `[0.9 * L, 1.1 * U]`. It preserves the strict speed rejection reason and adds the note `"no measured data at this speed"`. Preparation still rejects speeds outside `application_u_mps`. `allow_calibration_transfer=true` admits approved size and port transfers for air or water. It also admits cell geometry transfers for water and Gyroid air.
 In Quick Design 3D verification (`python/applications/design/verify_3d.py`), formal recommendations require strict `design_eligible` and compliance with all fine-grid constraints.
-The coarse and fine grids must agree within 1% for `Q`, `dP_A`, `dP_B`, `T_out_A` and `T_out_B`.
+Shared verification policy lives in `python/postprocess/verification_policy.py` and depends only on postprocess evidence (no `DesignCase`, GUI, or BO imports).
+Quick Design compares five metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`) within 1%.
+Parametric BO fine-grid checks compare both heat sides (`Q_A` and `-Q_B`) together with `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`, so `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01` for every condition.
+Outlet temperature comparisons (`T_out_A` and `T_out_B`) use absolute temperature in K as the relative-difference denominator.
+Any constraint flip, margin sign flip, eligibility flip, drag-source change, nonfinite metric, or tolerance exceedance rejects the candidate.
 No transfer, extrapolation or research exception flag is permitted for a formal recommendation.
 An exploration recommendation is possible only if there is no formal recommendation.
 It requires compliance with all fine-grid constraints and research admission.
@@ -210,6 +215,15 @@ Experimental mode rejects a nonzero offset even within the specimen table. Smoot
 Any unapproved transfer, extrapolation or rejection prevents a recommendation.
 Records and workbooks report air-side and water-side accuracy separately.
 They state that water-side heat duty still has no physical validation to 10%.
+
+`python/applications/optimization/parametric_space.py` defines the `parametric_v1` 3D design space (2 to 8 active variables from core dimensions, uniform cell geometry inside the CFD domain, and controlled partial-port ratios on symmetric channels with `delta_levelset = 0`).
+In `experimental` mode, it queries the native PR 525 drag selector across the cell box without copying ratio or table constants and rejects boxes that cross different real drag rules.
+It enforces the 5% low-Re heat-share cap and rejects `allow_nu_re_extrapolation=true`.
+Its deterministic pre-screen (`check_analytic_feasibility`) checks box bounds, minimum cells per axis, port bounds and minimum width, discrete coarse-grid port mask span (`>= 2` cells), optional `M_max_kg` and `V_max_m3`, and per-side inlet speeds via `prepare_inlet_mass_capacities`.
+In `experimental` mode, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
+`python/applications/optimization/parametric_objectives.py` computes `pareto_q_dp` model columns `[U, -R]` (maximum normalized core pressure drop `R` across conditions and sides; worst-condition `Q / Q_min` ratio by default when every condition supplies `Q_min_W`, or mean `-Q_B` in W when all omit `Q_min_W`, with strict all-or-none validation and fixed reference point `[0.95, -1.05]` or `[Q_ref_W, -1.05]`).
+Single-objective `min_mass` (`-core_mass_kg`) and `min_volume` (`-envelope_volume_m3`) modes share the space and require active degrees of freedom.
+Core solid mass uses total porosity `epsilon` and native `box_solid_mass`, with editable default solid density `7900 kg/m3` (304 stainless steel reference).
 
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
 Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.

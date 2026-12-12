@@ -27,11 +27,16 @@ from tm1.preprocess.api import (
 from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
 
 
+from tm1.postprocess.claims import EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED, claim_fields
 from tm1.postprocess.research_admission import (
     DEFAULT_MAX_LOW_RE_HEAT_SHARE as DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     evaluate_research_acceptance as _optimization_acceptance,
     low_re_corner_settings as low_re_corner_settings,
     research_admission_settings as research_admission_settings,
+)
+from tm1.postprocess.verification_policy import (
+    detect_transfer_and_extrapolation_flags,
+    drag_source_entry,
 )
 
 
@@ -50,7 +55,7 @@ def validate_inlet_temperatures(condition_id, temperature_a, temperature_b, *,
         raise ValueError(error_text.format(condition_id))
 
 
-def _failed_condition(row, error):
+def _failed_condition(row, error, *, populate_evidence=True):
     """Save the failed member and identify errors that stop the batch."""
     from tm1.run_control.diagnostics import ChokedFlowError, WaterStateError
 
@@ -74,7 +79,164 @@ def _failed_condition(row, error):
         kind = 'other'
     row.update(status='failed', failure_kind=kind, reason='\n'.join(
         (f'{type(error).__name__}: {error}', *getattr(error, '__notes__', ()))))
+    if populate_evidence:
+        _ensure_failed_evidence(row)
     return fatal
+
+
+def _json_safe(value):
+    """Convert nested mappings, sequences, and NumPy values to JSON-safe Python objects."""
+    from tm1.data_types.portable_data import mutable_data
+
+    def _clean(item):
+        if isinstance(item, dict):
+            return {str(k): _clean(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [_clean(v) for v in item]
+        if isinstance(item, float) and not isfinite(item):
+            return None
+        return item
+
+    return _clean(mutable_data(value))
+
+
+def _prepared_df_evidence(case, config):
+    """Extract df_application, per-side drag sources, and inlet speeds before solve."""
+    params = getattr(case, 'parameters', None)
+    if not isinstance(params, Mapping):
+        return {}
+    raw_df_app = params.get('df_application')
+    df_app = _json_safe(raw_df_app) if isinstance(raw_df_app, Mapping) else {}
+    run_settings = params.get('run_settings')
+    df_mode = (
+        params.get('df_mode')
+        or (run_settings.get('df_mode') if isinstance(run_settings, Mapping) else None)
+        or getattr(config, 'df_mode', None)
+    )
+    drag_sources = {}
+    for side in ('A', 'B'):
+        entry = drag_source_entry(side, df_app.get(side), None, df_mode)
+        if entry:
+            drag_sources[side] = _json_safe(entry)
+    evidence = {
+        'df_mode': str(df_mode) if df_mode is not None else None,
+        'df_application': df_app,
+        'drag_sources': drag_sources,
+    }
+    u_a, u_b = params.get('u_A'), params.get('u_B')
+    if (isinstance(u_a, (int, float)) and not isinstance(u_a, bool) and isfinite(u_a)
+            and isinstance(u_b, (int, float)) and not isinstance(u_b, bool) and isfinite(u_b)):
+        evidence['resolved_inlet_u_mps'] = {'A': float(u_a), 'B': float(u_b)}
+    return evidence
+
+
+def _ensure_failed_evidence(row):
+    """Retain drag_sources, failed eligibility, and scope on prepared-but-failed rows."""
+    drag_sources = _json_safe(row.get('drag_sources')) if isinstance(row.get('drag_sources'), Mapping) else {}
+    stage = row.get('stage') or 'batch'
+    if row.get('eligibility') is None:
+        row['eligibility'] = {
+            'design_eligible': False,
+            'strict_optimization_passed': False,
+            'research_admitted': False,
+            'formal_eligible': False,
+            'exploration_eligible': False,
+            'exceptions_used': [],
+            'transfer_flags': [],
+            'transfer_sources': [],
+            'extrapolation_flags': [],
+            'unapproved_rejects': [f'{stage}_failed'],
+            'low_re_heat_share': {'A': None, 'B': None},
+            'drag_sources': drag_sources,
+        }
+    elif isinstance(row['eligibility'], dict):
+        row['eligibility']['formal_eligible'] = False
+        row['eligibility']['exploration_eligible'] = False
+        if not row['eligibility'].get('drag_sources') and drag_sources:
+            row['eligibility']['drag_sources'] = drag_sources
+        rejects = list(row['eligibility'].get('unapproved_rejects') or ())
+        if not rejects:
+            rejects.append(f'{stage}_failed')
+            row['eligibility']['unapproved_rejects'] = rejects
+    if row.get('scope') is None:
+        qual = row.get('qualification') if isinstance(row.get('qualification'), Mapping) else {}
+        row['scope'] = {
+            'model_scope': _json_safe(qual.get('model_scope')) if 'model_scope' in qual else None,
+            'experimental_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
+            'extrapolated': None,
+            'ranges': [],
+            'df_mode': row.get('df_mode'),
+        }
+
+
+def _field_evidence_before_release(
+    field,
+    qualification,
+    acceptance,
+    *,
+    fallback_df_application=None,
+    fallback_df_mode=None,
+):
+    """Capture full eligibility, claims, scope, and df_application before field release."""
+    raw_meta = getattr(field, 'metadata', None)
+    meta = raw_meta if isinstance(raw_meta, Mapping) else {}
+    params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
+    raw_df_app = params.get('df_application')
+    df_app = (
+        _json_safe(raw_df_app) if isinstance(raw_df_app, Mapping)
+        else _json_safe(fallback_df_application) if isinstance(fallback_df_application, Mapping)
+        else {}
+    )
+    raw_df_meta = meta.get('df_metadata')
+    df_meta = _json_safe(raw_df_meta) if isinstance(raw_df_meta, Mapping) else {}
+    run_settings = params.get('run_settings')
+    df_mode = (
+        df_meta.get('mode')
+        or params.get('df_mode')
+        or (run_settings.get('df_mode') if isinstance(run_settings, Mapping) else None)
+        or fallback_df_mode
+    )
+    qual_map = qualification if isinstance(qualification, Mapping) else {}
+    acc_map = acceptance if isinstance(acceptance, Mapping) else None
+    if qual_map.get('definition') == 'result_qualification_v1':
+        claims = _json_safe(claim_fields(
+            'bo_condition',
+            qual_map,
+            applicability_evidence=meta.get('applicability_evidence'),
+            study_acceptance=acc_map,
+        ))
+    else:
+        claims = {
+            'ranges': [],
+            'extrapolated': None,
+            'experimental_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
+        }
+    eligibility = _json_safe(detect_transfer_and_extrapolation_flags(
+        meta, qual_map, claims, acc_map or {},
+    ))
+    if not eligibility.get('drag_sources'):
+        merged = {}
+        for side in ('A', 'B'):
+            entry = drag_source_entry(side, df_app.get(side), df_meta.get(side), df_mode)
+            if entry:
+                merged[side] = _json_safe(entry)
+        eligibility['drag_sources'] = merged
+    scope = {
+        'model_scope': _json_safe(qual_map.get('model_scope')) if 'model_scope' in qual_map else None,
+        'experimental_validation': claims.get('experimental_validation', EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED),
+        'extrapolated': claims.get('extrapolated'),
+        'ranges': claims.get('ranges', []),
+        'df_mode': str(df_mode) if df_mode is not None else None,
+    }
+    return {
+        'df_mode': str(df_mode) if df_mode is not None else None,
+        'df_application': df_app,
+        'df_metadata': df_meta,
+        'drag_sources': eligibility['drag_sources'],
+        'claims': claims,
+        'eligibility': eligibility,
+        'scope': scope,
+    }
 
 
 class _Unconverged(ValueError):
@@ -318,7 +480,7 @@ def _run_native_condition(index, case_file, directory, library, threads, checkpo
     except CancelledError as error:
         changes.update(status='cancelled', reason='\n'.join((str(error), *getattr(error, '__notes__', ()))))
     except Exception as error:
-        if _failed_condition(changes, error):
+        if _failed_condition(changes, error, populate_evidence=False):
             raise
     return changes
 
@@ -698,6 +860,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
             case = prepare_fixed_mass_flow_case(config, mass_flow_A_kg_s=flow_a,
                 mass_flow_B_kg_s=flow_b, case_id=row['case_id'])
         row['stage'] = 'save_case'
+        row.update(_prepared_df_evidence(case, config))
         notify()
         save_case(case, directory / 'case.yaml')
         row['case_file'] = f"{row['directory']}/case.yaml"
@@ -726,22 +889,36 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
             results.append(result)
         row['stage'] = 'qualification'
         notify()
-        from tm1.data_types.portable_data import mutable_data
-        row['qualification'] = mutable_data(performance.qualification)
+        row['qualification'] = _json_safe(performance.qualification)
         acceptances = {}
+        qualifications = {}
         try:
             design.update(_condition_metrics([result], (condition_id,), 'candidate',
                 allow_nu_re_extrapolation=allow_nu_re_extrapolation,
-                acceptances=acceptances, corner_limit=corner_limit,
+                acceptances=acceptances, qualifications=qualifications, corner_limit=corner_limit,
                 allow_df_speed_admission=allow_df_speed_admission,
                 allow_calibration_transfer=allow_calibration_transfer))
         finally:
+            if condition_id in qualifications:
+                row['qualification'] = _json_safe(qualifications[condition_id])
             if condition_id in acceptances:
-                row['acceptance'] = acceptances[condition_id]
+                row['acceptance'] = _json_safe(acceptances[condition_id])
+            # Extract full eligibility, scope, claims, and df_application before field release.
+            row.update(_field_evidence_before_release(
+                field,
+                row['qualification'],
+                row.get('acceptance'),
+                fallback_df_application=row.get('df_application'),
+                fallback_df_mode=row.get('df_mode'),
+            ))
         if not collect_fields:
             summaries[condition_id] = dict(case_id=case.case_id, result_id=field.result_id,
                 result_file=root / row['result_file'], performance=performance,
-                config_snapshot=case.config_snapshot, acceptance=row['acceptance'])
+                config_snapshot=case.config_snapshot, acceptance=row['acceptance'],
+                qualification=row['qualification'], claims=row['claims'],
+                eligibility=row['eligibility'], scope=row['scope'],
+                df_application=row['df_application'], df_metadata=row['df_metadata'],
+                drag_sources=row['drag_sources'])
         row.update(status='completed', reason=None)
 
     def run_parallel():
@@ -852,6 +1029,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                             worker_returned = True
                             if row['status'] == 'computed':
                                 finish_saved(index, row)
+                            elif row['status'] == 'failed':
+                                _ensure_failed_evidence(row)
                             elif row['status'] == 'paused':
                                 if error is None:
                                     error = PausedRun(root / 'batch.json')
@@ -960,6 +1139,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     row.update(_condition_output_paths(root / row['directory']))
                     row['reused_from'] = str(source_root / previous['directory'])
                     row['recovery_mode'] = 'completed_copy'
+                    row.update(_prepared_df_evidence(case, config))
                     finish_condition(name, case, row, field, performance)
                     del case, field, performance
                 except Exception as error:
@@ -1035,7 +1215,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
 
 def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str, ...],
                        label: str, *, qualify=True, allow_nu_re_extrapolation=False,
-                       acceptances=None, corner_limit=None,
+                       acceptances=None, qualifications=None, corner_limit=None,
                        allow_df_speed_admission=False, allow_calibration_transfer=False) -> dict[str, PerformanceResult]:
     results = {}
     for condition_id, field, performance in rows:
@@ -1062,6 +1242,8 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
             _reject_retired_result_inputs(field, prefix)
             from tm1.postprocess.api import evaluate_qualification
             qualification = evaluate_qualification(field, performance.metrics)
+            if qualifications is not None:
+                qualifications[condition_id] = qualification
             acceptance = _optimization_acceptance(
                 field, qualification, allow_nu_re_extrapolation, corner_limit=corner_limit,
                 allow_df_speed_admission=allow_df_speed_admission,
