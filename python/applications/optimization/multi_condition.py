@@ -19,6 +19,8 @@ from tm1.run_control.module_ports import RunControl
 from tm1.run_control.paused_run import PausedRun
 from tm1.data_types.performance_result import PerformanceResult
 from tm1.file_io.file_snapshot import copy_saved_file, copy_snapshot, register_runtime_snapshot, retain_runtime
+from tm1.model_configs.model_parameters import load_preparation_df_parameters
+from tm1.physical_models.range_policy import assess_range
 from tm1.run_control.logutil import get_logger
 from tm1.preprocess.api import (
     prepare_fixed_mass_flow_case,
@@ -85,7 +87,7 @@ def _failed_condition(row, error, *, populate_evidence=True):
 
 
 def _json_safe(value):
-    """Convert nested mappings, sequences, and NumPy values to JSON-safe Python objects."""
+    """Convert nested mappings, sequences, and nonfinite floats to JSON-safe Python objects."""
     from tm1.data_types.portable_data import mutable_data
 
     def _clean(item):
@@ -100,8 +102,68 @@ def _json_safe(value):
     return _clean(mutable_data(value))
 
 
+def _base_smooth_df_metadata(df_mode, existing=None):
+    """Fill canonical smooth-wall campaign/scope defaults without overriding real per-side metadata."""
+    merged = _json_safe(existing) if isinstance(existing, Mapping) else {}
+    if df_mode != 'cfd_smooth':
+        return merged
+    df_params = load_preparation_df_parameters()
+    base_side = {
+        'mode': 'cfd_smooth',
+        'campaign': str(df_params['cfd_campaign']),
+        'scope': str(df_params['cfd_scope']),
+    }
+    merged.setdefault('mode', 'cfd_smooth')
+    for side in ('A', 'B'):
+        side_meta = dict(base_side)
+        if isinstance(merged.get(side), Mapping):
+            side_meta.update(merged[side])
+        merged[side] = side_meta
+    return merged
+
+
+def _prepared_range_evidence(case_metadata, df_app):
+    """Assess recorded preparation applicability samples into JSON-safe inlet range entries."""
+    ranges = []
+    any_extrap = False
+    raw_inputs = case_metadata.get('applicability_inputs') if isinstance(case_metadata, Mapping) else None
+    if isinstance(raw_inputs, Sequence) and not isinstance(raw_inputs, (str, bytes)):
+        for sample in raw_inputs:
+            if not isinstance(sample, Mapping):
+                continue
+            assessed = assess_range(sample)
+            status = str(assessed['status'])
+            captured = sample.get('captured') is True
+            extrap = status in ('within_margin', 'outside_limit')
+            if extrap:
+                any_extrap = True
+            allowed = assessed.get('allowed_bounds')
+            obs_min = sample.get('minimum')
+            obs_max = sample.get('maximum')
+            ranges.append(_json_safe({
+                'group': 'inlet',
+                'side': str(sample.get('side', '')),
+                'quantity': str(sample.get('quantity', '')),
+                'source': list(sample.get('source') or ()),
+                'unit': sample.get('unit'),
+                'status': status,
+                'bounds_status': 'recorded' if captured else 'unavailable',
+                'observed_min': float(obs_min[0]) if captured and isinstance(obs_min, Sequence) and obs_min else None,
+                'observed_max': float(obs_max[0]) if captured and isinstance(obs_max, Sequence) and obs_max else None,
+                'allowed_min': float(allowed[0]) if captured and allowed is not None else None,
+                'allowed_max': float(allowed[1]) if captured and allowed is not None else None,
+                'extrapolated': extrap,
+            }))
+    if isinstance(df_app, Mapping):
+        for side in ('A', 'B'):
+            side_app = df_app.get(side)
+            if isinstance(side_app, Mapping) and side_app.get('extrapolated') is True:
+                any_extrap = True
+    return ranges, (True if any_extrap else None)
+
+
 def _prepared_df_evidence(case, config):
-    """Extract df_application, per-side drag sources, and inlet speeds before solve."""
+    """Extract df_application, per-side drag sources, prepared scope, and inlet speeds before solve."""
     params = getattr(case, 'parameters', None)
     if not isinstance(params, Mapping):
         return {}
@@ -113,15 +175,27 @@ def _prepared_df_evidence(case, config):
         or (run_settings.get('df_mode') if isinstance(run_settings, Mapping) else None)
         or getattr(config, 'df_mode', None)
     )
+    case_meta = getattr(case, 'metadata', None)
+    raw_df_meta = case_meta.get('df_metadata') if isinstance(case_meta, Mapping) else None
+    df_meta = _base_smooth_df_metadata(df_mode, raw_df_meta)
     drag_sources = {}
     for side in ('A', 'B'):
-        entry = drag_source_entry(side, df_app.get(side), None, df_mode)
+        entry = drag_source_entry(side, df_app.get(side), df_meta.get(side), df_mode)
         if entry:
             drag_sources[side] = _json_safe(entry)
+    ranges, extrapolated = _prepared_range_evidence(case_meta, df_app)
     evidence = {
         'df_mode': str(df_mode) if df_mode is not None else None,
         'df_application': df_app,
+        'df_metadata': df_meta,
         'drag_sources': drag_sources,
+        'scope': {
+            'model_scope': None,
+            'experimental_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
+            'extrapolated': extrapolated,
+            'ranges': ranges,
+            'df_mode': str(df_mode) if df_mode is not None else None,
+        },
     }
     u_a, u_b = params.get('u_A'), params.get('u_B')
     if (isinstance(u_a, (int, float)) and not isinstance(u_a, bool) and isfinite(u_a)
@@ -131,10 +205,30 @@ def _prepared_df_evidence(case, config):
 
 
 def _ensure_failed_evidence(row):
-    """Retain drag_sources, failed eligibility, and scope on prepared-but-failed rows."""
+    """Retain prepared drag_sources, transfer/extrapolation flags, and scope on failed rows."""
+    df_app = _json_safe(row.get('df_application')) if isinstance(row.get('df_application'), Mapping) else {}
+    df_meta = _json_safe(row.get('df_metadata')) if isinstance(row.get('df_metadata'), Mapping) else {}
+    df_mode = row.get('df_mode')
     drag_sources = _json_safe(row.get('drag_sources')) if isinstance(row.get('drag_sources'), Mapping) else {}
     stage = row.get('stage') or 'batch'
     if row.get('eligibility') is None:
+        transfer_flags = []
+        transfer_sources = []
+        extrapolation_flags = []
+        if df_app or df_meta or df_mode:
+            prepared_meta = {
+                'parameters': {'df_application': df_app, 'df_mode': df_mode},
+                'df_metadata': df_meta,
+            }
+            detected = _json_safe(detect_transfer_and_extrapolation_flags(prepared_meta, {}, {}, {}))
+            transfer_flags = list(detected.get('transfer_flags') or ())
+            transfer_sources = list(detected.get('transfer_sources') or ())
+            extrapolation_flags = list(detected.get('extrapolation_flags') or ())
+            if not drag_sources and detected.get('drag_sources'):
+                drag_sources = detected['drag_sources']
+        rejects = [f'{stage}_failed']
+        rejects.extend(f'unapproved_transfer:{flag}' for flag in transfer_flags)
+        rejects.extend(f'unapproved_extrapolation:{flag}' for flag in extrapolation_flags)
         row['eligibility'] = {
             'design_eligible': False,
             'strict_optimization_passed': False,
@@ -142,10 +236,10 @@ def _ensure_failed_evidence(row):
             'formal_eligible': False,
             'exploration_eligible': False,
             'exceptions_used': [],
-            'transfer_flags': [],
-            'transfer_sources': [],
-            'extrapolation_flags': [],
-            'unapproved_rejects': [f'{stage}_failed'],
+            'transfer_flags': transfer_flags,
+            'transfer_sources': transfer_sources,
+            'extrapolation_flags': extrapolation_flags,
+            'unapproved_rejects': list(dict.fromkeys(rejects)),
             'low_re_heat_share': {'A': None, 'B': None},
             'drag_sources': drag_sources,
         }
@@ -160,13 +254,20 @@ def _ensure_failed_evidence(row):
             row['eligibility']['unapproved_rejects'] = rejects
     if row.get('scope') is None:
         qual = row.get('qualification') if isinstance(row.get('qualification'), Mapping) else {}
+        extrapolated = True if row['eligibility'].get('extrapolation_flags') else None
         row['scope'] = {
             'model_scope': _json_safe(qual.get('model_scope')) if 'model_scope' in qual else None,
             'experimental_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
-            'extrapolated': None,
+            'extrapolated': extrapolated,
             'ranges': [],
-            'df_mode': row.get('df_mode'),
+            'df_mode': df_mode,
         }
+    elif isinstance(row['scope'], dict):
+        qual = row.get('qualification') if isinstance(row.get('qualification'), Mapping) else {}
+        if row['scope'].get('model_scope') is None and 'model_scope' in qual:
+            row['scope']['model_scope'] = _json_safe(qual.get('model_scope'))
+        if row['scope'].get('extrapolated') is None and row['eligibility'].get('extrapolation_flags'):
+            row['scope']['extrapolated'] = True
 
 
 def _field_evidence_before_release(
@@ -188,14 +289,14 @@ def _field_evidence_before_release(
         else {}
     )
     raw_df_meta = meta.get('df_metadata')
-    df_meta = _json_safe(raw_df_meta) if isinstance(raw_df_meta, Mapping) else {}
     run_settings = params.get('run_settings')
     df_mode = (
-        df_meta.get('mode')
+        (raw_df_meta.get('mode') if isinstance(raw_df_meta, Mapping) else None)
         or params.get('df_mode')
         or (run_settings.get('df_mode') if isinstance(run_settings, Mapping) else None)
         or fallback_df_mode
     )
+    df_meta = _base_smooth_df_metadata(df_mode, raw_df_meta)
     qual_map = qualification if isinstance(qualification, Mapping) else {}
     acc_map = acceptance if isinstance(acceptance, Mapping) else None
     if qual_map.get('definition') == 'result_qualification_v1':
@@ -211,8 +312,11 @@ def _field_evidence_before_release(
             'extrapolated': None,
             'experimental_validation': EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED,
         }
+    enriched_meta = dict(meta)
+    if df_meta:
+        enriched_meta['df_metadata'] = df_meta
     eligibility = _json_safe(detect_transfer_and_extrapolation_flags(
-        meta, qual_map, claims, acc_map or {},
+        enriched_meta, qual_map, claims, acc_map or {},
     ))
     if not eligibility.get('drag_sources'):
         merged = {}

@@ -200,10 +200,11 @@ The batch retains the strict qualification, range checks, and separate low-Re de
 In research and optimization mode (`python/postprocess/research_admission.py`), `allow_df_speed_admission=true` admits an inlet speed inside the preparation window (`application_u_mps`) but outside the strict admission gate `[0.9 * L, 1.1 * U]`. It preserves the strict speed rejection reason and adds the note `"no measured data at this speed"`. Preparation still rejects speeds outside `application_u_mps`. `allow_calibration_transfer=true` admits approved size and port transfers for air or water. It also admits cell geometry transfers for water and Gyroid air.
 In Quick Design 3D verification (`python/applications/design/verify_3d.py`), formal recommendations require strict `design_eligible` and compliance with all fine-grid constraints.
 Shared verification policy lives in `python/postprocess/verification_policy.py` and depends only on postprocess evidence (no `DesignCase`, GUI, or BO imports).
-Quick Design compares five metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`) within 1%.
+Quick Design compares five metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`) within 1% and keeps its original Quick flip reasons and condition-matching contract.
 Parametric BO fine-grid checks compare both heat sides (`Q_A` and `-Q_B`) together with `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`, so `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01` for every condition.
+Parametric BO fine-grid checks also require current 3D native `metric_specs` (`W`, `Pa`, `K`) on both grids, exact condition-set equality, and explicit `worst_margin_norm` sign-flip detection.
 Outlet temperature comparisons (`T_out_A` and `T_out_B`) use absolute temperature in K as the relative-difference denominator.
-Any constraint flip, margin sign flip, eligibility flip, drag-source change, nonfinite metric, or tolerance exceedance rejects the candidate.
+Any constraint flip, eligibility flip, drag-source change, nonfinite metric, or tolerance exceedance rejects the candidate; parametric BO also rejects any margin sign flip or missing/stale 3D metric definition.
 No transfer, extrapolation or research exception flag is permitted for a formal recommendation.
 An exploration recommendation is possible only if there is no formal recommendation.
 It requires compliance with all fine-grid constraints and research admission.
@@ -216,14 +217,26 @@ Any unapproved transfer, extrapolation or rejection prevents a recommendation.
 Records and workbooks report air-side and water-side accuracy separately.
 They state that water-side heat duty still has no physical validation to 10%.
 
-`python/applications/optimization/parametric_space.py` defines the `parametric_v1` 3D design space (2 to 8 active variables from core dimensions, uniform cell geometry inside the CFD domain, and controlled partial-port ratios on symmetric channels with `delta_levelset = 0`).
-In `experimental` mode, it queries the native PR 525 drag selector across the cell box without copying ratio or table constants and rejects boxes that cross different real drag rules.
-It enforces the 5% low-Re heat-share cap and rejects `allow_nu_re_extrapolation=true`.
-Its deterministic pre-screen (`check_analytic_feasibility`) checks box bounds, minimum cells per axis, port bounds and minimum width, discrete coarse-grid port mask span (`>= 2` cells), optional `M_max_kg` and `V_max_m3`, and per-side inlet speeds via `prepare_inlet_mass_capacities`.
-In `experimental` mode, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
-`python/applications/optimization/parametric_objectives.py` computes `pareto_q_dp` model columns `[U, -R]` (maximum normalized core pressure drop `R` across conditions and sides; worst-condition `Q / Q_min` ratio by default when every condition supplies `Q_min_W`, or mean `-Q_B` in W when all omit `Q_min_W`, with strict all-or-none validation and fixed reference point `[0.95, -1.05]` or `[Q_ref_W, -1.05]`).
+`python/applications/optimization/parametric_space.py` defines the `parametric_v1` 3D design space.
+It supports 2 to 8 active variables across core dimensions, uniform cell geometry inside the CFD domain, and controlled partial-port ratios on symmetric channels (`delta_levelset = 0`).
+In `experimental` mode, `resolve_parametric_drag_basis` queries `_native_df.quick_side_selection` across the cell box without copying ratio or table constants.
+It rejects boxes that cross different real drag rules.
+In `cfd_smooth` mode, plain `co2` sides resolve their real `CO2-user-fixed` source (`co2-fixed-factors-20261009-v1`), while smooth sides resolve `CFD-smooth-wall` (`water-sco2-cfd-fixed-v2`).
+The parametric path enforces the 5% low-Re heat-share cap and rejects `allow_nu_re_extrapolation=true`.
+`check_analytic_feasibility` checks box bounds, minimum cells per axis, port bounds and minimum physical width on both transverse axes, and discrete coarse-grid port mask span (`>= 2` cells on both transverse axes).
+It distinguishes full discrete mask values from nonzero cell support to detect discrete mask degeneration across distinct port fractions (`check_port_mask_degeneration`).
+It also checks optional `M_max_kg` and `V_max_m3`, and per-side inlet speeds via `prepare_inlet_mass_capacities`.
+On `HX-effective` experimental sides, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
+`python/applications/optimization/parametric_objectives.py` computes `pareto_q_dp` model columns `[U, -R]`.
+`R` is the maximum normalized core pressure drop across all conditions and sides.
+When every condition provides `Q_min_W`, `U` defaults to the worst-condition ratio `min_c(Q_c / Q_min_c)` with fixed reference point `[0.95, -1.05]`.
+When every condition omits `Q_min_W`, `U` is the mean cold-side uptake `-Q_B` in W with fixed reference point `[Q_ref_W, -1.05]` (`Q_ref_W = 0.0` by default).
+Mixed `Q_min_W` inputs are rejected.
+Observation evaluation reads current native `Q_A` (W), `Q_B` (W), `dP_A` (Pa), `dP_B` (Pa), and `energy_imbalance_rel` (`1`) directly without falling back to unsigned `Q`.
 Single-objective `min_mass` (`-core_mass_kg`) and `min_volume` (`-envelope_volume_m3`) modes share the space and require active degrees of freedom.
-Core solid mass uses total porosity `epsilon` and native `box_solid_mass`, with editable default solid density `7900 kg/m3` (304 stainless steel reference).
+Core solid mass uses total porosity `epsilon` and native `box_solid_mass` with editable default solid density `7900 kg/m3` (304 stainless steel reference).
+Core mass geometry follows native preparation: `co2_correlations` applies only when a side uses plain `co2`, while `sco2`, `air`, and `water` use `tpms_geometry`.
+`python/applications/optimization/multi_condition.py` retains prepared `df_application`, per-side drag sources, transfer/extrapolation flags, and inlet range scope on solve-failure rows, and captures full field evidence before releasing completed fields.
 
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
 Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.

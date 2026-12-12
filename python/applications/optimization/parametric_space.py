@@ -13,6 +13,7 @@ from tm1.cpp_interface import _native_df, _native_grid
 from tm1.data_types.compute_config import ComputeConfig, PartialBCConfig
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_preparation_df_parameters
+from tm1.physical_models import co2_correlations
 from tm1.physical_models.grid import build_port_wall_grid
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
@@ -27,6 +28,7 @@ from .parametric_objectives import (
     DEFAULT_SOLID_MATERIAL_LABEL,
     core_solid_mass_kg,
     envelope_volume_m3,
+    uses_plain_co2_geometry,
     validate_objective_degrees_of_freedom,
 )
 
@@ -254,16 +256,28 @@ def resolve_parametric_drag_basis(
         raise ValueError(f'unsupported df_mode: {df_mode!r}')
     df_params = load_preparation_df_parameters()
     if df_mode == 'cfd_smooth':
-        sides = {
-            side: {
-                'mode': 'cfd_smooth',
-                'fluid': getattr(conditions[0][1], 'fluid_' + side).type,
-                'campaign': str(df_params['cfd_campaign']),
-                'scope': str(df_params['cfd_scope']),
-                'geometry_transfer_possible': False,
-            }
-            for side in ('A', 'B')
-        }
+        sides: dict[str, dict[str, Any]] = {}
+        for side in ('A', 'B'):
+            fluid = str(getattr(conditions[0][1], 'fluid_' + side).type)
+            if fluid == 'co2':
+                scale_k, scale_f = _native_df.co2_factors()
+                sides[side] = {
+                    'mode': 'cfd_smooth',
+                    'fluid': fluid,
+                    'campaign': co2_correlations.APPLICATION_VERSION,
+                    'scope': 'CO2-user-fixed',
+                    'scale_K': float(scale_k),
+                    'scale_F': float(scale_f),
+                    'geometry_transfer_possible': False,
+                }
+            else:
+                sides[side] = {
+                    'mode': 'cfd_smooth',
+                    'fluid': fluid,
+                    'campaign': str(df_params['cfd_campaign']),
+                    'scope': str(df_params['cfd_scope']),
+                    'geometry_transfer_possible': False,
+                }
         return {
             'df_mode': 'cfd_smooth',
             'topology': topology,
@@ -500,22 +514,77 @@ class ParametricSpace:
             ))
         return built
 
+    def _port_fraction_state(self, params: Mapping[str, float]) -> tuple[tuple[str, float, float, float, float, float, float, float, float], ...]:
+        bc_a, bc_b = self._build_bcs_for_params(params)
+        state: list[tuple[str, float, float, float, float, float, float, float, float]] = []
+        for side_name, bc in (('A', bc_a), ('B', bc_b)):
+            c1, c2 = _cross_spans(bc.dir, params['L_dom_m'], params['H_dom_m'], params['Lz_m'])
+            in_z_ctr = 0.5 if bc.in_z_ctr is None else float(bc.in_z_ctr) / c2
+            in_z_w = 1.0 if bc.in_z_w is None else float(bc.in_z_w) / c2
+            out_z_ctr = 0.5 if bc.out_z_ctr is None else float(bc.out_z_ctr) / c2
+            out_z_w = 1.0 if bc.out_z_w is None else float(bc.out_z_w) / c2
+            state.append((
+                side_name,
+                float(bc.in_ctr) / c1,
+                float(bc.in_w) / c1,
+                float(bc.out_ctr) / c1,
+                float(bc.out_w) / c1,
+                in_z_ctr,
+                in_z_w,
+                out_z_ctr,
+                out_z_w,
+            ))
+        return tuple(state)
+
+    def check_port_mask_degeneration(
+        self,
+        x_a: Sequence[float] | np.ndarray,
+        x_b: Sequence[float] | np.ndarray,
+    ) -> dict[str, Any]:
+        """Check whether two decision points with different port fractions collapse to one discrete mask."""
+        res_a = self.check_analytic_feasibility(x_a)
+        res_b = self.check_analytic_feasibility(x_b)
+        sig_a = res_a['port_mask_signature']
+        sig_b = res_b['port_mask_signature']
+        sup_a = res_a['port_mask_support_signature']
+        sup_b = res_b['port_mask_support_signature']
+        ports_a = self._port_fraction_state(res_a['params']) if res_a['params'] else None
+        ports_b = self._port_fraction_state(res_b['params']) if res_b['params'] else None
+        ports_differ = ports_a is not None and ports_b is not None and ports_a != ports_b
+        same_full_mask = sig_a is not None and sig_b is not None and sig_a == sig_b
+        same_support = sup_a is not None and sup_b is not None and sup_a == sup_b
+        return {
+            'degenerate': bool(ports_differ and same_full_mask),
+            'ports_differ': ports_differ,
+            'same_full_mask': same_full_mask,
+            'same_support': same_support,
+            'port_mask_signature_a': sig_a,
+            'port_mask_signature_b': sig_b,
+            'port_mask_support_a': sup_a,
+            'port_mask_support_b': sup_b,
+        }
+
     def check_analytic_feasibility(
         self,
         x: Sequence[float] | np.ndarray,
+        *,
+        observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
     ) -> dict[str, Any]:
         """Run deterministic analytic pre-screen before any 3D solve.
 
         Checks box bounds, CFD cell domain, minimum cells per axis, port bounds and
-        minimum physical width, discrete port mask span (>= 2 cells on coarse grid),
-        optional M_max_kg/V_max_m3, and per-side inlet speeds via prepare_inlet_mass_capacities
-        under the 1c velocity window switch (runtime_u_mps vs application_u_mps).
+        minimum physical width on both transverse axes, discrete port mask span (>= 2 cells
+        on both transverse axes on the coarse grid), optional mask degeneration against
+        observed_port_masks, optional M_max_kg/V_max_m3, and per-side inlet speeds via
+        prepare_inlet_mass_capacities under the 1c velocity window switch.
         """
         reasons: list[str] = []
         speed_extrap_flags: list[str] = []
         inlet_speeds: dict[str, dict[str, float]] = {}
-        port_mask_spans: dict[str, dict[str, int]] = {}
+        port_mask_spans: dict[str, dict[str, Any]] = {}
         port_mask_sig: tuple[Any, ...] | None = None
+        port_mask_support_sig: tuple[Any, ...] | None = None
+        port_fraction_state: tuple[Any, ...] | None = None
         speed_window_used = (
             None if self.base_config.df_mode != 'experimental'
             else ('application_u_mps' if self.allow_df_speed_admission else 'runtime_u_mps')
@@ -534,7 +603,9 @@ class ParametricSpace:
                 'speed_window_used': speed_window_used,
                 'speed_extrapolation_flags': speed_extrap_flags,
                 'port_mask_spans': port_mask_spans,
+                'port_mask_support_signature': port_mask_support_sig,
                 'port_mask_signature': port_mask_sig,
+                'port_fraction_state': port_fraction_state,
             }
 
         if arr.ndim != 1 or arr.size != self.dim or not np.all(np.isfinite(arr)):
@@ -548,7 +619,9 @@ class ParametricSpace:
                 'speed_window_used': speed_window_used,
                 'speed_extrapolation_flags': speed_extrap_flags,
                 'port_mask_spans': port_mask_spans,
+                'port_mask_support_signature': port_mask_support_sig,
                 'port_mask_signature': port_mask_sig,
+                'port_fraction_state': port_fraction_state,
             }
 
         for idx, (name, (lo, hi)) in enumerate(zip(self.variables, self.bounds)):
@@ -570,9 +643,11 @@ class ParametricSpace:
 
         # Minimum cells per axis check.
         cell_m = l_cell * 1e-3
+        dims_positive = True
         for axis_name in ('L_dom_m', 'H_dom_m', 'Lz_m'):
             length = params[axis_name]
             if length <= 0.0:
+                dims_positive = False
                 reasons.append(f'nonpositive_dimension:{axis_name}={length:g}')
             elif cell_m > 0.0 and length / cell_m < self.min_cells_per_axis - 1e-12:
                 reasons.append(
@@ -580,15 +655,18 @@ class ParametricSpace:
                     f'({length / cell_m:.2f} < {self.min_cells_per_axis} cells)'
                 )
 
-        # Port window in [0, 1] and physical minimum width check.
+        # Port window in [0, 1] and physical minimum width check on BOTH transverse axes.
         bc_a: PartialBCConfig | None = None
         bc_b: PartialBCConfig | None = None
-        if not reasons:
+        port_face_valid = False
+        if dims_positive:
             try:
                 bc_a, bc_b = self._build_bcs_for_params(params)
             except ValueError as exc:
                 reasons.append(f'invalid_ports:{exc}')
             else:
+                port_face_valid = True
+                port_fraction_state = self._port_fraction_state(params)
                 for side_name, bc in (('A', bc_a), ('B', bc_b)):
                     c1, c2 = _cross_spans(bc.dir, params['L_dom_m'], params['H_dom_m'], params['Lz_m'])
                     for end in ('in', 'out'):
@@ -597,6 +675,7 @@ class ParametricSpace:
                         lo_edge = ctr - 0.5 * width
                         hi_edge = ctr + 0.5 * width
                         if width <= 0.0 or lo_edge < -1e-12 * c1 or hi_edge > c1 * (1.0 + 1e-12):
+                            port_face_valid = False
                             reasons.append(
                                 f'port_out_of_face:{side_name}_{end}[{lo_edge:g},{hi_edge:g}] vs [0,{c1:g}]'
                             )
@@ -608,13 +687,21 @@ class ParametricSpace:
                         z_ctr = getattr(bc, f'{end}_z_ctr')
                         z_w = getattr(bc, f'{end}_z_w')
                         if z_ctr is not None and z_w is not None:
-                            z_lo = float(z_ctr) - 0.5 * float(z_w)
-                            z_hi = float(z_ctr) + 0.5 * float(z_w)
-                            if z_w <= 0.0 or z_lo < -1e-12 * c2 or z_hi > c2 * (1.0 + 1e-12):
+                            z_width = float(z_w)
+                            z_lo = float(z_ctr) - 0.5 * z_width
+                            z_hi = float(z_ctr) + 0.5 * z_width
+                            if z_width <= 0.0 or z_lo < -1e-12 * c2 or z_hi > c2 * (1.0 + 1e-12):
+                                port_face_valid = False
                                 reasons.append(f'port_z_out_of_face:{side_name}_{end}')
+                            is_z_partial = z_width < c2 * (1.0 - 1e-9)
+                            if is_z_partial and z_width < self.min_port_width_m - 1e-12:
+                                reasons.append(
+                                    f'port_z_below_min_width:{side_name}_{end}_z_w={z_width:g}m '
+                                    f'< {self.min_port_width_m:g}m'
+                                )
 
-        # Discrete port mask span >= 2 cells on the actual selected coarse grid.
-        if not reasons and bc_a is not None and bc_b is not None:
+        # Discrete port mask span >= 2 cells on BOTH transverse axes of the actual coarse grid.
+        if port_face_valid and bc_a is not None and bc_b is not None:
             lengths = (params['L_dom_m'], params['H_dom_m'], params['Lz_m'])
             ports = (_port_dict(bc_a), _port_dict(bc_b))
             try:
@@ -622,7 +709,8 @@ class ParametricSpace:
             except ValueError as exc:
                 reasons.append(f'coarse_grid_invalid:{exc}')
             else:
-                sig_parts: list[Any] = []
+                support_parts: list[Any] = []
+                full_parts: list[Any] = []
                 for side_name, pdict in (('A', ports[0]), ('B', ports[1])):
                     c1_axis, c2_axis = _cross_axis_indices(int(pdict['dir']))
                     dcross1 = widths[c1_axis]
@@ -634,18 +722,42 @@ class ParametricSpace:
                     except ValueError as exc:
                         reasons.append(f'discrete_port_mask_empty:{side_name}:{exc}')
                         continue
-                    in_active = tuple(int(i) for i in np.flatnonzero(np.any(in_mask > 0.0, axis=1)))
-                    out_active = tuple(int(i) for i in np.flatnonzero(np.any(out_mask > 0.0, axis=1)))
-                    in_span = len(in_active)
-                    out_span = len(out_active)
-                    port_mask_spans[side_name] = {'inlet_cells': in_span, 'outlet_cells': out_span}
-                    sig_parts.append((side_name, in_active, out_active))
-                    if in_span < 2:
-                        reasons.append(f'discrete_port_span_lt2:{side_name}_inlet({in_span} < 2)')
-                    if out_span < 2:
-                        reasons.append(f'discrete_port_span_lt2:{side_name}_outlet({out_span} < 2)')
-                if len(sig_parts) == 2:
-                    port_mask_sig = tuple(sig_parts)
+                    in_c1 = tuple(int(i) for i in np.flatnonzero(np.any(in_mask > 0.0, axis=1)))
+                    in_c2 = tuple(int(i) for i in np.flatnonzero(np.any(in_mask > 0.0, axis=0)))
+                    out_c1 = tuple(int(i) for i in np.flatnonzero(np.any(out_mask > 0.0, axis=1)))
+                    out_c2 = tuple(int(i) for i in np.flatnonzero(np.any(out_mask > 0.0, axis=0)))
+                    port_mask_spans[side_name] = {
+                        'inlet_cells': len(in_c1),
+                        'outlet_cells': len(out_c1),
+                        'inlet_cross1_cells': len(in_c1),
+                        'inlet_cross2_cells': len(in_c2),
+                        'outlet_cross1_cells': len(out_c1),
+                        'outlet_cross2_cells': len(out_c2),
+                    }
+                    support_parts.append((side_name, (in_c1, in_c2), (out_c1, out_c2)))
+                    full_parts.append((
+                        side_name,
+                        in_mask.shape,
+                        tuple(float(v).hex() for v in in_mask.ravel()),
+                        out_mask.shape,
+                        tuple(float(v).hex() for v in out_mask.ravel()),
+                    ))
+                    if len(in_c1) < 2:
+                        reasons.append(f'discrete_port_span_lt2:{side_name}_inlet_cross1({len(in_c1)} < 2)')
+                    if len(in_c2) < 2:
+                        reasons.append(f'discrete_port_span_lt2:{side_name}_inlet_cross2({len(in_c2)} < 2)')
+                    if len(out_c1) < 2:
+                        reasons.append(f'discrete_port_span_lt2:{side_name}_outlet_cross1({len(out_c1)} < 2)')
+                    if len(out_c2) < 2:
+                        reasons.append(f'discrete_port_span_lt2:{side_name}_outlet_cross2({len(out_c2)} < 2)')
+                if len(support_parts) == 2:
+                    port_mask_support_sig = tuple(support_parts)
+                    port_mask_sig = tuple(full_parts)
+                    if observed_port_masks is not None and port_fraction_state is not None:
+                        for prev_frac, prev_sig in observed_port_masks:
+                            if prev_frac != port_fraction_state and prev_sig == port_mask_sig:
+                                reasons.append('port_mask_degenerate:distinct_port_fractions_share_identical_mask')
+                                break
 
         # Analytic volume & native box solid mass checks.
         volume: float | None = None
@@ -656,9 +768,9 @@ class ParametricSpace:
                 reasons.append(f'exceeds_V_max_m3:{volume:g} > {self.V_max_m3:g}')
             if (float(l_nodes[0]) <= l_cell <= float(l_nodes[-1])
                     and float(t_nodes[0]) <= t_wall <= float(t_nodes[-1])):
-                uses_co2 = bool({'co2', 'sco2'} & {
+                uses_co2 = uses_plain_co2_geometry(
                     self.base_config.fluid_A.type, self.base_config.fluid_B.type,
-                })
+                )
                 mass_info = core_solid_mass_kg(
                     self.base_config.geometry.tpms,
                     l_cell,
@@ -726,7 +838,9 @@ class ParametricSpace:
             'speed_window_used': speed_window_used,
             'speed_extrapolation_flags': list(dict.fromkeys(speed_extrap_flags)),
             'port_mask_spans': port_mask_spans,
+            'port_mask_support_signature': port_mask_support_sig,
             'port_mask_signature': port_mask_sig,
+            'port_fraction_state': port_fraction_state,
         }
 
     def to_dict(self) -> dict[str, Any]:

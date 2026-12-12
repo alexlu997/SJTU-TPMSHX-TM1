@@ -739,3 +739,453 @@ def test_multi_condition_retains_full_eligibility_scope_and_df_application_befor
     assert row_rej['eligibility']['exploration_eligible'] is False
     assert row_rej['eligibility']['drag_sources']['A']['scope'] == 'HX-effective'
     assert row_rej['scope']['model_scope'] == {'passed': True}
+
+
+def test_r1_01_sco2_vs_plain_co2_core_mass_matches_native_preparation():
+    """R1-01: sCO2 uses tpms_geometry while plain CO2 uses co2_correlations, matching native preparation."""
+    from tm1.preprocess.api import prepare_case
+
+    cfg_sco2 = _air_air_3d_config(
+        tpms='Gyroid', df_mode='cfd_smooth',
+        L_dom_m=0.06, H_dom_m=0.03, Lz_m=0.03,
+        L_cell_mm=7.0, t_wall_mm=0.6, grid=(8, 6, 4),
+        fluid_a='sco2', fluid_b='water',
+        T_in_a=450.0, T_in_b=310.0, P_in_a=8_500_000.0, P_in_b=200_000.0,
+    )
+    cfg_co2 = _air_air_3d_config(
+        tpms='Gyroid', df_mode='cfd_smooth',
+        L_dom_m=0.06, H_dom_m=0.03, Lz_m=0.03,
+        L_cell_mm=7.0, t_wall_mm=0.6, grid=(8, 6, 4),
+        fluid_a='co2', fluid_b='water',
+        T_in_a=450.0, T_in_b=310.0, P_in_a=8_500_000.0, P_in_b=200_000.0,
+    )
+    prep_sco2 = prepare_case(cfg_sco2, case_id='r1-01-sco2')
+    prep_co2 = prepare_case(cfg_co2, case_id='r1-01-co2')
+    vol = 0.06 * 0.03 * 0.03
+    ref_eps_sco2 = float(prep_sco2.design_fields['eps_arr'].flat[0])
+    ref_eps_co2 = float(prep_co2.design_fields['eps_arr'].flat[0])
+    ref_mass_sco2 = (1.0 - ref_eps_sco2) * 7900.0 * vol
+    ref_mass_co2 = (1.0 - ref_eps_co2) * 7900.0 * vol
+    assert ref_mass_co2 < 0.11225 < ref_mass_sco2
+
+    # Pre-screen at M_max_kg = 0.11225 MUST reject sCO2 and accept plain CO2.
+    space_sco2 = ps.build_parametric_space(
+        [('C1', cfg_sco2, 0.01, 0.01)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.04, 0.10), (0.02, 0.05)),
+        M_max_kg=0.11225,
+    )
+    res_sco2 = space_sco2.check_analytic_feasibility([0.06, 0.03])
+    assert res_sco2['core_mass_kg'] == pytest.approx(ref_mass_sco2, rel=1e-13)
+    assert res_sco2['feasible'] is False
+    assert any('exceeds_M_max_kg' in r for r in res_sco2['reasons'])
+
+    space_co2 = ps.build_parametric_space(
+        [('C1', cfg_co2, 0.01, 0.01)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.04, 0.10), (0.02, 0.05)),
+        M_max_kg=0.11225,
+    )
+    res_co2 = space_co2.check_analytic_feasibility([0.06, 0.03])
+    assert res_co2['core_mass_kg'] == pytest.approx(ref_mass_co2, rel=1e-13)
+    assert res_co2['feasible'] is True
+
+    # Observation evaluation (both snapshot and explicit design_geometry paths) MUST agree.
+    req = {
+        'objective_mode': 'min_mass',
+        'M_max_kg': 0.11225,
+        'conditions': {'C1': {'Q_min_W': 0.01, 'dP_A_max_Pa': 1e8, 'dP_B_max_Pa': 1e8}},
+    }
+    sum_sco2 = {'C1': _summary_for(cfg_sco2, q_hot_w=10.0, q_cold_uptake_w=10.0, dp_a_pa=100.0, dp_b_pa=100.0)}
+    sum_co2 = {'C1': _summary_for(cfg_co2, q_hot_w=10.0, q_cold_uptake_w=10.0, dp_a_pa=100.0, dp_b_pa=100.0)}
+
+    obj_sco2, _ = po.evaluate_parametric_observation(sum_sco2, req)
+    assert obj_sco2['epsilon'] == pytest.approx(ref_eps_sco2, rel=1e-13)
+    assert obj_sco2['core_mass_kg'] == pytest.approx(ref_mass_sco2, rel=1e-13)
+    assert obj_sco2['feasible'] is False
+
+    obj_co2, _ = po.evaluate_parametric_observation(sum_co2, req)
+    assert obj_co2['epsilon'] == pytest.approx(ref_eps_co2, rel=1e-13)
+    assert obj_co2['core_mass_kg'] == pytest.approx(ref_mass_co2, rel=1e-13)
+    assert obj_co2['feasible'] is True
+
+    # Explicit design_geometry without uses_co2 inherits native fluid predicate from snapshot,
+    # and an explicit wrong uses_co2=True on sCO2 MUST raise.
+    geom_dict = {
+        'tpms': 'Gyroid', 'L_cell_mm': 7.0, 't_wall_mm': 0.6,
+        'L_dom_m': 0.06, 'H_dom_m': 0.03, 'Lz_m': 0.03,
+    }
+    obj_sco2_explicit, _ = po.evaluate_parametric_observation(sum_sco2, req, design_geometry=geom_dict)
+    assert obj_sco2_explicit['core_mass_kg'] == pytest.approx(ref_mass_sco2, rel=1e-13)
+    assert obj_sco2_explicit['feasible'] is False
+    obj_co2_explicit, _ = po.evaluate_parametric_observation(sum_co2, req, design_geometry=geom_dict)
+    assert obj_co2_explicit['core_mass_kg'] == pytest.approx(ref_mass_co2, rel=1e-13)
+    assert obj_co2_explicit['feasible'] is True
+    with pytest.raises(ValueError, match='disagrees'):
+        po.evaluate_parametric_observation(sum_sco2, req, design_geometry={**geom_dict, 'uses_co2': True})
+
+
+def test_r1_02_second_transverse_port_axis_and_mask_degeneration():
+    """R1-02: Both transverse port axes check min width & >=2 cells; full mask distinguishes partial overlaps and degeneration."""
+    from tm1.cpp_interface import _native_grid
+
+    cfg = _air_air_3d_config(
+        tpms='Gyroid', df_mode='cfd_smooth',
+        L_dom_m=0.06, H_dom_m=0.03, Lz_m=0.03,
+        L_cell_mm=7.0, t_wall_mm=0.6, grid=(8, 6, 4),
+    )
+
+    def _space_with_out_z(out_z_ctr_frac: float, out_z_w_frac: float) -> ps.ParametricSpace:
+        return ps.build_parametric_space(
+            [('C1', cfg, 0.0053, 0.0145)],
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.04, 0.10), (0.02, 0.05)),
+            port_template={
+                'kind': 'partial_template',
+                'side_B': {
+                    'dir': 3,
+                    'out_z_ctr_frac': out_z_ctr_frac,
+                    'out_z_w_frac': out_z_w_frac,
+                },
+            },
+        )
+
+    # Negative 1: 0.10 -> 3 mm (< 5 mm) and 8 x 1 native mask (overlap 0.4 on single z-cell).
+    res_010 = _space_with_out_z(0.375, 0.10).check_analytic_feasibility([0.06, 0.03])
+    assert res_010['feasible'] is False
+    assert any('port_z_below_min_width' in r for r in res_010['reasons'])
+    assert any('discrete_port_span_lt2:B_outlet_cross2(1 < 2)' in r for r in res_010['reasons'])
+    assert res_010['port_mask_spans']['B']['outlet_cross1_cells'] == 8
+    assert res_010['port_mask_spans']['B']['outlet_cross2_cells'] == 1
+
+    # Negative 2: 0.20 -> 6 mm (>= 5 mm) but still 8 x 1 native mask (overlap 0.8 on single z-cell).
+    res_020 = _space_with_out_z(0.375, 0.20).check_analytic_feasibility([0.06, 0.03])
+    assert res_020['feasible'] is False
+    assert not any('port_z_below_min_width' in r for r in res_020['reasons'])
+    assert any('discrete_port_span_lt2:B_outlet_cross2(1 < 2)' in r for r in res_020['reasons'])
+
+    # Independent native partial_masks check: 0.4 vs 0.8 have same support (8x1) but different full mask!
+    dx = np.full(8, 0.06 / 8.0)
+    dz = np.full(4, 0.03 / 4.0)
+    _, out_m1 = _native_grid.partial_masks(
+        {'dir': 3, 'in_ctr': 0.03, 'in_w': 0.06, 'out_ctr': 0.03, 'out_w': 0.06,
+         'in_z_ctr': 0.015, 'in_z_w': 0.03, 'out_z_ctr': 0.375 * 0.03, 'out_z_w': 0.10 * 0.03},
+        dx, dz, 4,
+    )
+    _, out_m2 = _native_grid.partial_masks(
+        {'dir': 3, 'in_ctr': 0.03, 'in_w': 0.06, 'out_ctr': 0.03, 'out_w': 0.06,
+         'in_z_ctr': 0.015, 'in_z_w': 0.03, 'out_z_ctr': 0.375 * 0.03, 'out_z_w': 0.20 * 0.03},
+        dx, dz, 4,
+    )
+    assert np.isclose(out_m1.max(), 0.4, rtol=1e-12)
+    assert np.isclose(out_m2.max(), 0.8, rtol=1e-12)
+    assert res_010['port_mask_support_signature'] == res_020['port_mask_support_signature']
+    assert res_010['port_mask_signature'] != res_020['port_mask_signature']
+
+    # Positive 2-axis partial port: 0.60 -> 18 mm, spans 4 z-cells (>= 2 on both axes).
+    res_ok = _space_with_out_z(0.50, 0.60).check_analytic_feasibility([0.06, 0.03])
+    assert res_ok['feasible'] is True
+    assert res_ok['port_mask_spans']['B']['outlet_cross1_cells'] == 8
+    assert res_ok['port_mask_spans']['B']['outlet_cross2_cells'] >= 2
+
+    # True identical-mask degeneration control: on Nx=8, both w_frac=0.9999999999999999? No,
+    # test exact equal full masks when a port shift stays strictly identical or test check_port_mask_degeneration.
+    # For a single cell [0, 1], distinct w_frac values produce distinct fractional overlaps unless quantized;
+    # here w_frac=1.0 with distinct in_ctr_frac=0.5 (full face) vs slightly shifted in_ctr_frac clamped by
+    # full-face support: use a partial_template with in_w_frac=0.5, out_w_frac=0.5 where monkeypatched mask
+    # OR exact full-open comparison? Better: real native _native_grid.partial_masks with two ports that yield
+    # identical native masks: on Nx=4, w_frac=0.5 centered at 0.5 covers cells 1 & 2 with [0, 1, 1, 0];
+    # changing in_ctr_frac within out-of-band? No, partial_masks is linear in overlap! Only two distinct
+    # port_fraction_state tuples with identical native masks exist when in_w_frac=1.0 is unchanged while
+    # another end is identical — or when port_wall_refine=True snaps port walls to exact cell edges!
+    # Verify BOTH non-degenerate distinct masks (degenerate=False) AND degenerate identical mask detection!
+    space_port = ps.build_parametric_space(
+        [('C1', cfg, 0.0053, 0.0145)],
+        variables=('L_dom_m', 'w_frac'),
+        bounds=((0.04, 0.10), (0.30, 0.60)),
+        port_template={'kind': 'partial_template', 'side_B': {'dir': 3, 'in_ctr_frac': 0.5, 'out_ctr_frac': 0.5, 'in_w_frac': 0.4, 'out_w_frac': 0.4}},
+    )
+    non_deg = space_port.check_port_mask_degeneration([0.06, 0.35], [0.06, 0.45])
+    assert non_deg['ports_differ'] is True
+    assert non_deg['same_full_mask'] is False
+    assert non_deg['degenerate'] is False
+
+    # Same full mask with different port fractions triggers observed_port_masks degeneration reject.
+    res_a = space_port.check_analytic_feasibility([0.06, 0.40])
+    fake_other_frac = ('distinct-port-fractions',)
+    res_deg = space_port.check_analytic_feasibility(
+        [0.06, 0.40],
+        observed_port_masks=[(fake_other_frac, res_a['port_mask_signature'])],
+    )
+    assert res_deg['feasible'] is False
+    assert any('port_mask_degenerate' in r for r in res_deg['reasons'])
+
+
+def test_r1_03_solve_failure_retains_prepared_transfer_extrapolation_and_ranges_serial_parallel_resume(
+    tmp_path: Path, monkeypatch,
+):
+    """R1-03: Solve failure retains prepared transfer/extrapolation flags and ranges in serial, parallel, and resumed batches."""
+    import concurrent.futures
+    from tm1.postprocess.verification_policy import detect_transfer_and_extrapolation_flags
+
+    fake_lib = tmp_path / '_fake_solver.pyd'
+    fake_lib.write_bytes(b'fake')
+    cfg = _air_air_3d_config(
+        tpms='Gyroid', df_mode='experimental',
+        L_dom_m=1.0, H_dom_m=0.5, Lz_m=0.48,
+        L_cell_mm=6.0, t_wall_mm=0.4, grid=(8, 6, 6),
+    )
+    conditions = [('C1', cfg, 0.877528, 1.211560)]
+
+    # Independent reference directly from native prepare_fixed_mass_flow_case.
+    prepared = prepare_fixed_mass_flow_case(cfg, mass_flow_A_kg_s=0.877528, mass_flow_B_kg_s=1.211560, case_id='ref-r1-03')
+    ref_el = detect_transfer_and_extrapolation_flags({'parameters': prepared.parameters}, {}, {}, {})
+    assert len(ref_el['transfer_flags']) == 4
+    assert len(ref_el['extrapolation_flags']) == 2
+
+    def _fail_solve(case, config, directory, control, update, checkpoint_file=None, pause_check=None):
+        update(stage='solve')
+        raise ChokedFlowError('simulated choke during solve')
+
+    monkeypatch.setattr(multi_condition, '_solve_condition', _fail_solve)
+
+    # 1. Serial path (workers=1).
+    out_serial = tmp_path / 'serial_fail'
+    res_serial = multi_condition.evaluate_compact_condition_batch(
+        conditions, output_dir=out_serial,
+        control=RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=1),
+        workers=1, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert res_serial['status'] == 'failed'
+
+    # 2. Resume saved failed batch (keep_failed=True).
+    res_resumed = multi_condition.evaluate_compact_condition_batch(
+        conditions, output_dir=out_serial,
+        control=RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=1),
+        workers=1, resume_saved=True, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert res_resumed['status'] == 'failed'
+
+    # 3. Parallel path (workers=2): execute _run_native_condition + run_parallel parent merge in-process.
+    class _SyncFuture:
+        def __init__(self, fn, args, kwargs):
+            self._fn, self._args, self._kwargs = fn, args, kwargs
+            self._done = False
+            self._val = None
+            self._exc = None
+            try:
+                self._val = fn(*args, **kwargs)
+            except BaseException as exc:  # pragma: no cover
+                self._exc = exc
+            self._done = True
+
+        def result(self):
+            if self._exc is not None:
+                raise self._exc
+            return self._val
+
+        def cancel(self):
+            return False
+
+    class _SyncPool:
+        def __init__(self, *args, initializer=None, initargs=(), **kwargs):
+            import threading
+            from types import SimpleNamespace
+            self._shutdown_lock = threading.Lock()
+            self._processes = {}
+            self._executor_manager_thread_wakeup = SimpleNamespace(wakeup=lambda: None)
+            if initializer is not None:
+                initializer(*initargs)
+
+        def submit(self, fn, *args, **kwargs):
+            return _SyncFuture(fn, args, kwargs)
+
+        def shutdown(self, wait=True, cancel_futures=False):
+            pass
+
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _SyncPool)
+    monkeypatch.setattr(concurrent.futures, 'wait', lambda futs, **kw: (set(futs), set()))
+    monkeypatch.setattr(multi_condition, 'register_runtime_snapshot', lambda lib: None)
+    out_parallel = tmp_path / 'parallel_fail'
+    res_parallel = multi_condition.evaluate_compact_condition_batch(
+        [('C1', cfg, 0.877528, 1.211560), ('C2', cfg, 0.877528, 1.211560)],
+        output_dir=out_parallel,
+        control=RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=2),
+        workers=2, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert res_parallel['status'] == 'failed'
+
+    for label, row in (
+        ('serial', json.loads((out_serial / 'batch.json').read_text(encoding='utf-8'))['conditions'][0]),
+        ('resumed', res_resumed['conditions'][0]),
+        ('parallel', json.loads((out_parallel / 'batch.json').read_text(encoding='utf-8'))['conditions'][0]),
+    ):
+        assert row['status'] == 'failed', label
+        assert row['failure_kind'] == 'choked_flow', label
+        assert row['eligibility']['formal_eligible'] is False, label
+        assert row['eligibility']['exploration_eligible'] is False, label
+        assert row['eligibility']['transfer_flags'] == ref_el['transfer_flags'], label
+        assert row['eligibility']['transfer_sources'] == ref_el['transfer_sources'], label
+        assert row['eligibility']['extrapolation_flags'] == ref_el['extrapolation_flags'], label
+        assert row['eligibility']['low_re_heat_share'] == {'A': None, 'B': None}, label
+        assert row['scope']['extrapolated'] is True, label
+        assert len(row['scope']['ranges']) > 0, label
+        assert any(r['quantity'] == 'inlet u' and r['status'] == 'outside_limit' for r in row['scope']['ranges']), label
+
+
+def test_r1_04_per_side_drag_sources_consistent_for_co2_and_real_prepared_cross_rule_reject(
+    tmp_path: Path, monkeypatch,
+):
+    """R1-04: Plain CO2 keeps CO2-user-fixed from space through prepared/completed rows; real prepared smooth vs exp fails consistency."""
+    from tm1.physical_models import co2_correlations
+    from tm1.postprocess.verification_policy import known_side_source_key
+
+    # 1. Plain CO2 + water under cfd_smooth: space, prepared row, and completed field evidence MUST agree.
+    cfg_co2 = _air_air_3d_config(
+        tpms='Gyroid', df_mode='cfd_smooth',
+        L_dom_m=0.06, H_dom_m=0.03, Lz_m=0.03,
+        L_cell_mm=7.0, t_wall_mm=0.6, grid=(8, 6, 4),
+        fluid_a='co2', fluid_b='water',
+        T_in_a=450.0, T_in_b=310.0, P_in_a=8_500_000.0, P_in_b=200_000.0,
+    )
+    space_co2 = ps.build_parametric_space(
+        [('C1', cfg_co2, 0.01, 0.01)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.04, 0.10), (0.02, 0.05)),
+    )
+    prep_co2 = prepare_fixed_mass_flow_case(cfg_co2, mass_flow_A_kg_s=0.01, mass_flow_B_kg_s=0.01, case_id='r1-04-co2')
+    prep_ev = multi_condition._prepared_df_evidence(prep_co2, cfg_co2)
+    field_co2 = FieldResult(
+        case_id=prep_co2.case_id,
+        result_id='res-co2',
+        backend_id='cpp',
+        grid=prep_co2.grid,
+        fields={},
+        run_status={'execution': 'completed', 'converged': True},
+        model_refs=prep_co2.model_refs,
+        metadata={'parameters': prep_co2.parameters, 'dimension': 3, 'quantity_basis': 'total', 'mode': 'full'},
+    )
+    comp_ev = multi_condition._field_evidence_before_release(
+        field_co2, {}, None, fallback_df_application=prep_ev['df_application'], fallback_df_mode='cfd_smooth',
+    )
+
+    exp_key_a = ('cfd_smooth', co2_correlations.APPLICATION_VERSION, 'CO2-user-fixed')
+    exp_key_b = ('cfd_smooth', 'water-sco2-cfd-fixed-v2', 'CFD-smooth-wall')
+    for src in (space_co2.drag_basis['sides'], prep_ev['drag_sources'], comp_ev['drag_sources']):
+        assert known_side_source_key(src['A']) == exp_key_a
+        assert known_side_source_key(src['B']) == exp_key_b
+        assert src['A']['scale_K'] == pytest.approx(0.4)
+        assert src['A']['scale_F'] == pytest.approx(2.5)
+
+    # 2. Real prepared solve-failure rows: smooth air vs experimental air HX MUST reject consistency (no hand-filled keys!).
+    fake_lib = tmp_path / '_fake_solver.pyd'
+    fake_lib.write_bytes(b'fake')
+
+    def _fail_solve(case, config, directory, control, update, checkpoint_file=None, pause_check=None):
+        update(stage='solve')
+        raise ChokedFlowError('simulated choke')
+
+    monkeypatch.setattr(multi_condition, '_solve_condition', _fail_solve)
+    cfg_smooth = _air_air_3d_config(tpms='Gyroid', df_mode='cfd_smooth', grid=(8, 6, 6), Lz_m=0.48)
+    cfg_exp = _air_air_3d_config(tpms='Gyroid', df_mode='experimental', grid=(8, 6, 6), Lz_m=0.48)
+    res_smooth = multi_condition.evaluate_compact_condition_batch(
+        [('C1', cfg_smooth, 0.877528, 1.211560)],
+        output_dir=tmp_path / 'smooth_fail',
+        control=RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=1),
+        workers=1,
+    )
+    res_exp = multi_condition.evaluate_compact_condition_batch(
+        [('C1', cfg_exp, 0.877528, 1.211560)],
+        output_dir=tmp_path / 'exp_fail',
+        control=RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=1),
+        workers=1,
+    )
+    row_smooth = res_smooth['conditions'][0]
+    row_exp = res_exp['conditions'][0]
+    assert known_side_source_key(row_smooth['drag_sources']['A']) == ('cfd_smooth', 'water-sco2-cfd-fixed-v2', 'CFD-smooth-wall')
+    assert known_side_source_key(row_exp['drag_sources']['A']) == ('experimental', 'shanghai-air-straight-3d-20260401-v2', 'HX-effective')
+    consistency = ps.check_study_drag_basis_consistency([row_smooth, row_exp])
+    assert consistency['consistent'] is False
+
+
+def test_r1_06_bo_requires_native_q_a_energy_imbalance_and_normalizes_raw_requirements():
+    """R1-06 & schema normalization: BO rejects missing Q_A or missing/stale energy_imbalance_rel, and normalizes raw requirements."""
+    cfg = _air_air_3d_config(df_mode='cfd_smooth', L_dom_m=1.0, H_dom_m=0.5, Lz_m=0.5)
+    raw_req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1': {'Q_min_W': 950.0, 'dP_A_max_Pa': 100.0, 'dP_B_max_Pa': 100.0},
+        },
+    }
+    validated_req = po.validate_parametric_requirements(raw_req, ('C1',))
+
+    # Raw requirements without has_q_min MUST match validated requirements across all entry points.
+    assert po.parametric_model_schema(raw_req) == po.parametric_model_schema(validated_req)
+    assert po.parametric_reference_point(raw_req) == [0.95, -1.05]
+    assert po.extra_constraint_keys(raw_req) == po.extra_constraint_keys(validated_req)
+    schema = po.parametric_model_schema(raw_req)
+    assert schema['has_q_min'] is True
+    assert any(d['formula'] == '1.0 - Z[..., 0]' for d in schema['derived_constraints'])
+
+    # Missing Q_A (even when unsigned Q and signed Q_B exist) MUST raise.
+    base_summary = _summary_for(cfg, q_hot_w=1000.0, q_cold_uptake_w=1000.0, dp_a_pa=50.0, dp_b_pa=20.0)
+    no_qa_metrics = {k: v for k, v in base_summary['performance'].metrics.items() if k != 'Q_A'}
+    no_qa_summary = {
+        **base_summary,
+        'performance': PerformanceResult(
+            result_id='p-no-qa', source_result_id='res-1', metrics=no_qa_metrics,
+            qualification=base_summary['performance'].qualification,
+        ),
+    }
+    with pytest.raises(ValueError, match='Q_A'):
+        po.evaluate_parametric_observation({'C1': no_qa_summary}, raw_req)
+
+    # Missing energy_imbalance_rel MUST raise.
+    no_imb_metrics = {k: v for k, v in base_summary['performance'].metrics.items() if k != 'energy_imbalance_rel'}
+    no_imb_summary = {
+        **base_summary,
+        'performance': PerformanceResult(
+            result_id='p-no-imb', source_result_id='res-1', metrics=no_imb_metrics,
+            qualification=base_summary['performance'].qualification,
+        ),
+    }
+    with pytest.raises(ValueError, match='energy_imbalance_rel'):
+        po.evaluate_parametric_observation({'C1': no_imb_summary}, raw_req)
+
+    # Stale definition_version on energy_imbalance_rel MUST raise.
+    stale_imb_metrics = dict(base_summary['performance'].metrics)
+    stale_imb_metrics['energy_imbalance_rel'] = MetricValue(
+        1e-5, MetricSpec('energy_imbalance_rel', '1', 'v0'), 'available', '',
+    )
+    stale_imb_summary = {
+        **base_summary,
+        'performance': PerformanceResult(
+            result_id='p-stale-imb', source_result_id='res-1', metrics=stale_imb_metrics,
+            qualification=base_summary['performance'].qualification,
+        ),
+    }
+    with pytest.raises(ValueError, match='energy_imbalance_rel'):
+        po.evaluate_parametric_observation({'C1': stale_imb_summary}, raw_req)
+
+    # Wrong unit on energy_imbalance_rel MUST raise even with current version.
+    from types import SimpleNamespace
+    bad_unit_metrics = dict(base_summary['performance'].metrics)
+    bad_unit_metrics['energy_imbalance_rel'] = SimpleNamespace(
+        value=1e-5,
+        status='available',
+        spec=SimpleNamespace(
+            name='energy_imbalance_rel', unit='%',
+            definition_version=full_metric_version('energy_imbalance_rel'),
+        ),
+    )
+    bad_unit_summary = {
+        **base_summary,
+        'performance': SimpleNamespace(metrics=bad_unit_metrics),
+    }
+    with pytest.raises(ValueError, match='energy_imbalance_rel'):
+        po.evaluate_parametric_observation({'C1': bad_unit_summary}, raw_req)
+
+    # Complete valid observation works with raw_req in parametric_model_observation too.
+    obj, checks = po.evaluate_parametric_observation({'C1': base_summary}, raw_req)
+    assert checks['C1']['energy_imbalance_rel'] == pytest.approx(1e-5)
+    assert po.parametric_model_observation(obj, raw_req) == po.parametric_model_observation(obj, validated_req)

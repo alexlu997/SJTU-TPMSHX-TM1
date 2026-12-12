@@ -60,6 +60,11 @@ def _positive_finite_float(value: Any, name: str) -> float:
     return float(value)
 
 
+def uses_plain_co2_geometry(fluid_a: str, fluid_b: str) -> bool:
+    """Match native preparation: switch to co2_correlations only when plain 'co2' is present."""
+    return 'co2' in (str(fluid_a), str(fluid_b))
+
+
 def envelope_volume_m3(L_dom_m: float, H_dom_m: float, Lz_m: float) -> float:
     """Return the outer core box volume in m3."""
     length = _positive_finite_float(L_dom_m, 'L_dom_m')
@@ -259,6 +264,15 @@ def validate_parametric_requirements(
     return deepcopy(result)
 
 
+def _normalize_requirements(requirements: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(requirements, Mapping):
+        raise ValueError('requirements must be a mapping')
+    raw_conditions = requirements.get('conditions')
+    if not isinstance(raw_conditions, Mapping):
+        raise ValueError('requirements.conditions must be a mapping')
+    return validate_parametric_requirements(requirements, tuple(raw_conditions))
+
+
 def extra_constraint_keys(requirements: Mapping[str, Any]) -> tuple[str, ...]:
     """Return non-redundant GP constraint column names in deterministic order.
 
@@ -267,16 +281,15 @@ def extra_constraint_keys(requirements: Mapping[str, Any]) -> tuple[str, ...]:
     Under pareto_q_dp with M1 (mean_ratio), mean U >= 1 does not imply every condition
     passes, so worst heat_shortfall enters as an explicit GP column.
     """
-    selected_outlet = set().union(*(row for row in requirements['conditions'].values()))
+    req = _normalize_requirements(requirements)
+    selected_outlet = set().union(*(row for row in req['conditions'].values()))
     outlet_keys = tuple(
         spec[2] for key, spec in _OPTIONAL_OUTLET_LIMITS.items() if key in selected_outlet
     )
-    mode = requirements.get('objective_mode', 'pareto_q_dp')
+    mode = req['objective_mode']
     if mode in ('min_mass', 'min_volume'):
         return ('heat_shortfall', 'pressure_excess_A', 'pressure_excess_B', *outlet_keys)
-    has_q_min = bool(requirements.get('has_q_min'))
-    heat_agg = requirements.get('heat_aggregation', 'worst_ratio')
-    if has_q_min and heat_agg == 'mean_ratio':
+    if req['has_q_min'] and req['heat_aggregation'] == 'mean_ratio':
         return ('heat_shortfall', *outlet_keys)
     return outlet_keys
 
@@ -287,23 +300,25 @@ def parametric_reference_point(
     n_completed: int | None = None,
 ) -> list[float] | None:
     """Return the fixed hypervolume reference point for pareto_q_dp, or None when unavailable."""
-    if requirements.get('objective_mode', 'pareto_q_dp') != 'pareto_q_dp':
+    req = _normalize_requirements(requirements)
+    if req['objective_mode'] != 'pareto_q_dp':
         return None
     if n_completed is not None and n_completed <= 0:
         return None
-    if requirements.get('has_q_min'):
+    if req['has_q_min']:
         return [float(FINITE_Q_MIN_REF_POINT[0]), float(FINITE_Q_MIN_REF_POINT[1])]
-    q_ref = float(requirements.get('Q_ref_W', DEFAULT_UNBOUNDED_Q_REF_W))
+    q_ref = float(req.get('Q_ref_W', DEFAULT_UNBOUNDED_Q_REF_W))
     return [q_ref, float(PRESSURE_RATIO_REF_VALUE)]
 
 
 def parametric_model_schema(requirements: Mapping[str, Any]) -> dict[str, Any]:
     """Return the explicit model output columns, derived constraints, and reference point."""
-    mode = requirements.get('objective_mode', 'pareto_q_dp')
-    extra_keys = extra_constraint_keys(requirements)
+    req = _normalize_requirements(requirements)
+    mode = req['objective_mode']
+    extra_keys = extra_constraint_keys(req)
     if mode == 'pareto_q_dp':
         derived: list[dict[str, Any]] = []
-        if requirements.get('has_q_min') and requirements.get('heat_aggregation', 'worst_ratio') == 'worst_ratio':
+        if req['has_q_min'] and req['heat_aggregation'] == 'worst_ratio':
             derived.append({'name': 'heat_shortfall', 'formula': '1.0 - Z[..., 0]'})
         derived.append({'name': 'pressure_excess', 'formula': '-Z[..., 1] - 1.0'})
         return {
@@ -311,9 +326,9 @@ def parametric_model_schema(requirements: Mapping[str, Any]) -> dict[str, Any]:
             'objective_columns': ['U', '-R'],
             'extra_constraint_columns': list(extra_keys),
             'derived_constraints': derived,
-            'ref_point': parametric_reference_point(requirements),
-            'has_q_min': bool(requirements.get('has_q_min')),
-            'heat_aggregation': requirements.get('heat_aggregation', 'worst_ratio'),
+            'ref_point': parametric_reference_point(req),
+            'has_q_min': req['has_q_min'],
+            'heat_aggregation': req['heat_aggregation'],
         }
     obj_col = '-core_mass_kg' if mode == 'min_mass' else '-envelope_volume_m3'
     return {
@@ -323,7 +338,7 @@ def parametric_model_schema(requirements: Mapping[str, Any]) -> dict[str, Any]:
         'derived_constraints': [],
         'ref_point': None,
         'has_q_min': True,
-        'heat_aggregation': requirements.get('heat_aggregation', 'worst_ratio'),
+        'heat_aggregation': req['heat_aggregation'],
     }
 
 
@@ -346,7 +361,7 @@ def _geometry_from_summary(summary: Mapping[str, Any]) -> tuple[str, float, floa
     if solver['Nz'] <= 1:
         raise ValueError('parametric_v1 objectives require full 3D results (Nz >= 2)')
     geom = cfg['geometry']
-    uses_co2 = bool({'co2', 'sco2'} & {cfg['fluid_A']['type'], cfg['fluid_B']['type']})
+    uses_co2 = uses_plain_co2_geometry(cfg['fluid_A']['type'], cfg['fluid_B']['type'])
     return (
         str(geom['tpms']),
         float(geom['L_cell_mm']),
@@ -358,6 +373,41 @@ def _geometry_from_summary(summary: Mapping[str, Any]) -> tuple[str, float, floa
     )
 
 
+def _uses_co2_for_design_geometry(
+    design_geometry: Mapping[str, Any],
+    first_summary: Mapping[str, Any],
+) -> bool:
+    snapshot_uses_co2: bool | None = None
+    cfg = first_summary.get('config_snapshot')
+    if isinstance(cfg, Mapping) and isinstance(cfg.get('fluid_A'), Mapping) and isinstance(cfg.get('fluid_B'), Mapping):
+        snapshot_uses_co2 = uses_plain_co2_geometry(cfg['fluid_A']['type'], cfg['fluid_B']['type'])
+
+    explicit_from_fluids: bool | None = None
+    if 'fluid_A' in design_geometry or 'fluid_B' in design_geometry:
+        if 'fluid_A' not in design_geometry or 'fluid_B' not in design_geometry:
+            raise ValueError('design_geometry must provide fluid_A and fluid_B together')
+        fa = design_geometry['fluid_A']['type'] if isinstance(design_geometry['fluid_A'], Mapping) else design_geometry['fluid_A']
+        fb = design_geometry['fluid_B']['type'] if isinstance(design_geometry['fluid_B'], Mapping) else design_geometry['fluid_B']
+        explicit_from_fluids = uses_plain_co2_geometry(str(fa), str(fb))
+
+    if 'uses_co2' in design_geometry:
+        if type(design_geometry['uses_co2']) is not bool:
+            raise ValueError('design_geometry.uses_co2 must be a boolean')
+        explicit_flag = design_geometry['uses_co2']
+        if explicit_from_fluids is not None and explicit_flag != explicit_from_fluids:
+            raise ValueError('design_geometry.uses_co2 disagrees with design_geometry fluids')
+        if snapshot_uses_co2 is not None and explicit_flag != snapshot_uses_co2:
+            raise ValueError('design_geometry.uses_co2 disagrees with condition fluid selection')
+        return explicit_flag
+    if explicit_from_fluids is not None:
+        if snapshot_uses_co2 is not None and explicit_from_fluids != snapshot_uses_co2:
+            raise ValueError('design_geometry fluids disagree with condition fluid selection')
+        return explicit_from_fluids
+    if snapshot_uses_co2 is not None:
+        return snapshot_uses_co2
+    return False
+
+
 def evaluate_parametric_observation(
     summaries: Mapping[str, Mapping[str, Any]],
     requirements: Mapping[str, Any],
@@ -365,7 +415,7 @@ def evaluate_parametric_observation(
     design_geometry: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute parametric objectives ([U, -R], -m, -V) and per-condition constraint checks."""
-    req = validate_parametric_requirements(requirements, tuple(requirements['conditions']))
+    req = _normalize_requirements(requirements)
     condition_ids = tuple(req['conditions'])
     if set(summaries) != set(condition_ids):
         raise ValueError('summaries condition IDs must match requirements.conditions')
@@ -378,7 +428,7 @@ def evaluate_parametric_observation(
         l_dom = float(design_geometry['L_dom_m'])
         h_dom = float(design_geometry['H_dom_m'])
         lz = float(design_geometry['Lz_m'])
-        uses_co2 = bool(design_geometry.get('uses_co2', False))
+        uses_co2 = _uses_co2_for_design_geometry(design_geometry, first_summary)
     else:
         tpms, l_cell, t_wall, l_dom, h_dom, lz, uses_co2 = _geometry_from_summary(first_summary)
 
@@ -412,9 +462,10 @@ def evaluate_parametric_observation(
         limits = req['conditions'][cid]
         q_b_signed = _read_native_metric(summary, cid, 'Q_B', 'W')
         q_cold = -q_b_signed
-        q_hot = _read_native_metric(summary, cid, 'Q_A', 'W') if 'Q_A' in summary['performance'].metrics else _read_native_metric(summary, cid, 'Q', 'W')
+        q_hot = _read_native_metric(summary, cid, 'Q_A', 'W')
         dp_a = _read_native_metric(summary, cid, 'dP_A', 'Pa')
         dp_b = _read_native_metric(summary, cid, 'dP_B', 'Pa')
+        energy_imbalance = _read_native_metric(summary, cid, 'energy_imbalance_rel', '1')
 
         q_cold_by_cond[cid] = q_cold
         r_a = dp_a / limits['dP_A_max_Pa']
@@ -444,11 +495,8 @@ def evaluate_parametric_observation(
             'dP_B_Pa': dp_b,
             'dP_A_ratio': r_a,
             'dP_B_ratio': r_b,
+            'energy_imbalance_rel': energy_imbalance,
         }
-        energy_metric = summary['performance'].metrics.get('energy_imbalance_rel')
-        if (energy_metric is not None and energy_metric.status == 'available'
-                and energy_metric.value is not None and math.isfinite(energy_metric.value)):
-            cond_actual['energy_imbalance_rel'] = float(energy_metric.value)
 
         positive_heat_ok = q_cold > 0.0
         if req['has_q_min']:
@@ -554,8 +602,9 @@ def parametric_model_observation(
     Under pareto_q_dp, columns [0, 1] are strictly [U, -R] for IdentityMCMultiOutputObjective.
     Under min_mass / min_volume, column 0 is -core_mass_kg / -envelope_volume_m3.
     """
-    mode = requirements.get('objective_mode', 'pareto_q_dp')
-    extra_keys = extra_constraint_keys(requirements)
+    req = _normalize_requirements(requirements)
+    mode = req['objective_mode']
+    extra_keys = extra_constraint_keys(req)
     if mode == 'pareto_q_dp':
         values = [float(objectives['U']), -float(objectives['R'])]
     elif mode == 'min_mass':
