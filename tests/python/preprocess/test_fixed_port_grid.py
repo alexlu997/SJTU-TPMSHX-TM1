@@ -191,3 +191,35 @@ def test_counts_and_cap_apply_in_preflight_and_preparation(monkeypatch, ny, nz, 
     assert preflight.preflight_config(cfg).errors
     with pytest.raises(ValueError, match='cells|cell cap'):
         api.prepare_case(cfg, case_id='invalid')
+
+
+def test_parametric_screen_uses_prepared_widths_and_distinguishes_moving_edges():
+    from tm1.applications.optimization.parametric_space import build_parametric_space
+
+    cfg = _config(cells=(4, 8, 16, 8, 4), lengths=(.25, .042, .042))
+    template = dict(kind='partial_template', side_B=dict(
+        dir=3, in_ctr_frac=.75, out_ctr_frac=.25, in_w_frac=.125, out_w_frac=.125))
+    space = build_parametric_space(
+        [('C1', cfg, .01, .003)], variables=('L_dom_m', 'w_frac'),
+        bounds=((.2, .3), (.125, .25)), port_template=template)
+    assert space.to_dict()['fixed_port_x_cells'] == [4, 8, 16, 8, 4]
+    observations = []
+    masks = []
+    for w in (.125, .25):
+        point = [.25, w]
+        check = space.check_analytic_feasibility(point, observed_port_masks=observations)
+        assert check['feasible'], check['reasons']
+        observations.append((check['port_fraction_state'], check['port_mask_signature']))
+        name, config, ma, mb = space.build_condition_configs(point)[0]
+        case = api.prepare_fixed_mass_flow_case(config, mass_flow_A_kg_s=ma, mass_flow_B_kg_s=mb, case_id=name)
+        for side in 'AB':
+            assert check['inlet_speeds_mps'][name][side] == case.parameters['u_'+side]
+        opening = case.parameters['prepared']['openings']['B']
+        masks.append(opening)
+        for end in ('inlet', 'outlet'):
+            span = np.count_nonzero(np.any(opening[end] > 0., axis=1))
+            assert span == check['port_mask_spans']['B'][end+'_cells'] == 8
+    for end in ('inlet', 'outlet'):
+        np.testing.assert_array_equal(masks[0][end], masks[1][end])
+    comparison = space.check_port_mask_degeneration([.25, .125], [.25, .25])
+    assert comparison['same_support'] and comparison['ports_differ'] and not comparison['degenerate']

@@ -231,6 +231,9 @@ The parametric path enforces the 5% low-Re heat-share cap and rejects `allow_nu_
 It enforces minimum physical width and discrete coarse-grid port mask span (`>= 2` cells) on both transverse axes.
 It computes dimensionless port ratio keys directly from normalized templates and active variables.
 It distinguishes full discrete mask values from nonzero cell support to detect discrete mask degeneration across distinct port ratios (`check_port_mask_degeneration`).
+For `flags.fixed_port_x_cells`, the check uses the same widths as 3D preparation.
+The full mask signature includes the x widths because the edges can move while the opening fractions stay the same.
+The study record stores `fixed_port_x_cells` only for this grid.
 It also checks optional `M_max_kg` and `V_max_m3`, and per-side inlet speeds via `prepare_inlet_mass_capacities`.
 On `HX-effective` experimental sides, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
 `python/applications/optimization/parametric_objectives.py` computes `pareto_q_dp` model columns `[U, -R]`.
