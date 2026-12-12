@@ -236,9 +236,38 @@ def test_quick_vs_bo_policy_modes_and_margin_sign_flip_coupling():
     )
     assert 'margin_sign_flip_on_fine_grid(case=1)' in flips_sign
 
-    # Mode mismatch between comparison and check_fine_grid_flips MUST raise, and BO has no relaxation kwargs.
+    # Mode mismatch MUST raise in BOTH directions; same-mode explicit calls match defaults.
+    assert vp.check_fine_grid_flips(coarse, fine_fail, c_sum, f_sum, quick_cmp, mode='quick') == quick_flips
+    assert vp.check_fine_grid_flips(coarse, fine_fail, c_sum, f_sum, bo_cmp, mode='bo') == bo_flips
     with pytest.raises(ValueError, match='disagrees'):
         vp.check_fine_grid_flips(coarse, fine_fail, c_sum, f_sum, bo_cmp, mode='quick')
+
+    # Reverse negative 1 (R3): Quick 5-metric comparison with 0.99% Q_A vs 1.11% -Q_B MUST NOT pass mode='bo'.
+    c_b2 = [_bo_row(1, q_hot=1009.9, q_cold=1010.49334)]
+    f_b2 = [_bo_fine_row(1, q_hot=1000.0, q_cold=999.4)]
+    cs_b2 = vp.summarize_stage_conditions(c_b2)
+    fs_b2 = vp.summarize_stage_conditions(f_b2)
+    q_b2 = vp.compare_coarse_fine_metrics(c_b2, f_b2)
+    assert 'mode' not in q_b2 and q_b2['within_tolerance'] is True
+    with pytest.raises(ValueError, match='disagrees'):
+        vp.check_fine_grid_flips(c_b2, f_b2, cs_b2, fs_b2, q_b2, mode='bo')
+    b_b2 = vp.compare_coarse_fine_metrics(c_b2, f_b2, mode='bo')
+    b_b2_flips = vp.check_fine_grid_flips(c_b2, f_b2, cs_b2, fs_b2, b_b2)
+    assert len(b_b2_flips) == 1 and 'Q_cold_uptake_W' in b_b2_flips[0]
+    assert vp.check_fine_grid_flips(c_b2, f_b2, cs_b2, fs_b2, b_b2, mode='bo') == b_b2_flips
+
+    # Reverse negative 2 (R3): Quick comparison missing metric_specs MUST NOT pass mode='bo'.
+    c_no_spec = [_completed_row(1, grid={'Nx': 8, 'Ny': 6, 'Nz': 4})]
+    f_no_spec = [_completed_row(1, grid={'Nx': 16, 'Ny': 12, 'Nz': 8})]
+    cs_ns = vp.summarize_stage_conditions(c_no_spec)
+    fs_ns = vp.summarize_stage_conditions(f_no_spec)
+    q_ns = vp.compare_coarse_fine_metrics(c_no_spec, f_no_spec)
+    assert 'mode' not in q_ns and q_ns['within_tolerance'] is True
+    with pytest.raises(ValueError, match='disagrees'):
+        vp.check_fine_grid_flips(c_no_spec, f_no_spec, cs_ns, fs_ns, q_ns, mode='bo')
+    b_ns = vp.compare_coarse_fine_metrics(c_no_spec, f_no_spec, mode='bo')
+    assert b_ns['comparable'] is False and b_ns['within_tolerance'] is False
+
     with pytest.raises(TypeError):
         vp.compare_coarse_fine_metrics(coarse, fine_fail, mode='bo', require_valid_specs=False)  # type: ignore[call-arg]
     with pytest.raises(TypeError):

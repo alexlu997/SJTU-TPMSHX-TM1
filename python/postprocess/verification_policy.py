@@ -960,14 +960,12 @@ def check_fine_grid_flips(
     legacy comparison records). In ``'bo'`` mode, always enforces strict 3-axis grid
     refinement, explicit worst_margin_norm sign-flip checks, and extra fine condition checks.
     """
-    cmp_mode = comparison.get('mode')
-    if cmp_mode is not None:
-        cmp_mode = _validate_policy_mode(cmp_mode)
+    cmp_mode = _validate_policy_mode(comparison.get('mode', 'quick'))
     if mode is None:
-        policy_mode = cmp_mode or 'quick'
+        policy_mode = cmp_mode
     else:
         policy_mode = _validate_policy_mode(mode)
-        if cmp_mode is not None and cmp_mode != policy_mode:
+        if cmp_mode != policy_mode:
             raise ValueError(
                 f'check_fine_grid_flips mode {policy_mode!r} disagrees with comparison mode {cmp_mode!r}'
             )
