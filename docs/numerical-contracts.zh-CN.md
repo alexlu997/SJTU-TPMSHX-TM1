@@ -181,6 +181,7 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 
 `applications.optimization.multi_condition` 通过 `compute_prepared_run`（60 秒检查点）评估有序工况批次，并由 `resume_condition_batch` 恢复至新目录。
 优化器使用 `evaluate_compact_condition_batch`：返回紧凑摘要，并在原目录内继续已保存的批次；复用已完成成员，保留失败成员且不重新运行。
+在释放各工况场结果之前，`multi_condition.py` 将完整的 `eligibility`、`scope`、`claims`、`df_application`、`df_metadata` 与分侧 `drag_sources` 写入 `batch.json` 及紧凑 `summaries`；已完成准备但在求解阶段失败的行同样保留准备阶段的 `df_application`、解析入口速度、分侧 `drag_sources`、失败资格与范围记录。
 默认 `workers = None` 最多启动 4 个原生工作进程，每进程至少分配 2 个 CPU 槽位，平分总 CPU 上限并保持输入顺序与单管理进程暂停／取消控制。
 正常并行求解期间，若工作进程意外退出，父进程会把批次记为失败，并抛出 `BrokenProcessPool`。
 最近一次完整写入的检查点仍可读取。若进程池拒绝某个工况的提交请求，父进程会把该工况记为 `failed`。
@@ -195,11 +196,37 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 批次保留严格资格、越界记录，并在评估例外时将低 Re 判定写入 `acceptance.low_re_corners`。严格设计资格由 `qualification.design.eligible` 给出。独立的质量研究专家开关可允许二维或三维算例的入口及高 Re 外推；仅凭该开关通过的候选不能通过低 Re 死角准入。
 在研究与优化模式（`python/postprocess/research_admission.py`）中，`allow_df_speed_admission=true` 允许将处于准备应用速度窗（`application_u_mps`）内但超出严格准入窗 `[0.9 * L, 1.1 * U]` 的入口速度纳入研究排序，同时保留严格速度拒因并附注 `"no measured data at this speed"`；超出 `application_u_mps` 的速度仍在前处理阶段硬拒绝。`allow_calibration_transfer=true` 允许接纳已批准的空气/水尺寸与未知端口迁移以及水侧和 Gyroid 空气侧的胞元几何迁移标志。
 在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`。
-粗细网的 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标相对细网变化均不得超过 1%，且不得有迁移、外推或研究例外标志。
+公共三维复核策略抽离至 `python/postprocess/verification_policy.py`，仅依赖后处理证据（不依赖 `DesignCase`、GUI 或 BO）。
+快速设计复核在 `mode='quick'` 下比较 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标（相对细网变化不超过 1%），保持原有 Quick 翻转原因与工况匹配契约，并忽略附带的 `metric_specs` 元数据。
+参数 BO 细网终验在 `mode='bo'` 下同步比较双侧换热量 `Q_A` 与 `-Q_B` 以及 `dP_A`、`dP_B`、`T_out_A`、`T_out_B`，逐工况要求 `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01`。
+参数 BO 细网终验强制要求两档网格均具备当前三维原生 `metric_specs`（`W`、`Pa`、`K`）、工况集合完全一致、严格三轴网格加密以及显式 `worst_margin_norm` 余量符号翻转检查。
+出口温度（`T_out_A`、`T_out_B`）的 1% 相对差以绝对温度（K）为分母。
+细网上出现任何约束翻转、资格翻转、阻力来源变化、非有限指标或指标超限均拒绝候选；参数 BO 路径还拒绝余量符号翻转、多余细网工况或缺失/陈旧的三维指标定义。
+正式推荐不得带有任何迁移、外推或研究例外标志。
 只有在没有正式推荐时才可给出探索推荐，且须通过细网约束与研究准入。
 用户批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及对称通道下水侧或 Gyroid 空气侧的胞元几何迁移。
 Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此，即使胞元几何在试件表内，实验模式也拒绝非零偏置。光滑壁 CFD 模式（`cfd_smooth`）仍可用。
 任何未批准的迁移、外推或拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
+
+`python/applications/optimization/parametric_space.py` 定义 `parametric_v1` 三维参数空间。
+该空间在对称通道（`delta_levelset = 0`）下从芯体尺寸、CFD 域内均匀胞元参数与受控局部端口比例中选取 2 至 8 个活跃变量。
+在 `experimental` 模式下，`resolve_parametric_drag_basis` 直接调用 `_native_df.quick_side_selection` 校验整个胞元参数盒，不在 Python 中复制比值或表值，并拒绝跨越不同真实阻力规则的参数盒。
+在 `cfd_smooth` 模式下，普通 `co2` 侧解析其真实 `CO2-user-fixed` 来源（`co2-fixed-factors-20261009-v1`），其余光滑侧解析 `CFD-smooth-wall`（`water-sco2-cfd-fixed-v2`）。
+参数路径强锁每侧低 Re 热量占比上限 `<= 5%`，并禁止 `allow_nu_re_extrapolation=true`。
+`check_analytic_feasibility` 依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度，以及粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）。
+预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
+预筛同时校验可选 `M_max_kg` / `V_max_m3`，以及经 `prepare_inlet_mass_capacities` 计算的分侧入口速度。
+对 `HX-effective` 实验侧，关闭 `allow_df_speed_admission` 时速度预筛锁定 `runtime_u_mps`，显式开启时切换至 `application_u_mps`（绝不放宽准备硬窗）。
+`python/applications/optimization/parametric_objectives.py` 计算 `pareto_q_dp` 模型最大化列 `[U, -R]`。
+其中 `R` 为跨工况、双侧芯体压降限值最大占用比。
+当全部工况均提供 `Q_min_W` 时，`U` 默认取最弱工况达标比 `min_c(Q_c / Q_min_c)`，固定参考点为 `[0.95, -1.05]`。
+当全部工况均省略 `Q_min_W` 时，`U` 取均值冷侧吸热量 `-Q_B`（W），固定参考点为 `[Q_ref_W, -1.05]`（默认 `Q_ref_W = 0.0`）。
+混用 `Q_min_W` 的输入将被拒绝。
+观测评估直接读取当前原生 `Q_A`（W）、`Q_B`（W）、`dP_A`（Pa）、`dP_B`（Pa）与单位为 `1` 的 `energy_imbalance_rel`，绝不回退至无符号 `Q`。
+单目标模式 `min_mass`（`-core_mass_kg`）与 `min_volume`（`-envelope_volume_m3`）共用同一参数空间，并在启动前拦截零自由度组合。
+芯体固相质量基于总孔隙率 `epsilon` 与原生 `box_solid_mass` 计算，默认固体密度为 `7900 kg/m3`（304 不锈钢参考值，可按研究修改）。
+质量几何选模与原生准备保持一致：仅存在普通 `co2` 侧时启用 `co2_correlations`，`sco2`、`air` 与 `water` 均使用 `tpms_geometry`。
+`python/applications/optimization/multi_condition.py` 在求解失败行上保留准备阶段已确定的 `df_application`、分侧阻力来源、迁移/外推标志与入口适用范围，并在释放已完成场前提取完整场证据。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。
