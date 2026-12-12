@@ -274,7 +274,8 @@ def test_verification_stop_keeps_screening_and_restores_controls(screened_design
 def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(make_page, monkeypatch, tmp_path):
     """GUI selects drag model before screening; verification panel shows it read-only and reuses it."""
     from PySide6.QtWidgets import QComboBox, QLabel
-    from tm1.applications.design import verify_3d
+    from tm1.applications.design import sizing, verify_3d
+    from tm1.preprocess.quick_design import candidate_drag_basis, resolve_study_drag_basis
     from tm1.applications.records import read_record
 
     source = tmp_path / "r3_01_cases.csv"
@@ -313,6 +314,12 @@ def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(m
             policy=dict(top_k=1, fine_check=False, df_mode=options["df_mode"]),
         )
 
+    def _fast_size(cases, topo, l, t, arrangement, *, df_mode="cfd_smooth", **kwargs):
+        d = sizing.Design(True, topo=topo, l=l, t=t, s=0.5, Lx=0.5, V=0.125, weight=40.0)
+        d.drag_basis = candidate_drag_basis(cases, topo, l, t, resolve_study_drag_basis(cases, [(topo, l, t)], df_mode=df_mode))
+        return d
+
+    monkeypatch.setattr(sizing, "size_fixed_cell", _fast_size)
     monkeypatch.setattr(verify_3d, "verify_candidates_3d", _fake_verify)
 
     page = make_page("fixed")
