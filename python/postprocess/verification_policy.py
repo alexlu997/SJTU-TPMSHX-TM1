@@ -16,6 +16,7 @@ from tm1.postprocess.research_admission import (
 FINE_METRIC_TOL = 0.01
 MAX_APPROVED_LOW_RE_HEAT_SHARE = DEFAULT_MAX_LOW_RE_HEAT_SHARE
 FIVE_METRICS = ('Q_hot_W', 'dP_hot_Pa', 'dP_cold_Pa', 'T_out_hot_K', 'T_out_cold_K')
+POLICY_MODES = ('quick', 'bo')
 BO_FINE_METRICS = (
     'Q_hot_W',
     'Q_cold_uptake_W',
@@ -663,40 +664,33 @@ def _finite_real(value: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
+def _validate_policy_mode(mode: str) -> str:
+    if type(mode) is not str or mode not in POLICY_MODES:
+        raise ValueError(f'unsupported verification policy mode: {mode!r}; expected {POLICY_MODES}')
+    return mode
+
+
 def _normalize_spec_pair(raw: Any) -> tuple[str, str] | None:
     if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(v, str) for v in raw):
         return (raw[0], raw[1])
     return None
 
 
-def _metric_specs_match(
+def _bo_metric_specs_valid(
     coarse: Mapping[str, Any],
     fine: Mapping[str, Any],
     metric_names: Sequence[str],
-    *,
-    require_bo_3d_specs: bool = False,
 ) -> bool:
     c_specs = coarse.get('metric_specs')
     f_specs = fine.get('metric_specs')
-    if require_bo_3d_specs:
-        if not isinstance(c_specs, Mapping) or not isinstance(f_specs, Mapping):
-            return False
-        expected = bo_expected_metric_specs()
-        for name in metric_names:
-            exp = expected.get(name)
-            if exp is None:
-                return False
-            c_pair = _normalize_spec_pair(c_specs.get(name))
-            f_pair = _normalize_spec_pair(f_specs.get(name))
-            if c_pair != exp or f_pair != exp:
-                return False
-        return True
-    if c_specs is None and f_specs is None:
-        return True
     if not isinstance(c_specs, Mapping) or not isinstance(f_specs, Mapping):
         return False
+    expected = bo_expected_metric_specs()
     for name in metric_names:
-        if _normalize_spec_pair(c_specs.get(name)) != _normalize_spec_pair(f_specs.get(name)):
+        exp = expected.get(name)
+        if exp is None:
+            return False
+        if _normalize_spec_pair(c_specs.get(name)) != exp or _normalize_spec_pair(f_specs.get(name)) != exp:
             return False
     return True
 
@@ -706,24 +700,23 @@ def compare_coarse_fine_metrics(
     fine_conditions: Sequence[Mapping[str, Any]],
     *,
     rel_tol: float = FINE_METRIC_TOL,
-    include_cold_heat: bool = False,
+    mode: str = 'quick',
     id_key: str = 'case',
-    check_extra_fine_conditions: bool | None = None,
-    require_valid_specs: bool | None = None,
 ) -> dict[str, Any]:
-    """Compare coarse and fine metrics across all conditions.
+    """Compare coarse and fine metrics across all conditions under an explicit policy mode.
 
-    Quick checks compare FIVE_METRICS (Q_hot_W, dP_hot_Pa, dP_cold_Pa, T_out_hot_K,
-    T_out_cold_K) and keep legacy Quick condition-matching behavior.
-    Set include_cold_heat=True on the BO path to require both Q_A (Q_hot_W) and -Q_B
-    (Q_cold_uptake_W) so max(rel_diff(Q_A), rel_diff(-Q_B)) <= rel_tol, enforce exact
-    condition-set equality, and require current 3D metric specs (W, Pa, K) on both grids.
+    In ``mode='quick'`` (default), compares FIVE_METRICS (Q_hot_W, dP_hot_Pa, dP_cold_Pa,
+    T_out_hot_K, T_out_cold_K), ignores optional metric_specs metadata, and keeps legacy
+    Quick condition matching.
+    In ``mode='bo'``, compares all six BO_FINE_METRICS (including both Q_A and -Q_B so
+    max(rel_diff(Q_A), rel_diff(-Q_B)) <= rel_tol), requires complete current 3D native
+    metric_specs (W, Pa, K) on both grids, and enforces exact condition-set equality.
     Outlet temperatures use absolute temperature (K) as the relative-difference denominator.
     """
+    policy_mode = _validate_policy_mode(mode)
+    is_bo = policy_mode == 'bo'
     tol = validate_fine_metric_tol(rel_tol)
-    metric_names = BO_FINE_METRICS if include_cold_heat else FIVE_METRICS
-    strict_extra = include_cold_heat if check_extra_fine_conditions is None else bool(check_extra_fine_conditions)
-    strict_specs = include_cold_heat if require_valid_specs is None else bool(require_valid_specs)
+    metric_names = BO_FINE_METRICS if is_bo else FIVE_METRICS
     coarse_ids = [row[id_key] for row in coarse_conditions]
     fine_ids = [row[id_key] for row in fine_conditions]
     if len(set(coarse_ids)) != len(coarse_ids) or len(set(fine_ids)) != len(fine_ids):
@@ -743,7 +736,7 @@ def compare_coarse_fine_metrics(
         if (coarse.get('status') != 'completed' or fine is None or fine.get('status') != 'completed'
                 or not isinstance(coarse.get('metrics'), Mapping)
                 or not isinstance(fine.get('metrics'), Mapping)
-                or not _metric_specs_match(coarse, fine, metric_names, require_bo_3d_specs=strict_specs)):
+                or (is_bo and not _bo_metric_specs_valid(coarse, fine, metric_names))):
             all_comparable = False
             per_case.append({id_key: case_id, 'comparable': False, 'within_tolerance': False, 'rel_diffs': {}})
             continue
@@ -783,11 +776,11 @@ def compare_coarse_fine_metrics(
             'max_rel_diff': case_max,
             'rel_diffs': diffs,
         }
-        if include_cold_heat:
+        if is_bo:
             row_entry['heat_max_rel_diff'] = max(diffs['Q_hot_W'], diffs['Q_cold_uptake_W'])
         per_case.append(row_entry)
 
-    if strict_extra:
+    if is_bo:
         for fine in fine_conditions:
             case_id = fine[id_key]
             if case_id not in coarse_id_set:
@@ -801,7 +794,7 @@ def compare_coarse_fine_metrics(
                 })
 
     within_tol = all_comparable and bool(per_case) and all(row['within_tolerance'] for row in per_case)
-    return {
+    result: dict[str, Any] = {
         'tolerance_rel': tol,
         'comparable': all_comparable and bool(per_case),
         'within_tolerance': within_tol,
@@ -810,6 +803,9 @@ def compare_coarse_fine_metrics(
         'limiting_case': limiting_case,
         'per_case': per_case,
     }
+    if is_bo:
+        result['mode'] = 'bo'
+    return result
 
 
 def summarize_stage_conditions(conditions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -955,12 +951,27 @@ def check_fine_grid_flips(
     comparison: Mapping[str, Any],
     *,
     fine_metric_tol: float = FINE_METRIC_TOL,
+    mode: str | None = None,
     id_key: str = 'case',
-    require_strict_grid_refinement: bool = False,
-    check_margin_sign_flip: bool = False,
-    check_extra_fine_conditions: bool = False,
 ) -> list[str]:
-    """Detect per-condition and stage-level constraint, margin, eligibility, drag-source, or grid-diff flips."""
+    """Detect fine-grid flips using the same explicit Quick or BO mode as metric comparison.
+
+    When ``mode`` is omitted, inherits ``comparison['mode']`` (defaulting to ``'quick'`` for
+    legacy comparison records). In ``'bo'`` mode, always enforces strict 3-axis grid
+    refinement, explicit worst_margin_norm sign-flip checks, and extra fine condition checks.
+    """
+    cmp_mode = comparison.get('mode')
+    if cmp_mode is not None:
+        cmp_mode = _validate_policy_mode(cmp_mode)
+    if mode is None:
+        policy_mode = cmp_mode or 'quick'
+    else:
+        policy_mode = _validate_policy_mode(mode)
+        if cmp_mode is not None and cmp_mode != policy_mode:
+            raise ValueError(
+                f'check_fine_grid_flips mode {policy_mode!r} disagrees with comparison mode {cmp_mode!r}'
+            )
+    is_bo = policy_mode == 'bo'
     tol = validate_fine_metric_tol(fine_metric_tol)
     flip_reasons: list[str] = []
     if not fine_summary['constraints_passed']:
@@ -974,7 +985,7 @@ def check_fine_grid_flips(
         if f_row is None or f_row.get('status') != 'completed':
             flip_reasons.append(f'fine_condition_failed({id_key}={case_id})')
             continue
-        if require_strict_grid_refinement:
+        if is_bo:
             c_grid = _grid_counts(c_row)
             f_grid = _grid_counts(f_row)
             if c_grid is None or f_grid is None or not all(f > c for f, c in zip(f_grid, c_grid)):
@@ -983,7 +994,7 @@ def check_fine_grid_flips(
         f_constraints = f_row.get('constraints') or {}
         if bool(c_constraints.get('passed')) != bool(f_constraints.get('passed')):
             flip_reasons.append(f'condition_constraint_flip_on_fine_grid({id_key}={case_id})')
-        if check_margin_sign_flip:
+        if is_bo:
             c_margin = _finite_real(c_constraints.get('worst_margin_norm'))
             f_margin = _finite_real(f_constraints.get('worst_margin_norm'))
             if c_margin is not None and f_margin is not None and (c_margin >= 0.0) != (f_margin >= 0.0):
@@ -1005,7 +1016,7 @@ def check_fine_grid_flips(
                     f'{format_side_source_key(side, c_key)}->{format_side_source_key(side, f_key)})'
                 )
 
-    if check_extra_fine_conditions:
+    if is_bo:
         for f_row in fine_conditions:
             case_id = f_row[id_key]
             if case_id not in coarse_ids:

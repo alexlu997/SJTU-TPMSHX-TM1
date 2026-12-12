@@ -200,11 +200,15 @@ The batch retains the strict qualification, range checks, and separate low-Re de
 In research and optimization mode (`python/postprocess/research_admission.py`), `allow_df_speed_admission=true` admits an inlet speed inside the preparation window (`application_u_mps`) but outside the strict admission gate `[0.9 * L, 1.1 * U]`. It preserves the strict speed rejection reason and adds the note `"no measured data at this speed"`. Preparation still rejects speeds outside `application_u_mps`. `allow_calibration_transfer=true` admits approved size and port transfers for air or water. It also admits cell geometry transfers for water and Gyroid air.
 In Quick Design 3D verification (`python/applications/design/verify_3d.py`), formal recommendations require strict `design_eligible` and compliance with all fine-grid constraints.
 Shared verification policy lives in `python/postprocess/verification_policy.py` and depends only on postprocess evidence (no `DesignCase`, GUI, or BO imports).
-Quick Design compares five metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`) within 1% and keeps its original Quick flip reasons and condition-matching contract.
-Parametric BO fine-grid checks compare both heat sides (`Q_A` and `-Q_B`) together with `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`, so `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01` for every condition.
-Parametric BO fine-grid checks also require current 3D native `metric_specs` (`W`, `Pa`, `K`) on both grids, exact condition-set equality, and explicit `worst_margin_norm` sign-flip detection.
+Quick Design compares five metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`) within 1% under `mode='quick'`.
+Quick Design keeps its original flip reasons, condition-matching behavior, and ignores attached `metric_specs` metadata.
+Parametric BO fine-grid checks run under `mode='bo'`.
+They compare both heat sides (`Q_A` and `-Q_B`) together with `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`, so `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01` for every condition.
+Parametric BO checks require current 3D native `metric_specs` (`W`, `Pa`, `K`) on both grids and exact condition-set equality.
+They also enforce strict 3-axis grid refinement and explicit `worst_margin_norm` sign-flip detection.
 Outlet temperature comparisons (`T_out_A` and `T_out_B`) use absolute temperature in K as the relative-difference denominator.
-Any constraint flip, eligibility flip, drag-source change, nonfinite metric, or tolerance exceedance rejects the candidate; parametric BO also rejects any margin sign flip or missing/stale 3D metric definition.
+Any constraint flip, eligibility flip, drag-source change, nonfinite metric, or tolerance exceedance rejects the candidate.
+Parametric BO also rejects any margin sign flip, extra fine condition, or missing or stale 3D metric definition.
 No transfer, extrapolation or research exception flag is permitted for a formal recommendation.
 An exploration recommendation is possible only if there is no formal recommendation.
 It requires compliance with all fine-grid constraints and research admission.
@@ -223,8 +227,10 @@ In `experimental` mode, `resolve_parametric_drag_basis` queries `_native_df.quic
 It rejects boxes that cross different real drag rules.
 In `cfd_smooth` mode, plain `co2` sides resolve their real `CO2-user-fixed` source (`co2-fixed-factors-20261009-v1`), while smooth sides resolve `CFD-smooth-wall` (`water-sco2-cfd-fixed-v2`).
 The parametric path enforces the 5% low-Re heat-share cap and rejects `allow_nu_re_extrapolation=true`.
-`check_analytic_feasibility` checks box bounds, minimum cells per axis, port bounds and minimum physical width on both transverse axes, and discrete coarse-grid port mask span (`>= 2` cells on both transverse axes).
-It distinguishes full discrete mask values from nonzero cell support to detect discrete mask degeneration across distinct port fractions (`check_port_mask_degeneration`).
+`check_analytic_feasibility` checks box bounds, minimum cells per axis, and port bounds.
+It enforces minimum physical width and discrete coarse-grid port mask span (`>= 2` cells) on both transverse axes.
+It computes dimensionless port ratio keys directly from normalized templates and active variables.
+It distinguishes full discrete mask values from nonzero cell support to detect discrete mask degeneration across distinct port ratios (`check_port_mask_degeneration`).
 It also checks optional `M_max_kg` and `V_max_m3`, and per-side inlet speeds via `prepare_inlet_mass_capacities`.
 On `HX-effective` experimental sides, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
 `python/applications/optimization/parametric_objectives.py` computes `pareto_q_dp` model columns `[U, -R]`.

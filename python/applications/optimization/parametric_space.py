@@ -151,50 +151,41 @@ def _cross_spans(direction: int, L_dom: float, H_dom: float, Lz: float) -> tuple
     return lengths[c1], lengths[c2]
 
 
-def _build_port_bcs(
+def _resolve_port_fractions(
     arrangement: str,
-    L_dom: float,
-    H_dom: float,
-    Lz: float,
     template: Mapping[str, Any],
     *,
     port_overrides: Mapping[str, float] | None = None,
-) -> tuple[PartialBCConfig, PartialBCConfig]:
-    """Map arrangement, template, and active B-side port variables onto PartialBCConfig objects."""
+) -> tuple[
+    tuple[str, int, float, float, float, float, float, float, float, float],
+    tuple[str, int, float, float, float, float, float, float, float, float],
+]:
+    """Return canonical dimensionless per-side port ratios directly from template and active variables."""
     if arrangement not in ('cross', 'counter'):
         raise ValueError(f'unsupported arrangement: {arrangement!r}')
     kind = template['kind']
     if kind == 'shanghai_staggered' and arrangement != 'cross':
         raise ValueError('shanghai_staggered port_template requires cross arrangement')
 
-    def full_bc(direction: int) -> PartialBCConfig:
-        c1, c2 = _cross_spans(direction, L_dom, H_dom, Lz)
-        return PartialBCConfig(
-            dir=direction,
-            in_ctr=0.5 * c1, in_w=c1,
-            out_ctr=0.5 * c1, out_w=c1,
-            in_z_ctr=0.5 * c2, in_z_w=c2,
-            out_z_ctr=0.5 * c2, out_z_w=c2,
-        )
-
-    bc_a = full_bc(0)
-    bc_b = full_bc(3 if arrangement == 'cross' else 1)
+    default_dir_a = 0
+    default_dir_b = 3 if arrangement == 'cross' else 1
+    full_a = ('A', default_dir_a, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0)
+    full_b = ('B', default_dir_b, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0)
 
     if kind == 'shanghai_staggered':
         r = _SHANGHAI_PORT_RATIOS
-        bc_b = PartialBCConfig(
-            dir=3,
-            in_ctr=r['in_ctr_frac'] * L_dom, in_w=r['in_w_frac'] * L_dom,
-            out_ctr=r['out_ctr_frac'] * L_dom, out_w=r['out_w_frac'] * L_dom,
-            in_z_ctr=0.5 * Lz, in_z_w=Lz,
-            out_z_ctr=0.5 * Lz, out_z_w=Lz,
+        staggered_b = (
+            'B', 3,
+            float(r['in_ctr_frac']), float(r['in_w_frac']),
+            float(r['out_ctr_frac']), float(r['out_w_frac']),
+            0.5, 1.0, 0.5, 1.0,
         )
-        return bc_a, bc_b
+        return full_a, staggered_b
 
     if kind == 'partial_template':
         overrides = port_overrides or {}
-        out: list[PartialBCConfig] = []
-        for side_key, default_bc in (('side_A', bc_a), ('side_B', bc_b)):
+        out: list[tuple[str, int, float, float, float, float, float, float, float, float]] = []
+        for side_label, side_key, default_entry in (('A', 'side_A', full_a), ('B', 'side_B', full_b)):
             spec = dict(template.get(side_key) or {})
             if side_key == 'side_B':
                 if 'w_frac' in overrides:
@@ -205,23 +196,46 @@ def _build_port_bcs(
                 if 'out_ctr_frac' in overrides:
                     spec['out_ctr_frac'] = overrides['out_ctr_frac']
             if not spec:
-                out.append(default_bc)
+                out.append(default_entry)
                 continue
-            direction = int(spec.get('dir', default_bc.dir))
-            c1, c2 = _cross_spans(direction, L_dom, H_dom, Lz)
-            out.append(PartialBCConfig(
-                dir=direction,
-                in_ctr=float(spec.get('in_ctr_frac', 0.5)) * c1,
-                in_w=float(spec.get('in_w_frac', 1.0)) * c1,
-                out_ctr=float(spec.get('out_ctr_frac', 0.5)) * c1,
-                out_w=float(spec.get('out_w_frac', 1.0)) * c1,
-                in_z_ctr=float(spec.get('in_z_ctr_frac', 0.5)) * c2,
-                in_z_w=float(spec.get('in_z_w_frac', 1.0)) * c2,
-                out_z_ctr=float(spec.get('out_z_ctr_frac', 0.5)) * c2,
-                out_z_w=float(spec.get('out_z_w_frac', 1.0)) * c2,
+            out.append((
+                side_label,
+                int(spec.get('dir', default_entry[1])),
+                float(spec.get('in_ctr_frac', 0.5)),
+                float(spec.get('in_w_frac', 1.0)),
+                float(spec.get('out_ctr_frac', 0.5)),
+                float(spec.get('out_w_frac', 1.0)),
+                float(spec.get('in_z_ctr_frac', 0.5)),
+                float(spec.get('in_z_w_frac', 1.0)),
+                float(spec.get('out_z_ctr_frac', 0.5)),
+                float(spec.get('out_z_w_frac', 1.0)),
             ))
         return out[0], out[1]
-    return bc_a, bc_b
+    return full_a, full_b
+
+
+def _build_port_bcs(
+    arrangement: str,
+    L_dom: float,
+    H_dom: float,
+    Lz: float,
+    template: Mapping[str, Any],
+    *,
+    port_overrides: Mapping[str, float] | None = None,
+) -> tuple[PartialBCConfig, PartialBCConfig]:
+    """Map arrangement, template, and active B-side port variables onto PartialBCConfig objects."""
+    frac_a, frac_b = _resolve_port_fractions(arrangement, template, port_overrides=port_overrides)
+    out: list[PartialBCConfig] = []
+    for _, direction, in_ctr, in_w, out_ctr, out_w, in_z_ctr, in_z_w, out_z_ctr, out_z_w in (frac_a, frac_b):
+        c1, c2 = _cross_spans(direction, L_dom, H_dom, Lz)
+        out.append(PartialBCConfig(
+            dir=direction,
+            in_ctr=in_ctr * c1, in_w=in_w * c1,
+            out_ctr=out_ctr * c1, out_w=out_w * c1,
+            in_z_ctr=in_z_ctr * c2, in_z_w=in_z_w * c2,
+            out_z_ctr=out_z_ctr * c2, out_z_w=out_z_w * c2,
+        ))
+    return out[0], out[1]
 
 
 def _port_dict(bc: PartialBCConfig) -> dict[str, Any]:
@@ -514,27 +528,17 @@ class ParametricSpace:
             ))
         return built
 
-    def _port_fraction_state(self, params: Mapping[str, float]) -> tuple[tuple[str, float, float, float, float, float, float, float, float], ...]:
-        bc_a, bc_b = self._build_bcs_for_params(params)
-        state: list[tuple[str, float, float, float, float, float, float, float, float]] = []
-        for side_name, bc in (('A', bc_a), ('B', bc_b)):
-            c1, c2 = _cross_spans(bc.dir, params['L_dom_m'], params['H_dom_m'], params['Lz_m'])
-            in_z_ctr = 0.5 if bc.in_z_ctr is None else float(bc.in_z_ctr) / c2
-            in_z_w = 1.0 if bc.in_z_w is None else float(bc.in_z_w) / c2
-            out_z_ctr = 0.5 if bc.out_z_ctr is None else float(bc.out_z_ctr) / c2
-            out_z_w = 1.0 if bc.out_z_w is None else float(bc.out_z_w) / c2
-            state.append((
-                side_name,
-                float(bc.in_ctr) / c1,
-                float(bc.in_w) / c1,
-                float(bc.out_ctr) / c1,
-                float(bc.out_w) / c1,
-                in_z_ctr,
-                in_z_w,
-                out_z_ctr,
-                out_z_w,
-            ))
-        return tuple(state)
+    def _port_fraction_state(
+        self, params: Mapping[str, float],
+    ) -> tuple[
+        tuple[str, int, float, float, float, float, float, float, float, float],
+        tuple[str, int, float, float, float, float, float, float, float, float],
+    ]:
+        return _resolve_port_fractions(
+            self.arrangement,
+            self.port_template,
+            port_overrides=self._port_overrides(params),
+        )
 
     def check_port_mask_degeneration(
         self,

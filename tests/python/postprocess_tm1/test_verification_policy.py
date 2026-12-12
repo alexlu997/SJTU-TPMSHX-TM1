@@ -6,7 +6,27 @@ from pathlib import Path
 
 import pytest
 
+from tm1.data_types.metric_spec import full_metric_version
 from tm1.postprocess import verification_policy as vp
+
+# Independent 3D BO metric contract (never constructed by calling vp.bo_expected_metric_specs).
+_INDEPENDENT_BO_3D_SPECS: dict[str, tuple[str, str]] = {
+    'Q_hot_W': ('W', full_metric_version('Q_A')),
+    'Q_cold_uptake_W': ('W', full_metric_version('Q_B')),
+    'dP_hot_Pa': ('Pa', full_metric_version('dP_A')),
+    'dP_cold_Pa': ('Pa', full_metric_version('dP_B')),
+    'T_out_hot_K': ('K', full_metric_version('T_out_A')),
+    'T_out_cold_K': ('K', full_metric_version('T_out_B')),
+}
+
+_WRONG_UNIT_BY_METRIC: dict[str, str] = {
+    'Q_hot_W': 'W/m',
+    'Q_cold_uptake_W': 'W/m',
+    'dP_hot_Pa': 'kPa',
+    'dP_cold_Pa': 'kPa',
+    'T_out_hot_K': 'C',
+    'T_out_cold_K': 'C',
+}
 
 
 def _completed_row(
@@ -70,8 +90,16 @@ def _completed_row(
 
 def _bo_row(case_id, **kwargs) -> dict:
     if 'metric_specs' not in kwargs:
-        kwargs['metric_specs'] = vp.bo_expected_metric_specs()
+        kwargs['metric_specs'] = dict(_INDEPENDENT_BO_3D_SPECS)
+    if 'grid' not in kwargs:
+        kwargs['grid'] = {'Nx': 8, 'Ny': 6, 'Nz': 4}
     return _completed_row(case_id, **kwargs)
+
+
+def _bo_fine_row(case_id, **kwargs) -> dict:
+    if 'grid' not in kwargs:
+        kwargs['grid'] = {'Nx': 16, 'Ny': 12, 'Nz': 8}
+    return _bo_row(case_id, **kwargs)
 
 
 def test_verification_policy_has_no_design_gui_or_bo_imports():
@@ -102,16 +130,18 @@ def test_verification_policy_has_no_design_gui_or_bo_imports():
 
 def test_b2_heat_counterexample_0p99_vs_1p11_rejects_bo_and_keeps_quick_unchanged():
     """B2 counterexample: Q_A diff 0.99% passes Quick, but -Q_B diff 1.11% MUST reject BO."""
-    fine = [_bo_row(1, q_hot=1000.0, q_cold=1000.0)]
+    fine = [_bo_fine_row(1, q_hot=1000.0, q_cold=1000.0)]
     coarse = [_bo_row(1, q_hot=1009.9, q_cold=1011.1)]
 
-    quick_cmp = vp.compare_coarse_fine_metrics(coarse, fine, include_cold_heat=False)
+    quick_cmp = vp.compare_coarse_fine_metrics(coarse, fine, mode='quick')
+    assert 'mode' not in quick_cmp
     assert quick_cmp['comparable'] is True
     assert quick_cmp['within_tolerance'] is True
     assert quick_cmp['limiting_metric'] == 'Q_hot_W'
     assert quick_cmp['max_rel_diff'] == pytest.approx(0.0099, rel=1e-12)
 
-    bo_cmp = vp.compare_coarse_fine_metrics(coarse, fine, include_cold_heat=True)
+    bo_cmp = vp.compare_coarse_fine_metrics(coarse, fine, mode='bo')
+    assert bo_cmp['mode'] == 'bo'
     assert bo_cmp['comparable'] is True
     assert bo_cmp['within_tolerance'] is False
     assert bo_cmp['limiting_metric'] == 'Q_cold_uptake_W'
@@ -120,23 +150,21 @@ def test_b2_heat_counterexample_0p99_vs_1p11_rejects_bo_and_keeps_quick_unchange
 
     c_sum = vp.summarize_stage_conditions(coarse)
     f_sum = vp.summarize_stage_conditions(fine)
-    flips = vp.check_fine_grid_flips(
-        coarse, fine, c_sum, f_sum, bo_cmp, fine_metric_tol=0.01, check_margin_sign_flip=True,
-    )
+    flips = vp.check_fine_grid_flips(coarse, fine, c_sum, f_sum, bo_cmp, fine_metric_tol=0.01)
     assert any('fine_grid_diff_exceeds_1pct' in reason and 'Q_cold_uptake_W' in reason for reason in flips)
 
 
 def test_fine_metric_tolerance_exact_1pct_passes_and_just_over_rejects():
     """Exactly 1.000% passes (<= 0.01); just over 1% rejects."""
-    fine = [_bo_row(1, q_hot=100.0, q_cold=100.0, dp_hot=1000.0, dp_cold=1000.0)]
+    fine = [_bo_fine_row(1, q_hot=100.0, q_cold=100.0, dp_hot=1000.0, dp_cold=1000.0)]
     coarse_exact = [_bo_row(1, q_hot=101.0, q_cold=99.0, dp_hot=1010.0, dp_cold=990.0)]
-    cmp_exact = vp.compare_coarse_fine_metrics(coarse_exact, fine, include_cold_heat=True)
+    cmp_exact = vp.compare_coarse_fine_metrics(coarse_exact, fine, mode='bo')
     assert cmp_exact['comparable'] is True
     assert cmp_exact['within_tolerance'] is True
     assert cmp_exact['max_rel_diff'] == pytest.approx(0.01, rel=0.0, abs=1e-15)
 
     coarse_over = [_bo_row(1, q_hot=101.0, q_cold=101.0001, dp_hot=1000.0, dp_cold=1000.0)]
-    cmp_over = vp.compare_coarse_fine_metrics(coarse_over, fine, include_cold_heat=True)
+    cmp_over = vp.compare_coarse_fine_metrics(coarse_over, fine, mode='bo')
     assert cmp_over['comparable'] is True
     assert cmp_over['within_tolerance'] is False
     assert cmp_over['limiting_metric'] == 'Q_cold_uptake_W'
@@ -145,16 +173,14 @@ def test_fine_metric_tolerance_exact_1pct_passes_and_just_over_rejects():
 def test_non_dominant_condition_over_1pct_rejects():
     """A non-dominant condition exceeding 1% MUST reject even when the dominant condition passes."""
     fine = [
-        _bo_row('C1_dominant', q_hot=80_000.0, q_cold=80_000.0, dp_hot=24_000.0, id_key='condition_id'),
-        _bo_row('C2_nondominant', q_hot=50_000.0, q_cold=50_000.0, dp_hot=8_000.0, id_key='condition_id'),
+        _bo_fine_row('C1_dominant', q_hot=80_000.0, q_cold=80_000.0, dp_hot=24_000.0, id_key='condition_id'),
+        _bo_fine_row('C2_nondominant', q_hot=50_000.0, q_cold=50_000.0, dp_hot=8_000.0, id_key='condition_id'),
     ]
     coarse = [
         _bo_row('C1_dominant', q_hot=80_100.0, q_cold=80_100.0, dp_hot=24_020.0, id_key='condition_id'),
         _bo_row('C2_nondominant', q_hot=50_050.0, q_cold=50_050.0, dp_hot=8_100.0, id_key='condition_id'),
     ]
-    cmp_res = vp.compare_coarse_fine_metrics(
-        coarse, fine, include_cold_heat=True, id_key='condition_id',
-    )
+    cmp_res = vp.compare_coarse_fine_metrics(coarse, fine, mode='bo', id_key='condition_id')
     assert cmp_res['comparable'] is True
     assert cmp_res['within_tolerance'] is False
     assert cmp_res['limiting_case'] == 'C2_nondominant'
@@ -162,15 +188,15 @@ def test_non_dominant_condition_over_1pct_rejects():
     assert cmp_res['max_rel_diff'] == pytest.approx(0.0125, rel=1e-12)
 
 
-def test_margin_sign_flip_bo_only_and_quick_exact_baseline_reasons():
-    """Quick preserves exact baseline flip reasons; BO enables explicit margin sign flip checks."""
+def test_quick_vs_bo_policy_modes_and_margin_sign_flip_coupling():
+    """Quick ignores attached metric_specs and keeps exact baseline reasons; BO auto-enforces margin and grid flips."""
     coarse = [_bo_row(1, q_hot=1002.0, q_cold=1002.0, passed=True, worst_margin_norm=0.002)]
-    fine_fail = [_bo_row(1, q_hot=998.0, q_cold=998.0, passed=False, worst_margin_norm=-0.002)]
+    fine_fail = [_bo_fine_row(1, q_hot=998.0, q_cold=998.0, passed=False, worst_margin_norm=-0.002)]
     c_sum = vp.summarize_stage_conditions(coarse)
     f_sum = vp.summarize_stage_conditions(fine_fail)
 
-    # Quick baseline parity (R1-05): exact order, NO margin_sign_flip_on_fine_grid.
-    quick_cmp = vp.compare_coarse_fine_metrics(coarse, fine_fail, include_cold_heat=False)
+    # Quick baseline parity (R1-05, R2-02): exact order, NO margin_sign_flip_on_fine_grid.
+    quick_cmp = vp.compare_coarse_fine_metrics(coarse, fine_fail)
     assert quick_cmp['within_tolerance'] is True
     quick_flips = vp.check_fine_grid_flips(coarse, fine_fail, c_sum, f_sum, quick_cmp)
     assert quick_flips == [
@@ -180,106 +206,113 @@ def test_margin_sign_flip_bo_only_and_quick_exact_baseline_reasons():
         'eligibility_rejected_on_fine_grid',
     ]
 
-    # Quick ignores extra fine condition (baseline behavior); BO rejects it.
-    fine_extra = [_bo_row(1), _bo_row(2)]
-    assert vp.compare_coarse_fine_metrics([_bo_row(1)], fine_extra, include_cold_heat=False)['comparable'] is True
-    assert vp.compare_coarse_fine_metrics([_bo_row(1)], fine_extra, include_cold_heat=True)['comparable'] is False
+    # R2-02: Quick ignores attached metric_specs even when only one grid carries them.
+    quick_fine_with_specs = [_completed_row(1, metric_specs=dict(_INDEPENDENT_BO_3D_SPECS))]
+    quick_coarse_no_specs = [_completed_row(1)]
+    quick_meta_cmp = vp.compare_coarse_fine_metrics(quick_coarse_no_specs, quick_fine_with_specs)
+    assert quick_meta_cmp['comparable'] is True
+    assert quick_meta_cmp['within_tolerance'] is True
 
-    # BO enables explicit margin sign flip checks (both pass/fail and sign-only flips).
-    bo_cmp = vp.compare_coarse_fine_metrics(coarse, fine_fail, include_cold_heat=True)
+    # Quick ignores extra fine condition (baseline behavior); BO rejects it.
+    fine_extra = [_bo_fine_row(1), _bo_fine_row(2)]
+    assert vp.compare_coarse_fine_metrics([_bo_row(1)], fine_extra, mode='quick')['comparable'] is True
+    bo_extra_cmp = vp.compare_coarse_fine_metrics([_bo_row(1)], fine_extra, mode='bo')
+    assert bo_extra_cmp['comparable'] is False
+    assert bo_extra_cmp['within_tolerance'] is False
+
+    # R2-02: BO check_fine_grid_flips inherits mode='bo' directly from bo_cmp without extra flags.
+    bo_cmp = vp.compare_coarse_fine_metrics(coarse, fine_fail, mode='bo')
     assert bo_cmp['within_tolerance'] is True
-    bo_flips = vp.check_fine_grid_flips(
-        coarse, fine_fail, c_sum, f_sum, bo_cmp,
-        check_margin_sign_flip=True, check_extra_fine_conditions=True,
-    )
+    bo_flips = vp.check_fine_grid_flips(coarse, fine_fail, c_sum, f_sum, bo_cmp)
     assert 'constraint_flip_on_fine_grid' in bo_flips
     assert 'condition_constraint_flip_on_fine_grid(case=1)' in bo_flips
     assert 'margin_sign_flip_on_fine_grid(case=1)' in bo_flips
 
-    fine_sign_only = [_bo_row(1, q_hot=998.0, q_cold=998.0, passed=True, worst_margin_norm=-1e-4)]
+    # Synthetic sign-only flip with passed=True on both grids is caught automatically in BO mode.
+    fine_sign_only = [_bo_fine_row(1, q_hot=998.0, q_cold=998.0, passed=True, worst_margin_norm=-1e-4)]
+    bo_sign_cmp = vp.compare_coarse_fine_metrics(coarse, fine_sign_only, mode='bo')
     flips_sign = vp.check_fine_grid_flips(
-        coarse, fine_sign_only,
-        c_sum,
-        vp.summarize_stage_conditions(fine_sign_only),
-        bo_cmp,
-        check_margin_sign_flip=True,
+        coarse, fine_sign_only, c_sum, vp.summarize_stage_conditions(fine_sign_only), bo_sign_cmp,
     )
     assert 'margin_sign_flip_on_fine_grid(case=1)' in flips_sign
 
+    # Mode mismatch between comparison and check_fine_grid_flips MUST raise, and BO has no relaxation kwargs.
+    with pytest.raises(ValueError, match='disagrees'):
+        vp.check_fine_grid_flips(coarse, fine_fail, c_sum, f_sum, bo_cmp, mode='quick')
+    with pytest.raises(TypeError):
+        vp.compare_coarse_fine_metrics(coarse, fine_fail, mode='bo', require_valid_specs=False)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        vp.compare_coarse_fine_metrics(coarse, fine_fail, mode='bo', check_extra_fine_conditions=False)  # type: ignore[call-arg]
 
-def test_compare_rejects_nonfinite_extra_condition_and_missing_or_stale_bo_specs():
-    """BO comparison rejects nonfinite metrics, extra fine conditions, and missing/wrong/stale 3D metric specs."""
-    fine = [_bo_row(1)]
-    coarse_nan = [_bo_row(1, q_cold=float('nan'))]
-    res_nan = vp.compare_coarse_fine_metrics(coarse_nan, fine, include_cold_heat=True)
-    assert res_nan['comparable'] is False
-    assert res_nan['within_tolerance'] is False
 
-    fine_extra = [_bo_row(1), _bo_row(2)]
-    res_extra = vp.compare_coarse_fine_metrics([_bo_row(1)], fine_extra, include_cold_heat=True)
-    assert res_extra['comparable'] is False
-    assert res_extra['within_tolerance'] is False
-
-    # R1-06: Both grids omitting metric_specs MUST reject on BO.
-    res_missing = vp.compare_coarse_fine_metrics(
-        [_completed_row(1)], [_completed_row(1)], include_cold_heat=True,
-    )
-    assert res_missing['comparable'] is False
-    assert res_missing['within_tolerance'] is False
-
-    # R1-06: Identical wrong unit / stale version on BOTH grids MUST reject on BO.
-    bad_specs = dict(vp.bo_expected_metric_specs())
-    bad_specs['Q_hot_W'] = ('W/m', 'v0')
-    res_both_bad = vp.compare_coarse_fine_metrics(
-        [_completed_row(1, metric_specs=bad_specs)],
-        [_completed_row(1, metric_specs=bad_specs)],
-        include_cold_heat=True,
-    )
-    assert res_both_bad['comparable'] is False
-    assert res_both_bad['within_tolerance'] is False
-
-    # Partial metric_specs (missing one of the six) MUST reject on BO.
-    partial_specs = dict(vp.bo_expected_metric_specs())
-    partial_specs.pop('T_out_cold_K')
-    res_partial = vp.compare_coarse_fine_metrics(
-        [_completed_row(1, metric_specs=partial_specs)],
-        [_completed_row(1, metric_specs=partial_specs)],
-        include_cold_heat=True,
-    )
-    assert res_partial['comparable'] is False
-    assert res_partial['within_tolerance'] is False
-
-    # Mismatched specs between coarse and fine MUST reject.
-    good_specs = vp.bo_expected_metric_specs()
-    res_mismatch = vp.compare_coarse_fine_metrics(
-        [_completed_row(1, metric_specs=good_specs)],
-        [_completed_row(1, metric_specs=bad_specs)],
-        include_cold_heat=True,
-    )
-    assert res_mismatch['comparable'] is False
-    assert res_mismatch['within_tolerance'] is False
-
-    # Complete current 3D specs on both grids pass when metrics match.
-    res_valid = vp.compare_coarse_fine_metrics(
-        [_completed_row(1, metric_specs=good_specs)],
-        [_completed_row(1, metric_specs=good_specs)],
-        include_cold_heat=True,
-    )
+def test_r2_03_bo_metric_specs_independent_reference_catches_single_unit_version_and_missing():
+    """R2-03: Independent 3D specs test catches any unit, version, or missing-metric mutation individually."""
+    # Positive control built strictly from independent 3D contract (catches cold-side W -> W/m mutation).
+    valid_coarse = [_bo_row(1, metric_specs=dict(_INDEPENDENT_BO_3D_SPECS))]
+    valid_fine = [_bo_fine_row(1, metric_specs=dict(_INDEPENDENT_BO_3D_SPECS))]
+    res_valid = vp.compare_coarse_fine_metrics(valid_coarse, valid_fine, mode='bo')
     assert res_valid['comparable'] is True
     assert res_valid['within_tolerance'] is True
 
+    # Nonfinite metric MUST reject.
+    res_nan = vp.compare_coarse_fine_metrics([_bo_row(1, q_cold=float('nan'))], valid_fine, mode='bo')
+    assert res_nan['comparable'] is False
+    assert res_nan['within_tolerance'] is False
+
+    # Missing metric_specs on both grids MUST reject.
+    res_omitted = vp.compare_coarse_fine_metrics([_completed_row(1)], [_completed_row(1)], mode='bo')
+    assert res_omitted['comparable'] is False
+    assert res_omitted['within_tolerance'] is False
+
+    # Individually mutate unit ONLY, version ONLY, and missing key on BOTH grids for every BO metric.
+    for metric_name, (good_unit, good_ver) in _INDEPENDENT_BO_3D_SPECS.items():
+        wrong_unit_specs = dict(_INDEPENDENT_BO_3D_SPECS)
+        wrong_unit_specs[metric_name] = (_WRONG_UNIT_BY_METRIC[metric_name], good_ver)
+        res_unit = vp.compare_coarse_fine_metrics(
+            [_bo_row(1, metric_specs=wrong_unit_specs)],
+            [_bo_fine_row(1, metric_specs=wrong_unit_specs)],
+            mode='bo',
+        )
+        assert res_unit['comparable'] is False and res_unit['within_tolerance'] is False, (
+            f'wrong unit on {metric_name} was not rejected'
+        )
+
+        stale_ver_specs = dict(_INDEPENDENT_BO_3D_SPECS)
+        stale_ver_specs[metric_name] = (good_unit, 'v0')
+        res_ver = vp.compare_coarse_fine_metrics(
+            [_bo_row(1, metric_specs=stale_ver_specs)],
+            [_bo_fine_row(1, metric_specs=stale_ver_specs)],
+            mode='bo',
+        )
+        assert res_ver['comparable'] is False and res_ver['within_tolerance'] is False, (
+            f'stale version on {metric_name} was not rejected'
+        )
+
+        missing_key_specs = dict(_INDEPENDENT_BO_3D_SPECS)
+        missing_key_specs.pop(metric_name)
+        res_missing = vp.compare_coarse_fine_metrics(
+            [_bo_row(1, metric_specs=missing_key_specs)],
+            [_bo_fine_row(1, metric_specs=missing_key_specs)],
+            mode='bo',
+        )
+        assert res_missing['comparable'] is False and res_missing['within_tolerance'] is False, (
+            f'missing spec key {metric_name} was not rejected'
+        )
+
+    # Confirm production mapping matches independent 3D native specs directly.
+    assert vp.bo_expected_metric_specs() == _INDEPENDENT_BO_3D_SPECS
+
 
 def test_strict_grid_refinement_check_and_policy_caps():
-    """Strict 3-axis refinement, 5% low-Re cap (with PR 2a text), 1% tol cap, and high-Re block are enforced."""
+    """Strict 3-axis refinement (auto-enforced in BO mode), 5% low-Re cap (PR 2a text), 1% tol cap, and high-Re block."""
     coarse = [_bo_row(1, grid={'Nx': 32, 'Ny': 16, 'Nz': 16})]
-    fine_same_z = [_bo_row(1, grid={'Nx': 64, 'Ny': 32, 'Nz': 16})]
-    cmp_ok = vp.compare_coarse_fine_metrics(coarse, fine_same_z, include_cold_heat=True)
+    fine_same_z = [_bo_fine_row(1, grid={'Nx': 64, 'Ny': 32, 'Nz': 16})]
+    cmp_ok = vp.compare_coarse_fine_metrics(coarse, fine_same_z, mode='bo')
     flips = vp.check_fine_grid_flips(
         coarse, fine_same_z,
         vp.summarize_stage_conditions(coarse),
         vp.summarize_stage_conditions(fine_same_z),
         cmp_ok,
-        require_strict_grid_refinement=True,
     )
     assert 'grid_not_strictly_refined(case=1)' in flips
 

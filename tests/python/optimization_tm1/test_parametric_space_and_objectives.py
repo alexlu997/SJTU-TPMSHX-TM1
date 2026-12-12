@@ -809,20 +809,16 @@ def test_r1_01_sco2_vs_plain_co2_core_mass_matches_native_preparation():
     assert obj_co2['core_mass_kg'] == pytest.approx(ref_mass_co2, rel=1e-13)
     assert obj_co2['feasible'] is True
 
-    # Explicit design_geometry without uses_co2 inherits native fluid predicate from snapshot,
-    # and an explicit wrong uses_co2=True on sCO2 MUST raise.
-    geom_dict = {
-        'tpms': 'Gyroid', 'L_cell_mm': 7.0, 't_wall_mm': 0.6,
-        'L_dom_m': 0.06, 'H_dom_m': 0.03, 'Lz_m': 0.03,
+    # Multi-condition observation MUST reject inconsistent geometry or fluid models across conditions.
+    req_2 = {
+        'objective_mode': 'min_mass',
+        'conditions': {
+            'C1': {'Q_min_W': 0.01, 'dP_A_max_Pa': 1e8, 'dP_B_max_Pa': 1e8},
+            'C2': {'Q_min_W': 0.01, 'dP_A_max_Pa': 1e8, 'dP_B_max_Pa': 1e8},
+        },
     }
-    obj_sco2_explicit, _ = po.evaluate_parametric_observation(sum_sco2, req, design_geometry=geom_dict)
-    assert obj_sco2_explicit['core_mass_kg'] == pytest.approx(ref_mass_sco2, rel=1e-13)
-    assert obj_sco2_explicit['feasible'] is False
-    obj_co2_explicit, _ = po.evaluate_parametric_observation(sum_co2, req, design_geometry=geom_dict)
-    assert obj_co2_explicit['core_mass_kg'] == pytest.approx(ref_mass_co2, rel=1e-13)
-    assert obj_co2_explicit['feasible'] is True
     with pytest.raises(ValueError, match='disagrees'):
-        po.evaluate_parametric_observation(sum_sco2, req, design_geometry={**geom_dict, 'uses_co2': True})
+        po.evaluate_parametric_observation({'C1': sum_sco2['C1'], 'C2': sum_co2['C1']}, req_2)
 
 
 def test_r1_02_second_transverse_port_axis_and_mask_degeneration():
@@ -888,37 +884,78 @@ def test_r1_02_second_transverse_port_axis_and_mask_degeneration():
     assert res_ok['port_mask_spans']['B']['outlet_cross1_cells'] == 8
     assert res_ok['port_mask_spans']['B']['outlet_cross2_cells'] >= 2
 
-    # True identical-mask degeneration control: on Nx=8, both w_frac=0.9999999999999999? No,
-    # test exact equal full masks when a port shift stays strictly identical or test check_port_mask_degeneration.
-    # For a single cell [0, 1], distinct w_frac values produce distinct fractional overlaps unless quantized;
-    # here w_frac=1.0 with distinct in_ctr_frac=0.5 (full face) vs slightly shifted in_ctr_frac clamped by
-    # full-face support: use a partial_template with in_w_frac=0.5, out_w_frac=0.5 where monkeypatched mask
-    # OR exact full-open comparison? Better: real native _native_grid.partial_masks with two ports that yield
-    # identical native masks: on Nx=4, w_frac=0.5 centered at 0.5 covers cells 1 & 2 with [0, 1, 1, 0];
-    # changing in_ctr_frac within out-of-band? No, partial_masks is linear in overlap! Only two distinct
-    # port_fraction_state tuples with identical native masks exist when in_w_frac=1.0 is unchanged while
-    # another end is identical — or when port_wall_refine=True snaps port walls to exact cell edges!
-    # Verify BOTH non-degenerate distinct masks (degenerate=False) AND degenerate identical mask detection!
+    # R2-01: Identical port ratios across different domain sizes MUST NOT trigger degeneration.
+    import math
     space_port = ps.build_parametric_space(
         [('C1', cfg, 0.0053, 0.0145)],
         variables=('L_dom_m', 'w_frac'),
         bounds=((0.04, 0.10), (0.30, 0.60)),
         port_template={'kind': 'partial_template', 'side_B': {'dir': 3, 'in_ctr_frac': 0.5, 'out_ctr_frac': 0.5, 'in_w_frac': 0.4, 'out_w_frac': 0.4}},
     )
+    res_51 = space_port.check_analytic_feasibility([0.051, 0.4])
+    res_56 = space_port.check_analytic_feasibility(
+        [0.056, 0.4],
+        observed_port_masks=[(res_51['port_fraction_state'], res_51['port_mask_signature'])],
+    )
+    assert res_51['feasible'] is True
+    assert res_56['feasible'] is True
+    assert res_51['port_fraction_state'] == res_56['port_fraction_state']
+    same_ratio_diff_len = space_port.check_port_mask_degeneration([0.051, 0.4], [0.056, 0.4])
+    assert same_ratio_diff_len['ports_differ'] is False
+    assert same_ratio_diff_len['same_full_mask'] is True
+    assert same_ratio_diff_len['degenerate'] is False
+
+    # Frozen-port space varying (L_dom_m, H_dom_m) MUST also keep both sizes feasible.
+    space_frozen_port = ps.build_parametric_space(
+        [('C1', cfg, 0.0053, 0.0145)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.04, 0.10), (0.02, 0.05)),
+        port_template={'kind': 'partial_template', 'side_B': {'dir': 3, 'in_ctr_frac': 0.5, 'out_ctr_frac': 0.5, 'in_w_frac': 0.4, 'out_w_frac': 0.4}},
+    )
+    f_51 = space_frozen_port.check_analytic_feasibility([0.051, 0.03])
+    f_56 = space_frozen_port.check_analytic_feasibility(
+        [0.056, 0.03],
+        observed_port_masks=[(f_51['port_fraction_state'], f_51['port_mask_signature'])],
+    )
+    assert f_51['feasible'] is True and f_56['feasible'] is True
+
+    # Distinct port widths with genuinely different native masks are non-degenerate.
     non_deg = space_port.check_port_mask_degeneration([0.06, 0.35], [0.06, 0.45])
     assert non_deg['ports_differ'] is True
     assert non_deg['same_full_mask'] is False
     assert non_deg['degenerate'] is False
 
-    # Same full mask with different port fractions triggers observed_port_masks degeneration reject.
-    res_a = space_port.check_analytic_feasibility([0.06, 0.40])
-    fake_other_frac = ('distinct-port-fractions',)
-    res_deg = space_port.check_analytic_feasibility(
-        [0.06, 0.40],
-        observed_port_masks=[(fake_other_frac, res_a['port_mask_signature'])],
+    # Real identical-mask degeneration control: at L=0.053 m, w_frac=0.4 vs nextafter(0.4, 1.0)
+    # have distinct port fractions yet produce bit-identical native partial_masks.
+    w_next = math.nextafter(0.4, 1.0)
+    dx_53 = np.full(8, 0.053 / 8.0)
+    in_m_base, out_m_base = _native_grid.partial_masks(
+        {'dir': 3, 'in_ctr': 0.5 * 0.053, 'in_w': 0.4 * 0.053,
+         'out_ctr': 0.5 * 0.053, 'out_w': 0.4 * 0.053,
+         'in_z_ctr': 0.015, 'in_z_w': 0.03, 'out_z_ctr': 0.015, 'out_z_w': 0.03},
+        dx_53, dz, 4,
     )
-    assert res_deg['feasible'] is False
-    assert any('port_mask_degenerate' in r for r in res_deg['reasons'])
+    in_m_next, out_m_next = _native_grid.partial_masks(
+        {'dir': 3, 'in_ctr': 0.5 * 0.053, 'in_w': w_next * 0.053,
+         'out_ctr': 0.5 * 0.053, 'out_w': w_next * 0.053,
+         'in_z_ctr': 0.015, 'in_z_w': 0.03, 'out_z_ctr': 0.015, 'out_z_w': 0.03},
+        dx_53, dz, 4,
+    )
+    assert np.array_equal(in_m_base, in_m_next) and np.array_equal(out_m_base, out_m_next)
+
+    deg = space_port.check_port_mask_degeneration([0.053, 0.4], [0.053, w_next])
+    assert deg['ports_differ'] is True
+    assert deg['same_full_mask'] is True
+    assert deg['degenerate'] is True
+
+    res_53 = space_port.check_analytic_feasibility([0.053, 0.4])
+    res_53_deg = space_port.check_analytic_feasibility(
+        [0.053, w_next],
+        observed_port_masks=[(res_53['port_fraction_state'], res_53['port_mask_signature'])],
+    )
+    assert res_53['feasible'] is True
+    assert res_53_deg['feasible'] is False
+    assert any('port_mask_degenerate' in r for r in res_53_deg['reasons'])
 
 
 def test_r1_03_solve_failure_retains_prepared_transfer_extrapolation_and_ranges_serial_parallel_resume(
@@ -1024,8 +1061,18 @@ def test_r1_03_solve_failure_retains_prepared_transfer_extrapolation_and_ranges_
         assert row['failure_kind'] == 'choked_flow', label
         assert row['eligibility']['formal_eligible'] is False, label
         assert row['eligibility']['exploration_eligible'] is False, label
+        assert row['eligibility']['transfer_flags'] == [
+            'A:size_transfer',
+            'A:geometry_extrapolation',
+            'B:size_transfer',
+            'B:geometry_extrapolation',
+        ], label
         assert row['eligibility']['transfer_flags'] == ref_el['transfer_flags'], label
         assert row['eligibility']['transfer_sources'] == ref_el['transfer_sources'], label
+        assert row['eligibility']['extrapolation_flags'] == [
+            'A:df_velocity_extrapolated',
+            'B:df_velocity_extrapolated',
+        ], label
         assert row['eligibility']['extrapolation_flags'] == ref_el['extrapolation_flags'], label
         assert row['eligibility']['low_re_heat_share'] == {'A': None, 'B': None}, label
         assert row['scope']['extrapolated'] is True, label

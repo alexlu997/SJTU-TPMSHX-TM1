@@ -197,11 +197,11 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 在研究与优化模式（`python/postprocess/research_admission.py`）中，`allow_df_speed_admission=true` 允许将处于准备应用速度窗（`application_u_mps`）内但超出严格准入窗 `[0.9 * L, 1.1 * U]` 的入口速度纳入研究排序，同时保留严格速度拒因并附注 `"no measured data at this speed"`；超出 `application_u_mps` 的速度仍在前处理阶段硬拒绝。`allow_calibration_transfer=true` 允许接纳已批准的空气/水尺寸与未知端口迁移以及水侧和 Gyroid 空气侧的胞元几何迁移标志。
 在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`。
 公共三维复核策略抽离至 `python/postprocess/verification_policy.py`，仅依赖后处理证据（不依赖 `DesignCase`、GUI 或 BO）。
-快速设计复核比较 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标，相对细网变化均不得超过 1%，并保持原有 Quick 翻转原因与工况匹配契约。
-参数 BO 细网终验同步比较双侧换热量 `Q_A` 与 `-Q_B` 以及 `dP_A`、`dP_B`、`T_out_A`、`T_out_B`，逐工况要求 `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01`。
-参数 BO 细网终验同时要求两档网格均具备当前三维原生 `metric_specs`（`W`、`Pa`、`K`）、工况集合完全一致，并启用显式 `worst_margin_norm` 余量符号翻转检查。
+快速设计复核在 `mode='quick'` 下比较 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标（相对细网变化不超过 1%），保持原有 Quick 翻转原因与工况匹配契约，并忽略附带的 `metric_specs` 元数据。
+参数 BO 细网终验在 `mode='bo'` 下同步比较双侧换热量 `Q_A` 与 `-Q_B` 以及 `dP_A`、`dP_B`、`T_out_A`、`T_out_B`，逐工况要求 `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01`。
+参数 BO 细网终验强制要求两档网格均具备当前三维原生 `metric_specs`（`W`、`Pa`、`K`）、工况集合完全一致、严格三轴网格加密以及显式 `worst_margin_norm` 余量符号翻转检查。
 出口温度（`T_out_A`、`T_out_B`）的 1% 相对差以绝对温度（K）为分母。
-细网上出现任何约束翻转、资格翻转、阻力来源变化、非有限指标或指标超限均拒绝候选；参数 BO 路径还拒绝余量符号翻转或缺失/陈旧的三维指标定义。
+细网上出现任何约束翻转、资格翻转、阻力来源变化、非有限指标或指标超限均拒绝候选；参数 BO 路径还拒绝余量符号翻转、多余细网工况或缺失/陈旧的三维指标定义。
 正式推荐不得带有任何迁移、外推或研究例外标志。
 只有在没有正式推荐时才可给出探索推荐，且须通过细网约束与研究准入。
 用户批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及对称通道下水侧或 Gyroid 空气侧的胞元几何迁移。
@@ -214,7 +214,7 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 在 `cfd_smooth` 模式下，普通 `co2` 侧解析其真实 `CO2-user-fixed` 来源（`co2-fixed-factors-20261009-v1`），其余光滑侧解析 `CFD-smooth-wall`（`water-sco2-cfd-fixed-v2`）。
 参数路径强锁每侧低 Re 热量占比上限 `<= 5%`，并禁止 `allow_nu_re_extrapolation=true`。
 `check_analytic_feasibility` 依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度，以及粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）。
-预筛区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
+预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
 预筛同时校验可选 `M_max_kg` / `V_max_m3`，以及经 `prepare_inlet_mass_capacities` 计算的分侧入口速度。
 对 `HX-effective` 实验侧，关闭 `allow_df_speed_admission` 时速度预筛锁定 `runtime_u_mps`，显式开启时切换至 `application_u_mps`（绝不放宽准备硬窗）。
 `python/applications/optimization/parametric_objectives.py` 计算 `pareto_q_dp` 模型最大化列 `[U, -R]`。

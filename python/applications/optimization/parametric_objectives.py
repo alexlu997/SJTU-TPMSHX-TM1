@@ -373,46 +373,9 @@ def _geometry_from_summary(summary: Mapping[str, Any]) -> tuple[str, float, floa
     )
 
 
-def _uses_co2_for_design_geometry(
-    design_geometry: Mapping[str, Any],
-    first_summary: Mapping[str, Any],
-) -> bool:
-    snapshot_uses_co2: bool | None = None
-    cfg = first_summary.get('config_snapshot')
-    if isinstance(cfg, Mapping) and isinstance(cfg.get('fluid_A'), Mapping) and isinstance(cfg.get('fluid_B'), Mapping):
-        snapshot_uses_co2 = uses_plain_co2_geometry(cfg['fluid_A']['type'], cfg['fluid_B']['type'])
-
-    explicit_from_fluids: bool | None = None
-    if 'fluid_A' in design_geometry or 'fluid_B' in design_geometry:
-        if 'fluid_A' not in design_geometry or 'fluid_B' not in design_geometry:
-            raise ValueError('design_geometry must provide fluid_A and fluid_B together')
-        fa = design_geometry['fluid_A']['type'] if isinstance(design_geometry['fluid_A'], Mapping) else design_geometry['fluid_A']
-        fb = design_geometry['fluid_B']['type'] if isinstance(design_geometry['fluid_B'], Mapping) else design_geometry['fluid_B']
-        explicit_from_fluids = uses_plain_co2_geometry(str(fa), str(fb))
-
-    if 'uses_co2' in design_geometry:
-        if type(design_geometry['uses_co2']) is not bool:
-            raise ValueError('design_geometry.uses_co2 must be a boolean')
-        explicit_flag = design_geometry['uses_co2']
-        if explicit_from_fluids is not None and explicit_flag != explicit_from_fluids:
-            raise ValueError('design_geometry.uses_co2 disagrees with design_geometry fluids')
-        if snapshot_uses_co2 is not None and explicit_flag != snapshot_uses_co2:
-            raise ValueError('design_geometry.uses_co2 disagrees with condition fluid selection')
-        return explicit_flag
-    if explicit_from_fluids is not None:
-        if snapshot_uses_co2 is not None and explicit_from_fluids != snapshot_uses_co2:
-            raise ValueError('design_geometry fluids disagree with condition fluid selection')
-        return explicit_from_fluids
-    if snapshot_uses_co2 is not None:
-        return snapshot_uses_co2
-    return False
-
-
 def evaluate_parametric_observation(
     summaries: Mapping[str, Mapping[str, Any]],
     requirements: Mapping[str, Any],
-    *,
-    design_geometry: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute parametric objectives ([U, -R], -m, -V) and per-condition constraint checks."""
     req = _normalize_requirements(requirements)
@@ -421,16 +384,10 @@ def evaluate_parametric_observation(
         raise ValueError('summaries condition IDs must match requirements.conditions')
 
     first_summary = summaries[condition_ids[0]]
-    if design_geometry is not None:
-        tpms = str(design_geometry['tpms'])
-        l_cell = float(design_geometry['L_cell_mm'])
-        t_wall = float(design_geometry['t_wall_mm'])
-        l_dom = float(design_geometry['L_dom_m'])
-        h_dom = float(design_geometry['H_dom_m'])
-        lz = float(design_geometry['Lz_m'])
-        uses_co2 = _uses_co2_for_design_geometry(design_geometry, first_summary)
-    else:
-        tpms, l_cell, t_wall, l_dom, h_dom, lz, uses_co2 = _geometry_from_summary(first_summary)
+    tpms, l_cell, t_wall, l_dom, h_dom, lz, uses_co2 = _geometry_from_summary(first_summary)
+    for cid in condition_ids[1:]:
+        if _geometry_from_summary(summaries[cid]) != (tpms, l_cell, t_wall, l_dom, h_dom, lz, uses_co2):
+            raise ValueError(f'{cid}: geometry or fluid model disagrees with condition {condition_ids[0]}')
 
     mass_info = core_solid_mass_kg(
         tpms, l_cell, t_wall, l_dom, h_dom, lz,
