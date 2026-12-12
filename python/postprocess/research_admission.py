@@ -226,7 +226,7 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
         status = str(row.get('status'))
         valid_statuses = ('outside_limit',) if require_outside_gate else ('outside_limit', 'within_margin')
         if status not in valid_statuses:
-            reasons.append(f'{side}: df-experimental status {status!r} is not admissable')
+            reasons.append(f'{side}: df-experimental status {status!r} is not admissible')
             return None
         minimum = row.get('minimum')
         maximum = row.get('maximum')
@@ -261,10 +261,29 @@ def df_speed_admission(field, qualification, application, outside_rows, transfer
                     f'is not outside strict admission gate ({gate_lo:g}, {gate_hi:g})'
                 )
                 return None
-        strict_msg = (
-            f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s outside strict calibration gate '
-            f'{tuple(allowed) if allowed is not None else None} m/s; {NO_MEASURED_SPEED_DATA_NOTE}'
-        )
+            strict_msg = (
+                f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s outside admission margin gate '
+                f'({gate_lo:g}, {gate_hi:g}) m/s; {NO_MEASURED_SPEED_DATA_NOTE}'
+            )
+        else:
+            # status == 'within_margin': inside the admission margin gate, outside measured calibration window.
+            if cal_bounds is None:
+                reasons.append(f'{side}: missing measured calibration window bounds for df-experimental admission')
+                return None
+            if isinstance(allowed, (list, tuple)) and len(allowed) == 2:
+                gate_lo, gate_hi = float(allowed[0]), float(allowed[1])
+                if u_min < gate_lo or u_max > gate_hi:
+                    reasons.append(
+                        f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                        f'does not match within_margin gate ({gate_lo:g}, {gate_hi:g})'
+                    )
+                    return None
+            cal_lo, cal_hi = cal_bounds
+            strict_msg = (
+                f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s inside admission margin gate '
+                f'but outside measured calibration window ({cal_lo:g}, {cal_hi:g}) m/s; '
+                f'{NO_MEASURED_SPEED_DATA_NOTE}'
+            )
         return dict(
             fluid=fluid,
             topology=topology,

@@ -36,6 +36,7 @@ from tm1.physical_models.df_surrogate.experimental_correction import apply_corre
 from tm1.postprocess.api import evaluate, evaluate_qualification
 from tm1.postprocess.claims import EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED, claim_fields
 from tm1.postprocess.research_admission import (
+    NO_MEASURED_SPEED_DATA_NOTE,
     calibration_transfer_admission,
     evaluate_research_acceptance,
 )
@@ -1190,3 +1191,191 @@ def test_r2_04_hot_screen_pressure_rejection_records_actual_sampled_length():
         arrangement="cross", df_mode="experimental",
     )
     assert replayed_h == pytest.approx(ev["dP_hot_frac"], rel=1e-12, abs=1e-15)
+
+
+# ---------------------------------------------------------------------------
+# 8. Astra Round 3 review regressions (R3-02, R3-03)
+# ---------------------------------------------------------------------------
+
+def test_r3_02_saved_record_mixed_drag_basis_rejected_in_both_orders_and_single_basis_passes(tmp_path, monkeypatch):
+    from tm1.applications.design import record, verify_3d, workflow
+
+    xlsx = tmp_path / "cases.xlsx"
+    xlsx.write_bytes(b"")
+    dc = DesignCase(
+        case=1, hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=1.0,
+        cold_fluid="air", T_in_c=350.0, P_in_c=150_000.0, mdot_c=1.0,
+        Q=20_000.0, dPlim_h=0.10, dPlim_c=0.10,
+    )
+    def _design_with_basis(l_val, t_val, basis):
+        d = Design(feasible=True, topo="Gyroid", l=l_val, t=t_val, s=0.5, Lx=0.5, V=0.125, weight=50.0)
+        d.drag_basis = basis
+        return d
+
+    row_smooth = _design_with_basis(
+        6.0, 0.4,
+        {
+            "requested_df_mode": "experimental",
+            "effective_df_mode": "cfd_smooth",
+            "stayed_smooth": True,
+            "reason": "mixed study",
+        },
+    )
+    row_exp_spec_1 = _design_with_basis(
+        6.2, 0.4,
+        {
+            "requested_df_mode": "experimental",
+            "effective_df_mode": "experimental",
+            "stayed_smooth": False,
+            "sides": {
+                "A": {"fluid": "air", "campaign": "air-specimen-friction", "scope": "core-calibrated", "scale_F": 2.4},
+                "B": {"fluid": "air", "campaign": "air-specimen-friction", "scope": "core-calibrated", "scale_F": 2.4},
+            },
+        },
+    )
+    row_exp_spec_2 = _design_with_basis(
+        8.0, 0.5,
+        {
+            "requested_df_mode": "experimental",
+            "effective_df_mode": "experimental",
+            "stayed_smooth": False,
+            "sides": {
+                "A": {"fluid": "air", "campaign": "air-specimen-friction", "scope": "core-calibrated", "scale_F": 1.9},
+                "B": {"fluid": "air", "campaign": "air-specimen-friction", "scope": "core-calibrated", "scale_F": 1.9},
+            },
+        },
+    )
+    row_exp_hx = _design_with_basis(
+        7.0, 0.6,
+        {
+            "requested_df_mode": "experimental",
+            "effective_df_mode": "experimental",
+            "stayed_smooth": False,
+            "sides": {
+                "A": {"fluid": "air", "campaign": "shanghai-straight-hx-2026-04-01", "scope": "HX-calibrated", "scale_F": 2.847519},
+                "B": {"fluid": "air", "campaign": "shanghai-straight-hx-2026-04-01", "scope": "HX-calibrated", "scale_F": 2.847519},
+            },
+        },
+    )
+
+    calls: list[dict] = []
+
+    def _fake_verify(rows, cases, **options):
+        calls.append(dict(n=len(rows), df_mode=options["df_mode"]))
+        return dict(format="quick_design_verify_3d_v1", status="completed", candidates=[])
+
+    monkeypatch.setattr(verify_3d, "verify_candidates_3d", _fake_verify)
+
+    class _DummyControl:
+        def check_cancelled(self):
+            return None
+
+    # 1. Mixed cfd_smooth + experimental rows rejected in BOTH orders and for BOTH verify df_modes.
+    for tag, pair in (("smooth_first", [row_smooth, row_exp_spec_1]), ("exp_first", [row_exp_spec_1, row_smooth])):
+        rec_path = tmp_path / f"mixed_{tag}" / record.FILE_NAME
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        record.write(
+            rec_path, cases_file=str(xlsx), cases=[dc],
+            options=dict(mode="auto", arrangement="cross", refine=False,
+                         rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model="const", df_mode="experimental"),
+            designs=pair, termination_reason="completed", elapsed_s=0.1,
+            provenance={"status": "not_recorded", "reason": "test"},
+        )
+        for vmode in ("experimental", "cfd_smooth"):
+            with pytest.raises(ValueError, match="mixes drag bases across candidates"):
+                workflow._verify_screening(
+                    dict(screening_record=str(rec_path), verify_3d=dict(enabled=True, df_mode=vmode)),
+                    tmp_path / f"out_{tag}_{vmode}",
+                    control=_DummyControl(),
+                )
+
+    # 2. Mixed experimental sources (specimen + HX) on the same side also rejected.
+    rec_mixed_src = tmp_path / "mixed_src" / record.FILE_NAME
+    rec_mixed_src.parent.mkdir(parents=True, exist_ok=True)
+    record.write(
+        rec_mixed_src, cases_file=str(xlsx), cases=[dc],
+        options=dict(mode="auto", arrangement="cross", refine=False,
+                     rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model="const", df_mode="experimental"),
+        designs=[row_exp_spec_1, row_exp_hx], termination_reason="completed", elapsed_s=0.1,
+        provenance={"status": "not_recorded", "reason": "test"},
+    )
+    with pytest.raises(ValueError, match="mixes experimental drag sources"):
+        workflow._verify_screening(
+            dict(screening_record=str(rec_mixed_src), verify_3d=dict(enabled=True, df_mode="experimental")),
+            tmp_path / "out_mixed_src",
+            control=_DummyControl(),
+        )
+    assert calls == []
+
+    # 3. Single-basis experimental record (two geometries with one source, distinct scale_F) verifies cleanly.
+    rec_single = tmp_path / "single_basis" / record.FILE_NAME
+    rec_single.parent.mkdir(parents=True, exist_ok=True)
+    record.write(
+        rec_single, cases_file=str(xlsx), cases=[dc],
+        options=dict(mode="auto", arrangement="cross", refine=False,
+                     rho_s_kg_m3=7900.0, k_s_W_mK=16.0, prop_model="const", df_mode="experimental"),
+        designs=[row_exp_spec_1, row_exp_spec_2], termination_reason="completed", elapsed_s=0.1,
+        provenance={"status": "not_recorded", "reason": "test"},
+    )
+    out_single = tmp_path / "out_single"
+    out_single.mkdir(parents=True, exist_ok=True)
+    workflow._verify_screening(
+        dict(screening_record=str(rec_single), verify_3d=dict(enabled=True, df_mode="experimental")),
+        out_single,
+        control=_DummyControl(),
+    )
+    assert calls == [dict(n=2, df_mode="experimental")]
+
+
+def test_r3_03_within_margin_vs_outside_limit_strict_speed_reason_text():
+    ref = _independent_df_json()
+    cal_lo, cal_hi = ref["hx"]["calibration_u_mps"]["air"]["Gyroid"]
+    gate_lo, gate_hi = 0.9 * cal_lo, 1.1 * cal_hi
+
+    # Case A: within_margin (7.5 m/s lies in [7.2087, 8.0097) -> inside margin gate, outside measured calibration).
+    cfg_margin = ComputeConfig(
+        fluid_A=FluidConfig(type="air", u_mps=7.5, T_in_K=400.0, P_in_Pa=150_000.0),
+        fluid_B=FluidConfig(type="air", u_mps=10.0, T_in_K=350.0, P_in_Pa=150_000.0),
+        geometry=GeometryConfig(tpms="Gyroid", L_cell_mm=7.0, t_wall_mm=0.6, L_dom_m=1.0, H_dom_m=0.5, Lz_m=0.5),
+        solver=SolverConfig(Nx=6, Ny=4, Nz=4, max_outer_ltne=15),
+        bc_A=PartialBCConfig(dir=0),
+        bc_B=PartialBCConfig(dir=2),
+        extrap=ExtrapPolicy(allow=True),
+        df_mode="experimental",
+    )
+    field_margin = run_case(prepare_case(cfg_margin, case_id="r3-03-within-margin"))
+    perf_margin = evaluate(field_margin)
+    assert perf_margin.qualification["design"]["eligible"] is False
+    acc_margin = evaluate_research_acceptance(
+        field_margin, perf_margin.qualification,
+        corner_limit=0.05, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert acc_margin["passed"] is True
+    spd_margin = acc_margin["df_speed_admission"]
+    assert spd_margin["passed"] is True
+    assert spd_margin["sides"]["A"]["status"] == "within_margin"
+    reason_margin = spd_margin["sides"]["A"]["strict_reason"]
+    assert "inside admission margin gate but outside measured calibration window" in reason_margin
+    assert f"({cal_lo:g}, {cal_hi:g}) m/s" in reason_margin
+    assert NO_MEASURED_SPEED_DATA_NOTE in reason_margin
+    assert "outside admission margin gate" not in reason_margin
+
+    # Case B: outside_limit (6.0 m/s < 7.2087 -> outside admission margin gate).
+    cfg_outside = replace(cfg_margin, fluid_A=FluidConfig(type="air", u_mps=6.0, T_in_K=400.0, P_in_Pa=150_000.0))
+    field_outside = run_case(prepare_case(cfg_outside, case_id="r3-03-outside-limit"))
+    perf_outside = evaluate(field_outside)
+    assert perf_outside.qualification["design"]["eligible"] is False
+    acc_outside = evaluate_research_acceptance(
+        field_outside, perf_outside.qualification,
+        corner_limit=0.05, allow_df_speed_admission=True, allow_calibration_transfer=True,
+    )
+    assert acc_outside["passed"] is True
+    spd_outside = acc_outside["df_speed_admission"]
+    assert spd_outside["passed"] is True
+    assert spd_outside["sides"]["A"]["status"] == "outside_limit"
+    reason_outside = spd_outside["sides"]["A"]["strict_reason"]
+    assert "outside admission margin gate" in reason_outside
+    assert f"({gate_lo:g}, {gate_hi:g}) m/s" in reason_outside
+    assert NO_MEASURED_SPEED_DATA_NOTE in reason_outside
+    assert "inside admission margin gate" not in reason_outside
+

@@ -269,3 +269,103 @@ def test_verification_stop_keeps_screening_and_restores_controls(screened_design
     assert not list(path.parent.parent.glob("verify-*/quick_design.json"))
     assert import_button.isEnabled() and panel.verify.isEnabled() and page._qd_export_btn.isEnabled()
     assert not page._qd_cancel_btn.isEnabled()
+
+
+def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(make_page, monkeypatch, tmp_path):
+    """GUI selects drag model before screening; verification panel shows it read-only and reuses it."""
+    from PySide6.QtWidgets import QComboBox, QLabel
+    from tm1.applications.design import verify_3d
+    from tm1.applications.records import read_record
+
+    source = tmp_path / "r3_01_cases.csv"
+    source.write_text(
+        "case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,Q_kW,dPlim_h,dPlim_c\n"
+        "1,air,400,150,0.4,water,305,200,0.2,12,0.10,0.10\n",
+        encoding="utf-8",
+    )
+
+    seen_verify_df_modes: list[str] = []
+
+    def _fake_verify(rows, cases, **options):
+        seen_verify_df_modes.append(options["df_mode"])
+        condition = dict(
+            case=1,
+            metrics=dict(Q_hot_W=12100.0, dP_hot_frac=0.04, T_out_hot_K=370.0, T_out_cold_K=319.0),
+            constraints=dict(passed=True),
+        )
+        entry = dict(
+            config_id=f"{rows[0].topo}_l{rows[0].l:g}_t{rows[0].t:g}",
+            rank_3d=1, screening_rank=1,
+            approx=dict(percase=[dict(case=1, Q_W=12000.0, dP_hot_frac=0.04)]),
+            coarse_conditions=[condition], fine_conditions=[],
+            fine_check_status="skipped",
+            coarse_summary=dict(constraints_passed=True, unapproved_rejects=[]),
+            fine_flip_reasons=[],
+        )
+        return dict(
+            format="quick_design_verify_3d_v1",
+            candidates=[entry],
+            recommendation_track="pending_fine_check",
+            recommended_config_id=None,
+            recommended=None,
+            recommendation_label_zh=verify_3d.RECOMMENDATION_LABELS_ZH["pending_fine_check"],
+            accuracy_statement=verify_3d.PER_SIDE_ACCURACY_STATEMENT,
+            policy=dict(top_k=1, fine_check=False, df_mode=options["df_mode"]),
+        )
+
+    monkeypatch.setattr(verify_3d, "verify_candidates_3d", _fake_verify)
+
+    page = make_page("fixed")
+    panel = page.verification_panel
+    assert page.df_mode_selector.current_value() == "cfd_smooth"
+    assert isinstance(panel.drag, QLabel) and not isinstance(panel.drag, QComboBox)
+
+    page.le_qd_file.setText(str(source))
+    page.prop_model_selector.set_value("const")
+    page.combo_qd_cell_topo.setCurrentText("Gyroid")
+    page.le_qd_cell_l.setText("7.0")
+    page.le_qd_cell_t.setText("0.6")
+    page.le_qd_span.setText("1000")
+    page.le_qd_length.setText("1000")
+    panel.fine.setChecked(False)
+
+    # 1. Experimental screening on calibrated Gyroid 7/0.6 -> read-only panel shows 实验标定 and submits experimental.
+    page.df_mode_selector.set_value("experimental")
+    page._qd_run_btn.click()
+    _wait_for(page.is_idle, timeout=30)
+    assert page.last_result["feasible"]
+    assert page.last_result["screening_df_mode"] == "experimental"
+    rec_exp = read_record(page.last_result["record_path"])["body"]
+    assert rec_exp["inputs"]["options"]["df_mode"] == "experimental"
+    assert rec_exp["rows"][0]["drag_basis"]["effective_df_mode"] == "experimental"
+    assert panel.drag.text() == "实验标定"
+    assert panel.options()["df_mode"] == "experimental"
+    panel.verify.click()
+    _wait_for(page.is_idle, timeout=30)
+    assert seen_verify_df_modes[-1] == "experimental"
+
+    # 2. Smooth screening -> read-only panel shows CFD 光滑壁面 and submits cfd_smooth.
+    page.df_mode_selector.set_value("cfd_smooth")
+    page._qd_run_btn.click()
+    _wait_for(page.is_idle, timeout=30)
+    assert page.last_result["screening_df_mode"] == "cfd_smooth"
+    assert panel.drag.text() == "CFD 光滑壁面"
+    assert panel.options()["df_mode"] == "cfd_smooth"
+    panel.verify.click()
+    _wait_for(page.is_idle, timeout=30)
+    assert seen_verify_df_modes[-1] == "cfd_smooth"
+
+    # 3. Experimental requested on uncalibrated air geometry (Gyroid 5/0.4) -> stayed smooth shown read-only.
+    page.df_mode_selector.set_value("experimental")
+    page.le_qd_cell_l.setText("5.0")
+    page.le_qd_cell_t.setText("0.4")
+    page._qd_run_btn.click()
+    _wait_for(page.is_idle, timeout=30)
+    assert page.last_result["feasible"]
+    assert page.last_result["screening_df_mode"] == "cfd_smooth"
+    assert panel.drag.text() == "CFD 光滑壁面（初筛保持光滑）"
+    assert panel.options()["df_mode"] == "cfd_smooth"
+    panel.verify.click()
+    _wait_for(page.is_idle, timeout=30)
+    assert seen_verify_df_modes == ["experimental", "cfd_smooth", "cfd_smooth"]
+

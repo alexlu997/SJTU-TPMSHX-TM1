@@ -199,6 +199,59 @@ def _record_options(args):
     }
 
 
+def _resolve_screening_drag_basis(designs, args) -> tuple[str, bool, str]:
+    """Validate that all candidates in a screening record share one drag basis and return it."""
+    requested_quick = args.get('df_mode') or 'cfd_smooth'
+    if not designs:
+        return requested_quick, False, ''
+
+    effective_modes: list[str] = []
+    side_sources: dict[str, set[tuple[str, str, str]]] = {'A': set(), 'B': set()}
+    stayed_smooth = False
+    stayed_reason = ''
+    for idx, design in enumerate(designs):
+        basis = getattr(design, 'drag_basis', None)
+        if basis is None:
+            mode = 'cfd_smooth'
+        elif isinstance(basis, dict):
+            mode = basis.get('effective_df_mode')
+            if mode not in ('cfd_smooth', 'experimental'):
+                raise ValueError(
+                    f"candidate row {idx} has invalid drag_basis.effective_df_mode={mode!r}"
+                )
+            if basis.get('stayed_smooth'):
+                stayed_smooth = True
+                if not stayed_reason:
+                    stayed_reason = str(basis.get('reason', ''))
+            if mode == 'experimental' and isinstance(basis.get('sides'), dict):
+                for side in ('A', 'B'):
+                    side_info = basis['sides'].get(side)
+                    if isinstance(side_info, dict):
+                        side_sources[side].add((
+                            str(side_info.get('fluid', '')),
+                            str(side_info.get('campaign', '')),
+                            str(side_info.get('scope', '')),
+                        ))
+        else:
+            raise ValueError(f"candidate row {idx} has malformed drag_basis: {type(basis).__name__}")
+        if mode not in effective_modes:
+            effective_modes.append(mode)
+
+    if len(effective_modes) > 1:
+        raise ValueError(
+            "cannot run 3D verification on a screening record that mixes drag bases across candidates "
+            f"({', '.join(effective_modes)}); one study must use a single drag basis"
+        )
+    for side in ('A', 'B'):
+        if len(side_sources[side]) > 1:
+            labels = ', '.join(f'{f}/{c}/{s}' for f, c, s in sorted(side_sources[side]))
+            raise ValueError(
+                "cannot run 3D verification on a screening record that mixes experimental drag sources "
+                f"on side {side} ([{labels}]); one study must use a single drag basis"
+            )
+    return effective_modes[0], stayed_smooth, stayed_reason
+
+
 def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     """Execute optional Top-K 3D verification from validated route arguments."""
     spec = args.get('verify_3d')
@@ -208,26 +261,21 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 
     requested_quick = args.get('df_mode') or 'cfd_smooth'
-    screening_basis = next((getattr(d, 'drag_basis', None) for d in designs if getattr(d, 'drag_basis', None)), None)
-    screening_effective = (
-        screening_basis['effective_df_mode']
-        if screening_basis is not None and screening_basis.get('effective_df_mode')
-        else requested_quick
-    )
+    screening_effective, stayed_smooth, stayed_reason = _resolve_screening_drag_basis(designs, args)
     verify_df_mode = spec.get('df_mode')
     if verify_df_mode is None:
-        if requested_quick == 'experimental' and screening_basis is not None and screening_basis.get('stayed_smooth'):
+        if requested_quick == 'experimental' and stayed_smooth:
             raise ValueError(
                 "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
-                f"stayed smooth ({screening_basis.get('reason', '')}); restrict screening to one "
+                f"stayed smooth ({stayed_reason}); restrict screening to one "
                 "experimental drag basis"
             )
         verify_df_mode = screening_effective
     if verify_df_mode != screening_effective:
-        if requested_quick == 'experimental' and screening_basis is not None and screening_basis.get('stayed_smooth'):
+        if requested_quick == 'experimental' and stayed_smooth:
             raise ValueError(
                 "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
-                f"stayed smooth ({screening_basis.get('reason', '')}); restrict screening to one "
+                f"stayed smooth ({stayed_reason}); restrict screening to one "
                 "experimental drag basis"
             )
         raise ValueError(

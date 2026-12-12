@@ -456,7 +456,7 @@ class _PlotWithPeek(QWidget):
 def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     """Map the page inputs to the quick_design.search route arguments."""
     cell, nodes = params.get("cell"), params.get("nodes")
-    return dict(
+    args = dict(
         cases_file=params["file"], mode=params["mode"], arrangement=params["arrangement"],
         cell=None if cell is None else dict(topology=cell[0], L_cell_mm=cell[1], t_wall_mm=cell[2]),
         nodes=None if nodes is None else dict(
@@ -468,6 +468,10 @@ def _route_args(params: dict[str, Any], output_dir: Path) -> dict[str, Any]:
         max_span_m=params["max_span_m"], max_length_m=params["max_length_m"],
         output_dir=str(output_dir),
     )
+    df_mode = params.get("df_mode", "cfd_smooth")
+    if df_mode != "cfd_smooth":
+        args["df_mode"] = df_mode
+    return args
 
 
 class QuickDesignPage(QWidget):
@@ -844,6 +848,20 @@ class QuickDesignPage(QWidget):
         body = view["body"]
         designs = [record.design(row) for row in body["rows"]]
         feasible = [design for design in designs if design.feasible]
+        requested_df = body["inputs"]["options"].get("df_mode") or "cfd_smooth"
+        effective_modes = []
+        stayed_reason = ""
+        for design in designs:
+            basis = getattr(design, "drag_basis", None)
+            mode_i = basis.get("effective_df_mode") if isinstance(basis, dict) else "cfd_smooth"
+            if mode_i not in effective_modes:
+                effective_modes.append(mode_i)
+            if isinstance(basis, dict) and basis.get("stayed_smooth") and not stayed_reason:
+                stayed_reason = str(basis.get("reason", ""))
+        screening_df_mode = effective_modes[0] if len(effective_modes) == 1 else requested_df
+        screening_drag_note = (
+            "初筛保持光滑" if (requested_df == "experimental" and screening_df_mode == "cfd_smooth") else ""
+        )
         return {
             "feasible": feasible, "all": designs,
             "best": min(feasible, key=lambda design: design.V, default=None),
@@ -852,6 +870,9 @@ class QuickDesignPage(QWidget):
             "elapsed_s": body["elapsed_s"], "record_path": str(path),
             "cases": {row["case"]: record.design_case(row) for row in body["inputs"]["cases"]},
             "verification_3d": body.get("verification_3d"),
+            "screening_df_mode": screening_df_mode,
+            "screening_drag_note": screening_drag_note,
+            "screening_drag_reason": stayed_reason,
         }
 
     def _release(self):
@@ -870,6 +891,10 @@ class QuickDesignPage(QWidget):
         self.last_result = result
         self._sync_export_enabled()
         feasible, best = result["feasible"], result["best"]
+        self.verification_panel.set_screening_drag_mode(
+            result.get("screening_df_mode", "cfd_smooth"),
+            note=result.get("screening_drag_note", ""),
+        )
         self.verification_panel.setVisible(bool(feasible) and not result["partial"])
         self._verified_entries.clear()
         verification = result.get("verification_3d")
@@ -959,6 +984,7 @@ class QuickDesignPage(QWidget):
             "rho_s": rho_s,
             "k_s": k_s,
             "prop_model": self.prop_model_selector.current_value(),
+            "df_mode": self.df_mode_selector.current_value(),
             "height": height,
             "max_span_m": positive("le_qd_span", "宽度上限", 1000) if self.le_qd_span.text().strip() else None,
             "max_length_m": positive("le_qd_length", "长度上限", 1000) if self.le_qd_length.text().strip() else None,
@@ -1612,10 +1638,18 @@ class QuickDesignPage(QWidget):
         )
         self._rule_a_fields.append(seg_prop)
 
+        seg_df = _SegmentedChoice((("CFD 光滑壁面", "cfd_smooth"), ("实验标定", "experimental")))
+        seg_df.setFixedWidth(_FIELD_WIDTH_DESKTOP)
+        seg_df.setToolTip(
+            "选择初筛与后续 3D 复核共用的阻力口径；更改阻力模型须重新运行初筛。\n"
+            "实验标定仅对惯性项 cF 乘 3D 标定因子；混配或不支持工况整项研究保持光滑。"
+        )
+        self._rule_a_fields.append(seg_df)
+
         in_lay.addWidget(
             self._make_rule_a_section(
                 "模式与物性",
-                [("模式", seg_mode), ("排列", seg_arr), ("物性", seg_prop)],
+                [("模式", seg_mode), ("排列", seg_arr), ("物性", seg_prop), ("阻力", seg_df)],
             )
         )
 
@@ -1806,6 +1840,7 @@ class QuickDesignPage(QWidget):
         self.le_qd_rho = le_rho
         self.le_qd_ks = le_ks
         self.prop_model_selector = seg_prop
+        self.df_mode_selector = seg_df
         self.chk_qd_rect = chk_rect
         self.le_qd_height = le_height
         self.topo_checks = topo_checks

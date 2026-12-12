@@ -1058,9 +1058,10 @@ class QuickVerificationPanel(QWidget):
         self.ports.addItem("全开口", "full_open")
         self.ports.addItem("上海错列", "shanghai_staggered")
         form.addRow("端口", self.ports)
-        self.drag = QComboBox()
-        self.drag.addItem("CFD 光滑壁面", "cfd_smooth")
-        self.drag.addItem("实验标定", "experimental")
+        self._df_mode = "cfd_smooth"
+        self.drag = QLabel("CFD 光滑壁面")
+        self.drag.setWordWrap(True)
+        self.drag.setToolTip("三维复核沿用本次初筛的实际阻力口径；如需更改，请在“输入”页修改阻力模型并重新初筛。")
         form.addRow("阻力模型", self.drag)
         layout.addLayout(form)
         self.fine = QCheckBox("细网终验")
@@ -1071,7 +1072,7 @@ class QuickVerificationPanel(QWidget):
         actions.addWidget(self.verify, 1)
         layout.addLayout(actions)
         for signal in (self.count.valueChanged, self.ports.currentIndexChanged,
-                       self.drag.currentIndexChanged, self.fine.toggled):
+                       self.fine.toggled):
             signal.connect(lambda _value: self.options_changed.emit())
 
         self.label = QLabel()
@@ -1112,9 +1113,14 @@ class QuickVerificationPanel(QWidget):
         layout.addWidget(self.accuracy)
         self.set_result(None, None)
 
+    def set_screening_drag_mode(self, df_mode: str, *, note: str = "") -> None:
+        self._df_mode = "experimental" if df_mode == "experimental" else "cfd_smooth"
+        label = "实验标定" if self._df_mode == "experimental" else "CFD 光滑壁面"
+        self.drag.setText(f"{label}（{note}）" if note else label)
+
     def options(self):
         return dict(top_k=self.count.value(), port_template=self.ports.currentData(),
-                    df_mode=self.drag.currentData(), fine_check=self.fine.isChecked(),
+                    df_mode=self._df_mode, fine_check=self.fine.isChecked(),
                     allow_low_re_corners=True)
 
     def set_result(self, verification, entry):
