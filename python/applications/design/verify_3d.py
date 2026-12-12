@@ -18,6 +18,7 @@ from tm1.data_types.compute_config import (
     PartialBCConfig,
     SolverConfig,
 )
+from tm1.model_configs.model_parameters import df_transfer_flag_name
 from tm1.physical_models.grid import (
     SHANGHAI_GRID_3D,
     build_port_wall_grid,
@@ -951,13 +952,6 @@ def _evaluate_partial_constraints(
     }
 
 
-_KNOWN_TRANSFER_FLAG_TEXTS = {
-    'size transfer': 'size_transfer',
-    'unknown port transfer': 'port_transfer',
-    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
-}
-
-
 def detect_transfer_and_extrapolation_flags(
     field_metadata: Mapping[str, Any],
     qualification: Mapping[str, Any],
@@ -1025,7 +1019,7 @@ def detect_transfer_and_extrapolation_flags(
                 label = str(item).strip()
                 if not label:
                     continue
-                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                mapped = df_transfer_flag_name(label)
                 flag = f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}'
                 if flag not in transfer_flags:
                     transfer_flags.append(flag)
@@ -1162,7 +1156,7 @@ def detect_transfer_and_extrapolation_flags(
     # Approved exceptions (PR 3 + PR 2a + PR 1):
     # - 2a-A: low_re_corners <= 5%
     # - 1a: size_transfer, port_transfer (air/water HX-effective)
-    # - 1b (water only): water geometry_extrapolation (water-geometry-transfer)
+    # - 1b: water or Gyroid air geometry transfer
     # - 1c-A: df_speed_admission inside application_u_mps
     transfer_adm = acceptance.get('calibration_transfer')
     approved_transfer_flags: set[str] = set()
@@ -1172,7 +1166,7 @@ def detect_transfer_and_extrapolation_flags(
             approved_transfer_flags.add(str(item))
         for item in transfer_adm.get('exceptions') or ():
             text = str(item)
-            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer'):
+            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer', 'air_geometry_transfer'):
                 transfer_exceptions.append(text)
 
     speed_adm = acceptance.get('df_speed_admission')
@@ -1204,7 +1198,7 @@ def detect_transfer_and_extrapolation_flags(
         speed_approved = bool(approved_speed_flags or matched_speed_keys)
 
     # Every non-formal reject, deferred item, transfer flag, and extrapolation flag
-    # must match an enabled and passed user-approved exception (1a, water 1b, 1c-A, 2a-A).
+    # must match an enabled and passed user-approved exception (1a, 1b, 1c-A, 2a-A).
     unapproved_rejects: list[str] = []
     matched_by_low_re = False
     matched_by_speed = False

@@ -173,7 +173,7 @@ Former D/G=1.77/1.07 and anchored γ≈1.809/1.130 stay only to interpret histor
 
 ## Shanghai Gyroid air resistance calibration
 
-Experimental mode uses `sF = 2.8475190` for air. The resource version is `shanghai-air-straight-3d-20260401-v2`. It uses the April 1 straight-air measurements to estimate core drag. The water factor is `4.198913430360186` from straight-water measurements. Both factors multiply the inertial coefficient of the CFD model. For air, `cF0 = 199.05002405781562 m⁻¹` gives `cF = 566.7987254550872 m⁻¹`. The permeability is `K0 = 5.370404288696783e-8 m²`. Both Nu multipliers are one.
+At `7/0.6 mm`, experimental mode uses `sF = 2.8475190` for air. The resource version is `shanghai-air-straight-3d-20260401-v2`. It uses the April 1 straight-air measurements to estimate core drag. The water factor is `4.198913430360186` from straight-water measurements. Both factors multiply the inertial coefficient of the CFD model. For air, `cF0 = 199.05002405781562 m⁻¹` gives `cF = 566.7987254550872 m⁻¹`. The permeability is `K0 = 5.370404288696783e-8 m²`. Both Nu multipliers are one.
 
 | Shanghai experiment | Straight flow along +x | Flow through staggered openings along −y |
 | --- | --- | --- |
@@ -195,3 +195,31 @@ The 11 air groups above the 2000 Pa development threshold were G2, G4–G6, G8�
 | Approved air computation window | 3.912822900405603–24.549241742563378 m/s (April 7 G14, measured flow) |
 
 The solver uses an absolute tolerance of 1e-12 m/s at both ends of the runtime calibration and application windows. Inside the application window, the solver keeps the factor. If the inlet speed is outside the calibration window by more than this tolerance, the solver records an extrapolation notice. The result records contain the air factor, its version, fit members, velocity limits and pressure reference. The scope label `HX-effective` identifies the source as a whole-exchanger test. Other rigs, fluid pairs and meter-scale cores require independent measurements. For air and water at `7/0.6 mm` (`delta = 0`), experimental mode transfers the same HX factors to other core sizes and to custom or unknown port layouts, recording separate `size_transfer` and `port_transfer` flags with the note `"core drag only, no manifold loss, no physical validation at this size or port layout"`. For water at other Gyroid or Diamond geometries, experimental mode transfers that topology's water HX factor (`4.198913430360186` Gyroid, `4.892779870412083` Diamond) with `geometry_extrapolation = True` and the note `"geometry transfer of drag calibration (water, single geometry source)"`. Every transfer or velocity-extrapolation flag sets strict `design_eligible = False` in `native/postprocess/result_stage.cpp` and keeps `experimental_validation = not_established`. For water, the source fit starts at 0.10 m/s. The warning at this limit uses the same tolerance. Smooth CFD uses the original CFD coefficients.
+
+### ASSUMP-AIR-SF-GEOM-TRANSFER
+
+**Unvalidated assumption.** The ratio of heat exchanger (HX) to specimen drag factors is constant for all Gyroid cell geometries.
+Only one HX geometry has calibration data. Tests at different speeds on this HX cannot validate the transfer.
+
+For uniform Gyroid air cells in experimental HX designs, use cell length `L` and wall thickness `t` in mm.
+Let `table` use the existing linear interpolation in each axis of the air specimen table.
+
+```text
+R = sF_HX_air(7, 0.6) / table(7, 0.5) = 2.8475190 / 2.046507232515832 ≈ 1.391404318
+sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
+```
+
+Clamp each input to the nearest table limit before interpolation. This keeps the factor continuous at each edge.
+Use the exact HX value at `7/0.6`. Apply the ratio inside the table too.
+For example, the factors at `6/0.4` and `8/0.4` are about `3.708739` and `1.962431`.
+Quick Design sizing, forward calculations and full preparation multiply only `cF` by this factor.
+The fixed CFD grid and the HX speed limits still apply.
+At other cell geometries, `geometry_extrapolation` blocks strict design eligibility. Only exploration recommendations are possible.
+Specimen reproduction with `fit_air()` uses the original table without this ratio. Diamond keeps its own calibration.
+
+**When to change the rule.** Review the ratio when a second HX calibration at another `L` or pressure measurements at the core faces become available.
+Update [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json) at `hx.gyroid_air_geometry_transfer` and the applicable calibration fields.
+The inputs are `hx.sf.air.Gyroid`, `hx.geometry_mm`, and `air_specimen` (`L_nodes_mm`, `t_nodes_mm`, `sf.Gyroid`).
+If the ratio changes with geometry, revise `gyroid_air_hx_sf` in [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp).
+Rebuild the preparation and solver images. Run `test_pr3_drag_transfer_and_quick_cf.py`, `test_experimental_df_v3.py`, `test_verify_3d.py` and `test_quick_design_dialog.py`.
+Repeat the Shanghai April 1 and 7 regressions in both drag modes, the 1879 water Nu rows and all 15 D1 comparisons.

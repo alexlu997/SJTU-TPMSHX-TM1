@@ -228,6 +228,17 @@ def load_preparation_df_parameters():
     return _copy_json(_cached_resource(_read_preparation_df_parameters))
 
 
+def df_transfer_flag_name(label: str) -> str | None:
+    """Match the complete recorded reason to a known transfer flag."""
+    hx = _cached_resource(_read_preparation_df_parameters)['hx']
+    return {
+        'size transfer': 'size_transfer',
+        'unknown port transfer': 'port_transfer',
+        'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+        hx['gyroid_air_geometry_transfer']: 'geometry_extrapolation',
+    }.get(label)
+
+
 def _read_preparation_df_parameters():
     data = json.loads((files('tm1.model_configs') / 'preparation_df_v1.json').read_text(encoding='utf-8'))
     if (not isinstance(data, dict) or data.get('schema_version') != 'tm1_preparation_df_v1'
@@ -275,6 +286,9 @@ def _read_preparation_df_parameters():
                     raise ValueError(f'HX {name} requires increasing positive bounds')
     if not isinstance(data['hx']['application_scope'], str) or not data['hx']['application_scope']:
         raise ValueError('HX application scope is required')
+    reason = data['hx']['gyroid_air_geometry_transfer']
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError('Gyroid air geometry transfer requires a reason')
     calibration = data['hx']['gyroid_air_calibration']
     if not isinstance(calibration, dict) or not calibration or any(
             not isinstance(value, str) or not value for value in calibration.values()):

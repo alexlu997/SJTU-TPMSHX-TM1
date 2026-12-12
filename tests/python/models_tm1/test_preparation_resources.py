@@ -41,7 +41,8 @@ def test_preparation_data_match_frozen_corrections_and_domain():
     (('hx', 'sf', 'air', 'Gyroid'), 0.),
     (('hx', 'domain_m'), [.182, .042]), (('hx', 'domain_m'), [.182, -.042, .042]),
     (('hx', 'runtime_u_mps', 'air', 'Gyroid'), [float('nan'), 23.]),
-    (('hx', 'application_scope'), ''), (('hx', 'gyroid_air_calibration'), {})])
+    (('hx', 'application_scope'), ''), (('hx', 'gyroid_air_calibration'), {}),
+    (('hx', 'gyroid_air_geometry_transfer'), '')])
 def test_preparation_resource_rejects_invalid_fixed_data(tmp_path, monkeypatch, path, value):
     data = resources.load_preparation_df_parameters()
     parent = data

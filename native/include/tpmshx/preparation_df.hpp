@@ -59,7 +59,7 @@ std::pair<DfSelection,DfPair> df_experiment_side(std::uint32_t topology,std::uin
     double cell,double wall,double speed,bool transfer);
 DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer,
     ArrayView<const double> lengths, ArrayView<const double> walls,
-    ArrayView<const double> velocity, bool has_velocity);
+    ArrayView<const double> velocity, bool has_velocity, bool hx_design);
 std::vector<DfPair> df_scales(std::uint32_t topology, const DfSelection& selection,
     ArrayView<const double> lengths, ArrayView<const double> walls);
 std::vector<double> df_apply_scale(ArrayView<const double> base,

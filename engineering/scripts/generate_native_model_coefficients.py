@@ -198,6 +198,8 @@ def df_header(csv_path=None):
         lines.append(nested_array(name, values, (3, 2, 2)))
     lines.append('inline constexpr char hx_application_scope[] = '
                  + json.dumps(hx['application_scope']) + ';')
+    lines.append('inline constexpr char gyroid_air_geometry_transfer[] = '
+                 + json.dumps(hx['gyroid_air_geometry_transfer']) + ';')
     calibration = hx['gyroid_air_calibration']
     lines.append('inline constexpr std::array<std::array<const char*, 2>, '
                  + str(len(calibration)) + '> hx_air_calibration{{')

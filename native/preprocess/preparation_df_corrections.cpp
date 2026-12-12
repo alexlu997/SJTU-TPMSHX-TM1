@@ -44,6 +44,21 @@ double interpolate(double x, const double* values) {
     }
     return result;
 }
+double air_specimen_sf(std::uint32_t topology, double cell, double wall) {
+    const double low = interpolate(wall, data::air_sf[topology][0]);
+    const double high = interpolate(wall, data::air_sf[topology][1]);
+    return low + (cell - data::air_L_nodes.front()) * (high - low)
+               / (data::air_L_nodes.back() - data::air_L_nodes.front());
+}
+double gyroid_air_hx_sf(double cell, double wall) {
+    // ASSUMP-AIR-SF-GEOM-TRANSFER: use the same HX/specimen ratio for all cell geometries.
+    const auto table = [](double length, double thickness) {
+        return air_specimen_sf(1, std::clamp(length, data::air_L_nodes.front(), data::air_L_nodes.back()),
+                                  std::clamp(thickness, data::air_t_nodes.front(), data::air_t_nodes.back()));
+    };
+    const double ratio = data::hx_sf[0][1] / table(data::hx_geometry_mm[0], data::hx_geometry_mm[1]);
+    return table(cell, wall) * ratio;
+}
 }  // namespace
 
 std::uint32_t df_experiment_scope(std::uint32_t topology, std::uint32_t fluid_a,
@@ -142,9 +157,10 @@ QuickDragSelection df_quick_side_selection(std::uint32_t topology, std::uint32_t
         out.scope = "HX-effective";
         return out;
     }
-    if (at_hx) {
+    if (at_hx || topology == 1) {
         out.supported = true;
-        out.scale_F = data::hx_sf[0][topology];
+        out.geometry_transfer = !at_hx;
+        out.scale_F = at_hx ? data::hx_sf[0][topology] : gyroid_air_hx_sf(cell_length_mm, wall_thickness_mm);
         out.campaign = topology == 1 ? data::hx_air_calibration[0][1] : "water-air-hx-7-6";
         out.scope = "HX-effective";
         return out;
@@ -154,11 +170,8 @@ QuickDragSelection df_quick_side_selection(std::uint32_t topology, std::uint32_t
         out.reason = "air geometry outside calibrated 6-8 mm / 0.3-0.5 mm table and 7/0.6 HX; quick design stays smooth";
         return out;
     }
-    const double low = interpolate(wall_thickness_mm, data::air_sf[topology][0]);
-    const double high = interpolate(wall_thickness_mm, data::air_sf[topology][1]);
     out.supported = true;
-    out.scale_F = low + (cell_length_mm - data::air_L_nodes.front()) * (high - low)
-                        / (data::air_L_nodes.back() - data::air_L_nodes.front());
+    out.scale_F = air_specimen_sf(topology, cell_length_mm, wall_thickness_mm);
     out.campaign = "air-specimen-friction";
     out.scope = "core-calibrated";
     return out;
@@ -166,7 +179,7 @@ QuickDragSelection df_quick_side_selection(std::uint32_t topology, std::uint32_t
 
 DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer,
     ArrayView<const double> lengths, ArrayView<const double> walls,
-    ArrayView<const double> velocity, bool has_velocity) {
+    ArrayView<const double> velocity, bool has_velocity, bool hx_design) {
     if (transfer && (topology != 1 || fluid > 1))
         throw std::invalid_argument("HX trend extrapolation is limited to Gyroid air/water");
     if (topology > 1) throw std::invalid_argument("experiment correction supports Diamond/Gyroid only");
@@ -175,13 +188,18 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
                        && at_geometry(walls, data::hx_geometry_mm[1]);
     DfSelection selected{};
     selected.scale_K = 1.;
-    if (!transfer && fluid == 0 && !geometry) {
+    // A specimen query keeps its own table, even if the caller supplies a speed.
+    const bool air_geometry_transfer = hx_design && !transfer && fluid == 0 && topology == 1 && !geometry;
+    if (air_geometry_transfer && (lengths.size != 1 || walls.size != 1
+            || !std::isfinite(lengths[0]) || !std::isfinite(walls[0])))
+        throw std::invalid_argument("Gyroid air HX transfer requires a single finite cell geometry");
+    if (!transfer && fluid == 0 && !geometry && !air_geometry_transfer) {
         selected.campaign = 0;
         selected.scope = 0;
         return selected;
     }
     const bool water_geometry_transfer = !transfer && fluid == 1 && !geometry;
-    if (!geometry && !water_geometry_transfer)
+    if (!geometry && !water_geometry_transfer && !air_geometry_transfer)
         throw std::invalid_argument(std::string(fluid_names[fluid])
             + " HX experiment calibration is valid only for the matching D/G-7-6 geometry (L=7 mm, t=0.6 mm)");
     if (water_geometry_transfer) {
@@ -205,8 +223,8 @@ DfSelection df_select(std::uint32_t topology, std::uint32_t fluid, bool transfer
     selected.scope = 1;
     selected.flags = TPMSHX_DF_FLAG_HX
         | (transfer ? TPMSHX_DF_FLAG_CONTINUOUS_TRANSFER : 0u)
-        | (water_geometry_transfer ? TPMSHX_DF_FLAG_GEOMETRY_TRANSFER : 0u);
-    selected.scale_F = data::hx_sf[fluid][topology];
+        | (water_geometry_transfer || air_geometry_transfer ? TPMSHX_DF_FLAG_GEOMETRY_TRANSFER : 0u);
+    selected.scale_F = air_geometry_transfer ? gyroid_air_hx_sf(lengths[0], walls[0]) : data::hx_sf[fluid][topology];
     for (std::size_t i = 0; i < 2; ++i) {
         selected.application_u[i] = data::application_u[fluid][topology][i];
         selected.calibration_u[i] = data::calibration_u[fluid][topology][i];
@@ -246,7 +264,7 @@ std::vector<DfPair> df_scales(std::uint32_t topology, const DfSelection& selecte
 std::pair<DfSelection,DfPair> df_experiment_side(std::uint32_t topology,std::uint32_t fluid,
     double cell,double wall,double speed,bool transfer) {
     try {
-        const auto selected=df_select(topology,fluid,transfer,{&cell,1},{&wall,1},{&speed,1},true);
+        const auto selected=df_select(topology,fluid,transfer,{&cell,1},{&wall,1},{&speed,1},true,true);
         if (selected.branch) return {selected,{selected.scale_K,selected.scale_F}};
         return {selected,df_scales(topology,selected,{&cell,1},{&wall,1}).front()};
     } catch (const VelocityOutsideWindow&) {

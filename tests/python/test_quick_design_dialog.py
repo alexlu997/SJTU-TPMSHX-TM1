@@ -171,7 +171,8 @@ def test_verify_saved_inputs_display_and_export(screened_design, monkeypatch, tm
                      coarse_conditions=[condition], fine_conditions=[fine] if fine_enabled else [],
                      fine_check_status="passed_" + track if fine_enabled else "skipped",
                      coarse_summary=dict(constraints_passed=True, unapproved_rejects=[]), fine_flip_reasons=[])
-        recommended = dict(rank_3d=1, exceptions_used=["low_re_corners"] if track == "exploration" else [],
+        exceptions = ["low_re_corners", "air_geometry_transfer"] if track == "exploration" else []
+        recommended = dict(rank_3d=1, exceptions_used=exceptions,
                            low_re_heat_share_max=dict(A=0., B=.0165338)) if fine_enabled else None
         return dict(format="quick_design_verify_3d_v1", candidates=[entry], recommendation_track=track,
                     recommended_config_id=entry["config_id"] if fine_enabled else None, recommended=recommended,
@@ -199,6 +200,8 @@ def test_verify_saved_inputs_display_and_export(screened_design, monkeypatch, tm
     elif track == "exploration":
         assert "探索推荐" in panel.label.text() and "800" in panel.label.styleSheet()
         assert "低 Re 死角" in panel.details.text()
+        assert "ASSUMP-AIR-SF-GEOM-TRANSFER" in panel.details.text()
+        assert "换热器与试件的 sF 比值不随胞元几何变化" in panel.details.text()
         assert "热侧 A 0.00%，冷侧 B 1.65%" in panel.details.text()
     else:
         assert panel.label.text() == page._status_short == "待核"
@@ -362,8 +365,9 @@ def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(m
     _wait_for(page.is_idle, timeout=30)
     assert seen_verify_df_modes[-1] == "cfd_smooth"
 
-    # 3. Experimental requested on uncalibrated air geometry (Gyroid 5/0.4) -> stayed smooth shown read-only.
+    # 3. Diamond air outside the specimen table stays smooth.
     page.df_mode_selector.set_value("experimental")
+    page.combo_qd_cell_topo.setCurrentText("Diamond")
     page.le_qd_cell_l.setText("5.0")
     page.le_qd_cell_t.setText("0.4")
     page._qd_run_btn.click()

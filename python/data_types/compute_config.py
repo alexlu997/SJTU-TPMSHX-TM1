@@ -649,7 +649,7 @@ class ComputeConfig:
                     continue  # Preparation checks calibration after resolving the prescribed flow.
                 try:
                     selection = _native_df.selection(ge.tpms, fl.type, ge.L_cell_mm, ge.t_wall_mm,
-                                                     fl.u_mps, transfer=transfer)
+                                                     fl.u_mps, transfer=transfer, hx_design=True)
                     if not selection.branch:
                         _native_df.scales(ge.tpms, selection, ge.L_cell_mm, ge.t_wall_mm)
                 except ValueError as exc:

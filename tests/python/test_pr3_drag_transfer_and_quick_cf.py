@@ -2,7 +2,7 @@
 
 Covers:
 1. Decision 1a-A: size transfer and unknown port transfer flags & scope text.
-2. Decision 1b (water part only): water non-7/0.6 HX geometry transfer; air unchanged.
+2. Decision 1b: water and Gyroid air HX geometry transfer.
 3. Decision 1c-A: research admission of speeds inside application_u_mps outside [0.9 lo, 1.1 hi].
 4. Opus C1: any transfer/extrapolation flag forces strict design_eligible == False in C++ result_stage.
 5. Decision 5-A: Quick Design inertial cF scaling from preparation_df_v1.json and single-drag-basis rule.
@@ -274,9 +274,148 @@ def test_decision_1b_water_non_7_06_uses_topology_hx_factor_with_geometry_transf
 
 
 @pytest.mark.parametrize("l_mm,t_mm", [(5.0, 0.4), (6.0, 0.6), (4.0, 0.3)])
-def test_decision_1b_air_outside_specimen_table_stays_rejected(l_mm, t_mm):
+def test_decision_1b_air_specimen_query_rejects_outside_table(l_mm, t_mm):
     with pytest.raises(ValueError):
         correction_scale("Gyroid", "air", l_mm, t_mm, 12.0)
+
+
+def _gyroid_air_reference(cell, wall):
+    """Interpolate the raw specimen rows independently and normalize them at the HX geometry."""
+    import numpy as np
+
+    ref = _independent_df_json()
+    specimen = ref["air_specimen"]
+    hx = ref["hx"]
+
+    def table(length, thickness):
+        values = [np.interp(thickness, specimen["t_nodes_mm"], row) for row in specimen["sf"]["Gyroid"]]
+        return np.interp(length, specimen["L_nodes_mm"], values)
+
+    ratio = hx["sf"]["air"]["Gyroid"] / table(*hx["geometry_mm"])
+    return table(cell, wall), table(cell, wall) * ratio
+
+
+def test_gyroid_air_hx_transfer_and_specimen_separation():
+    hx = _independent_df_json()["hx"]
+    for cell, wall in [(7., .6), (6., .3), (6., .5), (8., .3), (8., .5), (7., .4),
+                       (6.25, .35), (7.5, .45), (5., .4), (10., .7)]:
+        raw, expected = _gyroid_air_reference(cell, wall)
+        quick = _native_df.quick_side_selection("Gyroid", "air", cell, wall)
+        selected = _native_df.selection("Gyroid", "air", cell, wall, 10., hx_design=True)
+        transfer = (cell, wall) != (7., .6)
+        assert quick["supported"] and quick["scope"] == "HX-effective"
+        assert quick["campaign"] == hx["gyroid_air_calibration"]["version"]
+        assert quick["geometry_transfer"] is transfer
+        assert quick["scale_F"] == selected.scale_F == pytest.approx(expected, abs=1e-14, rel=0)
+        if 6 <= cell <= 8 and .3 <= wall <= .5:
+            for speed in (None, 10.):
+                _, sf, campaign, scope = correction_scale("Gyroid", "air", cell, wall, speed)
+                assert (campaign, scope) == ("air-specimen-friction", "core-calibrated")
+                assert sf == pytest.approx(raw, abs=1e-15, rel=0)
+        if (cell, wall) == (10., .7):
+            # The multiplier has a limit here. The fixed CFD grid still excludes this cell.
+            with pytest.raises(ValueError, match="CFD grid"):
+                prepare_case(_shanghai_air_water_cfg(l_mm=cell, t_mm=wall), case_id="outside-cfd")
+            continue
+        cfg = _shanghai_air_water_cfg(l_mm=cell, t_mm=wall, air_u=10.)
+        cfg.validate()
+        app = prepare_case(cfg, case_id="air-geometry").parameters["df_application"]["A"]
+        assert app["scale_K"] == 1. and app["scale_F"] == quick["scale_F"]
+        assert app.get("geometry_extrapolation", False) is transfer
+        if transfer:
+            reason = hx["gyroid_air_geometry_transfer"]
+            assert "ASSUMP-AIR-SF-GEOM-TRANSFER" in reason and "HX/specimen" in reason
+            assert list(app["transfer_flags"]) == [reason]
+            assert app["application_scope"] == reason
+            assert app["geometry_application"] == "gyroid-air-geometry-transfer"
+        else:
+            assert app["scale_F"] == hx["sf"]["air"]["Gyroid"]
+            assert "transfer_flags" not in app
+
+
+def test_gyroid_air_hx_calibrated_and_transferred_cells_share_one_study_basis():
+    rows = []
+    for cell, wall in ((7., .6), (6., .4)):
+        cfg = _shanghai_air_water_cfg(l_mm=cell, t_mm=wall, air_u=10.)
+        cfg.fluid_B = FluidConfig(type="air", u_mps=10., T_in_K=350., P_in_Pa=150_000.)
+        prepared = prepare_case(cfg, case_id="air-study")
+        app = prepared.parameters["df_application"]
+        sources = {side: verify_3d._drag_source_entry(side, app[side], {}, cfg.df_mode) for side in ("A", "B")}
+        rows.append({"eligibility": {"drag_sources": sources}})
+    _, records, consistent, signatures = verify_3d._collect_per_side_drag_sources(rows)
+    assert consistent and len(records) == len(signatures) == 1
+    for side in ("A", "B"):
+        calibrated, transferred = [row["eligibility"]["drag_sources"][side] for row in rows]
+        assert calibrated["scale_F"] != transferred["scale_F"]
+        assert "geometry_application" not in calibrated
+        assert transferred["geometry_application"] == "gyroid-air-geometry-transfer"
+        assert verify_3d._known_side_source_key(records[0][side]) == (
+            "experimental", _independent_df_json()["hx"]["gyroid_air_calibration"]["version"], "HX-effective"
+        )
+
+
+def test_gyroid_air_hx_continuity_and_speed_window():
+    def factor(cell, wall):
+        return _native_df.quick_side_selection("Gyroid", "air", cell, wall)["scale_F"]
+
+    for cell, wall in ((6., .4), (8., .4), (7., .3), (7., .5), (7., .6)):
+        center = factor(cell, wall)
+        for step in (-1e-8, 1e-8):
+            assert factor(cell + step, wall) == pytest.approx(center, rel=0, abs=2e-8)
+            assert factor(cell, wall + step) == pytest.approx(center, rel=0, abs=2e-8)
+    for speed in (2., 24.60):
+        cfg = _shanghai_air_water_cfg(l_mm=6., t_mm=.4, air_u=speed)
+        with pytest.raises(ValueError, match="air HX experiment calibration requires"):
+            cfg.validate()
+        with pytest.raises(ValueError, match="air HX experiment calibration requires"):
+            prepare_case(cfg, case_id="air-geometry-speed")
+
+
+@pytest.mark.parametrize("cell", [6., 8.])
+def test_gyroid_air_hx_exploration_only_at_10_mps(cell):
+    cfg = _shanghai_air_water_cfg(l_mm=cell, t_mm=.4, air_u=10.)
+    cfg.fluid_B = FluidConfig(type="air", u_mps=10., T_in_K=350., P_in_Pa=150_000.)
+    field = run_case(prepare_case(cfg, case_id="air-geometry-10"))
+    q = evaluate(field).qualification
+    assert q["design"]["eligible"] is False
+    assert tuple(q["design"]["reasons"]) == ("calibration_transfer",)
+    assert tuple(q["design"]["transfer_flags"]) == ("A:geometry_extrapolation", "B:geometry_extrapolation")
+    claims = claim_fields("run", q, applicability_evidence=field.metadata["applicability_evidence"])
+    assert claims["experimental_validation"] == EXPERIMENTAL_VALIDATION_NOT_ESTABLISHED
+    for enabled in (False, True):
+        acceptance = evaluate_research_acceptance(field, q, corner_limit=.05, allow_calibration_transfer=enabled)
+        decision = verify_3d.detect_transfer_and_extrapolation_flags(field.metadata, q, claims, acceptance)
+        assert decision["formal_eligible"] is False
+        assert decision["exploration_eligible"] is enabled
+        assert decision["exceptions_used"] == (["air_geometry_transfer"] if enabled else [])
+
+
+@pytest.mark.parametrize("cell", [6., 8.])
+def test_gyroid_air_quick_sizing_and_forward_use_hx_drag(cell):
+    from tm1.physical_models.design_fluids import fluid_props
+    from tm1.physical_models.tpms_calc import geometry
+
+    props = [fluid_props("air", temp, 150_000.) for temp in (400., 350.)]
+    area = geometry("Gyroid", cell, .4, 16.)["epsilon"] * .5 * .042**2
+    dc = DesignCase(
+        case=1, hot_fluid="air", T_in_h=400., P_in_h=150_000., mdot_h=10. * props[0].rho * area,
+        cold_fluid="air", T_in_c=350., P_in_c=150_000., mdot_c=10. * props[1].rho * area,
+        Q=100., dPlim_h=.2, dPlim_c=.2,
+    )
+    args = (dc, "Gyroid", cell, .4, .042, .182, "counter")
+    sizing = pressure_fractions(*args, df_mode="experimental")
+    result = forward(*args, df_mode="experimental")
+    _, expected = _gyroid_air_reference(cell, .4)
+    k0, cf0 = _independent_smooth_k_cf("Gyroid", cell, .4)
+    for i, (side, temp, fraction) in enumerate((("A", 400., result.dP_hot_frac), ("B", 350., result.dP_cold_frac))):
+        drag = result.drag_basis["sides"][side]
+        assert drag["geometry_transfer"] is True
+        assert drag["scale_F"] == pytest.approx(expected, rel=1e-14)
+        flux = 10. * props[i].rho
+        force = props[i].mu * flux / k0 + expected * cf0 * flux**2
+        p_out = math.sqrt(150_000.**2 - 2. * 287.05 * temp * .182 * force)
+        assert sizing[i] == pytest.approx((150_000. - p_out) / 150_000., rel=1e-12)
+        assert fraction == pytest.approx(sizing[i], rel=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -466,8 +605,8 @@ def test_decision_5a_quick_design_scales_only_cf_and_matches_independent_formula
     assert sel_water_g65["geometry_transfer"] is True
     sel_air_d85 = _native_df.quick_side_selection("Diamond", "air", 8.0, 0.5)
     assert sel_air_d85["supported"] is True and sel_air_d85["scale_F"] == pytest.approx(expected_sf_air_d85, rel=0.0, abs=1e-15)
-    # Air outside specimen table stays smooth in quick design.
-    sel_air_54 = _native_df.quick_side_selection("Gyroid", "air", 5.0, 0.4)
+    # Diamond air outside the specimen table stays smooth.
+    sel_air_54 = _native_df.quick_side_selection("Diamond", "air", 5.0, 0.4)
     assert sel_air_54["supported"] is False and sel_air_54["scale_F"] == 1.0
     # sCO2 and CO2 stay smooth in quick design (never replaced with Gyroid/Diamond air/water factors).
     assert _native_df.quick_side_selection("Gyroid", "sco2", 7.0, 0.6)["supported"] is False
@@ -551,16 +690,16 @@ def test_decision_5a_quick_design_sizing_and_forward_agree_and_study_never_mixes
     assert "drag_basis" not in candidate_row(d_smooth)
     assert "drag_basis" in candidate_row(d_exp)
 
-    # 2. Mixed-basis study (Gyroid 7/0.5 specimen + Gyroid 7/0.6 HX) MUST NOT mix drag bases:
+    # 2. Mixed-basis study (Diamond 7/0.5 specimen + Diamond 7/0.6 HX) MUST NOT mix drag bases:
     #    stays smooth for the entire study and records why!
-    basis = resolve_study_drag_basis([dc], [("Gyroid", 7.0, 0.5), ("Gyroid", 7.0, 0.6)], df_mode="experimental")
+    basis = resolve_study_drag_basis([dc], [("Diamond", 7.0, 0.5), ("Diamond", 7.0, 0.6)], df_mode="experimental")
     assert basis["requested_df_mode"] == "experimental"
     assert basis["effective_df_mode"] == "cfd_smooth"
     assert basis["stayed_smooth"] is True
     assert "mix" in basis["reason"].lower()
 
     # And run_design applies that single-drag-basis rule end-to-end (results match cfd_smooth!).
-    mixed_nodes = dict(topo=["Gyroid"], l=[7.0], t=[0.5, 0.6])
+    mixed_nodes = dict(topo=["Diamond"], l=[7.0], t=[0.5, 0.6])
     res_mixed, best_mixed = run_design(
         [dc], mode="auto", arrangement="cross",
         nodes=mixed_nodes,
@@ -820,7 +959,7 @@ def test_r1_05_refinement_and_cli_verify_3d_inherit_study_drag_basis(tmp_path, m
         cold_fluid="air", T_in_c=300.0, P_in_c=200_000.0, mdot_c=0.5,
         Q=8_000.0, dPlim_h=0.10, dPlim_c=0.10,
     )
-    mixed_nodes = dict(topo=["Gyroid"], l=[7.0], t=[0.5, 0.6])
+    mixed_nodes = dict(topo=["Diamond"], l=[7.0], t=[0.5, 0.6])
     res_exp, best_exp = run_design(
         [dc], mode="auto", arrangement="cross", nodes=mixed_nodes,
         refine=True, prop_model="const", max_span_m=0.60, max_length_m=0.60,
@@ -866,8 +1005,7 @@ def test_r1_05_refinement_and_cli_verify_3d_inherit_study_drag_basis(tmp_path, m
 
 
 def test_r1_06_per_candidate_drag_basis_records_own_scale_f_and_geometry_transfer():
-    ref = _independent_df_json()
-    # Air specimen study across L=6 and L=8 (t=0.5): distinct per-candidate scale_F!
+    # The same Gyroid air HX basis gives a different factor for each candidate.
     dc_air = DesignCase(
         case=1,
         hot_fluid="air", T_in_h=400.0, P_in_h=150_000.0, mdot_h=1.0,
@@ -881,11 +1019,17 @@ def test_r1_06_per_candidate_drag_basis_records_own_scale_f_and_geometry_transfe
         n_jobs=1, df_mode="experimental",
     )
     assert len(res_air) == 2
-    sf_6_05 = float(ref["air_specimen"]["sf"]["Gyroid"][0][2])
-    sf_8_05 = float(ref["air_specimen"]["sf"]["Gyroid"][1][2])
-    assert sf_6_05 != sf_8_05
-    assert res_air[0].drag_basis["sides"]["A"]["scale_F"] == pytest.approx(sf_6_05, rel=0, abs=1e-15)
-    assert res_air[1].drag_basis["sides"]["A"]["scale_F"] == pytest.approx(sf_8_05, rel=0, abs=1e-15)
+    study = resolve_study_drag_basis([dc_air], [("Gyroid", 7., .6), ("Gyroid", 6., .4),
+                                                ("Gyroid", 5., .4)], df_mode="experimental")
+    assert not study["stayed_smooth"] and study["effective_df_mode"] == "experimental"
+    assert study["refine_bounds"] == ((4., 8.), (.3, .6))
+    assert {d.l for d in res_air} == {6., 8.}
+    for d in res_air:
+        _, expected = _gyroid_air_reference(d.l, d.t)
+        for side in d.drag_basis["sides"].values():
+            assert side["scale_F"] == pytest.approx(expected, rel=0, abs=1e-15)
+            assert side["geometry_transfer"] is True
+            assert side["campaign"] == study["sides"]["A"]["campaign"]
 
     # Water study across 7/0.6 and 6/0.5: geometry_transfer False on 7/0.6, True on 6/0.5!
     dc_water = DesignCase(

@@ -825,7 +825,7 @@ DfPair drag_factors(const Input& input,const Inlet& inlet,std::size_t index,Reco
             const bool allow_transfer=inlet.fluid==Fluid::air || inlet.fluid==Fluid::water;
             const bool size_transfer=allow_transfer && !campaign_domain;
             const bool port_transfer=allow_transfer && !port_is_calibrated(input,inlet,campaign_domain);
-            const bool water_geom=(selection.flags & TPMSHX_DF_FLAG_GEOMETRY_TRANSFER)!=0;
+            const bool geometry_transfer=(selection.flags & TPMSHX_DF_FLAG_GEOMETRY_TRANSFER)!=0;
             if (size_transfer) {
                 selection.flags |= TPMSHX_DF_FLAG_SIZE_TRANSFER;
                 evidence.size_transfer=true;
@@ -836,22 +836,24 @@ DfPair drag_factors(const Input& input,const Inlet& inlet,std::size_t index,Reco
                 evidence.port_transfer=true;
                 evidence.transfer_flags.push_back("unknown port transfer");
             }
-            if (water_geom) {
+            if (geometry_transfer) {
+                const bool air=inlet.fluid==Fluid::air;
                 evidence.geometry_extrapolation=true;
-                evidence.geometry_application="water-geometry-transfer";
+                evidence.geometry_application=air?"gyroid-air-geometry-transfer":"water-geometry-transfer";
                 evidence.reference_geometry_mm=std::array<double,2>{df_data::hx_geometry_mm[0],df_data::hx_geometry_mm[1]};
-                evidence.transfer_flags.push_back("geometry transfer of drag calibration (water, single geometry source)");
+                evidence.transfer_flags.push_back(air?df_data::gyroid_air_geometry_transfer:
+                    "geometry transfer of drag calibration (water, single geometry source)");
             }
             if (continuous) {
                 evidence.application_scope="Exploratory Gyroid air/water geometry transfer of frozen 7/0.6 HX factors; accuracy unvalidated";
                 evidence.transfer_policy="frozen-hx-7-0.6-trend";
-            } else if (size_transfer || port_transfer || water_geom) {
+            } else if (size_transfer || port_transfer || geometry_transfer) {
                 std::string scope_text;
                 if (size_transfer || port_transfer)
                     scope_text="core drag only, no manifold loss, no physical validation at this size or port layout";
-                if (water_geom) {
+                if (geometry_transfer) {
                     if (!scope_text.empty()) scope_text+="; ";
-                    scope_text+="geometry transfer of drag calibration (water, single geometry source)";
+                    scope_text+=evidence.transfer_flags.back();
                 }
                 evidence.application_scope=std::move(scope_text);
             } else {
@@ -862,7 +864,7 @@ DfPair drag_factors(const Input& input,const Inlet& inlet,std::size_t index,Reco
             const auto fluid=std::string(fluid_name(inlet.fluid));
             const auto topology=std::string(topology_name(input.geometry.topology));
             const auto label="[D-F extrap] "+fluid+"/"+topology+"; frozen sF; "+
-                (continuous?"research transfer":(size_transfer||port_transfer||water_geom?"calibrated drag transfer":"approved application"))+"; reference window ["+
+                (continuous?"research transfer":(size_transfer||port_transfer||geometry_transfer?"calibrated drag transfer":"approved application"))+"; reference window ["+
                 decimal(selection.application_u[0])+", "+decimal(selection.application_u[1])+"] m/s; "+evidence.application_scope;
             records.range({"df-experimental",fluid,topology},index?"B":"A","prepared-df",layout,label,
                 "inlet u","m/s",{selection.runtime_u[0],selection.runtime_u[1]},inlet.velocity_m_s,

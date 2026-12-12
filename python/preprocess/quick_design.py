@@ -107,7 +107,9 @@ def resolve_study_drag_basis(cases, combos, df_mode: str = 'cfd_smooth') -> dict
             air_t = df_params['air_specimen']['t_nodes_mm']
             l_lo, l_hi = max(l_lo, float(air_l[0])), min(l_hi, float(air_l[-1]))
             t_lo, t_hi = max(t_lo, float(air_t[0])), min(t_hi, float(air_t[-1]))
-        elif info['fluid'] == 'air' and info['scope'] == 'HX-effective':
+        elif (info['fluid'] == 'air' and info['scope'] == 'HX-effective'
+              and info['campaign'] != df_params['hx']['gyroid_air_calibration']['version']):
+            # Only Diamond air requires the exact HX geometry during refinement.
             hx_l, hx_t = df_params['hx']['geometry_mm']
             l_lo, l_hi = float(hx_l), float(hx_l)
             t_lo, t_hi = float(hx_t), float(hx_t)

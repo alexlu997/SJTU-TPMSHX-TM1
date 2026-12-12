@@ -1151,6 +1151,10 @@ class QuickVerificationPanel(QWidget):
                         "size_transfer": "尺寸迁移（决策 1a-A，仅芯体阻力，无实物验证）",
                         "unknown_port_transfer": "未知/自定义端口迁移（决策 1a-A，无联箱压损与实物验证）",
                         "water_geometry_transfer": "水侧单几何来源迁移（决策 1b 水侧）",
+                        "air_geometry_transfer": (
+                            "Gyroid 空气侧阻力标定几何迁移（ASSUMP-AIR-SF-GEOM-TRANSFER）"
+                            "。假定换热器与试件的 sF 比值不随胞元几何变化。仅有一种换热器胞元几何，迁移未经验证"
+                        ),
                         "df_speed_admission": "准备窗内速度研究准入（决策 1c-A，该速度无实测数据）",
                     }
                     used = recommended["exceptions_used"]

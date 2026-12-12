@@ -343,9 +343,9 @@ def test_2d_and_3d_apply_the_same_coefficients_once():
 
     def cfg(nz):
         return ComputeConfig(
-            fluid_A=FluidConfig(type="air", u_mps=2, T_in_K=400,
+            fluid_A=FluidConfig(type="air", u_mps=10, T_in_K=400,
                                 P_in_Pa=150000),
-            fluid_B=FluidConfig(type="air", u_mps=2, T_in_K=300,
+            fluid_B=FluidConfig(type="air", u_mps=10, T_in_K=300,
                                 P_in_Pa=150000),
             geometry=GeometryConfig(
                 tpms="Gyroid", L_cell_mm=7, t_wall_mm=0.4,

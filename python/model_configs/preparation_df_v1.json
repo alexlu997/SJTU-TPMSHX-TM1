@@ -175,6 +175,7 @@
       }
     },
     "application_scope": "7/0.6 mm, 0.182 x 0.042 x 0.042 m HX measured combinations and approved port validation; not an arbitrary T/P/mdot domain or independent cold-side sCO2 pressure-drop validation",
+    "gyroid_air_geometry_transfer": "geometry transfer of drag calibration (air Gyroid, ASSUMP-AIR-SF-GEOM-TRANSFER). The HX/specimen sF ratio is assumed constant for all cell geometries. Only one HX geometry has data.",
     "gyroid_air_calibration": {
       "version": "shanghai-air-straight-3d-20260401-v2",
       "source": "experiments/water_air/water-air_G7-t0p6_shanghai_experiment_20260401.xlsx",
