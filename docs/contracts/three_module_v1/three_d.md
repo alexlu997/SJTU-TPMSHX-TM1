@@ -83,6 +83,40 @@ All dimensional duties here are W and mass flows kg/s. No division by depth
 occurs. Numerical convergence stays independent from metric availability.
 Solid mass requires an explicit density. Conductivity cannot supply it.
 
+## Fixed port segments for 3D studies
+
+Set `flags.fixed_port_x_cells` explicitly to select this grid for a parametric study.
+Omit it for existing grids. Set `flags.port_wall_refine` to `false`.
+The five integers count cells from x = 0 through the first gap, left port,
+middle gap, right port and last gap. Each count must be at least 2.
+Their sum must equal `Nx`. Keep the counts and port order fixed as the width changes.
+For example, use `[2, 12, 24, 12, 2]` with `52 × 24 × 9` and
+`[4, 24, 48, 24, 4]` with `104 × 32 × 18` for the Shanghai width study.
+
+Only one side has partial ports. Its flow direction is ±y or ±z.
+Its two windows must span the full second transverse axis.
+The other side uses full faces. Each x segment must exceed 0.1% of the domain length.
+Preparation rejects an invalid layout. It divides each segment into equal cells
+and closes the last cell at the port edge or wall.
+The port indices stay fixed. Compare physical edges and openings to identify a design.
+
+The y and z widths scale with the domain from a 42 mm wall profile.
+Each end has four layers. The first layer is 0.056 mm and the growth factor is 3.24.
+Use `Ny >= 10` and `Nz >= 9`. Below 18 z cells, sample the 18-cell edges
+at equal steps in cell index. For 9 cells, add each adjacent pair of widths.
+All counts include the wall layers.
+
+The input snapshot and `parameters.fixed_port_x_cells` store the five counts.
+A desktop study preset uses `combos.combo_grid = 2` and the same five
+`fixed_port_x_cells` values at the top level. Only such a preset adds this choice.
+The solver reads the saved widths and openings directly. The grid does not
+change the outlet treatment or activate the port/wall energy option.
+
+Check admission again on the fine grid. The low-Re heat share depends on the grid.
+In the metre-scale staggered-port study at a width fraction of 0.1923,
+the water share rose from 4.958% to 5.812%. The coarse grid passed the 5% limit.
+The fine grid failed it. Agreement of the six metrics alone cannot qualify a design.
+
 ## Saved flow controls and warnings
 
 The saved 3D stage selects the sCO₂ Nu coefficient from the validated model and topology.

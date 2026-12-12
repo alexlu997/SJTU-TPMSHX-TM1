@@ -24,6 +24,9 @@ Values segment_lengths(const Values& ordered_bounds);
 double python_sum(const Values& values);
 std::vector<std::uint8_t> aligned_filter(double length,const Values& points);
 Aligned aligned(std::size_t count,const Values& ordered_bounds);
+using PortSegments=std::array<std::size_t,5>;
+std::array<Values,3> fixed_port_grid(const Values& lengths,const std::array<std::size_t,3>& counts,
+    const std::vector<Port>& ports,const PortSegments& x_cells,std::size_t max_cells);
 Values uniform(std::size_t count,double length);
 Values wall(double width,std::size_t bulk,std::size_t layers,double first,double growth);
 WallSpec wall_spec(std::size_t dimensions,std::size_t knots);

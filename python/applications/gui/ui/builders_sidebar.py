@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
@@ -419,7 +418,7 @@ def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
 
     try:
         is_3d = window.combo_dim.currentIndex() == 1
-        cur_cfg = asdict(config_from_window(window, strict=True, force_3d=is_3d))
+        cur_cfg = config_from_window(window, strict=True, force_3d=is_3d).to_dict()
     except (ValueError, TypeError):
         return True
 

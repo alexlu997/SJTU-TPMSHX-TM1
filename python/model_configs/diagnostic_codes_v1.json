@@ -166,6 +166,7 @@
         "tpmshx_geometry_grid_aligned_v1",
         "tpmshx_geometry_grid_breaks_2d_v1",
         "tpmshx_geometry_grid_continuous_centres_v1",
+        "tpmshx_geometry_grid_fixed_port_v1",
         "tpmshx_geometry_grid_fractions_v1",
         "tpmshx_geometry_grid_overlap_v1",
         "tpmshx_geometry_grid_partial_v1",

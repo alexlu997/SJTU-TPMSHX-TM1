@@ -287,10 +287,18 @@
       "type": "object",
       "properties": {
         "port_wall_refine": {"type": "boolean"},
+        "fixed_port_x_cells": {
+          "description": "Select fixed x segments and graded y and z walls for a 3D study.",
+          "type": "array", "minItems": 5, "maxItems": 5,
+          "items": {"type": "integer", "minimum": 2}
+        },
         "variable_rho_cp": {"type": "boolean"},
         "temp_unit": {"enum": ["K", "C"]}
       },
       "required": ["port_wall_refine", "variable_rho_cp", "temp_unit"],
+      "dependentSchemas": {
+        "fixed_port_x_cells": {"properties": {"port_wall_refine": {"const": false}}}
+      },
       "additionalProperties": false
     },
     "Sco2NuConfig": {

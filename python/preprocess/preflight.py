@@ -20,10 +20,12 @@ from typing import List, Optional
 
 import numpy as np
 
-from tm1.data_types.compute_config import ComputeConfig, bc_to_dict, validate_air_inlet_pressure
+from tm1.data_types.compute_config import (
+    ComputeConfig, bc_to_dict, validate_air_inlet_pressure, validate_fixed_port_grid,
+)
 from tm1.data_types.validator import cross_axes_for_dir, validate_geometry
 from tm1.physical_models.grid import (
-    build_grid_2d, build_port_wall_grid,
+    build_fixed_port_grid, build_grid_2d, build_port_wall_grid,
 )
 
 _STREAM_MIN_CELLS = 20
@@ -85,6 +87,7 @@ def compute_preflight(
     T_inB: Optional[float] = None,
     port_wall_refine: bool = False,
     zone_axis: Optional[str] = None,
+    fixed_port_x_cells: tuple[int, ...] | None = None,
 ) -> Preflight:
     """Run the grid-legality checks. Returns findings; never raises."""
     out = Preflight()
@@ -110,7 +113,11 @@ def compute_preflight(
     grid_edges = {}
     refine_tag = 'uniform (no refine)'
     try:
-        if not is_3d:
+        if fixed_port_x_cells is not None:
+            validate_fixed_port_grid(fixed_port_x_cells, nx=Nx, is_3d=is_3d, port_wall_refine=port_wall_refine)
+            widths = build_fixed_port_grid((L, H, Lz), (Nx, Ny, Nz), ports, fixed_port_x_cells)
+            refine_tag = 'fixed x segments with graded y and z walls'
+        elif not is_3d:
             dx, dy, x_breaks, y_breaks, refinement_error = build_grid_2d(
                 L, H, Nx, Ny, ports, zone_axis=zone_axis, port_wall_refine=port_wall_refine)
             if refinement_error:
@@ -242,6 +249,7 @@ def preflight_config(config: ComputeConfig) -> Preflight:
         Nx=solver.Nx, Ny=solver.Ny, Nz=solver.Nz,
         is_3d=config.is_3d,
         port_wall_refine=config.flags.port_wall_refine,
+        fixed_port_x_cells=config.flags.fixed_port_x_cells,
         zone_axis=config.zones.axis if config.zones.enabled else None,
         fluid_A=port_config(config.bc_A), fluid_B=port_config(config.bc_B),
         T_inA=config.fluid_A.T_in_K, T_inB=config.fluid_B.T_in_K)

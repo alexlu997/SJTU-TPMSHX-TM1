@@ -70,12 +70,21 @@ class CaseFiles:
         self.active_workspace = self.store.get_active_workspace()
         self.active_preset_name = None
 
+    def _set_study_grid(self, cells):
+        """Show the third grid choice only for a preset with fixed x counts."""
+        grid = self.window.combo_grid
+        if grid.count() == 3:
+            grid.removeItem(2)
+        if cells is not None:
+            grid.addItem("固定端口分段 " + "/".join(map(str, cells)), list(cells))
+
     def set_shanghai_grid(self, *, is_3d):
         window = self.window
         from tm1.physical_models.grid import SHANGHAI_GRID_2D, SHANGHAI_GRID_3D
         counts = SHANGHAI_GRID_3D if is_3d else SHANGHAI_GRID_2D
         for axis, count in zip('xyz', counts):
             getattr(window, 'le_N' + axis).setText(str(count))
+        self._set_study_grid(None)
         window.combo_grid.setCurrentIndex(window.combo_grid.findData(True))
         window._user_edited_grid = True
 
@@ -180,6 +189,8 @@ class CaseFiles:
             if ('chk_port_wall_refine' in preset.get('checks', {})
                     and 'combo_grid' not in preset.get('combos', {})):
                 merged['combos']['combo_grid'] = int(preset['checks']['chk_port_wall_refine'])
+            if merged['combos'].get('combo_grid') != 2 and 'fixed_port_x_cells' not in preset:
+                merged.pop('fixed_port_x_cells', None)
             preset = merged
         # Cross-field requirements belong to the effective input, before any
         # widget signal or result invalidation can change the current state.
@@ -221,6 +232,7 @@ class CaseFiles:
                 try: w.setText(str(txt))
                 except Exception: pass
         self.set_sco2_nu_parameters(preset.get('sco2_nu_parameters', {}))
+        self._set_study_grid(preset.get('fixed_port_x_cells'))
         combos = dict(preset.get('combos') or {})
         combos.setdefault('combo_df_mode', 0)  # legacy saved inputs used smooth CFD
         combos.setdefault('combo_sco2_nu_mode', 0)
@@ -323,7 +335,7 @@ class CaseFiles:
                 raise ValueError('Invalid saved 3D views')
             for state in views.values():
                 validate_color_range_state(state)
-        if complete and set(preset) - {'sco2_nu_parameters', 'continuous_field', 'optimization_conditions', 'optimization_controls',
+        if complete and set(preset) - {'fixed_port_x_cells', 'sco2_nu_parameters', 'continuous_field', 'optimization_conditions', 'optimization_controls',
                                       'optimization_mass_requirements', 'optimization_bounds'} != {'name', 'temp_unit', 'line_edits',
                                        'combos', 'checks', 'zone_inputs'}:
             raise ValueError('Incomplete or unsupported preset fields.')
@@ -454,6 +466,8 @@ class CaseFiles:
                             window.combo_dim.currentIndex() if hasattr(window, 'combo_dim') else 0,
                         )
                         count = 6 if target_dim == 1 else 4
+                    elif name == 'combo_grid':
+                        count = 3 if 'fixed_port_x_cells' in preset else 2
                     else:
                         count = widget.count() if widget else 0
                     if type(value) is not int or (widget is not None and
@@ -461,6 +475,14 @@ class CaseFiles:
                         raise ValueError(f'Unsupported selection: {name}')
                 if section == 'checks' and type(value) is not bool:
                     raise ValueError(f'Invalid checkbox: {name}')
+        if 'fixed_port_x_cells' in preset:
+            from tm1.data_types.compute_config import validate_fixed_port_grid
+            if combos.get('combo_grid') != 2:
+                raise ValueError('固定端口分段必须选择对应的网格方案。')
+            validate_fixed_port_grid(
+                preset['fixed_port_x_cells'], nx=int(preset.get('line_edits', {}).get('le_Nx', 0)),
+                is_3d=combos.get('combo_dim') == 1,
+                port_wall_refine=preset.get('checks', {}).get('chk_port_wall_refine', False))
         continuous = preset.get('continuous_field')
         if continuous is not None:
             from tm1.data_types.compute_config import ZoneInputConfig
@@ -526,6 +548,8 @@ class CaseFiles:
             if c is not None:
                 try: payload['combos'][n] = int(c.currentIndex())
                 except Exception: pass
+        if payload['combos'].get('combo_grid') == 2:
+            payload['fixed_port_x_cells'] = list(window.combo_grid.currentData())
         for n in self.PRESET_CHECKS:
             b = getattr(window, n, None)
             if b is not None:

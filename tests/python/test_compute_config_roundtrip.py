@@ -42,6 +42,45 @@ def test_registry_covers_case_leaves_and_live_editors(win):
     assert set(LINE_EDITS) == {name for name in vars(win) if name.startswith('le_')}
 
 
+def test_explicit_study_grid_preset_preserves_counts_and_clears_on_replacement(win):
+    from tm1.applications.gui.ui.builders_sidebar import _compare_config_snapshots
+
+    files = win.case_files
+    files.load_named_preset('Shanghai (3D Gyroid)')
+    original = files.capture_current_preset('original')
+    original_cfg = config_from_window(win, strict=True)
+    assert 'fixed_port_x_cells' not in original
+    assert not _compare_config_snapshots(win, original_cfg.to_dict())
+    counts = [2, 12, 24, 12, 2]
+    study = files.capture_current_preset('study')
+    study['combos']['combo_grid'] = 2
+    study['line_edits'].update(le_Nx='52', le_Ny='24', le_Nz='9')
+    with pytest.raises(ValueError, match='combo_grid'):
+        files.apply_user_preset(study)
+    study['fixed_port_x_cells'] = counts
+    files.validate_preset(study, complete=True)
+    files.apply_user_preset(study)
+    active = config_from_window(win, strict=True)
+    assert active.flags.fixed_port_x_cells == tuple(counts)
+    assert not active.flags.port_wall_refine
+    assert not _compare_config_snapshots(win, active.to_dict())
+    assert _compare_config_snapshots(win, original_cfg.to_dict())
+    saved = json.loads(json.dumps(files.capture_current_preset('saved')))
+    assert saved['fixed_port_x_cells'] == counts
+    with pytest.raises(ValueError, match='fixed_port_x_cells'):
+        files.apply_user_preset(dict(saved, fixed_port_x_cells=[2, 12, 25, 12, 2]))
+    assert config_from_window(win, strict=True) == active
+
+    files.apply_user_preset(original)
+    assert win.combo_grid.count() == 2
+    assert config_from_window(win, strict=True) == original_cfg
+    files.apply_user_preset(saved)
+    assert config_from_window(win, strict=True) == active
+    files.apply_user_preset({'combos': {'combo_grid': 0}}, partial=True)
+    assert 'fixed_port_x_cells' not in files.capture_current_preset('regular')
+    assert config_from_window(win, strict=True).flags.fixed_port_x_cells is None
+
+
 def test_validation_membership_and_order_preserved():
     """Message order must match the retired _REQUIRED_2D/_3D_EXTRA lists."""
     class _Empty:

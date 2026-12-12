@@ -116,6 +116,104 @@ Aligned aligned(std::size_t count,const Values& bounds) {
     return output;
 }
 
+namespace {
+Values fixed_port_x(const Values& lengths,const std::vector<Port>& ports,
+                    std::size_t count,const PortSegments& cells) {
+    // Only one side can have partial ports. Both windows must span the other axis.
+    const double length=lengths[0];
+    Values bounds;
+    for (const auto& port:ports) {
+        if (!port.active || port.direction<0 || port.direction>5)
+            throw std::invalid_argument("The fixed port grid needs valid 3D ports");
+        const auto axes=axis_map(port.direction);
+        const double first=lengths[axes[0]],second=lengths[axes[2]];
+        const auto rect=rectangles(port,second);
+        if (rect[2]!=0. || rect[3]!=second || rect[6]!=0. || rect[7]!=second)
+            throw std::invalid_argument("The fixed port grid needs full second spans");
+        if (rect[0]==0. && rect[1]==first && rect[4]==0. && rect[5]==first) continue;
+        if (axes[0]!=0 || !bounds.empty())
+            throw std::invalid_argument("Only one side can have partial ports, along x");
+        const auto left=rect[0]<rect[4]?0:4;
+        const auto right=4-left;
+        bounds={0.,rect[left],rect[left+1],rect[right],rect[right+1],length};
+    }
+    if (bounds.empty())
+        throw std::invalid_argument("The fixed port grid needs two separate x windows");
+    // Apply the port-edge clearance to all five intervals, including the gap.
+    for (const double span:segment_lengths(bounds))
+        if (!(span>.001*length))
+            throw std::invalid_argument("Each fixed x segment must exceed 0.1% of the domain length");
+    std::size_t remaining=count;
+    for (const auto n:cells) {
+        if (n<2 || n>remaining)
+            throw std::invalid_argument("Each segment needs at least two cells within the axis total");
+        remaining-=n;
+    }
+    if (remaining) throw std::invalid_argument("Segment counts must sum to the axis total");
+    Values widths;
+    widths.reserve(count);
+    double position=0.;
+    for (std::size_t i=0;i<cells.size();++i) {
+        const double dx=(bounds[i+1]-bounds[i])/static_cast<double>(cells[i]);
+        if (!(dx>0.)) throw std::invalid_argument("Segment boundaries must increase");
+        for (std::size_t j=1;j<cells[i];++j) {
+            widths.push_back(dx);
+            position+=dx;
+        }
+        // Close each interval at the port edge in the same sum order as the masks.
+        const double last=bounds[i+1]-position;
+        if (!(last>0.)) throw std::invalid_argument("The last cell needs a positive width");
+        widths.push_back(last);
+        position+=last;
+    }
+    return widths;
+}
+
+Values graded_axis(double length,std::size_t count,std::size_t axis) {
+    // Scale the Shanghai wall profile with the domain. Keep the layer fractions fixed.
+    constexpr double span=.042;
+    constexpr std::size_t depth=18;
+    const auto n=axis==2?std::max(depth,count):count;
+    std::size_t minimum=0;
+    auto widths=port_wall_axis(3,n,{0.,span},{0.,span},minimum,axis);
+    if (count==depth/2) {
+        for (std::size_t i=0;i<count;++i) widths[i]=widths[2*i]+widths[2*i+1];
+        widths.resize(count);
+    } else if (count<n) {
+        // Interpolate the 18-cell z edges at equal steps in cell index.
+        const auto edges=cumulative(widths);
+        const double step=static_cast<double>(n)/count;
+        double previous=0.;
+        for (std::size_t i=1;i<count;++i) {
+            const double index=i*step;
+            const auto j=static_cast<std::size_t>(index);
+            const double next=edges[j]+(index-j)*(edges[j+1]-edges[j]);
+            widths[i-1]=next-previous;
+            previous=next;
+        }
+        widths.resize(count);
+        widths.back()=edges.back()-previous;
+    }
+    for (auto& h:widths) h*=length/span;
+    return widths;
+}
+}  // namespace
+
+std::array<Values,3> fixed_port_grid(const Values& lengths,const std::array<std::size_t,3>& counts,
+    const std::vector<Port>& ports,const PortSegments& x_cells,std::size_t max_cells) {
+    if (lengths.size()!=3 || ports.size()!=2 ||
+        std::any_of(lengths.begin(),lengths.end(),[](double h){return !std::isfinite(h) || h<=0.;}))
+        throw std::invalid_argument("The fixed port grid needs three positive lengths and two ports");
+    // Check the cap before allocation and avoid overflow in the count product.
+    for (auto n:counts) {
+        if (!n || n>max_cells) throw std::invalid_argument("Invalid fixed grid count or exceeded 3D cell cap");
+        max_cells/=n;
+    }
+    if (counts[2]<9) throw std::invalid_argument("The fixed port grid needs at least 9 z cells");
+    return {fixed_port_x(lengths,ports,counts[0],x_cells),
+            graded_axis(lengths[1],counts[1],1),graded_axis(lengths[2],counts[2],2)};
+}
+
 Values wall(double width,std::size_t bulk,std::size_t layers,double first,double growth) {
     Values refined;refined.reserve(layers);
     for (std::size_t i=0;i<layers;++i) refined.push_back(first*std::pow(growth,static_cast<double>(i)));

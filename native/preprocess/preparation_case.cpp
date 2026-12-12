@@ -2200,6 +2200,14 @@ void physical_grid_3d(PreparedCase3D& output,Records& records) {
     const auto& input=output.input.grid;
     const g::Values lengths(input.lengths.begin(),input.lengths.end());
     const std::vector<g::Port> ports{output.input.sides[0].port,output.input.sides[1].port};
+    if (input.fixed_port_x_cells) {
+        if (input.port_wall_refine)
+            throw std::invalid_argument("fixed_port_x_cells excludes port_wall_refine");
+        for (std::uint32_t stage=17;stage<=19;++stage) host_3d(records,stage);
+        host_3d(records,14);
+        output.widths=g::fixed_port_grid(lengths,input.counts,ports,*input.fixed_port_x_cells,input.max_cells);
+        return;
+    }
     for (std::size_t axis=0;axis<3;++axis) {
         if (!input.port_wall_refine) {
             host_3d(records,17+static_cast<std::uint32_t>(axis));

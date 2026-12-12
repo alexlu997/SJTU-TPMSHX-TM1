@@ -10,6 +10,7 @@ from tm1.data_types.case_data import CaseData
 from tm1.data_types.compute_config import ComputeConfig, TPMSType
 from tm1.data_types.model_refs import ModelRef
 from tm1.physical_models.fluid_props import WaterStateError, validate_fluid_type
+from tm1.physical_models.grid import max_cells_3d
 from tm1.run_control.run_environment import capture_environment, run_environment
 from .. import preparation as shared
 
@@ -18,9 +19,8 @@ _TOPOLOGIES = get_args(TPMSType)
 
 
 def _max_cells_3d():
-    cap_text = os.environ.get('TPMSHX_MAX_CELLS_3D', '2000000')
     try:
-        return int(cap_text), None
+        return max_cells_3d(), None
     except ValueError as problem:
         return 0, problem
 
@@ -76,6 +76,8 @@ def _parameters(config, uniform, context):
         value = getattr(solver, name)
         if value is not None:
             params[name] = value
+    if config.flags.fixed_port_x_cells is not None:
+        params['fixed_port_x_cells'] = tuple(config.flags.fixed_port_x_cells)
     if solver.require_enthalpy_update_on_temperature:
         params['require_enthalpy_update_on_temperature'] = True
     for name, variable, default, selected in (

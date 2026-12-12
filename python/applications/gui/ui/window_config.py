@@ -147,6 +147,7 @@ CONFIG_FIELDS = (
     *(FieldSpec(f'fluid_{side}.type', f'combo_fluid{side}') for side in 'AB'),
     *(FieldSpec(f'bc_{side}.dir', f'combo_dir{side}') for side in 'AB'),
     FieldSpec('flags.port_wall_refine', 'combo_grid'),
+    FieldSpec('flags.fixed_port_x_cells', 'combo_grid', disposition='derived'),
     FieldSpec('flags.temp_unit', '_temp_unit'),
     FieldSpec('extrap.allow', 'chk_allow_extrap'),
     FieldSpec('sco2_nu.mode', 'combo_sco2_nu_mode'),
@@ -413,8 +414,10 @@ def _read_feature_flags(window) -> 'FeatureFlags':
     if unit not in ('K', 'C'):
         unit = 'K'
     mesh = _bound_input(window, 'flags.port_wall_refine')
-    return FeatureFlags(port_wall_refine=bool(mesh is not None and mesh.currentData()),
-                        variable_rho_cp=True, temp_unit=unit)
+    selection = mesh.currentData() if mesh is not None else False
+    if isinstance(selection, (tuple, list)):
+        return FeatureFlags(fixed_port_x_cells=tuple(selection), temp_unit=unit)
+    return FeatureFlags(port_wall_refine=bool(selection), variable_rho_cp=True, temp_unit=unit)
 
 
 def _read_extrap_policy(window) -> 'ExtrapPolicy':

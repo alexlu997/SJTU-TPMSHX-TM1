@@ -66,6 +66,7 @@ struct GridInput3D {
     std::array<std::size_t,3> counts;
     std::size_t max_cells=2000000;
     bool port_wall_refine=false;
+    std::optional<grid::PortSegments> fixed_port_x_cells{};
 };
 struct InletInput3D {
     Fluid fluid=Fluid::air;

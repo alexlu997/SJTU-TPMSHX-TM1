@@ -476,6 +476,17 @@ class FeatureFlags:
     port_wall_refine: bool = False  # 2D/3D port-aligned graded grid; Nx/Ny/Nz are totals
     variable_rho_cp: bool = True   # default ON (local-P gas density; 2026-06-09)
     temp_unit: Literal['K', 'C'] = 'K'
+    # Explicit 3D study grid. Counts follow the five segments from x=0.
+    fixed_port_x_cells: tuple[int, ...] | None = None
+
+
+def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
+    """Check the fixed grid settings before the native port checks."""
+    if not is_3d or port_wall_refine:
+        raise ValueError('fixed_port_x_cells requires 3D without port_wall_refine')
+    if (not isinstance(cells, (list, tuple)) or len(cells) != 5
+            or any(type(n) is not int or n < 2 for n in cells) or sum(cells) != nx):
+        raise ValueError('fixed_port_x_cells requires five integers >= 2 that sum to Nx')
 
 
 @dataclass(frozen=True)
@@ -574,6 +585,10 @@ class ComputeConfig:
         data = asdict(self)
         if self.optimizer is None:
             data.pop('optimizer')
+        if self.flags.fixed_port_x_cells is None:
+            data['flags'].pop('fixed_port_x_cells')
+        else:
+            data['flags']['fixed_port_x_cells'] = list(self.flags.fixed_port_x_cells)
         return data
 
     def to_json(self, path: Union[str, Path]) -> None:
@@ -785,6 +800,10 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             continue
         if type(value) is not int:
             raise ValueError(f'ComputeConfig.solver.{name}={value!r} must be an integer')
+
+    if flags.fixed_port_x_cells is not None:
+        validate_fixed_port_grid(flags.fixed_port_x_cells, nx=solver.Nx, is_3d=is_3d(),
+                                 port_wall_refine=flags.port_wall_refine)
 
     zones.validate()
     if zones.enabled and zones.axis in ('x', 'y', 'grid'):
@@ -1023,6 +1042,8 @@ def _decode_canonical_settings(cls, data, *, prepared_grid):
     zn_d = data.get('zones', {}) or {}
     fl_d = dict(data.get('flags', {}) or {})
     reject_retired_research_options(fl_d)
+    if isinstance(fl_d.get('fixed_port_x_cells'), list):
+        fl_d['fixed_port_x_cells'] = tuple(fl_d['fixed_port_x_cells'])
     if 'wall_refine_3d' in fl_d:
         retired = fl_d.pop('wall_refine_3d')
         if type(retired) is not bool:
