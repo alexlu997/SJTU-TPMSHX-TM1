@@ -204,7 +204,7 @@ Ceff 是这一设备及均质模型的有效幅度，可能同时吸收关联式
 
 ## 上海 Gyroid 空气阻力标定
 
-实验模式的空气因子为 `sF = 2.8475190`，资源版本为 `shanghai-air-straight-3d-20260401-v2`。它用 4 月 1 日的直通空气实验估计芯体阻力。水侧采用直通水实验的 `4.198913430360186`。两个因子分别乘以各自的 CFD 惯性系数。空气侧 `cF0 = 199.05002405781562 m⁻¹`，修正后 `cF = 566.7987254550872 m⁻¹`。渗透率为 `K0 = 5.370404288696783e-8 m²`，两侧 Nu 倍率均为 1。
+在 `7/0.6 mm` 处，实验模式的空气因子为 `sF = 2.8475190`，资源版本为 `shanghai-air-straight-3d-20260401-v2`。它用 4 月 1 日的直通空气实验估计芯体阻力。水侧采用直通水实验的 `4.198913430360186`。两个因子分别乘以各自的 CFD 惯性系数。空气侧 `cF0 = 199.05002405781562 m⁻¹`，修正后 `cF = 566.7987254550872 m⁻¹`。渗透率为 `K0 = 5.370404288696783e-8 m²`，两侧 Nu 倍率均为 1。
 
 | 上海实验 | 沿 +x 直通 | 经 −y 方向错列开口 |
 | --- | --- | --- |
@@ -226,3 +226,36 @@ Ceff 是这一设备及均质模型的有效幅度，可能同时吸收关联式
 | 空气批准计算速度窗 | 3.912822900405603–24.549241742563378 m/s（上限取自 4 月 7 日 G14 实测流量） |
 
 求解器在运行期标定窗和批准计算窗的两端均采用 1e-12 m/s 的绝对容差。在批准计算窗内，求解器沿用同一因子。入口速度低于标定下限或高于标定上限，且与该端点的距离超过容差时，求解器记录外推提示。结果记录给出空气因子、版本、拟合组、速度窗和取压口径。范围标签 `HX-effective` 表示系数来自整机实验。其他台架、其他流体组合和米级芯体需要独立实验验证。对于 `7/0.6 mm`（`delta = 0`）的空气与水工况，实验模式可将同拓扑整机因子迁移至其他芯体尺寸及自定义/未知端口布置，并分别记录 `size_transfer` 与 `port_transfer` 两个独立标志，附注 `"core drag only, no manifold loss, no physical validation at this size or port layout"`。对于非 `7/0.6 mm` 的水侧 Gyroid 或 Diamond 几何，实验模式沿用同拓扑水整机因子（Gyroid `4.198913430360186`、Diamond `4.892779870412083`），记录 `geometry_extrapolation = True` 并附注 `"geometry transfer of drag calibration (water, single geometry source)"`。任何迁移或速度外推标志均在 `native/postprocess/result_stage.cpp` 强制设置严格 `design_eligible = False`，并保持 `experimental_validation = not_established`。水侧源拟合速度起点为 0.10 m/s。此下限的提示也采用相同容差。光滑 CFD 采用原 CFD 系数。
+
+### ASSUMP-AIR-SF-GEOM-TRANSFER
+
+**未经验证的假设。** 对于通道对称的 Gyroid 胞元，空气侧换热器（HX）与试件的阻力因子之比不随胞元长度和壁厚变化。
+目前只有一种换热器胞元几何有标定数据，同一换热器的不同速度工况无法验证几何迁移。
+
+整机标定和规则 C 只覆盖对称通道（`delta_levelset = 0`）。无量纲偏置 `delta_levelset` 会改变两侧通道的孔隙体积分配。
+因此，Gyroid 换热器空气侧在实验模式下拒绝非零偏置，即使胞元长度和壁厚都在试件表内也一样。
+非对称通道仍可使用光滑壁 CFD 模式（`cfd_smooth`），该模式不施加整机标定修正。
+
+实验标定模式下，等胞元 Gyroid 换热器空气侧以毫米为单位输入胞元长度 `L` 和壁厚 `t`。
+`table` 沿用空气试件表的逐轴线性插值。
+
+```text
+R = sF_HX_air(7, 0.6) / table(7, 0.5) = 2.8475190 / 2.046507232515832 ≈ 1.391404318
+sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
+```
+
+各轴超出范围时先钳位到最近表边，再插值，边界处连续。`7/0.6` 精确采用换热器标定值。表内也乘以此比值。
+例如 `6/0.4` 和 `8/0.4` 分别约为 `3.708739` 和 `1.962431`。
+快速设计定尺、前向计算与完整前处理只将该因子乘到 `cF` 上。原有 CFD 网格和换热器速度窗限制仍然有效。
+界面入口预览和 `model.tpms_point` 采用同一换热器因子和速度窗。
+其他胞元几何带有 `geometry_extrapolation` 标志，严格设计资格不通过，最多只能获得探索推荐。
+`fit_air()` 复现试件时仍直接使用原表。Diamond 沿用自身标定。
+
+**何时修改。** 获得另一胞元长度 `L` 的第二台换热器标定或芯体端面取压数据时，重新评估比值。
+更新 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json) 的 `hx.gyroid_air_geometry_transfer` 说明与相应标定字段。
+输入来自 `hx.sf.air.Gyroid`、`hx.geometry_mm` 和 `air_specimen`（`L_nodes_mm`、`t_nodes_mm`、`sf.Gyroid`）。
+若比值随几何变化，修改 [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp) 的 `gyroid_air_hx_sf`。
+重新构建准备和求解器镜像。重跑 `test_pr3_drag_transfer_and_quick_cf.py`、`test_experimental_df_v3.py` 和 `test_verify_3d.py`。
+用 `test_native_prepare_adapter_3d.py` 检查通道对称性限制。
+用 `test_quick_design_dialog.py` 和 `test_ui_retirement_regressions.py` 检查界面。
+重做上海 4 月 1 日和 7 日两种阻力模式的回归。比对全部 1879 行水侧 Nu 和全部 15 项 D1 结果。

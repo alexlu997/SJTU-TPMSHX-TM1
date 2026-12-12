@@ -6,6 +6,8 @@ from math import isfinite
 
 import numpy as np
 
+from tm1.model_configs.model_parameters import df_transfer_flag_name
+
 DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05
 NO_MEASURED_SPEED_DATA_NOTE = 'no measured data at this speed'
 
@@ -66,13 +68,6 @@ def _side_df_sources(field, side: str) -> list[Mapping[str, object]]:
     return sources
 
 
-_KNOWN_TRANSFER_FLAG_TEXTS = {
-    'size transfer': 'size_transfer',
-    'unknown port transfer': 'port_transfer',
-    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
-}
-
-
 def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[str]]:
     transfer_flags: list[str] = []
     speed_flags: list[str] = []
@@ -107,11 +102,11 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
                     label = str(item).strip()
                     if not label:
                         continue
-                    mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                    mapped = df_transfer_flag_name(label)
                     _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
             elif isinstance(raw_flags, str) and raw_flags.strip():
                 label = raw_flags.strip()
-                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                mapped = df_transfer_flag_name(label)
                 _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
             if src.get('extrapolated') is True:
                 tag = f'{side}:df_velocity_extrapolated'
@@ -378,7 +373,7 @@ def _approved_hx_source(fluid: str | None, topology: str | None, sources: list[M
 
 
 def calibration_transfer_admission(field, qualification, transfer_flags):
-    """Evaluate approved 1a (size/port) and water 1b (geometry) calibration transfer flags."""
+    """Check the size, port and cell geometry transfers for each side."""
     reasons: list[str] = []
     admitted_flags: list[str] = []
     exceptions: list[str] = []
@@ -406,15 +401,19 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
             exceptions.append('size_transfer' if kind == 'size_transfer' else 'unknown_port_transfer')
         elif kind == 'geometry_extrapolation':
             geom_app = next((s.get('geometry_application') for s in sources if s.get('geometry_application')), None)
-            if fluid != 'water' or geom_app != 'water-geometry-transfer':
-                reasons.append(f'unapproved_transfer:{flag} (water single-geometry transfer only)')
+            if fluid == 'water' and geom_app == 'water-geometry-transfer':
+                exception = 'water_geometry_transfer'
+            elif fluid == 'air' and topology == 'Gyroid' and geom_app == 'gyroid-air-geometry-transfer':
+                exception = 'air_geometry_transfer'
+            else:
+                reasons.append(f'unapproved_transfer:{flag} (unsupported geometry transfer)')
                 continue
             hx_ok, hx_why = _approved_hx_source(fluid, topology, sources)
             if not hx_ok:
                 reasons.append(f'unapproved_transfer:{flag} ({hx_why})')
                 continue
             admitted_flags.append(flag)
-            exceptions.append('water_geometry_transfer')
+            exceptions.append(exception)
         else:
             reasons.append(f'unapproved_transfer:{flag}')
 

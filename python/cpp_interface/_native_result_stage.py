@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from tm1.data_types.numeric_inputs import reject_boolean
+from tm1.model_configs.model_parameters import df_transfer_flag_name
 
 from . import _native_result as core
 from ._native_diagnostics import result_host_causes
@@ -455,13 +456,6 @@ class _Evidence:
         output['speed_extrapolation_flags'] = speed_extrapolation_flags
 
 
-_KNOWN_TRANSFER_FLAG_TEXTS = {
-    'size transfer': 'size_transfer',
-    'unknown port transfer': 'port_transfer',
-    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
-}
-
-
 def _collect_c1_flags(metadata, parameters):
     """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
     transfer_flags: list[str] = []
@@ -500,14 +494,14 @@ def _collect_c1_flags(metadata, parameters):
                     label = str(item).strip()
                     if not label:
                         continue
-                    mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                    mapped = df_transfer_flag_name(label)
                     if mapped is not None:
                         _add_transfer(f'{side}:{mapped}')
                     else:
                         _add_transfer(f'{side}:transfer_flag={label}')
             elif isinstance(raw_flags, str) and raw_flags.strip():
                 label = raw_flags.strip()
-                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                mapped = df_transfer_flag_name(label)
                 _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
             if src.get('extrapolated') is True:
                 tag = _text(f'{side}:df_velocity_extrapolated')

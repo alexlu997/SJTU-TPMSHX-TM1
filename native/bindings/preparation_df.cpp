@@ -234,13 +234,14 @@ void bind_preparation_df(nb::module_& module) {
 
     module.def("df_correction_select", [](nb::handle topology_obj, nb::handle fluid_obj, nb::handle transfer_obj,
                                           nb::handle length_obj, nb::handle wall_obj, nb::handle velocity_obj,
-                                          nb::handle has_velocity_obj) {
+                                          nb::handle has_velocity_obj, nb::handle hx_design_obj) {
         const auto topology = strict_number<std::uint32_t>(topology_obj);
         const auto fluid = strict_number<std::uint32_t>(fluid_obj);
         const bool transfer = strict_bool(transfer_obj);
         const auto length = DoubleReadView::from(length_obj, "length");
         const auto wall = DoubleReadView::from(wall_obj, "wall");
         const bool has_velocity = strict_bool(has_velocity_obj);
+        const bool hx_design = strict_bool(hx_design_obj);
         const auto velocity = DoubleReadView::optional(velocity_obj, "velocity");
         std::optional<prep::DfSelection> selected;
         int status = 0;
@@ -251,7 +252,7 @@ void bind_preparation_df(nb::module_& module) {
                 if (!has_velocity && velocity.size)
                     throw std::invalid_argument("missing velocity has a nonempty buffer");
                 selected.emplace(prep::df_select(topology, fluid, transfer, length.view(), wall.view(),
-                                                 velocity.view(), has_velocity));
+                                                 velocity.view(), has_velocity, hx_design));
             } catch (const std::invalid_argument& error) {
                 status = 1;
                 message = error.what();
@@ -265,7 +266,8 @@ void bind_preparation_df(nb::module_& module) {
         }
         if (status) return nb::make_tuple(status, message, nb::none());
         return nb::make_tuple(0, message, pack_selection(*selected));
-    }, "topology"_a, "fluid"_a, "transfer"_a, "length"_a, "wall"_a, "velocity"_a.none(), "has_velocity"_a);
+    }, "topology"_a, "fluid"_a, "transfer"_a, "length"_a, "wall"_a, "velocity"_a.none(), "has_velocity"_a,
+       "hx_design"_a = false);
 
     module.def("df_correction_scales", [](nb::handle topology_obj, nb::handle selection_obj,
                                           nb::handle length_obj, nb::handle wall_obj,

@@ -132,7 +132,7 @@ def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, dom
     return bool(scope & 1), bool(scope & 2), bool(scope & 4)
 
 
-def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False):
+def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False, hx_design=False):
     if transfer and (topology != 'Gyroid' or fluid not in ('air', 'water')):
         raise ValueError('HX trend extrapolation is limited to Gyroid air/water')
     if fluid not in ('air', 'water', 'sco2'):
@@ -143,13 +143,13 @@ def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False)
     arguments = [TOPOLOGY_CODES[topology], ('air', 'water', 'sco2').index(fluid), bool(transfer), l_flat, t_flat]
     # Native selection first checks geometry and can ignore a specimen's u.
     try:
-        raw = _call('correction_select', *arguments, None, False)
+        raw = _call('correction_select', *arguments, None, False, hx_design)
     except ValueError as failure:
         if not str(failure).endswith(' HX experiment calibration requires inlet velocity') or velocity is None:
             raise
         u_flat = _array(velocity)
         try:
-            raw = _call('correction_select', *arguments, u_flat, True)
+            raw = _call('correction_select', *arguments, u_flat, True, hx_design)
         except ValueError as invalid:
             if str(invalid) != 'HX velocity outside application window':
                 raise

@@ -192,6 +192,9 @@ _KNOWN_TRANSFER_FLAG_TEXTS = {
     'size transfer': 'size_transfer',
     'unknown port transfer': 'port_transfer',
     'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+    ('geometry transfer of drag calibration (air Gyroid, ASSUMP-AIR-SF-GEOM-TRANSFER). '
+     'The HX/specimen sF ratio is assumed constant for all cell geometries. '
+     'Only one HX geometry has data.'): 'geometry_extrapolation',
 }
 
 

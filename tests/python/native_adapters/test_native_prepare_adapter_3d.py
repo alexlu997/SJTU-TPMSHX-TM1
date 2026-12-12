@@ -316,13 +316,45 @@ def test_experimental_hx_capacity_precedes_offset_rejection():
         api.prepare_case(config, case_id='experimental-offset')
 
 
-@pytest.mark.parametrize('topology', ['Diamond', 'Gyroid'])
-def test_experimental_air_core_keeps_nonzero_offset(topology):
-    config = _configuration_spatial_3d(topology, ('air', 'air'), spatial=False, mode='experimental')
+def test_experimental_diamond_air_specimen_keeps_nonzero_offset():
+    config = _configuration_spatial_3d('Diamond', ('air', 'air'), spatial=False, mode='experimental')
     config.geometry.L_cell_mm, config.geometry.t_wall_mm = 6.5, .4
     case = api.prepare_case(config, case_id='experimental-core')
     _check_3d_case_invariants(case, config)
     assert case.parameters['thermal_geometry']['split_A'] > .5
+    for side in 'AB':
+        assert case.parameters['df_application'][side]['scope'] == 'core-calibrated'
+
+
+@pytest.mark.parametrize('cell,wall', [(7., .6), (6.5, .4)])
+@pytest.mark.parametrize('delta', [-.12, .12])
+def test_gyroid_air_hx_rejects_offset_only_in_experimental_mode(cell, wall, delta):
+    config = _configuration_spatial_3d('Gyroid', ('air', 'air'), spatial=False, delta=delta, mode='experimental')
+    config.geometry.L_cell_mm, config.geometry.t_wall_mm = cell, wall
+    reason = 'experimental calibration side A is HX-effective and requires delta=0'
+    with pytest.raises(ValueError, match=reason):
+        config.validate()
+    with pytest.raises(ValueError, match=reason):
+        api.prepare_case(config, case_id='experimental-core')
+
+    config.df_mode = 'cfd_smooth'
+    case = api.prepare_case(config, case_id='smooth-core')
+    _check_3d_case_invariants(case, config)
+    split = case.parameters['thermal_geometry']['split_A']
+    assert split > .5 if delta > 0. else split < .5
+
+
+def test_gyroid_air_hx_transfer_accepts_symmetric_channels_inside_specimen_table():
+    config = _configuration_spatial_3d('Gyroid', ('air', 'air'), spatial=False, delta=0., mode='experimental')
+    config.geometry.L_cell_mm, config.geometry.t_wall_mm = 6.5, .4
+    config.validate()
+    case = api.prepare_case(config, case_id='symmetric-core')
+    _check_3d_case_invariants(case, config)
+    assert case.parameters['thermal_geometry']['split_A'] == .5
+    for side in 'AB':
+        application = case.parameters['df_application'][side]
+        assert application['scope'] == 'HX-effective'
+        assert application['geometry_extrapolation'] is True
 
 
 @pytest.mark.parametrize('layout', [

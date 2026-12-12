@@ -208,8 +208,8 @@ def compute(tpms_type: str,
     See ``_compute_cached`` for the other fields. ``K_ss`` uses the current
     CHI_S setting and ``k_s`` on every call, including cache hits.
 
-    The default uses the fixed CFD D-F table. In experimental mode, apply the
-    selected campaign correction to K_df, cF_df and dP_per_L on the copy.
+    The default uses the fixed CFD D-F table. In experimental mode, use the
+    HX design selection for K_df, cF_df and dP_per_L on the copy.
     Single-phase CO₂ always uses its fixed factors.
 
     Return a fresh shallow copy with scalar values on every call.
@@ -232,7 +232,8 @@ def compute(tpms_type: str,
     if df_mode == EXPERIMENTAL and fluid != 'co2':
         from tm1.cpp_interface._native_df import pressure_gradient
         from .df_surrogate.experimental_correction import apply_correction
-        K, cF, _ = apply_correction(tpms_type, fluid, L_cell_mm, t_mm, result['K_df'], result['cF_df'], u)
+        K, cF, _ = apply_correction(tpms_type, fluid, L_cell_mm, t_mm, result['K_df'], result['cF_df'], u,
+                                    hx_design=True)
         result.update(K_df=K, cF_df=cF, dP_per_L=pressure_gradient(result['rho'], result['mu'], u, K, cF))
     from tm1.cpp_interface import _native_geometry
     from .tpms_props import _resolve_chi_s

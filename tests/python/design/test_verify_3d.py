@@ -1092,14 +1092,14 @@ def test_r1_09_fine_grid_high_re_reject_with_positive_margins_gets_none(monkeypa
 
 def test_r2_01_failed_row_and_solve_failure_keep_drag_sources_and_block_mixed_study(monkeypatch):
     # Paired regression using real native prepare_fixed_mass_flow_case on 182x42x42 mm counter air/air:
-    # t=0.5 mm selects air-specimen-friction/core-calibrated; t=0.6 mm selects shanghai/HX-effective.
+    # Diamond still uses the specimen at t=0.5 mm and the HX at t=0.6 mm.
     case = DesignCase(
         case=1, hot_fluid='air', T_in_h=370.0, P_in_h=120_000.0, mdot_h=0.012,
         cold_fluid='air', T_in_c=300.0, P_in_c=120_000.0, mdot_c=0.012,
         Q=500.0, dPlim_h=0.20, dPlim_c=0.20,
     )
-    c_thin = _design('Gyroid', 7.0, 0.5, s=0.042, Lx=0.182, height=0.042, V=0.00032, arrangement='counter')
-    c_thick = _design('Gyroid', 7.0, 0.6, s=0.042, Lx=0.182, height=0.042, V=0.00033, arrangement='counter')
+    c_thin = _design('Diamond', 7.0, 0.5, s=0.042, Lx=0.182, height=0.042, V=0.00032, arrangement='counter')
+    c_thick = _design('Diamond', 7.0, 0.6, s=0.042, Lx=0.182, height=0.042, V=0.00033, arrangement='counter')
 
     def run_paired(thin_mode: str):
         def fake_run(prepared, control=None):

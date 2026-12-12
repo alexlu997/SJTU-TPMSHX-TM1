@@ -49,9 +49,9 @@ def hx_application_velocity_bounds(fluid: str, tpms: str) -> tuple[float, float]
     return _HX_APPLICATION_U_BOUNDS[(fluid, tpms)]
 
 
-def _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation):
+def _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_design):
     selected = _native_df.selection(tpms, fluid, L_mm, t_mm, u_mps,
-                                    transfer=allow_hx_extrapolation)
+                                    transfer=allow_hx_extrapolation, hx_design=hx_design)
     sK, sF = _native_df.scales(tpms, selected, L_mm, t_mm, u_mps)
     campaigns = ('air-specimen-friction', 'water-air-hx-7-6',
                  _GYROID_AIR_CALIBRATION['version'], 'sco2-hx-hot-ok-dp')
@@ -62,18 +62,20 @@ def _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation):
 def correction_scale(tpms: str, fluid: str, L_mm: Any,
                      t_mm: Any, u_mps: Any | None = None, *,
                      allow_hx_extrapolation: bool = False,
+                     hx_design: bool = False,
                      ) -> tuple[Any, Any, str, str]:
-    """Return native factors and the matching experiment campaign."""
-    return _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation)[:4]
+    """Set hx_design for an HX query. Specimen fits use the original table."""
+    return _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_design)[:4]
 
 
 def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
                      K_base: Any, cF_base: Any, u_mps: Any | None = None, *,
                      allow_hx_extrapolation: bool = False,
+                     hx_design: bool = False,
                      ) -> tuple[Any, Any, dict[str, Any]]:
     """Apply one approved fixed correction and return audit metadata."""
     sK, sF, campaign, scope, selected = _resolved_scale(
-        tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation)
+        tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_design)
     K0 = np.asarray(reject_boolean(K_base), dtype=float)
     cF0 = np.asarray(reject_boolean(cF_base), dtype=float)
     K = _native_df.apply_scale(K0, sK)
@@ -106,10 +108,12 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
                             application_scope='Exploratory Gyroid air/water geometry transfer of '
                                               'frozen 7/0.6 HX factors; accuracy unvalidated')
         elif bool(selected.flags & 8):
-            note = 'geometry transfer of drag calibration (water, single geometry source)'
+            air = fluid == 'air'
+            note = (_HX['gyroid_air_geometry_transfer'] if air else
+                    'geometry transfer of drag calibration (water, single geometry source)')
             metadata.update(
                 geometry_extrapolation=True,
-                geometry_application='water-geometry-transfer',
+                geometry_application='gyroid-air-geometry-transfer' if air else 'water-geometry-transfer',
                 reference_geometry_mm={'L': float(_HX['geometry_mm'][0]), 't': float(_HX['geometry_mm'][1])},
                 transfer_flags=[note],
                 application_scope=note,
