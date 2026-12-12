@@ -189,7 +189,7 @@ tpmshx::grid::Port unpack_port_3d(nb::handle obj) {
 
 prep::CaseInput3D unpack_case_input_3d(nb::handle obj) {
     auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 13) throw nb::value_error("3D case input requires 13 fields");
+    if (row.size() != 13 && row.size() != 14) throw nb::value_error("3D case input requires 13 fields and optional fixed x counts");
     prep::CaseInput3D out{};
     auto lengths = nb::cast<nb::tuple>(row[0], false);
     auto counts = nb::cast<nb::tuple>(row[1], false);
@@ -200,6 +200,14 @@ prep::CaseInput3D unpack_case_input_3d(nb::handle obj) {
     }
     out.grid.max_cells = strict_number<std::size_t>(row[2]);
     out.grid.port_wall_refine = strict_bool(row[3]);
+    if (row.size() == 14) {
+        auto cells = nb::cast<nb::tuple>(row[13], false);
+        auto& segments = out.grid.fixed_port_x_cells.emplace();
+        if (cells.size() != segments.size()) throw nb::value_error("The fixed port grid needs five x counts");
+        for (std::size_t i = 0; i < segments.size(); ++i) {
+            segments[i] = strict_number<std::size_t>(cells[i]);
+        }
+    }
     out.geometry = {
         static_cast<tpmshx::Topology>(strict_number<std::uint32_t>(row[4])),
         strict_number<double>(row[5]),

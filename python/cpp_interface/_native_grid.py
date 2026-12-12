@@ -80,6 +80,12 @@ def wall_spec(dimensions, knots):
     return _call('wall_spec', _count(dimensions), _count(knots))
 
 
+def fixed_port_grid(lengths, counts, ports, x_cells, max_cells):
+    widths = _call('fixed_port', _scalars(lengths), tuple(map(_count, counts)), [_port(p) for p in ports],
+                   tuple(map(_count, x_cells)), _count(max_cells))
+    return tuple(np.asarray(axis, dtype=np.float64) for axis in widths)
+
+
 def port_wall_axis(dimensions, axis, count, bounds, bulk_bounds):
     count = _count(count)
     result = np.empty(count, dtype=np.float64)

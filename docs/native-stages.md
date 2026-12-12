@@ -145,6 +145,10 @@ Nominal thermal-side geometry stays separate from design porosity, solid conduct
 The Python host supplies the cap from `TPMSHX_MAX_CELLS_3D` (default 2,000,000 cells). Memory checks near that cap and real 3D BO stay separate acceptance gates.
 The host resolves configuration and environment limits before calling C++.
 All six flow directions (`±x`, `±y`, `±z`), full faces, partial ports, optional second transverse windows, uniform grids, and `port_wall_refine` grids are supported.
+The optional 14th field of the 3D preparation tuple holds the five `fixed_port_x_cells` counts.
+It selects [fixed x segments and graded y and z walls](contracts/three_module_v1/three_d.md#fixed-port-segments-for-3d-studies).
+The preview, inlet capacity and case preparation use the same native grid function.
+Existing 13-field calls retain their grid selection.
 Physical fields have `(nx, ny, nz)` C-order shape; opening masks use `(cross1, cross2)` order; each side records its axis permutation and reverse flag without reversing physical widths.
 
 Side porosity is already split in the prepared output (do not halve it again).

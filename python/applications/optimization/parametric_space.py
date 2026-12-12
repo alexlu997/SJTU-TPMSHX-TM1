@@ -10,11 +10,11 @@ from typing import Any
 import numpy as np
 
 from tm1.cpp_interface import _native_df, _native_grid
-from tm1.data_types.compute_config import ComputeConfig, PartialBCConfig
+from tm1.data_types.compute_config import ComputeConfig, PartialBCConfig, validate_fixed_port_grid
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_preparation_df_parameters
 from tm1.physical_models import co2_correlations
-from tm1.physical_models.grid import build_port_wall_grid
+from tm1.physical_models.grid import build_fixed_port_grid, build_port_wall_grid
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
     collect_per_side_drag_sources,
@@ -494,6 +494,10 @@ class ParametricSpace:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return physical 3D coarse-grid widths for the configured solver counts."""
         counts = self.coarse_grid
+        cells = self.base_config.flags.fixed_port_x_cells
+        if cells is not None:
+            validate_fixed_port_grid(cells, nx=counts[0], is_3d=True, port_wall_refine=self.port_wall_refine)
+            return build_fixed_port_grid(lengths, counts, ports, cells)
         if self.port_wall_refine:
             widths = build_port_wall_grid(lengths, counts, ports)
             return widths[0], widths[1], widths[2]
@@ -756,6 +760,9 @@ class ParametricSpace:
                         reasons.append(f'discrete_port_span_lt2:{side_name}_outlet_cross2({len(out_c2)} < 2)')
                 if len(support_parts) == 2:
                     port_mask_support_sig = tuple(support_parts)
+                    if self.base_config.flags.fixed_port_x_cells is not None:
+                        # Different port edges can have the same opening fractions and cell indices.
+                        full_parts.append(('dx', tuple(float(v).hex() for v in widths[0])))
                     port_mask_sig = tuple(full_parts)
                     if observed_port_masks is not None and port_fraction_state is not None:
                         for prev_frac, prev_sig in observed_port_masks:
@@ -849,7 +856,7 @@ class ParametricSpace:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the parametric_v1 space specification to JSON-safe fields."""
-        return {
+        result = {
             'format': PARAMETRIC_SPACE_FORMAT,
             'dim': self.dim,
             'variables': list(self.variables),
@@ -875,6 +882,9 @@ class ParametricSpace:
             'min_port_width_m': self.min_port_width_m,
             'drag_basis': deepcopy(self.drag_basis),
         }
+        if self.base_config.flags.fixed_port_x_cells is not None:
+            result['fixed_port_x_cells'] = list(self.base_config.flags.fixed_port_x_cells)
+        return result
 
 
 def build_parametric_space(

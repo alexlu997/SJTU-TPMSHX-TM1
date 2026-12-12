@@ -373,6 +373,13 @@ void bind_grid(nb::module_& module) {
             return std::make_tuple(value.layers, value.first, value.growth, value.minimum);
         });
     }, "dimensions"_a.noconvert(), "knots"_a.noconvert());
+    module.def("grid_fixed_port", [](const grid::Values& lengths, const std::array<std::size_t, 3>& counts,
+                                     const std::vector<PortValue>& values, const grid::PortSegments& cells,
+                                     std::size_t max_cells) {
+        return call<Family::geometry>([&] {
+            return grid::fixed_port_grid(lengths, counts, ports(values), cells, max_cells);
+        });
+    }, "lengths"_a, "counts"_a.noconvert(), "ports"_a.noconvert(), "cells"_a.noconvert(), "max_cells"_a.noconvert());
     module.def("grid_port_wall_axis", [](std::size_t dimensions, std::size_t axis, std::size_t count,
                                          const std::vector<double>& bounds, const std::vector<double>& bulk,
                                          const Output& out) {

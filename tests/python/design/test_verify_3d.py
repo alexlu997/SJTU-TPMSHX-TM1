@@ -236,6 +236,8 @@ def _record_bounds(cases, topo, l, t, arrangement='cross', *, rho_s=7900.0, k_s=
 
 
 def test_explicit_meter_bounds_propagate_serial_loky_fixed_and_refine(monkeypatch):
+    from tm1.applications.design import optimize
+
     cases = [_sample_case()]
     monkeypatch.setattr(select, 'size_fixed_cell', _record_bounds)
     monkeypatch.setattr(sizing, 'size_fixed_cell', _record_bounds)
@@ -258,7 +260,6 @@ def test_explicit_meter_bounds_propagate_serial_loky_fixed_and_refine(monkeypatc
     assert fixed_best is fixed_rows[0] and (fixed_best.s, fixed_best.Lx) == (1.8, 1.2)
 
     seen_refine = {}
-    from tm1.applications.design import optimize
 
     def fake_refine(cases, baseline, arrangement, **kwargs):
         seen_refine.update(kwargs)

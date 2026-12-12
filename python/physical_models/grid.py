@@ -1,5 +1,6 @@
 """Validate and assemble physical grids with the native numerical core."""
 import math
+import os
 
 import numpy as np
 
@@ -43,6 +44,16 @@ def suggest_grid_3d(L_dom: float, H_dom: float, Lz_dom: float,
         raise ValueError(f'Grid budget {max_cells} is below the required minimum '
                          f'{minimum} ({math.prod(minimum)} cells)')
     return _native_grid.suggest(lengths, D_h, max_cells, minimum)
+
+
+def max_cells_3d():
+    """Read the active limit before 3D grid allocation."""
+    return int(os.environ.get('TPMSHX_MAX_CELLS_3D', '2000000'))
+
+
+def build_fixed_port_grid(lengths, counts, ports, x_cells):
+    """Use fixed x segments and scaled y and z wall layers."""
+    return _native_grid.fixed_port_grid(lengths, counts, ports, x_cells, max_cells_3d())
 
 
 def build_port_wall_grid(lengths, counts, ports):

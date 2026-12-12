@@ -215,6 +215,7 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 参数路径强锁每侧低 Re 热量占比上限 `<= 5%`，并禁止 `allow_nu_re_extrapolation=true`。
 `check_analytic_feasibility` 依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度，以及粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）。
 预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
+显式指定 `flags.fixed_port_x_cells` 时，预筛与三维准备使用相同格宽。边界移动时各格开度可以不变，因此完整掩膜签名还包含 x 方向的格宽。参数空间记录仅在使用该网格时写入 `fixed_port_x_cells`。
 预筛同时校验可选 `M_max_kg` / `V_max_m3`，以及经 `prepare_inlet_mass_capacities` 计算的分侧入口速度。
 对 `HX-effective` 实验侧，关闭 `allow_df_speed_admission` 时速度预筛锁定 `runtime_u_mps`，显式开启时切换至 `application_u_mps`（绝不放宽准备硬窗）。
 `python/applications/optimization/parametric_objectives.py` 计算 `pareto_q_dp` 模型最大化列 `[U, -R]`。

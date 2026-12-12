@@ -176,6 +176,24 @@ def test_schema_files_and_config_mapping():
         catalog.validate('case.preflight', 'params', {'config': config})
 
 
+def test_fixed_port_counts_cross_the_preflight_and_run_boundaries():
+    from tests.python.cases_3d import air_air_config
+
+    catalog = Catalog()
+    cfg = air_air_config()
+    cfg.flags.fixed_port_x_cells = (2, 3, 5, 3, 2)
+    doc = cfg.to_dict()
+    catalog.validate('case.preflight', 'params', {'config': doc})
+    catalog.validate('run.full', 'args', {'config': doc, 'output_dir': 'out'})
+    for cells in ([2, 3, 5, 3], [1, 4, 5, 3, 2], [2, True, 5, 3, 2], [2, 3., 5, 3, 2]):
+        bad = dict(doc, flags=dict(doc['flags'], fixed_port_x_cells=cells))
+        with pytest.raises(ProtocolError):
+            catalog.validate('case.preflight', 'params', {'config': bad})
+    doc['flags']['port_wall_refine'] = True
+    with pytest.raises(ProtocolError):
+        catalog.validate('run.full', 'args', {'config': doc, 'output_dir': 'out'})
+
+
 def test_private_and_event_examples():
     catalog = Catalog()
     examples = {

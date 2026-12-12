@@ -111,6 +111,8 @@ def pack_input(config, targets, inlet_speed, max_cells):
         df_mode,
         host.pack_nu(config.sco2_nu),
     )
+    if config.flags.fixed_port_x_cells is not None:
+        base += (tuple(grid_count(n) for n in config.flags.fixed_port_x_cells),)
     explicit = None
     if targets is not None:
         explicit = tuple([_real(targets[index], f'mass_flow_{side}_kg_s') for index, side in enumerate('AB')])

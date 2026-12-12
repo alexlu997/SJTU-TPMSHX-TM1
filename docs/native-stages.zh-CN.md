@@ -131,6 +131,8 @@ Python 适配器 `python/cpp_interface/inlet_properties.py` 负责解包该四�
 三维准备要求三个正物理长度、三个网格数（`Nz >= 2`）、两侧均含有效端口以及显式单元上限。Python 宿主从 `TPMSHX_MAX_CELLS_3D` 取得该上限（默认 2,000,000 单元）。接近该上限的内存检查与真实三维 BO 仍为独立验收门槛。
 宿主在调用 C++ 前解析配置与环境上限。
 接口支持全部六个流向（`±x`、`±y`、`±z`）、全开口、局部端口、可选第二横向窗口、均匀网格与 `port_wall_refine` 网格。
+三维准备元组可选的第 14 项为 `fixed_port_x_cells` 的五段格数，选用 [x 固定分段、y 和 z 近壁加密网格](contracts/three_module_v1/three_d.zh-CN.md#fixed-port-segments-for-3d-studies)。
+预检、入口通流能力与算例准备调用相同的原生网格函数。已有 13 项调用保留原网格选择。
 物理场形状为 `(nx, ny, nz)` C 序，开口掩码为 `(cross1, cross2)` 序，每侧记录轴排列与反向标志而不翻转物理单元宽度。
 
 准备输出的各侧孔隙率已完成拆分，调用方不得再次减半。
