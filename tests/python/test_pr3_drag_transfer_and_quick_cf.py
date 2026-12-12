@@ -333,6 +333,53 @@ def test_gyroid_air_hx_transfer_and_specimen_separation():
             assert "transfer_flags" not in app
 
 
+@pytest.mark.parametrize("cell", [6., 5.])
+def test_gyroid_air_hx_inlet_point_uses_the_design_factor_and_reason(cell):
+    from tm1.applications.worker.query import tpms_point
+    from tm1.physical_models.tpms_calc import compute
+
+    args = ("Gyroid", cell, .4, 10., 365., 101325., 16., "air")
+    smooth = compute(*args)
+    _, expected = _gyroid_air_reference(cell, .4)
+    cf = smooth["cF_df"] * expected
+    gradient = smooth["mu"] * 10. / smooth["K_df"] + smooth["rho"] * cf * 10.**2
+    point = compute(*args, df_mode="experimental")
+    assert point["K_df"] == smooth["K_df"]
+    assert point["cF_df"] == pytest.approx(cf, rel=1e-14)
+    assert point["dP_per_L"] == pytest.approx(gradient, rel=1e-14)
+    reply = tpms_point(*args, sco2_nu={}, co2_geometry=False, df_mode="experimental")
+    assert reply["cF_df_1_m"] == point["cF_df"]
+    assert reply["dP_per_L_Pa_m"] == point["dP_per_L"]
+
+    _, sf, campaign, scope = correction_scale("Gyroid", "air", cell, .4, 10., hx_design=True)
+    assert sf == pytest.approx(expected, rel=1e-14)
+    hx = _independent_df_json()["hx"]
+    assert (campaign, scope) == (hx["gyroid_air_calibration"]["version"], "HX-effective")
+    _, applied, meta = apply_correction(
+        "Gyroid", "air", cell, .4, smooth["K_df"], smooth["cF_df"], 10., hx_design=True)
+    assert applied == point["cF_df"]
+    assert meta["geometry_extrapolation"] is True
+    assert meta["geometry_application"] == "gyroid-air-geometry-transfer"
+    assert meta["transfer_flags"] == [hx["gyroid_air_geometry_transfer"]]
+    assert meta["application_scope"] == hx["gyroid_air_geometry_transfer"]
+
+
+def test_gyroid_air_hx_inlet_point_rejects_low_speed_but_specimen_uses_raw_table():
+    from tm1.applications.protocol.framing import ProtocolError
+    from tm1.applications.worker.query import tpms_point
+    from tm1.physical_models.tpms_calc import compute
+
+    args = ("Gyroid", 6., .4, 2., 365., 101325., 16., "air")
+    with pytest.raises(ValueError, match="air HX experiment calibration requires .*m/s"):
+        compute(*args, df_mode="experimental")
+    with pytest.raises(ProtocolError, match="air HX experiment calibration requires .*m/s"):
+        tpms_point(*args, sco2_nu={}, co2_geometry=False, df_mode="experimental")
+    raw, _ = _gyroid_air_reference(6., .4)
+    _, cf, meta = apply_correction("Gyroid", "air", 6., .4, 1., 1., 2.)
+    assert cf == pytest.approx(raw, rel=1e-14)
+    assert meta["scope"] == "core-calibrated" and "transfer_flags" not in meta
+
+
 def test_gyroid_air_hx_calibrated_and_transferred_cells_share_one_study_basis():
     rows = []
     for cell, wall in ((7., .6), (6., .4)):

@@ -194,7 +194,11 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 研究参数 `allow_low_re_corners=true` 启用两侧均为空气或水的完整三维研究或快速设计三维复核中的末态低 Re 检查（共用 `python/postprocess/research_admission.py`），默认关闭。对每一侧，将低于原标定下限（空气 400，水 90）的单元的 `abs(h_v * (T_s - T_f) * V)` 求和，再除以该侧全部单元的对应总和。两侧的比例都须小于等于 `max_low_re_heat_share`，默认为 0.05。连续场使用准备阶段的逐格水力直径、胞元长度与比表面积。程序将重建 Re 的格数及极值与原生末态 `nu_raw` 样本核对，并逐格核对保存的 `h_v`。场证据缺失、入口超出允许范围或 Re 超出裕度上限（空气 17,600，水 56,100）均拒绝此例外。
 批次保留严格资格、越界记录，并在评估例外时将低 Re 判定写入 `acceptance.low_re_corners`。严格设计资格由 `qualification.design.eligible` 给出。独立的质量研究专家开关可允许二维或三维算例的入口及高 Re 外推；仅凭该开关通过的候选不能通过低 Re 死角准入。
 在研究与优化模式（`python/postprocess/research_admission.py`）中，`allow_df_speed_admission=true` 允许将处于准备应用速度窗（`application_u_mps`）内但超出严格准入窗 `[0.9 * L, 1.1 * U]` 的入口速度纳入研究排序，同时保留严格速度拒因并附注 `"no measured data at this speed"`；超出 `application_u_mps` 的速度仍在前处理阶段硬拒绝。`allow_calibration_transfer=true` 允许接纳已批准的空气/水尺寸与未知端口迁移以及水侧和 Gyroid 空气侧的胞元几何迁移标志。
-在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`，`Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标相对细网变化均不超过 1%，且无迁移、外推或研究例外标志；探索推荐仅在无正式推荐时启用，要求在细网上通过原约束与研究准入且仅使用用户已批准的例外项（5% 以内低 Re 死角、空气/水尺寸或未知端口迁移、水侧或 Gyroid 空气侧胞元几何迁移及 `application_u_mps` 内速度准入）；任何未批准的迁移、外推或拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
+在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`。
+粗细网的 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标相对细网变化均不得超过 1%，且不得有迁移、外推或研究例外标志。
+只有在没有正式推荐时才可给出探索推荐，且须通过细网约束与研究准入。
+用户批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及水侧或 Gyroid 空气侧的胞元几何迁移。
+任何未批准的迁移、外推或拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。

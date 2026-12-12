@@ -243,6 +243,7 @@ sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
 各轴超出范围时先钳位到最近表边，再插值，边界处连续。`7/0.6` 精确采用换热器标定值。表内也乘以此比值。
 例如 `6/0.4` 和 `8/0.4` 分别约为 `3.708739` 和 `1.962431`。
 快速设计定尺、前向计算与完整前处理只将该因子乘到 `cF` 上。原有 CFD 网格和换热器速度窗限制仍然有效。
+界面入口预览和 `model.tpms_point` 采用同一换热器因子和速度窗。
 其他胞元几何带有 `geometry_extrapolation` 标志，严格设计资格不通过，最多只能获得探索推荐。
 `fit_air()` 复现试件时仍直接使用原表。Diamond 沿用自身标定。
 
@@ -250,5 +251,6 @@ sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
 更新 [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json) 的 `hx.gyroid_air_geometry_transfer` 说明与相应标定字段。
 输入来自 `hx.sf.air.Gyroid`、`hx.geometry_mm` 和 `air_specimen`（`L_nodes_mm`、`t_nodes_mm`、`sf.Gyroid`）。
 若比值随几何变化，修改 [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp) 的 `gyroid_air_hx_sf`。
-重新构建准备和求解器镜像。重跑 `test_pr3_drag_transfer_and_quick_cf.py`、`test_experimental_df_v3.py`、`test_verify_3d.py` 和 `test_quick_design_dialog.py`。
-重做上海 4 月 1 日和 7 日两种阻力模式的回归、1879 行水侧 Nu 比对和 D1 全部 15 项比对。
+重新构建准备和求解器镜像。重跑 `test_pr3_drag_transfer_and_quick_cf.py`、`test_experimental_df_v3.py` 和 `test_verify_3d.py`。
+用 `test_quick_design_dialog.py` 和 `test_ui_retirement_regressions.py` 检查界面。
+重做上海 4 月 1 日和 7 日两种阻力模式的回归。比对全部 1879 行水侧 Nu 和全部 15 项 D1 结果。

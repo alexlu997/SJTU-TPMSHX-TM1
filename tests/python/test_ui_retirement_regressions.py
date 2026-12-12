@@ -215,10 +215,35 @@ def test_3d_layout_rectangles_follow_both_port_axes(direction, monkeypatch):
                                    vertices[:, cross[1]].min(), vertices[:, cross[1]].max()], bounds)
 
 
-def test_experimental_autofill_rejects_unsupported_inlet_without_stale_preview(win, monkeypatch):
+@pytest.mark.parametrize('cell', ['6', '5'])
+def test_experimental_autofill_shows_the_gyroid_air_hx_pressure_gradient(win, monkeypatch, cell):
+    from tm1.applications.gui.ui.model_queries import model_fields
+    from tm1.applications.worker.query import tpms_point
+
+    win.combo_tpms.setCurrentText('Gyroid')
+    win.le_Lcell.setText(cell)
+    win.le_t.setText('.4')
     win.combo_fluidA.setCurrentIndex(0)
     win.combo_inlet_modeA.setCurrentIndex(0)
-    win.le_uA.setText('.001')
+    win.le_uA.setText('10')
+    win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('experimental'))
+    point = tpms_point(**model_fields(win, 'A'), fluid='air', sco2_nu={}, co2_geometry=False, df_mode='experimental')
+    errors = []
+    monkeypatch.setattr(QMessageBox, 'critical', lambda *args: errors.append(args[-1]))
+    win._auto_fill_fluid('A')
+    _wait_for(lambda: errors or win._v_dPLA.text() != '—')
+    assert not errors
+    assert win._v_dPLA.text() == f"{point['dP_per_L_Pa_m']:.1f}"
+
+
+@pytest.mark.parametrize('cell,wall,speed', [('7', '.6', '.001'), ('6', '.4', '2')])
+def test_experimental_autofill_rejects_unsupported_inlet_without_stale_preview(win, monkeypatch, cell, wall, speed):
+    win.combo_tpms.setCurrentText('Gyroid')
+    win.le_Lcell.setText(cell)
+    win.le_t.setText(wall)
+    win.combo_fluidA.setCurrentIndex(0)
+    win.combo_inlet_modeA.setCurrentIndex(0)
+    win.le_uA.setText(speed)
     win.combo_df_mode.setCurrentIndex(win.combo_df_mode.findData('cfd_smooth'))
     win._auto_fill_fluid('A')
     _wait_for(lambda: win._v_dPLA.text() != '—')

@@ -213,13 +213,17 @@ Clamp each input to the nearest table limit before interpolation. This keeps the
 Use the exact HX value at `7/0.6`. Apply the ratio inside the table too.
 For example, the factors at `6/0.4` and `8/0.4` are about `3.708739` and `1.962431`.
 Quick Design sizing, forward calculations and full preparation multiply only `cF` by this factor.
+The GUI inlet preview and `model.tpms_point` use the same HX factor and speed limits.
 The fixed CFD grid and the HX speed limits still apply.
 At other cell geometries, `geometry_extrapolation` blocks strict design eligibility. Only exploration recommendations are possible.
 Specimen reproduction with `fit_air()` uses the original table without this ratio. Diamond keeps its own calibration.
 
-**When to change the rule.** Review the ratio when a second HX calibration at another `L` or pressure measurements at the core faces become available.
+**When to change the rule.** Review the ratio after a second HX calibration at another `L`.
+Also review it when you get pressure measurements from taps at the core faces.
 Update [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json) at `hx.gyroid_air_geometry_transfer` and the applicable calibration fields.
 The inputs are `hx.sf.air.Gyroid`, `hx.geometry_mm`, and `air_specimen` (`L_nodes_mm`, `t_nodes_mm`, `sf.Gyroid`).
 If the ratio changes with geometry, revise `gyroid_air_hx_sf` in [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp).
-Rebuild the preparation and solver images. Run `test_pr3_drag_transfer_and_quick_cf.py`, `test_experimental_df_v3.py`, `test_verify_3d.py` and `test_quick_design_dialog.py`.
-Repeat the Shanghai April 1 and 7 regressions in both drag modes, the 1879 water Nu rows and all 15 D1 comparisons.
+Rebuild the preparation and solver images. Run `test_pr3_drag_transfer_and_quick_cf.py`, `test_experimental_df_v3.py` and `test_verify_3d.py`.
+Check the GUI with `test_quick_design_dialog.py` and `test_ui_retirement_regressions.py`.
+Repeat the Shanghai April 1 and 7 regressions in both drag modes.
+Compare all 1879 water Nu rows and all 15 D1 cases.
