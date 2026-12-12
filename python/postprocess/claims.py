@@ -441,24 +441,75 @@ def _study_from_acceptance(
         study_acceptance["nu_re_extrapolated"],
         "study_acceptance.nu_re_extrapolated",
     )
-    exception = "nu_re_extrapolation" if extrapolated is True else "none"
 
     raw_checks = _require_sequence(
         study_acceptance["extrapolation_checks"], "study_acceptance.extrapolation_checks"
     )
     checks = [_normalize_study_check(row) for row in raw_checks]
 
+    exceptions: list[dict[str, Any]] = []
+    if extrapolated is True:
+        nu_checks = [row for row in checks if not (row["source"] and row["source"][0] == "df-experimental")]
+        exceptions.append({
+            "kind": "nu_re_extrapolation",
+            "checks": nu_checks,
+            "flags": [],
+        })
+
+    if accepted is True and strict_passed is False:
+        raw_speed = study_acceptance.get("df_speed_admission")
+        if raw_speed is not None:
+            speed_map = _require_mapping(raw_speed, "study_acceptance.df_speed_admission")
+            if _optional_bool(speed_map.get("passed"), "study_acceptance.df_speed_admission.passed") is True:
+                raw_speed_checks = _require_sequence(
+                    speed_map.get("admitted_checks", ()),
+                    "study_acceptance.df_speed_admission.admitted_checks",
+                )
+                speed_checks = [_normalize_study_check(row) for row in raw_speed_checks]
+                speed_flags = _str_list(
+                    speed_map.get("admitted_flags", ()),
+                    "study_acceptance.df_speed_admission.admitted_flags",
+                )
+                exceptions.append({
+                    "kind": "df_speed_admission",
+                    "checks": speed_checks,
+                    "flags": speed_flags,
+                })
+
+        raw_transfer = study_acceptance.get("calibration_transfer")
+        if raw_transfer is not None:
+            transfer_map = _require_mapping(raw_transfer, "study_acceptance.calibration_transfer")
+            if _optional_bool(transfer_map.get("passed"), "study_acceptance.calibration_transfer.passed") is True:
+                transfer_flags = _str_list(
+                    transfer_map.get("admitted_flags", ()),
+                    "study_acceptance.calibration_transfer.admitted_flags",
+                )
+                exceptions.append({
+                    "kind": "calibration_transfer",
+                    "checks": [],
+                    "flags": transfer_flags,
+                })
+
+    if not exceptions:
+        exception = "none"
+    elif len(exceptions) == 1:
+        exception = str(exceptions[0]["kind"])
+    else:
+        exception = "multiple"
+
     exception_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
-    if exception == "nu_re_extrapolation":
-        for row in checks:
+    for entry in exceptions:
+        for row in entry["checks"]:
             exception_keys.add(_range_key(row["group"], row["side"], row["quantity"], row["source"]))
 
-    study = {
+    study: dict[str, Any] = {
         "accepted": accepted,
         "strict_passed": strict_passed,
         "exception": exception,
         "checks": checks,
     }
+    if exceptions:
+        study["exceptions"] = exceptions
     return study, exception_keys
 
 

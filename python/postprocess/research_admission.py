@@ -1,11 +1,13 @@
 """Evaluate explicit research admission rules on full 3D FieldResult evidence."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from math import isfinite
 
 import numpy as np
 
 DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05
+NO_MEASURED_SPEED_DATA_NOTE = 'no measured data at this speed'
 
 
 def low_re_corner_settings(
@@ -21,6 +23,409 @@ def low_re_corner_settings(
     if not allow_low_re_corners and max_low_re_heat_share == DEFAULT_MAX_LOW_RE_HEAT_SHARE:
         return {}
     return dict(allow_low_re_corners=allow_low_re_corners, max_low_re_heat_share=max_low_re_heat_share)
+
+
+def research_admission_settings(
+    allow_low_re_corners: bool = False,
+    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    *,
+    allow_df_speed_admission: bool = False,
+    allow_calibration_transfer: bool = False,
+) -> dict[str, object]:
+    """Return non-default research admission flags while keeping strict records untouched."""
+    if type(allow_df_speed_admission) is not bool:
+        raise ValueError('allow_df_speed_admission must be a boolean')
+    if type(allow_calibration_transfer) is not bool:
+        raise ValueError('allow_calibration_transfer must be a boolean')
+    policy = low_re_corner_settings(allow_low_re_corners, max_low_re_heat_share)
+    if allow_df_speed_admission:
+        policy['allow_df_speed_admission'] = True
+    if allow_calibration_transfer:
+        policy['allow_calibration_transfer'] = True
+    return policy
+
+
+def _side_df_sources(field, side: str) -> list[Mapping[str, object]]:
+    metadata = getattr(field, 'metadata', None)
+    if not isinstance(metadata, Mapping):
+        return []
+    params = metadata.get('parameters')
+    sources: list[Mapping[str, object]] = []
+    if isinstance(params, Mapping):
+        df_app = params.get('df_application')
+        if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):
+            sources.append(df_app[side])
+        flow_inputs = params.get('flow_inputs')
+        if isinstance(flow_inputs, Mapping):
+            fi = flow_inputs.get(side)
+            if isinstance(fi, Mapping) and isinstance(fi.get('metadata'), Mapping):
+                sources.append(fi['metadata'])
+    df_meta = metadata.get('df_metadata')
+    if isinstance(df_meta, Mapping) and isinstance(df_meta.get(side), Mapping):
+        sources.append(df_meta[side])
+    return sources
+
+
+_KNOWN_TRANSFER_FLAG_TEXTS = {
+    'size transfer': 'size_transfer',
+    'unknown port transfer': 'port_transfer',
+    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+}
+
+
+def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[str]]:
+    transfer_flags: list[str] = []
+    speed_flags: list[str] = []
+
+    def _add_transfer(tag: str) -> None:
+        if tag not in transfer_flags:
+            transfer_flags.append(tag)
+
+    for section in ('design', 'optimization'):
+        raw_transfer = (qualification.get(section) or {}).get('transfer_flags') or ()
+        for item in raw_transfer:
+            _add_transfer(str(item))
+        raw_speed = (qualification.get(section) or {}).get('speed_extrapolation_flags') or ()
+        for item in raw_speed:
+            text = str(item)
+            if text not in speed_flags:
+                speed_flags.append(text)
+    metadata = getattr(field, 'metadata', None)
+    if not isinstance(metadata, Mapping):
+        return transfer_flags, speed_flags
+    for side in ('A', 'B'):
+        for src in _side_df_sources(field, side):
+            policy = src.get('transfer_policy')
+            if isinstance(policy, str) and policy:
+                _add_transfer(f'{side}:transfer_policy={policy}')
+            for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
+                if src.get(key) is True:
+                    _add_transfer(f'{side}:{key}')
+            raw_flags = src.get('transfer_flags')
+            if isinstance(raw_flags, (list, tuple)):
+                for item in raw_flags:
+                    label = str(item).strip()
+                    if not label:
+                        continue
+                    mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                    _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
+            elif isinstance(raw_flags, str) and raw_flags.strip():
+                label = raw_flags.strip()
+                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
+            if src.get('extrapolated') is True:
+                tag = f'{side}:df_velocity_extrapolated'
+                if tag not in speed_flags:
+                    speed_flags.append(tag)
+    df_meta = metadata.get('df_metadata')
+    if isinstance(df_meta, Mapping):
+        policy = df_meta.get('transfer_policy')
+        if isinstance(policy, str) and policy:
+            _add_transfer(f'df_metadata:transfer_policy={policy}')
+        raw_top = df_meta.get('transfer_flags')
+        if isinstance(raw_top, (list, tuple)):
+            for item in raw_top:
+                label = str(item).strip()
+                if label:
+                    _add_transfer(f'df_metadata:transfer_flag={label}')
+        elif isinstance(raw_top, str) and raw_top.strip():
+            _add_transfer(f'df_metadata:transfer_flag={raw_top.strip()}')
+    return transfer_flags, speed_flags
+
+
+def _side_fluid_and_topology(field, side: str) -> tuple[str | None, str | None]:
+    metadata = getattr(field, 'metadata', None)
+    if not isinstance(metadata, Mapping):
+        return None, None
+    params = metadata.get('parameters')
+    fluid = None
+    topology = None
+    if isinstance(params, Mapping):
+        fluid = params.get('fluid_type_' + side)
+        topology = params.get('tpms_type')
+    if fluid is None:
+        exec_rec = metadata.get('execution_record')
+        if isinstance(exec_rec, Mapping):
+            sides = exec_rec.get('sides')
+            if isinstance(sides, Mapping) and isinstance(sides.get(side), Mapping):
+                fluid = sides[side].get('fluid')
+    return (str(fluid) if fluid is not None else None,
+            str(topology) if topology is not None else None)
+
+
+def _is_df_speed_row(row: Mapping[str, object]) -> bool:
+    source = tuple(str(item) for item in (row.get('source') or ()))
+    return (row.get('group') == 'inlet'
+            and row.get('quantity') == 'inlet u'
+            and len(source) == 3
+            and source[0] == 'df-experimental'
+            and row.get('side') in ('A', 'B'))
+
+
+def _speed_within_application_window(fluid: str, topology: str, u_min: float, u_max: float) -> tuple[bool, tuple[float, float] | None]:
+    if fluid not in ('air', 'water') or topology not in ('Diamond', 'Gyroid'):
+        return False, None
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+    hx = load_preparation_df_parameters()['hx']
+    lo, hi = (float(v) for v in hx['application_u_mps'][fluid][topology])
+    tol = float(hx['velocity_absolute_tolerance_mps'])
+    if not (isfinite(u_min) and isfinite(u_max) and u_min > 0.0 and u_max > 0.0):
+        return False, (lo, hi)
+    return (lo - tol <= u_min and u_max <= hi + tol), (lo, hi)
+
+
+def _speed_outside_calibration_window(fluid: str, topology: str, u_min: float, u_max: float) -> tuple[bool, tuple[float, float] | None]:
+    """Check whether observed inlet speeds lie outside the measured HX calibration window."""
+    if fluid not in ('air', 'water', 'sco2') or topology not in ('Diamond', 'Gyroid'):
+        return False, None
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+    hx = load_preparation_df_parameters()['hx']
+    bounds = hx['runtime_u_mps'][fluid][topology]
+    tol = float(hx['velocity_absolute_tolerance_mps'])
+    lo, hi = float(bounds[0]), float(bounds[1])
+    outside = (
+        isfinite(u_min)
+        and isfinite(u_max)
+        and (u_min < lo - tol or u_max > hi + tol)
+    )
+    return outside, (lo, hi)
+
+
+def df_speed_admission(field, qualification, application, outside_rows, transfer_flags):
+    """Admit Decision 1c-A speeds inside application_u_mps while preserving strict speed rejects."""
+    sides: dict[str, dict[str, object]] = {}
+    reasons: list[str] = []
+    admitted_checks: list[dict[str, object]] = []
+    admitted_flags: list[str] = []
+    strict_reasons: list[str] = []
+    if qualification['model_scope']['passed'] is not True:
+        reasons.append('model_scope')
+    if application.get('missing'):
+        reasons.append('incomplete applicability evidence')
+
+    def _validate_speed_row(side: str, row: Mapping[str, object], *, require_outside_gate: bool) -> dict[str, object] | None:
+        source = tuple(str(item) for item in (row.get('source') or ()))
+        if len(source) != 3 or source[0] != 'df-experimental':
+            reasons.append(f'{side}: invalid df-experimental inlet u check source {source!r}')
+            return None
+        fluid, topology = source[1], source[2]
+        expected_fluid, expected_topology = _side_fluid_and_topology(field, side)
+        if expected_fluid is None or expected_topology is None:
+            reasons.append(f'{side}: missing side fluid/topology metadata for df-experimental admission')
+            return None
+        if fluid != expected_fluid:
+            reasons.append(f'{side}: df-experimental fluid mismatch ({fluid} != {expected_fluid})')
+            return None
+        if topology != expected_topology:
+            reasons.append(f'{side}: df-experimental topology mismatch ({topology} != {expected_topology})')
+            return None
+        ok_hx, hx_reason = _approved_hx_source(fluid, topology, _side_df_sources(field, side))
+        if not ok_hx:
+            reasons.append(f'{side}: {hx_reason} for df-experimental speed admission')
+            return None
+        status = str(row.get('status'))
+        valid_statuses = ('outside_limit',) if require_outside_gate else ('outside_limit', 'within_margin')
+        if status not in valid_statuses:
+            reasons.append(f'{side}: df-experimental status {status!r} is not admissible')
+            return None
+        minimum = row.get('minimum')
+        maximum = row.get('maximum')
+        if not (isinstance(minimum, (list, tuple)) and isinstance(maximum, (list, tuple))
+                and len(minimum) >= 1 and len(maximum) >= 1):
+            reasons.append(f'{side}: missing observed inlet speed for df-experimental admission')
+            return None
+        u_min, u_max = float(minimum[0]), float(maximum[0])
+        within_app, app_bounds = _speed_within_application_window(fluid, topology, u_min, u_max)
+        if not within_app:
+            reasons.append(
+                f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                f'outside preparation window {app_bounds}'
+            )
+            return None
+        outside_cal, cal_bounds = _speed_outside_calibration_window(fluid, topology, u_min, u_max)
+        if not outside_cal:
+            reasons.append(
+                f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                f'is inside measured calibration window {cal_bounds}'
+            )
+            return None
+        allowed = row.get('allowed_bounds')
+        if status == 'outside_limit':
+            if not (isinstance(allowed, (list, tuple)) and len(allowed) == 2):
+                reasons.append(f'{side}: missing strict admission gate bounds for df-experimental admission')
+                return None
+            gate_lo, gate_hi = float(allowed[0]), float(allowed[1])
+            if not (u_min < gate_lo or u_max > gate_hi):
+                reasons.append(
+                    f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                    f'is not outside strict admission gate ({gate_lo:g}, {gate_hi:g})'
+                )
+                return None
+            strict_msg = (
+                f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s outside admission margin gate '
+                f'({gate_lo:g}, {gate_hi:g}) m/s; {NO_MEASURED_SPEED_DATA_NOTE}'
+            )
+        else:
+            # status == 'within_margin': inside the admission margin gate, outside measured calibration window.
+            if cal_bounds is None:
+                reasons.append(f'{side}: missing measured calibration window bounds for df-experimental admission')
+                return None
+            if isinstance(allowed, (list, tuple)) and len(allowed) == 2:
+                gate_lo, gate_hi = float(allowed[0]), float(allowed[1])
+                if u_min < gate_lo or u_max > gate_hi:
+                    reasons.append(
+                        f'{side}: {fluid}/{topology} speed [{u_min:g}, {u_max:g}] m/s '
+                        f'does not match within_margin gate ({gate_lo:g}, {gate_hi:g})'
+                    )
+                    return None
+            cal_lo, cal_hi = cal_bounds
+            strict_msg = (
+                f'{side}: {fluid}/{topology} inlet u={u_min:g} m/s inside admission margin gate '
+                f'but outside measured calibration window ({cal_lo:g}, {cal_hi:g}) m/s; '
+                f'{NO_MEASURED_SPEED_DATA_NOTE}'
+            )
+        return dict(
+            fluid=fluid,
+            topology=topology,
+            inlet_u_min_mps=u_min,
+            inlet_u_max_mps=u_max,
+            application_window_mps=list(app_bounds) if app_bounds is not None else None,
+            strict_allowed_bounds_mps=list(allowed) if allowed is not None else None,
+            status=status,
+            strict_reason=strict_msg,
+            note=NO_MEASURED_SPEED_DATA_NOTE,
+        )
+
+    for row in outside_rows:
+        if not _is_df_speed_row(row):
+            continue
+        side = str(row['side'])
+        entry = _validate_speed_row(side, row, require_outside_gate=True)
+        if entry is None:
+            continue
+        strict_reasons.append(str(entry['strict_reason']))
+        admitted_checks.append(row)
+        sides[side] = entry
+
+    # Also match <side>:df_velocity_extrapolated flags against a real df-experimental inlet u check row
+    # (including within_margin speeds outside runtime_u and inside [0.9*lo, 1.1*hi]). No metadata-only approval.
+    inlet_rows = application.get('checks', {}).get('inlet', ())
+    for flag in transfer_flags:
+        if not flag.endswith(':df_velocity_extrapolated'):
+            continue
+        side = flag.split(':', 1)[0]
+        if side not in ('A', 'B'):
+            reasons.append(f'invalid df velocity flag: {flag}')
+            continue
+        if side in sides:
+            admitted_flags.append(flag)
+            continue
+        matched_inlet = [
+            dict(group='inlet', **row) for row in inlet_rows
+            if row.get('side') == side
+            and row.get('quantity') == 'inlet u'
+            and tuple(str(x) for x in (row.get('source') or ()))[:1] == ('df-experimental',)
+        ]
+        if len(matched_inlet) != 1:
+            reasons.append(f'{side}: missing df-experimental inlet u check row for {flag}')
+            continue
+        entry = _validate_speed_row(side, matched_inlet[0], require_outside_gate=False)
+        if entry is None:
+            continue
+        strict_reasons.append(str(entry['strict_reason']))
+        sides[side] = entry
+        admitted_flags.append(flag)
+
+    passed = not reasons and bool(admitted_checks or admitted_flags)
+    return dict(
+        passed=passed,
+        sides=sides,
+        note=NO_MEASURED_SPEED_DATA_NOTE,
+        strict_reasons=list(dict.fromkeys(strict_reasons)),
+        admitted_checks=admitted_checks,
+        admitted_flags=list(dict.fromkeys(admitted_flags)),
+        reasons=list(dict.fromkeys(reasons)),
+        design_eligible=qualification['design']['eligible'],
+    )
+
+
+def _approved_hx_source(fluid: str | None, topology: str | None, sources: list[Mapping[str, object]]) -> tuple[bool, str]:
+    """Verify that recorded side D-F metadata comes from an approved air/water HX-effective source."""
+    if fluid not in ('air', 'water'):
+        return False, f'fluid={fluid}'
+    if topology not in ('Diamond', 'Gyroid'):
+        return False, f'topology={topology}'
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+    hx = load_preparation_df_parameters()['hx']
+    expected_campaign = (
+        str(hx['gyroid_air_calibration']['version'])
+        if (fluid == 'air' and topology == 'Gyroid')
+        else 'water-air-hx-7-6'
+    )
+    matched_hx = False
+    for src in sources:
+        scope = src.get('scope')
+        campaign = src.get('campaign')
+        if scope is not None and scope != 'HX-effective':
+            return False, f'scope={scope!r} is not HX-effective'
+        if campaign is not None and campaign != expected_campaign:
+            return False, f'campaign={campaign!r} != {expected_campaign!r}'
+        if scope == 'HX-effective' and campaign == expected_campaign:
+            matched_hx = True
+    if not matched_hx:
+        return False, f'missing approved HX-effective/{expected_campaign} source'
+    return True, ''
+
+
+def calibration_transfer_admission(field, qualification, transfer_flags):
+    """Evaluate approved 1a (size/port) and water 1b (geometry) calibration transfer flags."""
+    reasons: list[str] = []
+    admitted_flags: list[str] = []
+    exceptions: list[str] = []
+    if qualification['model_scope']['passed'] is not True:
+        reasons.append('model_scope')
+
+    for flag in transfer_flags:
+        if flag.endswith(':df_velocity_extrapolated'):
+            continue
+        if ':' not in flag:
+            reasons.append(f'unapproved_transfer:{flag}')
+            continue
+        side, kind = flag.split(':', 1)
+        if side not in ('A', 'B'):
+            reasons.append(f'unapproved_transfer:{flag}')
+            continue
+        fluid, topology = _side_fluid_and_topology(field, side)
+        sources = _side_df_sources(field, side)
+        if kind in ('size_transfer', 'port_transfer'):
+            hx_ok, hx_why = _approved_hx_source(fluid, topology, sources)
+            if not hx_ok:
+                reasons.append(f'unapproved_transfer:{flag} ({hx_why})')
+                continue
+            admitted_flags.append(flag)
+            exceptions.append('size_transfer' if kind == 'size_transfer' else 'unknown_port_transfer')
+        elif kind == 'geometry_extrapolation':
+            geom_app = next((s.get('geometry_application') for s in sources if s.get('geometry_application')), None)
+            if fluid != 'water' or geom_app != 'water-geometry-transfer':
+                reasons.append(f'unapproved_transfer:{flag} (water single-geometry transfer only)')
+                continue
+            hx_ok, hx_why = _approved_hx_source(fluid, topology, sources)
+            if not hx_ok:
+                reasons.append(f'unapproved_transfer:{flag} ({hx_why})')
+                continue
+            admitted_flags.append(flag)
+            exceptions.append('water_geometry_transfer')
+        else:
+            reasons.append(f'unapproved_transfer:{flag}')
+
+    passed = not reasons and bool(admitted_flags)
+    return dict(
+        passed=passed,
+        admitted_flags=list(dict.fromkeys(admitted_flags)),
+        exceptions=list(dict.fromkeys(exceptions)),
+        reasons=list(dict.fromkeys(reasons)),
+        design_eligible=qualification['design']['eligible'],
+    )
 
 
 def corner_heat_share(field, side, checks, volume):
@@ -89,10 +494,11 @@ def corner_heat_share(field, side, checks, volume):
                 hv_max_relative_error=float(np.max(np.abs(hv - expected) / hv)))
 
 
-def low_re_corner_admission(field, qualification, application, outside, limit):
+def low_re_corner_admission(field, qualification, application, outside, limit, *, ignore_reasons=()):
     """Evaluate 3D low-Re corner admission while retaining strict qualification status."""
     sides = {}
-    reasons = list(key for key in qualification['optimization']['reasons'] if key != 'applicability')
+    ignored = {'applicability', *ignore_reasons}
+    reasons = list(key for key in qualification['optimization']['reasons'] if key not in ignored)
     if qualification['model_scope']['passed'] is not True:
         reasons.append('model_scope')
     if application.get('missing') or not outside:
@@ -124,36 +530,144 @@ def low_re_corner_admission(field, qualification, application, outside, limit):
                 outside_checks=outside, design_eligible=qualification['design']['eligible'])
 
 
-def evaluate_research_acceptance(field, qualification, allow_nu_re_extrapolation=False, *, corner_limit=None):
-    """Retain the strict verdict when a study permits finite Nu Re or low-Re corner exceptions."""
+def evaluate_research_acceptance(
+    field,
+    qualification,
+    allow_nu_re_extrapolation=False,
+    *,
+    corner_limit=None,
+    allow_df_speed_admission=False,
+    allow_calibration_transfer=False,
+):
+    """Retain the strict verdict when a study permits approved research exceptions."""
     strict = qualification['optimization']['passed'] is True
+    opt_reasons = list(qualification['optimization']['reasons'])
+    transfer_flags, speed_flags = _collect_recorded_c1_flags(field, qualification)
     outside = []
     all_outside = []
-    expert_scope = (allow_nu_re_extrapolation and qualification['optimization']['reasons'] == ['applicability']
-                    and qualification['model_scope']['passed'] is True)
     corner = None
-    if not strict and (corner_limit is not None or 'applicability' in qualification['optimization']['reasons']):
-        from tm1.postprocess.api import evaluate_applicability
-        from tm1.data_types.portable_data import mutable_data
-        application = evaluate_applicability(field)
-        outside = [dict(group=group, **mutable_data(row)) for group, rows in application.get('checks', {}).items()
-                   for row in rows if row['within_limit'] is not True]
-        all_outside = outside
-        if corner_limit is not None:
-            corner = low_re_corner_admission(field, qualification, application, outside, corner_limit)
-        if not expert_scope or application.get('missing') or not all(
+    speed_adm = None
+    transfer_adm = None
+    expert_nu_rows = []
+
+    if not strict:
+        need_app = (
+            corner_limit is not None
+            or allow_df_speed_admission
+            or 'applicability' in opt_reasons
+        )
+        application = None
+        if need_app:
+            from tm1.postprocess.api import evaluate_applicability
+            from tm1.data_types.portable_data import mutable_data
+            application = evaluate_applicability(field)
+            all_outside = [
+                dict(group=group, **mutable_data(row))
+                for group, rows in application.get('checks', {}).items()
+                for row in rows if row['within_limit'] is not True
+            ]
+
+        df_speed_outside = [row for row in all_outside if _is_df_speed_row(row)]
+        non_speed_outside = [row for row in all_outside if not _is_df_speed_row(row)]
+
+        if allow_df_speed_admission and application is not None:
+            if df_speed_outside or speed_flags:
+                speed_adm = df_speed_admission(field, qualification, application, df_speed_outside, speed_flags)
+
+        if allow_calibration_transfer and transfer_flags:
+            transfer_adm = calibration_transfer_admission(field, qualification, transfer_flags)
+
+        # Evaluate low-Re corners on remaining (non-df-speed) outside rows when requested.
+        if corner_limit is not None and application is not None:
+            if non_speed_outside or not (speed_adm and speed_adm['passed']):
+                corner_rows = non_speed_outside if (speed_adm and speed_adm['passed']) else all_outside
+                ignore = tuple(
+                    reason for reason, ok in (
+                        ('calibration_transfer', bool(transfer_adm and transfer_adm['passed'])),
+                        ('speed_extrapolation', bool(speed_adm and speed_adm['passed'])),
+                    ) if ok
+                )
+                if corner_rows or 'applicability' in opt_reasons:
+                    corner = low_re_corner_admission(
+                        field, qualification, application, corner_rows, corner_limit, ignore_reasons=ignore,
+                    )
+
+        # Evaluate expert Nu Re extrapolation (existing BO mass-requirements toggle).
+        expert_scope = (
+            allow_nu_re_extrapolation
+            and set(opt_reasons) <= {'applicability', 'calibration_transfer', 'speed_extrapolation'}
+            and 'applicability' in opt_reasons
+            and qualification['model_scope']['passed'] is True
+            and application is not None
+        )
+        if expert_scope:
+            candidate_rows = non_speed_outside if (speed_adm and speed_adm['passed']) else all_outside
+            if candidate_rows and not application.get('missing') and all(
                 row['status'] == 'outside_limit' and row['quantity'] == 'Re'
                 and row.get('constraint', 'parameter') == 'parameter'
                 and len(row['source']) == 3 and row['source'][0] in ('nu', 'nu_raw')
                 and row['source'][1] in ('air', 'water') and row['source'][2] in ('Gyroid', 'Diamond')
                 and row['side'] in ('A', 'B') and row['minimum'][0] >= 0.
-                for row in outside):
-            outside = []
-    accepted = outside or (corner['outside_checks'] if corner and corner['passed'] else [])
-    verdict = dict(passed=strict or bool(accepted), strict_passed=strict,
-                   nu_re_extrapolated=bool(accepted), extrapolation_checks=accepted)
+                for row in candidate_rows
+            ):
+                expert_nu_rows = candidate_rows
+
+        # Verify every optimization rejection reason is covered by an enabled, passed exception.
+        uncovered_reasons: list[str] = []
+        for reason in opt_reasons:
+            if reason == 'applicability':
+                if application is None or application.get('missing') or not all_outside:
+                    uncovered_reasons.append('applicability')
+                    continue
+                covered_speed = (not df_speed_outside) or (speed_adm is not None and speed_adm['passed'])
+                covered_other = (
+                    not non_speed_outside
+                    or bool(expert_nu_rows)
+                    or (corner is not None and corner['passed'])
+                )
+                if not (covered_speed and covered_other):
+                    uncovered_reasons.append('applicability')
+            elif reason == 'calibration_transfer':
+                if not transfer_flags or transfer_adm is None or not transfer_adm['passed']:
+                    uncovered_reasons.append('calibration_transfer')
+                    continue
+                if not set(transfer_flags) <= set(transfer_adm['admitted_flags']):
+                    uncovered_reasons.append('calibration_transfer')
+            elif reason == 'speed_extrapolation':
+                if not speed_flags or speed_adm is None or not speed_adm['passed']:
+                    uncovered_reasons.append('speed_extrapolation')
+                    continue
+                if not set(speed_flags) <= set(speed_adm['admitted_flags']):
+                    uncovered_reasons.append('speed_extrapolation')
+            else:
+                uncovered_reasons.append(reason)
+
+        if qualification['model_scope']['passed'] is not True:
+            uncovered_reasons.append('model_scope')
+
+        admitted = bool(opt_reasons) and not uncovered_reasons
+        if admitted:
+            outside = [
+                *expert_nu_rows,
+                *(corner['outside_checks'] if corner and corner['passed'] else ()),
+                *(speed_adm['admitted_checks'] if speed_adm and speed_adm['passed'] else ()),
+            ]
+    else:
+        admitted = False
+
+    nu_accepted = bool(expert_nu_rows or (corner and corner['passed']))
+    verdict: dict[str, object] = dict(
+        passed=strict or admitted,
+        strict_passed=strict,
+        nu_re_extrapolated=nu_accepted and (strict or admitted),
+        extrapolation_checks=outside if (strict or admitted) else [],
+    )
     if corner is not None:
         verdict['low_re_corners'] = corner
-    elif not verdict['passed'] and 'applicability' in qualification['optimization']['reasons']:
+    if speed_adm is not None:
+        verdict['df_speed_admission'] = speed_adm
+    if transfer_adm is not None:
+        verdict['calibration_transfer'] = transfer_adm
+    if not verdict['passed'] and 'applicability' in opt_reasons and corner is None:
         verdict['outside_checks'] = all_outside
     return verdict

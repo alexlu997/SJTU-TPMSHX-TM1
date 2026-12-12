@@ -364,10 +364,28 @@ def test_worker_pages_end_at_a_complete_item_and_oversized_items_give_a_typed_er
 
 
 def test_adjacent_unit_descriptions_in_record_schema():
+    def _props(node):
+        if 'properties' in node:
+            return node['properties']
+        for part in node.get('allOf', ()):
+            found = _props(part)
+            if found:
+                return found
+        return {}
+
     catalog = Catalog()
     scope = {'record.read': ToolScope(('ref',), {})}
     schema = project_tools(catalog, catalog.operations, scope)['tm1_record_read'].output_schema
     rendered = json.dumps(schema)
     assert 'x-unit-from' not in rendered
-    # One metric value and four observed/allowed numbers in both range and study check rows.
-    assert rendered.count('Use the unit field in this row.') == 9
+    # One metric value and four observed/allowed numbers in range, study check, and study exception check rows.
+    assert rendered.count('Use the unit field in this row.') == 13
+    claims_schema = next(
+        opt for opt in schema['properties']['claims']['anyOf'] if 'study' in opt.get('properties', {})
+    )
+    study_props = _props(claims_schema['properties']['study'])
+    exc_entry_props = _props(study_props['exceptions']['items'])
+    exception_checks = _props(exc_entry_props['checks']['items'])
+    assert 'unit' in exception_checks
+    for field in ('observed_min', 'observed_max', 'allowed_min', 'allowed_max'):
+        assert 'Use the unit field in this row.' in exception_checks[field]['description']

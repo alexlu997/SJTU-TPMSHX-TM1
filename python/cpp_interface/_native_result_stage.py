@@ -450,6 +450,82 @@ class _Evidence:
                 except (TypeError, ValueError) as error:
                     flag = self.fault(error)
             executed[_text(name)] = self.text(_read(row, 'fluid', None)), flag
+        transfer_flags, speed_extrapolation_flags = _collect_c1_flags(result.metadata, parameters)
+        output['transfer_flags'] = transfer_flags
+        output['speed_extrapolation_flags'] = speed_extrapolation_flags
+
+
+_KNOWN_TRANSFER_FLAG_TEXTS = {
+    'size transfer': 'size_transfer',
+    'unknown port transfer': 'port_transfer',
+    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+}
+
+
+def _collect_c1_flags(metadata, parameters):
+    """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
+    transfer_flags: list[str] = []
+    speed_flags: list[str] = []
+    if not isinstance(metadata, Mapping):
+        return transfer_flags, speed_flags
+    df_app = parameters.get('df_application') if isinstance(parameters, Mapping) else None
+    flow_inputs = parameters.get('flow_inputs') if isinstance(parameters, Mapping) else None
+    df_meta = metadata.get('df_metadata')
+
+    def _add_transfer(tag: str) -> None:
+        text = _text(tag)
+        if text not in transfer_flags:
+            transfer_flags.append(text)
+
+    for side in ('A', 'B'):
+        sources = []
+        if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):
+            sources.append(df_app[side])
+        if isinstance(df_meta, Mapping) and isinstance(df_meta.get(side), Mapping):
+            sources.append(df_meta[side])
+        if isinstance(flow_inputs, Mapping):
+            fi = flow_inputs.get(side)
+            if isinstance(fi, Mapping) and isinstance(fi.get('metadata'), Mapping):
+                sources.append(fi['metadata'])
+        for src in sources:
+            policy = src.get('transfer_policy')
+            if isinstance(policy, str) and policy:
+                _add_transfer(f'{side}:transfer_policy={policy}')
+            for key in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
+                if src.get(key) is True:
+                    _add_transfer(f'{side}:{key}')
+            raw_flags = src.get('transfer_flags')
+            if isinstance(raw_flags, (list, tuple)):
+                for item in raw_flags:
+                    label = str(item).strip()
+                    if not label:
+                        continue
+                    mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                    if mapped is not None:
+                        _add_transfer(f'{side}:{mapped}')
+                    else:
+                        _add_transfer(f'{side}:transfer_flag={label}')
+            elif isinstance(raw_flags, str) and raw_flags.strip():
+                label = raw_flags.strip()
+                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                _add_transfer(f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}')
+            if src.get('extrapolated') is True:
+                tag = _text(f'{side}:df_velocity_extrapolated')
+                if tag not in speed_flags:
+                    speed_flags.append(tag)
+    if isinstance(df_meta, Mapping):
+        policy = df_meta.get('transfer_policy')
+        if isinstance(policy, str) and policy:
+            _add_transfer(f'df_metadata:transfer_policy={policy}')
+        raw_top = df_meta.get('transfer_flags')
+        if isinstance(raw_top, (list, tuple)):
+            for item in raw_top:
+                label = str(item).strip()
+                if label:
+                    _add_transfer(f'df_metadata:transfer_flag={label}')
+        elif isinstance(raw_top, str) and raw_top.strip():
+            _add_transfer(f'df_metadata:transfer_flag={raw_top.strip()}')
+    return transfer_flags, speed_flags
 
 
 def _int32(value):

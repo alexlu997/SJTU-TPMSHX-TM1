@@ -16,6 +16,10 @@ class QuickDesignWaterFieldError(WaterStateError):
     """A Quick Design field fails the liquid-water requirements."""
 
 
+class QuickDesignDragVelocityError(ValueError):
+    """A Quick Design inlet speed is outside the experimental D-F application window."""
+
+
 class ChokedFlowError(RuntimeError):
     """The compressible flow fails an envelope requirement."""
 

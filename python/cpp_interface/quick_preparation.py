@@ -4,8 +4,37 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import _native_flow, _native_properties, extensions
+from tm1.run_control.diagnostics import QuickDesignDragVelocityError, diagnosed
+
+from . import _native_df, _native_flow, _native_properties, extensions
 from ._native_values import real_array, real_scalar
+
+
+def _raise_quick_error(operation, status, message, reason, detail, state):
+    if status == 1 and reason:
+        _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
+    if (
+        status == 1
+        and isinstance(detail, tuple)
+        and len(detail) == 6
+        and detail[0] == 'df_velocity_window'
+    ):
+        _, side, fluid, inlet_u, lo_u, hi_u = detail
+        problem = QuickDesignDragVelocityError(message)
+        details = dict(
+            side=str(side),
+            fluid=str(fluid),
+            inlet_u_mps=float(inlet_u),
+            application_u_mps=(float(lo_u), float(hi_u)),
+        )
+        problem.details = details
+        raise diagnosed(problem, 'df.velocity_outside_application', **details) from None
+    _native_flow._check_status(operation, status, message)
+
+
+def quick_side_selection(topology, fluid, cell_mm, wall_mm):
+    """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
+    return _native_df.quick_side_selection(topology, fluid, cell_mm, wall_mm)
 
 
 _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c',
@@ -64,28 +93,29 @@ def _native_result(state, observe):
         shape = arrays[0].shape if arrays[0].ndim == 3 else (0, 0, 0)
         initial = (shape, tuple(arrays))
     handle = None
+    df_mode = int(getattr(state, 'df_mode_code', 0))
     try:
         if state.full:
             operation = 'tpmshx_prepare_quick_design_v3'
-            status, message, reason, handle = module.prepare_quick_design(
+            status, message, reason, raw_handle = module.prepare_quick_design(
                 values, str(state.topo), str(state.arrangement), str(state.prop_model),
-                tuple(state.fluids), True, chi, bool(state.strict), initial)
+                tuple(state.fluids), True, chi, bool(state.strict), initial, df_mode)
             if status:
-                if status == 1 and reason:
-                    _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
-                _native_flow._check_status(operation, status, message)
-            _fractions, ranges, floating_events, pressures = handle.pressure_info()
+                _raise_quick_error(operation, status, message, reason, raw_handle, state)
+            handle = raw_handle
+            info = handle.pressure_info()
+            _fractions, ranges, floating_events, pressures = info[:4]
+            state.drag_info = info[4] if len(info) > 4 else None
             payload = handle
         else:
             operation = 'tpmshx_quick_pressure_fractions_v3'
             status, message, reason, payload = module.quick_pressure_fractions(
                 values, str(state.topo), str(state.arrangement), str(state.prop_model),
-                tuple(state.fluids), True, chi, bool(state.strict))
+                tuple(state.fluids), True, chi, bool(state.strict), df_mode)
             if status:
-                if status == 1 and reason:
-                    _native_properties.raise_geometry_error(operation, reason, state.topo, state.l, state.t, message)
-                _native_flow._check_status(operation, status, message)
-            _fractions, ranges, floating_events, pressures = payload
+                _raise_quick_error(operation, status, message, reason, payload, state)
+            _fractions, ranges, floating_events, pressures = payload[:4]
+            state.drag_info = payload[4] if len(payload) > 4 else None
         def collect_range(arr, lower, upper):
             return _native_flow.collect_range(arr, lower, upper, module=module)
         observe(tuple(ranges), tuple(floating_events), tuple(pressures), collect_range,

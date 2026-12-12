@@ -41,6 +41,7 @@ inline constexpr char protocol_frame_too_large[] = "protocol.frame_too_large";
 inline constexpr char protocol_invalid_arguments[] = "protocol.invalid_arguments";
 inline constexpr char protocol_version_unsupported[] = "protocol.version_unsupported";
 inline constexpr char quick_cooling_unreachable[] = "quick.cooling_unreachable";
+inline constexpr char quick_df_velocity_window[] = "quick.df_velocity_window";
 inline constexpr char quick_duty_below_target[] = "quick.duty_below_target";
 inline constexpr char quick_nonfinite_final[] = "quick.nonfinite_final";
 inline constexpr char quick_not_converged_final[] = "quick.not_converged_final";

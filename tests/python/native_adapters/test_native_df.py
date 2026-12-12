@@ -81,7 +81,7 @@ def test_air_specimen_interpolation_and_separate_broadcast(topology):
 
 @pytest.mark.parametrize('topology,fluid,length,wall,velocity,transfer', [
     ('Diamond','air',7.,.6,None,False),
-    ('Gyroid','water',6.,.4,None,False),
+    ('Gyroid','sco2',6.,.4,None,False),
     ('Gyroid','water',7.,.6,-.1,False),
     ('Gyroid','water',7.,.6,np.nan,False),
     ('Gyroid','air',7.,.6,1.,False),
@@ -97,6 +97,11 @@ def test_correction_errors_match_frozen_order(topology,fluid,length,wall,velocit
     with pytest.raises(type(expected.value)) as actual:
         correction.correction_scale(*arguments,allow_hx_extrapolation=transfer)
     assert str(actual.value) == str(expected.value)
+
+
+def test_water_non_7_06_transfers_geometry_before_velocity_check():
+    with pytest.raises(ValueError, match='water HX experiment calibration requires inlet velocity'):
+        correction.correction_scale('Gyroid', 'water', 6., .4, None, allow_hx_extrapolation=False)
 
 
 @pytest.mark.parametrize('factor', [0., -1., np.inf, np.nan, np.array(1.)])

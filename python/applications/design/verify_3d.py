@@ -186,14 +186,35 @@ def _validate_strict_refinement(coarse: tuple[int, int, int], fine: tuple[int, i
         )
 
 
-def _validate_df_mode_and_ports(df_mode: str, template: Mapping[str, Any]) -> None:
+def _validate_df_mode_and_ports(
+    df_mode: str,
+    template: Mapping[str, Any],
+    cases: Sequence[DesignCase] | None = None,
+) -> None:
     if df_mode not in ('cfd_smooth', 'experimental'):
         raise ValueError(f'unsupported df_mode: {df_mode!r}')
-    if df_mode == 'experimental' and template['kind'] == 'partial_template':
-        raise ValueError(
-            "df_mode='experimental' does not support custom partial_template port layouts in PR 2a; "
-            "use df_mode='cfd_smooth' or a calibrated layout ('full_open' or 'shanghai_staggered')"
-        )
+    kind = template.get('kind')
+    if kind not in ('full_open', 'shanghai_staggered', 'partial_template'):
+        raise ValueError(f'unsupported port_template kind: {kind!r}')
+    if df_mode == 'experimental' and kind == 'partial_template':
+        if cases is None:
+            raise ValueError(
+                'custom partial_template ports in experimental mode require operating cases '
+                'to verify per-side air/water authorization'
+            )
+        has_side_a = bool(template.get('side_A'))
+        has_side_b = bool(template.get('side_B'))
+        for item in cases:
+            if has_side_a and item.hot_fluid not in ('air', 'water'):
+                raise ValueError(
+                    f'condition {item.case}: custom partial_template port on side A in experimental mode '
+                    f'is supported only for air and water, got {item.hot_fluid!r}'
+                )
+            if has_side_b and item.cold_fluid not in ('air', 'water'):
+                raise ValueError(
+                    f'condition {item.case}: custom partial_template port on side B in experimental mode '
+                    f'is supported only for air and water, got {item.cold_fluid!r}'
+                )
 
 
 def _validate_grid_tuple(grid: Sequence[int] | None, name: str) -> tuple[int, int, int] | None:
@@ -598,7 +619,7 @@ def build_3d_config(
 ) -> ComputeConfig:
     """Build a 3D ComputeConfig for one (Design, DesignCase) pair with hot->A and cold->B."""
     template = normalize_port_template(port_template)
-    _validate_df_mode_and_ports(df_mode, template)
+    _validate_df_mode_and_ports(df_mode, template, [case])
     if not (math.isfinite(case.T_in_h) and math.isfinite(case.T_in_c) and case.T_in_h > case.T_in_c):
         raise ValueError(
             f'condition {case.case}: hot inlet temperature ({case.T_in_h} K) must exceed '
@@ -930,6 +951,13 @@ def _evaluate_partial_constraints(
     }
 
 
+_KNOWN_TRANSFER_FLAG_TEXTS = {
+    'size transfer': 'size_transfer',
+    'unknown port transfer': 'port_transfer',
+    'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
+}
+
+
 def detect_transfer_and_extrapolation_flags(
     field_metadata: Mapping[str, Any],
     qualification: Mapping[str, Any],
@@ -945,9 +973,12 @@ def detect_transfer_and_extrapolation_flags(
 
     params = field_metadata.get('parameters') or {}
     df_app = params.get('df_application') if isinstance(params, Mapping) else {}
+    flow_inputs = params.get('flow_inputs') if isinstance(params, Mapping) else {}
     df_meta = field_metadata.get('df_metadata') if isinstance(field_metadata, Mapping) else {}
     if not isinstance(df_app, Mapping):
         df_app = {}
+    if not isinstance(flow_inputs, Mapping):
+        flow_inputs = {}
     if not isinstance(df_meta, Mapping):
         df_meta = {}
     meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
@@ -957,7 +988,9 @@ def detect_transfer_and_extrapolation_flags(
         merged_side = _drag_source_entry(side, df_app.get(side), df_meta.get(side), meta_mode)
         if merged_side:
             drag_sources[side] = merged_side
-        for src in (df_app.get(side), df_meta.get(side)):
+        fi_side = flow_inputs.get(side)
+        fi_meta = fi_side.get('metadata') if isinstance(fi_side, Mapping) else None
+        for src in (df_app.get(side), df_meta.get(side), fi_meta):
             if not isinstance(src, Mapping):
                 continue
             policy = src.get('transfer_policy')
@@ -982,6 +1015,26 @@ def detect_transfer_and_extrapolation_flags(
                             'campaign': src.get('campaign'),
                             'scope': src.get('scope'),
                         })
+            raw_flags = src.get('transfer_flags')
+            flag_items = (
+                list(raw_flags) if isinstance(raw_flags, (list, tuple))
+                else [raw_flags] if isinstance(raw_flags, str)
+                else []
+            )
+            for item in flag_items:
+                label = str(item).strip()
+                if not label:
+                    continue
+                mapped = _KNOWN_TRANSFER_FLAG_TEXTS.get(label)
+                flag = f'{side}:{mapped}' if mapped is not None else f'{side}:transfer_flag={label}'
+                if flag not in transfer_flags:
+                    transfer_flags.append(flag)
+                    transfer_sources.append({
+                        'side': side,
+                        'flag': mapped or label,
+                        'campaign': src.get('campaign'),
+                        'scope': src.get('scope'),
+                    })
             if src.get('extrapolated') is True:
                 flag = f'{side}:df_velocity_extrapolated'
                 if flag not in df_extrapolation_flags:
@@ -993,6 +1046,33 @@ def detect_transfer_and_extrapolation_flags(
         flag = f'df_metadata:transfer_policy={policy}'
         if flag not in transfer_flags:
             transfer_flags.append(flag)
+    raw_top_flags = df_meta.get('transfer_flags')
+    top_items = (
+        list(raw_top_flags) if isinstance(raw_top_flags, (list, tuple))
+        else [raw_top_flags] if isinstance(raw_top_flags, str)
+        else []
+    )
+    for item in top_items:
+        label = str(item).strip()
+        if label:
+            flag = f'df_metadata:transfer_flag={label}'
+            if flag not in transfer_flags:
+                transfer_flags.append(flag)
+
+    for section in ('design', 'optimization'):
+        sec_map = qualification.get(section)
+        if not isinstance(sec_map, Mapping):
+            continue
+        for raw_flag in sec_map.get('transfer_flags') or ():
+            flag = str(raw_flag)
+            if flag not in transfer_flags:
+                transfer_flags.append(flag)
+        for raw_flag in sec_map.get('speed_extrapolation_flags') or ():
+            flag = str(raw_flag)
+            if flag not in df_extrapolation_flags:
+                df_extrapolation_flags.append(flag)
+            if flag not in extrapolation_flags:
+                extrapolation_flags.append(flag)
 
     extrapolated_range_rows: list[Mapping[str, Any]] = []
     for row in claims.get('ranges', ()):
@@ -1079,10 +1159,64 @@ def detect_transfer_and_extrapolation_flags(
         and claims.get('extrapolated') is not True
     )
 
-    # Under Decision 3=B (PR 2a), every non-formal reject, deferred item, and extrapolation flag
-    # must match an enabled and passed user-approved exception (2a-A low_re_corners <= 5%).
+    # Approved exceptions (PR 3 + PR 2a + PR 1):
+    # - 2a-A: low_re_corners <= 5%
+    # - 1a: size_transfer, port_transfer (air/water HX-effective)
+    # - 1b (water only): water geometry_extrapolation (water-geometry-transfer)
+    # - 1c-A: df_speed_admission inside application_u_mps
+    transfer_adm = acceptance.get('calibration_transfer')
+    approved_transfer_flags: set[str] = set()
+    transfer_exceptions: list[str] = []
+    if isinstance(transfer_adm, Mapping) and transfer_adm.get('passed') is True:
+        for item in transfer_adm.get('admitted_flags') or ():
+            approved_transfer_flags.add(str(item))
+        for item in transfer_adm.get('exceptions') or ():
+            text = str(item)
+            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer'):
+                transfer_exceptions.append(text)
+
+    speed_adm = acceptance.get('df_speed_admission')
+    approved_speed_flags: set[str] = set()
+    matched_speed_keys: set[tuple[str, str, tuple[str, ...], str]] = set()
+    speed_approved = False
+    if isinstance(speed_adm, Mapping) and speed_adm.get('passed') is True:
+        for item in speed_adm.get('admitted_flags') or ():
+            approved_speed_flags.add(str(item))
+        for chk in speed_adm.get('admitted_checks') or ():
+            if not isinstance(chk, Mapping):
+                continue
+            src = tuple(str(p) for p in (chk.get('source') or ()))
+            if (chk.get('group') == 'inlet'
+                    and chk.get('quantity') == 'inlet u'
+                    and len(src) == 3
+                    and src[0] == 'df-experimental'
+                    and chk.get('side') in ('A', 'B')):
+                matched_speed_keys.add((str(chk['group']), str(chk['side']), src, str(chk['status'])))
+        # Also match within_margin df-experimental inlet rows when the side's df_velocity_extrapolated flag was admitted.
+        for side_key, side_info in (speed_adm.get('sides') or {}).items():
+            if not isinstance(side_info, Mapping):
+                continue
+            fluid = side_info.get('fluid')
+            topo = side_info.get('topology')
+            status = side_info.get('status')
+            if side_key in ('A', 'B') and fluid and topo and status in ('outside_limit', 'within_margin'):
+                matched_speed_keys.add(('inlet', str(side_key), ('df-experimental', str(fluid), str(topo)), str(status)))
+        speed_approved = bool(approved_speed_flags or matched_speed_keys)
+
+    # Every non-formal reject, deferred item, transfer flag, and extrapolation flag
+    # must match an enabled and passed user-approved exception (1a, water 1b, 1c-A, 2a-A).
     unapproved_rejects: list[str] = []
     matched_by_low_re = False
+    matched_by_speed = False
+    matched_by_transfer = False
+    all_transfer_flags_approved = (
+        bool(transfer_flags)
+        and all(flag in approved_transfer_flags for flag in transfer_flags)
+    )
+    all_df_extrap_flags_approved = (
+        bool(df_extrapolation_flags)
+        and all(flag in approved_speed_flags for flag in df_extrapolation_flags)
+    )
 
     if not formal_eligible:
         unapproved_rejects.extend(cap_violations)
@@ -1098,8 +1232,15 @@ def detect_transfer_and_extrapolation_flags(
                 unapproved_rejects.append(f'unverified_design_qualification:{design_status or "unknown"}')
             else:
                 for reason in combined_design_items:
-                    if reason == 'applicability' and corner_approved:
-                        matched_by_low_re = True
+                    if reason == 'applicability' and (corner_approved or speed_approved):
+                        if corner_approved:
+                            matched_by_low_re = True
+                        if speed_approved:
+                            matched_by_speed = True
+                    elif reason == 'calibration_transfer' and all_transfer_flags_approved:
+                        matched_by_transfer = True
+                    elif reason == 'speed_extrapolation' and all_df_extrap_flags_approved:
+                        matched_by_speed = True
                     else:
                         unapproved_rejects.append(f'design_reject:{reason}')
 
@@ -1108,30 +1249,49 @@ def detect_transfer_and_extrapolation_flags(
                 unapproved_rejects.append(f'optimization_not_passed:{opt_status or "unknown"}')
             else:
                 for reason in opt_reasons:
-                    if reason == 'applicability' and corner_approved:
-                        matched_by_low_re = True
+                    if reason == 'applicability' and (corner_approved or speed_approved):
+                        if corner_approved:
+                            matched_by_low_re = True
+                        if speed_approved:
+                            matched_by_speed = True
+                    elif reason == 'calibration_transfer' and all_transfer_flags_approved:
+                        matched_by_transfer = True
+                    elif reason == 'speed_extrapolation' and all_df_extrap_flags_approved:
+                        matched_by_speed = True
                     else:
                         unapproved_rejects.append(f'optimization_reject:{reason}')
 
         if not research_admitted:
             if isinstance(corner, Mapping) and corner.get('reasons'):
                 unapproved_rejects.extend(str(r) for r in corner['reasons'])
+            elif isinstance(speed_adm, Mapping) and speed_adm.get('reasons'):
+                unapproved_rejects.extend(str(r) for r in speed_adm['reasons'])
+            elif isinstance(transfer_adm, Mapping) and transfer_adm.get('reasons'):
+                unapproved_rejects.extend(str(r) for r in transfer_adm['reasons'])
             elif opt_reasons:
                 unapproved_rejects.extend(str(r) for r in opt_reasons)
             else:
                 unapproved_rejects.append('research_admission_rejected')
 
         for flag in transfer_flags:
-            unapproved_rejects.append(f'unapproved_transfer:{flag}')
+            if flag in approved_transfer_flags:
+                matched_by_transfer = True
+            else:
+                unapproved_rejects.append(f'unapproved_transfer:{flag}')
 
         for flag in df_extrapolation_flags:
-            unapproved_rejects.append(f'unapproved_extrapolation:{flag}')
+            if flag in approved_speed_flags:
+                matched_by_speed = True
+            else:
+                unapproved_rejects.append(f'unapproved_extrapolation:{flag}')
 
         for row in extrapolated_range_rows:
             src = tuple(str(p) for p in (row.get('source') or ()))
             key = (str(row.get('group')), str(row.get('side')), src, str(row.get('status')))
             if corner_approved and key in matched_corner_keys:
                 matched_by_low_re = True
+            elif speed_approved and key in matched_speed_keys:
+                matched_by_speed = True
             else:
                 unapproved_rejects.append(
                     f"unapproved_extrapolation:{key[0]}:{key[1]}:{'/'.join(src)}:{key[3]}"
@@ -1142,6 +1302,10 @@ def detect_transfer_and_extrapolation_flags(
 
         if matched_by_low_re and corner_approved:
             exceptions_used.append('low_re_corners')
+        if matched_by_speed and speed_approved:
+            exceptions_used.append('df_speed_admission')
+        if matched_by_transfer and transfer_exceptions:
+            exceptions_used.extend(transfer_exceptions)
 
         if acceptance.get('nu_re_extrapolated') is True and not matched_by_low_re:
             unapproved_rejects.append('unapproved_nu_re_extrapolation')
@@ -1190,6 +1354,8 @@ def evaluate_3d_condition(
     df_mode: str = 'cfd_smooth',
     allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    allow_df_speed_admission: bool = False,
+    allow_calibration_transfer: bool | None = None,
     control: RunControl | None = None,
     artifact_dir: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -1197,6 +1363,12 @@ def evaluate_3d_condition(
     control = RunControl() if control is None else control
     control.check_cancelled()
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
+    if type(allow_df_speed_admission) is not bool:
+        raise ValueError('allow_df_speed_admission must be a boolean')
+    if allow_calibration_transfer is None:
+        allow_calibration_transfer = (df_mode == 'experimental')
+    elif type(allow_calibration_transfer) is not bool:
+        raise ValueError('allow_calibration_transfer must be a boolean or None')
 
     config = build_3d_config(
         design, case, grid=grid, port_template=port_template,
@@ -1238,6 +1410,8 @@ def evaluate_3d_condition(
         corner_limit = max_low_re_heat_share if allow_low_re_corners else None
         acceptance = evaluate_research_acceptance(
             field_result, qualification, allow_nu_re_extrapolation=False, corner_limit=corner_limit,
+            allow_df_speed_admission=allow_df_speed_admission,
+            allow_calibration_transfer=allow_calibration_transfer,
         )
         claims = claim_fields(
             'bo_condition', qualification,
@@ -1770,6 +1944,8 @@ def verify_candidates_3d(
     rho_s: float = RHO_S,
     allow_low_re_corners: bool = False,
     max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    allow_df_speed_admission: bool = False,
+    allow_calibration_transfer: bool | None = None,
     control: RunControl | None = None,
     artifact_dir: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -1778,13 +1954,19 @@ def verify_candidates_3d(
     validate_design_cases(cases)
     _validate_unique_case_ids(cases)
     template = normalize_port_template(port_template)
-    _validate_df_mode_and_ports(df_mode, template)
+    _validate_df_mode_and_ports(df_mode, template, cases)
     if type(fine_check) is not bool:
         raise ValueError('fine_check must be a boolean')
     if max_fine_checks is not None:
         _validate_positive_int(max_fine_checks, 'max_fine_checks', minimum=1)
     tol = _validate_fine_metric_tol(fine_metric_tol)
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
+    if type(allow_df_speed_admission) is not bool:
+        raise ValueError('allow_df_speed_admission must be a boolean')
+    if allow_calibration_transfer is None:
+        allow_calibration_transfer = (df_mode == 'experimental')
+    elif type(allow_calibration_transfer) is not bool:
+        raise ValueError('allow_calibration_transfer must be a boolean or None')
     explicit_coarse = _validate_grid_tuple(coarse_grid, 'coarse_grid')
     if coarse_max_cells is not None:
         _validate_positive_int(coarse_max_cells, 'coarse_max_cells', minimum=24)
@@ -1819,6 +2001,8 @@ def verify_candidates_3d(
         'fine_metric_tol': tol,
         'allow_low_re_corners': allow_low_re_corners,
         'max_low_re_heat_share': float(max_low_re_heat_share),
+        'allow_df_speed_admission': allow_df_speed_admission,
+        'allow_calibration_transfer': allow_calibration_transfer,
         'rho_s_kg_m3': float(rho_s),
         'k_s_W_mK': float(k_s),
     }
@@ -1878,6 +2062,8 @@ def verify_candidates_3d(
                 df_mode=df_mode,
                 allow_low_re_corners=allow_low_re_corners,
                 max_low_re_heat_share=max_low_re_heat_share,
+                allow_df_speed_admission=allow_df_speed_admission,
+                allow_calibration_transfer=allow_calibration_transfer,
                 control=control,
                 artifact_dir=case_dir,
             ))
@@ -2012,6 +2198,8 @@ def verify_candidates_3d(
                     df_mode=df_mode,
                     allow_low_re_corners=allow_low_re_corners,
                     max_low_re_heat_share=max_low_re_heat_share,
+                    allow_df_speed_admission=allow_df_speed_admission,
+                    allow_calibration_transfer=allow_calibration_transfer,
                     control=control,
                     artifact_dir=case_dir,
                 ))
@@ -2133,7 +2321,7 @@ def measure_three_grid_levels(
 ) -> dict[str, Any]:
     """Measure at least three distinct valid grid levels and compare each to the finest level."""
     template = normalize_port_template(port_template)
-    _validate_df_mode_and_ports(df_mode, template)
+    _validate_df_mode_and_ports(df_mode, template, [case])
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
     if len(grids) < 3:
         raise ValueError('measure_three_grid_levels requires at least 3 distinct valid grid levels')

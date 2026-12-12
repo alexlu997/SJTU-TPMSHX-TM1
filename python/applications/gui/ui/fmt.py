@@ -11,6 +11,8 @@ _GATE_REASON_LABELS = {
     'metrics': '性能指标不完整',
     'model_scope': '模型适用性未核实',
     'full_solve': '缺少完整求解',
+    'calibration_transfer': '含标定迁移（非严格设计合格）',
+    'speed_extrapolation': '含标定速度外推（非严格设计合格）',
 }
 _GENERIC_APPLICABILITY_REASONS = frozenset({'关联式适用范围未通过', '关联式适用范围未核实'})
 _RANGE_SOURCE_LABELS = {

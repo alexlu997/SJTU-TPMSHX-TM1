@@ -664,11 +664,16 @@ class ComputeConfig:
                         hx = load_preparation_df_parameters()['hx']
                     hx_domain = not (ge.delta_levelset != 0.) and all(
                         math.isclose(value, target) for value, target in zip(domain, hx['domain_m']))
-                if not hx_domain:
+                if fl.type == 'sco2' or transfer:
+                    if not hx_domain:
+                        raise ValueError(
+                            f"experimental calibration side {side} is HX-effective "
+                            "and requires delta=0 with the matching 0.182 x 0.042"
+                            " x 0.042 m campaign domain")
+                elif ge.delta_levelset != 0.:
                     raise ValueError(
                         f"experimental calibration side {side} is HX-effective "
-                        "and requires delta=0 with the matching 0.182 x 0.042"
-                        " x 0.042 m campaign domain")
+                        "and requires delta=0")
         return self
 
     @classmethod

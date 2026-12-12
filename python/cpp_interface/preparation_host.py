@@ -318,12 +318,22 @@ def drag_evidence(raw_drag):
     if raw_ext is None:
         extension = None
     else:
-        transfer_policy, geometry_application, have_ref, ref_mm = raw_ext
+        if len(raw_ext) >= 8:
+            (transfer_policy, geometry_application, have_ref, ref_mm,
+             size_transfer, port_transfer, geometry_extrapolation, transfer_flags) = raw_ext
+        else:
+            transfer_policy, geometry_application, have_ref, ref_mm = raw_ext
+            size_transfer = port_transfer = geometry_extrapolation = False
+            transfer_flags = ()
         extension = SimpleNamespace(
             transfer_policy=transfer_policy,
             geometry_application=geometry_application,
             have_reference_geometry=int(have_ref),
             reference_geometry_mm=tuple(ref_mm) if have_ref and ref_mm is not None else (0., 0.),
+            size_transfer=bool(size_transfer),
+            port_transfer=bool(port_transfer),
+            geometry_extrapolation=bool(geometry_extrapolation),
+            transfer_flags=tuple(transfer_flags),
         )
     return value, details, extension
 

@@ -33,6 +33,7 @@ def run_design(
     height: float | None = None,
     max_span_m: float | None = None,
     max_length_m: float | None = None,
+    df_mode: str = 'cfd_smooth',
     n_jobs: int | None = 1,
     control: RunControl | None = None,
     completed: list | None = None,
@@ -69,6 +70,8 @@ def run_design(
         bound_kwargs['max_span_m'] = float(max_span_m)
     if max_length_m is not None:
         bound_kwargs['max_length_m'] = float(max_length_m)
+    if df_mode != 'cfd_smooth':
+        bound_kwargs['df_mode'] = df_mode
 
     if mode == 'fixed':
         if cell is None:
@@ -86,11 +89,17 @@ def run_design(
 
     try:
         control.check_cancelled()
+        study_kwargs = dict(bound_kwargs)
+        if df_mode != 'cfd_smooth':
+            from tm1.preprocess.quick_design import resolve_study_drag_basis
+            nd = nodes or select.NODES
+            combos = [(topo, l, t) for topo in nd["topo"] for l in nd["l"] for t in nd["t"]]
+            study_kwargs['_study_drag_basis'] = resolve_study_drag_basis(cases, combos, df_mode=df_mode)
         selected, best = select.enumerate_select(
             cases, arrangement, nodes,
             rho_s=rho_s, n_jobs=n_jobs, k_s=k_s,
             prop_model=prop_model, height=height,
-            control=control, completed=results, **bound_kwargs,
+            control=control, completed=results, **study_kwargs,
         )
         if selected is not results:
             results[:] = selected
@@ -100,7 +109,7 @@ def run_design(
             refined = optimize.warm_start_joint(
                 cases, best, arrangement,
                 rho_s=rho_s, k_s=k_s, prop_model=prop_model,
-                height=height, control=control, **bound_kwargs,
+                height=height, control=control, **study_kwargs,
             )
             if refined is not best and refined.feasible and refined.V < best.V:
                 results.append(refined)
@@ -128,6 +137,8 @@ def _arguments(args):
         values['max_span_m'] = args['max_span_m']
     if args.get('max_length_m') is not None:
         values['max_length_m'] = args['max_length_m']
+    if args.get('df_mode') is not None:
+        values['df_mode'] = args['df_mode']
     return values
 
 
@@ -188,6 +199,59 @@ def _record_options(args):
     }
 
 
+def _resolve_screening_drag_basis(designs, args) -> tuple[str, bool, str]:
+    """Validate that all candidates in a screening record share one drag basis and return it."""
+    requested_quick = args.get('df_mode') or 'cfd_smooth'
+    if not designs:
+        return requested_quick, False, ''
+
+    effective_modes: list[str] = []
+    side_sources: dict[str, set[tuple[str, str, str]]] = {'A': set(), 'B': set()}
+    stayed_smooth = False
+    stayed_reason = ''
+    for idx, design in enumerate(designs):
+        basis = getattr(design, 'drag_basis', None)
+        if basis is None:
+            mode = 'cfd_smooth'
+        elif isinstance(basis, dict):
+            mode = basis.get('effective_df_mode')
+            if mode not in ('cfd_smooth', 'experimental'):
+                raise ValueError(
+                    f"candidate row {idx} has invalid drag_basis.effective_df_mode={mode!r}"
+                )
+            if basis.get('stayed_smooth'):
+                stayed_smooth = True
+                if not stayed_reason:
+                    stayed_reason = str(basis.get('reason', ''))
+            if mode == 'experimental' and isinstance(basis.get('sides'), dict):
+                for side in ('A', 'B'):
+                    side_info = basis['sides'].get(side)
+                    if isinstance(side_info, dict):
+                        side_sources[side].add((
+                            str(side_info.get('fluid', '')),
+                            str(side_info.get('campaign', '')),
+                            str(side_info.get('scope', '')),
+                        ))
+        else:
+            raise ValueError(f"candidate row {idx} has malformed drag_basis: {type(basis).__name__}")
+        if mode not in effective_modes:
+            effective_modes.append(mode)
+
+    if len(effective_modes) > 1:
+        raise ValueError(
+            "cannot run 3D verification on a screening record that mixes drag bases across candidates "
+            f"({', '.join(effective_modes)}); one study must use a single drag basis"
+        )
+    for side in ('A', 'B'):
+        if len(side_sources[side]) > 1:
+            labels = ', '.join(f'{f}/{c}/{s}' for f, c, s in sorted(side_sources[side]))
+            raise ValueError(
+                "cannot run 3D verification on a screening record that mixes experimental drag sources "
+                f"on side {side} ([{labels}]); one study must use a single drag basis"
+            )
+    return effective_modes[0], stayed_smooth, stayed_reason
+
+
 def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     """Execute optional Top-K 3D verification from validated route arguments."""
     spec = args.get('verify_3d')
@@ -196,11 +260,35 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     from .verify_3d import DEFAULT_TOP_K, FINE_METRIC_TOL, verify_candidates_3d
     from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 
+    requested_quick = args.get('df_mode') or 'cfd_smooth'
+    screening_effective, stayed_smooth, stayed_reason = _resolve_screening_drag_basis(designs, args)
+    verify_df_mode = spec.get('df_mode')
+    if verify_df_mode is None:
+        if requested_quick == 'experimental' and stayed_smooth:
+            raise ValueError(
+                "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
+                f"stayed smooth ({stayed_reason}); restrict screening to one "
+                "experimental drag basis"
+            )
+        verify_df_mode = screening_effective
+    if verify_df_mode != screening_effective:
+        if requested_quick == 'experimental' and stayed_smooth:
+            raise ValueError(
+                "cannot run 3D verification under df_mode='experimental' because Quick Design screening "
+                f"stayed smooth ({stayed_reason}); restrict screening to one "
+                "experimental drag basis"
+            )
+        raise ValueError(
+            f"cannot run 3D verification with df_mode={verify_df_mode!r} after Quick Design screening "
+            f"used effective df_mode={screening_effective!r}; screening and 3D verification must use the "
+            "same drag basis"
+        )
+
     return verify_candidates_3d(
         designs,
         cases,
         top_k=spec.get('top_k', DEFAULT_TOP_K),
-        df_mode=spec.get('df_mode', 'cfd_smooth'),
+        df_mode=verify_df_mode,
         port_template=spec.get('port_template', 'full_open'),
         port_wall_refine=spec.get('port_wall_refine', 'auto'),
         coarse_grid=spec.get('coarse_grid'),
@@ -214,6 +302,8 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
         rho_s=args['rho_s_kg_m3'],
         allow_low_re_corners=spec.get('allow_low_re_corners', False),
         max_low_re_heat_share=spec.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        allow_df_speed_admission=spec.get('allow_df_speed_admission', False),
+        allow_calibration_transfer=spec.get('allow_calibration_transfer'),
         control=control,
         artifact_dir=artifact_dir,
     )
@@ -275,6 +365,13 @@ def search(args, context):
         cases = load_cases(args['cases_file'])
         spec = args.get('verify_3d')
         if spec and spec.get('enabled', True):
+            req_quick = args.get('df_mode') or 'cfd_smooth'
+            req_verify = spec.get('df_mode')
+            if req_verify is not None and req_verify != req_quick:
+                raise ValueError(
+                    f"cannot pair Quick Design df_mode={req_quick!r} with verify_3d.df_mode={req_verify!r}; "
+                    "screening and 3D verification must use the same drag basis"
+                )
             from .verify_3d import _validate_unique_case_ids
             _validate_unique_case_ids(cases)
         control.check_cancelled()

@@ -26,19 +26,23 @@ class ForwardResult:
     energy_imbalance: MetricValue | None = None
     # Typed records {code, message, details}: the preparation records, then the solver records.
     diagnostic_records: tuple = ()
+    drag_basis: dict | None = None
 
 def forward(case, topo: str, l: float, t: float, s: float, Lx: float,
             arrangement: str = "cross", init=None, k_s: float = K_STEEL,
             prop_model: str = "const", tol: float = LTNE_TOL,
-            height=None, *, control: RunControl | None = None) -> ForwardResult:
+            height=None, *, df_mode: str = "cfd_smooth",
+            control: RunControl | None = None) -> ForwardResult:
     from tm1.preprocess.api import prepare_quick_design
     from tm1.solvers.api import run_case
     from tm1.postprocess.api import evaluate
     control = control or RunControl()
     control.check_cancelled()
+    prep_kwargs = dict(init=init, k_s=k_s, prop_model=prop_model, tol=tol, height=height)
+    if df_mode != "cfd_smooth":
+        prep_kwargs["df_mode"] = df_mode
     prepared = prepare_quick_design(
-        case, topo, l, t, s, Lx, arrangement, case_id=str(uuid4()), init=init,
-        k_s=k_s, prop_model=prop_model, tol=tol, height=height)
+        case, topo, l, t, s, Lx, arrangement, case_id=str(uuid4()), **prep_kwargs)
     result = run_case(prepared, control=control)
     performance = evaluate(result)
     names = ('T_out_A', 'T_out_B', 'Q', 'Q_cold', 'dP_A', 'dP_B', 'Re_A', 'Re_B')
@@ -57,4 +61,5 @@ def forward(case, topo: str, l: float, t: float, s: float, Lx: float,
                          run_status=mutable_data(result.run_status), warnings=messages,
                          energy_imbalance=performance.metrics.get('energy_imbalance_rel'),
                          diagnostic_records=record_value((*prepared.metadata['diagnostic_records'],
-                                                          *result.metadata['diagnostic_records'])))
+                                                          *result.metadata['diagnostic_records'])),
+                         drag_basis=mutable_data(prepared.parameters['drag_basis']) if 'drag_basis' in prepared.parameters else None)

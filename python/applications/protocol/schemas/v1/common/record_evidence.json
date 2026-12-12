@@ -60,6 +60,8 @@
         "metrics",
         "model_scope",
         "full_solve",
+        "calibration_transfer",
+        "speed_extrapolation",
         "diagnostic_withheld"
       ]
     },
@@ -199,16 +201,45 @@
       "unevaluatedProperties": false
     },
     "study_check": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/range_values", "unevaluatedProperties": false},
+    "study_exception_entry": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": ["nu_re_extrapolation", "df_speed_admission", "calibration_transfer"],
+          "description": "Kind of recorded study exception."
+        },
+        "checks": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/study_check", "description": "One entry in checks."},
+          "description": "Range checks accepted by this exception."
+        },
+        "flags": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "description": "One transfer or extrapolation flag."},
+          "description": "Transfer or speed extrapolation flags accepted by this exception."
+        }
+      },
+      "required": ["kind", "checks", "flags"],
+      "additionalProperties": false
+    },
     "study": {
       "type": "object",
       "properties": {
         "accepted": {"type": ["boolean", "null"], "description": "Acceptance under the recorded study rules."},
         "strict_passed": {"type": ["boolean", "null"], "description": "Acceptance under the strict study rules."},
-        "exception": {"enum": ["nu_re_extrapolation", "none"], "description": "Recorded exception to the strict study result."},
+        "exception": {
+          "enum": ["nu_re_extrapolation", "df_speed_admission", "calibration_transfer", "multiple", "none"],
+          "description": "Recorded exception summary to the strict study result."
+        },
         "checks": {
           "type": "array",
           "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/study_check", "description": "One entry in checks."},
           "description": "Evidence used for the study exception."
+        },
+        "exceptions": {
+          "type": "array",
+          "items": {"$ref": "tm1:protocol/1/common/record_evidence#/$defs/study_exception_entry", "description": "One recorded exception entry."},
+          "description": "Each recorded study exception with its separate checks and flags."
         }
       },
       "required": ["accepted", "strict_passed", "exception", "checks"],

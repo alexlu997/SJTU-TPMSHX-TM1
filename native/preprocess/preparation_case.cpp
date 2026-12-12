@@ -99,9 +99,67 @@ void validate_experiment_scope(const Input& input,const std::array<Inlet,2>& sid
         throw std::invalid_argument(experimental_layout_error);
     for (std::size_t side=0;side<2;++side) if (sides[side].fluid!=Fluid::co2) {
         const auto selected=experiment_selection(input,sides[side],side,scope & TPMSHX_DF_HX_TRANSFER).first;
-        if (selected.scope && !(scope & TPMSHX_DF_HX_DOMAIN))
-            throw PreparationError(1,experimental_domain_error(side),1,static_cast<std::uint32_t>(side));
+        if (!selected.scope) continue;
+        if (sides[side].fluid==Fluid::sco2 || (scope & TPMSHX_DF_HX_TRANSFER)) {
+            if (!(scope & TPMSHX_DF_HX_DOMAIN))
+                throw PreparationError(1,experimental_domain_error(side),1,static_cast<std::uint32_t>(side));
+        } else if (!(scope & TPMSHX_DF_SYMMETRIC)) {
+            throw PreparationError(1,experimental_symmetry_error(side),1,static_cast<std::uint32_t>(side));
+        }
     }
+}
+bool near_domain_length(double value,double target) {
+    return std::isfinite(value)
+        && std::abs(value-target)<=1e-9*std::max(std::abs(value),std::abs(target));
+}
+bool campaign_domain_matches(const CaseInput2D& input) {
+    return input.geometry.delta_levelset==0.
+        && near_domain_length(input.grid.length_m,df_data::hx_domain_m[0])
+        && near_domain_length(input.grid.height_m,df_data::hx_domain_m[1]);
+}
+bool campaign_domain_matches(const CaseInput3D& input) {
+    return input.geometry.delta_levelset==0.
+        && near_domain_length(input.grid.lengths[0],df_data::hx_domain_m[0])
+        && near_domain_length(input.grid.lengths[1],df_data::hx_domain_m[1])
+        && near_domain_length(input.grid.lengths[2],df_data::hx_domain_m[2]);
+}
+bool port_is_calibrated(const CaseInput2D& input,const InletInput2D& inlet,bool campaign_domain) {
+    const auto& p=inlet.port;
+    const double cross=(p.direction==0 || p.direction==1)?input.grid.height_m:input.grid.length_m;
+    const bool full=near_domain_length(p.inlet_width_m,cross) && near_domain_length(p.outlet_width_m,cross)
+        && near_domain_length(p.inlet_center_m,0.5*cross) && near_domain_length(p.outlet_center_m,0.5*cross);
+    if (full) return true;
+    if (campaign_domain && (p.direction==2 || p.direction==3)) {
+        const bool widths=near_domain_length(p.inlet_width_m,0.042) && near_domain_length(p.outlet_width_m,0.042);
+        const bool stagger=(near_domain_length(p.inlet_center_m,0.154) && near_domain_length(p.outlet_center_m,0.028))
+            || (near_domain_length(p.inlet_center_m,0.028) && near_domain_length(p.outlet_center_m,0.154));
+        if (widths && stagger) return true;
+    }
+    return false;
+}
+bool port_is_calibrated(const CaseInput3D& input,const InletInput3D& inlet,bool campaign_domain) {
+    const auto& p=inlet.port;
+    const double cross1=(p.direction==0 || p.direction==1)?input.grid.lengths[1]:input.grid.lengths[0];
+    const double cross2=p.direction<4?input.grid.lengths[2]:input.grid.lengths[1];
+    const auto full_axis2=[&](const grid::End& end) {
+        if (!end.center2 && !end.width2) return true;
+        return end.center2 && end.width2
+            && near_domain_length(*end.width2,cross2) && near_domain_length(*end.center2,0.5*cross2);
+    };
+    const bool axis2_full=full_axis2(p.ends[0]) && full_axis2(p.ends[1]);
+    if (!axis2_full) return false;
+    const double in_c=p.ends[0].center.value_or(0.),in_w=p.ends[0].width.value_or(0.);
+    const double out_c=p.ends[1].center.value_or(0.),out_w=p.ends[1].width.value_or(0.);
+    const bool full=near_domain_length(in_w,cross1) && near_domain_length(out_w,cross1)
+        && near_domain_length(in_c,0.5*cross1) && near_domain_length(out_c,0.5*cross1);
+    if (full) return true;
+    if (campaign_domain && (p.direction==2 || p.direction==3)) {
+        const bool widths=near_domain_length(in_w,0.042) && near_domain_length(out_w,0.042);
+        const bool stagger=(near_domain_length(in_c,0.154) && near_domain_length(out_c,0.028))
+            || (near_domain_length(in_c,0.028) && near_domain_length(out_c,0.154));
+        if (widths && stagger) return true;
+    }
+    return false;
 }
 std::size_t count(std::size_t nx,std::size_t ny) {
     if (ny && nx>std::numeric_limits<std::size_t>::max()/ny)
@@ -757,22 +815,54 @@ DfPair drag_factors(const Input& input,const Inlet& inlet,std::size_t index,Reco
     } else if (experimental) {
         const auto selected=experiment_selection(input,inlet,index,continuous);
         evidence.selection=selected.first;factors=selected.second;
-        const auto& selection=selected.first;
+        auto& selection=*evidence.selection;
         const char* campaigns[]{"air-specimen-friction","water-air-hx-7-6",
                                 df_data::hx_air_calibration[0][1],"sco2-hx-hot-ok-dp"};
         evidence.campaign=campaigns[selection.campaign];
         evidence.scope=selection.scope?"HX-effective":"core-calibrated";
         if (selection.scope) {
-            evidence.application_scope=continuous?
-                "Exploratory Gyroid air/water geometry transfer of frozen 7/0.6 HX factors; accuracy unvalidated":
-                df_data::hx_application_scope;
-            if (continuous) evidence.transfer_policy="frozen-hx-7-0.6-trend";
+            const bool campaign_domain=campaign_domain_matches(input);
+            const bool allow_transfer=inlet.fluid==Fluid::air || inlet.fluid==Fluid::water;
+            const bool size_transfer=allow_transfer && !campaign_domain;
+            const bool port_transfer=allow_transfer && !port_is_calibrated(input,inlet,campaign_domain);
+            const bool water_geom=(selection.flags & TPMSHX_DF_FLAG_GEOMETRY_TRANSFER)!=0;
+            if (size_transfer) {
+                selection.flags |= TPMSHX_DF_FLAG_SIZE_TRANSFER;
+                evidence.size_transfer=true;
+                evidence.transfer_flags.push_back("size transfer");
+            }
+            if (port_transfer) {
+                selection.flags |= TPMSHX_DF_FLAG_PORT_TRANSFER;
+                evidence.port_transfer=true;
+                evidence.transfer_flags.push_back("unknown port transfer");
+            }
+            if (water_geom) {
+                evidence.geometry_extrapolation=true;
+                evidence.geometry_application="water-geometry-transfer";
+                evidence.reference_geometry_mm=std::array<double,2>{df_data::hx_geometry_mm[0],df_data::hx_geometry_mm[1]};
+                evidence.transfer_flags.push_back("geometry transfer of drag calibration (water, single geometry source)");
+            }
+            if (continuous) {
+                evidence.application_scope="Exploratory Gyroid air/water geometry transfer of frozen 7/0.6 HX factors; accuracy unvalidated";
+                evidence.transfer_policy="frozen-hx-7-0.6-trend";
+            } else if (size_transfer || port_transfer || water_geom) {
+                std::string scope_text;
+                if (size_transfer || port_transfer)
+                    scope_text="core drag only, no manifold loss, no physical validation at this size or port layout";
+                if (water_geom) {
+                    if (!scope_text.empty()) scope_text+="; ";
+                    scope_text+="geometry transfer of drag calibration (water, single geometry source)";
+                }
+                evidence.application_scope=std::move(scope_text);
+            } else {
+                evidence.application_scope=df_data::hx_application_scope;
+            }
             if (inlet.fluid==Fluid::air && input.geometry.topology==Topology::gyroid)
                 for (const auto& item:df_data::hx_air_calibration) evidence.calibration.push_back({item[0],item[1]});
             const auto fluid=std::string(fluid_name(inlet.fluid));
             const auto topology=std::string(topology_name(input.geometry.topology));
             const auto label="[D-F extrap] "+fluid+"/"+topology+"; frozen sF; "+
-                (continuous?"research transfer":"approved application")+"; reference window ["+
+                (continuous?"research transfer":(size_transfer||port_transfer||water_geom?"calibrated drag transfer":"approved application"))+"; reference window ["+
                 decimal(selection.application_u[0])+", "+decimal(selection.application_u[1])+"] m/s; "+evidence.application_scope;
             records.range({"df-experimental",fluid,topology},index?"B":"A","prepared-df",layout,label,
                 "inlet u","m/s",{selection.runtime_u[0],selection.runtime_u[1]},inlet.velocity_m_s,

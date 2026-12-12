@@ -286,7 +286,7 @@ _EXPERIMENT_FAULTS = [
     ([('mode', None, 2)], 'experimental calibration currently requires uniform', 1),
     ([('fluids', 0, 3), ('fluids', 1, 3)], 'fluids disagree', 1),
     # A configured mass flow does not skip the side check when the prepared case is known.
-    ([('domain', 0, .180), ('configured', 0, 1), ('configured', 1, 1)], 'side A is HX-effective', 1),
+    ([('delta', None, .05), ('configured', 0, 1), ('configured', 1, 1)], 'side A is HX-effective', 1),
     # Water side B accepts only the campaign geometry (1e-12 mm). The nominal geometry check is stricter.
     ([('wall', None, .6 + 5e-13)], 'nominal geometry disagrees', 1),
     ([('domain', 0, float('nan'))], 'invalid saved experimental settings', 1),
@@ -311,7 +311,7 @@ def test_experimental_saved_scope_is_checked_for_new_run_and_restore(tmp_path, m
     assert resumed.run_status == original.run_status
 
     parameters = mutable_data(case.parameters)
-    parameters['run_settings']['geometry']['L_dom_m'] = .180
+    parameters['run_settings']['geometry']['delta_levelset'] = .05
     changed = replace(case, parameters=parameters)
     for resume_state in (None, saved.native_state):
         with pytest.raises(ValueError, match='experimental calibration side A is HX-effective'):

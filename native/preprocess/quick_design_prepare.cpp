@@ -239,22 +239,74 @@ struct Engine {
     void pressure_fractions() {
         prepare_properties(0);
         prepare_properties(1);
+        if (input.df_mode > 1)
+            throw std::invalid_argument("quick-design df_mode must be 0 (cfd_smooth) or 1 (experimental)");
+        const double cell = input.values[quick_value_cell];
+        const double wall = input.values[quick_value_wall];
+        std::array<double, 2> scales{{1., 1.}};
+        for (std::uint32_t side = 0; side < 2; ++side) {
+            result.pressure.drag[side] = {1., df_data::cfd_campaign, df_data::cfd_scope, false};
+        }
         const bool cross = input.arrangement == "cross";
         sections = p::quick_design_sections(result.geometry.epsilon_a, input.values[quick_value_span],
             input.values[quick_value_length], input.values[quick_value_height], cross);
+        std::array<std::array<double, 2>, 2> side_flows{};
         for (std::uint32_t side = 0; side < 2; ++side) {
             const bool air = fluids[side] == 0;
             const auto& q = properties[side];
-            const auto flow = p::quick_design_flow(input.values[quick_value_mass_a + side], sections[side * 2],
-                                                   air ? 0. : q[0], air);
+            side_flows[side] = p::quick_design_flow(input.values[quick_value_mass_a + side], sections[side * 2],
+                                                    air ? 0. : q[0], air);
+        }
+        if (input.df_mode == 1) {
+            std::array<p::QuickDragSelection, 2> sel{
+                p::df_quick_side_selection(tp, fluids[0], cell, wall),
+                p::df_quick_side_selection(tp, fluids[1], cell, wall),
+            };
+            if (sel[0].supported && sel[1].supported) {
+                for (std::uint32_t side = 0; side < 2; ++side) {
+                    const bool air = fluids[side] == 0;
+                    const double u_in = air ? (side_flows[side][0] / properties[side][0]) : side_flows[side][1];
+                    try {
+                        const auto checked = p::df_experiment_side(tp, fluids[side], cell, wall, u_in, false);
+                        scales[side] = checked.second.cF;
+                    } catch (const p::DfExperimentError& problem) {
+                        const std::string side_label = side == 0 ? "A" : "B";
+                        const std::string full_msg =
+                            "experimental calibration unavailable for active side " + side_label + ": " + problem.what();
+                        if (problem.velocity_window) {
+                            const auto& win = df_data::application_u[fluids[side]][tp];
+                            throw QuickDesignDragVelocityError(
+                                full_msg, side_label, input.fluids[side], u_in, win[0], win[1]);
+                        }
+                        throw std::invalid_argument(full_msg);
+                    }
+                    result.pressure.drag[side] = {
+                        scales[side], sel[side].campaign, sel[side].scope, sel[side].geometry_transfer
+                    };
+                }
+            } else {
+                result.pressure.stayed_smooth = true;
+                std::string reason;
+                for (std::uint32_t side = 0; side < 2; ++side) {
+                    if (!sel[side].supported) {
+                        if (!reason.empty()) reason += "; ";
+                        reason += std::string(side ? "cold" : "hot") + ": " + sel[side].reason;
+                    }
+                }
+                result.pressure.drag_reason = std::move(reason);
+            }
+        }
+        for (std::uint32_t side = 0; side < 2; ++side) {
+            const bool air = fluids[side] == 0;
+            const auto& q = properties[side];
+            const auto& flow = side_flows[side];
             const double length = sections[side * 2 + 1];
-            const double cell = input.values[quick_value_cell];
-            const double wall = input.values[quick_value_wall];
             result.pressure.inlet_pressure[side] = property_call([&] {
                 return air
                     ? p::df_compressible(tp, cell, wall, flow[0], input.values[quick_value_temperature_a + side],
-                                         input.values[quick_value_pressure_a + side], q[1], length, input.strict)
-                    : p::df_incompressible(tp, cell, wall, flow[1], q[0], q[1], length);
+                                         input.values[quick_value_pressure_a + side], q[1], length,
+                                         input.strict, scales[side])
+                    : p::df_incompressible(tp, cell, wall, flow[1], q[0], q[1], length, scales[side]);
             }, side);
         }
         for (std::uint32_t side = 0; side < 2; ++side) {

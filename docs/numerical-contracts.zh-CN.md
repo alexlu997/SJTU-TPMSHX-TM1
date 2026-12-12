@@ -146,6 +146,7 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 
 `design` 结论要求全部已记录门槛通过；未解决的 sCO2 联合 P/T/Pr 与壁面加热／冷却覆盖缺口使 `model_scope` 与 `design` 保持 `unverified`。
 独立的 `optimization` 结论允许在所有执行、收敛、物理、参数范围与指标门槛均通过时，仅延后已知的 sCO2 模型范围缺口。
+只要存在任何已记录的标定迁移标志（`size_transfer`、`port_transfer`、`geometry_extrapolation` 或 `transfer_policy`），`native/postprocess/result_stage.cpp` 均独立于数值门槛强制判定严格 `design.eligible = False`、`design.status = "rejected"` 与 `optimization.passed = False`，记入原因 `calibration_transfer` 及对应 `transfer_flags`。只要存在任何已记录的 D-F 速度外推标志（`extrapolated`），同样独立强制判定严格 `design.eligible = False`、`design.status = "rejected"` 与 `optimization.passed = False`，记入原因 `speed_extrapolation` 及 `speed_extrapolation_flags`（不将未迁移台架算例误标为 `calibration_transfer`）；`experimental_validation` 保持 `not_established`。
 
 <a id="persistent-interfaces-and-physical-state"></a>
 
@@ -192,7 +193,8 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 
 研究参数 `allow_low_re_corners=true` 启用两侧均为空气或水的完整三维研究或快速设计三维复核中的末态低 Re 检查（共用 `python/postprocess/research_admission.py`），默认关闭。对每一侧，将低于原标定下限（空气 400，水 90）的单元的 `abs(h_v * (T_s - T_f) * V)` 求和，再除以该侧全部单元的对应总和。两侧的比例都须小于等于 `max_low_re_heat_share`，默认为 0.05。连续场使用准备阶段的逐格水力直径、胞元长度与比表面积。程序将重建 Re 的格数及极值与原生末态 `nu_raw` 样本核对，并逐格核对保存的 `h_v`。场证据缺失、入口超出允许范围或 Re 超出裕度上限（空气 17,600，水 56,100）均拒绝此例外。
 批次保留严格资格、越界记录，并在评估例外时将低 Re 判定写入 `acceptance.low_re_corners`。严格设计资格由 `qualification.design.eligible` 给出。独立的质量研究专家开关可允许二维或三维算例的入口及高 Re 外推；仅凭该开关通过的候选不能通过低 Re 死角准入。
-在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`，`Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标相对细网变化均不超过 1%，且无迁移、外推或研究例外标志；探索推荐仅在无正式推荐时启用，要求在细网上通过原约束与研究准入且仅使用用户已批准的例外项；任何未批准拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
+在研究与优化模式（`python/postprocess/research_admission.py`）中，`allow_df_speed_admission=true` 允许将处于准备应用速度窗（`application_u_mps`）内但超出严格准入窗 `[0.9 * L, 1.1 * U]` 的入口速度纳入研究排序，同时保留严格速度拒因并附注 `"no measured data at this speed"`；超出 `application_u_mps` 的速度仍在前处理阶段硬拒绝。`allow_calibration_transfer=true` 允许接纳已批准的空气/水尺寸与未知端口迁移以及水侧单几何来源迁移标志。
+在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`，`Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标相对细网变化均不超过 1%，且无迁移、外推或研究例外标志；探索推荐仅在无正式推荐时启用，要求在细网上通过原约束与研究准入且仅使用用户已批准的例外项（5% 以内低 Re 死角、空气/水尺寸或未知端口迁移、水侧单几何来源迁移及 `application_u_mps` 内速度准入）；任何未批准的迁移、外推或拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。
@@ -227,7 +229,7 @@ nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量
 9. **端口边界**：二维支持 `±x`/`±y`，三维增加 `±z`。非开口外表面为静止无滑移壁面并施加半格黏性壁面通量（三维含 `z±`）。主网格与交错开口分数直接由实际网格上的原始矩形重叠计算。
 10. **真焓归属**：任一侧含 CO2 或 sCO2 的配对均走保守 T-SOU，使用有符号交错面质量通量与边界焓热负荷。sCO2 在入口和局部状态均受 **280–700 K、7.9–16 MPa 绝对压力**约束。默认关闭的研究开关 `TPMSHX_SCO2_COMPRESSIBLE` 仅在三维 A 侧启用局部压力物性更新，不构成双侧可压模型验收。
 11. **当前 TM1 限制**：CO2 与 sCO2 拒绝离散分区与非零 `delta_levelset`，支持对称连续场。`Nz > 1` 时端部单元在入口开口面施加 `T_in` 与半格导热，在出口施加零梯度。
-12. **实验修正适用范围**：空气芯体试件标定覆盖 `L = 6..8 mm`、`t = 0.3..0.5 mm`。整机 HX 有效修正（`7/0.6 mm`、`0.182 x 0.042 x 0.042 m`、`delta = 0`、固定 `K = K0`）使用冻结 `sF`：sCO2 为 `6.313005350332494`（D）／`7.608907691857889`（G）；水为 `4.8928`（D，RMSRE 6.84%）／`4.1989`（G，RMSRE 0.93%，`u >= 0.10 m/s` 拟合）；空气为 `1.8024228153853061`（D）／`2.8475190`（G，实验批次 `shanghai-air-straight-3d-20260401-v2`，运行期标定窗 `8.009702850800005..22.44565081891314 m/s`）。批准应用速度窗（`hx_application_velocity_bounds()`，D/G，m/s）：水 `0.0139648..0.254055`／`0.0162341..0.225876`；空气 `3.88324..22.7599`／`3.91282..24.5492`；sCO2 `0.434925..2.53961`／`0.381408..2.47046`。运行期标定窗和应用窗的两端均采用 1e-12 m/s 的绝对容差。入口速度超出运行期标定窗的距离大于该容差时，发出外推通知。详见[模型资源](model-resources.md)。
+12. **实验修正适用范围**：空气芯体试件标定覆盖 `L = 6..8 mm`、`t = 0.3..0.5 mm`；表外且非 `7/0.6 mm` 的空气几何在实验模式下继续拒绝。整机 HX 有效修正（`delta = 0`、固定 `K = K0`）直接读取 `preparation_df_v1.json` 冻结 `sF`：sCO2 为 `6.313005350332494`（D）／`7.608907691857889`（G）；水为 `4.892779870412083`（D，RMSRE 6.84%）／`4.198913430360186`（G，RMSRE 0.93%，`u >= 0.10 m/s` 拟合）；空气为 `1.8024228153853061`（D）／`2.8475190`（G，实验批次 `shanghai-air-straight-3d-20260401-v2`，运行期标定窗 `8.009702850800005..22.44565081891314 m/s`）。sCO2 整机修正保持锁定 `7/0.6 mm` 与 `0.182 x 0.042 x 0.042 m`。空气与水 `7/0.6 mm` 整机因子可迁移至任意芯体尺寸及自定义/未知端口布置，并分别记录 `size_transfer` 与 `port_transfer` 两个独立标志，注明 `"core drag only, no manifold loss, no physical validation at this size or port layout"`。水侧非 `7/0.6 mm` 的 Gyroid 或 Diamond 几何沿用同拓扑水整机因子，记录 `geometry_extrapolation = True` 并注明 `"geometry transfer of drag calibration (water, single geometry source)"`。批准应用速度窗（`hx_application_velocity_bounds()`，D/G，m/s）：水 `0.0139648..0.254055`／`0.0162341..0.225876`；空气 `3.88324..22.7599`／`3.91282..24.5492`；sCO2 `0.434925..2.53961`／`0.381408..2.47046`。运行期标定窗和应用窗的两端均采用 1e-12 m/s 的绝对容差。入口速度超出运行期标定窗的距离大于该容差时，发出外推通知。详见[模型资源](model-resources.md)。
 
 <a id="local-data"></a>
 

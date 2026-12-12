@@ -331,8 +331,14 @@ void validate_saved_experiment(const PlaneExperiment& settings,
             const auto selected=preparation::df_experiment_side(settings.topology,settings.fluids[side],
                 settings.cell_length_mm,settings.wall_thickness_mm,speed,
                 (scope&TPMSHX_DF_HX_TRANSFER)!=0).first;
-            if (selected.scope && !(scope&TPMSHX_DF_HX_DOMAIN))
-                throw std::invalid_argument(preparation::experimental_domain_error(side));
+            if (selected.scope) {
+                if (settings.fluids[side]==2 || (scope&TPMSHX_DF_HX_TRANSFER)) {
+                    if (!(scope&TPMSHX_DF_HX_DOMAIN))
+                        throw std::invalid_argument(preparation::experimental_domain_error(side));
+                } else if (!(scope&TPMSHX_DF_SYMMETRIC)) {
+                    throw std::invalid_argument(preparation::experimental_symmetry_error(side));
+                }
+            }
         } catch (const preparation::DfExperimentError& problem) {
             if(failure) {
                 failure->kind=1;

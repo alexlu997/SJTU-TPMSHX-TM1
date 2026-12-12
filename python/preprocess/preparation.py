@@ -137,4 +137,10 @@ def drag_application_metadata(evidence, inlet_speed):
                 metadata[name] = text
         if extension.have_reference_geometry:
             metadata['reference_geometry_mm'] = dict(zip(('L', 't'), extension.reference_geometry_mm))
+        for flag_name in ('size_transfer', 'port_transfer', 'geometry_extrapolation'):
+            if getattr(extension, flag_name, False):
+                metadata[flag_name] = True
+        transfer_flags = getattr(extension, 'transfer_flags', ())
+        if transfer_flags:
+            metadata['transfer_flags'] = list(transfer_flags)
     return metadata

@@ -121,6 +121,10 @@ struct PreparationDragEvidence {
     std::string transfer_policy,geometry_application;
     std::optional<std::array<double,2>> reference_geometry_mm;
     std::vector<std::array<std::string,2>> calibration;
+    bool size_transfer=false;
+    bool port_transfer=false;
+    bool geometry_extrapolation=false;
+    std::vector<std::string> transfer_flags;
 };
 struct PreparedSide2D {
     InletInput2D inlet;

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import brentq
 from tm1.run_control.cancellation import CancelledError
-from tm1.run_control.diagnostics import diagnostic_record
+from tm1.run_control.diagnostics import QuickDesignDragVelocityError, diagnostic_record
 from tm1.run_control.run_warnings import RangeRecord, range_diagnostics, warning_scope, warning_messages
 from tm1.run_control.module_ports import RunControl
 
@@ -18,7 +18,11 @@ from tm1.physical_models.design_fluids import fluid_props, nu_re_window
 from tm1.physical_models.fluid_props import QuickDesignWaterFieldError
 from .forward import forward
 from tm1.model_configs.model_parameters import load_model_parameters, load_quick_design_parameters
-from tm1.preprocess.quick_design import pressure_fractions as dP_fracs
+from tm1.preprocess.quick_design import (
+    candidate_drag_basis,
+    pressure_fractions as dP_fracs,
+    resolve_study_drag_basis,
+)
 
 _MODEL_PARAMETERS = load_model_parameters()
 _AIR_CP_RANGE = tuple(_MODEL_PARAMETERS['air']['cp_temperature_range_K'])
@@ -75,7 +79,8 @@ def _resolve_envelope_cap(value: float | None, default: float, name: str) -> flo
 
 def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
              prop_model="const", seed=None, height=None, control=None,
-             max_length_m: float | None = None):
+             max_length_m: float | None = None, df_mode: str = "cfd_smooth",
+             min_length_m: float | None = None):
     """求 Lx ∈ (0, lx_max] 满足实际 Q 或 ΔT 目标。
     显式 target 始终覆盖为出口温目标 [K]；否则 ΔT 优先于 Q。
     B: 用 brentq (超线性) 代替二分 → ~3× 少解。
@@ -108,10 +113,13 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
         try:
             r = forward(case, topo, l, t, s, Lx, arrangement, init=None if cold else prev["f"],
                         k_s=k_s, prop_model=prop_model, tol=tol, height=height,
-                        control=control)
+                        df_mode=df_mode, control=control)
             deficit(r)  # Includes the final tightened solve, outside brentq.
         except QuickDesignWaterFieldError:
             prev["f"] = None  # An invalid field must never seed another solve.
+            raise
+        except QuickDesignDragVelocityError:
+            prev["f"] = None
             raise
         except ValueError:
             evaluation_failed = True
@@ -119,7 +127,10 @@ def solve_Lx(case, topo, l, t, s, arrangement, target=None, k_s=K_STEEL,
         prev["f"] = r.fields                # 续解种子 (链式)
         prev["last"] = r
         return r
-    lo, hi = max(2.0 * l / 1000.0, 1e-3), lx_max
+    lo = max(2.0 * l / 1000.0, 1e-3)
+    if min_length_m is not None:
+        lo = max(lo, float(min_length_m))
+    hi = lx_max
     if lo > hi:
         return None, None
 
@@ -240,6 +251,13 @@ class Design:
     details: tuple = ()          # 有序失败记录 {code, message, details}; 可行 = ()
 
 
+def _with_drag_basis(design: Design, drag_basis: dict | None) -> Design:
+    """Attach drag_basis only when experimental drag selection was requested."""
+    if drag_basis is not None:
+        design.drag_basis = drag_basis
+    return design
+
+
 def _candidate(topo, l, t, phase, stage, **evidence):
     """Return the common candidate details of a reason record."""
     return dict(phase=phase, stage=stage, topology=topo, L_cell_mm=l, t_wall_mm=t, **evidence)
@@ -255,9 +273,12 @@ def _search_exhausted(problem, details):
                              dict(details, **problem.details, causes=(problem.__cause__.diagnostic,)))
 
 
-def _rejected(topo, l, t, arrangement, record):
-    return Design(False, topo, l, t, arrangement=arrangement, reason=record['message'],
-                  code=record['code'], details=(record,))
+def _rejected(topo, l, t, arrangement, record, *, drag_basis=None):
+    return _with_drag_basis(
+        Design(False, topo, l, t, arrangement=arrangement, reason=record['message'],
+               code=record['code'], details=(record,)),
+        drag_basis,
+    )
 
 
 def _warning_records(records, typed_records, condition_id):
@@ -295,13 +316,16 @@ def _cool_proxy(case) -> float:
     target = t_target(case) if _native_flow.cooling_proxy_needs_target(case.T_in_h, case.T_in_c) else 0.
     return _native_flow.cooling_proxy(case.T_in_h, case.T_in_c, target, case.mdot_h)
 
-def _maxnorm_dP_sides(cases, topo, l, t, s, Lx, arrangement, height=None) -> tuple[tuple, tuple]:
+def _maxnorm_dP_sides(cases, topo, l, t, s, Lx, arrangement, height=None, df_mode: str = "cfd_smooth") -> tuple[tuple, tuple]:
     """全 K 工况分别取热/冷侧归一化 dP 最大值 (纯解析, 无 LTNE 解)。
     Each side gives (maximum ratio, its condition, its pressure fraction). The condition is None only if
     no condition gives a ratio of 0 or more."""
     hot = cold = (0.0, None, None)
     for c in cases:
-        dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height)
+        if df_mode == 'cfd_smooth':
+            dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height)
+        else:
+            dh, dc = dP_fracs(c, topo, l, t, s, Lx, arrangement, height=height, df_mode=df_mode)
         hot, cold = _larger(hot, dh / c.dPlim_h, c, dh), _larger(cold, dc / c.dPlim_c, c, dc)
     return hot, cold
 
@@ -323,15 +347,151 @@ def _pressure_evidence(Lx, hot, cold):
                 case, 'dPlim_h' if name == 'hot' else 'dPlim_c'), f'{name}_condition_id': case.case})
     return evidence
 
+def _velocity_window_record(topo, l, t, phase, stage, case, exc, **extra):
+    """Return a typed candidate rejection record for an experimental D-F velocity-window failure."""
+    details = _candidate(topo, l, t, phase, stage, condition_id=case.case, **exc.details, **extra)
+    return diagnostic_record('quick.df_velocity_window', f'df-velocity-window: {exc}', details)
+
+
+def _window_lx_bounds(cases, topo, l, t, s, arrangement, lo_lx, lx_max, height):
+    """Return (lx_lo, lx_hi, failure, hi_clamp) keeping every case inside native experimental application_u_mps."""
+    lx_lo, lx_hi = lo_lx, lx_max
+    hi_clamp = None
+    with warning_scope({}), np.errstate(all='ignore'):
+        for c in cases:
+            for _ in range(8):
+                try:
+                    dP_fracs(c, topo, l, t, s, lx_lo, arrangement, height=height, df_mode='experimental')
+                except QuickDesignDragVelocityError as exc:
+                    d = exc.details
+                    if d['side'] == 'A' or arrangement != 'cross':
+                        return None, None, (c, exc, lx_lo), hi_clamp
+                    lx_probe = lx_lo
+                    u_obs = d['inlet_u_mps']
+                    u_lo, u_hi = d['application_u_mps']
+                    if u_obs > u_hi:
+                        if lx_probe >= lx_hi:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        cand_lo = lx_probe * (u_obs / u_hi)
+                        next_lo = min(lx_hi, cand_lo) if cand_lo > lx_lo else min(lx_hi, math.nextafter(lx_lo, lx_hi))
+                        if next_lo <= lx_lo:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        lx_lo = next_lo
+                        continue
+                    if u_obs < u_lo:
+                        hi_clamp = (c, exc)
+                        return None, None, (c, exc, lx_probe), hi_clamp
+                    return None, None, (c, exc, lx_probe), hi_clamp
+                try:
+                    dP_fracs(c, topo, l, t, s, lx_hi, arrangement, height=height, df_mode='experimental')
+                except QuickDesignDragVelocityError as exc:
+                    d = exc.details
+                    if d['side'] == 'A' or arrangement != 'cross':
+                        return None, None, (c, exc, lx_hi), hi_clamp
+                    lx_probe = lx_hi
+                    u_obs = d['inlet_u_mps']
+                    u_lo, u_hi = d['application_u_mps']
+                    if u_obs < u_lo:
+                        hi_clamp = (c, exc)
+                        if lx_probe <= lx_lo:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        cand_hi = lx_probe * (u_obs / u_lo)
+                        next_hi = max(lx_lo, cand_hi) if cand_hi < lx_hi else max(lx_lo, math.nextafter(lx_hi, lx_lo))
+                        if next_hi >= lx_hi:
+                            return None, None, (c, exc, lx_probe), hi_clamp
+                        lx_hi = next_hi
+                        continue
+                    return None, None, (c, exc, lx_probe), hi_clamp
+                break
+            else:
+                return None, None, (c, QuickDesignDragVelocityError(
+                    f'failed to bracket experimental velocity window in Lx=[{lo_lx:g}, {lx_max:g}] m'), lx_lo), hi_clamp
+    return lx_lo, lx_hi, None, hi_clamp
+
+
+def _window_s_bounds(cases, topo, l, t, s_lo, s_hi, arrangement, lo_lx, lx_max, height):
+    """Return (w_lo, w_hi, failure, hi_clamp) keeping every case inside native experimental application_u_mps."""
+    w_lo, w_hi = s_lo, s_hi
+    s_power = 2.0 if height is None else 1.0
+    hi_clamp = None
+    last_err = None
+
+    def _tighten(s_probe, is_lo_endpoint, c, exc, lx_probe):
+        nonlocal w_lo, w_hi, hi_clamp, last_err
+        last_err = (c, exc, s_probe)
+        d = exc.details
+        u_obs = d['inlet_u_mps']
+        u_lo, u_hi = d['application_u_mps']
+        if d['side'] == 'A' or arrangement != 'cross':
+            if u_obs > u_hi:
+                if not is_lo_endpoint or s_probe >= w_hi:
+                    return False
+                cand_lo = s_probe * ((u_obs / u_hi) ** (1.0 / s_power))
+                next_lo = min(w_hi, cand_lo) if cand_lo > w_lo else min(w_hi, math.nextafter(w_lo, w_hi))
+                if next_lo <= w_lo:
+                    return False
+                w_lo = next_lo
+                return True
+            if u_obs < u_lo:
+                hi_clamp = (c, exc, s_probe)
+                if is_lo_endpoint or s_probe <= w_lo:
+                    return False
+                cand_hi = s_probe * ((u_obs / u_lo) ** (1.0 / s_power))
+                next_hi = max(w_lo, cand_hi) if cand_hi < w_hi else max(w_lo, math.nextafter(w_hi, w_lo))
+                if next_hi >= w_hi:
+                    return False
+                w_hi = next_hi
+                return True
+            return False
+        # Crossflow side B: u_B = C / (sz(s) * Lx) with C = u_obs * sz(s_probe) * lx_probe.
+        if height is not None:
+            return False
+        if u_obs > u_hi:
+            if not is_lo_endpoint or s_probe >= w_hi:
+                return False
+            cand_lo = s_probe * (u_obs * lx_probe / (lx_max * u_hi))
+            next_lo = min(w_hi, cand_lo) if cand_lo > w_lo else min(w_hi, math.nextafter(w_lo, w_hi))
+            if next_lo <= w_lo:
+                return False
+            w_lo = next_lo
+            return True
+        if u_obs < u_lo:
+            hi_clamp = (c, exc, s_probe)
+            if is_lo_endpoint or s_probe <= w_lo:
+                return False
+            cand_hi = s_probe * (u_obs * lx_probe / (lo_lx * u_lo))
+            next_hi = max(w_lo, cand_hi) if cand_hi < w_hi else max(w_lo, math.nextafter(w_hi, w_lo))
+            if next_hi >= w_hi:
+                return False
+            w_hi = next_hi
+            return True
+        return False
+
+    for _ in range(20):
+        lo_a, _, err_lo, _ = _window_lx_bounds(cases, topo, l, t, w_lo, arrangement, lo_lx, lx_max, height)
+        if lo_a is None:
+            if not _tighten(w_lo, True, *err_lo):
+                return None, None, last_err, hi_clamp
+            continue
+        hi_a, _, err_hi, _ = _window_lx_bounds(cases, topo, l, t, w_hi, arrangement, lo_lx, lx_max, height)
+        if hi_a is None:
+            if not _tighten(w_hi, False, *err_hi):
+                return None, None, last_err, hi_clamp
+            continue
+        return w_lo, w_hi, None, hi_clamp
+    return None, None, last_err, hi_clamp
+
+
 def _Lx_all(cases, topo, l, t, s, arrangement, k_s=K_STEEL, prop_model="const",
-            seed=None, height=None, control=None, max_length_m: float | None = None):
+            seed=None, height=None, control=None, max_length_m: float | None = None,
+            df_mode: str = "cfd_smooth", min_length_m: float | None = None):
     """全 K 工况冷却所需 Lx 的最大 (governing 终验)。任一不可达 → (None, 该工况)。
     否则返回 (最大 Lx, 决定该 Lx 的工况)。seed: 跨工况续解种子 (链式, 减 LTNE 迭代)。"""
     mx, governing = 0.0, None
     for c in cases:
         Lx, r = solve_Lx(c, topo, l, t, s, arrangement, k_s=k_s,
                          prop_model=prop_model, seed=seed, height=height, control=control,
-                         max_length_m=max_length_m)
+                         max_length_m=max_length_m, df_mode=df_mode, min_length_m=min_length_m)
         if Lx is None:
             return None, c
         if r is not None:
@@ -342,7 +502,7 @@ def _Lx_all(cases, topo, l, t, s, arrangement, k_s=K_STEEL, prop_model="const",
     return mx, governing
 
 def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None,
-                     max_length_m: float | None = None):
+                     max_length_m: float | None = None, df_mode: str = "cfd_smooth"):
     """返回 ≥ Lx_floor 的最小 Lx ∈ [Lx_floor, lx_max] 使全K两侧归一化 dP ≤ 1
     (纯解析, 无 LTNE 解)。叉流: 冷侧 dP 随 Lx↓ (迎风 Lx·s 变大), 热侧 dP 随 Lx↑
     (流程变长)。对冷侧单独二分，再检查热侧，避免漏过窄交集。
@@ -351,7 +511,7 @@ def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None,
     lx_max = _resolve_envelope_cap(max_length_m, LX_MAX, 'max_length_m')
     if Lx_floor > lx_max:
         return None, {}
-    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, Lx_floor, arrangement, height)
+    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, Lx_floor, arrangement, height, df_mode=df_mode)
     if hot[0] > 1.0:
         return None, _pressure_evidence(Lx_floor, hot, cold)
     if cold[0] <= 1.0:
@@ -359,7 +519,7 @@ def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None,
     if arrangement != 'cross':
         return None, _pressure_evidence(Lx_floor, hot, cold)
     lo, hi = Lx_floor, lx_max
-    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height)
+    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height, df_mode=df_mode)
     if cold[0] > 1.0:
         return None, _pressure_evidence(hi, hot, cold)
     # Keep the cold-side feasible endpoint; final sizing uses the actual limit,
@@ -368,11 +528,11 @@ def _pressure_length(cases, topo, l, t, s, arrangement, Lx_floor, height=None,
         mid = (lo + hi) / 2.0
         if mid == lo or mid == hi:
             break
-        if _maxnorm_dP_sides(cases, topo, l, t, s, mid, arrangement, height)[1][0] > 1.0:
+        if _maxnorm_dP_sides(cases, topo, l, t, s, mid, arrangement, height, df_mode=df_mode)[1][0] > 1.0:
             lo = mid
         else:
             hi = mid
-    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height)
+    hot, cold = _maxnorm_dP_sides(cases, topo, l, t, s, hi, arrangement, height, df_mode=df_mode)
     if hot[0] <= 1.0:
         return hi, {}
     return None, _pressure_evidence(hi, hot, cold)
@@ -422,13 +582,16 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                     k_s=K_STEEL, prop_model="const", height=None,
                     control: RunControl | None = None,
                     max_span_m: float | None = None,
-                    max_length_m: float | None = None) -> Design:
+                    max_length_m: float | None = None,
+                    df_mode: str = "cfd_smooth",
+                    _study_drag_basis: dict | None = None) -> Design:
     """min-V over s: 每个 s 内定 Lx = max(冷却所需, 满足两侧 dP 所需) (≤max_length_m),
     取 V=s·sz·Lx 最小者 (方形 sz=s)。s-loop 冷却只跑 cooling-governing 工况 (其余
     dP 解析), s* 处对全 K 冷却终验。叉流冷侧迎风=Lx·sz → 冷侧 dP 紧时加厚 Lx。
     height: 矩形迎风高 sz [m] (固定, 搜索宽 s); None → 方形 sz=s (现状/UI 默认)。
     k_s: 固体热导率 [W/(m·K)], 默认 16 (304SS); 入 LTNE 固体能量 K_ss=(1-ε)·k_s。
-    max_span_m / max_length_m: 外包宽/长上限 [m] (None → 模块默认 S_MAX / LX_MAX)。"""
+    max_span_m / max_length_m: 外包宽/长上限 [m] (None → 模块默认 S_MAX / LX_MAX)。
+    df_mode: 'cfd_smooth' (默认) 或 'experimental' (按 3D 口径对 cF 乘标定因子)。"""
     control = control or RunControl()
     control.check_cancelled()
     if not math.isfinite(rho_s) or rho_s <= 0:
@@ -437,6 +600,16 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     lx_max = _resolve_envelope_cap(max_length_m, LX_MAX, 'max_length_m')
     from .cases import validate_design_cases
     validate_design_cases(cases)
+    if _study_drag_basis is not None:
+        resolved_basis = _study_drag_basis
+        effective_df_mode = resolved_basis['effective_df_mode']
+    elif df_mode != 'cfd_smooth':
+        resolved_basis = resolve_study_drag_basis(cases, [(topo, l, t)], df_mode=df_mode)
+        effective_df_mode = resolved_basis['effective_df_mode']
+    else:
+        resolved_basis = None
+        effective_df_mode = 'cfd_smooth'
+    drag_basis_record = candidate_drag_basis(cases, topo, l, t, resolved_basis)
     geo = tpms_geometry(topo, l, t, k_s, N=GEOM_N); EPS = geo["epsilon"]
     def _sz(sv):
         return sv if height is None else height        # z(高)向跨度 (方形=s)
@@ -447,34 +620,69 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     if s_hi < s_lo or lx_max < lo_lx:
         return _rejected(topo, l, t, arrangement, diagnostic_record('quick.cooling_unreachable', 'cooling-unreachable',
             _candidate(topo, l, t, 'span_search', 'governing_condition', condition_id=cool_gov.case,
-                       target_kind=_target_kind(cool_gov), Lx_bounds_m=(lo_lx, lx_max), span_bounds_m=(s_lo, s_hi))))
+                       target_kind=_target_kind(cool_gov), Lx_bounds_m=(lo_lx, lx_max), span_bounds_m=(s_lo, s_hi))),
+            drag_basis=drag_basis_record)
 
-    def _hot_screen(s):                                 # 全 K 热侧归一化 dP @Lx=lo_lx (解析, 无解)
-        """Return the max() hot-side ratio at the shortest length, with its condition and pressure fraction."""
+    s_hi_velocity_clamp = None
+    if effective_df_mode == 'experimental':
+        w_lo, w_hi, win_err, s_hi_velocity_clamp = _window_s_bounds(
+            cases, topo, l, t, s_lo, s_hi, arrangement, lo_lx, lx_max, height)
+        if w_lo is None:
+            case_err, exc_err, s_err = win_err
+            return _rejected(topo, l, t, arrangement, _velocity_window_record(
+                topo, l, t, 'span_search', 'velocity_window', case_err, exc_err, span_m=s_err),
+                drag_basis=drag_basis_record)
+    else:
+        w_lo, w_hi = s_lo, s_hi
+
+    def _lx_window_for(s):
+        if effective_df_mode != 'experimental':
+            return lo_lx, lx_max, None, None
+        return _window_lx_bounds(cases, topo, l, t, s, arrangement, lo_lx, lx_max, height)
+
+    def _hot_screen(s):                                 # 全 K 热侧归一化 dP @Lx=lx_lo (解析, 无解)
+        """Return the max() hot-side ratio at the shortest allowed length, with condition, fraction, and length."""
+        lx_probe = lo_lx
+        if effective_df_mode != 'cfd_smooth':
+            lx_lo_s, _, _, _ = _lx_window_for(s)
+            if lx_lo_s is not None:
+                lx_probe = lx_lo_s
         best = None
         for c in cases:
-            dh = dP_fracs(c, topo, l, t, s, lo_lx, arrangement, height=height)[0]
+            if effective_df_mode == 'cfd_smooth':
+                dh = dP_fracs(c, topo, l, t, s, lx_probe, arrangement, height=height)[0]
+            else:
+                dh = dP_fracs(c, topo, l, t, s, lx_probe, arrangement, height=height, df_mode=effective_df_mode)[0]
             if best is None or dh / c.dPlim_h > best[0]:
-                best = (dh / c.dPlim_h, c, dh)
+                best = (dh / c.dPlim_h, c, dh, lx_probe)
         return best
 
     def _dh_min(s):
         return _hot_screen(s)[0]
 
     def _screen_evidence(s, screen):
-        # The hot-side screen at the shortest length decides alone; the cold side does not take part.
-        ratio, case, fraction = screen
-        return dict(sample_span_m=s, Lx_m=lo_lx, limiting_sides=('A',), pressure_limit_ratio=ratio,
+        # The hot-side screen at the shortest allowed length decides alone; the cold side does not take part.
+        ratio, case, fraction, lx_sampled = screen
+        return dict(sample_span_m=s, Lx_m=lx_sampled, limiting_sides=('A',), pressure_limit_ratio=ratio,
                     dP_hot_frac=fraction, dP_hot_limit_frac=case.dPlim_h, hot_condition_id=case.case)
 
     # water_failure: (error, s) of the last bounded water search without a candidate.
     # pressure: the evidence of the last width that a pressure sample rejected, with its width.
     # pressure_checked: True if the pressure sample rejected the last width that the search evaluated.
-    state = {"seed": None, "cooled": False, "water_failure": None, "pressure": {}, "pressure_checked": False}
+    state = {
+        "seed": None, "cooled": False, "water_failure": None, "pressure": {},
+        "pressure_checked": False, "velocity_failure": None, "velocity_clamp": None,
+    }
 
     def _eval_s(s):
         """该 s 的 (V, Lx); 不可行→(None,None)。热侧 dP 预筛 + governing 冷却 + 两侧 dP 定 Lx。"""
         state["pressure_checked"] = False
+        lx_lo_s, lx_hi_s, err_s, clamp_lx = _lx_window_for(s)
+        if lx_lo_s is None:
+            state["velocity_failure"] = (err_s[0], err_s[1], s)
+            return None, None
+        if clamp_lx is not None:
+            state["velocity_clamp"] = (clamp_lx[0], clamp_lx[1], s)
         screen = _hot_screen(s)
         if screen[0] > 1.0:                             # 热侧 dP 超限 (任何 Lx 不可行)
             state["pressure"], state["pressure_checked"] = _screen_evidence(s, screen), True
@@ -482,18 +690,23 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         try:
             Lx_cool, r = solve_Lx(cool_gov, topo, l, t, s, arrangement, k_s=k_s,
                                   prop_model=prop_model, seed=state["seed"], height=height,
-                                  control=control, max_length_m=lx_max)
+                                  control=control, max_length_m=lx_hi_s, df_mode=effective_df_mode,
+                                  min_length_m=lx_lo_s)
         except QuickDesignWaterFieldError as exc:
             state["seed"] = None
             state["water_failure"] = exc, s
+            return None, None
+        except QuickDesignDragVelocityError as exc:
+            state["seed"] = None
+            state["velocity_failure"] = (cool_gov, exc, s)
             return None, None
         if Lx_cool is None:                             # governing 冷不到
             return None, None
         state["cooled"] = True
         if r is not None:
             state["seed"] = r.fields                    # 携带场 (跨 s 平滑变)
-        Lx, evidence = _pressure_length(cases, topo, l, t, s, arrangement, Lx_cool, height=height,
-                                        max_length_m=lx_max)
+        Lx, evidence = _pressure_length(cases, topo, l, t, s, arrangement, max(Lx_cool, lx_lo_s), height=height,
+                                        max_length_m=lx_hi_s, df_mode=effective_df_mode)
         if Lx is None:
             if evidence:
                 state["pressure"], state["pressure_checked"] = dict(evidence, sample_span_m=s), True
@@ -506,26 +719,31 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     # C: min-V over s 用黄金分割 (代替 20 点网格)。V(s)=s²·Lx(s), Lx(s) 随 s↓ →
     # U 形单峰; 可行区为上区间 (大 s 更易冷 + dP 更松)。先解析定热侧 dP 可行下界
-    # (无 LTNE), 黄金分割于 [a, s_hi]; 不可行点 V=+inf, 两点皆 inf 时推向更大 s。
-    screen = _hot_screen(s_hi)
+    # (无 LTNE), 黄金分割于 [a, w_hi]; 不可行点 V=+inf, 两点皆 inf 时推向更大 s。
+    screen = _hot_screen(w_hi)
     if screen[0] > 1.0:                                 # 最大迎风热侧 dP 仍超 → 无解
+        if s_hi_velocity_clamp is not None:
+            case_err, exc_err, s_err = s_hi_velocity_clamp
+            return _rejected(topo, l, t, arrangement, _velocity_window_record(
+                topo, l, t, 'span_search', 'velocity_window', case_err, exc_err,
+                span_m=s_err, max_in_window_span_m=w_hi), drag_basis=drag_basis_record)
         return _rejected(topo, l, t, arrangement, diagnostic_record('quick.pressure_at_max_span', 'dP>lim@s_max',
             _candidate(topo, l, t, 'span_search', 'hot_pressure_screen', arrangement=arrangement,
-                       span_m=s_hi, **_screen_evidence(s_hi, screen))))
-    a = s_lo
-    if _dh_min(s_lo) > 1.0:                             # 解析二分热侧 dP 可行下界 (廉价)
-        a_lo, a_hi = s_lo, s_hi
+                       span_m=s_hi, **_screen_evidence(s_hi, screen))), drag_basis=drag_basis_record)
+    a = w_lo
+    if _dh_min(w_lo) > 1.0:                             # 解析二分热侧 dP 可行下界 (廉价)
+        a_lo, a_hi = w_lo, w_hi
         for _ in range(30):
             m = 0.5 * (a_lo + a_hi)
             if _dh_min(m) > 1.0: a_lo = m
             else: a_hi = m
         a = a_hi
-    b = s_hi
-    span_bounds = (a, s_hi)                             # 黄金分割实际搜索的宽度区间
+    b = w_hi
+    span_bounds = (a, w_hi)                             # 黄金分割实际搜索的宽度区间
     GR, INF = 0.6180339887498949, float("inf")
 
     def _minimize_span(eval_fn):
-        """Run golden-section search over [a, s_hi] plus the upper endpoint."""
+        """Run golden-section search over [a, w_hi] plus the upper endpoint."""
         lo_s, hi_s = a, b
         best = None                                     # (V, s, Lx)
 
@@ -553,7 +771,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 break
         # Golden-section samples are interior; the upper endpoint can be the only
         # feasible width or lie in a feasible interval narrower than its resolution.
-        _upd(s_hi, *eval_fn(s_hi))
+        _upd(w_hi, *eval_fn(w_hi))
         return best
 
     def _final_case(c, s_sel, lx_sel, *, record_water_failure=True):
@@ -564,7 +782,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         try:
             with warning_scope({}) as records:
                 r = forward(c, topo, l, t, s_sel, lx_sel, arrangement, k_s=k_s,
-                            prop_model=prop_model, height=height, control=control)
+                            prop_model=prop_model, height=height, df_mode=effective_df_mode, control=control)
         except QuickDesignWaterFieldError as exc:
             if not record_water_failure:
                 return None
@@ -573,6 +791,23 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             record = diagnostic_record('quick.water_invalid_final', reason, dict(
                 condition, **{name: facts[name] for name in ('pass', 'side', 'cell_index', 'T_K', 'P_abs_Pa', 'layout')},
                 causes=(exc.diagnostic,)))
+            entry = dict(
+                case=c.case, hot_fluid=c.hot_fluid, cold_fluid=c.cold_fluid,
+                **{key: math.nan for key in (
+                    'T_air_out', 'T_cold_out', 'Q_W', 'Q_cold_W', 'dP_hot_frac',
+                    'dP_hot_pa', 'dP_cold_frac', 'dP_cold_pa', 'Re_hot', 'Re_cold')},
+                energy_imbalance_rel=None, energy_imbalance_status='insufficient_data',
+                energy_imbalance_reason=str(exc), warnings=warning_messages(records),
+                run_status={'execution': 'failed', 'converged': False},
+                acceptance_reasons=[reason], acceptance_records=(record,),
+                warning_records=_warning_records(records, (), c.case))
+            return False, True, entry, [reason], (record,), (), math.nan, math.nan, math.nan, math.nan, math.nan
+        except QuickDesignDragVelocityError as exc:
+            if not record_water_failure:
+                return None
+            reason = f'df-velocity-window@final: {exc}'
+            record = _velocity_window_record(
+                topo, l, t, 'final', 'final_forward', c, exc, span_m=s_sel, Lx_m=lx_sel)
             entry = dict(
                 case=c.case, hot_fluid=c.hot_fluid, cold_fluid=c.cold_fluid,
                 **{key: math.nan for key in (
@@ -639,12 +874,15 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 Tout_max = max(Tout_max, tout_i)
                 re_h_max = max(re_h_max, reh_i); re_c_max = max(re_c_max, rec_i)
         V = _native_flow.volume(s_sel, _sz(s_sel), lx_sel)
-        return Design(not failures, topo, l, t, s_sel, lx_sel, arrangement,
-                      V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='; '.join(failures),
-                      percase=percase, height=(height or 0.0),
-                      Re_hot_max=re_h_max, Re_cold_max=re_c_max,
-                      validity=";".join(sorted(warns)),
-                      code=rejected[0]['code'] if rejected else None, details=tuple(rejected))
+        return _with_drag_basis(
+            Design(not failures, topo, l, t, s_sel, lx_sel, arrangement,
+                   V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='; '.join(failures),
+                   percase=percase, height=(height or 0.0),
+                   Re_hot_max=re_h_max, Re_cold_max=re_c_max,
+                   validity=";".join(sorted(warns)),
+                   code=rejected[0]['code'] if rejected else None, details=tuple(rejected)),
+            drag_basis_record,
+        )
 
     def _certify(s_sel, lx_sel) -> Design | None:
         """Check cool_gov first at (s_sel, lx_sel) and abort on the first acceptance failure."""
@@ -667,12 +905,15 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
             Tout_max = max(Tout_max, tout_i)
             re_h_max = max(re_h_max, reh_i); re_c_max = max(re_c_max, rec_i)
         V = _native_flow.volume(s_sel, _sz(s_sel), lx_sel)
-        return Design(True, topo, l, t, s_sel, lx_sel, arrangement,
-                      V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='',
-                      percase=percase, height=(height or 0.0),
-                      Re_hot_max=re_h_max, Re_cold_max=re_c_max,
-                      validity=";".join(sorted(warns)),
-                      code=None, details=())
+        return _with_drag_basis(
+            Design(True, topo, l, t, s_sel, lx_sel, arrangement,
+                   V, (1.0 - EPS) * V * rho_s, dPh, dPc, Tout_max, reason='',
+                   percase=percase, height=(height or 0.0),
+                   Re_hot_max=re_h_max, Re_cold_max=re_c_max,
+                   validity=";".join(sorted(warns)),
+                   code=None, details=()),
+            drag_basis_record,
+        )
 
     # Phase 1: analytical pressure-bound certificate.
     # Run Phase 1 only inside the input-only gated range (_certificate_inputs_allowed).
@@ -689,10 +930,13 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
 
     def _eval_s_dp(sv):
         control.check_cancelled()
+        lx_lo_s, lx_hi_s, err_s, _ = _lx_window_for(sv)
+        if lx_lo_s is None:
+            return None, None
         with warning_scope({}), np.errstate(all='ignore'):
             try:
-                lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lo_lx, height=height,
-                                            max_length_m=lx_max)
+                lx_dp, _ = _pressure_length(cases, topo, l, t, sv, arrangement, lx_lo_s, height=height,
+                                            max_length_m=lx_hi_s, df_mode=effective_df_mode)
             except (ValueError, ArithmeticError, RuntimeError) as exc:
                 if isinstance(exc, CancelledError):
                     raise
@@ -718,6 +962,19 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     if best is None:
         if state["water_failure"] is not None:
             record = _water_record('span_search', 'governing_condition')
+        elif state["velocity_failure"] is not None:
+            case_err, exc_err, s_err = state["velocity_failure"]
+            record = _velocity_window_record(
+                topo, l, t, 'span_search', 'velocity_window', case_err, exc_err, span_m=s_err)
+        elif s_hi_velocity_clamp is not None:
+            case_err, exc_err, s_err = s_hi_velocity_clamp
+            record = _velocity_window_record(
+                topo, l, t, 'span_search', 'velocity_window', case_err, exc_err,
+                span_m=s_err, max_in_window_span_m=w_hi)
+        elif state["velocity_clamp"] is not None:
+            case_err, exc_err, s_err = state["velocity_clamp"]
+            record = _velocity_window_record(
+                topo, l, t, 'span_search', 'velocity_window', case_err, exc_err, span_m=s_err)
         elif not state["cooled"]:
             record = diagnostic_record('quick.cooling_unreachable', 'cooling-unreachable', _candidate(
                 topo, l, t, 'span_search', 'governing_condition', condition_id=cool_gov.case,
@@ -729,7 +986,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
                 topo, l, t, 'span_search', 'pressure_length', arrangement=arrangement, span_m=s_hi,
                 span_limit_pressure='rejected' if state["pressure_checked"] else 'not_checked',
                 **{'limiting_sides': (), **state["pressure"]}))
-        return _rejected(topo, l, t, arrangement, record)
+        return _rejected(topo, l, t, arrangement, record, drag_basis=drag_basis_record)
     _, s_star, _ = best
     s_seed = state["seed"]
     all_condition = {}                                  # 最近一次全-K 定尺的证据
@@ -739,30 +996,50 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         Lx_floor None=某工况冷不到; Lx_star None=该长度下两侧 dP 超限。"""
         all_condition.clear()
         all_condition["span_m"] = s
+        lx_lo_s, lx_hi_s, err_s, clamp_lx = _lx_window_for(s)
+        if lx_lo_s is None:
+            state["velocity_failure"] = (err_s[0], err_s[1], s)
+            return None, None
+        if clamp_lx is not None:
+            state["velocity_clamp"] = (clamp_lx[0], clamp_lx[1], s)
         try:
             Lxf, governing = _Lx_all(cases, topo, l, t, s, arrangement, k_s=k_s,
                                      prop_model=prop_model, seed=s_seed, height=height, control=control,
-                                     max_length_m=lx_max)
+                                     max_length_m=lx_hi_s, df_mode=effective_df_mode,
+                                     min_length_m=lx_lo_s)
         except QuickDesignWaterFieldError as exc:
             state["water_failure"] = exc, s
             return None, None
-        all_condition["governing"] = governing
-        if Lxf is None or Lxf > lx_max:
+        except QuickDesignDragVelocityError as exc:
+            state["velocity_failure"] = (cases[0], exc, s)
             return None, None
-        Lx, all_condition["pressure"] = _pressure_length(cases, topo, l, t, s, arrangement, Lxf, height=height,
-                                                         max_length_m=lx_max)
+        all_condition["governing"] = governing
+        if Lxf is None or Lxf > lx_hi_s:
+            return None, None
+        Lx, all_condition["pressure"] = _pressure_length(cases, topo, l, t, s, arrangement, max(Lxf, lx_lo_s),
+                                                         height=height, max_length_m=lx_hi_s,
+                                                         df_mode=effective_df_mode)
         return Lxf, Lx
 
     def _all_condition_record(reason):
         """Return the record of the reason that the all-condition check selected."""
         if state["water_failure"] is not None:
             return _water_record('all_condition', 'all_condition_bracket')
+        if state["velocity_failure"] is not None:
+            case_err, exc_err, s_err = state["velocity_failure"]
+            return _velocity_window_record(
+                topo, l, t, 'all_condition', 'all_condition_bracket', case_err, exc_err, span_m=s_err)
+        if s_hi_velocity_clamp is not None:
+            case_err, exc_err, s_err = s_hi_velocity_clamp
+            return _velocity_window_record(
+                topo, l, t, 'all_condition', 'all_condition_bracket', case_err, exc_err,
+                span_m=s_err, max_in_window_span_m=w_hi)
         details = _candidate(topo, l, t, 'all_condition', 'all_condition_bracket', span_m=all_condition["span_m"])
         if reason == 'cooling-unreachable':
             governing = all_condition["governing"]
             return diagnostic_record('quick.cooling_unreachable', reason, dict(
                 details, condition_id=governing.case, target_kind=_target_kind(governing),
-                Lx_bounds_m=(lo_lx, lx_max), span_bounds_m=(s_star_search, s_hi)))
+                Lx_bounds_m=(lo_lx, lx_max), span_bounds_m=(s_star_search, w_hi)))
         # The safety branch can also follow a cooling rejection; it then has no pressure sample.
         return diagnostic_record('quick.pressure_final', reason, dict(
             details, **{'limiting_sides': (), **all_condition.get("pressure", {})}))
@@ -772,6 +1049,7 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
     # 全-K 可行区是连续上区间 (大 s 迎风大 → dP 降 + 冷却易); 若 s* 全-K 不可行,
     # 向上二分找全-K 可行下边界 (= min-V 全-K 点, V 在可行区随 s 增)。
     state["water_failure"] = None
+    state["velocity_failure"] = None
     s_star_search = s_star
     Lx_floor, Lx_star = _allK(s_star)
     if Lx_star is None:
@@ -780,20 +1058,21 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         lo_inf, s_feas = s_star, None
         s = s_star
         for _ in range(10):
-            s = min(s * 1.08, s_hi)
+            s = min(s * 1.08, w_hi)
             if _allK(s)[1] is not None:
                 s_feas = s; break
             lo_inf = s
-            if s >= s_hi - 1e-9:
+            if s >= w_hi - 1e-9:
                 break
         if s_feas is None:
-            # The expansion budget need not reach s_hi. Retain its feasible
+            # The expansion budget need not reach w_hi. Retain its feasible
             # solution as the bracket endpoint instead of only reading a reason.
-            Lx_floor, Lx_star = _allK(s_hi)
+            Lx_floor, Lx_star = _allK(w_hi)
             if Lx_star is None:
                 return _rejected(topo, l, t, arrangement, _all_condition_record(
-                    "dP>lim@final" if Lx_floor is not None else "cooling-unreachable"))
-            s_feas = s_hi
+                    "dP>lim@final" if Lx_floor is not None else "cooling-unreachable"),
+                    drag_basis=drag_basis_record)
+            s_feas = w_hi
         lo, hi = lo_inf, s_feas                          # 小区间二分边界 (~1.5mm 够)
         for _ in range(12):
             m = 0.5 * (lo + hi)
@@ -803,5 +1082,6 @@ def size_fixed_cell(cases, topo, l, t, arrangement="cross", rho_s=RHO_S,
         s_star = hi
         Lx_floor, Lx_star = _allK(s_star)
         if Lx_star is None:                              # 安全兜底
-            return _rejected(topo, l, t, arrangement, _all_condition_record("dP>lim@final"))
+            return _rejected(topo, l, t, arrangement, _all_condition_record("dP>lim@final"),
+                             drag_basis=drag_basis_record)
     return _finalize(s_star, Lx_star)
