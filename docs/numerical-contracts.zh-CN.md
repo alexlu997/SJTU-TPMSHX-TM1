@@ -197,7 +197,8 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`。
 粗细网的 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标相对细网变化均不得超过 1%，且不得有迁移、外推或研究例外标志。
 只有在没有正式推荐时才可给出探索推荐，且须通过细网约束与研究准入。
-用户批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及水侧或 Gyroid 空气侧的胞元几何迁移。
+用户批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及对称通道下水侧或 Gyroid 空气侧的胞元几何迁移。
+Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此，即使胞元几何在试件表内，实验模式也拒绝非零偏置。光滑壁 CFD 模式（`cfd_smooth`）仍可用。
 任何未批准的迁移、外推或拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。

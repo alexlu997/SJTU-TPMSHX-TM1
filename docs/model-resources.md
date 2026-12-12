@@ -229,8 +229,12 @@ Ceff 是这一设备及均质模型的有效幅度，可能同时吸收关联式
 
 ### ASSUMP-AIR-SF-GEOM-TRANSFER
 
-**未经验证的假设。** Gyroid 空气侧换热器（HX）与试件的阻力因子之比不随胞元几何变化。
+**未经验证的假设。** 对于通道对称的 Gyroid 胞元，空气侧换热器（HX）与试件的阻力因子之比不随胞元长度和壁厚变化。
 目前只有一种换热器胞元几何有标定数据，同一换热器的不同速度工况无法验证几何迁移。
+
+整机标定和规则 C 只覆盖对称通道（`delta_levelset = 0`）。无量纲偏置 `delta_levelset` 会改变两侧通道的孔隙体积分配。
+因此，Gyroid 换热器空气侧在实验模式下拒绝非零偏置，即使胞元长度和壁厚都在试件表内也一样。
+非对称通道仍可使用光滑壁 CFD 模式（`cfd_smooth`），该模式不施加整机标定修正。
 
 实验标定模式下，等胞元 Gyroid 换热器空气侧以毫米为单位输入胞元长度 `L` 和壁厚 `t`。
 `table` 沿用空气试件表的逐轴线性插值。
@@ -252,5 +256,6 @@ sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
 输入来自 `hx.sf.air.Gyroid`、`hx.geometry_mm` 和 `air_specimen`（`L_nodes_mm`、`t_nodes_mm`、`sf.Gyroid`）。
 若比值随几何变化，修改 [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp) 的 `gyroid_air_hx_sf`。
 重新构建准备和求解器镜像。重跑 `test_pr3_drag_transfer_and_quick_cf.py`、`test_experimental_df_v3.py` 和 `test_verify_3d.py`。
+用 `test_native_prepare_adapter_3d.py` 检查通道对称性限制。
 用 `test_quick_design_dialog.py` 和 `test_ui_retirement_regressions.py` 检查界面。
 重做上海 4 月 1 日和 7 日两种阻力模式的回归。比对全部 1879 行水侧 Nu 和全部 15 项 D1 结果。

@@ -204,7 +204,9 @@ An exploration recommendation is possible only if there is no formal recommendat
 It requires compliance with all fine-grid constraints and research admission.
 The user permits low-Re corners up to 5% and speed admission inside `application_u_mps`.
 The user also permits size and unknown-port transfers for air and water.
-Cell geometry transfers are possible for water and Gyroid air.
+Cell geometry transfers are possible for water and Gyroid air with symmetric channels.
+For Gyroid air, the HX calibration and rule C cover only `delta_levelset = 0`.
+Experimental mode rejects a nonzero offset even within the specimen table. Smooth CFD mode (`cfd_smooth`) remains available.
 Any unapproved transfer, extrapolation or rejection prevents a recommendation.
 Records and workbooks report air-side and water-side accuracy separately.
 They state that water-side heat duty still has no physical validation to 10%.

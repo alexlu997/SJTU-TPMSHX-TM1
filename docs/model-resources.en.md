@@ -198,8 +198,13 @@ The solver uses an absolute tolerance of 1e-12 m/s at both ends of the runtime c
 
 ### ASSUMP-AIR-SF-GEOM-TRANSFER
 
-**Unvalidated assumption.** The ratio of heat exchanger (HX) to specimen drag factors is constant for all Gyroid cell geometries.
+**Unvalidated assumption.** The ratio of heat exchanger (HX) to specimen drag factors is constant for all symmetric Gyroid cell geometries.
 Only one HX geometry has calibration data. Tests at different speeds on this HX cannot validate the transfer.
+
+The HX calibration and rule C cover only symmetric channels (`delta_levelset = 0`).
+The dimensionless offset `delta_levelset` changes how the two channels share the pore volume.
+Experimental mode rejects a nonzero offset for Gyroid air HX designs, even inside the specimen table.
+For asymmetric channels, use smooth CFD mode (`cfd_smooth`). It uses no HX correction.
 
 For uniform Gyroid air cells in experimental HX designs, use cell length `L` and wall thickness `t` in mm.
 Let `table` use the existing linear interpolation in each axis of the air specimen table.
@@ -224,6 +229,7 @@ Update [preparation_df_v1.json](../python/model_configs/preparation_df_v1.json) 
 The inputs are `hx.sf.air.Gyroid`, `hx.geometry_mm`, and `air_specimen` (`L_nodes_mm`, `t_nodes_mm`, `sf.Gyroid`).
 If the ratio changes with geometry, revise `gyroid_air_hx_sf` in [preparation_df_corrections.cpp](../native/preprocess/preparation_df_corrections.cpp).
 Rebuild the preparation and solver images. Run `test_pr3_drag_transfer_and_quick_cf.py`, `test_experimental_df_v3.py` and `test_verify_3d.py`.
+Run `test_native_prepare_adapter_3d.py` to check the channel symmetry limit.
 Check the GUI with `test_quick_design_dialog.py` and `test_ui_retirement_regressions.py`.
 Repeat the Shanghai April 1 and 7 regressions in both drag modes.
 Compare all 1879 water Nu rows and all 15 D1 cases.
