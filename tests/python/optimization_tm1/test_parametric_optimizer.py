@@ -1109,12 +1109,13 @@ def test_propose_parametric_bo_qlognei_and_unbounded_q_ref_and_bo_resume(tmp_pat
     assert bo_resumed['hypervolume'] == pytest.approx(bo_ref['hypervolume'], rel=1e-12, abs=1e-12)
 
 
-def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path, native_control):
+def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path):
     """Fixed small-grid 3D regression test for optimization_parametric_v1 with real native solves."""
     cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
     conds = [('C1', cfg, 0.877528, 1.211560)]
     limits = {'C1': {'Q_min_W': 40000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 30000.0}}
     out_dir = tmp_path / 'small_3d_sobol'
+    control = RunControl(cpu_threads=1)
     report = opt.run_parametric_optimization(
         conds,
         output_dir=out_dir,
@@ -1127,7 +1128,7 @@ def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path, native_cont
         n_init=2,
         n_iter=1,
         seed=7,
-        control=native_control,
+        control=control,
         workers=1,
     )
     assert report['format'] == 'optimization_parametric_v1'
@@ -1154,7 +1155,7 @@ def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path, native_cont
         out_dir / 'optimization-input.json',
         output_dir=rep_dir,
         on_output_created=lambda p: None,
-        control=native_control,
+        control=control,
         workers=1,
     )
     assert repeated['coarse_pareto_indices'] == report['coarse_pareto_indices']
