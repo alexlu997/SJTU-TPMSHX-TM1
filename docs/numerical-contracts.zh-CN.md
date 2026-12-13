@@ -236,6 +236,7 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，记 `ref_point = null` 且 `hypervolume_status = unavailable`。
 全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约（并列取较小索引）记录仅供诊断的 `nearest_infeasible_index`。
 `optimization_parametric_v1` 当前仅持久化粗网记录（`verification_coverage = none`、`recommendation_track = not_final_checked`），不发布已终验推荐。
+粗网参数批次省略求解中段检查点（`checkpoint.h5`），但保留工况边界与方案边界暂停以及即时取消（`cancel_check`）；中断的粗网批次在续算时从头重跑未完成工况（`optimization_v1`、单次运行与细网核验保持原有中段检查点）。
 `resume_parametric_optimization` 与 `repeat_parametric_optimization` 在源研究目录之外的新目录续算或重放，并拒绝任何将 `max_low_re_heat_share > 0.05` 或 `allow_nu_re_extrapolation = true` 写入 JSON 的绕过尝试。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。

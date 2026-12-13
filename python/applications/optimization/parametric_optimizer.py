@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 from scipy import __version__ as scipy_version
+from scipy.spatial import cKDTree
 from scipy.stats import qmc
 
 from tm1.data_types.compute_config import ZoneInputConfig
@@ -172,20 +173,16 @@ def _linf_min_distances(U_cand: np.ndarray, U_ref: np.ndarray) -> np.ndarray:
 
 def _dedupe_unit_pool(U: np.ndarray, tol: float) -> np.ndarray:
     """Keep rows in order while discarding duplicates within L-infinity <= tol."""
-    if U.shape[0] <= 1:
-        return np.ones(U.shape[0], dtype=bool)
-    keep = np.zeros(U.shape[0], dtype=bool)
-    kept_rows: list[np.ndarray] = []
-    for idx in range(U.shape[0]):
-        row = U[idx]
-        if not kept_rows:
-            keep[idx] = True
-            kept_rows.append(row)
-            continue
-        ref = np.asarray(kept_rows, dtype=np.float64)
-        if float(np.min(np.max(np.abs(ref - row), axis=1))) > tol:
-            keep[idx] = True
-            kept_rows.append(row)
+    n = U.shape[0]
+    if n <= 1:
+        return np.ones(n, dtype=bool)
+    keep = np.ones(n, dtype=bool)
+    # Query slightly above tol for floating-point safety, then verify exact <= tol in index order.
+    search_r = float(tol) * (1.0 + 1e-12) if tol > 0.0 else 0.0
+    pairs = cKDTree(U).query_pairs(r=search_r, p=np.inf)
+    for i, j in sorted(pairs):
+        if keep[i] and float(np.max(np.abs(U[i] - U[j]))) <= tol:
+            keep[j] = False
     return keep
 
 
@@ -606,7 +603,7 @@ def _propose_parametric_bo(
             acquisition,
             q=q_batch,
             choices=choices_tensor,
-            max_batch_size=512,
+            max_batch_size=4096,
             unique=True,
         )
         acq_elapsed_s = perf_counter() - t_acq0
@@ -1582,6 +1579,7 @@ def _run_parametric_optimization(
             max_low_re_heat_share=policy['max_low_re_heat_share'],
             allow_df_speed_admission=policy['allow_df_speed_admission'],
             allow_calibration_transfer=policy['allow_calibration_transfer'],
+            mid_solve_checkpoint=False,
             **notifications,
         )
 

@@ -314,6 +314,7 @@ Mixing continuous-field keys (`field_spec`, `mass_requirements`) with parametric
 To resume either format, give `optimization.resume` the `checkpoint_file` (`optimization.json`).
 To repeat either format, give `optimization.repeat` the `input_file` (`optimization-input.json`).
 Both dispatch on the saved `format` and take a new `output_dir`.
+Coarse-grid parametric studies pause at condition and design boundaries and cancel immediately; an interrupted coarse batch reruns its unfinished condition from the start on resume.
 All three routes accept an optional positive integer `workers` for the condition pool.
 The pool respects the job CPU limit.
 The GUI reads the method, condition count and dimension from the immutable input before it resumes a study.

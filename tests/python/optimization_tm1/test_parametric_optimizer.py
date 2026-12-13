@@ -137,10 +137,12 @@ def _patch_fake_compact_batch(monkeypatch, handler):
         on_update=None, pause_check=None, allow_nu_re_extrapolation=False, resume_saved=False,
         allow_low_re_corners=False, max_low_re_heat_share=0.05,
         allow_df_speed_admission=False, allow_calibration_transfer=False,
+        mid_solve_checkpoint=True,
     ):
         assert baseline is None
         assert allow_nu_re_extrapolation is False
         assert max_low_re_heat_share <= 0.05
+        assert mid_solve_checkpoint is False
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
         index = int(root.name.removeprefix('design_'))
@@ -1138,7 +1140,12 @@ def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path, native_cont
     assert report['hypervolume_status'] == 'available' and report['hypervolume'] > 0.0
     assert 'baseline' not in report and report['baseline_batches'] == 0
     for row in report['history']:
-        assert (out_dir / row['directory'] / 'batch.json').is_file()
+        batch_dir = out_dir / row['directory']
+        assert (batch_dir / 'batch.json').is_file()
+        run_dir = batch_dir / 'condition_001' / 'run'
+        assert not (run_dir / 'checkpoint.h5').exists()
+        run_rec = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
+        assert run_rec['checkpoint_interval_s'] is None and run_rec['checkpoint_count'] == 0
         assert row['objectives']['U'] > 1.0 and 0.0 < row['objectives']['R'] < 1.0
 
     # Verify repeat on the same fixed small grid reproduces identical scalar metrics.
@@ -1154,3 +1161,147 @@ def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path, native_cont
     for a, b in zip(report['history'], repeated['history'], strict=True):
         assert a['x_decision'] == b['x_decision']
         assert a['objectives'] == b['objectives']
+
+
+def test_dedupe_unit_pool_ckdtree_exact_greedy_parity():
+    """cKDTree pool deduplication matches exact sequential greedy L-infinity semantics."""
+    tol = 2.0 ** -20
+    # Chain: 0 keeps, 1 drops (d(0,1)=tol), 2 keeps (d(0,2)=2*tol > tol even though d(1,2)=tol).
+    chain = np.array([
+        [0.25, 0.25, 0.25],
+        [0.25 + tol, 0.25, 0.25],
+        [0.25 + 2.0 * tol, 0.25, 0.25],
+        [0.25 + 0.5 * tol, 0.25 - 0.5 * tol, 0.25],
+        [0.50, 0.50, 0.50],
+        [0.50, 0.50, 0.50],
+    ], dtype=np.float64)
+    rng = np.random.default_rng(123)
+    base = rng.random((400, 5))
+    dups = base[:80] + rng.uniform(-1.2 * tol, 1.2 * tol, size=(80, 5))
+    pool = np.vstack([base, dups, base[:20]])
+
+    def _naive_greedy(arr: np.ndarray, t: float) -> np.ndarray:
+        keep = np.zeros(arr.shape[0], dtype=bool)
+        kept = []
+        for idx in range(arr.shape[0]):
+            if not kept or float(np.min(np.max(np.abs(np.asarray(kept) - arr[idx]), axis=1))) > t:
+                keep[idx] = True
+                kept.append(arr[idx])
+        return keep
+
+    assert np.array_equal(opt._dedupe_unit_pool(chain, tol), _naive_greedy(chain, tol))
+    assert opt._dedupe_unit_pool(chain, tol).tolist() == [True, False, True, False, True, False]
+    assert np.array_equal(opt._dedupe_unit_pool(pool, tol), _naive_greedy(pool, tol))
+    assert np.array_equal(opt._dedupe_unit_pool(chain, 0.0), _naive_greedy(chain, 0.0))
+
+
+def test_mid_solve_checkpoint_option_b1_contracts(tmp_path, monkeypatch):
+    """Option B1 disables mid-solve checkpoints for parametric coarse batches only, preserving pause/cancel/restart."""
+    from tm1.applications.execution import recovery
+    from tm1.applications.optimization import multi_condition
+    from tm1.data_types.field_result import FieldResult
+    from tm1.preprocess.api import prepare_fixed_mass_flow_case
+    from tm1.run_control.cancellation import CancelledError
+
+    fake_lib = tmp_path / 'fake_solver.pyd'
+    fake_lib.write_bytes(b'fake-solver-binary')
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    case = prepare_fixed_mass_flow_case(cfg, mass_flow_A_kg_s=0.877528, mass_flow_B_kg_s=1.211560, case_id='b1-case')
+
+    seen_calls: list[dict] = []
+
+    def fake_run_case(c, control, *, resume_state=None, checkpoint=None, checkpoint_due=None):
+        control.check_cancelled()
+        seen_calls.append({
+            'resume_state': resume_state,
+            'has_checkpoint': checkpoint is not None,
+            'has_due': checkpoint_due is not None,
+            'has_cancel': control.cancel_check is not None,
+        })
+        return FieldResult(
+            result_id='res-b1',
+            case_id=c.case_id,
+            backend_id='cpp',
+            backend_version='full_3d_v5',
+            grid=c.grid,
+            fields={'Ta': np.full((8, 6, 4), 350.0)},
+            field_metadata={'Ta': {'unit': 'K', 'state': 'cell', 'axes': ('x', 'y', 'z'), 'location': 'cell'}},
+            model_refs=c.model_refs,
+            boundary_fluxes={},
+            pressure_evidence={},
+            run_status={'execution': 'completed', 'converged': True, 'outer_index': 1},
+            metadata={'dimension': 3, 'thermal_mode': 'model_h', 'design_mode': 'uniform', 'parameters': c.parameters, 'design_fields': c.design_fields},
+        )
+
+    def fake_eval(field):
+        return _make_summary(cfg, Q_cold=80000.0, dP_A=12000.0, dP_B=6000.0)['performance']
+
+    monkeypatch.setattr(recovery, 'run_case', fake_run_case)
+
+    ctrl = RunControl(backend='cpp', native_library=str(fake_lib))
+    # 1. Default mid_solve_checkpoint=True keeps checkpoint callbacks active.
+    _, res_default, _ = recovery.compute_prepared_run(
+        case, tmp_path / 'run_default', checkpoint_interval_s=60.0, control=ctrl, evaluate=fake_eval,
+    )
+    assert seen_calls[-1]['has_checkpoint'] is True and seen_calls[-1]['has_due'] is True
+    assert res_default.metadata['recovery']['checkpoint_interval_s'] == 60.0
+
+    # 2. mid_solve_checkpoint=False passes checkpoint=None and checkpoint_due=None, omits checkpoint.h5, keeps cancel_check.
+    _, res_b1, _ = recovery.compute_prepared_run(
+        case, tmp_path / 'run_b1', checkpoint_interval_s=60.0, control=replace(ctrl, cancel_check=lambda: False),
+        evaluate=fake_eval, mid_solve_checkpoint=False,
+    )
+    assert seen_calls[-1] == {'resume_state': None, 'has_checkpoint': False, 'has_due': False, 'has_cancel': True}
+    assert not (tmp_path / 'run_b1' / 'checkpoint.h5').exists()
+    run_rec = json.loads((tmp_path / 'run_b1' / 'run.json').read_text(encoding='utf-8'))
+    assert run_rec['checkpoint_interval_s'] is None and run_rec['checkpoint_count'] == 0 and run_rec['checkpoint_seconds'] == 0.0
+    assert res_b1.metadata['recovery']['checkpoint_file'] is None and res_b1.metadata['recovery']['checkpoint_interval_s'] is None
+
+    # 3. Immediate cancellation propagates even with mid_solve_checkpoint=False.
+    with pytest.raises(CancelledError):
+        recovery.compute_prepared_run(
+            case, tmp_path / 'run_cancel', checkpoint_interval_s=60.0,
+            control=replace(ctrl, cancel_check=lambda: True), evaluate=fake_eval, mid_solve_checkpoint=False,
+        )
+
+    # 4. Pause before solve with mid_solve_checkpoint=False raises PausedRun cleanly.
+    with pytest.raises(PausedRun):
+        recovery.compute_prepared_run(
+            case, tmp_path / 'run_pause', checkpoint_interval_s=60.0,
+            control=ctrl, pause_check=lambda: True, evaluate=fake_eval, mid_solve_checkpoint=False,
+        )
+
+    # 5. Invalid non-bool mid_solve_checkpoint is rejected.
+    with pytest.raises(ValueError, match='mid_solve_checkpoint'):
+        recovery.compute_prepared_run(
+            case, tmp_path / 'run_bad', checkpoint_interval_s=60.0, control=ctrl, mid_solve_checkpoint=0,
+        )
+    with pytest.raises(ValueError, match='mid_solve_checkpoint'):
+        multi_condition.evaluate_compact_condition_batch(
+            [('C1', cfg, 0.877528, 1.211560)], output_dir=tmp_path / 'batch_bad',
+            control=ctrl, workers=1, mid_solve_checkpoint=0,
+        )
+
+    # 6. Parametric optimizer always passes mid_solve_checkpoint=False automatically (no user/schema setting).
+    captured_flags: list[bool] = []
+
+    def spy_eval(*args, **kwargs):
+        captured_flags.append(kwargs.get('mid_solve_checkpoint'))
+        return _completed_batch_result(
+            args[0], lambda cid, c, ma, mb: {'Q_cold': 80000.0, 'dP_A': 12000.0, 'dP_B': 6000.0},
+        )
+
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', spy_eval)
+    opt.run_parametric_optimization(
+        [('C1', cfg, 0.877528, 1.211560)],
+        output_dir=tmp_path / 'param_b1',
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}},
+        method='sobol',
+        n_init=1,
+        n_iter=0,
+        seed=7,
+        workers=1,
+    )
+    assert captured_flags == [False]
