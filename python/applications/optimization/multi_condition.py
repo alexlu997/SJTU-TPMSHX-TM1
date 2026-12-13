@@ -499,10 +499,10 @@ def _solve_condition(case, config, directory, control, update, checkpoint_file=N
     primary_error = None
     try:
         if checkpoint_file is None:
+            run_kwargs = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
             _, field, performance = compute_prepared_run(case, directory / 'run',
                 checkpoint_interval_s=60., control=control, pause_check=pause_check,
-                evaluate=evaluate_field, progress_cb=prepared,
-                mid_solve_checkpoint=mid_solve_checkpoint)
+                evaluate=evaluate_field, progress_cb=prepared, **run_kwargs)
         else:
             _, field, performance = resume_run(checkpoint_file, directory / 'run',
                 checkpoint_interval_s=60., control=control, pause_check=pause_check,
@@ -580,8 +580,9 @@ def _run_native_condition(index, case_file, directory, library, threads, checkpo
         register_runtime_snapshot(library)
         case = load_case(case_file)
         config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
+        solve_kwargs = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
         _solve_condition(case, config, directory, control, update, checkpoint_file, _batch_pause.is_set,
-                         mid_solve_checkpoint=mid_solve_checkpoint)
+                         **solve_kwargs)
         changes.update(status='computed', reason=None)
     except PausedRun as error:
         changes.update(status='paused', reason=str(error), pause_notes=getattr(error, '__notes__', []))
