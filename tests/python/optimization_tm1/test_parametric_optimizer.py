@@ -173,9 +173,26 @@ def _patch_fake_compact_batch(monkeypatch, handler):
                 for cid, _, _, _ in conditions
             ])
         out = handler(index, conditions, root, resume_saved)
+        batch_inputs = [
+            {
+                'condition_id': cid,
+                'config': cfg.to_dict(),
+                'mass_flow_A_kg_s': float(ma),
+                'mass_flow_B_kg_s': float(mb),
+            }
+            for cid, cfg, ma, mb in conditions
+        ]
+        (root / 'batch-input.json').write_text(json.dumps(batch_inputs, indent=2) + '\n', encoding='utf-8')
         batch_doc = {
+            'format': 'condition_batch_v1',
+            'backend': control.backend,
             'status': out['status'],
             'reason': out.get('reason'),
+            'allow_nu_re_extrapolation': allow_nu_re_extrapolation,
+            'allow_low_re_corners': allow_low_re_corners,
+            'max_low_re_heat_share': max_low_re_heat_share,
+            'allow_df_speed_admission': allow_df_speed_admission,
+            'allow_calibration_transfer': allow_calibration_transfer,
             'conditions': out['conditions'],
         }
         (root / 'batch.json').write_text(json.dumps(batch_doc, indent=2) + '\n', encoding='utf-8')
@@ -375,8 +392,8 @@ def test_propose_parametric_bo_three_column_m1_and_outlet_constraints():
     assert not np.array_equal(cand4[0], cand4[1])
 
 
-def test_active_constraint_discrete_pool_returns_feasible_optimum():
-    """Real V_max_m3 constraint on the vectorized screen matches exact feasible argmax over discrete pool."""
+def test_active_constraint_discrete_pool_returns_feasible_optimum(monkeypatch):
+    """Real V_max_m3 constraint on a fixed table matches independent feasibility and exact discrete argmax."""
     pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
     import torch
     from botorch.acquisition.multi_objective.logei import qLogNoisyExpectedHypervolumeImprovement
@@ -388,7 +405,7 @@ def test_active_constraint_discrete_pool_returns_feasible_optimum():
     from gpytorch.mlls import ExactMarginalLogLikelihood
 
     cfg = _air_3d_config(Lz_m=0.5)
-    v_cap = 0.25  # Active diagonal-like hyperbola: L_dom * H_dom * 0.5 <= 0.25 -> L * H <= 0.50 (unconstrained max = 0.845).
+    v_cap = 0.25  # L_dom * H_dom * 0.5 <= 0.25 -> L * H <= 0.50 (unconstrained max = 0.845).
     space = build_parametric_space(
         [('C1', cfg, 0.877528, 1.211560)],
         variables=('L_dom_m', 'H_dom_m'),
@@ -405,24 +422,36 @@ def test_active_constraint_discrete_pool_returns_feasible_optimum():
 
     X_train = np.array([[0.75, 0.40], [0.80, 0.55], [1.10, 0.40], [0.95, 0.48]], dtype=np.float64)
     u_train = (X_train - space.lower) / (space.upper - space.lower)
-    # Objectives strictly increase toward (L=1.3, H=0.65), pushing unconstrained optimum outside V_max_m3.
     Y_train = np.column_stack((1.0 + 0.8 * u_train[:, 0], -(0.9 - 0.5 * u_train[:, 1])))
 
+    # Fixed candidate table mixing infeasible points (including unconstrained optimum [1.28, 0.64])
+    # and feasible points; independently determine feasible subset without calling build_filtered_candidate_pool.
+    fixed_phys = np.array([
+        [0.72, 0.36],  # V=0.1296 <= 0.25 (feasible)
+        [0.85, 0.50],  # V=0.2125 <= 0.25 (feasible)
+        [1.00, 0.49],  # V=0.2450 <= 0.25 (feasible, near active boundary)
+        [1.22, 0.40],  # V=0.2440 <= 0.25 (feasible, high L)
+        [0.78, 0.63],  # V=0.2457 <= 0.25 (feasible, high H)
+        [1.05, 0.50],  # V=0.2625 > 0.25 (infeasible)
+        [1.20, 0.55],  # V=0.3300 > 0.25 (infeasible)
+        [1.28, 0.64],  # V=0.4096 > 0.25 (infeasible unconstrained optimum)
+    ], dtype=np.float64)
+    fixed_unit = (fixed_phys - space.lower) / (space.upper - space.lower)
+    indep_feas_mask = (fixed_phys[:, 0] * fixed_phys[:, 1] * cfg.geometry.Lz_m) <= v_cap
+    assert list(indep_feas_mask) == [True, True, True, True, True, False, False, False]
+    indep_feas_unit = fixed_unit[indep_feas_mask]
+    indep_feas_phys = fixed_phys[indep_feas_mask]
+
+    monkeypatch.setattr(opt, '_sobol_block_unit', lambda dim, seed, count, skip=0: fixed_unit[:count].copy())
     proposed, stats = opt._propose_parametric_bo(
         space, X_train, Y_train, req, [0.95, -1.05],
         method='qlognehvi', q_batch=1, seed=11, evaluated_X=X_train, failed_X=np.empty((0, 2)),
-        anchors_X=X_train, pool_global=128, pool_local=32, pool_max_global=256,
+        anchors_X=None, pool_global=len(fixed_unit), pool_local=0, pool_max_global=len(fixed_unit),
     )
-    assert stats['excluded_analytic'] > 0
-    vol_sel = float(proposed[0, 0] * proposed[0, 1] * cfg.geometry.Lz_m)
-    assert vol_sel <= v_cap + 1e-12
+    assert stats['excluded_analytic'] == 3 and stats['pool_feasible'] == 5
+    assert float(proposed[0, 0] * proposed[0, 1] * cfg.geometry.Lz_m) <= v_cap + 1e-12
 
-    # Independently rebuild the screened pool and verify discrete acquisition argmax on feasible points.
-    pool_u, pool_phys, _ = opt.build_filtered_candidate_pool(
-        space, seed=11, evaluated_X=X_train, failed_X=np.empty((0, 2)),
-        anchors_X=X_train, q_batch=1, pool_global=128, pool_local=32, pool_max_global=256,
-    )
-    assert np.all(pool_phys[:, 0] * pool_phys[:, 1] * cfg.geometry.Lz_m <= v_cap + 1e-12)
+    # Independently evaluate acquisition over the exact raw feasible subset (catching any over-filtering).
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(11)
         train_x_t = torch.tensor(u_train, dtype=torch.double)
@@ -440,12 +469,12 @@ def test_active_constraint_discrete_pool_returns_feasible_optimum():
             prune_baseline=True,
         )
         with torch.no_grad():
-            vals = acqf(torch.tensor(pool_u, dtype=torch.double).unsqueeze(1)).detach().cpu().numpy()
+            vals = acqf(torch.tensor(indep_feas_unit, dtype=torch.double).unsqueeze(1)).detach().cpu().numpy()
     best_idx = int(np.argmax(vals))
-    np.testing.assert_allclose(proposed[0], pool_phys[best_idx], rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(proposed[0], indep_feas_phys[best_idx], rtol=0.0, atol=1e-12)
 
 
-def test_failure_exclusion_radius_and_pool_exhaustion():
+def test_failure_exclusion_radius_and_pool_exhaustion(monkeypatch):
     cfg = _air_3d_config()
     space = build_parametric_space(
         [('C1', cfg, 0.877528, 1.211560)],
@@ -469,18 +498,34 @@ def test_failure_exclusion_radius_and_pool_exhaustion():
     )
     assert stats['excluded_failure_radius'] > 0
     fail_u = (failed_pt - space.lower) / (space.upper - space.lower)
-    # Independent direct L-infinity coordinate distance check (not calling _linf_min_distances).
     direct_linf = np.max(np.abs(pool_u - fail_u[0]), axis=1)
     assert float(np.min(direct_linf)) > 0.25
 
-    # Check exact boundary equality <= r (excluded) vs > r (kept) directly.
-    boundary_pts = np.array([
-        [0.5 + 0.25, 0.5],           # exact == r -> excluded
-        [0.5 + 0.25 - 1e-12, 0.5],   # < r -> excluded
-        [0.5 + 0.25 + 1e-9, 0.5],    # > r -> kept
+    # Feed fixed raw candidates with exact == r, < r, and > r through the REAL build_filtered_candidate_pool!
+    raw_boundary = np.array([
+        [0.5 + 0.25, 0.5],           # exact L_inf == 0.25 -> must be excluded (fails if '>' mutated to '>=')
+        [0.5 + 0.25 - 1e-12, 0.5],   # L_inf < 0.25 -> excluded
+        [0.5 + 0.25 + 1e-9, 0.5],    # L_inf > 0.25 -> kept
+        [0.5, 0.5 - 0.25],           # exact L_inf == 0.25 on axis 1 -> excluded
+        [0.5, 0.5 - 0.25 - 1e-9],    # L_inf > 0.25 on axis 1 -> kept
     ], dtype=np.float64)
-    dists = opt._linf_min_distances(boundary_pts, fail_u)
-    assert list(dists > 0.25) == [False, False, True]
+    with monkeypatch.context() as mp:
+        mp.setattr(opt, '_sobol_block_unit', lambda dim, seed, count, skip=0: raw_boundary[:count].copy())
+        kept_u, _, b_stats = opt.build_filtered_candidate_pool(
+            space,
+            seed=7,
+            evaluated_X=failed_pt,
+            failed_X=failed_pt,
+            anchors_X=None,
+            q_batch=1,
+            failure_exclusion_radius=0.25,
+            pool_global=len(raw_boundary),
+            pool_local=0,
+            pool_max_global=len(raw_boundary),
+        )
+    assert b_stats['excluded_failure_radius'] == 3
+    assert b_stats['pool_feasible'] == 2
+    np.testing.assert_allclose(kept_u, raw_boundary[[2, 4]], rtol=0.0, atol=0.0)
 
     # When failure radius covers the entire unit cube around center (0.5, 0.5), pool exhausts cleanly.
     with pytest.raises(opt._CandidatePoolExhausted) as exc_info:
@@ -634,7 +679,8 @@ def test_zero_feasible_proposals_and_nearest_infeasible_diagnostic(tmp_path, mon
             assert kwargs['anchors_X'].shape[0] == 0
             return np.asarray([0.5 * (space.lower + space.upper)], dtype=np.float64), {
                 'pool_total': 64, 'pool_feasible': 64, 'excluded_dedupe': 0,
-                'excluded_failure_radius': 0, 'excluded_analytic': 0, 'rounds_used': 1,
+                'excluded_failure_radius': 0, 'excluded_analytic': 0, 'replaced_feasible': 0,
+                'rounds_used': 1, 'rounds': [],
                 'has_feasible_anchors': False, 'exclusion_ratio': 0.0,
                 'acq_values': [-10.0], 'prescreen_elapsed_s': 0.0, 'fit_elapsed_s': 0.0, 'acq_elapsed_s': 0.0,
             }
@@ -1640,6 +1686,7 @@ def test_h3_resume_rejects_tampered_pending_bo_proposals_and_no_clip_fallback(tm
             d_dst = bad_dir / f'design_{i:04d}'
             d_dst.mkdir()
             (d_dst / 'batch.json').write_text((d_src / 'batch.json').read_text(encoding='utf-8'), encoding='utf-8')
+            (d_dst / 'batch-input.json').write_text((d_src / 'batch-input.json').read_text(encoding='utf-8'), encoding='utf-8')
         before_calls = len(calls)
         with pytest.raises(ValueError):
             opt.resume_parametric_optimization(bad_dir / 'optimization.json', output_dir=tmp_path / f'h3_out_{tag}', workers=1)
@@ -1731,6 +1778,7 @@ def test_h4_resume_rejects_tampered_verification_recommendation_and_params(tmp_p
         (bad_dir / 'optimization.json').write_text(json.dumps(bad_doc, indent=2) + '\n', encoding='utf-8')
         (bad_dir / 'design_0000').mkdir()
         (bad_dir / 'design_0000/batch.json').write_text((src_dir / 'design_0000/batch.json').read_text(encoding='utf-8'), encoding='utf-8')
+        (bad_dir / 'design_0000/batch-input.json').write_text((src_dir / 'design_0000/batch-input.json').read_text(encoding='utf-8'), encoding='utf-8')
         live_seen = []
         with pytest.raises(ValueError):
             opt.resume_parametric_optimization(
@@ -2059,15 +2107,35 @@ def test_m2_mid_solve_cancel_and_pause_serial_and_parallel(tmp_path, monkeypatch
         )
     assert solved_cids == ['condition_001']
 
-    # 3. Parallel mid-batch pause stops submitting new condition tasks after condition 1 finishes.
-    from concurrent.futures import Future
+    # 3. Parallel mid-solve pause & cancel executing the REAL multi_condition._run_native_condition worker in-process.
+    import concurrent.futures
     import threading
     from types import SimpleNamespace
 
-    par_submitted = []
+    def _run_sync_future(fn, args, kwargs):
+        fut = concurrent.futures.Future()
+        try:
+            fut.set_result(fn(*args, **kwargs))
+        except BaseException as exc:
+            fut.set_exception(exc)
+        return fut
+
+    monkeypatch.setattr(multi_condition, '_batch_cancel', None)
+    monkeypatch.setattr(multi_condition, '_batch_events', None)
+    monkeypatch.setattr(multi_condition, '_batch_pause', None)
+
+    par_submitted_cids: list[int] = []
+    par_worker_b1_flags: list[bool | None] = []
     par_pause_flag = [False]
 
-    class _SerialFakePool:
+    def fake_worker_solve_pause(case, config, directory, control, update, checkpoint_file, pause_check, **kwargs):
+        par_worker_b1_flags.append(kwargs.get('mid_solve_checkpoint'))
+        par_pause_flag[0] = True
+        # Trigger shared pause event inside the real worker path and raise PausedRun at boundary.
+        multi_condition._batch_pause.set()
+        raise PausedRun(directory / 'run/checkpoint.h5')
+
+    class _RealWorkerPool:
         def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
             self._shutdown_lock = threading.Lock()
             self._processes = {}
@@ -2076,51 +2144,49 @@ def test_m2_mid_solve_cancel_and_pause_serial_and_parallel(tmp_path, monkeypatch
                 initializer(*initargs)
 
         def submit(self, fn, *args, **kwargs):
-            idx = args[0]
-            par_submitted.append(idx)
-            fut: Future = Future()
-            if idx == 0:
-                par_pause_flag[0] = True
-                fut.set_result({
-                    'worker_pid': 1, 'cpu_threads': 1, 'status': 'paused',
-                    'reason': 'paused mid-batch', 'pause_notes': [],
-                })
-            else:
-                fut.set_result({'worker_pid': 1, 'cpu_threads': 1, 'status': 'computed', 'reason': None})
-            return fut
+            par_submitted_cids.append(args[0])
+            return _run_sync_future(fn, args, kwargs)
 
         def shutdown(self, wait=True, cancel_futures=False):
             return None
 
-    import concurrent.futures
-    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _SerialFakePool)
+    monkeypatch.setattr(multi_condition, '_solve_condition', fake_worker_solve_pause)
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _RealWorkerPool)
     with pytest.raises(PausedRun):
         multi_condition.evaluate_compact_condition_batch(
             conds, output_dir=tmp_path / 'mid_pause_parallel', control=replace(ctrl_ok, cpu_threads=2), workers=2,
             pause_check=lambda: par_pause_flag[0], mid_solve_checkpoint=False,
         )
-    assert par_submitted  # Submitted to parallel pool and stopped cleanly on pause.
+    assert par_submitted_cids == [0]  # Condition 2 (index 1) was never submitted after pause!
+    assert par_worker_b1_flags == [False]  # Real worker received mid_solve_checkpoint=False!
 
-    # 4. Parallel mid-solve cancellation propagates CancelledError from the pool worker.
+    # 4. Parallel mid-solve cancellation through real _run_native_condition propagates CancelledError.
+    par_cancel_worker_entered: list[int] = []
+    par_cancel_b1_flags: list[bool | None] = []
     par_cancel_flag = [False]
 
-    class _CancelFakePool(_SerialFakePool):
-        def submit(self, fn, *args, **kwargs):
-            fut: Future = Future()
-            par_cancel_flag[0] = True
-            fut.set_result({
-                'worker_pid': 1, 'cpu_threads': 1, 'status': 'cancelled',
-                'reason': 'Solver cancelled by user',
-            })
-            return fut
+    def fake_worker_solve_cancel(case, config, directory, control, update, checkpoint_file, pause_check, **kwargs):
+        par_cancel_b1_flags.append(kwargs.get('mid_solve_checkpoint'))
+        par_cancel_flag[0] = True
+        multi_condition._batch_cancel.set()
+        control.check_cancelled()
+        raise AssertionError('should have raised CancelledError inside real worker')
 
-    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _CancelFakePool)
+    class _RealCancelPool(_RealWorkerPool):
+        def submit(self, fn, *args, **kwargs):
+            par_cancel_worker_entered.append(args[0])
+            return _run_sync_future(fn, args, kwargs)
+
+    monkeypatch.setattr(multi_condition, '_solve_condition', fake_worker_solve_cancel)
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _RealCancelPool)
     ctrl_par_cancel = RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=2, cancel_check=lambda: par_cancel_flag[0])
     with pytest.raises(CancelledError):
         multi_condition.evaluate_compact_condition_batch(
             conds, output_dir=tmp_path / 'mid_cancel_parallel', control=ctrl_par_cancel, workers=2,
             mid_solve_checkpoint=False,
         )
+    assert par_cancel_worker_entered == [0]
+    assert par_cancel_b1_flags == [False]
 
 
 def test_m3_local_perturbations_exact_truncated_gaussian_no_boundary_clip():
@@ -2141,3 +2207,333 @@ def test_m3_local_perturbations_exact_truncated_gaussian_no_boundary_clip():
     assert np.all((expected > 0.0) & (expected < 1.0))
     got = opt._generate_local_perturbations(interior, n_local=64, seed=19)
     np.testing.assert_array_equal(got, expected)
+
+
+def test_r2_h2_missing_eligibility_evidence_never_inferred():
+    """R2-H2: missing design_eligible, research_admitted, or empty exceptions_used never infer qualification."""
+    base_formal = {
+        'design_eligible': True, 'research_admitted': True,
+        'formal_eligible': True, 'exploration_eligible': False,
+        'exceptions_used': [], 'transfer_flags': [], 'extrapolation_flags': [], 'unapproved_rejects': [],
+    }
+    base_expl = {
+        'design_eligible': False, 'research_admitted': True,
+        'formal_eligible': False, 'exploration_eligible': True,
+        'exceptions_used': ['low_re_corners'], 'transfer_flags': [], 'extrapolation_flags': [], 'unapproved_rejects': [],
+    }
+    assert opt._summarize_coarse_qualification({'C1': base_formal}, ('C1',)) == (True, False)
+    assert opt._summarize_coarse_qualification({'C1': base_expl}, ('C1',)) == (False, True)
+
+    # 1. Missing design_eligible -> cannot infer formal from formal_eligible.
+    no_design = {k: v for k, v in base_formal.items() if k != 'design_eligible'}
+    assert opt._summarize_coarse_qualification({'C1': no_design}, ('C1',)) == (False, False)
+
+    # 2. Missing research_admitted -> cannot infer exploration from exploration_eligible.
+    no_research = {k: v for k, v in base_expl.items() if k != 'research_admitted'}
+    assert opt._summarize_coarse_qualification({'C1': no_research}, ('C1',)) == (False, False)
+
+    # 3. Empty exceptions_used -> cannot infer exploration from exploration_eligible alone.
+    no_exc = dict(base_expl, exceptions_used=[])
+    assert opt._summarize_coarse_qualification({'C1': no_exc}, ('C1',)) == (False, False)
+
+
+def test_r2_h3_unfinished_prefix_before_proposal_and_nan_discrete_selection(tmp_path, monkeypatch):
+    """R2-H3: saved proposals require completed/failed prefix; NaN discrete acquisition raises."""
+    pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
+    import torch
+    from botorch import optim as botorch_optim
+
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+
+    def handler(index, batch_conds, root, resume_saved):
+        if index == 2:
+            return _failed_batch_result(batch_conds, failure_kind='not_converged', reason='ValueError: physical fail')
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 5000.0 * c.geometry.L_dom_m, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        )
+
+    _patch_fake_compact_batch(monkeypatch, handler)
+    pause_ev = Event()
+
+    def pause_iter2(state):
+        if len(state['report']['proposals']) == 2 and len(state['report']['history']) == 4:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'r2_h3_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='qlognehvi', n_init=3, n_iter=2, seed=7, workers=1,
+            on_update=pause_iter2, pause_check=pause_ev.is_set,
+        )
+    base_doc = json.loads((src_dir / 'optimization.json').read_text(encoding='utf-8'))
+    if len(base_doc['history']) > 4:
+        base_doc['history'] = base_doc['history'][:4]
+
+    def _copy_study(tag: str, doc: dict) -> Path:
+        d = tmp_path / f'r2_h3_{tag}'
+        d.mkdir()
+        (d / 'optimization-input.json').write_text((src_dir / 'optimization-input.json').read_text(encoding='utf-8'), encoding='utf-8')
+        (d / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        for p in src_dir.glob('design_*'):
+            dst_p = d / p.name
+            dst_p.mkdir()
+            for f in p.iterdir():
+                if f.is_file():
+                    (dst_p / f.name).write_bytes(f.read_bytes())
+        return d
+
+    # 1. Paused initial design 2 while proposal 1 exists (attempts to bypass failure radius [fail2 + 0.005]).
+    d_paused_init = deepcopy(base_doc)
+    d_paused_init['proposals'] = d_paused_init['proposals'][:1]
+    d_paused_init['history'] = d_paused_init['history'][:3]
+    d_paused_init['history'][2]['status'] = 'paused'
+    d_paused_init['history'][2].pop('failure_kind', None)
+    fail2 = d_paused_init['initial_designs'][2]
+    d_paused_init['proposals'][0]['x_decisions'] = [[fail2[0] + 0.005 * (1.3 - 0.7), fail2[1]]]
+    bad1 = _copy_study('paused_init', d_paused_init)
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(bad1 / 'optimization.json', output_dir=tmp_path / 'r2_h3_out1', workers=1)
+
+    # 2. Missing prior initial row (len(history) < n_init while proposal 1 exists).
+    d_missing_init = deepcopy(base_doc)
+    d_missing_init['proposals'] = d_missing_init['proposals'][:1]
+    d_missing_init['history'] = d_missing_init['history'][:2]
+    bad2 = _copy_study('missing_init', d_missing_init)
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(bad2 / 'optimization.json', output_dir=tmp_path / 'r2_h3_out2', workers=1)
+
+    # 3. Partially finished iteration 1 (paused design 3) while proposal 2 already exists.
+    d_partial_iter1 = deepcopy(base_doc)
+    d_partial_iter1['history'][3]['status'] = 'paused'
+    d_partial_iter1['history'][3]['objectives'] = None
+    d_partial_iter1['history'][3]['model_y'] = None
+    d_partial_iter1['history'][3]['feasible'] = None
+    d_partial_iter1['history'][3]['point_verification_status'] = None
+    bad3 = _copy_study('partial_iter1', d_partial_iter1)
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(bad3 / 'optimization.json', output_dir=tmp_path / 'r2_h3_out3', workers=1)
+
+    # 4. NaN discrete acquisition output must raise ValueError (never silently return pool_phys[0]).
+    space = build_parametric_space(
+        conds, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        port_template='full_open', arrangement='cross',
+    )
+    req = validate_parametric_requirements({'objective_mode': 'pareto_q_dp', 'conditions': limits}, ('C1',))
+    X_tr = np.array([[0.8, 0.4], [1.1, 0.55]], dtype=np.float64)
+    Y_tr = np.array([[1.1, -0.7], [1.2, -0.6]], dtype=np.float64)
+    monkeypatch.setattr(
+        botorch_optim,
+        'optimize_acqf_discrete',
+        lambda acqf, q, choices, **kw: (torch.tensor([[float('nan'), float('nan')]], dtype=torch.double), torch.tensor([0.0], dtype=torch.double)),
+    )
+    with pytest.raises(ValueError, match='non-finite|screened candidate pool'):
+        opt._propose_parametric_bo(
+            space, X_tr, Y_tr, req, [0.95, -1.05],
+            method='qlognehvi', q_batch=1, seed=7, evaluated_X=X_tr, failed_X=np.empty((0, 2)),
+            anchors_X=X_tr, pool_global=64, pool_local=0, pool_max_global=128,
+        )
+
+
+def test_r2_h4_flipped_row_qualification_inline_keys_and_failed_recheck(tmp_path, monkeypatch):
+    """R2-H4: flipped row formal flag, inline recommendation keys, and failed recheck never pollute fronts."""
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda idx, bc, root, rs: _completed_batch_result(
+            bc, lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=False, exploration=True,
+        ),
+    )
+    pause_ev = Event()
+
+    def pause_after_first(state):
+        if state['report']['n_evaluated'] == 1:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'r2_h4_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol', n_init=2, n_iter=0, seed=7, allow_low_re_corners=True, workers=1,
+            on_update=pause_after_first, pause_check=pause_ev.is_set,
+        )
+    base_doc = json.loads((src_dir / 'optimization.json').read_text(encoding='utf-8'))
+
+    def _copy_with(tag: str, mutator) -> Path:
+        doc = deepcopy(base_doc)
+        mutator(doc)
+        d = tmp_path / f'r2_h4_{tag}'
+        d.mkdir()
+        (d / 'optimization-input.json').write_text((src_dir / 'optimization-input.json').read_text(encoding='utf-8'), encoding='utf-8')
+        (d / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        d0 = d / 'design_0000'
+        d0.mkdir()
+        for f in (src_dir / 'design_0000').iterdir():
+            if f.is_file():
+                (d0 / f.name).write_bytes(f.read_bytes())
+        return d
+
+    # 1. Flip history[0].coarse_formal_eligible=True and request immediate pause -> must reject before any publish!
+    b_flip = _copy_with('flip_formal', lambda d: d['history'][0].__setitem__('coarse_formal_eligible', True))
+    live_flip = []
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(
+            b_flip / 'optimization.json', output_dir=tmp_path / 'r2_h4_flip_out', workers=1,
+            on_update=lambda s: live_flip.append(s), pause_check=lambda: True,
+        )
+    assert not live_flip and not (tmp_path / 'r2_h4_flip_out' / 'optimization.json').exists()
+
+    # 2. Inline row keys fine_checks or recommendation_track -> rejected before publish!
+    for key, val in (('fine_checks', {'status': 'passed'}), ('recommendation_track', 'formal')):
+        b_inline = _copy_with(f'inline_{key}', lambda d, k=key, v=val: d['history'][0].__setitem__(k, v))
+        live_in = []
+        with pytest.raises(ValueError):
+            opt.resume_parametric_optimization(
+                b_inline / 'optimization.json', output_dir=tmp_path / f'r2_h4_in_{key}', workers=1,
+                on_update=lambda s: live_in.append(s),
+            )
+        assert not live_in
+
+    # 3. Retained batch recheck mismatch turns row 0 into 'error' and excludes it from usable/front counts!
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda idx, bc, root, rs: _completed_batch_result(
+            bc, lambda cid, c, ma, mb: {'Q_cold': 99999.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=False, exploration=True,
+        ),
+    )
+    out_recheck = tmp_path / 'r2_h4_recheck_fail'
+    with pytest.raises(ValueError, match='objectives differ'):
+        opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=out_recheck, workers=1)
+    saved_err = json.loads((out_recheck / 'optimization.json').read_text(encoding='utf-8'))
+    assert saved_err['history'][0]['status'] == 'error'
+    assert saved_err['n_usable'] == 0 and saved_err['coarse_pareto_indices'] == []
+    assert saved_err['exploration_coarse_pareto_indices'] == []
+
+
+def test_r2_h5_dual_write_fatal_save_case_and_tampered_failed_batch_rejected(tmp_path, monkeypatch, native_control):
+    """R2-H5: dual-write crash with save_case batch.json and tampered failed batches are rejected on resume."""
+    from tm1.file_io import case_io
+
+    cfg = _air_3d_config(Nx=4, Ny=4, Nz=2)
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 1000.0, 'dP_A_max_Pa': 500000.0, 'dP_B_max_Pa': 500000.0}}
+
+    # 1. Dual-write crash: save_case raises OSError (batch.json writes status='failed', stage='save_case'),
+    #    then study optimization.json write fails when recording fatal_error, leaving status='running' on disk.
+    orig_write_text = opt.write_text
+
+    def fail_on_fatal_opt_write(path, text):
+        if Path(path).name == 'optimization.json' and '"fatal_error"' in text:
+            raise OSError('simulated crash before fatal optimization.json write')
+        return orig_write_text(path, text)
+
+    orig_save_case = case_io.save_case
+    monkeypatch.setattr(case_io, 'save_case', lambda case, path: (_ for _ in ()).throw(OSError('disk full on save_case')))
+    monkeypatch.setattr(opt, 'write_text', fail_on_fatal_opt_write)
+    dual_dir = tmp_path / 'r2_h5_dual'
+    with pytest.raises(OSError, match='disk full on save_case'):
+        opt.run_parametric_optimization(
+            conds, output_dir=dual_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol', n_init=2, n_iter=0, seed=7, control=native_control, workers=1,
+        )
+    # Disk optimization.json stayed 'running' while design_0000/batch.json recorded fatal save_case OSError!
+    stale_doc = json.loads((dual_dir / 'optimization.json').read_text(encoding='utf-8'))
+    assert stale_doc['status'] == 'running' and stale_doc['history'][0]['status'] == 'running'
+    batch0 = json.loads((dual_dir / 'design_0000/batch.json').read_text(encoding='utf-8'))
+    assert batch0['status'] == 'failed' and batch0['conditions'][0]['stage'] == 'save_case'
+
+    monkeypatch.setattr(opt, 'write_text', orig_write_text)
+    monkeypatch.setattr(case_io, 'save_case', orig_save_case)
+    with pytest.raises(ValueError, match='fatal|save_case|batch'):
+        opt.resume_parametric_optimization(
+            dual_dir / 'optimization.json', output_dir=tmp_path / 'r2_h5_dual_resumed',
+            control=native_control, workers=1,
+        )
+
+    # 2. Tampered failed batch.json cases (swapped design input, high-Re policy, all-completed conditions)
+    #    vs legitimate physical 'other' (FloatingPointError at stage='solve') skipped without retry!
+    def handler_phys_other(index, batch_conds, root, resume_saved):
+        if index == 0:
+            return _failed_batch_result(
+                batch_conds, failure_kind='other',
+                reason='FloatingPointError: coupled model-h line search overflow',
+            )
+        return _completed_batch_result(
+            batch_conds, lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        )
+
+    calls = _patch_fake_compact_batch(monkeypatch, handler_phys_other)
+    pause_ev = Event()
+
+    def pause_at_two(state):
+        if state['report']['n_evaluated'] == 2:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'r2_h5_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol', n_init=3, n_iter=0, seed=7, workers=1,
+            on_update=pause_at_two, pause_check=pause_ev.is_set,
+        )
+    # True physical 'other' (FloatingPointError at stage='solve') resumes cleanly without retrying design 0!
+    before = len(calls)
+    ok_res = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=tmp_path / 'r2_h5_ok', workers=1)
+    assert ok_res['status'] == 'completed' and ok_res['n_failed'] == 1 and ok_res['failure_counts']['other'] == 1
+    assert len(calls) - before == 2
+
+    def _clone_and_tamper(tag: str, tamper_fn) -> Path:
+        d = tmp_path / f'r2_h5_bad_{tag}'
+        d.mkdir()
+        for name in ('optimization-input.json', 'optimization.json'):
+            (d / name).write_bytes((src_dir / name).read_bytes())
+        for sub in ('design_0000', 'design_0001'):
+            (d / sub).mkdir()
+            for f in (src_dir / sub).iterdir():
+                if f.is_file():
+                    (d / sub / f.name).write_bytes(f.read_bytes())
+        tamper_fn(d)
+        return d
+
+    # 2a. Swapped design_0000 batch-input.json with design_0001's batch-input.json.
+    b_swap = _clone_and_tamper(
+        'swap',
+        lambda d: (d / 'design_0000/batch-input.json').write_bytes((d / 'design_0001/batch-input.json').read_bytes()),
+    )
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(b_swap / 'optimization.json', output_dir=tmp_path / 'r2_h5_out_swap', workers=1)
+
+    # 2b. High-Re policy tampered in design_0000/batch.json.
+    def _tamper_policy(d: Path) -> None:
+        p = d / 'design_0000/batch.json'
+        doc = json.loads(p.read_text(encoding='utf-8'))
+        doc['allow_nu_re_extrapolation'] = True
+        p.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+
+    b_pol = _clone_and_tamper('policy', _tamper_policy)
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(b_pol / 'optimization.json', output_dir=tmp_path / 'r2_h5_out_pol', workers=1)
+
+    # 2c. All conditions flipped to 'completed' in design_0000/batch.json while leaving stale failure_kind.
+    def _tamper_conds(d: Path) -> None:
+        p = d / 'design_0000/batch.json'
+        doc = json.loads(p.read_text(encoding='utf-8'))
+        for c in doc['conditions']:
+            c['status'] = 'completed'
+        p.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+
+    b_cond = _clone_and_tamper('all_completed', _tamper_conds)
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(b_cond / 'optimization.json', output_dir=tmp_path / 'r2_h5_out_cond', workers=1)

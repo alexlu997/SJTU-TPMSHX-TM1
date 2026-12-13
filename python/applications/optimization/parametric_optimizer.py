@@ -86,9 +86,81 @@ def _bo_versions() -> dict[str, str]:
     return {name: import_module(name).__version__ for name in ('torch', 'botorch', 'gpytorch')}
 
 
+_NON_FATAL_PHYSICAL_STAGES = frozenset({
+    'prepare',
+    'solve',
+    'validate_result',
+    'postprocess',
+    'qualification',
+    'comparison',
+})
+_ALLOWED_HISTORY_ROW_KEYS = frozenset({
+    'index',
+    'iteration',
+    'phase',
+    'x_decision',
+    'params',
+    'directory',
+    'status',
+    'reason',
+    'failure_kind',
+    'objectives',
+    'constraint_checks',
+    'model_y',
+    'feasible',
+    'coarse_formal_eligible',
+    'coarse_exploration_eligible',
+    'point_verification_status',
+    'condition_eligibility',
+    'drag_sources',
+    'elapsed_s',
+})
+
+
+def _reason_exception_is_fatal(reason: Any) -> bool:
+    """Return True when a recorded condition or batch reason names a non-physical fatal exception."""
+    if not isinstance(reason, str) or ':' not in reason:
+        return False
+    exc_name = reason.split(':', 1)[0].strip()
+    if not exc_name or not exc_name.isidentifier():
+        return False
+    import builtins
+    exc_cls = getattr(builtins, exc_name, None)
+    if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
+        if issubclass(exc_cls, OSError):
+            return True
+        return not issubclass(exc_cls, (ValueError, ArithmeticError, RuntimeError))
+    return False
+
+
+def _is_fatal_batch_condition_row(cond_row: Mapping[str, Any]) -> bool:
+    """Return True if a failed condition row represents a fatal I/O, stage, or system error."""
+    if cond_row.get('status') != 'failed':
+        return False
+    if cond_row.get('stage') not in _NON_FATAL_PHYSICAL_STAGES:
+        return True
+    return _reason_exception_is_fatal(cond_row.get('reason'))
+
+
+def _batch_has_fatal_failure(batch: Mapping[str, Any]) -> bool:
+    """Return True if any failed condition or top-level batch reason indicates a fatal error."""
+    if any(
+        isinstance(row, Mapping) and _is_fatal_batch_condition_row(row)
+        for row in batch.get('conditions', ())
+    ):
+        return True
+    if batch.get('status') == 'failed' and _reason_exception_is_fatal(batch.get('reason')):
+        return True
+    return False
+
+
 def _batch_failure_kind(batch: Mapping[str, Any]) -> str:
     return next(
-        (str(row['failure_kind']) for row in batch.get('conditions', ()) if row.get('failure_kind')),
+        (
+            str(row['failure_kind'])
+            for row in batch.get('conditions', ())
+            if isinstance(row, Mapping) and row.get('status') == 'failed' and row.get('failure_kind')
+        ),
         'other',
     )
 
@@ -633,15 +705,18 @@ def _propose_parametric_bo(
         acq_elapsed_s = perf_counter() - t_acq0
 
     sel_np = selected_unit.detach().cpu().numpy().reshape(q_batch, space.dim)
+    if not np.all(np.isfinite(sel_np)):
+        raise ValueError('discrete acquisition returned non-finite candidate coordinates')
     # Match each selected discrete unit point back to its exact screened pool_phys row (no off-pool fallback).
     proposed_rows: list[np.ndarray] = []
     for row_idx in range(q_batch):
         dists = np.max(np.abs(pool_unit - sel_np[row_idx]), axis=1)
         best_idx = int(np.argmin(dists))
-        if float(dists[best_idx]) > 1e-12:
+        best_dist = float(dists[best_idx])
+        if not np.isfinite(best_dist) or best_dist > 1e-12:
             raise ValueError(
                 f'discrete acquisition returned a point outside the screened candidate pool '
-                f'(min L_inf distance={float(dists[best_idx]):.3e})'
+                f'(min L_inf distance={best_dist:.3e})'
             )
         proposed_rows.append(pool_phys[best_idx].copy())
     proposed = np.asarray(proposed_rows, dtype=np.float64)
@@ -816,7 +891,7 @@ def _summarize_coarse_qualification(
     cond_elig: Mapping[str, Any],
     ids: Sequence[str],
 ) -> tuple[bool, bool]:
-    """Aggregate coarse formal and exploration qualification using shared verification policy semantics."""
+    """Aggregate coarse formal and exploration qualification using direct shared verification policy fields."""
     eligs = [cond_elig.get(cid) for cid in ids]
     if not eligs or not all(isinstance(e, Mapping) for e in eligs):
         return False, False
@@ -824,11 +899,8 @@ def _summarize_coarse_qualification(
     exceptions = [r for e in eligs for r in (e.get('exceptions_used') or ())]
     transfers = [r for e in eligs for r in (e.get('transfer_flags') or ())]
     extraps = [r for e in eligs for r in (e.get('extrapolation_flags') or ())]
-    design_ok = all(bool(e.get('design_eligible', e.get('formal_eligible'))) for e in eligs)
-    research_ok = all(
-        bool(e.get('research_admitted', e.get('formal_eligible') or e.get('exploration_eligible')))
-        for e in eligs
-    )
+    design_ok = all(bool(e.get('design_eligible')) for e in eligs)
+    research_ok = all(bool(e.get('research_admitted')) for e in eligs)
     coarse_formal = (
         design_ok
         and all(bool(e.get('formal_eligible')) for e in eligs)
@@ -844,10 +916,87 @@ def _summarize_coarse_qualification(
             bool(e.get('formal_eligible')) or bool(e.get('exploration_eligible'))
             for e in eligs
         )
-        and (bool(exceptions) or any(bool(e.get('exploration_eligible')) for e in eligs))
+        and bool(exceptions)
         and not unapproved
     )
     return coarse_formal, coarse_expl
+
+
+def _verify_saved_design_batch(
+    source_root: Path,
+    row: Mapping[str, Any],
+    space: ParametricSpace,
+    frozen: Mapping[str, Any],
+    expected_cids: Sequence[str],
+) -> dict[str, Any] | None:
+    """Verify saved design batch.json and batch-input.json against policy, inputs, and fatal-error rules."""
+    index = int(row['index'])
+    status = row['status']
+    batch_dir = source_root / row['directory']
+    batch_path = batch_dir / 'batch.json'
+    if not batch_path.is_file():
+        if status in ('completed', 'failed'):
+            raise ValueError(f'{status} parametric design {index} is missing saved batch.json evidence')
+        return None
+    batch_doc = json.loads(batch_path.read_text(encoding='utf-8'))
+    if not isinstance(batch_doc, dict):
+        raise ValueError(f'parametric design {index} batch.json must be a JSON object')
+    # Reject policy drift or high-Re bypass in any saved batch record.
+    if batch_doc.get('allow_nu_re_extrapolation', False) is not False:
+        raise ValueError(f'parametric design {index} batch.json enables forbidden allow_nu_re_extrapolation')
+    if (
+        bool(batch_doc.get('allow_low_re_corners', False)) != bool(frozen['allow_low_re_corners'])
+        or float(batch_doc.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE))
+        != float(frozen['max_low_re_heat_share'])
+        or bool(batch_doc.get('allow_df_speed_admission', False)) != bool(frozen['allow_df_speed_admission'])
+        or bool(batch_doc.get('allow_calibration_transfer', False)) != bool(frozen['allow_calibration_transfer'])
+    ):
+        raise ValueError(f'parametric design {index} batch.json policy differs from frozen study policy')
+    cond_rows = batch_doc.get('conditions')
+    if not isinstance(cond_rows, list):
+        raise ValueError(f'parametric design {index} batch.json missing conditions list')
+    batch_cids = [c.get('condition_id') for c in cond_rows if isinstance(c, Mapping)]
+    if batch_cids != list(expected_cids):
+        raise ValueError(f'parametric design {index} batch.json condition IDs differ from study')
+    # Verify batch-input.json matches this design's exact decoded condition configs and mass flows.
+    batch_input_path = batch_dir / 'batch-input.json'
+    if batch_doc.get('format') == 'condition_batch_v1' or batch_input_path.is_file():
+        if not batch_input_path.is_file():
+            raise ValueError(f'parametric design {index} is missing batch-input.json')
+        saved_inputs = json.loads(batch_input_path.read_text(encoding='utf-8'))
+        expected_inputs = space.build_condition_configs(row['x_decision'])
+        if not isinstance(saved_inputs, list) or len(saved_inputs) != len(expected_inputs):
+            raise ValueError(f'parametric design {index} batch-input.json condition count differs')
+        for (cid, cfg, flow_a, flow_b), saved_in in zip(expected_inputs, saved_inputs, strict=True):
+            if saved_in.get('condition_id') != cid:
+                raise ValueError(f'parametric design {index} batch-input.json condition_id differs')
+            req_cfg = cfg.to_dict()
+            arch_cfg = saved_condition_config(saved_in, prepared_grid=True).to_dict()
+            for settings in (req_cfg, arch_cfg):
+                for side in 'AB':
+                    settings['fluid_' + side].update(u_mps=None, mass_flow_kg_s=None)
+            if (
+                req_cfg != arch_cfg
+                or float(flow_a) != float(saved_in['mass_flow_A_kg_s'])
+                or float(flow_b) != float(saved_in['mass_flow_B_kg_s'])
+            ):
+                raise ValueError(f'parametric design {index} batch-input.json inputs differ from design decision')
+    # Reject any fatal batch failure (including dual-write crash where optimization.json stayed 'running').
+    if _batch_has_fatal_failure(batch_doc):
+        raise ValueError(f'parametric design {index} batch.json recorded a fatal non-physical error')
+    if status == 'failed':
+        if batch_doc.get('status') != 'failed':
+            raise ValueError(f'failed parametric design {index} batch.json does not confirm a batch failure')
+        if not any(isinstance(c, Mapping) and c.get('status') == 'failed' for c in cond_rows):
+            raise ValueError(f'failed parametric design {index} batch.json has no failed condition row')
+        if _batch_failure_kind(batch_doc) != row['failure_kind']:
+            raise ValueError(f'failed parametric design {index} failure_kind differs from saved batch.json')
+    elif status == 'completed':
+        if batch_doc.get('status') != 'completed':
+            raise ValueError(f'completed parametric design {index} batch.json does not confirm completion')
+        if not all(isinstance(c, Mapping) and c.get('status') == 'completed' for c in cond_rows):
+            raise ValueError(f'completed parametric design {index} batch.json has unfinished condition rows')
+    return batch_doc
 
 
 def _validate_saved_parametric_policy(data: Mapping[str, Any], label: str) -> None:
@@ -977,13 +1126,22 @@ def _check_saved_parametric_search(
     proposals = record.get('proposals')
     if not isinstance(proposals, list) or len(proposals) > n_iter:
         raise ValueError('saved parametric search has invalid proposals')
+    expected_cids = [row['condition_id'] for row in frozen['conditions']]
+    terminal_row_states = {'completed', 'failed'}
     replay_cursor = initial_sobol_cursor
     replay_eval_unit = _normalize_x(initial_designs, lower, upper)
     replay_eval = initial_designs.copy()
-    replay_fail_list: list[list[float]] = [
-        row['x_decision'] for row in history[:n_init]
-        if isinstance(row, Mapping) and row.get('status') == 'failed' and 'x_decision' in row
-    ]
+    replay_fail_list: list[list[float]] = []
+    if proposals:
+        # Every saved proposal requires a complete, terminal initial design prefix before iteration 1.
+        if len(history) < n_init or any(
+            not isinstance(row, Mapping) or row.get('status') not in terminal_row_states
+            for row in history[:n_init]
+        ):
+            raise ValueError('saved parametric proposal exists before initial designs finished')
+        replay_fail_list.extend(
+            row['x_decision'] for row in history[:n_init] if row.get('status') == 'failed'
+        )
     replay_masks: list[tuple[Any, Any]] = []
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
     if port_vars_active:
@@ -995,6 +1153,16 @@ def _check_saved_parametric_search(
                 replay_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
     replay_cap = space.build_capacity_reference() if frozen['method'] == 'sobol' and proposals else None
     for iteration, proposal in enumerate(proposals, 1):
+        iter_start = n_init + (iteration - 1) * q_batch
+        # Prior iteration prefix must be complete and terminal before this proposal can exist.
+        if iteration > 1 and (
+            len(history) < iter_start
+            or any(
+                not isinstance(row, Mapping) or row.get('status') not in terminal_row_states
+                for row in history[:iter_start]
+            )
+        ):
+            raise ValueError(f'saved parametric proposal {iteration} exists before prior iteration finished')
         values = np.asarray(proposal['x_decisions'], dtype=np.float64)
         if (
             proposal.get('iteration') != iteration
@@ -1053,7 +1221,6 @@ def _check_saved_parametric_search(
                 replay_eval = np.vstack((replay_eval, x_vec.reshape(1, -1)))
                 replay_eval_unit = np.vstack((replay_eval_unit, u_vec))
         # Advance true physical failed points observed in this iteration before checking the next iteration.
-        iter_start = n_init + (iteration - 1) * q_batch
         iter_end = iter_start + q_batch
         for row in history[iter_start:iter_end]:
             if isinstance(row, Mapping) and row.get('status') == 'failed' and 'x_decision' in row:
@@ -1062,8 +1229,8 @@ def _check_saved_parametric_search(
 
     if len(history) > len(decisions):
         raise ValueError('saved parametric history exceeds the proposed design budget')
-    expected_cids = [row['condition_id'] for row in frozen['conditions']]
     states = {'not_run', 'running', 'completed', 'failed', 'paused', 'cancelled'}
+    seen_non_terminal = False
     for index, (row, (iteration, decision)) in enumerate(zip(history, decisions)):
         if (
             not isinstance(row, Mapping)
@@ -1074,9 +1241,17 @@ def _check_saved_parametric_search(
             or row.get('status') not in states
         ):
             raise ValueError('saved parametric history differs from the proposed design sequence')
+        extra_row_keys = sorted(set(row.keys()) - _ALLOWED_HISTORY_ROW_KEYS)
+        if extra_row_keys:
+            raise ValueError(f'saved parametric design {index} contains unsupported keys: {extra_row_keys}')
+        if seen_non_terminal and row['status'] in terminal_row_states:
+            raise ValueError(f'saved parametric design {index} is terminal after an unfinished earlier row')
+        if row['status'] not in terminal_row_states:
+            seen_non_terminal = True
         expected_params = space.decode_decision(decision)
         if row.get('params') != expected_params:
             raise ValueError(f'saved parametric design {index} params differ from decoded decision')
+        batch_doc = _verify_saved_design_batch(source_root, row, space, frozen, expected_cids)
         if row['status'] == 'completed':
             if 'failure_kind' in row:
                 raise ValueError('completed parametric design must not carry failure_kind')
@@ -1087,26 +1262,34 @@ def _check_saved_parametric_search(
                 raise ValueError('saved parametric objectives differ from model observations')
             if row.get('feasible') != bool(row['objectives']['feasible']):
                 raise ValueError('saved parametric feasibility differs from objectives')
+            cond_elig = row.get('condition_eligibility')
+            if not isinstance(cond_elig, Mapping) or set(cond_elig.keys()) != set(expected_cids):
+                raise ValueError(f'completed parametric design {index} condition_eligibility keys differ from study')
+            if batch_doc is not None:
+                for c_row in batch_doc['conditions']:
+                    cid = c_row['condition_id']
+                    if cond_elig.get(cid) != c_row.get('eligibility'):
+                        raise ValueError(
+                            f'completed parametric design {index} condition_eligibility[{cid!r}] differs from batch.json'
+                        )
+                expected_ds = _summarize_design_drag_sources(batch_doc['conditions'])
+                if row.get('drag_sources') != expected_ds:
+                    raise ValueError(f'completed parametric design {index} drag_sources differ from batch.json')
+            expected_formal, expected_expl = _summarize_coarse_qualification(cond_elig, expected_cids)
+            if (
+                row.get('coarse_formal_eligible') is not expected_formal
+                or row.get('coarse_exploration_eligible') is not expected_expl
+            ):
+                raise ValueError(
+                    f'completed parametric design {index} coarse qualification differs from condition eligibility'
+                )
         else:
             if row.get('objectives') is not None or row.get('model_y') is not None:
                 raise ValueError('unfinished or failed parametric design has usable observations')
             if row.get('point_verification_status') is not None:
                 raise ValueError('unfinished or failed parametric design must not carry point_verification_status')
-            if row['status'] == 'failed':
-                if row.get('failure_kind') not in _FAILURE_KINDS:
-                    raise ValueError('failed parametric design requires a valid failure_kind')
-                # Verify real saved batch.json evidence before allowing resume to skip this failed row.
-                batch_path = source_root / row['directory'] / 'batch.json'
-                if not batch_path.is_file():
-                    raise ValueError(f'failed parametric design {index} is missing saved batch.json evidence')
-                batch_doc = json.loads(batch_path.read_text(encoding='utf-8'))
-                if not isinstance(batch_doc, Mapping) or batch_doc.get('status') != 'failed':
-                    raise ValueError(f'failed parametric design {index} batch.json does not confirm a batch failure')
-                batch_cids = [c.get('condition_id') for c in batch_doc.get('conditions', ()) if isinstance(c, Mapping)]
-                if batch_cids != expected_cids:
-                    raise ValueError(f'failed parametric design {index} batch.json condition IDs differ from study')
-                if _batch_failure_kind(batch_doc) != row['failure_kind']:
-                    raise ValueError(f'failed parametric design {index} failure_kind differs from saved batch.json')
+            if row['status'] == 'failed' and row.get('failure_kind') not in _FAILURE_KINDS:
+                raise ValueError('failed parametric design requires a valid failure_kind')
 
     expected_ref = parametric_reference_point(
         requirements,
@@ -1573,8 +1756,7 @@ def _run_parametric_optimization(
     def refresh_prescreen_totals() -> None:
         init_p = record['analytic_prescreen']['initial']
         tested = int(init_p['seed_tested'] + init_p['sobol_tested'])
-        seed_excl = int(init_p.get('seed_excluded_analytic', init_p.get('seed_rejected', 0)))
-        excl = int(seed_excl + init_p['sobol_excluded_analytic'])
+        excl = int(init_p['seed_excluded_analytic'] + init_p['sobol_excluded_analytic'])
         for it_p in record['analytic_prescreen']['iterations']:
             tested += int(it_p['pool_total'])
             excl += int(it_p['excluded_analytic'])
@@ -1839,6 +2021,10 @@ def _run_parametric_optimization(
             if result['status'] != 'completed':
                 if previous is not None and previous['status'] == 'completed':
                     raise ValueError('retained parametric design no longer has a completed batch')
+                if _batch_has_fatal_failure(result):
+                    raise RuntimeError(
+                        f'fatal non-physical condition failure in {row["directory"]}: {result.get("reason")}'
+                    )
                 row.update(
                     status='failed',
                     reason=result.get('reason') or 'condition batch failed',
@@ -1906,23 +2092,20 @@ def _run_parametric_optimization(
         except Exception as exc:
             primary_error = exc
             record['stop_reason'] = 'fatal_error'
-            if previous is not None and previous['status'] == 'completed':
-                row.clear()
-                row.update(previous)
-            else:
-                row.pop('failure_kind', None)
-                row.update(
-                    status='error',
-                    reason=f'{type(exc).__name__}: {exc}',
-                    objectives=None,
-                    constraint_checks=None,
-                    model_y=None,
-                    feasible=None,
-                    coarse_formal_eligible=None,
-                    coarse_exploration_eligible=None,
-                    point_verification_status=None,
-                    drag_sources=None,
-                )
+            # Never leave a row that failed verification as 'completed' or 'failed' contributing to fronts/counts.
+            row.pop('failure_kind', None)
+            row.update(
+                status='error',
+                reason=f'{type(exc).__name__}: {exc}',
+                objectives=None,
+                constraint_checks=None,
+                model_y=None,
+                feasible=None,
+                coarse_formal_eligible=None,
+                coarse_exploration_eligible=None,
+                point_verification_status=None,
+                drag_sources=None,
+            )
             raise
         finally:
             row['elapsed_s'] = float((previous or {}).get('elapsed_s', 0.0)) + perf_counter() - batch_started
@@ -2061,9 +2244,9 @@ def _run_parametric_optimization(
                     'excluded_dedupe': prop_stats['excluded_dedupe'],
                     'excluded_failure_radius': prop_stats['excluded_failure_radius'],
                     'excluded_analytic': prop_stats['excluded_analytic'],
-                    'replaced_feasible': prop_stats.get('replaced_feasible', 0),
+                    'replaced_feasible': prop_stats['replaced_feasible'],
                     'rounds_used': prop_stats['rounds_used'],
-                    'rounds': prop_stats.get('rounds', []),
+                    'rounds': prop_stats['rounds'],
                     'has_feasible_anchors': prop_stats['has_feasible_anchors'],
                     'exclusion_ratio': prop_stats['exclusion_ratio'],
                 })

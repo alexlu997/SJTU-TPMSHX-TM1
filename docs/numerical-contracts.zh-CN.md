@@ -241,7 +241,7 @@ BoTorch `optimize_acqf_discrete` 直接从过滤后的候选池选点，不提�
 非解析运行期失败（`choked_flow`、`water_state`、`not_converged`、`applicability`、`preparation`、`other`）绝不进入 GP，也不做虚拟残差插补。
 仅物理失败行记录 `failure_kind`。
 连续 `K_fail_stop = 5` 次非解析失败即中止研究，写入 `stop_reason = consecutive_non_analytic_failures`，绝不静默切换至 Sobol。
-致命 I/O 或归档损坏错误记录 `stop_reason = fatal_error` 与行状态 `error`，不计入失败次数、排除半径或连续失败判定。
+致命 I/O、归档损坏或复核失败错误记录 `stop_reason = fatal_error` 与行状态 `error` 且无可用观测，不计入失败次数、排除半径、前沿或连续失败判定。
 BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，记 `ref_point = null` 且 `hypervolume_status = unavailable`。
 全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约记录 `nearest_infeasible_index`。
 方案资格遵循公共验证策略：正式工况与获批探索工况共存时归为探索轨。
@@ -251,7 +251,8 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 暂停在工况边界与方案边界检查，取消通过 `cancel_check` 回调协作检查。
 中断的粗网批次在续算时从头重跑未完成工况。
 `optimization_v1` 批次与细网核验保持中段检查点；单次计算按自身检查点间隔配置运行；Quick 路径直接调用 `run_case`。
-`resume_parametric_optimization` 与 `repeat_parametric_optimization` 写入源研究之外的新目录，并拒绝 `max_low_re_heat_share > 0.05`、`allow_nu_re_extrapolation = true`、锁定失败策略篡改、无效待执行提案以及致命错误归档。
+`resume_parametric_optimization` 写入源研究之外的新目录，并拒绝策略篡改、锁定失败策略改动、无效待执行提案、不匹配的批次证据与致命错误归档。
+`repeat_parametric_optimization` 读取固定 `optimization-input.json` 并写入新目录，拒绝策略篡改或锁定失败策略改动。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。

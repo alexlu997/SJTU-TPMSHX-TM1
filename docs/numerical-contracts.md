@@ -260,8 +260,8 @@ Under `worst_ratio`, it derives the heat and pressure-drop constraints and appen
 Non-analytic failures (`choked_flow`, `water_state`, `not_converged`, `applicability`, `preparation`, `other`) never enter the GP and receive no imputed residuals.
 Only failed rows carry `failure_kind`.
 After `K_fail_stop = 5` consecutive non-analytic failures, the search stops with `stop_reason = consecutive_non_analytic_failures` and never falls back to Sobol.
-Fatal I/O or archive errors record `stop_reason = fatal_error` and row status `error`.
-Fatal errors do not enter failure counts, exclusion radius checks, or consecutive-failure limits.
+Fatal I/O, archive, or verification errors record `stop_reason = fatal_error` and row status `error` with no usable observations.
+Fatal errors do not enter failure counts, exclusion radius checks, Pareto fronts, or consecutive-failure limits.
 BO requires at least two distinct usable initial designs.
 Fewer than two stops BO with `ref_point = null` and `hypervolume_status = unavailable`.
 When all usable designs are infeasible, `coarse_pareto_indices` is empty and `nearest_infeasible_index` records the minimum-violation row.
@@ -275,8 +275,9 @@ On recovery, an interrupted coarse batch reruns its unfinished condition from th
 `optimization_v1` batches and fine checks keep mid-solve checkpoints.
 Standalone runs follow their configured checkpoint interval.
 Quick calls `run_case` directly.
-`resume_parametric_optimization` and `repeat_parametric_optimization` write to a new directory outside the source study.
-They reject tampered `max_low_re_heat_share > 0.05`, `allow_nu_re_extrapolation = true`, locked failure-policy changes, invalid pending proposals, and fatal-error archives.
+`resume_parametric_optimization` writes to a new directory outside the source study.
+It rejects tampered policy switches, locked failure-policy changes, invalid pending proposals, mismatched batch evidence, and fatal-error archives.
+`repeat_parametric_optimization` reads `optimization-input.json`, writes to a new directory, and rejects tampered policy switches or locked failure-policy changes.
 
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
 Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.
