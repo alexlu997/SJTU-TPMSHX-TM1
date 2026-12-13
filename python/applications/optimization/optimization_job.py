@@ -117,6 +117,83 @@ def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, s
                 n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, mass_requirements=mass_requirements)
 
 
+def parametric_study_arguments(
+    config,
+    rows,
+    parametric_space,
+    parametric_requirements,
+    method,
+    n_init,
+    n_iter,
+    q_batch,
+    seed,
+    **policy_and_options,
+):
+    """Make a portable optimization_parametric_v1 submission from validated study settings."""
+    from tm1.postprocess.verification_policy import validate_parametric_research_policy
+    from .multi_condition import validate_inlet_temperatures
+    from .parametric_objectives import validate_parametric_requirements
+    from .parametric_space import PARAMETRIC_SPACE_FORMAT
+
+    if rows is None:
+        config.validate()
+        validate_inlet_temperatures('当前', config.fluid_A.T_in_K, config.fluid_B.T_in_K,
+                                    error_text=_INLET_TEMPERATURE_ERROR)
+        ids = ['current']
+    else:
+        rows = validate_condition_table({'conditions': rows})
+        if len(rows) > 4:
+            raise ValueError('parametric_v1 requires 1 to 4 operating conditions')
+        _validate_condition_air_pressures(config, rows)
+        ids = [row['condition_id'] for row in rows]
+
+    req = validate_parametric_requirements(parametric_requirements, ids)
+    mode = req['objective_mode']
+    if mode == 'pareto_q_dp' and method not in ('qlognehvi', 'sobol'):
+        raise ValueError('pareto_q_dp requires method="qlognehvi" or "sobol"')
+    if mode in ('min_mass', 'min_volume') and method not in ('qlognei', 'sobol'):
+        raise ValueError(f'{mode} requires method="qlognei" or "sobol"')
+
+    options = dict(policy_and_options)
+    allow_low_re_corners = options.pop('allow_low_re_corners', False)
+    max_low_re_heat_share = options.pop('max_low_re_heat_share', 0.05)
+    allow_df_speed_admission = options.pop('allow_df_speed_admission', False)
+    allow_calibration_transfer = options.pop('allow_calibration_transfer', None)
+    allow_nu_re_extrapolation = options.pop('allow_nu_re_extrapolation', False)
+    eff_transfer = (config.df_mode == 'experimental') if allow_calibration_transfer is None else allow_calibration_transfer
+    policy = validate_parametric_research_policy(
+        allow_low_re_corners,
+        max_low_re_heat_share,
+        allow_nu_re_extrapolation=allow_nu_re_extrapolation,
+        allow_df_speed_admission=allow_df_speed_admission,
+        allow_calibration_transfer=eff_transfer,
+    )
+    space_copy = deepcopy(dict(parametric_space))
+    if space_copy.get('format') not in (None, PARAMETRIC_SPACE_FORMAT):
+        raise ValueError(f'unsupported parametric_space format: {space_copy.get("format")!r}')
+    space_copy.pop('format', None)
+
+    args = dict(
+        format='optimization_parametric_v1',
+        config=config.to_dict(),
+        conditions=rows,
+        parametric_space=space_copy,
+        parametric_requirements=req,
+        method=method,
+        n_init=n_init,
+        n_iter=n_iter,
+        q_batch=q_batch,
+        seed=seed,
+        **policy,
+    )
+    for opt_key in ('failure_exclusion_radius', 'max_consecutive_failures'):
+        if opt_key in options:
+            args[opt_key] = options.pop(opt_key)
+    if options:
+        raise ValueError(f'unsupported parametric study options: {sorted(options)}')
+    return args
+
+
 class LiveReports:
     """Publish immutable reports and the samples that refer to them."""
 
@@ -193,7 +270,8 @@ class LiveReports:
         self.stage, self.written = report['stage'], monotonic()
         failed_rows = [row for row in report['history'] if row['status'] == 'failed']
         reasons = [row['reason'] for row in (*failed_rows, *conditions) if row.get('reason')]
-        for row in (report['baseline'], report):
+        baseline = report.get('baseline')
+        for row in ((baseline,) if isinstance(baseline, dict) else ()) + (report,):
             if row.get('reason'):
                 reasons.append(row['reason'])
         self.summary = dict(n_evaluated=report['n_evaluated'], design_budget=report['design_budget'],
@@ -226,6 +304,36 @@ def _form_config(settings):
 
 
 def _study(config, conditions, *, control, **settings):
+    fmt = settings.pop('format', None)
+    has_continuous = 'field_spec' in settings or 'mass_requirements' in settings
+    has_parametric = 'parametric_space' in settings or 'parametric_requirements' in settings
+    if has_continuous and has_parametric:
+        raise ValueError('optimization.study formats are mutually exclusive; do not mix field_spec and parametric_space')
+    if fmt == 'optimization_parametric_v1':
+        if has_continuous or not ('parametric_space' in settings and 'parametric_requirements' in settings):
+            raise ValueError('optimization_parametric_v1 requires parametric_space and parametric_requirements only')
+        from .parametric_optimizer import run_parametric_optimization
+
+        space_spec = dict(settings.pop('parametric_space'))
+        requirements = settings.pop('parametric_requirements')
+        inputs = condition_inputs(_form_config(config), conditions)
+        control.check_cancelled()
+        allowed_space = {
+            'variables', 'bounds', 'port_template', 'arrangement',
+            'min_cells_per_axis', 'min_port_width_m', 'initial_candidates',
+        }
+        extra_space = set(space_spec) - allowed_space
+        if extra_space:
+            raise ValueError(f'unsupported parametric_space keys: {sorted(extra_space)}')
+        return run_parametric_optimization(
+            inputs,
+            parametric_requirements=requirements,
+            control=control,
+            **space_spec,
+            **settings,
+        )
+    if fmt not in (None, 'optimization_v1') or has_parametric:
+        raise ValueError(f'unsupported optimization study format: {fmt!r}')
     from .multi_condition_optimizer import run_multi_condition_optimization
     # The condition table supplies the inlet flows for each design.
     inputs = condition_inputs(_form_config(config), conditions)
@@ -289,14 +397,55 @@ def study(args, context):
     return _search(_study, args, context)
 
 
+def _saved_study_format(path: Path) -> str:
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or not isinstance(data.get('format'), str):
+        raise ValueError(f'saved optimization file lacks a valid format: {path.name}')
+    return data['format']
+
+
+def _resume(checkpoint_file, **kwargs):
+    source = Path(checkpoint_file).resolve(strict=True)
+    if source.name != 'optimization.json':
+        raise ValueError('select optimization.json to continue a search')
+    report_format = _saved_study_format(source)
+    input_path = source.with_name('optimization-input.json')
+    if input_path.is_file():
+        input_format = _saved_study_format(input_path)
+        if input_format != report_format:
+            raise ValueError(
+                f'saved search format mismatch: optimization.json={report_format!r} '
+                f'vs optimization-input.json={input_format!r}'
+            )
+    if report_format == 'optimization_v1':
+        from .multi_condition_optimizer import resume_multi_condition_optimization
+        return resume_multi_condition_optimization(checkpoint_file, **kwargs)
+    if report_format == 'optimization_parametric_v1':
+        from .parametric_optimizer import resume_parametric_optimization
+        return resume_parametric_optimization(checkpoint_file, **kwargs)
+    raise ValueError(f'unsupported optimization study format: {report_format!r}')
+
+
+def _repeat(input_file, **kwargs):
+    source = Path(input_file).resolve(strict=True)
+    if source.name != 'optimization-input.json':
+        raise ValueError('select optimization-input.json to repeat a search')
+    input_format = _saved_study_format(source)
+    if input_format == 'optimization_v1':
+        from .multi_condition_optimizer import repeat_multi_condition_optimization
+        return repeat_multi_condition_optimization(input_file, **kwargs)
+    if input_format == 'optimization_parametric_v1':
+        from .parametric_optimizer import repeat_parametric_optimization
+        return repeat_parametric_optimization(input_file, **kwargs)
+    raise ValueError(f'unsupported optimization study format: {input_format!r}')
+
+
 def resume(args, context):
-    from .multi_condition_optimizer import resume_multi_condition_optimization
-    return _search(resume_multi_condition_optimization, args, context)
+    return _search(_resume, args, context)
 
 
 def repeat(args, context):
-    from .multi_condition_optimizer import repeat_multi_condition_optimization
-    return _search(repeat_multi_condition_optimization, args, context)
+    return _search(_repeat, args, context)
 
 
 def stopped_search(output_dir, exc):
@@ -329,6 +478,8 @@ def load_design(study_dir, design_index, current_config):
 
     directory = Path(study_dir)
     report = read_json(directory / 'optimization.json')
+    if report.get('format') == 'optimization_parametric_v1':
+        raise ValueError('load_design for optimization_parametric_v1 is not supported yet')
     index = design_index
     # The saved case supplies the inlet speeds and continuous field on load.
     current = _form_config(current_config)

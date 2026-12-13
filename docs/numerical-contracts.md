@@ -246,6 +246,15 @@ Single-objective `min_mass` (`-core_mass_kg`) and `min_volume` (`-envelope_volum
 Core solid mass uses total porosity `epsilon` and native `box_solid_mass` with editable default solid density `7900 kg/m3` (304 stainless steel reference).
 Core mass geometry follows native preparation: `co2_correlations` applies only when a side uses plain `co2`, while `sco2`, `air`, and `water` use `tpms_geometry`.
 `python/applications/optimization/multi_condition.py` retains prepared `df_application`, per-side drag sources, transfer/extrapolation flags, and inlet range scope on solve-failure rows, and captures full field evidence before releasing completed fields.
+`python/applications/optimization/parametric_optimizer.py` runs `optimization_parametric_v1` studies independently of `multi_condition_optimizer.py`.
+It selects and freezes `n_init` distinct analytically feasible initial designs before any 3D solve, with no separate uniform baseline batch.
+Each BO iteration builds a pre-filtered discrete candidate pool (2,048 global scrambled Sobol points plus 512 truncated-Gaussian local perturbations around feasible coarse-front anchors, or global only when no feasible anchor exists), filters by deduplication (`L_inf > 1e-6`), normalized `L_inf` failure exclusion radius (default `0.02`), and full analytic feasibility (with up to two deterministic expansion rounds to 16,384 global points), and calls BoTorch `optimize_acqf_discrete`.
+`qLogNEHVI` maximizes `[U, -R]` via `IdentityMCMultiOutputObjective(outcomes=[0, 1])` with derived constraints (`1 - U <= 0` under `worst_ratio`, `-(-R) - 1 <= 0`) and explicit extra constraint columns; `qLogNEI` minimizes core mass or envelope volume with explicit performance constraints.
+Non-analytic failures (`choked_flow`, `water_state`, `not_converged`, `applicability`, `preparation`, `other`) never enter the GP, receive no imputed residuals, keep `failure_kind` on failed rows only, and stop the search after `K_fail_stop = 5` consecutive non-analytic failures with `stop_reason = consecutive_non_analytic_failures` (no silent fallback to Sobol).
+BO requires at least two distinct usable initial designs; fewer than two stops BO with `ref_point = null` and `hypervolume_status = unavailable`.
+When all usable designs are infeasible, `coarse_pareto_indices` is empty and `nearest_infeasible_index` records the diagnostic minimum-violation row (tie-broken by index).
+`optimization_parametric_v1` persists coarse-grid records only (`verification_coverage = none`, `recommendation_track = not_final_checked`); fine-grid verification and recommendation tracks are not published by this path.
+`resume_parametric_optimization` and `repeat_parametric_optimization` copy or replay into a new directory outside the source study and reject any tampering with `max_low_re_heat_share > 0.05` or `allow_nu_re_extrapolation = true`.
 
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
 Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.

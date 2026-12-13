@@ -228,6 +228,15 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 芯体固相质量基于总孔隙率 `epsilon` 与原生 `box_solid_mass` 计算，默认固体密度为 `7900 kg/m3`（304 不锈钢参考值，可按研究修改）。
 质量几何选模与原生准备保持一致：仅存在普通 `co2` 侧时启用 `co2_correlations`，`sco2`、`air` 与 `water` 均使用 `tpms_geometry`。
 `python/applications/optimization/multi_condition.py` 在求解失败行上保留准备阶段已确定的 `df_application`、分侧阻力来源、迁移/外推标志与入口适用范围，并在释放已完成场前提取完整场证据。
+`python/applications/optimization/parametric_optimizer.py` 独立于 `multi_condition_optimizer.py` 运行 `optimization_parametric_v1` 参数研究，无独立均匀基准批次。
+研究在任何三维求解前预筛并冻结 `n_init` 个互异且解析可行的初始方案。
+每次 BO 迭代构建预过滤离散候选池（2,048 个全局加扰 Sobol 点，外加围绕当前可行粗网前沿锚点的 512 个截断高斯局部扰动点；尚无可行锚点时仅用全局池），按去重（归一化 `L_inf > 1e-6`）、归一化 `L_inf` 失败排除半径（默认 `0.02`）与全量解析可行性过滤（合格池为空时确定性扩采至多 2 轮，上限 16,384 个全局点），再调用 BoTorch `optimize_acqf_discrete` 精确选点。
+`qLogNEHVI` 通过 `IdentityMCMultiOutputObjective(outcomes=[0, 1])` 最大化 `[U, -R]`，在 `worst_ratio` 下直接由后验样本推导热量与压降约束并附加可选额外约束列；`qLogNEI` 在显式性能约束下最小化芯体质量或外包体积。
+非解析运行期失败（`choked_flow`、`water_state`、`not_converged`、`applicability`、`preparation`、`other`）绝不进入 GP，不做虚拟残差插补，仅在失败行记录 `failure_kind`；连续 `K_fail_stop = 5` 次非解析失败即中止研究并在 `optimization.json` 写入 `stop_reason = consecutive_non_analytic_failures`（不静默切换至 Sobol）。
+BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，记 `ref_point = null` 且 `hypervolume_status = unavailable`。
+全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约（并列取较小索引）记录仅供诊断的 `nearest_infeasible_index`。
+`optimization_parametric_v1` 当前仅持久化粗网记录（`verification_coverage = none`、`recommendation_track = not_final_checked`），不发布已终验推荐。
+`resume_parametric_optimization` 与 `repeat_parametric_optimization` 在源研究目录之外的新目录续算或重放，并拒绝任何将 `max_low_re_heat_share > 0.05` 或 `allow_nu_re_extrapolation = true` 写入 JSON 的绕过尝试。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。

@@ -304,15 +304,21 @@ completed field header and metrics from the published output paths and reads fie
 
 ### Optimization studies
 
-`optimization.study` takes `config`, `conditions`, `field_spec`, `method`, `n_init`, `n_iter`,
-`q_batch`, `seed`, `mass_requirements` and a new `output_dir`. A null condition table uses the current
-case. Null mass requirements select the heat and pressure-drop objectives. To resume, give
-`optimization.resume` the `checkpoint_file` (`optimization.json`). To repeat, give `optimization.repeat`
-the `input_file` (`optimization-input.json`). Both take a new `output_dir`. All three routes accept an
-optional positive integer `workers` for the condition pool. The pool respects the job CPU limit.
+`optimization.study` accepts two mutually exclusive formats.
+Continuous-field studies (`format = optimization_v1`, or omitted) take `config`, `conditions`, `field_spec`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, `mass_requirements` and a new `output_dir`.
+A null condition table uses the current case.
+Null mass requirements select the heat and pressure-drop objectives.
+Parametric 3D studies (`format = optimization_parametric_v1`, required) take `config`, `conditions` (1 to 4 entries or null), `parametric_space`, `parametric_requirements`, `method` (`qlognehvi`, `qlognei` or `sobol`), `n_init`, `n_iter`, `q_batch`, `seed` and a new `output_dir`.
+Parametric arguments lock `max_low_re_heat_share <= 0.05` and `allow_nu_re_extrapolation = false`.
+Mixing continuous-field keys (`field_spec`, `mass_requirements`) with parametric keys (`parametric_space`, `parametric_requirements`) fails validation.
+To resume either format, give `optimization.resume` the `checkpoint_file` (`optimization.json`).
+To repeat either format, give `optimization.repeat` the `input_file` (`optimization-input.json`).
+Both dispatch on the saved `format` and take a new `output_dir`.
+All three routes accept an optional positive integer `workers` for the condition pool.
+The pool respects the job CPU limit.
 The GUI reads the method, condition count and dimension from the immutable input before it resumes a study.
-The job child runs the optimizer and its Torch code. A large condition table uses the same file-backed
-submit as other job arguments, even when it exceeds 16 MiB.
+The job child runs the optimizer and its Torch code.
+A large condition table uses the same file-backed submit as other job arguments, even when it exceeds 16 MiB.
 
 Only the study that creates the destination can report its saved files. An existing destination gives
 `job.output_exists`. The output roles `input` and `report` identify `optimization-input.json` and
@@ -327,7 +333,7 @@ pending timer before it returns.
 Each `update` names its `report_rev` and its `report_file`, `live/report-<rev>.json` relative to the
 job directory. The child keeps the most recent three files and can leave an older file in place if it
 cannot remove it. Counts and reasons come from the callback that wrote the file. The child takes reasons
-from failed designs, then all conditions, the baseline and the report. It keeps the first occurrence of
+from failed designs, then all conditions, the baseline (when present), and the report. It keeps the first occurrence of
 each reason, selects the last 20 and cuts each to 240 characters. Later updates for the same revision
 repeat those counts and reasons. Elapsed time, estimated time remaining and visible conditions come from
 the current callback. It selects up to four rows, with active rows first, followed by stopped or failed,
