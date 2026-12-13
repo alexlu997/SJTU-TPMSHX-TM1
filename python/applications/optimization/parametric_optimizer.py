@@ -94,6 +94,22 @@ _NON_FATAL_PHYSICAL_STAGES = frozenset({
     'qualification',
     'comparison',
 })
+_NORMAL_PHYSICAL_BATCH_FAILURE_REASON = 'One or more conditions failed; no aggregate objectives'
+_NON_FATAL_PHYSICAL_EXCEPTION_NAMES = frozenset({
+    'ValueError',
+    'ArithmeticError',
+    'FloatingPointError',
+    'OverflowError',
+    'ZeroDivisionError',
+    'RuntimeError',
+    '_Unconverged',
+    'ChokedFlowError',
+    'WaterStateError',
+    'QuickDesignWaterFieldError',
+    'QuickDesignDragVelocityError',
+    'InvalidGeometryError',
+    'StateError',
+})
 _ALLOWED_HISTORY_ROW_KEYS = frozenset({
     'index',
     'iteration',
@@ -118,23 +134,17 @@ _ALLOWED_HISTORY_ROW_KEYS = frozenset({
 
 
 def _reason_exception_is_fatal(reason: Any) -> bool:
-    """Return True when a recorded condition or batch reason names a non-physical fatal exception."""
+    """Return True unless a recorded condition reason names a known non-fatal physical exception."""
     if not isinstance(reason, str) or ':' not in reason:
-        return False
+        return True
     exc_name = reason.split(':', 1)[0].strip()
     if not exc_name or not exc_name.isidentifier():
-        return False
-    import builtins
-    exc_cls = getattr(builtins, exc_name, None)
-    if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
-        if issubclass(exc_cls, OSError):
-            return True
-        return not issubclass(exc_cls, (ValueError, ArithmeticError, RuntimeError))
-    return False
+        return True
+    return exc_name not in _NON_FATAL_PHYSICAL_EXCEPTION_NAMES
 
 
 def _is_fatal_batch_condition_row(cond_row: Mapping[str, Any]) -> bool:
-    """Return True if a failed condition row represents a fatal I/O, stage, or system error."""
+    """Return True if a failed condition row represents a fatal I/O, pool, stage, or unknown error."""
     if cond_row.get('status') != 'failed':
         return False
     if cond_row.get('stage') not in _NON_FATAL_PHYSICAL_STAGES:
@@ -143,14 +153,15 @@ def _is_fatal_batch_condition_row(cond_row: Mapping[str, Any]) -> bool:
 
 
 def _batch_has_fatal_failure(batch: Mapping[str, Any]) -> bool:
-    """Return True if any failed condition or top-level batch reason indicates a fatal error."""
+    """Return True if any failed condition or top-level batch exit indicates a fatal non-physical error."""
     if any(
         isinstance(row, Mapping) and _is_fatal_batch_condition_row(row)
         for row in batch.get('conditions', ())
     ):
         return True
-    if batch.get('status') == 'failed' and _reason_exception_is_fatal(batch.get('reason')):
-        return True
+    if batch.get('status') == 'failed':
+        if batch.get('baseline_files') is None and batch.get('reason') != _NORMAL_PHYSICAL_BATCH_FAILURE_REASON:
+            return True
     return False
 
 
@@ -941,6 +952,11 @@ def _verify_saved_design_batch(
     batch_doc = json.loads(batch_path.read_text(encoding='utf-8'))
     if not isinstance(batch_doc, dict):
         raise ValueError(f'parametric design {index} batch.json must be a JSON object')
+    if batch_doc.get('format') != 'condition_batch_v1' or batch_doc.get('backend') != 'cpp':
+        raise ValueError(
+            f'parametric design {index} batch.json has unsupported format or backend: '
+            f'{batch_doc.get("format")!r}/{batch_doc.get("backend")!r}'
+        )
     # Reject policy drift or high-Re bypass in any saved batch record.
     if batch_doc.get('allow_nu_re_extrapolation', False) is not False:
         raise ValueError(f'parametric design {index} batch.json enables forbidden allow_nu_re_extrapolation')
@@ -958,29 +974,73 @@ def _verify_saved_design_batch(
     batch_cids = [c.get('condition_id') for c in cond_rows if isinstance(c, Mapping)]
     if batch_cids != list(expected_cids):
         raise ValueError(f'parametric design {index} batch.json condition IDs differ from study')
-    # Verify batch-input.json matches this design's exact decoded condition configs and mass flows.
+    # Always require and verify batch-input.json against this design's exact decoded configs and mass flows.
     batch_input_path = batch_dir / 'batch-input.json'
-    if batch_doc.get('format') == 'condition_batch_v1' or batch_input_path.is_file():
-        if not batch_input_path.is_file():
-            raise ValueError(f'parametric design {index} is missing batch-input.json')
-        saved_inputs = json.loads(batch_input_path.read_text(encoding='utf-8'))
-        expected_inputs = space.build_condition_configs(row['x_decision'])
-        if not isinstance(saved_inputs, list) or len(saved_inputs) != len(expected_inputs):
-            raise ValueError(f'parametric design {index} batch-input.json condition count differs')
-        for (cid, cfg, flow_a, flow_b), saved_in in zip(expected_inputs, saved_inputs, strict=True):
-            if saved_in.get('condition_id') != cid:
-                raise ValueError(f'parametric design {index} batch-input.json condition_id differs')
-            req_cfg = cfg.to_dict()
-            arch_cfg = saved_condition_config(saved_in, prepared_grid=True).to_dict()
-            for settings in (req_cfg, arch_cfg):
+    if not batch_input_path.is_file():
+        raise ValueError(f'parametric design {index} is missing batch-input.json')
+    saved_inputs = json.loads(batch_input_path.read_text(encoding='utf-8'))
+    expected_inputs = space.build_condition_configs(row['x_decision'])
+    if not isinstance(saved_inputs, list) or len(saved_inputs) != len(expected_inputs):
+        raise ValueError(f'parametric design {index} batch-input.json condition count differs')
+    expected_cfg_dicts: list[dict[str, Any]] = []
+    for (cid, cfg, flow_a, flow_b), saved_in in zip(expected_inputs, saved_inputs, strict=True):
+        if saved_in.get('condition_id') != cid:
+            raise ValueError(f'parametric design {index} batch-input.json condition_id differs')
+        req_cfg = cfg.to_dict()
+        arch_cfg = saved_condition_config(saved_in, prepared_grid=True).to_dict()
+        for settings in (req_cfg, arch_cfg):
+            for side in 'AB':
+                settings['fluid_' + side].update(u_mps=None, mass_flow_kg_s=None)
+        if (
+            req_cfg != arch_cfg
+            or float(flow_a) != float(saved_in['mass_flow_A_kg_s'])
+            or float(flow_b) != float(saved_in['mass_flow_B_kg_s'])
+        ):
+            raise ValueError(f'parametric design {index} batch-input.json inputs differ from design decision')
+        expected_cfg_dicts.append(req_cfg)
+    # Cross-check per-condition case_id, saved case.yaml, and condition input.json ownership when present.
+    import yaml
+    for (cid, _, _, _), req_cfg, c_row in zip(expected_inputs, expected_cfg_dicts, cond_rows, strict=True):
+        case_id = c_row.get('case_id')
+        if case_id is not None and (not isinstance(case_id, str) or not case_id.endswith(f':{cid}')):
+            raise ValueError(f'parametric design {index} condition {cid!r} has invalid case_id {case_id!r}')
+        case_file = c_row.get('case_file')
+        if isinstance(case_file, str) and case_file:
+            cf_rel = Path(case_file)
+            if cf_rel.is_absolute() or '..' in cf_rel.parts:
+                raise ValueError(f'parametric design {index} condition {cid!r} has invalid case_file path')
+            cf_path = batch_dir / cf_rel
+            if cf_path.is_file():
+                saved_case = yaml.safe_load(cf_path.read_text(encoding='utf-8'))
+                if not isinstance(saved_case, Mapping) or saved_case.get('case_id') != case_id:
+                    raise ValueError(
+                        f'parametric design {index} condition {cid!r} case.yaml case_id differs from batch.json'
+                    )
+        c_dir = c_row.get('directory')
+        if isinstance(c_dir, str) and c_dir:
+            cd_rel = Path(c_dir)
+            if cd_rel.is_absolute() or '..' in cd_rel.parts:
+                raise ValueError(f'parametric design {index} condition {cid!r} has invalid directory path')
+            for yaml_rel in (cd_rel / 'case.yaml', cd_rel / 'run' / 'case.yaml'):
+                cand_yaml = batch_dir / yaml_rel
+                if cand_yaml.is_file():
+                    saved_run_case = yaml.safe_load(cand_yaml.read_text(encoding='utf-8'))
+                    if not isinstance(saved_run_case, Mapping) or saved_run_case.get('case_id') != case_id:
+                        raise ValueError(
+                            f'parametric design {index} condition {cid!r} {yaml_rel.as_posix()} case_id differs from batch.json'
+                        )
+            cond_input_path = batch_dir / cd_rel / 'input.json'
+            if cond_input_path.is_file():
+                cond_in_cfg = ComputeConfig.from_dict(
+                    json.loads(cond_input_path.read_text(encoding='utf-8')),
+                    prepared_grid=True,
+                ).to_dict()
                 for side in 'AB':
-                    settings['fluid_' + side].update(u_mps=None, mass_flow_kg_s=None)
-            if (
-                req_cfg != arch_cfg
-                or float(flow_a) != float(saved_in['mass_flow_A_kg_s'])
-                or float(flow_b) != float(saved_in['mass_flow_B_kg_s'])
-            ):
-                raise ValueError(f'parametric design {index} batch-input.json inputs differ from design decision')
+                    cond_in_cfg['fluid_' + side].update(u_mps=None, mass_flow_kg_s=None)
+                if cond_in_cfg != req_cfg:
+                    raise ValueError(
+                        f'parametric design {index} condition {cid!r} input.json differs from design decision'
+                    )
     # Reject any fatal batch failure (including dual-write crash where optimization.json stayed 'running').
     if _batch_has_fatal_failure(batch_doc):
         raise ValueError(f'parametric design {index} batch.json recorded a fatal non-physical error')
@@ -992,7 +1052,9 @@ def _verify_saved_design_batch(
         if _batch_failure_kind(batch_doc) != row['failure_kind']:
             raise ValueError(f'failed parametric design {index} failure_kind differs from saved batch.json')
     elif status == 'completed':
-        if batch_doc.get('status') != 'completed':
+        # A completed design interrupted during resume recheck may briefly leave batch status paused/cancelled
+        # while all condition rows remain completed; still reject failed/running batches or unfinished conditions.
+        if batch_doc.get('status') not in ('completed', 'paused', 'cancelled'):
             raise ValueError(f'completed parametric design {index} batch.json does not confirm completion')
         if not all(isinstance(c, Mapping) and c.get('status') == 'completed' for c in cond_rows):
             raise ValueError(f'completed parametric design {index} batch.json has unfinished condition rows')
@@ -1288,8 +1350,19 @@ def _check_saved_parametric_search(
                 raise ValueError('unfinished or failed parametric design has usable observations')
             if row.get('point_verification_status') is not None:
                 raise ValueError('unfinished or failed parametric design must not carry point_verification_status')
-            if row['status'] == 'failed' and row.get('failure_kind') not in _FAILURE_KINDS:
-                raise ValueError('failed parametric design requires a valid failure_kind')
+            if row['status'] == 'failed':
+                if row.get('failure_kind') not in _FAILURE_KINDS:
+                    raise ValueError('failed parametric design requires a valid failure_kind')
+                cond_elig = row.get('condition_eligibility')
+                if not isinstance(cond_elig, Mapping) or set(cond_elig.keys()) != set(expected_cids):
+                    raise ValueError(f'failed parametric design {index} condition_eligibility keys differ from study')
+                if batch_doc is not None:
+                    for c_row in batch_doc['conditions']:
+                        cid = c_row['condition_id']
+                        if cond_elig.get(cid) != c_row.get('eligibility'):
+                            raise ValueError(
+                                f'failed parametric design {index} condition_eligibility[{cid!r}] differs from batch.json'
+                            )
 
     expected_ref = parametric_reference_point(
         requirements,
@@ -2014,9 +2087,17 @@ def _run_parametric_optimization(
         batch_started = perf_counter()
         publish()
         primary_error: BaseException | None = None
+        batch_json_path = root / row['directory'] / 'batch.json'
+        saved_completed_batch_text = (
+            batch_json_path.read_text(encoding='utf-8')
+            if previous is not None and previous['status'] == 'completed' and batch_json_path.is_file()
+            else None
+        )
+        batch_called = False
         try:
             check_stop()
             candidates = space.build_condition_configs(row['x_decision'])
+            batch_called = True
             result = evaluate_batch(candidates, row['directory'], row['index'])
             if result['status'] != 'completed':
                 if previous is not None and previous['status'] == 'completed':
@@ -2086,7 +2167,10 @@ def _run_parametric_optimization(
             return False
         except (CancelledError, PausedRun) as exc:
             primary_error = exc
-            if previous is None or previous['status'] != 'completed':
+            if previous is not None and previous['status'] == 'completed':
+                if batch_called and saved_completed_batch_text is not None:
+                    write_text(batch_json_path, saved_completed_batch_text)
+            else:
                 row.update(status='paused' if isinstance(exc, PausedRun) else 'cancelled', reason=str(exc))
             raise
         except Exception as exc:

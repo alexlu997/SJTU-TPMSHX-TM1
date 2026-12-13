@@ -229,18 +229,32 @@ def _completed_batch_result(conditions, metrics_fn, *, formal=True, exploration=
 
 
 def _failed_batch_result(conditions, failure_kind='not_converged', reason='solve failed'):
+    default_exc = {
+        'choked_flow': 'ChokedFlowError',
+        'water_state': 'WaterStateError',
+        'not_converged': '_Unconverged',
+        'applicability': 'ValueError',
+        'preparation': 'ValueError',
+        'other': 'FloatingPointError',
+    }.get(failure_kind, 'ValueError')
+    cond_reason = reason if ':' in reason else f'{default_exc}: {reason}'
     cond_rows = [
         {
             'condition_id': cid,
             'status': 'failed',
-            'stage': 'solve',
+            'stage': 'prepare' if failure_kind == 'preparation' else 'solve',
             'failure_kind': failure_kind,
-            'reason': reason,
+            'reason': cond_reason,
             'eligibility': {'formal_eligible': False, 'exploration_eligible': False},
         }
         for cid, _, _, _ in conditions
     ]
-    return {'status': 'failed', 'reason': reason, 'conditions': cond_rows, 'summaries': {}}
+    return {
+        'status': 'failed',
+        'reason': 'One or more conditions failed; no aggregate objectives',
+        'conditions': cond_rows,
+        'summaries': {},
+    }
 
 
 def test_screen_candidates_matches_check_analytic_feasibility_exactly():
@@ -2537,3 +2551,459 @@ def test_r2_h5_dual_write_fatal_save_case_and_tampered_failed_batch_rejected(tmp
     b_cond = _clone_and_tamper('all_completed', _tamper_conds)
     with pytest.raises(ValueError):
         opt.resume_parametric_optimization(b_cond / 'optimization.json', output_dir=tmp_path / 'r2_h5_out_cond', workers=1)
+
+
+def test_r3_h5a_pause_or_cancel_during_resume_recheck_stays_resumable(tmp_path, monkeypatch):
+    """R3-H5a: pausing or cancelling during resume recheck of a completed design keeps the archive resumable."""
+    from tm1.applications.optimization import multi_condition
+    from tm1.run_control.cancellation import CancelledError
+
+    cfg = _air_3d_config(Nx=4, Ny=4, Nz=2)
+    conds = [
+        ('C1', cfg, 0.877528, 1.211560),
+        ('C2', replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=400.0)), 0.70, 0.95),
+    ]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+            'C2': {'Q_min_W': 40000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+        },
+    }
+    fake_lib = tmp_path / 'fake_solver.pyd'
+    fake_lib.write_bytes(b'stub')
+    ctrl = RunControl(backend='cpp', native_library=str(fake_lib))
+
+    # Use _patch_fake_compact_batch to produce design 0 completed + design 1 paused, then run REAL
+    # multi_condition.evaluate_compact_condition_batch during resume recheck so its publish() + check_stop()
+    # writes status='running' -> 'paused'/'cancelled' on design_0000/batch.json exactly as in production!
+    def init_handler(index, batch_conds, root, resume_saved):
+        if index == 1:
+            raise PausedRun(root / 'batch.json')
+        return _completed_batch_result(batch_conds, lambda cid, c, ma, mb: {'Q_cold': 80000.0, 'dP_A': 12000.0, 'dP_B': 6000.0})
+
+    _patch_fake_compact_batch(monkeypatch, init_handler)
+    paused_src = tmp_path / 'h5a_paused_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=paused_src,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.20, 0.30), (0.06, 0.10)),
+            parametric_requirements=req,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=19,
+            control=ctrl,
+            workers=1,
+        )
+    src_opt_bytes = (paused_src / 'optimization.json').read_bytes()
+    src_batch0_bytes = (paused_src / 'design_0000/batch.json').read_bytes()
+
+    # Restore REAL evaluate_compact_condition_batch and trigger pause / cancel right after batch.json publish!
+    monkeypatch.undo()
+    from tm1.file_io import text_file
+    orig_write_text = text_file.write_text
+    for interrupt_kind in ('pause', 'cancel'):
+        triggered = [False]
+
+        def intercept_write(path, text):
+            orig_write_text(path, text)
+            if Path(path).name == 'batch.json' and Path(path).parent.name == 'design_0000':
+                triggered[0] = True
+
+        monkeypatch.setattr(text_file, 'write_text', intercept_write)
+        interrupted_dir = tmp_path / f'h5a_interrupted_{interrupt_kind}'
+        if interrupt_kind == 'pause':
+            with pytest.raises(PausedRun):
+                opt.resume_parametric_optimization(
+                    paused_src / 'optimization.json',
+                    output_dir=interrupted_dir,
+                    control=ctrl,
+                    workers=1,
+                    pause_check=lambda: triggered[0],
+                )
+        else:
+            cancel_ctrl = RunControl(backend='cpp', native_library=str(fake_lib), cancel_check=lambda: triggered[0])
+            with pytest.raises(CancelledError):
+                opt.resume_parametric_optimization(
+                    paused_src / 'optimization.json',
+                    output_dir=interrupted_dir,
+                    control=cancel_ctrl,
+                    workers=1,
+                )
+        assert triggered[0] is True
+        # Original source archive must stay untouched.
+        assert (paused_src / 'optimization.json').read_bytes() == src_opt_bytes
+        assert (paused_src / 'design_0000/batch.json').read_bytes() == src_batch0_bytes
+        interrupted_opt = json.loads((interrupted_dir / 'optimization.json').read_text(encoding='utf-8'))
+        assert interrupted_opt['status'] == ('paused' if interrupt_kind == 'pause' else 'cancelled')
+        assert interrupted_opt['history'][0]['status'] == 'completed'
+        assert interrupted_opt['n_usable'] == 1
+        assert interrupted_opt['coarse_pareto_indices'] == [0]
+
+        # Now resume the interrupted archive a SECOND time; design 0 must NOT be recomputed and design 1 completes.
+        monkeypatch.setattr(text_file, 'write_text', orig_write_text)
+        recheck_calls = _patch_fake_compact_batch(
+            monkeypatch,
+            lambda idx, bc, rt, rs: _completed_batch_result(
+                bc,
+                lambda cid, c, ma, mb: {
+                    'Q_cold': 80000.0 if idx == 0 else 86000.0,
+                    'dP_A': 12000.0 if idx == 0 else 11000.0,
+                    'dP_B': 6000.0 if idx == 0 else 5500.0,
+                },
+            ),
+        )
+        resumed_dir = tmp_path / f'h5a_resumed_{interrupt_kind}'
+        final_rec = opt.resume_parametric_optimization(
+            interrupted_dir / 'optimization.json',
+            output_dir=resumed_dir,
+            control=ctrl,
+            workers=1,
+        )
+        assert final_rec['status'] == 'completed'
+        assert final_rec['n_usable'] == 2
+        assert final_rec['coarse_pareto_indices'] == [1]
+        assert final_rec['history'][0]['objectives'] == interrupted_opt['history'][0]['objectives']
+        assert len(recheck_calls) == 2
+        assert recheck_calls[0]['resume_saved'] is True
+        monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', multi_condition.evaluate_compact_condition_batch)
+
+    # Also verify defense-in-depth: an interrupted archive whose batch.json was left 'paused' with all
+    # conditions 'completed' is accepted, whereas a batch.json with status='failed' or an unfinished condition is rejected.
+    interrupted_copy = tmp_path / 'h5a_left_paused_batch'
+    interrupted_copy.mkdir()
+    (interrupted_copy / 'optimization-input.json').write_bytes((paused_src / 'optimization-input.json').read_bytes())
+    (interrupted_copy / 'optimization.json').write_bytes((paused_src / 'optimization.json').read_bytes())
+    (interrupted_copy / 'design_0000').mkdir()
+    for f in (paused_src / 'design_0000').iterdir():
+        if f.is_file():
+            (interrupted_copy / 'design_0000' / f.name).write_bytes(f.read_bytes())
+    b0 = json.loads((interrupted_copy / 'design_0000/batch.json').read_text(encoding='utf-8'))
+    b0['status'] = 'paused'
+    (interrupted_copy / 'design_0000/batch.json').write_text(json.dumps(b0, indent=2) + '\n', encoding='utf-8')
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda idx, bc, rt, rs: _completed_batch_result(bc, lambda cid, c, ma, mb: {'Q_cold': 80000.0, 'dP_A': 12000.0, 'dP_B': 6000.0}),
+    )
+    ok_rec = opt.resume_parametric_optimization(
+        interrupted_copy / 'optimization.json', output_dir=tmp_path / 'h5a_left_paused_out', control=ctrl, workers=1,
+    )
+    assert ok_rec['status'] == 'completed'
+
+    # Unfinished condition inside 'paused' batch.json for a completed design must still be rejected.
+    b0['conditions'][1]['status'] = 'paused'
+    (interrupted_copy / 'design_0000/batch.json').write_text(json.dumps(b0, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(
+            interrupted_copy / 'optimization.json', output_dir=tmp_path / 'h5a_unfinished_cond_out', control=ctrl, workers=1,
+        )
+
+
+def test_r3_h5b_broken_process_pool_dual_write_rejected_and_floating_point_allowed(tmp_path, monkeypatch):
+    """R3-H5b: BrokenProcessPool dual-write crash is rejected as fatal; real solve FloatingPointError remains reusable."""
+    import concurrent.futures
+    import threading
+    from concurrent.futures.process import BrokenProcessPool
+    from types import SimpleNamespace
+
+    cfg = _air_3d_config(Nx=4, Ny=4, Nz=2)
+    conds = [
+        ('C1', cfg, 0.877528, 1.211560),
+        ('C2', replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=400.0)), 0.70, 0.95),
+    ]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+            'C2': {'Q_min_W': 40000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+        },
+    }
+    fake_lib = tmp_path / 'fake_solver.pyd'
+    fake_lib.write_bytes(b'stub')
+    ctrl = RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=2)
+
+    # 1. Parallel BrokenProcessPool dual-write crash (study fatal_error write fails -> optimization.json stays 'running').
+    class _BrokenPool:
+        def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
+            self._shutdown_lock = threading.Lock()
+            self._processes = {}
+            self._executor_manager_thread_wakeup = SimpleNamespace(wakeup=lambda: None)
+            self._events = initargs[1] if len(initargs) > 1 else None
+
+        def submit(self, fn, *args, **kwargs):
+            idx = args[0]
+            if self._events is not None:
+                self._events.put((idx, 'update', {'stage': 'solve'}))
+            fut = concurrent.futures.Future()
+            fut.set_exception(BrokenProcessPool('A process in the process pool was terminated abruptly'))
+            return fut
+
+        def shutdown(self, wait=True, cancel_futures=False):
+            return None
+
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _BrokenPool)
+    orig_opt_write = opt.write_text
+
+    def fail_fatal_opt_write(path, text):
+        if Path(path).name == 'optimization.json' and '"fatal_error"' in text:
+            raise OSError('simulated dual-write failure on optimization.json')
+        return orig_opt_write(path, text)
+
+    monkeypatch.setattr(opt, 'write_text', fail_fatal_opt_write)
+    broken_dir = tmp_path / 'h5b_broken_pool'
+    with pytest.raises(BrokenProcessPool):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=broken_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.20, 0.30), (0.06, 0.10)),
+            parametric_requirements=req,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=23,
+            control=ctrl,
+            workers=2,
+        )
+    monkeypatch.setattr(opt, 'write_text', orig_opt_write)
+    # Disk optimization.json stayed 'running' while design_0000/batch.json recorded BrokenProcessPool at stage='solve'.
+    b0 = json.loads((broken_dir / 'design_0000/batch.json').read_text(encoding='utf-8'))
+    assert b0['status'] == 'failed'
+    assert 'BrokenProcessPool' in (b0.get('reason') or '')
+    assert b0['conditions'][0]['stage'] == 'solve'
+    assert b0['conditions'][0]['status'] == 'failed'
+
+    live_updates = []
+    out_broken = tmp_path / 'h5b_broken_resumed'
+    with pytest.raises(ValueError, match='fatal'):
+        opt.resume_parametric_optimization(
+            broken_dir / 'optimization.json',
+            output_dir=out_broken,
+            control=ctrl,
+            workers=1,
+            on_update=live_updates.append,
+        )
+    assert not out_broken.exists()
+    assert live_updates == []
+
+    # 2. Intermediate mid-batch state: batch.json still 'running' while condition 0 recorded BrokenProcessPool at stage='solve'.
+    mid_dir = tmp_path / 'h5b_mid_running'
+    mid_dir.mkdir()
+    for name in ('optimization-input.json', 'optimization.json'):
+        (mid_dir / name).write_bytes((broken_dir / name).read_bytes())
+    (mid_dir / 'design_0000').mkdir()
+    for f in (broken_dir / 'design_0000').iterdir():
+        if f.is_file():
+            (mid_dir / 'design_0000' / f.name).write_bytes(f.read_bytes())
+    b_mid = json.loads((mid_dir / 'design_0000/batch.json').read_text(encoding='utf-8'))
+    b_mid['status'] = 'running'
+    b_mid['reason'] = None
+    (mid_dir / 'design_0000/batch.json').write_text(json.dumps(b_mid, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='fatal'):
+        opt.resume_parametric_optimization(
+            mid_dir / 'optimization.json', output_dir=tmp_path / 'h5b_mid_out', control=ctrl, workers=1,
+        )
+
+    # 3. Unrecognized exception name at stage='solve' must also be treated as fatal (not trusted as physical evidence).
+    b_unk = json.loads((mid_dir / 'design_0000/batch.json').read_text(encoding='utf-8'))
+    b_unk['status'] = 'failed'
+    b_unk['reason'] = 'One or more conditions failed; no aggregate objectives'
+    for c in b_unk['conditions']:
+        c['reason'] = 'UnrecognizedWorkerCrash: terminated unexpectedly'
+    (mid_dir / 'design_0000/batch.json').write_text(json.dumps(b_unk, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='fatal'):
+        opt.resume_parametric_optimization(
+            mid_dir / 'optimization.json', output_dir=tmp_path / 'h5b_unk_out', control=ctrl, workers=1,
+        )
+
+    # 4. Positive control: real physical FloatingPointError at stage='solve' IS accepted as failure_kind='other' and reused.
+    monkeypatch.undo()
+    calls = _patch_fake_compact_batch(
+        monkeypatch,
+        lambda idx, bc, rt, rs: (
+            _failed_batch_result(bc, failure_kind='other', reason='FloatingPointError: NaN pressure residual')
+            if idx == 0
+            else (
+                (_ for _ in ()).throw(PausedRun(rt / 'batch.json'))
+                if idx == 1 and not rs and len(calls) == 2
+                else _completed_batch_result(bc, lambda cid, c, ma, mb: {'Q_cold': 82000.0, 'dP_A': 12000.0, 'dP_B': 6000.0})
+            )
+        ),
+    )
+    fp_src = tmp_path / 'h5b_fp_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=fp_src,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.20, 0.30), (0.06, 0.10)),
+            parametric_requirements=req,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=23,
+            control=RunControl(backend='cpp', native_library=str(fake_lib)),
+            workers=1,
+        )
+    before = len(calls)
+    fp_resumed = opt.resume_parametric_optimization(
+        fp_src / 'optimization.json', output_dir=tmp_path / 'h5b_fp_resumed', workers=1,
+    )
+    assert fp_resumed['status'] == 'completed'
+    assert fp_resumed['n_failed'] == 1
+    assert fp_resumed['history'][0]['failure_kind'] == 'other'
+    assert len(calls) - before == 1  # design 0 verified physical FloatingPointError was skipped without retry
+
+
+def test_r3_h5c_swapped_same_kind_failed_batch_json_and_format_backend_rejected(tmp_path, monkeypatch):
+    """R3-H5c: swapping batch.json between two same-kind failed designs or tampering format/backend is rejected."""
+    import shutil
+
+    cfg = _air_3d_config(Nx=4, Ny=4, Nz=2)
+    conds = [
+        ('C1', cfg, 0.877528, 1.211560),
+        ('C2', replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=400.0)), 0.70, 0.95),
+    ]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+            'C2': {'Q_min_W': 40000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+        },
+    }
+    phase = ['first']
+
+    def handler(index, batch_conds, root, resume_saved):
+        if index in (0, 1):
+            share = 0.05630931208 if index == 0 else 0.05105802337
+            cid0 = batch_conds[0][0]
+            cid1 = batch_conds[1][0]
+            cond_rows = [
+                {
+                    'condition_id': cid0,
+                    'status': 'failed',
+                    'stage': 'qualification',
+                    'failure_kind': 'applicability',
+                    'reason': f'ValueError: low-Re share {share:.6f} exceeds 5%',
+                    'case_id': f'batch-{index}:{cid0}',
+                    'case_file': 'condition_001/case.yaml',
+                    'directory': 'condition_001',
+                    'eligibility': {
+                        'design_eligible': False,
+                        'research_admitted': False,
+                        'formal_eligible': False,
+                        'exploration_eligible': False,
+                        'low_re_heat_share': {'A': None, 'B': share},
+                    },
+                },
+                {
+                    'condition_id': cid1,
+                    'status': 'completed',
+                    'stage': 'qualification',
+                    'reason': None,
+                    'case_id': f'batch-{index}:{cid1}',
+                    'case_file': 'condition_002/case.yaml',
+                    'directory': 'condition_002',
+                    'eligibility': {
+                        'design_eligible': True,
+                        'research_admitted': True,
+                        'formal_eligible': True,
+                        'exploration_eligible': False,
+                        'low_re_heat_share': {'A': None, 'B': 0.01},
+                    },
+                },
+            ]
+            # Also save condition_001/case.yaml with this design's own case_id and condition_001/input.json.
+            c1_dir = root / 'condition_001'
+            c1_dir.mkdir(parents=True, exist_ok=True)
+            (c1_dir / 'case.yaml').write_text(f'case_id: batch-{index}:{cid0}\n', encoding='utf-8')
+            (c1_dir / 'input.json').write_text(json.dumps(batch_conds[0][1].to_dict(), indent=2) + '\n', encoding='utf-8')
+            return {
+                'status': 'failed',
+                'reason': 'One or more conditions failed; no aggregate objectives',
+                'conditions': cond_rows,
+                'summaries': {},
+            }
+        if phase[0] == 'first':
+            raise PausedRun(root / 'batch.json')
+        return _completed_batch_result(batch_conds, lambda cid, c, ma, mb: {'Q_cold': 85000.0, 'dP_A': 12000.0, 'dP_B': 6000.0})
+
+    calls = _patch_fake_compact_batch(monkeypatch, handler)
+    src_dir = tmp_path / 'h5c_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.20, 0.30), (0.06, 0.10)),
+            parametric_requirements=req,
+            method='sobol',
+            n_init=3,
+            n_iter=0,
+            seed=29,
+            workers=1,
+        )
+    phase[0] = 'resume'
+
+    def _clone(tag: str) -> Path:
+        d = tmp_path / f'h5c_{tag}'
+        shutil.copytree(src_dir, d)
+        return d
+
+    # 1. Swap ONLY design_0001/batch.json with design_0000/batch.json (same failure_kind='applicability', same policy/cids).
+    d_swap = _clone('swap_batch_json')
+    (d_swap / 'design_0001/batch.json').write_bytes((d_swap / 'design_0000/batch.json').read_bytes())
+    live = []
+    out_swap = tmp_path / 'h5c_out_swap'
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(
+            d_swap / 'optimization.json', output_dir=out_swap, workers=1, on_update=live.append,
+        )
+    assert not out_swap.exists()
+    assert live == []
+
+    # 2. Early failure where eligibility matches identically, but case.yaml case_id does not match swapped batch.json.
+    d_case_id = _clone('swap_case_id')
+    b1 = json.loads((d_case_id / 'design_0001/batch.json').read_text(encoding='utf-8'))
+    b1['conditions'][0]['case_id'] = 'batch-0:C1'
+    (d_case_id / 'design_0001/batch.json').write_text(json.dumps(b1, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='case_id'):
+        opt.resume_parametric_optimization(
+            d_case_id / 'optimization.json', output_dir=tmp_path / 'h5c_out_case_id', workers=1,
+        )
+
+    # 3. Early failure where condition_001/input.json belongs to design 0 instead of design 1.
+    d_cin = _clone('swap_cond_input')
+    (d_cin / 'design_0001/condition_001/input.json').write_bytes(
+        (d_cin / 'design_0000/condition_001/input.json').read_bytes()
+    )
+    with pytest.raises(ValueError, match='input.json'):
+        opt.resume_parametric_optimization(
+            d_cin / 'optimization.json', output_dir=tmp_path / 'h5c_out_cin', workers=1,
+        )
+
+    # 4. Tampering batch.json format or backend (even with batch-input.json removed) must be rejected.
+    for field, bad_val in (('format', 'unknown_batch_v0'), ('backend', 'unknown')):
+        d_fmt = _clone(f'bad_{field}')
+        bf = json.loads((d_fmt / 'design_0001/batch.json').read_text(encoding='utf-8'))
+        bf[field] = bad_val
+        (d_fmt / 'design_0001/batch.json').write_text(json.dumps(bf, indent=2) + '\n', encoding='utf-8')
+        if field == 'format':
+            (d_fmt / 'design_0001/batch-input.json').unlink()
+        with pytest.raises(ValueError):
+            opt.resume_parametric_optimization(
+                d_fmt / 'optimization.json', output_dir=tmp_path / f'h5c_out_{field}', workers=1,
+            )
+
+    # 5. Positive control: unmodified archive resumes cleanly and skips both verified failed designs.
+    before = len(calls)
+    resumed = opt.resume_parametric_optimization(
+        src_dir / 'optimization.json', output_dir=tmp_path / 'h5c_out_ok', workers=1,
+    )
+    assert resumed['status'] == 'completed'
+    assert resumed['n_failed'] == 2
+    assert resumed['n_usable'] == 1
+    assert len(calls) - before == 1  # only design 2 evaluated
