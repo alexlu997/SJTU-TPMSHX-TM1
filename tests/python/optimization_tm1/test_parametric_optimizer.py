@@ -3007,3 +3007,111 @@ def test_r3_h5c_swapped_same_kind_failed_batch_json_and_format_backend_rejected(
     assert resumed['n_failed'] == 2
     assert resumed['n_usable'] == 1
     assert len(calls) - before == 1  # only design 2 evaluated
+
+
+def test_r4_h5a_target_batch_permission_error_clears_completed_row_and_recomputes_front(tmp_path, monkeypatch):
+    """R4-H5a: PermissionError reading target design_0000/batch.json marks row error and drops it from front/HV."""
+    cfg = _air_3d_config(Nx=4, Ny=4, Nz=2)
+    conds = [('C1_rated', cfg, 0.877528, 1.211560)]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1_rated': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0},
+        },
+    }
+    fake_lib = tmp_path / 'fake_solver.pyd'
+    fake_lib.write_bytes(b'stub')
+    ctrl = RunControl(backend='cpp', native_library=str(fake_lib))
+
+    # Build a 10-design completed + 1-design paused P-2 single-condition study where design 0 is on the Pareto front
+    # ([0, 9]) and design 8 is dominated only by design 0, so dropping design 0 changes front [0, 9] -> [8, 9] and HV.
+    # Design performance table: (Q_cold, dP_A, dP_B) -> U = Q_cold / 50000, R = max(dP_A, dP_B) / 50000.
+    # ref_point = [0.95, -1.05].
+    perf_table = [
+        (75000.0, 20000.0, 10000.0),  # 0: U=1.50, -R=-0.40 (dominates 8; on front [0, 9])
+        (55000.0, 45000.0, 10000.0),  # 1: dominated
+        (56000.0, 44000.0, 10000.0),  # 2: dominated
+        (57000.0, 43000.0, 10000.0),  # 3: dominated
+        (58000.0, 42000.0, 10000.0),  # 4: dominated
+        (59000.0, 41000.0, 10000.0),  # 5: dominated
+        (60000.0, 40000.0, 10000.0),  # 6: dominated
+        (61000.0, 39000.0, 10000.0),  # 7: dominated
+        (70000.0, 25000.0, 10000.0),  # 8: U=1.40, -R=-0.50 (front member once design 0 is dropped)
+        (65000.0, 10000.0, 5000.0),   # 9: U=1.30, -R=-0.20 (on front [0, 9] and [8, 9])
+    ]
+
+    def init_handler(index, batch_conds, root, resume_saved):
+        if index == 10:
+            raise PausedRun(root / 'batch.json')
+        q_val, dpa, dpb = perf_table[index]
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': q_val, 'dP_A': dpa, 'dP_B': dpb},
+        )
+
+    _patch_fake_compact_batch(monkeypatch, init_handler)
+    paused_src = tmp_path / 'r4_h5a_p2_paused'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=paused_src,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.20, 0.30), (0.06, 0.10)),
+            parametric_requirements=req,
+            method='sobol',
+            n_init=11,
+            n_iter=0,
+            seed=31,
+            control=ctrl,
+            workers=1,
+        )
+    src_doc = json.loads((paused_src / 'optimization.json').read_text(encoding='utf-8'))
+    assert src_doc['n_usable'] == 10
+    assert src_doc['coarse_pareto_indices'] == [0, 9]
+    # Exact HV of [0:(1.50,-0.40), 9:(1.30,-0.20)] above [0.95,-1.05]:
+    # (1.30 - 0.95) * (-0.20 - (-1.05)) + (1.50 - 1.30) * (-0.40 - (-1.05)) = 0.35*0.85 + 0.20*0.65 = 0.4275
+    assert src_doc['hypervolume'] == pytest.approx(0.4275, abs=1e-12)
+
+    # Restore real evaluate_compact_condition_batch and make ONLY reading the TARGET out_dir/design_0000/batch.json
+    # raise PermissionError (source archive reads and precheck stay normal).
+    monkeypatch.undo()
+    out_dir = tmp_path / 'r4_h5a_perm_err_out'
+    target_batch0 = (out_dir / 'design_0000' / 'batch.json').resolve()
+    orig_read_text = Path.read_text
+
+    def fail_target_batch0_read(self: Path, *args, **kwargs):
+        if self.resolve() == target_batch0:
+            raise PermissionError(f'simulated read denial on {self}')
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', fail_target_batch0_read)
+    live_reports: list[dict] = []
+    with pytest.raises(PermissionError, match='simulated read denial'):
+        opt.resume_parametric_optimization(
+            paused_src / 'optimization.json',
+            output_dir=out_dir,
+            control=ctrl,
+            workers=1,
+            on_update=lambda rec: live_reports.append(deepcopy(rec)),
+        )
+    monkeypatch.setattr(Path, 'read_text', orig_read_text)
+    assert live_reports, 'expected at least one live report before failure'
+    saved_doc = json.loads((out_dir / 'optimization.json').read_text(encoding='utf-8'))
+    last_live = live_reports[-1]['report']
+    # Exact HV of [8:(1.40,-0.50), 9:(1.30,-0.20)] above [0.95,-1.05]:
+    # (1.30 - 0.95) * (-0.20 - (-1.05)) + (1.40 - 1.30) * (-0.50 - (-1.05)) = 0.35*0.85 + 0.10*0.55 = 0.3525
+    expected_hv = 0.3525
+    for report in (saved_doc, last_live):
+        assert report['status'] == 'failed'
+        assert report['stop_reason'] == 'fatal_error'
+        row0 = report['history'][0]
+        assert row0['status'] == 'error'
+        assert row0['objectives'] is None
+        assert row0['model_y'] is None
+        assert 'failure_kind' not in row0
+        assert report['n_usable'] == 9
+        assert report['n_failed'] == 0
+        assert report['coarse_pareto_indices'] == [8, 9]
+        assert report['formal_coarse_pareto_indices'] == [8, 9]
+        assert report['hypervolume'] == pytest.approx(expected_hv, abs=1e-12)
+        assert report['formal_hypervolume'] == pytest.approx(expected_hv, abs=1e-12)

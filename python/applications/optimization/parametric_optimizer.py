@@ -2087,17 +2087,9 @@ def _run_parametric_optimization(
         batch_started = perf_counter()
         publish()
         primary_error: BaseException | None = None
-        batch_json_path = root / row['directory'] / 'batch.json'
-        saved_completed_batch_text = (
-            batch_json_path.read_text(encoding='utf-8')
-            if previous is not None and previous['status'] == 'completed' and batch_json_path.is_file()
-            else None
-        )
-        batch_called = False
         try:
             check_stop()
             candidates = space.build_condition_configs(row['x_decision'])
-            batch_called = True
             result = evaluate_batch(candidates, row['directory'], row['index'])
             if result['status'] != 'completed':
                 if previous is not None and previous['status'] == 'completed':
@@ -2167,10 +2159,7 @@ def _run_parametric_optimization(
             return False
         except (CancelledError, PausedRun) as exc:
             primary_error = exc
-            if previous is not None and previous['status'] == 'completed':
-                if batch_called and saved_completed_batch_text is not None:
-                    write_text(batch_json_path, saved_completed_batch_text)
-            else:
+            if previous is None or previous['status'] != 'completed':
                 row.update(status='paused' if isinstance(exc, PausedRun) else 'cancelled', reason=str(exc))
             raise
         except Exception as exc:
