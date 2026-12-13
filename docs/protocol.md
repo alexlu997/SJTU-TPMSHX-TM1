@@ -305,19 +305,23 @@ completed field header and metrics from the published output paths and reads fie
 ### Optimization studies
 
 `optimization.study` accepts two mutually exclusive formats.
-Continuous-field studies (`format = optimization_v1`, or omitted) take `config`, `conditions`, `field_spec`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, `mass_requirements` and a new `output_dir`.
+Continuous-field studies (`format = optimization_v1` or omitted) take `config`, `conditions`, `field_spec`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, `mass_requirements`, and a new `output_dir`.
 A null condition table uses the current case.
 Null mass requirements select the heat and pressure-drop objectives.
-Parametric 3D studies (`format = optimization_parametric_v1`, required) take `config`, `conditions` (1 to 4 entries or null), `parametric_space`, `parametric_requirements`, `method` (`qlognehvi`, `qlognei` or `sobol`), `n_init`, `n_iter`, `q_batch`, `seed` and a new `output_dir`.
-Parametric arguments lock `max_low_re_heat_share <= 0.05` and `allow_nu_re_extrapolation = false`.
+Parametric 3D studies require `format = optimization_parametric_v1` and `zones.enabled = false`.
+They take `config`, `conditions` (1 to 4 entries or null), `parametric_space`, `parametric_requirements`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, and a new `output_dir`.
+Supported parametric methods are `qlognehvi`, `qlognei`, and `sobol`.
+Parametric requests lock `max_low_re_heat_share <= 0.05`, `allow_nu_re_extrapolation = false`, `failure_exclusion_radius = 0.02`, and `max_consecutive_failures = 5`.
 Mixing continuous-field keys (`field_spec`, `mass_requirements`) with parametric keys (`parametric_space`, `parametric_requirements`) fails validation.
-To resume either format, give `optimization.resume` the `checkpoint_file` (`optimization.json`).
-To repeat either format, give `optimization.repeat` the `input_file` (`optimization-input.json`).
-Both dispatch on the saved `format` and take a new `output_dir`.
-Coarse-grid parametric studies pause at condition and design boundaries and cancel immediately; an interrupted coarse batch reruns its unfinished condition from the start on resume.
+To resume either format through the worker or CLI, give `optimization.resume` the `checkpoint_file` (`optimization.json`).
+To repeat either format through the worker or CLI, give `optimization.repeat` the `input_file` (`optimization-input.json`).
+Both routes dispatch on the saved `format` and require a new `output_dir`.
+Coarse-grid parametric studies pause at condition and design boundaries and check cancellation through `cancel_check` callbacks.
+On resume, an interrupted coarse batch reruns its unfinished condition from the start.
 All three routes accept an optional positive integer `workers` for the condition pool.
 The pool respects the job CPU limit.
-The GUI reads the method, condition count and dimension from the immutable input before it resumes a study.
+In the current release, GUI study submission, GUI resume, `optimization_live` view, `records.py` readers, and `optimization.export_ntop` support continuous-field `optimization_v1` studies only.
+Before GUI resume of a continuous-field study, the GUI reads the method, condition count, and dimension from the immutable input.
 The job child runs the optimizer and its Torch code.
 A large condition table uses the same file-backed submit as other job arguments, even when it exceeds 16 MiB.
 
@@ -341,7 +345,7 @@ the current callback. It selects up to four rows, with active rows first, follow
 waiting and completed rows. A condition ID has at most 120 characters in the update. Its stage can be
 null before work starts.
 
-The GUI handles the newest pending update. For a new revision, it reads the file and applies the text
+The GUI handles the newest pending update for continuous-field (`optimization_v1`) studies. For a new revision, it reads the file and applies the text
 and plot together. If that file is gone, it drops the update. Further samples for the displayed
 revision reuse the report and refresh the text. The `optimization_live` view keeps the objective axes and mass
 requirements. Each design has `batch.status = not_read_live`. Reading this view opens no batch or
@@ -350,7 +354,7 @@ and the matching condition result to show the strict verdict, any study exceptio
 final bounds. A terminal event without a report opens no file. If the last save failed after a
 study update, a saved report with status `running` shows the last saved progress. Its result controls stay disabled.
 
-`optimization.export_ntop` takes `study_dir`, `design_index`, `out_parent` and two or three sample
+`optimization.export_ntop` supports continuous-field (`optimization_v1`) studies only and takes `study_dir`, `design_index`, `out_parent` and two or three sample
 `counts`. Each export creates `ntop-design<index>-<UTC time>-<6 hex digits>` under the selected parent.
 The `directory` role gives that folder. The roles `csv_L`, `csv_t`, `csv_geometry`, `csv_controls` and
 `provenance` give `Lfield.csv`, `tfield.csv`, `geometry.csv`, `controls.csv` and `provenance.json`,

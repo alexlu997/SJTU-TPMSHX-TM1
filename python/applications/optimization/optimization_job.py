@@ -135,6 +135,8 @@ def parametric_study_arguments(
     from .parametric_objectives import validate_parametric_requirements
     from .parametric_space import PARAMETRIC_SPACE_FORMAT
 
+    if config.zones.enabled:
+        raise ValueError('parametric_v1 requires uniform cell geometry (zones disabled)')
     if rows is None:
         config.validate()
         validate_inlet_temperatures('当前', config.fluid_A.T_in_K, config.fluid_B.T_in_K,
@@ -186,9 +188,6 @@ def parametric_study_arguments(
         seed=seed,
         **policy,
     )
-    for opt_key in ('failure_exclusion_radius', 'max_consecutive_failures'):
-        if opt_key in options:
-            args[opt_key] = options.pop(opt_key)
     if options:
         raise ValueError(f'unsupported parametric study options: {sorted(options)}')
     return args
@@ -316,7 +315,10 @@ def _study(config, conditions, *, control, **settings):
 
         space_spec = dict(settings.pop('parametric_space'))
         requirements = settings.pop('parametric_requirements')
-        inputs = condition_inputs(_form_config(config), conditions)
+        cfg_obj = _form_config(config)
+        if cfg_obj.zones.enabled:
+            raise ValueError('parametric_v1 requires uniform cell geometry (zones disabled)')
+        inputs = condition_inputs(cfg_obj, conditions)
         control.check_cancelled()
         allowed_space = {
             'variables', 'bounds', 'port_template', 'arrangement',

@@ -914,17 +914,8 @@ class ParametricSpace:
         if n == 0:
             return np.zeros(0, dtype=bool)
 
-        # Respect monkeypatched check_analytic_feasibility in tests.
-        patched = (
-            type(self).check_analytic_feasibility is not _ORIG_CHECK_ANALYTIC_FEASIBILITY
-            or 'check_analytic_feasibility' in self.__dict__
-        )
-        if patched or capacity_reference is None:
-            return np.asarray(
-                [self.check_analytic_feasibility(row, observed_port_masks=observed_port_masks)['feasible']
-                 for row in arr],
-                dtype=bool,
-            )
+        if capacity_reference is None:
+            capacity_reference = self.build_capacity_reference()
 
         lower, upper = self.lower, self.upper
         feasible = np.all(np.isfinite(arr), axis=1) & np.all((arr >= lower) & (arr <= upper), axis=1)
@@ -1144,9 +1135,6 @@ class ParametricSpace:
         if self.base_config.flags.fixed_port_x_cells is not None:
             result['fixed_port_x_cells'] = list(self.base_config.flags.fixed_port_x_cells)
         return result
-
-
-_ORIG_CHECK_ANALYTIC_FEASIBILITY = ParametricSpace.check_analytic_feasibility
 
 
 def build_parametric_space(

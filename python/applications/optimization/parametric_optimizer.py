@@ -14,7 +14,6 @@ from copy import deepcopy
 from dataclasses import replace
 from importlib import import_module
 import json
-import math
 from pathlib import Path
 import shutil
 from time import perf_counter
@@ -25,7 +24,7 @@ from scipy import __version__ as scipy_version
 from scipy.spatial import cKDTree
 from scipy.stats import qmc
 
-from tm1.data_types.compute_config import ZoneInputConfig
+from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.file_io.text_file import write_text
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
@@ -193,7 +192,7 @@ def _generate_local_perturbations(
     seed: int,
     sigma: float = DEFAULT_LOCAL_SIGMA,
 ) -> np.ndarray:
-    """Draw deterministic truncated-Gaussian perturbations around feasible anchor points in [0, 1]^d."""
+    """Draw deterministic truncated-Gaussian perturbations around feasible anchor points in (0, 1)^d."""
     dim = anchors_unit.shape[1]
     if n_local <= 0 or anchors_unit.shape[0] == 0:
         return np.empty((0, dim), dtype=np.float64)
@@ -201,14 +200,20 @@ def _generate_local_perturbations(
     idx = rng.integers(0, anchors_unit.shape[0], size=n_local)
     centers = anchors_unit[idx]
     samples = centers + rng.normal(0.0, sigma, size=(n_local, dim))
-    # Rejection resample out-of-box draws up to 8 passes, then clip remaining boundary tails.
+    # Keep the deterministic 8-pass vectorized sequence for interior draws.
     for _ in range(8):
-        oob = (samples < 0.0) | (samples > 1.0)
+        oob = (samples <= 0.0) | (samples >= 1.0)
         if not np.any(oob):
-            break
+            return samples
         redraw = centers + rng.normal(0.0, sigma, size=(n_local, dim))
         samples = np.where(oob, redraw, samples)
-    return np.clip(samples, 0.0, 1.0)
+    # Continue deterministic rejection resampling only on remaining out-of-box coordinates (no boundary clipping).
+    oob = (samples <= 0.0) | (samples >= 1.0)
+    while np.any(oob):
+        n_oob = int(np.count_nonzero(oob))
+        samples[oob] = centers[oob] + rng.normal(0.0, sigma, size=n_oob)
+        oob = (samples <= 0.0) | (samples >= 1.0)
+    return samples
 
 
 def _next_power_of_two(n: int) -> int:
@@ -250,7 +255,7 @@ def select_initial_designs(
     accepted: list[np.ndarray] = []
     accepted_unit: list[np.ndarray] = []
     observed_masks: list[tuple[Any, Any]] = []
-    seed_tested = seed_accepted = seed_rejected = 0
+    seed_tested = seed_accepted = seed_excluded_analytic = seed_excluded_dedupe = seed_invalid = 0
 
     def try_accept(vec: np.ndarray) -> tuple[bool, str]:
         u = (vec - lower) / (upper - lower)
@@ -278,16 +283,18 @@ def select_initial_designs(
             try:
                 vec = np.asarray(reject_boolean(raw), dtype=np.float64)
             except (TypeError, ValueError):
-                seed_rejected += 1
+                seed_invalid += 1
                 continue
             if vec.ndim != 1 or vec.size != space.dim or not np.all(np.isfinite(vec)):
-                seed_rejected += 1
+                seed_invalid += 1
                 continue
-            ok, _ = try_accept(vec)
+            ok, reason = try_accept(vec)
             if ok:
                 seed_accepted += 1
+            elif reason == 'dedupe':
+                seed_excluded_dedupe += 1
             else:
-                seed_rejected += 1
+                seed_excluded_analytic += 1
 
     sobol_tested = 0
     sobol_accepted = 0
@@ -337,11 +344,15 @@ def select_initial_designs(
         )
 
     total_tested = seed_tested + sobol_tested
-    total_excluded_analytic = seed_rejected + sobol_excluded_analytic
+    total_excluded_analytic = seed_excluded_analytic + sobol_excluded_analytic
+    seed_rejected = seed_excluded_analytic + seed_excluded_dedupe + seed_invalid
     summary = {
         'seed_tested': seed_tested,
         'seed_accepted': seed_accepted,
         'seed_rejected': seed_rejected,
+        'seed_excluded_analytic': seed_excluded_analytic,
+        'seed_excluded_dedupe': seed_excluded_dedupe,
+        'seed_invalid': seed_invalid,
         'sobol_tested': sobol_tested,
         'sobol_accepted': sobol_accepted,
         'sobol_excluded_analytic': sobol_excluded_analytic,
@@ -387,10 +398,7 @@ def build_filtered_candidate_pool(
     if pool_max_global > pool_global:
         mid = min(pool_global * 4, pool_max_global)
         round_globals.append(mid)
-        if mid < pool_max_global:
-            round_globals.append(pool_max_global)
-        else:
-            round_globals.append(pool_max_global)
+        round_globals.append(pool_max_global)
     else:
         round_globals.extend([pool_max_global, pool_max_global])
 
@@ -398,11 +406,15 @@ def build_filtered_candidate_pool(
     total_excluded_dedupe = 0
     total_excluded_failure = 0
     total_excluded_analytic = 0
+    replaced_feasible = 0
+    rounds_log: list[dict[str, int]] = []
     rounds_used = 0
     surviving_unit = np.empty((0, dim), dtype=np.float64)
     surviving_phys = np.empty((0, dim), dtype=np.float64)
 
     for round_idx, n_global in enumerate(round_globals):
+        if round_idx > 0 and surviving_unit.shape[0] > 0:
+            replaced_feasible += int(surviving_unit.shape[0])
         rounds_used = round_idx + 1
         round_seed = seed + 100003 * round_idx
         global_unit = _sobol_block_unit(dim, round_seed, n_global)
@@ -446,6 +458,7 @@ def build_filtered_candidate_pool(
         total_excluded_analytic += excluded_analytic
 
         # 4. Dedupe within the surviving pool.
+        extra_dups = 0
         if np.any(keep):
             cand_unit = pool_unit[keep]
             unique_mask = _dedupe_unit_pool(cand_unit, dedupe_tol)
@@ -455,11 +468,20 @@ def build_filtered_candidate_pool(
             cand_phys = np.clip(lower + cand_unit * (upper - lower), lower, upper)
             surviving_unit = cand_unit
             surviving_phys = cand_phys
-            if surviving_unit.shape[0] >= q_batch:
-                break
         else:
             surviving_unit = np.empty((0, dim), dtype=np.float64)
             surviving_phys = np.empty((0, dim), dtype=np.float64)
+
+        rounds_log.append({
+            'round': round_idx + 1,
+            'generated': n_raw,
+            'excluded_dedupe': excluded_dedupe + extra_dups,
+            'excluded_failure_radius': excluded_failure,
+            'excluded_analytic': excluded_analytic,
+            'surviving': int(surviving_unit.shape[0]),
+        })
+        if surviving_unit.shape[0] >= q_batch:
+            break
 
     stats = {
         'pool_total': total_generated,
@@ -467,7 +489,9 @@ def build_filtered_candidate_pool(
         'excluded_dedupe': total_excluded_dedupe,
         'excluded_failure_radius': total_excluded_failure,
         'excluded_analytic': total_excluded_analytic,
+        'replaced_feasible': replaced_feasible,
         'rounds_used': rounds_used,
+        'rounds': rounds_log,
         'has_feasible_anchors': bool(anc_unit.shape[0] > 0),
         'exclusion_ratio': float(total_excluded_analytic / total_generated) if total_generated > 0 else 0.0,
     }
@@ -609,15 +633,17 @@ def _propose_parametric_bo(
         acq_elapsed_s = perf_counter() - t_acq0
 
     sel_np = selected_unit.detach().cpu().numpy().reshape(q_batch, space.dim)
-    # Match each selected discrete unit point back to its exact screened pool_phys row.
+    # Match each selected discrete unit point back to its exact screened pool_phys row (no off-pool fallback).
     proposed_rows: list[np.ndarray] = []
     for row_idx in range(q_batch):
         dists = np.max(np.abs(pool_unit - sel_np[row_idx]), axis=1)
         best_idx = int(np.argmin(dists))
-        if float(dists[best_idx]) <= 1e-12:
-            proposed_rows.append(pool_phys[best_idx].copy())
-        else:
-            proposed_rows.append(np.clip(lower + sel_np[row_idx] * (upper - lower), lower, upper))
+        if float(dists[best_idx]) > 1e-12:
+            raise ValueError(
+                f'discrete acquisition returned a point outside the screened candidate pool '
+                f'(min L_inf distance={float(dists[best_idx]):.3e})'
+            )
+        proposed_rows.append(pool_phys[best_idx].copy())
     proposed = np.asarray(proposed_rows, dtype=np.float64)
     # Authoritative analytic check on every proposed design before leaving proposal stage.
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
@@ -747,12 +773,101 @@ def _saved_conditions(frozen: Mapping[str, Any]) -> list[ConditionInput]:
     ]
 
 
+_FORBIDDEN_COARSE_RECOMMENDATION_KEYS = frozenset({
+    'recommended_indices',
+    'formal_recommended_indices',
+    'exploration_recommended_indices',
+    'fine_pareto_indices',
+    'fine_checks',
+})
+
+
+def _summarize_design_drag_sources(design_cond_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Build a design-level drag-source summary from this design's own condition rows only."""
+    basis = check_study_drag_basis_consistency(design_cond_rows)
+    if not basis['consistent']:
+        raise ValueError(
+            'parametric design mixed incompatible per-side drag sources across conditions: '
+            + '; '.join(basis['signatures'])
+        )
+    summary: dict[str, Any] = {}
+    for side in ('A', 'B'):
+        entries: list[dict[str, Any]] = []
+        for cond_row in design_cond_rows:
+            elig = cond_row.get('eligibility')
+            ds = elig.get('drag_sources') if isinstance(elig, Mapping) else None
+            if not isinstance(ds, Mapping):
+                ds = cond_row.get('drag_sources')
+            if isinstance(ds, Mapping) and isinstance(ds.get(side), Mapping) and ds[side]:
+                entries.append(dict(ds[side]))
+        if not entries:
+            continue
+        merged = dict(entries[0])
+        if len(entries) > 1:
+            all_keys = set().union(*(e.keys() for e in entries))
+            for k in list(all_keys):
+                if any(k not in e or e[k] != merged.get(k) for e in entries[1:]):
+                    merged.pop(k, None)
+        summary[side] = merged
+    return summary
+
+
+def _summarize_coarse_qualification(
+    cond_elig: Mapping[str, Any],
+    ids: Sequence[str],
+) -> tuple[bool, bool]:
+    """Aggregate coarse formal and exploration qualification using shared verification policy semantics."""
+    eligs = [cond_elig.get(cid) for cid in ids]
+    if not eligs or not all(isinstance(e, Mapping) for e in eligs):
+        return False, False
+    unapproved = [r for e in eligs for r in (e.get('unapproved_rejects') or ())]
+    exceptions = [r for e in eligs for r in (e.get('exceptions_used') or ())]
+    transfers = [r for e in eligs for r in (e.get('transfer_flags') or ())]
+    extraps = [r for e in eligs for r in (e.get('extrapolation_flags') or ())]
+    design_ok = all(bool(e.get('design_eligible', e.get('formal_eligible'))) for e in eligs)
+    research_ok = all(
+        bool(e.get('research_admitted', e.get('formal_eligible') or e.get('exploration_eligible')))
+        for e in eligs
+    )
+    coarse_formal = (
+        design_ok
+        and all(bool(e.get('formal_eligible')) for e in eligs)
+        and not exceptions
+        and not transfers
+        and not extraps
+        and not unapproved
+    )
+    coarse_expl = (
+        not coarse_formal
+        and research_ok
+        and all(
+            bool(e.get('formal_eligible')) or bool(e.get('exploration_eligible'))
+            for e in eligs
+        )
+        and (bool(exceptions) or any(bool(e.get('exploration_eligible')) for e in eligs))
+        and not unapproved
+    )
+    return coarse_formal, coarse_expl
+
+
 def _validate_saved_parametric_policy(data: Mapping[str, Any], label: str) -> None:
-    """Reject any JSON or resume tampering with parametric low-Re or high-Re switches."""
+    """Reject any JSON or resume tampering with parametric low-Re, high-Re, or locked failure-policy switches."""
     if data.get('format') != PARAMETRIC_OPTIMIZATION_FORMAT:
         raise ValueError(f'{label}: expected format {PARAMETRIC_OPTIMIZATION_FORMAT!r}')
     if data.get('allow_nu_re_extrapolation', False) is not False:
         raise ValueError(f'{label}: allow_nu_re_extrapolation is forbidden on the parametric path')
+    if 'failure_exclusion_radius' in data:
+        rad = data.get('failure_exclusion_radius')
+        if isinstance(rad, bool) or not isinstance(rad, (int, float)) or float(rad) != DEFAULT_FAILURE_EXCLUSION_RADIUS:
+            raise ValueError(
+                f'{label}: failure_exclusion_radius is locked at {DEFAULT_FAILURE_EXCLUSION_RADIUS}, got {rad!r}'
+            )
+    if 'max_consecutive_failures' in data:
+        k_stop = data.get('max_consecutive_failures')
+        if type(k_stop) is not int or k_stop != DEFAULT_CONSECUTIVE_FAILURE_STOP:
+            raise ValueError(
+                f'{label}: max_consecutive_failures is locked at {DEFAULT_CONSECUTIVE_FAILURE_STOP}, got {k_stop!r}'
+            )
     space_doc = data.get('parametric_space')
     if not isinstance(space_doc, Mapping):
         raise ValueError(f'{label}: missing parametric_space')
@@ -806,8 +921,24 @@ def _check_saved_parametric_search(
     initial_sobol_cursor: int,
     space: ParametricSpace,
     requirements: Mapping[str, Any],
+    source_root: Path,
 ) -> None:
     _validate_saved_parametric_policy(record, 'optimization.json')
+    if record.get('stop_reason') == 'fatal_error':
+        raise ValueError('cannot resume from a fatal error parametric study record')
+    if record.get('verification_coverage') != 'none':
+        raise ValueError(
+            f'coarse-only parametric study requires verification_coverage="none", got {record.get("verification_coverage")!r}'
+        )
+    if record.get('recommendation_track') != 'not_final_checked':
+        raise ValueError(
+            f'coarse-only parametric study requires recommendation_track="not_final_checked", '
+            f'got {record.get("recommendation_track")!r}'
+        )
+    forbidden_present = sorted(_FORBIDDEN_COARSE_RECOMMENDATION_KEYS.intersection(record.keys()))
+    if forbidden_present:
+        raise ValueError(f'coarse-only parametric study must not carry fine/recommendation keys: {forbidden_present}')
+
     for key, value in frozen.items():
         if key == 'conditions':
             current, saved = deepcopy(record.get(key)), deepcopy(value)
@@ -835,18 +966,31 @@ def _check_saved_parametric_search(
     ):
         raise ValueError('saved parametric budget, baseline contract, or initial designs differ')
 
+    history = record.get('history')
+    if not isinstance(history, list):
+        raise ValueError('saved parametric history must be a list')
+    if any(isinstance(row, Mapping) and row.get('status') == 'error' for row in history):
+        raise ValueError('cannot resume from a parametric study record containing fatal error rows')
+
     lower, upper = space.lower, space.upper
     decisions: list[tuple[int, list[float]]] = [(0, x) for x in initial_designs.tolist()]
     proposals = record.get('proposals')
     if not isinstance(proposals, list) or len(proposals) > n_iter:
         raise ValueError('saved parametric search has invalid proposals')
     replay_cursor = initial_sobol_cursor
+    replay_eval_unit = _normalize_x(initial_designs, lower, upper)
     replay_eval = initial_designs.copy()
+    replay_fail_list: list[list[float]] = [
+        row['x_decision'] for row in history[:n_init]
+        if isinstance(row, Mapping) and row.get('status') == 'failed' and 'x_decision' in row
+    ]
     replay_masks: list[tuple[Any, Any]] = []
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
-    if frozen['method'] == 'sobol' and port_vars_active:
+    if port_vars_active:
         for x_init in initial_designs:
             chk = space.check_analytic_feasibility(x_init)
+            if not chk['feasible']:
+                raise ValueError('saved parametric initial design failed analytic pre-screen')
             if chk['port_fraction_state'] is not None and chk['port_mask_signature'] is not None:
                 replay_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
     replay_cap = space.build_capacity_reference() if frozen['method'] == 'sobol' and proposals else None
@@ -875,29 +1019,69 @@ def _check_saved_parametric_search(
             if proposal.get('sobol_cursor') != replay_cursor:
                 raise ValueError('saved parametric Sobol cursor differs from the seeded sequence')
             replay_eval = np.vstack((replay_eval, expected_sobol))
+            replay_eval_unit = np.vstack((replay_eval_unit, _normalize_x(expected_sobol, lower, upper)))
             if port_vars_active:
                 for x_vec in expected_sobol:
                     chk = space.check_analytic_feasibility(x_vec)
                     if chk['port_fraction_state'] is not None and chk['port_mask_signature'] is not None:
                         replay_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
+        else:
+            # Verify every BO proposal chronologically against dedupe, failure radius, and full analytic constraints.
+            fail_unit_now = (
+                _normalize_x(np.asarray(replay_fail_list, dtype=np.float64), lower, upper)
+                if replay_fail_list
+                else np.empty((0, space.dim), dtype=np.float64)
+            )
+            for x_vec in values:
+                u_vec = _normalize_x(x_vec.reshape(1, -1), lower, upper)
+                if replay_eval_unit.shape[0] > 0:
+                    if float(_linf_min_distances(u_vec, replay_eval_unit)[0]) <= DEFAULT_DEDUPE_TOL:
+                        raise ValueError('saved parametric BO proposal duplicates a previously evaluated or batch design')
+                if fail_unit_now.shape[0] > 0:
+                    if float(_linf_min_distances(u_vec, fail_unit_now)[0]) <= DEFAULT_FAILURE_EXCLUSION_RADIUS:
+                        raise ValueError('saved parametric BO proposal lies inside the failure exclusion radius')
+                chk = space.check_analytic_feasibility(
+                    x_vec,
+                    observed_port_masks=replay_masks if port_vars_active else None,
+                )
+                if not chk['feasible']:
+                    raise ValueError(
+                        f'saved parametric BO proposal failed authoritative analytic pre-screen: {chk["reasons"]}'
+                    )
+                if port_vars_active and chk['port_fraction_state'] is not None and chk['port_mask_signature'] is not None:
+                    replay_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
+                replay_eval = np.vstack((replay_eval, x_vec.reshape(1, -1)))
+                replay_eval_unit = np.vstack((replay_eval_unit, u_vec))
+        # Advance true physical failed points observed in this iteration before checking the next iteration.
+        iter_start = n_init + (iteration - 1) * q_batch
+        iter_end = iter_start + q_batch
+        for row in history[iter_start:iter_end]:
+            if isinstance(row, Mapping) and row.get('status') == 'failed' and 'x_decision' in row:
+                replay_fail_list.append(row['x_decision'])
         decisions.extend((iteration, x) for x in values.tolist())
 
-    history = record.get('history')
-    if not isinstance(history, list) or len(history) > len(decisions):
+    if len(history) > len(decisions):
         raise ValueError('saved parametric history exceeds the proposed design budget')
+    expected_cids = [row['condition_id'] for row in frozen['conditions']]
     states = {'not_run', 'running', 'completed', 'failed', 'paused', 'cancelled'}
     for index, (row, (iteration, decision)) in enumerate(zip(history, decisions)):
         if (
-            row.get('index') != index
+            not isinstance(row, Mapping)
+            or row.get('index') != index
             or row.get('directory') != f'design_{index:04d}'
             or row.get('iteration') != iteration
             or row.get('x_decision') != decision
             or row.get('status') not in states
         ):
             raise ValueError('saved parametric history differs from the proposed design sequence')
+        expected_params = space.decode_decision(decision)
+        if row.get('params') != expected_params:
+            raise ValueError(f'saved parametric design {index} params differ from decoded decision')
         if row['status'] == 'completed':
             if 'failure_kind' in row:
                 raise ValueError('completed parametric design must not carry failure_kind')
+            if row.get('point_verification_status') != 'pending_fine_check':
+                raise ValueError('completed coarse parametric design must have point_verification_status="pending_fine_check"')
             y = parametric_model_observation(row['objectives'], requirements)
             if row.get('model_y') != y or not np.all(np.isfinite(y)):
                 raise ValueError('saved parametric objectives differ from model observations')
@@ -906,8 +1090,23 @@ def _check_saved_parametric_search(
         else:
             if row.get('objectives') is not None or row.get('model_y') is not None:
                 raise ValueError('unfinished or failed parametric design has usable observations')
-            if row['status'] == 'failed' and row.get('failure_kind') not in _FAILURE_KINDS:
-                raise ValueError('failed parametric design requires a valid failure_kind')
+            if row.get('point_verification_status') is not None:
+                raise ValueError('unfinished or failed parametric design must not carry point_verification_status')
+            if row['status'] == 'failed':
+                if row.get('failure_kind') not in _FAILURE_KINDS:
+                    raise ValueError('failed parametric design requires a valid failure_kind')
+                # Verify real saved batch.json evidence before allowing resume to skip this failed row.
+                batch_path = source_root / row['directory'] / 'batch.json'
+                if not batch_path.is_file():
+                    raise ValueError(f'failed parametric design {index} is missing saved batch.json evidence')
+                batch_doc = json.loads(batch_path.read_text(encoding='utf-8'))
+                if not isinstance(batch_doc, Mapping) or batch_doc.get('status') != 'failed':
+                    raise ValueError(f'failed parametric design {index} batch.json does not confirm a batch failure')
+                batch_cids = [c.get('condition_id') for c in batch_doc.get('conditions', ()) if isinstance(c, Mapping)]
+                if batch_cids != expected_cids:
+                    raise ValueError(f'failed parametric design {index} batch.json condition IDs differ from study')
+                if _batch_failure_kind(batch_doc) != row['failure_kind']:
+                    raise ValueError(f'failed parametric design {index} failure_kind differs from saved batch.json')
 
     expected_ref = parametric_reference_point(
         requirements,
@@ -931,8 +1130,6 @@ def run_parametric_optimization(
     n_iter: int = 12,
     q_batch: int = 1,
     seed: int = 7,
-    failure_exclusion_radius: float = DEFAULT_FAILURE_EXCLUSION_RADIUS,
-    max_consecutive_failures: int = DEFAULT_CONSECUTIVE_FAILURE_STOP,
     initial_candidates: Sequence[Sequence[float]] | None = None,
     min_cells_per_axis: int = DEFAULT_MIN_CELLS_PER_AXIS,
     min_port_width_m: float = DEFAULT_MIN_PORT_WIDTH_M,
@@ -961,8 +1158,6 @@ def run_parametric_optimization(
         n_iter=n_iter,
         q_batch=q_batch,
         seed=seed,
-        failure_exclusion_radius=failure_exclusion_radius,
-        max_consecutive_failures=max_consecutive_failures,
         initial_candidates=initial_candidates,
         min_cells_per_axis=min_cells_per_axis,
         min_port_width_m=min_port_width_m,
@@ -1011,8 +1206,6 @@ def resume_parametric_optimization(
         n_iter=frozen['n_iter'],
         q_batch=frozen['q_batch'],
         seed=frozen['seed'],
-        failure_exclusion_radius=frozen['failure_exclusion_radius'],
-        max_consecutive_failures=frozen['max_consecutive_failures'],
         initial_candidates=frozen.get('initial_candidates'),
         allow_low_re_corners=frozen['allow_low_re_corners'],
         max_low_re_heat_share=frozen['max_low_re_heat_share'],
@@ -1061,8 +1254,6 @@ def repeat_parametric_optimization(
         n_iter=frozen['n_iter'],
         q_batch=frozen['q_batch'],
         seed=frozen['seed'],
-        failure_exclusion_radius=frozen['failure_exclusion_radius'],
-        max_consecutive_failures=frozen['max_consecutive_failures'],
         initial_candidates=frozen.get('initial_candidates'),
         allow_low_re_corners=frozen['allow_low_re_corners'],
         max_low_re_heat_share=frozen['max_low_re_heat_share'],
@@ -1092,8 +1283,6 @@ def _run_parametric_optimization(
     n_iter: int = 12,
     q_batch: int = 1,
     seed: int = 7,
-    failure_exclusion_radius: float = DEFAULT_FAILURE_EXCLUSION_RADIUS,
-    max_consecutive_failures: int = DEFAULT_CONSECUTIVE_FAILURE_STOP,
     initial_candidates: Sequence[Sequence[float]] | None = None,
     min_cells_per_axis: int = DEFAULT_MIN_CELLS_PER_AXIS,
     min_port_width_m: float = DEFAULT_MIN_PORT_WIDTH_M,
@@ -1116,24 +1305,18 @@ def _run_parametric_optimization(
         ('n_iter', n_iter, 0),
         ('q_batch', q_batch, 1),
         ('seed', seed, 0),
-        ('max_consecutive_failures', max_consecutive_failures, 1),
     ):
         if type(value) is not int or value < minimum:
             raise ValueError(f'{name} must be an integer >= {minimum}')
-    reject_boolean(failure_exclusion_radius)
-    if (
-        not isinstance(failure_exclusion_radius, (int, float))
-        or not math.isfinite(failure_exclusion_radius)
-        or not (0.0 <= float(failure_exclusion_radius) < 1.0)
-    ):
-        raise ValueError(
-            f'failure_exclusion_radius must be finite in [0, 1), got {failure_exclusion_radius!r}'
-        )
-    excl_radius = float(failure_exclusion_radius)
+    excl_radius = DEFAULT_FAILURE_EXCLUSION_RADIUS
+    max_consecutive_failures = DEFAULT_CONSECUTIVE_FAILURE_STOP
 
     raw_inputs = deepcopy(tuple(conditions))
     if not raw_inputs or len(raw_inputs) > 4:
         raise ValueError('parametric_v1 requires 1 to 4 operating conditions')
+    for cid, cfg, _, _ in raw_inputs:
+        if isinstance(cfg, ComputeConfig) and cfg.zones.enabled:
+            raise ValueError(f'{cid}: parametric_v1 requires uniform cell geometry (zones disabled)')
     ids = tuple(row[0] for row in raw_inputs)
     requirements = validate_parametric_requirements(parametric_requirements, ids)
     mode = requirements['objective_mode']
@@ -1147,7 +1330,6 @@ def _run_parametric_optimization(
             cid,
             replace(
                 cfg,
-                zones=ZoneInputConfig(),
                 fluid_A=replace(cfg.fluid_A, mass_flow_kg_s=float(a)),
                 fluid_B=replace(cfg.fluid_B, mass_flow_kg_s=float(b)),
             ),
@@ -1255,7 +1437,7 @@ def _run_parametric_optimization(
         if saved_input != frozen:
             raise ValueError('saved parametric input or software versions differ from this execution')
         _check_saved_parametric_search(
-            saved, frozen, initial_designs, initial_sobol_cursor, space, requirements,
+            saved, frozen, initial_designs, initial_sobol_cursor, space, requirements, source_root,
         )
         from tm1.file_io.file_snapshot import copy_saved_file
 
@@ -1300,6 +1482,10 @@ def _run_parametric_optimization(
         'hypervolume': None,
         'hypervolume_status': 'not_applicable' if mode != 'pareto_q_dp' else 'unavailable',
         'hypervolume_history': [],
+        'formal_hypervolume': None,
+        'exploration_hypervolume': None,
+        'formal_hypervolume_history': [],
+        'exploration_hypervolume_history': [],
         'verification_coverage': 'none',
         'recommendation_track': 'not_final_checked',
         'initial_designs': initial_designs.tolist(),
@@ -1308,7 +1494,7 @@ def _run_parametric_optimization(
             'initial': deepcopy(init_prescreen),
             'iterations': [],
             'total_tested': init_prescreen['seed_tested'] + init_prescreen['sobol_tested'],
-            'total_excluded_analytic': init_prescreen['seed_rejected'] + init_prescreen['sobol_excluded_analytic'],
+            'total_excluded_analytic': init_prescreen['seed_excluded_analytic'] + init_prescreen['sobol_excluded_analytic'],
             'analytic_exclusion_ratio': init_prescreen['exclusion_ratio'],
         },
         'proposals': [],
@@ -1330,24 +1516,25 @@ def _run_parametric_optimization(
         'per_side_accuracy_statement': deepcopy(PER_SIDE_ACCURACY_STATEMENT),
     }
     if resume_from is not None:
-        record = deepcopy(saved)
-        record.update(
-            status='running',
-            stage='initial',
-            iteration=0,
-            reason=None,
-            stop_reason=None,
-            workers=workers,
-            resumed_from=str(source_root),
-        )
-        history = record['history']
+        # Reconstruct from canonical template rather than copying untrusted top-level keys from saved report.
+        history = deepcopy(saved['history'])
+        record['history'] = history
+        record['proposals'] = deepcopy(saved['proposals'])
+        record['ref_point'] = deepcopy(saved.get('ref_point'))
+        saved_prescreen = saved.get('analytic_prescreen')
+        if isinstance(saved_prescreen, Mapping) and isinstance(saved_prescreen.get('iterations'), list):
+            record['analytic_prescreen']['iterations'] = deepcopy(saved_prescreen['iterations'])
+        record['elapsed_s'] = float(saved.get('elapsed_s', 0.0))
+        record['resumed_from'] = str(source_root)
 
     # Track port masks from resumed proposals/history so mask degeneration stays consistent.
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
     if resume_from is not None and port_vars_active:
         for prop in record['proposals']:
             for x_vec in prop['x_decisions']:
-                chk = space.check_analytic_feasibility(x_vec)
+                chk = space.check_analytic_feasibility(x_vec, observed_port_masks=observed_port_masks)
+                if not chk['feasible']:
+                    raise ValueError(f'resumed parametric proposal failed analytic feasibility: {chk["reasons"]}')
                 if chk['port_fraction_state'] is not None and chk['port_mask_signature'] is not None:
                     observed_port_masks.append((chk['port_fraction_state'], chk['port_mask_signature']))
 
@@ -1386,7 +1573,8 @@ def _run_parametric_optimization(
     def refresh_prescreen_totals() -> None:
         init_p = record['analytic_prescreen']['initial']
         tested = int(init_p['seed_tested'] + init_p['sobol_tested'])
-        excl = int(init_p['seed_rejected'] + init_p['sobol_excluded_analytic'])
+        seed_excl = int(init_p.get('seed_excluded_analytic', init_p.get('seed_rejected', 0)))
+        excl = int(seed_excl + init_p['sobol_excluded_analytic'])
         for it_p in record['analytic_prescreen']['iterations']:
             tested += int(it_p['pool_total'])
             excl += int(it_p['excluded_analytic'])
@@ -1498,28 +1686,49 @@ def _run_parametric_optimization(
                 ref_pt = record.get('ref_point')
                 if ref_pt is not None and len(rows) > 0:
                     record['hypervolume'] = compute_hypervolume(obj_vals, ref_pt, feasible_mask=feas_mask)
+                    record['formal_hypervolume'] = compute_hypervolume(obj_vals, ref_pt, feasible_mask=formal_mask)
+                    record['exploration_hypervolume'] = compute_hypervolume(obj_vals, ref_pt, feasible_mask=expl_mask)
                     record['hypervolume_status'] = 'available'
                 else:
                     record['hypervolume'] = None
+                    record['formal_hypervolume'] = None
+                    record['exploration_hypervolume'] = None
                     record['hypervolume_status'] = 'unavailable'
-                # Recompute monotonic hypervolume history across all evaluated steps.
+                # Recompute monotonic overall and per-track hypervolume histories across all evaluated steps.
                 hv_hist: list[float | None] = []
+                formal_hv_hist: list[float | None] = []
+                expl_hv_hist: list[float | None] = []
                 if ref_pt is not None:
                     seen_y: list[list[float]] = []
                     seen_f: list[bool] = []
+                    seen_formal: list[bool] = []
+                    seen_expl: list[bool] = []
                     for row in history:
                         if row['status'] not in ('completed', 'failed'):
                             continue
                         if row['status'] == 'completed':
                             seen_y.append(row['model_y'][:2])
-                            seen_f.append(bool(row['feasible']))
+                            is_feas = bool(row['feasible'])
+                            is_formal = is_feas and bool(row.get('coarse_formal_eligible'))
+                            is_expl = is_feas and bool(row.get('coarse_exploration_eligible')) and not is_formal
+                            seen_f.append(is_feas)
+                            seen_formal.append(is_formal)
+                            seen_expl.append(is_expl)
                         hv_hist.append(compute_hypervolume(seen_y, ref_pt, feasible_mask=seen_f))
+                        formal_hv_hist.append(compute_hypervolume(seen_y, ref_pt, feasible_mask=seen_formal))
+                        expl_hv_hist.append(compute_hypervolume(seen_y, ref_pt, feasible_mask=seen_expl))
                 record['hypervolume_history'] = hv_hist
+                record['formal_hypervolume_history'] = formal_hv_hist
+                record['exploration_hypervolume_history'] = expl_hv_hist
             else:
                 record['ref_point'] = None
                 record['hypervolume'] = None
+                record['formal_hypervolume'] = None
+                record['exploration_hypervolume'] = None
                 record['hypervolume_status'] = 'not_applicable'
                 record['hypervolume_history'] = []
+                record['formal_hypervolume_history'] = []
+                record['exploration_hypervolume_history'] = []
 
             refresh_prescreen_totals()
             record['elapsed_s'] = prior_elapsed + perf_counter() - started
@@ -1661,12 +1870,7 @@ def _run_parametric_optimization(
                 raise ValueError('completed parametric condition batch returned nonfinite objectives')
 
             cond_elig = {cid: summaries[cid].get('eligibility') for cid in ids}
-            coarse_formal = all(
-                bool((cond_elig[cid] or {}).get('formal_eligible')) for cid in ids
-            )
-            coarse_expl = all(
-                bool((cond_elig[cid] or {}).get('exploration_eligible')) for cid in ids
-            )
+            coarse_formal, coarse_expl = _summarize_coarse_qualification(cond_elig, ids)
             design_cond_rows = list(result.get('conditions', ()))
             basis_check = check_study_drag_basis_consistency([*all_completed_condition_rows, *design_cond_rows])
             if not basis_check['consistent']:
@@ -1674,6 +1878,7 @@ def _run_parametric_optimization(
                     'parametric study mixed incompatible per-side drag sources: '
                     + '; '.join(basis_check['signatures'])
                 )
+            design_drag_summary = _summarize_design_drag_sources(design_cond_rows)
             all_completed_condition_rows.extend(design_cond_rows)
 
             row.pop('failure_kind', None)
@@ -1688,7 +1893,7 @@ def _run_parametric_optimization(
                 coarse_exploration_eligible=coarse_expl,
                 point_verification_status='pending_fine_check',
                 condition_eligibility=cond_elig,
-                drag_sources=basis_check['drag_sources'],
+                drag_sources=design_drag_summary,
             )
             if mode == 'pareto_q_dp' and record.get('ref_point') is None:
                 record['ref_point'] = parametric_reference_point(requirements, n_completed=1)
@@ -1700,18 +1905,24 @@ def _run_parametric_optimization(
             raise
         except Exception as exc:
             primary_error = exc
-            row.update(
-                status='failed',
-                failure_kind='other',
-                reason=f'{type(exc).__name__}: {exc}',
-                objectives=None,
-                constraint_checks=None,
-                model_y=None,
-                feasible=None,
-                coarse_formal_eligible=None,
-                coarse_exploration_eligible=None,
-                point_verification_status=None,
-            )
+            record['stop_reason'] = 'fatal_error'
+            if previous is not None and previous['status'] == 'completed':
+                row.clear()
+                row.update(previous)
+            else:
+                row.pop('failure_kind', None)
+                row.update(
+                    status='error',
+                    reason=f'{type(exc).__name__}: {exc}',
+                    objectives=None,
+                    constraint_checks=None,
+                    model_y=None,
+                    feasible=None,
+                    coarse_formal_eligible=None,
+                    coarse_exploration_eligible=None,
+                    point_verification_status=None,
+                    drag_sources=None,
+                )
             raise
         finally:
             row['elapsed_s'] = float((previous or {}).get('elapsed_s', 0.0)) + perf_counter() - batch_started
@@ -1850,7 +2061,9 @@ def _run_parametric_optimization(
                     'excluded_dedupe': prop_stats['excluded_dedupe'],
                     'excluded_failure_radius': prop_stats['excluded_failure_radius'],
                     'excluded_analytic': prop_stats['excluded_analytic'],
+                    'replaced_feasible': prop_stats.get('replaced_feasible', 0),
                     'rounds_used': prop_stats['rounds_used'],
+                    'rounds': prop_stats.get('rounds', []),
                     'has_feasible_anchors': prop_stats['has_feasible_anchors'],
                     'exclusion_ratio': prop_stats['exclusion_ratio'],
                 })
@@ -1903,10 +2116,11 @@ def _run_parametric_optimization(
         raise
     except Exception as exc:
         primary_error = exc
-        record.update(status='failed', reason=f'{type(exc).__name__}: {exc}')
+        record.update(status='failed', stop_reason='fatal_error', reason=f'{type(exc).__name__}: {exc}')
         for row in history:
             if row['status'] == 'running':
-                row.update(status='failed', failure_kind='other', reason=record['reason'])
+                row.pop('failure_kind', None)
+                row.update(status='error', reason=record['reason'])
         raise
     finally:
         try:

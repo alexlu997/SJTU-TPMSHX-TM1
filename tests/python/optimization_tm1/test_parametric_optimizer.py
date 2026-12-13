@@ -77,9 +77,17 @@ def _make_summary(
     T_out_A: float = 340.0,
     T_out_B: float = 385.0,
     formal: bool = True,
-    exploration: bool = True,
+    exploration: bool = False,
+    exceptions_used: list[str] | None = None,
+    unapproved_rejects: list[str] | None = None,
+    research_admitted: bool | None = None,
     drag_sources: dict | None = None,
 ) -> dict:
+    if formal and exploration:
+        raise ValueError('single-condition formal and exploration eligibility are mutually exclusive')
+    exc_list = list(exceptions_used) if exceptions_used is not None else (['low_re_corners'] if exploration else [])
+    rej_list = list(unapproved_rejects) if unapproved_rejects is not None else []
+    admitted = bool(formal or exploration) if research_admitted is None else bool(research_admitted)
     perf = PerformanceResult(
         result_id='perf-1',
         source_result_id='res-1',
@@ -96,7 +104,7 @@ def _make_summary(
             'definition': 'result_qualification_v1',
             'source_result_id': 'res-1',
             'design': {'eligible': formal},
-            'optimization': {'passed': exploration, 'reasons': []},
+            'optimization': {'passed': admitted, 'reasons': list(rej_list)},
         },
     )
     ds = drag_sources or {
@@ -106,13 +114,13 @@ def _make_summary(
     elig = {
         'design_eligible': formal,
         'strict_optimization_passed': formal,
-        'research_admitted': exploration,
+        'research_admitted': admitted,
         'formal_eligible': formal,
         'exploration_eligible': exploration,
-        'exceptions_used': [],
+        'exceptions_used': exc_list,
         'transfer_flags': [],
         'extrapolation_flags': [],
-        'unapproved_rejects': [],
+        'unapproved_rejects': rej_list,
         'drag_sources': ds,
     }
     return {
@@ -121,7 +129,7 @@ def _make_summary(
         'result_file': Path('results.h5'),
         'performance': perf,
         'config_snapshot': cfg.to_dict(),
-        'acceptance': {'passed': exploration},
+        'acceptance': {'passed': admitted},
         'qualification': perf.qualification,
         'eligibility': elig,
         'drag_sources': ds,
@@ -165,6 +173,12 @@ def _patch_fake_compact_batch(monkeypatch, handler):
                 for cid, _, _, _ in conditions
             ])
         out = handler(index, conditions, root, resume_saved)
+        batch_doc = {
+            'status': out['status'],
+            'reason': out.get('reason'),
+            'conditions': out['conditions'],
+        }
+        (root / 'batch.json').write_text(json.dumps(batch_doc, indent=2) + '\n', encoding='utf-8')
         if on_update is not None:
             on_update([
                 {'condition_id': row['condition_id'], 'status': row['status'], 'stage': row.get('stage'), 'reason': row.get('reason')}
@@ -177,12 +191,14 @@ def _patch_fake_compact_batch(monkeypatch, handler):
     return calls
 
 
-def _completed_batch_result(conditions, metrics_fn, *, formal=True, exploration=True):
+def _completed_batch_result(conditions, metrics_fn, *, formal=True, exploration=False):
     summaries = {}
     cond_rows = []
     for cid, cfg, mdot_a, mdot_b in conditions:
         vals = metrics_fn(cid, cfg, mdot_a, mdot_b)
-        summary = _make_summary(cfg, **vals, formal=formal, exploration=exploration)
+        row_formal = vals.pop('formal', formal)
+        row_expl = vals.pop('exploration', exploration)
+        summary = _make_summary(cfg, **vals, formal=row_formal, exploration=row_expl)
         summaries[cid] = summary
         cond_rows.append({
             'condition_id': cid,
@@ -359,50 +375,77 @@ def test_propose_parametric_bo_three_column_m1_and_outlet_constraints():
     assert not np.array_equal(cand4[0], cand4[1])
 
 
-def test_active_constraint_discrete_pool_returns_feasible_optimum(monkeypatch):
-    """When unconstrained optimum lies outside an active constraint, discrete pool returns feasible optimum."""
+def test_active_constraint_discrete_pool_returns_feasible_optimum():
+    """Real V_max_m3 constraint on the vectorized screen matches exact feasible argmax over discrete pool."""
     pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
-    cfg = _air_3d_config()
+    import torch
+    from botorch.acquisition.multi_objective.logei import qLogNoisyExpectedHypervolumeImprovement
+    from botorch.acquisition.multi_objective.objective import IdentityMCMultiOutputObjective
+    from botorch.fit import fit_gpytorch_mll
+    from botorch.models import SingleTaskGP
+    from botorch.models.transforms import Standardize
+    from botorch.sampling.normal import SobolQMCNormalSampler
+    from gpytorch.mlls import ExactMarginalLogLikelihood
+
+    cfg = _air_3d_config(Lz_m=0.5)
+    v_cap = 0.25  # Active diagonal-like hyperbola: L_dom * H_dom * 0.5 <= 0.25 -> L * H <= 0.50 (unconstrained max = 0.845).
     space = build_parametric_space(
         [('C1', cfg, 0.877528, 1.211560)],
         variables=('L_dom_m', 'H_dom_m'),
         bounds=((0.7, 1.3), (0.35, 0.65)),
         port_template='full_open',
         arrangement='cross',
+        V_max_m3=v_cap,
     )
     req = validate_parametric_requirements({
         'objective_mode': 'pareto_q_dp',
+        'V_max_m3': v_cap,
         'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
     }, ('C1',))
 
-    # Active diagonal analytic constraint in unit space: u0 + u1 <= 0.90.
-    def constrained_check(self, x, *, observed_port_masks=None):
-        u = (np.asarray(x, dtype=np.float64) - self.lower) / (self.upper - self.lower)
-        ok = bool(np.all((u >= 0.0) & (u <= 1.0)) and (u[0] + u[1] <= 0.90))
-        return {
-            'feasible': ok, 'reasons': [] if ok else ['active_diagonal_cap'],
-            'params': self.decode_decision(x),
-            'port_fraction_state': None, 'port_mask_signature': None,
-        }
-
-    monkeypatch.setattr(type(space), 'check_analytic_feasibility', constrained_check)
-    X_train_u = np.array([[0.1, 0.1], [0.2, 0.5], [0.5, 0.2], [0.4, 0.4]], dtype=np.float64)
-    X_train = space.lower + X_train_u * (space.upper - space.lower)
-    # Objectives strictly increase toward (u0=1, u1=1), pushing unconstrained gradient out of bounds!
-    Y_train = np.column_stack((1.0 + 0.8 * X_train_u[:, 0], -(0.9 - 0.5 * X_train_u[:, 1])))
+    X_train = np.array([[0.75, 0.40], [0.80, 0.55], [1.10, 0.40], [0.95, 0.48]], dtype=np.float64)
+    u_train = (X_train - space.lower) / (space.upper - space.lower)
+    # Objectives strictly increase toward (L=1.3, H=0.65), pushing unconstrained optimum outside V_max_m3.
+    Y_train = np.column_stack((1.0 + 0.8 * u_train[:, 0], -(0.9 - 0.5 * u_train[:, 1])))
 
     proposed, stats = opt._propose_parametric_bo(
         space, X_train, Y_train, req, [0.95, -1.05],
         method='qlognehvi', q_batch=1, seed=11, evaluated_X=X_train, failed_X=np.empty((0, 2)),
-        anchors_X=X_train, pool_global=512, pool_local=128, pool_max_global=1024,
+        anchors_X=X_train, pool_global=128, pool_local=32, pool_max_global=256,
     )
-    u_sel = (proposed[0] - space.lower) / (space.upper - space.lower)
-    assert u_sel[0] + u_sel[1] <= 0.90 + 1e-12
-    assert u_sel[0] + u_sel[1] >= 0.65  # Approaches the active boundary optimum rather than failing.
     assert stats['excluded_analytic'] > 0
+    vol_sel = float(proposed[0, 0] * proposed[0, 1] * cfg.geometry.Lz_m)
+    assert vol_sel <= v_cap + 1e-12
+
+    # Independently rebuild the screened pool and verify discrete acquisition argmax on feasible points.
+    pool_u, pool_phys, _ = opt.build_filtered_candidate_pool(
+        space, seed=11, evaluated_X=X_train, failed_X=np.empty((0, 2)),
+        anchors_X=X_train, q_batch=1, pool_global=128, pool_local=32, pool_max_global=256,
+    )
+    assert np.all(pool_phys[:, 0] * pool_phys[:, 1] * cfg.geometry.Lz_m <= v_cap + 1e-12)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(11)
+        train_x_t = torch.tensor(u_train, dtype=torch.double)
+        train_y_t = torch.tensor(Y_train, dtype=torch.double)
+        model = SingleTaskGP(train_x_t, train_y_t, outcome_transform=Standardize(m=2))
+        fit_gpytorch_mll(ExactMarginalLogLikelihood(model.likelihood, model))
+        sampler = SobolQMCNormalSampler(sample_shape=torch.Size([128]), seed=11)
+        acqf = qLogNoisyExpectedHypervolumeImprovement(
+            model=model,
+            ref_point=[0.95, -1.05],
+            X_baseline=train_x_t,
+            sampler=sampler,
+            objective=IdentityMCMultiOutputObjective(outcomes=[0, 1]),
+            constraints=[lambda Z: 1.0 - Z[..., 0], lambda Z: -Z[..., 1] - 1.0],
+            prune_baseline=True,
+        )
+        with torch.no_grad():
+            vals = acqf(torch.tensor(pool_u, dtype=torch.double).unsqueeze(1)).detach().cpu().numpy()
+    best_idx = int(np.argmax(vals))
+    np.testing.assert_allclose(proposed[0], pool_phys[best_idx], rtol=0.0, atol=1e-12)
 
 
-def test_failure_exclusion_radius_and_pool_exhaustion(tmp_path, monkeypatch):
+def test_failure_exclusion_radius_and_pool_exhaustion():
     cfg = _air_3d_config()
     space = build_parametric_space(
         [('C1', cfg, 0.877528, 1.211560)],
@@ -426,7 +469,18 @@ def test_failure_exclusion_radius_and_pool_exhaustion(tmp_path, monkeypatch):
     )
     assert stats['excluded_failure_radius'] > 0
     fail_u = (failed_pt - space.lower) / (space.upper - space.lower)
-    assert float(np.min(opt._linf_min_distances(pool_u, fail_u))) > 0.25
+    # Independent direct L-infinity coordinate distance check (not calling _linf_min_distances).
+    direct_linf = np.max(np.abs(pool_u - fail_u[0]), axis=1)
+    assert float(np.min(direct_linf)) > 0.25
+
+    # Check exact boundary equality <= r (excluded) vs > r (kept) directly.
+    boundary_pts = np.array([
+        [0.5 + 0.25, 0.5],           # exact == r -> excluded
+        [0.5 + 0.25 - 1e-12, 0.5],   # < r -> excluded
+        [0.5 + 0.25 + 1e-9, 0.5],    # > r -> kept
+    ], dtype=np.float64)
+    dists = opt._linf_min_distances(boundary_pts, fail_u)
+    assert list(dists > 0.25) == [False, False, True]
 
     # When failure radius covers the entire unit cube around center (0.5, 0.5), pool exhausts cleanly.
     with pytest.raises(opt._CandidatePoolExhausted) as exc_info:
@@ -844,8 +898,15 @@ def test_save_case_oserror_stops_study_immediately(tmp_path, monkeypatch, native
     assert len(save_calls) == 1  # Stopped on design 0; did not continue to design 1 or 2.
     saved = json.loads((out_dir / 'optimization.json').read_text(encoding='utf-8'))
     assert saved['status'] == 'failed'
+    assert saved['stop_reason'] == 'fatal_error'
     assert 'OSError' in saved['reason']
-    assert len(saved['history']) == 1 and saved['history'][0]['status'] == 'failed'
+    assert len(saved['history']) == 1 and saved['history'][0]['status'] == 'error'
+    assert 'failure_kind' not in saved['history'][0]
+    assert saved['n_evaluated'] == 0 and saved['n_failed'] == 0
+    assert saved['consecutive_non_analytic_failures'] == 0
+    # Resuming from a fatal-error record must be rejected (never silently skipping design 0).
+    with pytest.raises(ValueError, match='fatal|error'):
+        opt.resume_parametric_optimization(out_dir / 'optimization.json', output_dir=tmp_path / 'save_err_resumed', workers=1)
 
 
 def test_pause_resume_and_repeat_consistency(tmp_path, monkeypatch):
@@ -1140,14 +1201,49 @@ def test_fixed_small_grid_parametric_v1_real_3d_regression(tmp_path):
     assert report['recommendation_track'] == 'not_final_checked'
     assert report['hypervolume_status'] == 'available' and report['hypervolume'] > 0.0
     assert 'baseline' not in report and report['baseline_batches'] == 0
+    # Independently recompute U, R, feasibility, Pareto front, and hypervolume from saved batch.json raw quantities.
+    indep_y = []
+    indep_feas = []
     for row in report['history']:
         batch_dir = out_dir / row['directory']
-        assert (batch_dir / 'batch.json').is_file()
+        batch_doc = json.loads((batch_dir / 'batch.json').read_text(encoding='utf-8'))
+        cond_row = batch_doc['conditions'][0]
+        metrics_doc = json.loads((batch_dir / cond_row['metrics_file']).read_text(encoding='utf-8'))
+        q_cold = -float(metrics_doc['metrics']['Q_B']['value'])
+        dp_a = float(metrics_doc['metrics']['dP_A']['value'])
+        dp_b = float(metrics_doc['metrics']['dP_B']['value'])
+        u_ind = q_cold / limits['C1']['Q_min_W']
+        r_ind = max(dp_a / limits['C1']['dP_A_max_Pa'], dp_b / limits['C1']['dP_B_max_Pa'])
+        assert row['objectives']['U'] == pytest.approx(u_ind, rel=1e-12, abs=1e-12)
+        assert row['objectives']['R'] == pytest.approx(r_ind, rel=1e-12, abs=1e-12)
+        assert row['feasible'] == (u_ind >= 1.0 and r_ind <= 1.0)
+        indep_y.append([u_ind, -r_ind])
+        indep_feas.append(bool(u_ind >= 1.0 and r_ind <= 1.0))
         run_dir = batch_dir / 'condition_001' / 'run'
         assert not (run_dir / 'checkpoint.h5').exists()
         run_rec = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
         assert run_rec['checkpoint_interval_s'] is None and run_rec['checkpoint_count'] == 0
-        assert row['objectives']['U'] > 1.0 and 0.0 < row['objectives']['R'] < 1.0
+    # Independent 2D pairwise non-dominance and vertical-strip hypervolume against [0.95, -1.05].
+    indep_front = [
+        i for i in range(len(indep_y))
+        if indep_feas[i] and not any(
+            indep_feas[j] and indep_y[j][0] >= indep_y[i][0] and indep_y[j][1] >= indep_y[i][1]
+            and (indep_y[j][0] > indep_y[i][0] or indep_y[j][1] > indep_y[i][1])
+            for j in range(len(indep_y)) if j != i
+        )
+    ]
+    assert report['coarse_pareto_indices'] == indep_front
+    ref_x, ref_y = 0.95, -1.05
+    front_pts = sorted((indep_y[i] for i in indep_front if indep_y[i][0] > ref_x and indep_y[i][1] > ref_y), key=lambda p: p[0])
+    indep_hv = 0.0
+    prev_x = ref_x
+    for idx_p, (px, _) in enumerate(front_pts):
+        max_y = max(p[1] for p in front_pts[idx_p:])
+        indep_hv += (px - prev_x) * (max_y - ref_y)
+        prev_x = px
+    assert report['hypervolume'] == pytest.approx(indep_hv, rel=1e-12, abs=1e-12)
+    assert report['formal_hypervolume'] == pytest.approx(indep_hv, rel=1e-12, abs=1e-12)
+    assert report['exploration_hypervolume'] == pytest.approx(0.0, abs=1e-12)
 
     # Verify repeat on the same fixed small grid reproduces identical scalar metrics.
     rep_dir = tmp_path / 'small_3d_repeat'
@@ -1306,3 +1402,742 @@ def test_mid_solve_checkpoint_option_b1_contracts(tmp_path, monkeypatch):
         workers=1,
     )
     assert captured_flags == [False]
+
+
+def test_h1_design_drag_sources_per_design_and_intra_design_condition_differences(tmp_path, monkeypatch):
+    """H1: design drag_sources reflect that design's own conditions, never leaking design 0 across designs."""
+    cfg = _air_3d_config(df_mode='experimental')
+    conds = [
+        ('C1', cfg, 0.877528, 1.211560),
+        ('C2', replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=400.0)), 0.70, 0.95),
+    ]
+    limits = {
+        'C1': {'Q_min_W': 40000.0, 'dP_A_max_Pa': 40000.0, 'dP_B_max_Pa': 30000.0},
+        'C2': {'Q_min_W': 35000.0, 'dP_A_max_Pa': 40000.0, 'dP_B_max_Pa': 30000.0},
+    }
+
+    def handler(index, batch_conds, root, resume_saved):
+        def mfn(cid, c, ma, mb):
+            # Design 0: 7/0.6 with scale_F=2.847519; Design 1: 6/0.4 with scale_F=3.708739 + transfer;
+            # Design 1 also has condition-specific B.extrapolated (True on C1, False on C2).
+            if index == 0:
+                ds = {
+                    'A': {'mode': 'experimental', 'campaign': 'shanghai-exp-v1', 'scope': 'exp-g7',
+                          'scale_F': 2.847519, 'extrapolated': False},
+                    'B': {'mode': 'experimental', 'campaign': 'shanghai-exp-v1', 'scope': 'exp-g7',
+                          'scale_F': 2.847519, 'extrapolated': False},
+                }
+            else:
+                ds = {
+                    'A': {'mode': 'experimental', 'campaign': 'shanghai-exp-v1', 'scope': 'exp-g7',
+                          'scale_F': 3.708739, 'transfer_note': 'ASSUMP-AIR-SF-GEOM-TRANSFER',
+                          'extrapolated': False},
+                    'B': {'mode': 'experimental', 'campaign': 'shanghai-exp-v1', 'scope': 'exp-g7',
+                          'scale_F': 3.708739, 'transfer_note': 'ASSUMP-AIR-SF-GEOM-TRANSFER',
+                          'extrapolated': (cid == 'C1')},
+                }
+            return {
+                'Q_cold': 60000.0 + 5000.0 * index,
+                'dP_A': 12000.0,
+                'dP_B': 8000.0,
+                'formal': False,
+                'exploration': True,
+                'drag_sources': ds,
+            }
+        return _completed_batch_result(batch_conds, mfn, formal=False, exploration=True)
+
+    _patch_fake_compact_batch(monkeypatch, handler)
+    pause_ev = Event()
+
+    def pause_after_first(state):
+        if state['report']['n_evaluated'] == 1:
+            pause_ev.set()
+
+    out_paused = tmp_path / 'h1_paused'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=out_paused,
+            variables=('L_cell_mm', 't_wall_mm'),
+            bounds=((5.0, 8.0), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            allow_calibration_transfer=True,
+            allow_df_speed_admission=True,
+            workers=1,
+            on_update=pause_after_first,
+            pause_check=pause_ev.is_set,
+        )
+    resumed = opt.resume_parametric_optimization(
+        out_paused / 'optimization.json', output_dir=tmp_path / 'h1_resumed', workers=1,
+    )
+    assert resumed['status'] == 'completed'
+    d0, d1 = resumed['history'][0], resumed['history'][1]
+    assert d0['drag_sources']['A']['scale_F'] == pytest.approx(2.847519)
+    assert 'transfer_note' not in d0['drag_sources']['A']
+    assert d1['drag_sources']['A']['scale_F'] == pytest.approx(3.708739)
+    assert d1['drag_sources']['A']['transfer_note'] == 'ASSUMP-AIR-SF-GEOM-TRANSFER'
+    # Condition-specific extrapolated flag differs between C1 (True) and C2 (False) on design 1 side B:
+    # per-condition records retain their own values, while design summary omits the conflicting flag.
+    assert d1['condition_eligibility']['C1']['drag_sources']['B']['extrapolated'] is True
+    assert d1['condition_eligibility']['C2']['drag_sources']['B']['extrapolated'] is False
+    assert 'extrapolated' not in d1['drag_sources']['B']
+
+
+def test_h2_mixed_formal_exploration_qualification_and_per_track_hv(tmp_path, monkeypatch):
+    """H2: mixed formal + approved-exploration conditions classify as exploration, with independent per-track HV."""
+    cfg = _air_3d_config()
+    conds = [
+        ('C1', cfg, 0.877528, 1.211560),
+        ('C2', replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=400.0)), 0.70, 0.95),
+    ]
+    limits = {
+        'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 20000.0, 'dP_B_max_Pa': 20000.0},
+        'C2': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 20000.0, 'dP_B_max_Pa': 20000.0},
+    }
+
+    # Design 0: all formal (U=1.2, R=0.7) -> formal track
+    # Design 1: mixed (C1 formal, C2 approved low-Re exploration) (U=1.5, R=0.5) -> dominates design 0 on overall,
+    #           must belong to exploration track while design 0 stays on formal_coarse_pareto_indices!
+    # Design 2: all exploration (U=1.3, R=0.4) -> non-dominated on exploration track alongside design 1
+    # Design 3: unapproved reject on C2 (U=2.0, R=0.2) -> neither formal nor exploration!
+    def handler(index, batch_conds, root, resume_saved):
+        def mfn(cid, c, ma, mb):
+            if index == 0:
+                return {'Q_cold': 60000.0, 'dP_A': 14000.0, 'dP_B': 10000.0, 'formal': True, 'exploration': False}
+            if index == 1:
+                is_c1 = (cid == 'C1')
+                return {
+                    'Q_cold': 75000.0, 'dP_A': 10000.0, 'dP_B': 9000.0,
+                    'formal': is_c1, 'exploration': not is_c1,
+                }
+            if index == 2:
+                return {'Q_cold': 65000.0, 'dP_A': 8000.0, 'dP_B': 7000.0, 'formal': False, 'exploration': True}
+            return {
+                'Q_cold': 100000.0, 'dP_A': 4000.0, 'dP_B': 4000.0,
+                'formal': False, 'exploration': False, 'research_admitted': False,
+                'unapproved_rejects': ['unapproved_extrapolation:nu_re'],
+            }
+        return _completed_batch_result(batch_conds, mfn)
+
+    _patch_fake_compact_batch(monkeypatch, handler)
+    pause_ev = Event()
+
+    def pause_mid(state):
+        if state['report']['n_evaluated'] == 2:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'h2_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol',
+            n_init=4,
+            n_iter=0,
+            seed=7,
+            allow_low_re_corners=True,
+            workers=1,
+            on_update=pause_mid,
+            pause_check=pause_ev.is_set,
+        )
+    report = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=tmp_path / 'h2_res', workers=1)
+    assert report['n_feasible'] == 4
+    assert [r['coarse_formal_eligible'] for r in report['history']] == [True, False, False, False]
+    assert [r['coarse_exploration_eligible'] for r in report['history']] == [False, True, True, False]
+    assert report['n_coarse_formal'] == 1 and report['n_coarse_exploration'] == 2
+    assert report['coarse_pareto_indices'] == [3]  # Overall feasible front dominated by design 3
+    assert report['formal_coarse_pareto_indices'] == [0]  # Preserved independently of cross-track dominance!
+    assert report['exploration_coarse_pareto_indices'] == [1, 2]
+    # Independent per-track HVs on frozen ref=[0.95, -1.05]:
+    # Formal [0]: (1.2 - 0.95) * (-0.7 - (-1.05)) = 0.25 * 0.35 = 0.0875
+    assert report['formal_hypervolume'] == pytest.approx(0.0875, rel=1e-12, abs=1e-12)
+    # Exploration [1=(1.5,-0.5), 2=(1.3,-0.4)]:
+    # (1.3 - 0.95)*(-0.4 - (-1.05)) + (1.5 - 1.3)*(-0.5 - (-1.05)) = 0.35*0.65 + 0.20*0.55 = 0.2275 + 0.11 = 0.3375
+    assert report['exploration_hypervolume'] == pytest.approx(0.3375, rel=1e-12, abs=1e-12)
+    assert len(report['formal_hypervolume_history']) == 4
+    assert len(report['exploration_hypervolume_history']) == 4
+    assert report['formal_hypervolume_history'][-1] == pytest.approx(0.0875)
+    assert report['exploration_hypervolume_history'][-1] == pytest.approx(0.3375)
+
+
+def test_h3_resume_rejects_tampered_pending_bo_proposals_and_no_clip_fallback(tmp_path, monkeypatch):
+    """H3: tampered pending BO proposals violating analytic caps, dedupe, or failure radius fail before evaluation."""
+    pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
+    cfg = _air_3d_config(Lz_m=0.5)
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    v_cap = 0.26  # [1.3, 0.65] -> 1.3*0.65*0.5 = 0.4225 > 0.26
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+
+    def handler(index, batch_conds, root, resume_saved):
+        if index == 2:
+            return _failed_batch_result(batch_conds, failure_kind='not_converged', reason='simulated fail')
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 5000.0 * c.geometry.L_dom_m, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        )
+
+    calls = _patch_fake_compact_batch(monkeypatch, handler)
+    pause_ev = Event()
+
+    def pause_after_proposal(state):
+        if len(state['report']['proposals']) == 1 and len(state['report']['history']) == 3:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'h3_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'V_max_m3': v_cap, 'conditions': limits},
+            method='qlognehvi',
+            n_init=3,
+            n_iter=1,
+            seed=7,
+            workers=1,
+            on_update=pause_after_proposal,
+            pause_check=pause_ev.is_set,
+        )
+    saved_doc = json.loads((src_dir / 'optimization.json').read_text(encoding='utf-8'))
+    # Simulate pause right after proposal persistence before history[3] is created (line 1883).
+    if len(saved_doc['history']) == 4:
+        assert saved_doc['history'][3]['status'] in ('running', 'paused')
+        saved_doc['history'] = saved_doc['history'][:3]
+        (src_dir / 'optimization.json').write_text(json.dumps(saved_doc, indent=2) + '\n', encoding='utf-8')
+    assert len(saved_doc['proposals']) == 1 and len(saved_doc['history']) == 3
+
+    # Normal mid-proposal resume succeeds.
+    normal_res = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=tmp_path / 'h3_ok', workers=1)
+    assert normal_res['status'] == 'completed' and normal_res['n_evaluated'] == 4
+
+    # 1. Analytic violation ([1.3, 0.65] -> V=0.4225 > 0.26).
+    # 2. Duplicate of initial design 0.
+    # 3. Within failure exclusion radius (0.02) of failed initial design 2.
+    init0 = saved_doc['initial_designs'][0]
+    fail2 = saved_doc['initial_designs'][2]
+    near_fail2 = [fail2[0] + 0.005 * (1.3 - 0.7), fail2[1]]
+    for tag, bad_x in (
+        ('analytic', [1.3, 0.65]),
+        ('dup_init', init0),
+        ('fail_rad', near_fail2),
+    ):
+        tampered = deepcopy(saved_doc)
+        tampered['proposals'][0]['x_decisions'] = [bad_x]
+        bad_dir = tmp_path / f'h3_bad_{tag}'
+        bad_dir.mkdir()
+        (bad_dir / 'optimization-input.json').write_text((src_dir / 'optimization-input.json').read_text(encoding='utf-8'), encoding='utf-8')
+        (bad_dir / 'optimization.json').write_text(json.dumps(tampered, indent=2) + '\n', encoding='utf-8')
+        for i in range(3):
+            d_src = src_dir / f'design_{i:04d}'
+            d_dst = bad_dir / f'design_{i:04d}'
+            d_dst.mkdir()
+            (d_dst / 'batch.json').write_text((d_src / 'batch.json').read_text(encoding='utf-8'), encoding='utf-8')
+        before_calls = len(calls)
+        with pytest.raises(ValueError):
+            opt.resume_parametric_optimization(bad_dir / 'optimization.json', output_dir=tmp_path / f'h3_out_{tag}', workers=1)
+        assert len(calls) == before_calls  # Rejected before any batch evaluation!
+
+    # 4. _propose_parametric_bo must raise (not clip) if discrete optimizer returns an off-pool point.
+    import torch
+    from botorch import optim as botorch_optim
+    space = build_parametric_space(
+        conds, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        port_template='full_open', arrangement='cross',
+    )
+    req = validate_parametric_requirements({'objective_mode': 'pareto_q_dp', 'conditions': limits}, ('C1',))
+    X_tr = np.array([[0.8, 0.4], [1.1, 0.55]], dtype=np.float64)
+    Y_tr = np.array([[1.1, -0.7], [1.2, -0.6]], dtype=np.float64)
+    monkeypatch.setattr(
+        botorch_optim,
+        'optimize_acqf_discrete',
+        lambda acqf, q, choices, **kw: (torch.tensor([[0.123456789, 0.987654321]], dtype=torch.double), torch.tensor([0.5], dtype=torch.double)),
+    )
+    with pytest.raises(ValueError, match='screened candidate pool'):
+        opt._propose_parametric_bo(
+            space, X_tr, Y_tr, req, [0.95, -1.05],
+            method='qlognehvi', q_batch=1, seed=7, evaluated_X=X_tr, failed_X=np.empty((0, 2)),
+            anchors_X=X_tr, pool_global=64, pool_local=0, pool_max_global=128,
+        )
+
+
+def test_h4_resume_rejects_tampered_verification_recommendation_and_params(tmp_path, monkeypatch):
+    """H4: tampered verification_coverage, recommendation_track, recommended_indices, or params fail before publish."""
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda idx, bc, root, rs: _completed_batch_result(
+            bc, lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        ),
+    )
+    pause_ev = Event()
+
+    def pause_after_first(state):
+        if state['report']['n_evaluated'] == 1:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'h4_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            workers=1,
+            on_update=pause_after_first,
+            pause_check=pause_ev.is_set,
+        )
+    base_doc = json.loads((src_dir / 'optimization.json').read_text(encoding='utf-8'))
+
+    # Normal resume: live and saved reports both keep coarse-only contract.
+    live_reports = []
+    ok_res = opt.resume_parametric_optimization(
+        src_dir / 'optimization.json', output_dir=tmp_path / 'h4_ok', workers=1,
+        on_update=lambda s: live_reports.append(s['report']),
+    )
+    assert live_reports
+    for rep in [*live_reports, ok_res]:
+        assert rep['verification_coverage'] == 'none'
+        assert rep['recommendation_track'] == 'not_final_checked'
+        assert 'recommended_indices' not in rep
+
+    # Tampering checks: every case rejected before output creation or first live publish.
+    tamper_cases = [
+        ('ver_cov', lambda d: d.__setitem__('verification_coverage', 'complete')),
+        ('rec_track', lambda d: d.__setitem__('recommendation_track', 'formal')),
+        ('rec_idx', lambda d: d.__setitem__('recommended_indices', [0])),
+        ('bad_params', lambda d: d['history'][0]['params'].__setitem__('L_dom_m', 999.0)),
+    ]
+    for tag, mutator in tamper_cases:
+        bad_doc = deepcopy(base_doc)
+        mutator(bad_doc)
+        bad_dir = tmp_path / f'h4_bad_{tag}'
+        bad_dir.mkdir()
+        (bad_dir / 'optimization-input.json').write_text((src_dir / 'optimization-input.json').read_text(encoding='utf-8'), encoding='utf-8')
+        (bad_dir / 'optimization.json').write_text(json.dumps(bad_doc, indent=2) + '\n', encoding='utf-8')
+        (bad_dir / 'design_0000').mkdir()
+        (bad_dir / 'design_0000/batch.json').write_text((src_dir / 'design_0000/batch.json').read_text(encoding='utf-8'), encoding='utf-8')
+        live_seen = []
+        with pytest.raises(ValueError):
+            opt.resume_parametric_optimization(
+                bad_dir / 'optimization.json', output_dir=tmp_path / f'h4_out_{tag}', workers=1,
+                on_update=lambda s: live_seen.append(s),
+            )
+        assert not live_seen
+
+
+def test_h5_corrupted_completed_row_not_skipped_and_failed_row_batch_verified(tmp_path, monkeypatch):
+    """H5: retained-evidence error keeps completed row uncorrupted; resume verifies failed-row batch.json."""
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+
+    def handler_initial(index, batch_conds, root, resume_saved):
+        if index == 0:
+            return _failed_batch_result(batch_conds, failure_kind='not_converged', reason='physical fail')
+        return _completed_batch_result(
+            batch_conds, lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        )
+
+    calls = _patch_fake_compact_batch(monkeypatch, handler_initial)
+    pause_ev = Event()
+
+    def pause_at_two(state):
+        if state['report']['n_evaluated'] == 2:
+            pause_ev.set()
+
+    src_dir = tmp_path / 'h5_src'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            method='sobol',
+            n_init=3,
+            n_iter=0,
+            seed=7,
+            workers=1,
+            on_update=pause_at_two,
+            pause_check=pause_ev.is_set,
+        )
+
+    # 1. Valid resume skips true physical failed design 0 without retrying it.
+    before = len(calls)
+    res_ok = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=tmp_path / 'h5_ok', workers=1)
+    assert res_ok['status'] == 'completed' and res_ok['n_failed'] == 1 and res_ok['n_usable'] == 2
+    assert len(calls) - before == 2  # Verified design 1 + evaluated design 2; design 0 not retried.
+
+    # 2. Removing batch.json for failed design 0 makes resume reject the unverified failed row.
+    bad_fail_dir = tmp_path / 'h5_bad_fail'
+    bad_fail_dir.mkdir()
+    (bad_fail_dir / 'optimization-input.json').write_text((src_dir / 'optimization-input.json').read_text(encoding='utf-8'), encoding='utf-8')
+    (bad_fail_dir / 'optimization.json').write_text((src_dir / 'optimization.json').read_text(encoding='utf-8'), encoding='utf-8')
+    with pytest.raises(ValueError, match='batch'):
+        opt.resume_parametric_optimization(bad_fail_dir / 'optimization.json', output_dir=tmp_path / 'h5_bad_fail_out', workers=1)
+
+    # 3. Corrupted retained completed row on resume raises ValueError and does NOT turn row 1 into skippable 'failed'.
+    def handler_corrupt(index, batch_conds, root, resume_saved):
+        if index == 1:
+            return _completed_batch_result(
+                batch_conds, lambda cid, c, ma, mb: {'Q_cold': 99999.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            )
+        return _completed_batch_result(
+            batch_conds, lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        )
+
+    _patch_fake_compact_batch(monkeypatch, handler_corrupt)
+    corrupt_out = tmp_path / 'h5_corrupt_out'
+    with pytest.raises(ValueError, match='objectives differ'):
+        opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=corrupt_out, workers=1)
+    saved_corrupt = json.loads((corrupt_out / 'optimization.json').read_text(encoding='utf-8'))
+    assert saved_corrupt['stop_reason'] == 'fatal_error'
+    assert saved_corrupt['history'][1]['status'] != 'failed'
+    with pytest.raises(ValueError, match='fatal|error'):
+        opt.resume_parametric_optimization(corrupt_out / 'optimization.json', output_dir=tmp_path / 'h5_corrupt_retry', workers=1)
+
+
+def test_h6_locked_failure_radius_and_k_fail_stop_on_public_and_saved_paths(tmp_path, monkeypatch):
+    """H6: failure_exclusion_radius=0.02 and K_fail_stop=5 are locked on protocol, job, API, and resume/repeat."""
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+    space_doc = {
+        'variables': ['L_dom_m', 'H_dom_m'],
+        'bounds': [[0.7, 1.3], [0.35, 0.65]],
+        'port_template': 'full_open',
+        'arrangement': 'cross',
+    }
+    req_doc = {'objective_mode': 'pareto_q_dp', 'conditions': limits}
+    cond_rows = [{
+        'condition_id': 'C1', 'T_in_A_K': 422.0, 'P_in_A_Pa': 192362.0, 'mass_flow_A_kg_s': 0.877528,
+        'T_in_B_K': 322.0, 'P_in_B_Pa': 101325.0, 'mass_flow_B_kg_s': 1.211560,
+    }]
+
+    # 1. Protocol catalog rejects both overrides.
+    catalog = Catalog()
+    base_args = {
+        'format': 'optimization_parametric_v1',
+        'config': cfg.to_dict(),
+        'conditions': cond_rows,
+        'parametric_space': space_doc,
+        'parametric_requirements': req_doc,
+        'method': 'sobol',
+        'n_init': 2,
+        'n_iter': 0,
+        'q_batch': 1,
+        'seed': 7,
+        'output_dir': str(tmp_path / 'proto_out'),
+    }
+    catalog.validate('optimization.study', 'args', base_args)
+    for key, val in (('failure_exclusion_radius', 0.0), ('max_consecutive_failures', 7)):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.study', 'args', {**base_args, key: val})
+        # 2. parametric_study_arguments rejects both overrides.
+        with pytest.raises(ValueError, match='unsupported parametric study options'):
+            job_mod.parametric_study_arguments(cfg, cond_rows, space_doc, req_doc, 'sobol', 2, 0, 1, 7, **{key: val})
+        # 3. Direct run_parametric_optimization rejects both overrides.
+        with pytest.raises(TypeError):
+            opt.run_parametric_optimization(
+                conds, output_dir=tmp_path / f'api_{key}', variables=('L_dom_m', 'H_dom_m'),
+                bounds=((0.7, 1.3), (0.35, 0.65)), parametric_requirements=req_doc,
+                method='sobol', n_init=2, n_iter=0, seed=7, workers=1, **{key: val},
+            )
+
+    # 4. Frozen input / saved report tampering on repeat/resume is rejected.
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda idx, bc, root, rs: _completed_batch_result(
+            bc, lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        ),
+    )
+    src_dir = tmp_path / 'h6_src'
+    rep = opt.run_parametric_optimization(
+        conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req_doc, method='sobol', n_init=2, n_iter=0, seed=7, workers=1,
+    )
+    assert rep['failure_exclusion_radius'] == 0.02 and rep['max_consecutive_failures'] == 5
+    for key, bad_val in (('failure_exclusion_radius', 0.0), ('max_consecutive_failures', 7)):
+        bad_dir = tmp_path / f'h6_tamper_{key}'
+        bad_dir.mkdir()
+        inp = json.loads((src_dir / 'optimization-input.json').read_text(encoding='utf-8'))
+        inp[key] = bad_val
+        (bad_dir / 'optimization-input.json').write_text(json.dumps(inp, indent=2) + '\n', encoding='utf-8')
+        doc = json.loads((src_dir / 'optimization.json').read_text(encoding='utf-8'))
+        doc[key] = bad_val
+        (bad_dir / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        with pytest.raises(ValueError):
+            opt.repeat_parametric_optimization(
+                bad_dir / 'optimization-input.json',
+                output_dir=tmp_path / f'h6_rep_{key}',
+                on_output_created=lambda p: None,
+                workers=1,
+            )
+        with pytest.raises(ValueError):
+            opt.resume_parametric_optimization(bad_dir / 'optimization.json', output_dir=tmp_path / f'h6_res_{key}', workers=1)
+
+
+def test_h7_enabled_zones_rejected_before_flow_derivation_or_normalization(tmp_path):
+    """H7: a valid continuous zoned ComputeConfig is rejected on all parametric entrypoints, never silently stripped."""
+    from tm1.data_types.compute_config import ZoneInputConfig
+
+    zoned_cfg = replace(
+        _air_3d_config(),
+        zones=ZoneInputConfig(
+            enabled=True,
+            axis='continuous',
+            config={
+                'n_ctrl_x': 2, 'n_ctrl_y': 2, 'symmetric_y': False, 'spline_order': 1,
+                'L_bounds': [4.0, 8.0], 't_bounds': [0.3, 0.6],
+                'x_decision': [6.0, 7.0, 7.0, 8.0, 0.4, 0.5, 0.4, 0.5],
+            },
+        ),
+    )
+    zoned_cfg.validate()
+    space_doc = {
+        'variables': ['L_dom_m', 'H_dom_m'],
+        'bounds': [[0.7, 1.3], [0.35, 0.65]],
+        'port_template': 'full_open',
+        'arrangement': 'cross',
+    }
+    cond_rows = [{
+        'condition_id': 'C1', 'T_in_A_K': 422.0, 'P_in_A_Pa': 192362.0, 'mass_flow_A_kg_s': 0.877528,
+        'T_in_B_K': 322.0, 'P_in_B_Pa': 101325.0, 'mass_flow_B_kg_s': 1.211560,
+    }]
+    req_c1 = {'objective_mode': 'pareto_q_dp', 'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}}
+    req_cur = {'objective_mode': 'pareto_q_dp', 'conditions': {'current': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}}
+
+    # 1. Direct Python API.
+    with pytest.raises(ValueError, match='zones'):
+        opt.run_parametric_optimization(
+            [('C1', zoned_cfg, 0.877528, 1.211560)],
+            output_dir=tmp_path / 'h7_direct',
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req_c1,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            workers=1,
+        )
+    # 2. parametric_study_arguments with explicit conditions and null conditions.
+    with pytest.raises(ValueError, match='zones'):
+        job_mod.parametric_study_arguments(zoned_cfg, cond_rows, space_doc, req_c1, 'sobol', 2, 0, 1, 7)
+    with pytest.raises(ValueError, match='zones'):
+        job_mod.parametric_study_arguments(zoned_cfg, None, space_doc, req_cur, 'sobol', 2, 0, 1, 7)
+    # 3. _study route with explicit conditions and null conditions.
+    with pytest.raises(ValueError, match='zones'):
+        job_mod._study(
+            zoned_cfg.to_dict(), cond_rows, control=RunControl(),
+            format='optimization_parametric_v1', parametric_space=space_doc, parametric_requirements=req_c1,
+            method='sobol', n_init=2, n_iter=0, q_batch=1, seed=7, output_dir=str(tmp_path / 'h7_study_exp'), workers=1,
+        )
+    with pytest.raises(ValueError, match='zones'):
+        job_mod._study(
+            zoned_cfg.to_dict(), None, control=RunControl(),
+            format='optimization_parametric_v1', parametric_space=space_doc, parametric_requirements=req_cur,
+            method='sobol', n_init=2, n_iter=0, q_batch=1, seed=7, output_dir=str(tmp_path / 'h7_study_null'), workers=1,
+        )
+
+
+def test_m1_prescreen_accounting_splits_seed_dedupe_and_conserves_expansion():
+    """M1: seed dedupe is not counted as analytic exclusion, and multi-round pool expansion conserves all points."""
+    cfg = _air_3d_config()
+    space = build_parametric_space(
+        [('C1', cfg, 0.877528, 1.211560)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.7, 1.3), (0.35, 0.65)),
+        port_template='full_open',
+        arrangement='cross',
+    )
+    # 3 analytically feasible seeds with 1 duplicate -> 0 analytic exclusions, 1 dedupe exclusion.
+    init_x, _, init_summary, _ = opt.select_initial_designs(
+        space, n_init=2, seed=7, initial_candidates=[[1.0, 0.5], [1.0, 0.5], [1.1, 0.5]],
+    )
+    assert init_x.shape == (2, 2)
+    assert init_summary['seed_tested'] == 3
+    assert init_summary['seed_accepted'] == 2
+    assert init_summary['seed_excluded_dedupe'] == 1
+    assert init_summary['seed_excluded_analytic'] == 0
+    assert init_summary['exclusion_ratio'] == 0.0
+
+    # Multi-round expansion conservation: round 0 produces 2 (< q_batch=3), round 1 produces 4 (>= 3).
+    _, _, stats = opt.build_filtered_candidate_pool(
+        space,
+        seed=7,
+        evaluated_X=np.empty((0, 2)),
+        failed_X=np.empty((0, 2)),
+        anchors_X=None,
+        q_batch=3,
+        pool_global=2,
+        pool_local=0,
+        pool_max_global=4,
+    )
+    assert stats['rounds_used'] == 2
+    assert stats['pool_total'] == 6
+    assert stats['pool_feasible'] == 4
+    assert stats['replaced_feasible'] == 2
+    assert (
+        stats['excluded_dedupe']
+        + stats['excluded_failure_radius']
+        + stats['excluded_analytic']
+        + stats['replaced_feasible']
+        + stats['pool_feasible']
+        == stats['pool_total']
+    )
+    assert len(stats['rounds']) == 2
+    for r in stats['rounds']:
+        assert r['excluded_dedupe'] + r['excluded_failure_radius'] + r['excluded_analytic'] + r['surviving'] == r['generated']
+
+
+def test_m2_mid_solve_cancel_and_pause_serial_and_parallel(tmp_path, monkeypatch):
+    """M2: cancel_check stops during a solve (not only pre-solve) and pause stops at condition boundary."""
+    from tm1.applications.execution import recovery
+    from tm1.applications.optimization import multi_condition
+    from tm1.run_control.cancellation import CancelledError
+
+    cfg = _air_3d_config(Nx=4, Ny=4, Nz=2)
+    conds = [
+        ('C1', cfg, 0.877528, 1.211560),
+        ('C2', replace(cfg, fluid_A=replace(cfg.fluid_A, T_in_K=400.0)), 0.70, 0.95),
+    ]
+    fake_lib = tmp_path / 'fake_solver.pyd'
+    fake_lib.write_bytes(b'stub')
+
+    # 1. Serial mid-solve cancellation triggered from inside run_case via control.check_cancelled().
+    entered_solve = []
+
+    def fake_run_case_cancel(case, control, **kwargs):
+        entered_solve.append(case.case_id)
+        # Cancel becomes True *after* solve starts (not before).
+        cancel_flag[0] = True
+        control.check_cancelled()
+        raise AssertionError('should have raised CancelledError')
+
+    cancel_flag = [False]
+    monkeypatch.setattr(recovery, 'run_case', fake_run_case_cancel)
+    ctrl_cancel = RunControl(backend='cpp', native_library=str(fake_lib), cancel_check=lambda: cancel_flag[0])
+    with pytest.raises(CancelledError):
+        multi_condition.evaluate_compact_condition_batch(
+            conds[:1], output_dir=tmp_path / 'mid_cancel', control=ctrl_cancel, workers=1, mid_solve_checkpoint=False,
+        )
+    assert len(entered_solve) == 1
+
+    # 2. Serial mid-batch pause after condition 1 completes stops before condition 2 starts.
+    solved_cids = []
+    pause_flag = [False]
+
+    def fake_solve_pause(case, config, directory, control, update, checkpoint_file, pause_check, **kwargs):
+        cid = directory.name
+        solved_cids.append(cid)
+        pause_flag[0] = True
+        summary = _make_summary(config, Q_cold=80000.0, dP_A=12000.0, dP_B=6000.0)
+        return None, summary['performance']
+
+    monkeypatch.setattr(multi_condition, '_solve_condition', fake_solve_pause)
+    ctrl_ok = RunControl(backend='cpp', native_library=str(fake_lib))
+    with pytest.raises(PausedRun):
+        multi_condition.evaluate_compact_condition_batch(
+            conds, output_dir=tmp_path / 'mid_pause_serial', control=ctrl_ok, workers=1,
+            pause_check=lambda: pause_flag[0], mid_solve_checkpoint=False,
+        )
+    assert solved_cids == ['condition_001']
+
+    # 3. Parallel mid-batch pause stops submitting new condition tasks after condition 1 finishes.
+    from concurrent.futures import Future
+    import threading
+    from types import SimpleNamespace
+
+    par_submitted = []
+    par_pause_flag = [False]
+
+    class _SerialFakePool:
+        def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
+            self._shutdown_lock = threading.Lock()
+            self._processes = {}
+            self._executor_manager_thread_wakeup = SimpleNamespace(wakeup=lambda: None)
+            if initializer is not None:
+                initializer(*initargs)
+
+        def submit(self, fn, *args, **kwargs):
+            idx = args[0]
+            par_submitted.append(idx)
+            fut: Future = Future()
+            if idx == 0:
+                par_pause_flag[0] = True
+                fut.set_result({
+                    'worker_pid': 1, 'cpu_threads': 1, 'status': 'paused',
+                    'reason': 'paused mid-batch', 'pause_notes': [],
+                })
+            else:
+                fut.set_result({'worker_pid': 1, 'cpu_threads': 1, 'status': 'computed', 'reason': None})
+            return fut
+
+        def shutdown(self, wait=True, cancel_futures=False):
+            return None
+
+    import concurrent.futures
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _SerialFakePool)
+    with pytest.raises(PausedRun):
+        multi_condition.evaluate_compact_condition_batch(
+            conds, output_dir=tmp_path / 'mid_pause_parallel', control=replace(ctrl_ok, cpu_threads=2), workers=2,
+            pause_check=lambda: par_pause_flag[0], mid_solve_checkpoint=False,
+        )
+    assert par_submitted  # Submitted to parallel pool and stopped cleanly on pause.
+
+    # 4. Parallel mid-solve cancellation propagates CancelledError from the pool worker.
+    par_cancel_flag = [False]
+
+    class _CancelFakePool(_SerialFakePool):
+        def submit(self, fn, *args, **kwargs):
+            fut: Future = Future()
+            par_cancel_flag[0] = True
+            fut.set_result({
+                'worker_pid': 1, 'cpu_threads': 1, 'status': 'cancelled',
+                'reason': 'Solver cancelled by user',
+            })
+            return fut
+
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _CancelFakePool)
+    ctrl_par_cancel = RunControl(backend='cpp', native_library=str(fake_lib), cpu_threads=2, cancel_check=lambda: par_cancel_flag[0])
+    with pytest.raises(CancelledError):
+        multi_condition.evaluate_compact_condition_batch(
+            conds, output_dir=tmp_path / 'mid_cancel_parallel', control=ctrl_par_cancel, workers=2,
+            mid_solve_checkpoint=False,
+        )
+
+
+def test_m3_local_perturbations_exact_truncated_gaussian_no_boundary_clip():
+    """M3: local perturbations continue rejection resampling with zero clip spikes at 0.0 or 1.0."""
+    anchors = np.array([[0.0, 0.0]], dtype=np.float64)
+    pts_a = opt._generate_local_perturbations(anchors, n_local=512, seed=7)
+    pts_b = opt._generate_local_perturbations(anchors, n_local=512, seed=7)
+    assert pts_a.shape == (512, 2)
+    np.testing.assert_array_equal(pts_a, pts_b)
+    assert np.all((pts_a > 0.0) & (pts_a < 1.0))
+
+    # Interior anchors whose draws finish within 8 passes remain bit-identical to the 8-pass sequence.
+    interior = np.array([[0.5, 0.5]], dtype=np.float64)
+    rng = np.random.default_rng(19)
+    idx = rng.integers(0, 1, size=64)
+    centers = interior[idx]
+    expected = centers + rng.normal(0.0, opt.DEFAULT_LOCAL_SIGMA, size=(64, 2))
+    assert np.all((expected > 0.0) & (expected < 1.0))
+    got = opt._generate_local_perturbations(interior, n_local=64, seed=19)
+    np.testing.assert_array_equal(got, expected)

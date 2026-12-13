@@ -136,8 +136,6 @@
         "n_iter": {"type": "integer", "minimum": 0},
         "q_batch": {"type": "integer", "minimum": 1},
         "seed": {"type": "integer", "minimum": 0},
-        "failure_exclusion_radius": {"type": "number", "minimum": 0, "exclusiveMaximum": 1, "x-unit": "1"},
-        "max_consecutive_failures": {"type": "integer", "minimum": 1},
         "allow_low_re_corners": {"type": "boolean", "default": false},
         "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 0.05, "default": 0.05, "x-unit": "1"},
         "allow_df_speed_admission": {"type": "boolean", "default": false},
