@@ -13,7 +13,7 @@ from tm1.cpp_interface import _native_df, _native_grid
 from tm1.data_types.compute_config import ComputeConfig, PartialBCConfig, validate_fixed_port_grid
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_preparation_df_parameters
-from tm1.physical_models import co2_correlations
+from tm1.physical_models import co2_correlations, tpms_geometry
 from tm1.physical_models.grid import build_fixed_port_grid, build_port_wall_grid
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
@@ -853,6 +853,256 @@ class ParametricSpace:
             'port_mask_signature': port_mask_sig,
             'port_fraction_state': port_fraction_state,
         }
+
+    def build_capacity_reference(self) -> dict[str, Any] | None:
+        """Calibrate one native prepare_inlet_mass_capacities reference for exact batch screening."""
+        center = 0.5 * (self.lower + self.upper)
+        base = self.base_parameters()
+        base_vec = np.asarray([base[name] for name in self.variables], dtype=np.float64)
+        base_clamped = np.clip(base_vec, self.lower, self.upper)
+        for probe in (center, base_clamped):
+            params = self.decode_decision(probe)
+            try:
+                bc_a, bc_b = self._build_bcs_for_params(params)
+                cond_configs = self.build_condition_configs(probe)
+                caps_by_cid: dict[str, dict[str, float]] = {}
+                for cid, cfg, _, _ in cond_configs:
+                    caps = prepare_inlet_mass_capacities(cfg)
+                    cap_a, cap_b = float(caps['A']), float(caps['B'])
+                    if not (math.isfinite(cap_a) and cap_a > 0.0 and math.isfinite(cap_b) and cap_b > 0.0):
+                        raise ValueError('nonpositive reference capacity')
+                    caps_by_cid[cid] = {'A': cap_a, 'B': cap_b}
+            except ValueError:
+                continue
+            uses_co2 = uses_plain_co2_geometry(
+                self.base_config.fluid_A.type, self.base_config.fluid_B.type,
+            )
+            if uses_co2:
+                eps_ref = float(co2_correlations.geometry(
+                    self.base_config.geometry.tpms, params['L_cell_mm'], params['t_wall_mm'],
+                )['epsilon'])
+            else:
+                eps_ref = float(tpms_geometry.compute_geometry(
+                    self.base_config.geometry.tpms, params['L_cell_mm'], params['t_wall_mm'],
+                )['epsilon'])
+            area_ref: dict[str, float] = {}
+            for side, bc in (('A', bc_a), ('B', bc_b)):
+                c1, c2 = _cross_spans(bc.dir, params['L_dom_m'], params['H_dom_m'], params['Lz_m'])
+                z_w = float(bc.in_z_w) if bc.in_z_w is not None else c2
+                area_ref[side] = float(bc.in_w) * z_w
+            if eps_ref > 0.0 and area_ref['A'] > 0.0 and area_ref['B'] > 0.0:
+                return {
+                    'capacities': caps_by_cid,
+                    'epsilon': eps_ref,
+                    'inlet_areas': area_ref,
+                    'uses_co2': uses_co2,
+                }
+        return None
+
+    def screen_candidates(
+        self,
+        candidates: Sequence[Sequence[float]] | np.ndarray,
+        *,
+        capacity_reference: Mapping[str, Any] | None = None,
+        observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
+    ) -> np.ndarray:
+        """Screen a batch of candidates with exact agreement to check_analytic_feasibility."""
+        arr = np.asarray(candidates, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[1] != self.dim:
+            raise ValueError(f'candidates must have shape (N, {self.dim}), got {arr.shape}')
+        n = arr.shape[0]
+        if n == 0:
+            return np.zeros(0, dtype=bool)
+
+        if capacity_reference is None:
+            capacity_reference = self.build_capacity_reference()
+
+        lower, upper = self.lower, self.upper
+        feasible = np.all(np.isfinite(arr), axis=1) & np.all((arr >= lower) & (arr <= upper), axis=1)
+        needs_exact = np.zeros(n, dtype=bool)
+        if not np.any(feasible):
+            return feasible
+
+        base = self.base_parameters()
+        idx_map = {name: i for i, name in enumerate(self.variables)}
+
+        def col(name: str) -> np.ndarray:
+            if name in idx_map:
+                return arr[:, idx_map[name]]
+            return np.full(n, float(base[name]), dtype=np.float64)
+
+        l_dom = col('L_dom_m')
+        h_dom = col('H_dom_m')
+        lz = col('Lz_m')
+        l_cell = col('L_cell_mm')
+        t_wall = col('t_wall_mm')
+
+        df_params = load_preparation_df_parameters()
+        l_nodes = df_params['domain']['L_nodes_mm']
+        t_nodes = df_params['domain']['t_nodes_mm']
+        feasible &= (
+            (l_cell >= float(l_nodes[0])) & (l_cell <= float(l_nodes[-1]))
+            & (t_wall >= float(t_nodes[0])) & (t_wall <= float(t_nodes[-1]))
+            & (l_dom > 0.0) & (h_dom > 0.0) & (lz > 0.0)
+        )
+        cell_m = l_cell * 1e-3
+        min_cells = float(self.min_cells_per_axis)
+        for length in (l_dom, h_dom, lz):
+            ratio = np.where(cell_m > 0.0, length / cell_m, 0.0)
+            feasible &= ratio >= min_cells - 1e-12
+            needs_exact |= feasible & (np.abs(ratio - min_cells) <= 1e-6 * max(min_cells, 1.0))
+
+        # Check port face bounds, minimum physical widths, and fixed-port segment clearances.
+        frac_a, frac_b = _resolve_port_fractions(self.arrangement, self.port_template)
+        lengths_tuple = (l_dom, h_dom, lz)
+        inlet_areas: dict[str, np.ndarray] = {}
+        fixed_cells = self.base_config.flags.fixed_port_x_cells
+        has_partial_port = self.port_template['kind'] in ('partial_template', 'shanghai_staggered')
+        port_vars_active = bool(set(self.variables) & PORT_VARIABLES)
+        if observed_port_masks and port_vars_active and fixed_cells is None:
+            needs_exact |= feasible
+
+        partial_sides = 0
+        for side_label, entry in (('A', frac_a), ('B', frac_b)):
+            direction = int(entry[1])
+            c1_idx, c2_idx = _cross_axis_indices(direction)
+            c1 = lengths_tuple[c1_idx]
+            c2 = lengths_tuple[c2_idx]
+            in_ctr_f = col('in_ctr_frac') if (side_label == 'B' and 'in_ctr_frac' in idx_map) else np.full(n, entry[2])
+            in_w_f = col('w_frac') if (side_label == 'B' and 'w_frac' in idx_map) else np.full(n, entry[3])
+            out_ctr_f = col('out_ctr_frac') if (side_label == 'B' and 'out_ctr_frac' in idx_map) else np.full(n, entry[4])
+            out_w_f = col('w_frac') if (side_label == 'B' and 'w_frac' in idx_map) else np.full(n, entry[5])
+            in_z_ctr_f = np.full(n, entry[6])
+            in_z_w_f = np.full(n, entry[7])
+            out_z_ctr_f = np.full(n, entry[8])
+            out_z_w_f = np.full(n, entry[9])
+
+            for ctr_f, w_f in ((in_ctr_f, in_w_f), (out_ctr_f, out_w_f)):
+                w_m = w_f * c1
+                lo_e = (ctr_f - 0.5 * w_f) * c1
+                hi_e = (ctr_f + 0.5 * w_f) * c1
+                feasible &= (w_m > 0.0) & (lo_e >= -1e-12 * c1) & (hi_e <= c1 * (1.0 + 1e-12))
+                is_partial = w_m < c1 * (1.0 - 1e-9)
+                feasible &= (~is_partial) | (w_m >= self.min_port_width_m - 1e-12)
+                needs_exact |= feasible & is_partial & (
+                    np.abs(w_m - self.min_port_width_m) <= 1e-6 * self.min_port_width_m
+                )
+
+            for z_ctr_f, z_w_f in ((in_z_ctr_f, in_z_w_f), (out_z_ctr_f, out_z_w_f)):
+                zw_m = z_w_f * c2
+                zlo = (z_ctr_f - 0.5 * z_w_f) * c2
+                zhi = (z_ctr_f + 0.5 * z_w_f) * c2
+                feasible &= (zw_m > 0.0) & (zlo >= -1e-12 * c2) & (zhi <= c2 * (1.0 + 1e-12))
+                is_z_partial = zw_m < c2 * (1.0 - 1e-9)
+                feasible &= (~is_z_partial) | (zw_m >= self.min_port_width_m - 1e-12)
+
+            inlet_areas[side_label] = (in_w_f * c1) * (in_z_w_f * c2)
+
+            if fixed_cells is not None:
+                has_z_partial = np.any((in_z_w_f < 1.0 - 1e-9) | (out_z_w_f < 1.0 - 1e-9))
+                has_c1_partial = np.any((in_w_f < 1.0 - 1e-9) | (out_w_f < 1.0 - 1e-9))
+                if has_z_partial:
+                    needs_exact |= feasible
+                elif has_c1_partial:
+                    partial_sides += 1
+                    if c1_idx != 0 or partial_sides > 1:
+                        needs_exact |= feasible
+                    else:
+                        in_lo = in_ctr_f - 0.5 * in_w_f
+                        in_hi = in_ctr_f + 0.5 * in_w_f
+                        out_lo = out_ctr_f - 0.5 * out_w_f
+                        out_hi = out_ctr_f + 0.5 * out_w_f
+                        left_lo = np.minimum(in_lo, out_lo)
+                        left_hi = np.where(in_lo <= out_lo, in_hi, out_hi)
+                        right_lo = np.where(in_lo <= out_lo, out_lo, in_lo)
+                        right_hi = np.where(in_lo <= out_lo, out_hi, in_hi)
+                        segs = (left_lo, left_hi - left_lo, right_lo - left_hi, right_hi - right_lo, 1.0 - right_hi)
+                        min_seg = np.minimum.reduce(segs)
+                        feasible &= min_seg > 0.001 - 1e-6
+                        needs_exact |= feasible & (min_seg <= 0.001 + 1e-4)
+
+        if fixed_cells is not None and partial_sides != 1:
+            needs_exact |= feasible
+
+        if fixed_cells is None and (self.port_wall_refine or has_partial_port):
+            # Non-fixed partial or wall-refined grids can change discrete mask spans per geometry.
+            needs_exact |= feasible
+
+        # Analytic volume check.
+        volume = l_dom * h_dom * lz
+        if self.V_max_m3 is not None:
+            v_lim = float(self.V_max_m3)
+            feasible &= volume <= v_lim * (1.0 + 1e-6)
+            needs_exact |= feasible & (np.abs(volume - v_lim) <= 1e-6 * v_lim)
+
+        surv_idx = np.flatnonzero(feasible)
+        if surv_idx.size == 0:
+            return feasible
+
+        # Batch porosity via native geometry fields (or scalar when frozen).
+        eps_ref = float(capacity_reference['epsilon'])
+        uses_co2 = bool(capacity_reference['uses_co2'])
+        cell_varies = ('L_cell_mm' in idx_map) or ('t_wall_mm' in idx_map)
+        if not cell_varies:
+            eps_surv = np.full(surv_idx.size, eps_ref, dtype=np.float64)
+        elif uses_co2:
+            tpms = self.base_config.geometry.tpms
+            eps_surv = np.asarray(
+                [float(co2_correlations.geometry(tpms, float(l_cell[i]), float(t_wall[i]))['epsilon'])
+                 for i in surv_idx],
+                dtype=np.float64,
+            )
+        else:
+            eps_surv = np.asarray(
+                tpms_geometry.compute_geometry_fields(
+                    self.base_config.geometry.tpms, l_cell[surv_idx], t_wall[surv_idx],
+                )['epsilon'],
+                dtype=np.float64,
+            )
+
+        if self.M_max_kg is not None:
+            m_lim = float(self.M_max_kg)
+            mass_surv = self.solid_density_kg_m3 * volume[surv_idx] * (1.0 - eps_surv)
+            bad_m = mass_surv > m_lim * (1.0 + 1e-6)
+            near_m = (~bad_m) & (np.abs(mass_surv - m_lim) <= 1e-6 * m_lim)
+            feasible[surv_idx[bad_m]] = False
+            needs_exact[surv_idx[near_m]] = True
+
+        # Experimental speed window check anchored to native prepare_inlet_mass_capacities.
+        if self.base_config.df_mode == 'experimental':
+            hx = df_params['hx']
+            u_tol = float(hx['velocity_absolute_tolerance_mps'])
+            tpms = self.base_config.geometry.tpms
+            speed_window_used = 'application_u_mps' if self.allow_df_speed_admission else 'runtime_u_mps'
+            caps_ref = capacity_reference['capacities']
+            area_ref = capacity_reference['inlet_areas']
+            eps_ratio = eps_surv / eps_ref
+            for cid, cfg, mdot_a, mdot_b in self.conditions:
+                for side, fluid, mdot in (('A', cfg.fluid_A.type, float(mdot_a)), ('B', cfg.fluid_B.type, float(mdot_b))):
+                    if self.drag_basis['sides'][side]['scope'] != 'HX-effective':
+                        continue
+                    if fluid not in hx[speed_window_used] or tpms not in hx[speed_window_used][fluid]:
+                        feasible[surv_idx] = False
+                        break
+                    lo, hi = (float(v) for v in hx[speed_window_used][fluid][tpms])
+                    area_ratio = inlet_areas[side][surv_idx] / float(area_ref[side])
+                    cap_s = float(caps_ref[cid][side]) * eps_ratio * area_ratio
+                    u_s = mdot / cap_s
+                    margin = 1e-6 * max(abs(lo), abs(hi), 1.0)
+                    bad_u = (u_s < lo - u_tol - margin) | (u_s > hi + u_tol + margin)
+                    near_u = (~bad_u) & (
+                        (u_s <= lo - u_tol + margin) | (u_s >= hi + u_tol - margin)
+                    )
+                    feasible[surv_idx[bad_u]] = False
+                    needs_exact[surv_idx[near_u]] = True
+
+        # Authoritative check on every boundary, non-fixed partial-port, or degenerate-check candidate.
+        exact_idx = np.flatnonzero(feasible & needs_exact)
+        for i in exact_idx:
+            feasible[i] = bool(
+                self.check_analytic_feasibility(arr[i], observed_port_masks=observed_port_masks)['feasible']
+            )
+        return feasible
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the parametric_v1 space specification to JSON-safe fields."""

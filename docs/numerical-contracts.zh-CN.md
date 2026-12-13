@@ -228,6 +228,31 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 芯体固相质量基于总孔隙率 `epsilon` 与原生 `box_solid_mass` 计算，默认固体密度为 `7900 kg/m3`（304 不锈钢参考值，可按研究修改）。
 质量几何选模与原生准备保持一致：仅存在普通 `co2` 侧时启用 `co2_correlations`，`sco2`、`air` 与 `water` 均使用 `tpms_geometry`。
 `python/applications/optimization/multi_condition.py` 在求解失败行上保留准备阶段已确定的 `df_application`、分侧阻力来源、迁移/外推标志与入口适用范围，并在释放已完成场前提取完整场证据。
+`python/applications/optimization/parametric_optimizer.py` 独立于 `multi_condition_optimizer.py` 运行 `optimization_parametric_v1` 参数研究。
+研究在三维求解前预筛并冻结 `n_init` 个互异且解析可行的初始方案，不设独立均匀基准批次。
+每次 BO 迭代由 2,048 个全局加扰 Sobol 点构建预过滤离散候选池。
+存在可行粗网前沿锚点时，额外加入 512 个无边界裁剪的截断高斯局部扰动点。
+过滤步骤依次剔除重复点（`L_inf <= 1e-6`）、锁定失败排除半径 `0.02` 内的点与解析不可行点。
+若合格候选不足，候选池确定性扩采至多 2 轮，上限 16,384 个全局点。
+BoTorch `optimize_acqf_discrete` 直接从过滤后的候选池选点，不提供池外裁剪回退。
+`qLogNEHVI` 通过 `IdentityMCMultiOutputObjective(outcomes=[0, 1])` 最大化 `[U, -R]`。
+在 `worst_ratio` 模式下，它推导换热与压降约束并附加可选额外约束列。
+`qLogNEI` 在显式性能约束下最小化芯体质量或外包体积。
+非解析运行期失败（`choked_flow`、`water_state`、`not_converged`、`applicability`、`preparation`、`other`）绝不进入 GP，也不做虚拟残差插补。
+仅物理失败行记录 `failure_kind`。
+连续 `K_fail_stop = 5` 次非解析失败即中止研究，写入 `stop_reason = consecutive_non_analytic_failures`，绝不静默切换至 Sobol。
+致命 I/O、归档损坏或复核失败错误记录 `stop_reason = fatal_error` 与行状态 `error` 且无可用观测，不计入失败次数、排除半径、前沿或连续失败判定。
+BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，记 `ref_point = null` 且 `hypervolume_status = unavailable`。
+全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约记录 `nearest_infeasible_index`。
+方案资格遵循公共验证策略：正式工况与获批探索工况共存时归为探索轨。
+报告同时给出总体超体积以及在同一冻结参考点下独立计算的正式轨与探索轨超体积。
+`optimization_parametric_v1` 仅持久化粗网记录（`verification_coverage = none`、`recommendation_track = not_final_checked`），不发布细网核验与最终推荐轨。
+粗网参数批次省略求解中段检查点（`checkpoint.h5`）。
+暂停在工况边界与方案边界检查，取消通过 `cancel_check` 回调协作检查。
+中断的粗网批次在续算时从头重跑未完成工况。
+`optimization_v1` 批次与细网核验保持中段检查点；单次计算按自身检查点间隔配置运行；Quick 路径直接调用 `run_case`。
+`resume_parametric_optimization` 写入源研究之外的新目录，并拒绝策略篡改、锁定失败策略改动、无效待执行提案、不匹配的批次证据与致命错误归档。
+`repeat_parametric_optimization` 读取固定 `optimization-input.json` 并写入新目录，拒绝策略篡改或锁定失败策略改动。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。

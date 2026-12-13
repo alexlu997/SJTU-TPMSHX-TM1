@@ -473,7 +473,8 @@ def _condition_output_paths(directory):
     return paths
 
 
-def _solve_condition(case, config, directory, control, update, checkpoint_file=None, pause_check=None):
+def _solve_condition(case, config, directory, control, update, checkpoint_file=None, pause_check=None,
+                     *, mid_solve_checkpoint=True):
     from tm1.postprocess.api import evaluate
 
     def evaluate_field(field):
@@ -498,9 +499,10 @@ def _solve_condition(case, config, directory, control, update, checkpoint_file=N
     primary_error = None
     try:
         if checkpoint_file is None:
+            run_kwargs = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
             _, field, performance = compute_prepared_run(case, directory / 'run',
                 checkpoint_interval_s=60., control=control, pause_check=pause_check,
-                evaluate=evaluate_field, progress_cb=prepared)
+                evaluate=evaluate_field, progress_cb=prepared, **run_kwargs)
         else:
             _, field, performance = resume_run(checkpoint_file, directory / 'run',
                 checkpoint_interval_s=60., control=control, pause_check=pause_check,
@@ -553,7 +555,8 @@ def _init_condition_worker(cancel, events, pause):
     _batch_cancel, _batch_events, _batch_pause = cancel, events, pause
 
 
-def _run_native_condition(index, case_file, directory, library, threads, checkpoint_file=None):
+def _run_native_condition(index, case_file, directory, library, threads, checkpoint_file=None,
+                          mid_solve_checkpoint=True):
     import os
     from tm1.file_io.case_io import load_case
     from tm1.data_types.portable_data import mutable_data
@@ -577,7 +580,9 @@ def _run_native_condition(index, case_file, directory, library, threads, checkpo
         register_runtime_snapshot(library)
         case = load_case(case_file)
         config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
-        _solve_condition(case, config, directory, control, update, checkpoint_file, _batch_pause.is_set)
+        solve_kwargs = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
+        _solve_condition(case, config, directory, control, update, checkpoint_file, _batch_pause.is_set,
+                         **solve_kwargs)
         changes.update(status='computed', reason=None)
     except PausedRun as error:
         changes.update(status='paused', reason=str(error), pause_notes=getattr(error, '__notes__', []))
@@ -694,6 +699,7 @@ def evaluate_compact_condition_batch(
     allow_nu_re_extrapolation: bool = False, resume_saved: bool = False,
     allow_low_re_corners: bool = False, max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission: bool = False, allow_calibration_transfer: bool = False,
+    mid_solve_checkpoint: bool = True,
 ) -> dict:
     """Run or continue one batch and return compact member summaries.
 
@@ -725,7 +731,8 @@ def evaluate_compact_condition_batch(
         allow_nu_re_extrapolation=allow_nu_re_extrapolation, allow_low_re_corners=allow_low_re_corners,
         max_low_re_heat_share=max_low_re_heat_share,
         allow_df_speed_admission=allow_df_speed_admission,
-        allow_calibration_transfer=allow_calibration_transfer, **recovery)
+        allow_calibration_transfer=allow_calibration_transfer,
+        mid_solve_checkpoint=mid_solve_checkpoint, **recovery)
 
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
@@ -756,8 +763,11 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               on_update=None, pause_check=None, keep_failed=False,
                               allow_nu_re_extrapolation=False, allow_low_re_corners=False,
                               max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
-                              allow_df_speed_admission=False, allow_calibration_transfer=False):
+                              allow_df_speed_admission=False, allow_calibration_transfer=False,
+                              mid_solve_checkpoint=True):
     """Run the batch for the public entries that select fields or compact summaries."""
+    if type(mid_solve_checkpoint) is not bool:
+        raise ValueError('mid_solve_checkpoint must be a boolean')
     from tm1.file_io.case_io import load_case, save_case
     from tm1.file_io.result_io import load_result, save_result
     from tm1.file_io.metrics_io import load_metrics, save_metrics
@@ -983,8 +993,10 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         def update(**changes):
             row.update(changes)
             publish()
+        solve_kwargs = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
         field, performance = _solve_condition(case, config, directory,
-            replace(control, progress=progress), update, row.get('resume_checkpoint'), pause_check)
+            replace(control, progress=progress), update, row.get('resume_checkpoint'), pause_check,
+            **solve_kwargs)
         finish_condition(condition_id, case, row, field, performance)
 
     def finish_condition(condition_id, case, row, field, performance):
@@ -1075,9 +1087,17 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                             del case
                             check_stop()
                             with _terminal_interrupt_held():
-                                future = pool.submit(_run_native_condition, index,
-                                    str(root / row['case_file']), str(root / row['directory']),
-                                    control.native_library, worker_threads, row.get('resume_checkpoint'))
+                                submit_args = (
+                                    index,
+                                    str(root / row['case_file']),
+                                    str(root / row['directory']),
+                                    control.native_library,
+                                    worker_threads,
+                                    row.get('resume_checkpoint'),
+                                )
+                                if not mid_solve_checkpoint:
+                                    submit_args = (*submit_args, False)
+                                future = pool.submit(_run_native_condition, *submit_args)
                             pending[future] = index
                             # CPython's submit() can wake the manager before it registers a new worker.
                             # Wake the manager again so its wait includes the new worker's sentinel.

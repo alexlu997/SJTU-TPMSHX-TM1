@@ -125,6 +125,41 @@ def test_schema_files_and_config_mapping():
                     dict(max_low_re_heat_share=1.01), dict(max_low_re_heat_share=True)):
         with pytest.raises(ProtocolError):
             catalog.validate('optimization.study', 'args', dict(study, **invalid))
+    param_study = dict(
+        format='optimization_parametric_v1',
+        config=config,
+        conditions=None,
+        parametric_space=dict(
+            variables=['L_dom_m', 'H_dom_m'],
+            bounds=[[0.7, 1.3], [0.35, 0.65]],
+            port_template='full_open',
+            arrangement='cross',
+        ),
+        parametric_requirements=dict(
+            objective_mode='pareto_q_dp',
+            conditions={'current': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+        ),
+        method='qlognehvi',
+        n_init=2,
+        n_iter=1,
+        q_batch=1,
+        seed=7,
+        allow_low_re_corners=True,
+        max_low_re_heat_share=0.05,
+        allow_nu_re_extrapolation=False,
+        output_dir='new',
+    )
+    catalog.validate('optimization.study', 'args', param_study)
+    for bad_param in (
+        dict(param_study, field_spec={}),
+        dict(param_study, mass_requirements=None),
+        dict(param_study, max_low_re_heat_share=0.06),
+        dict(param_study, allow_nu_re_extrapolation=True),
+        dict(param_study, method='qlognparego'),
+        dict(study, parametric_space=param_study['parametric_space']),
+    ):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.study', 'args', bad_param)
     export = dict(study_dir='study', design_index=1, out_parent='parent', counts=[2, 3])
     export_files = dict(directory='new', csv_L='Lfield.csv', csv_t='tfield.csv', csv_geometry='geometry.csv',
                         csv_controls='controls.csv', provenance='provenance.json')

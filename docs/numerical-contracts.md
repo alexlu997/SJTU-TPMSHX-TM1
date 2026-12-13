@@ -246,6 +246,38 @@ Single-objective `min_mass` (`-core_mass_kg`) and `min_volume` (`-envelope_volum
 Core solid mass uses total porosity `epsilon` and native `box_solid_mass` with editable default solid density `7900 kg/m3` (304 stainless steel reference).
 Core mass geometry follows native preparation: `co2_correlations` applies only when a side uses plain `co2`, while `sco2`, `air`, and `water` use `tpms_geometry`.
 `python/applications/optimization/multi_condition.py` retains prepared `df_application`, per-side drag sources, transfer/extrapolation flags, and inlet range scope on solve-failure rows, and captures full field evidence before releasing completed fields.
+`python/applications/optimization/parametric_optimizer.py` runs `optimization_parametric_v1` studies independently of `multi_condition_optimizer.py`.
+It selects and freezes `n_init` distinct analytically feasible initial designs before any 3D solve.
+It runs no separate uniform baseline batch.
+Each BO iteration builds a pre-filtered discrete candidate pool from 2,048 global scrambled Sobol points.
+When feasible coarse-front anchors exist, it adds 512 truncated-Gaussian local perturbations without boundary clipping.
+The filter removes duplicate points (`L_inf <= 1e-6`), points within the locked failure radius `0.02`, and analytically infeasible points.
+If too few candidates survive, the pool expands deterministically in up to two rounds to 16,384 global points.
+BoTorch `optimize_acqf_discrete` selects each batch directly from the surviving pool with no off-pool fallback.
+`qLogNEHVI` maximizes `[U, -R]` through `IdentityMCMultiOutputObjective(outcomes=[0, 1])`.
+Under `worst_ratio`, it derives the heat and pressure-drop constraints and appends optional extra constraint columns.
+`qLogNEI` minimizes core mass or envelope volume under explicit performance constraints.
+Non-analytic failures (`choked_flow`, `water_state`, `not_converged`, `applicability`, `preparation`, `other`) never enter the GP and receive no imputed residuals.
+Only failed rows carry `failure_kind`.
+After `K_fail_stop = 5` consecutive non-analytic failures, the search stops with `stop_reason = consecutive_non_analytic_failures` and never falls back to Sobol.
+Fatal I/O, archive, or verification errors record `stop_reason = fatal_error` and row status `error` with no usable observations.
+Fatal errors do not enter failure counts, exclusion radius checks, Pareto fronts, or consecutive-failure limits.
+BO requires at least two distinct usable initial designs.
+Fewer than two stops BO with `ref_point = null` and `hypervolume_status = unavailable`.
+When all usable designs are infeasible, `coarse_pareto_indices` is empty and `nearest_infeasible_index` records the minimum-violation row.
+Design qualification follows the shared verification policy: mixed formal and approved-exploration conditions classify as exploration.
+The record reports overall hypervolume and separate formal and exploration hypervolumes on the same frozen reference point.
+`optimization_parametric_v1` saves coarse-grid records only (`verification_coverage = none`, `recommendation_track = not_final_checked`).
+Fine-grid verification and final recommendation tracks are not published by this path.
+Coarse-grid parametric batches omit mid-solve solver checkpoints (`checkpoint.h5`).
+Pause checks run at condition and design boundaries, and cancellation is checked through `cancel_check` callbacks.
+On recovery, an interrupted coarse batch reruns its unfinished condition from the start.
+`optimization_v1` batches and fine checks keep mid-solve checkpoints.
+Standalone runs follow their configured checkpoint interval.
+Quick calls `run_case` directly.
+`resume_parametric_optimization` writes to a new directory outside the source study.
+It rejects tampered policy switches, locked failure-policy changes, invalid pending proposals, mismatched batch evidence, and fatal-error archives.
+`repeat_parametric_optimization` reads `optimization-input.json`, writes to a new directory, and rejects tampered policy switches or locked failure-policy changes.
 
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
 Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.

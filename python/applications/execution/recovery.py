@@ -68,13 +68,15 @@ def compute_run(config, directory, *, checkpoint_interval_s, case_id=None,
 
 
 def compute_prepared_run(case, directory, *, checkpoint_interval_s,
-                         control=RunControl(), progress_cb=None, pause_check=None, evaluate=None):
+                         control=RunControl(), progress_cb=None, pause_check=None, evaluate=None,
+                         mid_solve_checkpoint=True):
     """Save and solve the supplied prepared input without preparing it again."""
     control.check_cancelled()
     config = ComputeConfig.from_dict(mutable_data(case.config_snapshot), prepared_grid=True)
     return _execute(config, directory, checkpoint_interval_s=checkpoint_interval_s,
         case_id=case.case_id, control=control, progress_cb=progress_cb,
-        pause_check=pause_check, gui_provenance=None, saved_case=case, evaluate=evaluate)
+        pause_check=pause_check, gui_provenance=None, saved_case=case, evaluate=evaluate,
+        mid_solve_checkpoint=mid_solve_checkpoint)
 
 
 def resume_run(checkpoint_file, directory, *, checkpoint_interval_s=None, resumed_from=None,
@@ -102,7 +104,12 @@ def resume_loaded_run(checkpoint_file, saved, case, config, directory, *, checkp
 
 
 def _execute(config, directory, *, checkpoint_interval_s, case_id, control, progress_cb,
-             pause_check, gui_provenance, saved_case=None, saved_state=None, resumed_from=None, evaluate=None, context=None):
+             pause_check, gui_provenance, saved_case=None, saved_state=None, resumed_from=None, evaluate=None,
+             context=None, mid_solve_checkpoint=True):
+    if type(mid_solve_checkpoint) is not bool:
+        raise ValueError('mid_solve_checkpoint must be a boolean')
+    if not mid_solve_checkpoint and saved_state is not None:
+        raise ValueError('resumed runs require mid_solve_checkpoint=True')
     if (isinstance(checkpoint_interval_s, bool) or not math.isfinite(checkpoint_interval_s)
             or checkpoint_interval_s <= 0.):
         raise ValueError('checkpoint interval must be finite and positive')
@@ -120,8 +127,10 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
             direct.enter_context(hold_output_dir(directory, new=True))
         else:
             context.lock_output(directory, new=True)
+        extra = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
         return _execute_locked(config, directory, checkpoint_interval_s, case_id, control, progress_cb,
-                               pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library)
+                               pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library,
+                               **extra)
 
 
 def _make_output(directory, *, new):
@@ -132,11 +141,13 @@ def _make_output(directory, *, new):
 
 
 def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, progress_cb,
-                    pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library):
+                    pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library,
+                    *, mid_solve_checkpoint=True):
     checkpoint_file = directory / 'checkpoint.h5'
+    recorded_interval = checkpoint_interval_s if mid_solve_checkpoint else None
     record = dict(format='native_run_v1', run_id=str(uuid4()), case_id=case_id,
         created_utc=datetime.now(timezone.utc).isoformat(), state='running',
-        checkpoint_interval_s=checkpoint_interval_s, checkpoint_count=0,
+        checkpoint_interval_s=recorded_interval, checkpoint_count=0,
         checkpoint_seconds=0., checkpoint_build=None, resumed_from=resumed_from,
         native_source=str(library), native_file='runtime/' + library.name,
         gui_provenance=gui_provenance, requested_cpu_threads=control.cpu_threads)
@@ -183,8 +194,15 @@ def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, 
             solver_control.check_cancelled()
             if pause_check is not None and pause_check():
                 raise PausedRun(checkpoint_file)
-        completed_result = run_case(case, solver_control, resume_state=saved_state,
-                                    checkpoint=checkpoint, checkpoint_due=due)
+        if mid_solve_checkpoint:
+            completed_result = run_case(case, solver_control, resume_state=saved_state,
+                                        checkpoint=checkpoint, checkpoint_due=due)
+        else:
+            solver_control.check_cancelled()
+            if pause_check is not None and pause_check():
+                raise PausedRun(directory / 'case.h5')
+            completed_result = run_case(case, solver_control, resume_state=None,
+                                        checkpoint=None, checkpoint_due=None)
         settings = completed_result.metadata.get('effective_settings')
         if settings is not None:
             record['effective_settings'] = settings
@@ -200,9 +218,10 @@ def _execute_locked(config, directory, checkpoint_interval_s, case_id, control, 
         runtime_control = replace(control, native_library=str(runtime_file))
         case, result, performance = compute(config, case_id=case_id, control=runtime_control,
             progress_cb=progress_cb, prepare=prepare, solve=solve, evaluate=evaluate)
-        recovery = dict(directory=str(directory), checkpoint_file=str(checkpoint_file),
+        recovery = dict(directory=str(directory),
+            checkpoint_file=str(checkpoint_file) if mid_solve_checkpoint else None,
             native_library=str(retained), resumed_from=resumed_from,
-            checkpoint_interval_s=checkpoint_interval_s,
+            checkpoint_interval_s=recorded_interval,
             checkpoint_count=record['checkpoint_count'], checkpoint_seconds=record['checkpoint_seconds'])
         result = replace(result, metadata={**result.metadata, 'recovery': recovery})
         with staged_files([directory / 'results.h5', directory / 'metrics.json']) as stage:

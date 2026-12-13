@@ -1,9 +1,9 @@
-"""Command-line route for a continuous-field search: ``python main.py optimize``.
+"""Command-line route for optimization studies: ``python main.py optimize``.
 
 The input is a file of a saved search. ``optimization.json`` continues that search.
-``optimization-input.json`` (format ``optimization_v1``) starts a new search with
-the same fixed input. The output must be a new directory outside the saved search.
-Torch loads only when the search uses a BO method (not Sobol).
+``optimization-input.json`` (format ``optimization_v1`` or ``optimization_parametric_v1``)
+starts a new search with the same fixed input. The output must be a new directory
+outside the saved search. Torch loads only when the search uses a BO method (not Sobol).
 
 Ctrl+C asks for a pause. The condition processes ignore the signal; this process
 pauses them at a safe boundary. Exit codes are 0 for a completed search, 2 for a
@@ -21,8 +21,8 @@ from tm1.applications.cli.cli_options import add_run_control_arguments
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         prog='main.py optimize',
-        description='Continue a saved continuous-field search, or start a new search '
-                    'with the fixed input of a saved search.')
+        description='Continue a saved optimization study (optimization_v1 or optimization_parametric_v1), '
+                    'or start a new study with its fixed input.')
     parser.add_argument('input', type=Path,
                         help='optimization.json (continue) or optimization-input.json (new search)')
     parser.add_argument('output', type=Path, help='new search directory')
