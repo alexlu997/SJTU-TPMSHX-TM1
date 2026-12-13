@@ -992,9 +992,10 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
         def update(**changes):
             row.update(changes)
             publish()
+        solve_kwargs = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
         field, performance = _solve_condition(case, config, directory,
             replace(control, progress=progress), update, row.get('resume_checkpoint'), pause_check,
-            mid_solve_checkpoint=mid_solve_checkpoint)
+            **solve_kwargs)
         finish_condition(condition_id, case, row, field, performance)
 
     def finish_condition(condition_id, case, row, field, performance):

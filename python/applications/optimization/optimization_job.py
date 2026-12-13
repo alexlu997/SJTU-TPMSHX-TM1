@@ -419,10 +419,10 @@ def _resume(checkpoint_file, **kwargs):
             )
     if report_format == 'optimization_v1':
         from .multi_condition_optimizer import resume_multi_condition_optimization
-        return resume_multi_condition_optimization(checkpoint_file, **kwargs)
+        return resume_multi_condition_optimization(checkpoint_file=checkpoint_file, **kwargs)
     if report_format == 'optimization_parametric_v1':
         from .parametric_optimizer import resume_parametric_optimization
-        return resume_parametric_optimization(checkpoint_file, **kwargs)
+        return resume_parametric_optimization(checkpoint_file=checkpoint_file, **kwargs)
     raise ValueError(f'unsupported optimization study format: {report_format!r}')
 
 
@@ -433,10 +433,10 @@ def _repeat(input_file, **kwargs):
     input_format = _saved_study_format(source)
     if input_format == 'optimization_v1':
         from .multi_condition_optimizer import repeat_multi_condition_optimization
-        return repeat_multi_condition_optimization(input_file, **kwargs)
+        return repeat_multi_condition_optimization(input_file=input_file, **kwargs)
     if input_format == 'optimization_parametric_v1':
         from .parametric_optimizer import repeat_parametric_optimization
-        return repeat_parametric_optimization(input_file, **kwargs)
+        return repeat_parametric_optimization(input_file=input_file, **kwargs)
     raise ValueError(f'unsupported optimization study format: {input_format!r}')
 
 

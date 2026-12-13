@@ -127,9 +127,10 @@ def _execute(config, directory, *, checkpoint_interval_s, case_id, control, prog
             direct.enter_context(hold_output_dir(directory, new=True))
         else:
             context.lock_output(directory, new=True)
+        extra = {} if mid_solve_checkpoint else {'mid_solve_checkpoint': False}
         return _execute_locked(config, directory, checkpoint_interval_s, case_id, control, progress_cb,
                                pause_check, gui_provenance, saved_case, saved_state, resumed_from, evaluate, library,
-                               mid_solve_checkpoint=mid_solve_checkpoint)
+                               **extra)
 
 
 def _make_output(directory, *, new):
