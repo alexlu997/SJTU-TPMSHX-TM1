@@ -18,14 +18,14 @@ from uuid import uuid4
 
 import numpy as np
 
-from tm1.data_types.compute_config import validate_fixed_port_grid
+from tm1.data_types.compute_config import ComputeConfig, validate_fixed_port_grid
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.data_types.portable_data import mutable_data
-from tm1.file_io.case_io import _read_case_manifest, load_case_header
+from tm1.file_io.case_io import _read_case_manifest, load_case, load_case_header
 from tm1.file_io.file_snapshot import copy_saved_file
-from tm1.file_io.hdf5_data import _open_descriptor
 from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.output_lock import LockBusy, hold_lock
+from tm1.file_io.result_io import load_result_header
 from tm1.file_io.text_file import write_text
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
@@ -42,6 +42,7 @@ from tm1.postprocess.verification_policy import (
     validate_parametric_research_policy,
     validate_strict_refinement,
 )
+from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
 from tm1.run_control.module_ports import RunControl
 from tm1.run_control.paused_run import PausedRun
 
@@ -91,6 +92,7 @@ ROUNDING_RULES_SPEC: dict[str, Any] = {
     'template_ports_rounded': True,
     'full_open_port_rounding': False,
     'tie_mode': 'round_half_up',
+    'port_edge_tie_order': 'independent_half_up_then_nearest_in_box',
     'bound_rule': 'clamp_inward_to_nearest_in_box_step',
 }
 _OUTER_DIM_VARS = frozenset({'L_dom_m', 'H_dom_m', 'Lz_m'})
@@ -305,6 +307,10 @@ class FineCheckEvidenceError(ValueError):
 
 class StaleRecommendationError(RuntimeError):
     """Raised when a late fine-check result cannot overwrite a newer recommendation."""
+
+
+class FineCheckBudgetConflictError(ValueError):
+    """Raised when a requested automatic fine-check budget shrinks below already recorded checks."""
 
 
 def default_fine_check_config(*, enabled: bool = True) -> dict[str, Any]:
@@ -732,41 +738,6 @@ def _round_decimal_in_bounds(
     return val_f, (k_use != k_near), True
 
 
-def _round_port_fraction_in_bounds(
-    raw_frac: float,
-    lo: float,
-    hi: float,
-    c1_m: float,
-    *,
-    min_mm: int,
-) -> tuple[float | None, float, int | None, bool, bool]:
-    """Round a port fraction to 1 mm physical length using pure Decimal bounds and single float conversion."""
-    c1_mm_dec = Decimal(str(float(c1_m))) * Decimal('1000')
-    lo_d = Decimal(str(float(lo)))
-    hi_d = Decimal(str(float(hi)))
-    raw_mm_dec = Decimal(str(float(raw_frac))) * c1_mm_dec
-    raw_mm = float(raw_mm_dec)
-
-    mm_min = max(min_mm, int((lo_d * c1_mm_dec).to_integral_value(rounding=ROUND_CEILING)))
-    while Decimal(mm_min) / c1_mm_dec < lo_d:
-        mm_min += 1
-    while mm_min > min_mm and Decimal(mm_min - 1) / c1_mm_dec >= lo_d:
-        mm_min -= 1
-
-    mm_max = int((hi_d * c1_mm_dec).to_integral_value(rounding=ROUND_FLOOR))
-    while mm_max >= min_mm and Decimal(mm_max) / c1_mm_dec > hi_d:
-        mm_max -= 1
-    while Decimal(mm_max + 1) / c1_mm_dec <= hi_d:
-        mm_max += 1
-
-    if mm_min > mm_max:
-        return None, raw_mm, None, False, False
-
-    mm_near = int(raw_mm_dec.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
-    mm_use = min(max(mm_near, mm_min), mm_max)
-    return _decimal_frac_in_bounds(Decimal(mm_use), c1_mm_dec, lo, hi), raw_mm, mm_use, (mm_use != mm_near), True
-
-
 def _is_full_open_pair(ctr_frac: float, w_frac: float) -> bool:
     return abs(float(w_frac) - 1.0) <= 1e-12 and abs(float(ctr_frac) - 0.5) <= 1e-12
 
@@ -863,9 +834,19 @@ def _round_single_port_edges_mm(
     if w_min > w_max:
         return 0, 0, False, False, False
 
+    # Step 1 (M4 tie rule): round each physical edge independently with half-up; accept if in box.
+    ind_lo = int(raw_lo_mm.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    ind_hi = int(raw_hi_mm.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    ind_w = ind_hi - ind_lo
+    if w_min <= ind_w <= w_max:
+        ind_elo_min, ind_elo_max = _decimal_int_elo_bounds(ind_w, span_mm, s_max, ctr_bounds)
+        if ind_elo_min <= ind_lo <= ind_elo_max:
+            return ind_lo, ind_hi, False, False, True
+
+    # Step 2: independent half-up left the box or collapsed width -> pick nearest in-box integer edge pair.
     w_near = int(raw_w_mm.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     w_start = min(max(w_near, w_min), w_max)
-    best_key: tuple[Decimal, Decimal, int, int] | None = None
+    best_key: tuple[Decimal, int, int] | None = None
     best_pair: tuple[int, int] | None = None
 
     def _eval_w(w_cand: int) -> None:
@@ -876,7 +857,7 @@ def _round_single_port_edges_mm(
         e_lo, _ = _best_elo_for_width(raw_ctr_mm, w_cand, elo_min, elo_max)
         e_hi = e_lo + w_cand
         sq_err = (Decimal(e_lo) - raw_lo_mm) ** 2 + (Decimal(e_hi) - raw_hi_mm) ** 2
-        key = (sq_err, abs(Decimal(w_cand) - raw_w_mm), -e_lo, -e_hi)
+        key = (sq_err, -e_lo, -e_hi)
         if best_key is None or key < best_key:
             best_key = key
             best_pair = (e_lo, e_hi)
@@ -945,9 +926,23 @@ def _round_paired_ports_edges_mm(
     if w_min > w_max:
         return 0, 0, 0, 0, [], False
 
+    # Step 1 (M4 tie rule): round all four physical edges independently with half-up; accept if equal-width & in box.
+    ind_in_lo = int(raw_in_lo.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    ind_in_hi = int(raw_in_hi.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    ind_out_lo = int(raw_out_lo.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    ind_out_hi = int(raw_out_hi.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    ind_w_in = ind_in_hi - ind_in_lo
+    ind_w_out = ind_out_hi - ind_out_lo
+    if ind_w_in == ind_w_out and w_min <= ind_w_in <= w_max:
+        in_min, in_max = _decimal_int_elo_bounds(ind_w_in, span_mm, s_max, in_ctr_bounds)
+        out_min, out_max = _decimal_int_elo_bounds(ind_w_in, span_mm, s_max, out_ctr_bounds)
+        if in_min <= ind_in_lo <= in_max and out_min <= ind_out_lo <= out_max:
+            return ind_in_lo, ind_in_hi, ind_out_lo, ind_out_hi, [], True
+
+    # Step 2: independent half-up had unequal widths or left the box -> pick nearest equal-width in-box quadruple.
     w_near = int(raw_w_mm.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     w_start = min(max(w_near, w_min), w_max)
-    best_key: tuple[Decimal, Decimal, int, int, int, int] | None = None
+    best_key: tuple[Decimal, int, int, int, int] | None = None
     best_quad: tuple[int, int, int, int] | None = None
 
     def _eval_w(w_cand: int) -> None:
@@ -968,7 +963,7 @@ def _round_paired_ports_edges_mm(
             + (Decimal(out_lo) - raw_out_lo) ** 2
             + (Decimal(out_hi) - raw_out_hi) ** 2
         )
-        key = (sq_err, abs(Decimal(w_cand) - raw_w_mm), -in_lo, -in_hi, -out_lo, -out_hi)
+        key = (sq_err, -in_lo, -in_hi, -out_lo, -out_hi)
         if best_key is None or key < best_key:
             best_key = key
             best_quad = (in_lo, in_hi, out_lo, out_hi)
@@ -1359,15 +1354,12 @@ def _recompute_condition_eligibility(
             raise FineCheckEvidenceError(
                 f'{label}: completed condition is missing raw qualification, claims, or acceptance evidence'
             )
-        exec_q = qualification.get('execution')
-        if isinstance(exec_q, Mapping) and exec_q.get('passed') is not True:
-            raise FineCheckEvidenceError(f'{label}: completed condition did not pass execution qualification')
-        conv_q = qualification.get('convergence')
-        if not isinstance(conv_q, Mapping) or conv_q.get('passed') is not True:
-            raise FineCheckEvidenceError(f'{label}: completed condition did not pass convergence qualification')
-        phys_q = qualification.get('physical')
-        if not isinstance(phys_q, Mapping) or phys_q.get('passed') is not True:
-            raise FineCheckEvidenceError(f'{label}: completed condition did not pass physical qualification')
+        for req_sec in ('execution', 'convergence', 'physical', 'metrics', 'model_scope'):
+            sec_val = qualification.get(req_sec)
+            if not isinstance(sec_val, Mapping) or sec_val.get('passed') is not True:
+                raise FineCheckEvidenceError(
+                    f'{label}: completed condition did not pass {req_sec} qualification'
+                )
         if acceptance.get('passed') is not True:
             raise FineCheckEvidenceError(f'{label}: completed condition did not pass research acceptance')
     elif status == 'failed' and _condition_failed_only_qualification(cond_row):
@@ -1381,9 +1373,36 @@ def _recompute_condition_eligibility(
             raise FineCheckEvidenceError(
                 f'{label}: qualification must declare definition="result_qualification_v1"'
             )
-        for q_sec in ('convergence', 'physical', 'design', 'optimization'):
+        for q_sec in ('execution', 'convergence', 'physical', 'applicability', 'metrics', 'model_scope', 'design', 'optimization'):
             if not isinstance(qualification.get(q_sec), Mapping):
                 raise FineCheckEvidenceError(f'{label}: qualification is missing mapping section {q_sec!r}')
+        for q_sec in ('execution', 'convergence', 'physical', 'applicability', 'metrics', 'model_scope', 'optimization'):
+            if type(qualification[q_sec].get('passed')) is not bool:
+                raise FineCheckEvidenceError(f'{label}: qualification.{q_sec}.passed must be a boolean')
+        design_q = qualification['design']
+        if type(design_q.get('eligible')) is not bool:
+            raise FineCheckEvidenceError(f'{label}: qualification.design.eligible must be a boolean')
+        design_reqs = design_q.get('requirements')
+        if isinstance(design_reqs, Mapping):
+            for q_sec in ('execution', 'convergence', 'physical', 'applicability', 'metrics', 'model_scope'):
+                if q_sec in design_reqs:
+                    if type(design_reqs[q_sec]) is not bool or design_reqs[q_sec] is not qualification[q_sec]['passed']:
+                        raise FineCheckEvidenceError(
+                            f'{label}: qualification.design.requirements.{q_sec} contradicts qualification.{q_sec}.passed'
+                        )
+        if design_q['eligible'] is True:
+            for q_sec in ('execution', 'convergence', 'physical', 'applicability', 'metrics', 'model_scope', 'optimization'):
+                if qualification[q_sec]['passed'] is not True:
+                    raise FineCheckEvidenceError(
+                        f'{label}: qualification.design.eligible=True contradicts qualification.{q_sec}.passed=False'
+                    )
+        if qualification['optimization']['passed'] is True:
+            for q_sec in ('execution', 'convergence', 'physical', 'applicability', 'metrics', 'model_scope'):
+                if qualification[q_sec]['passed'] is not True:
+                    raise FineCheckEvidenceError(
+                        f'{label}: qualification.optimization.passed=True contradicts qualification.{q_sec}.passed=False'
+                    )
+
         if not isinstance(claims.get('ranges'), (list, tuple)) or type(claims.get('extrapolated')) is not bool:
             raise FineCheckEvidenceError(
                 f'{label}: claims must provide ranges (list) and extrapolated (bool)'
@@ -1392,6 +1411,63 @@ def _recompute_condition_eligibility(
             raise FineCheckEvidenceError(f'{label}: acceptance.passed must be a boolean')
         if 'strict_passed' in acceptance and type(acceptance['strict_passed']) is not bool:
             raise FineCheckEvidenceError(f'{label}: acceptance.strict_passed must be a boolean')
+        if 'nu_re_extrapolated' in acceptance and type(acceptance['nu_re_extrapolated']) is not bool:
+            raise FineCheckEvidenceError(f'{label}: acceptance.nu_re_extrapolated must be a boolean')
+        if acceptance.get('strict_passed') is True:
+            if (
+                qualification['applicability']['passed'] is not True
+                or qualification['optimization']['passed'] is not True
+                or claims['extrapolated'] is True
+                or acceptance.get('nu_re_extrapolated') is True
+            ):
+                raise FineCheckEvidenceError(
+                    f'{label}: acceptance.strict_passed=True contradicts applicability, optimization, claims, or nu_re_extrapolated'
+                )
+
+        # Validate per-range claims consistency (unmarked upper-bound violations & Nu high-Re extrapolation).
+        has_nu_high_re_claim = False
+        nu_ranges_by_side: dict[str, list[Mapping[str, Any]]] = {'A': [], 'B': []}
+        for rng in claims['ranges']:
+            if not isinstance(rng, Mapping):
+                raise FineCheckEvidenceError(f'{label}: claims.ranges entries must be mappings')
+            omax = rng.get('observed_max')
+            amax = rng.get('allowed_max')
+            omin = rng.get('observed_min')
+            amin = rng.get('allowed_min')
+            src = rng.get('source')
+            is_nu_re = (
+                rng.get('quantity') == 'Re'
+                and isinstance(src, (list, tuple))
+                and bool(src)
+                and str(src[0]).startswith('nu')
+            )
+            if is_nu_re and rng.get('side') in nu_ranges_by_side:
+                nu_ranges_by_side[str(rng['side'])].append(rng)
+            if (
+                omax is not None and amax is not None
+                and not isinstance(omax, bool) and not isinstance(amax, bool)
+                and isinstance(omax, (int, float)) and isinstance(amax, (int, float))
+            ):
+                if not (math.isfinite(omax) and math.isfinite(amax)):
+                    raise FineCheckEvidenceError(f'{label}: nonfinite range bounds in claims.ranges')
+                if float(omax) > float(amax):
+                    if rng.get('extrapolated') is not True or rng.get('status') == 'within_original':
+                        raise FineCheckEvidenceError(
+                            f'{label}: claims.ranges observed_max ({omax}) exceeds allowed_max ({amax}) without extrapolation flag'
+                        )
+                    if is_nu_re:
+                        has_nu_high_re_claim = True
+            if (
+                omin is not None and amin is not None
+                and not isinstance(omin, bool) and not isinstance(amin, bool)
+                and isinstance(omin, (int, float)) and isinstance(amin, (int, float))
+            ):
+                if not (math.isfinite(omin) and math.isfinite(amin)):
+                    raise FineCheckEvidenceError(f'{label}: nonfinite range bounds in claims.ranges')
+                if float(omin) < float(amin) and (rng.get('extrapolated') is not True or rng.get('status') == 'within_original'):
+                    raise FineCheckEvidenceError(
+                        f'{label}: claims.ranges observed_min ({omin}) is below allowed_min ({amin}) without extrapolation flag'
+                    )
 
         params_meta: dict[str, Any] = {
             'df_application': cond_row.get('df_application') or {},
@@ -1417,7 +1493,7 @@ def _recompute_condition_eligibility(
             max_low_re_heat_share_cap=low_re_cap,
             allow_low_re_within_margin=allow_low_re_margin,
         )
-        # Reject any conflict between raw acceptance/claims/qualification and recomputed formal eligibility.
+        # Reject any conflict between raw acceptance/claims/qualification/policy and recomputed eligibility.
         low_re_acc = acceptance.get('low_re_corners')
         has_positive_low_re = False
         lr_shares = recomputed.get('low_re_heat_share')
@@ -1434,12 +1510,98 @@ def _recompute_condition_eligibility(
             if isinstance(lr_sides, Mapping):
                 for side in ('A', 'B'):
                     side_info = lr_sides.get(side)
-                    if isinstance(side_info, Mapping) and side_info.get('heat_share') is not None:
+                    if not isinstance(side_info, Mapping):
+                        continue
+                    if side_info.get('heat_share') is not None:
                         hs = side_info['heat_share']
                         if isinstance(hs, bool) or not isinstance(hs, (int, float)) or not math.isfinite(hs) or float(hs) < 0.0:
                             raise FineCheckEvidenceError(f'{label}: invalid acceptance.low_re_corners.sides[{side!r}].heat_share')
                         if float(hs) > 0.0:
                             has_positive_low_re = True
+                    if side_info.get('re_max') is not None:
+                        rmax = side_info['re_max']
+                        if isinstance(rmax, bool) or not isinstance(rmax, (int, float)) or not math.isfinite(rmax):
+                            raise FineCheckEvidenceError(f'{label}: invalid acceptance.low_re_corners.sides[{side!r}].re_max')
+                        for rng in nu_ranges_by_side[side]:
+                            amax = rng.get('allowed_max')
+                            if amax is not None and not isinstance(amax, bool) and isinstance(amax, (int, float)):
+                                if float(rmax) > float(amax):
+                                    raise FineCheckEvidenceError(
+                                        f'{label}: acceptance.low_re_corners.sides[{side!r}].re_max ({rmax}) exceeds Nu allowed_max ({amax})'
+                                    )
+            for oc in (low_re_acc.get('outside_checks') or ()):
+                if not isinstance(oc, Mapping):
+                    continue
+                oc_side = oc.get('side')
+                sinfo = lr_sides.get(oc_side) if isinstance(lr_sides, Mapping) else None
+                oc_max = oc.get('maximum')
+                if (
+                    isinstance(sinfo, Mapping)
+                    and sinfo.get('re_max') is not None
+                    and isinstance(oc_max, (list, tuple))
+                    and oc_max
+                    and isinstance(oc_max[0], (int, float))
+                    and not isinstance(oc_max[0], bool)
+                ):
+                    if not math.isclose(float(sinfo['re_max']), float(oc_max[0]), rel_tol=1e-9, abs_tol=1e-9):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.low_re_corners.sides[{oc_side!r}].re_max ({sinfo["re_max"]}) '
+                            f'disagrees with outside_checks maximum ({oc_max[0]})'
+                        )
+                ub_list = oc.get('allowed_bounds') or oc.get('bounds')
+                if (
+                    isinstance(sinfo, Mapping)
+                    and sinfo.get('re_max') is not None
+                    and isinstance(ub_list, (list, tuple))
+                    and len(ub_list) >= 2
+                    and isinstance(ub_list[1], (int, float))
+                    and not isinstance(ub_list[1], bool)
+                ):
+                    if float(sinfo['re_max']) > float(ub_list[1]):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.low_re_corners.sides[{oc_side!r}].re_max ({sinfo["re_max"]}) '
+                            f'exceeds upper Re limit ({ub_list[1]})'
+                        )
+
+        # Policy vs admitted exceptions and forbidden Nu high-Re extrapolation.
+        low_re_admitted = isinstance(low_re_acc, Mapping) and low_re_acc.get('passed') is True
+        if has_nu_high_re_claim and (
+            recomputed.get('formal_eligible')
+            or (not bool(policy.get('allow_nu_re_extrapolation', False)) and recomputed.get('exploration_eligible'))
+        ):
+            raise FineCheckEvidenceError(
+                f'{label}: high-Re Nu extrapolation contradicts formal/exploration eligibility under study policy'
+            )
+        if acceptance.get('nu_re_extrapolated') is True:
+            if recomputed.get('formal_eligible'):
+                raise FineCheckEvidenceError(
+                    f'{label}: acceptance.nu_re_extrapolated=True contradicts formal_eligible'
+                )
+            if recomputed.get('exploration_eligible') and not (low_re_admitted and bool(policy['allow_low_re_corners'])):
+                raise FineCheckEvidenceError(
+                    f'{label}: acceptance.nu_re_extrapolated=True cannot be exploration_eligible without admitted low_re_corners'
+                )
+        if isinstance(low_re_acc, Mapping) and low_re_acc.get('passed') is True and not bool(policy['allow_low_re_corners']):
+            raise FineCheckEvidenceError(
+                f'{label}: acceptance.low_re_corners admitted while study policy allow_low_re_corners=False'
+            )
+        ct_acc = acceptance.get('calibration_transfer')
+        if isinstance(ct_acc, Mapping) and ct_acc.get('passed') is True and not bool(policy['allow_calibration_transfer']):
+            raise FineCheckEvidenceError(
+                f'{label}: acceptance.calibration_transfer admitted while study policy allow_calibration_transfer=False'
+            )
+        df_acc = acceptance.get('df_speed_admission')
+        if isinstance(df_acc, Mapping) and df_acc.get('passed') is True and not bool(policy['allow_df_speed_admission']):
+            raise FineCheckEvidenceError(
+                f'{label}: acceptance.df_speed_admission admitted while study policy allow_df_speed_admission=False'
+            )
+        if recomputed.get('transfer_flags') and not bool(policy['allow_calibration_transfer']) and (
+            recomputed.get('formal_eligible') or recomputed.get('exploration_eligible')
+        ):
+            raise FineCheckEvidenceError(
+                f'{label}: transfer flags {recomputed["transfer_flags"]!r} cannot be eligible when allow_calibration_transfer=False'
+            )
+
         if recomputed.get('formal_eligible'):
             if has_positive_low_re:
                 raise FineCheckEvidenceError(
@@ -1518,19 +1680,109 @@ def _recompute_condition_eligibility(
     raise FineCheckEvidenceError(f'{label}: missing condition eligibility evidence')
 
 
+def verify_saved_condition_case(
+    case_path: Path,
+    expected_cfg: ComputeConfig,
+    flow_a: float,
+    flow_b: float,
+    expected_case_id: str | None,
+    *,
+    label: str,
+) -> tuple[Any, dict[str, Any]]:
+    """Load and verify a saved CaseData against expected config, boundaries, and both side mass flows.
+
+    Mirrors the saved-condition check in multi_condition._check_saved_condition (lines 747-767)
+    for publish, reopen, export, and load_design: exact config/boundary comparison and
+    rtol=1e-12, atol=0 physical mass-flow recomputation from prepared inlet capacity.
+    """
+    try:
+        manifest = _read_case_manifest(case_path)
+    except Exception as exc:
+        raise FineCheckEvidenceError(f'{label}: invalid case.yaml manifest: {exc}') from exc
+    if expected_case_id and manifest['case_id'] != expected_case_id:
+        raise FineCheckEvidenceError(f'{label}: case.yaml case_id disagrees with batch.json')
+    payload = case_path.parent / manifest['hdf5']
+    if not payload.is_file():
+        raise FineCheckEvidenceError(f'{label}: missing case HDF5 payload: {manifest["hdf5"]}')
+    try:
+        header = load_case_header(case_path, payload)
+        case = load_case(case_path)
+    except Exception as exc:
+        raise FineCheckEvidenceError(f'{label}: corrupt saved case {case_path.name}: {exc}') from exc
+    if header.dimension != 3 or case.grid.get('dimension') != 3:
+        raise FineCheckEvidenceError(f'{label}: saved case dimension must be 3, got {header.dimension!r}')
+    if expected_case_id and (header.case_id != expected_case_id or case.case_id != expected_case_id):
+        raise FineCheckEvidenceError(f'{label}: saved case_id disagrees with batch.json')
+
+    resolved = mutable_data(case.config_snapshot)
+    if not isinstance(resolved, dict) or not isinstance(resolved.get('flags'), dict):
+        raise FineCheckEvidenceError(f'{label}: saved case config_snapshot is missing flags')
+    retired = resolved['flags'].pop('wall_refine_3d', False)
+    expected_dict = expected_cfg.to_dict()
+    expected_retired = expected_dict['flags'].get('wall_refine_3d', False)
+    if type(retired) is not bool or retired is not expected_retired:
+        raise FineCheckEvidenceError(f'{label}: saved case grid setting differs from expected input')
+    try:
+        loaded_cfg = ComputeConfig.from_dict(resolved, prepared_grid=True).validate()
+    except Exception as exc:
+        raise FineCheckEvidenceError(f'{label}: saved case config_snapshot is invalid: {exc}') from exc
+
+    requested = deepcopy(expected_dict)
+    for side, target in (('A', float(flow_a)), ('B', float(flow_b))):
+        fluid = 'fluid_' + side
+        if not isinstance(resolved.get(fluid), dict):
+            raise FineCheckEvidenceError(f'{label}: saved case missing {fluid}')
+        u_snap = resolved[fluid].get('u_mps')
+        if isinstance(u_snap, bool) or not isinstance(u_snap, (int, float)) or not math.isfinite(u_snap):
+            raise FineCheckEvidenceError(f'{label}: saved case {fluid}.u_mps is invalid')
+        requested[fluid]['u_mps'] = u_snap
+        requested[fluid]['mass_flow_kg_s'] = None
+        if f'u_{side}' not in case.parameters or 'prepared' not in case.parameters:
+            raise FineCheckEvidenceError(
+                f'{label}: saved case is missing prepared inlet flow parameters for side {side}'
+            )
+        u_param = float(case.parameters[f'u_{side}'])
+        if not math.isclose(u_param, float(u_snap), rel_tol=1e-12, abs_tol=0.0):
+            raise FineCheckEvidenceError(
+                f'{label}: saved case parameters.u_{side} ({u_param}) disagrees with config_snapshot ({u_snap})'
+            )
+        cap = total_inlet_mass_capacity(case.design_fields, case.parameters, case.grid, side)
+        actual = u_param * cap
+        if not np.isclose(actual, target, rtol=1e-12, atol=0.0):
+            raise FineCheckEvidenceError(
+                f'{label}: saved case mass flow {side} ({actual}) disagrees with target ({target}, rtol=1e-12, atol=0)'
+            )
+        if not np.isclose(getattr(loaded_cfg, fluid).u_mps * cap, target, rtol=1e-12, atol=0.0):
+            raise FineCheckEvidenceError(
+                f'{label}: saved case config_snapshot velocity does not preserve side {side} mass flow'
+            )
+    if requested != resolved:
+        raise FineCheckEvidenceError(
+            f'{label}: saved case configuration or boundaries disagree with expected design and grid'
+        )
+    return case, resolved
+
+
 def _read_condition_grid_from_batch(
     batch_dir: Path,
     cond_row: Mapping[str, Any],
     batch_inputs_by_cid: Mapping[str, Mapping[str, Any]],
     label: str,
+    *,
+    expected_cond_input: ConditionInput | None = None,
 ) -> tuple[dict[str, int], tuple[int, ...] | None, dict[str, Any]]:
-    """Read and cross-check condition grid counts and config snapshot from saved case.yaml/case.h5 and input files."""
-    import h5py
-
+    """Read and cross-check real saved CaseData (config, grid, boundaries, mass flows) and input files."""
     cid = str(cond_row['condition_id'])
     if cid not in batch_inputs_by_cid:
         raise FineCheckEvidenceError(f'{label}: missing condition {cid!r} in batch-input.json')
-    saved_in_cfg = saved_condition_config(batch_inputs_by_cid[cid], prepared_grid=True).to_dict()
+    saved_in_row = batch_inputs_by_cid[cid]
+    if expected_cond_input is not None:
+        _, exp_cfg, exp_a, exp_b = expected_cond_input
+    else:
+        exp_cfg = saved_condition_config(saved_in_row, prepared_grid=True)
+        exp_a = float(saved_in_row['mass_flow_A_kg_s'])
+        exp_b = float(saved_in_row['mass_flow_B_kg_s'])
+    saved_in_cfg = exp_cfg.to_dict()
     solver_in = saved_in_cfg['solver']
     grid_in = {'Nx': int(solver_in['Nx']), 'Ny': int(solver_in['Ny']), 'Nz': int(solver_in['Nz'])}
     fixed_in_raw = saved_in_cfg['flags'].get('fixed_port_x_cells')
@@ -1548,57 +1800,21 @@ def _read_condition_grid_from_batch(
         if is_completed and not cf_path.is_file():
             raise FineCheckEvidenceError(f'{label}: missing case_file on disk: {case_file}')
         if cf_path.is_file():
-            try:
-                manifest = _read_case_manifest(cf_path)
-            except Exception as exc:
-                raise FineCheckEvidenceError(f'{label}: invalid case.yaml manifest: {exc}') from exc
-            if cond_row.get('case_id') and manifest['case_id'] != cond_row.get('case_id'):
-                raise FineCheckEvidenceError(f'{label}: case.yaml case_id disagrees with batch.json')
-            payload = cf_path.parent / manifest['hdf5']
-            if not payload.is_file():
-                raise FineCheckEvidenceError(f'{label}: missing case HDF5 payload: {manifest["hdf5"]}')
-            try:
-                header = load_case_header(cf_path, payload)
-                with h5py.File(payload, 'r') as h5:
-                    desc_raw = _open_descriptor(h5, 'CaseData')
-            except Exception as exc:
-                raise FineCheckEvidenceError(f'{label}: corrupt case.h5 payload: {exc}') from exc
-            if header.dimension != 3:
-                raise FineCheckEvidenceError(f'{label}: saved case dimension must be 3, got {header.dimension!r}')
-            if cond_row.get('case_id') and header.case_id != cond_row.get('case_id'):
-                raise FineCheckEvidenceError(f'{label}: case.h5 case_id disagrees with batch.json')
-            desc_map = desc_raw.get('mapping') if isinstance(desc_raw, Mapping) else None
-            grid_map = (
-                desc_map.get('grid', {}).get('mapping')
-                if isinstance(desc_map, Mapping) and isinstance(desc_map.get('grid'), Mapping)
-                else None
+            case, resolved_cfg = verify_saved_condition_case(
+                cf_path,
+                exp_cfg,
+                exp_a,
+                exp_b,
+                cond_row.get('case_id'),
+                label=label,
             )
-            if not isinstance(grid_map, Mapping):
-                raise FineCheckEvidenceError(f'{label}: case.h5 missing grid descriptor mapping')
             for axis_key, cell_key in (('Nx', 'dx'), ('Ny', 'dy'), ('Nz', 'dz')):
-                arr_desc = grid_map.get(cell_key)
-                shape = arr_desc.get('shape') if isinstance(arr_desc, Mapping) else None
-                if not isinstance(shape, list) or len(shape) != 1 or int(shape[0]) != grid_in[axis_key]:
+                arr = case.grid.get(cell_key)
+                if arr is None or len(arr) != grid_in[axis_key]:
                     raise FineCheckEvidenceError(
-                        f'{label}: case.h5 grid.{cell_key} shape {shape!r} disagrees with batch-input.json {axis_key}={grid_in[axis_key]}'
+                        f'{label}: saved case grid.{cell_key} length disagrees with {axis_key}={grid_in[axis_key]}'
                     )
-            snap_map = (
-                desc_map.get('config_snapshot', {}).get('mapping')
-                if isinstance(desc_map, Mapping) and isinstance(desc_map.get('config_snapshot'), Mapping)
-                else None
-            )
-            solver_snap = (
-                snap_map.get('solver', {}).get('mapping')
-                if isinstance(snap_map, Mapping) and isinstance(snap_map.get('solver'), Mapping)
-                else None
-            )
-            if not isinstance(solver_snap, Mapping):
-                raise FineCheckEvidenceError(f'{label}: case.h5 missing config_snapshot.solver')
-            for axis_key in ('Nx', 'Ny', 'Nz'):
-                if axis_key not in solver_snap or int(solver_snap[axis_key]) != grid_in[axis_key]:
-                    raise FineCheckEvidenceError(
-                        f'{label}: case.h5 config_snapshot.solver.{axis_key} disagrees with batch-input.json'
-                    )
+            return grid_in, fixed_in, resolved_cfg
     return grid_in, fixed_in, saved_in_cfg
 
 
@@ -1609,7 +1825,7 @@ def _extract_metrics_and_specs(
     *,
     require_conservation: bool = True,
 ) -> tuple[dict[str, float], dict[str, tuple[str, str]], Any]:
-    """Load saved PerformanceResult and verify identity, metric specs, and physical conservation."""
+    """Load saved PerformanceResult and verify result header, identity, metric specs, and physical conservation."""
     metrics_rel = cond_row.get('metrics_file')
     if not isinstance(metrics_rel, str) or not metrics_rel:
         raise FineCheckEvidenceError(f'{label}: missing metrics_file path')
@@ -1620,18 +1836,44 @@ def _extract_metrics_and_specs(
     if not metrics_path.is_file():
         raise FineCheckEvidenceError(f'{label}: missing metrics file {metrics_rel}')
 
+    result_header = None
     result_rel = cond_row.get('result_file')
     if isinstance(result_rel, str) and result_rel:
         res_path = Path(result_rel)
         if res_path.is_absolute() or '..' in res_path.parts:
             raise FineCheckEvidenceError(f'{label}: unsafe result_file path {result_rel!r}')
-        if not (batch_dir / res_path).is_file():
+        full_res_path = batch_dir / res_path
+        if not full_res_path.is_file():
             raise FineCheckEvidenceError(f'{label}: missing result_file on disk: {result_rel}')
+        try:
+            result_header = load_result_header(full_res_path)
+        except Exception as exc:
+            raise FineCheckEvidenceError(f'{label}: corrupt result_file {result_rel}: {exc}') from exc
+        if result_header.grid.get('dimension') != 3:
+            raise FineCheckEvidenceError(
+                f'{label}: result_file {result_rel} dimension must be 3, got {result_header.grid.get("dimension")!r}'
+            )
+        if cond_row.get('case_id') and result_header.case_id != cond_row.get('case_id'):
+            raise FineCheckEvidenceError(
+                f'{label}: result_file case_id ({result_header.case_id!r}) disagrees with batch.json ({cond_row.get("case_id")!r})'
+            )
+        if cond_row.get('result_id') and str(result_header.result_id) != str(cond_row['result_id']):
+            raise FineCheckEvidenceError(
+                f'{label}: result_file result_id ({result_header.result_id!r}) disagrees with batch.json ({cond_row["result_id"]!r})'
+            )
+    elif result_rel is not None and result_rel != '':
+        raise FineCheckEvidenceError(f'{label}: invalid result_file value {result_rel!r}')
 
     try:
         perf = load_metrics(metrics_path)
     except Exception as exc:
         raise FineCheckEvidenceError(f'{label}: corrupt metrics file {metrics_rel}: {exc}') from exc
+
+    if result_header is not None:
+        if not perf.source_result_id or str(perf.source_result_id) != str(result_header.result_id):
+            raise FineCheckEvidenceError(
+                f'{label}: metrics source_result_id ({perf.source_result_id!r}) disagrees with result_file header ({result_header.result_id!r})'
+            )
 
     qual = cond_row.get('qualification')
     if isinstance(qual, Mapping):
@@ -1639,6 +1881,10 @@ def _extract_metrics_and_specs(
         if src_res and (not perf.source_result_id or str(src_res) != str(perf.source_result_id)):
             raise FineCheckEvidenceError(
                 f'{label}: metrics source_result_id disagrees with batch.json qualification'
+            )
+        if result_header is not None and (not src_res or str(src_res) != str(result_header.result_id)):
+            raise FineCheckEvidenceError(
+                f'{label}: qualification source_result_id ({src_res!r}) disagrees with result_file header ({result_header.result_id!r})'
             )
         if not isinstance(perf.qualification, Mapping):
             raise FineCheckEvidenceError(f'{label}: metrics.json is missing qualification mapping')
@@ -1831,15 +2077,27 @@ def _load_batch_evidence(
     if batch_cids != list(expected_cids):
         raise FineCheckEvidenceError(f'{label}: condition IDs {batch_cids!r} differ from {list(expected_cids)!r}')
 
-    inputs_by_cid = {
-        str(item['condition_id']): item for item in batch_inputs if isinstance(item, Mapping) and 'condition_id' in item
-    }
-    if set(inputs_by_cid) != set(expected_cids):
-        raise FineCheckEvidenceError(f'{label}: batch-input.json condition IDs differ from study')
+    input_cids: list[str] = []
+    inputs_by_cid: dict[str, Mapping[str, Any]] = {}
+    for item in batch_inputs:
+        if not isinstance(item, Mapping) or 'condition_id' not in item:
+            raise FineCheckEvidenceError(f'{label}: batch-input.json contains invalid condition entry')
+        cid_s = str(item['condition_id'])
+        if cid_s in inputs_by_cid:
+            raise FineCheckEvidenceError(f'{label}: batch-input.json contains duplicate condition {cid_s!r}')
+        input_cids.append(cid_s)
+        inputs_by_cid[cid_s] = item
+    if input_cids != list(expected_cids):
+        raise FineCheckEvidenceError(
+            f'{label}: batch-input.json condition IDs {input_cids!r} differ from {list(expected_cids)!r}'
+        )
+    expected_by_cid: dict[str, ConditionInput] = {}
     if expected_inputs is not None:
         if len(expected_inputs) != len(expected_cids):
             raise FineCheckEvidenceError(f'{label}: expected condition input count mismatch')
-        for cid, exp_cfg, exp_a, exp_b in expected_inputs:
+        for item in expected_inputs:
+            cid, exp_cfg, exp_a, exp_b = item
+            expected_by_cid[str(cid)] = item
             saved_in = inputs_by_cid.get(cid)
             if saved_in is None:
                 raise FineCheckEvidenceError(f'{label}: missing condition {cid!r} in batch-input.json')
@@ -1867,23 +2125,28 @@ def _load_batch_evidence(
         cid = str(c_row['condition_id'])
         c_label = f'{label}[{cid}]'
         saved_in_row = inputs_by_cid[cid]
+        status = str(c_row.get('status', ''))
         for mf_key in ('mass_flow_A_kg_s', 'mass_flow_B_kg_s'):
             exp_mf = saved_in_row.get(mf_key)
             if isinstance(exp_mf, bool) or not isinstance(exp_mf, (int, float)) or not math.isfinite(exp_mf) or float(exp_mf) <= 0.0:
                 raise FineCheckEvidenceError(f'{c_label}: invalid {mf_key} in batch-input.json')
-            if mf_key in c_row:
-                row_mf = c_row[mf_key]
-                if (
-                    isinstance(row_mf, bool)
-                    or not isinstance(row_mf, (int, float))
-                    or not math.isfinite(row_mf)
-                    or not math.isclose(float(row_mf), float(exp_mf), rel_tol=1e-12, abs_tol=0.0)
-                ):
-                    raise FineCheckEvidenceError(
-                        f'{c_label}: batch.json {mf_key} ({row_mf!r}) disagrees with batch-input.json ({exp_mf!r})'
-                    )
+            if mf_key not in c_row:
+                if status == 'completed':
+                    raise FineCheckEvidenceError(f'{c_label}: completed batch.json condition missing {mf_key}')
+                continue
+            row_mf = c_row[mf_key]
+            if (
+                isinstance(row_mf, bool)
+                or not isinstance(row_mf, (int, float))
+                or not math.isfinite(row_mf)
+                or float(row_mf) != float(exp_mf)
+            ):
+                raise FineCheckEvidenceError(
+                    f'{c_label}: batch.json {mf_key} ({row_mf!r}) disagrees with batch-input.json ({exp_mf!r})'
+                )
         grid_dict, fixed_cells, cfg_snap = _read_condition_grid_from_batch(
             batch_dir, c_row, inputs_by_cid, c_label,
+            expected_cond_input=expected_by_cid.get(cid),
         )
         if expected_grid is not None:
             actual_grid = (grid_dict['Nx'], grid_dict['Ny'], grid_dict['Nz'])
@@ -2517,9 +2780,15 @@ def expected_study_recommendation_summary(
         else True
     )
     summary = compute_parametric_recommendations(record, fine_check_enabled=enabled)
+    if isinstance(fc_cfg, Mapping):
+        if 'k_fine' in fc_cfg:
+            summary['fine_check_summary']['auto_budget_target'] = int(fc_cfg['k_fine'])
+        if 'max_fine_checks' in fc_cfg:
+            summary['fine_check_summary']['auto_budget_max'] = int(fc_cfg['max_fine_checks'])
     has_fine_checks = bool(record.get('fine_checks'))
     status = record.get('status')
-    if not has_fine_checks and (status != 'completed' or fc_cfg is None):
+    is_fatal_diag = status == 'failed' and record.get('stop_reason') == 'fatal_error'
+    if is_fatal_diag or (not has_fine_checks and (status != 'completed' or fc_cfg is None)):
         summary['verification_coverage'] = 'none'
         summary['recommendation_track'] = 'not_final_checked'
         summary['recommendation_label_zh'] = RECOMMENDATION_LABELS_ZH['not_final_checked']
@@ -2780,9 +3049,14 @@ def _verify_proposal_sequence_and_counts(
         errors.append(f'optimization.json.proposals must be a list of length <= n_iter={n_iter}')
         return errors
 
+    is_fatal_diag = (
+        allow_incomplete_study
+        and record.get('status') == 'failed'
+        and record.get('stop_reason') == 'fatal_error'
+    )
     terminal_states = {'completed', 'failed'}
     decisions: list[tuple[int, list[float]]] = [(0, x) for x in init_arr.tolist()]
-    if proposals:
+    if proposals and not is_fatal_diag:
         if len(history) < n_init or any(
             not isinstance(r, Mapping) or r.get('status') not in terminal_states
             for r in history[:n_init]
@@ -2794,7 +3068,7 @@ def _verify_proposal_sequence_and_counts(
             errors.append(f'proposal {iteration} must be a mapping')
             return errors
         iter_start = n_init + (iteration - 1) * q_batch
-        if iteration > 1 and (
+        if iteration > 1 and not is_fatal_diag and (
             len(history) < iter_start
             or any(
                 not isinstance(r, Mapping) or r.get('status') not in terminal_states
@@ -2838,10 +3112,11 @@ def _verify_proposal_sequence_and_counts(
         if not _values_close(row.get('x_decision'), exp_x):
             errors.append(f'history[{index}]: x_decision differs from original proposal sequence')
         st = row.get('status')
-        if seen_non_terminal and st in terminal_states:
-            errors.append(f'history[{index}]: terminal status {st!r} appears after an unfinished earlier row')
-        if st not in terminal_states:
-            seen_non_terminal = True
+        if not (is_fatal_diag and st == 'error'):
+            if seen_non_terminal and st in terminal_states:
+                errors.append(f'history[{index}]: terminal status {st!r} appears after an unfinished earlier row')
+            if st not in terminal_states:
+                seen_non_terminal = True
 
     n_usable = sum(1 for r in history if isinstance(r, Mapping) and r.get('status') == 'completed')
     n_failed = sum(1 for r in history if isinstance(r, Mapping) and r.get('status') == 'failed')
@@ -2885,12 +3160,35 @@ def _verify_proposal_sequence_and_counts(
                 else:
                     break
             legal_consec = stop_reason == 'consecutive_non_analytic_failures' and trailing_fail >= max_consec
-            legal_exhausted = (
+            legal_exhausted = False
+            if (
                 stop_reason == 'candidate_pool_exhausted'
                 and len(history) == len(decisions)
                 and len(proposals) < n_iter
                 and len(history) >= n_init
-            )
+            ):
+                expected_fail_iter = len(proposals) + 1
+                ps = record.get('analytic_prescreen')
+                ps_iters = ps.get('iterations') if isinstance(ps, Mapping) else None
+                if (
+                    record.get('iteration') == expected_fail_iter
+                    and isinstance(ps_iters, list)
+                    and len(ps_iters) == expected_fail_iter
+                    and all(isinstance(entry, Mapping) for entry in ps_iters)
+                ):
+                    prior_ok = all(
+                        ps_iters[i].get('iteration') == i + 1
+                        and type(ps_iters[i].get('pool_feasible')) is int
+                        and ps_iters[i]['pool_feasible'] >= q_batch
+                        for i in range(len(proposals))
+                    )
+                    last_ps = ps_iters[-1]
+                    last_ok = (
+                        last_ps.get('iteration') == expected_fail_iter
+                        and type(last_ps.get('pool_feasible')) is int
+                        and 0 <= last_ps['pool_feasible'] < q_batch
+                    )
+                    legal_exhausted = prior_ok and last_ok
             if not (legal_consec or legal_exhausted):
                 errors.append(
                     f'completed study history length ({len(history)}) is below design_budget ({design_budget}) '
@@ -3427,13 +3725,13 @@ def audit_fine_check_evidence(
                 expected_cids=expected_cids,
                 raw_coarse_ev=coarse_ev_by_idx[idx],
             )
-            # Bind optimization.json fine_checks[idx] strictly to the audited per-point fine_check.json.
+            # Bind optimization.json fine_checks[idx] strictly (exact match) to audited fine_check.json.
             for mkey in _FINE_CHECK_ENTRY_MIRROR_KEYS:
-                if not _values_close(entry.get(mkey), fc_doc.get(mkey)):
+                if entry.get(mkey) != fc_doc.get(mkey):
                     raise FineCheckEvidenceError(
                         f'design {idx}: optimization.json fine_checks.{mkey} disagrees with audited fine_check.json'
                     )
-            # Bind history[idx] mirror fields strictly to the audited per-point fine_check.json.
+            # Bind history[idx] mirror fields strictly (exact match) to audited fine_check.json.
             if row.get('point_verification_status') != fc_doc['point_verification_status']:
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.point_verification_status disagrees with audited fine_check.json'
@@ -3442,34 +3740,34 @@ def audit_fine_check_evidence(
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.fine_check_directory disagrees with audited fine_check.json'
                 )
-            if not _values_close(row.get('fine_objectives'), fc_doc.get('fine_objectives')):
+            if row.get('fine_objectives') != fc_doc.get('fine_objectives'):
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.fine_objectives disagrees with audited fine_check.json'
                 )
             fc_rnd = fc_doc['rounding']
-            if not _values_close(row.get('rounded_x_decision'), fc_rnd.get('rounded_x_decision')):
+            if row.get('rounded_x_decision') != fc_rnd.get('rounded_x_decision'):
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.rounded_x_decision disagrees with audited fine_check.json'
                 )
-            if not _values_close(row.get('rounded_params'), fc_rnd.get('rounded_params')):
+            if row.get('rounded_params') != fc_rnd.get('rounded_params'):
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.rounded_params disagrees with audited fine_check.json'
                 )
-            if not _values_close(row.get('rounded_coarse_objectives'), fc_rnd.get('rounded_coarse_objectives')):
+            if row.get('rounded_coarse_objectives') != fc_rnd.get('rounded_coarse_objectives'):
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.rounded_coarse_objectives disagrees with audited fine_check.json'
                 )
             exp_du = fc_rnd['delta_U_fine'] if fc_rnd.get('delta_U_fine') is not None else fc_rnd.get('delta_U_coarse')
             exp_dr = fc_rnd['delta_R_fine'] if fc_rnd.get('delta_R_fine') is not None else fc_rnd.get('delta_R_coarse')
-            if not _values_close(row.get('rounding_delta_U'), exp_du):
+            if row.get('rounding_delta_U') != exp_du:
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.rounding_delta_U disagrees with audited fine_check.json'
                 )
-            if not _values_close(row.get('rounding_delta_R'), exp_dr):
+            if row.get('rounding_delta_R') != exp_dr:
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.rounding_delta_R disagrees with audited fine_check.json'
                 )
-            if not _values_close(row.get('fine_low_re_heat_share_max'), fc_doc['low_re_heat_share']['fine_max']):
+            if row.get('fine_low_re_heat_share_max') != fc_doc['low_re_heat_share']['fine_max']:
                 raise FineCheckEvidenceError(
                     f'design {idx}: history.fine_low_re_heat_share_max disagrees with audited fine_check.json'
                 )
@@ -3527,14 +3825,32 @@ def audit_fine_check_evidence(
             f'(allowed={allowed_total}, cap={MAX_AUTO_FINE_CHECKS})'
         )
 
-    # Validate top-level recommendation summary fields when coarse and per-point audits succeeded.
+    # Validate top-level recommendation summary fields directly from audited per-point evidence.
     rec_summary: dict[str, Any] | None = None
     if not errors:
         try:
             eff_fc_cfg = norm_fc_cfg if norm_fc_cfg is not None else (
                 normalize_fine_check_config(frozen.get('fine_check')) if frozen.get('fine_check') is not None else None
             )
-            rec_summary = expected_study_recommendation_summary(record, fine_check_config=eff_fc_cfg)
+            audited_history: list[dict[str, Any]] = []
+            for row in history:
+                if not isinstance(row, Mapping):
+                    continue
+                row_copy = dict(row)
+                idx = row_copy.get('index')
+                if row_copy.get('status') == 'completed' and type(idx) is int and idx in coarse_ev_by_idx:
+                    row_copy['objectives'] = coarse_ev_by_idx[idx]['objectives']
+                    if idx in audited_fine_checks:
+                        row_copy['fine_objectives'] = audited_fine_checks[idx].get('fine_objectives')
+                        row_copy['point_verification_status'] = audited_fine_checks[idx]['point_verification_status']
+                audited_history.append(row_copy)
+            audited_record = {
+                **dict(record),
+                'history': audited_history,
+                'fine_checks': {str(k): v for k, v in audited_fine_checks.items()},
+                'fine_check_config': eff_fc_cfg,
+            }
+            rec_summary = expected_study_recommendation_summary(audited_record, fine_check_config=eff_fc_cfg)
             for top_key in (
                 'verification_coverage',
                 'recommendation_track',
@@ -3556,6 +3872,9 @@ def audit_fine_check_evidence(
                 saved_fcs = record['fine_check_summary']
                 exp_fcs = rec_summary['fine_check_summary']
                 for skey in (
+                    'enabled',
+                    'auto_budget_target',
+                    'auto_budget_max',
                     'auto_checks_attempted',
                     'on_demand_checks_attempted',
                     'total_checked',
@@ -3969,6 +4288,10 @@ def _run_single_point_solve(
         write_text(record_path, payload_text)
         record_sha = _sha256_file(record_path)
         return staging_dir, fc_record, record_sha
+    except PausedRun as exc:
+        shutil.rmtree(rc_staging_dir, ignore_errors=True)
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise PausedRun(study_dir / 'optimization.json') from exc
     except BaseException:
         shutil.rmtree(rc_staging_dir, ignore_errors=True)
         shutil.rmtree(staging_dir, ignore_errors=True)
@@ -4364,7 +4687,7 @@ def run_automatic_fine_checks(
             # H7: reject shrinking automatic budget below already recorded automatic fine checks before any write.
             auto_attempted, _auto_flips, new_allowed_total, new_max_checks = _auto_budget_state(latest, cfg)
             if auto_attempted > new_allowed_total or auto_attempted > new_max_checks:
-                raise ValueError(
+                raise FineCheckBudgetConflictError(
                     f'automatic fine_check budget (k_fine={cfg["k_fine"]}, '
                     f'max_extra_after_flips={cfg["max_extra_after_flips"]}, allowed={new_allowed_total}) '
                     f'is smaller than already recorded automatic fine checks ({auto_attempted})'

@@ -35,33 +35,70 @@ def _parametric_axis_labels(report):
 def _export_parametric_pareto_data(report, path, *, study_dir=None):
     """Export optimization_parametric_v1 observations, four index sets, and verification labels."""
     from .parametric_fine_check import (
+        FineCheckEvidenceError,
         RECOMMENDATION_TRACKS,
         VERIFICATION_COVERAGES,
-        _values_close,
         audit_fine_check_evidence,
         expected_study_recommendation_summary,
     )
-
-    history = report.get('history')
-    if not isinstance(history, list):
-        raise ValueError('Parametric optimization report requires a history list')
-    mode = report.get('objective_mode')
-    if mode not in ('pareto_q_dp', 'min_mass', 'min_volume'):
-        raise ValueError(f'Unsupported parametric objective_mode: {mode!r}')
 
     if study_dir is None:
         raise ValueError(
             'optimization_parametric_v1 export requires study_dir to audit on-disk evidence'
         )
+    root = Path(study_dir).resolve()
+    disk_report_path = root / 'optimization.json'
+    disk_input_path = root / 'optimization-input.json'
+    if not disk_report_path.is_file() or not disk_input_path.is_file():
+        raise FineCheckEvidenceError(
+            'study_dir must contain optimization.json and optimization-input.json for parametric export'
+        )
+    try:
+        disk_bytes_before = disk_report_path.read_bytes()
+        disk_input_bytes_before = disk_input_path.read_bytes()
+        disk_report = json.loads(disk_bytes_before.decode('utf-8'))
+        disk_frozen = json.loads(disk_input_bytes_before.decode('utf-8'))
+    except Exception as exc:
+        raise FineCheckEvidenceError(f'corrupt on-disk study files for export: {exc}') from exc
+    if not isinstance(disk_report, dict) or disk_report.get('format') != 'optimization_parametric_v1':
+        raise FineCheckEvidenceError('on-disk optimization.json is missing or not optimization_parametric_v1')
+
     audit = audit_fine_check_evidence(
-        study_dir,
-        report,
+        root,
+        disk_report,
+        frozen=disk_frozen,
         strict=True,
-        allow_incomplete_study=(report.get('status') != 'completed'),
+        allow_incomplete_study=(disk_report.get('status') != 'completed'),
     )
+    if (
+        disk_report_path.read_bytes() != disk_bytes_before
+        or disk_input_path.read_bytes() != disk_input_bytes_before
+    ):
+        raise FineCheckEvidenceError('on-disk study files changed concurrently during export audit')
+
+    # Reject stale or modified caller report objects relative to the current audited on-disk report.
+    caller_rev = report.get('recommendation_revision')
+    disk_rev = disk_report.get('recommendation_revision')
+    if caller_rev != disk_rev:
+        raise FineCheckEvidenceError(
+            f'stale optimization report: caller recommendation_revision ({caller_rev!r}) '
+            f'differs from current on-disk revision ({disk_rev!r})'
+        )
+    if report != disk_report:
+        raise FineCheckEvidenceError(
+            'caller optimization report disagrees with current on-disk optimization.json'
+        )
+
+    history = disk_report.get('history')
+    if not isinstance(history, list):
+        raise ValueError('Parametric optimization report requires a history list')
+    mode = disk_report.get('objective_mode')
+    if mode not in ('pareto_q_dp', 'min_mass', 'min_volume'):
+        raise ValueError(f'Unsupported parametric objective_mode: {mode!r}')
+
     audited_coarse = audit['audited_coarse_evidence']
     fine_checks = {str(k): v for k, v in audit['audited_fine_checks'].items()}
-    rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
+    rec = audit['recommendation_summary'] or expected_study_recommendation_summary(disk_report)
 
     cov = report.get('verification_coverage', rec['verification_coverage'])
     track = report.get('recommendation_track', rec['recommendation_track'])
@@ -139,10 +176,10 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
         if isinstance(fc, dict):
             if candidate.get('point_verification_status') is not None and candidate.get('point_verification_status') != fc.get('point_verification_status'):
                 raise ValueError(f'Design {design_id}: history point_verification_status disagrees with fine_checks')
-            if 'fine_objectives' in candidate and not _values_close(candidate.get('fine_objectives'), fc.get('fine_objectives')):
+            if 'fine_objectives' in candidate and candidate.get('fine_objectives') != fc.get('fine_objectives'):
                 raise ValueError(f'Design {design_id}: history fine_objectives disagrees with fine_checks')
             fc_rnd = fc.get('rounding') if isinstance(fc.get('rounding'), dict) else {}
-            if 'rounded_params' in candidate and not _values_close(candidate.get('rounded_params'), fc_rnd.get('rounded_params')):
+            if 'rounded_params' in candidate and candidate.get('rounded_params') != fc_rnd.get('rounded_params'):
                 raise ValueError(f'Design {design_id}: history rounded_params disagrees with fine_checks')
         fine_obj = fc.get('fine_objectives') if isinstance(fc, dict) else None
         fine_cmp = fc.get('comparison') if isinstance(fc, dict) else None

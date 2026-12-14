@@ -462,6 +462,7 @@ def fine_check(args, context):
     from .parametric_fine_check import (
         DEFAULT_K_FINE,
         DEFAULT_MAX_EXTRA_AFTER_FLIPS,
+        FineCheckBudgetConflictError,
         FineCheckEvidenceError,
         StaleRecommendationError,
         run_automatic_fine_checks,
@@ -543,6 +544,9 @@ def fine_check(args, context):
     except StaleRecommendationError as error:
         context.cause = error
         return failed_outcome('optimization.stale_recommendation', error)
+    except FineCheckBudgetConflictError as error:
+        context.cause = error
+        return failed_outcome('job.state_conflict', error)
     except FineCheckEvidenceError as error:
         context.cause = error
         return failed_outcome('optimization.corrupt_fine_evidence', error)
@@ -590,15 +594,13 @@ def _load_parametric_design(
 ):
     """Load one parametric design on an explicit condition and grid, clearing old form fields."""
     from tm1.data_types.numeric_inputs import reject_boolean
-    from tm1.data_types.portable_data import mutable_data
-    from tm1.file_io.case_io import load_case
-    from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
     from .parametric_fine_check import (
         _reconstruct_space_and_policy,
         _space_with_rounded_ports,
         audit_fine_check_evidence,
         build_fine_condition_configs,
         expected_study_recommendation_summary,
+        verify_saved_condition_case,
     )
 
     # Validate current_config input, then build the returned config strictly from the archive.
@@ -708,31 +710,16 @@ def _load_parametric_design(
     case_rel = archived.get('case_file')
     if not isinstance(case_rel, str) or not case_rel:
         raise ValueError(f'archived {grid} condition {condition_id!r} has no case_file')
-    case = load_case(batch_dir / case_rel)
-    if case.case_id != archived.get('case_id'):
-        raise ValueError('archived prepared-case identity differs from batch.json')
-    loaded = ComputeConfig.from_dict(mutable_data(case.config_snapshot)).validate()
-
-    # Clear all old fields: zones must be disabled default ZoneInputConfig(), mass_flow_kg_s cleared,
-    # and geometry, ports, solver grid, flags (including fixed_port_x_cells) must match exact archive.
-    expected = replace(
-        exp_cfg,
-        zones=ZoneInputConfig(),
-        fluid_A=replace(exp_cfg.fluid_A, u_mps=loaded.fluid_A.u_mps, mass_flow_kg_s=None),
-        fluid_B=replace(exp_cfg.fluid_B, u_mps=loaded.fluid_B.u_mps, mass_flow_kg_s=None),
+    expected_cfg = replace(exp_cfg, zones=ZoneInputConfig())
+    _case, resolved_snapshot = verify_saved_condition_case(
+        batch_dir / case_rel,
+        expected_cfg,
+        float(exp_flow_a),
+        float(exp_flow_b),
+        archived.get('case_id'),
+        label=f'load_design {design_index}[{condition_id}]({grid})',
     )
-    if loaded != expected:
-        raise ValueError('archived parametric case configuration disagrees with frozen design and grid')
-
-    for side, target_flow in (('A', exp_flow_a), ('B', exp_flow_b)):
-        prescribed = getattr(loaded, f'fluid_{side}').u_mps * total_inlet_mass_capacity(
-            case.design_fields, case.parameters, case.grid, side,
-        )
-        if not np.isclose(prescribed, target_flow, rtol=1e-12, atol=0.0):
-            raise ValueError(
-                f'archived inlet velocity does not preserve side {side} mass flow '
-                f'({prescribed} vs {target_flow}, rtol=1e-12, atol=0)'
-            )
+    loaded = ComputeConfig.from_dict(resolved_snapshot, prepared_grid=True).validate()
 
     rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
     point_status = rec['point_statuses'].get(design_index, 'pending_fine_check')

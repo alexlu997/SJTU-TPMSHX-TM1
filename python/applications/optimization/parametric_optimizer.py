@@ -2134,7 +2134,28 @@ def _run_parametric_optimization(
             raise
         except Exception as exc:
             primary_error = exc
+            record['status'] = 'failed'
             record['stop_reason'] = 'fatal_error'
+            # Isolate invalidated fine-check state when a resumed/existing row fails fatally,
+            # so the fatal-error diagnostic remains cleanly reopenable with empty recommendations.
+            if record.get('fine_checks'):
+                record['fine_checks'] = {}
+                record['recommendation_revision'] = 0
+                for h_row in history:
+                    if isinstance(h_row, dict):
+                        for fc_key in (
+                            'fine_check_directory',
+                            'fine_objectives',
+                            'rounded_x_decision',
+                            'rounded_params',
+                            'rounded_coarse_objectives',
+                            'rounding_delta_U',
+                            'rounding_delta_R',
+                            'fine_low_re_heat_share_max',
+                        ):
+                            h_row.pop(fc_key, None)
+                        if h_row.get('status') == 'completed':
+                            h_row['point_verification_status'] = 'pending_fine_check'
             # Never leave a row that failed verification as 'completed' or 'failed' contributing to fronts/counts.
             row.pop('failure_kind', None)
             row.update(
