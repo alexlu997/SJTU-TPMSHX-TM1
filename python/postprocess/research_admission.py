@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import isfinite
+from math import inf, isfinite, nextafter
 
 import numpy as np
 
@@ -560,7 +560,7 @@ def _has_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
     status, lo, _hi, rmin, _rmax, ab_lo = parsed
     if status != 'within_margin':
         return False
-    if ab_lo is not None and rmin < ab_lo:
+    if ab_lo is not None and rmin < nextafter(ab_lo, -inf):
         return False
     return 0.0 <= rmin < lo
 
@@ -574,8 +574,8 @@ def _is_final_pure_low_re_row(field, row: Mapping[str, object]) -> bool:
     if rmax > hi:
         return False
     if status == 'outside_limit':
-        return ab_lo is not None and 0.0 <= rmin < ab_lo
-    if ab_lo is not None and rmin < ab_lo:
+        return ab_lo is not None and 0.0 <= rmin < nextafter(ab_lo, -inf)
+    if ab_lo is not None and rmin < nextafter(ab_lo, -inf):
         return False
     return 0.0 <= rmin < lo
 

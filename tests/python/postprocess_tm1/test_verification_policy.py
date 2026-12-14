@@ -695,6 +695,7 @@ def test_shared_4arg_detect_flags_preserves_custom_small_limit_failure_dict():
 def test_parametric_low_re_within_margin_tracking_and_guards():
     """Parametric low-Re checks cover the lower 10% margin band (exploration only) without loosening other guards."""
     from dataclasses import replace
+    import math
     import numpy as np
     from tm1.applications.optimization import multi_condition as mc
     from tm1.applications.optimization.parametric_optimizer import _summarize_coarse_qualification
@@ -745,6 +746,20 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
             p = props[fl]
             re_arr = re_map[side]
             u_arr = re_arr * p['mu'] / (p['rho'] * d_h) - 1e-12
+            # Align cell (0,0,0) velocity within +/-2 ULPs so reconstructed Re matches target bit-for-bit at ULP boundaries.
+            target_re0 = float(re_arr[0, 0, 0])
+            u0 = float(u_arr[0, 0, 0])
+            candidates = [
+                u0,
+                math.nextafter(u0, math.inf),
+                math.nextafter(u0, -math.inf),
+                math.nextafter(math.nextafter(u0, math.inf), math.inf),
+                math.nextafter(math.nextafter(u0, -math.inf), -math.inf),
+            ]
+            u_arr[0, 0, 0] = min(
+                candidates,
+                key=lambda uv: abs(p['rho'] * (abs(uv) + 1e-12) * d_h / p['mu'] - target_re0),
+            )
             fields['uc' + side] = u_arr
             fields['vc' + side] = np.zeros(shape, dtype=np.float64)
             fields['wc' + side] = np.zeros(shape, dtype=np.float64)
@@ -991,7 +1006,54 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
     assert ev_tampered['eligibility']['formal_eligible'] is False
     assert ev_tampered['eligibility']['exploration_eligible'] is False
 
-    # 9. Non-parametric path (include_low_re_margin=False) leaves lower-margin behavior unchanged.
+    # 9. Native one-ULP lower-margin boundary (nextafter(ab_lo, -inf)) for both air (360) and water (81).
+    for fluid_side, ab_lo, exp_share, high_re in (
+        ('A', 360.0, 0.02006011099244593, 16500.0),
+        ('B', 81.0, 0.09525851729009278, 52000.0),
+    ):
+        last_margin = math.nextafter(ab_lo, -math.inf)
+        first_outside = math.nextafter(last_margin, -math.inf)
+        for re_val, expect_strict in ((ab_lo, True), (last_margin, True), (first_outside, False)):
+            re_a0, re_b0 = (re_val, 110.0) if fluid_side == 'A' else (500.0, re_val)
+            cid, field, perf = _build_field(re_a0, re_b0)
+            err, acc, elig, summary = _run_pipeline(cid, field, perf)
+            assert err is None, f'boundary ({fluid_side}={re_val!r}) failed: {err}'
+            assert acc is not None and acc['passed'] is True and acc['strict_passed'] is expect_strict
+            assert elig['formal_eligible'] is False
+            assert elig['exploration_eligible'] is True
+            assert summary == (False, True)
+            assert elig['low_re_heat_share'][fluid_side] == pytest.approx(exp_share, abs=1e-4)
+            other = 'B' if fluid_side == 'A' else 'A'
+            assert elig['low_re_heat_share'][other] == 0.0
+
+        # Explicit cap=0.0, missing speed, corrupted h_v, and same-side high-Re margin all fail at last_margin.
+        re_a0, re_b0 = (last_margin, 110.0) if fluid_side == 'A' else (500.0, last_margin)
+        cid, field, perf = _build_field(re_a0, re_b0)
+        err, acc, elig, summary = _run_pipeline(cid, field, perf, corner_limit=0.0, cap=0.0)
+        assert err is not None and acc is not None and acc['passed'] is False and acc['strict_passed'] is True
+        assert any('exceeds the limit' in r for r in acc['low_re_corners']['reasons'])
+        assert elig['low_re_heat_share'][fluid_side] == pytest.approx(exp_share, abs=1e-4)
+        assert elig['exploration_eligible'] is False and summary == (False, False)
+
+        for kw, reason_sub in (
+            ({'drop_field': 'uc' + fluid_side}, 'field evidence'),
+            ({'corrupt_hv_side': fluid_side}, 'saved h_v differs'),
+        ):
+            cid, field, perf = _build_field(re_a0, re_b0, **kw)
+            err, acc, elig, summary = _run_pipeline(cid, field, perf)
+            assert err is not None and acc is not None and acc['passed'] is False and acc['strict_passed'] is True
+            assert any(reason_sub in r for r in acc['low_re_corners']['reasons'])
+            assert elig['exploration_eligible'] is False and summary == (False, False)
+
+        hi_kw = {'re_a_rest': high_re} if fluid_side == 'A' else {'re_b_rest': high_re}
+        cid, field, perf = _build_field(re_a0, re_b0, **hi_kw)
+        err, acc, elig, summary = _run_pipeline(cid, field, perf)
+        assert err is not None and acc is not None and acc['passed'] is False and acc['strict_passed'] is True
+        assert any('outside the permitted range' in r for r in acc['low_re_corners']['reasons'])
+        assert elig['low_re_heat_share'][fluid_side] is not None and elig['low_re_heat_share'][fluid_side] > 0.0
+        assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False and summary == (False, False)
+
+    # 10. Non-parametric path (include_low_re_margin=False) leaves lower-margin behavior unchanged.
     cid, field, perf = _build_field(500.0, 85.0)
     err, acc, elig, _ = _run_pipeline(cid, field, perf, corner_limit=0.05, cap=0.05, include_margin=False)
     assert err is None

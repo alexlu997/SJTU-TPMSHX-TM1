@@ -229,7 +229,8 @@ They state that water-side heat duty still has no physical validation to 10%.
 
 `python/applications/optimization/parametric_space.py` defines the `parametric_v1` 3D design space.
 It supports 2 to 8 active variables across core dimensions, uniform cell geometry inside the CFD domain, and controlled partial-port ratios on symmetric channels (`delta_levelset = 0`).
-The recommended default parametric study keeps the outer envelope (`L_dom_m`, `H_dom_m`, `Lz_m`) fixed and optimizes the five cell and port variables (`L_cell_mm`, `t_wall_mm`, `w_frac`, `in_ctr_frac`, `out_ctr_frac`).
+The recommended default parametric study keeps the outer envelope (`L_dom_m`, `H_dom_m`, `Lz_m`) fixed.
+It optimizes the five cell and port variables (`L_cell_mm`, `t_wall_mm`, `w_frac`, `in_ctr_frac`, `out_ctr_frac`).
 Variable-envelope optimization (`L_dom_m`, `H_dom_m`, `Lz_m` active) remains available as an advanced option.
 In `experimental` mode, `resolve_parametric_drag_basis` queries `_native_df.quick_side_selection` across the cell box without copying ratio or table constants.
 It rejects boxes that cross different real drag rules.

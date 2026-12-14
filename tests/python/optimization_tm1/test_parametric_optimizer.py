@@ -993,6 +993,23 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
             opt.resume_parametric_optimization(miss_src / 'optimization.json', output_dir=tmp_path / f'res_miss_{cap_tag}')
         assert not (tmp_path / f'res_miss_{cap_tag}').exists()
 
+    # Reverse partial omission (allow_low_re_corners missing while max_low_re_heat_share is present) must fail.
+    for cap_tag, cap_val in (('off_005', 0.05), ('off_100', 1.0)):
+        rev_src = tmp_path / f'rev_miss_src_{cap_tag}'
+        rep_rev = opt.run_parametric_optimization(
+            conds, output_dir=rev_src,
+            variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+            allow_low_re_corners=False, max_low_re_heat_share=cap_val, workers=1,
+        )
+        br_path = rev_src / rep_rev['history'][0]['directory'] / 'batch.json'
+        br = json.loads(br_path.read_text(encoding='utf-8'))
+        br.pop('allow_low_re_corners', None)
+        br_path.write_text(json.dumps(br), encoding='utf-8')
+        with pytest.raises(ValueError, match='missing allow_low_re_corners'):
+            opt.resume_parametric_optimization(rev_src / 'optimization.json', output_dir=tmp_path / f'res_rev_{cap_tag}')
+        assert not (tmp_path / f'res_rev_{cap_tag}').exists()
+
     # Shared-layer default omission (both keys omitted for (False, 0.05)) stays accepted; partial omission is rejected.
     omitted_src = tmp_path / 'omitted_default_src'
     rep_omitted_src = opt.run_parametric_optimization(

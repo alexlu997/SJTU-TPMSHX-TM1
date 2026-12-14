@@ -968,6 +968,8 @@ def _verify_saved_design_batch(
         if raw_bool is not bool(frozen[bool_key]):
             raise ValueError(f'parametric design {index} batch.json policy differs from frozen study policy')
     if 'max_low_re_heat_share' in batch_doc:
+        if 'allow_low_re_corners' not in batch_doc:
+            raise ValueError(f'parametric design {index} batch.json missing allow_low_re_corners')
         raw_share = batch_doc['max_low_re_heat_share']
         if isinstance(raw_share, bool) or not isinstance(raw_share, (int, float)) or not np.isfinite(raw_share):
             raise ValueError(

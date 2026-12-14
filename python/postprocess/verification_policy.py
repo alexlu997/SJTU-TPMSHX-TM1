@@ -522,10 +522,12 @@ def detect_transfer_and_extrapolation_flags(
                                 ab_lo = _finite_real(ab[0])
                                 if ab_lo is None or obs_min is None:
                                     ab_ok = False
-                                elif status == 'within_margin':
-                                    ab_ok = obs_min >= ab_lo
                                 else:
-                                    ab_ok = obs_min < ab_lo
+                                    ab_lo_margin = math.nextafter(ab_lo, -math.inf)
+                                    if status == 'within_margin':
+                                        ab_ok = obs_min >= ab_lo_margin
+                                    else:
+                                        ab_ok = obs_min < ab_lo_margin
                         elif status == 'outside_limit':
                             ab_ok = False
                         row_ok = (
