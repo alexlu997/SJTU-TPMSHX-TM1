@@ -1051,7 +1051,12 @@ def _check_saved_parametric_search(
     if forbidden_present:
         raise ValueError(f'parametric study must not carry unsupported recommendation keys: {forbidden_present}')
 
-    fc_cfg = normalize_fine_check_config(frozen.get('fine_check'))
+    raw_active_fc = (
+        record.get('fine_check_config')
+        if isinstance(record.get('fine_check_config'), Mapping)
+        else frozen.get('fine_check')
+    )
+    fc_cfg = normalize_fine_check_config(raw_active_fc)
     if record.get('fine_checks'):
         audit_fine_check_evidence(source_root, record, frozen=frozen, strict=True, allow_incomplete_study=True)
     rec_summary = expected_study_recommendation_summary(record, fine_check_config=fc_cfg)
@@ -1743,6 +1748,16 @@ def _run_parametric_optimization(
             record['analytic_prescreen']['iterations'] = deepcopy(saved_prescreen['iterations'])
         record['elapsed_s'] = float(saved.get('elapsed_s', 0.0))
         record['resumed_from'] = str(source_root)
+        if isinstance(saved.get('fine_check_config'), Mapping):
+            active_saved_fc = normalize_fine_check_config(saved['fine_check_config'])
+            if active_saved_fc is not None:
+                resolve_parametric_fine_grid(
+                    space,
+                    fine_grid=active_saved_fc['fine_grid'],
+                    fine_fixed_port_x_cells=active_saved_fc['fine_fixed_port_x_cells'],
+                )
+                fc_config = deepcopy(active_saved_fc)
+                record['fine_check_config'] = deepcopy(active_saved_fc)
         if isinstance(saved.get('fine_checks'), Mapping):
             record['fine_checks'] = deepcopy(dict(saved['fine_checks']))
             record['recommendation_revision'] = int(saved.get('recommendation_revision', 0))
@@ -2182,12 +2197,39 @@ def _run_parametric_optimization(
                 primary_error = None
 
     entered_fine_check = False
+    fc_progress: dict[str, Any] = {
+        'revision': int(record.get('recommendation_revision', 0)),
+        'fine_check_config': deepcopy(fc_config),
+    }
 
     def finalize_after_fine_check(primary_error: BaseException | None = None) -> None:
         try:
             with _acquire_study_lock(root):
                 report_path = root / 'optimization.json'
                 on_disk = json.loads(report_path.read_text(encoding='utf-8'))
+                disk_rev = int(on_disk.get('recommendation_revision', 0))
+                raw_disk_fc = on_disk.get('fine_check_config')
+                disk_fc_cfg = (
+                    normalize_fine_check_config(raw_disk_fc)
+                    if isinstance(raw_disk_fc, Mapping)
+                    else None
+                )
+                effective_fc_cfg = disk_fc_cfg if disk_fc_cfg is not None else fc_config
+                own_rev = int(fc_progress['revision'])
+                own_cfg = fc_progress['fine_check_config']
+                concurrent_newer = (
+                    disk_rev != own_rev
+                    or (disk_fc_cfg is not None and own_cfg is not None and disk_fc_cfg != own_cfg)
+                    or (disk_fc_cfg is not None and own_cfg is None)
+                )
+                if primary_error is not None and concurrent_newer:
+                    # A concurrent writer already committed a newer revision or budget config.
+                    # Never overwrite its committed state, budget target/max, or status with a late pause/cancel/error.
+                    history[:] = on_disk['history']
+                    record.clear()
+                    record.update(on_disk)
+                    record['history'] = history
+                    return
                 on_disk['elapsed_s'] = prior_elapsed + perf_counter() - started
                 if primary_error is None:
                     on_disk['stage'] = 'finished'
@@ -2195,12 +2237,12 @@ def _run_parametric_optimization(
                     on_disk['status'] = 'paused' if isinstance(primary_error, PausedRun) else 'cancelled'
                     on_disk['stage'] = 'fine_check'
                     on_disk['reason'] = str(primary_error)
-                    apply_parametric_recommendations(on_disk, fine_check_config=fc_config)
+                    apply_parametric_recommendations(on_disk, fine_check_config=effective_fc_cfg)
                 else:
                     on_disk['status'] = 'failed'
                     on_disk['stop_reason'] = 'fatal_error'
                     on_disk['reason'] = f'{type(primary_error).__name__}: {primary_error}'
-                    apply_parametric_recommendations(on_disk, fine_check_config=fc_config)
+                    apply_parametric_recommendations(on_disk, fine_check_config=effective_fc_cfg)
                 write_text(
                     report_path,
                     json.dumps(on_disk, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
@@ -2232,6 +2274,8 @@ def _run_parametric_optimization(
             return
         record['stage'] = 'fine_check'
         publish()
+        fc_progress['revision'] = int(record.get('recommendation_revision', 0))
+        fc_progress['fine_check_config'] = deepcopy(fc_config)
         entered_fine_check = True
         try:
             updated = run_automatic_fine_checks(
@@ -2242,6 +2286,7 @@ def _run_parametric_optimization(
                 control=control,
                 workers=workers,
                 pause_check=pause_check,
+                _progress=fc_progress,
             )
         except StaleRecommendationError as exc:
             # Optimistic concurrency conflict is not a study failure: keep the valid completed study and
