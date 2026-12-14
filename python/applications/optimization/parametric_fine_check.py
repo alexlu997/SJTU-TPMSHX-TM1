@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 import hashlib
 import json
 import math
@@ -21,7 +21,9 @@ import numpy as np
 from tm1.data_types.compute_config import validate_fixed_port_grid
 from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.data_types.portable_data import mutable_data
+from tm1.file_io.case_io import _read_case_manifest, load_case_header
 from tm1.file_io.file_snapshot import copy_saved_file
+from tm1.file_io.hdf5_data import _open_descriptor
 from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.output_lock import LockBusy, hold_lock
 from tm1.file_io.text_file import write_text
@@ -31,6 +33,7 @@ from tm1.postprocess.verification_policy import (
     BO_FINE_METRICS,
     FINE_METRIC_TOL,
     PER_SIDE_ACCURACY_STATEMENT,
+    bo_expected_metric_specs,
     check_fine_grid_flips,
     compare_coarse_fine_metrics,
     detect_transfer_and_extrapolation_flags,
@@ -40,6 +43,7 @@ from tm1.postprocess.verification_policy import (
     validate_strict_refinement,
 )
 from tm1.run_control.module_ports import RunControl
+from tm1.run_control.paused_run import PausedRun
 
 from .multi_condition import (
     ConditionInput,
@@ -81,7 +85,9 @@ ROUNDING_RULES_SPEC: dict[str, Any] = {
     'outer_dim_mm_step': 1.0,
     'L_cell_mm_step': 0.1,
     't_wall_mm_step': 0.05,
+    'port_edge_mm_step': 1.0,
     'port_length_mm_step': 1.0,
+    'port_center_mm_step': 0.5,
     'template_ports_rounded': True,
     'full_open_port_rounding': False,
     'tie_mode': 'round_half_up',
@@ -683,35 +689,47 @@ def _port_cross_span_m(direction: int, L_dom_m: float, H_dom_m: float, Lz_m: flo
     return float(L_dom_m)
 
 
+def _decimal_frac_in_bounds(
+    num_dec: Decimal,
+    den_dec: Decimal,
+    lo: float,
+    hi: float,
+) -> float:
+    """Convert exact Decimal ratio num_dec / den_dec to float, clamping only 1-ULP boundary drift."""
+    val = float(num_dec / den_dec)
+    return min(max(val, float(lo)), float(hi))
+
+
 def _round_decimal_in_bounds(
     raw_val: float,
     lo: float,
     hi: float,
     step: Decimal,
 ) -> tuple[float | None, bool, bool]:
-    """Round raw_val to an integer multiple of step, clamping inward to [lo, hi]."""
-    def _val(k: int) -> float:
-        return float(Decimal(k) * step)
+    """Round raw_val to an integer multiple of step using exact Decimal bounds, clamping inward to [lo, hi]."""
+    lo_d = Decimal(str(float(lo)))
+    hi_d = Decimal(str(float(hi)))
+    raw_d = Decimal(str(float(raw_val)))
 
-    step_f = float(step)
-    k_min = math.ceil((lo - 1e-12) / step_f)
-    while _val(k_min) < lo:
+    k_min = int((lo_d / step).to_integral_value(rounding=ROUND_CEILING))
+    while Decimal(k_min) * step < lo_d:
         k_min += 1
-    while _val(k_min - 1) >= lo:
+    while Decimal(k_min - 1) * step >= lo_d:
         k_min -= 1
 
-    k_max = math.floor((hi + 1e-12) / step_f)
-    while _val(k_max) > hi:
+    k_max = int((hi_d / step).to_integral_value(rounding=ROUND_FLOOR))
+    while Decimal(k_max) * step > hi_d:
         k_max -= 1
-    while _val(k_max + 1) <= hi:
+    while Decimal(k_max + 1) * step <= hi_d:
         k_max += 1
 
     if k_min > k_max:
         return None, False, False
 
-    k_near = int((Decimal(str(float(raw_val))) / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    k_near = int((raw_d / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     k_use = min(max(k_near, k_min), k_max)
-    return _val(k_use), (k_use != k_near), True
+    val_f = min(max(float(Decimal(k_use) * step), float(lo)), float(hi))
+    return val_f, (k_use != k_near), True
 
 
 def _round_port_fraction_in_bounds(
@@ -722,26 +740,23 @@ def _round_port_fraction_in_bounds(
     *,
     min_mm: int,
 ) -> tuple[float | None, float, int | None, bool, bool]:
-    """Round a port fraction to 1 mm physical length using exact Decimal arithmetic, clamping inward to [lo, hi]."""
-    def _frac(mm: int) -> float:
-        return (float(mm) * 1e-3) / c1_m
-
-    c1_dec = Decimal(str(float(c1_m)))
-    raw_mm_dec = Decimal(str(float(raw_frac))) * c1_dec * Decimal('1000')
+    """Round a port fraction to 1 mm physical length using pure Decimal bounds and single float conversion."""
+    c1_mm_dec = Decimal(str(float(c1_m))) * Decimal('1000')
+    lo_d = Decimal(str(float(lo)))
+    hi_d = Decimal(str(float(hi)))
+    raw_mm_dec = Decimal(str(float(raw_frac))) * c1_mm_dec
     raw_mm = float(raw_mm_dec)
 
-    lo_mm_dec = Decimal(str(float(lo))) * c1_dec * Decimal('1000')
-    hi_mm_dec = Decimal(str(float(hi))) * c1_dec * Decimal('1000')
-    mm_min = max(min_mm, math.ceil(float(lo_mm_dec) - 1e-9))
-    while _frac(mm_min) < lo:
+    mm_min = max(min_mm, int((lo_d * c1_mm_dec).to_integral_value(rounding=ROUND_CEILING)))
+    while Decimal(mm_min) / c1_mm_dec < lo_d:
         mm_min += 1
-    while mm_min > min_mm and _frac(mm_min - 1) >= lo:
+    while mm_min > min_mm and Decimal(mm_min - 1) / c1_mm_dec >= lo_d:
         mm_min -= 1
 
-    mm_max = math.floor(float(hi_mm_dec) + 1e-9)
-    while mm_max >= min_mm and _frac(mm_max) > hi:
+    mm_max = int((hi_d * c1_mm_dec).to_integral_value(rounding=ROUND_FLOOR))
+    while mm_max >= min_mm and Decimal(mm_max) / c1_mm_dec > hi_d:
         mm_max -= 1
-    while _frac(mm_max + 1) <= hi:
+    while Decimal(mm_max + 1) / c1_mm_dec <= hi_d:
         mm_max += 1
 
     if mm_min > mm_max:
@@ -749,48 +764,252 @@ def _round_port_fraction_in_bounds(
 
     mm_near = int(raw_mm_dec.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     mm_use = min(max(mm_near, mm_min), mm_max)
-    return _frac(mm_use), raw_mm, mm_use, (mm_use != mm_near), True
+    return _decimal_frac_in_bounds(Decimal(mm_use), c1_mm_dec, lo, hi), raw_mm, mm_use, (mm_use != mm_near), True
 
 
 def _is_full_open_pair(ctr_frac: float, w_frac: float) -> bool:
     return abs(float(w_frac) - 1.0) <= 1e-12 and abs(float(ctr_frac) - 0.5) <= 1e-12
 
 
-def _round_template_port_pair_mm(
+def _decimal_int_w_bounds(
+    span_mm: Decimal,
+    s_max: int,
+    w_bounds: tuple[float, float] | None,
+) -> tuple[int, int]:
+    """Return exact integer millimeter width bounds [w_min, w_max] inside [1, s_max] and optional w_bounds."""
+    w_min = 1
+    w_max = s_max
+    if w_bounds is not None:
+        lo_d = Decimal(str(float(w_bounds[0])))
+        hi_d = Decimal(str(float(w_bounds[1])))
+        w_min = max(1, int((lo_d * span_mm).to_integral_value(rounding=ROUND_CEILING)))
+        while Decimal(w_min) / span_mm < lo_d:
+            w_min += 1
+        while w_min > 1 and Decimal(w_min - 1) / span_mm >= lo_d:
+            w_min -= 1
+        w_max = min(s_max, int((hi_d * span_mm).to_integral_value(rounding=ROUND_FLOOR)))
+        while w_max >= 1 and Decimal(w_max) / span_mm > hi_d:
+            w_max -= 1
+        while w_max + 1 <= s_max and Decimal(w_max + 1) / span_mm <= hi_d:
+            w_max += 1
+    return w_min, w_max
+
+
+def _decimal_int_elo_bounds(
+    w_mm: int,
+    span_mm: Decimal,
+    s_max: int,
+    ctr_bounds: tuple[float, float] | None,
+) -> tuple[int, int]:
+    """Return exact integer lower-edge bounds [elo_min, elo_max] for width w_mm inside [0, s_max] and ctr_bounds."""
+    elo_min = 0
+    elo_max = s_max - w_mm
+    if elo_min > elo_max:
+        return 1, 0
+    if ctr_bounds is not None:
+        lo_d = Decimal(str(float(ctr_bounds[0])))
+        hi_d = Decimal(str(float(ctr_bounds[1])))
+        two_span = Decimal('2') * span_mm
+        half_w = Decimal(w_mm) / Decimal('2')
+        elo_min = max(0, int((lo_d * span_mm - half_w).to_integral_value(rounding=ROUND_CEILING)))
+        while Decimal(2 * elo_min + w_mm) / two_span < lo_d:
+            elo_min += 1
+        while elo_min > 0 and Decimal(2 * (elo_min - 1) + w_mm) / two_span >= lo_d:
+            elo_min -= 1
+        elo_max = min(s_max - w_mm, int((hi_d * span_mm - half_w).to_integral_value(rounding=ROUND_FLOOR)))
+        while elo_max >= 0 and Decimal(2 * elo_max + w_mm) / two_span > hi_d:
+            elo_max -= 1
+        while elo_max + 1 <= s_max - w_mm and Decimal(2 * (elo_max + 1) + w_mm) / two_span <= hi_d:
+            elo_max += 1
+    return elo_min, elo_max
+
+
+def _best_elo_for_width(
+    raw_ctr_mm: Decimal,
+    w_mm: int,
+    elo_min: int,
+    elo_max: int,
+) -> tuple[int, bool]:
+    """Return nearest integer lower edge (half-up on ties) clamped to [elo_min, elo_max], and whether clamped."""
+    target = raw_ctr_mm - Decimal(w_mm) / Decimal('2')
+    near = int(target.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    use = min(max(near, elo_min), elo_max)
+    return use, (use != near)
+
+
+def _round_single_port_edges_mm(
     ctr_frac: float,
     w_frac: float,
     span_m: float,
     *,
-    fixed_w_mm: int | None = None,
-    fixed_ctr_mm: int | None = None,
-) -> tuple[float, float, float, float, int, int, bool]:
-    """Round one partial port (width and center) on span_m to integer millimeters inside [0, span_m]."""
-    span_dec = Decimal(str(float(span_m))) * Decimal('1000')
-    raw_w_dec = Decimal(str(float(w_frac))) * span_dec
-    raw_ctr_dec = Decimal(str(float(ctr_frac))) * span_dec
-    raw_w_mm = float(raw_w_dec)
-    raw_ctr_mm = float(raw_ctr_dec)
+    w_bounds: tuple[float, float] | None = None,
+    ctr_bounds: tuple[float, float] | None = None,
+) -> tuple[int, int, bool, bool, bool]:
+    """Round one local port's two physical edges (e_lo, e_hi) to integer mm inside span_m and optional box bounds.
 
-    span_floor = math.floor(float(span_dec) + 1e-9)
-    if fixed_w_mm is not None:
-        w_mm = int(fixed_w_mm)
-    else:
-        w_near = int(raw_w_dec.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
-        w_mm = min(max(w_near, 1), max(1, span_floor))
+    Returns (e_lo, e_hi, w_clamped, ctr_clamped, ok). Width is integer mm (e_hi - e_lo >= 1) and
+    center (e_lo + e_hi) / 2 lies on a 0.5 mm step.
+    """
+    span_mm = Decimal(str(float(span_m))) * Decimal('1000')
+    s_max = int(span_mm.to_integral_value(rounding=ROUND_FLOOR))
+    if s_max < 1:
+        return 0, 0, False, False, False
+    raw_ctr_mm = Decimal(str(float(ctr_frac))) * span_mm
+    raw_w_mm = Decimal(str(float(w_frac))) * span_mm
+    raw_lo_mm = raw_ctr_mm - raw_w_mm / Decimal('2')
+    raw_hi_mm = raw_ctr_mm + raw_w_mm / Decimal('2')
 
-    if fixed_ctr_mm is not None:
-        ctr_mm = int(fixed_ctr_mm)
-    else:
-        ctr_min = math.ceil(0.5 * w_mm - 1e-9)
-        ctr_max = math.floor(float(span_dec) - 0.5 * w_mm + 1e-9)
-        if ctr_min > ctr_max:
-            return 0.0, 0.0, raw_ctr_mm, raw_w_mm, ctr_min, w_mm, False
-        ctr_near = int(raw_ctr_dec.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
-        ctr_mm = min(max(ctr_near, ctr_min), ctr_max)
+    w_min, w_max = _decimal_int_w_bounds(span_mm, s_max, w_bounds)
+    if w_min > w_max:
+        return 0, 0, False, False, False
 
-    ctr_r = (float(ctr_mm) * 1e-3) / span_m
-    w_r = (float(w_mm) * 1e-3) / span_m
-    return ctr_r, w_r, raw_ctr_mm, raw_w_mm, ctr_mm, w_mm, True
+    w_near = int(raw_w_mm.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    w_start = min(max(w_near, w_min), w_max)
+    best_key: tuple[Decimal, Decimal, int, int] | None = None
+    best_pair: tuple[int, int] | None = None
+
+    def _eval_w(w_cand: int) -> None:
+        nonlocal best_key, best_pair
+        elo_min, elo_max = _decimal_int_elo_bounds(w_cand, span_mm, s_max, ctr_bounds)
+        if elo_min > elo_max:
+            return
+        e_lo, _ = _best_elo_for_width(raw_ctr_mm, w_cand, elo_min, elo_max)
+        e_hi = e_lo + w_cand
+        sq_err = (Decimal(e_lo) - raw_lo_mm) ** 2 + (Decimal(e_hi) - raw_hi_mm) ** 2
+        key = (sq_err, abs(Decimal(w_cand) - raw_w_mm), -e_lo, -e_hi)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_pair = (e_lo, e_hi)
+
+    _eval_w(w_start)
+    max_delta = max(w_start - w_min, w_max - w_start)
+    for delta in range(1, max_delta + 1):
+        # Lower bound on sq_err for any candidate at distance >= delta from raw_w_mm is 0.5*(|w - raw_w|)^2.
+        if best_key is not None:
+            min_w_err = max(Decimal('0'), Decimal(delta) - Decimal('1'))
+            if Decimal('0.5') * (min_w_err ** 2) > best_key[0]:
+                break
+        if w_start - delta >= w_min:
+            _eval_w(w_start - delta)
+        if w_start + delta <= w_max:
+            _eval_w(w_start + delta)
+
+    if best_pair is None:
+        return 0, 0, False, False, False
+
+    e_lo, e_hi = best_pair
+    w_use = e_hi - e_lo
+    # Check whether box bounds clamped width or center relative to unconstrained edge rounding.
+    w_clamped = False
+    ctr_clamped = False
+    if w_bounds is not None or ctr_bounds is not None:
+        u_lo, u_hi, _, _, u_ok = _round_single_port_edges_mm(ctr_frac, w_frac, span_m)
+        if u_ok:
+            if w_bounds is not None and w_use != (u_hi - u_lo):
+                w_clamped = True
+            if ctr_bounds is not None:
+                _, c_clamped = _best_elo_for_width(
+                    raw_ctr_mm, w_use, *_decimal_int_elo_bounds(w_use, span_mm, s_max, ctr_bounds),
+                )
+                ctr_clamped = c_clamped or ((e_lo + e_hi) != (u_lo + u_hi) and not w_clamped)
+    return e_lo, e_hi, w_clamped, ctr_clamped, True
+
+
+def _round_paired_ports_edges_mm(
+    in_ctr_frac: float,
+    out_ctr_frac: float,
+    w_frac: float,
+    span_m: float,
+    *,
+    w_bounds: tuple[float, float] | None = None,
+    in_ctr_bounds: tuple[float, float] | None = None,
+    out_ctr_bounds: tuple[float, float] | None = None,
+) -> tuple[int, int, int, int, list[str], bool]:
+    """Jointly round inlet and outlet edges sharing one integer width w_mm inside box bounds.
+
+    Returns (in_e_lo, in_e_hi, out_e_lo, out_e_hi, clamped_vars, ok).
+    """
+    span_mm = Decimal(str(float(span_m))) * Decimal('1000')
+    s_max = int(span_mm.to_integral_value(rounding=ROUND_FLOOR))
+    if s_max < 1:
+        return 0, 0, 0, 0, [], False
+
+    raw_w_mm = Decimal(str(float(w_frac))) * span_mm
+    raw_in_ctr = Decimal(str(float(in_ctr_frac))) * span_mm
+    raw_out_ctr = Decimal(str(float(out_ctr_frac))) * span_mm
+    half_raw_w = raw_w_mm / Decimal('2')
+    raw_in_lo, raw_in_hi = raw_in_ctr - half_raw_w, raw_in_ctr + half_raw_w
+    raw_out_lo, raw_out_hi = raw_out_ctr - half_raw_w, raw_out_ctr + half_raw_w
+
+    w_min, w_max = _decimal_int_w_bounds(span_mm, s_max, w_bounds)
+    if w_min > w_max:
+        return 0, 0, 0, 0, [], False
+
+    w_near = int(raw_w_mm.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    w_start = min(max(w_near, w_min), w_max)
+    best_key: tuple[Decimal, Decimal, int, int, int, int] | None = None
+    best_quad: tuple[int, int, int, int] | None = None
+
+    def _eval_w(w_cand: int) -> None:
+        nonlocal best_key, best_quad
+        in_min, in_max = _decimal_int_elo_bounds(w_cand, span_mm, s_max, in_ctr_bounds)
+        if in_min > in_max:
+            return
+        out_min, out_max = _decimal_int_elo_bounds(w_cand, span_mm, s_max, out_ctr_bounds)
+        if out_min > out_max:
+            return
+        in_lo, _ = _best_elo_for_width(raw_in_ctr, w_cand, in_min, in_max)
+        out_lo, _ = _best_elo_for_width(raw_out_ctr, w_cand, out_min, out_max)
+        in_hi = in_lo + w_cand
+        out_hi = out_lo + w_cand
+        sq_err = (
+            (Decimal(in_lo) - raw_in_lo) ** 2
+            + (Decimal(in_hi) - raw_in_hi) ** 2
+            + (Decimal(out_lo) - raw_out_lo) ** 2
+            + (Decimal(out_hi) - raw_out_hi) ** 2
+        )
+        key = (sq_err, abs(Decimal(w_cand) - raw_w_mm), -in_lo, -in_hi, -out_lo, -out_hi)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_quad = (in_lo, in_hi, out_lo, out_hi)
+
+    _eval_w(w_start)
+    max_delta = max(w_start - w_min, w_max - w_start)
+    for delta in range(1, max_delta + 1):
+        # Exact identity across paired ports: total_sq_err >= (w - raw_w_mm)^2.
+        if best_key is not None:
+            min_w_err = max(Decimal('0'), Decimal(delta) - Decimal('1'))
+            if (min_w_err ** 2) > best_key[0]:
+                break
+        if w_start - delta >= w_min:
+            _eval_w(w_start - delta)
+        if w_start + delta <= w_max:
+            _eval_w(w_start + delta)
+
+    if best_quad is None:
+        return 0, 0, 0, 0, [], False
+
+    in_lo, in_hi, out_lo, out_hi = best_quad
+    w_use = in_hi - in_lo
+    clamped: list[str] = []
+    if w_bounds is not None or in_ctr_bounds is not None or out_ctr_bounds is not None:
+        u_in_lo, u_in_hi, u_out_lo, u_out_hi, _, u_ok = _round_paired_ports_edges_mm(
+            in_ctr_frac, out_ctr_frac, w_frac, span_m,
+        )
+        if u_ok:
+            if w_bounds is not None and w_use != (u_in_hi - u_in_lo):
+                clamped.append('w_frac')
+            if in_ctr_bounds is not None:
+                in_min, in_max = _decimal_int_elo_bounds(w_use, span_mm, s_max, in_ctr_bounds)
+                _, c_in = _best_elo_for_width(raw_in_ctr, w_use, in_min, in_max)
+                if c_in:
+                    clamped.append('in_ctr_frac')
+            if out_ctr_bounds is not None:
+                out_min, out_max = _decimal_int_elo_bounds(w_use, span_mm, s_max, out_ctr_bounds)
+                _, c_out = _best_elo_for_width(raw_out_ctr, w_use, out_min, out_max)
+                if c_out:
+                    clamped.append('out_ctr_frac')
+    return in_lo, in_hi, out_lo, out_hi, clamped, True
 
 
 def _space_with_rounded_ports(
@@ -815,16 +1034,14 @@ def round_parametric_design(
 ) -> dict[str, Any]:
     """Round one continuous BO design to manufacturable steps inside the study box.
 
-    Active variables are rounded as follows (ROUND_HALF_UP, clamped inward to [lo, hi]):
+    Active variables are rounded as follows (exact Decimal ROUND_HALF_UP, clamped inward to [lo, hi]):
     - ``L_dom_m``, ``H_dom_m``, ``Lz_m``: 1 mm (0.001 m) step when active in variable-envelope mode.
     - ``L_cell_mm``: 0.1 mm step.
     - ``t_wall_mm``: 0.05 mm step.
-    - ``w_frac``, ``in_ctr_frac``, ``out_ctr_frac``: 1 mm of physical transverse length on the
-      rounded outer dimensions, converted back to fraction and clamped inward to box bounds.
-
-    Partial ports derived from a fixed-fraction template (``partial_template`` or
-    ``shanghai_staggered``) are also rounded to 1 mm of physical width and center position on the
-    rounded outer dimensions. ``full_open`` studies perform no port rounding.
+    - Local (non-full-open) ports on both sides and both transverse axes (active variables and
+      template-derived ports in both fixed-envelope and variable-envelope modes): both physical
+      edges are rounded to 1 mm on the rounded outer span, yielding integer millimeter widths and
+      centers on a 0.5 mm step inside the study box. ``full_open`` studies perform no port rounding.
 
     If no manufacturable step lies in ``[lo, hi]`` or if the rounded geometry fails
     ``rounded_space.check_analytic_feasibility``, ``analytic_feasible`` is False and
@@ -833,6 +1050,7 @@ def round_parametric_design(
     raw_params = space.decode_decision(x_decision)
     raw_x = [float(v) for v in np.asarray(x_decision, dtype=np.float64).tolist()]
     raw_tpl = deepcopy(space.port_template)
+    bounds_by_var = dict(zip(space.variables, space.bounds))
 
     # Pass 1: round non-port variables (outer dimensions, cell size, wall thickness) first so
     # physical port spans use the rounded outer envelope.
@@ -876,32 +1094,31 @@ def round_parametric_design(
     rounded_port_lengths_mm: dict[str, Any] = {}
     rounded_port_template: dict[str, Any] = deepcopy(space.port_template)
 
-    # Pass 2: round active port variables and any template-derived partial ports on the rounded outer spans.
+    def _record_raw_edges(dst: dict[str, float], prefix: str, ctr_f: float, w_f: float, raw_span_m: float) -> None:
+        span_dec = Decimal(str(float(raw_span_m))) * Decimal('1000')
+        c_d = Decimal(str(float(ctr_f))) * span_dec
+        w_d = Decimal(str(float(w_f))) * span_dec
+        dst[f'{prefix}_ctr_mm'] = float(c_d)
+        dst[f'{prefix}_w_mm'] = float(w_d)
+        dst[f'{prefix}_lo_mm'] = float(c_d - w_d / Decimal('2'))
+        dst[f'{prefix}_hi_mm'] = float(c_d + w_d / Decimal('2'))
+
+    def _record_rnd_edges(dst: dict[str, float], prefix: str, e_lo: int, e_hi: int) -> None:
+        dst[f'{prefix}_lo_mm'] = float(e_lo)
+        dst[f'{prefix}_hi_mm'] = float(e_hi)
+        dst[f'{prefix}_w_mm'] = float(e_hi - e_lo)
+        dst[f'{prefix}_ctr_mm'] = float(Decimal(e_lo + e_hi) / Decimal('2'))
+
+    # Pass 2: round both physical edges of every local (non-full-open) port to integer mm on the rounded spans.
     if space.port_template['kind'] != 'full_open':
         frac_a, frac_b = _resolve_port_fractions(
             space.arrangement,
             space.port_template,
             port_overrides=space._port_overrides(raw_params),
         )
-        dir_b = frac_b[1]
-        raw_c1_b_m, _ = _cross_spans(dir_b, raw_params['L_dom_m'], raw_params['H_dom_m'], raw_params['Lz_m'])
-        c1_b_m, _ = _cross_spans(dir_b, rounded_L, rounded_H, rounded_Lz)
-
-        active_port_mm: dict[str, int] = {}
-        for name, (lo, hi), raw_val in zip(space.variables, space.bounds, raw_x):
-            if name not in _PORT_ROUNDED_VARS:
-                continue
-            min_mm = 1 if name == 'w_frac' else 0
-            frac_r, _raw_mm_on_rounded, use_mm, clamped, ok = _round_port_fraction_in_bounds(
-                raw_val, lo, hi, c1_b_m, min_mm=min_mm,
-            )
-            if not ok or frac_r is None or use_mm is None:
-                bound_errors.append(f'rounding_no_grid_point_in_bounds:{name}[{lo:g},{hi:g}]')
-            else:
-                rounded_by_var[name] = frac_r
-                active_port_mm[name] = use_mm
-                if clamped:
-                    bound_clamped.append(name)
+        w_active = 'w_frac' in bounds_by_var
+        in_ctr_active = 'in_ctr_frac' in bounds_by_var
+        out_ctr_active = 'out_ctr_frac' in bounds_by_var
 
         new_tpl: dict[str, Any] = {'kind': 'partial_template'}
         for side_label, side_key, f_tuple in (('A', 'side_A', frac_a), ('B', 'side_B', frac_b)):
@@ -914,73 +1131,121 @@ def round_parametric_design(
                 continue
             raw_c1_m, raw_c2_m = _cross_spans(direction, raw_params['L_dom_m'], raw_params['H_dom_m'], raw_params['Lz_m'])
             c1_m, c2_m = _cross_spans(direction, rounded_L, rounded_H, rounded_Lz)
+            c1_mm = Decimal(str(float(c1_m))) * Decimal('1000')
+            c2_mm = Decimal(str(float(c2_m))) * Decimal('1000')
             spec: dict[str, Any] = {'dir': int(direction)}
             side_raw_mm: dict[str, float] = {'c1_m': float(raw_c1_m)}
             side_rnd_mm: dict[str, float] = {'c1_m': float(c1_m)}
 
             # Primary transverse axis inlet & outlet.
-            if in_full and not (side_key == 'side_B' and ('w_frac' in active_port_mm or 'in_ctr_frac' in active_port_mm)):
-                spec['in_ctr_frac'] = 0.5
-                spec['in_w_frac'] = 1.0
-            else:
-                fw = active_port_mm.get('w_frac') if side_key == 'side_B' else None
-                fc = active_port_mm.get('in_ctr_frac') if side_key == 'side_B' else None
-                c_r, w_r, _rc, _rw, c_mm, w_mm, ok = _round_template_port_pair_mm(
-                    in_ctr, in_w, c1_m, fixed_w_mm=fw, fixed_ctr_mm=fc,
+            use_paired_b = (
+                side_key == 'side_B'
+                and w_active
+                and (not in_full or w_active or in_ctr_active)
+                and (not out_full or w_active or out_ctr_active)
+            )
+            if use_paired_b:
+                w_bnd = bounds_by_var['w_frac']
+                in_bnd = bounds_by_var.get('in_ctr_frac')
+                out_bnd = bounds_by_var.get('out_ctr_frac')
+                _record_raw_edges(side_raw_mm, 'in', in_ctr, in_w, raw_c1_m)
+                _record_raw_edges(side_raw_mm, 'out', out_ctr, out_w, raw_c1_m)
+                in_lo, in_hi, out_lo, out_hi, p_clamped, ok = _round_paired_ports_edges_mm(
+                    in_ctr, out_ctr, in_w, c1_m,
+                    w_bounds=w_bnd, in_ctr_bounds=in_bnd, out_ctr_bounds=out_bnd,
                 )
-                side_raw_mm['in_ctr_mm'] = float(Decimal(str(float(in_ctr))) * Decimal(str(float(raw_c1_m))) * Decimal('1000'))
-                side_raw_mm['in_w_mm'] = float(Decimal(str(float(in_w))) * Decimal(str(float(raw_c1_m))) * Decimal('1000'))
                 if not ok:
-                    bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.in_ctr')
+                    bound_errors.append(
+                        f'rounding_no_grid_point_in_bounds:side_B_ports(w_frac[{w_bnd[0]:g},{w_bnd[1]:g}])'
+                    )
                 else:
-                    spec['in_ctr_frac'] = c_r
+                    w_mm = in_hi - in_lo
+                    w_r = _decimal_frac_in_bounds(Decimal(w_mm), c1_mm, w_bnd[0], w_bnd[1])
+                    in_c_lo_b, in_c_hi_b = in_bnd if in_bnd is not None else (0.0, 1.0)
+                    out_c_lo_b, out_c_hi_b = out_bnd if out_bnd is not None else (0.0, 1.0)
+                    in_c_r = _decimal_frac_in_bounds(Decimal(in_lo + in_hi), Decimal('2') * c1_mm, in_c_lo_b, in_c_hi_b)
+                    out_c_r = _decimal_frac_in_bounds(Decimal(out_lo + out_hi), Decimal('2') * c1_mm, out_c_lo_b, out_c_hi_b)
                     spec['in_w_frac'] = w_r
-                    side_rnd_mm['in_ctr_mm'] = float(c_mm)
-                    side_rnd_mm['in_w_mm'] = float(w_mm)
-
-            if out_full and not (side_key == 'side_B' and ('w_frac' in active_port_mm or 'out_ctr_frac' in active_port_mm)):
-                spec['out_ctr_frac'] = 0.5
-                spec['out_w_frac'] = 1.0
-            else:
-                fw = active_port_mm.get('w_frac') if side_key == 'side_B' else None
-                fc = active_port_mm.get('out_ctr_frac') if side_key == 'side_B' else None
-                c_r, w_r, _rc, _rw, c_mm, w_mm, ok = _round_template_port_pair_mm(
-                    out_ctr, out_w, c1_m, fixed_w_mm=fw, fixed_ctr_mm=fc,
-                )
-                side_raw_mm['out_ctr_mm'] = float(Decimal(str(float(out_ctr))) * Decimal(str(float(raw_c1_m))) * Decimal('1000'))
-                side_raw_mm['out_w_mm'] = float(Decimal(str(float(out_w))) * Decimal(str(float(raw_c1_m))) * Decimal('1000'))
-                if not ok:
-                    bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.out_ctr')
-                else:
-                    spec['out_ctr_frac'] = c_r
                     spec['out_w_frac'] = w_r
-                    side_rnd_mm['out_ctr_mm'] = float(c_mm)
-                    side_rnd_mm['out_w_mm'] = float(w_mm)
+                    spec['in_ctr_frac'] = in_c_r
+                    spec['out_ctr_frac'] = out_c_r
+                    rounded_by_var['w_frac'] = w_r
+                    if in_ctr_active:
+                        rounded_by_var['in_ctr_frac'] = in_c_r
+                    if out_ctr_active:
+                        rounded_by_var['out_ctr_frac'] = out_c_r
+                    for cname in p_clamped:
+                        if cname not in bound_clamped:
+                            bound_clamped.append(cname)
+                    _record_rnd_edges(side_rnd_mm, 'in', in_lo, in_hi)
+                    _record_rnd_edges(side_rnd_mm, 'out', out_lo, out_hi)
+            else:
+                if in_full and not (side_key == 'side_B' and in_ctr_active):
+                    spec['in_ctr_frac'] = 0.5
+                    spec['in_w_frac'] = 1.0
+                else:
+                    in_bnd = bounds_by_var.get('in_ctr_frac') if side_key == 'side_B' else None
+                    _record_raw_edges(side_raw_mm, 'in', in_ctr, in_w, raw_c1_m)
+                    e_lo, e_hi, _wc, cc, ok = _round_single_port_edges_mm(
+                        in_ctr, in_w, c1_m, ctr_bounds=in_bnd,
+                    )
+                    if not ok:
+                        bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.in')
+                    else:
+                        in_c_lo_b, in_c_hi_b = in_bnd if in_bnd is not None else (0.0, 1.0)
+                        spec['in_w_frac'] = _decimal_frac_in_bounds(Decimal(e_hi - e_lo), c1_mm, 0.0, 1.0)
+                        spec['in_ctr_frac'] = _decimal_frac_in_bounds(Decimal(e_lo + e_hi), Decimal('2') * c1_mm, in_c_lo_b, in_c_hi_b)
+                        if side_key == 'side_B' and in_ctr_active:
+                            rounded_by_var['in_ctr_frac'] = spec['in_ctr_frac']
+                            if cc and 'in_ctr_frac' not in bound_clamped:
+                                bound_clamped.append('in_ctr_frac')
+                        _record_rnd_edges(side_rnd_mm, 'in', e_lo, e_hi)
+
+                if out_full and not (side_key == 'side_B' and out_ctr_active):
+                    spec['out_ctr_frac'] = 0.5
+                    spec['out_w_frac'] = 1.0
+                else:
+                    out_bnd = bounds_by_var.get('out_ctr_frac') if side_key == 'side_B' else None
+                    _record_raw_edges(side_raw_mm, 'out', out_ctr, out_w, raw_c1_m)
+                    e_lo, e_hi, _wc, cc, ok = _round_single_port_edges_mm(
+                        out_ctr, out_w, c1_m, ctr_bounds=out_bnd,
+                    )
+                    if not ok:
+                        bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.out')
+                    else:
+                        out_c_lo_b, out_c_hi_b = out_bnd if out_bnd is not None else (0.0, 1.0)
+                        spec['out_w_frac'] = _decimal_frac_in_bounds(Decimal(e_hi - e_lo), c1_mm, 0.0, 1.0)
+                        spec['out_ctr_frac'] = _decimal_frac_in_bounds(Decimal(e_lo + e_hi), Decimal('2') * c1_mm, out_c_lo_b, out_c_hi_b)
+                        if side_key == 'side_B' and out_ctr_active:
+                            rounded_by_var['out_ctr_frac'] = spec['out_ctr_frac']
+                            if cc and 'out_ctr_frac' not in bound_clamped:
+                                bound_clamped.append('out_ctr_frac')
+                        _record_rnd_edges(side_rnd_mm, 'out', e_lo, e_hi)
 
             # Secondary (z) axis if partial.
             if not in_z_full:
-                c_r, w_r, _rc, _rw, c_mm, w_mm, ok = _round_template_port_pair_mm(in_z_ctr, in_z_w, c2_m)
-                side_raw_mm['in_z_ctr_mm'] = float(Decimal(str(float(in_z_ctr))) * Decimal(str(float(raw_c2_m))) * Decimal('1000'))
-                side_raw_mm['in_z_w_mm'] = float(Decimal(str(float(in_z_w))) * Decimal(str(float(raw_c2_m))) * Decimal('1000'))
+                side_raw_mm['c2_m'] = float(raw_c2_m)
+                side_rnd_mm['c2_m'] = float(c2_m)
+                _record_raw_edges(side_raw_mm, 'in_z', in_z_ctr, in_z_w, raw_c2_m)
+                e_lo, e_hi, _wc, _cc, ok = _round_single_port_edges_mm(in_z_ctr, in_z_w, c2_m)
                 if not ok:
-                    bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.in_z_ctr')
+                    bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.in_z')
                 else:
-                    spec['in_z_ctr_frac'] = c_r
-                    spec['in_z_w_frac'] = w_r
-                    side_rnd_mm['in_z_ctr_mm'] = float(c_mm)
-                    side_rnd_mm['in_z_w_mm'] = float(w_mm)
+                    spec['in_z_w_frac'] = _decimal_frac_in_bounds(Decimal(e_hi - e_lo), c2_mm, 0.0, 1.0)
+                    spec['in_z_ctr_frac'] = _decimal_frac_in_bounds(Decimal(e_lo + e_hi), Decimal('2') * c2_mm, 0.0, 1.0)
+                    _record_rnd_edges(side_rnd_mm, 'in_z', e_lo, e_hi)
 
             if not out_z_full:
-                c_r, w_r, _rc, _rw, c_mm, w_mm, ok = _round_template_port_pair_mm(out_z_ctr, out_z_w, c2_m)
-                side_raw_mm['out_z_ctr_mm'] = float(Decimal(str(float(out_z_ctr))) * Decimal(str(float(raw_c2_m))) * Decimal('1000'))
-                side_raw_mm['out_z_w_mm'] = float(Decimal(str(float(out_z_w))) * Decimal(str(float(raw_c2_m))) * Decimal('1000'))
+                side_raw_mm['c2_m'] = float(raw_c2_m)
+                side_rnd_mm['c2_m'] = float(c2_m)
+                _record_raw_edges(side_raw_mm, 'out_z', out_z_ctr, out_z_w, raw_c2_m)
+                e_lo, e_hi, _wc, _cc, ok = _round_single_port_edges_mm(out_z_ctr, out_z_w, c2_m)
                 if not ok:
-                    bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.out_z_ctr')
+                    bound_errors.append(f'rounding_no_grid_point_in_bounds:{side_key}.out_z')
                 else:
-                    spec['out_z_ctr_frac'] = c_r
-                    spec['out_z_w_frac'] = w_r
-                    side_rnd_mm['out_z_ctr_mm'] = float(c_mm)
-                    side_rnd_mm['out_z_w_mm'] = float(w_mm)
+                    spec['out_z_w_frac'] = _decimal_frac_in_bounds(Decimal(e_hi - e_lo), c2_mm, 0.0, 1.0)
+                    spec['out_z_ctr_frac'] = _decimal_frac_in_bounds(Decimal(e_lo + e_hi), Decimal('2') * c2_mm, 0.0, 1.0)
+                    _record_rnd_edges(side_rnd_mm, 'out_z', e_lo, e_hi)
 
             if side_key == 'side_B':
                 if 'in_w_mm' in side_raw_mm and 'out_w_mm' in side_raw_mm and side_raw_mm['in_w_mm'] == side_raw_mm['out_w_mm']:
@@ -1112,6 +1377,22 @@ def _recompute_condition_eligibility(
             )
 
     if has_full_evidence:
+        if qualification.get('definition') != 'result_qualification_v1':
+            raise FineCheckEvidenceError(
+                f'{label}: qualification must declare definition="result_qualification_v1"'
+            )
+        for q_sec in ('convergence', 'physical', 'design', 'optimization'):
+            if not isinstance(qualification.get(q_sec), Mapping):
+                raise FineCheckEvidenceError(f'{label}: qualification is missing mapping section {q_sec!r}')
+        if not isinstance(claims.get('ranges'), (list, tuple)) or type(claims.get('extrapolated')) is not bool:
+            raise FineCheckEvidenceError(
+                f'{label}: claims must provide ranges (list) and extrapolated (bool)'
+            )
+        if type(acceptance.get('passed')) is not bool:
+            raise FineCheckEvidenceError(f'{label}: acceptance.passed must be a boolean')
+        if 'strict_passed' in acceptance and type(acceptance['strict_passed']) is not bool:
+            raise FineCheckEvidenceError(f'{label}: acceptance.strict_passed must be a boolean')
+
         params_meta: dict[str, Any] = {
             'df_application': cond_row.get('df_application') or {},
             'df_mode': cond_row.get('df_mode'),
@@ -1136,6 +1417,54 @@ def _recompute_condition_eligibility(
             max_low_re_heat_share_cap=low_re_cap,
             allow_low_re_within_margin=allow_low_re_margin,
         )
+        # Reject any conflict between raw acceptance/claims/qualification and recomputed formal eligibility.
+        low_re_acc = acceptance.get('low_re_corners')
+        has_positive_low_re = False
+        lr_shares = recomputed.get('low_re_heat_share')
+        if isinstance(lr_shares, Mapping):
+            for side in ('A', 'B'):
+                sv = lr_shares.get(side)
+                if sv is not None:
+                    if isinstance(sv, bool) or not isinstance(sv, (int, float)) or not math.isfinite(sv) or float(sv) < 0.0:
+                        raise FineCheckEvidenceError(f'{label}: invalid low_re_heat_share[{side!r}]={sv!r}')
+                    if float(sv) > 0.0:
+                        has_positive_low_re = True
+        if isinstance(low_re_acc, Mapping):
+            lr_sides = low_re_acc.get('sides')
+            if isinstance(lr_sides, Mapping):
+                for side in ('A', 'B'):
+                    side_info = lr_sides.get(side)
+                    if isinstance(side_info, Mapping) and side_info.get('heat_share') is not None:
+                        hs = side_info['heat_share']
+                        if isinstance(hs, bool) or not isinstance(hs, (int, float)) or not math.isfinite(hs) or float(hs) < 0.0:
+                            raise FineCheckEvidenceError(f'{label}: invalid acceptance.low_re_corners.sides[{side!r}].heat_share')
+                        if float(hs) > 0.0:
+                            has_positive_low_re = True
+        if recomputed.get('formal_eligible'):
+            if has_positive_low_re:
+                raise FineCheckEvidenceError(
+                    f'{label}: positive low-Re heat share cannot be formal_eligible'
+                )
+            if isinstance(low_re_acc, Mapping) and (
+                low_re_acc.get('passed') is True or bool(low_re_acc.get('outside_checks'))
+            ):
+                raise FineCheckEvidenceError(
+                    f'{label}: acceptance.low_re_corners contradicts formal_eligible'
+                )
+            if acceptance.get('strict_passed') is False:
+                raise FineCheckEvidenceError(
+                    f'{label}: acceptance.strict_passed=False contradicts formal_eligible'
+                )
+            if claims.get('extrapolated') is True:
+                raise FineCheckEvidenceError(
+                    f'{label}: claims.extrapolated=True contradicts formal_eligible'
+                )
+            for exc_key in ('calibration_transfer', 'df_speed_admission'):
+                exc_block = acceptance.get(exc_key)
+                if isinstance(exc_block, Mapping) and exc_block.get('passed') is True:
+                    raise FineCheckEvidenceError(
+                        f'{label}: acceptance.{exc_key} contradicts formal_eligible'
+                    )
         if status == 'failed' and (recomputed.get('formal_eligible') or recomputed.get('exploration_eligible')):
             raise FineCheckEvidenceError(
                 f'{label}: failed condition contradicts eligible qualification/acceptance evidence'
@@ -1195,8 +1524,8 @@ def _read_condition_grid_from_batch(
     batch_inputs_by_cid: Mapping[str, Mapping[str, Any]],
     label: str,
 ) -> tuple[dict[str, int], tuple[int, ...] | None, dict[str, Any]]:
-    """Read and cross-check condition grid counts and config snapshot from saved case/input files."""
-    import yaml
+    """Read and cross-check condition grid counts and config snapshot from saved case.yaml/case.h5 and input files."""
+    import h5py
 
     cid = str(cond_row['condition_id'])
     if cid not in batch_inputs_by_cid:
@@ -1220,20 +1549,56 @@ def _read_condition_grid_from_batch(
             raise FineCheckEvidenceError(f'{label}: missing case_file on disk: {case_file}')
         if cf_path.is_file():
             try:
-                case_doc = yaml.safe_load(cf_path.read_text(encoding='utf-8'))
+                manifest = _read_case_manifest(cf_path)
             except Exception as exc:
-                raise FineCheckEvidenceError(f'{label}: corrupt case.yaml: {exc}') from exc
-            if not isinstance(case_doc, Mapping):
-                raise FineCheckEvidenceError(f'{label}: case.yaml must be a mapping')
-            if cond_row.get('case_id') and case_doc.get('case_id') != cond_row.get('case_id'):
+                raise FineCheckEvidenceError(f'{label}: invalid case.yaml manifest: {exc}') from exc
+            if cond_row.get('case_id') and manifest['case_id'] != cond_row.get('case_id'):
                 raise FineCheckEvidenceError(f'{label}: case.yaml case_id disagrees with batch.json')
-            grid_yaml = case_doc.get('grid')
-            if isinstance(grid_yaml, Mapping):
-                for axis in ('Nx', 'Ny', 'Nz'):
-                    if axis in grid_yaml and int(grid_yaml[axis]) != grid_in[axis]:
-                        raise FineCheckEvidenceError(
-                            f'{label}: case.yaml grid.{axis} disagrees with batch-input.json'
-                        )
+            payload = cf_path.parent / manifest['hdf5']
+            if not payload.is_file():
+                raise FineCheckEvidenceError(f'{label}: missing case HDF5 payload: {manifest["hdf5"]}')
+            try:
+                header = load_case_header(cf_path, payload)
+                with h5py.File(payload, 'r') as h5:
+                    desc_raw = _open_descriptor(h5, 'CaseData')
+            except Exception as exc:
+                raise FineCheckEvidenceError(f'{label}: corrupt case.h5 payload: {exc}') from exc
+            if header.dimension != 3:
+                raise FineCheckEvidenceError(f'{label}: saved case dimension must be 3, got {header.dimension!r}')
+            if cond_row.get('case_id') and header.case_id != cond_row.get('case_id'):
+                raise FineCheckEvidenceError(f'{label}: case.h5 case_id disagrees with batch.json')
+            desc_map = desc_raw.get('mapping') if isinstance(desc_raw, Mapping) else None
+            grid_map = (
+                desc_map.get('grid', {}).get('mapping')
+                if isinstance(desc_map, Mapping) and isinstance(desc_map.get('grid'), Mapping)
+                else None
+            )
+            if not isinstance(grid_map, Mapping):
+                raise FineCheckEvidenceError(f'{label}: case.h5 missing grid descriptor mapping')
+            for axis_key, cell_key in (('Nx', 'dx'), ('Ny', 'dy'), ('Nz', 'dz')):
+                arr_desc = grid_map.get(cell_key)
+                shape = arr_desc.get('shape') if isinstance(arr_desc, Mapping) else None
+                if not isinstance(shape, list) or len(shape) != 1 or int(shape[0]) != grid_in[axis_key]:
+                    raise FineCheckEvidenceError(
+                        f'{label}: case.h5 grid.{cell_key} shape {shape!r} disagrees with batch-input.json {axis_key}={grid_in[axis_key]}'
+                    )
+            snap_map = (
+                desc_map.get('config_snapshot', {}).get('mapping')
+                if isinstance(desc_map, Mapping) and isinstance(desc_map.get('config_snapshot'), Mapping)
+                else None
+            )
+            solver_snap = (
+                snap_map.get('solver', {}).get('mapping')
+                if isinstance(snap_map, Mapping) and isinstance(snap_map.get('solver'), Mapping)
+                else None
+            )
+            if not isinstance(solver_snap, Mapping):
+                raise FineCheckEvidenceError(f'{label}: case.h5 missing config_snapshot.solver')
+            for axis_key in ('Nx', 'Ny', 'Nz'):
+                if axis_key not in solver_snap or int(solver_snap[axis_key]) != grid_in[axis_key]:
+                    raise FineCheckEvidenceError(
+                        f'{label}: case.h5 config_snapshot.solver.{axis_key} disagrees with batch-input.json'
+                    )
     return grid_in, fixed_in, saved_in_cfg
 
 
@@ -1282,6 +1647,7 @@ def _extract_metrics_and_specs(
     if cond_row.get('result_id') and perf.source_result_id and str(cond_row['result_id']) != str(perf.source_result_id):
         raise FineCheckEvidenceError(f'{label}: metrics source_result_id disagrees with batch.json result_id')
 
+    expected_bo_specs = bo_expected_metric_specs()
     metrics_map: dict[str, float] = {}
     specs_map: dict[str, tuple[str, str]] = {}
     for bo_key in BO_FINE_METRICS:
@@ -1289,13 +1655,15 @@ def _extract_metrics_and_specs(
         rec = perf.metrics.get(native_name)
         if rec is None or rec.status != 'available' or rec.value is None or not math.isfinite(rec.value):
             raise FineCheckEvidenceError(f'{label}: unavailable or nonfinite native metric {native_name}')
-        if str(rec.spec.unit) != expected_unit:
+        spec_pair = (str(rec.spec.unit), str(rec.spec.definition_version))
+        exp_pair = expected_bo_specs[bo_key]
+        if spec_pair[0] != expected_unit or spec_pair != exp_pair:
             raise FineCheckEvidenceError(
-                f'{label}: native metric {native_name} unit {rec.spec.unit!r} differs from {expected_unit!r}'
+                f'{label}: native metric {native_name} spec {spec_pair!r} differs from expected {exp_pair!r}'
             )
         val = -float(rec.value) if bo_key == 'Q_cold_uptake_W' else float(rec.value)
         metrics_map[bo_key] = val
-        specs_map[bo_key] = (str(rec.spec.unit), str(rec.spec.definition_version))
+        specs_map[bo_key] = spec_pair
 
     if require_conservation:
         imb_rec = perf.metrics.get('energy_imbalance_rel')
@@ -1392,6 +1760,7 @@ def _load_batch_evidence(
     expected_grid: tuple[int, int, int] | None = None,
     expected_fixed_port_x_cells: tuple[int, ...] | None = None,
     expected_inputs: Sequence[ConditionInput] | None = None,
+    require_completed_batch: bool = False,
 ) -> dict[str, Any]:
     """Load, verify, and summarize one coarse or fine condition batch for BO comparison."""
     batch_path = batch_dir / 'batch.json'
@@ -1497,6 +1866,22 @@ def _load_batch_evidence(
     for c_row in cond_rows:
         cid = str(c_row['condition_id'])
         c_label = f'{label}[{cid}]'
+        saved_in_row = inputs_by_cid[cid]
+        for mf_key in ('mass_flow_A_kg_s', 'mass_flow_B_kg_s'):
+            exp_mf = saved_in_row.get(mf_key)
+            if isinstance(exp_mf, bool) or not isinstance(exp_mf, (int, float)) or not math.isfinite(exp_mf) or float(exp_mf) <= 0.0:
+                raise FineCheckEvidenceError(f'{c_label}: invalid {mf_key} in batch-input.json')
+            if mf_key in c_row:
+                row_mf = c_row[mf_key]
+                if (
+                    isinstance(row_mf, bool)
+                    or not isinstance(row_mf, (int, float))
+                    or not math.isfinite(row_mf)
+                    or not math.isclose(float(row_mf), float(exp_mf), rel_tol=1e-12, abs_tol=0.0)
+                ):
+                    raise FineCheckEvidenceError(
+                        f'{c_label}: batch.json {mf_key} ({row_mf!r}) disagrees with batch-input.json ({exp_mf!r})'
+                    )
         grid_dict, fixed_cells, cfg_snap = _read_condition_grid_from_batch(
             batch_dir, c_row, inputs_by_cid, c_label,
         )
@@ -1552,8 +1937,10 @@ def _load_batch_evidence(
                     'eligibility': elig,
                     'drag_sources': elig.get('drag_sources') or c_row.get('drag_sources') or {},
                 }
-                # Load diagnostic metrics when the converged solver saved metrics.json.
-                try:
+                # Load and verify diagnostic metrics when the converged solver declares metrics_file;
+                # never swallow corrupt or tampered metrics.json on qualification-failed rows.
+                metrics_rel = c_row.get('metrics_file')
+                if isinstance(metrics_rel, str) and metrics_rel:
                     d_metrics, d_specs, _ = _extract_metrics_and_specs(
                         batch_dir, c_row, c_label, require_conservation=True,
                     )
@@ -1563,8 +1950,10 @@ def _load_batch_evidence(
                         'metrics': d_metrics,
                         'metric_specs': d_specs,
                     })
-                except FineCheckEvidenceError:
+                elif metrics_rel is None or metrics_rel == '':
                     diagnostic_metric_rows.append(diag_row)
+                else:
+                    raise FineCheckEvidenceError(f'{c_label}: invalid metrics_file value {metrics_rel!r}')
                 policy_rows.append(diag_row)
             else:
                 physical_failures.append({
@@ -1590,7 +1979,12 @@ def _load_batch_evidence(
 
     batch_status = batch_doc.get('status')
     if len(summaries_for_obj) == len(expected_cids):
-        if batch_status not in ('completed', 'paused', 'cancelled'):
+        if require_completed_batch:
+            if batch_status != 'completed':
+                raise FineCheckEvidenceError(
+                    f'{label}: fine/rounded batch must have status="completed", got {batch_status!r}'
+                )
+        elif batch_status not in ('completed', 'paused', 'cancelled'):
             raise FineCheckEvidenceError(
                 f'{label}: all conditions completed but batch.json status is {batch_status!r}'
             )
@@ -2284,6 +2678,12 @@ def _check_frozen_matches_record(frozen: Mapping[str, Any], record: Mapping[str,
     ):
         if key in frozen and not _values_close(record.get(key), frozen[key]):
             raise FineCheckEvidenceError(f'optimization.json.{key} disagrees with frozen optimization-input.json')
+    frz_req = frozen.get('parametric_requirements')
+    if isinstance(frz_req, Mapping) and 'objective_mode' in frz_req:
+        if record.get('objective_mode') != frz_req['objective_mode']:
+            raise FineCheckEvidenceError(
+                'optimization.json.objective_mode disagrees with frozen parametric_requirements.objective_mode'
+            )
     if 'conditions' in frozen:
         rec_conds = deepcopy(record.get('conditions'))
         frz_conds = deepcopy(frozen['conditions'])
@@ -2298,6 +2698,206 @@ def _check_frozen_matches_record(frozen: Mapping[str, Any], record: Mapping[str,
                             fl.update(u_mps=None, mass_flow_kg_s=None)
         if not _values_close(rec_conds, frz_conds):
             raise FineCheckEvidenceError('optimization.json.conditions disagrees with frozen optimization-input.json')
+
+
+def _summarize_drag_sources_from_policy_rows(policy_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Aggregate per-side drag sources across condition rows matching parametric_optimizer."""
+    summary: dict[str, Any] = {}
+    for side in ('A', 'B'):
+        entries: list[dict[str, Any]] = []
+        for row in policy_rows:
+            elig = row.get('eligibility')
+            ds = elig.get('drag_sources') if isinstance(elig, Mapping) else None
+            if not isinstance(ds, Mapping):
+                ds = row.get('drag_sources')
+            if isinstance(ds, Mapping) and isinstance(ds.get(side), Mapping) and ds[side]:
+                entries.append(dict(ds[side]))
+        if not entries:
+            continue
+        merged = dict(entries[0])
+        if len(entries) > 1:
+            all_keys = set().union(*(e.keys() for e in entries))
+            for k in list(all_keys):
+                if any(k not in e or e[k] != merged.get(k) for e in entries[1:]):
+                    merged.pop(k, None)
+        summary[side] = merged
+    return summary
+
+
+def _verify_proposal_sequence_and_counts(
+    frozen: Mapping[str, Any],
+    record: Mapping[str, Any],
+    space: ParametricSpace,
+    *,
+    allow_incomplete_study: bool,
+) -> list[str]:
+    """Bind history rows to initial_designs, proposals, directories, counts, and legal early stop."""
+    errors: list[str] = []
+    history = record.get('history')
+    if not isinstance(history, list):
+        return ['optimization.json history must be a list']
+
+    n_init = frozen.get('n_init')
+    n_iter = frozen.get('n_iter')
+    q_batch = frozen.get('q_batch')
+    if type(n_init) is not int or n_init < 1:
+        return [f'frozen n_init must be an integer >= 1, got {n_init!r}']
+    if type(n_iter) is not int or n_iter < 0:
+        return [f'frozen n_iter must be an integer >= 0, got {n_iter!r}']
+    if type(q_batch) is not int or q_batch < 1:
+        return [f'frozen q_batch must be an integer >= 1, got {q_batch!r}']
+
+    design_budget = n_init + n_iter * q_batch
+    if 'design_budget' in record:
+        saved_budget = record.get('design_budget')
+        if type(saved_budget) is not int or saved_budget != design_budget:
+            errors.append(
+                f'optimization.json.design_budget ({saved_budget!r}) differs from n_init + n_iter*q_batch ({design_budget})'
+            )
+
+    init_raw = record.get('initial_designs')
+    if not isinstance(init_raw, list) or len(init_raw) != n_init:
+        errors.append(f'optimization.json.initial_designs must have length n_init={n_init}')
+        return errors
+    try:
+        init_arr = np.asarray(init_raw, dtype=np.float64)
+    except Exception as exc:
+        errors.append(f'invalid initial_designs array: {exc}')
+        return errors
+    if (
+        init_arr.shape != (n_init, space.dim)
+        or not np.all(np.isfinite(init_arr))
+        or np.any(init_arr < space.lower)
+        or np.any(init_arr > space.upper)
+    ):
+        errors.append('optimization.json.initial_designs shape, finiteness, or bounds invalid')
+        return errors
+    if np.unique(init_arr, axis=0).shape[0] != n_init:
+        errors.append('optimization.json.initial_designs contains duplicate points')
+
+    proposals = record.get('proposals')
+    if not isinstance(proposals, list) or len(proposals) > n_iter:
+        errors.append(f'optimization.json.proposals must be a list of length <= n_iter={n_iter}')
+        return errors
+
+    terminal_states = {'completed', 'failed'}
+    decisions: list[tuple[int, list[float]]] = [(0, x) for x in init_arr.tolist()]
+    if proposals:
+        if len(history) < n_init or any(
+            not isinstance(r, Mapping) or r.get('status') not in terminal_states
+            for r in history[:n_init]
+        ):
+            errors.append('saved parametric proposal exists before initial designs finished')
+
+    for iteration, proposal in enumerate(proposals, 1):
+        if not isinstance(proposal, Mapping):
+            errors.append(f'proposal {iteration} must be a mapping')
+            return errors
+        iter_start = n_init + (iteration - 1) * q_batch
+        if iteration > 1 and (
+            len(history) < iter_start
+            or any(
+                not isinstance(r, Mapping) or r.get('status') not in terminal_states
+                for r in history[:iter_start]
+            )
+        ):
+            errors.append(f'proposal {iteration} exists before prior iteration finished')
+        try:
+            values = np.asarray(proposal.get('x_decisions'), dtype=np.float64)
+        except Exception as exc:
+            errors.append(f'proposal {iteration} has invalid x_decisions: {exc}')
+            return errors
+        if (
+            proposal.get('iteration') != iteration
+            or values.shape != (q_batch, space.dim)
+            or not np.all(np.isfinite(values))
+            or np.any(values < space.lower)
+            or np.any(values > space.upper)
+        ):
+            errors.append(f'proposal {iteration} identity, shape, or bounds invalid')
+            return errors
+        decisions.extend((iteration, x) for x in values.tolist())
+
+    if len(history) > len(decisions) or len(history) > design_budget:
+        errors.append(
+            f'history length ({len(history)}) exceeds proposed sequence ({len(decisions)}) or budget ({design_budget})'
+        )
+        return errors
+
+    seen_non_terminal = False
+    for index, (row, (exp_iter, exp_x)) in enumerate(zip(history, decisions)):
+        if not isinstance(row, Mapping):
+            continue
+        if row.get('index') != index:
+            errors.append(f'history[{index}]: index {row.get("index")!r} must equal {index}')
+        expected_dir = f'design_{index:04d}'
+        if row.get('directory') != expected_dir:
+            errors.append(f'history[{index}]: directory {row.get("directory")!r} must equal {expected_dir!r}')
+        if row.get('iteration') != exp_iter:
+            errors.append(f'history[{index}]: iteration {row.get("iteration")!r} differs from proposed {exp_iter}')
+        if not _values_close(row.get('x_decision'), exp_x):
+            errors.append(f'history[{index}]: x_decision differs from original proposal sequence')
+        st = row.get('status')
+        if seen_non_terminal and st in terminal_states:
+            errors.append(f'history[{index}]: terminal status {st!r} appears after an unfinished earlier row')
+        if st not in terminal_states:
+            seen_non_terminal = True
+
+    n_usable = sum(1 for r in history if isinstance(r, Mapping) and r.get('status') == 'completed')
+    n_failed = sum(1 for r in history if isinstance(r, Mapping) and r.get('status') == 'failed')
+    n_evaluated = n_usable + n_failed
+    n_feasible = sum(
+        1 for r in history if isinstance(r, Mapping) and r.get('status') == 'completed' and bool(r.get('feasible'))
+    )
+    n_coarse_formal = sum(
+        1 for r in history
+        if isinstance(r, Mapping) and r.get('status') == 'completed' and bool(r.get('coarse_formal_eligible'))
+    )
+    n_coarse_expl = sum(
+        1 for r in history
+        if isinstance(r, Mapping) and r.get('status') == 'completed' and bool(r.get('coarse_exploration_eligible'))
+    )
+    for ckey, cval in (
+        ('n_evaluated', n_evaluated),
+        ('n_usable', n_usable),
+        ('n_failed', n_failed),
+        ('n_feasible', n_feasible),
+        ('n_coarse_formal', n_coarse_formal),
+        ('n_coarse_exploration', n_coarse_expl),
+    ):
+        if ckey in record:
+            saved_c = record.get(ckey)
+            if type(saved_c) is not int or saved_c != cval:
+                errors.append(f'optimization.json.{ckey} ({saved_c!r}) disagrees with history ({cval})')
+
+    if record.get('status') == 'completed' and not allow_incomplete_study:
+        if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
+            errors.append('completed study contains non-terminal history rows')
+        if n_usable < 1:
+            errors.append('completed study must contain at least one completed design')
+        if len(history) < design_budget:
+            stop_reason = record.get('stop_reason')
+            max_consec = int(frozen.get('max_consecutive_failures', DEFAULT_CONSECUTIVE_FAILURE_STOP))
+            trailing_fail = 0
+            for r in reversed(history):
+                if isinstance(r, Mapping) and r.get('status') == 'failed':
+                    trailing_fail += 1
+                else:
+                    break
+            legal_consec = stop_reason == 'consecutive_non_analytic_failures' and trailing_fail >= max_consec
+            legal_exhausted = (
+                stop_reason == 'candidate_pool_exhausted'
+                and len(history) == len(decisions)
+                and len(proposals) < n_iter
+                and len(history) >= n_init
+            )
+            if not (legal_consec or legal_exhausted):
+                errors.append(
+                    f'completed study history length ({len(history)}) is below design_budget ({design_budget}) '
+                    f'without a legal early stop (stop_reason={stop_reason!r})'
+                )
+
+    return errors
 
 
 def _audit_single_fine_check_dir(
@@ -2420,6 +3020,7 @@ def _audit_single_fine_check_dir(
                 expected_grid=space.coarse_grid,
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=rounded_coarse_inputs,
+                require_completed_batch=True,
             )
         expected_rc_obj = rounded_coarse_ev['objectives']
         expected_rc_summary = rounded_coarse_ev['stage_summary']
@@ -2455,6 +3056,7 @@ def _audit_single_fine_check_dir(
                     expected_grid=fine_grid,
                     expected_fixed_port_x_cells=fine_fixed,
                     expected_inputs=fine_expected_inputs,
+                    require_completed_batch=True,
                 )
                 recomputed = _evaluate_fine_vs_coarse(
                     rounded_coarse_ev, fine_ev, fine_metric_tol=tol,
@@ -2585,10 +3187,29 @@ def _verify_coarse_history_rows(
                     raise FineCheckEvidenceError(
                         f'coarse design {idx}: history coarse_exploration_eligible disagrees with coarse batch'
                     )
+                if 'condition_eligibility' in row:
+                    exp_cond_elig = {p['condition_id']: p['eligibility'] for p in ev['policy_rows']}
+                    if not _values_close(row.get('condition_eligibility'), exp_cond_elig):
+                        raise FineCheckEvidenceError(
+                            f'coarse design {idx}: history condition_eligibility disagrees with coarse batch'
+                        )
+                if 'constraint_checks' in row and not _values_close(row.get('constraint_checks'), ev['constraint_checks']):
+                    raise FineCheckEvidenceError(
+                        f'coarse design {idx}: history constraint_checks disagrees with coarse batch'
+                    )
+                if 'drag_sources' in row and row.get('drag_sources') is not None:
+                    exp_ds = _summarize_drag_sources_from_policy_rows(ev['policy_rows'])
+                    if row.get('drag_sources') != exp_ds:
+                        raise FineCheckEvidenceError(
+                            f'coarse design {idx}: history drag_sources disagrees with coarse batch'
+                        )
                 coarse_ev_by_idx[idx] = ev
             except Exception as exc:
                 errors.append(str(exc))
         elif status == 'failed':
+            if row.get('objectives') is not None or row.get('model_y') is not None or bool(row.get('feasible')):
+                errors.append(f'failed coarse design {idx}: must not carry usable objectives or feasibility')
+                continue
             rel_dir = row.get('directory')
             if not isinstance(rel_dir, str) or not rel_dir:
                 errors.append(f'failed coarse design {idx}: missing directory')
@@ -2602,6 +3223,9 @@ def _verify_coarse_history_rows(
                 errors.append(f'failed coarse design {idx}: missing batch.json')
                 continue
             try:
+                expected_params = space.decode_decision(row['x_decision'])
+                if not _values_close(row.get('params'), expected_params):
+                    raise FineCheckEvidenceError(f'failed coarse design {idx}: params disagree with x_decision')
                 b_doc = json.loads(b_path.read_text(encoding='utf-8'))
                 if not isinstance(b_doc, Mapping) or b_doc.get('status') != 'failed':
                     raise FineCheckEvidenceError(f'failed coarse design {idx}: batch.json does not confirm failure')
@@ -2609,9 +3233,52 @@ def _verify_coarse_history_rows(
                     raise FineCheckEvidenceError(f'failed coarse design {idx}: batch.json recorded a fatal error')
                 if not any(isinstance(c, Mapping) and c.get('status') == 'failed' for c in b_doc.get('conditions', ())):
                     raise FineCheckEvidenceError(f'failed coarse design {idx}: batch.json has no failed condition row')
+                bi_path = root / rel_path / 'batch-input.json'
+                if bi_path.is_file():
+                    bi_rows = json.loads(bi_path.read_text(encoding='utf-8'))
+                    if not isinstance(bi_rows, list):
+                        raise FineCheckEvidenceError(f'failed coarse design {idx}: invalid batch-input.json')
+                    bi_by_cid = {
+                        str(item['condition_id']): item
+                        for item in bi_rows
+                        if isinstance(item, Mapping) and 'condition_id' in item
+                    }
+                    raw_inputs = space.build_condition_configs(row['x_decision'])
+                    for cid, exp_cfg, exp_a, exp_b in raw_inputs:
+                        saved_in = bi_by_cid.get(cid)
+                        if saved_in is None:
+                            raise FineCheckEvidenceError(f'failed coarse design {idx}: missing {cid!r} in batch-input.json')
+                        req_d = exp_cfg.to_dict()
+                        arch_d = saved_condition_config(saved_in, prepared_grid=True).to_dict()
+                        for cfg_d in (req_d, arch_d):
+                            for side in 'AB':
+                                cfg_d['fluid_' + side].update(u_mps=None, mass_flow_kg_s=None)
+                        if (
+                            req_d != arch_d
+                            or float(exp_a) != float(saved_in['mass_flow_A_kg_s'])
+                            or float(exp_b) != float(saved_in['mass_flow_B_kg_s'])
+                        ):
+                            raise FineCheckEvidenceError(
+                                f'failed coarse design {idx}[{cid}]: batch-input.json differs from design decision'
+                            )
             except Exception as exc:
                 errors.append(str(exc))
-        elif status in ('running', 'paused', 'cancelled'):
+        elif status == 'error':
+            if (
+                allow_incomplete_study
+                and record.get('status') == 'failed'
+                and record.get('stop_reason') == 'fatal_error'
+            ):
+                if (
+                    row.get('objectives') is not None
+                    or row.get('model_y') is not None
+                    or bool(row.get('feasible'))
+                    or row.get('point_verification_status') is not None
+                ):
+                    errors.append(f'fatal error coarse design {idx}: must not carry usable objectives or fine status')
+            else:
+                errors.append(f'coarse design {idx}: fatal error row is only allowed in failed/fatal_error diagnostics')
+        elif status in ('running', 'paused', 'cancelled', 'not_run'):
             if not allow_incomplete_study:
                 errors.append(f'coarse design {idx}: non-terminal status {status!r} in completed study')
         else:
@@ -2682,7 +3349,19 @@ def audit_fine_check_evidence(
     except Exception as exc:
         if strict:
             raise FineCheckEvidenceError(str(exc)) from exc
-        return {'valid': False, 'errors': [str(exc)], 'checked_indices': [], 'audited_fine_checks': {}}
+        return {
+            'valid': False,
+            'errors': [str(exc)],
+            'checked_indices': [],
+            'audited_fine_checks': {},
+            'audited_coarse_evidence': {},
+        }
+
+    errors.extend(
+        _verify_proposal_sequence_and_counts(
+            frozen, record, space, allow_incomplete_study=allow_incomplete_study,
+        )
+    )
 
     coarse_ev_by_idx, coarse_errors = _verify_coarse_history_rows(
         root, record, space, requirements, policy, expected_cids,
@@ -2809,6 +3488,31 @@ def audit_fine_check_evidence(
             if row.get(stray_key) is not None:
                 errors.append(f'design {idx}: unchecked history row carries unexpected {stray_key}')
 
+    # Validate unique continuous revision sequence (published_revision in 1..N, recommendation_revision == N).
+    n_fc = len(fine_checks)
+    if 'recommendation_revision' in record or n_fc > 0:
+        rec_rev = record.get('recommendation_revision')
+        if type(rec_rev) is not int or rec_rev != n_fc:
+            errors.append(
+                f'optimization.json.recommendation_revision ({rec_rev!r}) must equal number of fine checks ({n_fc})'
+            )
+    if n_fc > 0:
+        pub_revs: list[int] = []
+        for k_str, entry in fine_checks.items():
+            if not isinstance(entry, Mapping):
+                continue
+            pr = entry.get('published_revision')
+            if type(pr) is not int or pr < 1 or pr > n_fc:
+                errors.append(
+                    f'design {k_str}: fine_checks.published_revision ({pr!r}) must be an integer in 1..{n_fc}'
+                )
+            else:
+                pub_revs.append(pr)
+        if len(pub_revs) == n_fc and set(pub_revs) != set(range(1, n_fc + 1)):
+            errors.append(
+                f'fine_checks.published_revision values {sorted(pub_revs)!r} must form a unique continuous sequence 1..{n_fc}'
+            )
+
     # Validate study-wide automatic fine-check budget and normalized config.
     fc_cfg_saved = record.get('fine_check_config')
     try:
@@ -2834,6 +3538,7 @@ def audit_fine_check_evidence(
             for top_key in (
                 'verification_coverage',
                 'recommendation_track',
+                'recommendation_label_zh',
                 'coarse_pareto_indices',
                 'formal_coarse_pareto_indices',
                 'exploration_coarse_pareto_indices',
@@ -2872,6 +3577,7 @@ def audit_fine_check_evidence(
         'errors': errors,
         'checked_indices': sorted(checked),
         'audited_fine_checks': audited_fine_checks,
+        'audited_coarse_evidence': coarse_ev_by_idx,
         'recommendation_summary': rec_summary,
     }
 
@@ -2947,6 +3653,11 @@ def _publish_staged_study_dir(stage_dir: Path, target_dir: Path, control: RunCon
     os.replace(stage_dir, target_dir)
 
 
+def _check_pause(pause_check, study_dir: Path) -> None:
+    if pause_check is not None and pause_check():
+        raise PausedRun(study_dir / 'optimization.json')
+
+
 def _run_single_point_solve(
     *,
     study_dir: Path,
@@ -2963,9 +3674,11 @@ def _run_single_point_solve(
     control: RunControl,
     workers: int | None,
     on_update=None,
+    pause_check=None,
 ) -> tuple[Path, dict[str, Any], str]:
     """Run one single-point fine check with manufacturable rounding in an isolated staging directory."""
     control.check_cancelled()
+    _check_pause(pause_check, study_dir)
     coarse_dir = study_dir / row['directory']
     raw_coarse_inputs = space.build_condition_configs(row['x_decision'])
     raw_coarse_ev = _load_batch_evidence(
@@ -2987,6 +3700,7 @@ def _run_single_point_solve(
 
     try:
         control.check_cancelled()
+        _check_pause(pause_check, study_dir)
 
         if not rounding['analytic_feasible']:
             staging_dir.mkdir(parents=True, exist_ok=False)
@@ -3054,6 +3768,7 @@ def _run_single_point_solve(
             coarse_rounded_rel_dir = str(row['directory'])
         else:
             rounded_coarse_inputs = rounded_space.build_condition_configs(rounded_x)
+            batch_extra = {'pause_check': pause_check} if pause_check is not None else {}
             evaluate_compact_condition_batch(
                 rounded_coarse_inputs,
                 output_dir=rc_staging_dir,
@@ -3070,14 +3785,17 @@ def _run_single_point_solve(
                 low_re_eligibility_cap=policy['max_low_re_heat_share'],
                 include_low_re_margin=policy['allow_low_re_corners'],
                 on_update=on_update,
+                **batch_extra,
             )
             control.check_cancelled()
+            _check_pause(pause_check, study_dir)
             rounded_coarse_ev = _load_batch_evidence(
                 rc_staging_dir, requirements, expected_cids, policy,
                 label=f'rounded coarse design {design_index}',
                 expected_grid=space.coarse_grid,
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=rounded_coarse_inputs,
+                require_completed_batch=True,
             )
             coarse_rounded_rel_dir = f'{final_rel_dir}/coarse_rounded'
 
@@ -3161,6 +3879,8 @@ def _run_single_point_solve(
 
         fine_inputs = build_fine_condition_configs(rounded_space, rounded_x, fine_grid, fine_fixed_port_x_cells)
         control.check_cancelled()
+        _check_pause(pause_check, study_dir)
+        batch_extra = {'pause_check': pause_check} if pause_check is not None else {}
         evaluate_compact_condition_batch(
             fine_inputs,
             output_dir=staging_dir,
@@ -3177,8 +3897,10 @@ def _run_single_point_solve(
             low_re_eligibility_cap=policy['max_low_re_heat_share'],
             include_low_re_margin=policy['allow_low_re_corners'],
             on_update=on_update,
+            **batch_extra,
         )
         control.check_cancelled()
+        _check_pause(pause_check, study_dir)
         if not rounding['same_as_raw']:
             os.replace(rc_staging_dir, staging_dir / 'coarse_rounded')
         elapsed_s = perf_counter() - started
@@ -3189,6 +3911,7 @@ def _run_single_point_solve(
             expected_grid=fine_grid,
             expected_fixed_port_x_cells=fine_fixed_port_x_cells,
             expected_inputs=fine_inputs,
+            require_completed_batch=True,
         )
         verdict = _evaluate_fine_vs_coarse(rounded_coarse_ev, fine_ev, fine_metric_tol=fine_metric_tol)
         delta_u_f, delta_r_f = _compute_objective_deltas(
@@ -3262,6 +3985,7 @@ def _commit_staged_fine_check(
     base_fingerprint: str,
     expected_revision: int | None = None,
     control: RunControl = RunControl(),
+    pause_check=None,
     budget_cfg: Mapping[str, Any] | None = None,
     time_to_first_verified_s: float | None = None,
     auto_fine_check_elapsed_s: float | None = None,
@@ -3275,6 +3999,7 @@ def _commit_staged_fine_check(
     try:
         with _acquire_study_lock(study_dir):
             control.check_cancelled()
+            _check_pause(pause_check, study_dir)
             if not input_path.is_file() or not report_path.is_file():
                 raise FineCheckEvidenceError('study files disappeared before fine-check commit')
             try:
@@ -3314,9 +4039,17 @@ def _commit_staged_fine_check(
                     f'design {design_index} already has a committed fine check at revision {current_rev}'
                 )
 
-            # Enforce study-wide automatic budget under lock before publishing.
+            # Enforce study-wide automatic budget and on-disk config consistency under lock before publishing.
             if fc_record.get('trigger') == 'automatic':
-                eff_budget_cfg = budget_cfg if budget_cfg is not None else latest_record.get('fine_check_config')
+                on_disk_cfg_raw = latest_record.get('fine_check_config')
+                on_disk_cfg = normalize_fine_check_config(on_disk_cfg_raw) if on_disk_cfg_raw is not None else None
+                if budget_cfg is not None:
+                    expected_cfg = normalize_fine_check_config(budget_cfg)
+                    if on_disk_cfg is not None and on_disk_cfg != expected_cfg:
+                        raise StaleRecommendationError(
+                            'fine_check_config changed concurrently before automatic fine-check commit'
+                        )
+                eff_budget_cfg = on_disk_cfg if on_disk_cfg is not None else budget_cfg
                 auto_attempted, _auto_flips, allowed_total, _max_checks = _auto_budget_state(
                     latest_record, eff_budget_cfg,
                 )
@@ -3358,8 +4091,9 @@ def _commit_staged_fine_check(
                 raw_coarse_ev=raw_coarse_ev,
             )
 
-            # Final cancellation check inside the exclusive lock immediately before atomic commit.
+            # Final cancellation/pause check inside the exclusive lock immediately before atomic commit.
             control.check_cancelled()
+            _check_pause(pause_check, study_dir)
 
             new_rev = current_rev + 1
             summary_entry = {
@@ -3575,6 +4309,7 @@ def run_automatic_fine_checks(
     control: RunControl = RunControl(),
     workers: int | None = None,
     on_update=None,
+    pause_check=None,
 ) -> dict[str, Any]:
     """Run formal-first automatic fine checks (study-wide budget <= k_fine + max_extra <= 5).
 
@@ -3590,6 +4325,7 @@ def run_automatic_fine_checks(
     control.check_cancelled()
 
     source_dir = Path(study_dir).resolve(strict=True)
+    _check_pause(pause_check, source_dir)
     stage_dir: Path | None = None
     publish_target: Path | None = None
     if output_dir is not None:
@@ -3599,9 +4335,10 @@ def run_automatic_fine_checks(
         work_dir = source_dir
 
     try:
-        # Validate, check expected_revision, and persist normalized fine_check_config under lock.
+        # Validate, check expected_revision and budget compatibility, then persist normalized fine_check_config under lock.
         with _acquire_study_lock(work_dir):
             control.check_cancelled()
+            _check_pause(pause_check, work_dir)
             input_path = work_dir / 'optimization-input.json'
             report_path = work_dir / 'optimization.json'
             if not input_path.is_file() or not report_path.is_file():
@@ -3623,6 +4360,14 @@ def run_automatic_fine_checks(
             if expected_revision is not None and current_rev != expected_revision:
                 raise StaleRecommendationError(
                     f'expected revision {expected_revision}, but study is already at revision {current_rev}'
+                )
+            # H7: reject shrinking automatic budget below already recorded automatic fine checks before any write.
+            auto_attempted, _auto_flips, new_allowed_total, new_max_checks = _auto_budget_state(latest, cfg)
+            if auto_attempted > new_allowed_total or auto_attempted > new_max_checks:
+                raise ValueError(
+                    f'automatic fine_check budget (k_fine={cfg["k_fine"]}, '
+                    f'max_extra_after_flips={cfg["max_extra_after_flips"]}, allowed={new_allowed_total}) '
+                    f'is smaller than already recorded automatic fine checks ({auto_attempted})'
                 )
             base_fp = _study_coarse_fingerprint(input_path, latest)
             latest['fine_check_config'] = deepcopy(cfg)
@@ -3697,6 +4442,7 @@ def run_automatic_fine_checks(
 
         while True:
             control.check_cancelled()
+            _check_pause(pause_check, work_dir)
             auto_attempted, _auto_flips, allowed_total, _max_checks = _auto_budget_state(latest, cfg)
             if auto_attempted >= allowed_total or auto_attempted >= MAX_AUTO_FINE_CHECKS:
                 break
@@ -3719,6 +4465,7 @@ def run_automatic_fine_checks(
                 control=control,
                 workers=workers,
                 on_update=on_update,
+                pause_check=pause_check,
             )
             elapsed_now = perf_counter() - auto_started
             if first_verified_s is None and fc_record['point_verification_status'] in ('passed_formal', 'passed_exploration'):
@@ -3732,6 +4479,7 @@ def run_automatic_fine_checks(
                 base_fingerprint=base_fp,
                 expected_revision=int(latest.get('recommendation_revision', 0)),
                 control=control,
+                pause_check=pause_check,
                 budget_cfg=cfg,
                 time_to_first_verified_s=first_verified_s,
                 auto_fine_check_elapsed_s=elapsed_now,
@@ -3740,6 +4488,7 @@ def run_automatic_fine_checks(
         # Record final automatic elapsed time under lock without clobbering any newer concurrent commit.
         with _acquire_study_lock(work_dir):
             control.check_cancelled()
+            _check_pause(pause_check, work_dir)
             latest = json.loads((work_dir / 'optimization.json').read_text(encoding='utf-8'))
             current_fp = _study_coarse_fingerprint(work_dir / 'optimization-input.json', latest)
             if current_fp != base_fp:

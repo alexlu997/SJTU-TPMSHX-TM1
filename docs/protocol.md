@@ -323,20 +323,29 @@ To resume either format through the worker or CLI, give `optimization.resume` th
 To repeat either format through the worker or CLI, give `optimization.repeat` the `input_file` (`optimization-input.json`).
 Both routes dispatch on the saved `format` and require a new `output_dir`.
 Coarse-grid parametric studies pause at condition and design boundaries and check cancellation through `cancel_check` callbacks.
-Once a study completes its coarse search and enters built-in automatic fine checks (`stage = fine_check`), it supports cancel only, not pause.
-On resume, an interrupted coarse batch reruns its unfinished condition from the start.
+Built-in automatic fine checks (`stage = fine_check`) inside `optimization.study`, `optimization.resume`, and `optimization.repeat` also honor pause (including parent disconnect) at safe point and batch boundaries.
+On resume, an interrupted coarse batch reruns its unfinished condition from the start, and a paused fine-check stage continues within the remaining automatic budget.
 To run an automatic or on-demand fine-grid check on a completed `optimization_parametric_v1` study, submit `optimization.fine_check`.
-Required and optional arguments are `study_dir`, `mode` (`single` or `auto`), `design_index` (required for `single`), `output_dir`, `expected_revision`, `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol` (`<= 0.01`), `k_fine` (`1..3`), `max_extra_after_flips` (`0..2`), and `workers`.
-`optimization.fine_check` supports cancel and does not support pause.
-Both `single` and `auto` modes return an empty public `summary = {}`; full recommendation details live in `outputs.report` (`optimization.json`) and `outputs.fine_check` (`fine_check.json`).
-Before solving, the route rounds active outer dimensions (`L_dom_m`, `H_dom_m`, `Lz_m`) to `1 mm`, `L_cell_mm` to `0.1 mm`, `t_wall_mm` to `0.05 mm`, and active or template-derived partial port widths and centers to `1 mm` of physical length (`full_open` studies skip port rounding).
-It checks bounds and analytic feasibility first, then evaluates the rounded design on the coarse grid; if the rounded coarse run fails or flips, it skips the fine solve.
-When `output_dir` is set, the route copies `study_dir` read-only into a sibling staging directory without writing a lock file to `study_dir`, and moves it to `output_dir` only on final success.
-In-place updates share one exclusive study lock, audit all coarse and fine evidence on disk before commit, enforce `expected_revision` (`optimization.stale_recommendation`) and study-wide automatic budget caps (`<= 5`), and remove any uncommitted attempt directory on write failure.
+Arguments are `study_dir`, `mode` (`single` or `auto`), `design_index` (required for `single`), `output_dir`, `expected_revision`, `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol` (`<= 0.01`), `k_fine` (`1..3`), `max_extra_after_flips` (`0..2`), and `workers`.
+Standalone `optimization.fine_check` supports cancel and does not support pause.
+Both `single` and `auto` modes return an empty public `summary = {}`.
+`mode = single` returns `outputs.report` (`optimization.json`) and `outputs.fine_check` (`fine_check.json`).
+`mode = auto` returns `outputs.report` (`optimization.json`) only.
+Before solving, fine checks round active outer dimensions (`L_dom_m`, `H_dom_m`, `Lz_m`) to `1 mm`, `L_cell_mm` to `0.1 mm`, and `t_wall_mm` to `0.05 mm`.
+They also round both physical edges of every local (non-`full_open`) port to `1 mm` on the rounded span; width becomes integer `mm` and center lies on a `0.5 mm` step.
+`full_open` studies skip port rounding.
+The route checks box bounds and analytic feasibility first, then solves the rounded design on the coarse grid.
+If the rounded coarse run fails or flips, it skips the fine solve.
+When `output_dir` is set, the route copies `study_dir` read-only into a sibling staging directory without locking `study_dir`.
+It moves that staging directory to `output_dir` only on final success.
+In-place updates share one exclusive study lock and reject any automatic budget shrink below already recorded automatic checks before writing.
+Before commit, the writer audits all coarse and fine disk evidence, verifies `expected_revision` (`optimization.stale_recommendation`) and the study-wide automatic cap (`<= 5`), and removes uncommitted attempt directories on write failure.
 All four optimization routes accept an optional positive integer `workers` for the condition pool.
 The pool respects the job CPU limit.
-`records.py` (`read_record` and enrolled `bo_condition` public records) and `pareto_io.py` (`export_pareto_data`) support both `optimization_v1` and `optimization_parametric_v1` records and audit parametric evidence before returning recommendations.
-In the current release, GUI study submission, GUI resume, and `optimization.export_ntop` support continuous-field `optimization_v1` studies only; GUI support for parametric studies belongs to PR 5.
+`records.py` (`read_record` and enrolled `bo_condition` public records) and `pareto_io.py` (`export_pareto_data`) support both `optimization_v1` and `optimization_parametric_v1`.
+Parametric export requires `study_dir` to audit on-disk evidence and derive per-condition values; legacy `optimization_v1` export calls remain unchanged.
+In the current release, GUI study submission, GUI resume, and `optimization.export_ntop` support continuous-field `optimization_v1` studies only.
+GUI support for parametric studies belongs to PR 5.
 Before GUI resume of a continuous-field study, the GUI reads the method, condition count, and dimension from the immutable input.
 The job child runs the optimizer and its Torch code.
 A large condition table uses the same file-backed submit as other job arguments, even when it exceeds 16 MiB.

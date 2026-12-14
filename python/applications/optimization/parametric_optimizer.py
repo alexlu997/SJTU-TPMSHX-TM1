@@ -50,6 +50,7 @@ from .parametric_fine_check import (
     PARAMETRIC_OPTIMIZATION_FORMAT,
     RECOMMENDATION_LABELS_ZH,
     VERIFIED_PARETO_SCOPE,
+    StaleRecommendationError,
     _acquire_study_lock,
     _batch_has_fatal_failure,
     _extract_space_kwargs,
@@ -1657,7 +1658,9 @@ def _run_parametric_optimization(
             source_root,
             root,
             copy_function=copy_archive_file,
-            ignore=lambda directory, names: {'optimization.json'} if Path(directory) == source_root else set(),
+            ignore=lambda directory, names: (
+                {'optimization.json', '.tm1-study.lock'} if Path(directory) == source_root else set()
+            ),
         )
     else:
         root.mkdir(parents=True, exist_ok=False)
@@ -2169,6 +2172,7 @@ def _run_parametric_optimization(
                     on_disk['stage'] = 'finished'
                 elif isinstance(primary_error, (CancelledError, PausedRun)):
                     on_disk['status'] = 'paused' if isinstance(primary_error, PausedRun) else 'cancelled'
+                    on_disk['stage'] = 'fine_check'
                     on_disk['reason'] = str(primary_error)
                     apply_parametric_recommendations(on_disk, fine_check_config=fc_config)
                 else:
@@ -2208,14 +2212,21 @@ def _run_parametric_optimization(
         record['stage'] = 'fine_check'
         publish()
         entered_fine_check = True
-        updated = run_automatic_fine_checks(
-            root,
-            output_dir=None,
-            fine_check=fc_config,
-            expected_revision=int(record.get('recommendation_revision', 0)),
-            control=control,
-            workers=workers,
-        )
+        try:
+            updated = run_automatic_fine_checks(
+                root,
+                output_dir=None,
+                fine_check=fc_config,
+                expected_revision=int(record.get('recommendation_revision', 0)),
+                control=control,
+                workers=workers,
+                pause_check=pause_check,
+            )
+        except StaleRecommendationError as exc:
+            # Optimistic concurrency conflict is not a study failure: keep the valid completed study and
+            # newer on-disk recommendation intact so callers can verify remaining designs cleanly.
+            _log.warning('Built-in automatic fine checks stopped after concurrent recommendation update: %s', exc)
+            return
         history[:] = updated['history']
         record.clear()
         record.update(updated)

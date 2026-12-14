@@ -49,20 +49,19 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
     if mode not in ('pareto_q_dp', 'min_mass', 'min_volume'):
         raise ValueError(f'Unsupported parametric objective_mode: {mode!r}')
 
-    if study_dir is not None:
-        audit = audit_fine_check_evidence(
-            study_dir,
-            report,
-            strict=True,
-            allow_incomplete_study=(report.get('status') != 'completed'),
+    if study_dir is None:
+        raise ValueError(
+            'optimization_parametric_v1 export requires study_dir to audit on-disk evidence'
         )
-        fine_checks = {str(k): v for k, v in audit['audited_fine_checks'].items()}
-        rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
-    else:
-        fine_checks = report.get('fine_checks') or {}
-        if not isinstance(fine_checks, dict):
-            raise ValueError('Parametric optimization report fine_checks must be a mapping')
-        rec = expected_study_recommendation_summary(report)
+    audit = audit_fine_check_evidence(
+        study_dir,
+        report,
+        strict=True,
+        allow_incomplete_study=(report.get('status') != 'completed'),
+    )
+    audited_coarse = audit['audited_coarse_evidence']
+    fine_checks = {str(k): v for k, v in audit['audited_fine_checks'].items()}
+    rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
 
     cov = report.get('verification_coverage', rec['verification_coverage'])
     track = report.get('recommendation_track', rec['recommendation_track'])
@@ -109,9 +108,10 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
         if not isinstance(candidate, dict) or candidate.get('status') != 'completed':
             continue
         design_id = int(candidate['index'])
-        objectives = candidate.get('objectives')
-        if not isinstance(objectives, dict):
-            raise ValueError(f'Completed design {design_id} is missing objectives')
+        coarse_ev = audited_coarse.get(design_id)
+        if not isinstance(coarse_ev, dict) or not isinstance(coarse_ev.get('objectives'), dict):
+            raise ValueError(f'Completed design {design_id} is missing audited on-disk coarse evidence')
+        objectives = coarse_ev['objectives']
         if 'feasible' in objectives and bool(candidate.get('feasible')) is not bool(objectives['feasible']):
             raise ValueError(f'Design {design_id}: feasible flag disagrees with objectives.feasible')
         numeric = {
@@ -169,22 +169,16 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
             else None
         )
 
-        # Per-side low-Re heat shares: raw coarse, rounded coarse, and fine.
-        cond_elig = candidate.get('condition_eligibility') if isinstance(candidate.get('condition_eligibility'), dict) else {}
-        coarse_lr: dict[str, float | None] = {}
-        for side in ('A', 'B'):
-            vals = [
-                float(c_el['low_re_heat_share'][side])
-                for c_el in cond_elig.values()
-                if isinstance(c_el, dict)
-                and isinstance(c_el.get('low_re_heat_share'), dict)
-                and c_el['low_re_heat_share'].get(side) is not None
-            ]
-            coarse_lr[side] = max(vals) if vals else None
-        if isinstance(low_re_rec, dict) and isinstance(low_re_rec.get('raw_coarse_max'), dict):
-            for side in ('A', 'B'):
-                if coarse_lr[side] is None and low_re_rec['raw_coarse_max'].get(side) is not None:
-                    coarse_lr[side] = float(low_re_rec['raw_coarse_max'][side])
+        # Per-side low-Re heat shares derived directly from audited on-disk coarse and fine evidence.
+        raw_lr_max = coarse_ev['stage_summary'].get('low_re_heat_share_max')
+        coarse_lr: dict[str, float | None] = {
+            side: (
+                float(raw_lr_max[side])
+                if isinstance(raw_lr_max, dict) and raw_lr_max.get(side) is not None
+                else None
+            )
+            for side in ('A', 'B')
+        }
 
         rc_lr_src = (
             low_re_rec.get('coarse_max')
@@ -241,7 +235,7 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
         pvs = rec['point_statuses'].get(design_id, 'pending_fine_check')
         is_rec = design_id in recommended
 
-        cond_metrics = _cond_metrics_summary(candidate.get('constraint_checks'))
+        cond_metrics = _cond_metrics_summary(coarse_ev.get('constraint_checks'))
         fine_cond_metrics = _cond_metrics_summary(fc.get('fine_constraint_checks') if isinstance(fc, dict) else None)
 
         row = dict(
