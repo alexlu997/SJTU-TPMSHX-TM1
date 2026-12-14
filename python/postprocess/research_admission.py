@@ -503,22 +503,24 @@ def _finite_real_number(value: object) -> float | None:
     return val if isfinite(val) else None
 
 
-def _is_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
-    """Return True only for a final air/water Nu Re sample inside the lower margin band."""
+def _final_low_re_row_bounds(field, row: Mapping[str, object]) -> tuple[str, float, float, float, float, float | None] | None:
+    """Return (status, lo, hi, rmin, rmax, ab_lo) for a final air/water Nu Re row, or None."""
     if not isinstance(row, Mapping):
-        return False
+        return None
+    status = row.get('status')
+    if status not in ('within_margin', 'outside_limit'):
+        return None
     source = tuple(str(item) for item in (row.get('source') or ()))
     side = row.get('side')
     metadata = getattr(field, 'metadata', None)
     params = metadata.get('parameters', {}) if isinstance(metadata, Mapping) else {}
     if not isinstance(params, Mapping):
-        return False
+        return None
     bounds = row.get('bounds')
     minimum = row.get('minimum')
     maximum = row.get('maximum')
     if not (
         row.get('group') == 'final'
-        and row.get('status') == 'within_margin'
         and row.get('constraint', 'parameter') == 'parameter'
         and row.get('quantity') == 'Re'
         and len(source) == 3
@@ -532,21 +534,50 @@ def _is_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
         and isinstance(minimum, (list, tuple)) and len(minimum) >= 1
         and isinstance(maximum, (list, tuple)) and len(maximum) >= 1
     ):
-        return False
+        return None
     lo = _finite_real_number(bounds[0])
     hi = _finite_real_number(bounds[1])
     rmin = _finite_real_number(minimum[0])
     rmax = _finite_real_number(maximum[0])
     if lo is None or hi is None or rmin is None or rmax is None:
-        return False
+        return None
+    ab_lo: float | None = None
     allowed = row.get('allowed_bounds')
     if allowed is not None:
         if not isinstance(allowed, (list, tuple)) or len(allowed) != 2:
-            return False
+            return None
         ab_lo = _finite_real_number(allowed[0])
-        if ab_lo is None or rmin < ab_lo:
-            return False
-    return 0.0 <= rmin < lo and rmax <= hi
+        if ab_lo is None:
+            return None
+    return str(status), lo, hi, rmin, rmax, ab_lo
+
+
+def _has_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
+    """Return True when a final within_margin air/water Nu Re row contains low-Re cells (even if high-Re also occurs)."""
+    parsed = _final_low_re_row_bounds(field, row)
+    if parsed is None:
+        return False
+    status, lo, _hi, rmin, _rmax, ab_lo = parsed
+    if status != 'within_margin':
+        return False
+    if ab_lo is not None and rmin < ab_lo:
+        return False
+    return 0.0 <= rmin < lo
+
+
+def _is_final_pure_low_re_row(field, row: Mapping[str, object]) -> bool:
+    """Return True only when a final air/water Nu Re row extrapolates solely below calibrated lower Re (rmax <= hi)."""
+    parsed = _final_low_re_row_bounds(field, row)
+    if parsed is None:
+        return False
+    status, lo, hi, rmin, rmax, ab_lo = parsed
+    if rmax > hi:
+        return False
+    if status == 'outside_limit':
+        return ab_lo is not None and 0.0 <= rmin < ab_lo
+    if ab_lo is not None and rmin < ab_lo:
+        return False
+    return 0.0 <= rmin < lo
 
 
 def low_re_corner_admission(
@@ -562,17 +593,19 @@ def low_re_corner_admission(
         reasons.append('incomplete applicability evidence')
     for row in outside:
         source = row['source']
-        is_outside_low_re = (
-            row['group'] == 'final' and row['status'] == 'outside_limit'
-            and row.get('constraint', 'parameter') == 'parameter' and row['quantity'] == 'Re'
-            and len(source) == 3 and source[0] in ('nu', 'nu_raw') and row['side'] in ('A', 'B')
-            and source[1] == field.metadata.get('parameters', {}).get('fluid_type_' + row['side'])
-            and source[2] == field.metadata.get('parameters', {}).get('tpms_type')
-            and 0 <= row['minimum'][0] < row['allowed_bounds'][0]
-            and row['maximum'][0] <= row['allowed_bounds'][1]
-        )
-        is_margin_low_re = bool(allow_within_margin and _is_final_low_re_margin_row(field, row))
-        if not (is_outside_low_re or is_margin_low_re):
+        if allow_within_margin:
+            row_permitted = _is_final_pure_low_re_row(field, row)
+        else:
+            row_permitted = (
+                row['group'] == 'final' and row['status'] == 'outside_limit'
+                and row.get('constraint', 'parameter') == 'parameter' and row['quantity'] == 'Re'
+                and len(source) == 3 and source[0] in ('nu', 'nu_raw') and row['side'] in ('A', 'B')
+                and source[1] == field.metadata.get('parameters', {}).get('fluid_type_' + row['side'])
+                and source[2] == field.metadata.get('parameters', {}).get('tpms_type')
+                and 0 <= row['minimum'][0] < row['allowed_bounds'][0]
+                and row['maximum'][0] <= row['allowed_bounds'][1]
+            )
+        if not row_permitted:
             reasons.append(f"{row['group']} {row['side']} {'/'.join(source)} outside the permitted range")
     try:
         if field.grid['dimension'] != 3:
@@ -620,7 +653,7 @@ def evaluate_research_acceptance(
         found = []
         for raw_row in app.get('checks', {}).get('final', ()):
             row_copy = dict(group='final', **mutable_data(raw_row))
-            if _is_final_low_re_margin_row(field, row_copy):
+            if _has_final_low_re_margin_row(field, row_copy):
                 found.append(row_copy)
         return found
 

@@ -490,9 +490,9 @@ def detect_transfer_and_extrapolation_flags(
                     and src[0] in ('nu', 'nu_raw')
                     and chk.get('side') in ('A', 'B')
                 )
-                if base_ok and status == 'outside_limit':
-                    row_ok = True
-                elif base_ok and allow_low_re_within_margin and status == 'within_margin':
+                if not allow_low_re_within_margin:
+                    row_ok = base_ok and status == 'outside_limit'
+                elif base_ok and status in ('outside_limit', 'within_margin'):
                     bnds = chk.get('bounds')
                     cmin = chk.get('minimum')
                     cmax = chk.get('maximum')
@@ -520,7 +520,14 @@ def detect_transfer_and_extrapolation_flags(
                                 ab_ok = False
                             else:
                                 ab_lo = _finite_real(ab[0])
-                                ab_ok = (ab_lo is not None and obs_min is not None and obs_min >= ab_lo)
+                                if ab_lo is None or obs_min is None:
+                                    ab_ok = False
+                                elif status == 'within_margin':
+                                    ab_ok = obs_min >= ab_lo
+                                else:
+                                    ab_ok = obs_min < ab_lo
+                        elif status == 'outside_limit':
+                            ab_ok = False
                         row_ok = (
                             ab_ok
                             and lo_b is not None and hi_b is not None

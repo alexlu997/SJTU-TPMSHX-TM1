@@ -976,7 +976,24 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
             opt.resume_parametric_optimization(bad_arc / 'optimization.json', output_dir=tmp_path / f'res_b_{tag}')
         assert not (tmp_path / f'res_b_{tag}').exists()
 
-    # Shared-layer default omission (allow_low_re_corners=False, max_low_re_heat_share=0.05) stays accepted.
+    # Missing max_low_re_heat_share in batch.json must be rejected when allow_low_re_corners is True (even at 0.05).
+    for cap_tag, cap_val in (('on_005', 0.05), ('on_100', 1.0)):
+        miss_src = tmp_path / f'miss_src_{cap_tag}'
+        rep_miss = opt.run_parametric_optimization(
+            conds, output_dir=miss_src,
+            variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+            allow_low_re_corners=True, max_low_re_heat_share=cap_val, workers=1,
+        )
+        bm_path = miss_src / rep_miss['history'][0]['directory'] / 'batch.json'
+        bm = json.loads(bm_path.read_text(encoding='utf-8'))
+        bm.pop('max_low_re_heat_share', None)
+        bm_path.write_text(json.dumps(bm), encoding='utf-8')
+        with pytest.raises(ValueError, match='missing max_low_re_heat_share'):
+            opt.resume_parametric_optimization(miss_src / 'optimization.json', output_dir=tmp_path / f'res_miss_{cap_tag}')
+        assert not (tmp_path / f'res_miss_{cap_tag}').exists()
+
+    # Shared-layer default omission (both keys omitted for (False, 0.05)) stays accepted; partial omission is rejected.
     omitted_src = tmp_path / 'omitted_default_src'
     rep_omitted_src = opt.run_parametric_optimization(
         conds, output_dir=omitted_src,
@@ -987,6 +1004,12 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
     b0_path = omitted_src / rep_omitted_src['history'][0]['directory'] / 'batch.json'
     b0 = json.loads(b0_path.read_text(encoding='utf-8'))
     b0.pop('max_low_re_heat_share', None)
+    b0_path.write_text(json.dumps(b0), encoding='utf-8')
+    with pytest.raises(ValueError, match='missing max_low_re_heat_share'):
+        opt.resume_parametric_optimization(omitted_src / 'optimization.json', output_dir=tmp_path / 'res_partial_omit')
+    assert not (tmp_path / 'res_partial_omit').exists()
+
+    b0.pop('allow_low_re_corners', None)
     b0_path.write_text(json.dumps(b0), encoding='utf-8')
     resumed_omitted = opt.resume_parametric_optimization(
         omitted_src / 'optimization.json', output_dir=tmp_path / 'res_omitted', workers=1,

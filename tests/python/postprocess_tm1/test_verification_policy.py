@@ -916,7 +916,82 @@ def test_parametric_low_re_within_margin_tracking_and_guards():
     assert elig['exploration_eligible'] is False
     assert any('property/air/table:within_margin' in r for r in elig['unapproved_rejects'])
 
-    # 8. Non-parametric path (include_low_re_margin=False) leaves lower-margin behavior unchanged.
+    # 8. Same-side mixed low-Re + upper-margin high-Re (H3 & H1-rest) must compute/check shares AND reject exploration.
+    mixed_same_side_cases = [
+        # (re_a0, re_a_rest, re_b0, re_b_rest, expect_strict, exp_a, exp_b)
+        (350.0, 16500.0, 85.0, 110.0, False, 0.00183049, 0.09796556),
+        (380.0, 800.0, 70.0, 52000.0, False, 0.02091697, 0.00181839),
+        (380.0, 16500.0, 110.0, 110.0, True, 0.001953088, 0.0),
+        (500.0, 800.0, 85.0, 52000.0, True, 0.0, None),
+    ]
+    for re_a0, re_a_rest, re_b0, re_b_rest, expect_strict, exp_a, exp_b in mixed_same_side_cases:
+        cid, field, perf = _build_field(re_a0, re_b0, re_a_rest=re_a_rest, re_b_rest=re_b_rest)
+        err, acc, elig, summary = _run_pipeline(cid, field, perf)
+        assert err is not None and 'optimization qualification failed' in str(err)
+        assert acc is not None and acc['passed'] is False and acc['strict_passed'] is expect_strict
+        assert any('outside the permitted range' in r for r in acc['low_re_corners']['reasons'])
+        assert elig['design_eligible'] is expect_strict
+        assert elig['formal_eligible'] is False
+        assert elig['exploration_eligible'] is False
+        assert summary == (False, False)
+        assert elig['low_re_heat_share']['A'] is not None
+        assert elig['low_re_heat_share']['B'] is not None
+        assert elig['low_re_heat_share']['A'] == pytest.approx(exp_a, abs=1e-4)
+        if exp_b is not None:
+            assert elig['low_re_heat_share']['B'] == pytest.approx(exp_b, abs=1e-4)
+        else:
+            assert 0.0 < elig['low_re_heat_share']['B'] < 0.05
+
+    # Swapped fluid sides on same-side mixed low+high (water on A, air on B).
+    for re_a0, re_a_rest, re_b0, re_b_rest, expect_strict in (
+        (85.0, 52000.0, 500.0, 800.0, True),
+        (70.0, 52000.0, 380.0, 800.0, False),
+    ):
+        cid, field, perf = _build_field(
+            re_a0, re_b0, fluid_a='water', fluid_b='air', re_a_rest=re_a_rest, re_b_rest=re_b_rest,
+        )
+        err, acc, elig, summary = _run_pipeline(cid, field, perf)
+        assert err is not None and acc is not None and acc['passed'] is False and acc['strict_passed'] is expect_strict
+        assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False
+        assert summary == (False, False)
+        assert elig['low_re_heat_share']['A'] is not None and elig['low_re_heat_share']['A'] > 0.0
+        assert elig['low_re_heat_share']['B'] is not None
+
+    # Same-side both-margin (380-16500) still runs field/h_v/explicit-0.0-limit checks.
+    cid, field, perf = _build_field(380.0, 110.0, re_a_rest=16500.0)
+    err, acc, elig, _ = _run_pipeline(cid, field, perf, corner_limit=0.0, cap=0.0)
+    assert err is not None and acc is not None and acc['passed'] is False
+    assert any('exceeds the limit' in r for r in acc['low_re_corners']['reasons'])
+    assert elig['low_re_heat_share']['A'] == pytest.approx(0.001953088, abs=1e-6)
+    assert elig['exploration_eligible'] is False
+
+    for kw, expected_substr in (
+        ({'corrupt_hv_side': 'A'}, 'saved h_v differs'),
+        ({'drop_field': 'ucA'}, 'field evidence'),
+    ):
+        cid, field, perf = _build_field(380.0, 110.0, re_a_rest=16500.0, **kw)
+        err, acc, elig, _ = _run_pipeline(cid, field, perf)
+        assert err is not None and acc is not None and acc['passed'] is False
+        assert any(expected_substr in r for r in acc['low_re_corners']['reasons'])
+        assert elig['exploration_eligible'] is False
+
+    # Defense-in-depth: tampered passed=True on mixed 350-16500 outside_limit stays rejected by verification_policy.
+    cid, field, perf = _build_field(350.0, 85.0, re_a_rest=16500.0, re_b_rest=110.0)
+    _, acc_mixed, _, _ = _run_pipeline(cid, field, perf)
+    assert acc_mixed is not None and acc_mixed['passed'] is False
+    tampered_acc = {
+        **acc_mixed,
+        'passed': True,
+        'low_re_corners': {**acc_mixed['low_re_corners'], 'passed': True, 'reasons': []},
+    }
+    ev_tampered = mc._field_evidence_before_release(
+        field, perf.qualification, tampered_acc,
+        low_re_eligibility_cap=1.0, include_low_re_margin=True,
+    )
+    assert ev_tampered['eligibility']['formal_eligible'] is False
+    assert ev_tampered['eligibility']['exploration_eligible'] is False
+
+    # 9. Non-parametric path (include_low_re_margin=False) leaves lower-margin behavior unchanged.
     cid, field, perf = _build_field(500.0, 85.0)
     err, acc, elig, _ = _run_pipeline(cid, field, perf, corner_limit=0.05, cap=0.05, include_margin=False)
     assert err is None

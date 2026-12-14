@@ -975,7 +975,13 @@ def _verify_saved_design_batch(
             )
         batch_share = float(raw_share)
     else:
-        # research_admission.low_re_corner_settings omits max_low_re_heat_share only for (False, 0.05).
+        # research_admission.low_re_corner_settings omits both keys only for (False, 0.05).
+        if (
+            'allow_low_re_corners' in batch_doc
+            or bool(frozen['allow_low_re_corners']) is not False
+            or float(frozen['max_low_re_heat_share']) != DEFAULT_MAX_LOW_RE_HEAT_SHARE
+        ):
+            raise ValueError(f'parametric design {index} batch.json missing max_low_re_heat_share')
         batch_share = DEFAULT_MAX_LOW_RE_HEAT_SHARE
     if batch_share != float(frozen['max_low_re_heat_share']):
         raise ValueError(f'parametric design {index} batch.json policy differs from frozen study policy')

@@ -236,16 +236,19 @@ Compare all 1879 water Nu rows and all 15 D1 cases.
 
 ### ASSUMP-PARAMETRIC-LOW-RE-NU
 
-**Temporary unvalidated assumption (2026-12-14).** On the parametric 3D optimization path (`optimization_parametric_v1`) and its fine-grid checks, the air and water Nusselt-number correlations remain accurate below their calibrated lower Reynolds-number limits (water `Re < 90`, air `Re < 400`).
+**Temporary unvalidated assumption (2026-12-14).** On `optimization_parametric_v1` and its fine-grid checks, the air and water Nusselt-number correlations stay accurate below their calibrated lower Re limits.
+Those lower limits are `Re = 90` for water and `Re = 400` for air.
 
 **Reason.** In PR 4b parametric BO runs on staggered water-air designs, almost all non-analytic failures came from the 5% low-Re heat-share cap on water-side corner cells.
 The cap rejected 11 of 18 evaluations on P-3 and 5 of 14 and 5 of 15 evaluations on P-1.
 These rejections stopped BO early before exploration finished.
 
 **Scope and retained guards.** The parametric path removes the 5% low-Re heat-share cap on both sides (`PARAMETRIC_MAX_LOW_RE_HEAT_SHARE = 1.0`, allowed range `[0, 1]`, default `1.0`).
-When `allow_low_re_corners = true`, it checks any final cell below the calibrated lower Re limit (water `< 90`, air `< 400`), including the lower 10% margin band (water `[81, 90)`, air `[360, 400)`).
+When `allow_low_re_corners = true`, it checks every final cell below the calibrated lower Re limit.
+This check includes the lower 10% margin band: `[81, 90)` for water and `[360, 400)` for air.
 It computes, records, and reports the low-Re heat share per side with full field evidence, Reynolds-number reconstruction, and `h_v` verification in [research_admission.py](../python/postprocess/research_admission.py).
-Upper Reynolds-number rejection (air above 17,600, water above 56,100), inlet-window checks, the preparation speed window (`application_u_mps`), and `allow_nu_re_extrapolation = false` remain enforced.
+Upper Re extrapolations remain rejected for exploration, including the upper 10% margin band: `(16000, 17600]` for air and `(51000, 56100]` for water.
+Inlet-window checks, the preparation speed window (`application_u_mps`), and `allow_nu_re_extrapolation = false` remain enforced.
 Inside the lower 10% margin band, native `design_eligible` can stay `true`, while `claims.extrapolated = true` blocks formal eligibility.
 Below the 10% margin band, `design_eligible` is `false`.
 In both cases, any design with low-Re cells stays strictly in the exploration track and never receives a formal recommendation.
