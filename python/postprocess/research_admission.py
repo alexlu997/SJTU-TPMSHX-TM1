@@ -495,7 +495,63 @@ def corner_heat_share(field, side, checks, volume):
                 hv_max_relative_error=float(np.max(np.abs(hv - expected) / hv)))
 
 
-def low_re_corner_admission(field, qualification, application, outside, limit, *, ignore_reasons=()):
+def _finite_real_number(value: object) -> float | None:
+    """Return a finite float for non-boolean numbers, or None otherwise."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    return val if isfinite(val) else None
+
+
+def _is_final_low_re_margin_row(field, row: Mapping[str, object]) -> bool:
+    """Return True only for a final air/water Nu Re sample inside the lower margin band."""
+    if not isinstance(row, Mapping):
+        return False
+    source = tuple(str(item) for item in (row.get('source') or ()))
+    side = row.get('side')
+    metadata = getattr(field, 'metadata', None)
+    params = metadata.get('parameters', {}) if isinstance(metadata, Mapping) else {}
+    if not isinstance(params, Mapping):
+        return False
+    bounds = row.get('bounds')
+    minimum = row.get('minimum')
+    maximum = row.get('maximum')
+    if not (
+        row.get('group') == 'final'
+        and row.get('status') == 'within_margin'
+        and row.get('constraint', 'parameter') == 'parameter'
+        and row.get('quantity') == 'Re'
+        and len(source) == 3
+        and source[0] in ('nu', 'nu_raw')
+        and side in ('A', 'B')
+        and source[1] in ('air', 'water')
+        and source[1] == params.get('fluid_type_' + str(side))
+        and source[2] in ('Gyroid', 'Diamond')
+        and source[2] == params.get('tpms_type')
+        and isinstance(bounds, (list, tuple)) and len(bounds) == 2
+        and isinstance(minimum, (list, tuple)) and len(minimum) >= 1
+        and isinstance(maximum, (list, tuple)) and len(maximum) >= 1
+    ):
+        return False
+    lo = _finite_real_number(bounds[0])
+    hi = _finite_real_number(bounds[1])
+    rmin = _finite_real_number(minimum[0])
+    rmax = _finite_real_number(maximum[0])
+    if lo is None or hi is None or rmin is None or rmax is None:
+        return False
+    allowed = row.get('allowed_bounds')
+    if allowed is not None:
+        if not isinstance(allowed, (list, tuple)) or len(allowed) != 2:
+            return False
+        ab_lo = _finite_real_number(allowed[0])
+        if ab_lo is None or rmin < ab_lo:
+            return False
+    return 0.0 <= rmin < lo and rmax <= hi
+
+
+def low_re_corner_admission(
+    field, qualification, application, outside, limit, *, ignore_reasons=(), allow_within_margin=False,
+):
     """Evaluate 3D low-Re corner admission while retaining strict qualification status."""
     sides = {}
     ignored = {'applicability', *ignore_reasons}
@@ -506,13 +562,17 @@ def low_re_corner_admission(field, qualification, application, outside, limit, *
         reasons.append('incomplete applicability evidence')
     for row in outside:
         source = row['source']
-        if not (row['group'] == 'final' and row['status'] == 'outside_limit'
-                and row.get('constraint', 'parameter') == 'parameter' and row['quantity'] == 'Re'
-                and len(source) == 3 and source[0] in ('nu', 'nu_raw') and row['side'] in ('A', 'B')
-                and source[1] == field.metadata.get('parameters', {}).get('fluid_type_' + row['side'])
-                and source[2] == field.metadata.get('parameters', {}).get('tpms_type')
-                and 0 <= row['minimum'][0] < row['allowed_bounds'][0]
-                and row['maximum'][0] <= row['allowed_bounds'][1]):
+        is_outside_low_re = (
+            row['group'] == 'final' and row['status'] == 'outside_limit'
+            and row.get('constraint', 'parameter') == 'parameter' and row['quantity'] == 'Re'
+            and len(source) == 3 and source[0] in ('nu', 'nu_raw') and row['side'] in ('A', 'B')
+            and source[1] == field.metadata.get('parameters', {}).get('fluid_type_' + row['side'])
+            and source[2] == field.metadata.get('parameters', {}).get('tpms_type')
+            and 0 <= row['minimum'][0] < row['allowed_bounds'][0]
+            and row['maximum'][0] <= row['allowed_bounds'][1]
+        )
+        is_margin_low_re = bool(allow_within_margin and _is_final_low_re_margin_row(field, row))
+        if not (is_outside_low_re or is_margin_low_re):
             reasons.append(f"{row['group']} {row['side']} {'/'.join(source)} outside the permitted range")
     try:
         if field.grid['dimension'] != 3:
@@ -539,8 +599,11 @@ def evaluate_research_acceptance(
     corner_limit=None,
     allow_df_speed_admission=False,
     allow_calibration_transfer=False,
+    include_low_re_margin=False,
 ):
     """Retain the strict verdict when a study permits approved research exceptions."""
+    if type(include_low_re_margin) is not bool:
+        raise ValueError('include_low_re_margin must be a boolean')
     strict = qualification['optimization']['passed'] is True
     opt_reasons = list(qualification['optimization']['reasons'])
     transfer_flags, speed_flags = _collect_recorded_c1_flags(field, qualification)
@@ -550,6 +613,16 @@ def evaluate_research_acceptance(
     speed_adm = None
     transfer_adm = None
     expert_nu_rows = []
+
+    def _collect_low_re_margin_rows(app: Mapping[str, object]) -> list[dict[str, object]]:
+        from tm1.data_types.portable_data import mutable_data
+
+        found = []
+        for raw_row in app.get('checks', {}).get('final', ()):
+            row_copy = dict(group='final', **mutable_data(raw_row))
+            if _is_final_low_re_margin_row(field, row_copy):
+                found.append(row_copy)
+        return found
 
     if not strict:
         need_app = (
@@ -570,6 +643,11 @@ def evaluate_research_acceptance(
 
         df_speed_outside = [row for row in all_outside if _is_df_speed_row(row)]
         non_speed_outside = [row for row in all_outside if not _is_df_speed_row(row)]
+        low_re_margin_rows = (
+            _collect_low_re_margin_rows(application)
+            if (include_low_re_margin and corner_limit is not None and application is not None)
+            else []
+        )
 
         if allow_df_speed_admission and application is not None:
             if df_speed_outside or speed_flags:
@@ -578,10 +656,11 @@ def evaluate_research_acceptance(
         if allow_calibration_transfer and transfer_flags:
             transfer_adm = calibration_transfer_admission(field, qualification, transfer_flags)
 
-        # Evaluate low-Re corners on remaining (non-df-speed) outside rows when requested.
+        # Evaluate low-Re corners on remaining (non-df-speed) outside rows and, on parametric path, lower-margin rows.
         if corner_limit is not None and application is not None:
-            if non_speed_outside or not (speed_adm and speed_adm['passed']):
-                corner_rows = non_speed_outside if (speed_adm and speed_adm['passed']) else all_outside
+            if non_speed_outside or low_re_margin_rows or not (speed_adm and speed_adm['passed']):
+                base_rows = non_speed_outside if (speed_adm and speed_adm['passed']) else all_outside
+                corner_rows = [*base_rows, *low_re_margin_rows] if low_re_margin_rows else base_rows
                 ignore = tuple(
                     reason for reason, ok in (
                         ('calibration_transfer', bool(transfer_adm and transfer_adm['passed'])),
@@ -590,7 +669,8 @@ def evaluate_research_acceptance(
                 )
                 if corner_rows or 'applicability' in opt_reasons:
                     corner = low_re_corner_admission(
-                        field, qualification, application, corner_rows, corner_limit, ignore_reasons=ignore,
+                        field, qualification, application, corner_rows, corner_limit,
+                        ignore_reasons=ignore, allow_within_margin=include_low_re_margin,
                     )
 
         # Evaluate expert Nu Re extrapolation (existing BO mass-requirements toggle).
@@ -645,6 +725,8 @@ def evaluate_research_acceptance(
 
         if qualification['model_scope']['passed'] is not True:
             uncovered_reasons.append('model_scope')
+        if include_low_re_margin and corner is not None and not corner['passed']:
+            uncovered_reasons.append('low_re_corners')
 
         admitted = bool(opt_reasons) and not uncovered_reasons
         if admitted:
@@ -655,13 +737,28 @@ def evaluate_research_acceptance(
             ]
     else:
         admitted = False
+        if include_low_re_margin and corner_limit is not None:
+            from tm1.postprocess.api import evaluate_applicability
 
+            application = evaluate_applicability(field)
+            low_re_margin_rows = _collect_low_re_margin_rows(application)
+            if low_re_margin_rows:
+                corner = low_re_corner_admission(
+                    field, qualification, application, low_re_margin_rows, corner_limit,
+                    allow_within_margin=True,
+                )
+                if corner['passed']:
+                    admitted = True
+                    outside = list(corner['outside_checks'])
+
+    corner_failed_margin = bool(include_low_re_margin and corner is not None and not corner['passed'])
+    final_passed = (strict or admitted) and not corner_failed_margin
     nu_accepted = bool(expert_nu_rows or (corner and corner['passed']))
     verdict: dict[str, object] = dict(
-        passed=strict or admitted,
+        passed=final_passed,
         strict_passed=strict,
-        nu_re_extrapolated=nu_accepted and (strict or admitted),
-        extrapolation_checks=outside if (strict or admitted) else [],
+        nu_re_extrapolated=nu_accepted and final_passed,
+        extrapolation_checks=outside if final_passed else [],
     )
     if corner is not None:
         verdict['low_re_corners'] = corner

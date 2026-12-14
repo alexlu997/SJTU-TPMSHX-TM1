@@ -522,23 +522,28 @@ def test_corner_heat_share_clamps_pairwise_sum_1ulp_overshoot_and_keeps_guards()
 
     found = False
     for _ in range(200):
-        delta_t = rng.uniform(0.5, 12.0, size=n_cells)
+        raw_dt = rng.uniform(0.5, 12.0, size=n_cells)
         hi_idx = rng.integers(0, n_cells, size=10)
         below_flat = np.ones(n_cells, dtype=bool)
         below_flat[hi_idx] = False
-        delta_t[hi_idx] = 0.0
+        raw_dt[hi_idx] = 0.0
+        # Evaluate overshoot on the stored Ts - Tb field (after IEEE-754 subtraction rounding).
+        tb_flat = 320.0 - raw_dt
+        stored_dt = 320.0 - tb_flat
         hv_flat = np.where(below_flat, hv_low, hv_hi)
-        heat_flat = np.abs(hv_flat * delta_t * volume.ravel())
+        heat_flat = np.abs(hv_flat * stored_dt * volume.ravel())
         raw_ratio = float(np.sum(heat_flat[below_flat])) / float(np.sum(heat_flat))
         if raw_ratio > 1.0:
             found = True
             break
-    assert found, 'test failed to reproduce NumPy pairwise-sum 1-ULP overshoot'
+    assert found, 'test failed to reproduce NumPy pairwise-sum 1-ULP overshoot on stored Ts - Tb'
 
     below_3d = below_flat.reshape(shape)
     u_b = np.where(below_3d, 0.005, u_hi)
     hv_b = np.where(below_3d, hv_low, hv_hi)
-    tb = ts - delta_t.reshape(shape)
+    tb = tb_flat.reshape(shape)
+    heat_stored = np.abs(hv_b * (ts - tb) * volume)
+    assert float(np.sum(heat_stored[below_3d])) / float(np.sum(heat_stored)) > 1.0
 
     # Side A: air fully within [400, 17600] (no low-Re cells).
     rho_a, mu_a, k_a, cp_a = 1.1, 2.0e-5, 0.03, 1010.0
@@ -625,3 +630,296 @@ def test_corner_heat_share_clamps_pairwise_sum_1ulp_overshoot_and_keeps_guards()
     bad_hv_field = SimpleNamespace(grid=field.grid, metadata=field.metadata, fields={**field.fields, 'h_vB': hv_b * 1.05})
     with pytest.raises(ValueError, match='saved h_v differs'):
         ra.corner_heat_share(bad_hv_field, 'B', checks, volume)
+
+
+def test_shared_4arg_detect_flags_preserves_custom_small_limit_failure_dict():
+    """Shared 4-arg detect_transfer_and_extrapolation_flags matches exact failure output for custom limit < 0.05."""
+    outside_row = {
+        'group': 'final', 'side': 'B', 'quantity': 'Re',
+        'source': ['nu_raw', 'water', 'Gyroid'], 'status': 'outside_limit',
+        'within_limit': False, 'extrapolated': True,
+    }
+    qual = {
+        'design': {
+            'eligible': False, 'status': 'rejected', 'reasons': ['applicability'],
+            'requirements': {'execution': True, 'convergence': True, 'physical': True, 'applicability': False},
+        },
+        'optimization': {'passed': False, 'status': 'failed', 'reasons': ['applicability'], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    claims = {'extrapolated': True, 'ranges': [outside_row]}
+    failed_corner = {
+        'passed': False,
+        'max_heat_share': 0.025,
+        'reasons': ['B: low Re heat share exceeds the limit'],
+        'sides': {'A': {'heat_share': 0.0}, 'B': {'heat_share': 0.03}},
+        'outside_checks': [outside_row],
+    }
+    res = vp.detect_transfer_and_extrapolation_flags(
+        {},
+        qual,
+        claims,
+        {'passed': False, 'strict_passed': False, 'low_re_corners': failed_corner},
+    )
+    assert res == {
+        'design_eligible': False,
+        'strict_optimization_passed': False,
+        'research_admitted': False,
+        'formal_eligible': False,
+        'exploration_eligible': False,
+        'exceptions_used': [],
+        'transfer_flags': [],
+        'transfer_sources': [],
+        'extrapolation_flags': ['final:B:nu_raw/water/Gyroid:outside_limit'],
+        'unapproved_rejects': [
+            'design_reject:applicability',
+            'optimization_reject:applicability',
+            'B: low Re heat share exceeds the limit',
+            'unapproved_extrapolation:final:B:nu_raw/water/Gyroid:outside_limit',
+        ],
+        'low_re_heat_share': {'A': 0.0, 'B': 0.03},
+        'drag_sources': {},
+    }
+
+    # A tampered passed=True record with share > max_heat_share (< 0.05) still triggers exceeds_limit rejection.
+    tampered = vp.detect_transfer_and_extrapolation_flags(
+        {},
+        qual,
+        claims,
+        {'passed': True, 'strict_passed': False, 'low_re_corners': {**failed_corner, 'passed': True, 'reasons': []}},
+    )
+    assert tampered['exploration_eligible'] is False
+    assert 'B:low_re_heat_share_exceeds_limit(0.03000>0.02500)' in tampered['unapproved_rejects']
+
+
+def test_parametric_low_re_within_margin_tracking_and_guards():
+    """Parametric low-Re checks cover the lower 10% margin band (exploration only) without loosening other guards."""
+    from dataclasses import replace
+    import numpy as np
+    from tm1.applications.optimization import multi_condition as mc
+    from tm1.applications.optimization.parametric_optimizer import _summarize_coarse_qualification
+    from tm1.data_types.portable_data import mutable_data
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
+    from tm1.physical_models.tpms_calc import nu_re_window
+    from tm1.postprocess.api import evaluate_qualification
+    from tests.python.optimization_tm1.test_multi_condition import _row
+
+    props = {
+        'air': {'rho': 1.1, 'mu': 2.0e-5, 'k': 0.03, 'cp': 1010.0},
+        'water': {'rho': 996.0, 'mu': 8.5e-4, 'k': 0.61, 'cp': 4180.0},
+    }
+    d_h = 0.004
+    a_0 = 800.0
+    l_cell = 0.007
+    laminar_floor = load_model_parameters()['nu']['laminar_floor']
+
+    def _build_field(
+        re_a0: float,
+        re_b0: float,
+        *,
+        fluid_a: str = 'air',
+        fluid_b: str = 'water',
+        re_a_rest: float | None = None,
+        re_b_rest: float | None = None,
+        inlet_re_a: float | None = None,
+        extra_final_rows: tuple[dict, ...] = (),
+        corrupt_hv_side: str | None = None,
+        drop_field: str | None = None,
+    ):
+        cid, field, perf = _row('C1')
+        shape = (2, 2, 2)
+        if re_a_rest is None:
+            re_a_rest = 800.0 if fluid_a == 'air' else 110.0
+        if re_b_rest is None:
+            re_b_rest = 110.0 if fluid_b == 'water' else 800.0
+        re_map = {'A': np.full(shape, re_a_rest, dtype=np.float64), 'B': np.full(shape, re_b_rest, dtype=np.float64)}
+        re_map['A'][0, 0, 0] = re_a0
+        re_map['B'][0, 0, 0] = re_b0
+        fluids = {'A': fluid_a, 'B': fluid_b}
+
+        fields = mutable_data(field.fields)
+        fields['Ts'] = np.full(shape, 335.0, dtype=np.float64)
+        for side in ('A', 'B'):
+            fl = fluids[side]
+            p = props[fl]
+            re_arr = re_map[side]
+            u_arr = re_arr * p['mu'] / (p['rho'] * d_h) - 1e-12
+            fields['uc' + side] = u_arr
+            fields['vc' + side] = np.zeros(shape, dtype=np.float64)
+            fields['wc' + side] = np.zeros(shape, dtype=np.float64)
+            nu_arr = get(fl).nu('Gyroid', np.maximum(re_arr, 1.0), None, l_cell * 1000.0, d_h * 1000.0, p['cp'] * p['mu'] / p['k'])
+            hv_arr = a_0 * np.maximum(nu_arr, laminar_floor) * p['k'] / d_h
+            if corrupt_hv_side == side:
+                hv_arr = hv_arr * 1.05
+            fields['h_v' + side] = hv_arr
+            t_arr = np.full(shape, 320.0 if fl == 'water' else 350.0, dtype=np.float64)
+            if fl == 'water':
+                t_arr[0, 0, 0] = 285.0
+            fields['T' + side.lower()] = t_arr
+        if drop_field is not None:
+            del fields[drop_field]
+
+        inlet_rows = []
+        final_rows = []
+        for side in ('A', 'B'):
+            fl = fluids[side]
+            lo, hi = nu_re_window(fl)
+            re_in = (inlet_re_a if (side == 'A' and inlet_re_a is not None) else (1000.0 if fl == 'air' else 500.0))
+            inlet_rows.append({
+                'captured': True, 'side': side, 'stage': 'inlet', 'layout': 'scalar',
+                'source': ['nu', fl, 'Gyroid'],
+                'quantity': 'Re', 'unit': '-', 'shape': [1], 'bounds': [lo, hi],
+                'minimum': [re_in, [0]], 'maximum': [re_in, [0]],
+                'low': int(re_in < lo), 'high': int(re_in > hi), 'size': 1, 'nonfinite': 0,
+            })
+            re_arr = re_map[side]
+            re_clamped = np.maximum(re_arr, 1.0)
+            for tag, arr in (('nu_raw', re_arr), ('nu', re_clamped)):
+                min_idx = list(np.unravel_index(int(np.argmin(arr)), shape))
+                max_idx = list(np.unravel_index(int(np.argmax(arr)), shape))
+                final_rows.append({
+                    'captured': True, 'side': side, 'stage': 'main', 'layout': 'cell',
+                    'source': [tag, fl, 'Gyroid'],
+                    'quantity': 'Re', 'unit': '-', 'shape': list(shape), 'bounds': [lo, hi],
+                    'minimum': [float(arr.min()), min_idx], 'maximum': [float(arr.max()), max_idx],
+                    'low': int(np.count_nonzero(arr < lo)), 'high': int(np.count_nonzero(arr > hi)),
+                    'size': int(arr.size), 'nonfinite': 0,
+                })
+        final_rows.extend(extra_final_rows)
+
+        meta = mutable_data(field.metadata)
+        meta['execution_record']['sides'] = {
+            side: {'fluid': fluids[side], 'solved': True} for side in ('A', 'B')
+        }
+        meta['applicability_evidence'] = {
+            'version': 'applicability_evidence_v1',
+            'inlet_recorded': True,
+            'inlet': inlet_rows,
+            'final': final_rows,
+            'scope_notes': ['range membership is not experimental validation'],
+            'required': [
+                {'group': 'final', 'side': side, 'source': ['nu_raw', fluids[side], 'Gyroid']}
+                for side in ('A', 'B')
+            ],
+        }
+        meta['parameters'] = {
+            **meta.get('parameters', {}),
+            'fluid_type_A': fluid_a,
+            'fluid_type_B': fluid_b,
+            'tpms_type': 'Gyroid',
+            'delta_levelset': 0.0,
+            'continuous_field': False,
+            'df_mode': 'cfd_smooth',
+            'thermal_geometry': {'uniform': {'D_h': d_h, 'A_0': a_0}},
+            'prepared': {'properties': {side: dict(props[fluids[side]]) for side in ('A', 'B')}},
+        }
+        meta['design_fields'] = {'L_field_m': np.array(l_cell)}
+        field = replace(field, fields=fields, metadata=meta)
+        qual = evaluate_qualification(field, perf.metrics)
+        perf = replace(perf, qualification=qual)
+        return cid, field, perf
+
+    def _run_pipeline(cid, field, perf, *, corner_limit=1.0, cap=1.0, include_margin=True):
+        accs: dict = {}
+        quals: dict = {}
+        err = None
+        try:
+            mc._condition_metrics(
+                [(cid, field, perf)], (cid,), 'candidate',
+                acceptances=accs, qualifications=quals,
+                corner_limit=corner_limit, include_low_re_margin=include_margin,
+            )
+        except ValueError as exc:
+            err = exc
+        ev = mc._field_evidence_before_release(
+            field, quals[cid], accs.get(cid),
+            low_re_eligibility_cap=cap, include_low_re_margin=include_margin,
+        )
+        coarse_formal, coarse_expl = _summarize_coarse_qualification({cid: ev['eligibility']}, (cid,))
+        return err, accs.get(cid), ev['eligibility'], (coarse_formal, coarse_expl)
+
+    # 1. All 5 matrix cases pass research admission, record both shares, and enter exploration track only.
+    matrix_cases = [
+        (500.0, 85.0, True, 0.0, 0.0979655553418237),
+        (500.0, 70.0, False, 0.0, 0.087466),
+        (380.0, 70.0, False, 0.020917, 0.087466),
+        (350.0, 85.0, False, 0.019627, 0.0979655553418237),
+        (350.0, 70.0, False, 0.019627, 0.087466),
+    ]
+    for re_a0, re_b0, expect_strict, exp_a, exp_b in matrix_cases:
+        cid, field, perf = _build_field(re_a0, re_b0)
+        err, acc, elig, summary = _run_pipeline(cid, field, perf)
+        assert err is None, f'unexpected rejection for ({re_a0}, {re_b0}): {err}'
+        assert acc is not None and acc['passed'] is True
+        assert acc['strict_passed'] is expect_strict
+        assert elig['design_eligible'] is expect_strict
+        assert elig['formal_eligible'] is False
+        assert elig['exploration_eligible'] is True
+        assert elig['unapproved_rejects'] == []
+        assert 'low_re_corners' in elig['exceptions_used']
+        assert elig['low_re_heat_share']['A'] == pytest.approx(exp_a, abs=1e-4)
+        assert elig['low_re_heat_share']['B'] == pytest.approx(exp_b, abs=1e-4)
+        assert summary == (False, True)
+
+    # 2. Swapped fluid sides (A=water at Re=85, B=air at Re=500).
+    cid, field, perf = _build_field(85.0, 500.0, fluid_a='water', fluid_b='air')
+    err, acc, elig, _ = _run_pipeline(cid, field, perf)
+    assert err is None and acc is not None and acc['strict_passed'] is True
+    assert elig['formal_eligible'] is False and elig['exploration_eligible'] is True
+    assert elig['low_re_heat_share']['A'] == pytest.approx(0.0979655553418237, abs=1e-4)
+    assert elig['low_re_heat_share']['B'] == 0.0
+
+    # 3. Corrupted h_v or missing velocity field on lower-margin row (strict=True) must fail.
+    for kw in ({'corrupt_hv_side': 'B'}, {'drop_field': 'ucB'}):
+        cid, field, perf = _build_field(500.0, 85.0, **kw)
+        err, acc, elig, _ = _run_pipeline(cid, field, perf)
+        assert err is not None and 'optimization qualification failed' in str(err)
+        assert acc is not None and acc['passed'] is False and acc['strict_passed'] is True
+        assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False
+
+    # 4. Explicit lower cap (0.05) rejects B=85 (share ~0.098 > 0.05) even though strict=True.
+    cid, field, perf = _build_field(500.0, 85.0)
+    err, acc, elig, _ = _run_pipeline(cid, field, perf, corner_limit=0.05, cap=0.05)
+    assert err is not None and 'exceeds the limit' in str(err)
+    assert acc is not None and acc['passed'] is False and acc['strict_passed'] is True
+    assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False
+    assert elig['low_re_heat_share']['B'] == pytest.approx(0.0979655553418237, abs=1e-4)
+
+    # 5. High-Re within_margin (A=16500 in (16000, 17600]) must stay rejected, with or without B=85.
+    for re_b0 in (110.0, 85.0):
+        cid, field, perf = _build_field(16500.0, re_b0)
+        _, _, elig, summary = _run_pipeline(cid, field, perf)
+        assert elig['formal_eligible'] is False
+        assert elig['exploration_eligible'] is False
+        assert any('final:A:nu_raw/air/Gyroid:within_margin' in r for r in elig['unapproved_rejects'])
+        assert summary == (False, False)
+
+    # 6. Inlet within_margin (inlet A Re=380 in [360, 400)) must stay rejected even with B=85.
+    cid, field, perf = _build_field(500.0, 85.0, inlet_re_a=380.0)
+    _, _, elig, _ = _run_pipeline(cid, field, perf)
+    assert elig['formal_eligible'] is False
+    assert elig['exploration_eligible'] is False
+    assert any('inlet:A:nu/air/Gyroid:within_margin' in r for r in elig['unapproved_rejects'])
+
+    # 7. Non-Nu property within_margin row must stay rejected even with B=85.
+    prop_margin_row = {
+        'captured': True, 'side': 'A', 'stage': 'main', 'layout': 'cell',
+        'source': ['property', 'air', 'table'],
+        'quantity': 'T', 'unit': 'K', 'shape': [2, 2, 2], 'bounds': [300.0, 450.0],
+        'minimum': [295.0, [0, 0, 0]], 'maximum': [365.0, [0, 0, 0]],
+        'low': 1, 'high': 0, 'size': 8, 'nonfinite': 0,
+    }
+    cid, field, perf = _build_field(500.0, 85.0, extra_final_rows=(prop_margin_row,))
+    _, _, elig, _ = _run_pipeline(cid, field, perf)
+    assert elig['formal_eligible'] is False
+    assert elig['exploration_eligible'] is False
+    assert any('property/air/table:within_margin' in r for r in elig['unapproved_rejects'])
+
+    # 8. Non-parametric path (include_low_re_margin=False) leaves lower-margin behavior unchanged.
+    cid, field, perf = _build_field(500.0, 85.0)
+    err, acc, elig, _ = _run_pipeline(cid, field, perf, corner_limit=0.05, cap=0.05, include_margin=False)
+    assert err is None
+    assert acc is not None and 'low_re_corners' not in acc
+    assert elig['low_re_heat_share'] == {'A': None, 'B': None}
+    assert elig['formal_eligible'] is False and elig['exploration_eligible'] is False

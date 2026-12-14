@@ -279,6 +279,7 @@ def _field_evidence_before_release(
     fallback_df_application=None,
     fallback_df_mode=None,
     low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE,
+    include_low_re_margin=False,
 ):
     """Capture full eligibility, claims, scope, and df_application before field release."""
     raw_meta = getattr(field, 'metadata', None)
@@ -320,6 +321,7 @@ def _field_evidence_before_release(
     eligibility = _json_safe(detect_transfer_and_extrapolation_flags(
         enriched_meta, qual_map, claims, acc_map or {},
         max_low_re_heat_share_cap=low_re_eligibility_cap,
+        allow_low_re_within_margin=include_low_re_margin,
     ))
     if not eligibility.get('drag_sources'):
         merged = {}
@@ -704,6 +706,7 @@ def evaluate_compact_condition_batch(
     allow_df_speed_admission: bool = False, allow_calibration_transfer: bool = False,
     mid_solve_checkpoint: bool = True,
     low_re_eligibility_cap: float = MAX_APPROVED_LOW_RE_HEAT_SHARE,
+    include_low_re_margin: bool = False,
 ) -> dict:
     """Run or continue one batch and return compact member summaries.
 
@@ -737,7 +740,8 @@ def evaluate_compact_condition_batch(
         allow_df_speed_admission=allow_df_speed_admission,
         allow_calibration_transfer=allow_calibration_transfer,
         mid_solve_checkpoint=mid_solve_checkpoint,
-        low_re_eligibility_cap=low_re_eligibility_cap, **recovery)
+        low_re_eligibility_cap=low_re_eligibility_cap,
+        include_low_re_margin=include_low_re_margin, **recovery)
 
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
@@ -770,10 +774,13 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
                               allow_df_speed_admission=False, allow_calibration_transfer=False,
                               mid_solve_checkpoint=True,
-                              low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE):
+                              low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE,
+                              include_low_re_margin=False):
     """Run the batch for the public entries that select fields or compact summaries."""
     if type(mid_solve_checkpoint) is not bool:
         raise ValueError('mid_solve_checkpoint must be a boolean')
+    if type(include_low_re_margin) is not bool:
+        raise ValueError('include_low_re_margin must be a boolean')
     if (isinstance(low_re_eligibility_cap, bool)
             or not isinstance(low_re_eligibility_cap, (int, float))
             or not isfinite(low_re_eligibility_cap)
@@ -1025,7 +1032,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 allow_nu_re_extrapolation=allow_nu_re_extrapolation,
                 acceptances=acceptances, qualifications=qualifications, corner_limit=corner_limit,
                 allow_df_speed_admission=allow_df_speed_admission,
-                allow_calibration_transfer=allow_calibration_transfer))
+                allow_calibration_transfer=allow_calibration_transfer,
+                include_low_re_margin=include_low_re_margin))
         finally:
             if condition_id in qualifications:
                 row['qualification'] = _json_safe(qualifications[condition_id])
@@ -1039,6 +1047,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 fallback_df_application=row.get('df_application'),
                 fallback_df_mode=row.get('df_mode'),
                 low_re_eligibility_cap=low_re_eligibility_cap,
+                include_low_re_margin=include_low_re_margin,
             ))
         if not collect_fields:
             summaries[condition_id] = dict(case_id=case.case_id, result_id=field.result_id,
@@ -1268,7 +1277,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                     _condition_metrics([(name, field, performance)], (name,), 'saved',
                         allow_nu_re_extrapolation=allow_nu_re_extrapolation, corner_limit=corner_limit,
                         allow_df_speed_admission=allow_df_speed_admission,
-                        allow_calibration_transfer=allow_calibration_transfer)
+                        allow_calibration_transfer=allow_calibration_transfer,
+                        include_low_re_margin=include_low_re_margin)
                     if not retained:
                         shutil.copytree(source_root / previous['directory'], root / row['directory'],
                                         copy_function=copy_saved_file)
@@ -1353,7 +1363,8 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
 def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str, ...],
                        label: str, *, qualify=True, allow_nu_re_extrapolation=False,
                        acceptances=None, qualifications=None, corner_limit=None,
-                       allow_df_speed_admission=False, allow_calibration_transfer=False) -> dict[str, PerformanceResult]:
+                       allow_df_speed_admission=False, allow_calibration_transfer=False,
+                       include_low_re_margin=False) -> dict[str, PerformanceResult]:
     results = {}
     for condition_id, field, performance in rows:
         prefix = f'{label} condition {condition_id}'
@@ -1385,12 +1396,17 @@ def _condition_metrics(rows: Sequence[ConditionResult], condition_ids: tuple[str
                 field, qualification, allow_nu_re_extrapolation, corner_limit=corner_limit,
                 allow_df_speed_admission=allow_df_speed_admission,
                 allow_calibration_transfer=allow_calibration_transfer,
+                include_low_re_margin=include_low_re_margin,
             )
             if acceptances is not None:
                 acceptances[condition_id] = acceptance
             if not acceptance['passed']:
+                fail_reasons = list(qualification['optimization']['reasons'])
+                corner_rec = acceptance.get('low_re_corners')
+                if not fail_reasons and isinstance(corner_rec, Mapping) and corner_rec.get('reasons'):
+                    fail_reasons = [str(r) for r in corner_rec['reasons']]
                 raise ValueError(f'{prefix}: optimization qualification failed: '
-                                 + '; '.join(qualification['optimization']['reasons']))
+                                 + '; '.join(fail_reasons))
         results[condition_id] = performance
     if set(results) != set(condition_ids):
         missing = sorted(set(condition_ids) - set(results))

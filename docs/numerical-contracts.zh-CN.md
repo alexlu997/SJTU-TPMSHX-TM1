@@ -192,7 +192,7 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 批次支持空气/空气、水/水及空气和水的两种排列。目标使用带符号的 `-Q_B`，因此 A 侧入口必须比 B 侧热。准备阶段检查阻力模型和端口布局。
 物理或求解拒绝将工况、候选记为 `failed`，后续候选仍可运行。仅失败行写入 `failure_kind`，取值为 `preparation`（准备）、`choked_flow`（窒息）、`water_state`（水相）、`not_converged`（未收敛）、`applicability`（适用域）或 `other`（其他）。归档读写或文件校验错误会中止研究并向上抛出。
 
-研究参数 `allow_low_re_corners=true` 启用两侧均为空气或水的完整三维研究或快速设计三维复核中的末态低 Re 检查（共用 `python/postprocess/research_admission.py`），默认关闭。对每一侧，将低于原标定下限（空气 400，水 90）的单元的 `abs(h_v * (T_s - T_f) * V)` 求和，再除以该侧全部单元的对应总和。两侧的比例都须小于等于 `max_low_re_heat_share`，默认为 0.05。连续场使用准备阶段的逐格水力直径、胞元长度与比表面积。程序将重建 Re 的格数及极值与原生末态 `nu_raw` 样本核对，并逐格核对保存的 `h_v`。场证据缺失、入口超出允许范围或 Re 超出裕度上限（空气 17,600，水 56,100）均拒绝此例外。
+研究参数 `allow_low_re_corners=true` 启用两侧均为空气或水的完整三维研究或快速设计三维复核中的末态低 Re 检查（共用 `python/postprocess/research_admission.py`），默认关闭。对每一侧，将低于原标定下限（空气 400，水 90）的单元的 `abs(h_v * (T_s - T_f) * V)` 求和，再除以该侧全部单元的对应总和。两侧的比例都须小于等于 `max_low_re_heat_share`：连续场研究（`optimization_v1`）与快速设计三维复核默认 0.05；参数路径（`optimization_parametric_v1`）默认 1.0，仍须显式开启 `allow_low_re_corners=true`，并同时核对落入下侧 10% 裕度段（水 `[81, 90)`、空气 `[360, 400)`）的末态低 Re 单元。连续场使用准备阶段的逐格水力直径、胞元长度与比表面积。程序将重建 Re 的格数及极值与原生末态 `nu_raw` 样本核对，并逐格核对保存的 `h_v`。场证据缺失、入口超出允许范围或 Re 超出裕度上限（空气 17,600，水 56,100）均拒绝此例外。
 批次保留严格资格、越界记录，并在评估例外时将低 Re 判定写入 `acceptance.low_re_corners`。严格设计资格由 `qualification.design.eligible` 给出。独立的质量研究专家开关可允许二维或三维算例的入口及高 Re 外推；仅凭该开关通过的候选不能通过低 Re 死角准入。
 在研究与优化模式（`python/postprocess/research_admission.py`）中，`allow_df_speed_admission=true` 允许将处于准备应用速度窗（`application_u_mps`）内但超出严格准入窗 `[0.9 * L, 1.1 * U]` 的入口速度纳入研究排序，同时保留严格速度拒因并附注 `"no measured data at this speed"`；超出 `application_u_mps` 的速度仍在前处理阶段硬拒绝。`allow_calibration_transfer=true` 允许接纳已批准的空气/水尺寸与未知端口迁移以及水侧和 Gyroid 空气侧的胞元几何迁移标志。
 在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`。
@@ -213,7 +213,7 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 推荐默认参数研究固定外包尺寸（`L_dom_m`、`H_dom_m`、`Lz_m`），优化胞元与端口 5 个变量（`L_cell_mm`、`t_wall_mm`、`w_frac`、`in_ctr_frac`、`out_ctr_frac`）；变外包尺寸模式保留为高级选项。
 在 `experimental` 模式下，`resolve_parametric_drag_basis` 直接调用 `_native_df.quick_side_selection` 校验整个胞元参数盒，不在 Python 中复制比值或表值，并拒绝跨越不同真实阻力规则的参数盒。
 在 `cfd_smooth` 模式下，普通 `co2` 侧解析其真实 `CO2-user-fixed` 来源（`co2-fixed-factors-20261009-v1`），其余光滑侧解析 `CFD-smooth-wall`（`water-sco2-cfd-fixed-v2`）。
-在临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下，参数路径取消 5% 低 Re 热量占比上限（`max_low_re_heat_share` 允许 `[0, 1]`，默认 `1.0`），仍执行完整场证据、Re 重建与 `h_v` 校验并记录双侧占比，将低 Re 方案保留在探索轨，同时继续拒绝高 Re 越界、入口窗越界与 `allow_nu_re_extrapolation=true`。只读归档校验仍兼容以 `max_low_re_heat_share = 0.05` 冻结的 PR 4b 参数归档。
+在临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下，参数路径取消 5% 低 Re 热量占比上限（`max_low_re_heat_share` 允许 `[0, 1]`，默认 `1.0`）。显式开启 `allow_low_re_corners = true` 时，仍对低于原标定下限的单元（含下侧 10% 裕度段）执行完整场证据、Re 重建与 `h_v` 校验并记录双侧占比，将低 Re 方案保留在探索轨（不得成为正式推荐），同时继续拒绝高 Re 越界、入口窗越界与 `allow_nu_re_extrapolation=true`。只读归档校验仍兼容以 `max_low_re_heat_share = 0.05` 冻结的 PR 4b 参数归档。
 `check_analytic_feasibility` 依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度，以及粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）。
 预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
 显式指定 `flags.fixed_port_x_cells` 时，预筛与三维准备使用相同格宽。边界移动时各格开度可以不变，因此完整掩膜签名还包含 x 方向的格宽。参数空间记录仅在使用该网格时写入 `fixed_port_x_cells`。

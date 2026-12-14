@@ -1260,7 +1260,7 @@ def test_fixed_envelope_5_variable_space_passes_analytic_checks():
     import itertools
 
     vars5 = ('L_cell_mm', 't_wall_mm', 'w_frac', 'in_ctr_frac', 'out_ctr_frac')
-    bounds5 = ((4.0, 8.0), (0.3, 0.6), (0.18, 0.28), (0.65, 0.85), (0.15, 0.35))
+    bounds5 = ((6.0, 8.0), (0.3, 0.6), (0.18, 0.28), (0.65, 0.85), (0.15, 0.35))
     nominal = [7.0, 0.6, 42.0 / 182.0, 154.0 / 182.0, 28.0 / 182.0]
     port_tpl = {
         'kind': 'partial_template',

@@ -300,6 +300,7 @@ def detect_transfer_and_extrapolation_flags(
     acceptance: Mapping[str, Any],
     *,
     max_low_re_heat_share_cap: float = MAX_APPROVED_LOW_RE_HEAT_SHARE,
+    allow_low_re_within_margin: bool = False,
 ) -> dict[str, Any]:
     """Detect transfer, extrapolation, and research-exception flags with item-by-item matching."""
     if (isinstance(max_low_re_heat_share_cap, bool)
@@ -309,6 +310,8 @@ def detect_transfer_and_extrapolation_flags(
         raise ValueError(
             f'max_low_re_heat_share_cap must be in [0, 1], got {max_low_re_heat_share_cap!r}'
         )
+    if type(allow_low_re_within_margin) is not bool:
+        raise ValueError('allow_low_re_within_margin must be a boolean')
     low_re_cap = float(max_low_re_heat_share_cap)
     transfer_flags: list[str] = []
     transfer_sources: list[dict[str, Any]] = []
@@ -458,7 +461,7 @@ def detect_transfer_and_extrapolation_flags(
                         cap_violations.append(
                             f'{side}:low_re_heat_share_exceeds_cap({val:.5f}>{low_re_cap:.2f})'
                         )
-                elif limit_ok and val > eff_limit:
+                elif corner.get('passed') is True and limit_ok and val > eff_limit:
                     cap_violations.append(
                         f'{side}:low_re_heat_share_exceeds_limit({val:.5f}>{eff_limit:.5f})'
                     )
@@ -479,15 +482,59 @@ def detect_transfer_and_extrapolation_flags(
                     all_low_re_checks = False
                     break
                 src = tuple(str(p) for p in (chk.get('source') or ()))
-                if not (chk.get('group') == 'final'
-                        and chk.get('status') == 'outside_limit'
-                        and chk.get('quantity') == 'Re'
-                        and len(src) == 3
-                        and src[0] in ('nu', 'nu_raw')
-                        and chk.get('side') in ('A', 'B')):
+                status = chk.get('status')
+                base_ok = (
+                    chk.get('group') == 'final'
+                    and chk.get('quantity') == 'Re'
+                    and len(src) == 3
+                    and src[0] in ('nu', 'nu_raw')
+                    and chk.get('side') in ('A', 'B')
+                )
+                if base_ok and status == 'outside_limit':
+                    row_ok = True
+                elif base_ok and allow_low_re_within_margin and status == 'within_margin':
+                    bnds = chk.get('bounds')
+                    cmin = chk.get('minimum')
+                    cmax = chk.get('maximum')
+                    side_key = str(chk['side'])
+                    param_fluid = params.get('fluid_type_' + side_key) if isinstance(params, Mapping) else None
+                    param_topo = params.get('tpms_type') if isinstance(params, Mapping) else None
+                    if (
+                        chk.get('constraint', 'parameter') == 'parameter'
+                        and src[1] in ('air', 'water')
+                        and src[2] in ('Gyroid', 'Diamond')
+                        and (param_fluid is None or src[1] == param_fluid)
+                        and (param_topo is None or src[2] == param_topo)
+                        and isinstance(bnds, (list, tuple)) and len(bnds) == 2
+                        and isinstance(cmin, (list, tuple)) and len(cmin) >= 1
+                        and isinstance(cmax, (list, tuple)) and len(cmax) >= 1
+                    ):
+                        lo_b = _finite_real(bnds[0])
+                        hi_b = _finite_real(bnds[1])
+                        obs_min = _finite_real(cmin[0])
+                        obs_max = _finite_real(cmax[0])
+                        ab = chk.get('allowed_bounds')
+                        ab_ok = True
+                        if ab is not None:
+                            if not isinstance(ab, (list, tuple)) or len(ab) != 2:
+                                ab_ok = False
+                            else:
+                                ab_lo = _finite_real(ab[0])
+                                ab_ok = (ab_lo is not None and obs_min is not None and obs_min >= ab_lo)
+                        row_ok = (
+                            ab_ok
+                            and lo_b is not None and hi_b is not None
+                            and obs_min is not None and obs_max is not None
+                            and 0.0 <= obs_min < lo_b and obs_max <= hi_b
+                        )
+                    else:
+                        row_ok = False
+                else:
+                    row_ok = False
+                if not row_ok:
                     all_low_re_checks = False
                     break
-                matched_corner_keys.add((str(chk['group']), str(chk['side']), src, str(chk['status'])))
+                matched_corner_keys.add((str(chk['group']), str(chk['side']), src, str(status)))
             corner_approved = all_low_re_checks and bool(matched_corner_keys)
 
     design_qual = qualification.get('design') or {}
