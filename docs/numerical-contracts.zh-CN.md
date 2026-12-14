@@ -247,7 +247,24 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约记录 `nearest_infeasible_index`。
 方案资格遵循公共验证策略：正式工况与获批探索工况共存时归为探索轨。
 报告同时给出总体超体积以及在同一冻结参考点下独立计算的正式轨与探索轨超体积。
-`optimization_parametric_v1` 仅持久化粗网记录（`verification_coverage = none`、`recommendation_track = not_final_checked`），不发布细网核验与最终推荐轨。
+`optimization_parametric_v1` 通过 `python/applications/optimization/parametric_fine_check.py` 支持自动与按需单点细网终验。
+纯粗网记录保持 `verification_coverage = none` 与 `recommendation_track = not_final_checked`。
+显式关闭细网终验（`fine_check.enabled = false`）时，全部已完成方案保持 `pending_fine_check`，`verification_coverage = none`，存在粗网候选时 `recommendation_track = pending_fine_check`。
+自动细网终验遵循正式优先预算：先从正式粗网前沿 `P(F)` 确定性选取至多 `k_fine = 3` 个代表点（按 `(U, R)` 去重并用质量、体积、索引破平后取最低压降 `R`、最高换热 `U` 与归一化最近理想折中点），遇翻转或物理失败后剔除并对剩余正式池重求前沿顺延补核，全研究自动上限为 `max_fine_checks = k_fine + 2`（共 5 点）。
+仅当正式池 `F` 已无待核点且 0 点通过细网时，自动预算才转向探索前沿 `P(E)`。
+每个已完成方案记录单点状态 `point_verification_status`：`pending_fine_check`、`passed_formal`、`passed_exploration`、`flipped`、`fine_failed_physical` 或 `fine_missing_or_corrupt`（缺失或损坏时中止当前核验并报错）。
+`verification_coverage` 采用互斥三态：未执行细网复核记 `none`；已执行复核且当前优先池仍有待核点记 `partial`；其余记 `complete`。
+`recommendation_track` 在正式池已有至少 1 个通过点时记 `formal`；仅当正式池无待核且无通过且探索池有通过点时记 `exploration`；优先池尚无通过且仍有待核时记 `not_final_checked`（关闭细网时为 `pending_fine_check`）；无合格候选时记 `none`。
+研究分别持久化四类索引：`coarse_pareto_indices`、`formal_coarse_pareto_indices`、`verified_pareto_indices`（仅限已核子集，非全部设计的细网前沿）与 `recommended_indices`。
+按需单点终验作为可取消工作进程作业（`optimization.fine_check`）在隔离暂存目录求解，通过新建目录或独占锁原子发布，并校验输入篡改与单调递增的 `recommendation_revision`，防止迟到结果覆盖较新的推荐结论。
+在细网终验求解前，程序对入选方案的活跃可制造变量执行取整（BO 搜索本身保持连续）：`L_cell_mm` 按 `0.1 mm`、`t_wall_mm` 按 `0.05 mm`、端口宽度与中心位置（`w_frac`、`in_ctr_frac`、`out_ctr_frac`）按物理横向长度 `1 mm`（用该方案横向跨度换算并回算比例）四舍五入。
+若最近格点跨出研究盒界，则向盒内夹紧至 `[lo, hi]` 内的最近可制造步长；随后执行 `check_analytic_feasibility` 解析复核，若盒内无可制造格点或解析复核失败，则该方案标为 `flipped`（附 `rounding_analytic_reject` 原因）且不得推荐。
+对解析通过的取整方案，终验在粗网与细网上分别求解取整设计，以两者的粗/细网差执行 1% 门限比较，并以取整设计作为推荐，同时记录原始 BO 点、取整点以及 `delta_U` 与 `delta_R`。
+细网终验沿用研究冻结策略（临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下参数上限默认 `1.0`、允许 `[0, 1]`，读取 PR 4b 归档时保持冻结 `0.05`），继续强制 `allow_nu_re_extrapolation = false`、高 Re 拒入与入口窗校验，并将含低 Re 单元的方案严格限制在探索轨。
+细网终验证据与导出表格均记录粗网与细网的分侧低 Re 热量占比。
+使用大量低 Re 换热的优化结果依赖该临时假设（固定外包算例中水侧低 Re 热量占比最高达 61%）。
+`optimization.load_design` 按显式指定的 `condition_id` 与 `grid`（`coarse` 或 `fine`）载入参数方案（`fine` 始终载入取整细网设计，`coarse` 在已存在已完成的取整粗网批次时载入取整粗网设计，否则载入原始 BO 粗网设计），完整回填几何、端口、网格、流体与求解设置，清空旧表单字段（如 `zones`、旧 `fixed_port_x_cells` 与 `mass_flow_kg_s`），并按 `rtol = 1e-12, atol = 0` 核验双侧入口总质量流量。
+`pareto_io.export_pareto_data` 与 `records.read_record` 支持 `optimization_parametric_v1`，重开后保持全部核验、取整、分侧低 Re 占比与推荐标签一致，且绝不为失败方案编造坐标。
 粗网参数批次省略求解中段检查点（`checkpoint.h5`）。
 暂停在工况边界与方案边界检查，取消通过 `cancel_check` 回调协作检查。
 中断的粗网批次在续算时从头重跑未完成工况。

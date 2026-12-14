@@ -89,7 +89,7 @@ The normalized configuration uses the field names from `ComputeConfig.to_dict()`
 | `design.sensitivity_sweep` | Topology, fixed inputs, two different axes, screening metric and 3–25 steps | Axis values and a grid indexed by y, then x. A failed point is null. The response gives the failure count, first failure and scope note. |
 | `record.list` | Optional integer `limit` (1–20, default 10) and opaque `cursor` | Public summaries and nullable `next_cursor`. |
 | `record.read` | One opaque `ref` from the public list | Public identity, saved state, metric and claim evidence, and field names. |
-| `optimization.load_design` | `study_dir`, `design_index` and `current_config` | The saved continuous-field case in `config`, after the geometry, field and mass-flow checks. |
+| `optimization.load_design` | `study_dir`, `design_index`, `current_config`, plus explicit `condition_id` and `grid` (`coarse` or `fine`) for `optimization_parametric_v1` | The saved case in `config` (all fields filled and old fields cleared, mass flows verified to `rtol = 1e-12, atol = 0`), plus parametric verification and recommendation labels when applicable. |
 
 For the two TPMS queries, each numeric input must be greater than zero. Use absolute inlet
 temperature and pressure. The wall must be thinner than the cell. The geometry model applies
@@ -247,6 +247,7 @@ A replacement worker never signals a stored PID.
 | `run.resume` | Yes | Yes | Pause | New `run.resume` job |
 | `quick_design.search` | Yes | No | Cancel and keep finished rows | None |
 | `optimization.study`, `optimization.resume`, `optimization.repeat` | Yes | Yes | Pause | New `optimization.resume` job |
+| `optimization.fine_check` | Yes | No | Cancel and keep earlier committed results | None |
 | `optimization.export_ntop` | No | No | Finish | None |
 
 Only advertised routes accept submits. For a submitted or running job the worker records a supported
@@ -309,7 +310,7 @@ Continuous-field studies (`format = optimization_v1` or omitted) take `config`, 
 A null condition table uses the current case.
 Null mass requirements select the heat and pressure-drop objectives.
 Parametric 3D studies require `format = optimization_parametric_v1` and `zones.enabled = false`.
-They take `config`, `conditions` (1 to 4 entries or null), `parametric_space`, `parametric_requirements`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, and a new `output_dir`.
+They take `config`, `conditions` (1 to 4 entries or null), `parametric_space`, `parametric_requirements`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, optional `fine_check`, and a new `output_dir`.
 Supported parametric methods are `qlognehvi`, `qlognei`, and `sobol`.
 The recommended default parametric study keeps `L_dom_m`, `H_dom_m`, and `Lz_m` fixed.
 It optimizes `L_cell_mm`, `t_wall_mm`, `w_frac`, `in_ctr_frac`, and `out_ctr_frac`.
@@ -323,9 +324,14 @@ To repeat either format through the worker or CLI, give `optimization.repeat` th
 Both routes dispatch on the saved `format` and require a new `output_dir`.
 Coarse-grid parametric studies pause at condition and design boundaries and check cancellation through `cancel_check` callbacks.
 On resume, an interrupted coarse batch reruns its unfinished condition from the start.
-All three routes accept an optional positive integer `workers` for the condition pool.
+To run an automatic or on-demand single-point fine-grid check on a completed `optimization_parametric_v1` study, submit `optimization.fine_check` with `study_dir`, optional `mode` (`single` or `auto`), `design_index` (for `single`), optional `output_dir` (new self-contained directory that keeps `study_dir` read-only), optional `expected_revision`, optional `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol` (`<= 0.01`), `k_fine`, `max_extra_after_flips`, and `workers`.
+`optimization.fine_check` supports cancel and does not support pause.
+Before solving, it applies manufacturable rounding (`L_cell_mm` to `0.1 mm`, `t_wall_mm` to `0.05 mm`, active port width and center positions to `1 mm` of physical length, clamped inward to study-box bounds and checked analytically) and evaluates the rounded design on both the coarse and fine grids.
+In-place publication uses an isolated staging directory and an exclusive study lock, rejects concurrent tampering, and rejects stale revisions (`optimization.stale_recommendation`) so a late result never overwrites a newer recommendation.
+All four optimization routes accept an optional positive integer `workers` for the condition pool.
 The pool respects the job CPU limit.
-In the current release, GUI study submission, GUI resume, `optimization_live` view, `records.py` readers, and `optimization.export_ntop` support continuous-field `optimization_v1` studies only.
+`records.py` (`read_record`) and `pareto_io.py` (`export_pareto_data`) support both `optimization_v1` and `optimization_parametric_v1` records and preserve verification, rounding, per-side low-Re share, and recommendation labels.
+In the current release, GUI study submission, GUI resume, and `optimization.export_ntop` support continuous-field `optimization_v1` studies only; GUI support for parametric studies belongs to PR 5.
 Before GUI resume of a continuous-field study, the GUI reads the method, condition count, and dimension from the immutable input.
 The job child runs the optimizer and its Torch code.
 A large condition table uses the same file-backed submit as other job arguments, even when it exceeds 16 MiB.

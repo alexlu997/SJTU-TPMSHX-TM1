@@ -146,6 +146,12 @@
           ]
         },
         "allow_nu_re_extrapolation": {"const": false},
+        "fine_check": {
+          "anyOf": [
+            {"$ref": "tm1:protocol/1/routes/optimization.study#/$defs/parametric_fine_check"},
+            {"type": "null"}
+          ]
+        },
         "output_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
         "workers": {"type": "integer", "minimum": 1}
       },
@@ -162,6 +168,46 @@
         "seed",
         "output_dir"
       ],
+      "additionalProperties": false
+    },
+    "parametric_fine_check": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "k_fine": {"type": "integer", "minimum": 1},
+        "max_extra_after_flips": {"type": "integer", "minimum": 0},
+        "max_fine_checks": {"type": "integer", "minimum": 1},
+        "fine_grid": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 3},
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {"type": "null"}
+          ]
+        },
+        "fine_fixed_port_x_cells": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 2},
+              "minItems": 5,
+              "maxItems": 5
+            },
+            {"type": "null"}
+          ]
+        },
+        "fine_metric_tol": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.01,
+          "default": 0.01,
+          "x-unit": "1"
+        }
+      },
+      "required": [],
       "additionalProperties": false
     },
     "parametric_space": {

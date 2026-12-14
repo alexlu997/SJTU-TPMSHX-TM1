@@ -53,6 +53,7 @@ def test_restart_observes_the_live_child_lock_then_its_terminal_record(tmp_path,
     ('run.full', {}, ['cancel']), ('run.full', {'checkpoint_interval_s': 2}, ['cancel', 'pause']),
     ('run.resume', {}, ['cancel', 'pause']), ('quick_design.search', {}, ['cancel']),
     *[(route, {}, ['cancel', 'pause']) for route in ('optimization.study', 'optimization.resume', 'optimization.repeat')],
+    ('optimization.fine_check', {}, ['cancel']),
     ('optimization.export_ntop', {}, []),
 ])
 def test_control_matrix(tmp_path, route, args, actions):

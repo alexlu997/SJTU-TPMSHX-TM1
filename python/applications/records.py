@@ -107,10 +107,14 @@ def _condition(directory, row):
     return dict(row, claims=claims)
 
 
+_OPTIMIZATION_FORMATS = ('optimization_v1', 'optimization_parametric_v1')
+
+
 def _optimization(path, kind):
     data = read_json(path)
     report = kind != 'optimization_input'
-    if (data.get('format') != 'optimization_v1' or ('history' in data) != report
+    fmt = data.get('format')
+    if (fmt not in _OPTIMIZATION_FORMATS or ('history' in data) != report
             or report and 'status' not in data):
         raise ValueError('invalid optimization record for this entry file')
     body = dict(data)
@@ -118,6 +122,7 @@ def _optimization(path, kind):
     if kind == 'optimization_live':
         body['history'] = [dict(row, batch={'status': 'not_read_live'}) for row in data['history']]
     elif report:
+        fine_checks = data.get('fine_checks') if isinstance(data.get('fine_checks'), dict) else {}
         designs = []
         for row in data['history']:
             directory = path.parent / row['directory']
@@ -127,9 +132,40 @@ def _optimization(path, kind):
                 batch = dict(batch, conditions=[_condition(directory, item) for item in batch['conditions']])
             else:
                 batch = dict(status='in_progress' if data['status'] == 'running' else 'not_recorded')
-            designs.append(dict(row, batch=batch))
+            entry = dict(row, batch=batch)
+            if fmt == 'optimization_parametric_v1':
+                fc = fine_checks.get(str(row.get('index')))
+                if isinstance(fc, dict) and isinstance(fc.get('directory'), str):
+                    fine_dir = path.parent / fc['directory']
+                    fine_batch_file = fine_dir / 'batch.json'
+                    if fine_batch_file.is_file():
+                        fine_batch = read_json(fine_batch_file)
+                        fine_batch = dict(
+                            fine_batch,
+                            conditions=[_condition(fine_dir, item) for item in fine_batch['conditions']],
+                        )
+                    elif fc.get('fine_summary') is None and (fine_dir / 'fine_check.json').is_file():
+                        fine_batch = dict(status='not_run')
+                    else:
+                        fine_batch = dict(status='missing')
+                    entry['fine_batch'] = fine_batch
+                    rounding = fc.get('rounding') if isinstance(fc.get('rounding'), dict) else None
+                    rc_rel = rounding.get('coarse_rounded_directory') if isinstance(rounding, dict) else None
+                    if isinstance(rc_rel, str) and rc_rel != row.get('directory'):
+                        rc_dir = path.parent / rc_rel
+                        rc_batch_file = rc_dir / 'batch.json'
+                        if rc_batch_file.is_file():
+                            rc_batch = read_json(rc_batch_file)
+                            rc_batch = dict(
+                                rc_batch,
+                                conditions=[_condition(rc_dir, item) for item in rc_batch['conditions']],
+                            )
+                        else:
+                            rc_batch = dict(status='missing')
+                        entry['coarse_rounded_batch'] = rc_batch
+            designs.append(entry)
         body['history'] = designs
-    view = _view(kind, data['format'], body,
+    view = _view(kind, fmt, body,
                  state=data.get('status', _missing()), record_id=data.get('study_id', _missing()),
                  created_utc=data.get('created_utc', _missing()), updated_utc=data.get('updated_utc', _missing()),
                  inputs=data.get('conditions', _missing()), provenance=data.get('software_versions', _missing()),
@@ -220,7 +256,7 @@ def _selected_condition(entry):
     from tm1.file_io.result_io import load_result_header
 
     report = read_json(entry.member('file'))
-    if report.get('format') != 'optimization_v1' or report.get('status') not in ('completed', 'cancelled', 'failed'):
+    if report.get('format') not in _OPTIMIZATION_FORMATS or report.get('status') not in ('completed', 'cancelled', 'failed'):
         raise ValueError('public records require a final optimization report')
     design = report['history'][entry.history_index]
     batch = read_json(entry.companion('batch_file', 'file', design['directory'], 'batch.json'))
