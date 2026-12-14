@@ -259,3 +259,13 @@ sF_air(L, t) = table(clamp(L, 6, 8), clamp(t, 0.3, 0.5)) * R
 用 `test_native_prepare_adapter_3d.py` 检查通道对称性限制。
 用 `test_quick_design_dialog.py` 和 `test_ui_retirement_regressions.py` 检查界面。
 重做上海 4 月 1 日和 7 日两种阻力模式的回归。比对全部 1879 行水侧 Nu 和全部 15 项 D1 结果。
+
+### ASSUMP-PARAMETRIC-LOW-RE-NU
+
+**临时未经验证的假设（2026-12-14）。** 在三维参数优化路径（`optimization_parametric_v1`）及其细网复核中，暂假设空气与水 Nu 关联式在原标定雷诺数下限（水 `Re < 90`，空气 `Re < 400`）以下仍保持准确。
+
+**原因。** PR 4b 错列水–空气参数 BO 实跑中，几乎全部非解析失败均来自水侧低 Re 死角单元触发 5% 热量占比上限（P-3 11/18、P-1 5/14 与 5/15），导致搜索连续失败早停。
+
+**范围与保留护栏。** 参数路径取消双侧 5% 低 Re 热量占比上限（`PARAMETRIC_MAX_LOW_RE_HEAT_SHARE = 1.0`，允许 `[0, 1]`，默认 `1.0`）。显式开启 `allow_low_re_corners = true` 时，程序对所有低于原标定下限（水 `< 90`、空气 `< 400`）的末态单元——包括下侧 10% 裕度段（水 `[81, 90)`、空气 `[360, 400)`）——经由 [research_admission.py](../python/postprocess/research_admission.py) 执行完整场证据、Re 重建与 `h_v` 校验，并计算、记录和展示每侧低 Re 热量占比。高 Re 外推（含上侧 10% 裕度段：空气 `(16000, 17600]`、水 `(51000, 56100]`）不能进入探索轨。入口适用窗与前处理速度硬窗（`application_u_mps`）继续生效。必须保持 `allow_nu_re_extrapolation = false`。仅落入下侧 10% 裕度段时，原生严格 `design_eligible` 可保持 `true`，但 `claims.extrapolated = true` 仍阻止正式资格；低于该裕度段时 `design_eligible = false`。两类情形下，包含低 Re 单元的方案均仅可进入探索轨（不得成为正式推荐）。快速设计三维复核、连续场 D1（`optimization_v1`）、严格设计资格与公共默认 `DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05` 均不改变。
+
+**何时修改。** 当水（`Re < 90`）与空气（`Re < 400`）的低 Re 段 Nu CFD 或实验标定数据到位时，更新 [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) 及对应物性/关联式模块中的 Re 下限或关联式；随后在 [verification_policy.py](../python/postprocess/verification_policy.py) 调整或恢复 `PARAMETRIC_MAX_LOW_RE_HEAT_SHARE`（若重新设限则在 `validate_parametric_research_policy` 恢复上限校验），并同步更新 [optimization.study.json](../python/applications/protocol/schemas/v1/routes/optimization.study.json) 的 `parametric_args.properties.max_low_re_heat_share`。修改后运行 `test_verification_policy.py`、`test_parametric_space_and_objectives.py`、`test_parametric_optimizer.py`、`test_protocol.py`、`test_verify_3d.py` 和 `test_multi_condition_batch.py`，并复跑 D1 15 项逐比特比对、上海 4 月 1 日 16 组回归与 1879 行水侧 Nu 核对。

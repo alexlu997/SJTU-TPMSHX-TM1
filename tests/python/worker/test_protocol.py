@@ -145,15 +145,20 @@ def test_schema_files_and_config_mapping():
         q_batch=1,
         seed=7,
         allow_low_re_corners=True,
-        max_low_re_heat_share=0.05,
+        max_low_re_heat_share=1.0,
         allow_nu_re_extrapolation=False,
         output_dir='new',
     )
     catalog.validate('optimization.study', 'args', param_study)
+    # Old PR 4b 0.05 value and omitted max_low_re_heat_share both validate on parametric path.
+    catalog.validate('optimization.study', 'args', dict(param_study, max_low_re_heat_share=0.05))
+    catalog.validate('optimization.study', 'args', {k: v for k, v in param_study.items() if k != 'max_low_re_heat_share'})
     for bad_param in (
         dict(param_study, field_spec={}),
         dict(param_study, mass_requirements=None),
-        dict(param_study, max_low_re_heat_share=0.06),
+        dict(param_study, max_low_re_heat_share=1.01),
+        dict(param_study, max_low_re_heat_share=-0.01),
+        dict(param_study, max_low_re_heat_share=True),
         dict(param_study, allow_nu_re_extrapolation=True),
         dict(param_study, method='qlognparego'),
         dict(study, parametric_space=param_study['parametric_space']),

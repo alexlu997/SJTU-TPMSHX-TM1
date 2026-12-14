@@ -130,7 +130,10 @@ def parametric_study_arguments(
     **policy_and_options,
 ):
     """Make a portable optimization_parametric_v1 submission from validated study settings."""
-    from tm1.postprocess.verification_policy import validate_parametric_research_policy
+    from tm1.postprocess.verification_policy import (
+        PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
+        validate_parametric_research_policy,
+    )
     from .multi_condition import validate_inlet_temperatures
     from .parametric_objectives import validate_parametric_requirements
     from .parametric_space import PARAMETRIC_SPACE_FORMAT
@@ -158,7 +161,7 @@ def parametric_study_arguments(
 
     options = dict(policy_and_options)
     allow_low_re_corners = options.pop('allow_low_re_corners', False)
-    max_low_re_heat_share = options.pop('max_low_re_heat_share', 0.05)
+    max_low_re_heat_share = options.pop('max_low_re_heat_share', PARAMETRIC_MAX_LOW_RE_HEAT_SHARE)
     allow_df_speed_admission = options.pop('allow_df_speed_admission', False)
     allow_calibration_transfer = options.pop('allow_calibration_transfer', None)
     allow_nu_re_extrapolation = options.pop('allow_nu_re_extrapolation', False)

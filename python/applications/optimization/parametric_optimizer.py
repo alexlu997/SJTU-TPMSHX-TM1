@@ -29,6 +29,7 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.file_io.text_file import write_text
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
+    PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     PER_SIDE_ACCURACY_STATEMENT,
     validate_parametric_research_policy,
 )
@@ -957,16 +958,34 @@ def _verify_saved_design_batch(
             f'parametric design {index} batch.json has unsupported format or backend: '
             f'{batch_doc.get("format")!r}/{batch_doc.get("backend")!r}'
         )
-    # Reject policy drift or high-Re bypass in any saved batch record.
+    # Reject policy drift, invalid policy types, or high-Re bypass in any saved batch record.
     if batch_doc.get('allow_nu_re_extrapolation', False) is not False:
         raise ValueError(f'parametric design {index} batch.json enables forbidden allow_nu_re_extrapolation')
-    if (
-        bool(batch_doc.get('allow_low_re_corners', False)) != bool(frozen['allow_low_re_corners'])
-        or float(batch_doc.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE))
-        != float(frozen['max_low_re_heat_share'])
-        or bool(batch_doc.get('allow_df_speed_admission', False)) != bool(frozen['allow_df_speed_admission'])
-        or bool(batch_doc.get('allow_calibration_transfer', False)) != bool(frozen['allow_calibration_transfer'])
-    ):
+    for bool_key in ('allow_low_re_corners', 'allow_df_speed_admission', 'allow_calibration_transfer'):
+        raw_bool = batch_doc.get(bool_key, False)
+        if type(raw_bool) is not bool:
+            raise ValueError(f'parametric design {index} batch.json {bool_key} must be a boolean, got {raw_bool!r}')
+        if raw_bool is not bool(frozen[bool_key]):
+            raise ValueError(f'parametric design {index} batch.json policy differs from frozen study policy')
+    if 'max_low_re_heat_share' in batch_doc:
+        if 'allow_low_re_corners' not in batch_doc:
+            raise ValueError(f'parametric design {index} batch.json missing allow_low_re_corners')
+        raw_share = batch_doc['max_low_re_heat_share']
+        if isinstance(raw_share, bool) or not isinstance(raw_share, (int, float)) or not np.isfinite(raw_share):
+            raise ValueError(
+                f'parametric design {index} batch.json max_low_re_heat_share must be a finite number, got {raw_share!r}'
+            )
+        batch_share = float(raw_share)
+    else:
+        # research_admission.low_re_corner_settings omits both keys only for (False, 0.05).
+        if (
+            'allow_low_re_corners' in batch_doc
+            or bool(frozen['allow_low_re_corners']) is not False
+            or float(frozen['max_low_re_heat_share']) != DEFAULT_MAX_LOW_RE_HEAT_SHARE
+        ):
+            raise ValueError(f'parametric design {index} batch.json missing max_low_re_heat_share')
+        batch_share = DEFAULT_MAX_LOW_RE_HEAT_SHARE
+    if batch_share != float(frozen['max_low_re_heat_share']):
         raise ValueError(f'parametric design {index} batch.json policy differs from frozen study policy')
     cond_rows = batch_doc.get('conditions')
     if not isinstance(cond_rows, list):
@@ -1089,20 +1108,33 @@ def _validate_saved_parametric_policy(data: Mapping[str, Any], label: str) -> No
         raise ValueError(f'{label}: missing parametric_requirements')
     if 'allow_nu_re_extrapolation' in req_doc:
         raise ValueError(f'{label}: parametric_requirements must not include allow_nu_re_extrapolation')
-    validate_parametric_research_policy(
-        data.get('allow_low_re_corners', False),
-        data.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+    required_policy_keys = (
+        'allow_low_re_corners',
+        'max_low_re_heat_share',
+        'allow_df_speed_admission',
+        'allow_calibration_transfer',
+    )
+    for key in required_policy_keys:
+        if key not in data:
+            raise ValueError(f'{label}: missing top-level policy key {key!r}')
+        if key not in space_doc:
+            raise ValueError(f'{label}: missing parametric_space policy key {key!r}')
+    top_policy = validate_parametric_research_policy(
+        data['allow_low_re_corners'],
+        data['max_low_re_heat_share'],
         allow_nu_re_extrapolation=data.get('allow_nu_re_extrapolation', False),
-        allow_df_speed_admission=data.get('allow_df_speed_admission', False),
-        allow_calibration_transfer=data.get('allow_calibration_transfer', False),
+        allow_df_speed_admission=data['allow_df_speed_admission'],
+        allow_calibration_transfer=data['allow_calibration_transfer'],
     )
-    validate_parametric_research_policy(
-        space_doc.get('allow_low_re_corners', False),
-        space_doc.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+    space_policy = validate_parametric_research_policy(
+        space_doc['allow_low_re_corners'],
+        space_doc['max_low_re_heat_share'],
         allow_nu_re_extrapolation=space_doc.get('allow_nu_re_extrapolation', False),
-        allow_df_speed_admission=space_doc.get('allow_df_speed_admission', False),
-        allow_calibration_transfer=space_doc.get('allow_calibration_transfer', False),
+        allow_df_speed_admission=space_doc['allow_df_speed_admission'],
+        allow_calibration_transfer=space_doc['allow_calibration_transfer'],
     )
+    if top_policy != space_policy:
+        raise ValueError(f'{label}: top-level research policy conflicts with parametric_space policy')
 
 
 def _fixed_parametric_input(path: Path) -> dict[str, Any]:
@@ -1390,7 +1422,7 @@ def run_parametric_optimization(
     min_cells_per_axis: int = DEFAULT_MIN_CELLS_PER_AXIS,
     min_port_width_m: float = DEFAULT_MIN_PORT_WIDTH_M,
     allow_low_re_corners: bool = False,
-    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    max_low_re_heat_share: float = PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
@@ -1543,7 +1575,7 @@ def _run_parametric_optimization(
     min_cells_per_axis: int = DEFAULT_MIN_CELLS_PER_AXIS,
     min_port_width_m: float = DEFAULT_MIN_PORT_WIDTH_M,
     allow_low_re_corners: bool = False,
-    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    max_low_re_heat_share: float = PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
@@ -2044,6 +2076,8 @@ def _run_parametric_optimization(
             allow_df_speed_admission=policy['allow_df_speed_admission'],
             allow_calibration_transfer=policy['allow_calibration_transfer'],
             mid_solve_checkpoint=False,
+            low_re_eligibility_cap=policy['max_low_re_heat_share'],
+            include_low_re_margin=policy['allow_low_re_corners'],
             **notifications,
         )
 

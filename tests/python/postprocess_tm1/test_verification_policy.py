@@ -364,6 +364,14 @@ def test_strict_grid_refinement_check_and_policy_caps():
     assert policy['allow_nu_re_extrapolation'] is False
     assert policy['max_low_re_heat_share'] == 0.05
 
+    default_param = vp.validate_parametric_research_policy(True)
+    assert default_param['max_low_re_heat_share'] == 1.0
+    assert vp.PARAMETRIC_MAX_LOW_RE_HEAT_SHARE == 1.0
+    assert vp.MAX_APPROVED_LOW_RE_HEAT_SHARE == 0.05
+    for bad_share in (-0.01, 1.01, float('nan'), float('inf'), True):
+        with pytest.raises(ValueError, match='fraction from 0 to 1'):
+            vp.validate_parametric_research_policy(True, bad_share)  # type: ignore[arg-type]
+
 
 def test_per_side_drag_source_mismatch_rejects_different_real_rules():
     """Different real drag rules on the same side fail single-basis consistency."""
@@ -389,3 +397,142 @@ def test_per_side_drag_source_mismatch_rejects_different_real_rules():
     assert summary['formal_eligible'] is False
     assert summary['exploration_eligible'] is False
     assert any('mixed_drag_source_within_candidate' in r for r in summary['unapproved_rejects'])
+
+
+def test_parametric_low_re_uncapped_eligibility_and_shared_5pct_default():
+    """Parametric cap=1.0 admits low-Re > 5% to exploration only; default cap stays 0.05."""
+    qual_low_re = {
+        'design': {'status': 'rejected', 'eligible': False, 'reasons': ['applicability'],
+                   'requirements': {'applicability': False, 'model_scope': True}},
+        'optimization': {'status': 'failed', 'passed': False, 'reasons': ['applicability'], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    claims_low_re = {
+        'extrapolated': True,
+        'ranges': [{
+            'group': 'final', 'side': 'B', 'source': ['nu_raw', 'water', 'Gyroid'],
+            'status': 'outside_limit', 'extrapolated': True,
+        }],
+    }
+    corner_uncapped = {
+        'passed': True, 'max_heat_share': 1.0, 'reasons': [],
+        'sides': {'A': {'heat_share': 0.14}, 'B': {'heat_share': 0.42}},
+        'outside_checks': [{
+            'group': 'final', 'side': 'B', 'quantity': 'Re',
+            'source': ['nu_raw', 'water', 'Gyroid'], 'status': 'outside_limit',
+        }],
+    }
+    acceptance_uncapped = {'passed': True, 'strict_passed': False, 'low_re_corners': corner_uncapped}
+
+    # Default 4-arg call keeps the 5% cap (Quick Design and non-parametric callers).
+    el_default = vp.detect_transfer_and_extrapolation_flags({}, qual_low_re, claims_low_re, acceptance_uncapped)
+    assert el_default['formal_eligible'] is False
+    assert el_default['exploration_eligible'] is False
+    assert any('5pct_cap' in r for r in el_default['unapproved_rejects'])
+    assert el_default['low_re_heat_share'] == {'A': 0.14, 'B': 0.42}
+
+    # Explicit parametric cap=1.0 admits low-Re > 5% into exploration only (never formal) and records both sides.
+    el_param = vp.detect_transfer_and_extrapolation_flags(
+        {}, qual_low_re, claims_low_re, acceptance_uncapped, max_low_re_heat_share_cap=1.0,
+    )
+    assert el_param['formal_eligible'] is False
+    assert el_param['exploration_eligible'] is True
+    assert el_param['exceptions_used'] == ['low_re_corners']
+    assert el_param['unapproved_rejects'] == []
+    assert el_param['low_re_heat_share'] == {'A': 0.14, 'B': 0.42}
+
+    # Even with cap=1.0, failed corner (high-Re), inlet checks, or tampered share > max_heat_share stay rejected.
+    corner_failed = {**corner_uncapped, 'passed': False, 'reasons': ['final B nu_raw/water/Gyroid outside the permitted range']}
+    el_high_re = vp.detect_transfer_and_extrapolation_flags(
+        {}, qual_low_re, claims_low_re, {'passed': False, 'strict_passed': False, 'low_re_corners': corner_failed},
+        max_low_re_heat_share_cap=1.0,
+    )
+    assert el_high_re['formal_eligible'] is False
+    assert el_high_re['exploration_eligible'] is False
+
+    corner_inlet = {
+        **corner_uncapped,
+        'outside_checks': [{
+            'group': 'inlet', 'side': 'B', 'quantity': 'Re',
+            'source': ['nu', 'water', 'Gyroid'], 'status': 'outside_limit',
+        }],
+    }
+    el_inlet = vp.detect_transfer_and_extrapolation_flags(
+        {}, qual_low_re, claims_low_re, {'passed': True, 'strict_passed': False, 'low_re_corners': corner_inlet},
+        max_low_re_heat_share_cap=1.0,
+    )
+    assert el_inlet['exploration_eligible'] is False
+
+    corner_over_limit = {**corner_uncapped, 'max_heat_share': 0.05}
+    el_over_limit = vp.detect_transfer_and_extrapolation_flags(
+        {}, qual_low_re, claims_low_re, {'passed': True, 'strict_passed': False, 'low_re_corners': corner_over_limit},
+        max_low_re_heat_share_cap=1.0,
+    )
+    assert el_over_limit['exploration_eligible'] is False
+    assert any('exceeds_limit' in r for r in el_over_limit['unapproved_rejects'])
+
+    for bad_cap in (-0.01, 1.01, float('nan'), True):
+        with pytest.raises(ValueError, match='max_low_re_heat_share_cap'):
+            vp.detect_transfer_and_extrapolation_flags(
+                {}, qual_low_re, claims_low_re, acceptance_uncapped, max_low_re_heat_share_cap=bad_cap,  # type: ignore[arg-type]
+            )
+
+
+def test_shared_4arg_detect_flags_preserves_custom_small_limit_failure_dict():
+    """Shared 4-arg detect_transfer_and_extrapolation_flags matches exact failure output for custom limit < 0.05."""
+    outside_row = {
+        'group': 'final', 'side': 'B', 'quantity': 'Re',
+        'source': ['nu_raw', 'water', 'Gyroid'], 'status': 'outside_limit',
+        'within_limit': False, 'extrapolated': True,
+    }
+    qual = {
+        'design': {
+            'eligible': False, 'status': 'rejected', 'reasons': ['applicability'],
+            'requirements': {'execution': True, 'convergence': True, 'physical': True, 'applicability': False},
+        },
+        'optimization': {'passed': False, 'status': 'failed', 'reasons': ['applicability'], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    claims = {'extrapolated': True, 'ranges': [outside_row]}
+    failed_corner = {
+        'passed': False,
+        'max_heat_share': 0.025,
+        'reasons': ['B: low Re heat share exceeds the limit'],
+        'sides': {'A': {'heat_share': 0.0}, 'B': {'heat_share': 0.03}},
+        'outside_checks': [outside_row],
+    }
+    res = vp.detect_transfer_and_extrapolation_flags(
+        {},
+        qual,
+        claims,
+        {'passed': False, 'strict_passed': False, 'low_re_corners': failed_corner},
+    )
+    assert res == {
+        'design_eligible': False,
+        'strict_optimization_passed': False,
+        'research_admitted': False,
+        'formal_eligible': False,
+        'exploration_eligible': False,
+        'exceptions_used': [],
+        'transfer_flags': [],
+        'transfer_sources': [],
+        'extrapolation_flags': ['final:B:nu_raw/water/Gyroid:outside_limit'],
+        'unapproved_rejects': [
+            'design_reject:applicability',
+            'optimization_reject:applicability',
+            'B: low Re heat share exceeds the limit',
+            'unapproved_extrapolation:final:B:nu_raw/water/Gyroid:outside_limit',
+        ],
+        'low_re_heat_share': {'A': 0.0, 'B': 0.03},
+        'drag_sources': {},
+    }
+
+    # A tampered passed=True record with share > max_heat_share (< 0.05) still triggers exceeds_limit rejection.
+    tampered = vp.detect_transfer_and_extrapolation_flags(
+        {},
+        qual,
+        claims,
+        {'passed': True, 'strict_passed': False, 'low_re_corners': {**failed_corner, 'passed': True, 'reasons': []}},
+    )
+    assert tampered['exploration_eligible'] is False
+    assert 'B:low_re_heat_share_exceeds_limit(0.03000>0.02500)' in tampered['unapproved_rejects']

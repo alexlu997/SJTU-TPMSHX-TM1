@@ -145,11 +145,14 @@ def _patch_fake_compact_batch(monkeypatch, handler):
         on_update=None, pause_check=None, allow_nu_re_extrapolation=False, resume_saved=False,
         allow_low_re_corners=False, max_low_re_heat_share=0.05,
         allow_df_speed_admission=False, allow_calibration_transfer=False,
-        mid_solve_checkpoint=True,
+        mid_solve_checkpoint=True, low_re_eligibility_cap=0.05,
+        include_low_re_margin=False,
     ):
         assert baseline is None
         assert allow_nu_re_extrapolation is False
-        assert max_low_re_heat_share <= 0.05
+        assert 0.0 <= max_low_re_heat_share <= 1.0
+        assert low_re_eligibility_cap == max_low_re_heat_share
+        assert include_low_re_margin is allow_low_re_corners
         assert mid_solve_checkpoint is False
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -161,6 +164,8 @@ def _patch_fake_compact_batch(monkeypatch, handler):
             'resume_saved': resume_saved,
             'allow_low_re_corners': allow_low_re_corners,
             'max_low_re_heat_share': max_low_re_heat_share,
+            'low_re_eligibility_cap': low_re_eligibility_cap,
+            'include_low_re_margin': include_low_re_margin,
             'allow_df_speed_admission': allow_df_speed_admission,
             'allow_calibration_transfer': allow_calibration_transfer,
         })
@@ -859,7 +864,7 @@ def test_p2_lz_050_6_04_preparation_hard_window_negative():
 
 
 def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkeypatch):
-    """Direct API, route schema, resume, and repeat must all reject low-Re > 5% or high-Re switch bypass."""
+    """Direct API, route schema, resume, and repeat reject invalid low-Re (>1) or high-Re switch bypass."""
     cfg = _air_3d_config()
     conds = [('C1', cfg, 0.877528, 1.211560)]
     limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
@@ -871,13 +876,13 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
         ),
     )
 
-    # Direct API rejections.
-    with pytest.raises(ValueError, match='5%|0.05'):
+    # Direct API rejections: > 1.0 low-Re share or forbidden high-Re switch.
+    with pytest.raises(ValueError, match='fraction from 0 to 1'):
         opt.run_parametric_optimization(
             conds, output_dir=tmp_path / 'bad_low_re',
             variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
             parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
-            allow_low_re_corners=True, max_low_re_heat_share=0.06, workers=1,
+            allow_low_re_corners=True, max_low_re_heat_share=1.05, workers=1,
         )
     with pytest.raises(ValueError, match='allow_nu_re_extrapolation'):
         opt.run_parametric_optimization(
@@ -887,19 +892,21 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
             allow_nu_re_extrapolation=True, workers=1,
         )
 
-    # Create a valid paused archive, then tamper with JSON files on disk.
+    # Create a valid archive under uncapped default (1.0), then tamper with JSON files on disk.
     src_dir = tmp_path / 'valid_src'
-    opt.run_parametric_optimization(
+    rep_valid = opt.run_parametric_optimization(
         conds, output_dir=src_dir,
         variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
         parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
-        allow_low_re_corners=True, max_low_re_heat_share=0.05, workers=1,
+        allow_low_re_corners=True, workers=1,
     )
+    assert rep_valid['max_low_re_heat_share'] == 1.0
+    assert rep_valid['parametric_space']['max_low_re_heat_share'] == 1.0
     orig_input = (src_dir / 'optimization-input.json').read_text(encoding='utf-8')
     orig_report = (src_dir / 'optimization.json').read_text(encoding='utf-8')
 
     tamper_cases = [
-        ('max_low_re_heat_share', 0.08),
+        ('max_low_re_heat_share', 1.08),
         ('allow_nu_re_extrapolation', True),
     ]
     for key, bad_val in tamper_cases:
@@ -914,9 +921,9 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
         (tampered / 'optimization-input.json').write_text(json.dumps(inp), encoding='utf-8')
         (tampered / 'optimization.json').write_text(json.dumps(rep), encoding='utf-8')
 
-        with pytest.raises(ValueError, match='allow_nu_re_extrapolation|5%|0.05'):
+        with pytest.raises(ValueError, match='allow_nu_re_extrapolation|fraction from 0 to 1'):
             opt.resume_parametric_optimization(tampered / 'optimization.json', output_dir=tmp_path / f'res_{key}')
-        with pytest.raises(ValueError, match='allow_nu_re_extrapolation|5%|0.05'):
+        with pytest.raises(ValueError, match='allow_nu_re_extrapolation|fraction from 0 to 1'):
             opt.repeat_parametric_optimization(
                 tampered / 'optimization-input.json',
                 output_dir=tmp_path / f'rep_{key}',
@@ -924,6 +931,123 @@ def test_json_and_resume_reject_low_re_or_high_re_policy_bypass(tmp_path, monkey
             )
         assert not (tmp_path / f'res_{key}').exists()
         assert not (tmp_path / f'rep_{key}').exists()
+
+    # Single-side top-level vs parametric_space policy conflicts must fail before creating output_dir.
+    for tag, top_val, space_val in (('top_1_space_005', 1.0, 0.05), ('top_005_space_1', 0.05, 1.0)):
+        conflict = tmp_path / f'conflict_{tag}'
+        conflict.mkdir()
+        inp = json.loads(orig_input)
+        rep = json.loads(orig_report)
+        inp['max_low_re_heat_share'] = top_val
+        inp['parametric_space']['max_low_re_heat_share'] = space_val
+        rep['max_low_re_heat_share'] = top_val
+        rep['parametric_space']['max_low_re_heat_share'] = space_val
+        (conflict / 'optimization-input.json').write_text(json.dumps(inp), encoding='utf-8')
+        (conflict / 'optimization.json').write_text(json.dumps(rep), encoding='utf-8')
+
+        with pytest.raises(ValueError, match='conflicts with parametric_space'):
+            opt.resume_parametric_optimization(conflict / 'optimization.json', output_dir=tmp_path / f'res_{tag}')
+        with pytest.raises(ValueError, match='conflicts with parametric_space'):
+            opt.repeat_parametric_optimization(
+                conflict / 'optimization-input.json',
+                output_dir=tmp_path / f'rep_{tag}',
+                on_output_created=lambda p: None,
+            )
+        assert not (tmp_path / f'res_{tag}').exists()
+        assert not (tmp_path / f'rep_{tag}').exists()
+
+    # Saved batch.json rejects bool or string max_low_re_heat_share and non-bool flags before output creation.
+    import shutil
+    d0_rel = rep_valid['history'][0]['directory']
+    for tag, field_key, bad_batch_val, msg in (
+        ('bool_share', 'max_low_re_heat_share', True, 'finite number'),
+        ('str_share', 'max_low_re_heat_share', '1.0', 'finite number'),
+        ('str_flag', 'allow_low_re_corners', 'true', 'must be a boolean'),
+        ('int_flag', 'allow_low_re_corners', 1, 'must be a boolean'),
+    ):
+        bad_arc = tmp_path / f'bad_batch_{tag}'
+        shutil.copytree(src_dir, bad_arc)
+        batch_path = bad_arc / d0_rel / 'batch.json'
+        bdoc = json.loads(batch_path.read_text(encoding='utf-8'))
+        bdoc[field_key] = bad_batch_val
+        batch_path.write_text(json.dumps(bdoc), encoding='utf-8')
+
+        with pytest.raises(ValueError, match=msg):
+            opt.resume_parametric_optimization(bad_arc / 'optimization.json', output_dir=tmp_path / f'res_b_{tag}')
+        assert not (tmp_path / f'res_b_{tag}').exists()
+
+    # Missing max_low_re_heat_share in batch.json must be rejected when allow_low_re_corners is True (even at 0.05).
+    for cap_tag, cap_val in (('on_005', 0.05), ('on_100', 1.0)):
+        miss_src = tmp_path / f'miss_src_{cap_tag}'
+        rep_miss = opt.run_parametric_optimization(
+            conds, output_dir=miss_src,
+            variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+            allow_low_re_corners=True, max_low_re_heat_share=cap_val, workers=1,
+        )
+        bm_path = miss_src / rep_miss['history'][0]['directory'] / 'batch.json'
+        bm = json.loads(bm_path.read_text(encoding='utf-8'))
+        bm.pop('max_low_re_heat_share', None)
+        bm_path.write_text(json.dumps(bm), encoding='utf-8')
+        with pytest.raises(ValueError, match='missing max_low_re_heat_share'):
+            opt.resume_parametric_optimization(miss_src / 'optimization.json', output_dir=tmp_path / f'res_miss_{cap_tag}')
+        assert not (tmp_path / f'res_miss_{cap_tag}').exists()
+
+    # Reverse partial omission (allow_low_re_corners missing while max_low_re_heat_share is present) must fail.
+    for cap_tag, cap_val in (('off_005', 0.05), ('off_100', 1.0)):
+        rev_src = tmp_path / f'rev_miss_src_{cap_tag}'
+        rep_rev = opt.run_parametric_optimization(
+            conds, output_dir=rev_src,
+            variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+            allow_low_re_corners=False, max_low_re_heat_share=cap_val, workers=1,
+        )
+        br_path = rev_src / rep_rev['history'][0]['directory'] / 'batch.json'
+        br = json.loads(br_path.read_text(encoding='utf-8'))
+        br.pop('allow_low_re_corners', None)
+        br_path.write_text(json.dumps(br), encoding='utf-8')
+        with pytest.raises(ValueError, match='missing allow_low_re_corners'):
+            opt.resume_parametric_optimization(rev_src / 'optimization.json', output_dir=tmp_path / f'res_rev_{cap_tag}')
+        assert not (tmp_path / f'res_rev_{cap_tag}').exists()
+
+    # Shared-layer default omission (both keys omitted for (False, 0.05)) stays accepted; partial omission is rejected.
+    omitted_src = tmp_path / 'omitted_default_src'
+    rep_omitted_src = opt.run_parametric_optimization(
+        conds, output_dir=omitted_src,
+        variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+        allow_low_re_corners=False, max_low_re_heat_share=0.05, workers=1,
+    )
+    b0_path = omitted_src / rep_omitted_src['history'][0]['directory'] / 'batch.json'
+    b0 = json.loads(b0_path.read_text(encoding='utf-8'))
+    b0.pop('max_low_re_heat_share', None)
+    b0_path.write_text(json.dumps(b0), encoding='utf-8')
+    with pytest.raises(ValueError, match='missing max_low_re_heat_share'):
+        opt.resume_parametric_optimization(omitted_src / 'optimization.json', output_dir=tmp_path / 'res_partial_omit')
+    assert not (tmp_path / 'res_partial_omit').exists()
+
+    b0.pop('allow_low_re_corners', None)
+    b0_path.write_text(json.dumps(b0), encoding='utf-8')
+    resumed_omitted = opt.resume_parametric_optimization(
+        omitted_src / 'optimization.json', output_dir=tmp_path / 'res_omitted', workers=1,
+    )
+    assert resumed_omitted['status'] == 'completed'
+    assert resumed_omitted['max_low_re_heat_share'] == 0.05
+
+    # Consistent intermediate cap (0.25) passes both archive check and repeat.
+    mid_src = tmp_path / 'mid_025_src'
+    rep_mid = opt.run_parametric_optimization(
+        conds, output_dir=mid_src,
+        variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+        allow_low_re_corners=True, max_low_re_heat_share=0.25, workers=1,
+    )
+    assert rep_mid['max_low_re_heat_share'] == 0.25
+    rep_mid_repeat = opt.repeat_parametric_optimization(
+        mid_src / 'optimization-input.json', output_dir=tmp_path / 'mid_025_repeat',
+        on_output_created=lambda p: None, workers=1,
+    )
+    assert rep_mid_repeat['max_low_re_heat_share'] == 0.25
 
 
 def test_save_case_oserror_stops_study_immediately(tmp_path, monkeypatch, native_control):
@@ -3115,3 +3239,222 @@ def test_r4_h5a_target_batch_permission_error_clears_completed_row_and_recompute
         assert report['formal_coarse_pareto_indices'] == [8, 9]
         assert report['hypervolume'] == pytest.approx(expected_hv, abs=1e-12)
         assert report['formal_hypervolume'] == pytest.approx(expected_hv, abs=1e-12)
+
+
+def test_parametric_uncapped_low_re_records_share_and_pr4b_archive_loads_readonly(tmp_path, monkeypatch):
+    """Parametric path removes the 5% cap, records per-side shares in exploration track, and reads PR 4b 0.05 archives."""
+    from tm1.postprocess.verification_policy import detect_transfer_and_extrapolation_flags
+
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+    req = {'objective_mode': 'pareto_q_dp', 'conditions': limits}
+
+    qual_low_re = {
+        'design': {'status': 'rejected', 'eligible': False, 'reasons': ['applicability'],
+                   'requirements': {'applicability': False, 'model_scope': True}},
+        'optimization': {'status': 'failed', 'passed': False, 'reasons': ['applicability'], 'deferred': []},
+        'model_scope': {'passed': True},
+    }
+    claims_low_re = {
+        'extrapolated': True,
+        'ranges': [{
+            'group': 'final', 'side': 'B', 'source': ['nu_raw', 'water', 'Gyroid'],
+            'status': 'outside_limit', 'extrapolated': True,
+        }],
+    }
+    corner_over_5pct = {
+        'passed': True, 'max_heat_share': 1.0, 'reasons': [],
+        'sides': {'A': {'heat_share': 0.14}, 'B': {'heat_share': 0.42}},
+        'outside_checks': [{
+            'group': 'final', 'side': 'B', 'quantity': 'Re',
+            'source': ['nu_raw', 'water', 'Gyroid'], 'status': 'outside_limit',
+        }],
+    }
+    real_elig = detect_transfer_and_extrapolation_flags(
+        {}, qual_low_re, claims_low_re, {'passed': True, 'strict_passed': False, 'low_re_corners': corner_over_5pct},
+        max_low_re_heat_share_cap=1.0,
+    )
+    assert real_elig['formal_eligible'] is False
+    assert real_elig['exploration_eligible'] is True
+    assert real_elig['low_re_heat_share'] == {'A': 0.14, 'B': 0.42}
+
+    def handler_over_5pct(index, batch_conds, root, resume_saved):
+        cid, c, _, _ = batch_conds[0]
+        summary = _make_summary(c, Q_cold=80000.0 + index * 1000.0, dP_A=12000.0, dP_B=6000.0, formal=False, exploration=True)
+        summary['eligibility'] = {**real_elig, 'drag_sources': summary['drag_sources']}
+        return {
+            'status': 'completed',
+            'reason': None,
+            'summaries': {cid: summary},
+            'conditions': [{
+                'condition_id': cid, 'status': 'completed', 'stage': 'qualification', 'reason': None,
+                'eligibility': summary['eligibility'], 'drag_sources': summary['drag_sources'],
+            }],
+        }
+
+    calls = _patch_fake_compact_batch(monkeypatch, handler_over_5pct)
+    uncapped_dir = tmp_path / 'uncapped_study'
+    rep = opt.run_parametric_optimization(
+        conds, output_dir=uncapped_dir,
+        variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+        allow_low_re_corners=True, workers=1,
+    )
+    assert rep['max_low_re_heat_share'] == 1.0
+    assert calls[0]['max_low_re_heat_share'] == 1.0
+    assert calls[0]['low_re_eligibility_cap'] == 1.0
+    assert rep['n_usable'] == 2
+    assert rep['n_coarse_formal'] == 0
+    assert rep['n_coarse_exploration'] == 2
+    assert rep['formal_hypervolume'] == 0.0
+    assert rep['exploration_hypervolume'] is not None and rep['exploration_hypervolume'] > 0.0
+    for row in rep['history']:
+        assert row['coarse_formal_eligible'] is False
+        assert row['coarse_exploration_eligible'] is True
+        assert row['condition_eligibility']['C1']['low_re_heat_share'] == {'A': 0.14, 'B': 0.42}
+
+    # PR 4b archive frozen under max_low_re_heat_share=0.05 still passes read-only validation.
+    pr4b_dir = tmp_path / 'pr4b_005_archive'
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda index, batch_conds, root, resume_saved: _completed_batch_result(
+            batch_conds, lambda cid, c, ma, mb: {'Q_cold': 78000.0, 'dP_A': 12000.0, 'dP_B': 6000.0},
+        ),
+    )
+    opt.run_parametric_optimization(
+        conds, output_dir=pr4b_dir,
+        variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req, method='sobol', n_init=2, n_iter=0,
+        allow_low_re_corners=True, max_low_re_heat_share=0.05, workers=1,
+    )
+    frozen_4b = opt._fixed_parametric_input(pr4b_dir / 'optimization-input.json')
+    record_4b = json.loads((pr4b_dir / 'optimization.json').read_text(encoding='utf-8'))
+    assert frozen_4b['max_low_re_heat_share'] == 0.05
+    space_4b = build_parametric_space(
+        opt._saved_conditions(frozen_4b),
+        objective_mode=frozen_4b['parametric_requirements']['objective_mode'],
+        allow_low_re_corners=frozen_4b['allow_low_re_corners'],
+        max_low_re_heat_share=frozen_4b['max_low_re_heat_share'],
+        allow_df_speed_admission=frozen_4b['allow_df_speed_admission'],
+        allow_calibration_transfer=frozen_4b['allow_calibration_transfer'],
+        allow_nu_re_extrapolation=frozen_4b['allow_nu_re_extrapolation'],
+        **opt._extract_space_kwargs(frozen_4b),
+    )
+    opt._check_saved_parametric_search(
+        record_4b,
+        frozen_4b,
+        np.asarray(record_4b['initial_designs'], dtype=np.float64),
+        int(record_4b['initial_sobol_cursor']),
+        space_4b,
+        validate_parametric_requirements(frozen_4b['parametric_requirements'], ('C1',)),
+        pr4b_dir,
+    )
+
+    # parametric_study_arguments defaults max_low_re_heat_share to 1.0 while study_arguments (D1) keeps 0.05.
+    p_args = job_mod.parametric_study_arguments(
+        cfg, None, {'variables': ['L_dom_m', 'H_dom_m'], 'bounds': [[0.7, 1.3], [0.35, 0.65]]},
+        {'objective_mode': 'pareto_q_dp', 'conditions': {'current': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}},
+        'sobol', 2, 0, 1, 7, allow_low_re_corners=True,
+    )
+    assert p_args['max_low_re_heat_share'] == 1.0
+    d1_args = job_mod.study_arguments(cfg, None, {}, 'sobol', 2, 0, 1, 7, None, allow_low_re_corners=True)
+    assert d1_args['max_low_re_heat_share'] == 0.05
+
+
+def test_non_parametric_paths_keep_5pct_low_re_default(tmp_path, monkeypatch):
+    """D1 (optimization_v1), shared default, evaluate_compact_condition_batch, and resume_condition_batch stay at 0.05."""
+    import inspect
+    from types import SimpleNamespace
+    from tm1.applications.optimization import multi_condition, multi_condition_optimizer
+
+    assert multi_condition.DEFAULT_MAX_LOW_RE_HEAT_SHARE == 0.05
+    d1_sig = inspect.signature(multi_condition_optimizer.run_multi_condition_optimization)
+    assert d1_sig.parameters['max_low_re_heat_share'].default == 0.05
+
+    compact_sig = inspect.signature(multi_condition.evaluate_compact_condition_batch)
+    assert compact_sig.parameters['max_low_re_heat_share'].default == 0.05
+    assert compact_sig.parameters['low_re_eligibility_cap'].default == 0.05
+    assert compact_sig.parameters['include_low_re_margin'].default is False
+
+    # _field_evidence_before_release keeps 0.05 cap by default and admits >5% only when low_re_eligibility_cap=1.0.
+    outside_row = {
+        'group': 'final', 'side': 'B', 'quantity': 'Re',
+        'source': ['nu_raw', 'water', 'Gyroid'], 'status': 'outside_limit',
+        'unit': '1', 'within_limit': False, 'captured': True, 'nonfinite': 0,
+        'shape': [4, 4, 2], 'size': 32, 'low': 4, 'high': 0,
+        'bounds': [90.0, 51000.0], 'allowed_bounds': [90.0, 56100.0],
+        'minimum': [45.0, [0, 0, 0]], 'maximum': [500.0, [1, 1, 1]],
+    }
+    qual_low_re = {
+        'definition': 'result_qualification_v1',
+        'design': {
+            'status': 'rejected', 'eligible': False, 'reasons': ['applicability'],
+            'requirements': {
+                'execution': True, 'convergence': True, 'physical': True,
+                'applicability': False, 'metrics': True, 'model_scope': True, 'full_solve': True,
+            },
+        },
+        'optimization': {'status': 'failed', 'passed': False, 'reasons': ['applicability'], 'deferred': []},
+        'model_scope': {'passed': True, 'dimension': 3, 'mode': 'full', 'thermal_mode': 'model_h'},
+        'applicability': {'passed': False, 'checks': [outside_row]},
+        'experimental_validation': {'status': 'not_established'},
+    }
+    corner_12pct = {
+        'passed': True, 'max_heat_share': 1.0, 'reasons': [],
+        'sides': {'A': {'heat_share': 0.0}, 'B': {'heat_share': 0.12}},
+        'outside_checks': [outside_row],
+    }
+    field_stub = SimpleNamespace(metadata={
+        'parameters': {'df_mode': 'cfd_smooth'},
+        'df_metadata': {'mode': 'cfd_smooth'},
+        'applicability_evidence': {
+            'version': 'applicability_evidence_v1',
+            'inlet': [],
+            'final': [{k: v for k, v in outside_row.items() if k != 'group'}],
+        },
+    })
+    acc_stub = {
+        'passed': True,
+        'strict_passed': False,
+        'nu_re_extrapolated': True,
+        'extrapolation_checks': [outside_row],
+        'low_re_corners': corner_12pct,
+    }
+    ev_default = multi_condition._field_evidence_before_release(field_stub, qual_low_re, acc_stub)
+    assert ev_default['eligibility']['exploration_eligible'] is False
+    assert any('5pct_cap' in r for r in ev_default['eligibility']['unapproved_rejects'])
+
+    ev_param = multi_condition._field_evidence_before_release(
+        field_stub, qual_low_re, acc_stub, low_re_eligibility_cap=1.0,
+    )
+    assert ev_param['eligibility']['formal_eligible'] is False
+    assert ev_param['eligibility']['exploration_eligible'] is True
+    assert ev_param['eligibility']['low_re_heat_share'] == {'A': 0.0, 'B': 0.12}
+
+    # resume_condition_batch does not pass an elevated low_re_eligibility_cap (stays at 0.05 default).
+    captured: dict = {}
+
+    def spy_eval_batch(*args, **kwargs):
+        captured.update(kwargs)
+        return {'status': 'completed', 'conditions': [], 'results': []}
+
+    cfg = _air_3d_config()
+    src_batch = tmp_path / 'src_batch'
+    src_batch.mkdir()
+    (src_batch / 'batch.json').write_text(json.dumps({
+        'format': 'condition_batch_v1', 'backend': 'cpp',
+        'allow_low_re_corners': True, 'max_low_re_heat_share': 0.20,
+        'conditions': [{'condition_id': 'C1', 'status': 'not_run'}],
+    }), encoding='utf-8')
+    (src_batch / 'batch-input.json').write_text(json.dumps([{
+        'condition_id': 'C1', 'config': cfg.to_dict(),
+        'mass_flow_A_kg_s': 0.877528, 'mass_flow_B_kg_s': 1.211560,
+    }]), encoding='utf-8')
+    orig_eval_batch = multi_condition._evaluate_condition_batch
+    monkeypatch.setattr(multi_condition, '_evaluate_condition_batch', spy_eval_batch)
+    multi_condition.resume_condition_batch(src_batch / 'batch.json', output_dir=tmp_path / 'resumed_batch')
+    assert 'low_re_eligibility_cap' not in captured
+    assert 'include_low_re_margin' not in captured
+    assert inspect.signature(orig_eval_batch).parameters['low_re_eligibility_cap'].default == 0.05
+    assert inspect.signature(orig_eval_batch).parameters['include_low_re_margin'].default is False

@@ -311,7 +311,12 @@ Null mass requirements select the heat and pressure-drop objectives.
 Parametric 3D studies require `format = optimization_parametric_v1` and `zones.enabled = false`.
 They take `config`, `conditions` (1 to 4 entries or null), `parametric_space`, `parametric_requirements`, `method`, `n_init`, `n_iter`, `q_batch`, `seed`, and a new `output_dir`.
 Supported parametric methods are `qlognehvi`, `qlognei`, and `sobol`.
-Parametric requests lock `max_low_re_heat_share <= 0.05`, `allow_nu_re_extrapolation = false`, `failure_exclusion_radius = 0.02`, and `max_consecutive_failures = 5`.
+The recommended default parametric study keeps `L_dom_m`, `H_dom_m`, and `Lz_m` fixed.
+It optimizes `L_cell_mm`, `t_wall_mm`, `w_frac`, `in_ctr_frac`, and `out_ctr_frac`.
+Variable-envelope mode stays as an advanced option.
+Under [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu), parametric requests accept `max_low_re_heat_share` in `[0, 1]` with default `1.0`.
+The parametric path removes the 5% cap, still records per-side low-Re shares, and keeps low-Re results in the exploration track.
+Parametric requests lock `allow_nu_re_extrapolation = false`, `failure_exclusion_radius = 0.02`, and `max_consecutive_failures = 5`.
 Mixing continuous-field keys (`field_spec`, `mass_requirements`) with parametric keys (`parametric_space`, `parametric_requirements`) fails validation.
 To resume either format through the worker or CLI, give `optimization.resume` the `checkpoint_file` (`optimization.json`).
 To repeat either format through the worker or CLI, give `optimization.repeat` the `input_file` (`optimization-input.json`).
