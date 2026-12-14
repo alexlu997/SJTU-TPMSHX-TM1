@@ -204,15 +204,16 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 细网上出现任何约束翻转、资格翻转、阻力来源变化、非有限指标或指标超限均拒绝候选；参数 BO 路径还拒绝余量符号翻转、多余细网工况或缺失/陈旧的三维指标定义。
 正式推荐不得带有任何迁移、外推或研究例外标志。
 只有在没有正式推荐时才可给出探索推荐，且须通过细网约束与研究准入。
-用户批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及对称通道下水侧或 Gyroid 空气侧的胞元几何迁移。
+快速设计批准的例外包括 5% 以内的低 Re 死角、`application_u_mps` 内的速度准入、空气或水的尺寸和未知端口迁移，以及对称通道下水侧或 Gyroid 空气侧的胞元几何迁移。在临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下，三维参数研究（`optimization_parametric_v1`）取消双侧 5% 低 Re 热量占比上限（`max_low_re_heat_share` 默认 `1.0`），仍计算并记录双侧占比，并将含低 Re 单元的方案保留在探索轨。
 Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此，即使胞元几何在试件表内，实验模式也拒绝非零偏置。光滑壁 CFD 模式（`cfd_smooth`）仍可用。
 任何未批准的迁移、外推或拒因均不给推荐。记录与工作簿分开报告空气侧与水侧精度，并说明水侧换热量尚未建立 10% 实物验收。
 
 `python/applications/optimization/parametric_space.py` 定义 `parametric_v1` 三维参数空间。
 该空间在对称通道（`delta_levelset = 0`）下从芯体尺寸、CFD 域内均匀胞元参数与受控局部端口比例中选取 2 至 8 个活跃变量。
+推荐默认参数研究固定外包尺寸（`L_dom_m`、`H_dom_m`、`Lz_m`），优化胞元与端口 5 个变量（`L_cell_mm`、`t_wall_mm`、`w_frac`、`in_ctr_frac`、`out_ctr_frac`）；变外包尺寸模式保留为高级选项。
 在 `experimental` 模式下，`resolve_parametric_drag_basis` 直接调用 `_native_df.quick_side_selection` 校验整个胞元参数盒，不在 Python 中复制比值或表值，并拒绝跨越不同真实阻力规则的参数盒。
 在 `cfd_smooth` 模式下，普通 `co2` 侧解析其真实 `CO2-user-fixed` 来源（`co2-fixed-factors-20261009-v1`），其余光滑侧解析 `CFD-smooth-wall`（`water-sco2-cfd-fixed-v2`）。
-参数路径强锁每侧低 Re 热量占比上限 `<= 5%`，并禁止 `allow_nu_re_extrapolation=true`。
+在临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下，参数路径取消 5% 低 Re 热量占比上限（`max_low_re_heat_share` 允许 `[0, 1]`，默认 `1.0`），仍执行完整场证据、Re 重建与 `h_v` 校验并记录双侧占比，将低 Re 方案保留在探索轨，同时继续拒绝高 Re 越界、入口窗越界与 `allow_nu_re_extrapolation=true`。只读归档校验仍兼容以 `max_low_re_heat_share = 0.05` 冻结的 PR 4b 参数归档。
 `check_analytic_feasibility` 依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度，以及粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）。
 预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
 显式指定 `flags.fixed_port_x_cells` 时，预筛与三维准备使用相同格宽。边界移动时各格开度可以不变，因此完整掩膜签名还包含 x 方向的格宽。参数空间记录仅在使用该网格时写入 `fixed_port_x_cells`。

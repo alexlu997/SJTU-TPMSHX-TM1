@@ -15,8 +15,8 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.model_configs.model_parameters import load_preparation_df_parameters
 from tm1.physical_models import co2_correlations, tpms_geometry
 from tm1.physical_models.grid import build_fixed_port_grid, build_port_wall_grid
-from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
+    PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     collect_per_side_drag_sources,
     validate_parametric_research_policy,
 )
@@ -1147,7 +1147,7 @@ def build_parametric_space(
     objective_mode: str = 'pareto_q_dp',
     allow_df_speed_admission: bool = False,
     allow_low_re_corners: bool = False,
-    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    max_low_re_heat_share: float = PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
     solid_density_kg_m3: float = DEFAULT_SOLID_DENSITY_KG_M3,

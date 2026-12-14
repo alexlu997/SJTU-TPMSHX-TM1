@@ -329,7 +329,7 @@ def test_zero_degree_of_freedom_and_policy_locks():
     )
     assert space_mass.objective_mode == 'min_mass'
 
-    # Forbidden high-Re expert switch and >5% low-Re cap MUST reject.
+    # Forbidden high-Re expert switch and out-of-range low-Re share MUST reject; uncapped [0, 1] defaults to 1.0.
     with pytest.raises(ValueError, match='forbidden'):
         ps.build_parametric_space(
             [('C1', cfg, 0.8, 1.0)],
@@ -337,14 +337,30 @@ def test_zero_degree_of_freedom_and_policy_locks():
             bounds=((0.7, 1.3), (0.35, 0.65)),
             allow_nu_re_extrapolation=True,
         )
-    with pytest.raises(ValueError, match='5%'):
-        ps.build_parametric_space(
-            [('C1', cfg, 0.8, 1.0)],
-            variables=('L_dom_m', 'H_dom_m'),
-            bounds=((0.7, 1.3), (0.35, 0.65)),
-            allow_low_re_corners=True,
-            max_low_re_heat_share=0.06,
-        )
+    space_default_low_re = ps.build_parametric_space(
+        [('C1', cfg, 0.8, 1.0)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.7, 1.3), (0.35, 0.65)),
+        allow_low_re_corners=True,
+    )
+    assert space_default_low_re.max_low_re_heat_share == 1.0
+    space_pr4b_cap = ps.build_parametric_space(
+        [('C1', cfg, 0.8, 1.0)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.7, 1.3), (0.35, 0.65)),
+        allow_low_re_corners=True,
+        max_low_re_heat_share=0.05,
+    )
+    assert space_pr4b_cap.max_low_re_heat_share == 0.05
+    for bad_share in (1.01, -0.01, True):
+        with pytest.raises(ValueError, match='fraction from 0 to 1'):
+            ps.build_parametric_space(
+                [('C1', cfg, 0.8, 1.0)],
+                variables=('L_dom_m', 'H_dom_m'),
+                bounds=((0.7, 1.3), (0.35, 0.65)),
+                allow_low_re_corners=True,
+                max_low_re_heat_share=bad_share,  # type: ignore[arg-type]
+            )
 
 
 def test_analytic_box_mass_matches_native_nonuniform_3d_field_integral():
@@ -1236,3 +1252,106 @@ def test_r1_06_bo_requires_native_q_a_energy_imbalance_and_normalizes_raw_requir
     obj, checks = po.evaluate_parametric_observation({'C1': base_summary}, raw_req)
     assert checks['C1']['energy_imbalance_rel'] == pytest.approx(1e-5)
     assert po.parametric_model_observation(obj, raw_req) == po.parametric_model_observation(obj, validated_req)
+
+
+def test_fixed_envelope_5_variable_space_passes_analytic_checks():
+    """Recommended fixed-envelope 5-variable spaces (F-1 Shanghai, F-2 P-3) pass all analytic checks."""
+    from dataclasses import replace
+    import itertools
+
+    vars5 = ('L_cell_mm', 't_wall_mm', 'w_frac', 'in_ctr_frac', 'out_ctr_frac')
+    bounds5 = ((4.0, 8.0), (0.3, 0.6), (0.18, 0.28), (0.65, 0.85), (0.15, 0.35))
+    nominal = [7.0, 0.6, 42.0 / 182.0, 154.0 / 182.0, 28.0 / 182.0]
+    port_tpl = {
+        'kind': 'partial_template',
+        'side_B': {
+            'dir': 3,
+            'in_ctr_frac': 154.0 / 182.0,
+            'out_ctr_frac': 28.0 / 182.0,
+            'in_w_frac': 42.0 / 182.0,
+            'out_w_frac': 42.0 / 182.0,
+        },
+    }
+    base = ComputeConfig()
+    cases = [
+        (
+            (0.182, 0.042, 0.042),
+            (52, 24, 9),
+            (2, 12, 24, 12, 2),
+            [
+                ('G08', (422.06, 192362.0, 300.04, 101973.0), 0.02276915, 0.08603349),
+                ('G10', (404.39, 220467.0, 304.04, 103117.0), 0.02732298, 0.10754187),
+            ],
+        ),
+        (
+            (1.00, 0.25, 0.25),
+            (48, 22, 10),
+            (2, 11, 22, 11, 2),
+            [
+                ('C1_G08_scaled', (422.06, 192362.0, 300.04, 101973.0), 0.347305, 2.962215),
+                ('C2_G10_scaled', (404.39, 220467.0, 304.04, 103117.0), 0.415441, 3.275891),
+            ],
+        ),
+    ]
+    for (L, H, Lz), (nx, ny, nz), fpx, rows in cases:
+        conds = [
+            (
+                cid,
+                ComputeConfig(
+                    geometry=GeometryConfig(
+                        tpms='Gyroid', L_dom_m=L, H_dom_m=H, Lz_m=Lz,
+                        L_cell_mm=7.0, t_wall_mm=0.6, k_s_W_mK=16.0, delta_levelset=0.0,
+                    ),
+                    fluid_A=FluidConfig(type='air', T_in_K=t_a, P_in_Pa=p_a, u_mps=10.0),
+                    fluid_B=FluidConfig(type='water', T_in_K=t_b, P_in_Pa=p_b, u_mps=0.15),
+                    solver=SolverConfig(Nx=nx, Ny=ny, Nz=nz),
+                    flags=replace(base.flags, port_wall_refine=False, fixed_port_x_cells=fpx),
+                    df_mode='experimental',
+                ),
+                ma,
+                mb,
+            )
+            for cid, (t_a, p_a, t_b, p_b), ma, mb in rows
+        ]
+        space = ps.build_parametric_space(
+            conds,
+            variables=vars5,
+            bounds=bounds5,
+            port_template=port_tpl,
+            arrangement='cross',
+            allow_low_re_corners=True,
+            allow_df_speed_admission=False,
+            allow_calibration_transfer=True,
+        )
+        assert space.dim == 5
+        assert space.max_low_re_heat_share == 1.0
+        assert space.allow_nu_re_extrapolation is False
+        assert space.to_dict()['variables'] == list(vars5)
+
+        nom_chk = space.check_analytic_feasibility(nominal)
+        assert nom_chk['feasible'] is True
+        assert nom_chk['params']['L_dom_m'] == L
+        assert nom_chk['params']['H_dom_m'] == H
+        assert nom_chk['params']['Lz_m'] == Lz
+
+        corners = list(itertools.product(*bounds5))
+        for corner in corners:
+            chk = space.check_analytic_feasibility(corner)
+            assert chk['params']['L_dom_m'] == L
+            assert chk['params']['H_dom_m'] == H
+            assert chk['params']['Lz_m'] == Lz
+            assert not any(
+                reason.startswith(('port_', 'discrete_', 'coarse_grid_', 'below_min_cells', 'cell_out_of_cfd'))
+                for reason in chk['reasons']
+            )
+            for side in ('A', 'B'):
+                spans = chk['port_mask_spans'][side]
+                assert spans['inlet_cross1_cells'] >= 2
+                assert spans['inlet_cross2_cells'] >= 2
+                assert spans['outlet_cross1_cells'] >= 2
+                assert spans['outlet_cross2_cells'] >= 2
+
+        batch = np.asarray([nominal, *corners], dtype=np.float64)
+        mask = space.screen_candidates(batch)
+        expected = np.asarray([space.check_analytic_feasibility(row)['feasible'] for row in batch], dtype=bool)
+        assert np.array_equal(mask, expected)

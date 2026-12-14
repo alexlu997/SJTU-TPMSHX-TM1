@@ -488,8 +488,10 @@ def corner_heat_share(field, side, checks, volume):
     total = float(np.sum(heat))
     if not isfinite(total) or total <= 0:
         raise ValueError(f'{side}: unsigned heat is zero or nonfinite')
+    # Clamp pairwise-sum rounding so a non-negative subset share stays in [0, 1].
+    share = min(1.0, float(np.sum(heat[below])) / total)
     return dict(fluid=fluid, re_lower=lower, re_min=raw['minimum'][0], re_max=raw['maximum'][0],
-                cells_below=raw['low'], cells=raw['size'], heat_share=float(np.sum(heat[below])) / total,
+                cells_below=raw['low'], cells=raw['size'], heat_share=share,
                 hv_max_relative_error=float(np.max(np.abs(hv - expected) / hv)))
 
 

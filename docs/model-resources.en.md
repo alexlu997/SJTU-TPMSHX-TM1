@@ -233,3 +233,22 @@ Run `test_native_prepare_adapter_3d.py` to check the channel symmetry limit.
 Check the GUI with `test_quick_design_dialog.py` and `test_ui_retirement_regressions.py`.
 Repeat the Shanghai April 1 and 7 regressions in both drag modes.
 Compare all 1879 water Nu rows and all 15 D1 cases.
+
+### ASSUMP-PARAMETRIC-LOW-RE-NU
+
+**Temporary unvalidated assumption (2026-12-14).** On the parametric 3D optimization path (`optimization_parametric_v1`) and its fine-grid checks, the air and water Nusselt-number correlations remain accurate below their calibrated lower Reynolds-number limits (water `Re < 90`, air `Re < 400`).
+
+**Reason.** In PR 4b parametric BO runs on staggered water-air designs, almost all non-analytic failures came from the 5% low-Re heat-share cap on water-side corner cells (P-3: 11 of 18 evaluations; P-1: 5 of 14 and 5 of 15 evaluations).
+These rejections stopped BO early before exploration finished.
+
+**Scope and retained guards.** The parametric path removes the 5% low-Re heat-share cap on both sides (`PARAMETRIC_MAX_LOW_RE_HEAT_SHARE = 1.0`, allowed range `[0, 1]`, default `1.0`).
+It still computes, records, and reports the low-Re heat share per side with full field evidence, Reynolds-number reconstruction, and `h_v` verification in [research_admission.py](../python/postprocess/research_admission.py).
+Upper Reynolds-number rejection (air above 17,600, water above 56,100), inlet-window checks, the preparation speed window (`application_u_mps`), and `allow_nu_re_extrapolation = false` remain enforced.
+Any design that uses low-Re cells keeps `design_eligible = false` and stays strictly in the exploration track (never formal).
+Quick Design 3D verification, continuous-field D1 (`optimization_v1`), strict design eligibility, and the shared default `DEFAULT_MAX_LOW_RE_HEAT_SHARE = 0.05` do not change.
+
+**When to change the rule.** Replace this assumption when low-Re Nu CFD or experimental calibration data arrives for water (`Re < 90`) and air (`Re < 400`).
+Update the lower Re bounds or Nu correlations in [model_parameters_v1.json](../python/model_configs/model_parameters_v1.json) and the applicable physical-model modules.
+Then lower or restore `PARAMETRIC_MAX_LOW_RE_HEAT_SHARE` in [verification_policy.py](../python/postprocess/verification_policy.py) (and restore the cap check in `validate_parametric_research_policy` if a cap applies), and update `parametric_args.properties.max_low_re_heat_share` in [optimization.study.json](../python/applications/protocol/schemas/v1/routes/optimization.study.json).
+Run `test_verification_policy.py`, `test_parametric_space_and_objectives.py`, `test_parametric_optimizer.py`, `test_protocol.py`, `test_verify_3d.py`, and `test_multi_condition_batch.py`.
+Also repeat the D1 15-case bit-identical check, the Shanghai April 1 16-group regression, and the 1879-row water Nu check.

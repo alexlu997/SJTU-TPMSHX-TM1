@@ -212,7 +212,8 @@ Parametric BO also rejects any margin sign flip, extra fine condition, or missin
 No transfer, extrapolation or research exception flag is permitted for a formal recommendation.
 An exploration recommendation is possible only if there is no formal recommendation.
 It requires compliance with all fine-grid constraints and research admission.
-The user permits low-Re corners up to 5% and speed admission inside `application_u_mps`.
+Quick Design permits low-Re corners up to 5% and speed admission inside `application_u_mps`.
+Under the temporary assumption [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu), parametric 3D studies (`optimization_parametric_v1`) remove the 5% low-Re heat-share cap on both sides (`max_low_re_heat_share` default `1.0`) while still computing and recording per-side shares and keeping low-Re points in the exploration track.
 The user also permits size and unknown-port transfers for air and water.
 Cell geometry transfers are possible for water and Gyroid air with symmetric channels.
 For Gyroid air, the HX calibration and rule C cover only `delta_levelset = 0`.
@@ -223,10 +224,13 @@ They state that water-side heat duty still has no physical validation to 10%.
 
 `python/applications/optimization/parametric_space.py` defines the `parametric_v1` 3D design space.
 It supports 2 to 8 active variables across core dimensions, uniform cell geometry inside the CFD domain, and controlled partial-port ratios on symmetric channels (`delta_levelset = 0`).
+The recommended default parametric study keeps the outer envelope (`L_dom_m`, `H_dom_m`, `Lz_m`) fixed and optimizes the five cell and port variables (`L_cell_mm`, `t_wall_mm`, `w_frac`, `in_ctr_frac`, `out_ctr_frac`).
+Variable-envelope optimization (`L_dom_m`, `H_dom_m`, `Lz_m` active) remains available as an advanced option.
 In `experimental` mode, `resolve_parametric_drag_basis` queries `_native_df.quick_side_selection` across the cell box without copying ratio or table constants.
 It rejects boxes that cross different real drag rules.
 In `cfd_smooth` mode, plain `co2` sides resolve their real `CO2-user-fixed` source (`co2-fixed-factors-20261009-v1`), while smooth sides resolve `CFD-smooth-wall` (`water-sco2-cfd-fixed-v2`).
-The parametric path enforces the 5% low-Re heat-share cap and rejects `allow_nu_re_extrapolation=true`.
+Under [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu), the parametric path removes the 5% low-Re heat-share cap (`max_low_re_heat_share` in `[0, 1]`, default `1.0`), still records per-side shares with full field/Re/`h_v` evidence checks, keeps low-Re points in the exploration track, and rejects high-Re violations, inlet-window violations, and `allow_nu_re_extrapolation=true`.
+Read-only archive checks still accept PR 4b parametric archives frozen at `max_low_re_heat_share = 0.05`.
 `check_analytic_feasibility` checks box bounds, minimum cells per axis, and port bounds.
 It enforces minimum physical width and discrete coarse-grid port mask span (`>= 2` cells) on both transverse axes.
 It computes dimensionless port ratio keys directly from normalized templates and active variables.

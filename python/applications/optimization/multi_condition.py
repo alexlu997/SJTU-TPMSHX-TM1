@@ -37,6 +37,7 @@ from tm1.postprocess.research_admission import (
     research_admission_settings as research_admission_settings,
 )
 from tm1.postprocess.verification_policy import (
+    MAX_APPROVED_LOW_RE_HEAT_SHARE,
     detect_transfer_and_extrapolation_flags,
     drag_source_entry,
 )
@@ -277,6 +278,7 @@ def _field_evidence_before_release(
     *,
     fallback_df_application=None,
     fallback_df_mode=None,
+    low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE,
 ):
     """Capture full eligibility, claims, scope, and df_application before field release."""
     raw_meta = getattr(field, 'metadata', None)
@@ -317,6 +319,7 @@ def _field_evidence_before_release(
         enriched_meta['df_metadata'] = df_meta
     eligibility = _json_safe(detect_transfer_and_extrapolation_flags(
         enriched_meta, qual_map, claims, acc_map or {},
+        max_low_re_heat_share_cap=low_re_eligibility_cap,
     ))
     if not eligibility.get('drag_sources'):
         merged = {}
@@ -700,6 +703,7 @@ def evaluate_compact_condition_batch(
     allow_low_re_corners: bool = False, max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission: bool = False, allow_calibration_transfer: bool = False,
     mid_solve_checkpoint: bool = True,
+    low_re_eligibility_cap: float = MAX_APPROVED_LOW_RE_HEAT_SHARE,
 ) -> dict:
     """Run or continue one batch and return compact member summaries.
 
@@ -732,7 +736,8 @@ def evaluate_compact_condition_batch(
         max_low_re_heat_share=max_low_re_heat_share,
         allow_df_speed_admission=allow_df_speed_admission,
         allow_calibration_transfer=allow_calibration_transfer,
-        mid_solve_checkpoint=mid_solve_checkpoint, **recovery)
+        mid_solve_checkpoint=mid_solve_checkpoint,
+        low_re_eligibility_cap=low_re_eligibility_cap, **recovery)
 
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
@@ -764,10 +769,17 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               allow_nu_re_extrapolation=False, allow_low_re_corners=False,
                               max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
                               allow_df_speed_admission=False, allow_calibration_transfer=False,
-                              mid_solve_checkpoint=True):
+                              mid_solve_checkpoint=True,
+                              low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE):
     """Run the batch for the public entries that select fields or compact summaries."""
     if type(mid_solve_checkpoint) is not bool:
         raise ValueError('mid_solve_checkpoint must be a boolean')
+    if (isinstance(low_re_eligibility_cap, bool)
+            or not isinstance(low_re_eligibility_cap, (int, float))
+            or not isfinite(low_re_eligibility_cap)
+            or not 0.0 <= float(low_re_eligibility_cap) <= 1.0):
+        raise ValueError('low_re_eligibility_cap must be a fraction from 0 to 1')
+    low_re_eligibility_cap = float(low_re_eligibility_cap)
     from tm1.file_io.case_io import load_case, save_case
     from tm1.file_io.result_io import load_result, save_result
     from tm1.file_io.metrics_io import load_metrics, save_metrics
@@ -1026,6 +1038,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 row.get('acceptance'),
                 fallback_df_application=row.get('df_application'),
                 fallback_df_mode=row.get('df_mode'),
+                low_re_eligibility_cap=low_re_eligibility_cap,
             ))
         if not collect_fields:
             summaries[condition_id] = dict(case_id=case.case_id, result_id=field.result_id,

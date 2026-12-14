@@ -29,6 +29,7 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.file_io.text_file import write_text
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
+    PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     PER_SIDE_ACCURACY_STATEMENT,
     validate_parametric_research_policy,
 )
@@ -1091,14 +1092,14 @@ def _validate_saved_parametric_policy(data: Mapping[str, Any], label: str) -> No
         raise ValueError(f'{label}: parametric_requirements must not include allow_nu_re_extrapolation')
     validate_parametric_research_policy(
         data.get('allow_low_re_corners', False),
-        data.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        data.get('max_low_re_heat_share', PARAMETRIC_MAX_LOW_RE_HEAT_SHARE),
         allow_nu_re_extrapolation=data.get('allow_nu_re_extrapolation', False),
         allow_df_speed_admission=data.get('allow_df_speed_admission', False),
         allow_calibration_transfer=data.get('allow_calibration_transfer', False),
     )
     validate_parametric_research_policy(
         space_doc.get('allow_low_re_corners', False),
-        space_doc.get('max_low_re_heat_share', DEFAULT_MAX_LOW_RE_HEAT_SHARE),
+        space_doc.get('max_low_re_heat_share', PARAMETRIC_MAX_LOW_RE_HEAT_SHARE),
         allow_nu_re_extrapolation=space_doc.get('allow_nu_re_extrapolation', False),
         allow_df_speed_admission=space_doc.get('allow_df_speed_admission', False),
         allow_calibration_transfer=space_doc.get('allow_calibration_transfer', False),
@@ -1390,7 +1391,7 @@ def run_parametric_optimization(
     min_cells_per_axis: int = DEFAULT_MIN_CELLS_PER_AXIS,
     min_port_width_m: float = DEFAULT_MIN_PORT_WIDTH_M,
     allow_low_re_corners: bool = False,
-    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    max_low_re_heat_share: float = PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
@@ -1543,7 +1544,7 @@ def _run_parametric_optimization(
     min_cells_per_axis: int = DEFAULT_MIN_CELLS_PER_AXIS,
     min_port_width_m: float = DEFAULT_MIN_PORT_WIDTH_M,
     allow_low_re_corners: bool = False,
-    max_low_re_heat_share: float = DEFAULT_MAX_LOW_RE_HEAT_SHARE,
+    max_low_re_heat_share: float = PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
@@ -2044,6 +2045,7 @@ def _run_parametric_optimization(
             allow_df_speed_admission=policy['allow_df_speed_admission'],
             allow_calibration_transfer=policy['allow_calibration_transfer'],
             mid_solve_checkpoint=False,
+            low_re_eligibility_cap=policy['max_low_re_heat_share'],
             **notifications,
         )
 
