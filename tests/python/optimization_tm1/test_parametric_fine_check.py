@@ -4366,3 +4366,159 @@ def test_r4_h6_concurrent_auto_commit_with_late_pause_and_cancel_preserves_budge
         assert rep3['fine_check_summary']['auto_checks_attempted'] == 3
         assert rep3['recommendation_revision'] == 3
         pfc.audit_fine_check_evidence(study_dir, rep3, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# 9. Astra r5 regression tests (H1 inlet outside-margin reject — fails on fee72c87)
+# ---------------------------------------------------------------------------
+
+
+def test_r5_h1_inlet_outside_margin_rejects_and_final_same_side_conflict(tmp_path, monkeypatch):
+    """H1 (r5): Inlet Re outside margin is a normal reject/flip (not FineCheckEvidenceError or fatal_error); final same-side conflict still fails."""
+    policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+    }
+
+    # 1. Unmodified production evidence for all four outside-margin inlet cases in both side orders.
+    for fluid_a, fluid_b in (('air', 'water'), ('water', 'air')):
+        cfg_snap = {'geometry': {'tpms': 'Gyroid'}, 'fluid_A': {'type': fluid_a}, 'fluid_B': {'type': fluid_b}}
+
+        def _pair(air_val: float, water_val: float) -> tuple[float, float]:
+            return (air_val, water_val) if fluid_a == 'air' else (water_val, air_val)
+
+        air_inlet_kw = 'inlet_re_a' if fluid_a == 'air' else 'inlet_re_b'
+        water_inlet_kw = 'inlet_re_b' if fluid_b == 'water' else 'inlet_re_a'
+        inlet_cases = [
+            ('air_inlet_350', _pair(500.0, 110.0), {air_inlet_kw: 350.0}),
+            ('air_inlet_18000', _pair(500.0, 110.0), {air_inlet_kw: 18000.0}),
+            ('water_inlet_70', _pair(500.0, 110.0), {water_inlet_kw: 70.0}),
+            ('water_inlet_57000', _pair(500.0, 110.0), {water_inlet_kw: 57000.0}),
+        ]
+        for tag, pair_re, kw in inlet_cases:
+            row_in, _, _, acc_in, admitted_in = _build_prod_applicability_evidence(
+                *pair_re, fluid_a=fluid_a, fluid_b=fluid_b, **kw,
+            )
+            assert admitted_in is False
+            assert acc_in['low_re_corners']['passed'] is False
+            elig_in = pfc._recompute_condition_eligibility(
+                row_in, f'{tag}_{fluid_a}_{fluid_b}', policy=policy, cfg_snap=cfg_snap,
+            )
+            assert (elig_in['formal_eligible'], elig_in['exploration_eligible']) == (False, False)
+            assert bool(elig_in['unapproved_rejects'])
+
+        # True same-side final extreme conflict: tampering final re_max to disagree with final outside_checks maximum MUST still fail!
+        row_low, _, _, _, admitted_l = _build_prod_applicability_evidence(
+            *_pair(500.0, 70.0), fluid_a=fluid_a, fluid_b=fluid_b,
+        )
+        assert admitted_l is True
+        water_side = 'B' if fluid_b == 'water' else 'A'
+        tampered_final = deepcopy(row_low)
+        tampered_final['acceptance']['low_re_corners']['sides'][water_side]['re_max'] = 999.0
+        with pytest.raises(pfc.FineCheckEvidenceError, match='disagrees with outside_checks maximum'):
+            pfc._recompute_condition_eligibility(
+                tampered_final, f'final_conflict_{fluid_a}_{fluid_b}', policy=policy, cfg_snap=cfg_snap,
+            )
+
+    # 2. End-to-end built-in automatic fine check with extrap.allow=True:
+    # rounded coarse gets unmodified inlet-outside-margin reject (air inlet 350, final field 250..450) ->
+    # records a flip, skips fine solve, re-opens cleanly, and NEVER writes failed/fatal_error!
+    base_cfg = replace(
+        _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth'),
+        extrap=replace(_air_3d_config().extrap, allow=True),
+    )
+    conds = [('C1', base_cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    prod_inlet_row, prod_inlet_qual, prod_inlet_claims, prod_inlet_acc, _ = _build_prod_applicability_evidence(
+        250.0, 110.0, fluid_a='air', fluid_b='water', re_a_rest=450.0, inlet_re_a=350.0,
+    )
+    assert prod_inlet_acc['low_re_corners']['passed'] is False
+    assert prod_inlet_acc['low_re_corners']['sides']['A']['re_max'] == pytest.approx(450.0, rel=1e-9, abs=1e-9)
+
+    study_dir = tmp_path / 'r5_h1_builtin_inlet_flip'
+    stage_calls = {'rc': 0, 'fine': 0}
+
+    def _coarse_ok(conditions, *, output_dir, **kwargs):
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy={k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')},
+        )
+
+    def _fine_stage_inlet_reject_on_rc(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = out_p.name.startswith('.staging_coarse_')
+        if is_rc:
+            stage_calls['rc'] += 1
+        else:
+            stage_calls['fine'] += 1
+        res = _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy={k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')},
+        )
+        if is_rc:
+            bp = out_p / 'batch.json'
+            doc = json.loads(bp.read_text(encoding='utf-8'))
+            row = doc['conditions'][0]
+            qual_for_batch = deepcopy(prod_inlet_qual)
+            phases_e = qual_for_batch.get('physical', {}).get('balance', {}).get('energy', {}).get('phases', {})
+            if 'A' in phases_e and isinstance(phases_e['A'], dict):
+                phases_e['A']['advective_out_sum'] = -62000.0
+            if 'B' in phases_e and isinstance(phases_e['B'], dict):
+                phases_e['B']['advective_out_sum'] = 62000.0
+            row['status'] = 'failed'
+            row['stage'] = 'qualification'
+            row['failure_kind'] = 'applicability'
+            row['reason'] = 'ValueError: inlet air Re=350 outside margin'
+            row['qualification'] = deepcopy(qual_for_batch)
+            row['acceptance'] = deepcopy(prod_inlet_acc)
+            row['claims'] = deepcopy(prod_inlet_claims)
+            row['eligibility'] = deepcopy(prod_inlet_row['eligibility'])
+            doc['status'] = 'failed'
+            doc['stage'] = 'qualification'
+            doc['reason'] = pfc._NORMAL_PHYSICAL_BATCH_FAILURE_REASON
+            bp.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+            mp = out_p / 'condition_001' / 'run' / 'metrics.json'
+            mdoc = json.loads(mp.read_text(encoding='utf-8'))
+            mdoc['source_result_id'] = qual_for_batch['source_result_id']
+            mdoc['qualification'] = deepcopy(qual_for_batch)
+            mp.write_text(json.dumps(mdoc, indent=2) + '\n', encoding='utf-8')
+            res['status'] = 'failed'
+        return res
+
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_ok)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_stage_inlet_reject_on_rc)
+
+    rep = opt.run_parametric_optimization(
+        conds,
+        output_dir=study_dir,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=1,
+        n_iter=0,
+        seed=7,
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+        fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+        workers=1,
+    )
+    assert rep['status'] == 'completed'
+    assert rep.get('stop_reason') != 'fatal_error'
+    assert rep['recommendation_revision'] == 1
+    assert rep['fine_checks']['0']['point_verification_status'] == 'flipped'
+    assert stage_calls['rc'] == 1
+    assert stage_calls['fine'] == 0
+    reopened = read_record(study_dir / 'optimization.json')['body']
+    assert reopened['status'] == 'completed'
+    assert reopened['recommended_indices'] == []
+    pfc.audit_fine_check_evidence(study_dir, reopened, strict=True)

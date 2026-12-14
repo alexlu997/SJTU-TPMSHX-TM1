@@ -1533,12 +1533,23 @@ def _recompute_condition_eligibility(
             for oc in (low_re_acc.get('outside_checks') or ()):
                 if not isinstance(oc, Mapping):
                     continue
+                oc_src = oc.get('source')
+                oc_is_final_nu_re = (
+                    oc.get('group') == 'final'
+                    and oc.get('quantity') == 'Re'
+                    and isinstance(oc_src, (list, tuple))
+                    and bool(oc_src)
+                    and str(oc_src[0]) in ('nu', 'nu_raw')
+                )
+                if not oc_is_final_nu_re:
+                    continue
                 oc_side = oc.get('side')
                 sinfo = lr_sides.get(oc_side) if isinstance(lr_sides, Mapping) else None
                 oc_max = oc.get('maximum')
                 if (
                     isinstance(sinfo, Mapping)
                     and sinfo.get('re_max') is not None
+                    and (str(oc_src[0]) == 'nu_raw' or float(sinfo['re_max']) >= 1.0)
                     and isinstance(oc_max, (list, tuple))
                     and oc_max
                     and isinstance(oc_max[0], (int, float))
