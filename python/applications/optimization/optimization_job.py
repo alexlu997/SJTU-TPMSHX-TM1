@@ -165,6 +165,7 @@ def parametric_study_arguments(
     allow_df_speed_admission = options.pop('allow_df_speed_admission', False)
     allow_calibration_transfer = options.pop('allow_calibration_transfer', None)
     allow_nu_re_extrapolation = options.pop('allow_nu_re_extrapolation', False)
+    raw_fine_check = options.pop('fine_check', None)
     eff_transfer = (config.df_mode == 'experimental') if allow_calibration_transfer is None else allow_calibration_transfer
     policy = validate_parametric_research_policy(
         allow_low_re_corners,
@@ -191,6 +192,9 @@ def parametric_study_arguments(
         seed=seed,
         **policy,
     )
+    if raw_fine_check is not None:
+        from .parametric_fine_check import normalize_fine_check_config
+        args['fine_check'] = normalize_fine_check_config(raw_fine_check)
     if options:
         raise ValueError(f'unsupported parametric study options: {sorted(options)}')
     return args
@@ -453,6 +457,110 @@ def repeat(args, context):
     return _search(_repeat, args, context)
 
 
+def fine_check(args, context):
+    """Run an automatic or on-demand parametric fine-grid check as a cancelable worker job."""
+    from .parametric_fine_check import (
+        DEFAULT_K_FINE,
+        DEFAULT_MAX_EXTRA_AFTER_FLIPS,
+        FineCheckBudgetConflictError,
+        FineCheckEvidenceError,
+        StaleRecommendationError,
+        run_automatic_fine_checks,
+        verify_parametric_design,
+    )
+    from tm1.postprocess.verification_policy import FINE_METRIC_TOL
+
+    study_dir = Path(args['study_dir']).resolve()
+    out_raw = args.get('output_dir')
+    target_dir = Path(out_raw).resolve() if out_raw is not None else study_dir
+    if out_raw is not None and target_dir.exists() and not context.cli:
+        error = FileExistsError(f'The fine-check output directory exists: {target_dir}')
+        context.cause = error
+        return failed_outcome('job.output_exists', error)
+
+    mode = args.get('mode')
+    design_index = args.get('design_index')
+    if mode is None:
+        mode = 'single' if design_index is not None else 'auto'
+    if mode == 'single' and design_index is None:
+        error = ValueError('optimization.fine_check mode="single" requires design_index')
+        context.cause = error
+        return failed_outcome('input.invalid', error)
+    if mode == 'auto' and design_index is not None:
+        error = ValueError('optimization.fine_check mode="auto" does not accept design_index')
+        context.cause = error
+        return failed_outcome('input.invalid', error)
+
+    control = context.control
+    if context.job_directory is not None and context.emit is not None:
+        def progress(percent):
+            context.emit('progress', dict(percent=percent))
+            context.control.report_progress(percent)
+
+        control = replace(control, progress=progress)
+
+    try:
+        control.check_cancelled()
+        if mode == 'auto':
+            fc_cfg = {
+                'enabled': True,
+                'k_fine': args.get('k_fine', DEFAULT_K_FINE),
+                'max_extra_after_flips': args.get('max_extra_after_flips', DEFAULT_MAX_EXTRA_AFTER_FLIPS),
+                'fine_grid': args.get('fine_grid'),
+                'fine_fixed_port_x_cells': args.get('fine_fixed_port_x_cells'),
+                'fine_metric_tol': args.get('fine_metric_tol', FINE_METRIC_TOL),
+            }
+            report = run_automatic_fine_checks(
+                study_dir,
+                output_dir=out_raw,
+                fine_check=fc_cfg,
+                expected_revision=args.get('expected_revision'),
+                control=control,
+                workers=args.get('workers'),
+            )
+            outputs = {'report': str(target_dir / 'optimization.json')}
+            summary = {}
+        else:
+            report = verify_parametric_design(
+                study_dir,
+                design_index,
+                output_dir=out_raw,
+                fine_grid=args.get('fine_grid'),
+                fine_fixed_port_x_cells=args.get('fine_fixed_port_x_cells'),
+                fine_metric_tol=args.get('fine_metric_tol', FINE_METRIC_TOL),
+                expected_revision=args.get('expected_revision'),
+                control=control,
+                workers=args.get('workers'),
+            )
+            fc_entry = (report.get('fine_checks') or {}).get(str(design_index), {})
+            outputs = {'report': str(target_dir / 'optimization.json')}
+            rec_rel = fc_entry.get('record_file')
+            if isinstance(rec_rel, str) and (target_dir / rec_rel).is_file():
+                outputs['fine_check'] = str(target_dir / rec_rel)
+            summary = {}
+        return dict(state='completed', outputs=outputs, summary=summary, error=None)
+    except CancelledError:
+        return dict(state='cancelled', outputs={}, summary={}, error=None)
+    except StaleRecommendationError as error:
+        context.cause = error
+        return failed_outcome('optimization.stale_recommendation', error)
+    except FineCheckBudgetConflictError as error:
+        context.cause = error
+        return failed_outcome('job.state_conflict', error)
+    except FineCheckEvidenceError as error:
+        context.cause = error
+        return failed_outcome('optimization.corrupt_fine_evidence', error)
+    except FileExistsError as error:
+        context.cause = error
+        return failed_outcome('job.output_exists', error)
+    except Exception as error:
+        context.cause = error
+        diagnostic = getattr(error, 'diagnostic', None)
+        if diagnostic is not None:
+            return dict(state='failed', outputs={}, summary={}, error=diagnostic)
+        return failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
+
+
 def stopped_search(output_dir, exc):
     """Return the saved record of a paused or cancelled search.
 
@@ -475,7 +583,175 @@ def stopped_search(output_dir, exc):
     return report
 
 
-def load_design(study_dir, design_index, current_config):
+def _load_parametric_design(
+    directory: Path,
+    report: dict,
+    design_index: int,
+    current_config,
+    *,
+    condition_id: str | None,
+    grid: str | None,
+):
+    """Load one parametric design on an explicit condition and grid, clearing old form fields."""
+    from tm1.data_types.numeric_inputs import reject_boolean
+    from .parametric_fine_check import (
+        _reconstruct_space_and_policy,
+        _space_with_rounded_ports,
+        audit_fine_check_evidence,
+        build_fine_condition_configs,
+        expected_study_recommendation_summary,
+        verify_saved_condition_case,
+    )
+
+    # Validate current_config input, then build the returned config strictly from the archive.
+    _form_config(current_config)
+    reject_boolean(design_index)
+    if type(design_index) is not int or design_index < 0:
+        raise ValueError(f'design_index must be an integer >= 0, got {design_index!r}')
+    if not isinstance(condition_id, str) or not condition_id.strip():
+        raise ValueError('load_design for optimization_parametric_v1 requires an explicit condition_id')
+    if grid not in ('coarse', 'fine'):
+        raise ValueError("load_design for optimization_parametric_v1 requires explicit grid='coarse' or 'fine'")
+
+    input_path = directory / 'optimization-input.json'
+    if not input_path.is_file():
+        raise ValueError('parametric study directory is missing optimization-input.json')
+    frozen = read_json(input_path)
+    space, _requirements, _policy, expected_cids = _reconstruct_space_and_policy(frozen)
+    if condition_id not in expected_cids:
+        raise ValueError(f'condition_id {condition_id!r} is not in study conditions {expected_cids!r}')
+
+    audit = audit_fine_check_evidence(
+        directory,
+        report,
+        frozen=frozen,
+        strict=True,
+        allow_incomplete_study=(report.get('status') != 'completed'),
+    )
+    history = report.get('history')
+    if not isinstance(history, list) or design_index >= len(history):
+        raise ValueError(f'design_index {design_index} is out of range for parametric study history')
+    candidate = history[design_index]
+    if not isinstance(candidate, dict) or candidate.get('status') != 'completed':
+        raise ValueError(f'parametric design {design_index} is not a completed design')
+
+    fc_doc = audit['audited_fine_checks'].get(design_index)
+    rounding_info = fc_doc.get('rounding') if isinstance(fc_doc, dict) and isinstance(fc_doc.get('rounding'), dict) else None
+    rounded_space = _space_with_rounded_ports(space, rounding_info)
+
+    if grid == 'fine':
+        if not isinstance(fc_doc, dict):
+            raise ValueError(f'parametric design {design_index} has no fine-grid check record')
+        if not isinstance(rounding_info, dict) or not rounding_info.get('analytic_feasible'):
+            raise ValueError(
+                f'parametric design {design_index} has no fine-grid solve (rejected during manufacturable rounding)'
+            )
+        rounded_x = rounding_info.get('rounded_x_decision')
+        if rounded_x is None:
+            raise ValueError(f'parametric design {design_index} fine check is missing rounded_x_decision')
+        batch_dir = directory / fc_doc['directory']
+        if not (batch_dir / 'batch.json').is_file():
+            raise ValueError(
+                f'parametric design {design_index} has no completed fine-grid batch '
+                f'(status={fc_doc.get("point_verification_status")!r})'
+            )
+        fine_grid_tuple = tuple(int(v) for v in fc_doc['fine_grid'])
+        fine_fixed_raw = fc_doc.get('fine_fixed_port_x_cells')
+        fine_fixed = tuple(int(v) for v in fine_fixed_raw) if fine_fixed_raw is not None else None
+        expected_conds = build_fine_condition_configs(rounded_space, rounded_x, fine_grid_tuple, fine_fixed)
+        design_variant = 'rounded'
+    else:
+        use_rounded_coarse = False
+        if (
+            isinstance(rounding_info, dict)
+            and rounding_info.get('analytic_feasible')
+            and rounding_info.get('rounded_x_decision') is not None
+            and isinstance(rounding_info.get('coarse_rounded_directory'), str)
+        ):
+            rc_dir = directory / rounding_info['coarse_rounded_directory']
+            rc_batch_path = rc_dir / 'batch.json'
+            if rc_batch_path.is_file():
+                rc_batch = read_json(rc_batch_path)
+                rc_conds = [c for c in rc_batch.get('conditions', ()) if c.get('condition_id') == condition_id]
+                if len(rc_conds) == 1 and rc_conds[0].get('status') == 'completed':
+                    use_rounded_coarse = True
+                    batch_dir = rc_dir
+                    expected_conds = rounded_space.build_condition_configs(rounding_info['rounded_x_decision'])
+                    design_variant = 'rounded'
+        if not use_rounded_coarse:
+            batch_dir = directory / candidate['directory']
+            expected_conds = space.build_condition_configs(candidate['x_decision'])
+            design_variant = 'raw'
+
+    exp_match = [item for item in expected_conds if item[0] == condition_id]
+    if len(exp_match) != 1:
+        raise ValueError(f'could not resolve condition {condition_id!r} for design {design_index}')
+    _, exp_cfg, exp_flow_a, exp_flow_b = exp_match[0]
+
+    batch_path = batch_dir / 'batch.json'
+    if not batch_path.is_file():
+        raise ValueError(f'missing archived batch.json for design {design_index} ({grid} grid)')
+    batch = read_json(batch_path)
+    cond_matches = [c for c in batch.get('conditions', ()) if c.get('condition_id') == condition_id]
+    if len(cond_matches) != 1:
+        raise ValueError(f'archived {grid} batch does not contain unique condition {condition_id!r}')
+    archived = cond_matches[0]
+    if archived.get('status') != 'completed':
+        raise ValueError(
+            f'archived {grid} condition {condition_id!r} for design {design_index} is not completed '
+            f'(status={archived.get("status")!r})'
+        )
+    if (
+        float(archived['mass_flow_A_kg_s']) != float(exp_flow_a)
+        or float(archived['mass_flow_B_kg_s']) != float(exp_flow_b)
+    ):
+        raise ValueError(f'archived mass flows for {condition_id!r} disagree with frozen study inputs')
+
+    case_rel = archived.get('case_file')
+    if not isinstance(case_rel, str) or not case_rel:
+        raise ValueError(f'archived {grid} condition {condition_id!r} has no case_file')
+    expected_cfg = replace(exp_cfg, zones=ZoneInputConfig())
+    _case, resolved_snapshot = verify_saved_condition_case(
+        batch_dir / case_rel,
+        expected_cfg,
+        float(exp_flow_a),
+        float(exp_flow_b),
+        archived.get('case_id'),
+        label=f'load_design {design_index}[{condition_id}]({grid})',
+    )
+    loaded = ComputeConfig.from_dict(resolved_snapshot, prepared_grid=True).validate()
+
+    rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
+    point_status = rec['point_statuses'].get(design_index, 'pending_fine_check')
+    arch_elig = archived.get('eligibility') if isinstance(archived.get('eligibility'), dict) else {}
+    low_re_shares = arch_elig.get('low_re_heat_share') if isinstance(arch_elig.get('low_re_heat_share'), dict) else {'A': None, 'B': None}
+    return {
+        'config': loaded.to_dict(),
+        'condition_id': condition_id,
+        'grid': grid,
+        'design_variant': design_variant,
+        'rounding_applied': bool(rounding_info.get('applied')) if isinstance(rounding_info, dict) else False,
+        'raw_x_decision': [float(v) for v in candidate['x_decision']],
+        'rounded_x_decision': (
+            [float(v) for v in rounding_info['rounded_x_decision']]
+            if isinstance(rounding_info, dict) and rounding_info.get('rounded_x_decision') is not None
+            else None
+        ),
+        'low_re_heat_share': {
+            'A': float(low_re_shares['A']) if low_re_shares.get('A') is not None else None,
+            'B': float(low_re_shares['B']) if low_re_shares.get('B') is not None else None,
+        },
+        'point_verification_status': point_status,
+        'recommendation_track': rec['recommendation_track'],
+        'verification_coverage': rec['verification_coverage'],
+        'is_recommended': design_index in rec['recommended_indices'],
+        'is_verified_pareto': design_index in rec['verified_pareto_indices'],
+        'is_coarse_pareto': design_index in rec['coarse_pareto_indices'],
+        'is_formal_coarse_pareto': design_index in rec['formal_coarse_pareto_indices'],
+    }
+
+
+def load_design(study_dir, design_index, current_config, *, condition_id=None, grid=None):
     """Read the selected input and verify its geometry, field, and mass flows."""
     from tm1.data_types.portable_data import mutable_data
     from tm1.file_io.case_io import load_case
@@ -484,7 +760,12 @@ def load_design(study_dir, design_index, current_config):
     directory = Path(study_dir)
     report = read_json(directory / 'optimization.json')
     if report.get('format') == 'optimization_parametric_v1':
-        raise ValueError('load_design for optimization_parametric_v1 is not supported yet')
+        return _load_parametric_design(
+            directory, report, design_index, current_config,
+            condition_id=condition_id, grid=grid,
+        )
+    if grid is not None or condition_id is not None:
+        raise ValueError('condition_id and grid selectors apply only to optimization_parametric_v1')
     index = design_index
     # The saved case supplies the inlet speeds and continuous field on load.
     current = _form_config(current_config)

@@ -389,3 +389,25 @@ def test_adjacent_unit_descriptions_in_record_schema():
     assert 'unit' in exception_checks
     for field in ('observed_min', 'observed_max', 'allowed_min', 'allowed_max'):
         assert 'Use the unit field in this row.' in exception_checks[field]['description']
+
+
+def test_enrolled_parametric_bo_condition_survives_public_record_schema(tmp_path):
+    """M3: optimization_parametric_v1 bo_condition entries appear in list_records and pass Catalog validation."""
+    entries, _, _, _, _ = public_examples(tmp_path)
+    report_path = tmp_path / 'optimization.json'
+    report = read_json(report_path)
+    report['format'] = 'optimization_parametric_v1'
+    write_json(report_path, report)
+    manifest(tmp_path, [entries[3]])
+
+    catalog = Catalog()
+    scope = RecordScope(tmp_path, catalog)
+    page = list_records(scope, 'param_bo_page')
+    assert len(page['items']) == 1
+    item = page['items'][0]
+    assert item['kind'] == 'bo_condition'
+    detail = read_record(scope, 'param_bo_read', item['ref'])
+    assert detail['format'] == 'optimization_parametric_v1'
+    assert detail['identity']['condition_id'] == entries[3]['condition_id']
+    catalog.validate('record.list', 'result', page)
+    catalog.validate('record.read', 'result', detail)

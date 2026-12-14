@@ -1898,7 +1898,8 @@ def test_h4_resume_rejects_tampered_verification_recommendation_and_params(tmp_p
     for rep in [*live_reports, ok_res]:
         assert rep['verification_coverage'] == 'none'
         assert rep['recommendation_track'] == 'not_final_checked'
-        assert 'recommended_indices' not in rep
+        assert rep['recommended_indices'] == []
+        assert rep['verified_pareto_indices'] == []
 
     # Tampering checks: every case rejected before output creation or first live publish.
     tamper_cases = [

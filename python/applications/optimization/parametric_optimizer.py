@@ -1,11 +1,11 @@
-"""Parametric 3D Bayesian optimization engine, failure rules, and coarse-grid persistence.
+"""Parametric 3D Bayesian optimization engine, failure rules, coarse persistence, and fine checks.
 
 This module implements ``optimization_parametric_v1`` independently from the
 continuous-field D1 path in ``multi_condition_optimizer.py``. Proposals use a
 pre-filtered discrete candidate pool (analytic feasibility, deduplication, and
 normalized L-infinity failure exclusion) followed by BoTorch
-``optimize_acqf_discrete``. Records store coarse-grid results only; fine-grid
-verification and recommendation tracks belong to PR 4c.
+``optimize_acqf_discrete``. Automatic and on-demand fine-grid verification and
+formal-first recommendations live in ``parametric_fine_check.py``.
 """
 from __future__ import annotations
 
@@ -44,6 +44,26 @@ from .multi_condition import (
     evaluate_compact_condition_batch,
     saved_condition_config,
 )
+from .parametric_fine_check import (
+    DEFAULT_CONSECUTIVE_FAILURE_STOP,
+    DEFAULT_FAILURE_EXCLUSION_RADIUS,
+    PARAMETRIC_OPTIMIZATION_FORMAT,
+    RECOMMENDATION_LABELS_ZH,
+    VERIFIED_PARETO_SCOPE,
+    StaleRecommendationError,
+    _acquire_study_lock,
+    _batch_has_fatal_failure,
+    _extract_space_kwargs,
+    _outside_saved_search,
+    _saved_conditions,
+    _validate_saved_parametric_policy,
+    apply_parametric_recommendations,
+    audit_fine_check_evidence,
+    expected_study_recommendation_summary,
+    normalize_fine_check_config,
+    resolve_parametric_fine_grid,
+    run_automatic_fine_checks,
+)
 from .parametric_objectives import (
     evaluate_parametric_observation,
     parametric_model_observation,
@@ -62,9 +82,6 @@ from .parametric_space import (
 
 _log = get_logger(__name__)
 
-PARAMETRIC_OPTIMIZATION_FORMAT = 'optimization_parametric_v1'
-DEFAULT_FAILURE_EXCLUSION_RADIUS = 0.02
-DEFAULT_CONSECUTIVE_FAILURE_STOP = 5
 DEFAULT_DEDUPE_TOL = 1e-6
 DEFAULT_POOL_GLOBAL = 2048
 DEFAULT_POOL_LOCAL = 512
@@ -87,30 +104,6 @@ def _bo_versions() -> dict[str, str]:
     return {name: import_module(name).__version__ for name in ('torch', 'botorch', 'gpytorch')}
 
 
-_NON_FATAL_PHYSICAL_STAGES = frozenset({
-    'prepare',
-    'solve',
-    'validate_result',
-    'postprocess',
-    'qualification',
-    'comparison',
-})
-_NORMAL_PHYSICAL_BATCH_FAILURE_REASON = 'One or more conditions failed; no aggregate objectives'
-_NON_FATAL_PHYSICAL_EXCEPTION_NAMES = frozenset({
-    'ValueError',
-    'ArithmeticError',
-    'FloatingPointError',
-    'OverflowError',
-    'ZeroDivisionError',
-    'RuntimeError',
-    '_Unconverged',
-    'ChokedFlowError',
-    'WaterStateError',
-    'QuickDesignWaterFieldError',
-    'QuickDesignDragVelocityError',
-    'InvalidGeometryError',
-    'StateError',
-})
 _ALLOWED_HISTORY_ROW_KEYS = frozenset({
     'index',
     'iteration',
@@ -130,40 +123,16 @@ _ALLOWED_HISTORY_ROW_KEYS = frozenset({
     'point_verification_status',
     'condition_eligibility',
     'drag_sources',
+    'fine_check_directory',
+    'fine_objectives',
+    'rounded_x_decision',
+    'rounded_params',
+    'rounded_coarse_objectives',
+    'rounding_delta_U',
+    'rounding_delta_R',
+    'fine_low_re_heat_share_max',
     'elapsed_s',
 })
-
-
-def _reason_exception_is_fatal(reason: Any) -> bool:
-    """Return True unless a recorded condition reason names a known non-fatal physical exception."""
-    if not isinstance(reason, str) or ':' not in reason:
-        return True
-    exc_name = reason.split(':', 1)[0].strip()
-    if not exc_name or not exc_name.isidentifier():
-        return True
-    return exc_name not in _NON_FATAL_PHYSICAL_EXCEPTION_NAMES
-
-
-def _is_fatal_batch_condition_row(cond_row: Mapping[str, Any]) -> bool:
-    """Return True if a failed condition row represents a fatal I/O, pool, stage, or unknown error."""
-    if cond_row.get('status') != 'failed':
-        return False
-    if cond_row.get('stage') not in _NON_FATAL_PHYSICAL_STAGES:
-        return True
-    return _reason_exception_is_fatal(cond_row.get('reason'))
-
-
-def _batch_has_fatal_failure(batch: Mapping[str, Any]) -> bool:
-    """Return True if any failed condition or top-level batch exit indicates a fatal non-physical error."""
-    if any(
-        isinstance(row, Mapping) and _is_fatal_batch_condition_row(row)
-        for row in batch.get('conditions', ())
-    ):
-        return True
-    if batch.get('status') == 'failed':
-        if batch.get('baseline_files') is None and batch.get('reason') != _NORMAL_PHYSICAL_BATCH_FAILURE_REASON:
-            return True
-    return False
 
 
 def _batch_failure_kind(batch: Mapping[str, Any]) -> str:
@@ -840,32 +809,10 @@ def _propose_sobol_step(
     return np.asarray(picked, dtype=np.float64), cursor, stats
 
 
-def _outside_saved_search(search_directory: Path, output_dir: str | Path, message: str) -> Path:
-    destination = Path(output_dir).resolve()
-    if any(parent.exists() and parent.samefile(search_directory)
-           for parent in (destination, *destination.parents)):
-        raise ValueError(message)
-    return destination
-
-
-def _saved_conditions(frozen: Mapping[str, Any]) -> list[ConditionInput]:
-    return [
-        (
-            row['condition_id'],
-            saved_condition_config(row),
-            float(row['mass_flow_A_kg_s']),
-            float(row['mass_flow_B_kg_s']),
-        )
-        for row in frozen['conditions']
-    ]
-
-
-_FORBIDDEN_COARSE_RECOMMENDATION_KEYS = frozenset({
-    'recommended_indices',
+_FORBIDDEN_LEGACY_RECOMMENDATION_KEYS = frozenset({
     'formal_recommended_indices',
     'exploration_recommended_indices',
     'fine_pareto_indices',
-    'fine_checks',
 })
 
 
@@ -1080,81 +1027,12 @@ def _verify_saved_design_batch(
     return batch_doc
 
 
-def _validate_saved_parametric_policy(data: Mapping[str, Any], label: str) -> None:
-    """Reject any JSON or resume tampering with parametric low-Re, high-Re, or locked failure-policy switches."""
-    if data.get('format') != PARAMETRIC_OPTIMIZATION_FORMAT:
-        raise ValueError(f'{label}: expected format {PARAMETRIC_OPTIMIZATION_FORMAT!r}')
-    if data.get('allow_nu_re_extrapolation', False) is not False:
-        raise ValueError(f'{label}: allow_nu_re_extrapolation is forbidden on the parametric path')
-    if 'failure_exclusion_radius' in data:
-        rad = data.get('failure_exclusion_radius')
-        if isinstance(rad, bool) or not isinstance(rad, (int, float)) or float(rad) != DEFAULT_FAILURE_EXCLUSION_RADIUS:
-            raise ValueError(
-                f'{label}: failure_exclusion_radius is locked at {DEFAULT_FAILURE_EXCLUSION_RADIUS}, got {rad!r}'
-            )
-    if 'max_consecutive_failures' in data:
-        k_stop = data.get('max_consecutive_failures')
-        if type(k_stop) is not int or k_stop != DEFAULT_CONSECUTIVE_FAILURE_STOP:
-            raise ValueError(
-                f'{label}: max_consecutive_failures is locked at {DEFAULT_CONSECUTIVE_FAILURE_STOP}, got {k_stop!r}'
-            )
-    space_doc = data.get('parametric_space')
-    if not isinstance(space_doc, Mapping):
-        raise ValueError(f'{label}: missing parametric_space')
-    if space_doc.get('allow_nu_re_extrapolation', False) is not False:
-        raise ValueError(f'{label}: parametric_space.allow_nu_re_extrapolation is forbidden')
-    req_doc = data.get('parametric_requirements')
-    if not isinstance(req_doc, Mapping):
-        raise ValueError(f'{label}: missing parametric_requirements')
-    if 'allow_nu_re_extrapolation' in req_doc:
-        raise ValueError(f'{label}: parametric_requirements must not include allow_nu_re_extrapolation')
-    required_policy_keys = (
-        'allow_low_re_corners',
-        'max_low_re_heat_share',
-        'allow_df_speed_admission',
-        'allow_calibration_transfer',
-    )
-    for key in required_policy_keys:
-        if key not in data:
-            raise ValueError(f'{label}: missing top-level policy key {key!r}')
-        if key not in space_doc:
-            raise ValueError(f'{label}: missing parametric_space policy key {key!r}')
-    top_policy = validate_parametric_research_policy(
-        data['allow_low_re_corners'],
-        data['max_low_re_heat_share'],
-        allow_nu_re_extrapolation=data.get('allow_nu_re_extrapolation', False),
-        allow_df_speed_admission=data['allow_df_speed_admission'],
-        allow_calibration_transfer=data['allow_calibration_transfer'],
-    )
-    space_policy = validate_parametric_research_policy(
-        space_doc['allow_low_re_corners'],
-        space_doc['max_low_re_heat_share'],
-        allow_nu_re_extrapolation=space_doc.get('allow_nu_re_extrapolation', False),
-        allow_df_speed_admission=space_doc['allow_df_speed_admission'],
-        allow_calibration_transfer=space_doc['allow_calibration_transfer'],
-    )
-    if top_policy != space_policy:
-        raise ValueError(f'{label}: top-level research policy conflicts with parametric_space policy')
-
-
 def _fixed_parametric_input(path: Path) -> dict[str, Any]:
     frozen = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(frozen, dict):
         raise ValueError('saved parametric input must be a JSON object')
     _validate_saved_parametric_policy(frozen, str(path.name))
     return frozen
-
-
-def _extract_space_kwargs(frozen: Mapping[str, Any]) -> dict[str, Any]:
-    sp = frozen['parametric_space']
-    return {
-        'variables': tuple(sp['variables']),
-        'bounds': tuple((float(pair[0]), float(pair[1])) for pair in sp['bounds']),
-        'port_template': deepcopy(sp['port_template']),
-        'arrangement': str(sp['arrangement']),
-        'min_cells_per_axis': int(sp.get('min_cells_per_axis', DEFAULT_MIN_CELLS_PER_AXIS)),
-        'min_port_width_m': float(sp.get('min_port_width_m', DEFAULT_MIN_PORT_WIDTH_M)),
-    }
 
 
 def _check_saved_parametric_search(
@@ -1169,18 +1047,40 @@ def _check_saved_parametric_search(
     _validate_saved_parametric_policy(record, 'optimization.json')
     if record.get('stop_reason') == 'fatal_error':
         raise ValueError('cannot resume from a fatal error parametric study record')
-    if record.get('verification_coverage') != 'none':
-        raise ValueError(
-            f'coarse-only parametric study requires verification_coverage="none", got {record.get("verification_coverage")!r}'
-        )
-    if record.get('recommendation_track') != 'not_final_checked':
-        raise ValueError(
-            f'coarse-only parametric study requires recommendation_track="not_final_checked", '
-            f'got {record.get("recommendation_track")!r}'
-        )
-    forbidden_present = sorted(_FORBIDDEN_COARSE_RECOMMENDATION_KEYS.intersection(record.keys()))
+    forbidden_present = sorted(_FORBIDDEN_LEGACY_RECOMMENDATION_KEYS.intersection(record.keys()))
     if forbidden_present:
-        raise ValueError(f'coarse-only parametric study must not carry fine/recommendation keys: {forbidden_present}')
+        raise ValueError(f'parametric study must not carry unsupported recommendation keys: {forbidden_present}')
+
+    raw_active_fc = (
+        record.get('fine_check_config')
+        if isinstance(record.get('fine_check_config'), Mapping)
+        else frozen.get('fine_check')
+    )
+    fc_cfg = normalize_fine_check_config(raw_active_fc)
+    if record.get('fine_checks'):
+        audit_fine_check_evidence(source_root, record, frozen=frozen, strict=True, allow_incomplete_study=True)
+    rec_summary = expected_study_recommendation_summary(record, fine_check_config=fc_cfg)
+    if record.get('verification_coverage') != rec_summary['verification_coverage']:
+        raise ValueError(
+            f'saved verification_coverage {record.get("verification_coverage")!r} '
+            f'disagrees with evidence ({rec_summary["verification_coverage"]!r})'
+        )
+    expected_track = rec_summary['recommendation_track']
+    if record.get('recommendation_track') != expected_track:
+        raise ValueError(
+            f'saved recommendation_track {record.get("recommendation_track")!r} '
+            f'disagrees with evidence ({expected_track!r})'
+        )
+    for idx_key in (
+        'verified_pareto_indices',
+        'recommended_indices',
+        'formal_verified_pareto_indices',
+        'exploration_verified_pareto_indices',
+    ):
+        if idx_key in record and record.get(idx_key) != rec_summary[idx_key]:
+            raise ValueError(
+                f'saved {idx_key} {record.get(idx_key)!r} disagrees with evidence ({rec_summary[idx_key]!r})'
+            )
 
     for key, value in frozen.items():
         if key == 'conditions':
@@ -1349,8 +1249,17 @@ def _check_saved_parametric_search(
         if row['status'] == 'completed':
             if 'failure_kind' in row:
                 raise ValueError('completed parametric design must not carry failure_kind')
-            if row.get('point_verification_status') != 'pending_fine_check':
-                raise ValueError('completed coarse parametric design must have point_verification_status="pending_fine_check"')
+            saved_fc = (record.get('fine_checks') or {}).get(str(index))
+            expected_pvs = (
+                saved_fc.get('point_verification_status')
+                if isinstance(saved_fc, Mapping)
+                else 'pending_fine_check'
+            )
+            if row.get('point_verification_status') != expected_pvs:
+                raise ValueError(
+                    f'completed parametric design {index} point_verification_status '
+                    f'{row.get("point_verification_status")!r} disagrees with {expected_pvs!r}'
+                )
             y = parametric_model_observation(row['objectives'], requirements)
             if row.get('model_y') != y or not np.all(np.isfinite(y)):
                 raise ValueError('saved parametric objectives differ from model observations')
@@ -1426,6 +1335,7 @@ def run_parametric_optimization(
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
+    fine_check: Mapping[str, Any] | None = None,
     control: RunControl = RunControl(),
     workers: int | None = None,
     on_update=None,
@@ -1454,6 +1364,7 @@ def run_parametric_optimization(
         allow_df_speed_admission=allow_df_speed_admission,
         allow_calibration_transfer=allow_calibration_transfer,
         allow_nu_re_extrapolation=allow_nu_re_extrapolation,
+        fine_check=fine_check,
         control=control,
         workers=workers,
         on_update=on_update,
@@ -1500,6 +1411,7 @@ def resume_parametric_optimization(
         allow_df_speed_admission=frozen['allow_df_speed_admission'],
         allow_calibration_transfer=frozen['allow_calibration_transfer'],
         allow_nu_re_extrapolation=frozen['allow_nu_re_extrapolation'],
+        fine_check=frozen.get('fine_check'),
         control=control,
         workers=workers,
         on_update=on_update,
@@ -1548,6 +1460,7 @@ def repeat_parametric_optimization(
         allow_df_speed_admission=frozen['allow_df_speed_admission'],
         allow_calibration_transfer=frozen['allow_calibration_transfer'],
         allow_nu_re_extrapolation=frozen['allow_nu_re_extrapolation'],
+        fine_check=frozen.get('fine_check'),
         control=control,
         workers=workers,
         on_update=on_update,
@@ -1579,6 +1492,7 @@ def _run_parametric_optimization(
     allow_df_speed_admission: bool = False,
     allow_calibration_transfer: bool | None = None,
     allow_nu_re_extrapolation: bool = False,
+    fine_check: Mapping[str, Any] | None = None,
     control: RunControl = RunControl(),
     workers: int | None = None,
     on_update=None,
@@ -1653,6 +1567,13 @@ def _run_parametric_optimization(
         allow_df_speed_admission=space.allow_df_speed_admission,
         allow_calibration_transfer=space.allow_calibration_transfer,
     )
+    fc_config = normalize_fine_check_config(fine_check)
+    if fc_config is not None:
+        resolve_parametric_fine_grid(
+            space,
+            fine_grid=fc_config['fine_grid'],
+            fine_fixed_port_x_cells=fc_config['fine_fixed_port_x_cells'],
+        )
     workers = condition_worker_count(workers, len(normalized_inputs), control)
 
     # Check BO dependency availability before writing files or running solves.
@@ -1719,6 +1640,8 @@ def _run_parametric_optimization(
             for cid, cfg, a, b in normalized_inputs
         ],
     }
+    if fc_config is not None:
+        frozen['fine_check'] = deepcopy(fc_config)
 
     if resume_from is not None:
         source_root, saved, saved_input = resume_from
@@ -1740,7 +1663,9 @@ def _run_parametric_optimization(
             source_root,
             root,
             copy_function=copy_archive_file,
-            ignore=lambda directory, names: {'optimization.json'} if Path(directory) == source_root else set(),
+            ignore=lambda directory, names: (
+                {'optimization.json', '.tm1-study.lock'} if Path(directory) == source_root else set()
+            ),
         )
     else:
         root.mkdir(parents=True, exist_ok=False)
@@ -1776,6 +1701,15 @@ def _run_parametric_optimization(
         'exploration_hypervolume_history': [],
         'verification_coverage': 'none',
         'recommendation_track': 'not_final_checked',
+        'recommendation_label_zh': RECOMMENDATION_LABELS_ZH['not_final_checked'],
+        'recommendation_revision': 0,
+        'fine_check_config': deepcopy(fc_config),
+        'fine_checks': {},
+        'verified_pareto_indices': [],
+        'formal_verified_pareto_indices': [],
+        'exploration_verified_pareto_indices': [],
+        'recommended_indices': [],
+        'verified_pareto_scope': VERIFIED_PARETO_SCOPE,
         'initial_designs': initial_designs.tolist(),
         'initial_sobol_cursor': initial_sobol_cursor,
         'analytic_prescreen': {
@@ -1814,6 +1748,21 @@ def _run_parametric_optimization(
             record['analytic_prescreen']['iterations'] = deepcopy(saved_prescreen['iterations'])
         record['elapsed_s'] = float(saved.get('elapsed_s', 0.0))
         record['resumed_from'] = str(source_root)
+        if isinstance(saved.get('fine_check_config'), Mapping):
+            active_saved_fc = normalize_fine_check_config(saved['fine_check_config'])
+            if active_saved_fc is not None:
+                resolve_parametric_fine_grid(
+                    space,
+                    fine_grid=active_saved_fc['fine_grid'],
+                    fine_fixed_port_x_cells=active_saved_fc['fine_fixed_port_x_cells'],
+                )
+                fc_config = deepcopy(active_saved_fc)
+                record['fine_check_config'] = deepcopy(active_saved_fc)
+        if isinstance(saved.get('fine_checks'), Mapping):
+            record['fine_checks'] = deepcopy(dict(saved['fine_checks']))
+            record['recommendation_revision'] = int(saved.get('recommendation_revision', 0))
+            if isinstance(saved.get('fine_check_summary'), Mapping):
+                record['fine_check_summary'] = deepcopy(dict(saved['fine_check_summary']))
 
     # Track port masks from resumed proposals/history so mask degeneration stays consistent.
     port_vars_active = bool(set(space.variables) & PORT_VARIABLES)
@@ -2018,11 +1967,13 @@ def _run_parametric_optimization(
                 record['exploration_hypervolume_history'] = []
 
             refresh_prescreen_totals()
+            apply_parametric_recommendations(record, fine_check_config=fc_config)
             record['elapsed_s'] = prior_elapsed + perf_counter() - started
-            write_text(
-                root / 'optimization.json',
-                json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
-            )
+            with _acquire_study_lock(root):
+                write_text(
+                    root / 'optimization.json',
+                    json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
+                )
         except Exception as save_error:
             if primary_error is None:
                 raise
@@ -2198,7 +2149,28 @@ def _run_parametric_optimization(
             raise
         except Exception as exc:
             primary_error = exc
+            record['status'] = 'failed'
             record['stop_reason'] = 'fatal_error'
+            # Isolate invalidated fine-check state when a resumed/existing row fails fatally,
+            # so the fatal-error diagnostic remains cleanly reopenable with empty recommendations.
+            if record.get('fine_checks'):
+                record['fine_checks'] = {}
+                record['recommendation_revision'] = 0
+                for h_row in history:
+                    if isinstance(h_row, dict):
+                        for fc_key in (
+                            'fine_check_directory',
+                            'fine_objectives',
+                            'rounded_x_decision',
+                            'rounded_params',
+                            'rounded_coarse_objectives',
+                            'rounding_delta_U',
+                            'rounding_delta_R',
+                            'fine_low_re_heat_share_max',
+                        ):
+                            h_row.pop(fc_key, None)
+                        if h_row.get('status') == 'completed':
+                            h_row['point_verification_status'] = 'pending_fine_check'
             # Never leave a row that failed verification as 'completed' or 'failed' contributing to fronts/counts.
             row.pop('failure_kind', None)
             row.update(
@@ -2224,6 +2196,108 @@ def _run_parametric_optimization(
             finally:
                 primary_error = None
 
+    entered_fine_check = False
+    fc_progress: dict[str, Any] = {
+        'revision': int(record.get('recommendation_revision', 0)),
+        'fine_check_config': deepcopy(fc_config),
+    }
+
+    def finalize_after_fine_check(primary_error: BaseException | None = None) -> None:
+        try:
+            with _acquire_study_lock(root):
+                report_path = root / 'optimization.json'
+                on_disk = json.loads(report_path.read_text(encoding='utf-8'))
+                disk_rev = int(on_disk.get('recommendation_revision', 0))
+                raw_disk_fc = on_disk.get('fine_check_config')
+                disk_fc_cfg = (
+                    normalize_fine_check_config(raw_disk_fc)
+                    if isinstance(raw_disk_fc, Mapping)
+                    else None
+                )
+                effective_fc_cfg = disk_fc_cfg if disk_fc_cfg is not None else fc_config
+                own_rev = int(fc_progress['revision'])
+                own_cfg = fc_progress['fine_check_config']
+                concurrent_newer = (
+                    disk_rev != own_rev
+                    or (disk_fc_cfg is not None and own_cfg is not None and disk_fc_cfg != own_cfg)
+                    or (disk_fc_cfg is not None and own_cfg is None)
+                )
+                if primary_error is not None and concurrent_newer:
+                    # A concurrent writer already committed a newer revision or budget config.
+                    # Never overwrite its committed state, budget target/max, or status with a late pause/cancel/error.
+                    history[:] = on_disk['history']
+                    record.clear()
+                    record.update(on_disk)
+                    record['history'] = history
+                    return
+                on_disk['elapsed_s'] = prior_elapsed + perf_counter() - started
+                if primary_error is None:
+                    on_disk['stage'] = 'finished'
+                elif isinstance(primary_error, (CancelledError, PausedRun)):
+                    on_disk['status'] = 'paused' if isinstance(primary_error, PausedRun) else 'cancelled'
+                    on_disk['stage'] = 'fine_check'
+                    on_disk['reason'] = str(primary_error)
+                    apply_parametric_recommendations(on_disk, fine_check_config=effective_fc_cfg)
+                else:
+                    on_disk['status'] = 'failed'
+                    on_disk['stop_reason'] = 'fatal_error'
+                    on_disk['reason'] = f'{type(primary_error).__name__}: {primary_error}'
+                    apply_parametric_recommendations(on_disk, fine_check_config=effective_fc_cfg)
+                write_text(
+                    report_path,
+                    json.dumps(on_disk, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
+                )
+                history[:] = on_disk['history']
+                record.clear()
+                record.update(on_disk)
+                record['history'] = history
+        except Exception as save_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(f'Could not save {root / "optimization.json"}: {save_error!r}')
+            _log.exception('Could not finalize parametric optimization report after fine checks')
+            raise primary_error
+        try:
+            notify()
+        except Exception as callback_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(f'Search update failed: {callback_error}')
+            raise primary_error
+
+    def maybe_run_auto_fine_checks() -> None:
+        nonlocal entered_fine_check
+        if record['status'] != 'completed' or fc_config is None:
+            return
+        if not fc_config['enabled']:
+            apply_parametric_recommendations(record, fine_check_config=fc_config)
+            return
+        record['stage'] = 'fine_check'
+        publish()
+        fc_progress['revision'] = int(record.get('recommendation_revision', 0))
+        fc_progress['fine_check_config'] = deepcopy(fc_config)
+        entered_fine_check = True
+        try:
+            updated = run_automatic_fine_checks(
+                root,
+                output_dir=None,
+                fine_check=fc_config,
+                expected_revision=int(record.get('recommendation_revision', 0)),
+                control=control,
+                workers=workers,
+                pause_check=pause_check,
+                _progress=fc_progress,
+            )
+        except StaleRecommendationError as exc:
+            # Optimistic concurrency conflict is not a study failure: keep the valid completed study and
+            # newer on-disk recommendation intact so callers can verify remaining designs cleanly.
+            _log.warning('Built-in automatic fine checks stopped after concurrent recommendation update: %s', exc)
+            return
+        history[:] = updated['history']
+        record.clear()
+        record.update(updated)
+        record['history'] = history
+
     def stop_on_consecutive_failures() -> dict[str, Any]:
         n_usable_now = len(observations()[2])
         if n_usable_now < 2 and mode == 'pareto_q_dp' and (n_iter > 0 and method != 'sobol' or n_usable_now == 0):
@@ -2237,6 +2311,7 @@ def _run_parametric_optimization(
                 f'(limit K_fail_stop={max_consecutive_failures})'
             ),
         )
+        maybe_run_auto_fine_checks()
         return record
 
     publish()
@@ -2297,6 +2372,7 @@ def _run_parametric_optimization(
                         stop_reason='candidate_pool_exhausted',
                         reason=str(exc),
                     )
+                    maybe_run_auto_fine_checks()
                     return record
                 record['analytic_prescreen']['iterations'].append({'iteration': iteration, **step_stats})
                 record['proposals'].append({
@@ -2343,6 +2419,7 @@ def _run_parametric_optimization(
                         stop_reason='candidate_pool_exhausted',
                         reason=str(exc),
                     )
+                    maybe_run_auto_fine_checks()
                     return record
                 record['analytic_prescreen']['iterations'].append({
                     'iteration': iteration,
@@ -2397,6 +2474,7 @@ def _run_parametric_optimization(
             stage='finished',
             reason=None if usable_rows else 'No usable design observations',
         )
+        maybe_run_auto_fine_checks()
         if usable_rows:
             control.report_progress(100)
     except (CancelledError, PausedRun) as exc:
@@ -2414,7 +2492,10 @@ def _run_parametric_optimization(
         raise
     finally:
         try:
-            publish(primary_error)
+            if entered_fine_check:
+                finalize_after_fine_check(primary_error)
+            else:
+                publish(primary_error)
         finally:
             primary_error = None
     return record

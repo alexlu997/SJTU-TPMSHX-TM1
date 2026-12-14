@@ -247,7 +247,50 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约记录 `nearest_infeasible_index`。
 方案资格遵循公共验证策略：正式工况与获批探索工况共存时归为探索轨。
 报告同时给出总体超体积以及在同一冻结参考点下独立计算的正式轨与探索轨超体积。
-`optimization_parametric_v1` 仅持久化粗网记录（`verification_coverage = none`、`recommendation_track = not_final_checked`），不发布细网核验与最终推荐轨。
+`optimization_parametric_v1` 通过 `python/applications/optimization/parametric_fine_check.py` 支持自动与按需单点细网终验。
+未提供 `fine_check` 时，研究只运行粗网搜索，记录 `verification_coverage = none` 与 `recommendation_track = not_final_checked`。
+显式关闭细网终验（`fine_check.enabled = false`）时，研究同样只运行粗网搜索，全部已完成方案保持 `pending_fine_check`、`verification_coverage = none`，存在可行粗网候选时记 `recommendation_track = pending_fine_check`（无候选时记 `none`）。
+尚未提交细网终验的暂停、取消或运行中记录均记 `verification_coverage = none` 与 `recommendation_track = not_final_checked`。
+
+自动细网终验遵循全研究范围的正式优先预算：
+1. 允许范围为 `1 <= k_fine <= 3`、`0 <= max_extra_after_flips <= 2`、`max_fine_checks = k_fine + max_extra_after_flips <= 5`。
+2. 先在正式粗网前沿 `P(F)` 上按 `(core_mass_kg, envelope_volume_m3, index)` 对相同 `(U, R)` 去重。
+3. 确定性选取至多 `k_fine` 个代表点：最低压降 `R`、最高换热 `U` 与归一化最近理想折中点（等距时按质量、体积、索引破平）。
+4. 仅当自动核验出现翻转或物理失败时剔除该点并对剩余正式池重求前沿顺延补核，累计自动次数上限为 `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`。
+5. 重复或中断后继续的自动任务统一核销磁盘上已有的 `automatic` 记录，绝不重置或突破全研究上限；`on_demand` 次数单列。
+6. 仅当正式池 `F` 无待核点且 0 点通过细网时，自动预算才转向探索前沿 `P(E)`。
+
+| 字段 | 状态与规则 |
+| --- | --- |
+| `point_verification_status` | `pending_fine_check`、`passed_formal`、`passed_exploration`、`flipped`、`fine_failed_physical` 或 `fine_missing_or_corrupt`（缺失或损坏时中止当前核验并报错）。 |
+| `verification_coverage` | `none`（未执行细网复核）、`partial`（已执行复核且当前优先池仍有待核点）或 `complete`（其余情况）。 |
+| `recommendation_track` | `formal`（正式池已有至少 1 点通过）、`exploration`（正式池无待核且无通过且探索池有通过点）、`not_final_checked` 或 `pending_fine_check`（优先池仍有待核点）或 `none`（无合格候选）。 |
+
+研究分别持久化四类索引：`coarse_pareto_indices`、`formal_coarse_pareto_indices`、`verified_pareto_indices`（仅限已核子集，非全部设计的细网前沿）与 `recommended_indices`。
+
+细网终验仅对已完成研究（`status = completed`）执行；独立细网作业通过可取消工作进程路由（`optimization.fine_check`）运行，不支持暂停。
+所有写入 `optimization.json` 的路径共用同一把独占研究锁（`.tm1-study.lock`）。
+每次终验在隔离暂存目录求解并使用唯一尝试目录名；调整自动预算前先在锁内拒绝任何小于已记录自动次数的配置，避免破坏旧预算与可读报告。
+提交前在锁内全量复核粗网批次、已有终验与本次暂存磁盘证据（含 `CaseData` 完整配置、按 `rtol = 1e-12, atol = 0` 重算的双侧入口质量流量及 `results.h5` 文件头身份校验），核对 `expected_revision`（`single` 与 `auto` 均执行）、磁盘配置一致性与取消标志，再原子替换 `optimization.json`。
+若写出 `optimization.json` 失败，立即清理未提交尝试目录以保证重试不受阻塞。
+指定 `output_dir` 时，先在不向源目录写锁的前提下把源研究只读复制到同级暂存目录并校验快照一致性，仅在最终成功时原子移动到 `output_dir`。
+`optimization.study`、`optimization.resume` 与 `optimization.repeat` 末尾的内置自动终验阶段（`stage = fine_check`）在安全的方案与批次边界同时响应取消与暂停；在内置细网批次中暂停时，检查点路径统一指向研究目录的 `optimization.json`，保留已提交终验并由 `optimization.resume` 在剩余自动预算内继续。
+内置自动终验遇到并发版本冲突（乐观锁）时仅停止本轮自动终验，不将已完成研究标为失败；研究收尾仅在锁内更新自身生命周期字段，绝不回写旧版本号或覆盖并发提交的新推荐。
+
+在细网终验求解任何入选方案前，程序按可制造步长取整（BO 搜索箱本身保持连续）：
+1. 活跃外包尺寸（`L_dom_m`、`H_dom_m`、`Lz_m`）按 `1 mm`（`0.001 m`）、`L_cell_mm` 按 `0.1 mm`、`t_wall_mm` 按 `0.05 mm` 执行精确十进制四舍五入（half-up）。
+2. 在固定外包与变外包模式下，所有局部端口（非 `full_open`）的两条物理端口边均按取整后的横向跨度取整至 `1 mm`，使端口宽度为整数毫米、端口中心落在 `0.5 mm` 步长上；全开口 `full_open` 研究不做端口取整。
+3. 先对每条物理端口边独立执行 `1 mm` 精确十进制四舍五入（half-up）；仅当独立结果越出 BO 盒界（或破坏成对端口等宽约束）时，再在精确十进制盒界内选取距离最近的合法整数边组合；若盒内无合法整数边组合则判为解析拒入。
+4. 在取整几何与取整端口模板上运行 `check_analytic_feasibility`；若解析复核失败，则标为 `flipped`（附 `rounding_analytic_reject` 原因）且跳过全部求解。
+5. 先在粗网求解取整设计；若取整粗网出现物理失败或发生约束、资格轨或阻力基翻转，则直接记录结果并跳过细网求解。
+6. 否则在细网求解同一取整几何，按 1% 门限比较取整粗网与取整细网，以取整设计作为推荐，并记录原始点、取整点及 `delta_U`、`delta_R`。
+
+细网终验沿用研究冻结策略（临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下参数上限默认 `1.0`、允许 `[0, 1]`，读取 PR 4b 归档时保持冻结 `0.05`），继续强制 `allow_nu_re_extrapolation = false`、高 Re 拒入、入口窗校验与物理守恒核对，并将含低 Re 单元的方案严格限制在探索轨。
+细网终验证据与导出表格均记录粗网与细网的分侧低 Re 热量占比。
+使用大量低 Re 换热的优化结果依赖该临时假设（固定外包算例中水侧低 Re 热量占比最高达 61%）。
+`optimization.load_design` 按显式 `condition_id` 与 `grid`（`coarse` 或 `fine`）先审计磁盘证据再载入方案（`fine` 始终载入取整细网设计，`coarse` 在存在已完成的取整粗网批次时载入取整粗网设计，否则载入原始 BO 粗网设计），完整回填几何、端口、网格、流体与求解设置，清空旧表单字段（`zones`、`fixed_port_x_cells`、`mass_flow_kg_s`），并按 `rtol = 1e-12, atol = 0` 核验双侧入口质量流量。
+`pareto_io.export_pareto_data` 对 `optimization_parametric_v1` 强制要求提供 `study_dir`，同时读取当前磁盘 `optimization.json`、全量审计磁盘证据、拒绝过期或内容不一致的报告对象，并直接从已审计证据推导各工况指标（连续场 `optimization_v1` 调用保持不变）。
+`pareto_io.export_pareto_data` 与 `records.read_record` 保留核验、取整、分侧低 Re 占比与推荐标签；`records.read_record` 可正常重开致命错误诊断（`status = failed`、`stop_reason = fatal_error`）并将 `status = error` 行排除在推荐之外；导出包含原始、取整粗网与细网质量/体积/目标（XLSX `recommended` 工作表直接展示获荐取整细网参数与目标并保留 `raw_*` 对照列），绝不为失败方案编造坐标。
 粗网参数批次省略求解中段检查点（`checkpoint.h5`）。
 暂停在工况边界与方案边界检查，取消通过 `cancel_check` 回调协作检查。
 中断的粗网批次在续算时从头重跑未完成工况。

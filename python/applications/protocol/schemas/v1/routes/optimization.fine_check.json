@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tm1:protocol/1/routes/optimization.fine_check",
+  "x-tm1-kind": "route",
+  "x-tm1-handler": "tm1.applications.optimization.optimization_job.fine_check",
+  "$defs": {
+    "args": {
+      "type": "object",
+      "properties": {
+        "study_dir": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "mode": {"enum": ["single", "auto"]},
+        "design_index": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "null"}
+          ]
+        },
+        "output_dir": {
+          "anyOf": [
+            {"type": "string", "minLength": 1, "maxLength": 4096},
+            {"type": "null"}
+          ]
+        },
+        "expected_revision": {
+          "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "null"}
+          ]
+        },
+        "fine_grid": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 3},
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {"type": "null"}
+          ]
+        },
+        "fine_fixed_port_x_cells": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 2},
+              "minItems": 5,
+              "maxItems": 5
+            },
+            {"type": "null"}
+          ]
+        },
+        "fine_metric_tol": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.01,
+          "default": 0.01,
+          "x-unit": "1"
+        },
+        "k_fine": {"type": "integer", "minimum": 1, "maximum": 3},
+        "max_extra_after_flips": {"type": "integer", "minimum": 0, "maximum": 2},
+        "workers": {"type": "integer", "minimum": 1}
+      },
+      "required": [
+        "study_dir"
+      ],
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "report": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "fine_check": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

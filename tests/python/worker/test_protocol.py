@@ -75,8 +75,8 @@ def test_schema_files_and_config_mapping():
                                        'design.sensitivity_sweep', 'optimization.load_design', 'job.submit', 'job.status', 'job.events',
                                        'job.pause', 'job.cancel', 'record.list', 'record.read'}
     assert {p.stem for p in (schema_dir / 'private').glob('*.json')} == {'sys.shutdown', *TO_CHILD, *FROM_CHILD}
-    assert catalog.routes == ['optimization.export_ntop', 'optimization.repeat', 'optimization.resume',
-                              'optimization.study', 'quick_design.search', 'run.full', 'run.resume']
+    assert catalog.routes == ['optimization.export_ntop', 'optimization.fine_check', 'optimization.repeat',
+                              'optimization.resume', 'optimization.study', 'quick_design.search', 'run.full', 'run.resume']
     for method in [*catalog.operations, *catalog.routes]:
         assert callable(catalog.handler(method))
     def check_units(node, siblings=None):
@@ -117,6 +117,20 @@ def test_schema_files_and_config_mapping():
         catalog.validate('optimization.load_design', part, example)
         with pytest.raises(ProtocolError):
             catalog.validate('optimization.load_design', part, dict(example, unexpected=True))
+    param_selection = dict(selection, condition_id='C1', grid='fine')
+    param_result = dict(
+        config=config, condition_id='C1', grid='fine',
+        design_variant='rounded', rounding_applied=True,
+        raw_x_decision=[6.05, 0.325], rounded_x_decision=[6.1, 0.35],
+        low_re_heat_share={'A': 0.0, 'B': 0.0},
+        point_verification_status='passed_formal', recommendation_track='formal',
+        verification_coverage='partial', is_recommended=True, is_verified_pareto=True,
+        is_coarse_pareto=True, is_formal_coarse_pareto=True,
+    )
+    catalog.validate('optimization.load_design', 'params', param_selection)
+    catalog.validate('optimization.load_design', 'result', param_result)
+    with pytest.raises(ProtocolError):
+        catalog.validate('optimization.load_design', 'params', dict(selection, grid='medium'))
     study = dict(config=config, conditions=None, field_spec={}, method='sobol', n_init=2, n_iter=0,
                  q_batch=1, seed=7, mass_requirements=None, output_dir='new')
     study_files = dict(input='optimization-input.json', report='optimization.json')
@@ -153,6 +167,10 @@ def test_schema_files_and_config_mapping():
     # Old PR 4b 0.05 value and omitted max_low_re_heat_share both validate on parametric path.
     catalog.validate('optimization.study', 'args', dict(param_study, max_low_re_heat_share=0.05))
     catalog.validate('optimization.study', 'args', {k: v for k, v in param_study.items() if k != 'max_low_re_heat_share'})
+    catalog.validate('optimization.study', 'args', dict(
+        param_study,
+        fine_check=dict(enabled=True, k_fine=3, max_extra_after_flips=2, fine_metric_tol=0.01),
+    ))
     for bad_param in (
         dict(param_study, field_spec={}),
         dict(param_study, mass_requirements=None),
@@ -161,10 +179,29 @@ def test_schema_files_and_config_mapping():
         dict(param_study, max_low_re_heat_share=True),
         dict(param_study, allow_nu_re_extrapolation=True),
         dict(param_study, method='qlognparego'),
+        dict(param_study, fine_check=dict(enabled=True, fine_metric_tol=0.02)),
+        dict(param_study, fine_check=dict(enabled=True, k_fine=True)),
+        dict(param_study, fine_check=dict(enabled=True, k_fine=4)),
+        dict(param_study, fine_check=dict(enabled=True, max_extra_after_flips=3)),
+        dict(param_study, fine_check=dict(enabled=True, k_fine=3, max_extra_after_flips=2, max_fine_checks=6)),
         dict(study, parametric_space=param_study['parametric_space']),
     ):
         with pytest.raises(ProtocolError):
             catalog.validate('optimization.study', 'args', bad_param)
+    fc_args = dict(study_dir='study', mode='single', design_index=0, output_dir='out', expected_revision=0,
+                   fine_grid=[16, 12, 8], fine_metric_tol=0.01, workers=1)
+    fc_outputs = dict(report='out/optimization.json', fine_check='out/fine_checks/design_0000/fine_check.json')
+    catalog.validate('optimization.fine_check', 'args', fc_args)
+    catalog.validate('optimization.fine_check', 'outputs', fc_outputs)
+    for bad_fc in (
+        dict(fc_args, design_index=0.0),
+        dict(fc_args, fine_metric_tol=0.02),
+        dict(fc_args, mode='auto', design_index=None, k_fine=4),
+        dict(fc_args, mode='auto', design_index=None, max_extra_after_flips=3),
+        dict(fc_args, unexpected=True),
+    ):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.fine_check', 'args', bad_fc)
     export = dict(study_dir='study', design_index=1, out_parent='parent', counts=[2, 3])
     export_files = dict(directory='new', csv_L='Lfield.csv', csv_t='tfield.csv', csv_geometry='geometry.csv',
                         csv_controls='controls.csv', provenance='provenance.json')
