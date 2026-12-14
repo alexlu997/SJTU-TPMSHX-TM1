@@ -323,14 +323,19 @@ To resume either format through the worker or CLI, give `optimization.resume` th
 To repeat either format through the worker or CLI, give `optimization.repeat` the `input_file` (`optimization-input.json`).
 Both routes dispatch on the saved `format` and require a new `output_dir`.
 Coarse-grid parametric studies pause at condition and design boundaries and check cancellation through `cancel_check` callbacks.
+Once a study completes its coarse search and enters built-in automatic fine checks (`stage = fine_check`), it supports cancel only, not pause.
 On resume, an interrupted coarse batch reruns its unfinished condition from the start.
-To run an automatic or on-demand single-point fine-grid check on a completed `optimization_parametric_v1` study, submit `optimization.fine_check` with `study_dir`, optional `mode` (`single` or `auto`), `design_index` (for `single`), optional `output_dir` (new self-contained directory that keeps `study_dir` read-only), optional `expected_revision`, optional `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol` (`<= 0.01`), `k_fine`, `max_extra_after_flips`, and `workers`.
+To run an automatic or on-demand fine-grid check on a completed `optimization_parametric_v1` study, submit `optimization.fine_check`.
+Required and optional arguments are `study_dir`, `mode` (`single` or `auto`), `design_index` (required for `single`), `output_dir`, `expected_revision`, `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol` (`<= 0.01`), `k_fine` (`1..3`), `max_extra_after_flips` (`0..2`), and `workers`.
 `optimization.fine_check` supports cancel and does not support pause.
-Before solving, it applies manufacturable rounding (`L_cell_mm` to `0.1 mm`, `t_wall_mm` to `0.05 mm`, active port width and center positions to `1 mm` of physical length, clamped inward to study-box bounds and checked analytically) and evaluates the rounded design on both the coarse and fine grids.
-In-place publication uses an isolated staging directory and an exclusive study lock, rejects concurrent tampering, and rejects stale revisions (`optimization.stale_recommendation`) so a late result never overwrites a newer recommendation.
+Both `single` and `auto` modes return an empty public `summary = {}`; full recommendation details live in `outputs.report` (`optimization.json`) and `outputs.fine_check` (`fine_check.json`).
+Before solving, the route rounds active outer dimensions (`L_dom_m`, `H_dom_m`, `Lz_m`) to `1 mm`, `L_cell_mm` to `0.1 mm`, `t_wall_mm` to `0.05 mm`, and active or template-derived partial port widths and centers to `1 mm` of physical length (`full_open` studies skip port rounding).
+It checks bounds and analytic feasibility first, then evaluates the rounded design on the coarse grid; if the rounded coarse run fails or flips, it skips the fine solve.
+When `output_dir` is set, the route copies `study_dir` read-only into a sibling staging directory without writing a lock file to `study_dir`, and moves it to `output_dir` only on final success.
+In-place updates share one exclusive study lock, audit all coarse and fine evidence on disk before commit, enforce `expected_revision` (`optimization.stale_recommendation`) and study-wide automatic budget caps (`<= 5`), and remove any uncommitted attempt directory on write failure.
 All four optimization routes accept an optional positive integer `workers` for the condition pool.
 The pool respects the job CPU limit.
-`records.py` (`read_record`) and `pareto_io.py` (`export_pareto_data`) support both `optimization_v1` and `optimization_parametric_v1` records and preserve verification, rounding, per-side low-Re share, and recommendation labels.
+`records.py` (`read_record` and enrolled `bo_condition` public records) and `pareto_io.py` (`export_pareto_data`) support both `optimization_v1` and `optimization_parametric_v1` records and audit parametric evidence before returning recommendations.
 In the current release, GUI study submission, GUI resume, and `optimization.export_ntop` support continuous-field `optimization_v1` studies only; GUI support for parametric studies belongs to PR 5.
 Before GUI resume of a continuous-field study, the GUI reads the method, condition count, and dimension from the immutable input.
 The job child runs the optimizer and its Torch code.

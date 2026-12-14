@@ -280,26 +280,51 @@ Fewer than two stops BO with `ref_point = null` and `hypervolume_status = unavai
 When all usable designs are infeasible, `coarse_pareto_indices` is empty and `nearest_infeasible_index` records the minimum-violation row.
 Design qualification follows the shared verification policy: mixed formal and approved-exploration conditions classify as exploration.
 The record reports overall hypervolume and separate formal and exploration hypervolumes on the same frozen reference point.
-`optimization_parametric_v1` supports automatic and on-demand single-point fine-grid verification through `python/applications/optimization/parametric_fine_check.py`.
-Coarse-only studies record `verification_coverage = none` and `recommendation_track = not_final_checked`.
-When fine checks are explicitly disabled (`fine_check.enabled = false`), all completed designs stay `pending_fine_check`, `verification_coverage = none`, and `recommendation_track = pending_fine_check` when coarse candidates exist.
-Automatic fine checks follow a formal-first budget: they check at most `k_fine = 3` deterministic representative points (lowest `R`, highest `U`, and normalized nearest-ideal point, after deduplicating identical `(U, R)` pairs by mass, volume, and index) from the coarse formal front `P(F)`, and re-rank remaining formal candidates after flips up to `max_fine_checks = k_fine + 2` (5 total).
-Automatic budget moves to the exploration front `P(E)` only after `F` has no pending points and zero passing points.
-Each completed design carries one `point_verification_status`: `pending_fine_check`, `passed_formal`, `passed_exploration`, `flipped`, `fine_failed_physical`, or `fine_missing_or_corrupt` (which aborts verification with an error).
-`verification_coverage` uses three mutually exclusive states: `none` when no fine check ran, `partial` when at least one fine check ran and the current priority pool still has pending points, and `complete` otherwise.
-`recommendation_track` is `formal` as soon as one formal design passes, `exploration` only when `F` has no pending or passing designs and at least one exploration design passes, `not_final_checked` (or `pending_fine_check` when disabled) while priority candidates remain unchecked, and `none` when no eligible candidates remain.
+`optimization_parametric_v1` supports automatic and on-demand single-point fine-grid checks through `python/applications/optimization/parametric_fine_check.py`.
+When a request omits `fine_check`, the study runs the coarse search only and records `verification_coverage = none` and `recommendation_track = not_final_checked`.
+When a request sets `fine_check.enabled = false`, the study also runs the coarse search only.
+In that disabled mode, every completed design stays `pending_fine_check`, `verification_coverage = none`, and `recommendation_track = pending_fine_check` when feasible coarse candidates exist (`none` otherwise).
+Paused, cancelled, or running studies with no committed fine checks record `verification_coverage = none` and `recommendation_track = not_final_checked`.
+
+Automatic fine checks follow a formal-first study-wide budget:
+1. Allowed limits are `1 <= k_fine <= 3`, `0 <= max_extra_after_flips <= 2`, and `max_fine_checks = k_fine + max_extra_after_flips <= 5`.
+2. Deduplicate identical `(U, R)` pairs on the coarse formal front `P(F)` by `(core_mass_kg, envelope_volume_m3, index)`.
+3. Select up to `k_fine` deterministic representative points: lowest `R`, highest `U`, and normalized nearest-ideal point (tie-broken by mass, volume, and index).
+4. After an automatic flip or physical failure, remove that point, re-rank remaining formal candidates, and check replacements up to `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`.
+5. Repeated or resumed automatic runs count prior `automatic` checks on disk and never reset or exceed this study-wide budget; `on_demand` checks are counted separately.
+6. Automatic budget moves to the exploration front `P(E)` only after `F` has zero pending points and zero passing points.
+
+| Field | States and rules |
+| --- | --- |
+| `point_verification_status` | `pending_fine_check`, `passed_formal`, `passed_exploration`, `flipped`, `fine_failed_physical`, or `fine_missing_or_corrupt` (aborts verification with an error). |
+| `verification_coverage` | `none` (no fine check ran), `partial` (at least one fine check ran and the current priority pool still has pending points), or `complete` (otherwise). |
+| `recommendation_track` | `formal` (at least one formal design passed), `exploration` (`F` has zero pending and zero passing points, and at least one exploration design passed), `not_final_checked` or `pending_fine_check` (priority candidates remain unchecked), or `none` (no eligible candidates remain). |
+
 The study persists four separate index sets: `coarse_pareto_indices`, `formal_coarse_pareto_indices`, `verified_pareto_indices` (checked subset only, not all designs), and `recommended_indices`.
-On-demand fine checks run as cancelable worker jobs (`optimization.fine_check`), solve in an isolated staging directory, and publish atomically to a new directory or under an exclusive study lock with tamper detection and monotonic `recommendation_revision` checks so a late result cannot overwrite a newer recommendation.
-Before a fine check solves any selected design, it rounds active manufacturable variables while the BO search itself remains continuous.
-It rounds `L_cell_mm` to `0.1 mm`, `t_wall_mm` to `0.05 mm`, and active port width and center variables (`w_frac`, `in_ctr_frac`, `out_ctr_frac`) to `1 mm` of physical transverse length (converted with the candidate transverse span and mapped back to fractions) using half-up rounding.
-When nearest rounding crosses a study-box bound, it clamps inward to the nearest manufacturable step inside `[lo, hi]`.
-It then runs `check_analytic_feasibility` on the rounded point; if no manufacturable step lies in bounds or an analytic check fails, the design is marked `flipped` with `rounding_analytic_reject` reasons and is never recommended.
-For analytically feasible rounded points, verification evaluates the rounded design on both the coarse grid and the fine grid, compares rounded coarse against rounded fine under the 1% metric gate, recommends the rounded design, and records the raw BO point, the rounded point, and the changes `delta_U` and `delta_R`.
-Fine checks enforce the study's saved research policy (`max_low_re_heat_share` in `[0, 1]`, default `1.0` under [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu); frozen `0.05` preserved on read for PR 4b archives) and keep `allow_nu_re_extrapolation = false`, high-Re rejection, inlet-window checks, and exploration-only classification for low-Re designs.
+
+Fine-grid checks run only on completed studies (`status = completed`) as cancelable worker jobs (`optimization.fine_check`).
+All writers to `optimization.json` share one exclusive study lock (`.tm1-study.lock`).
+Each fine check solves in an isolated staging directory with a unique attempt directory name.
+Before commit, the writer re-audits all coarse batches, existing fine checks, and staged disk files, verifies `expected_revision` (on both `single` and `auto`) and `cancel_check` inside the lock, and atomically replaces `optimization.json`.
+If `optimization.json` fails to write, the writer deletes the uncommitted attempt directory so retry stays clean.
+When `output_dir` is given, the runner copies `study_dir` read-only into a sibling staging directory without locking `study_dir`, verifies snapshot consistency, and moves it to `output_dir` only on final success.
+Built-in automatic fine checks at the end of a study (`stage = fine_check`) support cancel only, not pause; the study finalizer merges only its own lifecycle fields under the study lock so it never overwrites a newer concurrent revision.
+
+Before a fine check solves any selected design, it rounds manufacturable dimensions while the BO search box remains continuous:
+1. Round active outer dimensions (`L_dom_m`, `H_dom_m`, `Lz_m`) to `1 mm` (`0.001 m`), `L_cell_mm` to `0.1 mm`, and `t_wall_mm` to `0.05 mm` using exact decimal half-up rounding.
+2. On `partial_template` and `shanghai_staggered` studies, round both active port variables (`w_frac`, `in_ctr_frac`, `out_ctr_frac`) and template-derived partial port widths and centers to `1 mm` of physical transverse length on the rounded outer span. `full_open` studies perform no port rounding.
+3. Clamp any out-of-box rounded value inward to the nearest manufacturable step inside `[lo, hi]`.
+4. Run `check_analytic_feasibility` on the rounded geometry and rounded port template; if no step fits in bounds or an analytic check fails, mark the point `flipped` (`rounding_analytic_reject`) and skip all solves.
+5. Evaluate the rounded design on the coarse grid first; if the rounded coarse batch fails physically or flips constraints, eligibility tier, or drag basis, record the failure or flip and skip the fine solve.
+6. Otherwise solve the same rounded geometry on the fine grid, compare rounded coarse against rounded fine under the 1% metric gate, recommend the rounded design, and record raw and rounded values with `delta_U` and `delta_R`.
+
+Fine checks enforce the study's saved research policy (`max_low_re_heat_share` in `[0, 1]`, default `1.0` under [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu); frozen `0.05` preserved on read for PR 4b archives).
+They keep `allow_nu_re_extrapolation = false`, high-Re rejection, inlet-window checks, physical conservation checks, and exploration-only classification for low-Re designs.
 Fine-check evidence and exports record per-side low-Re heat shares on both the coarse and fine grids.
 Results that use much low-Re heat transfer depend on [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu) (fixed-envelope runs had water low-Re shares up to 61%).
-`optimization.load_design` loads a parametric design for an explicit `condition_id` and `grid` (`coarse` or `fine`), loads the verified rounded design when available on `coarse` and always on `fine`, fills all archived geometry, port, grid, fluid, and solver fields, clears old form fields (such as `zones` and stale `fixed_port_x_cells` or `mass_flow_kg_s`), and checks both inlet mass flows to `rtol = 1e-12, atol = 0`.
-`pareto_io.export_pareto_data` and `records.read_record` support `optimization_parametric_v1` and preserve verification, rounding, per-side low-Re share, and recommendation labels without fabricating coordinates for failed designs.
+`optimization.load_design` loads one parametric design for an explicit `condition_id` and `grid` (`coarse` or `fine`).
+It audits disk evidence first, loads the verified rounded geometry on `fine` (and on `coarse` when a completed rounded coarse batch exists), fills all archived geometry, port, grid, fluid, and solver fields, clears stale form fields (`zones`, `fixed_port_x_cells`, `mass_flow_kg_s`), and checks both inlet mass flows to `rtol = 1e-12, atol = 0`.
+`pareto_io.export_pareto_data` and `records.read_record` audit `optimization_parametric_v1` evidence, preserve verification, rounding, per-side low-Re share, and recommendation labels, expose explicit raw, rounded-coarse, and fine mass/volume/objectives (with the XLSX `recommended` sheet showing the rounded fine parameters and objectives directly), and never fabricate coordinates for failed designs.
 Coarse-grid parametric batches omit mid-solve solver checkpoints (`checkpoint.h5`).
 Pause checks run at condition and design boundaries, and cancellation is checked through `cancel_check` callbacks.
 On recovery, an interrupted coarse batch reruns its unfinished condition from the start.

@@ -174,9 +174,9 @@
       "type": "object",
       "properties": {
         "enabled": {"type": "boolean"},
-        "k_fine": {"type": "integer", "minimum": 1},
-        "max_extra_after_flips": {"type": "integer", "minimum": 0},
-        "max_fine_checks": {"type": "integer", "minimum": 1},
+        "k_fine": {"type": "integer", "minimum": 1, "maximum": 3},
+        "max_extra_after_flips": {"type": "integer", "minimum": 0, "maximum": 2},
+        "max_fine_checks": {"type": "integer", "minimum": 1, "maximum": 5},
         "fine_grid": {
           "anyOf": [
             {

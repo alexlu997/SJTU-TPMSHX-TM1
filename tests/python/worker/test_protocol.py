@@ -122,7 +122,7 @@ def test_schema_files_and_config_mapping():
         config=config, condition_id='C1', grid='fine',
         design_variant='rounded', rounding_applied=True,
         raw_x_decision=[6.05, 0.325], rounded_x_decision=[6.1, 0.35],
-        low_re_heat_share={'A': 0.0, 'B': 0.12},
+        low_re_heat_share={'A': 0.0, 'B': 0.0},
         point_verification_status='passed_formal', recommendation_track='formal',
         verification_coverage='partial', is_recommended=True, is_verified_pareto=True,
         is_coarse_pareto=True, is_formal_coarse_pareto=True,
@@ -181,6 +181,9 @@ def test_schema_files_and_config_mapping():
         dict(param_study, method='qlognparego'),
         dict(param_study, fine_check=dict(enabled=True, fine_metric_tol=0.02)),
         dict(param_study, fine_check=dict(enabled=True, k_fine=True)),
+        dict(param_study, fine_check=dict(enabled=True, k_fine=4)),
+        dict(param_study, fine_check=dict(enabled=True, max_extra_after_flips=3)),
+        dict(param_study, fine_check=dict(enabled=True, k_fine=3, max_extra_after_flips=2, max_fine_checks=6)),
         dict(study, parametric_space=param_study['parametric_space']),
     ):
         with pytest.raises(ProtocolError):
@@ -193,6 +196,8 @@ def test_schema_files_and_config_mapping():
     for bad_fc in (
         dict(fc_args, design_index=0.0),
         dict(fc_args, fine_metric_tol=0.02),
+        dict(fc_args, mode='auto', design_index=None, k_fine=4),
+        dict(fc_args, mode='auto', design_index=None, max_extra_after_flips=3),
         dict(fc_args, unexpected=True),
     ):
         with pytest.raises(ProtocolError):

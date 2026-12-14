@@ -396,7 +396,7 @@
           "description": "Saved execution or termination state."
         },
         "format": {
-          "enum": ["three_module_v1", "native_run_v1", "quick_design_record_v1", "optimization_v1"],
+          "enum": ["three_module_v1", "native_run_v1", "quick_design_record_v1", "optimization_v1", "optimization_parametric_v1"],
           "description": "Format of the saved evidence file."
         },
         "dimension": {

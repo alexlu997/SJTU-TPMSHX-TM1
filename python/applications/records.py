@@ -122,6 +122,15 @@ def _optimization(path, kind):
     if kind == 'optimization_live':
         body['history'] = [dict(row, batch={'status': 'not_read_live'}) for row in data['history']]
     elif report:
+        if fmt == 'optimization_parametric_v1':
+            from tm1.applications.optimization.parametric_fine_check import audit_fine_check_evidence
+
+            audit_fine_check_evidence(
+                path.parent,
+                data,
+                strict=True,
+                allow_incomplete_study=(data.get('status') != 'completed'),
+            )
         fine_checks = data.get('fine_checks') if isinstance(data.get('fine_checks'), dict) else {}
         designs = []
         for row in data['history']:

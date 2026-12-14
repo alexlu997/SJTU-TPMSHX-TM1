@@ -513,18 +513,12 @@ def fine_check(args, context):
                 study_dir,
                 output_dir=out_raw,
                 fine_check=fc_cfg,
+                expected_revision=args.get('expected_revision'),
                 control=control,
                 workers=args.get('workers'),
             )
             outputs = {'report': str(target_dir / 'optimization.json')}
-            summary = {
-                'mode': 'auto',
-                'verification_coverage': report.get('verification_coverage'),
-                'recommendation_track': report.get('recommendation_track'),
-                'recommendation_revision': report.get('recommendation_revision'),
-                'recommended_indices': list(report.get('recommended_indices') or ()),
-                'verified_pareto_indices': list(report.get('verified_pareto_indices') or ()),
-            }
+            summary = {}
         else:
             report = verify_parametric_design(
                 study_dir,
@@ -542,16 +536,7 @@ def fine_check(args, context):
             rec_rel = fc_entry.get('record_file')
             if isinstance(rec_rel, str) and (target_dir / rec_rel).is_file():
                 outputs['fine_check'] = str(target_dir / rec_rel)
-            summary = {
-                'mode': 'single',
-                'design_index': design_index,
-                'point_verification_status': fc_entry.get('point_verification_status'),
-                'verification_coverage': report.get('verification_coverage'),
-                'recommendation_track': report.get('recommendation_track'),
-                'recommendation_revision': report.get('recommendation_revision'),
-                'recommended_indices': list(report.get('recommended_indices') or ()),
-                'verified_pareto_indices': list(report.get('verified_pareto_indices') or ()),
-            }
+            summary = {}
         return dict(state='completed', outputs=outputs, summary=summary, error=None)
     except CancelledError:
         return dict(state='cancelled', outputs={}, summary={}, error=None)
@@ -609,10 +594,11 @@ def _load_parametric_design(
     from tm1.file_io.case_io import load_case
     from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
     from .parametric_fine_check import (
+        _reconstruct_space_and_policy,
+        _space_with_rounded_ports,
         audit_fine_check_evidence,
         build_fine_condition_configs,
-        compute_parametric_recommendations,
-        _reconstruct_space_and_policy,
+        expected_study_recommendation_summary,
     )
 
     # Validate current_config input, then build the returned config strictly from the archive.
@@ -633,6 +619,13 @@ def _load_parametric_design(
     if condition_id not in expected_cids:
         raise ValueError(f'condition_id {condition_id!r} is not in study conditions {expected_cids!r}')
 
+    audit = audit_fine_check_evidence(
+        directory,
+        report,
+        frozen=frozen,
+        strict=True,
+        allow_incomplete_study=(report.get('status') != 'completed'),
+    )
     history = report.get('history')
     if not isinstance(history, list) or design_index >= len(history):
         raise ValueError(f'design_index {design_index} is out of range for parametric study history')
@@ -640,14 +633,13 @@ def _load_parametric_design(
     if not isinstance(candidate, dict) or candidate.get('status') != 'completed':
         raise ValueError(f'parametric design {design_index} is not a completed design')
 
-    fine_checks = report.get('fine_checks') if isinstance(report.get('fine_checks'), dict) else {}
-    fc_entry = fine_checks.get(str(design_index)) if isinstance(fine_checks, dict) else None
-    rounding_info = fc_entry.get('rounding') if isinstance(fc_entry, dict) and isinstance(fc_entry.get('rounding'), dict) else None
+    fc_doc = audit['audited_fine_checks'].get(design_index)
+    rounding_info = fc_doc.get('rounding') if isinstance(fc_doc, dict) and isinstance(fc_doc.get('rounding'), dict) else None
+    rounded_space = _space_with_rounded_ports(space, rounding_info)
 
     if grid == 'fine':
-        if not isinstance(fc_entry, dict):
+        if not isinstance(fc_doc, dict):
             raise ValueError(f'parametric design {design_index} has no fine-grid check record')
-        audit_fine_check_evidence(directory, report, frozen=frozen, strict=True)
         if not isinstance(rounding_info, dict) or not rounding_info.get('analytic_feasible'):
             raise ValueError(
                 f'parametric design {design_index} has no fine-grid solve (rejected during manufacturable rounding)'
@@ -655,20 +647,18 @@ def _load_parametric_design(
         rounded_x = rounding_info.get('rounded_x_decision')
         if rounded_x is None:
             raise ValueError(f'parametric design {design_index} fine check is missing rounded_x_decision')
-        batch_dir = directory / fc_entry['directory']
+        batch_dir = directory / fc_doc['directory']
         if not (batch_dir / 'batch.json').is_file():
             raise ValueError(
                 f'parametric design {design_index} has no completed fine-grid batch '
-                f'(status={fc_entry.get("point_verification_status")!r})'
+                f'(status={fc_doc.get("point_verification_status")!r})'
             )
-        fine_grid_tuple = tuple(int(v) for v in fc_entry['fine_grid'])
-        fine_fixed_raw = fc_entry.get('fine_fixed_port_x_cells')
+        fine_grid_tuple = tuple(int(v) for v in fc_doc['fine_grid'])
+        fine_fixed_raw = fc_doc.get('fine_fixed_port_x_cells')
         fine_fixed = tuple(int(v) for v in fine_fixed_raw) if fine_fixed_raw is not None else None
-        expected_conds = build_fine_condition_configs(space, rounded_x, fine_grid_tuple, fine_fixed)
+        expected_conds = build_fine_condition_configs(rounded_space, rounded_x, fine_grid_tuple, fine_fixed)
         design_variant = 'rounded'
     else:
-        if fine_checks:
-            audit_fine_check_evidence(directory, report, frozen=frozen, strict=True)
         use_rounded_coarse = False
         if (
             isinstance(rounding_info, dict)
@@ -684,7 +674,7 @@ def _load_parametric_design(
                 if len(rc_conds) == 1 and rc_conds[0].get('status') == 'completed':
                     use_rounded_coarse = True
                     batch_dir = rc_dir
-                    expected_conds = space.build_condition_configs(rounding_info['rounded_x_decision'])
+                    expected_conds = rounded_space.build_condition_configs(rounding_info['rounded_x_decision'])
                     design_variant = 'rounded'
         if not use_rounded_coarse:
             batch_dir = directory / candidate['directory']
@@ -744,19 +734,7 @@ def _load_parametric_design(
                 f'({prescribed} vs {target_flow}, rtol=1e-12, atol=0)'
             )
 
-    fc_cfg = report.get('fine_check_config')
-    rec = compute_parametric_recommendations(
-        report,
-        fine_check_enabled=(bool(fc_cfg['enabled']) if isinstance(fc_cfg, dict) and 'enabled' in fc_cfg else None),
-    )
-    if 'verification_coverage' in report and report['verification_coverage'] != rec['verification_coverage']:
-        raise ValueError('saved verification_coverage disagrees with study evidence')
-    if 'recommendation_track' in report and report['recommendation_track'] != rec['recommendation_track']:
-        if not (not report.get('fine_checks') and fc_cfg is None and report['recommendation_track'] == 'not_final_checked'):
-            raise ValueError('saved recommendation_track disagrees with study evidence')
-    for idx_key in ('verified_pareto_indices', 'recommended_indices'):
-        if idx_key in report and report[idx_key] != rec[idx_key]:
-            raise ValueError(f'saved {idx_key} disagrees with study evidence')
+    rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
     point_status = rec['point_statuses'].get(design_index, 'pending_fine_check')
     arch_elig = archived.get('eligibility') if isinstance(archived.get('eligibility'), dict) else {}
     low_re_shares = arch_elig.get('low_re_heat_share') if isinstance(arch_elig.get('low_re_heat_share'), dict) else {'A': None, 'B': None}

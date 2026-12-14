@@ -56,8 +56,8 @@
           "default": 0.01,
           "x-unit": "1"
         },
-        "k_fine": {"type": "integer", "minimum": 1},
-        "max_extra_after_flips": {"type": "integer", "minimum": 0},
+        "k_fine": {"type": "integer", "minimum": 1, "maximum": 3},
+        "max_extra_after_flips": {"type": "integer", "minimum": 0, "maximum": 2},
         "workers": {"type": "integer", "minimum": 1}
       },
       "required": [

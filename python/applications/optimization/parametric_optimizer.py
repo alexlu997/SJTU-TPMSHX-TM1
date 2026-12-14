@@ -50,6 +50,7 @@ from .parametric_fine_check import (
     PARAMETRIC_OPTIMIZATION_FORMAT,
     RECOMMENDATION_LABELS_ZH,
     VERIFIED_PARETO_SCOPE,
+    _acquire_study_lock,
     _batch_has_fatal_failure,
     _extract_space_kwargs,
     _outside_saved_search,
@@ -57,7 +58,7 @@ from .parametric_fine_check import (
     _validate_saved_parametric_policy,
     apply_parametric_recommendations,
     audit_fine_check_evidence,
-    compute_parametric_recommendations,
+    expected_study_recommendation_summary,
     normalize_fine_check_config,
     resolve_parametric_fine_grid,
     run_automatic_fine_checks,
@@ -1051,25 +1052,15 @@ def _check_saved_parametric_search(
 
     fc_cfg = normalize_fine_check_config(frozen.get('fine_check'))
     if record.get('fine_checks'):
-        audit_fine_check_evidence(source_root, record, frozen=frozen, strict=True)
-    rec_summary = compute_parametric_recommendations(
-        record,
-        fine_check_enabled=(fc_cfg['enabled'] if fc_cfg is not None else True),
-    )
+        audit_fine_check_evidence(source_root, record, frozen=frozen, strict=True, allow_incomplete_study=True)
+    rec_summary = expected_study_recommendation_summary(record, fine_check_config=fc_cfg)
     if record.get('verification_coverage') != rec_summary['verification_coverage']:
         raise ValueError(
             f'saved verification_coverage {record.get("verification_coverage")!r} '
             f'disagrees with evidence ({rec_summary["verification_coverage"]!r})'
         )
     expected_track = rec_summary['recommendation_track']
-    if not record.get('fine_checks') and fc_cfg is None:
-        # Coarse-only records without explicit fine_check config report not_final_checked.
-        if record.get('recommendation_track') not in ('not_final_checked', expected_track):
-            raise ValueError(
-                f'saved recommendation_track {record.get("recommendation_track")!r} '
-                f'disagrees with coarse-only evidence'
-            )
-    elif record.get('recommendation_track') != expected_track:
+    if record.get('recommendation_track') != expected_track:
         raise ValueError(
             f'saved recommendation_track {record.get("recommendation_track")!r} '
             f'disagrees with evidence ({expected_track!r})'
@@ -1958,26 +1949,13 @@ def _run_parametric_optimization(
                 record['exploration_hypervolume_history'] = []
 
             refresh_prescreen_totals()
-            if record.get('fine_checks'):
-                apply_parametric_recommendations(
-                    record,
-                    fine_check_enabled=(fc_config['enabled'] if fc_config is not None else True),
-                )
-            elif fc_config is not None and fc_config['enabled'] is False and record['status'] == 'completed':
-                apply_parametric_recommendations(record, fine_check_enabled=False)
-            else:
-                record['verification_coverage'] = 'none'
-                record['recommendation_track'] = 'not_final_checked'
-                record['recommendation_label_zh'] = RECOMMENDATION_LABELS_ZH['not_final_checked']
-                record['verified_pareto_indices'] = []
-                record['formal_verified_pareto_indices'] = []
-                record['exploration_verified_pareto_indices'] = []
-                record['recommended_indices'] = []
+            apply_parametric_recommendations(record, fine_check_config=fc_config)
             record['elapsed_s'] = prior_elapsed + perf_counter() - started
-            write_text(
-                root / 'optimization.json',
-                json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
-            )
+            with _acquire_study_lock(root):
+                write_text(
+                    root / 'optimization.json',
+                    json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
+                )
         except Exception as save_error:
             if primary_error is None:
                 raise
@@ -2179,40 +2157,69 @@ def _run_parametric_optimization(
             finally:
                 primary_error = None
 
+    entered_fine_check = False
+
+    def finalize_after_fine_check(primary_error: BaseException | None = None) -> None:
+        try:
+            with _acquire_study_lock(root):
+                report_path = root / 'optimization.json'
+                on_disk = json.loads(report_path.read_text(encoding='utf-8'))
+                on_disk['elapsed_s'] = prior_elapsed + perf_counter() - started
+                if primary_error is None:
+                    on_disk['stage'] = 'finished'
+                elif isinstance(primary_error, (CancelledError, PausedRun)):
+                    on_disk['status'] = 'paused' if isinstance(primary_error, PausedRun) else 'cancelled'
+                    on_disk['reason'] = str(primary_error)
+                    apply_parametric_recommendations(on_disk, fine_check_config=fc_config)
+                else:
+                    on_disk['status'] = 'failed'
+                    on_disk['stop_reason'] = 'fatal_error'
+                    on_disk['reason'] = f'{type(primary_error).__name__}: {primary_error}'
+                    apply_parametric_recommendations(on_disk, fine_check_config=fc_config)
+                write_text(
+                    report_path,
+                    json.dumps(on_disk, ensure_ascii=False, allow_nan=False, indent=2) + '\n',
+                )
+                history[:] = on_disk['history']
+                record.clear()
+                record.update(on_disk)
+                record['history'] = history
+        except Exception as save_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(f'Could not save {root / "optimization.json"}: {save_error!r}')
+            _log.exception('Could not finalize parametric optimization report after fine checks')
+            raise primary_error
+        try:
+            notify()
+        except Exception as callback_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(f'Search update failed: {callback_error}')
+            raise primary_error
+
     def maybe_run_auto_fine_checks() -> None:
+        nonlocal entered_fine_check
         if record['status'] != 'completed' or fc_config is None:
             return
         if not fc_config['enabled']:
-            apply_parametric_recommendations(record, fine_check_enabled=False)
+            apply_parametric_recommendations(record, fine_check_config=fc_config)
             return
         record['stage'] = 'fine_check'
         publish()
-        try:
-            updated = run_automatic_fine_checks(
-                root,
-                output_dir=None,
-                fine_check=fc_config,
-                control=control,
-                workers=workers,
-            )
-            record.update(updated)
-            history[:] = record['history']
-            record['history'] = history
-            record['status'] = 'completed'
-            record['stage'] = 'finished'
-        except BaseException:
-            # Preserve any fine checks already committed on disk before exiting.
-            if (root / 'optimization.json').is_file():
-                try:
-                    on_disk = json.loads((root / 'optimization.json').read_text(encoding='utf-8'))
-                    if isinstance(on_disk, Mapping) and isinstance(on_disk.get('fine_checks'), Mapping):
-                        record['fine_checks'] = deepcopy(dict(on_disk['fine_checks']))
-                        record['recommendation_revision'] = int(on_disk.get('recommendation_revision', 0))
-                        if isinstance(on_disk.get('fine_check_summary'), Mapping):
-                            record['fine_check_summary'] = deepcopy(dict(on_disk['fine_check_summary']))
-                except Exception:
-                    pass
-            raise
+        entered_fine_check = True
+        updated = run_automatic_fine_checks(
+            root,
+            output_dir=None,
+            fine_check=fc_config,
+            expected_revision=int(record.get('recommendation_revision', 0)),
+            control=control,
+            workers=workers,
+        )
+        history[:] = updated['history']
+        record.clear()
+        record.update(updated)
+        record['history'] = history
 
     def stop_on_consecutive_failures() -> dict[str, Any]:
         n_usable_now = len(observations()[2])
@@ -2408,7 +2415,10 @@ def _run_parametric_optimization(
         raise
     finally:
         try:
-            publish(primary_error)
+            if entered_fine_check:
+                finalize_after_fine_check(primary_error)
+            else:
+                publish(primary_error)
         finally:
             primary_error = None
     return record

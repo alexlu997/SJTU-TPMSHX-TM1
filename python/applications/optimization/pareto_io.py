@@ -32,12 +32,14 @@ def _parametric_axis_labels(report):
     return x_label, y_label
 
 
-def _export_parametric_pareto_data(report, path):
+def _export_parametric_pareto_data(report, path, *, study_dir=None):
     """Export optimization_parametric_v1 observations, four index sets, and verification labels."""
     from .parametric_fine_check import (
         RECOMMENDATION_TRACKS,
         VERIFICATION_COVERAGES,
-        compute_parametric_recommendations,
+        _values_close,
+        audit_fine_check_evidence,
+        expected_study_recommendation_summary,
     )
 
     history = report.get('history')
@@ -47,20 +49,27 @@ def _export_parametric_pareto_data(report, path):
     if mode not in ('pareto_q_dp', 'min_mass', 'min_volume'):
         raise ValueError(f'Unsupported parametric objective_mode: {mode!r}')
 
-    fc_cfg = report.get('fine_check_config')
-    rec = compute_parametric_recommendations(
-        report,
-        fine_check_enabled=(bool(fc_cfg['enabled']) if isinstance(fc_cfg, dict) and 'enabled' in fc_cfg else None),
-    )
+    if study_dir is not None:
+        audit = audit_fine_check_evidence(
+            study_dir,
+            report,
+            strict=True,
+            allow_incomplete_study=(report.get('status') != 'completed'),
+        )
+        fine_checks = {str(k): v for k, v in audit['audited_fine_checks'].items()}
+        rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
+    else:
+        fine_checks = report.get('fine_checks') or {}
+        if not isinstance(fine_checks, dict):
+            raise ValueError('Parametric optimization report fine_checks must be a mapping')
+        rec = expected_study_recommendation_summary(report)
+
     cov = report.get('verification_coverage', rec['verification_coverage'])
     track = report.get('recommendation_track', rec['recommendation_track'])
     if cov not in VERIFICATION_COVERAGES or cov != rec['verification_coverage']:
         raise ValueError(f'Invalid or inconsistent verification_coverage: {cov!r}')
-    if track not in RECOMMENDATION_TRACKS:
-        raise ValueError(f'Invalid recommendation_track: {track!r}')
-    if track != rec['recommendation_track']:
-        if not (not report.get('fine_checks') and fc_cfg is None and track == 'not_final_checked'):
-            raise ValueError(f'Inconsistent recommendation_track: {track!r} vs {rec["recommendation_track"]!r}')
+    if track not in RECOMMENDATION_TRACKS or track != rec['recommendation_track']:
+        raise ValueError(f'Inconsistent recommendation_track: {track!r} vs {rec["recommendation_track"]!r}')
 
     coarse_front = set(report.get('coarse_pareto_indices', rec['coarse_pareto_indices']))
     formal_front = set(report.get('formal_coarse_pareto_indices', rec['formal_coarse_pareto_indices']))
@@ -74,7 +83,6 @@ def _export_parametric_pareto_data(report, path):
     ):
         raise ValueError('Saved Pareto or recommendation index sets disagree with study evidence')
 
-    fine_checks = report.get('fine_checks') or {}
     param_keys = []
     for candidate in history:
         if isinstance(candidate, dict) and candidate.get('status') == 'completed' and isinstance(candidate.get('params'), dict):
@@ -82,7 +90,21 @@ def _export_parametric_pareto_data(report, path):
                 if k not in param_keys:
                     param_keys.append(k)
 
+    def _cond_metrics_summary(checks):
+        if not isinstance(checks, dict):
+            return {}
+        return {
+            cid: {
+                k: checks[cid][k]
+                for k in ('Q_W', 'Q_hot_W', 'dP_A_Pa', 'dP_B_Pa', 'dP_A_ratio', 'dP_B_ratio', 'feasible')
+                if k in checks[cid]
+            }
+            for cid in checks
+            if isinstance(checks[cid], dict)
+        }
+
     rows = []
+    rec_sheet_rows = []
     for index, candidate in enumerate(history):
         if not isinstance(candidate, dict) or candidate.get('status') != 'completed':
             continue
@@ -90,6 +112,8 @@ def _export_parametric_pareto_data(report, path):
         objectives = candidate.get('objectives')
         if not isinstance(objectives, dict):
             raise ValueError(f'Completed design {design_id} is missing objectives')
+        if 'feasible' in objectives and bool(candidate.get('feasible')) is not bool(objectives['feasible']):
+            raise ValueError(f'Design {design_id}: feasible flag disagrees with objectives.feasible')
         numeric = {
             'U': float(objectives['U']),
             'R': float(objectives['R']),
@@ -112,6 +136,14 @@ def _export_parametric_pareto_data(report, path):
                 param_vals[k] = None
 
         fc = fine_checks.get(str(design_id)) if isinstance(fine_checks, dict) else None
+        if isinstance(fc, dict):
+            if candidate.get('point_verification_status') is not None and candidate.get('point_verification_status') != fc.get('point_verification_status'):
+                raise ValueError(f'Design {design_id}: history point_verification_status disagrees with fine_checks')
+            if 'fine_objectives' in candidate and not _values_close(candidate.get('fine_objectives'), fc.get('fine_objectives')):
+                raise ValueError(f'Design {design_id}: history fine_objectives disagrees with fine_checks')
+            fc_rnd = fc.get('rounding') if isinstance(fc.get('rounding'), dict) else {}
+            if 'rounded_params' in candidate and not _values_close(candidate.get('rounded_params'), fc_rnd.get('rounded_params')):
+                raise ValueError(f'Design {design_id}: history rounded_params disagrees with fine_checks')
         fine_obj = fc.get('fine_objectives') if isinstance(fc, dict) else None
         fine_cmp = fc.get('comparison') if isinstance(fc, dict) else None
         rounding = fc.get('rounding') if isinstance(fc, dict) and isinstance(fc.get('rounding'), dict) else None
@@ -120,8 +152,13 @@ def _export_parametric_pareto_data(report, path):
         rc_obj = rounding.get('rounded_coarse_objectives') if isinstance(rounding, dict) else None
         rc_u = float(rc_obj['U']) if isinstance(rc_obj, dict) and 'U' in rc_obj else None
         rc_r = float(rc_obj['R']) if isinstance(rc_obj, dict) and 'R' in rc_obj else None
+        rc_mass = float(rc_obj['core_mass_kg']) if isinstance(rc_obj, dict) and 'core_mass_kg' in rc_obj else None
+        rc_vol = float(rc_obj['envelope_volume_m3']) if isinstance(rc_obj, dict) and 'envelope_volume_m3' in rc_obj else None
         fine_u = float(fine_obj['U']) if isinstance(fine_obj, dict) and 'U' in fine_obj else None
         fine_r = float(fine_obj['R']) if isinstance(fine_obj, dict) and 'R' in fine_obj else None
+        fine_mass = float(fine_obj['core_mass_kg']) if isinstance(fine_obj, dict) and 'core_mass_kg' in fine_obj else None
+        fine_vol = float(fine_obj['envelope_volume_m3']) if isinstance(fine_obj, dict) and 'envelope_volume_m3' in fine_obj else None
+        fine_max_viol = float(fine_obj['max_violation']) if isinstance(fine_obj, dict) and 'max_violation' in fine_obj else None
         delta_u_c = float(rounding['delta_U_coarse']) if isinstance(rounding, dict) and rounding.get('delta_U_coarse') is not None else None
         delta_r_c = float(rounding['delta_R_coarse']) if isinstance(rounding, dict) and rounding.get('delta_R_coarse') is not None else None
         delta_u_f = float(rounding['delta_U_fine']) if isinstance(rounding, dict) and rounding.get('delta_U_fine') is not None else None
@@ -179,8 +216,13 @@ def _export_parametric_pareto_data(report, path):
         for name, val in (
             ('rounded_coarse_U', rc_u),
             ('rounded_coarse_R', rc_r),
+            ('rounded_coarse_core_mass_kg', rc_mass),
+            ('rounded_coarse_envelope_volume_m3', rc_vol),
             ('fine_U', fine_u),
             ('fine_R', fine_r),
+            ('fine_core_mass_kg', fine_mass),
+            ('fine_envelope_volume_m3', fine_vol),
+            ('fine_max_violation', fine_max_viol),
             ('delta_U_coarse', delta_u_c),
             ('delta_R_coarse', delta_r_c),
             ('delta_U_fine', delta_u_f),
@@ -197,17 +239,10 @@ def _export_parametric_pareto_data(report, path):
                 raise ValueError(f'Design {design_id} has nonfinite {name}')
         flip_reasons = list(fc.get('flip_reasons') or ()) if isinstance(fc, dict) else []
         pvs = rec['point_statuses'].get(design_id, 'pending_fine_check')
+        is_rec = design_id in recommended
 
-        cond_checks = candidate.get('constraint_checks') or {}
-        cond_metrics = {
-            cid: {
-                k: cond_checks[cid][k]
-                for k in ('Q_W', 'Q_hot_W', 'dP_A_Pa', 'dP_B_Pa', 'dP_A_ratio', 'dP_B_ratio', 'feasible')
-                if k in cond_checks[cid]
-            }
-            for cid in cond_checks
-            if isinstance(cond_checks[cid], dict)
-        }
+        cond_metrics = _cond_metrics_summary(candidate.get('constraint_checks'))
+        fine_cond_metrics = _cond_metrics_summary(fc.get('fine_constraint_checks') if isinstance(fc, dict) else None)
 
         row = dict(
             history_index=index,
@@ -231,7 +266,7 @@ def _export_parametric_pareto_data(report, path):
             is_coarse_pareto=design_id in coarse_front,
             is_formal_coarse_pareto=design_id in formal_front,
             is_verified_pareto=design_id in verified_front,
-            is_recommended=design_id in recommended,
+            is_recommended=is_rec,
             is_pareto=design_id in coarse_front,
             rounding_applied=bool(rounding.get('applied')) if isinstance(rounding, dict) else False,
             rounding_same_as_raw=rounding.get('same_as_raw') if isinstance(rounding, dict) else None,
@@ -247,12 +282,20 @@ def _export_parametric_pareto_data(report, path):
             ) if isinstance(rounding, dict) and rounding.get('rounded_port_lengths_mm') is not None else '',
             rounded_coarse_U=rc_u,
             rounded_coarse_R=rc_r,
+            rounded_coarse_core_mass_kg=rc_mass,
+            rounded_coarse_envelope_volume_m3=rc_vol,
             rounded_coarse_low_re_heat_share_A=rc_lr['A'],
             rounded_coarse_low_re_heat_share_B=rc_lr['B'],
             fine_U=fine_u,
             fine_R=fine_r,
+            fine_core_mass_kg=fine_mass,
+            fine_envelope_volume_m3=fine_vol,
             fine_low_re_heat_share_A=fine_lr['A'],
             fine_low_re_heat_share_B=fine_lr['B'],
+            recommended_U=fine_u if is_rec else None,
+            recommended_R=fine_r if is_rec else None,
+            recommended_core_mass_kg=fine_mass if is_rec else None,
+            recommended_envelope_volume_m3=fine_vol if is_rec else None,
             delta_U_coarse=delta_u_c,
             delta_R_coarse=delta_r_c,
             delta_U_fine=delta_u_f,
@@ -262,10 +305,42 @@ def _export_parametric_pareto_data(report, path):
             recommendation_track=track,
             verification_coverage=cov,
             condition_metrics_json=json.dumps(cond_metrics, ensure_ascii=False),
+            fine_condition_metrics_json=json.dumps(fine_cond_metrics, ensure_ascii=False) if fine_cond_metrics else '',
             directory=str(candidate['directory']),
             run_status=str(report['status']),
         )
         rows.append(row)
+
+        if is_rec:
+            # Recommended sheet displays the verified rounded fine design directly in the primary
+            # parameter and objective columns, with raw BO values preserved explicitly alongside.
+            rnd_params = rounding.get('rounded_params') if isinstance(rounding, dict) and isinstance(rounding.get('rounded_params'), dict) else {}
+            rec_row = dict(row)
+            for k in param_keys:
+                rec_row[f'raw_{k}'] = param_vals[k]
+                if k in rnd_params and rnd_params[k] is not None:
+                    rec_row[k] = float(rnd_params[k])
+            rec_row['raw_U'] = numeric['U']
+            rec_row['raw_R'] = numeric['R']
+            rec_row['raw_core_mass_kg'] = numeric['core_mass_kg']
+            rec_row['raw_envelope_volume_m3'] = numeric['envelope_volume_m3']
+            if isinstance(fine_obj, dict):
+                if fine_u is not None:
+                    rec_row['U'] = fine_u
+                if fine_r is not None:
+                    rec_row['R'] = fine_r
+                if fine_mass is not None:
+                    rec_row['core_mass_kg'] = fine_mass
+                if fine_vol is not None:
+                    rec_row['envelope_volume_m3'] = fine_vol
+                if fine_max_viol is not None:
+                    rec_row['max_violation'] = fine_max_viol
+                rec_row['governing_heat_condition'] = str(fine_obj.get('governing_heat_condition', rec_row['governing_heat_condition']))
+                rec_row['governing_dp_condition'] = str(fine_obj.get('governing_dp_condition', rec_row['governing_dp_condition']))
+                rec_row['governing_dp_side'] = str(fine_obj.get('governing_dp_side', rec_row['governing_dp_side']))
+            if fine_cond_metrics:
+                rec_row['condition_metrics_json'] = json.dumps(fine_cond_metrics, ensure_ascii=False)
+            rec_sheet_rows.append(rec_row)
 
     if not rows:
         raise ValueError('No completed, usable optimization observations to export')
@@ -279,19 +354,38 @@ def _export_parametric_pareto_data(report, path):
         if not idx_set <= usable_ids:
             raise ValueError(f'{name} must identify completed, usable observations')
 
-    sort_key = (
-        (lambda r: (r['R'], -r['U'], r['design_id']))
-        if mode == 'pareto_q_dp'
-        else (lambda r: (r['core_mass_kg' if mode == 'min_mass' else 'envelope_volume_m3'], r['design_id']))
-    )
-    rec_sort_key = (
-        (lambda r: (r['fine_R'] if r['fine_R'] is not None else r['R'], -(r['fine_U'] if r['fine_U'] is not None else r['U']), r['design_id']))
-        if mode == 'pareto_q_dp'
-        else sort_key
-    )
+    def _sort_key(r):
+        if mode == 'pareto_q_dp':
+            return (r['R'], -r['U'], r['design_id'])
+        return (r['core_mass_kg' if mode == 'min_mass' else 'envelope_volume_m3'], r['design_id'])
+
+    def _rec_sort_key(r):
+        if mode == 'pareto_q_dp':
+            return (
+                r['fine_R'] if r['fine_R'] is not None else r['R'],
+                -(r['fine_U'] if r['fine_U'] is not None else r['U']),
+                r['design_id'],
+            )
+        if mode == 'min_mass':
+            return (
+                r['fine_core_mass_kg'] if r['fine_core_mass_kg'] is not None else r['core_mass_kg'],
+                r['fine_envelope_volume_m3'] if r['fine_envelope_volume_m3'] is not None else r['envelope_volume_m3'],
+                r['design_id'],
+            )
+        return (
+            r['fine_envelope_volume_m3'] if r['fine_envelope_volume_m3'] is not None else r['envelope_volume_m3'],
+            r['fine_core_mass_kg'] if r['fine_core_mass_kg'] is not None else r['core_mass_kg'],
+            r['design_id'],
+        )
+
     columns = list(rows[0])
-    pareto_rows = sorted((row for row in rows if row['is_coarse_pareto']), key=sort_key)
-    recommended_rows = sorted((row for row in rows if row['is_recommended']), key=rec_sort_key)
+    rec_columns = (
+        list(rec_sheet_rows[0])
+        if rec_sheet_rows
+        else [*columns, *(f'raw_{k}' for k in param_keys), 'raw_U', 'raw_R', 'raw_core_mass_kg', 'raw_envelope_volume_m3']
+    )
+    pareto_rows = sorted((row for row in rows if row['is_coarse_pareto']), key=_sort_key)
+    recommended_rows = sorted(rec_sheet_rows, key=_rec_sort_key)
     x_axis, y_axis = _parametric_axis_labels(report)
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -311,10 +405,14 @@ def _export_parametric_pareto_data(report, path):
                 all_sheet.title = 'all_designs'
                 front_sheet = workbook.create_sheet('pareto_front')
                 rec_sheet = workbook.create_sheet('recommended')
-                for sheet, values in ((all_sheet, rows), (front_sheet, pareto_rows), (rec_sheet, recommended_rows)):
-                    sheet.append(columns)
+                for sheet, cols, values in (
+                    (all_sheet, columns, rows),
+                    (front_sheet, columns, pareto_rows),
+                    (rec_sheet, rec_columns, recommended_rows),
+                ):
+                    sheet.append(cols)
                     for row in values:
-                        sheet.append([row[key] for key in columns])
+                        sheet.append([row[key] for key in cols])
                 metadata = workbook.create_sheet('metadata')
                 metadata.append(['key', 'value'])
                 meta_keys = (
@@ -364,13 +462,13 @@ def _export_parametric_pareto_data(report, path):
     )
 
 
-def export_pareto_data(report, path):
+def export_pareto_data(report, path, *, study_dir=None):
     """Export the plotted native objectives, keeping archive IDs and run status."""
     path = Path(path)
     if path.suffix.lower() not in ('.csv', '.xlsx'):
         raise ValueError('Pareto data export requires .csv or .xlsx')
     if report.get('format') == 'optimization_parametric_v1':
-        return _export_parametric_pareto_data(report, path)
+        return _export_parametric_pareto_data(report, path, study_dir=study_dir)
     history = report['history']
     front = set(report['pareto_indices'])
     constrained = 'mass_requirements' in report
