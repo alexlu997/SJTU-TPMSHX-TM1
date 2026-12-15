@@ -35,8 +35,8 @@ def _operation(name):
     return f'tpmshx_preparation_{name}_v{version}'
 
 
-def _call(name, *arguments, geometry=None):
-    status, text, failure_data, value = getattr(_module(), name)(*arguments)
+def _call_fn(native_fn, name, *arguments, geometry=None):
+    status, text, failure_data, value = native_fn(*arguments)
     if not status:
         return value
     reason, inp, index, first_t, first_p, temp, press, detail, fp_cause, fp_events, cause_text = failure_data
@@ -53,6 +53,10 @@ def _call(name, *arguments, geometry=None):
         state.native_cause = cause_text if cause_text is not None else text
         raise state
     raise problem
+
+
+def _call(name, *arguments, geometry=None):
+    return _call_fn(getattr(_module(), name), name, *arguments, geometry=geometry)
 
 
 def property_backend():
@@ -145,6 +149,22 @@ def _derived(name, values, out_count):
 
 def reynolds(rho, speed, diameter_m, mu):
     return _derived('reynolds', (rho, speed, diameter_m, mu), 1)
+
+
+def reynolds_caller():
+    """Verify the preparation extension once and return a bound native reynolds callable for one pool."""
+    native_fn = _module().reynolds
+
+    def _bound_reynolds(rho, speed, diameter_m, mu):
+        shape, buffers = _inputs((rho, speed, diameter_m, mu))
+        output = np.empty(buffers[0].size, dtype=np.float64)
+        events = _call_fn(native_fn, 'reynolds', *buffers, output)
+        return _restore(output, events, shape)
+
+    return _bound_reynolds
+
+
+_UNPATCHED_REYNOLDS = reynolds
 
 
 def prandtl(mu, cp, k):

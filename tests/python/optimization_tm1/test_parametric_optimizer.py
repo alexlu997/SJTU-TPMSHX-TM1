@@ -146,13 +146,14 @@ def _patch_fake_compact_batch(monkeypatch, handler):
         allow_low_re_corners=False, max_low_re_heat_share=0.05,
         allow_df_speed_admission=False, allow_calibration_transfer=False,
         mid_solve_checkpoint=True, low_re_eligibility_cap=0.05,
-        include_low_re_margin=False,
+        include_low_re_margin=False, collect_water_subcooling_margin=False,
     ):
         assert baseline is None
         assert allow_nu_re_extrapolation is False
         assert 0.0 <= max_low_re_heat_share <= 1.0
         assert low_re_eligibility_cap == max_low_re_heat_share
         assert include_low_re_margin is allow_low_re_corners
+        assert collect_water_subcooling_margin is True
         assert mid_solve_checkpoint is False
         root = Path(output_dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -178,6 +179,10 @@ def _patch_fake_compact_batch(monkeypatch, handler):
                 for cid, _, _, _ in conditions
             ])
         out = handler(index, conditions, root, resume_saved)
+        if collect_water_subcooling_margin:
+            for c_row in out.get('conditions', ()):
+                if isinstance(c_row, dict) and 'water_subcooling_margin' not in c_row:
+                    c_row['water_subcooling_margin'] = {'A': None, 'B': None}
         batch_inputs = [
             {
                 'condition_id': cid,
@@ -229,6 +234,7 @@ def _completed_batch_result(conditions, metrics_fn, *, formal=True, exploration=
             'reason': None,
             'eligibility': summary['eligibility'],
             'drag_sources': summary['drag_sources'],
+            'water_subcooling_margin': {'A': None, 'B': None},
         })
     return {'status': 'completed', 'reason': None, 'conditions': cond_rows, 'summaries': summaries}
 
@@ -251,6 +257,7 @@ def _failed_batch_result(conditions, failure_kind='not_converged', reason='solve
             'failure_kind': failure_kind,
             'reason': cond_reason,
             'eligibility': {'formal_eligible': False, 'exploration_eligible': False},
+            'water_subcooling_margin': {'A': None, 'B': None},
         }
         for cid, _, _, _ in conditions
     ]
@@ -698,10 +705,18 @@ def test_zero_feasible_proposals_and_nearest_infeasible_diagnostic(tmp_path, mon
             assert kwargs['anchors_X'].shape[0] == 0
             return np.asarray([0.5 * (space.lower + space.upper)], dtype=np.float64), {
                 'pool_total': 64, 'pool_feasible': 64, 'excluded_dedupe': 0,
-                'excluded_failure_radius': 0, 'excluded_analytic': 0, 'replaced_feasible': 0,
+                'excluded_failure_radius': 0, 'excluded_analytic': 0,
+                'rejection_counts': opt._empty_stage_rejection_counts(),
+                'replaced_feasible': 0,
                 'rounds_used': 1, 'rounds': [],
                 'has_feasible_anchors': False, 'exclusion_ratio': 0.0,
-                'acq_values': [-10.0], 'prescreen_elapsed_s': 0.0, 'fit_elapsed_s': 0.0, 'acq_elapsed_s': 0.0,
+                'acq_values': [-10.0], 'base_acq_values': [-10.0],
+                'failure_model_active': False, 'failure_fit_elapsed_s': 0.0, 'failure_eval_elapsed_s': 0.0,
+                'failure_train_usable': int(len(X)), 'failure_train_failed': 0,
+                'failure_margin_channels': [], 'failure_residual_active': False,
+                'failure_guard_mode': 'inactive', 'failure_p_min': None,
+                'selected_p_usable': None, 'selected_log_p_usable': None, 'pool_p_usable_summary': None,
+                'prescreen_elapsed_s': 0.0, 'fit_elapsed_s': 0.0, 'acq_elapsed_s': 0.0,
             }
 
         monkeypatch.setattr(opt, '_propose_parametric_bo', stub_propose)

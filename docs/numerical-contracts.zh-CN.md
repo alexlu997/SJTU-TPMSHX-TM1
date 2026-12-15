@@ -214,11 +214,12 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 在 `experimental` 模式下，`resolve_parametric_drag_basis` 直接调用 `_native_df.quick_side_selection` 校验整个胞元参数盒，不在 Python 中复制比值或表值，并拒绝跨越不同真实阻力规则的参数盒。
 在 `cfd_smooth` 模式下，普通 `co2` 侧解析其真实 `CO2-user-fixed` 来源（`co2-fixed-factors-20261009-v1`），其余光滑侧解析 `CFD-smooth-wall`（`water-sco2-cfd-fixed-v2`）。
 在临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下，参数路径取消 5% 低 Re 热量占比上限（`max_low_re_heat_share` 允许 `[0, 1]`，默认 `1.0`）。显式开启 `allow_low_re_corners = true` 时，仍对低于原标定下限的单元（含下侧 10% 裕度段）执行完整场证据、Re 重建与 `h_v` 校验并记录双侧占比，将低 Re 方案保留在探索轨（不得成为正式推荐），同时继续拒绝高 Re 越界、入口窗越界与 `allow_nu_re_extrapolation=true`。只读归档校验仍兼容以 `max_low_re_heat_share = 0.05` 冻结的 PR 4b 参数归档。
-`check_analytic_feasibility` 依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度，以及粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）。
-预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。
-显式指定 `flags.fixed_port_x_cells` 时，预筛与三维准备使用相同格宽。边界移动时各格开度可以不变，因此完整掩膜签名还包含 x 方向的格宽。参数空间记录仅在使用该网格时写入 `fixed_port_x_cells`。
-预筛同时校验可选 `M_max_kg` / `V_max_m3`，以及经 `prepare_inlet_mass_capacities` 计算的分侧入口速度。
-对 `HX-effective` 实验侧，关闭 `allow_df_speed_admission` 时速度预筛锁定 `runtime_u_mps`，显式开启时切换至 `application_u_mps`（绝不放宽准备硬窗）。
+`check_analytic_feasibility` 按固定顺序执行第一层预筛（`layer1_v1`，记录于 `layer1_prescreen_policy` 与有序 `analytic_prescreen.rejection_counts`）：
+1. `bounds_cell_grid_mass_vol`：依次校验盒界、每轴最小胞元数、两个横向端口轴的面内边界与最小物理宽度、粗网实际离散端口掩膜在两个横向轴上的跨度（均须 `>= 2` 格）以及可选 `M_max_kg` / `V_max_m3`。预筛直接由已规范化模板与活跃变量生成无量纲端口比例键，区分完整离散掩膜数值与非零格支撑集，并通过 `check_port_mask_degeneration` 识别不同端口比例退化为同一离散掩膜的情况。显式指定 `flags.fixed_port_x_cells` 时，预筛与三维准备使用相同格宽，完整掩膜签名同时包含 x 方向格宽；参数空间记录仅在使用该网格时写入 `fixed_port_x_cells`。
+2. `speed`：经 `prepare_inlet_mass_capacities` 校验分侧入口速度。对 `HX-effective` 实验侧，关闭 `allow_df_speed_admission` 时速度预筛锁定 `runtime_u_mps`，显式开启时切换至 `application_u_mps`（绝不放宽准备硬窗）。
+3. `l1c_inlet_re`：当 `effective_preparation_extrap_allow = false`（与 `three_d/preparation.py` 一致：`config.extrap.allow` 或小写 `TPMSHX_ALLOW_EXTRAP` 属于 `('1', 'true', 'yes')`）时，拒绝入口 `Re` 越出对应流体 Nu 窗口（`air`、`water`、`sco2`、`co2`）或普通 `co2` 入口 `Pr` 越出 `co2_correlations` 范围的候选；即便 `allow_low_re_corners = true` 仍照常执行。
+4. `l1a_air_df`：对全部空气侧（含全开口与局部端口），以 `T_min = min(T_in_A, T_in_B)` 及原生 `_native_df.quick_side_selection` 的 `scale_F`（`cfd_smooth` 为 `1.0`）调用原生一维可压缩 Darcy-Forchheimer 判据 `_native_df.pressure(..., compressible=True, strict=False)`，一旦返回 `no_positive_outlet` 即硬拒绝；非空气侧跳过本步。
+5. `l1b_rounded`：调用纯几何取整模块 `python/applications/optimization/parametric_rounding.py` 对连续候选 `x` 取整并在 `x_round` 上复跑第 1 至 4 步（`screen_rounded = true`，涵盖 Sobol 及未启用细网终验的研究），拒绝零网格步长区间与取整后解析不可行的候选，同时保持 BO 连续搜索空间不变。
 `python/applications/optimization/parametric_objectives.py` 计算 `pareto_q_dp` 模型最大化列 `[U, -R]`。
 其中 `R` 为跨工况、双侧芯体压降限值最大占用比。
 当全部工况均提供 `Q_min_W` 时，`U` 默认取最弱工况达标比 `min_c(Q_c / Q_min_c)`，固定参考点为 `[0.95, -1.05]`。
@@ -229,20 +230,31 @@ Gyroid 空气侧整机标定和规则 C 只覆盖 `delta_levelset = 0`。因此�
 芯体固相质量基于总孔隙率 `epsilon` 与原生 `box_solid_mass` 计算，默认固体密度为 `7900 kg/m3`（304 不锈钢参考值，可按研究修改）。
 质量几何选模与原生准备保持一致：仅存在普通 `co2` 侧时启用 `co2_correlations`，`sco2`、`air` 与 `water` 均使用 `tpms_geometry`。
 `python/applications/optimization/multi_condition.py` 在求解失败行上保留准备阶段已确定的 `df_application`、分侧阻力来源、迁移/外推标志与入口适用范围，并在释放已完成场前提取完整场证据。
+当显式开启仅关键字参数 `collect_water_subcooling_margin = true`（默认 `false` 保持 `optimization_v1` 不变；参数化粗网与细网路径均开启）时，在已完成且收敛的水侧场上经原生 `paired_state('water_pt')` 两级夹逼（`1 K` 粗扫至 `647.2 K`、`0.01 K` 精扫，区间宽 `<= 0.01 K`）提取 `min_j(T_sat(P_j) - T_j)`，未解 B 侧回退至 `fluid_B.P_in_Pa`；未收敛场跳过提取（`{'A': None, 'B': None}`），超临界或凝固等非沸腾状态错误仅作带内诊断（`status = diagnostic_unavailable`）。
 `python/applications/optimization/parametric_optimizer.py` 独立于 `multi_condition_optimizer.py` 运行 `optimization_parametric_v1` 参数研究。
 研究在三维求解前预筛并冻结 `n_init` 个互异且解析可行的初始方案，不设独立均匀基准批次。
 每次 BO 迭代由 2,048 个全局加扰 Sobol 点构建预过滤离散候选池。
 存在可行粗网前沿锚点时，额外加入 512 个无边界裁剪的截断高斯局部扰动点。
 过滤步骤依次剔除重复点（`L_inf <= 1e-6`）、锁定失败排除半径 `0.02` 内的点与解析不可行点。
 若合格候选不足，候选池确定性扩采至多 2 轮，上限 16,384 个全局点。
-BoTorch `optimize_acqf_discrete` 直接从过滤后的候选池选点，不提供池外裁剪回退。
+未激活或 `no_fittable_channel` 的 BO 迭代由 BoTorch `optimize_acqf_discrete` 直接从过滤后的候选池选点，已激活失败感知迭代由两段守卫选择器（`G-1`，`p_min = 0.70`）直接从过滤池选点，均不提供池外裁剪回退。
 `qLogNEHVI` 通过 `IdentityMCMultiOutputObjective(outcomes=[0, 1])` 最大化 `[U, -R]`。
 在 `worst_ratio` 模式下，它推导换热与压降约束并附加可选额外约束列。
 `qLogNEI` 在显式性能约束下最小化芯体质量或外包体积。
-非解析运行期失败（`choked_flow`、`water_state`、`not_converged`、`applicability`、`preparation`、`other`）绝不进入 GP，也不做虚拟残差插补。
+非解析运行期失败（`choked_flow`、`water_state`、`not_converged`、`applicability`、`preparation`、`other`）绝不进入目标或性能约束 GP，不做虚拟残差插补，也不编造目标坐标。
+参数 BO 在归一化单位输入上默认锁定解耦双通道失败模型（`gp_failure_handling_v1`；`sobol` 锁定 `failure_model = none`）。
+触发条件（`trigger_active = true`）为出现至少 1 次非解析失败，或任意已收敛水工况记录 `margin_min_lo_K < water_subcooling_activate_K = 15.0`（零失败主动激活）；当无任何可拟合通道时记录 `failure_guard_mode = no_fittable_channel` 并保持原采集函数无加权选点。
+通道 1 按确定顺序 `(kind, condition_id, side)`（`water_subcooling` 在 `low_re_heat_share` 之前）构建活跃连续裕度通道，各通道在独立 Torch CPU RNG 上下文（`step_seed + 2_000_003 + channel_index`）拟合默认 BoTorch `SingleTaskGP(U_obs, g, outcome_transform=Standardize(m=1))`，并用含观测噪声后验（`observation_noise = true`）计算 `torch.special.log_ndtr(-mu_g / max(std_pred, 1e-12))`：
+- `water_subcooling`：需至少 2 个已收敛有限观测且极差 `> 1e-3 K`，并满足 `n_failed >= 1` 或最小裕度 `< 15.0 K`；目标 `g = T_buf - margin_min_lo_K`（`T_buf = 5.0 K`），绝不豁免通道 2 失败行。
+- `low_re_heat_share`：仅在 `n_failed >= 1`、`allow_low_re_corners = true`、`max_low_re_heat_share < 1.0`（默认 `1.0` 时休眠）、有限观测 `>= 2` 且极差 `> 1e-6` 时启用；目标 `g = share - max_low_re_heat_share`。
+通道 2 对前缀全部失败行按全部工况核验：凡未被活跃 `low_re_heat_share` 通道的未舍入超限及允许低 Re 伴随拒因完全覆盖的失败行（绝不豁免同侧高 Re 的 `outside the permitted range` 或 `unapproved_nu_re_extrapolation`）均进入正交残差二值 GP（残差失败标 `0`，其余已评估行标 `1`）。
+存在至少 1 条残差失败时，通道 2 在独立 Torch CPU RNG 上下文（`step_seed + 1_000_003`）拟合锁定 S4b 规格 `SingleTaskGP`（`ConstantMean`、`ScaleKernel(MaternKernel(nu=2.5, ard, GammaPrior(3, 6), GreaterThan(0.15, transform=None, initial_value=0.35)), GammaPrior(2, 0.15))`、`GaussianLikelihood(LogNormalPrior(-4, 1), Interval(1e-4, 0.05, transform=None, initial_value=min(mode, 0.02)))`、`Standardize(m=1)`），并在潜变量后验（`observation_noise = false`）计算 `torch.special.log_ndtr((mu_res - 0.5) / max(std_res, 1e-12))`。
+联合可用对数评分在对数域求和全部活跃裕度通道与可选残差通道，不改动 `X_baseline`、参考点或 MC 采样器；失败模型 GP 拟合与池评估在确定性单线程 Torch CPU 上下文中执行（保存并恢复调用方线程数），使续算对待执行提案的守卫重验不受 Torch 线程数差异影响；评分仅为风险代理而非已校准概率。
+候选选择每轮新建单批专用的原采集函数对象并执行锁定 `G-1` 覆盖守卫（`p_min = 0.70`，严格 float64 门槛 `log_p >= math.log(0.70)`）：安全子集满足 `k >= q_batch` 时（`floor_active`）在安全子集内顺序最大化 `base_acq(X | pending) + log_p`；`k < q_batch` 时（`feasibility_first_fallback`）保持并恢复 `X_pending`，先取尽安全前缀再按 `(log_p 降序, base_acq 降序, 原池索引升序)` 补足。
+非有限采集值或失败模型评分在 `argmax` 前显式抛出 `ValueError`，裕度或残差 GP 的 `ModelFittingError` 立即以 `stop_reason = fatal_error` 中止研究。
 仅物理失败行记录 `failure_kind`。
 连续 `K_fail_stop = 5` 次非解析失败即中止研究，写入 `stop_reason = consecutive_non_analytic_failures`，绝不静默切换至 Sobol。
-致命 I/O、归档损坏或复核失败错误记录 `stop_reason = fatal_error` 与行状态 `error` 且无可用观测，不计入失败次数、排除半径、前沿或连续失败判定。
+致命 I/O、归档损坏、模型拟合或复核失败错误置研究 `status = failed`、`stop_reason = fatal_error`；提案与模型拟合异常保留已有已完成与失败行、仅将当前 `running` 行标为 `error`，均不计入失败次数、排除半径、可用性 GP 训练、前沿或连续失败判定。
 BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，记 `ref_point = null` 且 `hypervolume_status = unavailable`。
 全部可用点均不可行时，`coarse_pareto_indices` 为空，并按最小正违约记录 `nearest_infeasible_index`。
 方案资格遵循公共验证策略：正式工况与获批探索工况共存时归为探索轨。
@@ -257,8 +269,14 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 2. 先在正式粗网前沿 `P(F)` 上按 `(core_mass_kg, envelope_volume_m3, index)` 对相同 `(U, R)` 去重。
 3. 确定性选取至多 `k_fine` 个代表点：最低压降 `R`、最高换热 `U` 与归一化最近理想折中点（等距时按质量、体积、索引破平）。
 4. 仅当自动核验出现翻转或物理失败时剔除该点并对剩余正式池重求前沿顺延补核，累计自动次数上限为 `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`。
-5. 重复或中断后继续的自动任务统一核销磁盘上已有的 `automatic` 记录，绝不重置或突破全研究上限；`on_demand` 次数单列。
+5. 重复或中断后继续的自动任务统一核销磁盘上已有的 `automatic` 终验与 `auto_fine_check_deferrals` 记录（`auto_attempted = len(auto fine_checks) + len(auto_fine_check_deferrals)`），绝不重置或突破全研究上限；`on_demand` 次数单列。
 6. 仅当正式池 `F` 无待核点且 0 点通过细网时，自动预算才转向探索前沿 `P(E)`。
+7. 含水研究在自动选点时启用冻结的 `fine_check_water_subcooling_tier_K = 15.0` 分层与暂缓协议（非水研究保持 PR 4c 不变）：
+   - 先对全体未淘汰活跃点求当前优先前沿（暂缓点仍留在前沿支配池中），再按 `min_{水工况, 侧} raw_coarse.margin_min_lo_K` 将前沿成员分为第一层（`>= 15.0 K`）与第二层（`< 15.0 K` 或缺失；缺失排在最后）。
+   - 第一层代表点排序纳入同层已通过点、排除暂缓点，按 PR 4c 代表顺序取首个未查点。
+   - 取整粗网求解后（启用 `collect_water_subcooling_margin = true`）按严格优先级判定：物理失败记 `fine_failed_physical`（+1 翻转加额）；资格或指标翻转记 `flipped`（+1 翻转加额）；其余正常取整粗网若水裕度跌破 `15.0 K`（或缺失），仅当同层尚有其他未查非暂缓点且 `auto_attempted + 1 < allowed_total` 时才暂缓细网求解（最后一格预算始终执行细网求解）。
+   - 暂缓记录在 `.tm1-study.lock` 锁内原子提交至 `auto_fine_check_deferrals`（`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`），递增 `recommendation_revision`，消耗 1 格自动预算、加额 0，保持 `point_verification_status = pending_fine_check`，在暂停/续算中永久退出自动候选池但保留按需 `verify_parametric_design` 资格。
+   - 仅当第一层 0 点通过且无剩余未查非暂缓点时，自动预算才按降序有限 `margin_min_lo_K`（缺失排最后，再按 PR 4c 破平）进入第二层。
 
 | 字段 | 状态与规则 |
 | --- | --- |
@@ -295,8 +313,9 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 暂停在工况边界与方案边界检查，取消通过 `cancel_check` 回调协作检查。
 中断的粗网批次在续算时从头重跑未完成工况。
 `optimization_v1` 批次与细网核验保持中段检查点；单次计算按自身检查点间隔配置运行；Quick 路径直接调用 `run_case`。
-`resume_parametric_optimization` 写入源研究之外的新目录，并拒绝策略篡改、锁定失败策略改动、无效待执行提案、不匹配的批次证据与致命错误归档。
-`repeat_parametric_optimization` 读取固定 `optimization-input.json` 并写入新目录，拒绝策略篡改或锁定失败策略改动。
+`resume_parametric_optimization` 写入源研究之外的新目录，并在复制或评估前拒绝策略篡改、锁定失败策略、`failure_model` 或 `layer1_prescreen_policy` 改动、缺失或不一致的提案失败诊断、坐标与重建过滤池或失败守卫评分不匹配的待执行活动 BO 提案、无效待执行提案、不匹配的批次证据、PR 4d 之前的旧归档与致命错误归档。
+`repeat_parametric_optimization` 仅读取独立 `optimization-input.json`（须携带锁定 `failure_model` 与 `layer1_prescreen_policy`，不读取同目录 `optimization.json`）并写入新目录，拒绝策略篡改或 PR 4d 之前旧输入。
+`validate_completed_parametric_archive` 不依赖 Torch 对已完成归档执行只读标量与 JSON 校验，核验终态停机证据、`layer1_prescreen_policy`、`auto_fine_check_deferrals`、`analytic_prescreen` 分阶段计数、逐行 `water_subcooling_margin` 与 `batch.json` 一致性，以及由 `history` 独立复算的计数、前沿与超体积（存在 `fine_checks` 或 `auto_fine_check_deferrals` 时同步调用完整审计）。逐份核验粗网与细网 `results.h5` 文件头并拒绝缺失 `.h5` 的完整磁盘审计由 `audit_fine_check_evidence(..., strict=True)` 承担。仅显式传入 `allow_pre_4d_archive=True` 时接受形态一致的 PR 4d 之前已完成只读归档（沿用旧原始预筛；一律拒绝混合形态与已退役的 `gp_usability_v1`/`gp_margin_usability_v2`，且 `resume`/`repeat` 永不开启）。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。
