@@ -52,6 +52,7 @@ from .multi_condition import (
     condition_worker_count,
     evaluate_compact_condition_batch,
     saved_condition_config,
+    validate_condition_water_subcooling_margin,
 )
 from .parametric_fine_check import (
     DEFAULT_CONSECUTIVE_FAILURE_STOP,
@@ -2888,6 +2889,17 @@ def _check_saved_parametric_search(
         if row.get('params') != expected_params:
             raise ValueError(f'saved parametric design {index} params differ from decoded decision')
         batch_doc = _verify_saved_design_batch(source_root, row, space, frozen, expected_cids)
+        if batch_doc is not None:
+            for c_row in batch_doc['conditions']:
+                cid_s = str(c_row['condition_id'])
+                c_status = c_row.get('status')
+                c_label = f'saved parametric design {index}[{cid_s}]'
+                if allow_pre_4d_archive:
+                    validate_condition_water_subcooling_margin(c_row, c_label, forbid_present=True)
+                elif c_status in ('completed', 'failed'):
+                    validate_condition_water_subcooling_margin(c_row, c_label, require_present=True)
+                elif 'water_subcooling_margin' in c_row:
+                    validate_condition_water_subcooling_margin(c_row, c_label, require_present=False)
         if row['status'] == 'completed':
             if 'failure_kind' in row:
                 raise ValueError('completed parametric design must not carry failure_kind')
@@ -3002,9 +3014,23 @@ def _check_saved_parametric_search(
             method=str(frozen['method']),
             n_proposals=len(proposals),
             stop_reason=record.get('stop_reason'),
-            require_completed_counts=(record.get('status') == 'completed'),
+            require_completed_counts=(
+                record.get('status') == 'completed'
+                or record.get('stop_reason') == 'candidate_pool_exhausted'
+            ),
             allow_pre_4d_archive=False,
         )
+        if record.get('stop_reason') == 'candidate_pool_exhausted':
+            ps_iters_chk = record['analytic_prescreen']['iterations']
+            last_ps_chk = ps_iters_chk[-1]
+            if (
+                len(history) != len(decisions)
+                or last_ps_chk['pool_total'] <= 0
+                or not (0 <= last_ps_chk['pool_feasible'] < q_batch)
+            ):
+                raise ValueError(
+                    'saved candidate_pool_exhausted record disagrees with final prescreen iteration counts'
+                )
     else:
         _validate_analytic_prescreen_record(
             record,
@@ -4091,6 +4117,7 @@ def _run_parametric_optimization(
         'usable_fraction': None,
         'per_side_accuracy_statement': deepcopy(PER_SIDE_ACCURACY_STATEMENT),
     }
+    resumed_exhausted_iteration: int | None = None
     if resume_from is not None:
         # Reconstruct from canonical template rather than copying untrusted top-level keys from saved report.
         history = deepcopy(saved['history'])
@@ -4100,6 +4127,18 @@ def _run_parametric_optimization(
         saved_prescreen = saved.get('analytic_prescreen')
         if isinstance(saved_prescreen, Mapping) and isinstance(saved_prescreen.get('iterations'), list):
             record['analytic_prescreen']['iterations'] = deepcopy(saved_prescreen['iterations'])
+        if (
+            saved.get('stop_reason') == 'candidate_pool_exhausted'
+            and saved.get('stage') == 'fine_check'
+            and len(record['analytic_prescreen']['iterations']) == len(record['proposals']) + 1
+        ):
+            last_saved_ps = record['analytic_prescreen']['iterations'][-1]
+            if (
+                last_saved_ps.get('iteration') == len(record['proposals']) + 1
+                and type(last_saved_ps.get('pool_feasible')) is int
+                and 0 <= last_saved_ps['pool_feasible'] < q_batch
+            ):
+                resumed_exhausted_iteration = len(record['proposals']) + 1
         record['elapsed_s'] = float(saved.get('elapsed_s', 0.0))
         record['resumed_from'] = str(source_root)
         if isinstance(saved.get('fine_check_config'), Mapping):
@@ -4163,6 +4202,13 @@ def _run_parametric_optimization(
             elif row['status'] == 'completed':
                 break
         return count
+
+    def record_iteration_prescreen(entry: dict[str, Any]) -> None:
+        iters_list = record['analytic_prescreen']['iterations']
+        if iters_list and iters_list[-1].get('iteration') == entry['iteration']:
+            iters_list[-1] = entry
+        else:
+            iters_list.append(entry)
 
     def refresh_prescreen_totals() -> None:
         init_p = record['analytic_prescreen']['initial']
@@ -4739,6 +4785,16 @@ def _run_parametric_optimization(
             publish()
             if replaying:
                 proposed = np.asarray(record['proposals'][iteration - 1]['x_decisions'], dtype=np.float64)
+            elif resumed_exhausted_iteration == iteration:
+                n_usable_now = len(observations()[2])
+                record.update(
+                    status='completed' if n_usable_now > 0 else 'failed',
+                    stage='finished',
+                    stop_reason='candidate_pool_exhausted',
+                    reason='No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
+                )
+                maybe_run_auto_fine_checks()
+                return record
             elif method == 'sobol':
                 eval_x, _ = evaluated_and_failed_x()
                 try:
@@ -4752,7 +4808,7 @@ def _run_parametric_optimization(
                         capacity_reference=cap_ref,
                     )
                 except _CandidatePoolExhausted as exc:
-                    record['analytic_prescreen']['iterations'].append({'iteration': iteration, **exc.stats})
+                    record_iteration_prescreen({'iteration': iteration, **exc.stats})
                     n_usable_now = len(observations()[2])
                     record.update(
                         status='completed' if n_usable_now > 0 else 'failed',
@@ -4762,7 +4818,7 @@ def _run_parametric_optimization(
                     )
                     maybe_run_auto_fine_checks()
                     return record
-                record['analytic_prescreen']['iterations'].append({'iteration': iteration, **step_stats})
+                record_iteration_prescreen({'iteration': iteration, **step_stats})
                 record['proposals'].append({
                     'iteration': iteration,
                     'x_decisions': proposed.tolist(),
@@ -4804,7 +4860,7 @@ def _run_parametric_optimization(
                         on_stage=set_stage,
                     )
                 except _CandidatePoolExhausted as exc:
-                    record['analytic_prescreen']['iterations'].append({'iteration': iteration, **exc.stats})
+                    record_iteration_prescreen({'iteration': iteration, **exc.stats})
                     n_usable_now = len(observations()[2])
                     record.update(
                         status='completed' if n_usable_now > 0 else 'failed',
@@ -4814,7 +4870,7 @@ def _run_parametric_optimization(
                     )
                     maybe_run_auto_fine_checks()
                     return record
-                record['analytic_prescreen']['iterations'].append({
+                record_iteration_prescreen({
                     'iteration': iteration,
                     'pool_total': prop_stats['pool_total'],
                     'pool_feasible': prop_stats['pool_feasible'],

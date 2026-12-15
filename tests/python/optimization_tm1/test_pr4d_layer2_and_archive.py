@@ -2561,3 +2561,283 @@ def test_pr4d_r2_m1_bo_prescreen_rounds_single_field_rejections(tmp_path, monkey
 
     with pytest.raises(ValueError):
         opt.validate_completed_parametric_archive(bo_dir)
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_pr4d_r4_h1_paused_design_missing_water_margin_rejected_before_copy_and_publish(
+    tmp_path, monkeypatch, method_name,
+):
+    """PR 4d r4 H1: Paused design with failed condition missing water_subcooling_margin is rejected before copy or first publish."""
+    import shutil
+    from types import SimpleNamespace
+    from tm1.applications.optimization import multi_condition as mc
+    from tm1.run_control.module_ports import RunControl
+
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+
+    stub_lib = tmp_path / 'stub_solver.pyd'
+    stub_lib.write_bytes(b'stub')
+    stub_ctrl = RunControl(native_library=str(stub_lib))
+
+    cfg = _air_water_3d_config()
+    conds = [('C1', cfg, 0.877528, 12.0)]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+    }
+
+    def _handler(i, cs, root, kw):
+        if i == 2:
+            res = _failed_batch_result(cs, failure_kind='applicability', reason='optimization qualification failed')
+            res['conditions'][0].update(
+                water_subcooling_margin={'A': None, 'B': _make_water_margin_entry(7.0, stage=None)},
+                directory='condition_001',
+                case_id='example:C1',
+            )
+            return res
+        return _completed_batch_result(
+            cs,
+            lambda cid, c, ma, mb: {'Q_cold': 70000.0 + 3000.0 * i, 'dP_A': 12000.0 + 2000.0 * i, 'dP_B': 6000.0},
+            water_margin_fn=lambda cid, c, ma, mb: {'A': None, 'B': _make_water_margin_entry(17.0, stage=None)},
+        )
+
+    calls: list[str] = []
+
+    def _field_result(*args, **kwargs):
+        calls.append(str(args[2]))
+        field = SimpleNamespace(
+            run_status={'execution': 'completed', 'converged': True},
+            metadata={'parameters': {'fluid_type_A': 'air', 'fluid_type_B': 'water'}},
+            fields={'Tb': np.array([310.0, 366.12]), 'P_report_B': np.array([101325.0, 101325.0])},
+        )
+        perf = SimpleNamespace(
+            qualification={'optimization': {'reasons': ['applicability']}, 'convergence': {'passed': True}}
+        )
+        return field, perf
+
+    def _reject_metrics(*args, **kwargs):
+        raise ValueError('candidate condition C1: optimization qualification failed: applicability')
+
+    def _block_solve(*args, **kwargs):
+        raise AssertionError('Unexpected solver call during resume')
+
+    real_batch = mc.evaluate_compact_condition_batch
+    monkeypatch.setattr(mc, '_solve_condition', _field_result)
+    monkeypatch.setattr(mc, '_condition_metrics', _reject_metrics)
+    monkeypatch.setattr(mc, 'retain_runtime', lambda lib, path: lib)
+    _patch_fake_compact_batch(monkeypatch, _handler)
+    fake_batch = opt.evaluate_compact_condition_batch
+
+    def _batch_wrapper(cs, *, output_dir, **kw):
+        if Path(output_dir).name == 'design_0002':
+            return real_batch(cs, output_dir=output_dir, **kw)
+        return fake_batch(cs, output_dir=output_dir, **kw)
+
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _batch_wrapper)
+
+    ck = tmp_path / f'h1_ck_{method_name}'
+    with pytest.raises(opt.PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=ck,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req,
+            method=method_name,
+            n_init=3,
+            n_iter=1 if method_name != 'sobol' else 0,
+            seed=7,
+            control=stub_ctrl,
+            workers=1,
+            pause_check=lambda: bool(calls),
+        )
+    assert len(calls) == 1
+    ck_opt = json.loads((ck / 'optimization.json').read_text(encoding='utf-8'))
+    ck_b2 = json.loads((ck / 'design_0002' / 'batch.json').read_text(encoding='utf-8'))
+    assert ck_opt['history'][-1]['status'] == 'paused'
+    assert ck_b2['status'] == 'paused'
+    assert ck_b2['conditions'][0]['status'] == 'failed'
+    assert ck_b2['conditions'][0]['water_subcooling_margin']['B']['margin_min_lo_K'] == pytest.approx(7.0, abs=0.05)
+
+    monkeypatch.setattr(mc, '_solve_condition', _block_solve)
+
+    # 1. Tampered variants (removed key, null map, contradictory available+diagnostic_error) MUST fail BEFORE copy.
+    for bad_tag in ('removed', 'null', 'contradictory'):
+        src = tmp_path / f'h1_src_{method_name}_{bad_tag}'
+        dst = tmp_path / f'h1_dst_{method_name}_{bad_tag}'
+        shutil.copytree(ck, src)
+        bp = src / 'design_0002' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        row0 = bdoc['conditions'][0]
+        if bad_tag == 'removed':
+            row0.pop('water_subcooling_margin')
+        elif bad_tag == 'null':
+            row0['water_subcooling_margin'] = None
+        elif bad_tag == 'contradictory':
+            row0['water_subcooling_margin']['B']['diagnostic_error'] = 'bogus'
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        before_batch_bytes = bp.read_bytes()
+
+        with pytest.raises(ValueError, match='water_subcooling_margin'):
+            opt.resume_parametric_optimization(
+                src / 'optimization.json', output_dir=dst, control=stub_ctrl, workers=1,
+            )
+        assert not dst.exists()
+
+        # Direct multi_condition resume MUST also reject BEFORE first publish modifies batch.json.
+        saved_inputs = json.loads((src / 'design_0002' / 'batch-input.json').read_text(encoding='utf-8'))
+        req_conds = [
+            (
+                item['condition_id'],
+                mc.saved_condition_config(item, prepared_grid=True),
+                float(item['mass_flow_A_kg_s']),
+                float(item['mass_flow_B_kg_s']),
+            )
+            for item in saved_inputs
+        ]
+        with pytest.raises(ValueError, match='water_subcooling_margin'):
+            real_batch(
+                req_conds,
+                output_dir=src / 'design_0002',
+                control=stub_ctrl,
+                workers=1,
+                resume_saved=True,
+                allow_low_re_corners=bool(bdoc.get('allow_low_re_corners', False)),
+                max_low_re_heat_share=float(bdoc.get('max_low_re_heat_share', 0.05)),
+                allow_df_speed_admission=bool(bdoc.get('allow_df_speed_admission', False)),
+                allow_calibration_transfer=bool(bdoc.get('allow_calibration_transfer', False)),
+                mid_solve_checkpoint=False,
+                low_re_eligibility_cap=float(bdoc.get('max_low_re_heat_share', 0.05)),
+                include_low_re_margin=bool(bdoc.get('allow_low_re_corners', False)),
+                collect_water_subcooling_margin=True,
+            )
+        assert bp.read_bytes() == before_batch_bytes
+
+    # 2. Clean original resumes with preserved 7 K margin and exact reproducible BO candidate.
+    src_clean1 = tmp_path / f'h1_src_{method_name}_clean1'
+    src_clean2 = tmp_path / f'h1_src_{method_name}_clean2'
+    dst_clean1 = tmp_path / f'h1_dst_{method_name}_clean1'
+    dst_clean2 = tmp_path / f'h1_dst_{method_name}_clean2'
+    shutil.copytree(ck, src_clean1)
+    shutil.copytree(ck, src_clean2)
+    rep1 = opt.resume_parametric_optimization(
+        src_clean1 / 'optimization.json', output_dir=dst_clean1, control=stub_ctrl, workers=1,
+    )
+    rep2 = opt.resume_parametric_optimization(
+        src_clean2 / 'optimization.json', output_dir=dst_clean2, control=stub_ctrl, workers=1,
+    )
+    assert rep1['status'] == 'completed'
+    assert opt.validate_completed_parametric_archive(dst_clean1)['status'] == 'completed'
+    res_row = json.loads((dst_clean1 / 'design_0002' / 'batch.json').read_text(encoding='utf-8'))['conditions'][0]
+    assert res_row['recovery_mode'] == 'failed_copy'
+    assert res_row['water_subcooling_margin']['B']['margin_min_lo_K'] == pytest.approx(7.0, abs=0.05)
+    if method_name == 'qlognehvi':
+        assert 'water_subcooling:C1.B' in rep1['proposals'][0]['failure_margin_channels']
+        assert rep1['proposals'][0]['x_decisions'] == rep2['proposals'][0]['x_decisions']
+        assert rep1['proposals'][0]['selected_log_p_usable'] == rep2['proposals'][0]['selected_log_p_usable']
+
+    # 3. Valid diagnostic_unavailable and explicit side-level None still resume cleanly.
+    for valid_tag in ('side_none', 'diag_unavailable'):
+        src_v = tmp_path / f'h1_src_{method_name}_{valid_tag}'
+        dst_v = tmp_path / f'h1_dst_{method_name}_{valid_tag}'
+        shutil.copytree(ck, src_v)
+        bp = src_v / 'design_0002' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        if valid_tag == 'side_none':
+            bdoc['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': None}
+        else:
+            bdoc['conditions'][0]['water_subcooling_margin'] = {
+                'A': None,
+                'B': {
+                    'status': 'diagnostic_unavailable',
+                    'margin_min_lo_K': None,
+                    'margin_min_hi_K': None,
+                    'diagnostic_error': 'supercritical water pressure',
+                },
+            }
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        rep_v = opt.resume_parametric_optimization(
+            src_v / 'optimization.json', output_dir=dst_v, control=stub_ctrl, workers=1,
+        )
+        assert rep_v['status'] == 'completed'
+        assert opt.validate_completed_parametric_archive(dst_v)['status'] == 'completed'
+
+
+def test_hardening_pr4d_r4_h1_not_run_condition_needs_no_water_margin_on_resume(tmp_path, monkeypatch):
+    """PR 4d r4 H1: Resume does not require water_subcooling_margin on running/not_run conditions of a paused batch."""
+    import shutil
+    from tm1.applications.optimization import multi_condition as mc
+
+    cfg = _air_water_3d_config()
+    conds = [('C1', cfg, 0.877528, 12.0), ('C2', cfg, 0.950000, 13.0)]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0},
+            'C2': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0},
+        },
+    }
+
+    def _handler(i, cs, root, kw):
+        return _completed_batch_result(
+            cs,
+            lambda cid, c, ma, mb: {'Q_cold': 70000.0 + 3000.0 * i, 'dP_A': 12000.0, 'dP_B': 6000.0},
+            water_margin_fn=lambda cid, c, ma, mb: {'A': None, 'B': _make_water_margin_entry(17.0, stage=None)},
+        )
+
+    _patch_fake_compact_batch(monkeypatch, _handler)
+    fake_batch = opt.evaluate_compact_condition_batch
+
+    def _pause_with_not_run(cs, *, output_dir, **kw):
+        root_p = Path(output_dir)
+        if root_p.name != 'design_0001' or kw.get('resume_saved'):
+            return fake_batch(cs, output_dir=root_p, **kw)
+        fake_batch(cs, output_dir=root_p, **kw)
+        bp = root_p / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        bdoc['status'] = 'paused'
+        bdoc['conditions'][0]['status'] = 'failed'
+        bdoc['conditions'][0]['stage'] = 'qualification'
+        bdoc['conditions'][0]['failure_kind'] = 'applicability'
+        bdoc['conditions'][0]['reason'] = 'ValueError: optimization qualification failed: applicability'
+        bdoc['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': _make_water_margin_entry(7.0, stage=None)}
+        bdoc['conditions'][1]['status'] = 'not_run'
+        bdoc['conditions'][1].pop('water_subcooling_margin', None)
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        raise opt.PausedRun(bp)
+
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _pause_with_not_run)
+    ck = tmp_path / 'h1_2cond_ck'
+    with pytest.raises(opt.PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=ck,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            workers=1,
+        )
+
+    # Clean checkpoint (C1 failed with 7 K, C2 not_run without water_subcooling_margin) MUST resume cleanly.
+    dst_ok = tmp_path / 'h1_2cond_ok'
+    rep_ok = opt.resume_parametric_optimization(ck / 'optimization.json', output_dir=dst_ok, workers=1)
+    assert rep_ok['status'] == 'completed'
+    assert opt.validate_completed_parametric_archive(dst_ok)['status'] == 'completed'
+
+    # Removing water_subcooling_margin from C1 (failed) MUST be rejected before creating output_dir.
+    src_bad = tmp_path / 'h1_2cond_bad_src'
+    dst_bad = tmp_path / 'h1_2cond_bad_dst'
+    shutil.copytree(ck, src_bad)
+    bp = src_bad / 'design_0001' / 'batch.json'
+    bdoc = json.loads(bp.read_text(encoding='utf-8'))
+    bdoc['conditions'][0].pop('water_subcooling_margin')
+    bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='water_subcooling_margin'):
+        opt.resume_parametric_optimization(src_bad / 'optimization.json', output_dir=dst_bad, workers=1)
+    assert not dst_bad.exists()
+    _ = mc
