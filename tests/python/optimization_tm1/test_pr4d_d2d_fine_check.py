@@ -1,0 +1,648 @@
+"""PR 4d automated tests for D2-D water-subcooling fine-check tiering, deferral protocol, and Astra r4 M1.
+
+Runs in both the Base and BO environments without Torch or BoTorch.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+import re
+import shutil
+
+import pytest
+
+from tm1.applications.optimization import parametric_fine_check as pfc
+from tm1.applications.optimization import parametric_optimizer as opt
+from tm1.applications.optimization.parametric_space import build_parametric_space
+from tm1.data_types.compute_config import (
+    ComputeConfig,
+    FluidConfig,
+    GeometryConfig,
+    SolverConfig,
+)
+
+from tests.python.optimization_tm1.test_parametric_fine_check import (
+    _make_fc_entry,
+    _make_history_row,
+    _write_fake_batch,
+)
+
+
+def _air_water_config(*, Nx: int = 8, Ny: int = 6, Nz: int = 4) -> ComputeConfig:
+    base = ComputeConfig()
+    return ComputeConfig(
+        geometry=GeometryConfig(
+            tpms='Gyroid', L_dom_m=1.0, H_dom_m=0.5, Lz_m=0.5,
+            L_cell_mm=7.0, t_wall_mm=0.6, k_s_W_mK=16.0, delta_levelset=0.0,
+        ),
+        fluid_A=FluidConfig(type='air', T_in_K=422.0, P_in_Pa=192362.0, u_mps=6.0),
+        fluid_B=FluidConfig(type='water', T_in_K=300.0, P_in_Pa=101325.0, u_mps=0.15),
+        solver=SolverConfig(Nx=Nx, Ny=Ny, Nz=Nz),
+        flags=replace(base.flags, port_wall_refine=False),
+        df_mode='cfd_smooth',
+    )
+
+
+def _wm_entry(margin_lo: float | None, *, stage: str | None = 'raw_coarse') -> dict:
+    if margin_lo is None:
+        d = {
+            'margin_min_lo_K': None,
+            'margin_min_hi_K': None,
+            'bracket_width_K': None,
+            'tmax_K': None,
+            'p_at_tmax_Pa': None,
+            'p_min_Pa': None,
+            'pressure_field': 'P_report_B',
+            'status': 'diagnostic_unavailable',
+            'diagnostic_error': 'unavailable',
+        }
+    else:
+        d = {
+            'margin_min_lo_K': float(margin_lo),
+            'margin_min_hi_K': float(margin_lo + 0.01),
+            'bracket_width_K': 0.01,
+            'tmax_K': float(373.12 - margin_lo),
+            'p_at_tmax_Pa': 101325.0,
+            'p_min_Pa': 101325.0,
+            'pressure_field': 'P_report_B',
+            'status': 'available',
+            'diagnostic_error': None,
+        }
+    if stage is not None:
+        d['stage'] = stage
+    return d
+
+
+def _build_completed_water_study(
+    study_dir: Path,
+    *,
+    designs: list[dict],
+    k_fine: int = 3,
+    max_extra_after_flips: int = 0,
+    formal: bool = True,
+) -> tuple[Path, dict]:
+    """Create a complete, strictly auditable PR 4d water study directory with given designs.
+
+    Each item in ``designs`` specifies:
+      - ``x``: [L_dom_m, H_dom_m, Lz_m]
+      - ``Q_cold``: float (W)
+      - ``dP_A``: float (Pa)
+      - ``dP_B``: float (Pa)
+      - ``margin_K``: float | None (raw coarse water subcooling margin on C1.B)
+      - optional ``formal``: bool (overrides default)
+      - optional ``exploration``: bool
+    """
+    study_dir.mkdir(parents=True, exist_ok=True)
+    cfg = _air_water_config(Nx=8, Ny=6, Nz=4)
+    conds = [('C1', cfg, 0.877528, 12.0)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+    space = build_parametric_space(
+        conds,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.75, 1.25), (0.40, 0.60), (0.40, 0.60)),
+        port_template='full_open',
+        arrangement='cross',
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+    )
+    policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+    }
+    fc_cfg = pfc.normalize_fine_check_config({
+        'enabled': True,
+        'k_fine': k_fine,
+        'max_extra_after_flips': max_extra_after_flips,
+    })
+
+    frozen_in = {
+        'format': 'optimization_parametric_v1',
+        'method': 'sobol',
+        'failure_model': 'none',
+        'layer1_prescreen_policy': space.layer1_prescreen_policy(),
+        'seed': 7,
+        'n_init': len(designs),
+        'n_iter': 0,
+        'q_batch': 1,
+        'ref_point': [0.95, -1.05],
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+        'failure_exclusion_radius': 0.02,
+        'max_consecutive_failures': 5,
+        'parametric_space': space.to_dict(),
+        'parametric_requirements': {
+            'objective_mode': 'pareto_q_dp',
+            'conditions': limits,
+        },
+        'conditions': [
+            {
+                'condition_id': 'C1',
+                'config': cfg.to_dict(),
+                'mass_flow_A_kg_s': 0.877528,
+                'mass_flow_B_kg_s': 12.0,
+            }
+        ],
+        'initial_designs': [[float(v) for v in s['x']] for s in designs],
+        'fine_check_config': fc_cfg,
+    }
+    (study_dir / 'optimization-input.json').write_text(
+        json.dumps(frozen_in, indent=2) + '\n', encoding='utf-8',
+    )
+
+    history = []
+    for idx, spec in enumerate(designs):
+        x = [float(v) for v in spec['x']]
+        params = space.decode_decision(x)
+        cond_cfgs = space.build_condition_configs(x)
+        is_formal = bool(spec.get('formal', formal))
+        is_expl = bool(spec.get('exploration', not is_formal))
+        margin_k = spec.get('margin_K')
+        wm_batch = {'C1': {'A': None, 'B': _wm_entry(margin_k, stage=None)}}
+        bdir = study_dir / f'design_{idx:04d}'
+        _write_fake_batch(
+            bdir,
+            cond_cfgs,
+            metrics_fn=lambda cid, c, ma, mb, s=spec: {
+                'Q_hot': float(s['Q_cold']),
+                'Q_cold': float(s['Q_cold']),
+                'dP_A': float(s['dP_A']),
+                'dP_B': float(s['dP_B']),
+            },
+            formal=is_formal,
+            exploration=is_expl,
+            low_re_share=({'A': 0.0, 'B': 0.02} if is_expl else None),
+            policy=policy,
+            water_margins=wm_batch,
+        )
+        ev = pfc._load_batch_evidence(
+            bdir,
+            pfc._reconstruct_space_and_policy(frozen_in)[1],
+            ('C1',),
+            policy,
+            label=f'coarse {idx}',
+            expected_grid=space.coarse_grid,
+            expected_inputs=cond_cfgs,
+        )
+        row = {
+            'index': idx,
+            'iteration': 0,
+            'phase': 'initial',
+            'x_decision': x,
+            'params': params,
+            'directory': f'design_{idx:04d}',
+            'status': 'completed',
+            'reason': None,
+            'objectives': ev['objectives'],
+            'constraint_checks': ev['constraint_checks'],
+            'feasible': bool(ev['stage_summary']['constraints_passed']),
+            'coarse_formal_eligible': is_formal,
+            'coarse_exploration_eligible': is_expl,
+            'point_verification_status': 'pending_fine_check',
+            'condition_eligibility': {p['condition_id']: p['eligibility'] for p in ev['policy_rows']},
+            'water_subcooling_margin': pfc._annotate_water_margin_stage(ev['water_subcooling_margin'], 'raw_coarse'),
+        }
+        history.append(row)
+
+    record = {
+        'format': 'optimization_parametric_v1',
+        'status': 'completed',
+        'stop_reason': None,
+        'stage': 'completed',
+        'method': 'sobol',
+        'failure_model': 'none',
+        'layer1_prescreen_policy': space.layer1_prescreen_policy(),
+        'objective_mode': 'pareto_q_dp',
+        'seed': 7,
+        'n_init': len(designs),
+        'n_iter': 0,
+        'q_batch': 1,
+        'ref_point': [0.95, -1.05],
+        'n_evaluated': len(designs),
+        'n_usable': len(designs),
+        'n_failed': 0,
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+        'failure_exclusion_radius': 0.02,
+        'max_consecutive_failures': 5,
+        'parametric_space': space.to_dict(),
+        'parametric_requirements': frozen_in['parametric_requirements'],
+        'conditions': frozen_in['conditions'],
+        'initial_designs': frozen_in['initial_designs'],
+        'failure_model_summary': opt._summarize_failure_model('none', []),
+        'fine_check_config': fc_cfg,
+        'fine_checks': {},
+        'auto_fine_check_deferrals': {},
+        'recommendation_revision': 0,
+        'history': history,
+        'proposals': [],
+    }
+    pfc.apply_parametric_recommendations(record)
+    (study_dir / 'optimization.json').write_text(
+        json.dumps(record, indent=2) + '\n', encoding='utf-8',
+    )
+    pfc.audit_fine_check_evidence(study_dir, record, frozen=frozen_in, strict=True)
+    return study_dir, record
+
+
+# ---------------------------------------------------------------------------
+# 1. Astra r4 M1: Tier-1 representative ranking retains passed Tier-1 points
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_d2d_m1_retains_passed_tier1_representatives_f1_sequence(tmp_path, monkeypatch):
+    """Astra r4 M1: F-1 front [0,2,6,10,16,18,19] must check [2, 16, 19] (NOT [2, 10, 19]), incl. pause/resume after #2."""
+    # Exact 7-point non-dominated front at indices [0, 2, 6, 10, 16, 18, 19] with U increasing as R increases:
+    #   #2  is min-R (R=0.50, U=1.06)
+    #   #10 is 2nd-min-R (R=0.56, U=1.124428)
+    #   #19 is nearest-ideal knee (R=0.62, U=1.138)
+    #   #16 is max-U (R=0.92, U=1.151005)
+    #   #0, #6, #18 are other front points.
+    # All other indices 0..19 are strictly dominated by #2/#19/#16!
+    front_specs = {
+        2:  (1.060000, 0.50),
+        10: (1.124428, 0.56),
+        19: (1.138000, 0.62),
+        0:  (1.142000, 0.70),
+        6:  (1.146000, 0.78),
+        18: (1.149000, 0.85),
+        16: (1.151005, 0.92),
+    }
+    designs = []
+    for idx in range(20):
+        u_val, r_val = front_specs.get(idx, (1.01, 0.98))
+        designs.append({
+            'x': [0.80 + 0.015 * idx, 0.45, 0.45],  # exact 1 mm grid -> same_as_raw=True for speed
+            'Q_cold': u_val * 65000.0,
+            'dP_A': r_val * 25000.0,
+            'dP_B': 6000.0,
+            'margin_K': 22.0,  # all Tier 1 (>= 15 K)
+            'formal': False,
+            'exploration': True,
+        })
+
+    study_dir, rec = _build_completed_water_study(
+        tmp_path / 'f1_m1_study', designs=designs, k_fine=3, max_extra_after_flips=0, formal=False,
+    )
+    assert rec['coarse_pareto_indices'] == [0, 2, 6, 10, 16, 18, 19]
+
+    # Verify select_representative_points on the 7-point front returns [2, 16, 19].
+    assert pfc.select_representative_points(rec['history'], [0, 2, 6, 10, 16, 18, 19], k_target=3, objective_mode='pareto_q_dp') == [2, 16, 19]
+
+    # Patch pfc.evaluate_compact_condition_batch so fine solves match coarse metrics identically (no flips) & >= 20 K.
+    checked_order: list[int] = []
+    policy = {
+        'allow_nu_re_extrapolation': False, 'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0, 'allow_df_speed_admission': False, 'allow_calibration_transfer': False,
+    }
+
+    def _fake_fine(batch_conds, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = 'coarse' in out_p.name
+        m_idx = re.search(r'(?:coarse|design)_(\d+)', out_p.name)
+        assert m_idx is not None, out_p.name
+        d_idx = int(m_idx.group(1))
+        if not is_rc:
+            checked_order.append(d_idx)
+        spec = designs[d_idx]
+        return _write_fake_batch(
+            out_p, batch_conds,
+            metrics_fn=lambda cid, c, ma, mb, s=spec: {
+                'Q_hot': float(s['Q_cold']), 'Q_cold': float(s['Q_cold']),
+                'dP_A': float(s['dP_A']), 'dP_B': float(s['dP_B']),
+            },
+            formal=False, exploration=True, low_re_share={'A': 0.0, 'B': 0.02},
+            policy=policy, water_margins={'C1': {'A': None, 'B': _wm_entry(21.0, stage=None)}},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fake_fine)
+
+    # Pause immediately after #2 commits (1st fine check), then resume!
+    paused_once = {'done': False}
+
+    def _pause_after_first():
+        if not paused_once['done'] and len(checked_order) == 1:
+            rec_now = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+            if len(rec_now.get('fine_checks') or {}) == 1:
+                paused_once['done'] = True
+                return True
+        return False
+
+    with pytest.raises(opt.PausedRun):
+        pfc.run_automatic_fine_checks(study_dir, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 0}, pause_check=_pause_after_first, workers=1)
+    assert checked_order == [2]
+
+    # Resume automatic fine checks -> MUST select #16 next, then #19 (NOT #10)!
+    final_rec = pfc.run_automatic_fine_checks(study_dir, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 0}, workers=1)
+    assert checked_order == [2, 16, 19], f'Astra r4 M1 regression: got {checked_order}, expected [2, 16, 19]'
+    assert final_rec['recommendation_revision'] == 3
+    assert final_rec['fine_check_summary']['auto_checks_attempted'] == 3
+    assert final_rec['fine_check_summary']['auto_fine_checks_attempted'] == 3
+    assert final_rec['fine_check_summary']['auto_deferrals_count'] == 0
+    assert sorted(int(k) for k in final_rec['fine_checks']) == [2, 16, 19]
+    pfc.audit_fine_check_evidence(study_dir, final_rec, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# 2. Tier-1 counts (0, 1, 2, >=3), missing margin sorts last, and Tier-2 fallback
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_d2d_tier1_counts_0_1_2_ge3_missing_margin_last_and_tier2_fallback():
+    """Verify _select_next_auto_candidate across 0/1/2/>=3 Tier-1 points, missing margin last, and Tier-2 fallback."""
+    cfg = _air_water_config()
+    space = build_parametric_space(
+        [('C1', cfg, 0.877528, 12.0)],
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.75, 1.25), (0.40, 0.60), (0.40, 0.60)),
+        port_template='full_open', arrangement='cross',
+    )
+
+    def _row_w(idx: int, u: float, r: float, margin: float | None) -> dict:
+        row = _make_history_row(idx, U=u, R=r, formal=True)
+        row['water_subcooling_margin'] = {'C1': {'A': None, 'B': _wm_entry(margin)}}
+        return row
+
+    # Case 0: 0 Tier-1 points (all < 15 K or None) -> descending finite margin, None strictly LAST!
+    rec0 = {
+        'objective_mode': 'pareto_q_dp',
+        'history': [
+            _row_w(0, 1.05, 0.50, None),   # missing margin -> must sort LAST even though lowest R!
+            _row_w(1, 1.10, 0.60, 0.5),    # lowest finite margin
+            _row_w(2, 1.15, 0.70, 12.0),   # highest finite margin -> MUST pick first!
+            _row_w(3, 1.20, 0.80, 8.0),    # 2nd highest finite margin
+        ],
+        'fine_checks': {},
+        'auto_fine_check_deferrals': {},
+    }
+    assert pfc._select_next_auto_candidate(rec0, space, k_fine=3, objective_mode='pareto_q_dp') == (2, False)
+    rec0['fine_checks']['2'] = _make_fc_entry(2, status='flipped', U=1.15, R=0.70)
+    assert pfc._select_next_auto_candidate(rec0, space, k_fine=3, objective_mode='pareto_q_dp') == (3, False)
+    rec0['fine_checks']['3'] = _make_fc_entry(3, status='flipped', U=1.20, R=0.80)
+    assert pfc._select_next_auto_candidate(rec0, space, k_fine=3, objective_mode='pareto_q_dp') == (1, False)
+    rec0['fine_checks']['1'] = _make_fc_entry(1, status='flipped', U=1.10, R=0.60)
+    assert pfc._select_next_auto_candidate(rec0, space, k_fine=3, objective_mode='pareto_q_dp') == (0, False)
+
+    # Case 1: 1 Tier-1 point (idx 2) + 2 Tier-2 points (idx 0, 1).
+    rec1 = {
+        'objective_mode': 'pareto_q_dp',
+        'history': [
+            _row_w(0, 1.05, 0.50, 10.0),
+            _row_w(1, 1.10, 0.60, 14.0),
+            _row_w(2, 1.15, 0.70, 18.0),
+        ],
+        'fine_checks': {},
+        'auto_fine_check_deferrals': {},
+    }
+    assert pfc._select_next_auto_candidate(rec1, space, k_fine=3, objective_mode='pareto_q_dp') == (2, False)
+    # If that single Tier-1 point passes -> STOP (do NOT enter Tier 2)!
+    rec1_pass = deepcopy(rec1)
+    rec1_pass['fine_checks']['2'] = _make_fc_entry(2, status='passed_formal', U=1.15, R=0.70)
+    assert pfc._select_next_auto_candidate(rec1_pass, space, k_fine=3, objective_mode='pareto_q_dp') == (None, False)
+    # If that single Tier-1 point flips -> fall back to Tier 2 descending margin (idx 1 @ 14 K)!
+    rec1_flip = deepcopy(rec1)
+    rec1_flip['fine_checks']['2'] = _make_fc_entry(2, status='flipped', U=1.15, R=0.70)
+    assert pfc._select_next_auto_candidate(rec1_flip, space, k_fine=3, objective_mode='pareto_q_dp') == (1, False)
+
+    # Case 2: 2 Tier-1 points (idx 1, 2) + 1 Tier-2 point (idx 0).
+    rec2 = {
+        'objective_mode': 'pareto_q_dp',
+        'history': [
+            _row_w(0, 1.05, 0.50, 12.0),
+            _row_w(1, 1.10, 0.60, 16.0),
+            _row_w(2, 1.20, 0.70, 20.0),
+        ],
+        'fine_checks': {},
+        'auto_fine_check_deferrals': {},
+    }
+    assert pfc._select_next_auto_candidate(rec2, space, k_fine=3, objective_mode='pareto_q_dp') == (1, True)
+    rec2['fine_checks']['1'] = _make_fc_entry(1, status='passed_formal', U=1.10, R=0.60)
+    assert pfc._select_next_auto_candidate(rec2, space, k_fine=3, objective_mode='pareto_q_dp') == (2, False)
+    rec2['fine_checks']['2'] = _make_fc_entry(2, status='passed_formal', U=1.20, R=0.70)
+    # Both Tier-1 passed -> stop without touching Tier 2 idx 0!
+    assert pfc._select_next_auto_candidate(rec2, space, k_fine=3, objective_mode='pareto_q_dp') == (None, False)
+
+
+# ---------------------------------------------------------------------------
+# 3. Full D2-D deferral protocol: 2 drops, 4th drop via flip, priority, pause, on-demand, stale & audit
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_d2d_deferral_protocol_two_drops_pause_ondemand_stale_and_tamper_audit(tmp_path, monkeypatch):
+    """Two Tier-1 drops (1st defers, pause/resume, 2nd runs fine), on-demand on deferred, stale rev, tamper audit."""
+    # Non-round x values so same_as_raw=False -> rounded_coarse solves separately!
+    designs = [
+        {'x': [0.8504, 0.4504, 0.4504], 'Q_cold': 70000.0, 'dP_A': 12000.0, 'dP_B': 6000.0, 'margin_K': 18.0},
+        {'x': [1.0504, 0.5004, 0.5004], 'Q_cold': 82000.0, 'dP_A': 18000.0, 'dP_B': 6000.0, 'margin_K': 17.0},
+    ]
+    study_dir, _ = _build_completed_water_study(
+        tmp_path / 'defer_two', designs=designs, k_fine=2, max_extra_after_flips=0, formal=True,
+    )
+    policy = {
+        'allow_nu_re_extrapolation': False, 'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0, 'allow_df_speed_admission': False, 'allow_calibration_transfer': False,
+    }
+    stage_log: list[tuple[int, str]] = []
+
+    def _fake_batch(batch_conds, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = 'coarse' in out_p.name
+        m_idx = re.search(r'(?:coarse|design)_(\d+)', out_p.name)
+        assert m_idx is not None, out_p.name
+        d_idx = int(m_idx.group(1))
+        stage_log.append((d_idx, 'rc' if is_rc else 'fine'))
+        spec = designs[d_idx]
+        # Both designs drop from raw >= 17 K to rounded_coarse = 11.0 K (< 15 K), cleanly (no flip)!
+        return _write_fake_batch(
+            out_p, batch_conds,
+            metrics_fn=lambda cid, c, ma, mb, s=spec: {
+                'Q_hot': float(s['Q_cold']), 'Q_cold': float(s['Q_cold']),
+                'dP_A': float(s['dP_A']), 'dP_B': float(s['dP_B']),
+            },
+            formal=True, exploration=False, policy=policy,
+            water_margins={'C1': {'A': None, 'B': _wm_entry(11.0, stage=None)}},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fake_batch)
+
+    # Pause right after deferral 0 commits (recommendation_revision == 1).
+    paused_flag = {'hit': False}
+
+    def _pause_after_def():
+        if not paused_flag['hit']:
+            doc = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+            if len(doc.get('auto_fine_check_deferrals') or {}) == 1:
+                paused_flag['hit'] = True
+                return True
+        return False
+
+    with pytest.raises(opt.PausedRun):
+        pfc.run_automatic_fine_checks(study_dir, fine_check={'enabled': True, 'k_fine': 2, 'max_extra_after_flips': 0}, pause_check=_pause_after_def, workers=1)
+
+    doc_after_def = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+    assert stage_log == [(0, 'rc')]  # fine solve skipped on deferral!
+    assert doc_after_def['recommendation_revision'] == 1
+    assert doc_after_def['fine_check_summary']['auto_checks_attempted'] == 1
+    assert doc_after_def['fine_check_summary']['auto_fine_checks_attempted'] == 0
+    assert doc_after_def['fine_check_summary']['auto_deferrals_count'] == 1
+    assert doc_after_def['fine_check_summary']['auto_deferred_indices'] == [0]
+    assert doc_after_def['fine_checks'] == {}
+    assert doc_after_def['history'][0]['point_verification_status'] == 'pending_fine_check'
+    pfc.audit_fine_check_evidence(study_dir, doc_after_def, strict=True)
+
+    # Concurrent stale revision check (expected_revision=0 while study is at 1).
+    with pytest.raises(pfc.StaleRecommendationError):
+        pfc.verify_parametric_design(study_dir, 0, expected_revision=0, workers=1)
+
+    # Tamper tests on deferral evidence (copy dir so live study_dir stays intact).
+    def_rel = doc_after_def['auto_fine_check_deferrals']['0']['record_file']
+    tamper_val = tmp_path / 'defer_tamper_val'
+    shutil.copytree(study_dir, tamper_val)
+    djson = tamper_val / def_rel
+    dd = json.loads(djson.read_text(encoding='utf-8'))
+    dd['rounded_coarse_min_margin_lo_K'] = 9.0
+    djson.write_text(json.dumps(dd, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc.audit_fine_check_evidence(tamper_val, json.loads((tamper_val / 'optimization.json').read_text(encoding='utf-8')), strict=True)
+
+    tamper_miss = tmp_path / 'defer_tamper_miss'
+    shutil.copytree(study_dir, tamper_miss)
+    (tamper_miss / def_rel).unlink()
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc.audit_fine_check_evidence(tamper_miss, json.loads((tamper_miss / 'optimization.json').read_text(encoding='utf-8')), strict=True)
+
+    # Resume automatic fine checks: idx 0 stays deferred (never re-selected), idx 1 hits last-slot guard -> runs fine!
+    res_auto = pfc.run_automatic_fine_checks(study_dir, fine_check={'enabled': True, 'k_fine': 2, 'max_extra_after_flips': 0}, workers=1)
+    assert stage_log == [(0, 'rc'), (1, 'rc'), (1, 'fine')]
+    assert res_auto['recommendation_revision'] == 2
+    assert res_auto['fine_check_summary']['auto_checks_attempted'] == 2
+    assert res_auto['fine_check_summary']['auto_fine_checks_attempted'] == 1
+    assert res_auto['fine_check_summary']['auto_deferrals_count'] == 1
+    assert res_auto['recommended_indices'] == [1]
+    pfc.audit_fine_check_evidence(study_dir, res_auto, strict=True)
+
+    # On-demand check on deferred design 0 succeeds and bumps revision to 3!
+    res_od = pfc.verify_parametric_design(study_dir, 0, expected_revision=2, workers=1)
+    assert res_od['recommendation_revision'] == 3
+    assert sorted(int(k) for k in res_od['fine_checks']) == [0, 1]
+    assert res_od['fine_checks']['0']['trigger'] == 'on_demand'
+    assert sorted(res_od['recommended_indices']) == [0, 1]
+    pfc.audit_fine_check_evidence(study_dir, res_od, strict=True)
+
+
+def test_pr4d_d2d_fourth_consecutive_drop_last_slot_guard_and_rounded_coarse_priority(tmp_path, monkeypatch):
+    """Test >3 consecutive drops via flip-added budget, plus rounded-coarse physical fail & flip exposing dominated Tier-1."""
+    policy = {
+        'allow_nu_re_extrapolation': False, 'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0, 'allow_df_speed_admission': False, 'allow_calibration_transfer': False,
+    }
+
+    # --- Part A: 5 Tier-1 front points, k_fine=3, max_extra_after_flips=1 -> 4 consecutive drops! ---
+    # Drop 1 defers (1/3), Drop 2 defers (2/3), Drop 3 hits last-slot guard -> runs fine & FLIPS (allowed -> 4),
+    # Drop 4 hits last-slot guard (3+1 == 4) -> runs fine & PASSES!
+    designs_a = [
+        {'x': [0.8004 + 0.08 * i, 0.4504, 0.4504], 'Q_cold': 68000.0 + 4000.0 * i, 'dP_A': 10000.0 + 2500.0 * i, 'dP_B': 6000.0, 'margin_K': 20.0}
+        for i in range(5)
+    ]
+    dir_a, _ = _build_completed_water_study(
+        tmp_path / 'drop_4_study', designs=designs_a, k_fine=3, max_extra_after_flips=1, formal=True,
+    )
+    fine_seen_a: list[int] = []
+
+    def _fake_a(batch_conds, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = 'coarse' in out_p.name
+        m_idx = re.search(r'(?:coarse|design)_(\d+)', out_p.name)
+        assert m_idx is not None, out_p.name
+        d_idx = int(m_idx.group(1))
+        spec = designs_a[d_idx]
+        if not is_rc:
+            fine_seen_a.append(d_idx)
+        # First fine solve flips (> 1% Q_cold drop), second fine solve passes cleanly!
+        q_scale = 0.90 if (not is_rc and len(fine_seen_a) == 1) else 1.0
+        return _write_fake_batch(
+            out_p, batch_conds,
+            metrics_fn=lambda cid, c, ma, mb, s=spec, qs=q_scale: {
+                'Q_hot': float(s['Q_cold']) * qs, 'Q_cold': float(s['Q_cold']) * qs,
+                'dP_A': float(s['dP_A']), 'dP_B': float(s['dP_B']),
+            },
+            formal=True, exploration=False, policy=policy,
+            water_margins={'C1': {'A': None, 'B': _wm_entry(11.0, stage=None)}},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fake_a)
+    rep_a = pfc.run_automatic_fine_checks(dir_a, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 1}, workers=1)
+    assert rep_a['fine_check_summary']['auto_deferrals_count'] == 2
+    assert len(fine_seen_a) == 2
+    assert rep_a['fine_check_summary']['auto_checks_attempted'] == 4
+    assert rep_a['fine_check_summary']['auto_fine_checks_attempted'] == 2
+    assert rep_a['recommendation_revision'] == 4
+    assert len(rep_a['recommended_indices']) == 1
+    pfc.audit_fine_check_evidence(dir_a, rep_a, strict=True)
+
+    # --- Part B: Rounded-coarse priority (physical failure -> fine_failed_physical; flip -> flipped exposing dominated Tier-1) ---
+    # idx 0 (front, min-R): rounded_coarse physical fail (not_converged) -> fine_failed_physical (+1 flip budget)
+    # idx 1 (front, max-U): rounded_coarse metric/constraint flip (Q_cold < Q_min_W) AND margin < 15 K -> flipped (+1 flip budget),
+    #                       exposing dominated idx 2 (Tier 1 @ 20 K) onto the active front!
+    # idx 2 (initially dominated by idx 0 and idx 1): passes fine cleanly and becomes recommended!
+    designs_b = [
+        {'x': [0.8504, 0.4504, 0.4504], 'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 6000.0, 'margin_K': 20.0},
+        {'x': [1.0504, 0.5004, 0.5004], 'Q_cold': 85000.0, 'dP_A': 16000.0, 'dP_B': 6000.0, 'margin_K': 20.0},
+        {'x': [0.9504, 0.4804, 0.4804], 'Q_cold': 72000.0, 'dP_A': 17000.0, 'dP_B': 6000.0, 'margin_K': 20.0},  # dominated by idx 0!
+    ]
+    dir_b, rec_b0 = _build_completed_water_study(
+        tmp_path / 'priority_study', designs=designs_b, k_fine=2, max_extra_after_flips=2, formal=True,
+    )
+    assert rec_b0['formal_coarse_pareto_indices'] == [0, 1]  # idx 2 is initially dominated!
+
+    def _fake_b(batch_conds, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = 'coarse' in out_p.name
+        m_idx = re.search(r'(?:coarse|design)_(\d+)', out_p.name)
+        assert m_idx is not None, out_p.name
+        d_idx = int(m_idx.group(1))
+        spec = designs_b[d_idx]
+        if d_idx == 0 and is_rc:
+            return _write_fake_batch(
+                out_p, batch_conds,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 75000.0, 'Q_cold': 75000.0, 'dP_A': 12000.0, 'dP_B': 6000.0},
+                formal=False, exploration=False, fail_stage='solve', fail_kind='not_converged',
+                policy=policy, water_margins={'C1': {'A': None, 'B': None}},
+            )
+        if d_idx == 1 and is_rc:
+            # Violates Q_min_W (65000 W) AND drops water margin < 15 K -> MUST classify as flipped, NEVER defer!
+            return _write_fake_batch(
+                out_p, batch_conds,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 55000.0, 'Q_cold': 55000.0, 'dP_A': 16000.0, 'dP_B': 6000.0},
+                formal=True, exploration=False, policy=policy,
+                water_margins={'C1': {'A': None, 'B': _wm_entry(10.0, stage=None)}},
+            )
+        return _write_fake_batch(
+            out_p, batch_conds,
+            metrics_fn=lambda cid, c, ma, mb, s=spec: {
+                'Q_hot': float(s['Q_cold']), 'Q_cold': float(s['Q_cold']),
+                'dP_A': float(s['dP_A']), 'dP_B': float(s['dP_B']),
+            },
+            formal=True, exploration=False, policy=policy,
+            water_margins={'C1': {'A': None, 'B': _wm_entry(20.0, stage=None)}},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fake_b)
+    rep_b = pfc.run_automatic_fine_checks(dir_b, fine_check={'enabled': True, 'k_fine': 2, 'max_extra_after_flips': 2}, workers=1)
+    assert rep_b['fine_check_summary']['auto_deferrals_count'] == 0
+    assert rep_b['fine_checks']['0']['point_verification_status'] == 'fine_failed_physical'
+    assert rep_b['fine_checks']['1']['point_verification_status'] == 'flipped'
+    assert rep_b['fine_checks']['2']['point_verification_status'] == 'passed_formal'
+    assert rep_b['recommended_indices'] == [2]
+    assert rep_b['recommendation_revision'] == 3
+    pfc.audit_fine_check_evidence(dir_b, rep_b, strict=True)

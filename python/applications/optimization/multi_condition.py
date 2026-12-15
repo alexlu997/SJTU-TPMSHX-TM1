@@ -48,6 +48,256 @@ _log = get_logger(__name__)
 ConditionResult = tuple[str, FieldResult, PerformanceResult]
 ConditionInput = tuple[str, ComputeConfig, float, float]
 _METRICS = ('Q_B', 'dP_A', 'dP_B')
+WATER_TSAT_SCAN_UPPER_K = 647.2
+WATER_TSAT_FINE_STEP_K = 0.01
+
+
+def _is_boiling_boundary_error(exc) -> bool:
+    """Return True only for liquid-vapor phase exit or CoolProp saturation-neighborhood exclusion.
+
+    On an isobaric warming sweep starting from a verified liquid state, native
+    fluid_properties.cpp:66-77 throws:
+    - reason 6 + 'only stable single-phase liquid water is supported' on phase exit
+    - reason 7 + 'Saturation pressure' inside CoolProp's saturation band.
+    High-pressure liquid, freezing/solid/metastable, and other errors stay diagnostic.
+    """
+    msg = str(exc)
+    failure = getattr(exc, 'failure', None)
+    reason = getattr(failure, 'reason', None)
+    if reason == 6 and 'only stable single-phase liquid water is supported' in msg:
+        return True
+    if reason == 7 and 'Saturation pressure' in msg:
+        return True
+    return False
+
+
+def _ascending_grid_with_endpoint(start: float, end: float, step: float) -> np.ndarray:
+    """Build ascending float64 grid from start to end, always including exact endpoint end."""
+    if not (isfinite(start) and isfinite(end) and isfinite(step) and step > 0.0 and end > start):
+        raise ValueError(f'Invalid sweep range [{start}, {end}] step={step}')
+    core = np.arange(start, end, step, dtype=np.float64)
+    if core.size == 0 or (end - float(core[-1])) > 1e-12:
+        return np.append(core, float(end))
+    core[-1] = float(end)
+    return core
+
+
+def _native_water_tsat_bounds(
+    T_verified_liq: float,
+    P_Pa: float,
+    *,
+    step_fine: float = WATER_TSAT_FINE_STEP_K,
+    t_max_scan: float = WATER_TSAT_SCAN_UPPER_K,
+) -> tuple[float, float]:
+    """Bracket T_sat(P_Pa) upward from a verified liquid temperature via native paired_state('water_pt').
+
+    Requires BOTH a verified liquid lower end and a genuine phase-exit upper end at both stages,
+    explicitly testing the scan upper endpoint in stage 1 and the confirmed non-liquid upper
+    endpoint in stage 2. Never returns a zero-width bracket on exhaustion.
+    """
+    from tm1.cpp_interface import _native_properties
+
+    t_liq = float(T_verified_liq)
+    p_val = float(P_Pa)
+    if not (isfinite(t_liq) and isfinite(p_val) and p_val > 0.0):
+        raise ValueError(f'Invalid water state inputs T={T_verified_liq!r}, P={P_Pa!r}')
+    try:
+        _native_properties.paired_state('water_pt', np.array([t_liq], dtype=np.float64), np.array([p_val], dtype=np.float64))
+    except _native_properties.StateError as exc:
+        raise ValueError(f'Initial liquid state failed at T={t_liq} K, P={p_val} Pa: {exc}') from exc
+
+    t1 = _ascending_grid_with_endpoint(t_liq, float(t_max_scan), 1.0)
+    p1 = np.full_like(t1, p_val)
+    try:
+        _native_properties.paired_state('water_pt', t1, p1)
+        raise ValueError(f'Stage-1 coarse scan exhausted up to {t1[-1]:.3f} K without phase exit at P={p_val} Pa')
+    except _native_properties.StateError as exc:
+        if not _is_boiling_boundary_error(exc):
+            raise ValueError(f'Non-boiling water_pt error in stage 1 at P={p_val} Pa: {exc}') from exc
+        idx1 = int(exc.failure.index)
+        if idx1 == 0:
+            raise ValueError(f'Verified liquid start failed in stage 1 at T={t_liq}, P={p_val}') from exc
+        lo1 = float(t1[idx1 - 1])
+        hi1 = float(t1[idx1])
+
+    t2 = _ascending_grid_with_endpoint(lo1, hi1, float(step_fine))
+    p2 = np.full_like(t2, p_val)
+    try:
+        _native_properties.paired_state('water_pt', t2, p2)
+        raise ValueError(f'Stage-2 fine scan exhausted up to {t2[-1]:.4f} K without phase exit at P={p_val} Pa')
+    except _native_properties.StateError as exc:
+        if not _is_boiling_boundary_error(exc):
+            raise ValueError(f'Non-boiling water_pt error in stage 2 at P={p_val} Pa: {exc}') from exc
+        idx2 = int(exc.failure.index)
+        if idx2 == 0:
+            raise ValueError(f'Stage-2 liquid lower end failed at T={lo1}, P={p_val}') from exc
+        lo2 = float(t2[idx2 - 1])
+        hi2 = float(t2[idx2])
+        if not (hi2 > lo2):
+            raise ValueError(f'Degenerate zero-width bracket at P={p_val} Pa')
+        return lo2, hi2
+
+
+def exact_field_subcooling_margin_K(
+    T_field: np.ndarray,
+    P_field: np.ndarray,
+    *,
+    step_fine: float = WATER_TSAT_FINE_STEP_K,
+    t_max_scan: float = WATER_TSAT_SCAN_UPPER_K,
+) -> dict:
+    """Compute min_j(T_sat(P_j) - T_j) across all real cells using native paired_state bounds."""
+    tb_f = np.asarray(T_field, dtype=np.float64).ravel()
+    pb_f = np.asarray(P_field, dtype=np.float64).ravel()
+    if tb_f.size == 0 or tb_f.size != pb_f.size:
+        raise ValueError(f'Water temperature/pressure fields must be nonempty with equal size, got {tb_f.size}/{pb_f.size}')
+    if not (np.all(np.isfinite(tb_f)) and np.all(np.isfinite(pb_f))):
+        raise ValueError('Water temperature and pressure fields must be finite')
+
+    idx_tmax = int(np.argmax(tb_f))
+    tmax = float(tb_f[idx_tmax])
+    p_at_tmax = float(pb_f[idx_tmax])
+    idx_pmin = int(np.argmin(pb_f))
+    p_min = float(pb_f[idx_pmin])
+    t_at_pmin = float(tb_f[idx_pmin])
+
+    tsat_tmax_lo, tsat_tmax_hi = _native_water_tsat_bounds(
+        tmax, p_at_tmax, step_fine=step_fine, t_max_scan=t_max_scan,
+    )
+    m_upper = tsat_tmax_hi - tmax
+    m_best_lo = tsat_tmax_lo - tmax
+    m_best_hi = m_upper
+    best_cell = idx_tmax
+
+    tsat_pmin_lo, _ = _native_water_tsat_bounds(
+        t_at_pmin, p_min, step_fine=step_fine, t_max_scan=t_max_scan,
+    )
+    cand_idx = np.flatnonzero(tb_f >= (tsat_pmin_lo - m_upper))
+    n_evaluated = 1
+    for j in cand_idx.tolist():
+        if j == idx_tmax:
+            continue
+        tj = float(tb_f[j])
+        pj = float(pb_f[j])
+        ts_lo, ts_hi = _native_water_tsat_bounds(
+            tj, pj, step_fine=step_fine, t_max_scan=t_max_scan,
+        )
+        n_evaluated += 1
+        cand_lo = ts_lo - tj
+        cand_hi = ts_hi - tj
+        if cand_lo < m_best_lo or (cand_lo == m_best_lo and cand_hi < m_best_hi):
+            m_best_lo = cand_lo
+            m_best_hi = cand_hi
+            best_cell = j
+    return {
+        'margin_min_lo_K': float(m_best_lo),
+        'margin_min_hi_K': float(m_best_hi),
+        'margin_mid_K': 0.5 * float(m_best_lo + m_best_hi),
+        'bracket_width_K': float(m_best_hi - m_best_lo),
+        'tmax_K': tmax,
+        'p_at_tmax_Pa': p_at_tmax,
+        'p_min_Pa': p_min,
+        't_at_pmin_K': t_at_pmin,
+        'best_cell_flat_idx': best_cell,
+        'tmax_cell_flat_idx': idx_tmax,
+        'candidate_cells_checked': int(n_evaluated),
+    }
+
+
+def extract_water_subcooling_margins(
+    field,
+    *,
+    step_fine: float = WATER_TSAT_FINE_STEP_K,
+) -> dict[str, dict | None]:
+    """Extract per-side water subcooling margins from an executed, converged FieldResult.
+
+    Unconverged or non-completed fields never extract margins and return ``{'A': None, 'B': None}``.
+    Diagnostic bracketing errors (supercritical pressure, freezing/solid, exhaustion, non-boiling
+    errors) are recorded in-band with ``margin_min_lo_K = None`` rather than faked as physical fails.
+    """
+    out: dict[str, dict | None] = {'A': None, 'B': None}
+    run_status = getattr(field, 'run_status', None)
+    if (
+        not isinstance(run_status, Mapping)
+        or run_status.get('execution') != 'completed'
+        or run_status.get('converged') is not True
+    ):
+        return out
+
+    raw_meta = getattr(field, 'metadata', None)
+    meta = raw_meta if isinstance(raw_meta, Mapping) else {}
+    params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
+    run_settings = params.get('run_settings') if isinstance(params.get('run_settings'), Mapping) else {}
+    exec_rec = meta.get('execution_record') if isinstance(meta.get('execution_record'), Mapping) else {}
+    exec_sides = exec_rec.get('sides') if isinstance(exec_rec.get('sides'), Mapping) else {}
+    fields_map = getattr(field, 'fields', None)
+    if not isinstance(fields_map, Mapping):
+        return out
+
+    for side in ('A', 'B'):
+        ftype = (
+            params.get(f'fluid_type_{side}')
+            or (run_settings.get(f'fluid_{side}') or {}).get('type')
+            or (exec_sides.get(side) or {}).get('fluid')
+        )
+        if ftype != 'water':
+            continue
+        t_key = f'T{side.lower()}'
+        t_arr = fields_map.get(t_key)
+        p_key = f'P_report_{side}'
+        p_arr = fields_map.get(p_key)
+        pressure_field: str | None = p_key if p_arr is not None else None
+        if p_arr is None and side == 'B':
+            solve_b = params.get('solve_b')
+            b_unsolved = (solve_b is False) or (solve_b is None and params.get('fluid_B_cfg') is None)
+            if b_unsolved and t_arr is not None:
+                p_in_b = (
+                    params.get('P_inB')
+                    or (params.get('fluid_B_cfg') or {}).get('P_in_Pa')
+                    or (run_settings.get('fluid_B') or {}).get('P_in_Pa')
+                )
+                if p_in_b is not None and not isinstance(p_in_b, bool) and isfinite(float(p_in_b)):
+                    p_arr = np.full_like(np.asarray(t_arr, dtype=np.float64), float(p_in_b), dtype=np.float64)
+                    pressure_field = 'fluid_B.P_in_Pa'
+        if t_arr is None or p_arr is None or pressure_field is None:
+            out[side] = {
+                'margin_min_lo_K': None,
+                'margin_min_hi_K': None,
+                'bracket_width_K': None,
+                'tmax_K': None,
+                'p_at_tmax_Pa': None,
+                'p_min_Pa': None,
+                'pressure_field': pressure_field,
+                'status': 'diagnostic_unavailable',
+                'diagnostic_error': f'missing {t_key} or pressure field for side {side}',
+            }
+            continue
+        try:
+            res = exact_field_subcooling_margin_K(t_arr, p_arr, step_fine=step_fine)
+        except ValueError as exc:
+            out[side] = {
+                'margin_min_lo_K': None,
+                'margin_min_hi_K': None,
+                'bracket_width_K': None,
+                'tmax_K': None,
+                'p_at_tmax_Pa': None,
+                'p_min_Pa': None,
+                'pressure_field': pressure_field,
+                'status': 'diagnostic_unavailable',
+                'diagnostic_error': str(exc),
+            }
+        else:
+            out[side] = {
+                'margin_min_lo_K': float(res['margin_min_lo_K']),
+                'margin_min_hi_K': float(res['margin_min_hi_K']),
+                'bracket_width_K': float(res['bracket_width_K']),
+                'tmax_K': float(res['tmax_K']),
+                'p_at_tmax_Pa': float(res['p_at_tmax_Pa']),
+                'p_min_Pa': float(res['p_min_Pa']),
+                'pressure_field': pressure_field,
+                'status': 'available',
+                'diagnostic_error': None,
+            }
+    return out
 
 
 def validate_inlet_temperatures(condition_id, temperature_a, temperature_b, *,
@@ -280,6 +530,7 @@ def _field_evidence_before_release(
     fallback_df_mode=None,
     low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE,
     include_low_re_margin=False,
+    collect_water_subcooling_margin=False,
 ):
     """Capture full eligibility, claims, scope, and df_application before field release."""
     raw_meta = getattr(field, 'metadata', None)
@@ -337,7 +588,7 @@ def _field_evidence_before_release(
         'ranges': claims.get('ranges', []),
         'df_mode': str(df_mode) if df_mode is not None else None,
     }
-    return {
+    evidence = {
         'df_mode': str(df_mode) if df_mode is not None else None,
         'df_application': df_app,
         'df_metadata': df_meta,
@@ -346,6 +597,19 @@ def _field_evidence_before_release(
         'eligibility': eligibility,
         'scope': scope,
     }
+    if collect_water_subcooling_margin:
+        qual_conv = qual_map.get('convergence')
+        qual_req = qual_map.get('design', {}).get('requirements') if isinstance(qual_map.get('design'), Mapping) else None
+        qual_unconverged = (
+            (isinstance(qual_conv, Mapping) and qual_conv.get('passed') is False)
+            or (isinstance(qual_req, Mapping) and qual_req.get('convergence') is False)
+        )
+        evidence['water_subcooling_margin'] = (
+            {'A': None, 'B': None}
+            if qual_unconverged
+            else _json_safe(extract_water_subcooling_margins(field))
+        )
+    return evidence
 
 
 class _Unconverged(ValueError):
@@ -707,6 +971,7 @@ def evaluate_compact_condition_batch(
     mid_solve_checkpoint: bool = True,
     low_re_eligibility_cap: float = MAX_APPROVED_LOW_RE_HEAT_SHARE,
     include_low_re_margin: bool = False,
+    collect_water_subcooling_margin: bool = False,
 ) -> dict:
     """Run or continue one batch and return compact member summaries.
 
@@ -741,7 +1006,8 @@ def evaluate_compact_condition_batch(
         allow_calibration_transfer=allow_calibration_transfer,
         mid_solve_checkpoint=mid_solve_checkpoint,
         low_re_eligibility_cap=low_re_eligibility_cap,
-        include_low_re_margin=include_low_re_margin, **recovery)
+        include_low_re_margin=include_low_re_margin,
+        collect_water_subcooling_margin=collect_water_subcooling_margin, **recovery)
 
 
 def _check_saved_condition(case, config, flow_a, flow_b, case_id, *, saved_config=None):
@@ -775,12 +1041,15 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                               allow_df_speed_admission=False, allow_calibration_transfer=False,
                               mid_solve_checkpoint=True,
                               low_re_eligibility_cap=MAX_APPROVED_LOW_RE_HEAT_SHARE,
-                              include_low_re_margin=False):
+                              include_low_re_margin=False,
+                              collect_water_subcooling_margin=False):
     """Run the batch for the public entries that select fields or compact summaries."""
     if type(mid_solve_checkpoint) is not bool:
         raise ValueError('mid_solve_checkpoint must be a boolean')
     if type(include_low_re_margin) is not bool:
         raise ValueError('include_low_re_margin must be a boolean')
+    if type(collect_water_subcooling_margin) is not bool:
+        raise ValueError('collect_water_subcooling_margin must be a boolean')
     if (isinstance(low_re_eligibility_cap, bool)
             or not isinstance(low_re_eligibility_cap, (int, float))
             or not isfinite(low_re_eligibility_cap)
@@ -909,6 +1178,10 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                        for row in history])
 
     def publish(primary_error=None):
+        if collect_water_subcooling_margin:
+            for item in history:
+                if item.get('status') == 'failed' and 'water_subcooling_margin' not in item:
+                    item['water_subcooling_margin'] = {'A': None, 'B': None}
         try:
             write_text(root / 'batch.json',
                        json.dumps(record, ensure_ascii=False, allow_nan=False, indent=2) + '\n')
@@ -1039,7 +1312,7 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 row['qualification'] = _json_safe(qualifications[condition_id])
             if condition_id in acceptances:
                 row['acceptance'] = _json_safe(acceptances[condition_id])
-            # Extract full eligibility, scope, claims, and df_application before field release.
+            # Extract full eligibility, scope, claims, df_application, and optional water margin before field release.
             row.update(_field_evidence_before_release(
                 field,
                 row['qualification'],
@@ -1048,15 +1321,19 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
                 fallback_df_mode=row.get('df_mode'),
                 low_re_eligibility_cap=low_re_eligibility_cap,
                 include_low_re_margin=include_low_re_margin,
+                collect_water_subcooling_margin=collect_water_subcooling_margin,
             ))
         if not collect_fields:
-            summaries[condition_id] = dict(case_id=case.case_id, result_id=field.result_id,
+            summary_row = dict(case_id=case.case_id, result_id=field.result_id,
                 result_file=root / row['result_file'], performance=performance,
                 config_snapshot=case.config_snapshot, acceptance=row['acceptance'],
                 qualification=row['qualification'], claims=row['claims'],
                 eligibility=row['eligibility'], scope=row['scope'],
                 df_application=row['df_application'], df_metadata=row['df_metadata'],
                 drag_sources=row['drag_sources'])
+            if collect_water_subcooling_margin:
+                summary_row['water_subcooling_margin'] = row.get('water_subcooling_margin')
+            summaries[condition_id] = summary_row
         row.update(status='completed', reason=None)
 
     def run_parallel():

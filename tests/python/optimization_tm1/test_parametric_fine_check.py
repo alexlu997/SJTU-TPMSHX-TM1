@@ -185,6 +185,7 @@ def _write_fake_batch(
     fail_kind: str | None = None,
     policy: dict | None = None,
     real_prepare: bool = True,
+    water_margins: dict[str, dict[str, dict | None]] | None = None,
 ) -> dict:
     """Create a realistic condition_batch_v1 directory with batch-input.json, batch.json, and metrics.json."""
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -397,6 +398,11 @@ def _write_fake_batch(
         c_status = 'completed' if fail_stage is None else 'failed'
         if c_status == 'failed':
             any_failed = True
+        wm_entry = (
+            deepcopy(water_margins.get(cid))
+            if isinstance(water_margins, dict) and cid in water_margins
+            else {'A': None, 'B': None}
+        )
         row = {
             'condition_id': cid,
             'directory': f'condition_{i:03d}',
@@ -418,6 +424,7 @@ def _write_fake_batch(
             'df_mode': cfg.df_mode,
             'eligibility': elig,
             'drag_sources': ds,
+            'water_subcooling_margin': wm_entry,
         }
         rows.append(row)
         if c_status == 'completed':
@@ -432,6 +439,7 @@ def _write_fake_batch(
                 'claims': claims,
                 'eligibility': elig,
                 'drag_sources': ds,
+                'water_subcooling_margin': wm_entry,
             }
 
     batch_doc = {
@@ -674,6 +682,7 @@ def _build_synthetic_study(
         allow_df_speed_admission=False, allow_calibration_transfer=False,
         mid_solve_checkpoint=True,
         low_re_eligibility_cap=0.05, include_low_re_margin=False,
+        collect_water_subcooling_margin=False,
     ):
         root = Path(output_dir)
         idx = int(root.name.removeprefix('design_'))
@@ -699,6 +708,7 @@ def _build_synthetic_study(
                 'allow_df_speed_admission': allow_df_speed_admission,
                 'allow_calibration_transfer': allow_calibration_transfer,
             },
+            water_margins=sp.get('water_margins'),
         )
 
     monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', fake_eval)
@@ -1560,15 +1570,51 @@ def test_manufacturable_rounding_analytic_reject_and_rounded_coarse_vs_fine_pipe
     assert m_raw_max < m_rnd
     m_cap = 0.5 * (m_raw_max + m_rnd)
 
+    # Under PR 4d D1-A (screen_rounded=True), Layer 1 rejects this box before any 3D solve.
+    with pytest.raises(ValueError, match='analytic pre-screen found only 0 feasible initial designs'):
+        _build_synthetic_study(
+            tmp_path / 'rounding_blocked_by_l1b',
+            n_designs=2,
+            variables=('L_cell_mm', 't_wall_mm'),
+            bounds=((6.96, 7.04), (0.476, 0.52)),
+            M_max_kg=m_cap,
+            monkeypatch=monkeypatch,
+        )
+
+    # Bypass Layer 1 rounded screen ONLY to construct an on-disk study exercising PR 4c's
+    # defense-in-depth rounding_analytic_reject path inside verify_parametric_design.
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+
     rej_dir = tmp_path / 'rounding_analytic_reject'
-    _build_synthetic_study(
-        rej_dir,
-        n_designs=2,
-        variables=('L_cell_mm', 't_wall_mm'),
-        bounds=((6.96, 7.04), (0.476, 0.52)),
-        M_max_kg=m_cap,
-        monkeypatch=monkeypatch,
-    )
+    with monkeypatch.context() as mp_l1b:
+        orig_build_space = opt.build_parametric_space
+
+        def _build_unrounded(*args, **kwargs):
+            sp = orig_build_space(*args, **kwargs)
+            object.__setattr__(sp, 'screen_rounded', False)
+            return sp
+
+        mp_l1b.setattr(opt, 'build_parametric_space', _build_unrounded)
+        mp_l1b.setattr(
+            ParametricSpace,
+            'layer1_prescreen_policy',
+            lambda self: {
+                'version': 'layer1_v1',
+                'screen_rounded': True,
+                'screen_air_1d_df': True,
+                'air_1d_df_scope': 'all_air_sides',
+                'screen_inlet_re': True,
+                'effective_preparation_extrap_allow': self.effective_preparation_extrap_allow,
+            },
+        )
+        _build_synthetic_study(
+            rej_dir,
+            n_designs=2,
+            variables=('L_cell_mm', 't_wall_mm'),
+            bounds=((6.96, 7.04), (0.476, 0.52)),
+            M_max_kg=m_cap,
+            monkeypatch=monkeypatch,
+        )
     opt_rej = json.loads((rej_dir / 'optimization.json').read_text(encoding='utf-8'))
     rej_idx = next(
         r['index'] for r in opt_rej['history']
@@ -1681,16 +1727,39 @@ def test_h1_real_worker_zero_solve_single_and_auto_pass_public_schema(tmp_path, 
     from tm1.applications.worker.job_store import JobStore
     from tests.python.worker.client import worker
 
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+
     study_single = tmp_path / 'h1_study_single'
     study_auto = tmp_path / 'h1_study_auto'
-    for sdir in (study_single, study_auto):
-        _build_synthetic_study(
-            sdir,
-            n_designs=2,
-            variables=('L_cell_mm', 't_wall_mm'),
-            bounds=((7.01, 7.04), (0.40, 0.50)),
-            monkeypatch=monkeypatch,
+    with monkeypatch.context() as mp_l1b:
+        orig_build_space = opt.build_parametric_space
+
+        def _build_unrounded(*args, **kwargs):
+            sp = orig_build_space(*args, **kwargs)
+            object.__setattr__(sp, 'screen_rounded', False)
+            return sp
+
+        mp_l1b.setattr(opt, 'build_parametric_space', _build_unrounded)
+        mp_l1b.setattr(
+            ParametricSpace,
+            'layer1_prescreen_policy',
+            lambda self: {
+                'version': 'layer1_v1',
+                'screen_rounded': True,
+                'screen_air_1d_df': True,
+                'air_1d_df_scope': 'all_air_sides',
+                'screen_inlet_re': True,
+                'effective_preparation_extrap_allow': self.effective_preparation_extrap_allow,
+            },
         )
+        for sdir in (study_single, study_auto):
+            _build_synthetic_study(
+                sdir,
+                n_designs=2,
+                variables=('L_cell_mm', 't_wall_mm'),
+                bounds=((7.01, 7.04), (0.40, 0.50)),
+                monkeypatch=monkeypatch,
+            )
 
     catalog = Catalog()
     missing_lib = str(tmp_path / 'nonexistent_solver.pyd')
@@ -2395,7 +2464,7 @@ def test_m4_compromise_knee_tiebreak_and_decimal_half_up_port_rounding():
         flags=replace(_air_3d_config(Nx=52, Ny=24, Nz=9).flags, fixed_port_x_cells=None),
     )
     space = build_parametric_space(
-        [('C1', base_cfg, 0.011, 0.045)],
+        [('C1', base_cfg, 0.011, 0.025)],
         variables=('L_cell_mm', 't_wall_mm', 'w_frac', 'in_ctr_frac', 'out_ctr_frac'),
         bounds=((5.0, 8.0), (0.3, 0.6), (0.15, 0.35), (0.12, 0.45), (0.55, 0.88)),
         port_template={'kind': 'partial_template', 'side_B': {'dir': 3}},
@@ -3383,7 +3452,7 @@ def test_r3_h3_candidate_pool_exhausted_prescreen_evidence_sobol_and_bo(tmp_path
 
     from tm1.applications.optimization.parametric_space import ParametricSpace
 
-    real_screen = ParametricSpace.screen_candidates
+    real_screen_stats = ParametricSpace.screen_candidates_with_stats
 
     def _run_exhausted_study(method: str, out_dir: Path) -> dict:
         eval_count = {'n': 0}
@@ -3405,11 +3474,23 @@ def test_r3_h3_candidate_pool_exhausted_prescreen_evidence_sobol_and_bo(tmp_path
 
         def _exhaust_on_iter2(self_space, candidates, **kwargs):
             if eval_count['n'] >= 3:
-                return np.zeros(len(candidates), dtype=bool)
-            return real_screen(self_space, candidates, **kwargs)
+                n = len(candidates)
+                return np.zeros(n, dtype=bool), {
+                    'rejection_counts': {
+                        'bounds_cell_grid_mass_vol': n,
+                        'speed': 0,
+                        'l1c_inlet_re': 0,
+                        'l1a_air_df': 0,
+                        'l1b_rounded': 0,
+                    },
+                    'stage_codes': np.ones(n, dtype=np.int8),
+                    'scalar_fallback_count': 0,
+                    'n_total': n,
+                }
+            return real_screen_stats(self_space, candidates, **kwargs)
 
         monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _fake_batch)
-        monkeypatch.setattr(ParametricSpace, 'screen_candidates', _exhaust_on_iter2)
+        monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_on_iter2)
         return opt.run_parametric_optimization(
             conds,
             output_dir=out_dir,

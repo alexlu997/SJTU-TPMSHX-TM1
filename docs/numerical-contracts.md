@@ -240,15 +240,17 @@ When `allow_low_re_corners = true`, it records per-side low-Re shares with full 
 Low-Re points stay in the exploration track and never receive formal eligibility.
 High-Re violations, inlet-window violations, and `allow_nu_re_extrapolation=true` remain rejected.
 Read-only archive checks still accept PR 4b parametric archives frozen at `max_low_re_heat_share = 0.05`.
-`check_analytic_feasibility` checks box bounds, minimum cells per axis, and port bounds.
-It enforces minimum physical width and discrete coarse-grid port mask span (`>= 2` cells) on both transverse axes.
-It computes dimensionless port ratio keys directly from normalized templates and active variables.
-It distinguishes full discrete mask values from nonzero cell support to detect discrete mask degeneration across distinct port ratios (`check_port_mask_degeneration`).
-For `flags.fixed_port_x_cells`, the check uses the same widths as 3D preparation.
-The full mask signature includes the x widths because the edges can move while the opening fractions stay the same.
-The study record stores `fixed_port_x_cells` only for this grid.
-It also checks optional `M_max_kg` and `V_max_m3`, and per-side inlet speeds via `prepare_inlet_mass_capacities`.
-On `HX-effective` experimental sides, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
+`check_analytic_feasibility` runs the ordered Layer 1 pre-screen (`layer1_v1`, recorded under `layer1_prescreen_policy` and ordered `analytic_prescreen.rejection_counts`):
+1. `bounds_cell_grid_mass_vol`: checks box bounds, minimum cells per axis, port bounds, minimum physical width, discrete coarse-grid port mask span (`>= 2` cells on both transverse axes), and optional `M_max_kg` and `V_max_m3`.
+   It computes dimensionless port ratio keys directly from normalized templates and active variables.
+   It distinguishes full discrete mask values from nonzero cell support to detect discrete mask degeneration across distinct port ratios (`check_port_mask_degeneration`).
+   For `flags.fixed_port_x_cells`, the check uses the same widths as 3D preparation, and the full mask signature includes the x widths because edges can move while opening fractions stay constant.
+   The study record stores `fixed_port_x_cells` only for this grid.
+2. `speed`: checks per-side inlet speeds via `prepare_inlet_mass_capacities`.
+   On `HX-effective` experimental sides, the speed pre-screen uses `runtime_u_mps` when `allow_df_speed_admission=false` and `application_u_mps` when `allow_df_speed_admission=true`.
+3. `l1c_inlet_re`: when `effective_preparation_extrap_allow = false` (matching `three_d/preparation.py`: `config.extrap.allow` or lowercase `TPMSHX_ALLOW_EXTRAP` in `('1', 'true', 'yes')`), rejects any inlet `Re` outside the fluid Nu window (`air`, `water`, `sco2`, `co2`) and any plain `co2` inlet `Pr` outside `co2_correlations` bounds, even when `allow_low_re_corners = true`.
+4. `l1a_air_df`: rejects every air side (full-open and partial-port) where native 1D compressible Darcy-Forchheimer (`_native_df.pressure(..., compressible=True, strict=False)` at `T_min = min(T_in_A, T_in_B)` with `scale_F` from `_native_df.quick_side_selection` in `experimental` mode or `1.0` in `cfd_smooth` mode) returns `no_positive_outlet`; non-air sides skip this check.
+5. `l1b_rounded`: applies pure deterministic geometry rounding (`python/applications/optimization/parametric_rounding.py`) to `x` and runs Stages 1 through 4 on the rounded design `x_round` (`screen_rounded = true`, including Sobol and studies without fine checks), rejecting zero-grid-step intervals and analytically infeasible rounded designs while keeping BO search continuous.
 `python/applications/optimization/parametric_objectives.py` computes `pareto_q_dp` model columns `[U, -R]`.
 `R` is the maximum normalized core pressure drop across all conditions and sides.
 When every condition provides `Q_min_W`, `U` defaults to the worst-condition ratio `min_c(Q_c / Q_min_c)` with fixed reference point `[0.95, -1.05]`.
@@ -259,6 +261,8 @@ Single-objective `min_mass` (`-core_mass_kg`) and `min_volume` (`-envelope_volum
 Core solid mass uses total porosity `epsilon` and native `box_solid_mass` with editable default solid density `7900 kg/m3` (304 stainless steel reference).
 Core mass geometry follows native preparation: `co2_correlations` applies only when a side uses plain `co2`, while `sco2`, `air`, and `water` use `tpms_geometry`.
 `python/applications/optimization/multi_condition.py` retains prepared `df_application`, per-side drag sources, transfer/extrapolation flags, and inlet range scope on solve-failure rows, and captures full field evidence before releasing completed fields.
+When `collect_water_subcooling_margin = true` (keyword-only, default `false` so `optimization_v1` stays unchanged; parametric coarse and fine paths enable it), it extracts per-side water subcooling margins `min_j(T_sat(P_j) - T_j)` from completed converged water fields via two-stage native `paired_state('water_pt')` bracketing (`1 K` coarse sweep up to `647.2 K`, `0.01 K` fine sweep, `bracket_width_K <= 0.01 K`), falling back to `fluid_B.P_in_Pa` when `solve_b = false`.
+Unconverged runs skip extraction (`{'A': None, 'B': None}`), and non-boiling water state errors (supercritical pressure or freezing) stay in-band diagnostics (`status = diagnostic_unavailable`).
 `python/applications/optimization/parametric_optimizer.py` runs `optimization_parametric_v1` studies independently of `multi_condition_optimizer.py`.
 It selects and freezes `n_init` distinct analytically feasible initial designs before any 3D solve.
 It runs no separate uniform baseline batch.
@@ -266,15 +270,25 @@ Each BO iteration builds a pre-filtered discrete candidate pool from 2,048 globa
 When feasible coarse-front anchors exist, it adds 512 truncated-Gaussian local perturbations without boundary clipping.
 The filter removes duplicate points (`L_inf <= 1e-6`), points within the locked failure radius `0.02`, and analytically infeasible points.
 If too few candidates survive, the pool expands deterministically in up to two rounds to 16,384 global points.
-BoTorch `optimize_acqf_discrete` selects each batch directly from the surviving pool with no off-pool fallback.
+Inactive BO iterations and `no_fittable_channel` iterations use BoTorch `optimize_acqf_discrete` on the surviving pool, and active failure-aware iterations use the guarded two-stage discrete selector (`G-1`, `p_min = 0.70`) directly on the surviving pool with no off-pool fallback.
 `qLogNEHVI` maximizes `[U, -R]` through `IdentityMCMultiOutputObjective(outcomes=[0, 1])`.
 Under `worst_ratio`, it derives the heat and pressure-drop constraints and appends optional extra constraint columns.
 `qLogNEI` minimizes core mass or envelope volume under explicit performance constraints.
-Non-analytic failures (`choked_flow`, `water_state`, `not_converged`, `applicability`, `preparation`, `other`) never enter the GP and receive no imputed residuals.
+Non-analytic failures (`choked_flow`, `water_state`, `not_converged`, `applicability`, `preparation`, `other`) never enter the objective or performance-constraint GP, receive no imputed residuals, and receive no fabricated objective coordinates.
+Instead, parametric BO locks the decoupled two-channel failure model (`gp_failure_handling_v1`) on normalized unit inputs (`sobol` locks `failure_model = none`).
+Its trigger activates (`trigger_active = true`) when `n_failed >= 1` or when any converged water condition records `margin_min_lo_K < water_subcooling_activate_K = 15.0` (0-failure proactive trigger); if no margin or residual channel is fittable, it records `failure_guard_mode = no_fittable_channel` and leaves acquisition unweighted.
+Channel 1 builds active continuous margin channels keyed by `(kind, condition_id, side)` (`water_subcooling` before `low_re_heat_share`), each fitted in an isolated Torch CPU RNG context (`step_seed + 2_000_003 + channel_index`) with a default BoTorch `SingleTaskGP(U_obs, g, outcome_transform=Standardize(m=1))` and evaluated with `observation_noise = true` via `torch.special.log_ndtr(-mu_g / max(std_pred, 1e-12))`:
+- `water_subcooling`: active when `>= 2` finite converged observations exist with spread `> 1e-3 K` and (`n_failed >= 1` or `min_margin < 15.0 K`); target `g = T_buf - margin_min_lo_K` with `T_buf = 5.0 K` (never exempts failures from Channel 2).
+- `low_re_heat_share`: active only when `n_failed >= 1`, `allow_low_re_corners = true`, `max_low_re_heat_share < 1.0` (dormant at default `1.0`), `>= 2` finite observations, and spread `> 1e-6`; target `g = share - max_low_re_heat_share`.
+Channel 2 classifies every failed prefix row against all study conditions: any failed row not fully explained by active `low_re_heat_share` channels (matching unrounded `share > max_low_re_heat_share` and allowed low-Re companion tokens without same-side high-Re `outside the permitted range` or `unapproved_nu_re_extrapolation`) enters the orthogonal residual binary GP (`y_res = 0` vs `1` for all other evaluated rows).
+When at least one residual failure exists, Channel 2 fits the locked S4b `SingleTaskGP` (`ConstantMean`, `ScaleKernel(MaternKernel(nu=2.5, ard, GammaPrior(3, 6), GreaterThan(0.15, transform=None, initial_value=0.35)), GammaPrior(2, 0.15))`, `GaussianLikelihood(LogNormalPrior(-4, 1), Interval(1e-4, 0.05, transform=None, initial_value=min(mode, 0.02)))`, `Standardize(m=1)`) in an isolated Torch CPU RNG context (`step_seed + 1_000_003`) and evaluates `torch.special.log_ndtr((mu_res - 0.5) / max(std_res, 1e-12))` with `observation_noise = false`.
+The joint usability log-score sums all active margin channels plus the optional residual channel in log space without changing `X_baseline`, the reference point, or the MC sampler; failure-model GP fitting and pool evaluation run in a deterministic 1-thread Torch CPU context (saving and restoring caller thread count) so pending proposal re-verification on resume is invariant to Torch thread count; scores are uncalibrated risk proxies.
+Candidate selection uses a fresh single-batch base acquisition instance per iteration and applies the locked `G-1` guard (`p_min = 0.70`, exact float64 `log_p >= math.log(0.70)`): when `k >= q_batch` candidates meet the floor (`floor_active`), sequential greedy selection maximizes `base_acq(X | pending) + log_p` inside the safe subset; when `k < q_batch` (`feasibility_first_fallback`), an explicit sequential greedy loop preserves and restores `X_pending`, picks the safe prefix by `base_acq + log_p`, and fills remaining slots by `(log_p desc, base_acq desc, pool_index asc)`.
+Non-finite acquisition or failure-model scores raise `ValueError` before `argmax`, and a margin or residual GP `ModelFittingError` stops the study with `stop_reason = fatal_error`.
 Only failed rows carry `failure_kind`.
 After `K_fail_stop = 5` consecutive non-analytic failures, the search stops with `stop_reason = consecutive_non_analytic_failures` and never falls back to Sobol.
-Fatal I/O, archive, or verification errors record `stop_reason = fatal_error` and row status `error` with no usable observations.
-Fatal errors do not enter failure counts, exclusion radius checks, Pareto fronts, or consecutive-failure limits.
+Fatal I/O, archive, model-fitting, or verification errors set study `status = failed` and `stop_reason = fatal_error`; proposal and model-fitting fatal errors preserve prior completed and failed rows and mark only currently `running` rows as `error`.
+Fatal errors do not enter failure counts, exclusion radius checks, usability GP training, Pareto fronts, or consecutive-failure limits.
 BO requires at least two distinct usable initial designs.
 Fewer than two stops BO with `ref_point = null` and `hypervolume_status = unavailable`.
 When all usable designs are infeasible, `coarse_pareto_indices` is empty and `nearest_infeasible_index` records the minimum-violation row.
@@ -291,8 +305,14 @@ Automatic fine checks follow a formal-first study-wide budget:
 2. Deduplicate identical `(U, R)` pairs on the coarse formal front `P(F)` by `(core_mass_kg, envelope_volume_m3, index)`.
 3. Select up to `k_fine` deterministic representative points: lowest `R`, highest `U`, and normalized nearest-ideal point (tie-broken by mass, volume, and index).
 4. After an automatic flip or physical failure, remove that point, re-rank remaining formal candidates, and check replacements up to `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`.
-5. Repeated or resumed automatic runs count prior `automatic` checks on disk and never reset or exceed this study-wide budget; `on_demand` checks are counted separately.
+5. Repeated or resumed automatic runs count prior `automatic` checks and `auto_fine_check_deferrals` on disk (`auto_attempted = len(auto fine_checks) + len(auto_fine_check_deferrals)`) and never reset or exceed this study-wide budget; `on_demand` checks are counted separately.
 6. Automatic budget moves to the exploration front `P(E)` only after `F` has zero pending points and zero passing points.
+7. On water studies, automatic selection applies the frozen `fine_check_water_subcooling_tier_K = 15.0` tiering and deferral protocol (non-water studies stay unchanged):
+   - Compute the active priority front first (deferred points remain in the dominance pool). Split front members by `min_{water cond, side} raw_coarse.margin_min_lo_K` into Tier 1 (`>= 15.0 K`) and Tier 2 (`< 15.0 K` or missing; missing sorts last).
+   - Rank Tier-1 representatives over all non-deferred Tier-1 front points including already-passed Tier-1 points, then pick the first unchecked representative.
+   - After `rounded_coarse` solves (with `collect_water_subcooling_margin = true`), enforce strict priority: physical failure -> `fine_failed_physical` (+1 flip budget); qualification/metric flip -> `flipped` (+1 flip budget); clean `rounded_coarse` with min water margin `< 15.0 K` (or missing) -> defer the fine solve only if another unchecked non-deferred Tier-1 front member remains AND `auto_attempted + 1 < allowed_total` (the final remaining budget slot always executes the fine solve).
+   - Each deferral commits atomically under `.tm1-study.lock` in `auto_fine_check_deferrals` (`fine_checks/deferral_<idx>/deferral.json`), bumps `recommendation_revision`, consumes 1 automatic budget slot with 0 extra flip budget, keeps `point_verification_status = pending_fine_check`, leaves the automatic candidate pool permanently across pause/resume, and stays eligible for on-demand `verify_parametric_design`.
+   - Automatic selection enters Tier 2 (descending finite `margin_min_lo_K`, missing last, then PR 4c tie-breaks) only when 0 Tier-1 points passed fine and 0 unchecked non-deferred Tier-1 points remain.
 
 | Field | States and rules |
 | --- | --- |
@@ -372,8 +392,9 @@ On recovery, an interrupted coarse batch reruns its unfinished condition from th
 Standalone runs follow their configured checkpoint interval.
 Quick calls `run_case` directly.
 `resume_parametric_optimization` writes to a new directory outside the source study.
-It rejects tampered policy switches, locked failure-policy changes, invalid pending proposals, mismatched batch evidence, and fatal-error archives.
-`repeat_parametric_optimization` reads `optimization-input.json`, writes to a new directory, and rejects tampered policy switches or locked failure-policy changes.
+It rejects tampered policy switches, locked failure-policy or `failure_model` or `layer1_prescreen_policy` changes, missing or inconsistent proposal failure diagnostics, pending active BO proposals whose coordinates disagree with the reconstructed discrete pool or failure-model guard scores, invalid pending proposals, mismatched batch evidence, pre-4d archives, and fatal-error archives before copying or evaluating.
+`repeat_parametric_optimization` reads standalone `optimization-input.json` (which must carry `failure_model` and `layer1_prescreen_policy` and does not read an adjacent `optimization.json`), writes to a new directory, and rejects tampered policy switches or pre-4d inputs.
+`validate_completed_parametric_archive` checks completed archives read-only without Torch, verifying terminal stop-reason evidence, `layer1_prescreen_policy`, `auto_fine_check_deferrals`, and recomputed counts, fronts, and hypervolumes from `history`; only explicit `allow_pre_4d_archive=True` accepts uniform pre-4d completed archives (using legacy raw screening and keeping missing-`.h5` rejection; mixed shapes and retired `gp_usability_v1`/`gp_margin_usability_v2` records are always rejected, and `resume`/`repeat` never enable it).
 
 `resume_multi_condition_optimization` copies the archive to a new directory and validates `optimization-input.json`, Sobol sequences, and saved proposals before continuing.
 Each nTop scalar point map has four numeric columns (`X,Y,Z,S`) and no header.
