@@ -179,6 +179,10 @@ def _patch_fake_compact_batch(monkeypatch, handler):
                 for cid, _, _, _ in conditions
             ])
         out = handler(index, conditions, root, resume_saved)
+        if collect_water_subcooling_margin:
+            for c_row in out.get('conditions', ()):
+                if isinstance(c_row, dict) and 'water_subcooling_margin' not in c_row:
+                    c_row['water_subcooling_margin'] = {'A': None, 'B': None}
         batch_inputs = [
             {
                 'condition_id': cid,
@@ -230,6 +234,7 @@ def _completed_batch_result(conditions, metrics_fn, *, formal=True, exploration=
             'reason': None,
             'eligibility': summary['eligibility'],
             'drag_sources': summary['drag_sources'],
+            'water_subcooling_margin': {'A': None, 'B': None},
         })
     return {'status': 'completed', 'reason': None, 'conditions': cond_rows, 'summaries': summaries}
 
@@ -252,6 +257,7 @@ def _failed_batch_result(conditions, failure_kind='not_converged', reason='solve
             'failure_kind': failure_kind,
             'reason': cond_reason,
             'eligibility': {'formal_eligible': False, 'exploration_eligible': False},
+            'water_subcooling_margin': {'A': None, 'B': None},
         }
         for cid, _, _, _ in conditions
     ]

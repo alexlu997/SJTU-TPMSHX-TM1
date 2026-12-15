@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+import json
 import math
 import os
 from typing import Any
@@ -37,6 +38,7 @@ from .parametric_rounding import (
     ROUND_L_CELL_MM_STEP,
     ROUND_OUTER_DIM_M_STEP,
     ROUND_T_WALL_MM_STEP,
+    _decimal_frac_in_bounds,
     _decimal_int_w_bounds,
     round_parametric_geometry,
 )
@@ -1314,6 +1316,9 @@ class ParametricSpace:
         *,
         capacity_reference: Mapping[str, Any] | None = None,
         observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
+        df_pressure_fn: Any = None,
+        df_quick_sel_fn: Any = None,
+        reynolds_fn: Any = None,
     ) -> tuple[np.ndarray, np.ndarray, int]:
         """Screen batch through raw Stages 1-4 (no L1-b rounding), returning (feasible, stage_codes, n_scalar)."""
         n = arr.shape[0]
@@ -1561,6 +1566,13 @@ class ParametricSpace:
                 re_ranges = _inlet_re_bounds_by_fluid()
                 co2_pr_bounds: tuple[float, float] | None = None
                 needs_exact_l1c = np.zeros(n, dtype=bool)
+                inlet_props_ref = (capacity_reference.get('inlet_props') or {}) if capacity_reference is not None else {}
+                if reynolds_fn is None:
+                    reynolds_fn = (
+                        _native_properties.reynolds_caller()
+                        if _native_properties.reynolds is _native_properties._UNPATCHED_REYNOLDS
+                        else _native_properties.reynolds
+                    )
                 for cid, cfg, _, _ in self.conditions:
                     if active_pos.size == 0:
                         break
@@ -1569,28 +1581,41 @@ class ParametricSpace:
                         if active_pos.size == 0:
                             break
                         ftype = fcfg.type
-                        fm = fluid_props.get(ftype)
-                        T_in, P_in = float(fcfg.T_in_K), float(fcfg.P_in_Pa)
-                        try:
-                            rho = float(fm.rho(T_in, P_in))
-                            mu = float(fm.mu(T_in, P_in))
-                            if ftype == 'co2':
+                        cached_p = inlet_props_ref.get((cid, side))
+                        if cached_p is not None:
+                            rho, mu, pr_val = cached_p
+                            if ftype == 'co2' and pr_val is not None:
                                 if co2_pr_bounds is None:
                                     pr_b = co2_correlations.coefficients()['bounds']['Pr']
                                     co2_pr_bounds = (float(pr_b[0]), float(pr_b[1]))
-                                pr_val = float(_native_properties.prandtl(mu, float(fm.cp(T_in, P_in)), float(fm.k(T_in, P_in))))
                                 if not (co2_pr_bounds[0] <= pr_val <= co2_pr_bounds[1]):
                                     bad_idx = surv_idx[active_pos]
                                     feasible[bad_idx] = False
                                     stage_code[bad_idx] = np.int8(3)
                                     continue
-                        except (ValueError, _native_properties.StateError):
-                            needs_exact_l1c[surv_idx[active_pos]] = True
-                            continue
+                        else:
+                            fm = fluid_props.get(ftype)
+                            T_in, P_in = float(fcfg.T_in_K), float(fcfg.P_in_Pa)
+                            try:
+                                rho = float(fm.rho(T_in, P_in))
+                                mu = float(fm.mu(T_in, P_in))
+                                if ftype == 'co2':
+                                    if co2_pr_bounds is None:
+                                        pr_b = co2_correlations.coefficients()['bounds']['Pr']
+                                        co2_pr_bounds = (float(pr_b[0]), float(pr_b[1]))
+                                    pr_val = float(_native_properties.prandtl(mu, float(fm.cp(T_in, P_in)), float(fm.k(T_in, P_in))))
+                                    if not (co2_pr_bounds[0] <= pr_val <= co2_pr_bounds[1]):
+                                        bad_idx = surv_idx[active_pos]
+                                        feasible[bad_idx] = False
+                                        stage_code[bad_idx] = np.int8(3)
+                                        continue
+                            except (ValueError, _native_properties.StateError):
+                                needs_exact_l1c[surv_idx[active_pos]] = True
+                                continue
                         u_act = u_by_cid_side[(cid, side)][active_pos]
                         dh_act = dh_surv[active_pos]
                         re_act = np.asarray(
-                            _native_properties.reynolds(rho, u_act, dh_act, mu),
+                            reynolds_fn(rho, u_act, dh_act, mu),
                             dtype=np.float64,
                         )
                         lo_re, hi_re = re_ranges[ftype]
@@ -1615,7 +1640,8 @@ class ParametricSpace:
             active_pos = np.flatnonzero(feasible[surv_idx] & (~resolved_exact[surv_idx]))
             if active_pos.size > 0:
                 air_specs: list[tuple[int, int, int, float, float, float, float]] = []
-                air_fm = fluid_props.get('air')
+                air_mu_ref = (capacity_reference.get('air_t_min_mu') or {}) if capacity_reference is not None else {}
+                air_fm = None
                 for cid, cfg, mdot_a, mdot_b in self.conditions:
                     T_min = min(float(cfg.fluid_A.T_in_K), float(cfg.fluid_B.T_in_K))
                     for side_label, fcfg, entry, mdot in (
@@ -1628,15 +1654,35 @@ class ParametricSpace:
                         axis = direction // 2
                         c1_idx, c2_idx = _cross_axis_indices(direction)
                         P_in = float(fcfg.P_in_Pa)
-                        mu = float(air_fm.mu(T_min, P_in))
-                        air_specs.append((axis, c1_idx, c2_idx, mdot, T_min, P_in, mu))
+                        mu = air_mu_ref.get((cid, side_label))
+                        if mu is None:
+                            if air_fm is None:
+                                air_fm = fluid_props.get('air')
+                            mu = float(air_fm.mu(T_min, P_in))
+                        air_specs.append((axis, c1_idx, c2_idx, mdot, T_min, P_in, float(mu)))
                 if air_specs:
+                    if df_pressure_fn is None:
+                        df_pressure_fn = (
+                            _native_df.pressure_caller(compressible=True)
+                            if _native_df.pressure is _native_df._UNPATCHED_PRESSURE
+                            else (
+                                lambda topo, lc, tw, g_eff, t_m, p_in, mu_v, l_eff, strict=False: _native_df.pressure(
+                                    topo, lc, tw, g_eff, t_m, p_in, mu_v, l_eff, compressible=True, strict=strict,
+                                )
+                            )
+                        )
+                    if df_quick_sel_fn is None:
+                        df_quick_sel_fn = (
+                            _native_df.quick_side_selection_caller()
+                            if _native_df.quick_side_selection is _native_df._UNPATCHED_QUICK_SIDE_SELECTION
+                            else _native_df.quick_side_selection
+                        )
                     df_mode = self.base_config.df_mode
                     sf_const = (
                         1.0
                         if df_mode != 'experimental'
                         else (
-                            float(_native_df.quick_side_selection(
+                            float(df_quick_sel_fn(
                                 tpms, 'air', float(base['L_cell_mm']), float(base['t_wall_mm']),
                             )['scale_F'])
                             if not cell_varies
@@ -1657,7 +1703,7 @@ class ParametricSpace:
                             sf_key = (lc_i, tw_i)
                             sF_i = sf_cache.get(sf_key)
                             if sF_i is None:
-                                sF_i = float(_native_df.quick_side_selection(tpms, 'air', lc_i, tw_i)['scale_F'])
+                                sF_i = float(df_quick_sel_fn(tpms, 'air', lc_i, tw_i)['scale_F'])
                                 sf_cache[sf_key] = sF_i
                         for axis, c1_idx, c2_idx, mdot, T_min, P_in, mu in air_specs:
                             L_flow = lens_i[axis]
@@ -1666,9 +1712,9 @@ class ParametricSpace:
                             no_pos = df_cache.get(df_key)
                             if no_pos is None:
                                 G = mdot / (eps_side_i * A_face)
-                                _, _, no_pos_raw = _native_df.pressure(
+                                _, _, no_pos_raw = df_pressure_fn(
                                     tpms, lc_i, tw_i, sF_i * G, T_min, P_in, mu, L_flow / sF_i,
-                                    compressible=True, strict=False,
+                                    strict=False,
                                 )
                                 no_pos = bool(no_pos_raw)
                                 df_cache[df_key] = no_pos
@@ -1711,17 +1757,19 @@ class ParametricSpace:
                 return None
 
         # Precompute exact Decimal step bounds; any zero-grid-step interval routes to exact scalar.
-        step_map = {
-            'L_dom_m': ROUND_OUTER_DIM_M_STEP,
-            'H_dom_m': ROUND_OUTER_DIM_M_STEP,
-            'Lz_m': ROUND_OUTER_DIM_M_STEP,
-            'L_cell_mm': ROUND_L_CELL_MM_STEP,
-            't_wall_mm': ROUND_T_WALL_MM_STEP,
+        # Use exact float64 denominators (1000.0, 10.0, 20.0) so k_use / denom_f is bit-identical to
+        # float(Decimal(k_use) * step_dec) (avoiding e.g. 1001 * 0.001 == 1.0010000000000001).
+        step_map: dict[str, tuple[Decimal, float]] = {
+            'L_dom_m': (ROUND_OUTER_DIM_M_STEP, 1000.0),
+            'H_dom_m': (ROUND_OUTER_DIM_M_STEP, 1000.0),
+            'Lz_m': (ROUND_OUTER_DIM_M_STEP, 1000.0),
+            'L_cell_mm': (ROUND_L_CELL_MM_STEP, 10.0),
+            't_wall_mm': (ROUND_T_WALL_MM_STEP, 20.0),
         }
         rounded = arr.copy()
         needs_scalar = np.zeros(n, dtype=bool)
 
-        for name, step_dec in step_map.items():
+        for name, (step_dec, denom_f) in step_map.items():
             if name not in idx_map:
                 continue
             col_i = idx_map[name]
@@ -1729,13 +1777,12 @@ class ParametricSpace:
             k_min, k_max = _decimal_step_bounds(lo, hi, step_dec)
             if k_min > k_max:
                 return None
-            step_f = float(step_dec)
-            scaled = arr[:, col_i] / step_f
+            scaled = arr[:, col_i] * denom_f
             frac = np.abs(scaled - np.floor(scaled) - 0.5)
-            needs_scalar |= frac <= 1e-7
+            needs_scalar |= frac <= 1e-6
             k_near = np.floor(scaled + 0.5).astype(np.int64)
             k_use = np.clip(k_near, k_min, k_max)
-            rounded[:, col_i] = np.clip(k_use * step_f, lo, hi)
+            rounded[:, col_i] = np.clip(k_use / denom_f, lo, hi)
 
         if tpl_kind == 'partial_template':
             base = self.base_parameters()
@@ -1743,7 +1790,7 @@ class ParametricSpace:
             c1_m, _ = _cross_spans(int(frac_b[1]), base['L_dom_m'], base['H_dom_m'], base['Lz_m'])
             c1_mm_dec = Decimal(str(float(c1_m))) * Decimal('1000')
             s_max = int(c1_mm_dec.to_integral_value(rounding=ROUND_FLOOR))
-            if s_max < 1:
+            if s_max < 1 or c1_mm_dec != Decimal(s_max):
                 return None
             w_col = idx_map['w_frac']
             w_bnd = self.bounds[w_col]
@@ -1763,7 +1810,7 @@ class ParametricSpace:
             raw_out_lo = (out_ctr_vals - 0.5 * w_vals) * c1_mm_f
             raw_out_hi = (out_ctr_vals + 0.5 * w_vals) * c1_mm_f
             for edge_arr in (raw_in_lo, raw_in_hi, raw_out_lo, raw_out_hi):
-                needs_scalar |= np.abs(edge_arr - np.floor(edge_arr) - 0.5) <= 1e-7
+                needs_scalar |= np.abs(edge_arr - np.floor(edge_arr) - 0.5) <= 1e-6
             ind_in_lo = np.floor(raw_in_lo + 0.5).astype(np.int64)
             ind_in_hi = np.floor(raw_in_hi + 0.5).astype(np.int64)
             ind_out_lo = np.floor(raw_out_lo + 0.5).astype(np.int64)
@@ -1775,21 +1822,37 @@ class ParametricSpace:
 
             in_bnd = self.bounds[idx_map['in_ctr_frac']] if 'in_ctr_frac' in idx_map else None
             out_bnd = self.bounds[idx_map['out_ctr_frac']] if 'out_ctr_frac' in idx_map else None
-            in_ctr_r = (ind_in_lo + ind_in_hi) / (2.0 * c1_mm_f)
-            out_ctr_r = (ind_out_lo + ind_out_hi) / (2.0 * c1_mm_f)
-            if in_bnd is not None:
-                needs_scalar |= (in_ctr_r <= in_bnd[0] + 1e-12) | (in_ctr_r >= in_bnd[1] - 1e-12)
-            else:
-                # Fixed in_ctr_frac cannot change if not an active variable -> route to scalar to keep template exact.
-                return None
-            if out_bnd is not None:
-                needs_scalar |= (out_ctr_r <= out_bnd[0] + 1e-12) | (out_ctr_r >= out_bnd[1] - 1e-12)
-            else:
+            if in_bnd is None or out_bnd is None:
+                # Fixed center fractions cannot change if not active variables -> route to scalar.
                 return None
 
-            rounded[:, w_col] = np.clip(ind_w_in / c1_mm_f, w_bnd[0], w_bnd[1])
-            rounded[:, idx_map['in_ctr_frac']] = np.clip(in_ctr_r, in_bnd[0], in_bnd[1])
-            rounded[:, idx_map['out_ctr_frac']] = np.clip(out_ctr_r, out_bnd[0], out_bnd[1])
+            in_sum = ind_in_lo + ind_in_hi
+            out_sum = ind_out_lo + ind_out_hi
+            in_ctr_r = in_sum / (2.0 * c1_mm_f)
+            out_ctr_r = out_sum / (2.0 * c1_mm_f)
+            needs_scalar |= (in_ctr_r <= in_bnd[0] + 1e-12) | (in_ctr_r >= in_bnd[1] - 1e-12)
+            needs_scalar |= (out_ctr_r <= out_bnd[0] + 1e-12) | (out_ctr_r >= out_bnd[1] - 1e-12)
+
+            # Map unique integer ratios through exact Decimal _decimal_frac_in_bounds for bit-exact parity.
+            two_span_dec = Decimal('2') * c1_mm_dec
+            uniq_w, inv_w = np.unique(ind_w_in, return_inverse=True)
+            w_lut = np.asarray(
+                [_decimal_frac_in_bounds(Decimal(int(u)), c1_mm_dec, w_bnd[0], w_bnd[1]) for u in uniq_w.tolist()],
+                dtype=np.float64,
+            )
+            uniq_in, inv_in = np.unique(in_sum, return_inverse=True)
+            in_lut = np.asarray(
+                [_decimal_frac_in_bounds(Decimal(int(u)), two_span_dec, in_bnd[0], in_bnd[1]) for u in uniq_in.tolist()],
+                dtype=np.float64,
+            )
+            uniq_out, inv_out = np.unique(out_sum, return_inverse=True)
+            out_lut = np.asarray(
+                [_decimal_frac_in_bounds(Decimal(int(u)), two_span_dec, out_bnd[0], out_bnd[1]) for u in uniq_out.tolist()],
+                dtype=np.float64,
+            )
+            rounded[:, w_col] = w_lut[inv_w]
+            rounded[:, idx_map['in_ctr_frac']] = in_lut[inv_in]
+            rounded[:, idx_map['out_ctr_frac']] = out_lut[inv_out]
 
         return rounded, needs_scalar
 
@@ -1814,10 +1877,40 @@ class ParametricSpace:
             }
 
         cap_ref = capacity_reference if capacity_reference is not None else self.build_capacity_reference()
+        # Verify the native preparation extension once per pool and reuse the bound entry across raw & rounded stages.
+        pool_df_pressure = None
+        pool_df_quick_sel = None
+        if self.screen_air_1d_df and any(
+            cfg.fluid_A.type == 'air' or cfg.fluid_B.type == 'air' for _, cfg, _, _ in self.conditions
+        ):
+            pool_df_pressure = (
+                _native_df.pressure_caller(compressible=True)
+                if _native_df.pressure is _native_df._UNPATCHED_PRESSURE
+                else (
+                    lambda topo, lc, tw, g_eff, t_m, p_in, mu_v, l_eff, strict=False: _native_df.pressure(
+                        topo, lc, tw, g_eff, t_m, p_in, mu_v, l_eff, compressible=True, strict=strict,
+                    )
+                )
+            )
+            pool_df_quick_sel = (
+                _native_df.quick_side_selection_caller()
+                if _native_df.quick_side_selection is _native_df._UNPATCHED_QUICK_SIDE_SELECTION
+                else _native_df.quick_side_selection
+            )
+        pool_reynolds = None
+        if self.screen_inlet_re and not self.effective_preparation_extrap_allow:
+            pool_reynolds = (
+                _native_properties.reynolds_caller()
+                if _native_properties.reynolds is _native_properties._UNPATCHED_REYNOLDS
+                else _native_properties.reynolds
+            )
         feasible, stage_code, scalar_count = self._screen_raw_candidates_with_stages(
             arr,
             capacity_reference=cap_ref,
             observed_port_masks=observed_port_masks,
+            df_pressure_fn=pool_df_pressure,
+            df_quick_sel_fn=pool_df_quick_sel,
+            reynolds_fn=pool_reynolds,
         )
 
         # Stage 5 (L1-b): Rounded-design screen on surviving candidates (D1-A).
@@ -1826,10 +1919,11 @@ class ParametricSpace:
             if surv_idx.size > 0:
                 vec_round = self._try_vectorized_round_batch(arr[surv_idx])
                 if vec_round is None:
-                    # Non-equivalent branch (e.g. fixed partial template with varying envelope):
-                    # round each surviving point and check rounded raw stages with shared cap_ref & DF caches.
-                    sf_cache_r: dict[tuple[float, float], float] = {}
-                    df_cache_r: dict[tuple[float, float, float, float, float, float, float], bool] = {}
+                    # Non-equivalent branch (e.g. variable envelope + partial_template such as P-1/P-3,
+                    # or fixed partial template with varying envelope): round via exact Decimal scalar,
+                    # group surviving rows by normalized rounded port_template, and batch-screen each group
+                    # through _screen_raw_candidates_with_stages with the pool's verified native DF entry.
+                    tpl_groups: dict[str, tuple[dict[str, Any], list[int], list[list[float]]]] = {}
                     for i in surv_idx.tolist():
                         scalar_count += 1
                         rx, rtpl, _rlens, ok_r, _rreasons = round_parametric_geometry(self, arr[i])
@@ -1843,17 +1937,30 @@ class ParametricSpace:
                             feasible[i] = False
                             stage_code[i] = np.int8(5)
                             continue
-                        space_r = self if norm_tpl == self.port_template else replace(self, port_template=norm_tpl)
-                        v = space_r._check_raw_analytic_feasibility(
-                            rx,
-                            observed_port_masks=None,
+                        tpl_key = json.dumps(norm_tpl, sort_keys=True, separators=(',', ':'))
+                        entry_grp = tpl_groups.get(tpl_key)
+                        if entry_grp is None:
+                            tpl_groups[tpl_key] = (norm_tpl, [i], [rx])
+                        else:
+                            entry_grp[1].append(i)
+                            entry_grp[2].append(rx)
+                    for norm_tpl, grp_indices, grp_rows in tpl_groups.values():
+                        same_tpl = norm_tpl == self.port_template
+                        space_r = self if same_tpl else replace(self, port_template=norm_tpl)
+                        grp_arr = np.asarray(grp_rows, dtype=np.float64)
+                        r_feas, _, r_scalar = space_r._screen_raw_candidates_with_stages(
+                            grp_arr,
                             capacity_reference=cap_ref,
-                            sf_cache=sf_cache_r,
-                            df_cache=df_cache_r,
+                            observed_port_masks=None,
+                            df_pressure_fn=pool_df_pressure,
+                            df_quick_sel_fn=pool_df_quick_sel,
+                            reynolds_fn=pool_reynolds,
                         )
-                        if not v['feasible']:
-                            feasible[i] = False
-                            stage_code[i] = np.int8(5)
+                        scalar_count += r_scalar
+                        orig_arr = np.asarray(grp_indices, dtype=np.int64)
+                        failed_orig = orig_arr[~r_feas]
+                        feasible[failed_orig] = False
+                        stage_code[failed_orig] = np.int8(5)
                 else:
                     x_round_all, needs_scalar = vec_round
                     batch_orig_indices: list[int] = []
@@ -1887,6 +1994,9 @@ class ParametricSpace:
                             all_round_arr,
                             capacity_reference=cap_ref,
                             observed_port_masks=None,
+                            df_pressure_fn=pool_df_pressure,
+                            df_quick_sel_fn=pool_df_quick_sel,
+                            reynolds_fn=pool_reynolds,
                         )
                         scalar_count += r_scalar
                         orig_arr = np.asarray(batch_orig_indices, dtype=np.int64)

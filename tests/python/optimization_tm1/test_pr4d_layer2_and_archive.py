@@ -213,8 +213,8 @@ def _completed_batch_result(
             'eligibility': deepcopy(elig),
             'drag_sources': {'A': 'synthetic', 'B': 'synthetic'},
         }
-        if wm_raw is not None:
-            row['water_subcooling_margin'] = deepcopy(wm_raw)
+        wm_out = deepcopy(wm_raw) if wm_raw is not None else {'A': None, 'B': None}
+        row['water_subcooling_margin'] = wm_out
         conditions.append(row)
         summaries[cid] = {
             'condition_id': cid,
@@ -223,9 +223,8 @@ def _completed_batch_result(
             'config_snapshot': cfg.to_dict(),
             'eligibility': deepcopy(elig),
             'drag_sources': {'A': 'synthetic', 'B': 'synthetic'},
+            'water_subcooling_margin': deepcopy(wm_out),
         }
-        if wm_raw is not None:
-            summaries[cid]['water_subcooling_margin'] = deepcopy(wm_raw)
     return {
         'format': 'condition_batch_v1',
         'backend': 'cpp',
@@ -664,7 +663,7 @@ def test_pr4d_water_subcooling_proactive_6th_negative_control_and_no_fittable_ch
     req_vol = validate_parametric_requirements({'objective_mode': 'min_volume', 'conditions': limits}, ('C1',))
 
     # Frozen 2D smooth water subcooling margin surface: margin(u) = 36.0 - 18.0*(u0 + u1) K.
-    # All 5 observed points are COMPLETED (0 failures), with min margin = 10.08 K < 15.0 K -> proactive activation!
+    # All 5 observed points are COMPLETED (0 failures), with min margin = 6.48 K < 15.0 K -> proactive activation!
     u_ok = np.array([
         [0.15, 0.20],  # margin = 29.7 K
         [0.35, 0.65],  # margin = 18.0 K
@@ -1472,14 +1471,42 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
         parametric_requirements=req, method='sobol', n_init=2, n_iter=1, seed=7, workers=1,
     )
 
-    def _strip_old_sobol(i, r):
+    def _strip_all_pr4d_fields(i, r):
+        """Strip every PR 4d-exclusive field to build a true uniform pre-4d archive fixture."""
         i.pop('layer1_prescreen_policy', None)
-        r.pop('layer1_prescreen_policy', None)
         i.pop('failure_model', None)
+        i.pop('failure_model_summary', None)
+        r.pop('layer1_prescreen_policy', None)
         r.pop('failure_model', None)
         r.pop('failure_model_summary', None)
+        r.pop('auto_fine_check_deferrals', None)
+        for row in r.get('history') or ():
+            if isinstance(row, dict):
+                row.pop('water_subcooling_margin', None)
+        for p in r.get('proposals') or ():
+            if isinstance(p, dict):
+                for k in opt._NEW_FAILURE_PROPOSAL_KEYS:
+                    p.pop(k, None)
+        fcs = r.get('fine_check_summary')
+        if isinstance(fcs, dict):
+            fcs.pop('auto_deferrals_count', None)
+            fcs.pop('auto_deferred_indices', None)
+        for entry in (r.get('fine_checks') or {}).values():
+            if isinstance(entry, dict):
+                entry.pop('water_subcooling_margin', None)
+        ps = r.get('analytic_prescreen')
+        if isinstance(ps, dict):
+            ps.pop('rejection_counts', None)
+            if isinstance(ps.get('initial'), dict):
+                ps['initial'].pop('rejection_counts', None)
+            for it in ps.get('iterations') or ():
+                if isinstance(it, dict):
+                    it.pop('rejection_counts', None)
+                    for rd in it.get('rounds') or ():
+                        if isinstance(rd, dict):
+                            rd.pop('rejection_counts', None)
 
-    old_sob = _clone_mut(sob_dir, 'old_sobol', _strip_old_sobol)
+    old_sob = _clone_mut(sob_dir, 'old_sobol', _strip_all_pr4d_fields)
     with pytest.raises(ValueError):
         opt.validate_completed_parametric_archive(old_sob)
     with pytest.raises(ValueError):
@@ -1489,18 +1516,8 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
     assert opt.validate_completed_parametric_archive(old_sob, allow_pre_4d_archive=True)['status'] == 'completed'
 
     # 3. Uniform pre-4d BO archive: rejected by default/resume/repeat, accepted read-only via allow_pre_4d_archive=True;
-    #    mixed half-upgraded archive rejected even with allow_pre_4d_archive=True.
-    def _strip_to_pre4d(i, r):
-        i.pop('failure_model', None)
-        i.pop('layer1_prescreen_policy', None)
-        r.pop('failure_model', None)
-        r.pop('failure_model_summary', None)
-        r.pop('layer1_prescreen_policy', None)
-        for p in r['proposals']:
-            for k in opt._NEW_FAILURE_PROPOSAL_KEYS:
-                p.pop(k, None)
-
-    pre_dir = _clone_mut(ref_dir, 'pre4d_bo', _strip_to_pre4d)
+    #    injecting ANY single PR 4d field creates a mixed archive rejected even with allow_pre_4d_archive=True (M3).
+    pre_dir = _clone_mut(ref_dir, 'pre4d_bo', _strip_all_pr4d_fields)
     with pytest.raises(ValueError):
         opt.validate_completed_parametric_archive(pre_dir)
     with pytest.raises(ValueError):
@@ -1510,11 +1527,57 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
     loaded_pre = opt.validate_completed_parametric_archive(pre_dir, allow_pre_4d_archive=True)
     assert loaded_pre['status'] == 'completed' and 'failure_model' not in loaded_pre
 
-    mixed_dir = _clone_mut(pre_dir, 'pre4d_mixed', lambda i, r: r['proposals'][0].__setitem__('failure_guard_mode', 'inactive'))
-    with pytest.raises(ValueError):
-        opt.validate_completed_parametric_archive(mixed_dir, allow_pre_4d_archive=True)
+    mixed_cases = [
+        ('mixed_prop', lambda i, r: r['proposals'][0].__setitem__('failure_guard_mode', 'inactive')),
+        ('mixed_hist_wm', lambda i, r: r['history'][0].__setitem__('water_subcooling_margin', {'C1': {'A': None, 'B': None}})),
+        ('mixed_def', lambda i, r: r.__setitem__('auto_fine_check_deferrals', {})),
+        ('mixed_ps_rc', lambda i, r: r['analytic_prescreen'].__setitem__('rejection_counts', {s: 0 for s in PRESCREEN_REJECTION_STAGES})),
+        ('mixed_ps_init_rc', lambda i, r: r['analytic_prescreen']['initial'].__setitem__('rejection_counts', {s: 0 for s in PRESCREEN_REJECTION_STAGES})),
+    ]
+    for m_name, m_fn in mixed_cases:
+        mixed_dir = _clone_mut(pre_dir, m_name, m_fn)
+        with pytest.raises(ValueError):
+            opt.validate_completed_parametric_archive(mixed_dir, allow_pre_4d_archive=True)
 
-    # 4. layer1_prescreen_policy tamper rejected on both default validator and allow_pre_4d_archive=True.
+    # 4. Normal 4d archive tampers (M3): negative/bool rejection_counts, sum mismatch, deleted auto_fine_check_deferrals.
+    bad_neg_rc = _clone_mut(
+        ref_dir, 'bad_neg_rc',
+        lambda i, r: r['analytic_prescreen']['rejection_counts'].__setitem__('l1b_rounded', -999),
+    )
+    with pytest.raises(ValueError, match='rejection_counts'):
+        opt.validate_completed_parametric_archive(bad_neg_rc)
+
+    bad_bool_rc = _clone_mut(
+        ref_dir, 'bad_bool_rc',
+        lambda i, r: r['analytic_prescreen']['rejection_counts'].__setitem__('l1b_rounded', True),
+    )
+    with pytest.raises(ValueError, match='rejection_counts'):
+        opt.validate_completed_parametric_archive(bad_bool_rc)
+
+    bad_sum_rc = _clone_mut(
+        ref_dir, 'bad_sum_rc',
+        lambda i, r: r['analytic_prescreen']['rejection_counts'].__setitem__(
+            'l1a_air_df', int(r['analytic_prescreen']['rejection_counts']['l1a_air_df']) + 1,
+        ),
+    )
+    with pytest.raises(ValueError, match='rejection_counts'):
+        opt.validate_completed_parametric_archive(bad_sum_rc)
+
+    bad_round_rc = _clone_mut(
+        ref_dir, 'bad_round_rc',
+        lambda i, r: r['analytic_prescreen']['iterations'][0]['rounds'][0]['rejection_counts'].__setitem__('speed', 77),
+    )
+    with pytest.raises(ValueError, match='rejection_counts'):
+        opt.validate_completed_parametric_archive(bad_round_rc)
+
+    bad_del_def = _clone_mut(
+        ref_dir, 'bad_del_def',
+        lambda i, r: r.pop('auto_fine_check_deferrals', None),
+    )
+    with pytest.raises(ValueError, match='auto_fine_check_deferrals'):
+        opt.validate_completed_parametric_archive(bad_del_def)
+
+    # 5. layer1_prescreen_policy tamper rejected on both default validator and allow_pre_4d_archive=True.
     bad_l1 = _clone_mut(ref_dir, 'bad_l1_policy', lambda i, r: i['layer1_prescreen_policy'].__setitem__('screen_rounded', False))
     with pytest.raises(ValueError):
         opt.validate_completed_parametric_archive(bad_l1)
@@ -1603,75 +1666,421 @@ def test_pr4d_pending_coordinate_tamper_and_bidirectional_cross_thread_resume(tm
             opt.resume_parametric_optimization(tampered / 'optimization.json', output_dir=out_bad, workers=1)
         assert not out_bad.exists() and len(batch_calls) == 0
 
-    # 2. Bidirectional cross-thread resume (hi -> 1 AND 1 -> hi), verifying 1-thread execution inside GP fit/eval!
-    _patch_fake_compact_batch(monkeypatch, _handler)
+    # 2. Bidirectional cross-thread resume (explicit 8 -> 1 AND 1 -> 8), covering BOTH water-subcooling
+    #    margin GP and S4b residual GP, asserting 1-thread execution INSIDE fit_gpytorch_mll and
+    #    _combined_failure_log_prob and byte-identical full-pool log_p across proposal and resume!
+    import hashlib
+    import botorch.fit as botorch_fit
+
+    cfg_w = _air_water_3d_config()
+    conds_w = [('C1', cfg_w, 0.877528, 12.0)]
+
+    def _water_res_handler(index, batch_conds, root, kw):
+        if index == 2:
+            # Unconverged physical failure -> activates S4b residual GP alongside water margin GP!
+            return _failed_batch_result(batch_conds, failure_kind='not_converged', reason='physical collapse')
+        wm_val = 22.0 - 5.0 * index  # index 0: 22 K, index 1: 17 K (water channel active with 1 fail!)
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {
+                'Q_cold': 72000.0 + 1000.0 * index, 'dP_A': 12000.0 + 500.0 * index, 'dP_B': 8000.0,
+            },
+            water_margin_fn=lambda cid, c, ma, mb, v=wm_val: {'A': None, 'B': _make_water_margin_entry(v)},
+        )
+
+    _patch_fake_compact_batch(monkeypatch, _water_res_handler)
     orig_threads = int(torch.get_num_threads())
-    hi_threads = max(2, orig_threads)
-    observed_threads: list[tuple[str, int]] = []
-    orig_fit_m = opt._fit_margin_gp
-    orig_eval_p = opt._evaluate_pool_failure_log_prob
+    hi_threads = 8
+    observed_fit_threads: list[int] = []
+    observed_eval_threads: list[int] = []
+    captured_pool_hashes: dict[str, str] = {}
+    current_phase = {'tag': ''}
 
-    def _spy_fit_m(*a, **k):
-        observed_threads.append(('fit_margin_pre', int(torch.get_num_threads())))
-        res = orig_fit_m(*a, **k)
-        return res
-
-    def _spy_eval_p(*a, **k):
-        lp, sm, el = orig_eval_p(*a, **k)
-        return lp, sm, el
-
-    # Spy inside _combined_failure_log_prob to confirm it runs strictly on 1 Torch thread!
+    orig_fit_mll = botorch_fit.fit_gpytorch_mll
     orig_comb = opt._combined_failure_log_prob
+    orig_eval_pool = opt._evaluate_pool_failure_log_prob
+
+    def _spy_fit_mll(mll, *a, **k):
+        # Capture thread count INSIDE _fit_margin_gp / _fit_usability_gp (only when inside failure model fit).
+        observed_fit_threads.append(int(torch.get_num_threads()))
+        return orig_fit_mll(mll, *a, **k)
 
     def _spy_comb(*a, **k):
-        observed_threads.append(('combined_eval', int(torch.get_num_threads())))
+        observed_eval_threads.append(int(torch.get_num_threads()))
         return orig_comb(*a, **k)
+
+    def _spy_eval_pool(*a, **k):
+        lp, sm, el = orig_eval_pool(*a, **k)
+        captured_pool_hashes[current_phase['tag']] = hashlib.sha256(
+            np.ascontiguousarray(lp, dtype=np.float64).tobytes()
+        ).hexdigest()
+        return lp, sm, el
+
+    # Spy specifically around _fit_margin_gp and _fit_usability_gp so objective GP fits keep caller threads!
+    orig_fit_margin = opt._fit_margin_gp
+    orig_fit_usab = opt._fit_usability_gp
+    failure_fit_threads: list[tuple[str, int]] = []
+
+    def _wrap_fit_margin(*a, **k):
+        before_len = len(observed_fit_threads)
+        res = orig_fit_margin(*a, **k)
+        for t in observed_fit_threads[before_len:]:
+            failure_fit_threads.append(('margin', t))
+        return res
+
+    def _wrap_fit_usab(*a, **k):
+        before_len = len(observed_fit_threads)
+        res = orig_fit_usab(*a, **k)
+        for t in observed_fit_threads[before_len:]:
+            failure_fit_threads.append(('residual', t))
+        return res
 
     try:
         with monkeypatch.context() as mp:
-            mp.setattr(opt, '_fit_margin_gp', _spy_fit_m)
-            mp.setattr(opt, '_evaluate_pool_failure_log_prob', _spy_eval_p)
+            mp.setattr(botorch_fit, 'fit_gpytorch_mll', _spy_fit_mll)
+            mp.setattr(opt, '_fit_margin_gp', _wrap_fit_margin)
+            mp.setattr(opt, '_fit_usability_gp', _wrap_fit_usab)
             mp.setattr(opt, '_combined_failure_log_prob', _spy_comb)
+            mp.setattr(opt, '_evaluate_pool_failure_log_prob', _spy_eval_pool)
 
-            # Direction A: Pause under hi_threads -> resume under 1 thread.
-            p_hi = tmp_path / 'xthr_paused_hi'
+            # Direction A: Pause under 8 threads -> resume under 1 thread.
+            p_hi = tmp_path / 'xthr_paused_8'
             torch.set_num_threads(hi_threads)
+            current_phase['tag'] = 'propose_8'
             with pytest.raises(PausedRun):
                 opt.run_parametric_optimization(
-                    conds, output_dir=p_hi, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+                    conds_w, output_dir=p_hi, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
                     parametric_requirements=req, method='qlognehvi', n_init=3, n_iter=1, q_batch=1, seed=7, workers=1,
-                    allow_low_re_corners=True, max_low_re_heat_share=0.05,
+                    allow_low_re_corners=True, max_low_re_heat_share=1.0,
                     on_update=lambda s: (_ for _ in ()).throw(PausedRun(p_hi / 'optimization.json'))
                     if len(s['report']['proposals']) == 1 and len(s['report']['history']) == 3 and s['report']['stage'] == 'evaluation'
                     else None,
                 )
             assert int(torch.get_num_threads()) == hi_threads
             torch.set_num_threads(1)
-            res_hi_to_1 = opt.resume_parametric_optimization(p_hi / 'optimization.json', output_dir=tmp_path / 'xthr_hi_to_1', workers=1)
+            current_phase['tag'] = 'resume_8_to_1'
+            res_hi_to_1 = opt.resume_parametric_optimization(p_hi / 'optimization.json', output_dir=tmp_path / 'xthr_8_to_1', workers=1)
             assert int(torch.get_num_threads()) == 1 and res_hi_to_1['status'] == 'completed'
-            opt.validate_completed_parametric_archive(tmp_path / 'xthr_hi_to_1')
+            opt.validate_completed_parametric_archive(tmp_path / 'xthr_8_to_1')
 
-            # Direction B: Pause under 1 thread -> resume under hi_threads!
+            # Direction B: Pause under 1 thread -> resume under 8 threads!
             p_1 = tmp_path / 'xthr_paused_1'
             torch.set_num_threads(1)
+            current_phase['tag'] = 'propose_1'
             with pytest.raises(PausedRun):
                 opt.run_parametric_optimization(
-                    conds, output_dir=p_1, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+                    conds_w, output_dir=p_1, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
                     parametric_requirements=req, method='qlognehvi', n_init=3, n_iter=1, q_batch=1, seed=7, workers=1,
-                    allow_low_re_corners=True, max_low_re_heat_share=0.05,
+                    allow_low_re_corners=True, max_low_re_heat_share=1.0,
                     on_update=lambda s: (_ for _ in ()).throw(PausedRun(p_1 / 'optimization.json'))
                     if len(s['report']['proposals']) == 1 and len(s['report']['history']) == 3 and s['report']['stage'] == 'evaluation'
                     else None,
                 )
             assert int(torch.get_num_threads()) == 1
             torch.set_num_threads(hi_threads)
-            res_1_to_hi = opt.resume_parametric_optimization(p_1 / 'optimization.json', output_dir=tmp_path / 'xthr_1_to_hi', workers=1)
+            current_phase['tag'] = 'resume_1_to_8'
+            res_1_to_hi = opt.resume_parametric_optimization(p_1 / 'optimization.json', output_dir=tmp_path / 'xthr_1_to_8', workers=1)
             assert int(torch.get_num_threads()) == hi_threads and res_1_to_hi['status'] == 'completed'
-            opt.validate_completed_parametric_archive(tmp_path / 'xthr_1_to_hi')
+            opt.validate_completed_parametric_archive(tmp_path / 'xthr_1_to_8')
 
-            # Assert 1-thread execution inside _combined_failure_log_prob and byte-identical selected_log_p_usable!
-            comb_threads = [t for tag, t in observed_threads if tag == 'combined_eval']
-            assert comb_threads and all(t == 1 for t in comb_threads)
+            # Verify BOTH water margin GP AND S4b residual GP ran strictly on 1 thread inside fit_gpytorch_mll!
+            margin_t = [t for kind, t in failure_fit_threads if kind == 'margin']
+            res_t = [t for kind, t in failure_fit_threads if kind == 'residual']
+            assert len(margin_t) >= 4 and all(t == 1 for t in margin_t)
+            assert len(res_t) >= 4 and all(t == 1 for t in res_t)
+            assert observed_eval_threads and all(t == 1 for t in observed_eval_threads)
+            # Full-pool log_p bytes MUST be SHA-256 identical across propose_8, resume_8_to_1, propose_1, resume_1_to_8!
+            assert set(captured_pool_hashes.keys()) == {'propose_8', 'resume_8_to_1', 'propose_1', 'resume_1_to_8'}
+            assert len(set(captured_pool_hashes.values())) == 1
             assert res_hi_to_1['proposals'][0]['selected_log_p_usable'] == res_1_to_hi['proposals'][0]['selected_log_p_usable']
+            assert res_hi_to_1['proposals'][0]['failure_margin_channels'] == ['water_subcooling:C1.B']
+            assert res_hi_to_1['proposals'][0]['failure_residual_active'] is True
     finally:
         torch.set_num_threads(orig_threads)
+
+
+# ---------------------------------------------------------------------------
+# 9. H1 regression: failure model isolated from Torch default dtype (float32 vs float64)
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_h1_failure_model_isolated_from_torch_default_dtype(tmp_path, monkeypatch):
+    """H1 regression: clean float32 default and external float64 entry produce bit-identical scores, admit masks, and resume."""
+    pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
+    import torch
+
+    cfg_w = _air_water_3d_config()
+    conds_w = [('C1', cfg_w, 0.877528, 12.0)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+    req = {'objective_mode': 'pareto_q_dp', 'conditions': limits}
+    bounds = ((0.7, 1.3), (0.35, 0.65))
+    space = build_parametric_space(
+        conds_w, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+        port_template='full_open', arrangement='cross',
+        allow_low_re_corners=True, max_low_re_heat_share=1.0,
+    )
+
+    prefix = [
+        {'status': 'completed', 'x_decision': [0.75, 0.38], 'water_subcooling_margin': {'C1': {'A': None, 'B': _make_water_margin_entry(24.0)}}},
+        {'status': 'completed', 'x_decision': [0.90, 0.45], 'water_subcooling_margin': {'C1': {'A': None, 'B': _make_water_margin_entry(16.0)}}},
+        {'status': 'completed', 'x_decision': [1.05, 0.52], 'water_subcooling_margin': {'C1': {'A': None, 'B': _make_water_margin_entry(11.0)}}},
+        {'status': 'failed', 'x_decision': [1.22, 0.61], 'failure_kind': 'not_converged', 'water_subcooling_margin': {'C1': {'A': None, 'B': None}}},
+    ]
+    rng = np.random.default_rng(17)
+    pool_u = torch.as_tensor(rng.random((256, 2)), dtype=torch.float64)
+
+    orig_dtype = torch.get_default_dtype()
+    results_by_dtype: dict[str, tuple[bytes, list[bool], float]] = {}
+    try:
+        for label, entry_dtype in (('f32', torch.float32), ('f64', torch.float64)):
+            torch.set_default_dtype(entry_dtype)
+            m_models, r_model, decomp = opt._fit_failure_models_from_prefix(
+                space, prefix, ('C1',), seed=17,
+                allow_low_re_corners=True, max_low_re_heat_share=1.0,
+            )
+            assert torch.get_default_dtype() == entry_dtype
+            assert len(m_models) == 1 and r_model is not None
+            # Exact float64 lower bound 0.15 (NOT float32-cast 0.15000000596046448!).
+            lb = float(r_model.covar_module.base_kernel.raw_lengthscale_constraint.lower_bound.item())
+            assert lb == 0.15
+            lp, sm, _ = opt._evaluate_pool_failure_log_prob(
+                m_models, r_model, pool_u, max_batch_size=128, p_min=opt.DEFAULT_FAILURE_P_MIN,
+            )
+            assert torch.get_default_dtype() == entry_dtype
+            admit = (lp >= math.log(opt.DEFAULT_FAILURE_P_MIN)).tolist()
+            results_by_dtype[label] = (np.ascontiguousarray(lp, dtype=np.float64).tobytes(), admit, lb)
+
+        assert results_by_dtype['f32'][0] == results_by_dtype['f64'][0]
+        assert results_by_dtype['f32'][1] == results_by_dtype['f64'][1]
+
+        # End-to-end pause under float32 default -> resume under float64 default (and vice versa): exact pending log_p match!
+        def _handler(index, batch_conds, root, kw):
+            if index == 2:
+                return _failed_batch_result(batch_conds, failure_kind='not_converged', reason='physical collapse')
+            return _completed_batch_result(
+                batch_conds,
+                lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 1000.0 * index, 'dP_A': 12000.0 + 400.0 * index, 'dP_B': 8000.0},
+                water_margin_fn=lambda cid, c, ma, mb, i=index: {'A': None, 'B': _make_water_margin_entry(20.0 - 4.0 * i)},
+            )
+
+        _patch_fake_compact_batch(monkeypatch, _handler)
+        p_f32 = tmp_path / 'h1_paused_f32'
+        torch.set_default_dtype(torch.float32)
+        with pytest.raises(PausedRun):
+            opt.run_parametric_optimization(
+                conds_w, output_dir=p_f32, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+                parametric_requirements=req, method='qlognehvi', n_init=3, n_iter=1, q_batch=1, seed=7, workers=1,
+                allow_low_re_corners=True, max_low_re_heat_share=1.0,
+                on_update=lambda s: (_ for _ in ()).throw(PausedRun(p_f32 / 'optimization.json'))
+                if len(s['report']['proposals']) == 1 and len(s['report']['history']) == 3 and s['report']['stage'] == 'evaluation'
+                else None,
+            )
+        assert torch.get_default_dtype() == torch.float32
+        torch.set_default_dtype(torch.float64)
+        res_f32_to_f64 = opt.resume_parametric_optimization(p_f32 / 'optimization.json', output_dir=tmp_path / 'h1_res_f64', workers=1)
+        assert torch.get_default_dtype() == torch.float64
+        assert res_f32_to_f64['status'] == 'completed'
+    finally:
+        torch.set_default_dtype(orig_dtype)
+
+
+# ---------------------------------------------------------------------------
+# 10. H3 regression (optimizer/archive/resume): failed designs preserve converged sibling conditions
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_h3_failed_design_converged_sibling_and_strict_margin_validation(tmp_path, monkeypatch):
+    """H3 regression: strict validation rejects missing/null water_subcooling_margin and preserves converged sibling margins across resume."""
+    cfg_w = _air_water_3d_config()
+    conds_2 = [('C1', cfg_w, 0.877528, 12.0), ('C2', cfg_w, 0.92, 13.0)]
+    limits_2 = {
+        'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0},
+        'C2': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0},
+    }
+    req_2 = {'objective_mode': 'pareto_q_dp', 'conditions': limits_2}
+    bounds = ((0.7, 1.3), (0.35, 0.65))
+
+    def _two_cond_handler(index, batch_conds, root, kw):
+        if index == 1:
+            # Failed design where C1 CONVERGED (completed, 12.5 K) while C2 FAILED (unconverged, None).
+            res_ok = _completed_batch_result(
+                [batch_conds[0]],
+                lambda cid, c, ma, mb: {'Q_cold': 74000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                water_margin_fn=lambda cid, c, ma, mb: {'A': None, 'B': _make_water_margin_entry(12.5)},
+            )
+            res_fail = _failed_batch_result([batch_conds[1]], failure_kind='not_converged', reason='C2 did not converge')
+            return {
+                'status': 'failed',
+                'reason': 'One or more conditions failed; no aggregate objectives',
+                'conditions': [res_ok['conditions'][0], res_fail['conditions'][0]],
+                'summaries': {},
+            }
+        if index == 2:
+            # Failed design where C1 converged but was applicability-rejected (still has 11.0 K margin!), C2 completed (16.5 K).
+            res_app = _failed_batch_result([batch_conds[0]], failure_kind='applicability', reason='low-Re > cap')
+            res_app['conditions'][0]['stage'] = 'qualification'
+            res_app['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': _make_water_margin_entry(11.0)}
+            res_ok2 = _completed_batch_result(
+                [batch_conds[1]],
+                lambda cid, c, ma, mb: {'Q_cold': 75000.0, 'dP_A': 12500.0, 'dP_B': 8200.0},
+                water_margin_fn=lambda cid, c, ma, mb: {'A': None, 'B': _make_water_margin_entry(16.5)},
+            )
+            return {
+                'status': 'failed',
+                'reason': 'One or more conditions failed; no aggregate objectives',
+                'conditions': [res_app['conditions'][0], res_ok2['conditions'][0]],
+                'summaries': {},
+            }
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 1000.0 * index, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            water_margin_fn=lambda cid, c, ma, mb, i=index: {
+                'A': None, 'B': _make_water_margin_entry((20.0 if cid == 'C1' else 19.0) + i),
+            },
+        )
+
+    _patch_fake_compact_batch(monkeypatch, _two_cond_handler)
+    paused_dir = tmp_path / 'h3_2cond_paused'
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds_2, output_dir=paused_dir, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+            parametric_requirements=req_2, method='sobol', n_init=3, n_iter=1, q_batch=1, seed=7, workers=1,
+            on_update=lambda s: (_ for _ in ()).throw(PausedRun(paused_dir / 'optimization.json'))
+            if len(s['report']['history']) == 3 and s['report']['history'][2]['status'] == 'failed'
+            else None,
+        )
+
+    # Verify failed designs 1 and 2 preserved their converged sibling & applicability-rejected margins!
+    p_doc = json.loads((paused_dir / 'optimization.json').read_text(encoding='utf-8'))
+    assert p_doc['history'][1]['status'] == 'failed'
+    assert p_doc['history'][1]['water_subcooling_margin']['C1']['B']['margin_min_lo_K'] == 12.5
+    assert p_doc['history'][1]['water_subcooling_margin']['C2'] == {'A': None, 'B': None}
+    assert p_doc['history'][2]['status'] == 'failed'
+    assert p_doc['history'][2]['water_subcooling_margin']['C1']['B']['margin_min_lo_K'] == 11.0
+    assert p_doc['history'][2]['water_subcooling_margin']['C2']['B']['margin_min_lo_K'] == 16.5
+
+    # Deleting or nulling water_subcooling_margin on a failed row MUST block resume before copytree!
+    for mut_name, mut_fn in (
+        ('del_fail_wm', lambda d: d['history'][1].pop('water_subcooling_margin', None)),
+        ('null_fail_wm', lambda d: d['history'][1].__setitem__('water_subcooling_margin', None)),
+        ('del_ok_wm', lambda d: d['history'][0].pop('water_subcooling_margin', None)),
+    ):
+        bad_p = tmp_path / f'h3_{mut_name}'
+        shutil.copytree(paused_dir, bad_p)
+        bd = json.loads((bad_p / 'optimization.json').read_text(encoding='utf-8'))
+        mut_fn(bd)
+        (bad_p / 'optimization.json').write_text(json.dumps(bd, indent=2) + '\n', encoding='utf-8')
+        out_bad = tmp_path / f'h3_out_{mut_name}'
+        with pytest.raises(ValueError, match='water_subcooling_margin'):
+            opt.resume_parametric_optimization(bad_p / 'optimization.json', output_dir=out_bad, workers=1)
+        assert not out_bad.exists()
+
+    # Clean resume preserves converged sibling & applicability-rejected margins AND passes archive validation!
+    resumed_dir = tmp_path / 'h3_2cond_resumed'
+    res_rep = opt.resume_parametric_optimization(paused_dir / 'optimization.json', output_dir=resumed_dir, workers=1)
+    assert res_rep['status'] == 'completed'
+    assert res_rep['history'][1]['water_subcooling_margin']['C1']['B']['margin_min_lo_K'] == 12.5
+    assert res_rep['history'][2]['water_subcooling_margin']['C1']['B']['margin_min_lo_K'] == 11.0
+    assert res_rep['history'][2]['water_subcooling_margin']['C2']['B']['margin_min_lo_K'] == 16.5
+    opt.validate_completed_parametric_archive(resumed_dir)
+
+    # Confirm extracted Layer 2 channels include the converged sibling & applicability-rejected observations!
+    decomp = opt._extract_failure_channels_from_prefix(
+        res_rep['history'], ('C1', 'C2'), allow_low_re_corners=True, max_low_re_heat_share=1.0,
+    )
+    assert ('water_subcooling', 'C1', 'B') in decomp['active_channel_keys']
+    assert ('water_subcooling', 'C2', 'B') in decomp['active_channel_keys']
+    assert len(decomp['margin_datasets'][('water_subcooling', 'C1', 'B')][1]) == 4  # rows 0, 1, 2, 3!
+    assert len(decomp['margin_datasets'][('water_subcooling', 'C2', 'B')][1]) == 3  # rows 0, 2, 3 (row 1 C2 is None)!
+
+    # Deleting last row's water_subcooling_margin on completed archive MUST be rejected by validate_completed_parametric_archive!
+    bad_comp = tmp_path / 'h3_bad_comp'
+    shutil.copytree(resumed_dir, bad_comp)
+    cd = json.loads((bad_comp / 'optimization.json').read_text(encoding='utf-8'))
+    cd['history'][-1].pop('water_subcooling_margin')
+    (bad_comp / 'optimization.json').write_text(json.dumps(cd, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='water_subcooling_margin'):
+        opt.validate_completed_parametric_archive(bad_comp)
+
+
+# ---------------------------------------------------------------------------
+# 11. M2 regression: repeat and standalone fine checks reject effective extrap policy drift
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_m2_repeat_and_standalone_fine_check_reject_extrap_drift(tmp_path, monkeypatch):
+    """M2 regression: both drift directions (False->True and True->False) fail before any write or solve; read-only audit keeps archived value."""
+    from tests.python.optimization_tm1.test_pr4d_d2d_fine_check import _build_completed_water_study
+
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}}
+    req = {'objective_mode': 'pareto_q_dp', 'conditions': limits}
+    bounds = ((0.7, 1.3), (0.35, 0.65))
+
+    def _ok_handler(index, batch_conds, root, kw):
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 1000.0 * index, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        )
+
+    for direction, init_env, drifted_env, expected_frozen in (
+        ('false_to_true', '', 'yes', False),
+        ('true_to_false', 'yes', '', True),
+    ):
+        monkeypatch.setenv('TPMSHX_ALLOW_EXTRAP', init_env)
+        calls = _patch_fake_compact_batch(monkeypatch, _ok_handler)
+        src_dir = tmp_path / f'm2_src_{direction}'
+        opt.run_parametric_optimization(
+            conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+            parametric_requirements=req, method='sobol', n_init=2, n_iter=0, seed=7, workers=1,
+        )
+        frozen_doc = json.loads((src_dir / 'optimization-input.json').read_text(encoding='utf-8'))
+        assert frozen_doc['layer1_prescreen_policy']['effective_preparation_extrap_allow'] is expected_frozen
+
+        # Build a matching full-disk study for standalone fine checks under init_env.
+        fc_dir, fc_rec = _build_completed_water_study(
+            tmp_path / f'm2_fc_{direction}',
+            designs=[{'x': [0.85, 0.45, 0.45], 'Q_cold': 72000.0, 'dP_A': 12000.0, 'dP_B': 6000.0, 'margin_K': 18.0}],
+        )
+        fc_before_bytes = (fc_dir / 'optimization.json').read_bytes()
+
+        # Flip TPMSHX_ALLOW_EXTRAP to the opposite setting!
+        monkeypatch.setenv('TPMSHX_ALLOW_EXTRAP', drifted_env)
+        calls.clear()
+        fc_solve_calls: list[int] = []
+        monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', lambda *a, **k: fc_solve_calls.append(1))
+
+        # 1. repeat_parametric_optimization rejects drift with zero writes and zero solves.
+        rep_out = tmp_path / f'm2_rep_{direction}'
+        created_flag: list[Path] = []
+        with pytest.raises(ValueError, match='effective_preparation_extrap_allow drifted'):
+            opt.repeat_parametric_optimization(
+                src_dir / 'optimization-input.json',
+                output_dir=rep_out,
+                on_output_created=lambda p: created_flag.append(p),
+                workers=1,
+            )
+        assert not rep_out.exists() and not created_flag and len(calls) == 0
+
+        # 2. Standalone verify_parametric_design (in-place & with output_dir) rejects drift with zero writes and zero solves.
+        v_out = tmp_path / f'm2_verify_out_{direction}'
+        with pytest.raises(ValueError, match='effective_preparation_extrap_allow drifted'):
+            pfc.verify_parametric_design(fc_dir, 0, output_dir=v_out, workers=1)
+        assert not v_out.exists() and len(fc_solve_calls) == 0
+        with pytest.raises(ValueError, match='effective_preparation_extrap_allow drifted'):
+            pfc.verify_parametric_design(fc_dir, 0, workers=1)
+        assert (fc_dir / 'optimization.json').read_bytes() == fc_before_bytes and len(fc_solve_calls) == 0
+
+        # 3. Standalone run_automatic_fine_checks (in-place & with output_dir) rejects drift with zero writes and zero solves.
+        a_out = tmp_path / f'm2_auto_out_{direction}'
+        with pytest.raises(ValueError, match='effective_preparation_extrap_allow drifted'):
+            pfc.run_automatic_fine_checks(fc_dir, output_dir=a_out, workers=1)
+        assert not a_out.exists() and len(fc_solve_calls) == 0
+        with pytest.raises(ValueError, match='effective_preparation_extrap_allow drifted'):
+            pfc.run_automatic_fine_checks(fc_dir, workers=1)
+        assert (fc_dir / 'optimization.json').read_bytes() == fc_before_bytes and len(fc_solve_calls) == 0
+
+        # 4. Read-only validation & full disk audit STILL succeed using the archived frozen policy!
+        assert opt.validate_completed_parametric_archive(src_dir)['status'] == 'completed'
+        assert pfc.audit_fine_check_evidence(fc_dir, fc_rec, strict=True)['valid'] is True

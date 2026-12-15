@@ -275,7 +275,7 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
    - 先对全体未淘汰活跃点求当前优先前沿（暂缓点仍留在前沿支配池中），再按 `min_{水工况, 侧} raw_coarse.margin_min_lo_K` 将前沿成员分为第一层（`>= 15.0 K`）与第二层（`< 15.0 K` 或缺失；缺失排在最后）。
    - 第一层代表点排序纳入同层已通过点、排除暂缓点，按 PR 4c 代表顺序取首个未查点。
    - 取整粗网求解后（启用 `collect_water_subcooling_margin = true`）按严格优先级判定：物理失败记 `fine_failed_physical`（+1 翻转加额）；资格或指标翻转记 `flipped`（+1 翻转加额）；其余正常取整粗网若水裕度跌破 `15.0 K`（或缺失），仅当同层尚有其他未查非暂缓点且 `auto_attempted + 1 < allowed_total` 时才暂缓细网求解（最后一格预算始终执行细网求解）。
-   - 暂缓记录在 `.tm1-study.lock` 锁内原子提交至 `auto_fine_check_deferrals`（`fine_checks/deferral_<idx>/deferral.json`），递增 `recommendation_revision`，消耗 1 格自动预算、加额 0，保持 `point_verification_status = pending_fine_check`，在暂停/续算中永久退出自动候选池但保留按需 `verify_parametric_design` 资格。
+   - 暂缓记录在 `.tm1-study.lock` 锁内原子提交至 `auto_fine_check_deferrals`（`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`），递增 `recommendation_revision`，消耗 1 格自动预算、加额 0，保持 `point_verification_status = pending_fine_check`，在暂停/续算中永久退出自动候选池但保留按需 `verify_parametric_design` 资格。
    - 仅当第一层 0 点通过且无剩余未查非暂缓点时，自动预算才按降序有限 `margin_min_lo_K`（缺失排最后，再按 PR 4c 破平）进入第二层。
 
 | 字段 | 状态与规则 |
@@ -315,7 +315,7 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 `optimization_v1` 批次与细网核验保持中段检查点；单次计算按自身检查点间隔配置运行；Quick 路径直接调用 `run_case`。
 `resume_parametric_optimization` 写入源研究之外的新目录，并在复制或评估前拒绝策略篡改、锁定失败策略、`failure_model` 或 `layer1_prescreen_policy` 改动、缺失或不一致的提案失败诊断、坐标与重建过滤池或失败守卫评分不匹配的待执行活动 BO 提案、无效待执行提案、不匹配的批次证据、PR 4d 之前的旧归档与致命错误归档。
 `repeat_parametric_optimization` 仅读取独立 `optimization-input.json`（须携带锁定 `failure_model` 与 `layer1_prescreen_policy`，不读取同目录 `optimization.json`）并写入新目录，拒绝策略篡改或 PR 4d 之前旧输入。
-`validate_completed_parametric_archive` 不依赖 Torch 只读校验已完成归档，核验终态停机证据、`layer1_prescreen_policy`、`auto_fine_check_deferrals` 与由 `history` 独立复算的计数、前沿与超体积；仅显式传入 `allow_pre_4d_archive=True` 时接受形态一致的 PR 4d 之前已完成只读归档（沿用旧原始预筛并保留缺失 `.h5` 拒入；一律拒绝混合形态与已退役的 `gp_usability_v1`/`gp_margin_usability_v2`，且 `resume`/`repeat` 永不开启）。
+`validate_completed_parametric_archive` 不依赖 Torch 对已完成归档执行只读标量与 JSON 校验，核验终态停机证据、`layer1_prescreen_policy`、`auto_fine_check_deferrals`、`analytic_prescreen` 分阶段计数、逐行 `water_subcooling_margin` 与 `batch.json` 一致性，以及由 `history` 独立复算的计数、前沿与超体积（存在 `fine_checks` 或 `auto_fine_check_deferrals` 时同步调用完整审计）。逐份核验粗网与细网 `results.h5` 文件头并拒绝缺失 `.h5` 的完整磁盘审计由 `audit_fine_check_evidence(..., strict=True)` 承担。仅显式传入 `allow_pre_4d_archive=True` 时接受形态一致的 PR 4d 之前已完成只读归档（沿用旧原始预筛；一律拒绝混合形态与已退役的 `gp_usability_v1`/`gp_margin_usability_v2`，且 `resume`/`repeat` 永不开启）。
 
 `resume_multi_condition_optimization` 将原归档复制到新目录并校验 `optimization-input.json`、Sobol 序列与已保存提议后继续。
 nTop 标量点图每行四个数值（`X,Y,Z,S`），无表头。坐标和标量值的单位均为 mm。

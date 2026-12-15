@@ -70,6 +70,7 @@ from .parametric_space import (
     build_parametric_space,
     check_study_drag_basis_consistency,
     normalize_parametric_port_template,
+    resolve_preparation_extrap_allow,
 )
 
 PARAMETRIC_OPTIMIZATION_FORMAT = 'optimization_parametric_v1'
@@ -1526,6 +1527,7 @@ def _load_batch_evidence(
     expected_fixed_port_x_cells: tuple[int, ...] | None = None,
     expected_inputs: Sequence[ConditionInput] | None = None,
     require_completed_batch: bool = False,
+    require_water_margin: bool = False,
 ) -> dict[str, Any]:
     """Load, verify, and summarize one coarse or fine condition batch for BO comparison."""
     batch_path = batch_dir / 'batch.json'
@@ -1806,7 +1808,14 @@ def _load_batch_evidence(
             }
 
     stage_summary = summarize_stage_conditions(policy_rows)
-    water_margins_by_cid = _extract_water_margins_from_batch_doc(batch_doc, expected_cids)
+    try:
+        water_margins_by_cid = _extract_water_margins_from_batch_doc(
+            batch_doc,
+            expected_cids,
+            require_present=require_water_margin,
+        )
+    except ValueError as exc:
+        raise FineCheckEvidenceError(f'{label}: {exc}') from exc
     return {
         'batch_doc': batch_doc,
         'policy_rows': policy_rows,
@@ -1831,32 +1840,72 @@ def _study_water_pairs(space: ParametricSpace) -> list[tuple[str, str]]:
     return pairs
 
 
+def _validate_water_margin_side_entry(entry: Any, label: str) -> None:
+    """Validate one per-side water subcooling entry (None, available margin, or non-boiling diagnostic)."""
+    if entry is None:
+        return
+    if not isinstance(entry, Mapping):
+        raise ValueError(f'{label}: water_subcooling_margin side entry must be a mapping or None')
+    status = entry.get('status')
+    if status == 'non_boiling_diagnostic':
+        return
+    if 'margin_min_lo_K' in entry:
+        val = entry.get('margin_min_lo_K')
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+            raise ValueError(f'{label}: water_subcooling_margin.margin_min_lo_K must be finite')
+        return
+    if status is not None:
+        return
+    raise ValueError(f'{label}: unrecognized water_subcooling_margin entry structure')
+
+
 def _extract_water_margins_from_batch_doc(
     batch_doc: Mapping[str, Any],
     expected_cids: Sequence[str],
     *,
     stage: str | None = None,
+    require_present: bool = False,
 ) -> dict[str, dict[str, dict[str, Any] | None]]:
-    """Extract per-condition per-side water subcooling margin entries from a saved batch.json."""
+    """Extract per-condition per-side water subcooling margin entries from a saved batch.json.
+
+    When ``require_present=True`` (PR 4d strict mode), every expected condition must exist in
+    ``batch_doc['conditions']`` and carry a ``water_subcooling_margin`` mapping with exact
+    side keys ``{'A', 'B'}`` (each side either ``None`` or a valid margin/diagnostic mapping).
+    """
+    cond_list = batch_doc.get('conditions')
+    if require_present and not isinstance(cond_list, list):
+        raise ValueError('batch.json is missing conditions list for water_subcooling_margin')
     by_cid = {
         str(c['condition_id']): c
-        for c in (batch_doc.get('conditions') or ())
+        for c in (cond_list or ())
         if isinstance(c, Mapping) and 'condition_id' in c
     }
     out: dict[str, dict[str, dict[str, Any] | None]] = {}
     for cid in expected_cids:
-        c_row = by_cid.get(str(cid))
+        cid_s = str(cid)
+        c_row = by_cid.get(cid_s)
+        if require_present and c_row is None:
+            raise ValueError(f'batch.json is missing condition {cid_s!r} for water_subcooling_margin')
         raw_wm = c_row.get('water_subcooling_margin') if isinstance(c_row, Mapping) else None
+        if require_present:
+            if not isinstance(c_row, Mapping) or 'water_subcooling_margin' not in c_row:
+                raise ValueError(f'batch.json condition {cid_s!r} is missing required water_subcooling_margin')
+            if not isinstance(raw_wm, Mapping) or set(raw_wm.keys()) != {'A', 'B'}:
+                raise ValueError(
+                    f'batch.json condition {cid_s!r} water_subcooling_margin must be a mapping with keys A and B'
+                )
         side_map: dict[str, dict[str, Any] | None] = {'A': None, 'B': None}
         if isinstance(raw_wm, Mapping):
             for side in ('A', 'B'):
                 entry = raw_wm.get(side)
+                if require_present:
+                    _validate_water_margin_side_entry(entry, f'batch.json[{cid_s}][{side}]')
                 if isinstance(entry, Mapping):
                     copied = deepcopy(dict(entry))
                     if stage is not None:
                         copied['stage'] = stage
                     side_map[side] = copied
-        out[str(cid)] = side_map
+        out[cid_s] = side_map
     return out
 
 
@@ -1957,10 +2006,28 @@ def _validate_layer1_prescreen_policy(raw: Any, label: str) -> dict[str, Any]:
     return dict(raw)
 
 
+def _check_runtime_preparation_extrap_policy(
+    frozen: Mapping[str, Any],
+    conditions: Sequence[ConditionInput],
+    label: str = 'optimization-input.json',
+) -> None:
+    """Reject runtime drift of effective preparation extrapolation policy against frozen input."""
+    l1_pol = _validate_layer1_prescreen_policy(frozen.get('layer1_prescreen_policy'), label)
+    frozen_allow = bool(l1_pol['effective_preparation_extrap_allow'])
+    actual_allow = any(resolve_preparation_extrap_allow(cfg) for _, cfg, _, _ in conditions)
+    if actual_allow is not frozen_allow:
+        raise ValueError(
+            f'{label}: effective_preparation_extrap_allow drifted '
+            f'(frozen={frozen_allow}, current={actual_allow}); '
+            f'align TPMSHX_ALLOW_EXTRAP with the saved study'
+        )
+
+
 def _reconstruct_space_and_policy(
     frozen: Mapping[str, Any],
     *,
     allow_pre_4d_archive: bool = False,
+    check_runtime_extrap_drift: bool = False,
 ) -> tuple[ParametricSpace, dict[str, Any], dict[str, Any], list[str]]:
     _validate_saved_parametric_policy(frozen, 'optimization-input.json')
     conds = _saved_conditions(frozen)
@@ -1969,6 +2036,8 @@ def _reconstruct_space_and_policy(
     space_kwargs = _extract_space_kwargs(frozen)
     if 'layer1_prescreen_policy' in frozen:
         l1_pol = _validate_layer1_prescreen_policy(frozen['layer1_prescreen_policy'], 'optimization-input.json')
+        if check_runtime_extrap_drift:
+            _check_runtime_preparation_extrap_policy(frozen, conds, 'optimization-input.json')
         space_l1_kwargs: dict[str, Any] = {
             'screen_rounded': True,
             'screen_air_1d_df': True,
@@ -2215,6 +2284,7 @@ def _study_coarse_fingerprint(input_path: Path, record: Mapping[str, Any]) -> st
             'coarse_exploration_eligible': row.get('coarse_exploration_eligible'),
             'condition_eligibility': row.get('condition_eligibility'),
             'drag_sources': row.get('drag_sources'),
+            'water_subcooling_margin': row.get('water_subcooling_margin'),
         })
     payload = json.dumps(
         {
@@ -3323,6 +3393,7 @@ def _verify_coarse_history_rows(
     expected_cids: Sequence[str],
     *,
     allow_incomplete_study: bool,
+    allow_pre_4d_archive: bool = False,
 ) -> tuple[dict[int, dict[str, Any]], list[str]]:
     """Audit every coarse history row on disk so unchecked formal candidates cannot be hidden or tampered."""
     history = record.get('history')
@@ -3360,6 +3431,7 @@ def _verify_coarse_history_rows(
                     expected_grid=space.coarse_grid,
                     expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                     expected_inputs=raw_inputs,
+                    require_water_margin=not allow_pre_4d_archive,
                 )
                 if not _values_close(row.get('objectives'), ev['objectives']):
                     raise FineCheckEvidenceError(
@@ -3402,7 +3474,16 @@ def _verify_coarse_history_rows(
                         raise FineCheckEvidenceError(
                             f'coarse design {idx}: history drag_sources disagrees with coarse batch'
                         )
-                if 'water_subcooling_margin' in row and row.get('water_subcooling_margin') is not None:
+                if allow_pre_4d_archive:
+                    if 'water_subcooling_margin' in row:
+                        raise FineCheckEvidenceError(
+                            f'coarse design {idx}: pre-4d archive must not carry water_subcooling_margin'
+                        )
+                else:
+                    if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
+                        raise FineCheckEvidenceError(
+                            f'coarse design {idx}: history is missing required water_subcooling_margin'
+                        )
                     exp_wm = _annotate_water_margin_stage(ev['water_subcooling_margin'], 'raw_coarse')
                     if not _values_close(row.get('water_subcooling_margin'), exp_wm):
                         raise FineCheckEvidenceError(
@@ -3438,6 +3519,30 @@ def _verify_coarse_history_rows(
                     raise FineCheckEvidenceError(f'failed coarse design {idx}: batch.json recorded a fatal error')
                 if not any(isinstance(c, Mapping) and c.get('status') == 'failed' for c in b_doc.get('conditions', ())):
                     raise FineCheckEvidenceError(f'failed coarse design {idx}: batch.json has no failed condition row')
+                if any(
+                    not isinstance(c, Mapping) or c.get('status') not in ('completed', 'failed')
+                    for c in b_doc.get('conditions', ())
+                ):
+                    raise FineCheckEvidenceError(
+                        f'failed coarse design {idx}: batch.json contains non-terminal condition rows'
+                    )
+                if allow_pre_4d_archive:
+                    if 'water_subcooling_margin' in row:
+                        raise FineCheckEvidenceError(
+                            f'failed coarse design {idx}: pre-4d archive must not carry water_subcooling_margin'
+                        )
+                else:
+                    if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
+                        raise FineCheckEvidenceError(
+                            f'failed coarse design {idx}: history is missing required water_subcooling_margin'
+                        )
+                    exp_fail_wm = _extract_water_margins_from_batch_doc(
+                        b_doc, expected_cids, stage='raw_coarse', require_present=True,
+                    )
+                    if not _values_close(row.get('water_subcooling_margin'), exp_fail_wm):
+                        raise FineCheckEvidenceError(
+                            f'failed coarse design {idx}: history water_subcooling_margin disagrees with coarse batch'
+                        )
                 bi_path = root / rel_path / 'batch-input.json'
                 if bi_path.is_file():
                     bi_rows = json.loads(bi_path.read_text(encoding='utf-8'))
@@ -3536,8 +3641,18 @@ def audit_fine_check_evidence(
         return {'valid': False, 'errors': [msg], 'checked_indices': [], 'audited_fine_checks': {}, 'audited_deferrals': {}}
 
     deferrals_raw = record.get('auto_fine_check_deferrals')
-    if deferrals_raw is None:
+    if allow_pre_4d_archive:
+        if 'auto_fine_check_deferrals' in record:
+            msg = 'pre-4d archive must not carry auto_fine_check_deferrals'
+            if strict:
+                raise FineCheckEvidenceError(msg)
+            return {'valid': False, 'errors': [msg], 'checked_indices': [], 'audited_fine_checks': {}, 'audited_deferrals': {}}
         deferrals: Mapping[str, Any] = {}
+    elif 'auto_fine_check_deferrals' not in record:
+        msg = 'optimization.json is missing required auto_fine_check_deferrals mapping'
+        if strict:
+            raise FineCheckEvidenceError(msg)
+        return {'valid': False, 'errors': [msg], 'checked_indices': [], 'audited_fine_checks': {}, 'audited_deferrals': {}}
     elif isinstance(deferrals_raw, Mapping):
         deferrals = deferrals_raw
     else:
@@ -3587,6 +3702,7 @@ def audit_fine_check_evidence(
     coarse_ev_by_idx, coarse_errors = _verify_coarse_history_rows(
         root, record, space, requirements, policy, expected_cids,
         allow_incomplete_study=allow_incomplete_study,
+        allow_pre_4d_archive=allow_pre_4d_archive,
     )
     errors.extend(coarse_errors)
 
@@ -3901,6 +4017,10 @@ def audit_fine_check_evidence(
 
     if errors and strict:
         raise FineCheckEvidenceError('; '.join(errors))
+    audited_coarse_water_margins = {
+        idx: _annotate_water_margin_stage(ev['water_subcooling_margin'], 'raw_coarse')
+        for idx, ev in coarse_ev_by_idx.items()
+    }
     return {
         'valid': not errors,
         'errors': errors,
@@ -3908,6 +4028,7 @@ def audit_fine_check_evidence(
         'audited_fine_checks': audited_fine_checks,
         'audited_deferrals': audited_deferrals,
         'audited_coarse_evidence': coarse_ev_by_idx,
+        'audited_coarse_water_margins': audited_coarse_water_margins,
         'recommendation_summary': rec_summary,
     }
 
@@ -4465,7 +4586,9 @@ def _commit_staged_fine_check(
                     )
 
             # Re-verify staged evidence from disk against frozen inputs and coarse batch before publish.
-            space, requirements, policy, expected_cids = _reconstruct_space_and_policy(frozen)
+            space, requirements, policy, expected_cids = _reconstruct_space_and_policy(
+                frozen, check_runtime_extrap_drift=True,
+            )
             row = latest_record['history'][design_index]
             raw_coarse_inputs = space.build_condition_configs(row['x_decision'])
             raw_coarse_ev = _load_batch_evidence(
@@ -4474,6 +4597,7 @@ def _commit_staged_fine_check(
                 expected_grid=space.coarse_grid,
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=raw_coarse_inputs,
+                require_water_margin=True,
             )
             staged_record_path = staging_dir / 'fine_check.json'
             if not staged_record_path.is_file():
@@ -4562,6 +4686,7 @@ def _select_next_auto_candidate(
     *,
     k_fine: int,
     objective_mode: str,
+    verified_water_margins: Mapping[int, Mapping[str, Any] | None] | None = None,
 ) -> tuple[int | None, bool]:
     """Select the next automatic fine-check design index and report whether another Tier-1 candidate remains.
 
@@ -4639,7 +4764,12 @@ def _select_next_auto_candidate(
         tier2_passed: set[int] = set()
         tier2_unchecked: list[int] = []
         for idx in front_indices:
-            m = _min_water_subcooling_margin_K(by_idx[idx].get('water_subcooling_margin'), water_pairs)
+            wm_source = (
+                verified_water_margins[idx]
+                if verified_water_margins is not None and idx in verified_water_margins
+                else by_idx[idx].get('water_subcooling_margin')
+            )
+            m = _min_water_subcooling_margin_K(wm_source, water_pairs)
             raw_margin_by_idx[idx] = m
             is_tier1 = m is not None and m >= FINE_CHECK_WATER_SUBCOOLING_TIER_K
             if idx in passed_set:
@@ -4678,20 +4808,33 @@ def _select_next_auto_candidate(
             return None, False
 
         if tier2_unchecked:
-            tier2_rank_pool = sorted(tier2_passed | set(tier2_unchecked))
-            pr4c_order = select_representative_points(
-                history, tier2_rank_pool, objective_mode=objective_mode, k_target=len(tier2_rank_pool),
-            )
-            pr4c_rank = {idx: pos for pos, idx in enumerate(pr4c_order)}
-
-            def _tier2_key(idx: int) -> tuple[int, float, int, float, float, int]:
+            # Group all non-deferred Tier-2 front members (retaining already-passed Tier-2 points)
+            # by priority: finite margin descending first, missing margin strictly last.
+            # Within the highest-priority group with unchecked members, rank representatives with
+            # actual remaining K_target = k_fine - higher_passed so PR 4c representative order holds on ties.
+            groups: dict[tuple[int, float], list[int]] = {}
+            for idx in sorted(tier2_passed | set(tier2_unchecked)):
                 m = raw_margin_by_idx[idx]
-                if m is not None:
-                    return (0, -m, pr4c_rank.get(idx, len(pr4c_order)), *_tie_key(by_idx[idx]))
-                return (1, 0.0, pr4c_rank.get(idx, len(pr4c_order)), *_tie_key(by_idx[idx]))
-
-            best_idx = min(tier2_unchecked, key=_tier2_key)
-            return best_idx, False
+                gkey = (0, -float(m)) if m is not None else (1, 0.0)
+                groups.setdefault(gkey, []).append(idx)
+            higher_passed = 0
+            for gkey in sorted(groups.keys()):
+                g_members = groups[gkey]
+                g_unchecked = [i for i in g_members if i not in tier2_passed]
+                if not g_unchecked:
+                    higher_passed += len(g_members)
+                    continue
+                k_rem = k_fine - higher_passed
+                if k_rem <= 0:
+                    return None, False
+                reps = select_representative_points(
+                    history, g_members, objective_mode=objective_mode, k_target=k_rem,
+                )
+                for idx in reps:
+                    if str(idx) not in fine_checks and idx not in deferred_set:
+                        return idx, False
+                return None, False
+            return None, False
         return None, False
 
     if f_active:
@@ -4910,6 +5053,12 @@ def verify_parametric_design(
     control.check_cancelled()
 
     source_dir = Path(study_dir).resolve(strict=True)
+    # Fail fast before staging, locking, writing, or solving if runtime extrap policy drifted.
+    src_input_path = source_dir / 'optimization-input.json'
+    if src_input_path.is_file():
+        src_frozen = json.loads(src_input_path.read_text(encoding='utf-8'))
+        if isinstance(src_frozen, Mapping) and 'layer1_prescreen_policy' in src_frozen and isinstance(src_frozen.get('conditions'), list):
+            _check_runtime_preparation_extrap_policy(src_frozen, _saved_conditions(src_frozen), 'optimization-input.json')
     if output_dir is not None:
         stage_dir, target_dir = _snapshot_study_readonly_to_staging(source_dir, Path(output_dir))
         try:
@@ -4919,7 +5068,9 @@ def verify_parametric_design(
                 raise ValueError(
                     f'fine checks require a completed parametric study, got status={record.get("status")!r}'
                 )
-            space, requirements, policy, expected_cids = _reconstruct_space_and_policy(frozen)
+            space, requirements, policy, expected_cids = _reconstruct_space_and_policy(
+                frozen, check_runtime_extrap_drift=True,
+            )
             audit_fine_check_evidence(stage_dir, record, frozen=frozen, strict=True)
             resolved_grid, resolved_fixed = resolve_parametric_fine_grid(
                 space, fine_grid=fine_grid, fine_fixed_port_x_cells=fine_fixed_port_x_cells,
@@ -4981,7 +5132,9 @@ def verify_parametric_design(
             raise ValueError(
                 f'fine checks require a completed parametric study, got status={record.get("status")!r}'
             )
-        space, requirements, policy, expected_cids = _reconstruct_space_and_policy(frozen)
+        space, requirements, policy, expected_cids = _reconstruct_space_and_policy(
+            frozen, check_runtime_extrap_drift=True,
+        )
         audit_fine_check_evidence(source_dir, record, frozen=frozen, strict=True)
         resolved_grid, resolved_fixed = resolve_parametric_fine_grid(
             space, fine_grid=fine_grid, fine_fixed_port_x_cells=fine_fixed_port_x_cells,
@@ -5056,6 +5209,12 @@ def run_automatic_fine_checks(
 
     source_dir = Path(study_dir).resolve(strict=True)
     _check_pause(pause_check, source_dir)
+    # Fail fast before staging, locking, writing, or solving if runtime extrap policy drifted.
+    src_input_path = source_dir / 'optimization-input.json'
+    if src_input_path.is_file():
+        src_frozen = json.loads(src_input_path.read_text(encoding='utf-8'))
+        if isinstance(src_frozen, Mapping) and 'layer1_prescreen_policy' in src_frozen and isinstance(src_frozen.get('conditions'), list):
+            _check_runtime_preparation_extrap_policy(src_frozen, _saved_conditions(src_frozen), 'optimization-input.json')
     stage_dir: Path | None = None
     publish_target: Path | None = None
     if output_dir is not None:
@@ -5079,8 +5238,11 @@ def run_automatic_fine_checks(
                 raise ValueError(
                     f'fine checks require a completed parametric study, got status={latest.get("status")!r}'
                 )
-            space, requirements, policy, expected_cids = _reconstruct_space_and_policy(frozen)
-            audit_fine_check_evidence(work_dir, latest, frozen=frozen, strict=True)
+            space, requirements, policy, expected_cids = _reconstruct_space_and_policy(
+                frozen, check_runtime_extrap_drift=True,
+            )
+            audit_res = audit_fine_check_evidence(work_dir, latest, frozen=frozen, strict=True)
+            verified_coarse_water_margins = audit_res['audited_coarse_water_margins']
             resolved_grid, resolved_fixed = resolve_parametric_fine_grid(
                 space,
                 fine_grid=cfg['fine_grid'],
@@ -5132,7 +5294,11 @@ def run_automatic_fine_checks(
             if auto_attempted >= allowed_total or auto_attempted >= MAX_AUTO_FINE_CHECKS:
                 break
             next_idx, has_other_tier1 = _select_next_auto_candidate(
-                latest, space, k_fine=k_fine, objective_mode=objective_mode,
+                latest,
+                space,
+                k_fine=k_fine,
+                objective_mode=objective_mode,
+                verified_water_margins=verified_coarse_water_margins,
             )
             if next_idx is None:
                 break

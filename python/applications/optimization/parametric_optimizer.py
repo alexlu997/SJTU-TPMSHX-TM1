@@ -63,6 +63,7 @@ from .parametric_fine_check import (
     StaleRecommendationError,
     _acquire_study_lock,
     _batch_has_fatal_failure,
+    _check_runtime_preparation_extrap_policy,
     _extract_space_kwargs,
     _extract_water_margins_from_batch_doc,
     _outside_saved_search,
@@ -1000,6 +1001,22 @@ def _single_thread_torch():
         torch.set_num_threads(orig_threads)
 
 
+@contextmanager
+def _double_dtype_torch():
+    """Run failure-model GP construction, fitting, and evaluation in float64 and restore caller dtype."""
+    import torch
+
+    orig_dtype = torch.get_default_dtype()
+    if orig_dtype == torch.float64:
+        yield
+        return
+    torch.set_default_dtype(torch.float64)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(orig_dtype)
+
+
 def _fit_margin_gp(train_X_unit, margin_y, *, seed: int, channel_index: int = 0):
     """Fit one continuous margin SingleTaskGP (C1_default_rbf_obs) in an isolated RNG context.
 
@@ -1026,7 +1043,9 @@ def _fit_margin_gp(train_X_unit, margin_y, *, seed: int, channel_index: int = 0)
     if not (torch.all(torch.isfinite(train_X_unit)) and torch.all(torch.isfinite(margin_y))):
         raise ValueError('margin GP inputs must be finite')
 
-    with _single_thread_torch(), torch.random.fork_rng(devices=[]):
+    train_X_unit = train_X_unit.to(dtype=torch.float64)
+    margin_y = margin_y.to(dtype=torch.float64)
+    with _single_thread_torch(), _double_dtype_torch(), torch.random.fork_rng(devices=[]):
         torch.manual_seed(int(seed) + _MARGIN_MODEL_SEED_OFFSET + int(channel_index))
         model = SingleTaskGP(
             train_X_unit,
@@ -1043,8 +1062,9 @@ def _margin_log_prob(margin_model, X):
 
     if X.ndim != 3:
         raise ValueError(f'margin log-probability input must have shape (B, q, d), got {tuple(X.shape)}')
-    with torch.no_grad():
-        posterior = margin_model.posterior(X, observation_noise=True)
+    X_f64 = X.to(dtype=torch.float64)
+    with _double_dtype_torch(), torch.no_grad():
+        posterior = margin_model.posterior(X_f64, observation_noise=True)
         mean = posterior.mean.squeeze(-1)
         var = posterior.variance.squeeze(-1)
         if mean.ndim != 2 or var.ndim != 2 or mean.shape != var.shape or mean.shape != X.shape[:2]:
@@ -1089,7 +1109,7 @@ def _fit_usability_gp(train_X_ok, train_X_fail, *, seed: int):
     if train_X_ok.shape[0] < 2 or train_X_fail.shape[0] < 1:
         raise ValueError('usability GP requires at least two usable designs and one failed design')
 
-    X_all = torch.cat((train_X_ok, train_X_fail), dim=0)
+    X_all = torch.cat((train_X_ok.to(dtype=torch.float64), train_X_fail.to(dtype=torch.float64)), dim=0)
     Y_bin = torch.cat(
         (
             torch.ones((train_X_ok.shape[0], 1), dtype=torch.float64, device='cpu'),
@@ -1098,7 +1118,7 @@ def _fit_usability_gp(train_X_ok, train_X_fail, *, seed: int):
         dim=0,
     )
     dim = int(X_all.shape[1])
-    with _single_thread_torch(), torch.random.fork_rng(devices=[]):
+    with _single_thread_torch(), _double_dtype_torch(), torch.random.fork_rng(devices=[]):
         torch.manual_seed(int(seed) + _FAILURE_MODEL_SEED_OFFSET)
         covar = ScaleKernel(
             base_kernel=MaternKernel(
@@ -1136,8 +1156,9 @@ def _usability_log_prob(fail_model, X):
 
     if X.ndim != 3:
         raise ValueError(f'usability log-probability input must have shape (B, q, d), got {tuple(X.shape)}')
-    with torch.no_grad():
-        posterior = fail_model.posterior(X, observation_noise=False)
+    X_f64 = X.to(dtype=torch.float64)
+    with _double_dtype_torch(), torch.no_grad():
+        posterior = fail_model.posterior(X_f64, observation_noise=False)
         mean = posterior.mean.squeeze(-1)
         var = posterior.variance.squeeze(-1)
         if mean.ndim != 2 or var.ndim != 2 or mean.shape != var.shape or mean.shape != X.shape[:2]:
@@ -1192,9 +1213,10 @@ def _evaluate_pool_failure_log_prob(
     if choices_tensor.ndim != 2 or choices_tensor.shape[0] == 0:
         raise ValueError('candidate pool for failure evaluation must be a non-empty 2D tensor')
     t0 = perf_counter()
+    choices_f64 = choices_tensor.to(dtype=torch.float64)
     chunks = []
-    with _single_thread_torch(), torch.no_grad():
-        for chunk in choices_tensor.split(max_batch_size):
+    with _single_thread_torch(), _double_dtype_torch(), torch.no_grad():
+        for chunk in choices_f64.split(max_batch_size):
             chunks.append(_combined_failure_log_prob(margin_models, residual_model, chunk.unsqueeze(-2)))
     log_p = torch.cat(chunks, dim=0)
     elapsed_s = perf_counter() - t0
@@ -2052,6 +2074,8 @@ def _verify_saved_design_batch(
             raise ValueError(f'failed parametric design {index} batch.json does not confirm a batch failure')
         if not any(isinstance(c, Mapping) and c.get('status') == 'failed' for c in cond_rows):
             raise ValueError(f'failed parametric design {index} batch.json has no failed condition row')
+        if any(not isinstance(c, Mapping) or c.get('status') not in ('completed', 'failed') for c in cond_rows):
+            raise ValueError(f'failed parametric design {index} batch.json has unfinished condition rows')
         if _batch_failure_kind(batch_doc) != row['failure_kind']:
             raise ValueError(f'failed parametric design {index} failure_kind differs from saved batch.json')
     elif status == 'completed':
@@ -2896,8 +2920,19 @@ def _check_saved_parametric_search(
                 expected_ds = _summarize_design_drag_sources(batch_doc['conditions'])
                 if row.get('drag_sources') != expected_ds:
                     raise ValueError(f'completed parametric design {index} drag_sources differ from batch.json')
-                if 'water_subcooling_margin' in row and row.get('water_subcooling_margin') is not None:
-                    exp_wm = _extract_water_margins_from_batch_doc(batch_doc, expected_cids, stage='raw_coarse')
+                if allow_pre_4d_archive:
+                    if 'water_subcooling_margin' in row:
+                        raise ValueError(
+                            f'pre-4d archive completed design {index} must not carry water_subcooling_margin'
+                        )
+                else:
+                    if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
+                        raise ValueError(
+                            f'completed parametric design {index} is missing required water_subcooling_margin'
+                        )
+                    exp_wm = _extract_water_margins_from_batch_doc(
+                        batch_doc, expected_cids, stage='raw_coarse', require_present=True,
+                    )
                     if row.get('water_subcooling_margin') != exp_wm:
                         raise ValueError(
                             f'completed parametric design {index} water_subcooling_margin differs from batch.json'
@@ -2928,8 +2963,19 @@ def _check_saved_parametric_search(
                             raise ValueError(
                                 f'failed parametric design {index} condition_eligibility[{cid!r}] differs from batch.json'
                             )
-                    if 'water_subcooling_margin' in row and row.get('water_subcooling_margin') is not None:
-                        exp_wm = _extract_water_margins_from_batch_doc(batch_doc, expected_cids, stage='raw_coarse')
+                    if allow_pre_4d_archive:
+                        if 'water_subcooling_margin' in row:
+                            raise ValueError(
+                                f'pre-4d archive failed design {index} must not carry water_subcooling_margin'
+                            )
+                    else:
+                        if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
+                            raise ValueError(
+                                f'failed parametric design {index} is missing required water_subcooling_margin'
+                            )
+                        exp_wm = _extract_water_margins_from_batch_doc(
+                            batch_doc, expected_cids, stage='raw_coarse', require_present=True,
+                        )
                         if row.get('water_subcooling_margin') != exp_wm:
                             raise ValueError(
                                 f'failed parametric design {index} water_subcooling_margin differs from batch.json'
@@ -2942,7 +2988,24 @@ def _check_saved_parametric_search(
     if record.get('ref_point') is not None and record.get('ref_point') != expected_ref:
         raise ValueError('saved parametric reference point differs from requirements')
     if not allow_pre_4d_archive:
+        if 'auto_fine_check_deferrals' not in record or not isinstance(record.get('auto_fine_check_deferrals'), Mapping):
+            raise ValueError('saved parametric record is missing required auto_fine_check_deferrals mapping')
         _validate_failure_model_summary(record, proposals, str(frozen['method']))
+        _validate_analytic_prescreen_record(
+            record,
+            n_proposals=len(proposals),
+            stop_reason=record.get('stop_reason'),
+            require_completed_counts=(record.get('status') == 'completed'),
+            allow_pre_4d_archive=False,
+        )
+    else:
+        _validate_analytic_prescreen_record(
+            record,
+            n_proposals=len(proposals),
+            stop_reason=record.get('stop_reason'),
+            require_completed_counts=False,
+            allow_pre_4d_archive=True,
+        )
     if pending_bo_checks:
         bo_cap_ref = replay_cap if replay_cap is not None else space.build_capacity_reference()
         for item in pending_bo_checks:
@@ -2960,6 +3023,216 @@ def _check_saved_parametric_search(
                 pool_feasible_saved=item['pool_feasible_saved'],
                 capacity_reference=bo_cap_ref,
             )
+
+
+def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
+    """Validate a 5-stage Layer 1 rejection_counts mapping of non-negative integers."""
+    if not isinstance(raw, Mapping):
+        raise ValueError(f'{label}: rejection_counts must be a mapping')
+    expected_keys = set(PRESCREEN_REJECTION_STAGES)
+    if set(raw.keys()) != expected_keys:
+        raise ValueError(f'{label}: rejection_counts keys {sorted(raw.keys())} differ from {sorted(expected_keys)}')
+    out: dict[str, int] = {}
+    for stage in PRESCREEN_REJECTION_STAGES:
+        val = raw[stage]
+        if type(val) is not int or val < 0:
+            raise ValueError(f'{label}: rejection_counts[{stage!r}] must be a non-negative integer, got {val!r}')
+        out[stage] = val
+    return out
+
+
+def _validate_analytic_prescreen_record(
+    record: Mapping[str, Any],
+    *,
+    n_proposals: int,
+    stop_reason: Any,
+    require_completed_counts: bool,
+    allow_pre_4d_archive: bool,
+) -> None:
+    """Validate PR 4d analytic_prescreen required fields, per-round counts, and cumulative sums."""
+    ps = record.get('analytic_prescreen')
+    if allow_pre_4d_archive:
+        if isinstance(ps, Mapping):
+            init_p = ps.get('initial')
+            iters_p = ps.get('iterations')
+            has_new_ps = (
+                'rejection_counts' in ps
+                or (isinstance(init_p, Mapping) and 'rejection_counts' in init_p)
+                or (
+                    isinstance(iters_p, list)
+                    and any(
+                        isinstance(it, Mapping)
+                        and (
+                            'rejection_counts' in it
+                            or (
+                                isinstance(it.get('rounds'), list)
+                                and any(isinstance(rd, Mapping) and 'rejection_counts' in rd for rd in it['rounds'])
+                            )
+                        )
+                        for it in iters_p
+                    )
+                )
+            )
+            if has_new_ps:
+                raise ValueError('pre-4d archive must not carry PR 4d analytic_prescreen.rejection_counts')
+        return
+
+    if not isinstance(ps, Mapping):
+        raise ValueError('saved parametric record is missing required analytic_prescreen mapping')
+    init_p = ps.get('initial')
+    if not isinstance(init_p, Mapping):
+        raise ValueError('saved analytic_prescreen is missing required initial mapping')
+    for k in ('seed_tested', 'sobol_tested', 'seed_excluded_analytic', 'sobol_excluded_analytic'):
+        v = init_p.get(k)
+        if type(v) is not int or v < 0:
+            raise ValueError(f'analytic_prescreen.initial.{k} must be a non-negative integer, got {v!r}')
+    if init_p['seed_excluded_analytic'] > init_p['seed_tested']:
+        raise ValueError('analytic_prescreen.initial.seed_excluded_analytic exceeds seed_tested')
+    if init_p['sobol_excluded_analytic'] > init_p['sobol_tested']:
+        raise ValueError('analytic_prescreen.initial.sobol_excluded_analytic exceeds sobol_tested')
+    init_excl = int(init_p['seed_excluded_analytic']) + int(init_p['sobol_excluded_analytic'])
+    init_rej = _validate_stage_rejection_counts(init_p.get('rejection_counts'), 'analytic_prescreen.initial')
+    if sum(init_rej.values()) != init_excl:
+        raise ValueError(
+            f'analytic_prescreen.initial rejection_counts sum ({sum(init_rej.values())}) '
+            f'disagrees with initial excluded_analytic ({init_excl})'
+        )
+
+    iters_p = ps.get('iterations')
+    if not isinstance(iters_p, list):
+        raise ValueError('saved analytic_prescreen.iterations must be a list')
+    if require_completed_counts:
+        expected_iters = n_proposals + 1 if stop_reason == 'candidate_pool_exhausted' else n_proposals
+        if len(iters_p) != expected_iters:
+            raise ValueError(
+                f'completed analytic_prescreen.iterations length {len(iters_p)} differs from expected {expected_iters}'
+            )
+
+    total_tested = int(init_p['seed_tested']) + int(init_p['sobol_tested'])
+    total_excl = init_excl
+    cum_rej = dict(init_rej)
+    for idx_it, it_p in enumerate(iters_p, 1):
+        it_label = f'analytic_prescreen.iterations[{idx_it - 1}]'
+        if not isinstance(it_p, Mapping) or it_p.get('iteration') != idx_it:
+            raise ValueError(f'{it_label}: invalid iteration entry or index')
+        for k in ('pool_total', 'pool_feasible', 'excluded_analytic'):
+            v = it_p.get(k)
+            if type(v) is not int or v < 0:
+                raise ValueError(f'{it_label}.{k} must be a non-negative integer, got {v!r}')
+        if it_p['excluded_analytic'] > it_p['pool_total']:
+            raise ValueError(f'{it_label}.excluded_analytic exceeds pool_total')
+        if it_p['pool_feasible'] > it_p['pool_total']:
+            raise ValueError(f'{it_label}.pool_feasible exceeds pool_total')
+        it_rej = _validate_stage_rejection_counts(it_p.get('rejection_counts'), it_label)
+        if sum(it_rej.values()) != int(it_p['excluded_analytic']):
+            raise ValueError(
+                f'{it_label}: rejection_counts sum ({sum(it_rej.values())}) '
+                f'disagrees with excluded_analytic ({it_p["excluded_analytic"]})'
+            )
+        rounds = it_p.get('rounds')
+        if rounds is not None:
+            if not isinstance(rounds, list):
+                raise ValueError(f'{it_label}.rounds must be a list')
+            if rounds:
+                rd_excl_sum = 0
+                rd_rej_sum = _empty_stage_rejection_counts()
+                for r_idx, rd in enumerate(rounds):
+                    r_label = f'{it_label}.rounds[{r_idx}]'
+                    if not isinstance(rd, Mapping):
+                        raise ValueError(f'{r_label} must be a mapping')
+                    r_excl = rd.get('excluded_analytic')
+                    if type(r_excl) is not int or r_excl < 0:
+                        raise ValueError(f'{r_label}.excluded_analytic must be a non-negative integer, got {r_excl!r}')
+                    r_rej = _validate_stage_rejection_counts(rd.get('rejection_counts'), r_label)
+                    if sum(r_rej.values()) != r_excl:
+                        raise ValueError(
+                            f'{r_label}: rejection_counts sum ({sum(r_rej.values())}) '
+                            f'disagrees with excluded_analytic ({r_excl})'
+                        )
+                    rd_excl_sum += r_excl
+                    for st in PRESCREEN_REJECTION_STAGES:
+                        rd_rej_sum[st] += r_rej[st]
+                if rd_excl_sum != int(it_p['excluded_analytic']) or rd_rej_sum != it_rej:
+                    raise ValueError(f'{it_label}: per-round rejection counts disagree with iteration totals')
+        total_tested += int(it_p['pool_total'])
+        total_excl += int(it_p['excluded_analytic'])
+        for st in PRESCREEN_REJECTION_STAGES:
+            cum_rej[st] += it_rej[st]
+
+    saved_tested = ps.get('total_tested')
+    saved_excl = ps.get('total_excluded_analytic')
+    if type(saved_tested) is not int or saved_tested != total_tested:
+        raise ValueError(f'analytic_prescreen.total_tested={saved_tested!r} disagrees with sum ({total_tested})')
+    if type(saved_excl) is not int or saved_excl != total_excl:
+        raise ValueError(
+            f'analytic_prescreen.total_excluded_analytic={saved_excl!r} disagrees with sum ({total_excl})'
+        )
+    saved_cum_rej = _validate_stage_rejection_counts(ps.get('rejection_counts'), 'analytic_prescreen')
+    if saved_cum_rej != cum_rej:
+        raise ValueError(
+            f'analytic_prescreen.rejection_counts={saved_cum_rej!r} disagrees with cumulative sum ({cum_rej!r})'
+        )
+    exp_ratio = float(total_excl / total_tested) if total_tested > 0 else 0.0
+    saved_ratio = _finite_number(ps.get('analytic_exclusion_ratio'), 'analytic_prescreen.analytic_exclusion_ratio')
+    if not math.isclose(saved_ratio, exp_ratio, rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(
+            f'analytic_prescreen.analytic_exclusion_ratio={saved_ratio!r} disagrees with {exp_ratio!r}'
+        )
+
+
+def _record_has_any_pr4d_markers(frozen: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """Return True if frozen or record contains any PR 4d-exclusive or retired failure-model key."""
+    if any(k in frozen for k in ('failure_model', 'failure_model_summary', 'layer1_prescreen_policy')):
+        return True
+    if any(
+        k in record
+        for k in ('failure_model', 'failure_model_summary', 'layer1_prescreen_policy', 'auto_fine_check_deferrals')
+    ):
+        return True
+    proposals_raw = record.get('proposals')
+    if isinstance(proposals_raw, list) and any(
+        isinstance(p, Mapping) and bool(_NEW_FAILURE_PROPOSAL_KEYS.intersection(p.keys()))
+        for p in proposals_raw
+    ):
+        return True
+    history_raw = record.get('history')
+    if isinstance(history_raw, list) and any(
+        isinstance(row, Mapping) and 'water_subcooling_margin' in row
+        for row in history_raw
+    ):
+        return True
+    ps_raw = record.get('analytic_prescreen')
+    if isinstance(ps_raw, Mapping):
+        if 'rejection_counts' in ps_raw:
+            return True
+        init_raw = ps_raw.get('initial')
+        if isinstance(init_raw, Mapping) and 'rejection_counts' in init_raw:
+            return True
+        iters_raw = ps_raw.get('iterations')
+        if isinstance(iters_raw, list) and any(
+            isinstance(it, Mapping)
+            and (
+                'rejection_counts' in it
+                or (
+                    isinstance(it.get('rounds'), list)
+                    and any(isinstance(rd, Mapping) and 'rejection_counts' in rd for rd in it['rounds'])
+                )
+            )
+            for it in iters_raw
+        ):
+            return True
+    fc_raw = record.get('fine_checks')
+    if isinstance(fc_raw, Mapping) and any(
+        isinstance(entry, Mapping) and 'water_subcooling_margin' in entry
+        for entry in fc_raw.values()
+    ):
+        return True
+    fcs_raw = record.get('fine_check_summary')
+    if isinstance(fcs_raw, Mapping) and (
+        'auto_deferrals_count' in fcs_raw or 'auto_deferred_indices' in fcs_raw
+    ):
+        return True
+    return False
 
 
 def _validate_completed_archive_summaries(
@@ -3171,20 +3444,7 @@ def validate_completed_parametric_archive(
     if stop_reason not in (None, 'consecutive_non_analytic_failures', 'candidate_pool_exhausted'):
         raise ValueError(f'completed parametric archive has unsupported stop_reason: {stop_reason!r}')
 
-    proposals_raw = record.get('proposals')
-    any_prop_has_new = isinstance(proposals_raw, list) and any(
-        isinstance(p, Mapping) and bool(_NEW_FAILURE_PROPOSAL_KEYS.intersection(p.keys()))
-        for p in proposals_raw
-    )
-    is_pure_pre = (
-        'failure_model' not in frozen
-        and 'failure_model_summary' not in frozen
-        and 'layer1_prescreen_policy' not in frozen
-        and 'failure_model' not in record
-        and 'failure_model_summary' not in record
-        and 'layer1_prescreen_policy' not in record
-        and not any_prop_has_new
-    )
+    is_pure_pre = not _record_has_any_pr4d_markers(frozen, record)
     use_pre_mode = bool(allow_pre_4d_archive and is_pure_pre)
 
     _validate_saved_parametric_policy(
@@ -3446,9 +3706,11 @@ def repeat_parametric_optimization(
                 directory, output_dir, 'the new search directory must be outside the saved search',
             )
     frozen = _fixed_parametric_input(source)
+    saved_conds = _saved_conditions(frozen)
+    _check_runtime_preparation_extrap_policy(frozen, saved_conds, 'optimization-input.json')
     space_kwargs = _extract_space_kwargs(frozen)
     return _run_parametric_optimization(
-        _saved_conditions(frozen),
+        saved_conds,
         output_dir=destination,
         parametric_requirements=frozen['parametric_requirements'],
         method=frozen['method'],
@@ -4095,6 +4357,17 @@ def _run_parametric_optimization(
         cursor += 1
         check_stop()
         if row['status'] == 'failed':
+            failed_batch_path = root / row['directory'] / 'batch.json'
+            if not failed_batch_path.is_file():
+                raise ValueError(f'failed parametric design {row["index"]} is missing batch.json on resume')
+            failed_batch_doc = json.loads(failed_batch_path.read_text(encoding='utf-8'))
+            exp_fail_wm = _extract_water_margins_from_batch_doc(
+                failed_batch_doc, ids, stage='raw_coarse', require_present=True,
+            )
+            if row.get('water_subcooling_margin') != exp_fail_wm:
+                raise ValueError(
+                    f'failed parametric design {row["index"]} water_subcooling_margin differs from batch.json'
+                )
             batch_control(row['index']).report_progress(100)
             return trailing_failures(cursor) >= max_consecutive_failures
         if row['status'] != 'completed':
@@ -4131,7 +4404,9 @@ def _run_parametric_optimization(
                         for c in result.get('conditions', ())
                     },
                     drag_sources=None,
-                    water_subcooling_margin=_extract_water_margins_from_batch_doc(result, ids, stage='raw_coarse'),
+                    water_subcooling_margin=_extract_water_margins_from_batch_doc(
+                        result, ids, stage='raw_coarse', require_present=True,
+                    ),
                 )
                 return trailing_failures(cursor) >= max_consecutive_failures
 
@@ -4171,7 +4446,9 @@ def _run_parametric_optimization(
                 point_verification_status='pending_fine_check',
                 condition_eligibility=cond_elig,
                 drag_sources=design_drag_summary,
-                water_subcooling_margin=_extract_water_margins_from_batch_doc(result, ids, stage='raw_coarse'),
+                water_subcooling_margin=_extract_water_margins_from_batch_doc(
+                    result, ids, stage='raw_coarse', require_present=True,
+                ),
             )
             if mode == 'pareto_q_dp' and record.get('ref_point') is None:
                 record['ref_point'] = parametric_reference_point(requirements, n_completed=1)

@@ -165,7 +165,7 @@ def _build_completed_water_study(
         is_formal = bool(spec.get('formal', formal))
         is_expl = bool(spec.get('exploration', not is_formal))
         margin_k = spec.get('margin_K')
-        wm_batch = {'C1': {'A': None, 'B': _wm_entry(margin_k, stage=None)}}
+        wm_batch = {'C1': {'A': None, 'B': _wm_entry(margin_k, stage=None) if margin_k is not None else None}}
         bdir = study_dir / f'design_{idx:04d}'
         _write_fake_batch(
             bdir,
@@ -646,3 +646,129 @@ def test_pr4d_d2d_fourth_consecutive_drop_last_slot_guard_and_rounded_coarse_pri
     assert rep_b['recommended_indices'] == [2]
     assert rep_b['recommendation_revision'] == 3
     pfc.audit_fine_check_evidence(dir_b, rep_b, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# 5. H3 regression: strict water margin audit, coarse fingerprint, and ranking binding
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_h3_strict_water_margin_audit_fingerprint_and_ranking_binding(tmp_path):
+    """H3 regression: missing/null history or batch water_subcooling_margin fails strict audit and changes fingerprint."""
+    specs = [
+        {'x': [0.85, 0.45, 0.45], 'Q_cold': 72000.0, 'dP_A': 12000.0, 'dP_B': 6000.0, 'margin_K': 16.0},
+        {'x': [1.05, 0.50, 0.48], 'Q_cold': 78000.0, 'dP_A': 16000.0, 'dP_B': 6000.0, 'margin_K': 17.0},
+    ]
+    study_dir, record = _build_completed_water_study(tmp_path / 'h3_study', designs=specs)
+    frozen_doc = json.loads((study_dir / 'optimization-input.json').read_text(encoding='utf-8'))
+    space, _, _, _ = pfc._reconstruct_space_and_policy(frozen_doc)
+    # Clean study passes strict audit and returns audited_coarse_water_margins.
+    audit_ok = pfc.audit_fine_check_evidence(study_dir, record, strict=True)
+    assert audit_ok['valid'] is True
+    assert set(audit_ok['audited_coarse_water_margins'].keys()) == {0, 1}
+    fp_orig = pfc._study_coarse_fingerprint(study_dir / 'optimization-input.json', record)
+
+    # 1. Deleting history[0]['water_subcooling_margin'] while leaving batch.json intact MUST fail strict audit
+    #    and change _study_coarse_fingerprint!
+    rec_del = deepcopy(record)
+    rec_del['history'][0].pop('water_subcooling_margin')
+    assert pfc._study_coarse_fingerprint(study_dir / 'optimization-input.json', rec_del) != fp_orig
+    with pytest.raises(pfc.FineCheckEvidenceError, match='water_subcooling_margin'):
+        pfc.audit_fine_check_evidence(study_dir, rec_del, strict=True)
+
+    # 2. Setting history[0]['water_subcooling_margin'] = None (whole-item null) MUST fail strict audit!
+    rec_null = deepcopy(record)
+    rec_null['history'][0]['water_subcooling_margin'] = None
+    assert pfc._study_coarse_fingerprint(study_dir / 'optimization-input.json', rec_null) != fp_orig
+    with pytest.raises(pfc.FineCheckEvidenceError, match='water_subcooling_margin'):
+        pfc.audit_fine_check_evidence(study_dir, rec_null, strict=True)
+
+    # 3. Tampering history[0] margin value changes _study_coarse_fingerprint AND fails strict audit.
+    rec_tamp = deepcopy(record)
+    rec_tamp['history'][0]['water_subcooling_margin']['C1']['B']['margin_min_lo_K'] = 10.0
+    assert pfc._study_coarse_fingerprint(study_dir / 'optimization-input.json', rec_tamp) != fp_orig
+    with pytest.raises(pfc.FineCheckEvidenceError, match='water_subcooling_margin'):
+        pfc.audit_fine_check_evidence(study_dir, rec_tamp, strict=True)
+
+    # 4. Removing water_subcooling_margin from batch.json condition MUST fail strict audit (never fabricate None/None).
+    bad_batch_dir = tmp_path / 'h3_bad_batch'
+    shutil.copytree(study_dir, bad_batch_dir)
+    b0_path = bad_batch_dir / 'design_0000' / 'batch.json'
+    b0_doc = json.loads(b0_path.read_text(encoding='utf-8'))
+    b0_doc['conditions'][0].pop('water_subcooling_margin')
+    b0_path.write_text(json.dumps(b0_doc, indent=2) + '\n', encoding='utf-8')
+    rec_bb = json.loads((bad_batch_dir / 'optimization.json').read_text(encoding='utf-8'))
+    rec_bb['history'][0]['water_subcooling_margin'] = {'C1': {'A': None, 'B': None}}
+    with pytest.raises(pfc.FineCheckEvidenceError, match='water_subcooling_margin'):
+        pfc.audit_fine_check_evidence(bad_batch_dir, rec_bb, strict=True)
+
+    # 5. Legitimate side-level None (e.g. non-water side A is None, or unavailable water side B is None) passes when batch matches!
+    specs_side_none = [
+        {'x': [0.85, 0.45, 0.45], 'Q_cold': 72000.0, 'dP_A': 12000.0, 'dP_B': 6000.0, 'margin_K': None},
+        {'x': [1.05, 0.50, 0.48], 'Q_cold': 78000.0, 'dP_A': 16000.0, 'dP_B': 6000.0, 'margin_K': 17.0},
+    ]
+    dir_sn, rec_sn = _build_completed_water_study(tmp_path / 'h3_side_none', designs=specs_side_none)
+    assert rec_sn['history'][0]['water_subcooling_margin'] == {'C1': {'A': None, 'B': None}}
+    assert pfc.audit_fine_check_evidence(dir_sn, rec_sn, strict=True)['valid'] is True
+
+    # 6. Verified water margins passed into _select_next_auto_candidate govern ranking over raw history.
+    cand_verified, has_other_v = pfc._select_next_auto_candidate(
+        rec_del, space, k_fine=3, objective_mode='pareto_q_dp',
+        verified_water_margins=audit_ok['audited_coarse_water_margins'],
+    )
+    assert (cand_verified, has_other_v) == (0, True)
+
+
+# ---------------------------------------------------------------------------
+# 6. M1 regression: Tier-2 ties preserve PR 4c representative order
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_m1_tier2_ties_preserve_pr4c_representative_order():
+    """M1 regression: equal finite or all-missing Tier-2 margins keep PR 4c [0, 3, 2] representative order."""
+    cfg = _air_water_config()
+    space = build_parametric_space(
+        [('C1', cfg, 0.877528, 12.0)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((0.7, 1.3), (0.35, 0.65)),
+        port_template='full_open',
+        arrangement='cross',
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+    )
+    # Exact Astra r1 M1 4-point formal front: (U, R) = (1.05, 0.50), (1.06, 0.60), (1.16, 0.67), (1.20, 0.80).
+    ur_points = [(1.05, 0.50), (1.06, 0.60), (1.16, 0.67), (1.20, 0.80)]
+
+    def _run_sequence(margins_list: list[float | None]) -> list[int]:
+        history = []
+        for idx, ((u_val, r_val), m_val) in enumerate(zip(ur_points, margins_list, strict=True)):
+            row = _make_history_row(idx, U=u_val, R=r_val, formal=True, exploration=False)
+            row['water_subcooling_margin'] = {'C1': {'A': None, 'B': _wm_entry(m_val) if m_val is not None else None}}
+            history.append(row)
+        rec = {
+            'objective_mode': 'pareto_q_dp',
+            'history': history,
+            'fine_checks': {},
+            'auto_fine_check_deferrals': {},
+        }
+        picked: list[int] = []
+        for _ in range(3):
+            nxt, _ = pfc._select_next_auto_candidate(rec, space, k_fine=3, objective_mode='pareto_q_dp')
+            if nxt is None:
+                break
+            picked.append(nxt)
+            rec['fine_checks'][str(nxt)] = _make_fc_entry(
+                nxt, status='passed_formal', U=ur_points[nxt][0], R=ur_points[nxt][1],
+            )
+        return picked
+
+    # 1. Baseline all 16 K (Tier 1): PR 4c representative order [0, 3, 2].
+    assert _run_sequence([16.0, 16.0, 16.0, 16.0]) == [0, 3, 2]
+    # 2. All 12 K (Tier 2 equal finite margin): MUST keep [0, 3, 2], NOT [0, 1, 2]!
+    assert _run_sequence([12.0, 12.0, 12.0, 12.0]) == [0, 3, 2]
+    # 3. All missing (Tier 2 all None): MUST keep [0, 3, 2], NOT [0, 1, 2]!
+    assert _run_sequence([None, None, None, None]) == [0, 3, 2]
+    # 4. Unequal Tier-2 margins: strictly descending finite margin, missing last -> [1, 2, 0] (3 is None -> last).
+    assert _run_sequence([10.0, 14.0, 12.0, None]) == [1, 2, 0]
+    # 5. Mixed unequal + tie: idx 1 (14 K) passes first, then remaining 2 slots on {0, 2, 3} tied at 12 K pick [0, 3] (lowest R, highest U)!
+    assert _run_sequence([12.0, 14.0, 12.0, 12.0]) == [1, 0, 3]

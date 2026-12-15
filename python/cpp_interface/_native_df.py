@@ -73,7 +73,7 @@ def fixed(topology, lengths, walls):
     return k, f
 
 
-def pressure(topology, length, wall, *values, compressible=False, strict=False):
+def _pressure_with_fn(native_fn, topology, length, wall, *values, compressible=False, strict=False):
     reject_boolean(length)
     reject_boolean(wall)
     try:
@@ -81,11 +81,10 @@ def pressure(topology, length, wall, *values, compressible=False, strict=False):
     except ValueError as failure:
         raise ValueError(fixed_geometry_error()) from failure
     packed = [real_scalar(value, allow_nonfinite=True) for value in values]
-    name = 'df_compressible' if compressible else 'df_incompressible'
     arguments = [TOPOLOGY_CODES[topology], length, wall, *packed]
     if compressible:
         arguments.append(bool(strict))
-    status, message, fp_failure, payload = getattr(_module(), name)(*arguments)
+    status, message, fp_failure, payload = native_fn(*arguments)
     _pressure_failure(status, message, fp_failure)
     dP, outlet_squared, no_positive_outlet, events = payload
     _properties._floating_events(events)
@@ -93,6 +92,25 @@ def pressure(topology, length, wall, *values, compressible=False, strict=False):
     if compressible:
         return result, outlet_squared, bool(no_positive_outlet)
     return result
+
+
+def pressure(topology, length, wall, *values, compressible=False, strict=False):
+    name = 'df_compressible' if compressible else 'df_incompressible'
+    native_fn = getattr(_module(), name)
+    return _pressure_with_fn(native_fn, topology, length, wall, *values, compressible=compressible, strict=strict)
+
+
+def pressure_caller(*, compressible=False):
+    """Verify the preparation extension once and return a bound native pressure callable for one pool."""
+    name = 'df_compressible' if compressible else 'df_incompressible'
+    native_fn = getattr(_module(), name)
+
+    def _bound_pressure(topology, length, wall, *values, strict=False):
+        return _pressure_with_fn(
+            native_fn, topology, length, wall, *values, compressible=compressible, strict=strict,
+        )
+
+    return _bound_pressure
 
 
 def pressure_gradient(rho, mu, u, permeability, inertial):
@@ -199,14 +217,15 @@ def co2_factors():
     return float(k), float(f)
 
 
-def quick_side_selection(topology, fluid, cell_mm, wall_mm):
-    """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
+def _quick_side_selection_with_fn(native_fn, topology, fluid, cell_mm, wall_mm):
     code = geometry_topology(topology)
     fluid_code = next((i for i, name in enumerate(('air', 'water', 'sco2', 'co2')) if name == fluid), 4)
-    supported, geom_transfer, scale_F, campaign, scope, reason = _call(
-        'quick_side_selection', code, fluid_code,
+    status, message, result = native_fn(
+        code, fluid_code,
         real_scalar(cell_mm, name='L_cell_mm'), real_scalar(wall_mm, name='t_wall_mm'),
     )
+    _raise_status(status, message)
+    supported, geom_transfer, scale_F, campaign, scope, reason = result
     return dict(
         supported=bool(supported),
         geometry_transfer=bool(geom_transfer),
@@ -215,6 +234,21 @@ def quick_side_selection(topology, fluid, cell_mm, wall_mm):
         scope=str(scope),
         reason=str(reason),
     )
+
+
+def quick_side_selection(topology, fluid, cell_mm, wall_mm):
+    """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
+    return _quick_side_selection_with_fn(_module().df_quick_side_selection, topology, fluid, cell_mm, wall_mm)
+
+
+def quick_side_selection_caller():
+    """Verify the preparation extension once and return a bound Quick Design selector for one pool."""
+    native_fn = _module().df_quick_side_selection
+
+    def _bound_quick_side_selection(topology, fluid, cell_mm, wall_mm):
+        return _quick_side_selection_with_fn(native_fn, topology, fluid, cell_mm, wall_mm)
+
+    return _bound_quick_side_selection
 
 
 def _column_major(value):
@@ -253,3 +287,7 @@ def row_means(permeability, inertial):
     _call('row_means', *permeability.shape, k_flat, f_flat,
           _column_major(permeability), _column_major(inertial), kr, fr)
     return kr, fr
+
+
+_UNPATCHED_PRESSURE = pressure
+_UNPATCHED_QUICK_SIDE_SELECTION = quick_side_selection

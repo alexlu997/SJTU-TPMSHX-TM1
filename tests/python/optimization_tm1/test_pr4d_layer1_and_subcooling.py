@@ -198,7 +198,8 @@ def test_l1a_exact_boundary_nextafter_and_sF_scaling_against_native_quick_design
     dp_qd = float(frac_a) * 192362.0
     assert dp_direct == pytest.approx(dp_qd, rel=1e-12, abs=1e-9)
 
-    # 2. Exact boundary and nextafter on L_dom_m where native_df.pressure transitions to no_positive_outlet.
+    # 2. Independent native boundary + nextafter on L_dom_m (bisected directly on _native_df.pressure,
+    #    NOT on parametric_space itself, so mutating G/L/sF in parametric_space fails immediately).
     cfg_lim = _make_config(
         fluid_a=FluidConfig(type='air', T_in_K=422.0, P_in_Pa=192362.0),
         fluid_b=FluidConfig(type='water', T_in_K=300.0, P_in_Pa=101325.0),
@@ -218,26 +219,54 @@ def test_l1a_exact_boundary_nextafter_and_sF_scaling_against_native_quick_design
         screen_inlet_re=False,
         preparation_extrap_allow=True,
     )
-    # Bisect L_dom_m to find the exact float64 transition of no_positive_outlet on side A.
+    eps_side_ind = 0.5 * float(tpms_geometry.compute_geometry('Gyroid', 6.0, 0.6)['epsilon'])
+    sF_ind = float(_native_df.quick_side_selection('Gyroid', 'air', 6.0, 0.6)['scale_F'])
+    T_min_ind = min(422.0, 300.0)
+    mu_ind = float(fluid_props.get('air').mu(T_min_ind, 192362.0))
+    G_ind = 0.877528 / (eps_side_ind * 0.50 * 0.50)
+
+    def _native_no_pos(L_val: float) -> bool:
+        _, _, no_p = _native_df.pressure(
+            'Gyroid', 6.0, 0.6, sF_ind * G_ind, T_min_ind, 192362.0, mu_ind, L_val / sF_ind,
+            compressible=True, strict=False,
+        )
+        return bool(no_p)
+
     lo_L, hi_L = 0.3, 4.0
-    assert sp._check_raw_analytic_feasibility([lo_L, 6.0])['feasible'] is True
-    assert sp._check_raw_analytic_feasibility([hi_L, 6.0])['feasible'] is False
+    assert _native_no_pos(lo_L) is False
+    assert _native_no_pos(hi_L) is True
     for _ in range(80):
         mid = 0.5 * (lo_L + hi_L)
         if mid == lo_L or mid == hi_L:
             break
-        res = sp._check_raw_analytic_feasibility([mid, 6.0])
-        if res['feasible']:
-            lo_L = mid
-        else:
+        if _native_no_pos(mid):
             hi_L = mid
+        else:
+            lo_L = mid
+    assert math.nextafter(lo_L, math.inf) == hi_L
+    dp_ok_ind, _, _ = _native_df.pressure(
+        'Gyroid', 6.0, 0.6, sF_ind * G_ind, T_min_ind, 192362.0, mu_ind, lo_L / sF_ind,
+        compressible=True, strict=False,
+    )
+
     v_ok = sp._check_raw_analytic_feasibility([lo_L, 6.0])
     v_bad = sp._check_raw_analytic_feasibility([hi_L, 6.0])
     assert v_ok['feasible'] is True
     assert v_bad['feasible'] is False
     assert v_bad['rejection_stage'] == 'l1a_air_df'
     assert any('air_1d_pressure_collapse_risk' in r for r in v_bad['reasons'])
-    assert math.nextafter(lo_L, math.inf) == hi_L
+    # Verify production path matches exact independent G, L_flow, scale_F, and dp/Pin on both neighbors.
+    diag_ok = v_ok['air_1d_df']['C1.A']
+    assert diag_ok['G_kg_m2_s'] == pytest.approx(G_ind, rel=1e-12, abs=0.0)
+    assert diag_ok['L_flow_m'] == pytest.approx(lo_L, rel=0.0, abs=0.0)
+    assert diag_ok['scale_F'] == pytest.approx(sF_ind, rel=1e-12, abs=0.0)
+    assert diag_ok['dp_1d_over_Pin'] == pytest.approx(float(dp_ok_ind) / 192362.0, rel=1e-12, abs=1e-12)
+    assert diag_ok['no_positive_outlet'] is False
+    assert v_bad['air_1d_df']['C1.A']['no_positive_outlet'] is True
+    # Batch screen agrees identically on both adjacent float64 neighbors.
+    mask_lim, st_lim = sp.screen_candidates_with_stats(np.asarray([[lo_L, 6.0], [hi_L, 6.0]], dtype=np.float64))
+    assert mask_lim.tolist() == [True, False]
+    assert st_lim['rejection_counts']['l1a_air_df'] == 1
 
     # 3. quick_side_selection scale_F <= 3D prepared scale_F on air (Gyroid & Diamond, experimental & cfd_smooth).
     for tpms, L_c, t_w in (('Gyroid', 7.0, 0.6), ('Gyroid', 6.0, 0.4), ('Diamond', 7.0, 0.6), ('Diamond', 6.5, 0.4)):
@@ -474,9 +503,29 @@ def test_l1b_rounding_ties_clamping_zero_grid_ports_and_f2_examples():
         [('C1', c_var_p, 0.55, 0.55)],
         variables=('L_dom_m', 'Lz_m', 'w_frac', 'in_ctr_frac', 'out_ctr_frac'),
         bounds=((0.7, 1.1), (0.4, 0.6), (0.20, 0.40), (0.65, 0.80), (0.20, 0.35)),
-        port_template={'kind': 'partial_template', 'side_B': {'dir': 5}},
+        port_template={
+            'kind': 'partial_template',
+            'side_B': {
+                'dir': 5,
+                'in_z_w_frac': 0.501,
+                'in_z_ctr_frac': 0.501,
+                'out_z_w_frac': 0.499,
+                'out_z_ctr_frac': 0.499,
+            },
+        },
         arrangement='cross',
     )
+    # Independent expected values for local second-transverse port on dir=5 (cross1=L_dom_m, cross2=H_dom_m=0.45 m=450 mm):
+    # in_z raw edges: (0.501 +/- 0.2505)*450 = [112.725, 338.175] -> [113, 338] mm -> w=225/450=0.5, ctr=225.5/450
+    # out_z raw edges: (0.499 +/- 0.2495)*450 = [112.275, 336.825] -> [112, 337] mm -> w=225/450=0.5, ctr=224.5/450
+    rx_z, rtpl_z, _rlens_z, ok_z, _ = prnd.round_parametric_geometry(sp_z_port, [0.8006, 0.4504, 0.30, 0.75, 0.25])
+    assert ok_z is True and rx_z is not None
+    assert rx_z[0] == 0.801 and rx_z[1] == 0.45
+    assert rtpl_z['side_B']['in_z_w_frac'] == pytest.approx(225.0 / 450.0, rel=0.0, abs=1e-15)
+    assert rtpl_z['side_B']['in_z_ctr_frac'] == pytest.approx(225.5 / 450.0, rel=0.0, abs=1e-15)
+    assert rtpl_z['side_B']['out_z_w_frac'] == pytest.approx(225.0 / 450.0, rel=0.0, abs=1e-15)
+    assert rtpl_z['side_B']['out_z_ctr_frac'] == pytest.approx(224.5 / 450.0, rel=0.0, abs=1e-15)
+
     rng = np.random.default_rng(99)
     for sp_b in (sp_fixed_tpl, sp_z_port, sp_fo):
         pts = sp_b.lower + rng.random((128, sp_b.dim)) * (sp_b.upper - sp_b.lower)
@@ -487,6 +536,99 @@ def test_l1b_rounding_ties_clamping_zero_grid_ports_and_f2_examples():
             r4c = pfc.round_parametric_design(sp_b, pts[i])
             if sp_b._check_raw_analytic_feasibility(pts[i])['feasible']:
                 assert bool(r4c['analytic_feasible']) is bool(sc['feasible'])
+
+
+def test_h2_batch_rounding_decimal_parity_exact_limits_and_grids():
+    """H2 regression: batch rounding matches scalar Decimal exactly at 1.001, neighbor floats, mass limit, and 0.1/0.05 mm grids."""
+    from tm1.applications.optimization import parametric_optimizer as opt
+    from tests.python.optimization_tm1.test_parametric_optimizer import _air_3d_config
+
+    # 1. Exact Astra r1 H2 reproducer: 1001 * 0.001 = 1.0010000000000001 vs Decimal('1.001') = 1.001 at V_max_m3 = 0.25025.
+    cfg = _air_3d_config()
+    sp_v = build_parametric_space(
+        [('C1', cfg, 0.877528, 1.21156)],
+        variables=('L_dom_m', 'H_dom_m'),
+        bounds=((1.0006, 1.0014), (0.4998, 0.5002)),
+        port_template='full_open',
+        arrangement='cross',
+        V_max_m3=0.25025,
+    )
+    x_exact_case = np.asarray([[1.0009, 0.5]], dtype=np.float64)
+    vec_r = sp_v._try_vectorized_round_batch(x_exact_case)
+    assert vec_r is not None
+    x_vec_r, needs_sc = vec_r
+    rx_sc, _, _, ok_sc, _ = prnd.round_parametric_geometry(sp_v, [1.0009, 0.5])
+    assert ok_sc and rx_sc == [1.001, 0.5]
+    assert not bool(needs_sc[0])
+    assert x_vec_r[0].tolist() == rx_sc  # exact float64 1.001, NOT 1.0010000000000001!
+
+    sc_v = sp_v.check_analytic_feasibility([1.0009, 0.5])
+    mask_v, st_v = sp_v.screen_candidates_with_stats(x_exact_case)
+    assert sc_v['feasible'] is True and bool(mask_v[0]) is True
+    assert st_v['rejection_counts']['l1b_rounded'] == 0
+
+    # Neighbor floats around 1.001 and 1.0005/1.0015 boundaries, comparing coordinates, verdict, and rejection_stage.
+    l_probes = [
+        math.nextafter(1.0006, math.inf),
+        1.0009,
+        math.nextafter(1.001, -math.inf),
+        1.001,
+        math.nextafter(1.001, math.inf),
+        1.0013999999999998,
+    ]
+    h_probes = [math.nextafter(0.5, -math.inf), 0.5, math.nextafter(0.5, math.inf)]
+    probe_grid = np.asarray([[lv, hv] for lv in l_probes for hv in h_probes], dtype=np.float64)
+    p_mask, p_st = sp_v.screen_candidates_with_stats(probe_grid)
+    vr_grid = sp_v._try_vectorized_round_batch(probe_grid)
+    assert vr_grid is not None
+    for idx_p, row_p in enumerate(probe_grid):
+        sc_p = sp_v.check_analytic_feasibility(row_p)
+        assert bool(p_mask[idx_p]) is bool(sc_p['feasible'])
+        if not sc_p['feasible']:
+            stage_idx = int(p_st['stage_codes'][idx_p])
+            assert PRESCREEN_REJECTION_STAGES[stage_idx - 1] == sc_p['rejection_stage']
+        if not vr_grid[1][idx_p]:
+            rx_p, _, _, ok_p, _ = prnd.round_parametric_geometry(sp_v, row_p)
+            assert ok_p and vr_grid[0][idx_p].tolist() == rx_p
+
+    # Exact Sobol seed=7 max_trials=8 check from Astra r1 H2 (must NOT exhaust initial pool!).
+    init_x, _, _, _ = opt.select_initial_designs(sp_v, n_init=2, seed=7, max_trials=8)
+    assert init_x.shape == (2, 2)
+    for row_init in init_x:
+        assert sp_v.check_analytic_feasibility(row_init)['feasible'] is True
+
+    # 2. Exact mass limit + 0.1 mm (L_cell_mm) and 0.05 mm (t_wall_mm) grid steps (e.g. 7.1, 6.3, 0.35, 0.45).
+    from tm1.applications.optimization.parametric_objectives import core_solid_mass_kg
+
+    exact_mass = float(core_solid_mass_kg('Gyroid', 7.1, 0.35, 1.001, 0.5, 0.5, 7900.0)['core_mass_kg'])
+    sp_m = build_parametric_space(
+        [('C1', cfg, 0.877528, 1.21156)],
+        variables=('L_dom_m', 'L_cell_mm', 't_wall_mm'),
+        bounds=((1.0006, 1.0014), (7.06, 7.14), (0.33, 0.37)),
+        port_template='full_open',
+        arrangement='cross',
+        M_max_kg=exact_mass,
+    )
+    m_pts = np.asarray([
+        [1.0009, 7.09, 0.349],
+        [math.nextafter(1.001, -math.inf), math.nextafter(7.1, -math.inf), math.nextafter(0.35, -math.inf)],
+        [1.001, 7.1, 0.35],
+        [math.nextafter(1.001, math.inf), math.nextafter(7.1, math.inf), math.nextafter(0.35, math.inf)],
+        [1.0012, 7.12, 0.36],
+    ], dtype=np.float64)
+    vr_m = sp_m._try_vectorized_round_batch(m_pts)
+    assert vr_m is not None
+    m_mask, m_st = sp_m.screen_candidates_with_stats(m_pts)
+    for idx_m, row_m in enumerate(m_pts):
+        sc_m = sp_m.check_analytic_feasibility(row_m)
+        assert bool(m_mask[idx_m]) is bool(sc_m['feasible'])
+        if not sc_m['feasible']:
+            assert PRESCREEN_REJECTION_STAGES[int(m_st['stage_codes'][idx_m]) - 1] == sc_m['rejection_stage']
+        if not vr_m[1][idx_m]:
+            rx_m, _, _, ok_m, _ = prnd.round_parametric_geometry(sp_m, row_m)
+            assert ok_m and vr_m[0][idx_m].tolist() == rx_m
+    # Exact rounded point [1.001, 7.1, 0.35] hits exact M_max_kg and MUST pass both scalar and batch!
+    assert bool(m_mask[0]) is True and bool(m_mask[2]) is True
 
 
 # ---------------------------------------------------------------------------
@@ -589,38 +731,86 @@ def test_l1c_four_fluid_bounds_nextafter_and_native_preparation_parity(monkeypat
         re_ref = float(v0['inlet_re']['C1'][test_side])
         assert re_ref > 0.0
 
-        # Check lower-below, lower-inside, upper-inside, upper-above around [re_lo, re_hi].
-        for scale_target, should_pass in (
-            (re_lo * 0.995, False),
-            (re_lo * 1.005, True),
-            (re_hi * 0.995, True),
-            (re_hi * 1.005, False),
-        ):
-            mdot_test = 0.05 * (scale_target / re_ref)
-            ma, mb = (mdot_test, other_mdot) if test_side == 'A' else (other_mdot, mdot_test)
-            sp_t = build_parametric_space(
-                [('C1', cfg0, ma, mb)],
-                variables=('L_cell_mm', 't_wall_mm'),
-                bounds=((6.0, 8.0), (0.3, 0.6)),
-                port_template='full_open',
-                arrangement='cross',
-                screen_rounded=False,
-                screen_air_1d_df=False,
-            )
-            verdict = sp_t._check_raw_analytic_feasibility([7.0, 0.6])
-            assert verdict['feasible'] is should_pass, (
-                f'{label} side={test_side} target_Re={scale_target}: expected feasible={should_pass}, got {verdict}'
-            )
-            if not should_pass:
-                assert verdict['rejection_stage'] == 'l1c_inlet_re'
+        # Check true ULP-level nextafter neighborhood (-3, -2, -1, 0, +1, +2, +3 steps) at BOTH bounds
+        # (4 fluids x 2 bounds x 7 = 56 samples) using the ACTUAL built condition configs from build_condition_configs!
+        def _step_ulp(val: float, steps: int) -> float:
+            out_v = float(val)
+            direction = math.inf if steps > 0 else -math.inf
+            for _ in range(abs(steps)):
+                out_v = math.nextafter(out_v, direction)
+            return out_v
 
-            # Native parity: prepare_fixed_mass_flow_case MUST agree on admission vs rejection!
-            if should_pass:
-                case = prepare_fixed_mass_flow_case(cfg0, mass_flow_A_kg_s=ma, mass_flow_B_kg_s=mb, case_id=f'p-{label}')
-                assert case is not None
-            else:
-                with pytest.raises(ValueError):
-                    prepare_fixed_mass_flow_case(cfg0, mass_flow_A_kg_s=ma, mass_flow_B_kg_s=mb, case_id=f'p-{label}')
+        for target_re in (re_lo, re_hi):
+            mdot_exact = 0.05 * (target_re / re_ref)
+            for ulp_shift in (-3, -2, -1, 0, 1, 2, 3):
+                mdot_test = _step_ulp(mdot_exact, ulp_shift)
+                ma, mb = (mdot_test, other_mdot) if test_side == 'A' else (other_mdot, mdot_test)
+                sp_t = build_parametric_space(
+                    [('C1', cfg0, ma, mb)],
+                    variables=('L_cell_mm', 't_wall_mm'),
+                    bounds=((6.0, 8.0), (0.3, 0.6)),
+                    port_template='full_open',
+                    arrangement='cross',
+                    screen_rounded=False,
+                    screen_air_1d_df=False,
+                )
+                built_cfg = sp_t.build_condition_configs([7.0, 0.6])[0][1]
+                try:
+                    prepare_fixed_mass_flow_case(
+                        built_cfg, mass_flow_A_kg_s=ma, mass_flow_B_kg_s=mb, case_id=f'p-{label}',
+                    )
+                    native_ok = True
+                except ValueError:
+                    native_ok = False
+                verdict = sp_t._check_raw_analytic_feasibility([7.0, 0.6])
+                b_mask, b_st = sp_t.screen_candidates_with_stats(np.asarray([[7.0, 0.6]], dtype=np.float64))
+                assert verdict['feasible'] is native_ok, (
+                    f'{label} side={test_side} bound={target_re} ulp={ulp_shift}: '
+                    f'native={native_ok}, scalar={verdict}'
+                )
+                assert bool(b_mask[0]) is native_ok
+                if not native_ok:
+                    assert verdict['rejection_stage'] == 'l1c_inlet_re'
+                    assert b_st['rejection_counts']['l1c_inlet_re'] == 1
+
+    # Independent DF node boundary check ([4.0, 8.0] x [0.3, 0.6] mm) matching native preparation.
+    cfg_df_b = _make_config(
+        fluid_a=FluidConfig(type='air', T_in_K=422.0, P_in_Pa=192362.0),
+        fluid_b=FluidConfig(type='water', T_in_K=300.0, P_in_Pa=101325.0),
+        L_dom_m=0.10, H_dom_m=0.05, Lz_m=0.05,
+        Nx=6, Ny=4, Nz=4, df_mode='cfd_smooth', extrap_allow=False,
+    )
+    # Out-of-domain DF bounds rejected at space construction; exact [4.0, 8.0] x [0.3, 0.6] bounds + nextafter outside checked.
+    with pytest.raises(ValueError, match='CFD domain'):
+        build_parametric_space(
+            [('C1', cfg_df_b, 0.015, 0.05)],
+            variables=('L_cell_mm', 't_wall_mm'),
+            bounds=((3.9, 8.0), (0.3, 0.6)),
+            port_template='full_open',
+            arrangement='cross',
+        )
+    sp_df_b = build_parametric_space(
+        [('C1', cfg_df_b, 0.015, 0.05)],
+        variables=('L_cell_mm', 't_wall_mm'),
+        bounds=((4.0, 8.0), (0.3, 0.6)),
+        port_template='full_open',
+        arrangement='cross',
+        screen_rounded=False,
+        screen_air_1d_df=False,
+        preparation_extrap_allow=True,
+    )
+    df_probes = [
+        ([4.0, 0.3], True),
+        ([8.0, 0.6], True),
+        ([math.nextafter(4.0, -math.inf), 0.3], False),
+        ([math.nextafter(8.0, math.inf), 0.6], False),
+        ([6.0, math.nextafter(0.3, -math.inf)], False),
+        ([6.0, math.nextafter(0.6, math.inf)], False),
+    ]
+    df_mask, _ = sp_df_b.screen_candidates_with_stats(np.asarray([p[0] for p in df_probes], dtype=np.float64))
+    for i_df, (pt_df, exp_ok) in enumerate(df_probes):
+        v_df = sp_df_b._check_raw_analytic_feasibility(pt_df)
+        assert v_df['feasible'] is exp_ok and bool(df_mask[i_df]) is exp_ok
 
     # Exact CO2 Pr out-of-window rejection parity (high temperature -> Pr < 1.01372).
     cfg_co2_pr = _make_config(
@@ -641,8 +831,9 @@ def test_l1c_four_fluid_bounds_nextafter_and_native_preparation_parity(monkeypat
     v_pr = sp_co2_pr._check_raw_analytic_feasibility([7.0, 0.6])
     assert v_pr['feasible'] is False and v_pr['rejection_stage'] == 'l1c_inlet_re'
     assert any('inlet_pr_outside_window' in r for r in v_pr['reasons'])
+    built_co2_pr = sp_co2_pr.build_condition_configs([7.0, 0.6])[0][1]
     with pytest.raises(ValueError):
-        prepare_fixed_mass_flow_case(cfg_co2_pr, mass_flow_A_kg_s=0.05, mass_flow_B_kg_s=0.05, case_id='co2-pr-bad')
+        prepare_fixed_mass_flow_case(built_co2_pr, mass_flow_A_kg_s=0.05, mass_flow_B_kg_s=0.05, case_id='co2-pr-bad')
 
 
 # ---------------------------------------------------------------------------
