@@ -165,7 +165,11 @@ def _build_completed_water_study(
         is_formal = bool(spec.get('formal', formal))
         is_expl = bool(spec.get('exploration', not is_formal))
         margin_k = spec.get('margin_K')
-        wm_batch = {'C1': {'A': None, 'B': _wm_entry(margin_k, stage=None) if margin_k is not None else None}}
+        if 'water_margin_B' in spec:
+            wm_b = deepcopy(spec['water_margin_B'])
+        else:
+            wm_b = _wm_entry(margin_k, stage=None) if margin_k is not None else None
+        wm_batch = {'C1': {'A': None, 'B': wm_b}}
         bdir = study_dir / f'design_{idx:04d}'
         _write_fake_batch(
             bdir,
@@ -772,3 +776,204 @@ def test_pr4d_m1_tier2_ties_preserve_pr4c_representative_order():
     assert _run_sequence([10.0, 14.0, 12.0, None]) == [1, 2, 0]
     # 5. Mixed unequal + tie: idx 1 (14 K) passes first, then remaining 2 slots on {0, 2, 3} tied at 12 K pick [0, 3] (lowest R, highest U)!
     assert _run_sequence([12.0, 14.0, 12.0, 12.0]) == [1, 0, 3]
+
+
+# ---------------------------------------------------------------------------
+# 7. r2 H1 regression: water-margin producer structures and Tier-2 ordering
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_r2_h1_water_margin_validator_and_diagnostic_tier2_ordering(tmp_path, monkeypatch):
+    """r2 H1 regression: accept exact 3 multi_condition.py structures, reject unknown/contradictory, keep diagnostic last in Tier 2."""
+    from functools import partial
+    from types import SimpleNamespace
+    import numpy as np
+    from tm1.applications.optimization import multi_condition as mc
+
+    # 1. Exact producer diagnostic_unavailable via real Stage-1 scan exhaustion (t_max_scan=350 K).
+    field_diag = SimpleNamespace(
+        run_status={'execution': 'completed', 'converged': True},
+        metadata={'parameters': {'fluid_type_A': 'air', 'fluid_type_B': 'water'}},
+        fields={
+            'Tb': np.array([300.0, 310.0], dtype=np.float64),
+            'P_report_B': np.array([101325.0, 101325.0], dtype=np.float64),
+        },
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            mc,
+            'exact_field_subcooling_margin_K',
+            partial(mc.exact_field_subcooling_margin_K, t_max_scan=350.0),
+        )
+        real_diag_wm = mc.extract_water_subcooling_margins(field_diag)
+    assert real_diag_wm['A'] is None
+    assert real_diag_wm['B']['status'] == 'diagnostic_unavailable'
+    assert real_diag_wm['B']['margin_min_lo_K'] is None
+    assert real_diag_wm['B']['diagnostic_error']
+
+    # 2. Direct validator checks: accept exact 3 producer structures, reject unknown or contradictory entries.
+    pfc._validate_water_margin_side_entry(None, 'ok_none')
+    pfc._validate_water_margin_side_entry(_wm_entry(14.0, stage=None), 'ok_avail')
+    pfc._validate_water_margin_side_entry(real_diag_wm['B'], 'ok_diag')
+
+    bad_entries = [
+        ('non_boiling_diagnostic_never_produced', {'status': 'non_boiling_diagnostic', 'margin_min_lo_K': None}),
+        ('unknown_status', {'status': 'bogus_status', 'margin_min_lo_K': None}),
+        ('missing_status', {'margin_min_lo_K': 12.0}),
+        ('avail_none_lo', {'status': 'available', 'margin_min_lo_K': None, 'diagnostic_error': None}),
+        ('avail_nan_lo', {'status': 'available', 'margin_min_lo_K': float('nan'), 'diagnostic_error': None}),
+        ('avail_bool_lo', {'status': 'available', 'margin_min_lo_K': True, 'diagnostic_error': None}),
+        ('avail_hi_lt_lo', {'status': 'available', 'margin_min_lo_K': 12.0, 'margin_min_hi_K': 11.0, 'diagnostic_error': None}),
+        ('avail_with_err', {'status': 'available', 'margin_min_lo_K': 12.0, 'diagnostic_error': 'should be None'}),
+        ('diag_with_lo', {'status': 'diagnostic_unavailable', 'margin_min_lo_K': 10.0, 'diagnostic_error': 'err'}),
+        ('diag_with_hi', {'status': 'diagnostic_unavailable', 'margin_min_lo_K': None, 'margin_min_hi_K': 10.0, 'diagnostic_error': 'err'}),
+        ('diag_empty_err', {'status': 'diagnostic_unavailable', 'margin_min_lo_K': None, 'diagnostic_error': '   '}),
+        ('diag_none_err', {'status': 'diagnostic_unavailable', 'margin_min_lo_K': None, 'diagnostic_error': None}),
+    ]
+    for label, entry in bad_entries:
+        with pytest.raises(ValueError):
+            pfc._validate_water_margin_side_entry(entry, label)
+
+    # 3. Real diagnostic_unavailable passes strict audit and ranks strictly LAST in Tier 2!
+    specs_diag = [
+        {'x': [0.80, 0.45, 0.45], 'Q_cold': 1.05 * 65000.0, 'dP_A': 0.50 * 25000.0, 'dP_B': 6000.0, 'water_margin_B': real_diag_wm['B']},
+        {'x': [0.88, 0.45, 0.45], 'Q_cold': 1.12 * 65000.0, 'dP_A': 0.62 * 25000.0, 'dP_B': 6000.0, 'margin_K': 11.0},
+        {'x': [0.96, 0.45, 0.45], 'Q_cold': 1.20 * 65000.0, 'dP_A': 0.78 * 25000.0, 'dP_B': 6000.0, 'margin_K': 14.0},
+    ]
+    study_dir, rec = _build_completed_water_study(tmp_path / 'h1_diag_tier2', designs=specs_diag, k_fine=3)
+    audit = pfc.audit_fine_check_evidence(study_dir, rec, strict=True)
+    assert audit['valid'] is True
+
+    frozen = json.loads((study_dir / 'optimization-input.json').read_text(encoding='utf-8'))
+    space, *_ = pfc._reconstruct_space_and_policy(frozen)
+    picked: list[int] = []
+    rec_sim = deepcopy(rec)
+    for _ in range(3):
+        nxt, _ = pfc._select_next_auto_candidate(
+            rec_sim, space, k_fine=3, objective_mode='pareto_q_dp',
+            verified_water_margins=audit['audited_coarse_water_margins'],
+        )
+        assert nxt is not None
+        picked.append(nxt)
+        u_val = float(rec_sim['history'][nxt]['objectives']['U'])
+        r_val = float(rec_sim['history'][nxt]['objectives']['R'])
+        rec_sim['fine_checks'][str(nxt)] = _make_fc_entry(nxt, status='passed_formal', U=u_val, R=r_val)
+    # 14.0 K (idx 2) -> 11.0 K (idx 1) -> diagnostic_unavailable (idx 0, strictly last).
+    assert picked == [2, 1, 0]
+
+
+# ---------------------------------------------------------------------------
+# 8. r2 H2 regression: Tier-2 duplicate (U, R) top group continues to lower groups
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_r2_h2_tier2_duplicate_ur_group_continues_to_lower_groups(tmp_path, monkeypatch):
+    """r2 H2 regression: when top Tier-2 group has duplicate (U, R) with passed point, continue to lower groups."""
+    from tm1.applications.optimization.parametric_optimizer import PausedRun
+
+    # Exact Astra r2 ties.py / ties_disk.py 4-point formal front:
+    # points 0 & 1 share identical (U, R) = (1.05, 0.50) and top margin 14.0 K.
+    vals = [(1.05, 0.50), (1.05, 0.50), (1.16, 0.67), (1.20, 0.80)]
+    cfg = _air_water_config()
+    space = build_parametric_space(
+        [('C1', cfg, 0.877528, 12.0)],
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.75, 1.25), (0.40, 0.60), (0.40, 0.60)),
+        port_template='full_open',
+        arrangement='cross',
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+    )
+
+    # 1. Pure selector checks: [14,14,12,10], [14,14,12,12], and [14,14,12,None] ALL select [0, 2, 3].
+    for margins in ([14.0, 14.0, 12.0, 10.0], [14.0, 14.0, 12.0, 12.0], [14.0, 14.0, 12.0, None]):
+        rows = [_make_history_row(i, U=u, R=r, formal=True, exploration=False) for i, (u, r) in enumerate(vals)]
+        for i, row in enumerate(rows):
+            row['water_subcooling_margin'] = {'C1': {'A': None, 'B': _wm_entry(margins[i])}}
+        rec = {'objective_mode': 'pareto_q_dp', 'history': rows, 'fine_checks': {}, 'auto_fine_check_deferrals': {}}
+        picked: list[int] = []
+        for _ in range(3):
+            nxt, _ = pfc._select_next_auto_candidate(rec, space, k_fine=3, objective_mode='pareto_q_dp')
+            if nxt is None:
+                break
+            picked.append(nxt)
+            rec['fine_checks'][str(nxt)] = _make_fc_entry(nxt, status='passed_formal', U=vals[nxt][0], R=vals[nxt][1])
+        assert picked == [0, 2, 3], f'margins={margins}: got {picked}'
+
+    # 2. Full on-disk run_automatic_fine_checks (continuous AND pause-after-first-point + resume).
+    specs = [
+        {'x': [l_val, 0.45, 0.45], 'Q_cold': u * 65000.0, 'dP_A': r * 25000.0, 'dP_B': 6000.0, 'margin_K': m}
+        for l_val, (u, r), m in zip((0.80, 0.85, 0.90, 0.95), vals, (14.0, 14.0, 12.0, 10.0), strict=True)
+    ]
+
+    def _make_fake_eval(calls_log: list[int], policy: dict):
+        def _fake(conds, *, output_dir, **kwargs):
+            dest = Path(output_dir)
+            idx = int(re.search(r'(?:coarse|design)_(\d+)', dest.name).group(1))
+            s = specs[idx]
+            if not dest.name.startswith('rounded_coarse_'):
+                calls_log.append(idx)
+            return _write_fake_batch(
+                dest,
+                conds,
+                metrics_fn=lambda *a, s=s: {
+                    'Q_hot': s['Q_cold'], 'Q_cold': s['Q_cold'], 'dP_A': s['dP_A'], 'dP_B': s['dP_B'],
+                },
+                formal=True,
+                exploration=False,
+                low_re_share=None,
+                policy=policy,
+                water_margins={'C1': {'A': None, 'B': _wm_entry(12.0, stage=None)}},
+            )
+        return _fake
+
+    # 2a. Continuous run.
+    cont_dir, cont_rec = _build_completed_water_study(tmp_path / 'h2_ties_cont', designs=specs, k_fine=3)
+    policy = {
+        k: cont_rec[k]
+        for k in (
+            'allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share',
+            'allow_df_speed_admission', 'allow_calibration_transfer',
+        )
+    }
+    cont_calls: list[int] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(pfc, 'evaluate_compact_condition_batch', _make_fake_eval(cont_calls, policy))
+        res_cont = pfc.run_automatic_fine_checks(
+            cont_dir, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 0}, workers=1,
+        )
+    assert cont_calls == [0, 2, 3]
+    assert res_cont['recommended_indices'] == [0, 2, 3]
+    assert res_cont['fine_check_summary']['auto_fine_checks_attempted'] == 3
+    assert pfc.audit_fine_check_evidence(cont_dir, res_cont, strict=True)['valid'] is True
+
+    # 2b. Pause immediately after point 0 commits, then resume to completion.
+    pause_dir, pause_rec = _build_completed_water_study(tmp_path / 'h2_ties_pause', designs=specs, k_fine=3)
+    phase1_calls: list[int] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(pfc, 'evaluate_compact_condition_batch', _make_fake_eval(phase1_calls, policy))
+        with pytest.raises(PausedRun):
+            pfc.run_automatic_fine_checks(
+                pause_dir,
+                fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 0},
+                workers=1,
+                pause_check=lambda: len(
+                    json.loads((pause_dir / 'optimization.json').read_text(encoding='utf-8')).get('fine_checks', {})
+                ) >= 1,
+            )
+    assert phase1_calls == [0]
+    mid_doc = json.loads((pause_dir / 'optimization.json').read_text(encoding='utf-8'))
+    assert mid_doc['recommended_indices'] == [0]
+
+    phase2_calls: list[int] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(pfc, 'evaluate_compact_condition_batch', _make_fake_eval(phase2_calls, policy))
+        res_resumed = pfc.run_automatic_fine_checks(
+            pause_dir,
+            fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 0},
+            workers=1,
+        )
+    assert phase2_calls == [2, 3]
+    assert res_resumed['recommended_indices'] == [0, 2, 3]
+    assert res_resumed['fine_check_summary']['auto_fine_checks_attempted'] == 3
+    assert pfc.audit_fine_check_evidence(pause_dir, res_resumed, strict=True)['valid'] is True

@@ -773,31 +773,33 @@ def test_l1c_four_fluid_bounds_nextafter_and_native_preparation_parity(monkeypat
                     assert verdict['rejection_stage'] == 'l1c_inlet_re'
                     assert b_st['rejection_counts']['l1c_inlet_re'] == 1
 
-    # Independent DF node boundary check ([4.0, 8.0] x [0.3, 0.6] mm) matching native preparation.
+    # Independent DF node boundary check ([4.0, 8.0] x [0.3, 0.6] mm) with real native preparation parity.
     cfg_df_b = _make_config(
         fluid_a=FluidConfig(type='air', T_in_K=422.0, P_in_Pa=192362.0),
         fluid_b=FluidConfig(type='water', T_in_K=300.0, P_in_Pa=101325.0),
         L_dom_m=0.10, H_dom_m=0.05, Lz_m=0.05,
         Nx=6, Ny=4, Nz=4, df_mode='cfd_smooth', extrap_allow=False,
     )
+    # Mass flows chosen to keep air Re in [400, 16000] and water Re in [90, 51000] across [4, 8] x [0.3, 0.6].
+    m_air_df, m_water_df = 0.04, 0.25
     # Out-of-domain DF bounds rejected at space construction; exact [4.0, 8.0] x [0.3, 0.6] bounds + nextafter outside checked.
     with pytest.raises(ValueError, match='CFD domain'):
         build_parametric_space(
-            [('C1', cfg_df_b, 0.015, 0.05)],
+            [('C1', cfg_df_b, m_air_df, m_water_df)],
             variables=('L_cell_mm', 't_wall_mm'),
             bounds=((3.9, 8.0), (0.3, 0.6)),
             port_template='full_open',
             arrangement='cross',
         )
     sp_df_b = build_parametric_space(
-        [('C1', cfg_df_b, 0.015, 0.05)],
+        [('C1', cfg_df_b, m_air_df, m_water_df)],
         variables=('L_cell_mm', 't_wall_mm'),
         bounds=((4.0, 8.0), (0.3, 0.6)),
         port_template='full_open',
         arrangement='cross',
         screen_rounded=False,
         screen_air_1d_df=False,
-        preparation_extrap_allow=True,
+        preparation_extrap_allow=False,
     )
     df_probes = [
         ([4.0, 0.3], True),
@@ -809,8 +811,20 @@ def test_l1c_four_fluid_bounds_nextafter_and_native_preparation_parity(monkeypat
     ]
     df_mask, _ = sp_df_b.screen_candidates_with_stats(np.asarray([p[0] for p in df_probes], dtype=np.float64))
     for i_df, (pt_df, exp_ok) in enumerate(df_probes):
+        cfg_probe = replace(
+            cfg_df_b,
+            geometry=replace(cfg_df_b.geometry, L_cell_mm=float(pt_df[0]), t_wall_mm=float(pt_df[1])),
+        )
+        try:
+            prepare_fixed_mass_flow_case(
+                cfg_probe, mass_flow_A_kg_s=m_air_df, mass_flow_B_kg_s=m_water_df, case_id=f'df-{i_df}',
+            )
+            native_df_ok = True
+        except ValueError:
+            native_df_ok = False
         v_df = sp_df_b._check_raw_analytic_feasibility(pt_df)
-        assert v_df['feasible'] is exp_ok and bool(df_mask[i_df]) is exp_ok
+        assert native_df_ok is exp_ok, f'native DF probe {pt_df} expected {exp_ok}, got {native_df_ok}'
+        assert v_df['feasible'] is native_df_ok and bool(df_mask[i_df]) is native_df_ok
 
     # Exact CO2 Pr out-of-window rejection parity (high temperature -> Pr < 1.01372).
     cfg_co2_pr = _make_config(
@@ -1041,3 +1055,51 @@ def test_water_subcooling_exhaustion_diagnostics_unconverged_solve_b_and_d1_isol
     sig = inspect.signature(multi_condition.evaluate_compact_condition_batch)
     assert sig.parameters['collect_water_subcooling_margin'].default is False
     assert sig.parameters['collect_water_subcooling_margin'].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+# ---------------------------------------------------------------------------
+# 9. r2 M2 regression: plain _native_df input checks run before module load
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_r2_m2_native_df_input_validation_precedes_module_load(monkeypatch):
+    """r2 M2 regression: bad inputs to plain pressure/predict_dP/quick_side_selection fail before module load."""
+    from tm1.cpp_interface import _native_df, extensions, quick_preparation
+    from tm1.physical_models.df_surrogate import predict as df_predict
+
+    # Warm up the valid preparation extension first (matching the warm-process failure case).
+    dp_ok = df_predict.predict_dP('Gyroid', 7.0, 0.6, 0.4, 3.0, 1.1, 1.85e-5, 0.2)
+    assert dp_ok > 0.0
+    sel_ok = quick_preparation.quick_side_selection('Gyroid', 'air', 7.0, 0.6)
+    assert sel_ok['supported'] is True
+
+    good_path = str(extensions.load('preparation').path)
+    wrong_path = str(extensions.load('geometry').path)
+    bad_targets = [
+        ('wrong_extension', wrong_path, RuntimeError),
+        ('missing_extension', good_path + '.missing', FileNotFoundError),
+    ]
+
+    for label, target_path, expected_load_exc in bad_targets:
+        with monkeypatch.context() as mp:
+            mp.setenv('TPMSHX_PREPARATION_EXTENSION', target_path)
+            # Invalid boolean arguments MUST raise TypeError BEFORE resolving the extension.
+            with pytest.raises(TypeError, match='bool'):
+                df_predict.predict_dP('Gyroid', True, 0.6, 0.4, 3.0, 1.1, 1.85e-5, 0.2)
+            with pytest.raises(TypeError, match='bool'):
+                _native_df.pressure('Gyroid', True, 0.6, 1.0, 300.0, 101325.0, 1.85e-5, 1.0, compressible=True)
+            with pytest.raises(TypeError, match='bool'):
+                quick_preparation.quick_side_selection('Gyroid', 'air', True, 0.6)
+            # Invalid topology string MUST raise ValueError BEFORE resolving the extension.
+            with pytest.raises(ValueError):
+                quick_preparation.quick_side_selection('InvalidTopology', 'air', 6.0, 0.5)
+            # Valid inputs and pool-bound factories MUST still enforce extension loading and identity!
+            with pytest.raises(expected_load_exc, match=r'.*'):
+                df_predict.predict_dP('Gyroid', 7.0, 0.6, 0.4, 3.0, 1.1, 1.85e-5, 0.2)
+            with pytest.raises(expected_load_exc, match=r'.*'):
+                quick_preparation.quick_side_selection('Gyroid', 'air', 7.0, 0.6)
+            with pytest.raises(expected_load_exc, match=r'.*'):
+                _native_df.pressure_caller(compressible=True)
+            with pytest.raises(expected_load_exc, match=r'.*'):
+                _native_df.quick_side_selection_caller()
+        assert label in ('wrong_extension', 'missing_extension')

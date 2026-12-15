@@ -73,7 +73,7 @@ def fixed(topology, lengths, walls):
     return k, f
 
 
-def _pressure_with_fn(native_fn, topology, length, wall, *values, compressible=False, strict=False):
+def _pack_pressure_args(topology, length, wall, *values, compressible=False, strict=False):
     reject_boolean(length)
     reject_boolean(wall)
     try:
@@ -84,6 +84,10 @@ def _pressure_with_fn(native_fn, topology, length, wall, *values, compressible=F
     arguments = [TOPOLOGY_CODES[topology], length, wall, *packed]
     if compressible:
         arguments.append(bool(strict))
+    return arguments, packed
+
+
+def _finish_pressure_call(native_fn, arguments, packed, *, compressible=False, strict=False):
     status, message, fp_failure, payload = native_fn(*arguments)
     _pressure_failure(status, message, fp_failure)
     dP, outlet_squared, no_positive_outlet, events = payload
@@ -95,9 +99,13 @@ def _pressure_with_fn(native_fn, topology, length, wall, *values, compressible=F
 
 
 def pressure(topology, length, wall, *values, compressible=False, strict=False):
+    # Preserve original argument validation and packing before resolving the native module.
+    arguments, packed = _pack_pressure_args(
+        topology, length, wall, *values, compressible=compressible, strict=strict,
+    )
     name = 'df_compressible' if compressible else 'df_incompressible'
     native_fn = getattr(_module(), name)
-    return _pressure_with_fn(native_fn, topology, length, wall, *values, compressible=compressible, strict=strict)
+    return _finish_pressure_call(native_fn, arguments, packed, compressible=compressible, strict=strict)
 
 
 def pressure_caller(*, compressible=False):
@@ -106,9 +114,10 @@ def pressure_caller(*, compressible=False):
     native_fn = getattr(_module(), name)
 
     def _bound_pressure(topology, length, wall, *values, strict=False):
-        return _pressure_with_fn(
-            native_fn, topology, length, wall, *values, compressible=compressible, strict=strict,
+        arguments, packed = _pack_pressure_args(
+            topology, length, wall, *values, compressible=compressible, strict=strict,
         )
+        return _finish_pressure_call(native_fn, arguments, packed, compressible=compressible, strict=strict)
 
     return _bound_pressure
 
@@ -217,13 +226,19 @@ def co2_factors():
     return float(k), float(f)
 
 
-def _quick_side_selection_with_fn(native_fn, topology, fluid, cell_mm, wall_mm):
+def _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm):
     code = geometry_topology(topology)
     fluid_code = next((i for i, name in enumerate(('air', 'water', 'sco2', 'co2')) if name == fluid), 4)
-    status, message, result = native_fn(
-        code, fluid_code,
-        real_scalar(cell_mm, name='L_cell_mm'), real_scalar(wall_mm, name='t_wall_mm'),
+    return (
+        code,
+        fluid_code,
+        real_scalar(cell_mm, name='L_cell_mm'),
+        real_scalar(wall_mm, name='t_wall_mm'),
     )
+
+
+def _finish_quick_side_selection_call(native_fn, packed_args):
+    status, message, result = native_fn(*packed_args)
     _raise_status(status, message)
     supported, geom_transfer, scale_F, campaign, scope, reason = result
     return dict(
@@ -238,7 +253,9 @@ def _quick_side_selection_with_fn(native_fn, topology, fluid, cell_mm, wall_mm):
 
 def quick_side_selection(topology, fluid, cell_mm, wall_mm):
     """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
-    return _quick_side_selection_with_fn(_module().df_quick_side_selection, topology, fluid, cell_mm, wall_mm)
+    # Preserve original argument validation and packing before resolving the native module.
+    packed_args = _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm)
+    return _finish_quick_side_selection_call(_module().df_quick_side_selection, packed_args)
 
 
 def quick_side_selection_caller():
@@ -246,7 +263,8 @@ def quick_side_selection_caller():
     native_fn = _module().df_quick_side_selection
 
     def _bound_quick_side_selection(topology, fluid, cell_mm, wall_mm):
-        return _quick_side_selection_with_fn(native_fn, topology, fluid, cell_mm, wall_mm)
+        packed_args = _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm)
+        return _finish_quick_side_selection_call(native_fn, packed_args)
 
     return _bound_quick_side_selection
 

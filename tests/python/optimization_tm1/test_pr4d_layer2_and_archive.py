@@ -1439,7 +1439,7 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
         assert [p['selected_log_p_usable'] for p in res['proposals']] == [p['selected_log_p_usable'] for p in ref['proposals']]
         assert res['hypervolume'] == pytest.approx(ref['hypervolume'], rel=0.0, abs=1e-12)
 
-    def _clone_mut(src_dir: Path, tag: str, mut_fn) -> Path:
+    def _clone_mut(src_dir: Path, tag: str, mut_fn, *, strip_batch_wm: bool = False) -> Path:
         dst = tmp_path / f'tamper_{tag}'
         shutil.copytree(src_dir, dst)
         inp = json.loads((dst / 'optimization-input.json').read_text(encoding='utf-8'))
@@ -1447,6 +1447,13 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
         mut_fn(inp, rec)
         (dst / 'optimization-input.json').write_text(json.dumps(inp, indent=2) + '\n', encoding='utf-8')
         (dst / 'optimization.json').write_text(json.dumps(rec, indent=2) + '\n', encoding='utf-8')
+        if strip_batch_wm:
+            for bp in sorted(dst.glob('design_*/batch.json')):
+                bdoc = json.loads(bp.read_text(encoding='utf-8'))
+                for crow in bdoc.get('conditions') or ():
+                    if isinstance(crow, dict):
+                        crow.pop('water_subcooling_margin', None)
+                bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
         return dst
 
     # 1. Retired gp_usability_v1 and gp_margin_usability_v2 MUST be rejected EVERYWHERE (incl. allow_pre_4d_archive=True).
@@ -1489,6 +1496,7 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
                     p.pop(k, None)
         fcs = r.get('fine_check_summary')
         if isinstance(fcs, dict):
+            fcs.pop('auto_fine_checks_attempted', None)
             fcs.pop('auto_deferrals_count', None)
             fcs.pop('auto_deferred_indices', None)
         for entry in (r.get('fine_checks') or {}).values():
@@ -1506,7 +1514,9 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
                         if isinstance(rd, dict):
                             rd.pop('rejection_counts', None)
 
-    old_sob = _clone_mut(sob_dir, 'old_sobol', _strip_all_pr4d_fields)
+    old_sob = _clone_mut(sob_dir, 'old_sobol', _strip_all_pr4d_fields, strip_batch_wm=True)
+    assert 'water_subcooling_margin' not in json.loads((old_sob / 'design_0000' / 'batch.json').read_text(encoding='utf-8'))['conditions'][0]
+    assert 'auto_fine_checks_attempted' not in json.loads((old_sob / 'optimization.json').read_text(encoding='utf-8')).get('fine_check_summary', {})
     with pytest.raises(ValueError):
         opt.validate_completed_parametric_archive(old_sob)
     with pytest.raises(ValueError):
@@ -1516,8 +1526,10 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
     assert opt.validate_completed_parametric_archive(old_sob, allow_pre_4d_archive=True)['status'] == 'completed'
 
     # 3. Uniform pre-4d BO archive: rejected by default/resume/repeat, accepted read-only via allow_pre_4d_archive=True;
-    #    injecting ANY single PR 4d field creates a mixed archive rejected even with allow_pre_4d_archive=True (M3).
-    pre_dir = _clone_mut(ref_dir, 'pre4d_bo', _strip_all_pr4d_fields)
+    #    injecting ANY single PR 4d field creates a mixed archive rejected even with allow_pre_4d_archive=True (M3 / r2 M1).
+    pre_dir = _clone_mut(ref_dir, 'pre4d_bo', _strip_all_pr4d_fields, strip_batch_wm=True)
+    assert 'water_subcooling_margin' not in json.loads((pre_dir / 'design_0000' / 'batch.json').read_text(encoding='utf-8'))['conditions'][0]
+    assert 'auto_fine_checks_attempted' not in json.loads((pre_dir / 'optimization.json').read_text(encoding='utf-8')).get('fine_check_summary', {})
     with pytest.raises(ValueError):
         opt.validate_completed_parametric_archive(pre_dir)
     with pytest.raises(ValueError):
@@ -1531,6 +1543,7 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
         ('mixed_prop', lambda i, r: r['proposals'][0].__setitem__('failure_guard_mode', 'inactive')),
         ('mixed_hist_wm', lambda i, r: r['history'][0].__setitem__('water_subcooling_margin', {'C1': {'A': None, 'B': None}})),
         ('mixed_def', lambda i, r: r.__setitem__('auto_fine_check_deferrals', {})),
+        ('mixed_fcs_att', lambda i, r: r.setdefault('fine_check_summary', {}).__setitem__('auto_fine_checks_attempted', 0)),
         ('mixed_ps_rc', lambda i, r: r['analytic_prescreen'].__setitem__('rejection_counts', {s: 0 for s in PRESCREEN_REJECTION_STAGES})),
         ('mixed_ps_init_rc', lambda i, r: r['analytic_prescreen']['initial'].__setitem__('rejection_counts', {s: 0 for s in PRESCREEN_REJECTION_STAGES})),
     ]
@@ -1538,6 +1551,14 @@ def test_pr4d_resume_repeat_tamper_and_readonly_legacy_archive(tmp_path, monkeyp
         mixed_dir = _clone_mut(pre_dir, m_name, m_fn)
         with pytest.raises(ValueError):
             opt.validate_completed_parametric_archive(mixed_dir, allow_pre_4d_archive=True)
+
+    mixed_batch_dir = _clone_mut(pre_dir, 'mixed_batch_wm', lambda i, r: None)
+    b0_p = mixed_batch_dir / 'design_0000' / 'batch.json'
+    b0_d = json.loads(b0_p.read_text(encoding='utf-8'))
+    b0_d['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': None}
+    b0_p.write_text(json.dumps(b0_d, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='water_subcooling_margin'):
+        opt.validate_completed_parametric_archive(mixed_batch_dir, allow_pre_4d_archive=True)
 
     # 4. Normal 4d archive tampers (M3): negative/bool rejection_counts, sum mismatch, deleted auto_fine_check_deferrals.
     bad_neg_rc = _clone_mut(
@@ -1850,7 +1871,7 @@ def test_pr4d_h1_failure_model_isolated_from_torch_default_dtype(tmp_path, monke
         assert results_by_dtype['f32'][0] == results_by_dtype['f64'][0]
         assert results_by_dtype['f32'][1] == results_by_dtype['f64'][1]
 
-        # End-to-end pause under float32 default -> resume under float64 default (and vice versa): exact pending log_p match!
+        # End-to-end bidirectional pause/resume across default dtypes: float32 -> float64 AND float64 -> float32.
         def _handler(index, batch_conds, root, kw):
             if index == 2:
                 return _failed_batch_result(batch_conds, failure_kind='not_converged', reason='physical collapse')
@@ -1861,22 +1882,33 @@ def test_pr4d_h1_failure_model_isolated_from_torch_default_dtype(tmp_path, monke
             )
 
         _patch_fake_compact_batch(monkeypatch, _handler)
-        p_f32 = tmp_path / 'h1_paused_f32'
-        torch.set_default_dtype(torch.float32)
-        with pytest.raises(PausedRun):
-            opt.run_parametric_optimization(
-                conds_w, output_dir=p_f32, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
-                parametric_requirements=req, method='qlognehvi', n_init=3, n_iter=1, q_batch=1, seed=7, workers=1,
-                allow_low_re_corners=True, max_low_re_heat_share=1.0,
-                on_update=lambda s: (_ for _ in ()).throw(PausedRun(p_f32 / 'optimization.json'))
-                if len(s['report']['proposals']) == 1 and len(s['report']['history']) == 3 and s['report']['stage'] == 'evaluation'
-                else None,
+        resumed_reports: dict[str, dict] = {}
+        for tag, pause_dt, resume_dt in (
+            ('f32_to_f64', torch.float32, torch.float64),
+            ('f64_to_f32', torch.float64, torch.float32),
+        ):
+            p_dir = tmp_path / f'h1_paused_{tag}'
+            torch.set_default_dtype(pause_dt)
+            with pytest.raises(PausedRun):
+                opt.run_parametric_optimization(
+                    conds_w, output_dir=p_dir, variables=('L_dom_m', 'H_dom_m'), bounds=bounds,
+                    parametric_requirements=req, method='qlognehvi', n_init=3, n_iter=1, q_batch=1, seed=7, workers=1,
+                    allow_low_re_corners=True, max_low_re_heat_share=1.0,
+                    on_update=lambda s, pd=p_dir: (_ for _ in ()).throw(PausedRun(pd / 'optimization.json'))
+                    if len(s['report']['proposals']) == 1 and len(s['report']['history']) == 3 and s['report']['stage'] == 'evaluation'
+                    else None,
+                )
+            assert torch.get_default_dtype() == pause_dt
+            torch.set_default_dtype(resume_dt)
+            res_rep = opt.resume_parametric_optimization(
+                p_dir / 'optimization.json', output_dir=tmp_path / f'h1_res_{tag}', workers=1,
             )
-        assert torch.get_default_dtype() == torch.float32
-        torch.set_default_dtype(torch.float64)
-        res_f32_to_f64 = opt.resume_parametric_optimization(p_f32 / 'optimization.json', output_dir=tmp_path / 'h1_res_f64', workers=1)
-        assert torch.get_default_dtype() == torch.float64
-        assert res_f32_to_f64['status'] == 'completed'
+            assert torch.get_default_dtype() == resume_dt
+            assert res_rep['status'] == 'completed'
+            resumed_reports[tag] = res_rep
+
+        assert resumed_reports['f32_to_f64']['proposals'][0]['x_decisions'] == resumed_reports['f64_to_f32']['proposals'][0]['x_decisions']
+        assert resumed_reports['f32_to_f64']['proposals'][0]['selected_log_p_usable'] == resumed_reports['f64_to_f32']['proposals'][0]['selected_log_p_usable']
     finally:
         torch.set_default_dtype(orig_dtype)
 
@@ -2081,3 +2113,438 @@ def test_pr4d_m2_repeat_and_standalone_fine_check_reject_extrap_drift(tmp_path, 
         # 4. Read-only validation & full disk audit STILL succeed using the archived frozen policy!
         assert opt.validate_completed_parametric_archive(src_dir)['status'] == 'completed'
         assert pfc.audit_fine_check_evidence(fc_dir, fc_rec, strict=True)['valid'] is True
+
+
+# ---------------------------------------------------------------------------
+# 12. r2 H1 regression: real diagnostic_unavailable end-to-end through coarse,
+#     failed converged sibling, pause/resume, Layer 2, and strict audit
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_r2_h1_real_diagnostic_unavailable_end_to_end(tmp_path, monkeypatch):
+    """r2 H1 regression: real Stage-1 diagnostic_unavailable passes coarse, failed sibling, pause/resume, and strict audit."""
+    from functools import partial
+    from types import SimpleNamespace
+    from tm1.applications.optimization import multi_condition as mc
+
+    # Produce the exact multi_condition.py diagnostic_unavailable structure using Stage-1 scan exhaustion.
+    field_diag = SimpleNamespace(
+        run_status={'execution': 'completed', 'converged': True},
+        metadata={'parameters': {'fluid_type_A': 'air', 'fluid_type_B': 'water'}},
+        fields={
+            'Tb': np.array([300.0, 310.0], dtype=np.float64),
+            'P_report_B': np.array([101325.0, 101325.0], dtype=np.float64),
+        },
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            mc,
+            'exact_field_subcooling_margin_K',
+            partial(mc.exact_field_subcooling_margin_K, t_max_scan=350.0),
+        )
+        real_diag_wm = mc.extract_water_subcooling_margins(field_diag)
+    assert real_diag_wm['A'] is None
+    assert real_diag_wm['B']['status'] == 'diagnostic_unavailable'
+    assert real_diag_wm['B']['margin_min_lo_K'] is None
+    assert real_diag_wm['B']['diagnostic_error']
+
+    cfg_w = _air_water_3d_config()
+    req_1 = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+    }
+    bounds = ((0.7, 1.3), (0.35, 0.65))
+
+    # A. Successful Sobol coarse run carrying real diagnostic_unavailable (exact Astra diagnostic_stage1.py case).
+    def _ok_diag_handler(index, batch_conds, root, kw):
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 500.0 * index, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            water_margin_fn=lambda *a: deepcopy(real_diag_wm),
+        )
+
+    ok_dir = tmp_path / 'h1_ok_diag'
+    with monkeypatch.context() as mp:
+        _patch_fake_compact_batch(mp, _ok_diag_handler)
+        rep_ok = opt.run_parametric_optimization(
+            [('C1', cfg_w, 0.877528, 12.0)],
+            output_dir=ok_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=bounds,
+            parametric_requirements=req_1,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            workers=1,
+        )
+    assert rep_ok['status'] == 'completed'
+    assert rep_ok['stop_reason'] != 'fatal_error'
+    assert all(r['status'] == 'completed' for r in rep_ok['history'])
+    assert rep_ok['history'][0]['water_subcooling_margin']['C1']['B']['status'] == 'diagnostic_unavailable'
+    assert opt.validate_completed_parametric_archive(ok_dir)['status'] == 'completed'
+    # Diagnostic must NOT create a fake failure or GP observation.
+    decomp_ok = opt._extract_failure_channels_from_prefix(
+        rep_ok['history'], ('C1',), allow_low_re_corners=True, max_low_re_heat_share=1.0,
+    )
+    assert decomp_ok['trigger_active'] is False
+    assert decomp_ok['water_trigger_active'] is False
+    assert decomp_ok['margin_datasets'] == {}
+
+    # B. Failed 2-condition design with converged sibling C1 carrying real diagnostic_unavailable across pause/resume.
+    conds_2 = [('C1', cfg_w, 0.877528, 12.0), ('C2', cfg_w, 0.92, 13.0)]
+    req_2 = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {
+            'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0},
+            'C2': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0},
+        },
+    }
+
+    def _sibling_diag_handler(index, batch_conds, root, kw):
+        if index == 1:
+            res_ok = _completed_batch_result(
+                [batch_conds[0]],
+                lambda cid, c, ma, mb: {'Q_cold': 74000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                water_margin_fn=lambda *a: deepcopy(real_diag_wm),
+            )
+            res_fail = _failed_batch_result([batch_conds[1]], failure_kind='not_converged', reason='C2 failed')
+            return {
+                'status': 'failed',
+                'reason': 'One or more conditions failed; no aggregate objectives',
+                'conditions': [res_ok['conditions'][0], res_fail['conditions'][0]],
+                'summaries': {},
+            }
+        return _completed_batch_result(
+            batch_conds,
+            lambda cid, c, ma, mb: {'Q_cold': 72000.0 + 1000.0 * index, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            water_margin_fn=lambda cid, c, ma, mb, i=index: {
+                'A': None, 'B': _make_water_margin_entry((20.0 if cid == 'C1' else 19.0) + i),
+            },
+        )
+
+    sib_paused = tmp_path / 'h1_sib_paused'
+    sib_resumed = tmp_path / 'h1_sib_resumed'
+    with monkeypatch.context() as mp:
+        _patch_fake_compact_batch(mp, _sibling_diag_handler)
+        with pytest.raises(PausedRun):
+            opt.run_parametric_optimization(
+                conds_2,
+                output_dir=sib_paused,
+                variables=('L_dom_m', 'H_dom_m'),
+                bounds=bounds,
+                parametric_requirements=req_2,
+                method='sobol',
+                n_init=2,
+                n_iter=1,
+                q_batch=1,
+                seed=7,
+                workers=1,
+                on_update=lambda s: (_ for _ in ()).throw(PausedRun(sib_paused / 'optimization.json'))
+                if len(s['report']['history']) == 2 and s['report']['history'][1]['status'] == 'failed'
+                else None,
+            )
+        rep_sib = opt.resume_parametric_optimization(sib_paused / 'optimization.json', output_dir=sib_resumed, workers=1)
+    assert rep_sib['status'] == 'completed'
+    assert rep_sib['history'][1]['status'] == 'failed'
+    assert rep_sib['history'][1]['water_subcooling_margin']['C1']['B']['status'] == 'diagnostic_unavailable'
+    assert rep_sib['history'][1]['water_subcooling_margin']['C1']['B']['margin_min_lo_K'] is None
+    assert rep_sib['history'][1]['water_subcooling_margin']['C2'] == {'A': None, 'B': None}
+    assert opt.validate_completed_parametric_archive(sib_resumed)['status'] == 'completed'
+    # Only finite completed rows (0 and 2) enter C1.B GP water observations; diagnostic_unavailable row 1 does NOT!
+    decomp_sib = opt._extract_failure_channels_from_prefix(
+        rep_sib['history'], ('C1', 'C2'), allow_low_re_corners=True, max_low_re_heat_share=1.0,
+    )
+    assert len(decomp_sib['margin_datasets'][('water_subcooling', 'C1', 'B')][1]) == 2
+    assert len(decomp_sib['margin_datasets'][('water_subcooling', 'C2', 'B')][1]) == 2
+
+    # C. Full on-disk strict audit accepts real diagnostic_unavailable, and rejects unknown or contradictory statuses!
+    from tests.python.optimization_tm1.test_parametric_fine_check import _write_fake_batch
+    audit_dir = tmp_path / 'h1_audit_diag'
+    audit_policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+    }
+
+    def _auditable_diag_eval(batch_conds, *, output_dir, **kwargs):
+        dest = Path(output_dir)
+        idx = int(dest.name.split('_')[-1])
+        wm_b = deepcopy(real_diag_wm['B']) if idx == 0 else _make_water_margin_entry(18.0, stage=None)
+        return _write_fake_batch(
+            dest,
+            batch_conds,
+            metrics_fn=lambda *a, i=idx: {
+                'Q_hot': 72000.0 + 6000.0 * i, 'Q_cold': 72000.0 + 6000.0 * i, 'dP_A': 12000.0 + 4000.0 * i, 'dP_B': 6000.0,
+            },
+            formal=True,
+            exploration=False,
+            low_re_share=None,
+            policy=audit_policy,
+            water_margins={'C1': {'A': None, 'B': wm_b}},
+        )
+
+    with monkeypatch.context() as mp:
+        mp.setattr(opt, 'evaluate_compact_condition_batch', _auditable_diag_eval)
+        audit_rec = opt.run_parametric_optimization(
+            [('C1', cfg_w, 0.877528, 12.0)],
+            output_dir=audit_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=bounds,
+            parametric_requirements=req_1,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            workers=1,
+            allow_low_re_corners=True,
+            max_low_re_heat_share=1.0,
+        )
+    assert opt.validate_completed_parametric_archive(audit_dir)['status'] == 'completed'
+    assert pfc.audit_fine_check_evidence(audit_dir, audit_rec, strict=True)['valid'] is True
+
+    for bad_tag, bad_b in (
+        ('non_boiling_diagnostic', {'status': 'non_boiling_diagnostic', 'margin_min_lo_K': None}),
+        ('diag_finite_lo', {'status': 'diagnostic_unavailable', 'margin_min_lo_K': 10.0, 'diagnostic_error': 'bad'}),
+        ('diag_empty_err', {'status': 'diagnostic_unavailable', 'margin_min_lo_K': None, 'diagnostic_error': ''}),
+    ):
+        bad_dir = tmp_path / f'h1_bad_{bad_tag}'
+        shutil.copytree(audit_dir, bad_dir)
+        b0p = bad_dir / 'design_0000' / 'batch.json'
+        b0d = json.loads(b0p.read_text(encoding='utf-8'))
+        b0d['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': bad_b}
+        b0p.write_text(json.dumps(b0d, indent=2) + '\n', encoding='utf-8')
+        o0p = bad_dir / 'optimization.json'
+        o0d = json.loads(o0p.read_text(encoding='utf-8'))
+        bad_b_st = dict(bad_b, stage='raw_coarse')
+        o0d['history'][0]['water_subcooling_margin'] = {'C1': {'A': None, 'B': bad_b_st}}
+        o0p.write_text(json.dumps(o0d, indent=2) + '\n', encoding='utf-8')
+        with pytest.raises(ValueError):
+            opt.validate_completed_parametric_archive(bad_dir)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(bad_dir, o0d, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# 13. r2 M1 regression: true pre-4d single-field mixed rejections + BO rounds
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'field_case',
+    [
+        'fcs_auto_attempted',
+        'batch_water_margin',
+        'history_water_margin',
+        'auto_deferrals',
+        'prescreen_rc',
+        'prescreen_init_rc',
+    ],
+)
+def test_pr4d_r2_m1_pre4d_mixed_single_field_rejections(tmp_path, monkeypatch, field_case):
+    """r2 M1 regression: each single PR 4d field mixed into a true pre-4d archive is independently rejected."""
+    from tests.python.optimization_tm1.test_parametric_fine_check import _write_fake_batch
+
+    cfg_w = _air_water_3d_config()
+    req_1 = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+    }
+    policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+    }
+    src_dir = tmp_path / f'm1_src_{field_case}'
+
+    def _auditable_eval(batch_conds, *, output_dir, **kwargs):
+        dest = Path(output_dir)
+        idx = int(dest.name.split('_')[-1])
+        return _write_fake_batch(
+            dest,
+            batch_conds,
+            metrics_fn=lambda *a, i=idx: {
+                'Q_hot': 72000.0 + 6000.0 * i, 'Q_cold': 72000.0 + 6000.0 * i, 'dP_A': 12000.0 + 4000.0 * i, 'dP_B': 6000.0,
+            },
+            formal=True,
+            exploration=False,
+            low_re_share=None,
+            policy=policy,
+            water_margins={'C1': {'A': None, 'B': _make_water_margin_entry(18.0 + idx, stage=None)}},
+        )
+
+    with monkeypatch.context() as mp:
+        mp.setattr(opt, 'evaluate_compact_condition_batch', _auditable_eval)
+        opt.run_parametric_optimization(
+            [('C1', cfg_w, 0.877528, 12.0)],
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m'),
+            bounds=((0.7, 1.3), (0.35, 0.65)),
+            parametric_requirements=req_1,
+            method='sobol',
+            n_init=2,
+            n_iter=0,
+            seed=7,
+            workers=1,
+            allow_low_re_corners=True,
+            max_low_re_heat_share=1.0,
+        )
+
+    # Convert to a true uniform pre-4d archive (including stripping auto_fine_checks_attempted and batch water margins).
+    inp_p = src_dir / 'optimization-input.json'
+    rec_p = src_dir / 'optimization.json'
+    inp = json.loads(inp_p.read_text(encoding='utf-8'))
+    rec = json.loads(rec_p.read_text(encoding='utf-8'))
+    for doc in (inp, rec):
+        doc.pop('layer1_prescreen_policy', None)
+        doc.pop('failure_model', None)
+        doc.pop('failure_model_summary', None)
+    rec.pop('auto_fine_check_deferrals', None)
+    for row in rec['history']:
+        row.pop('water_subcooling_margin', None)
+    fcs = rec.get('fine_check_summary')
+    if isinstance(fcs, dict):
+        fcs.pop('auto_fine_checks_attempted', None)
+        fcs.pop('auto_deferrals_count', None)
+        fcs.pop('auto_deferred_indices', None)
+    ps = rec.get('analytic_prescreen')
+    if isinstance(ps, dict):
+        ps.pop('rejection_counts', None)
+        if isinstance(ps.get('initial'), dict):
+            ps['initial'].pop('rejection_counts', None)
+        for it in ps.get('iterations') or ():
+            it.pop('rejection_counts', None)
+    inp_p.write_text(json.dumps(inp, indent=2) + '\n', encoding='utf-8')
+    rec_p.write_text(json.dumps(rec, indent=2) + '\n', encoding='utf-8')
+    for bp in sorted(src_dir.glob('design_*/batch.json')):
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        for crow in bdoc.get('conditions') or ():
+            crow.pop('water_subcooling_margin', None)
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+
+    # Clean true pre-4d fixture passes read-only validation AND strict audit with allow_pre_4d_archive=True.
+    assert opt.validate_completed_parametric_archive(src_dir, allow_pre_4d_archive=True)['status'] == 'completed'
+    assert pfc.audit_fine_check_evidence(src_dir, rec, strict=True, allow_pre_4d_archive=True)['valid'] is True
+
+    # Inject exactly ONE PR 4d field and assert rejection.
+    mut_rec = deepcopy(rec)
+    check_audit = True
+    if field_case == 'fcs_auto_attempted':
+        mut_rec.setdefault('fine_check_summary', {})['auto_fine_checks_attempted'] = 0
+    elif field_case == 'batch_water_margin':
+        b0p = src_dir / 'design_0000' / 'batch.json'
+        b0d = json.loads(b0p.read_text(encoding='utf-8'))
+        b0d['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': None}
+        b0p.write_text(json.dumps(b0d, indent=2) + '\n', encoding='utf-8')
+    elif field_case == 'history_water_margin':
+        mut_rec['history'][0]['water_subcooling_margin'] = {'C1': {'A': None, 'B': None}}
+    elif field_case == 'auto_deferrals':
+        mut_rec['auto_fine_check_deferrals'] = {}
+    elif field_case == 'prescreen_rc':
+        mut_rec['analytic_prescreen']['rejection_counts'] = {s: 0 for s in PRESCREEN_REJECTION_STAGES}
+        check_audit = False
+    elif field_case == 'prescreen_init_rc':
+        mut_rec['analytic_prescreen']['initial']['rejection_counts'] = {s: 0 for s in PRESCREEN_REJECTION_STAGES}
+        check_audit = False
+    rec_p.write_text(json.dumps(mut_rec, indent=2) + '\n', encoding='utf-8')
+
+    with pytest.raises(ValueError):
+        opt.validate_completed_parametric_archive(src_dir, allow_pre_4d_archive=True)
+    if check_audit:
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(src_dir, mut_rec, strict=True, allow_pre_4d_archive=True)
+
+
+def test_pr4d_r2_m1_sobol_valid_without_rounds(tmp_path, monkeypatch):
+    """r2 M1 regression: PR 4d Sobol archive with iterations has no per-round list and stays valid."""
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+    }
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda i, c, r, kw: _completed_batch_result(
+            c, lambda *a: {'Q_cold': 72000.0 + 500.0 * i, 'dP_A': 12000.0, 'dP_B': 8000.0},
+        ),
+    )
+    sob_dir = tmp_path / 'm1_sobol_ok'
+    rep = opt.run_parametric_optimization(
+        conds, output_dir=sob_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req, method='sobol', n_init=2, n_iter=1, q_batch=1, seed=7, workers=1,
+    )
+    assert len(rep['analytic_prescreen']['iterations']) == 1
+    assert 'rounds' not in rep['analytic_prescreen']['iterations'][0]
+    assert opt.validate_completed_parametric_archive(sob_dir)['status'] == 'completed'
+
+
+@pytest.mark.parametrize(
+    'round_case',
+    [
+        'delete_rounds',
+        'empty_rounds',
+        'rounds_used_mismatch',
+        'bad_round_number',
+        'negative_generated',
+        'bad_partition_sum',
+        'surviving_mismatch',
+        'dedupe_sum_mismatch',
+        'stage_mismatch',
+    ],
+)
+def test_pr4d_r2_m1_bo_prescreen_rounds_single_field_rejections(tmp_path, monkeypatch, round_case):
+    """r2 M1 regression: each BO analytic_prescreen per-round anomaly is independently rejected."""
+    pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
+
+    cfg = _air_3d_config()
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+    }
+    _patch_fake_compact_batch(
+        monkeypatch,
+        lambda i, c, r, kw: _completed_batch_result(
+            c, lambda *a: {'Q_cold': 72000.0 + 1000.0 * i, 'dP_A': 12000.0 + 200.0 * i, 'dP_B': 8000.0},
+        ),
+    )
+    bo_dir = tmp_path / f'm1_bo_{round_case}'
+    opt.run_parametric_optimization(
+        conds, output_dir=bo_dir, variables=('L_dom_m', 'H_dom_m'), bounds=((0.7, 1.3), (0.35, 0.65)),
+        parametric_requirements=req, method='qlognehvi', n_init=2, n_iter=1, q_batch=1, seed=7, workers=1,
+    )
+    assert opt.validate_completed_parametric_archive(bo_dir)['status'] == 'completed'
+
+    rec_p = bo_dir / 'optimization.json'
+    doc = json.loads(rec_p.read_text(encoding='utf-8'))
+    it0 = doc['analytic_prescreen']['iterations'][0]
+    if round_case == 'delete_rounds':
+        it0.pop('rounds')
+    elif round_case == 'empty_rounds':
+        it0['rounds'] = []
+    elif round_case == 'rounds_used_mismatch':
+        it0['rounds_used'] = int(it0['rounds_used']) + 1
+    elif round_case == 'bad_round_number':
+        it0['rounds'][0]['round'] = 2
+    elif round_case == 'negative_generated':
+        it0['rounds'][0]['generated'] = -1
+    elif round_case == 'bad_partition_sum':
+        it0['rounds'][0]['generated'] = int(it0['rounds'][0]['generated']) + 1
+    elif round_case == 'surviving_mismatch':
+        # Keep per-round conservation intact while violating final surviving == pool_feasible.
+        it0['rounds'][-1]['surviving'] = int(it0['rounds'][-1]['surviving']) - 1
+        it0['rounds'][-1]['excluded_dedupe'] = int(it0['rounds'][-1]['excluded_dedupe']) + 1
+        it0['excluded_dedupe'] = int(it0['excluded_dedupe']) + 1
+    elif round_case == 'dedupe_sum_mismatch':
+        it0['excluded_dedupe'] = int(it0['excluded_dedupe']) + 1
+    elif round_case == 'stage_mismatch':
+        it0['rounds'][0]['rejection_counts']['speed'] = 77
+    rec_p.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+
+    with pytest.raises(ValueError):
+        opt.validate_completed_parametric_archive(bo_dir)

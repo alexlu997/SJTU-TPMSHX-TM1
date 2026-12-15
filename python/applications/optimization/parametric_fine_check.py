@@ -1528,6 +1528,7 @@ def _load_batch_evidence(
     expected_inputs: Sequence[ConditionInput] | None = None,
     require_completed_batch: bool = False,
     require_water_margin: bool = False,
+    forbid_water_margin: bool = False,
 ) -> dict[str, Any]:
     """Load, verify, and summarize one coarse or fine condition batch for BO comparison."""
     batch_path = batch_dir / 'batch.json'
@@ -1808,6 +1809,12 @@ def _load_batch_evidence(
             }
 
     stage_summary = summarize_stage_conditions(policy_rows)
+    if forbid_water_margin:
+        for c_row in cond_rows:
+            if isinstance(c_row, Mapping) and 'water_subcooling_margin' in c_row:
+                raise FineCheckEvidenceError(
+                    f'{label}[{c_row.get("condition_id")}]: pre-4d archive batch.json must not carry water_subcooling_margin'
+                )
     try:
         water_margins_by_cid = _extract_water_margins_from_batch_doc(
             batch_doc,
@@ -1841,22 +1848,51 @@ def _study_water_pairs(space: ParametricSpace) -> list[tuple[str, str]]:
 
 
 def _validate_water_margin_side_entry(entry: Any, label: str) -> None:
-    """Validate one per-side water subcooling entry (None, available margin, or non-boiling diagnostic)."""
+    """Validate one per-side water subcooling entry matching multi_condition.py producer structures.
+
+    Accepted structures (exact):
+    1. ``None`` (non-water side, unconverged/non-completed field, or failed preparation).
+    2. ``status == 'available'`` with finite non-bool ``margin_min_lo_K`` (and optional finite
+       ``margin_min_hi_K >= margin_min_lo_K``) and ``diagnostic_error`` absent or ``None``.
+    3. ``status == 'diagnostic_unavailable'`` with ``margin_min_lo_K is None`` and a non-empty
+       string ``diagnostic_error`` (e.g., missing field, supercritical, freezing, or scan exhaustion).
+    """
     if entry is None:
         return
     if not isinstance(entry, Mapping):
         raise ValueError(f'{label}: water_subcooling_margin side entry must be a mapping or None')
     status = entry.get('status')
-    if status == 'non_boiling_diagnostic':
-        return
-    if 'margin_min_lo_K' in entry:
-        val = entry.get('margin_min_lo_K')
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+    if status == 'available':
+        if 'margin_min_lo_K' not in entry:
+            raise ValueError(f'{label}: available water_subcooling_margin is missing margin_min_lo_K')
+        lo_val = entry.get('margin_min_lo_K')
+        if isinstance(lo_val, bool) or not isinstance(lo_val, (int, float)) or not math.isfinite(float(lo_val)):
             raise ValueError(f'{label}: water_subcooling_margin.margin_min_lo_K must be finite')
+        hi_val = entry.get('margin_min_hi_K')
+        if hi_val is not None:
+            if isinstance(hi_val, bool) or not isinstance(hi_val, (int, float)) or not math.isfinite(float(hi_val)):
+                raise ValueError(f'{label}: water_subcooling_margin.margin_min_hi_K must be finite')
+            if float(hi_val) < float(lo_val) - 1e-12:
+                raise ValueError(f'{label}: water_subcooling_margin.margin_min_hi_K < margin_min_lo_K')
+        if entry.get('diagnostic_error') is not None:
+            raise ValueError(f'{label}: available water_subcooling_margin must have diagnostic_error=None')
         return
-    if status is not None:
+    if status == 'diagnostic_unavailable':
+        if entry.get('margin_min_lo_K') is not None:
+            raise ValueError(
+                f'{label}: diagnostic_unavailable water_subcooling_margin must have margin_min_lo_K=None'
+            )
+        if entry.get('margin_min_hi_K') is not None:
+            raise ValueError(
+                f'{label}: diagnostic_unavailable water_subcooling_margin must have margin_min_hi_K=None'
+            )
+        diag_err = entry.get('diagnostic_error')
+        if not isinstance(diag_err, str) or not diag_err.strip():
+            raise ValueError(
+                f'{label}: diagnostic_unavailable water_subcooling_margin requires a non-empty diagnostic_error'
+            )
         return
-    raise ValueError(f'{label}: unrecognized water_subcooling_margin entry structure')
+    raise ValueError(f'{label}: unsupported water_subcooling_margin status {status!r}')
 
 
 def _extract_water_margins_from_batch_doc(
@@ -3432,6 +3468,7 @@ def _verify_coarse_history_rows(
                     expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                     expected_inputs=raw_inputs,
                     require_water_margin=not allow_pre_4d_archive,
+                    forbid_water_margin=allow_pre_4d_archive,
                 )
                 if not _values_close(row.get('objectives'), ev['objectives']):
                     raise FineCheckEvidenceError(
@@ -3530,6 +3567,13 @@ def _verify_coarse_history_rows(
                     if 'water_subcooling_margin' in row:
                         raise FineCheckEvidenceError(
                             f'failed coarse design {idx}: pre-4d archive must not carry water_subcooling_margin'
+                        )
+                    if any(
+                        isinstance(c, Mapping) and 'water_subcooling_margin' in c
+                        for c in b_doc.get('conditions', ())
+                    ):
+                        raise FineCheckEvidenceError(
+                            f'failed coarse design {idx}: pre-4d archive batch.json must not carry water_subcooling_margin'
                         )
                 else:
                     if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
@@ -3644,6 +3688,14 @@ def audit_fine_check_evidence(
     if allow_pre_4d_archive:
         if 'auto_fine_check_deferrals' in record:
             msg = 'pre-4d archive must not carry auto_fine_check_deferrals'
+            if strict:
+                raise FineCheckEvidenceError(msg)
+            return {'valid': False, 'errors': [msg], 'checked_indices': [], 'audited_fine_checks': {}, 'audited_deferrals': {}}
+        fcs_pre = record.get('fine_check_summary')
+        if isinstance(fcs_pre, Mapping) and any(
+            k in fcs_pre for k in ('auto_fine_checks_attempted', 'auto_deferrals_count', 'auto_deferred_indices')
+        ):
+            msg = 'pre-4d archive fine_check_summary must not carry PR 4d fields'
             if strict:
                 raise FineCheckEvidenceError(msg)
             return {'valid': False, 'errors': [msg], 'checked_indices': [], 'audited_fine_checks': {}, 'audited_deferrals': {}}
@@ -4833,7 +4885,11 @@ def _select_next_auto_candidate(
                 for idx in reps:
                     if str(idx) not in fine_checks and idx not in deferred_set:
                         return idx, False
-                return None, False
+                # No new representative remains in this priority group (e.g., an unchecked point shares
+                # the same deduplicated (U, R) with an already-passed member of this group). Subtract
+                # only the actual passed count from this group and continue to lower-priority groups.
+                higher_passed += sum(1 for i in g_members if i in tier2_passed)
+                continue
             return None, False
         return None, False
 
