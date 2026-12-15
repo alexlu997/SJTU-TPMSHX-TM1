@@ -70,6 +70,7 @@ from .parametric_space import (
     DEFAULT_MIN_CELLS_PER_AXIS,
     DEFAULT_MIN_PORT_WIDTH_M,
     LAYER1_PRESCREEN_VERSION,
+    PRESCREEN_REJECTION_STAGES,
     ParametricSpace,
     _inlet_re_bounds_by_fluid,
     build_parametric_space,
@@ -81,6 +82,9 @@ from .parametric_space import (
 PARAMETRIC_OPTIMIZATION_FORMAT = 'optimization_parametric_v1'
 DEFAULT_FAILURE_EXCLUSION_RADIUS = 0.02
 DEFAULT_CONSECUTIVE_FAILURE_STOP = 5
+DEFAULT_POOL_GLOBAL = 2048
+DEFAULT_POOL_LOCAL = 512
+DEFAULT_POOL_MAX_GLOBAL = 16384
 FINE_CHECK_FORMAT = 'parametric_fine_check_v1'
 DEFERRAL_FORMAT = 'parametric_fine_check_deferral_v1'
 FINE_CHECK_WATER_SUBCOOLING_TIER_K = 15.0
@@ -1175,6 +1179,55 @@ def _recompute_condition_eligibility(
                             f'exceeds original upper Re limit ({b_hi})'
                         )
 
+            return chk_key, oc_min, oc_max, (b_lo, b_hi), ab
+
+        df_acc = acceptance.get('df_speed_admission')
+        df_speed_admitted = isinstance(df_acc, Mapping) and df_acc.get('passed') is True
+        if df_speed_admitted and not bool(policy['allow_df_speed_admission']):
+            raise FineCheckEvidenceError(
+                f'{label}: acceptance.df_speed_admission admitted while study policy allow_df_speed_admission=False'
+            )
+
+        def _check_extrema_pair(entry: Mapping[str, Any], field_name: str, src_label: str) -> float:
+            raw = entry.get(field_name)
+            if (
+                not isinstance(raw, (list, tuple))
+                or not raw
+                or isinstance(raw[0], bool)
+                or not isinstance(raw[0], (int, float))
+                or not math.isfinite(float(raw[0]))
+            ):
+                raise FineCheckEvidenceError(f'{label}: {src_label} has invalid {field_name}={raw!r}')
+            return float(raw[0])
+
+        df_admitted_by_key: dict[tuple[str, str, tuple[str, ...], str, str | None], Mapping[str, Any]] = {}
+        if df_speed_admitted:
+            for sc in df_acc.get('admitted_checks') or ():
+                if not isinstance(sc, Mapping):
+                    raise FineCheckEvidenceError(f'{label}: acceptance.df_speed_admission.admitted_checks entries must be mappings')
+                sc_key = _nu_check_key(sc)
+                if (
+                    sc_key is None
+                    or sc_key[0] != 'inlet'
+                    or sc_key[1] not in ('A', 'B')
+                    or len(sc_key[2]) != 3
+                    or sc_key[2][0] != 'df-experimental'
+                    or sc_key[3] != 'inlet u'
+                ):
+                    raise FineCheckEvidenceError(
+                        f'{label}: acceptance.df_speed_admission.admitted_checks has invalid entry {sc_key!r}'
+                    )
+                if sc_key in df_admitted_by_key:
+                    raise FineCheckEvidenceError(
+                        f'{label}: duplicate df_speed_admission.admitted_checks key {sc_key!r}'
+                    )
+                df_admitted_by_key[sc_key] = sc
+
+        oc_by_key: dict[
+            tuple[str, str, tuple[str, ...], str, str | None],
+            tuple[Mapping[str, Any], float, float, tuple[float, float], Any],
+        ] = {}
+        admitted_low_re_sides: set[str] = set()
         if isinstance(low_re_acc, Mapping):
             lr_sides = low_re_acc.get('sides')
             if low_re_admitted and not bool(policy['allow_low_re_corners']):
@@ -1203,29 +1256,30 @@ def _recompute_condition_eligibility(
                         f'{label}: admitted acceptance.low_re_corners requires non-empty outside_checks'
                     )
                 for oc in lr_outside:
-                    _verify_admitted_nu_low_re_check(oc, 'outside_checks', lr_sides)
-                if not bool(policy.get('allow_nu_re_extrapolation', False)):
-                    for ec in acceptance.get('extrapolation_checks') or ():
-                        if (
-                            isinstance(ec, Mapping)
-                            and ec.get('quantity') == 'Re'
-                            and isinstance(ec.get('source'), (list, tuple))
-                            and bool(ec['source'])
-                            and str(ec['source'][0]) in ('nu', 'nu_raw')
-                        ):
-                            _verify_admitted_nu_low_re_check(ec, 'extrapolation_checks', lr_sides)
+                    oc_key, oc_min, oc_max, oc_bnds, oc_ab = _verify_admitted_nu_low_re_check(
+                        oc, 'outside_checks', lr_sides,
+                    )
+                    if oc_key in oc_by_key:
+                        raise FineCheckEvidenceError(
+                            f'{label}: duplicate acceptance.low_re_corners.outside_checks key {oc_key!r}'
+                        )
+                    oc_by_key[oc_key] = (oc, oc_min, oc_max, oc_bnds, oc_ab)
+                    admitted_low_re_sides.add(oc_key[1])
             if low_re_admitted and isinstance(lr_sides, Mapping):
                 for side in ('A', 'B'):
                     side_info = lr_sides.get(side)
                     if not isinstance(side_info, Mapping) or side_info.get('re_max') is None:
                         continue
                     rmax = side_info['re_max']
-                    side_fluid = side_info.get('fluid') or params_meta.get('fluid_type_' + side)
-                    if side_fluid in re_bounds_by_fluid and float(rmax) > re_bounds_by_fluid[str(side_fluid)][1]:
-                        raise FineCheckEvidenceError(
-                            f'{label}: acceptance.low_re_corners.sides[{side!r}].re_max ({rmax}) '
-                            f'exceeds original upper Re limit ({re_bounds_by_fluid[str(side_fluid)][1]})'
-                        )
+                    # Bind original upper-bound enforcement to sides that actually hold an admitted low-Re check.
+                    # An unadmitted opposite side may legally record within_margin high-Re (rejected by verification_policy).
+                    if side in admitted_low_re_sides:
+                        side_fluid = side_info.get('fluid') or params_meta.get('fluid_type_' + side)
+                        if side_fluid in re_bounds_by_fluid and float(rmax) > re_bounds_by_fluid[str(side_fluid)][1]:
+                            raise FineCheckEvidenceError(
+                                f'{label}: acceptance.low_re_corners.sides[{side!r}].re_max ({rmax}) '
+                                f'exceeds original upper Re limit ({re_bounds_by_fluid[str(side_fluid)][1]})'
+                            )
                     for rng in nu_ranges_by_side[side]:
                         r_src = rng.get('source') or ()
                         if rng.get('group') == 'final' and r_src and (str(r_src[0]) == 'nu_raw' or float(rmax) >= 1.0):
@@ -1236,10 +1290,97 @@ def _recompute_condition_eligibility(
                                     f'disagrees with claims.ranges observed_max ({r_omax})'
                                 )
                         amax = rng.get('allowed_max')
-                        if amax is not None and float(rmax) > float(amax):
+                        if side in admitted_low_re_sides and amax is not None and float(rmax) > float(amax):
                             raise FineCheckEvidenceError(
                                 f'{label}: acceptance.low_re_corners.sides[{side!r}].re_max ({rmax}) exceeds Nu allowed_max ({amax})'
                             )
+
+        # Bidirectional linkage between acceptance.extrapolation_checks and admitted exceptions (low_re_corners / df_speed).
+        if acceptance.get('passed') is True and not bool(policy.get('allow_nu_re_extrapolation', False)):
+            if low_re_admitted and acceptance.get('nu_re_extrapolated') is not True:
+                raise FineCheckEvidenceError(
+                    f'{label}: admitted acceptance.low_re_corners requires acceptance.nu_re_extrapolated=True'
+                )
+            ec_nu_by_key: dict[
+                tuple[str, str, tuple[str, ...], str, str | None],
+                tuple[Mapping[str, Any], float, float, tuple[float, float], Any],
+            ] = {}
+            ec_speed_keys: set[tuple[str, str, tuple[str, ...], str, str | None]] = set()
+            lr_sides_for_ec = low_re_acc.get('sides') if isinstance(low_re_acc, Mapping) else None
+            for ec in acceptance.get('extrapolation_checks') or ():
+                if not isinstance(ec, Mapping):
+                    raise FineCheckEvidenceError(f'{label}: acceptance.extrapolation_checks entries must be mappings')
+                ec_key = _nu_check_key(ec)
+                if ec_key is None:
+                    raise FineCheckEvidenceError(f'{label}: acceptance.extrapolation_checks entry has invalid identity')
+                if df_speed_admitted and ec_key in df_admitted_by_key:
+                    sc = df_admitted_by_key[ec_key]
+                    if ec.get('status') != sc.get('status'):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.extrapolation_checks {ec_key!r} status disagrees with df_speed_admission'
+                        )
+                    ec_smin = _check_extrema_pair(ec, 'minimum', 'extrapolation_checks')
+                    ec_smax = _check_extrema_pair(ec, 'maximum', 'extrapolation_checks')
+                    sc_smin = _check_extrema_pair(sc, 'minimum', 'df_speed_admission.admitted_checks')
+                    sc_smax = _check_extrema_pair(sc, 'maximum', 'df_speed_admission.admitted_checks')
+                    if not (
+                        math.isclose(ec_smin, sc_smin, rel_tol=1e-12, abs_tol=1e-12)
+                        and math.isclose(ec_smax, sc_smax, rel_tol=1e-12, abs_tol=1e-12)
+                    ):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.extrapolation_checks {ec_key!r} extrema disagree with df_speed_admission'
+                        )
+                    ec_speed_keys.add(ec_key)
+                elif low_re_admitted:
+                    ver_key, ec_min, ec_max, ec_bnds, ec_ab = _verify_admitted_nu_low_re_check(
+                        ec, 'extrapolation_checks', lr_sides_for_ec,
+                    )
+                    if ver_key in ec_nu_by_key:
+                        raise FineCheckEvidenceError(
+                            f'{label}: duplicate acceptance.extrapolation_checks key {ver_key!r}'
+                        )
+                    ec_nu_by_key[ver_key] = (ec, ec_min, ec_max, ec_bnds, ec_ab)
+                else:
+                    raise FineCheckEvidenceError(
+                        f'{label}: unexpected acceptance.extrapolation_checks entry {ec_key!r} without matching admitted exception'
+                    )
+            if low_re_admitted:
+                if set(ec_nu_by_key.keys()) != set(oc_by_key.keys()):
+                    raise FineCheckEvidenceError(
+                        f'{label}: acceptance.extrapolation_checks Nu Re keys {sorted(ec_nu_by_key.keys())!r} '
+                        f'disagree with acceptance.low_re_corners.outside_checks {sorted(oc_by_key.keys())!r}'
+                    )
+                for chk_key, (oc, oc_min, oc_max, oc_bnds, oc_ab) in oc_by_key.items():
+                    ec, ec_min, ec_max, ec_bnds, ec_ab = ec_nu_by_key[chk_key]
+                    if ec.get('status') != oc.get('status'):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.extrapolation_checks {chk_key!r} status disagrees with outside_checks'
+                        )
+                    if not (
+                        math.isclose(ec_min, oc_min, rel_tol=1e-12, abs_tol=1e-12)
+                        and math.isclose(ec_max, oc_max, rel_tol=1e-12, abs_tol=1e-12)
+                        and math.isclose(ec_bnds[0], oc_bnds[0], rel_tol=1e-12, abs_tol=1e-12)
+                        and math.isclose(ec_bnds[1], oc_bnds[1], rel_tol=1e-12, abs_tol=1e-12)
+                    ):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.extrapolation_checks {chk_key!r} bounds/extrema disagree with outside_checks'
+                        )
+                    if (ec_ab is None) != (oc_ab is None) or (
+                        ec_ab is not None
+                        and oc_ab is not None
+                        and not (
+                            math.isclose(float(ec_ab[0]), float(oc_ab[0]), rel_tol=1e-12, abs_tol=1e-12)
+                            and math.isclose(float(ec_ab[1]), float(oc_ab[1]), rel_tol=1e-12, abs_tol=1e-12)
+                        )
+                    ):
+                        raise FineCheckEvidenceError(
+                            f'{label}: acceptance.extrapolation_checks {chk_key!r} allowed_bounds disagree with outside_checks'
+                        )
+            if df_speed_admitted and df_admitted_by_key and ec_speed_keys != set(df_admitted_by_key.keys()):
+                raise FineCheckEvidenceError(
+                    f'{label}: acceptance.extrapolation_checks df_speed keys {sorted(ec_speed_keys)!r} '
+                    f'disagree with df_speed_admission.admitted_checks {sorted(df_admitted_by_key.keys())!r}'
+                )
 
         # Policy vs admitted exceptions and forbidden Nu high-Re extrapolation.
         if has_nu_high_re_claim and (
@@ -1328,6 +1469,18 @@ def _recompute_condition_eligibility(
         return recomputed
 
     if status == 'failed':
+        # Reuse the reopen claim_fields check on failed rows too; genuine physical failures with
+        # qualification=None and acceptance=None pass without demanding postprocess evidence.
+        if qualification is not None and (not isinstance(qualification, Mapping) or not qualification):
+            raise FineCheckEvidenceError(f'{label}: failed condition qualification must be None or a non-empty mapping')
+        if acceptance is not None and (not isinstance(acceptance, Mapping) or not acceptance):
+            raise FineCheckEvidenceError(f'{label}: failed condition acceptance must be None or a non-empty mapping')
+        if claims is not None and not isinstance(claims, Mapping):
+            raise FineCheckEvidenceError(f'{label}: failed condition claims must be None or a mapping')
+        try:
+            claim_fields('bo_condition', qualification, study_acceptance=acceptance)
+        except (TypeError, ValueError) as exc:
+            raise FineCheckEvidenceError(f'{label}: invalid qualification or acceptance record: {exc}') from exc
         if isinstance(saved_elig, Mapping) and any(
             bool(saved_elig.get(flag))
             for flag in ('formal_eligible', 'exploration_eligible', 'design_eligible', 'research_admitted')
@@ -3006,17 +3159,68 @@ def _summarize_drag_sources_from_policy_rows(policy_rows: Sequence[Mapping[str, 
     return summary
 
 
-def _validate_prescreen_evidence(
-    ps: Any,
+def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
+    """Validate a 5-stage Layer 1 rejection_counts mapping of non-negative integers."""
+    if not isinstance(raw, Mapping):
+        raise ValueError(f'{label}: rejection_counts must be a mapping')
+    expected_keys = set(PRESCREEN_REJECTION_STAGES)
+    if set(raw.keys()) != expected_keys:
+        raise ValueError(f'{label}: rejection_counts keys {sorted(raw.keys())} differ from {sorted(expected_keys)}')
+    out: dict[str, int] = {}
+    for stage in PRESCREEN_REJECTION_STAGES:
+        val = raw[stage]
+        if type(val) is not int or val < 0:
+            raise ValueError(f'{label}: rejection_counts[{stage!r}] must be a non-negative integer, got {val!r}')
+        out[stage] = val
+    return out
+
+
+def validate_analytic_prescreen_record(
+    record: Mapping[str, Any],
     *,
     method: str,
     q_batch: int,
     n_proposals: int,
     stop_reason: Any,
+    require_completed_counts: bool,
     allow_pre_4d_archive: bool,
+    history: Sequence[Mapping[str, Any]] | None = None,
+    n_init: int | None = None,
 ) -> list[str]:
-    """Validate analytic_prescreen round conservation, iteration counts, and summary totals."""
+    """Validate analytic_prescreen schema, stage counts, round sums, and exhaustion preconditions."""
     errors: list[str] = []
+    ps = record.get('analytic_prescreen')
+    is_exhausted = stop_reason == 'candidate_pool_exhausted'
+
+    if allow_pre_4d_archive:
+        if isinstance(ps, Mapping):
+            init_p_pre = ps.get('initial')
+            iters_p_pre = ps.get('iterations')
+            has_new_ps = (
+                'rejection_counts' in ps
+                or (isinstance(init_p_pre, Mapping) and 'rejection_counts' in init_p_pre)
+                or (
+                    isinstance(iters_p_pre, list)
+                    and any(
+                        isinstance(it, Mapping)
+                        and (
+                            'rejection_counts' in it
+                            or (
+                                isinstance(it.get('rounds'), list)
+                                and any(isinstance(rd, Mapping) and 'rejection_counts' in rd for rd in it['rounds'])
+                            )
+                        )
+                        for it in iters_p_pre
+                    )
+                )
+            )
+            if has_new_ps:
+                return ['pre-4d archive must not carry PR 4d analytic_prescreen.rejection_counts']
+        if ps is None:
+            if is_exhausted:
+                return ['candidate_pool_exhausted requires analytic_prescreen evidence']
+            return []
+
     if not isinstance(ps, Mapping):
         return ['optimization.json.analytic_prescreen must be a mapping']
     init_p = ps.get('initial')
@@ -3036,25 +3240,73 @@ def _validate_prescreen_evidence(
     if errors:
         return errors
 
+    if init_seed_excl > init_p['seed_tested']:
+        errors.append('analytic_prescreen.initial.seed_excluded_analytic exceeds seed_tested')
+    if init_p['sobol_excluded_analytic'] > init_p['sobol_tested']:
+        errors.append('analytic_prescreen.initial.sobol_excluded_analytic exceeds sobol_tested')
+    init_tested = int(init_p['seed_tested']) + int(init_p['sobol_tested'])
+    init_excl = int(init_seed_excl) + int(init_p['sobol_excluded_analytic'])
+    if 'exclusion_ratio' in init_p:
+        ier = init_p['exclusion_ratio']
+        exp_ier = float(init_excl / init_tested) if init_tested > 0 else 0.0
+        if (
+            isinstance(ier, bool)
+            or not isinstance(ier, (int, float))
+            or not math.isfinite(float(ier))
+            or not math.isclose(float(ier), exp_ier, rel_tol=0.0, abs_tol=1e-12)
+        ):
+            errors.append(f'analytic_prescreen.initial.exclusion_ratio ({ier!r}) disagrees with {exp_ier!r}')
+
+    cum_rej: dict[str, int] | None = None
+    if not allow_pre_4d_archive:
+        try:
+            init_rej = _validate_stage_rejection_counts(init_p.get('rejection_counts'), 'analytic_prescreen.initial')
+        except ValueError as exc:
+            errors.append(str(exc))
+            init_rej = None
+        if init_rej is not None:
+            if sum(init_rej.values()) != init_excl:
+                errors.append(
+                    f'analytic_prescreen.initial rejection_counts sum ({sum(init_rej.values())}) '
+                    f'disagrees with initial excluded_analytic ({init_excl})'
+                )
+            cum_rej = dict(init_rej)
+
     ps_iters = ps.get('iterations')
-    is_exhausted = stop_reason == 'candidate_pool_exhausted'
+    if not isinstance(ps_iters, list):
+        errors.append('analytic_prescreen.iterations must be a list')
+        return errors
+
     expected_len = n_proposals + 1 if is_exhausted else n_proposals
-    if not isinstance(ps_iters, list) or len(ps_iters) != expected_len:
-        return [
-            f'analytic_prescreen.iterations length {len(ps_iters) if isinstance(ps_iters, list) else type(ps_iters).__name__} '
-            f'differs from expected {expected_len}'
-        ]
+    if require_completed_counts or is_exhausted:
+        if len(ps_iters) != expected_len:
+            errors.append(
+                f'analytic_prescreen.iterations length {len(ps_iters)} differs from expected {expected_len}'
+            )
+            return errors
+    elif len(ps_iters) < n_proposals or len(ps_iters) > n_proposals:
+        errors.append(
+            f'analytic_prescreen.iterations length {len(ps_iters)} differs from recorded proposals ({n_proposals})'
+        )
+        return errors
 
     is_bo = method != 'sobol'
-    total_tested = int(init_p['seed_tested']) + int(init_p['sobol_tested'])
-    total_excl = int(init_seed_excl) + int(init_p['sobol_excluded_analytic'])
+    round_globals = (
+        DEFAULT_POOL_GLOBAL,
+        min(DEFAULT_POOL_GLOBAL * 4, DEFAULT_POOL_MAX_GLOBAL),
+        DEFAULT_POOL_MAX_GLOBAL,
+    )
+    max_bo_rounds = len(round_globals)
+    total_tested = init_tested
+    total_excl = init_excl
     for i, it_p in enumerate(ps_iters):
+        it_idx = i + 1
         it_label = f'analytic_prescreen.iterations[{i}]'
         if not isinstance(it_p, Mapping):
             errors.append(f'{it_label} must be a mapping')
             continue
-        if type(it_p.get('iteration')) is not int or it_p['iteration'] != i + 1:
-            errors.append(f'{it_label}.iteration ({it_p.get("iteration")!r}) must equal {i + 1}')
+        if type(it_p.get('iteration')) is not int or it_p['iteration'] != it_idx:
+            errors.append(f'{it_label}.iteration ({it_p.get("iteration")!r}) must equal {it_idx}')
         bad_int = False
         for k in ('pool_total', 'pool_feasible', 'excluded_dedupe', 'excluded_failure_radius', 'excluded_analytic'):
             v = it_p.get(k)
@@ -3068,10 +3320,34 @@ def _validate_prescreen_evidence(
         excl_dedupe = it_p['excluded_dedupe']
         excl_fail_rad = it_p['excluded_failure_radius']
         excl_analytic = it_p['excluded_analytic']
+        if excl_analytic > pool_total:
+            errors.append(f'{it_label}.excluded_analytic ({excl_analytic}) exceeds pool_total ({pool_total})')
+        if pool_feasible > pool_total:
+            errors.append(f'{it_label}.pool_feasible ({pool_feasible}) exceeds pool_total ({pool_total})')
+
+        it_rej: dict[str, int] | None = None
+        if not allow_pre_4d_archive:
+            try:
+                it_rej = _validate_stage_rejection_counts(it_p.get('rejection_counts'), it_label)
+            except ValueError as exc:
+                errors.append(str(exc))
+            if it_rej is not None:
+                if sum(it_rej.values()) != excl_analytic:
+                    errors.append(
+                        f'{it_label}: rejection_counts sum ({sum(it_rej.values())}) '
+                        f'disagrees with excluded_analytic ({excl_analytic})'
+                    )
+                if cum_rej is not None:
+                    for stage in PRESCREEN_REJECTION_STAGES:
+                        cum_rej[stage] += it_rej[stage]
+
+        is_exhausted_entry = is_exhausted and (i == n_proposals)
         if is_bo:
             rounds_used = it_p.get('rounds_used')
-            if type(rounds_used) is not int or rounds_used < 1:
-                errors.append(f'{it_label}.rounds_used must be an integer >= 1, got {rounds_used!r}')
+            if type(rounds_used) is not int or rounds_used < 1 or rounds_used > max_bo_rounds:
+                errors.append(
+                    f'{it_label}.rounds_used must be an integer in 1..{max_bo_rounds}, got {rounds_used!r}'
+                )
                 continue
             if 'replaced_feasible' in it_p or not allow_pre_4d_archive:
                 repl_val = it_p.get('replaced_feasible')
@@ -3086,6 +3362,33 @@ def _validate_prescreen_evidence(
                     f'{it_label}: excluded_dedupe + excluded_failure_radius + excluded_analytic + replaced_feasible + pool_feasible '
                     f'disagrees with pool_total ({pool_total})'
                 )
+
+            expected_has_anchors: bool | None = None
+            if history is not None and n_init is not None:
+                prefix_end = n_init + i * q_batch
+                if len(history) >= prefix_end:
+                    expected_has_anchors = any(
+                        isinstance(r, Mapping) and r.get('status') == 'completed' and bool(r.get('feasible'))
+                        for r in history[:prefix_end]
+                    )
+            if 'has_feasible_anchors' in it_p:
+                raw_anc = it_p['has_feasible_anchors']
+                if type(raw_anc) is not bool:
+                    errors.append(f'{it_label}.has_feasible_anchors must be a boolean, got {raw_anc!r}')
+                elif expected_has_anchors is not None and raw_anc is not expected_has_anchors:
+                    errors.append(
+                        f'{it_label}.has_feasible_anchors ({raw_anc!r}) disagrees with prefix history ({expected_has_anchors!r})'
+                    )
+                elif expected_has_anchors is None:
+                    expected_has_anchors = raw_anc
+
+            expected_round_gens: list[int] | None = None
+            if expected_has_anchors is not None:
+                expected_round_gens = [
+                    g + (DEFAULT_POOL_LOCAL * (2 ** r_idx) if expected_has_anchors else 0)
+                    for r_idx, g in enumerate(round_globals)
+                ]
+
             has_rounds = 'rounds' in it_p
             if has_rounds or not allow_pre_4d_archive:
                 rds = it_p.get('rounds')
@@ -3096,6 +3399,7 @@ def _validate_prescreen_evidence(
                 rd_dedupe_sum = 0
                 rd_fail_sum = 0
                 rd_excl_sum = 0
+                rd_rej_sum = {stage: 0 for stage in PRESCREEN_REJECTION_STAGES}
                 rd_bad = False
                 for r_idx, rd in enumerate(rds, 1):
                     r_label = f'{it_label}.rounds[{r_idx - 1}]'
@@ -3114,6 +3418,25 @@ def _validate_prescreen_evidence(
                         errors.append(f'{r_label}: round breakdown disagrees with generated ({rd["generated"]})')
                     if r_idx < rounds_used and rd['surviving'] >= q_batch:
                         errors.append(f'{r_label}: non-final round surviving ({rd["surviving"]}) already met q_batch ({q_batch})')
+                    if expected_round_gens is not None and rd['generated'] != expected_round_gens[r_idx - 1]:
+                        errors.append(
+                            f'{r_label}.generated ({rd["generated"]}) disagrees with expected pool schedule '
+                            f'({expected_round_gens[r_idx - 1]})'
+                        )
+                    if not allow_pre_4d_archive:
+                        try:
+                            r_rej = _validate_stage_rejection_counts(rd.get('rejection_counts'), r_label)
+                        except ValueError as exc:
+                            errors.append(str(exc))
+                            rd_bad = True
+                            continue
+                        if sum(r_rej.values()) != rd['excluded_analytic']:
+                            errors.append(
+                                f'{r_label}: rejection_counts sum ({sum(r_rej.values())}) '
+                                f'disagrees with excluded_analytic ({rd["excluded_analytic"]})'
+                            )
+                        for stage in PRESCREEN_REJECTION_STAGES:
+                            rd_rej_sum[stage] += r_rej[stage]
                     rd_gen_sum += rd['generated']
                     rd_dedupe_sum += rd['excluded_dedupe']
                     rd_fail_sum += rd['excluded_failure_radius']
@@ -3134,6 +3457,28 @@ def _validate_prescreen_evidence(
                     exp_repl = sum(rd['surviving'] for rd in rds[:-1])
                     if replaced_feasible != exp_repl:
                         errors.append(f'{it_label}: replaced_feasible ({replaced_feasible}) disagrees with prior rounds surviving ({exp_repl})')
+                    if not allow_pre_4d_archive and it_rej is not None and rd_rej_sum != it_rej:
+                        errors.append(f'{it_label}: per-round rejection_counts sum disagrees with iteration rejection_counts')
+            if is_exhausted_entry:
+                if rounds_used != max_bo_rounds:
+                    errors.append(
+                        f'{it_label}: exhausted BO iteration requires full expansion rounds_used={max_bo_rounds}, got {rounds_used}'
+                    )
+                if expected_round_gens is not None:
+                    exp_total = sum(expected_round_gens)
+                    if pool_total != exp_total:
+                        errors.append(
+                            f'{it_label}: exhausted BO iteration requires full expanded pool_total={exp_total}, got {pool_total}'
+                        )
+                else:
+                    allowed_totals = (
+                        sum(round_globals),
+                        sum(g + DEFAULT_POOL_LOCAL * (2 ** r_idx) for r_idx, g in enumerate(round_globals)),
+                    )
+                    if pool_total not in allowed_totals:
+                        errors.append(
+                            f'{it_label}: exhausted BO iteration pool_total ({pool_total}) is not a full expanded budget {allowed_totals}'
+                        )
         else:
             if type(it_p.get('rounds_used')) is not int or it_p['rounds_used'] != 1:
                 errors.append(f'{it_label}.rounds_used must equal 1 for sobol, got {it_p.get("rounds_used")!r}')
@@ -3143,11 +3488,24 @@ def _validate_prescreen_evidence(
                 errors.append(
                     f'{it_label}: sobol excluded_dedupe + excluded_analytic + pool_feasible disagrees with pool_total ({pool_total})'
                 )
+            if is_exhausted_entry and pool_total != DEFAULT_POOL_MAX_GLOBAL:
+                errors.append(
+                    f'{it_label}: exhausted sobol iteration requires full budget pool_total={DEFAULT_POOL_MAX_GLOBAL}, got {pool_total}'
+                )
+            elif not is_exhausted_entry and (pool_total < q_batch or pool_total > DEFAULT_POOL_MAX_GLOBAL):
+                errors.append(
+                    f'{it_label}: sobol pool_total ({pool_total}) outside [{q_batch}, {DEFAULT_POOL_MAX_GLOBAL}]'
+                )
 
         if 'exclusion_ratio' in it_p:
             er = it_p['exclusion_ratio']
             exp_er = float(excl_analytic / pool_total) if pool_total > 0 else 0.0
-            if isinstance(er, bool) or not isinstance(er, (int, float)) or not math.isfinite(float(er)) or not math.isclose(float(er), exp_er, rel_tol=0.0, abs_tol=1e-12):
+            if (
+                isinstance(er, bool)
+                or not isinstance(er, (int, float))
+                or not math.isfinite(float(er))
+                or not math.isclose(float(er), exp_er, rel_tol=0.0, abs_tol=1e-12)
+            ):
                 errors.append(f'{it_label}.exclusion_ratio ({er!r}) disagrees with {exp_er!r}')
         if i < n_proposals:
             if pool_feasible < q_batch:
@@ -3160,19 +3518,34 @@ def _validate_prescreen_evidence(
         total_tested += pool_total
         total_excl += excl_analytic
 
-    if 'total_tested' in ps:
-        st = ps['total_tested']
+    if 'total_tested' in ps or not allow_pre_4d_archive:
+        st = ps.get('total_tested')
         if type(st) is not int or st != total_tested:
             errors.append(f'analytic_prescreen.total_tested ({st!r}) disagrees with sum ({total_tested})')
-    if 'total_excluded_analytic' in ps:
-        se = ps['total_excluded_analytic']
+    if 'total_excluded_analytic' in ps or not allow_pre_4d_archive:
+        se = ps.get('total_excluded_analytic')
         if type(se) is not int or se != total_excl:
             errors.append(f'analytic_prescreen.total_excluded_analytic ({se!r}) disagrees with sum ({total_excl})')
-    if 'analytic_exclusion_ratio' in ps:
-        sr = ps['analytic_exclusion_ratio']
+    if 'analytic_exclusion_ratio' in ps or not allow_pre_4d_archive:
+        sr = ps.get('analytic_exclusion_ratio')
         exp_sr = float(total_excl / total_tested) if total_tested > 0 else 0.0
-        if isinstance(sr, bool) or not isinstance(sr, (int, float)) or not math.isfinite(float(sr)) or not math.isclose(float(sr), exp_sr, rel_tol=0.0, abs_tol=1e-12):
+        if (
+            isinstance(sr, bool)
+            or not isinstance(sr, (int, float))
+            or not math.isfinite(float(sr))
+            or not math.isclose(float(sr), exp_sr, rel_tol=0.0, abs_tol=1e-12)
+        ):
             errors.append(f'analytic_prescreen.analytic_exclusion_ratio ({sr!r}) disagrees with {exp_sr!r}')
+    if not allow_pre_4d_archive:
+        try:
+            top_rej = _validate_stage_rejection_counts(ps.get('rejection_counts'), 'analytic_prescreen')
+        except ValueError as exc:
+            errors.append(str(exc))
+            top_rej = None
+        if top_rej is not None and cum_rej is not None and top_rej != cum_rej:
+            errors.append(
+                f'analytic_prescreen.rejection_counts ({top_rej}) disagrees with cumulative sum ({cum_rej})'
+            )
     return errors
 
 
@@ -3329,25 +3702,46 @@ def _verify_proposal_sequence_and_counts(
             if type(saved_c) is not int or saved_c != cval:
                 errors.append(f'optimization.json.{ckey} ({saved_c!r}) disagrees with history ({cval})')
 
+    stop_reason = record.get('stop_reason')
+    ps_errors: list[str] = []
+    if not is_fatal_diag:
+        ps_present = record.get('analytic_prescreen') is not None
+        if ps_present or stop_reason == 'candidate_pool_exhausted':
+            ps_errors = validate_analytic_prescreen_record(
+                record,
+                method=str(frozen.get('method', '')),
+                q_batch=q_batch,
+                n_proposals=len(proposals),
+                stop_reason=stop_reason,
+                require_completed_counts=(
+                    record.get('status') == 'completed'
+                    or stop_reason == 'candidate_pool_exhausted'
+                ),
+                allow_pre_4d_archive=allow_pre_4d_archive,
+                history=history,
+                n_init=n_init,
+            )
+            errors.extend(ps_errors)
+        if stop_reason == 'candidate_pool_exhausted':
+            expected_fail_iter = len(proposals) + 1
+            if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
+                errors.append('candidate_pool_exhausted study contains non-terminal history rows')
+            if len(history) != len(decisions) or len(proposals) >= n_iter or len(history) < n_init:
+                errors.append(
+                    f'candidate_pool_exhausted study history/proposals ({len(history)}/{len(proposals)}) '
+                    f'disagree with legal exhaustion bounds'
+                )
+            if record.get('iteration') != expected_fail_iter:
+                errors.append(
+                    f'candidate_pool_exhausted study iteration ({record.get("iteration")!r}) '
+                    f'must equal {expected_fail_iter}'
+                )
+
     if record.get('status') == 'completed' and not allow_incomplete_study:
         if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
             errors.append('completed study contains non-terminal history rows')
         if n_usable < 1:
             errors.append('completed study must contain at least one completed design')
-        stop_reason = record.get('stop_reason')
-        ps_present = record.get('analytic_prescreen') is not None
-        if ps_present or stop_reason == 'candidate_pool_exhausted':
-            ps_errors = _validate_prescreen_evidence(
-                record.get('analytic_prescreen'),
-                method=str(frozen.get('method', '')),
-                q_batch=q_batch,
-                n_proposals=len(proposals),
-                stop_reason=stop_reason,
-                allow_pre_4d_archive=allow_pre_4d_archive,
-            )
-            errors.extend(ps_errors)
-        else:
-            ps_errors = []
         if len(history) < design_budget:
             max_consec = int(frozen.get('max_consecutive_failures', DEFAULT_CONSECUTIVE_FAILURE_STOP))
             trailing_fail = 0
@@ -3783,6 +4177,87 @@ def _audit_single_deferral_dir(
             raise FineCheckEvidenceError(f'design {idx}: deferral must not carry rounding.{dkey}')
 
 
+def _audit_failed_batch_conditions(
+    batch_dir: Path,
+    b_doc: Mapping[str, Any],
+    *,
+    expected_cids: Sequence[str],
+    policy: Mapping[str, Any],
+    cfg_snap_by_cid: Mapping[str, Mapping[str, Any]] | None = None,
+    inputs_by_cid: Mapping[str, Mapping[str, Any]] | None = None,
+    expected_inputs: Sequence[tuple[str, Any, float, float]] | None = None,
+    expected_grid: tuple[int, int, int] | None = None,
+    expected_fixed_port_x_cells: tuple[int, ...] | None = None,
+    label: str,
+    check_files: bool = True,
+) -> None:
+    """Audit terminal condition rows of a failed or incomplete batch for claim_fields and eligibility integrity."""
+    cond_rows = b_doc.get('conditions')
+    if not isinstance(cond_rows, list):
+        raise FineCheckEvidenceError(f'{label}: batch.json missing conditions list')
+    batch_cids = [c.get('condition_id') for c in cond_rows if isinstance(c, Mapping)]
+    if batch_cids != list(expected_cids):
+        raise FineCheckEvidenceError(
+            f'{label}: batch.json condition IDs {batch_cids!r} differ from {list(expected_cids)!r}'
+        )
+    expected_by_cid = {cid: row for cid, *row in expected_inputs} if expected_inputs is not None else {}
+    for c_row in cond_rows:
+        if not isinstance(c_row, Mapping):
+            raise FineCheckEvidenceError(f'{label}: batch.json condition row must be a mapping')
+        cid = str(c_row['condition_id'])
+        c_status = str(c_row.get('status', ''))
+        c_label = f'{label}[{cid}]'
+        if c_status not in ('completed', 'failed'):
+            continue
+        cfg_snap = cfg_snap_by_cid.get(cid) if cfg_snap_by_cid is not None else None
+        grid_dict: dict[str, int] | None = None
+        saved_case: Mapping[str, Any] | None = None
+        if check_files and inputs_by_cid is not None and cid in inputs_by_cid and c_status == 'completed':
+            exp_item = expected_by_cid.get(cid)
+            exp_cond_in = (cid, *exp_item) if exp_item is not None else None
+            grid_dict, fixed_cells, disk_cfg_snap, saved_case = _read_condition_grid_from_batch(
+                batch_dir, c_row, inputs_by_cid, c_label,
+                expected_cond_input=exp_cond_in,
+            )
+            cfg_snap = disk_cfg_snap
+            if expected_grid is not None:
+                actual_grid = (grid_dict['Nx'], grid_dict['Ny'], grid_dict['Nz'])
+                if actual_grid != expected_grid:
+                    raise FineCheckEvidenceError(
+                        f'{c_label}: saved grid {actual_grid} differs from expected {expected_grid}'
+                    )
+            if expected_fixed_port_x_cells is not None and fixed_cells != expected_fixed_port_x_cells:
+                raise FineCheckEvidenceError(
+                    f'{c_label}: saved fixed_port_x_cells {fixed_cells} differs from expected {expected_fixed_port_x_cells}'
+                )
+        _recompute_condition_eligibility(c_row, c_label, policy=policy, cfg_snap=cfg_snap)
+        if check_files:
+            if c_status == 'completed':
+                _extract_metrics_and_specs(
+                    batch_dir,
+                    c_row,
+                    c_label,
+                    require_conservation=True,
+                    saved_case=saved_case,
+                    expected_grid_dict=grid_dict,
+                )
+            elif c_row.get('qualification') is not None:
+                metrics_rel = c_row.get('metrics_file')
+                if isinstance(metrics_rel, str) and metrics_rel:
+                    m_rel_path = Path(metrics_rel)
+                    if m_rel_path.is_absolute() or '..' in m_rel_path.parts:
+                        raise FineCheckEvidenceError(f'{c_label}: unsafe metrics_file {metrics_rel!r}')
+                    m_path = batch_dir / m_rel_path
+                    if not m_path.is_file():
+                        raise FineCheckEvidenceError(f'{c_label}: missing metrics_file {metrics_rel!r}')
+                    metrics_doc = load_metrics(m_path)
+                    if isinstance(metrics_doc, Mapping) and metrics_doc.get('qualification') is not None:
+                        if metrics_doc['qualification'] != c_row['qualification']:
+                            raise FineCheckEvidenceError(
+                                f'{c_label}: batch.json qualification disagrees with metrics.json'
+                            )
+
+
 def _verify_coarse_history_rows(
     root: Path,
     record: Mapping[str, Any],
@@ -3952,6 +4427,9 @@ def _verify_coarse_history_rows(
                             f'failed coarse design {idx}: history water_subcooling_margin disagrees with coarse batch'
                         )
                 bi_path = root / rel_path / 'batch-input.json'
+                raw_inputs = space.build_condition_configs(row['x_decision'])
+                cfg_snap_by_cid = {cid: exp_cfg.to_dict() for cid, exp_cfg, _, _ in raw_inputs}
+                bi_by_cid: dict[str, Mapping[str, Any]] | None = None
                 if bi_path.is_file():
                     bi_rows = json.loads(bi_path.read_text(encoding='utf-8'))
                     if not isinstance(bi_rows, list):
@@ -3961,7 +4439,6 @@ def _verify_coarse_history_rows(
                         for item in bi_rows
                         if isinstance(item, Mapping) and 'condition_id' in item
                     }
-                    raw_inputs = space.build_condition_configs(row['x_decision'])
                     for cid, exp_cfg, exp_a, exp_b in raw_inputs:
                         saved_in = bi_by_cid.get(cid)
                         if saved_in is None:
@@ -3978,6 +4455,32 @@ def _verify_coarse_history_rows(
                         ):
                             raise FineCheckEvidenceError(
                                 f'failed coarse design {idx}[{cid}]: batch-input.json differs from design decision'
+                            )
+                cond_rows_f = b_doc.get('conditions', ())
+                batch_cids_f = [c.get('condition_id') for c in cond_rows_f if isinstance(c, Mapping)]
+                if batch_cids_f != list(expected_cids):
+                    raise FineCheckEvidenceError(
+                        f'failed coarse design {idx}: batch.json condition IDs {batch_cids_f!r} differ from {list(expected_cids)!r}'
+                    )
+                _audit_failed_batch_conditions(
+                    root / rel_path,
+                    b_doc,
+                    expected_cids=expected_cids,
+                    policy=policy,
+                    cfg_snap_by_cid=cfg_snap_by_cid,
+                    inputs_by_cid=bi_by_cid,
+                    expected_inputs=raw_inputs,
+                    expected_grid=space.coarse_grid,
+                    expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
+                    label=f'failed coarse design {idx}',
+                    check_files=True,
+                )
+                if 'condition_eligibility' in row and isinstance(row.get('condition_eligibility'), Mapping):
+                    for c_row_f in cond_rows_f:
+                        cid_f = str(c_row_f['condition_id'])
+                        if row['condition_eligibility'].get(cid_f) != c_row_f.get('eligibility'):
+                            raise FineCheckEvidenceError(
+                                f'failed coarse design {idx}[{cid_f}]: history condition_eligibility disagrees with batch.json'
                             )
             except Exception as exc:
                 errors.append(str(exc))

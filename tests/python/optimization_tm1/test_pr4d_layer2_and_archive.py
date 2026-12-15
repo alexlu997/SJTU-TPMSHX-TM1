@@ -2612,11 +2612,51 @@ def test_hardening_pr4d_r4_h1_paused_design_missing_water_margin_rejected_before
             fields={'Tb': np.array([310.0, 366.12]), 'P_report_B': np.array([101325.0, 101325.0])},
         )
         perf = SimpleNamespace(
-            qualification={'optimization': {'reasons': ['applicability']}, 'convergence': {'passed': True}}
+            qualification={
+                'definition': 'result_qualification_v1',
+                'source_result_id': 'res-h1-stub',
+                'execution': {'passed': True},
+                'convergence': {'passed': True},
+                'physical': {'passed': True},
+                'applicability': {'passed': False, 'checks': []},
+                'metrics': {'passed': True},
+                'model_scope': {'passed': True},
+                'design': {
+                    'eligible': False,
+                    'status': 'rejected',
+                    'reasons': ['applicability'],
+                    'requirements': {
+                        'execution': True,
+                        'convergence': True,
+                        'physical': True,
+                        'applicability': False,
+                        'metrics': True,
+                        'model_scope': True,
+                        'full_solve': True,
+                        'calibration_transfer': True,
+                    },
+                },
+                'optimization': {
+                    'passed': False,
+                    'status': 'failed',
+                    'reasons': ['applicability'],
+                    'deferred': [],
+                },
+            }
         )
         return field, perf
 
     def _reject_metrics(*args, **kwargs):
+        acceptances = kwargs.get('acceptances')
+        if acceptances is not None:
+            acceptances['C1'] = {
+                'passed': False,
+                'strict_passed': False,
+                'nu_re_extrapolated': False,
+                'extrapolation_checks': [],
+                'low_re_corners': None,
+                'calibration_transfer': None,
+            }
         raise ValueError('candidate condition C1: optimization qualification failed: applicability')
 
     def _block_solve(*args, **kwargs):

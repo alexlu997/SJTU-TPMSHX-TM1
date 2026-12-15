@@ -57,10 +57,14 @@ from .multi_condition import (
 from .parametric_fine_check import (
     DEFAULT_CONSECUTIVE_FAILURE_STOP,
     DEFAULT_FAILURE_EXCLUSION_RADIUS,
+    DEFAULT_POOL_GLOBAL,
+    DEFAULT_POOL_LOCAL,
+    DEFAULT_POOL_MAX_GLOBAL,
     FINE_CHECK_WATER_SUBCOOLING_TIER_K,
     PARAMETRIC_OPTIMIZATION_FORMAT,
     RECOMMENDATION_LABELS_ZH,
     VERIFIED_PARETO_SCOPE,
+    FineCheckEvidenceError,
     StaleRecommendationError,
     _acquire_study_lock,
     _batch_has_fatal_failure,
@@ -68,6 +72,7 @@ from .parametric_fine_check import (
     _extract_space_kwargs,
     _extract_water_margins_from_batch_doc,
     _outside_saved_search,
+    _recompute_condition_eligibility,
     _saved_conditions,
     _validate_layer1_prescreen_policy,
     _validate_saved_parametric_policy as _validate_saved_parametric_policy_base,
@@ -77,6 +82,7 @@ from .parametric_fine_check import (
     normalize_fine_check_config,
     resolve_parametric_fine_grid,
     run_automatic_fine_checks,
+    validate_analytic_prescreen_record,
 )
 from .parametric_objectives import (
     evaluate_parametric_observation,
@@ -98,9 +104,6 @@ from .parametric_space import (
 _log = get_logger(__name__)
 
 DEFAULT_DEDUPE_TOL = 1e-6
-DEFAULT_POOL_GLOBAL = 2048
-DEFAULT_POOL_LOCAL = 512
-DEFAULT_POOL_MAX_GLOBAL = 16384
 DEFAULT_LOCAL_SIGMA = 0.05
 DEFAULT_ACQ_MAX_BATCH_SIZE = 4096
 DEFAULT_BO_FAILURE_MODEL = 'gp_failure_handling_v1'
@@ -2890,6 +2893,16 @@ def _check_saved_parametric_search(
             raise ValueError(f'saved parametric design {index} params differ from decoded decision')
         batch_doc = _verify_saved_design_batch(source_root, row, space, frozen, expected_cids)
         if batch_doc is not None:
+            study_policy = {
+                'allow_nu_re_extrapolation': False,
+                'allow_low_re_corners': bool(frozen['allow_low_re_corners']),
+                'max_low_re_heat_share': float(frozen['max_low_re_heat_share']),
+                'allow_df_speed_admission': bool(frozen['allow_df_speed_admission']),
+                'allow_calibration_transfer': bool(frozen['allow_calibration_transfer']),
+            }
+            cfg_snap_by_cid = {
+                cid: cfg.to_dict() for cid, cfg, _, _ in space.build_condition_configs(decision)
+            }
             for c_row in batch_doc['conditions']:
                 cid_s = str(c_row['condition_id'])
                 c_status = c_row.get('status')
@@ -2900,6 +2913,18 @@ def _check_saved_parametric_search(
                     validate_condition_water_subcooling_margin(c_row, c_label, require_present=True)
                 elif 'water_subcooling_margin' in c_row:
                     validate_condition_water_subcooling_margin(c_row, c_label, require_present=False)
+                if c_status in ('completed', 'failed') and any(
+                    c_row.get(k) is not None for k in ('qualification', 'acceptance', 'claims', 'metrics_file')
+                ):
+                    try:
+                        _recompute_condition_eligibility(
+                            c_row,
+                            c_label,
+                            policy=study_policy,
+                            cfg_snap=cfg_snap_by_cid.get(cid_s),
+                        )
+                    except FineCheckEvidenceError as exc:
+                        raise ValueError(str(exc)) from exc
         if row['status'] == 'completed':
             if 'failure_kind' in row:
                 raise ValueError('completed parametric design must not carry failure_kind')
@@ -3009,37 +3034,34 @@ def _check_saved_parametric_search(
         if 'auto_fine_check_deferrals' not in record or not isinstance(record.get('auto_fine_check_deferrals'), Mapping):
             raise ValueError('saved parametric record is missing required auto_fine_check_deferrals mapping')
         _validate_failure_model_summary(record, proposals, str(frozen['method']))
-        _validate_analytic_prescreen_record(
-            record,
-            method=str(frozen['method']),
-            n_proposals=len(proposals),
-            stop_reason=record.get('stop_reason'),
-            require_completed_counts=(
-                record.get('status') == 'completed'
-                or record.get('stop_reason') == 'candidate_pool_exhausted'
-            ),
-            allow_pre_4d_archive=False,
-        )
-        if record.get('stop_reason') == 'candidate_pool_exhausted':
-            ps_iters_chk = record['analytic_prescreen']['iterations']
-            last_ps_chk = ps_iters_chk[-1]
-            if (
-                len(history) != len(decisions)
-                or last_ps_chk['pool_total'] <= 0
-                or not (0 <= last_ps_chk['pool_feasible'] < q_batch)
-            ):
-                raise ValueError(
-                    'saved candidate_pool_exhausted record disagrees with final prescreen iteration counts'
-                )
-    else:
-        _validate_analytic_prescreen_record(
-            record,
-            method=str(frozen['method']),
-            n_proposals=len(proposals),
-            stop_reason=record.get('stop_reason'),
-            require_completed_counts=False,
-            allow_pre_4d_archive=True,
-        )
+    ps_errors = validate_analytic_prescreen_record(
+        record,
+        method=str(frozen['method']),
+        q_batch=q_batch,
+        n_proposals=len(proposals),
+        stop_reason=record.get('stop_reason'),
+        require_completed_counts=(
+            record.get('status') == 'completed'
+            or record.get('stop_reason') == 'candidate_pool_exhausted'
+        ),
+        allow_pre_4d_archive=allow_pre_4d_archive,
+        history=history,
+        n_init=n_init,
+    )
+    if ps_errors:
+        raise ValueError('; '.join(ps_errors))
+    if record.get('stop_reason') == 'candidate_pool_exhausted':
+        if any(not isinstance(r, Mapping) or r.get('status') not in terminal_row_states for r in history):
+            raise ValueError('saved candidate_pool_exhausted record contains unfinished history rows')
+        if (
+            len(history) != len(decisions)
+            or len(proposals) >= n_iter
+            or len(history) < n_init
+            or record.get('iteration') != len(proposals) + 1
+        ):
+            raise ValueError(
+                'saved candidate_pool_exhausted record disagrees with proposal sequence or exhaustion iteration'
+            )
     if pending_bo_checks:
         bo_cap_ref = replay_cap if replay_cap is not None else space.build_capacity_reference()
         for item in pending_bo_checks:
@@ -3057,229 +3079,6 @@ def _check_saved_parametric_search(
                 pool_feasible_saved=item['pool_feasible_saved'],
                 capacity_reference=bo_cap_ref,
             )
-
-
-def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
-    """Validate a 5-stage Layer 1 rejection_counts mapping of non-negative integers."""
-    if not isinstance(raw, Mapping):
-        raise ValueError(f'{label}: rejection_counts must be a mapping')
-    expected_keys = set(PRESCREEN_REJECTION_STAGES)
-    if set(raw.keys()) != expected_keys:
-        raise ValueError(f'{label}: rejection_counts keys {sorted(raw.keys())} differ from {sorted(expected_keys)}')
-    out: dict[str, int] = {}
-    for stage in PRESCREEN_REJECTION_STAGES:
-        val = raw[stage]
-        if type(val) is not int or val < 0:
-            raise ValueError(f'{label}: rejection_counts[{stage!r}] must be a non-negative integer, got {val!r}')
-        out[stage] = val
-    return out
-
-
-def _validate_analytic_prescreen_record(
-    record: Mapping[str, Any],
-    *,
-    method: str,
-    n_proposals: int,
-    stop_reason: Any,
-    require_completed_counts: bool,
-    allow_pre_4d_archive: bool,
-) -> None:
-    """Validate PR 4d analytic_prescreen required fields, per-round counts, and cumulative sums."""
-    ps = record.get('analytic_prescreen')
-    if allow_pre_4d_archive:
-        if isinstance(ps, Mapping):
-            init_p = ps.get('initial')
-            iters_p = ps.get('iterations')
-            has_new_ps = (
-                'rejection_counts' in ps
-                or (isinstance(init_p, Mapping) and 'rejection_counts' in init_p)
-                or (
-                    isinstance(iters_p, list)
-                    and any(
-                        isinstance(it, Mapping)
-                        and (
-                            'rejection_counts' in it
-                            or (
-                                isinstance(it.get('rounds'), list)
-                                and any(isinstance(rd, Mapping) and 'rejection_counts' in rd for rd in it['rounds'])
-                            )
-                        )
-                        for it in iters_p
-                    )
-                )
-            )
-            if has_new_ps:
-                raise ValueError('pre-4d archive must not carry PR 4d analytic_prescreen.rejection_counts')
-        return
-
-    if not isinstance(ps, Mapping):
-        raise ValueError('saved parametric record is missing required analytic_prescreen mapping')
-    init_p = ps.get('initial')
-    if not isinstance(init_p, Mapping):
-        raise ValueError('saved analytic_prescreen is missing required initial mapping')
-    for k in ('seed_tested', 'sobol_tested', 'seed_excluded_analytic', 'sobol_excluded_analytic'):
-        v = init_p.get(k)
-        if type(v) is not int or v < 0:
-            raise ValueError(f'analytic_prescreen.initial.{k} must be a non-negative integer, got {v!r}')
-    if init_p['seed_excluded_analytic'] > init_p['seed_tested']:
-        raise ValueError('analytic_prescreen.initial.seed_excluded_analytic exceeds seed_tested')
-    if init_p['sobol_excluded_analytic'] > init_p['sobol_tested']:
-        raise ValueError('analytic_prescreen.initial.sobol_excluded_analytic exceeds sobol_tested')
-    init_excl = int(init_p['seed_excluded_analytic']) + int(init_p['sobol_excluded_analytic'])
-    init_rej = _validate_stage_rejection_counts(init_p.get('rejection_counts'), 'analytic_prescreen.initial')
-    if sum(init_rej.values()) != init_excl:
-        raise ValueError(
-            f'analytic_prescreen.initial rejection_counts sum ({sum(init_rej.values())}) '
-            f'disagrees with initial excluded_analytic ({init_excl})'
-        )
-
-    iters_p = ps.get('iterations')
-    if not isinstance(iters_p, list):
-        raise ValueError('saved analytic_prescreen.iterations must be a list')
-    if require_completed_counts:
-        expected_iters = n_proposals + 1 if stop_reason == 'candidate_pool_exhausted' else n_proposals
-        if len(iters_p) != expected_iters:
-            raise ValueError(
-                f'completed analytic_prescreen.iterations length {len(iters_p)} differs from expected {expected_iters}'
-            )
-
-    total_tested = int(init_p['seed_tested']) + int(init_p['sobol_tested'])
-    total_excl = init_excl
-    cum_rej = dict(init_rej)
-    for idx_it, it_p in enumerate(iters_p, 1):
-        it_label = f'analytic_prescreen.iterations[{idx_it - 1}]'
-        if not isinstance(it_p, Mapping) or type(it_p.get('iteration')) is not int or it_p.get('iteration') != idx_it:
-            raise ValueError(f'{it_label}: invalid iteration entry or index')
-        for k in ('pool_total', 'pool_feasible', 'excluded_analytic'):
-            v = it_p.get(k)
-            if type(v) is not int or v < 0:
-                raise ValueError(f'{it_label}.{k} must be a non-negative integer, got {v!r}')
-        if it_p['excluded_analytic'] > it_p['pool_total']:
-            raise ValueError(f'{it_label}.excluded_analytic exceeds pool_total')
-        if it_p['pool_feasible'] > it_p['pool_total']:
-            raise ValueError(f'{it_label}.pool_feasible exceeds pool_total')
-        it_rej = _validate_stage_rejection_counts(it_p.get('rejection_counts'), it_label)
-        if sum(it_rej.values()) != int(it_p['excluded_analytic']):
-            raise ValueError(
-                f'{it_label}: rejection_counts sum ({sum(it_rej.values())}) '
-                f'disagrees with excluded_analytic ({it_p["excluded_analytic"]})'
-            )
-        rounds = it_p.get('rounds')
-        is_bo = method != 'sobol'
-        if is_bo:
-            rounds_used = it_p.get('rounds_used')
-            if type(rounds_used) is not int or rounds_used < 1:
-                raise ValueError(f'{it_label}.rounds_used must be an integer >= 1, got {rounds_used!r}')
-            if not isinstance(rounds, list) or len(rounds) != rounds_used:
-                raise ValueError(
-                    f'{it_label}.rounds must be a list of length rounds_used ({rounds_used}), '
-                    f'got {type(rounds).__name__ if not isinstance(rounds, list) else len(rounds)}'
-                )
-        elif rounds is not None and not isinstance(rounds, list):
-            raise ValueError(f'{it_label}.rounds must be a list')
-
-        if isinstance(rounds, list) and rounds:
-            rd_gen_sum = 0
-            rd_dedupe_sum = 0
-            rd_fail_rad_sum = 0
-            rd_excl_sum = 0
-            rd_rej_sum = _empty_stage_rejection_counts()
-            for r_idx, rd in enumerate(rounds, 1):
-                r_label = f'{it_label}.rounds[{r_idx - 1}]'
-                if not isinstance(rd, Mapping):
-                    raise ValueError(f'{r_label} must be a mapping')
-                if type(rd.get('round')) is not int or rd.get('round') != r_idx:
-                    raise ValueError(f'{r_label}.round must be {r_idx}, got {rd.get("round")!r}')
-                for rk in ('generated', 'excluded_dedupe', 'excluded_failure_radius', 'excluded_analytic', 'surviving'):
-                    rv = rd.get(rk)
-                    if type(rv) is not int or rv < 0:
-                        raise ValueError(f'{r_label}.{rk} must be a non-negative integer, got {rv!r}')
-                if (
-                    rd['excluded_dedupe']
-                    + rd['excluded_failure_radius']
-                    + rd['excluded_analytic']
-                    + rd['surviving']
-                    != rd['generated']
-                ):
-                    raise ValueError(
-                        f'{r_label}: excluded_dedupe + excluded_failure_radius + excluded_analytic + surviving '
-                        f'disagrees with generated ({rd["generated"]})'
-                    )
-                r_excl = int(rd['excluded_analytic'])
-                r_rej = _validate_stage_rejection_counts(rd.get('rejection_counts'), r_label)
-                if sum(r_rej.values()) != r_excl:
-                    raise ValueError(
-                        f'{r_label}: rejection_counts sum ({sum(r_rej.values())}) '
-                        f'disagrees with excluded_analytic ({r_excl})'
-                    )
-                rd_gen_sum += int(rd['generated'])
-                rd_dedupe_sum += int(rd['excluded_dedupe'])
-                rd_fail_rad_sum += int(rd['excluded_failure_radius'])
-                rd_excl_sum += r_excl
-                for st in PRESCREEN_REJECTION_STAGES:
-                    rd_rej_sum[st] += r_rej[st]
-            if rd_gen_sum != int(it_p['pool_total']):
-                raise ValueError(
-                    f'{it_label}: sum(rounds.generated) ({rd_gen_sum}) disagrees with pool_total ({it_p["pool_total"]})'
-                )
-            if int(rounds[-1]['surviving']) != int(it_p['pool_feasible']):
-                raise ValueError(
-                    f'{it_label}: final round surviving ({rounds[-1]["surviving"]}) '
-                    f'disagrees with pool_feasible ({it_p["pool_feasible"]})'
-                )
-            if is_bo or 'excluded_dedupe' in it_p:
-                if 'excluded_dedupe' not in it_p or type(it_p['excluded_dedupe']) is not int or rd_dedupe_sum != it_p['excluded_dedupe']:
-                    raise ValueError(
-                        f'{it_label}: sum(rounds.excluded_dedupe) ({rd_dedupe_sum}) '
-                        f'disagrees with excluded_dedupe ({it_p.get("excluded_dedupe")!r})'
-                    )
-            if is_bo or 'excluded_failure_radius' in it_p:
-                if (
-                    'excluded_failure_radius' not in it_p
-                    or type(it_p['excluded_failure_radius']) is not int
-                    or rd_fail_rad_sum != it_p['excluded_failure_radius']
-                ):
-                    raise ValueError(
-                        f'{it_label}: sum(rounds.excluded_failure_radius) ({rd_fail_rad_sum}) '
-                        f'disagrees with excluded_failure_radius ({it_p.get("excluded_failure_radius")!r})'
-                    )
-            if is_bo or 'replaced_feasible' in it_p:
-                expected_replaced = sum(int(rd['surviving']) for rd in rounds[:-1])
-                if (
-                    'replaced_feasible' not in it_p
-                    or type(it_p['replaced_feasible']) is not int
-                    or it_p['replaced_feasible'] != expected_replaced
-                ):
-                    raise ValueError(
-                        f'{it_label}: replaced_feasible ({it_p.get("replaced_feasible")!r}) '
-                        f'disagrees with prior rounds surviving sum ({expected_replaced})'
-                    )
-            if rd_excl_sum != int(it_p['excluded_analytic']) or rd_rej_sum != it_rej:
-                raise ValueError(f'{it_label}: per-round rejection counts disagree with iteration totals')
-        total_tested += int(it_p['pool_total'])
-        total_excl += int(it_p['excluded_analytic'])
-        for st in PRESCREEN_REJECTION_STAGES:
-            cum_rej[st] += it_rej[st]
-
-    saved_tested = ps.get('total_tested')
-    saved_excl = ps.get('total_excluded_analytic')
-    if type(saved_tested) is not int or saved_tested != total_tested:
-        raise ValueError(f'analytic_prescreen.total_tested={saved_tested!r} disagrees with sum ({total_tested})')
-    if type(saved_excl) is not int or saved_excl != total_excl:
-        raise ValueError(
-            f'analytic_prescreen.total_excluded_analytic={saved_excl!r} disagrees with sum ({total_excl})'
-        )
-    saved_cum_rej = _validate_stage_rejection_counts(ps.get('rejection_counts'), 'analytic_prescreen')
-    if saved_cum_rej != cum_rej:
-        raise ValueError(
-            f'analytic_prescreen.rejection_counts={saved_cum_rej!r} disagrees with cumulative sum ({cum_rej!r})'
-        )
-    exp_ratio = float(total_excl / total_tested) if total_tested > 0 else 0.0
-    saved_ratio = _finite_number(ps.get('analytic_exclusion_ratio'), 'analytic_prescreen.analytic_exclusion_ratio')
-    if not math.isclose(saved_ratio, exp_ratio, rel_tol=0.0, abs_tol=1e-12):
-        raise ValueError(
-            f'analytic_prescreen.analytic_exclusion_ratio={saved_ratio!r} disagrees with {exp_ratio!r}'
-        )
 
 
 def _record_has_any_pr4d_markers(frozen: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
@@ -4131,6 +3930,8 @@ def _run_parametric_optimization(
             saved.get('stop_reason') == 'candidate_pool_exhausted'
             and saved.get('stage') == 'fine_check'
             and len(record['analytic_prescreen']['iterations']) == len(record['proposals']) + 1
+            and saved.get('iteration') == len(record['proposals']) + 1
+            and len(history) == n_init + len(record['proposals']) * q_batch
         ):
             last_saved_ps = record['analytic_prescreen']['iterations'][-1]
             if (
