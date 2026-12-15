@@ -1669,7 +1669,6 @@ def test_pr4d_pending_coordinate_tamper_and_bidirectional_cross_thread_resume(tm
     # 2. Bidirectional cross-thread resume (explicit 8 -> 1 AND 1 -> 8), covering BOTH water-subcooling
     #    margin GP and S4b residual GP, asserting 1-thread execution INSIDE fit_gpytorch_mll and
     #    _combined_failure_log_prob and byte-identical full-pool log_p across proposal and resume!
-    import hashlib
     import botorch.fit as botorch_fit
 
     cfg_w = _air_water_3d_config()
@@ -1693,7 +1692,7 @@ def test_pr4d_pending_coordinate_tamper_and_bidirectional_cross_thread_resume(tm
     hi_threads = 8
     observed_fit_threads: list[int] = []
     observed_eval_threads: list[int] = []
-    captured_pool_hashes: dict[str, str] = {}
+    captured_pool_bytes: dict[str, bytes] = {}
     current_phase = {'tag': ''}
 
     orig_fit_mll = botorch_fit.fit_gpytorch_mll
@@ -1711,9 +1710,7 @@ def test_pr4d_pending_coordinate_tamper_and_bidirectional_cross_thread_resume(tm
 
     def _spy_eval_pool(*a, **k):
         lp, sm, el = orig_eval_pool(*a, **k)
-        captured_pool_hashes[current_phase['tag']] = hashlib.sha256(
-            np.ascontiguousarray(lp, dtype=np.float64).tobytes()
-        ).hexdigest()
+        captured_pool_bytes[current_phase['tag']] = np.ascontiguousarray(lp, dtype=np.float64).tobytes()
         return lp, sm, el
 
     # Spy specifically around _fit_margin_gp and _fit_usability_gp so objective GP fits keep caller threads!
@@ -1789,9 +1786,9 @@ def test_pr4d_pending_coordinate_tamper_and_bidirectional_cross_thread_resume(tm
             assert len(margin_t) >= 4 and all(t == 1 for t in margin_t)
             assert len(res_t) >= 4 and all(t == 1 for t in res_t)
             assert observed_eval_threads and all(t == 1 for t in observed_eval_threads)
-            # Full-pool log_p bytes MUST be SHA-256 identical across propose_8, resume_8_to_1, propose_1, resume_1_to_8!
-            assert set(captured_pool_hashes.keys()) == {'propose_8', 'resume_8_to_1', 'propose_1', 'resume_1_to_8'}
-            assert len(set(captured_pool_hashes.values())) == 1
+            # Full-pool log_p raw float64 bytes MUST be identical across propose_8, resume_8_to_1, propose_1, resume_1_to_8!
+            assert set(captured_pool_bytes.keys()) == {'propose_8', 'resume_8_to_1', 'propose_1', 'resume_1_to_8'}
+            assert len(set(captured_pool_bytes.values())) == 1
             assert res_hi_to_1['proposals'][0]['selected_log_p_usable'] == res_1_to_hi['proposals'][0]['selected_log_p_usable']
             assert res_hi_to_1['proposals'][0]['failure_margin_channels'] == ['water_subcooling:C1.B']
             assert res_hi_to_1['proposals'][0]['failure_residual_active'] is True
