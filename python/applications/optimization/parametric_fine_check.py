@@ -1003,14 +1003,14 @@ def _recompute_condition_eligibility(
                             f'{label}: claims.ranges Nu Re observed_min ({omin}) is below original lower bound ({orig_lo}) '
                             f'with status="within_original"'
                         )
-            if omax is not None and amax is not None and float(omax) > float(amax):
+            if omax is not None and amax is not None and float(omax) > math.nextafter(float(amax), math.inf):
                 if rng.get('status') != 'outside_limit':
                     raise FineCheckEvidenceError(
                         f'{label}: claims.ranges observed_max ({omax}) exceeds allowed_max ({amax}) with non-outside status {rng.get("status")!r}'
                     )
                 if is_nu_re:
                     has_nu_high_re_claim = True
-            if omin is not None and amin is not None and float(omin) < float(amin) and rng.get('status') != 'outside_limit':
+            if omin is not None and amin is not None and float(omin) < math.nextafter(float(amin), -math.inf) and rng.get('status') != 'outside_limit':
                 raise FineCheckEvidenceError(
                     f'{label}: claims.ranges observed_min ({omin}) is below allowed_min ({amin}) with non-outside status {rng.get("status")!r}'
                 )
@@ -3364,6 +3364,7 @@ def validate_analytic_prescreen_record(
                 )
 
             expected_has_anchors: bool | None = None
+            has_prefix_failures: bool | None = None
             if history is not None and n_init is not None:
                 prefix_end = n_init + i * q_batch
                 if len(history) >= prefix_end:
@@ -3371,6 +3372,14 @@ def validate_analytic_prescreen_record(
                         isinstance(r, Mapping) and r.get('status') == 'completed' and bool(r.get('feasible'))
                         for r in history[:prefix_end]
                     )
+                    has_prefix_failures = any(
+                        isinstance(r, Mapping) and r.get('status') == 'failed'
+                        for r in history[:prefix_end]
+                    )
+            if has_prefix_failures is False and excl_fail_rad != 0:
+                errors.append(
+                    f'{it_label}.excluded_failure_radius ({excl_fail_rad}) must equal 0 when no prior failed designs exist'
+                )
             if 'has_feasible_anchors' in it_p:
                 raw_anc = it_p['has_feasible_anchors']
                 if type(raw_anc) is not bool:
@@ -3416,6 +3425,10 @@ def validate_analytic_prescreen_record(
                         continue
                     if rd['excluded_dedupe'] + rd['excluded_failure_radius'] + rd['excluded_analytic'] + rd['surviving'] != rd['generated']:
                         errors.append(f'{r_label}: round breakdown disagrees with generated ({rd["generated"]})')
+                    if has_prefix_failures is False and rd['excluded_failure_radius'] != 0:
+                        errors.append(
+                            f'{r_label}.excluded_failure_radius ({rd["excluded_failure_radius"]}) must equal 0 when no prior failed designs exist'
+                        )
                     if r_idx < rounds_used and rd['surviving'] >= q_batch:
                         errors.append(f'{r_label}: non-final round surviving ({rd["surviving"]}) already met q_batch ({q_batch})')
                     if expected_round_gens is not None and rd['generated'] != expected_round_gens[r_idx - 1]:
@@ -3482,20 +3495,29 @@ def validate_analytic_prescreen_record(
         else:
             if type(it_p.get('rounds_used')) is not int or it_p['rounds_used'] != 1:
                 errors.append(f'{it_label}.rounds_used must equal 1 for sobol, got {it_p.get("rounds_used")!r}')
+            if 'rounds' in it_p and it_p['rounds'] is not None:
+                if not isinstance(it_p['rounds'], list) or len(it_p['rounds']) > 0:
+                    errors.append(f'{it_label}.rounds must not contain entries for sobol, got {it_p["rounds"]!r}')
             if excl_fail_rad != 0:
                 errors.append(f'{it_label}.excluded_failure_radius must equal 0 for sobol, got {excl_fail_rad!r}')
             if excl_dedupe + excl_analytic + pool_feasible != pool_total:
                 errors.append(
                     f'{it_label}: sobol excluded_dedupe + excluded_analytic + pool_feasible disagrees with pool_total ({pool_total})'
                 )
-            if is_exhausted_entry and pool_total != DEFAULT_POOL_MAX_GLOBAL:
-                errors.append(
-                    f'{it_label}: exhausted sobol iteration requires full budget pool_total={DEFAULT_POOL_MAX_GLOBAL}, got {pool_total}'
-                )
-            elif not is_exhausted_entry and (pool_total < q_batch or pool_total > DEFAULT_POOL_MAX_GLOBAL):
-                errors.append(
-                    f'{it_label}: sobol pool_total ({pool_total}) outside [{q_batch}, {DEFAULT_POOL_MAX_GLOBAL}]'
-                )
+            if is_exhausted_entry:
+                if pool_total != DEFAULT_POOL_MAX_GLOBAL:
+                    errors.append(
+                        f'{it_label}: exhausted sobol iteration requires full budget pool_total={DEFAULT_POOL_MAX_GLOBAL}, got {pool_total}'
+                    )
+            else:
+                if pool_feasible != q_batch:
+                    errors.append(
+                        f'{it_label}: sobol pool_feasible ({pool_feasible}) must equal q_batch ({q_batch})'
+                    )
+                if pool_total < q_batch or pool_total > DEFAULT_POOL_MAX_GLOBAL:
+                    errors.append(
+                        f'{it_label}: sobol pool_total ({pool_total}) outside [{q_batch}, {DEFAULT_POOL_MAX_GLOBAL}]'
+                    )
 
         if 'exclusion_ratio' in it_p:
             er = it_p['exclusion_ratio']
@@ -3705,23 +3727,21 @@ def _verify_proposal_sequence_and_counts(
     stop_reason = record.get('stop_reason')
     ps_errors: list[str] = []
     if not is_fatal_diag:
-        ps_present = record.get('analytic_prescreen') is not None
-        if ps_present or stop_reason == 'candidate_pool_exhausted':
-            ps_errors = validate_analytic_prescreen_record(
-                record,
-                method=str(frozen.get('method', '')),
-                q_batch=q_batch,
-                n_proposals=len(proposals),
-                stop_reason=stop_reason,
-                require_completed_counts=(
-                    record.get('status') == 'completed'
-                    or stop_reason == 'candidate_pool_exhausted'
-                ),
-                allow_pre_4d_archive=allow_pre_4d_archive,
-                history=history,
-                n_init=n_init,
-            )
-            errors.extend(ps_errors)
+        ps_errors = validate_analytic_prescreen_record(
+            record,
+            method=str(frozen.get('method', '')),
+            q_batch=q_batch,
+            n_proposals=len(proposals),
+            stop_reason=stop_reason,
+            require_completed_counts=(
+                record.get('status') == 'completed'
+                or stop_reason == 'candidate_pool_exhausted'
+            ),
+            allow_pre_4d_archive=allow_pre_4d_archive,
+            history=history,
+            n_init=n_init,
+        )
+        errors.extend(ps_errors)
         if stop_reason == 'candidate_pool_exhausted':
             expected_fail_iter = len(proposals) + 1
             if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
@@ -4250,12 +4270,20 @@ def _audit_failed_batch_conditions(
                     m_path = batch_dir / m_rel_path
                     if not m_path.is_file():
                         raise FineCheckEvidenceError(f'{c_label}: missing metrics_file {metrics_rel!r}')
-                    metrics_doc = load_metrics(m_path)
-                    if isinstance(metrics_doc, Mapping) and metrics_doc.get('qualification') is not None:
-                        if metrics_doc['qualification'] != c_row['qualification']:
-                            raise FineCheckEvidenceError(
-                                f'{c_label}: batch.json qualification disagrees with metrics.json'
-                            )
+                    perf = load_metrics(m_path)
+                    src_res = c_row['qualification'].get('source_result_id')
+                    if src_res and (not perf.source_result_id or str(src_res) != str(perf.source_result_id)):
+                        raise FineCheckEvidenceError(
+                            f'{c_label}: metrics source_result_id disagrees with batch.json qualification'
+                        )
+                    if not isinstance(perf.qualification, Mapping):
+                        raise FineCheckEvidenceError(f'{c_label}: metrics.json is missing qualification mapping')
+                    if mutable_data(perf.qualification) != mutable_data(c_row['qualification']):
+                        raise FineCheckEvidenceError(
+                            f'{c_label}: metrics.json qualification disagrees with batch.json'
+                        )
+                elif metrics_rel is not None and metrics_rel != '':
+                    raise FineCheckEvidenceError(f'{c_label}: invalid metrics_file value {metrics_rel!r}')
 
 
 def _verify_coarse_history_rows(

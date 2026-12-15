@@ -3940,6 +3940,12 @@ def _run_parametric_optimization(
                 and 0 <= last_saved_ps['pool_feasible'] < q_batch
             ):
                 resumed_exhausted_iteration = len(record['proposals']) + 1
+                record.update(
+                    stage='fine_check',
+                    iteration=resumed_exhausted_iteration,
+                    stop_reason='candidate_pool_exhausted',
+                    reason=saved.get('reason') or 'No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
+                )
         record['elapsed_s'] = float(saved.get('elapsed_s', 0.0))
         record['resumed_from'] = str(source_root)
         if isinstance(saved.get('fine_check_config'), Mapping):
@@ -4553,6 +4559,21 @@ def _run_parametric_optimization(
     primary_error: BaseException | None = None
     try:
         check_stop()
+        if resumed_exhausted_iteration is not None:
+            # Coarse evaluations and exhaustion evidence were already verified; enter fine_check directly.
+            n_usable_now = len(observations()[2])
+            if mode == 'pareto_q_dp' and record.get('ref_point') is None:
+                initial_rows = [row for row in history[:n_init] if row['status'] == 'completed']
+                record['ref_point'] = parametric_reference_point(requirements, n_completed=len(initial_rows))
+            record.update(
+                status='completed' if n_usable_now > 0 else 'failed',
+                stage='finished',
+                stop_reason='candidate_pool_exhausted',
+                iteration=resumed_exhausted_iteration,
+                reason=saved.get('reason') or 'No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
+            )
+            maybe_run_auto_fine_checks()
+            return record
         record['stage'] = 'initial'
         for x in initial_designs:
             if evaluate_design(x, 0):
@@ -4586,16 +4607,6 @@ def _run_parametric_optimization(
             publish()
             if replaying:
                 proposed = np.asarray(record['proposals'][iteration - 1]['x_decisions'], dtype=np.float64)
-            elif resumed_exhausted_iteration == iteration:
-                n_usable_now = len(observations()[2])
-                record.update(
-                    status='completed' if n_usable_now > 0 else 'failed',
-                    stage='finished',
-                    stop_reason='candidate_pool_exhausted',
-                    reason='No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
-                )
-                maybe_run_auto_fine_checks()
-                return record
             elif method == 'sobol':
                 eval_x, _ = evaluated_and_failed_x()
                 try:
