@@ -52,21 +52,29 @@ from .multi_condition import (
     condition_worker_count,
     evaluate_compact_condition_batch,
     saved_condition_config,
+    validate_condition_water_subcooling_margin,
 )
 from .parametric_fine_check import (
     DEFAULT_CONSECUTIVE_FAILURE_STOP,
     DEFAULT_FAILURE_EXCLUSION_RADIUS,
+    DEFAULT_POOL_GLOBAL,
+    DEFAULT_POOL_LOCAL,
+    DEFAULT_POOL_MAX_GLOBAL,
     FINE_CHECK_WATER_SUBCOOLING_TIER_K,
     PARAMETRIC_OPTIMIZATION_FORMAT,
     RECOMMENDATION_LABELS_ZH,
     VERIFIED_PARETO_SCOPE,
+    FineCheckEvidenceError,
     StaleRecommendationError,
     _acquire_study_lock,
     _batch_has_fatal_failure,
+    _bo_has_two_distinct_usable_initial_designs,
     _check_runtime_preparation_extrap_policy,
+    _consecutive_failure_streak,
     _extract_space_kwargs,
     _extract_water_margins_from_batch_doc,
     _outside_saved_search,
+    _recompute_condition_eligibility,
     _saved_conditions,
     _validate_layer1_prescreen_policy,
     _validate_saved_parametric_policy as _validate_saved_parametric_policy_base,
@@ -76,6 +84,8 @@ from .parametric_fine_check import (
     normalize_fine_check_config,
     resolve_parametric_fine_grid,
     run_automatic_fine_checks,
+    validate_analytic_prescreen_record,
+    validate_exhaustion_preconditions,
 )
 from .parametric_objectives import (
     evaluate_parametric_observation,
@@ -97,9 +107,6 @@ from .parametric_space import (
 _log = get_logger(__name__)
 
 DEFAULT_DEDUPE_TOL = 1e-6
-DEFAULT_POOL_GLOBAL = 2048
-DEFAULT_POOL_LOCAL = 512
-DEFAULT_POOL_MAX_GLOBAL = 16384
 DEFAULT_LOCAL_SIGMA = 0.05
 DEFAULT_ACQ_MAX_BATCH_SIZE = 4096
 DEFAULT_BO_FAILURE_MODEL = 'gp_failure_handling_v1'
@@ -2888,6 +2895,39 @@ def _check_saved_parametric_search(
         if row.get('params') != expected_params:
             raise ValueError(f'saved parametric design {index} params differ from decoded decision')
         batch_doc = _verify_saved_design_batch(source_root, row, space, frozen, expected_cids)
+        if batch_doc is not None:
+            study_policy = {
+                'allow_nu_re_extrapolation': False,
+                'allow_low_re_corners': bool(frozen['allow_low_re_corners']),
+                'max_low_re_heat_share': float(frozen['max_low_re_heat_share']),
+                'allow_df_speed_admission': bool(frozen['allow_df_speed_admission']),
+                'allow_calibration_transfer': bool(frozen['allow_calibration_transfer']),
+            }
+            cfg_snap_by_cid = {
+                cid: cfg.to_dict() for cid, cfg, _, _ in space.build_condition_configs(decision)
+            }
+            for c_row in batch_doc['conditions']:
+                cid_s = str(c_row['condition_id'])
+                c_status = c_row.get('status')
+                c_label = f'saved parametric design {index}[{cid_s}]'
+                if allow_pre_4d_archive:
+                    validate_condition_water_subcooling_margin(c_row, c_label, forbid_present=True)
+                elif c_status in ('completed', 'failed'):
+                    validate_condition_water_subcooling_margin(c_row, c_label, require_present=True)
+                elif 'water_subcooling_margin' in c_row:
+                    validate_condition_water_subcooling_margin(c_row, c_label, require_present=False)
+                if c_status in ('completed', 'failed') and any(
+                    c_row.get(k) is not None for k in ('qualification', 'acceptance', 'claims', 'metrics_file')
+                ):
+                    try:
+                        _recompute_condition_eligibility(
+                            c_row,
+                            c_label,
+                            policy=study_policy,
+                            cfg_snap=cfg_snap_by_cid.get(cid_s),
+                        )
+                    except FineCheckEvidenceError as exc:
+                        raise ValueError(str(exc)) from exc
         if row['status'] == 'completed':
             if 'failure_kind' in row:
                 raise ValueError('completed parametric design must not carry failure_kind')
@@ -2997,23 +3037,35 @@ def _check_saved_parametric_search(
         if 'auto_fine_check_deferrals' not in record or not isinstance(record.get('auto_fine_check_deferrals'), Mapping):
             raise ValueError('saved parametric record is missing required auto_fine_check_deferrals mapping')
         _validate_failure_model_summary(record, proposals, str(frozen['method']))
-        _validate_analytic_prescreen_record(
+    ps_errors = validate_analytic_prescreen_record(
+        record,
+        method=str(frozen['method']),
+        q_batch=q_batch,
+        n_proposals=len(proposals),
+        stop_reason=record.get('stop_reason'),
+        require_completed_counts=(
+            record.get('status') == 'completed'
+            or record.get('stop_reason') == 'candidate_pool_exhausted'
+        ),
+        allow_pre_4d_archive=allow_pre_4d_archive,
+        history=history,
+        n_init=n_init,
+    )
+    if ps_errors:
+        raise ValueError('; '.join(ps_errors))
+    if record.get('stop_reason') == 'candidate_pool_exhausted':
+        ex_errors = validate_exhaustion_preconditions(
             record,
             method=str(frozen['method']),
+            n_init=n_init,
+            n_iter=n_iter,
             n_proposals=len(proposals),
-            stop_reason=record.get('stop_reason'),
-            require_completed_counts=(record.get('status') == 'completed'),
-            allow_pre_4d_archive=False,
+            n_decisions=len(decisions),
+            max_consecutive_failures=int(frozen.get('max_consecutive_failures', DEFAULT_CONSECUTIVE_FAILURE_STOP)),
+            space_dim=space.dim,
         )
-    else:
-        _validate_analytic_prescreen_record(
-            record,
-            method=str(frozen['method']),
-            n_proposals=len(proposals),
-            stop_reason=record.get('stop_reason'),
-            require_completed_counts=False,
-            allow_pre_4d_archive=True,
-        )
+        if ex_errors:
+            raise ValueError('; '.join(ex_errors))
     if pending_bo_checks:
         bo_cap_ref = replay_cap if replay_cap is not None else space.build_capacity_reference()
         for item in pending_bo_checks:
@@ -3031,229 +3083,6 @@ def _check_saved_parametric_search(
                 pool_feasible_saved=item['pool_feasible_saved'],
                 capacity_reference=bo_cap_ref,
             )
-
-
-def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
-    """Validate a 5-stage Layer 1 rejection_counts mapping of non-negative integers."""
-    if not isinstance(raw, Mapping):
-        raise ValueError(f'{label}: rejection_counts must be a mapping')
-    expected_keys = set(PRESCREEN_REJECTION_STAGES)
-    if set(raw.keys()) != expected_keys:
-        raise ValueError(f'{label}: rejection_counts keys {sorted(raw.keys())} differ from {sorted(expected_keys)}')
-    out: dict[str, int] = {}
-    for stage in PRESCREEN_REJECTION_STAGES:
-        val = raw[stage]
-        if type(val) is not int or val < 0:
-            raise ValueError(f'{label}: rejection_counts[{stage!r}] must be a non-negative integer, got {val!r}')
-        out[stage] = val
-    return out
-
-
-def _validate_analytic_prescreen_record(
-    record: Mapping[str, Any],
-    *,
-    method: str,
-    n_proposals: int,
-    stop_reason: Any,
-    require_completed_counts: bool,
-    allow_pre_4d_archive: bool,
-) -> None:
-    """Validate PR 4d analytic_prescreen required fields, per-round counts, and cumulative sums."""
-    ps = record.get('analytic_prescreen')
-    if allow_pre_4d_archive:
-        if isinstance(ps, Mapping):
-            init_p = ps.get('initial')
-            iters_p = ps.get('iterations')
-            has_new_ps = (
-                'rejection_counts' in ps
-                or (isinstance(init_p, Mapping) and 'rejection_counts' in init_p)
-                or (
-                    isinstance(iters_p, list)
-                    and any(
-                        isinstance(it, Mapping)
-                        and (
-                            'rejection_counts' in it
-                            or (
-                                isinstance(it.get('rounds'), list)
-                                and any(isinstance(rd, Mapping) and 'rejection_counts' in rd for rd in it['rounds'])
-                            )
-                        )
-                        for it in iters_p
-                    )
-                )
-            )
-            if has_new_ps:
-                raise ValueError('pre-4d archive must not carry PR 4d analytic_prescreen.rejection_counts')
-        return
-
-    if not isinstance(ps, Mapping):
-        raise ValueError('saved parametric record is missing required analytic_prescreen mapping')
-    init_p = ps.get('initial')
-    if not isinstance(init_p, Mapping):
-        raise ValueError('saved analytic_prescreen is missing required initial mapping')
-    for k in ('seed_tested', 'sobol_tested', 'seed_excluded_analytic', 'sobol_excluded_analytic'):
-        v = init_p.get(k)
-        if type(v) is not int or v < 0:
-            raise ValueError(f'analytic_prescreen.initial.{k} must be a non-negative integer, got {v!r}')
-    if init_p['seed_excluded_analytic'] > init_p['seed_tested']:
-        raise ValueError('analytic_prescreen.initial.seed_excluded_analytic exceeds seed_tested')
-    if init_p['sobol_excluded_analytic'] > init_p['sobol_tested']:
-        raise ValueError('analytic_prescreen.initial.sobol_excluded_analytic exceeds sobol_tested')
-    init_excl = int(init_p['seed_excluded_analytic']) + int(init_p['sobol_excluded_analytic'])
-    init_rej = _validate_stage_rejection_counts(init_p.get('rejection_counts'), 'analytic_prescreen.initial')
-    if sum(init_rej.values()) != init_excl:
-        raise ValueError(
-            f'analytic_prescreen.initial rejection_counts sum ({sum(init_rej.values())}) '
-            f'disagrees with initial excluded_analytic ({init_excl})'
-        )
-
-    iters_p = ps.get('iterations')
-    if not isinstance(iters_p, list):
-        raise ValueError('saved analytic_prescreen.iterations must be a list')
-    if require_completed_counts:
-        expected_iters = n_proposals + 1 if stop_reason == 'candidate_pool_exhausted' else n_proposals
-        if len(iters_p) != expected_iters:
-            raise ValueError(
-                f'completed analytic_prescreen.iterations length {len(iters_p)} differs from expected {expected_iters}'
-            )
-
-    total_tested = int(init_p['seed_tested']) + int(init_p['sobol_tested'])
-    total_excl = init_excl
-    cum_rej = dict(init_rej)
-    for idx_it, it_p in enumerate(iters_p, 1):
-        it_label = f'analytic_prescreen.iterations[{idx_it - 1}]'
-        if not isinstance(it_p, Mapping) or type(it_p.get('iteration')) is not int or it_p.get('iteration') != idx_it:
-            raise ValueError(f'{it_label}: invalid iteration entry or index')
-        for k in ('pool_total', 'pool_feasible', 'excluded_analytic'):
-            v = it_p.get(k)
-            if type(v) is not int or v < 0:
-                raise ValueError(f'{it_label}.{k} must be a non-negative integer, got {v!r}')
-        if it_p['excluded_analytic'] > it_p['pool_total']:
-            raise ValueError(f'{it_label}.excluded_analytic exceeds pool_total')
-        if it_p['pool_feasible'] > it_p['pool_total']:
-            raise ValueError(f'{it_label}.pool_feasible exceeds pool_total')
-        it_rej = _validate_stage_rejection_counts(it_p.get('rejection_counts'), it_label)
-        if sum(it_rej.values()) != int(it_p['excluded_analytic']):
-            raise ValueError(
-                f'{it_label}: rejection_counts sum ({sum(it_rej.values())}) '
-                f'disagrees with excluded_analytic ({it_p["excluded_analytic"]})'
-            )
-        rounds = it_p.get('rounds')
-        is_bo = method != 'sobol'
-        if is_bo:
-            rounds_used = it_p.get('rounds_used')
-            if type(rounds_used) is not int or rounds_used < 1:
-                raise ValueError(f'{it_label}.rounds_used must be an integer >= 1, got {rounds_used!r}')
-            if not isinstance(rounds, list) or len(rounds) != rounds_used:
-                raise ValueError(
-                    f'{it_label}.rounds must be a list of length rounds_used ({rounds_used}), '
-                    f'got {type(rounds).__name__ if not isinstance(rounds, list) else len(rounds)}'
-                )
-        elif rounds is not None and not isinstance(rounds, list):
-            raise ValueError(f'{it_label}.rounds must be a list')
-
-        if isinstance(rounds, list) and rounds:
-            rd_gen_sum = 0
-            rd_dedupe_sum = 0
-            rd_fail_rad_sum = 0
-            rd_excl_sum = 0
-            rd_rej_sum = _empty_stage_rejection_counts()
-            for r_idx, rd in enumerate(rounds, 1):
-                r_label = f'{it_label}.rounds[{r_idx - 1}]'
-                if not isinstance(rd, Mapping):
-                    raise ValueError(f'{r_label} must be a mapping')
-                if type(rd.get('round')) is not int or rd.get('round') != r_idx:
-                    raise ValueError(f'{r_label}.round must be {r_idx}, got {rd.get("round")!r}')
-                for rk in ('generated', 'excluded_dedupe', 'excluded_failure_radius', 'excluded_analytic', 'surviving'):
-                    rv = rd.get(rk)
-                    if type(rv) is not int or rv < 0:
-                        raise ValueError(f'{r_label}.{rk} must be a non-negative integer, got {rv!r}')
-                if (
-                    rd['excluded_dedupe']
-                    + rd['excluded_failure_radius']
-                    + rd['excluded_analytic']
-                    + rd['surviving']
-                    != rd['generated']
-                ):
-                    raise ValueError(
-                        f'{r_label}: excluded_dedupe + excluded_failure_radius + excluded_analytic + surviving '
-                        f'disagrees with generated ({rd["generated"]})'
-                    )
-                r_excl = int(rd['excluded_analytic'])
-                r_rej = _validate_stage_rejection_counts(rd.get('rejection_counts'), r_label)
-                if sum(r_rej.values()) != r_excl:
-                    raise ValueError(
-                        f'{r_label}: rejection_counts sum ({sum(r_rej.values())}) '
-                        f'disagrees with excluded_analytic ({r_excl})'
-                    )
-                rd_gen_sum += int(rd['generated'])
-                rd_dedupe_sum += int(rd['excluded_dedupe'])
-                rd_fail_rad_sum += int(rd['excluded_failure_radius'])
-                rd_excl_sum += r_excl
-                for st in PRESCREEN_REJECTION_STAGES:
-                    rd_rej_sum[st] += r_rej[st]
-            if rd_gen_sum != int(it_p['pool_total']):
-                raise ValueError(
-                    f'{it_label}: sum(rounds.generated) ({rd_gen_sum}) disagrees with pool_total ({it_p["pool_total"]})'
-                )
-            if int(rounds[-1]['surviving']) != int(it_p['pool_feasible']):
-                raise ValueError(
-                    f'{it_label}: final round surviving ({rounds[-1]["surviving"]}) '
-                    f'disagrees with pool_feasible ({it_p["pool_feasible"]})'
-                )
-            if is_bo or 'excluded_dedupe' in it_p:
-                if 'excluded_dedupe' not in it_p or type(it_p['excluded_dedupe']) is not int or rd_dedupe_sum != it_p['excluded_dedupe']:
-                    raise ValueError(
-                        f'{it_label}: sum(rounds.excluded_dedupe) ({rd_dedupe_sum}) '
-                        f'disagrees with excluded_dedupe ({it_p.get("excluded_dedupe")!r})'
-                    )
-            if is_bo or 'excluded_failure_radius' in it_p:
-                if (
-                    'excluded_failure_radius' not in it_p
-                    or type(it_p['excluded_failure_radius']) is not int
-                    or rd_fail_rad_sum != it_p['excluded_failure_radius']
-                ):
-                    raise ValueError(
-                        f'{it_label}: sum(rounds.excluded_failure_radius) ({rd_fail_rad_sum}) '
-                        f'disagrees with excluded_failure_radius ({it_p.get("excluded_failure_radius")!r})'
-                    )
-            if is_bo or 'replaced_feasible' in it_p:
-                expected_replaced = sum(int(rd['surviving']) for rd in rounds[:-1])
-                if (
-                    'replaced_feasible' not in it_p
-                    or type(it_p['replaced_feasible']) is not int
-                    or it_p['replaced_feasible'] != expected_replaced
-                ):
-                    raise ValueError(
-                        f'{it_label}: replaced_feasible ({it_p.get("replaced_feasible")!r}) '
-                        f'disagrees with prior rounds surviving sum ({expected_replaced})'
-                    )
-            if rd_excl_sum != int(it_p['excluded_analytic']) or rd_rej_sum != it_rej:
-                raise ValueError(f'{it_label}: per-round rejection counts disagree with iteration totals')
-        total_tested += int(it_p['pool_total'])
-        total_excl += int(it_p['excluded_analytic'])
-        for st in PRESCREEN_REJECTION_STAGES:
-            cum_rej[st] += it_rej[st]
-
-    saved_tested = ps.get('total_tested')
-    saved_excl = ps.get('total_excluded_analytic')
-    if type(saved_tested) is not int or saved_tested != total_tested:
-        raise ValueError(f'analytic_prescreen.total_tested={saved_tested!r} disagrees with sum ({total_tested})')
-    if type(saved_excl) is not int or saved_excl != total_excl:
-        raise ValueError(
-            f'analytic_prescreen.total_excluded_analytic={saved_excl!r} disagrees with sum ({total_excl})'
-        )
-    saved_cum_rej = _validate_stage_rejection_counts(ps.get('rejection_counts'), 'analytic_prescreen')
-    if saved_cum_rej != cum_rej:
-        raise ValueError(
-            f'analytic_prescreen.rejection_counts={saved_cum_rej!r} disagrees with cumulative sum ({cum_rej!r})'
-        )
-    exp_ratio = float(total_excl / total_tested) if total_tested > 0 else 0.0
-    saved_ratio = _finite_number(ps.get('analytic_exclusion_ratio'), 'analytic_prescreen.analytic_exclusion_ratio')
-    if not math.isclose(saved_ratio, exp_ratio, rel_tol=0.0, abs_tol=1e-12):
-        raise ValueError(
-            f'analytic_prescreen.analytic_exclusion_ratio={saved_ratio!r} disagrees with {exp_ratio!r}'
-        )
 
 
 def _record_has_any_pr4d_markers(frozen: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
@@ -3326,15 +3155,7 @@ def _validate_completed_archive_summaries(
     stop_reason = record.get('stop_reason')
     budget = n_init + n_iter * q_batch
 
-    streak = 0
-    first_k_stop_idx: int | None = None
-    for idx, row in enumerate(history):
-        if row['status'] == 'failed':
-            streak += 1
-            if streak >= DEFAULT_CONSECUTIVE_FAILURE_STOP and first_k_stop_idx is None:
-                first_k_stop_idx = idx
-        else:
-            streak = 0
+    streak, first_k_stop_idx = _consecutive_failure_streak(history, DEFAULT_CONSECUTIVE_FAILURE_STOP)
 
     if stop_reason is None:
         if len(history) != budget or len(proposals) != n_iter:
@@ -4091,6 +3912,7 @@ def _run_parametric_optimization(
         'usable_fraction': None,
         'per_side_accuracy_statement': deepcopy(PER_SIDE_ACCURACY_STATEMENT),
     }
+    resumed_exhausted_iteration: int | None = None
     if resume_from is not None:
         # Reconstruct from canonical template rather than copying untrusted top-level keys from saved report.
         history = deepcopy(saved['history'])
@@ -4100,6 +3922,26 @@ def _run_parametric_optimization(
         saved_prescreen = saved.get('analytic_prescreen')
         if isinstance(saved_prescreen, Mapping) and isinstance(saved_prescreen.get('iterations'), list):
             record['analytic_prescreen']['iterations'] = deepcopy(saved_prescreen['iterations'])
+        if (
+            saved.get('stop_reason') == 'candidate_pool_exhausted'
+            and saved.get('stage') in ('fine_check', 'finished')
+            and len(record['analytic_prescreen']['iterations']) == len(record['proposals']) + 1
+            and saved.get('iteration') == len(record['proposals']) + 1
+            and len(history) == n_init + len(record['proposals']) * q_batch
+        ):
+            last_saved_ps = record['analytic_prescreen']['iterations'][-1]
+            if (
+                last_saved_ps.get('iteration') == len(record['proposals']) + 1
+                and type(last_saved_ps.get('pool_feasible')) is int
+                and 0 <= last_saved_ps['pool_feasible'] < q_batch
+            ):
+                resumed_exhausted_iteration = len(record['proposals']) + 1
+                record.update(
+                    stage='fine_check',
+                    iteration=resumed_exhausted_iteration,
+                    stop_reason='candidate_pool_exhausted',
+                    reason=saved.get('reason') or 'No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
+                )
         record['elapsed_s'] = float(saved.get('elapsed_s', 0.0))
         record['resumed_from'] = str(source_root)
         if isinstance(saved.get('fine_check_config'), Mapping):
@@ -4163,6 +4005,13 @@ def _run_parametric_optimization(
             elif row['status'] == 'completed':
                 break
         return count
+
+    def record_iteration_prescreen(entry: dict[str, Any]) -> None:
+        iters_list = record['analytic_prescreen']['iterations']
+        if iters_list and iters_list[-1].get('iteration') == entry['iteration']:
+            iters_list[-1] = entry
+        else:
+            iters_list.append(entry)
 
     def refresh_prescreen_totals() -> None:
         init_p = record['analytic_prescreen']['initial']
@@ -4491,7 +4340,7 @@ def _run_parametric_optimization(
             if previous is not None and previous['status'] == 'completed':
                 if objectives != previous['objectives']:
                     raise ValueError('retained parametric design objectives differ from saved observation')
-                if checks != previous['constraint_checks']:
+                if 'constraint_checks' not in previous or checks != previous['constraint_checks']:
                     raise ValueError('retained parametric constraint checks differ from saved observation')
             y = parametric_model_observation(objectives, requirements)
             if not np.all(np.isfinite(y)):
@@ -4509,6 +4358,12 @@ def _run_parametric_optimization(
             design_drag_summary = _summarize_design_drag_sources(design_cond_rows)
             all_completed_condition_rows.extend(design_cond_rows)
 
+            saved_fc_entry = (record.get('fine_checks') or {}).get(str(row['index']))
+            pvs_val = (
+                saved_fc_entry.get('point_verification_status')
+                if isinstance(saved_fc_entry, Mapping) and saved_fc_entry.get('point_verification_status')
+                else 'pending_fine_check'
+            )
             row.pop('failure_kind', None)
             row.update(
                 status='completed',
@@ -4519,7 +4374,7 @@ def _run_parametric_optimization(
                 feasible=bool(objectives['feasible']),
                 coarse_formal_eligible=coarse_formal,
                 coarse_exploration_eligible=coarse_expl,
-                point_verification_status='pending_fine_check',
+                point_verification_status=pvs_val,
                 condition_eligibility=cond_elig,
                 drag_sources=design_drag_summary,
                 water_subcooling_margin=_extract_water_margins_from_batch_doc(
@@ -4706,17 +4561,17 @@ def _run_parametric_optimization(
     primary_error: BaseException | None = None
     try:
         check_stop()
-        record['stage'] = 'initial'
+        if resumed_exhausted_iteration is None:
+            record['stage'] = 'initial'
         for x in initial_designs:
             if evaluate_design(x, 0):
                 return stop_on_consecutive_failures()
 
         initial_rows = [row for row in history[:n_init] if row['status'] == 'completed']
-        X_init = np.asarray([row['x_decision'] for row in initial_rows], dtype=np.float64).reshape(-1, space.dim)
         if mode == 'pareto_q_dp':
             record['ref_point'] = parametric_reference_point(requirements, n_completed=len(initial_rows))
 
-        if n_iter > 0 and method != 'sobol' and (len(X_init) < 2 or np.unique(X_init, axis=0).shape[0] < 2):
+        if n_iter > 0 and method != 'sobol' and not _bo_has_two_distinct_usable_initial_designs(history, n_init, space.dim):
             record['ref_point'] = None
             record.update(
                 status='failed',
@@ -4730,15 +4585,26 @@ def _run_parametric_optimization(
         for iteration in range(1, n_iter + 1):
             check_stop()
             replaying = iteration <= len(record['proposals'])
-            record.update(
-                stage='evaluation' if replaying else 'proposal',
-                iteration=iteration,
-            )
+            if resumed_exhausted_iteration is None:
+                record.update(
+                    stage='evaluation' if replaying else 'proposal',
+                    iteration=iteration,
+                )
             condition_states = []
             proposal_started = perf_counter()
             publish()
             if replaying:
                 proposed = np.asarray(record['proposals'][iteration - 1]['x_decisions'], dtype=np.float64)
+            elif resumed_exhausted_iteration == iteration:
+                n_usable_now = len(observations()[2])
+                record.update(
+                    status='completed' if n_usable_now > 0 else 'failed',
+                    stage='finished',
+                    stop_reason='candidate_pool_exhausted',
+                    reason=saved.get('reason') or 'No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
+                )
+                maybe_run_auto_fine_checks()
+                return record
             elif method == 'sobol':
                 eval_x, _ = evaluated_and_failed_x()
                 try:
@@ -4752,7 +4618,7 @@ def _run_parametric_optimization(
                         capacity_reference=cap_ref,
                     )
                 except _CandidatePoolExhausted as exc:
-                    record['analytic_prescreen']['iterations'].append({'iteration': iteration, **exc.stats})
+                    record_iteration_prescreen({'iteration': iteration, **exc.stats})
                     n_usable_now = len(observations()[2])
                     record.update(
                         status='completed' if n_usable_now > 0 else 'failed',
@@ -4762,7 +4628,7 @@ def _run_parametric_optimization(
                     )
                     maybe_run_auto_fine_checks()
                     return record
-                record['analytic_prescreen']['iterations'].append({'iteration': iteration, **step_stats})
+                record_iteration_prescreen({'iteration': iteration, **step_stats})
                 record['proposals'].append({
                     'iteration': iteration,
                     'x_decisions': proposed.tolist(),
@@ -4804,7 +4670,7 @@ def _run_parametric_optimization(
                         on_stage=set_stage,
                     )
                 except _CandidatePoolExhausted as exc:
-                    record['analytic_prescreen']['iterations'].append({'iteration': iteration, **exc.stats})
+                    record_iteration_prescreen({'iteration': iteration, **exc.stats})
                     n_usable_now = len(observations()[2])
                     record.update(
                         status='completed' if n_usable_now > 0 else 'failed',
@@ -4814,7 +4680,7 @@ def _run_parametric_optimization(
                     )
                     maybe_run_auto_fine_checks()
                     return record
-                record['analytic_prescreen']['iterations'].append({
+                record_iteration_prescreen({
                     'iteration': iteration,
                     'pool_total': prop_stats['pool_total'],
                     'pool_feasible': prop_stats['pool_feasible'],
@@ -4866,7 +4732,8 @@ def _run_parametric_optimization(
                 raise ValueError('proposed parametric decisions must be finite and inside box bounds')
 
             proposal_started = None
-            record['stage'] = 'evaluation'
+            if resumed_exhausted_iteration is None:
+                record['stage'] = 'evaluation'
             publish()
             for x in proposed:
                 if evaluate_design(x, iteration):

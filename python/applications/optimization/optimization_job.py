@@ -639,6 +639,7 @@ def _load_parametric_design(
     rounding_info = fc_doc.get('rounding') if isinstance(fc_doc, dict) and isinstance(fc_doc.get('rounding'), dict) else None
     rounded_space = _space_with_rounded_ports(space, rounding_info)
 
+    use_rounded_coarse = False
     if grid == 'fine':
         if not isinstance(fc_doc, dict):
             raise ValueError(f'parametric design {design_index} has no fine-grid check record')
@@ -661,7 +662,6 @@ def _load_parametric_design(
         expected_conds = build_fine_condition_configs(rounded_space, rounded_x, fine_grid_tuple, fine_fixed)
         design_variant = 'rounded'
     else:
-        use_rounded_coarse = False
         if (
             isinstance(rounding_info, dict)
             and rounding_info.get('analytic_feasible')
@@ -723,8 +723,30 @@ def _load_parametric_design(
 
     rec = audit['recommendation_summary'] or expected_study_recommendation_summary(report)
     point_status = rec['point_statuses'].get(design_index, 'pending_fine_check')
-    arch_elig = archived.get('eligibility') if isinstance(archived.get('eligibility'), dict) else {}
-    low_re_shares = arch_elig.get('low_re_heat_share') if isinstance(arch_elig.get('low_re_heat_share'), dict) else {'A': None, 'B': None}
+    low_re_shares = None
+    if grid == 'fine' and isinstance(fc_doc, dict):
+        fc_lr = fc_doc.get('low_re_heat_share')
+        if isinstance(fc_lr, dict) and isinstance(fc_lr.get('fine_by_condition'), dict):
+            cand_lr = fc_lr['fine_by_condition'].get(condition_id)
+            if isinstance(cand_lr, dict):
+                low_re_shares = cand_lr
+    elif use_rounded_coarse and isinstance(fc_doc, dict):
+        fc_lr = fc_doc.get('low_re_heat_share')
+        if isinstance(fc_lr, dict) and isinstance(fc_lr.get('coarse_by_condition'), dict):
+            cand_lr = fc_lr['coarse_by_condition'].get(condition_id)
+            if isinstance(cand_lr, dict):
+                low_re_shares = cand_lr
+    else:
+        coarse_ev = (audit.get('audited_coarse_evidence') or {}).get(design_index)
+        if isinstance(coarse_ev, dict):
+            for p_row in coarse_ev.get('policy_rows') or ():
+                if isinstance(p_row, dict) and p_row.get('condition_id') == condition_id:
+                    p_elig = p_row.get('eligibility')
+                    if isinstance(p_elig, dict) and isinstance(p_elig.get('low_re_heat_share'), dict):
+                        low_re_shares = p_elig['low_re_heat_share']
+                    break
+    if low_re_shares is None:
+        low_re_shares = {'A': None, 'B': None}
     return {
         'config': loaded.to_dict(),
         'condition_id': condition_id,

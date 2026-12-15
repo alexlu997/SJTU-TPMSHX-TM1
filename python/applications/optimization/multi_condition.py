@@ -300,6 +300,79 @@ def extract_water_subcooling_margins(
     return out
 
 
+def validate_water_margin_side_entry(entry, label: str) -> None:
+    """Validate one per-side water subcooling entry from a saved batch or report.
+
+    Accept None, status='available' with a finite margin_min_lo_K and no diagnostic_error,
+    or status='diagnostic_unavailable' with null bounds and a nonempty diagnostic_error.
+    """
+    if entry is None:
+        return
+    if not isinstance(entry, Mapping):
+        raise ValueError(f'{label}: water_subcooling_margin side entry must be a mapping or None')
+    status = entry.get('status')
+    if status == 'available':
+        if 'margin_min_lo_K' not in entry:
+            raise ValueError(f'{label}: available water_subcooling_margin is missing margin_min_lo_K')
+        lo_val = entry.get('margin_min_lo_K')
+        if isinstance(lo_val, bool) or not isinstance(lo_val, (int, float)) or not isfinite(float(lo_val)):
+            raise ValueError(f'{label}: water_subcooling_margin.margin_min_lo_K must be finite')
+        hi_val = entry.get('margin_min_hi_K')
+        if hi_val is not None:
+            if isinstance(hi_val, bool) or not isinstance(hi_val, (int, float)) or not isfinite(float(hi_val)):
+                raise ValueError(f'{label}: water_subcooling_margin.margin_min_hi_K must be finite')
+            if float(hi_val) < float(lo_val) - 1e-12:
+                raise ValueError(f'{label}: water_subcooling_margin.margin_min_hi_K < margin_min_lo_K')
+        if entry.get('diagnostic_error') is not None:
+            raise ValueError(f'{label}: available water_subcooling_margin must have diagnostic_error=None')
+        return
+    if status == 'diagnostic_unavailable':
+        if entry.get('margin_min_lo_K') is not None:
+            raise ValueError(
+                f'{label}: diagnostic_unavailable water_subcooling_margin must have margin_min_lo_K=None'
+            )
+        if entry.get('margin_min_hi_K') is not None:
+            raise ValueError(
+                f'{label}: diagnostic_unavailable water_subcooling_margin must have margin_min_hi_K=None'
+            )
+        diag_err = entry.get('diagnostic_error')
+        if not isinstance(diag_err, str) or not diag_err.strip():
+            raise ValueError(
+                f'{label}: diagnostic_unavailable water_subcooling_margin requires a non-empty diagnostic_error'
+            )
+        return
+    raise ValueError(f'{label}: unsupported water_subcooling_margin status {status!r}')
+
+
+def validate_condition_water_subcooling_margin(
+    cond_row,
+    label: str,
+    *,
+    require_present: bool = False,
+    forbid_present: bool = False,
+) -> Mapping | None:
+    """Validate one condition row's water_subcooling_margin mapping and both side entries."""
+    if require_present and forbid_present:
+        raise ValueError('cannot both require and forbid water_subcooling_margin')
+    if not isinstance(cond_row, Mapping):
+        raise ValueError(f'{label}: condition entry must be a mapping')
+    has_wm = 'water_subcooling_margin' in cond_row
+    if forbid_present:
+        if has_wm:
+            raise ValueError(f'{label}: pre-4d archive must not carry water_subcooling_margin')
+        return None
+    if not has_wm:
+        if require_present:
+            raise ValueError(f'{label}: missing required water_subcooling_margin')
+        return None
+    raw_wm = cond_row['water_subcooling_margin']
+    if not isinstance(raw_wm, Mapping) or set(raw_wm.keys()) != {'A', 'B'}:
+        raise ValueError(f'{label}: water_subcooling_margin must be a mapping with keys A and B')
+    for side in ('A', 'B'):
+        validate_water_margin_side_entry(raw_wm[side], f'{label}[{side}]')
+    return raw_wm
+
+
 def validate_inlet_temperatures(condition_id, temperature_a, temperature_b, *,
                                 error_text='condition {}: the A inlet must be hotter than the B inlet '
                                            'and both temperatures must be finite'):
@@ -1139,6 +1212,17 @@ def _evaluate_condition_batch(conditions, *, output_dir, baseline=None,
             for key in ('directory', 'case_file', 'result_file', 'metrics_file', 'checkpoint_file'):
                 if row.get(key) is not None:
                     (source_root / row[key]).resolve().relative_to(source_root)
+            if collect_water_subcooling_margin:
+                row_status = row.get('status')
+                cid_s = row['condition_id']
+                if row_status in ('completed', 'failed'):
+                    validate_condition_water_subcooling_margin(
+                        row, f'saved batch condition {cid_s!r}', require_present=True,
+                    )
+                elif 'water_subcooling_margin' in row:
+                    validate_condition_water_subcooling_margin(
+                        row, f'saved batch condition {cid_s!r}', require_present=False,
+                    )
     root = Path(output_dir).resolve()
     # Search recovery first copies the complete archive to a new task directory.
     retained = resume_from is not None and source_root == root

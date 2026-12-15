@@ -188,6 +188,7 @@ def _write_fake_batch(
     water_margins: dict[str, dict[str, dict | None]] | None = None,
 ) -> dict:
     """Create a realistic condition_batch_v1 directory with batch-input.json, batch.json, and metrics.json."""
+    _ = real_prepare
     batch_dir.mkdir(parents=True, exist_ok=True)
     pol = policy or {
         'allow_nu_re_extrapolation': False,
@@ -251,9 +252,16 @@ def _write_fake_batch(
             transfer_adm = {'passed': True, 'admitted_flags': list(t_flags), 'exceptions': ['size_transfer']}
         eff_low_re_cap = float(pol['max_low_re_heat_share'])
         eff_low_re_limit = eff_low_re_cap if low_re_limit is None else float(low_re_limit)
-        corner_adm = None
+        cond_low_re_share = None
         if low_re_share is not None:
-            ok_share = all(0.0 <= v <= eff_low_re_limit and v <= eff_low_re_cap for v in low_re_share.values())
+            if cid in low_re_share and isinstance(low_re_share[cid], dict):
+                cond_low_re_share = low_re_share[cid]
+            else:
+                cond_low_re_share = low_re_share
+        corner_adm = None
+        outside_chk = None
+        if cond_low_re_share is not None:
+            ok_share = all(0.0 <= v <= eff_low_re_limit and v <= eff_low_re_cap for v in cond_low_re_share.values())
             side_b_fluid = cfg.fluid_B.type
             lo_b, hi_b = (400.0, 16000.0) if side_b_fluid == 'air' else (90.0, 51000.0)
             outside_chk = {
@@ -261,17 +269,18 @@ def _write_fake_batch(
                 'side': 'B',
                 'source': ['nu_raw', side_b_fluid, cfg.geometry.tpms],
                 'quantity': 'Re',
+                'unit': '-',
                 'status': 'outside_limit',
                 'constraint': 'parameter',
                 'bounds': [lo_b, hi_b],
                 'allowed_bounds': [0.9 * lo_b, 1.1 * hi_b],
-                'minimum': [0.5 * lo_b],
-                'maximum': [0.8 * hi_b],
+                'minimum': [0.5 * lo_b, [0, 0, 0]],
+                'maximum': [0.8 * hi_b, [0, 0, 0]],
             }
             corner_adm = {
                 'passed': ok_share and bool(pol['allow_low_re_corners']),
                 'max_heat_share': eff_low_re_limit,
-                'sides': {s: {'heat_share': float(v)} for s, v in low_re_share.items()},
+                'sides': {s: {'heat_share': float(v)} for s, v in cond_low_re_share.items()},
                 'outside_checks': [outside_chk],
                 'reasons': [] if (ok_share and pol['allow_low_re_corners']) else ['low_re_heat_share_exceeded'],
             }
@@ -279,12 +288,12 @@ def _write_fake_batch(
                 exc_used.append('low_re_corners')
 
         ranges = []
-        if low_re_share is not None:
+        if cond_low_re_share is not None:
             side_b_fluid = cfg.fluid_B.type
             lo_b, hi_b = (400.0, 16000.0) if side_b_fluid == 'air' else (90.0, 51000.0)
             ranges.append({
                 'group': 'final', 'side': 'B', 'source': ['nu_raw', side_b_fluid, cfg.geometry.tpms],
-                'quantity': 'Re', 'status': 'outside_limit', 'extrapolated': True,
+                'quantity': 'Re', 'unit': '-', 'status': 'outside_limit', 'extrapolated': True,
                 'observed_min': 0.5 * lo_b, 'observed_max': 0.8 * hi_b,
                 'allowed_min': 0.9 * lo_b, 'allowed_max': 1.1 * hi_b,
             })
@@ -348,8 +357,8 @@ def _write_fake_batch(
             'strict_passed': formal and fail_stage is None,
             'low_re_corners': corner_adm,
             'calibration_transfer': transfer_adm,
-            'nu_re_extrapolated': 'high_re' in u_rej,
-            'extrapolation_checks': [],
+            'nu_re_extrapolated': ('high_re' in u_rej) or bool(corner_adm and corner_adm.get('passed')),
+            'extrapolation_checks': [deepcopy(outside_chk)] if (corner_adm and corner_adm.get('passed') and outside_chk is not None) else [],
         }
         field_meta = {
             'parameters': {
@@ -388,7 +397,6 @@ def _write_fake_batch(
         )
         case_rel = f'condition_{i:03d}/case.yaml'
         if fail_stage != 'prepare':
-            del real_prepare
             case = _prepare_cached_case(cfg, float(ma), float(mb), f'batch:{cid}')
             save_case(case, batch_dir / case_rel)
         metrics_rel = f'condition_{i:03d}/run/metrics.json'
@@ -3423,7 +3431,9 @@ def test_r3_h2b_conflicting_acceptance_qualification_policy_and_range_bounds(tmp
             doc = json.loads(bp.read_text(encoding='utf-8'))
             row = doc['conditions'][0]
             row['qualification']['design']['eligible'] = False
+            row['qualification']['design']['status'] = 'rejected'
             row['qualification']['optimization']['passed'] = False
+            row['qualification']['optimization']['status'] = 'failed'
             row['qualification']['applicability']['passed'] = False
             row['qualification']['design']['requirements']['applicability'] = False
             row['acceptance']['strict_passed'] = False
@@ -3661,8 +3671,11 @@ def test_r3_m1_exact_ranking_rejects_1ulp_tamper(tmp_path, monkeypatch):
     opt_p = study_dir / 'optimization.json'
     orig_bytes = opt_p.read_bytes()
     tampered = deepcopy(rep)
+    assert tampered['recommended_indices'] == [0, 1]
     u0 = float(tampered['fine_checks']['0']['fine_objectives']['U'])
     tampered['fine_checks']['0']['fine_objectives']['U'] = float(np.nextafter(u0, np.inf))
+    pfc.apply_parametric_recommendations(tampered)
+    assert tampered['recommended_indices'] == [0]
     opt_p.write_text(json.dumps(tampered, indent=2) + '\n', encoding='utf-8')
 
     with pytest.raises(pfc.FineCheckEvidenceError, match='fine_objectives'):
@@ -4603,3 +4616,2432 @@ def test_r5_h1_inlet_outside_margin_rejects_and_final_same_side_conflict(tmp_pat
     assert reopened['status'] == 'completed'
     assert reopened['recommended_indices'] == []
     pfc.audit_fine_check_evidence(study_dir, reopened, strict=True)
+
+
+@pytest.mark.parametrize(
+    'case_tag,fluid_b,tampered_max,sync_all,break_key',
+    [
+        ('water_52000_claims_only', 'water', 52000.0, False, None),
+        ('air_16500_claims_only', 'air', 16500.0, False, None),
+        ('water_52000_all_synced', 'water', 52000.0, True, None),
+        ('air_16500_all_synced', 'air', 16500.0, True, None),
+        ('unit_mismatch', 'water', None, False, 'unit'),
+        ('source_mismatch', 'water', None, False, 'source'),
+        ('group_mismatch', 'water', None, False, 'group'),
+    ],
+)
+def test_hardening_pr4c_r4_h2_nu_re_upper_margin_and_full_key_linkage(
+    tmp_path, monkeypatch, case_tag, fluid_b, tampered_max, sync_all, break_key,
+):
+    """PR 4c r4 H2: Reject Nu Re upper-margin claims (water 52000, air 16500) and key mismatches; keep valid low-Re."""
+    policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': False,
+    }
+    cfg_snap = {'geometry': {'tpms': 'Gyroid'}, 'fluid_A': {'type': 'air'}, 'fluid_B': {'type': fluid_b}}
+
+    # Build unmodified production low-Re evidence (legal exploration control).
+    re_b_low = 70.0 if fluid_b == 'water' else 350.0
+    prod_row, _, _, _, admitted = _build_prod_applicability_evidence(
+        500.0, re_b_low, fluid_a='air', fluid_b=fluid_b,
+    )
+    assert admitted is True
+    ctrl = pfc._recompute_condition_eligibility(prod_row, f'ctrl_{case_tag}', policy=policy, cfg_snap=cfg_snap)
+    assert (ctrl['formal_eligible'], ctrl['exploration_eligible']) == (False, True)
+
+    bad_row = deepcopy(prod_row)
+    target_rng = next(
+        r for r in bad_row['claims']['ranges']
+        if r.get('group') == 'final' and r.get('side') == 'B'
+        and r.get('source', [None])[0] == 'nu_raw' and r.get('quantity') == 'Re'
+    )
+    target_oc = next(
+        c for c in bad_row['acceptance']['low_re_corners']['outside_checks']
+        if c.get('group') == 'final' and c.get('side') == 'B'
+        and c.get('source', [None])[0] == 'nu_raw' and c.get('quantity') == 'Re'
+    )
+    if tampered_max is not None:
+        target_rng['observed_max'] = float(tampered_max)
+        if sync_all:
+            target_oc['maximum'][0] = float(tampered_max)
+            bad_row['acceptance']['low_re_corners']['sides']['B']['re_max'] = float(tampered_max)
+            for ec in bad_row['acceptance'].get('extrapolation_checks') or ():
+                if ec.get('side') == 'B' and ec.get('source', [None])[0] == 'nu_raw':
+                    ec['maximum'][0] = float(tampered_max)
+    elif break_key == 'unit':
+        target_rng['unit'] = 'm/s'
+    elif break_key == 'source':
+        target_oc['source'] = ['nu', fluid_b, 'Diamond']
+    elif break_key == 'group':
+        target_oc['group'] = 'inlet'
+
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc._recompute_condition_eligibility(bad_row, f'bad_{case_tag}', policy=policy, cfg_snap=cfg_snap)
+
+    # Also test end-to-end fine-check publish rejection on synthetic air B-side 16500 (Astra bounds.txt).
+    if case_tag == 'air_16500_claims_only':
+        study_dir = tmp_path / 'h2_air_16500_study'
+        specs = {'formal': False, 'exploration': True, 'low_re_share': {'A': 0.0, 'B': 0.12}}
+        _build_synthetic_study(
+            study_dir,
+            n_designs=1,
+            coarse_specs={0: specs},
+            allow_low_re_corners=True,
+            max_low_re_heat_share=1.0,
+            monkeypatch=monkeypatch,
+        )
+        before_bytes = (study_dir / 'optimization.json').read_bytes()
+
+        def _tampered_air_16500(conditions, *, output_dir, **kwargs):
+            out_p = Path(output_dir)
+            pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+            res = _write_fake_batch(
+                out_p, conditions,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 60000.0, 'Q_cold': 60000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                **specs,
+                policy=pol,
+            )
+            if not out_p.name.startswith('.staging_coarse_'):
+                bp = out_p / 'batch.json'
+                doc = json.loads(bp.read_text(encoding='utf-8'))
+                doc['conditions'][0]['claims']['ranges'][0]['observed_max'] = 16500.0
+                bp.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+            return res
+
+        monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _tampered_air_16500)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.verify_parametric_design(study_dir, 0, workers=1)
+        assert (study_dir / 'optimization.json').read_bytes() == before_bytes
+
+
+@pytest.mark.parametrize(
+    'fault_mode',
+    [
+        'strictgone',
+        'nugone',
+        'checksGone',
+        'reqGone',
+        'execGone',
+        'metricGone',
+        'optstatus',
+        'designstatus',
+        'fullsolve',
+    ],
+)
+def test_hardening_pr4c_r4_h4_missing_required_acceptance_qualification_and_optstatus(
+    tmp_path, monkeypatch, fault_mode,
+):
+    """PR 4c r4 H4: Reject missing required acceptance/qualification fields and status contradictions before publish/export."""
+    study_dir = tmp_path / f'h4_{fault_mode}'
+    _build_synthetic_study(
+        study_dir,
+        n_designs=1,
+        coarse_specs={0: {'formal': True, 'exploration': False}},
+        monkeypatch=monkeypatch,
+    )
+    before_bytes = (study_dir / 'optimization.json').read_bytes()
+
+    def _fault_batch(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        res = _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 60000.0, 'Q_cold': 60000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+        if not out_p.name.startswith('.staging_coarse_'):
+            bp = out_p / 'batch.json'
+            doc = json.loads(bp.read_text(encoding='utf-8'))
+            row = doc['conditions'][0]
+            if fault_mode == 'strictgone':
+                row['acceptance'].pop('strict_passed')
+            elif fault_mode == 'nugone':
+                row['acceptance'].pop('nu_re_extrapolated')
+            elif fault_mode == 'checksGone':
+                row['acceptance'].pop('extrapolation_checks')
+            elif fault_mode == 'reqGone':
+                row['qualification']['design'].pop('requirements')
+            elif fault_mode == 'execGone':
+                row['qualification']['design']['requirements'].pop('execution')
+            elif fault_mode == 'metricGone':
+                row['qualification']['design']['requirements'].pop('metrics')
+            elif fault_mode == 'optstatus':
+                row['qualification']['optimization']['status'] = 'failed'
+            elif fault_mode == 'designstatus':
+                row['qualification']['design']['status'] = 'rejected'
+            elif fault_mode == 'fullsolve':
+                row['qualification']['full_solve']['passed'] = False
+            mp = out_p / row['metrics_file']
+            mdoc = json.loads(mp.read_text(encoding='utf-8'))
+            mdoc['qualification'] = row['qualification']
+            mp.write_text(json.dumps(mdoc, indent=2) + '\n', encoding='utf-8')
+            bp.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        return res
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fault_batch)
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc.verify_parametric_design(study_dir, 0, workers=1)
+    assert (study_dir / 'optimization.json').read_bytes() == before_bytes
+    assert read_record(study_dir / 'optimization.json')['body']['recommendation_revision'] == 0
+
+    # Also prove tampering coarse batch on disk is rejected by audit and export.
+    coarse_bp = study_dir / 'design_0000' / 'batch.json'
+    orig_coarse = coarse_bp.read_bytes()
+    cdoc = json.loads(orig_coarse.decode('utf-8'))
+    crow = cdoc['conditions'][0]
+    coarse_mp = study_dir / 'design_0000' / crow['metrics_file']
+    orig_cmet = coarse_mp.read_bytes()
+    if fault_mode == 'strictgone':
+        crow['acceptance'].pop('strict_passed')
+    elif fault_mode == 'nugone':
+        crow['acceptance'].pop('nu_re_extrapolated')
+    elif fault_mode == 'checksGone':
+        crow['acceptance'].pop('extrapolation_checks')
+    elif fault_mode == 'reqGone':
+        crow['qualification']['design'].pop('requirements')
+    elif fault_mode == 'execGone':
+        crow['qualification']['design']['requirements'].pop('execution')
+    elif fault_mode == 'metricGone':
+        crow['qualification']['design']['requirements'].pop('metrics')
+    elif fault_mode == 'optstatus':
+        crow['qualification']['optimization']['status'] = 'failed'
+    elif fault_mode == 'designstatus':
+        crow['qualification']['design']['status'] = 'rejected'
+    elif fault_mode == 'fullsolve':
+        crow['qualification']['full_solve']['passed'] = False
+    cmet = json.loads(orig_cmet.decode('utf-8'))
+    cmet['qualification'] = crow['qualification']
+    coarse_mp.write_text(json.dumps(cmet, indent=2) + '\n', encoding='utf-8')
+    coarse_bp.write_text(json.dumps(cdoc, indent=2) + '\n', encoding='utf-8')
+    rep = json.loads(before_bytes.decode('utf-8'))
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc.audit_fine_check_evidence(study_dir, rep, strict=True)
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        export_pareto_data(rep, tmp_path / f'{fault_mode}.csv', study_dir=study_dir)
+
+
+def test_hardening_pr4c_r4_h5_fake_exhaustion_rejected_bo_and_sobol(tmp_path, monkeypatch):
+    """PR 4c r4 H5: Multi-field fake candidate_pool_exhausted with surviving > 0 or broken pool conservation is rejected."""
+    # 1. Build a real completed 4-design Sobol study (n_init=2, n_iter=2, q=1) to construct truncated fake exhaustions.
+    study_sobol = tmp_path / 'h5_sobol_base'
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _ok_coarse(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 60000.0 + idx * 1500.0,
+                'Q_cold': 60000.0 + idx * 1500.0,
+                'dP_A': 12000.0 + idx * 1000.0,
+                'dP_B': 8000.0,
+            },
+            formal=True,
+            policy=pol,
+        )
+
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _ok_coarse)
+    opt.run_parametric_optimization(
+        conds,
+        output_dir=study_sobol,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=2,
+        n_iter=2,
+        q_batch=1,
+        seed=11,
+        workers=1,
+    )
+    rep_s = json.loads((study_sobol / 'optimization.json').read_text(encoding='utf-8'))
+
+    # Construct a fake BO-shaped truncation where pool_feasible=0 contradicts rounds[-1].surviving=2381 and pool_total=2560.
+    fake_bo = deepcopy(rep_s)
+    fake_bo['history'] = fake_bo['history'][:2]
+    fake_bo['proposals'] = []
+    fake_bo['n_evaluated'] = fake_bo['n_usable'] = fake_bo['n_coarse_formal'] = 2
+    fake_bo['n_feasible'] = sum(int(r['feasible']) for r in fake_bo['history'])
+    fake_bo['stop_reason'] = 'candidate_pool_exhausted'
+    fake_bo['iteration'] = 1
+    fake_bo['method'] = 'qlognehvi'
+    fake_bo['analytic_prescreen']['iterations'] = [{
+        'iteration': 1,
+        'pool_total': 2560,
+        'pool_feasible': 0,
+        'excluded_dedupe': 0,
+        'excluded_failure_radius': 0,
+        'excluded_analytic': 179,
+        'rejection_counts': {
+            'bounds_cell_grid_mass_vol': 179,
+            'speed': 0,
+            'l1c_inlet_re': 0,
+            'l1a_air_df': 0,
+            'l1b_rounded': 0,
+        },
+        'replaced_feasible': 0,
+        'rounds_used': 1,
+        'rounds': [{
+            'round': 1,
+            'generated': 2560,
+            'excluded_dedupe': 0,
+            'excluded_failure_radius': 0,
+            'excluded_analytic': 179,
+            'rejection_counts': {
+                'bounds_cell_grid_mass_vol': 179,
+                'speed': 0,
+                'l1c_inlet_re': 0,
+                'l1a_air_df': 0,
+                'l1b_rounded': 0,
+            },
+            'surviving': 2381,
+        }],
+        'has_feasible_anchors': True,
+        'exclusion_ratio': 179 / 2560,
+    }]
+    fake_bo['analytic_prescreen']['rejection_counts'] = {
+        stage: int(fake_bo['analytic_prescreen']['initial']['rejection_counts'][stage])
+        + (179 if stage == 'bounds_cell_grid_mass_vol' else 0)
+        for stage in fake_bo['analytic_prescreen']['initial']['rejection_counts']
+    }
+    fake_bo['analytic_prescreen']['total_tested'] = (
+        fake_bo['analytic_prescreen']['initial']['seed_tested']
+        + fake_bo['analytic_prescreen']['initial']['sobol_tested']
+        + 2560
+    )
+    fake_bo['analytic_prescreen']['total_excluded_analytic'] = (
+        fake_bo['analytic_prescreen']['initial']['seed_excluded_analytic']
+        + fake_bo['analytic_prescreen']['initial']['sobol_excluded_analytic']
+        + 179
+    )
+    fake_bo['analytic_prescreen']['analytic_exclusion_ratio'] = (
+        fake_bo['analytic_prescreen']['total_excluded_analytic']
+        / fake_bo['analytic_prescreen']['total_tested']
+    )
+    pfc.apply_parametric_recommendations(fake_bo)
+    frz_bo = json.loads((study_sobol / 'optimization-input.json').read_text(encoding='utf-8'))
+    frz_bo['method'] = 'qlognehvi'
+
+    with pytest.raises(pfc.FineCheckEvidenceError, match='surviving|pool_total'):
+        pfc.audit_fine_check_evidence(study_sobol, fake_bo, frozen=frz_bo, strict=True)
+
+    # Even if rounds[-1].surviving is also forged to 0 without fixing generated/excluded counts, conservation rejects it!
+    fake_bo_zero_surv = deepcopy(fake_bo)
+    fake_bo_zero_surv['analytic_prescreen']['iterations'][0]['rounds'][0]['surviving'] = 0
+    with pytest.raises(pfc.FineCheckEvidenceError, match='breakdown|pool_total'):
+        pfc.audit_fine_check_evidence(study_sobol, fake_bo_zero_surv, frozen=frz_bo, strict=True)
+
+    # 2. Sobol fake exhaustion: pool_feasible=0 while excluded_dedupe + excluded_analytic + pool_feasible != pool_total.
+    fake_sobol = deepcopy(rep_s)
+    fake_sobol['history'] = fake_sobol['history'][:2]
+    fake_sobol['proposals'] = []
+    fake_sobol['n_evaluated'] = fake_sobol['n_usable'] = fake_sobol['n_coarse_formal'] = 2
+    fake_sobol['n_feasible'] = sum(int(r['feasible']) for r in fake_sobol['history'])
+    fake_sobol['stop_reason'] = 'candidate_pool_exhausted'
+    fake_sobol['iteration'] = 1
+    fake_sobol['analytic_prescreen']['iterations'] = [{
+        **fake_sobol['analytic_prescreen']['iterations'][0],
+        'pool_feasible': 0,
+    }]
+    fake_sobol['analytic_prescreen']['total_tested'] = (
+        fake_sobol['analytic_prescreen']['initial']['seed_tested']
+        + fake_sobol['analytic_prescreen']['initial']['sobol_tested']
+        + fake_sobol['analytic_prescreen']['iterations'][0]['pool_total']
+    )
+    fake_sobol['analytic_prescreen']['total_excluded_analytic'] = (
+        fake_sobol['analytic_prescreen']['initial']['seed_excluded_analytic']
+        + fake_sobol['analytic_prescreen']['initial']['sobol_excluded_analytic']
+        + fake_sobol['analytic_prescreen']['iterations'][0]['excluded_analytic']
+    )
+    fake_sobol['analytic_prescreen']['analytic_exclusion_ratio'] = (
+        fake_sobol['analytic_prescreen']['total_excluded_analytic']
+        / fake_sobol['analytic_prescreen']['total_tested']
+    )
+    pfc.apply_parametric_recommendations(fake_sobol)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='sobol|pool_total'):
+        pfc.audit_fine_check_evidence(study_sobol, fake_sobol, strict=True)
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_pr4c_r4_m1_exhausted_pause_in_fine_check_resumes_cleanly(tmp_path, monkeypatch, method_name):
+    """PR 4c r4 Medium 1: Real candidate_pool_exhausted + PausedRun in fine stage resumes without duplicate failed round."""
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+
+    eval_count = {'n': 0}
+
+    def _exhaust_after_3(self, x_mat, **kw):
+        if eval_count['n'] >= 3:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            mask = np.zeros(n_rows, dtype=bool)
+            return mask, {
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': n_rows,
+                    'speed': 0,
+                    'l1c_inlet_re': 0,
+                    'l1a_air_df': 0,
+                    'l1b_rounded': 0,
+                },
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0,
+                'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    def _coarse_eval(conditions, *, output_dir, **kwargs):
+        eval_count['n'] += 1
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    def _fine_pause(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+        raise PausedRun(Path(output_dir) / 'batch.json')
+
+    def _fine_ok(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    src_dir = tmp_path / f'm1_src_{method_name}'
+    dst_dir = tmp_path / f'm1_dst_{method_name}'
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_3)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_eval)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_pause)
+
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open',
+            arrangement='cross',
+            method=method_name,
+            n_init=2,
+            n_iter=2,
+            q_batch=1,
+            seed=7,
+            workers=1,
+            fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+        )
+    paused_doc = read_record(src_dir / 'optimization.json')['body']
+    assert paused_doc['status'] == 'paused'
+    assert paused_doc['stage'] == 'fine_check'
+    assert paused_doc['stop_reason'] == 'candidate_pool_exhausted'
+    assert [it['iteration'] for it in paused_doc['analytic_prescreen']['iterations']] == [1, 2]
+
+    eval_count['n'] = 0
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_ok)
+    resumed = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=dst_dir, workers=1)
+    assert resumed['status'] == 'completed'
+    assert resumed['stop_reason'] == 'candidate_pool_exhausted'
+    assert resumed['recommendation_revision'] == 1
+    assert [it['iteration'] for it in resumed['analytic_prescreen']['iterations']] == [1, 2]
+    assert len(resumed['recommended_indices']) == 1
+    pfc.audit_fine_check_evidence(dst_dir, resumed, strict=True)
+    assert read_record(dst_dir / 'optimization.json')['body']['status'] == 'completed'
+    assert export_pareto_data(resumed, tmp_path / f'm1_{method_name}.csv', study_dir=dst_dir)['n_recommended'] == 1
+
+
+def test_hardening_pr4c_r4_m2_coarse_ranking_mirror_rejects_1ulp_tamper(tmp_path, monkeypatch):
+    """PR 4c r4 Medium 2: 1-ULP tamper on coarse history objectives is rejected by audit, publish, read_record, and export."""
+    study_dir = tmp_path / 'h_m2_coarse_tie'
+    coarse_specs = {
+        0: {'Q_cold': 60000.0, 'dP_A': 12000.0, 'formal': True, 'exploration': False},
+        1: {'Q_cold': 60000.0, 'dP_A': 12000.0, 'formal': True, 'exploration': False},
+    }
+    _build_synthetic_study(study_dir, n_designs=2, coarse_specs=coarse_specs, monkeypatch=monkeypatch)
+
+    def ok_batch(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 60000.0, 'Q_cold': 60000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', ok_batch)
+    opt_p = study_dir / 'optimization.json'
+    orig_bytes = opt_p.read_bytes()
+    orig_doc = json.loads(orig_bytes.decode('utf-8'))
+    assert orig_doc['coarse_pareto_indices'] == [0, 1]
+
+    # Case 1: Unsynced 1-ULP tamper on history[0].objectives.U (Astra bounds.txt:79-88).
+    tampered = deepcopy(orig_doc)
+    v0 = float(tampered['history'][0]['objectives']['U'])
+    tampered['history'][0]['objectives']['U'] = float(np.nextafter(v0, np.inf))
+    opt_p.write_text(json.dumps(tampered, indent=2) + '\n', encoding='utf-8')
+    tampered_bytes = opt_p.read_bytes()
+
+    with pytest.raises(pfc.FineCheckEvidenceError, match='history objectives'):
+        pfc.audit_fine_check_evidence(study_dir, tampered, strict=True)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='history objectives'):
+        pfc.verify_parametric_design(study_dir, 0, workers=1)
+    assert opt_p.read_bytes() == tampered_bytes
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        read_record(opt_p)
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        export_pareto_data(tampered, tmp_path / 'm2_unsynced.csv', study_dir=study_dir)
+
+    # Case 2: Synced 1-ULP tamper (coarse_pareto_indices flipped to [0]) is also rejected.
+    tampered_sync = deepcopy(tampered)
+    pfc.apply_parametric_recommendations(tampered_sync)
+    assert tampered_sync['coarse_pareto_indices'] == [0]
+    opt_p.write_text(json.dumps(tampered_sync, indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(pfc.FineCheckEvidenceError, match='history objectives'):
+        pfc.audit_fine_check_evidence(study_dir, tampered_sync, strict=True)
+
+    # Restore clean study and confirm normal single publish works cleanly.
+    opt_p.write_bytes(orig_bytes)
+    rep = pfc.verify_parametric_design(study_dir, 0, workers=1)
+    assert rep['coarse_pareto_indices'] == [0, 1]
+    assert read_record(opt_p)['body']['recommendation_revision'] == 1
+
+
+def test_hardening_pr4c_r4_m3_load_design_retains_audited_low_re_share_without_cache(tmp_path, monkeypatch):
+    """PR 4c r4 Medium 3: load_design reads distinct audited low-Re shares without eligibility.low_re_heat_share cache."""
+    study_dir = tmp_path / 'h_m3_noshare'
+    coarse_share = {'A': 0.01, 'B': 0.12}
+    rounded_coarse_share = {'A': 0.015, 'B': 0.14}
+    fine_share = {'A': 0.02, 'B': 0.17}
+    coarse_specs = {'formal': False, 'exploration': True, 'low_re_share': coarse_share}
+    _build_synthetic_study(
+        study_dir,
+        n_designs=1,
+        coarse_specs={0: coarse_specs},
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+        monkeypatch=monkeypatch,
+    )
+
+    def _batch_without_share_cache(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rounded_coarse = conditions[0][1].solver.Nx == 8
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        res = _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 60000.0, 'Q_cold': 60000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=False,
+            exploration=True,
+            low_re_share=(rounded_coarse_share if is_rounded_coarse else fine_share),
+            policy=pol,
+        )
+        bp = out_p / 'batch.json'
+        doc = json.loads(bp.read_text(encoding='utf-8'))
+        doc['conditions'][0]['eligibility'].pop('low_re_heat_share', None)
+        bp.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        return res
+
+    # Also remove cached low_re_heat_share from the raw coarse batch.json.
+    coarse_bp = study_dir / 'design_0000' / 'batch.json'
+    cdoc = json.loads(coarse_bp.read_text(encoding='utf-8'))
+    cdoc['conditions'][0]['eligibility'].pop('low_re_heat_share', None)
+    coarse_bp.write_text(json.dumps(cdoc, indent=2) + '\n', encoding='utf-8')
+
+    # Before fine check: loading coarse reads the audited raw-coarse share without cache.
+    loaded_raw_coarse = job_mod.load_design(study_dir, 0, ComputeConfig().to_dict(), condition_id='C1', grid='coarse')
+    assert loaded_raw_coarse['low_re_heat_share'] == coarse_share
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _batch_without_share_cache)
+    rep = pfc.verify_parametric_design(study_dir, 0, workers=1)
+    assert rep['recommended_indices'] == [0]
+
+    loaded_fine = job_mod.load_design(study_dir, 0, ComputeConfig().to_dict(), condition_id='C1', grid='fine')
+    loaded_coarse = job_mod.load_design(study_dir, 0, ComputeConfig().to_dict(), condition_id='C1', grid='coarse')
+    expected_post_coarse = (
+        coarse_share
+        if rep['fine_checks']['0']['rounding']['same_as_raw']
+        else rounded_coarse_share
+    )
+    assert loaded_fine['low_re_heat_share'] == fine_share
+    assert loaded_coarse['low_re_heat_share'] == expected_post_coarse
+
+    csv_p = tmp_path / 'm3_noshare.csv'
+    export_pareto_data(rep, csv_p, study_dir=study_dir)
+    rows = list(csv.DictReader(csv_p.open(encoding='utf-8-sig')))
+    assert float(rows[0]['fine_low_re_heat_share_A']) == pytest.approx(0.02)
+    assert float(rows[0]['fine_low_re_heat_share_B']) == pytest.approx(0.17)
+
+
+def test_hardening_pr4c_r4_low1_two_condition_fixture_and_side_load(tmp_path, monkeypatch):
+    """PR 4c r4 Low 1: Two-condition fixture works without UnboundLocalError and distinguishes per-condition and per-grid shares."""
+    study_dir = tmp_path / 'h_low1_twoconds'
+    conds = [
+        ('C1', _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth'), 0.877528, 1.211560),
+        ('C2', _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth'), 0.950000, 1.350000),
+    ]
+    coarse_by_cid = {'C1': {'A': 0.01, 'B': 0.11}, 'C2': {'A': 0.02, 'B': 0.13}}
+    rounded_coarse_by_cid = {'C1': {'A': 0.015, 'B': 0.125}, 'C2': {'A': 0.025, 'B': 0.145}}
+    fine_by_cid = {'C1': {'A': 0.03, 'B': 0.15}, 'C2': {'A': 0.04, 'B': 0.19}}
+    coarse_specs = {
+        0: {'formal': False, 'exploration': True, 'low_re_share': coarse_by_cid},
+    }
+    _build_synthetic_study(
+        study_dir,
+        n_designs=1,
+        conds=conds,
+        coarse_specs=coarse_specs,
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+        monkeypatch=monkeypatch,
+    )
+
+    # Before fine check, raw coarse per-condition shares load distinctly.
+    for cid in ('C1', 'C2'):
+        loaded_raw = job_mod.load_design(study_dir, 0, ComputeConfig().to_dict(), condition_id=cid, grid='coarse')
+        assert loaded_raw['low_re_heat_share'] == coarse_by_cid[cid]
+
+    def _two_cond_fine(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rounded_coarse = conditions[0][1].solver.Nx == 8
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            out_p,
+            conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 60000.0 if cid == 'C1' else 66000.0,
+                'Q_cold': 60000.0 if cid == 'C1' else 66000.0,
+                'dP_A': 12000.0 if cid == 'C1' else 13500.0,
+                'dP_B': 8000.0 if cid == 'C1' else 9200.0,
+            },
+            formal=False,
+            exploration=True,
+            low_re_share=(rounded_coarse_by_cid if is_rounded_coarse else fine_by_cid),
+            policy=pol,
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _two_cond_fine)
+    rep = pfc.verify_parametric_design(study_dir, 0, workers=1)
+    assert rep['recommended_indices'] == [0]
+    pfc.audit_fine_check_evidence(study_dir, rep, strict=True)
+    assert read_record(study_dir / 'optimization.json')['body']['recommended_indices'] == [0]
+    post_coarse_by_cid = (
+        coarse_by_cid
+        if rep['fine_checks']['0']['rounding']['same_as_raw']
+        else rounded_coarse_by_cid
+    )
+    for cid in ('C1', 'C2'):
+        for grid_name, exp_map in (('coarse', post_coarse_by_cid), ('fine', fine_by_cid)):
+            loaded = job_mod.load_design(study_dir, 0, ComputeConfig().to_dict(), condition_id=cid, grid=grid_name)
+            assert loaded['condition_id'] == cid
+            assert loaded['grid'] == grid_name
+            assert loaded['low_re_heat_share'] == exp_map[cid]
+
+
+def _make_cross_side_nu_row(
+    *,
+    low_re_side: str,
+    other_status: str,
+    other_re_max: float,
+    same_side_re_max: float | None = None,
+    low_re_fluid: str = 'water',
+    other_fluid: str = 'air',
+    formal_override: bool | None = None,
+    expl_override: bool | None = None,
+) -> dict:
+    """Build a JSON-independent completed condition row for cross-side and same-side low-Re tests."""
+    bounds_map = {'air': (400.0, 16000.0), 'water': (90.0, 51000.0)}
+    lr_lo, lr_hi = bounds_map[low_re_fluid]
+    oth_lo, oth_hi = bounds_map[other_fluid]
+    other_side = 'A' if low_re_side == 'B' else 'B'
+    lr_obs_min = 0.06 * lr_lo
+    lr_obs_max = 1293.8470933777146 if same_side_re_max is None else float(same_side_re_max)
+    oth_obs_min = 4146.776216626771 if other_fluid == 'air' else 500.0
+
+    outside_checks = [
+        {
+            'group': 'final',
+            'side': low_re_side,
+            'source': [src, low_re_fluid, 'Gyroid'],
+            'quantity': 'Re',
+            'unit': '-',
+            'status': 'outside_limit',
+            'bounds': [lr_lo, lr_hi],
+            'allowed_bounds': [0.9 * lr_lo, 1.1 * lr_hi],
+            'minimum': [lr_obs_min, [0, 0, 0]],
+            'maximum': [lr_obs_max, [1, 1, 1]],
+        }
+        for src in ('nu_raw', 'nu')
+    ]
+    ranges = [
+        {
+            'group': 'final',
+            'side': other_side,
+            'source': [src, other_fluid, 'Gyroid'],
+            'quantity': 'Re',
+            'unit': '-',
+            'status': other_status,
+            'observed_min': oth_obs_min,
+            'observed_max': float(other_re_max),
+            'allowed_min': 0.9 * oth_lo,
+            'allowed_max': 1.1 * oth_hi,
+            'extrapolated': True,
+            'study_exception': False,
+        }
+        for src in ('nu_raw', 'nu')
+    ] + [
+        {
+            'group': 'final',
+            'side': low_re_side,
+            'source': [src, low_re_fluid, 'Gyroid'],
+            'quantity': 'Re',
+            'unit': '-',
+            'status': 'outside_limit',
+            'observed_min': lr_obs_min,
+            'observed_max': lr_obs_max,
+            'allowed_min': 0.9 * lr_lo,
+            'allowed_max': 1.1 * lr_hi,
+            'extrapolated': True,
+            'study_exception': True,
+        }
+        for src in ('nu_raw', 'nu')
+    ]
+    sides_info = {
+        other_side: {
+            'fluid': other_fluid,
+            're_lower': oth_lo,
+            're_min': oth_obs_min,
+            're_max': float(other_re_max),
+            'cells_below': 0,
+            'cells': 1000,
+            'heat_share': 0.0,
+            'hv_max_relative_error': 0.0,
+        },
+        low_re_side: {
+            'fluid': low_re_fluid,
+            're_lower': lr_lo,
+            're_min': lr_obs_min,
+            're_max': lr_obs_max,
+            'cells_below': 20,
+            'cells': 1000,
+            'heat_share': 0.04462063234729076,
+            'hv_max_relative_error': 0.0,
+        },
+    }
+    qualification = {
+        'definition': 'result_qualification_v1',
+        'source_result_id': 'res-cross-side',
+        'execution': {'passed': True},
+        'convergence': {'passed': True},
+        'physical': {'passed': True},
+        'applicability': {'passed': False, 'checks': []},
+        'metrics': {'passed': True},
+        'model_scope': {'passed': True},
+        'design': {
+            'eligible': False,
+            'status': 'rejected',
+            'reasons': ['applicability'],
+            'requirements': {
+                'execution': True,
+                'convergence': True,
+                'physical': True,
+                'applicability': False,
+                'metrics': True,
+                'model_scope': True,
+                'full_solve': True,
+                'calibration_transfer': True,
+            },
+        },
+        'optimization': {
+            'passed': False,
+            'status': 'failed',
+            'reasons': ['applicability'],
+            'deferred': [],
+        },
+    }
+    claims = {'ranges': ranges, 'extrapolated': True}
+    acceptance = {
+        'passed': True,
+        'strict_passed': False,
+        'nu_re_extrapolated': True,
+        'extrapolation_checks': json.loads(json.dumps(outside_checks)),
+        'low_re_corners': {
+            'passed': True,
+            'max_heat_share': 1.0,
+            'sides': sides_info,
+            'reasons': [],
+            'outside_checks': outside_checks,
+        },
+        'calibration_transfer': None,
+    }
+    df_meta = {
+        'A': {'mode': 'cfd_smooth', 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+        'B': {'mode': 'cfd_smooth', 'campaign': 'water-sco2-cfd-fixed-v2', 'scope': 'CFD-smooth-wall'},
+    }
+    field_meta = {
+        'parameters': {
+            'df_application': df_meta,
+            'df_mode': 'cfd_smooth',
+            'tpms_type': 'Gyroid',
+            'fluid_type_A': other_fluid if other_side == 'A' else low_re_fluid,
+            'fluid_type_B': low_re_fluid if low_re_side == 'B' else other_fluid,
+        },
+        'df_metadata': {},
+    }
+    from tm1.postprocess.verification_policy import detect_transfer_and_extrapolation_flags
+
+    elig = detect_transfer_and_extrapolation_flags(
+        field_meta,
+        qualification,
+        claims,
+        acceptance,
+        max_low_re_heat_share_cap=1.0,
+        allow_low_re_within_margin=True,
+    )
+    if formal_override is not None:
+        elig['formal_eligible'] = formal_override
+    if expl_override is not None:
+        elig['exploration_eligible'] = expl_override
+    return json.loads(json.dumps({
+        'condition_id': 'G10',
+        'status': 'completed',
+        'stage': 'qualification',
+        'df_mode': 'cfd_smooth',
+        'df_application': df_meta,
+        'df_metadata': {},
+        'drag_sources': df_meta,
+        'qualification': qualification,
+        'claims': claims,
+        'acceptance': acceptance,
+        'eligibility': elig,
+    }))
+
+
+def test_hardening_r2_h1_cross_side_low_re_and_real_design21(tmp_path, monkeypatch):
+    """Hardening r2 High 1: Cross-side low-Re + other-side high-Re rejection passes; real contradictions and promoted flags reject."""
+    policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': False,
+        'allow_calibration_transfer': True,
+    }
+
+    # 1. All 8 cross-side and same-side cases (mirrors Astra r1 High 1 matrix).
+    # Case 1: A high-Re within_margin unapproved + B low-Re admitted (exact design 21 geometry) -> PASS, unpromoted.
+    row1 = _make_cross_side_nu_row(low_re_side='B', other_status='within_margin', other_re_max=16856.187871246642)
+    res1 = pfc._recompute_condition_eligibility(row1, 'case1_design21_shape', policy=policy)
+    assert res1['formal_eligible'] is False
+    assert res1['exploration_eligible'] is False
+    assert 'low_re_corners' in res1['exceptions_used']
+    assert any(r.startswith('unapproved_extrapolation:final:A:') for r in res1['unapproved_rejects'])
+
+    # Case 2: Same as case 1, tampered exploration_eligible=True or formal_eligible=True -> REJECT.
+    for bad_kw in ({'expl_override': True}, {'formal_override': True}):
+        row2 = _make_cross_side_nu_row(
+            low_re_side='B', other_status='within_margin', other_re_max=16856.187871246642, **bad_kw,
+        )
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc._recompute_condition_eligibility(row2, 'case2_tampered_elig', policy=policy)
+
+    # Case 3: A high-Re outside_limit unapproved + B low-Re admitted -> PASS, unpromoted.
+    row3 = _make_cross_side_nu_row(low_re_side='B', other_status='outside_limit', other_re_max=18500.0)
+    res3 = pfc._recompute_condition_eligibility(row3, 'case3_other_outside', policy=policy)
+    assert res3['formal_eligible'] is False
+    assert res3['exploration_eligible'] is False
+
+    # Case 4: Same as case 3, tampered exploration_eligible=True -> REJECT.
+    row4 = _make_cross_side_nu_row(
+        low_re_side='B', other_status='outside_limit', other_re_max=18500.0, expl_override=True,
+    )
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc._recompute_condition_eligibility(row4, 'case4_other_outside_tamper', policy=policy)
+
+    # Case 5: Swapped sides (A low-Re admitted + B high-Re within_margin unapproved) -> PASS, unpromoted.
+    row5 = _make_cross_side_nu_row(
+        low_re_side='A', other_status='within_margin', other_re_max=52500.0,
+        low_re_fluid='air', other_fluid='water',
+    )
+    res5 = pfc._recompute_condition_eligibility(row5, 'case5_swapped_sides', policy=policy)
+    assert res5['formal_eligible'] is False
+    assert res5['exploration_eligible'] is False
+    assert any(r.startswith('unapproved_extrapolation:final:B:') for r in res5['unapproved_rejects'])
+
+    # Case 6: Swapped sides with tampered exploration_eligible=True -> REJECT.
+    row6 = _make_cross_side_nu_row(
+        low_re_side='A', other_status='within_margin', other_re_max=52500.0,
+        low_re_fluid='air', other_fluid='water', expl_override=True,
+    )
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc._recompute_condition_eligibility(row6, 'case6_swapped_tamper', policy=policy)
+
+    # Case 7: Real same-side contradiction on B (low-Re admitted on B AND B re_max > 51000) -> REJECT.
+    row7 = _make_cross_side_nu_row(
+        low_re_side='B', other_status='within_margin', other_re_max=16856.187871246642, same_side_re_max=52000.0,
+    )
+    with pytest.raises(pfc.FineCheckEvidenceError, match='not pure low-Re|upper Re limit'):
+        pfc._recompute_condition_eligibility(row7, 'case7_same_side_B_contradiction', policy=policy)
+
+    # Case 8: Real same-side contradiction on A (low-Re admitted on A AND A re_max > 16000) -> REJECT.
+    row8 = _make_cross_side_nu_row(
+        low_re_side='A', other_status='within_margin', other_re_max=52500.0,
+        low_re_fluid='air', other_fluid='water', same_side_re_max=16500.0,
+    )
+    with pytest.raises(pfc.FineCheckEvidenceError, match='not pure low-Re|upper Re limit'):
+        pfc._recompute_condition_eligibility(row8, 'case8_same_side_A_contradiction', policy=policy)
+
+    # 2. End-to-end study with a cross-side row on coarse design 1: audit, verify_parametric_design, read_record, export all pass.
+    study_dir = tmp_path / 'r2_h1_e2e'
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _coarse_handler(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        res = _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 62000.0 + idx * 1000.0,
+                'Q_cold': 62000.0 + idx * 1000.0,
+                'dP_A': 12000.0,
+                'dP_B': 8000.0,
+            },
+            formal=(idx == 0),
+            exploration=False,
+            policy=pol,
+        )
+        if idx == 1:
+            bp = Path(output_dir) / 'batch.json'
+            bdoc = json.loads(bp.read_text(encoding='utf-8'))
+            cross_row = _make_cross_side_nu_row(
+                low_re_side='B', other_status='within_margin', other_re_max=16856.187871246642,
+                low_re_fluid='air', other_fluid='air',
+            )
+            c0 = bdoc['conditions'][0]
+            cross_row['qualification']['source_result_id'] = c0['qualification']['source_result_id']
+            for k in ('qualification', 'claims', 'acceptance', 'eligibility', 'df_application', 'df_metadata', 'drag_sources'):
+                c0[k] = cross_row[k]
+            bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+            mp = Path(output_dir) / c0['metrics_file']
+            mdoc = json.loads(mp.read_text(encoding='utf-8'))
+            mdoc['qualification'] = cross_row['qualification']
+            mp.write_text(json.dumps(mdoc, indent=2) + '\n', encoding='utf-8')
+            res['conditions'][0]['eligibility'] = cross_row['eligibility']
+            res['summaries']['C1']['eligibility'] = cross_row['eligibility']
+            res['summaries']['C1']['acceptance'] = cross_row['acceptance']
+        return res
+
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_handler)
+    opt.run_parametric_optimization(
+        conds,
+        output_dir=study_dir,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=2,
+        n_iter=0,
+        q_batch=1,
+        seed=5,
+        workers=1,
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+    )
+    opt_rep = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+    assert opt_rep['history'][1]['coarse_formal_eligible'] is False
+    assert opt_rep['history'][1]['coarse_exploration_eligible'] is False
+    pfc.audit_fine_check_evidence(study_dir, opt_rep, strict=True)
+    assert opt.validate_completed_parametric_archive(study_dir)['status'] == 'completed'
+    assert read_record(study_dir / 'optimization.json')['body']['status'] == 'completed'
+    assert export_pareto_data(opt_rep, tmp_path / 'r2_h1.csv', study_dir=study_dir)['n_usable'] == 2
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_r2_h2_fake_exhaustion_before_expansion_and_unified_prescreen(tmp_path, monkeypatch, method_name):
+    """Hardening r2 High 2: Resume, scalar validator, and strict audit reject premature fake exhaustion and stage count drift."""
+    import shutil
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _ok_coarse(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 60000.0 + idx * 1500.0,
+                'Q_cold': 60000.0 + idx * 1500.0,
+                'dP_A': 12000.0 + idx * 500.0,
+                'dP_B': 8000.0,
+            },
+            formal=True,
+            policy=pol,
+        )
+
+    base_dir = tmp_path / f'r2_h2_base_{method_name}'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _ok_coarse)
+    opt.run_parametric_optimization(
+        conds,
+        output_dir=base_dir,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method=method_name,
+        n_init=2,
+        n_iter=2,
+        q_batch=1,
+        seed=13,
+        workers=1,
+    )
+
+    # 1. Fake premature exhaustion (Sobol pool_total=1; BO 1-round pool_total=2560) with otherwise self-consistent counts.
+    fake_ex_dir = tmp_path / f'r2_h2_fake_ex_{method_name}'
+    shutil.copytree(base_dir, fake_ex_dir)
+    doc = json.loads((fake_ex_dir / 'optimization.json').read_text(encoding='utf-8'))
+    doc['history'] = doc['history'][:3]
+    doc['proposals'] = doc['proposals'][:1]
+    doc['n_evaluated'] = doc['n_usable'] = doc['n_coarse_formal'] = 3
+    doc['n_feasible'] = sum(int(r['feasible']) for r in doc['history'])
+    doc['usable_fraction'] = 1.0
+    doc['stop_reason'] = 'candidate_pool_exhausted'
+    doc['iteration'] = 2
+    it1 = deepcopy(doc['analytic_prescreen']['iterations'][0])
+    if method_name == 'sobol':
+        fake_it2 = {
+            'iteration': 2,
+            'pool_total': 1,
+            'pool_feasible': 0,
+            'excluded_dedupe': 0,
+            'excluded_failure_radius': 0,
+            'excluded_analytic': 1,
+            'rejection_counts': {
+                'bounds_cell_grid_mass_vol': 1,
+                'speed': 0,
+                'l1c_inlet_re': 0,
+                'l1a_air_df': 0,
+                'l1b_rounded': 0,
+            },
+            'rounds_used': 1,
+            'exclusion_ratio': 1.0,
+            'prescreen_elapsed_s': 0.0,
+            'fit_elapsed_s': 0.0,
+            'acq_elapsed_s': 0.0,
+        }
+    else:
+        fake_it2 = {
+            'iteration': 2,
+            'pool_total': 2560,
+            'pool_feasible': 0,
+            'excluded_dedupe': 0,
+            'excluded_failure_radius': 0,
+            'excluded_analytic': 2560,
+            'rejection_counts': {
+                'bounds_cell_grid_mass_vol': 2560,
+                'speed': 0,
+                'l1c_inlet_re': 0,
+                'l1a_air_df': 0,
+                'l1b_rounded': 0,
+            },
+            'replaced_feasible': 0,
+            'rounds_used': 1,
+            'rounds': [{
+                'round': 1,
+                'generated': 2560,
+                'excluded_dedupe': 0,
+                'excluded_failure_radius': 0,
+                'excluded_analytic': 2560,
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': 2560,
+                    'speed': 0,
+                    'l1c_inlet_re': 0,
+                    'l1a_air_df': 0,
+                    'l1b_rounded': 0,
+                },
+                'surviving': 0,
+            }],
+            'has_feasible_anchors': True,
+            'exclusion_ratio': 1.0,
+        }
+    doc['analytic_prescreen']['iterations'] = [it1, fake_it2]
+    init_p = doc['analytic_prescreen']['initial']
+    tot_t = init_p['seed_tested'] + init_p['sobol_tested'] + it1['pool_total'] + fake_it2['pool_total']
+    tot_e = (
+        init_p['seed_excluded_analytic']
+        + init_p['sobol_excluded_analytic']
+        + it1['excluded_analytic']
+        + fake_it2['excluded_analytic']
+    )
+    doc['analytic_prescreen']['total_tested'] = tot_t
+    doc['analytic_prescreen']['total_excluded_analytic'] = tot_e
+    doc['analytic_prescreen']['analytic_exclusion_ratio'] = tot_e / tot_t
+    doc['analytic_prescreen']['rejection_counts'] = {
+        s: int(init_p['rejection_counts'][s]) + int(it1['rejection_counts'][s]) + int(fake_it2['rejection_counts'][s])
+        for s in init_p['rejection_counts']
+    }
+    pfc.apply_parametric_recommendations(doc)
+    (fake_ex_dir / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+    before_bytes = (fake_ex_dir / 'optimization.json').read_bytes()
+
+    # Must be rejected by strict audit (both completed and allow_incomplete_study=True), scalar validator, publish, export.
+    with pytest.raises(pfc.FineCheckEvidenceError, match='full budget|full expansion'):
+        pfc.audit_fine_check_evidence(fake_ex_dir, doc, strict=True, allow_incomplete_study=False)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='full budget|full expansion'):
+        pfc.audit_fine_check_evidence(fake_ex_dir, doc, strict=True, allow_incomplete_study=True)
+    with pytest.raises(ValueError, match='full budget|full expansion'):
+        opt.validate_completed_parametric_archive(fake_ex_dir)
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc.verify_parametric_design(fake_ex_dir, 0, workers=1)
+    assert (fake_ex_dir / 'optimization.json').read_bytes() == before_bytes
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        export_pareto_data(doc, tmp_path / f'r2_h2_fake_{method_name}.csv', study_dir=fake_ex_dir)
+
+    # Also test paused-in-fine-check resume rejects BEFORE copying to destination directory!
+    paused_doc = deepcopy(doc)
+    paused_doc['status'] = 'paused'
+    paused_doc['stage'] = 'fine_check'
+    (fake_ex_dir / 'optimization.json').write_text(json.dumps(paused_doc, indent=2) + '\n', encoding='utf-8')
+    resumed_dst = tmp_path / f'r2_h2_dst_{method_name}'
+    with pytest.raises(ValueError, match='full budget|full expansion'):
+        opt.resume_parametric_optimization(fake_ex_dir / 'optimization.json', output_dir=resumed_dst, workers=1)
+    assert not resumed_dst.exists()
+
+    # 2. Stage rejection_counts.speed += 1 drift is rejected uniformly by strict audit, scalar validator, publish, and export.
+    stage_dir = tmp_path / f'r2_h2_stage_{method_name}'
+    shutil.copytree(base_dir, stage_dir)
+    sdoc = json.loads((stage_dir / 'optimization.json').read_text(encoding='utf-8'))
+    sdoc['analytic_prescreen']['rejection_counts']['speed'] = int(sdoc['analytic_prescreen']['rejection_counts']['speed']) + 1
+    (stage_dir / 'optimization.json').write_text(json.dumps(sdoc, indent=2) + '\n', encoding='utf-8')
+    s_before = (stage_dir / 'optimization.json').read_bytes()
+    with pytest.raises(pfc.FineCheckEvidenceError, match='rejection_counts'):
+        pfc.audit_fine_check_evidence(stage_dir, sdoc, strict=True)
+    with pytest.raises(ValueError, match='rejection_counts'):
+        opt.validate_completed_parametric_archive(stage_dir)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='rejection_counts'):
+        pfc.verify_parametric_design(stage_dir, 0, workers=1)
+    assert (stage_dir / 'optimization.json').read_bytes() == s_before
+    with pytest.raises(pfc.FineCheckEvidenceError, match='rejection_counts'):
+        export_pareto_data(sdoc, tmp_path / f'r2_h2_stage_{method_name}.csv', study_dir=stage_dir)
+
+
+def test_hardening_r2_h3_failed_coarse_designs_claim_fields_rejected(tmp_path, monkeypatch):
+    """Hardening r2 High 3: Missing claim_fields on completed sibling or qualification-failed coarse designs blocks audit, publish, scalar, and export."""
+    import shutil
+
+    # Case 1: 2-condition study where design 1 fails with completed C1 + genuine physical water_state failure C2.
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds2 = [('C1', cfg, 0.877528, 1.211560), ('C2', cfg, 0.920000, 1.280000)]
+    limits2 = {
+        'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0},
+        'C2': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0},
+    }
+
+    def _two_cond_handler(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        res = _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+        if idx == 1:
+            bp = Path(output_dir) / 'batch.json'
+            bdoc = json.loads(bp.read_text(encoding='utf-8'))
+            bdoc['status'] = 'failed'
+            bdoc['reason'] = 'One or more conditions failed; no aggregate objectives'
+            bdoc['conditions'][1] = {
+                'condition_id': 'C2',
+                'status': 'failed',
+                'stage': 'solve',
+                'failure_kind': 'water_state',
+                'reason': 'WaterStateError: water boiled',
+                'eligibility': None,
+                'qualification': None,
+                'acceptance': None,
+                'claims': None,
+                'metrics_file': None,
+                'result_file': None,
+                'case_file': None,
+                'water_subcooling_margin': {'A': None, 'B': None},
+            }
+            bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+            return {
+                'status': 'failed',
+                'reason': bdoc['reason'],
+                'conditions': bdoc['conditions'],
+                'summaries': {},
+            }
+        return res
+
+    dir2 = tmp_path / 'r2_h3_two_cond'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _two_cond_handler)
+    rep2 = opt.run_parametric_optimization(
+        conds2,
+        output_dir=dir2,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits2},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=2,
+        n_iter=0,
+        q_batch=1,
+        seed=9,
+        workers=1,
+    )
+    assert rep2['history'][1]['status'] == 'failed'
+    pfc.audit_fine_check_evidence(dir2, rep2, strict=True)
+    assert opt.validate_completed_parametric_archive(dir2)['status'] == 'completed'
+
+    for tamper_name in ('drop_strict_passed', 'drop_req_metrics'):
+        bad_dir = tmp_path / f'r2_h3_two_cond_{tamper_name}'
+        shutil.copytree(dir2, bad_dir)
+        bp = bad_dir / 'design_0001' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        if tamper_name == 'drop_strict_passed':
+            bdoc['conditions'][0]['acceptance'].pop('strict_passed')
+        else:
+            bdoc['conditions'][0]['qualification']['design']['requirements'].pop('metrics')
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        before_opt = (bad_dir / 'optimization.json').read_bytes()
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(bad_dir, rep2, strict=True)
+        with pytest.raises(ValueError):
+            opt.validate_completed_parametric_archive(bad_dir)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.verify_parametric_design(bad_dir, 0, workers=1)
+        assert (bad_dir / 'optimization.json').read_bytes() == before_opt
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            export_pareto_data(rep2, tmp_path / f'r2_h3_2c_{tamper_name}.csv', study_dir=bad_dir)
+
+    # Case 2: 1-condition study where design 1 fails qualification/applicability with populated qualification & acceptance.
+    conds1 = [('C1', cfg, 0.877528, 1.211560)]
+    limits1 = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _one_cond_handler(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        if idx == 1:
+            return _write_fake_batch(
+                Path(output_dir), conditions,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                formal=False,
+                exploration=False,
+                fail_stage='qualification',
+                fail_kind='applicability',
+                policy=pol,
+            )
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    dir1 = tmp_path / 'r2_h3_one_cond'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _one_cond_handler)
+    rep1 = opt.run_parametric_optimization(
+        conds1,
+        output_dir=dir1,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits1},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=2,
+        n_iter=0,
+        q_batch=1,
+        seed=9,
+        workers=1,
+    )
+    assert rep1['history'][1]['status'] == 'failed'
+    pfc.audit_fine_check_evidence(dir1, rep1, strict=True)
+    assert opt.validate_completed_parametric_archive(dir1)['status'] == 'completed'
+
+    for tamper_name in ('drop_strict_passed', 'drop_req_metrics'):
+        bad_dir = tmp_path / f'r2_h3_one_cond_{tamper_name}'
+        shutil.copytree(dir1, bad_dir)
+        bp = bad_dir / 'design_0001' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        if tamper_name == 'drop_strict_passed':
+            bdoc['conditions'][0]['acceptance'].pop('strict_passed')
+        else:
+            bdoc['conditions'][0]['qualification']['design']['requirements'].pop('metrics')
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        before_opt = (bad_dir / 'optimization.json').read_bytes()
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(bad_dir, rep1, strict=True)
+        with pytest.raises(ValueError):
+            opt.validate_completed_parametric_archive(bad_dir)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.verify_parametric_design(bad_dir, 0, workers=1)
+        assert (bad_dir / 'optimization.json').read_bytes() == before_opt
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            export_pareto_data(rep1, tmp_path / f'r2_h3_1c_{tamper_name}.csv', study_dir=bad_dir)
+
+
+def test_hardening_r2_h4_bidirectional_exception_detail_linkage(tmp_path, monkeypatch):
+    """Hardening r2 High 4: Bidirectional linkage between outside_checks, extrapolation_checks, and claims.ranges rejects all tampered variants."""
+    import shutil
+
+    # 1. Clean JSON-roundtripped low-Re study + valid independent df_speed_admission control.
+    study_dir = tmp_path / 'r2_h4_base'
+    _build_synthetic_study(
+        study_dir,
+        n_designs=1,
+        coarse_specs={0: {'formal': False, 'exploration': True, 'low_re_share': {'A': 0.0, 'B': 0.08}}},
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+        monkeypatch=monkeypatch,
+    )
+    rep = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+    pfc.audit_fine_check_evidence(study_dir, rep, strict=True)
+    assert opt.validate_completed_parametric_archive(study_dir)['status'] == 'completed'
+
+    # Valid independent df_speed_admission entry passes alongside admitted low-Re entry.
+    ctrl_row = json.loads((study_dir / 'design_0000' / 'batch.json').read_text(encoding='utf-8'))['conditions'][0]
+    speed_chk = {
+        'group': 'inlet',
+        'side': 'A',
+        'source': ['df-experimental', 'air', 'Gyroid'],
+        'quantity': 'inlet u',
+        'unit': 'm/s',
+        'status': 'outside_limit',
+        'bounds': [1.0, 12.0],
+        'allowed_bounds': [0.9, 13.2],
+        'minimum': [14.0, [0, 0, 0]],
+        'maximum': [14.0, [0, 0, 0]],
+    }
+    ctrl_row['acceptance']['df_speed_admission'] = {
+        'passed': True,
+        'admitted_checks': [json.loads(json.dumps(speed_chk))],
+    }
+    ctrl_row['acceptance']['extrapolation_checks'].append(json.loads(json.dumps(speed_chk)))
+    ctrl_row['eligibility']['exceptions_used'] = ['low_re_corners', 'df_speed_admission']
+    ctrl_policy = {
+        'allow_nu_re_extrapolation': False,
+        'allow_low_re_corners': True,
+        'max_low_re_heat_share': 1.0,
+        'allow_df_speed_admission': True,
+        'allow_calibration_transfer': False,
+    }
+    pfc._recompute_condition_eligibility(ctrl_row, 'r2_h4_df_speed_control', policy=ctrl_policy)
+
+    # 2. Every independent mutation on JSON-roundtripped batch.json is rejected by audit, publish, scalar validator, and export.
+    mutations = [
+        'no_ec',
+        'omit_one',
+        'wrong_quantity',
+        'wrong_source',
+        'wrong_unit',
+        'mixed_high_re_wrong_qty',
+        'wrong_flag',
+        'omitted_observed_max',
+    ]
+    for mut in mutations:
+        mut_dir = tmp_path / f'r2_h4_{mut}'
+        shutil.copytree(study_dir, mut_dir)
+        bp = mut_dir / 'design_0000' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        c0 = bdoc['conditions'][0]
+        if mut == 'no_ec':
+            c0['acceptance']['extrapolation_checks'] = []
+        elif mut == 'omit_one':
+            # Add a second outside_check + claims range while leaving extrapolation_checks with only one.
+            extra_oc = json.loads(json.dumps(c0['acceptance']['low_re_corners']['outside_checks'][0]))
+            extra_oc['source'] = ['nu', extra_oc['source'][1], extra_oc['source'][2]]
+            c0['acceptance']['low_re_corners']['outside_checks'].append(extra_oc)
+            extra_rng = json.loads(json.dumps(c0['claims']['ranges'][0]))
+            extra_rng['source'] = ['nu', extra_rng['source'][1], extra_rng['source'][2]]
+            c0['claims']['ranges'].append(extra_rng)
+        elif mut == 'wrong_quantity':
+            c0['acceptance']['extrapolation_checks'][0]['quantity'] = 'pressure'
+        elif mut == 'wrong_source':
+            c0['acceptance']['extrapolation_checks'][0]['source'] = ['bogus', 'air', 'Gyroid']
+        elif mut == 'wrong_unit':
+            c0['acceptance']['extrapolation_checks'][0]['unit'] = 'Pa'
+        elif mut == 'mixed_high_re_wrong_qty':
+            c0['acceptance']['extrapolation_checks'][0]['quantity'] = 'pressure'
+            c0['acceptance']['extrapolation_checks'][0]['maximum'] = [16500.0, [0, 0, 0]]
+        elif mut == 'wrong_flag':
+            c0['acceptance']['nu_re_extrapolated'] = False
+        elif mut == 'omitted_observed_max':
+            c0['claims']['ranges'][0].pop('observed_max')
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        before_opt = (mut_dir / 'optimization.json').read_bytes()
+
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(mut_dir, rep, strict=True)
+        with pytest.raises(ValueError):
+            opt.validate_completed_parametric_archive(mut_dir)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.verify_parametric_design(mut_dir, 0, workers=1)
+        assert (mut_dir / 'optimization.json').read_bytes() == before_opt
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            export_pareto_data(rep, tmp_path / f'r2_h4_{mut}.csv', study_dir=mut_dir)
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_r3_h1_repause_during_exhausted_resume_reopens_and_finishes(tmp_path, monkeypatch, method_name):
+    """Hardening r3 H1: Repausing on first check during resume after legal exhaustion keeps a reopenable checkpoint."""
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+    eval_count = {'n': 0}
+
+    def _exhaust_after_3(self, x_mat, **kw):
+        if eval_count['n'] >= 3:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': n_rows,
+                    'speed': 0,
+                    'l1c_inlet_re': 0,
+                    'l1a_air_df': 0,
+                    'l1b_rounded': 0,
+                },
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0,
+                'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    def _coarse_eval(conditions, *, output_dir, **kwargs):
+        eval_count['n'] += 1
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    def _fine_pause(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+        raise PausedRun(Path(output_dir) / 'batch.json')
+
+    def _fine_ok(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    src_dir = tmp_path / f'r3_h1_src_{method_name}'
+    repause_dir = tmp_path / f'r3_h1_repause_{method_name}'
+    done_dir = tmp_path / f'r3_h1_done_{method_name}'
+    direct_dir = tmp_path / f'r3_h1_direct_{method_name}'
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_3)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_eval)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_pause)
+
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds,
+            output_dir=src_dir,
+            variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open',
+            arrangement='cross',
+            method=method_name,
+            n_init=2,
+            n_iter=2,
+            q_batch=1,
+            seed=7,
+            workers=1,
+            fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+        )
+
+    # First resume hits pause_check=True immediately before fine_check runs.
+    eval_count['n'] = 0
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_ok)
+    with pytest.raises(PausedRun):
+        opt.resume_parametric_optimization(
+            src_dir / 'optimization.json', output_dir=repause_dir, workers=1, pause_check=lambda: True,
+        )
+    rp_doc = read_record(repause_dir / 'optimization.json')['body']
+    assert rp_doc['status'] == 'paused'
+    assert rp_doc['stage'] == 'fine_check'
+    assert rp_doc['stop_reason'] == 'candidate_pool_exhausted'
+    assert rp_doc['iteration'] == 2
+    assert [it['iteration'] for it in rp_doc['analytic_prescreen']['iterations']] == [1, 2]
+    pfc.audit_fine_check_evidence(repause_dir, rp_doc, strict=True, allow_incomplete_study=True)
+
+    # Second resume from the repaused checkpoint finishes identically to single-shot resume.
+    eval_count['n'] = 0
+    done = opt.resume_parametric_optimization(repause_dir / 'optimization.json', output_dir=done_dir, workers=1)
+    eval_count['n'] = 0
+    direct = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=direct_dir, workers=1)
+    eval_count['n'] = 0
+    assert done['status'] == 'completed'
+    assert done['stop_reason'] == 'candidate_pool_exhausted'
+    assert done['iteration'] == 2
+    assert [it['iteration'] for it in done['analytic_prescreen']['iterations']] == [1, 2]
+    assert done['recommended_indices'] == direct['recommended_indices']
+    assert done['coarse_pareto_indices'] == direct['coarse_pareto_indices']
+    assert done['recommendation_revision'] == direct['recommendation_revision'] == 1
+    pfc.audit_fine_check_evidence(done_dir, done, strict=True)
+    assert opt.validate_completed_parametric_archive(done_dir)['status'] == 'completed'
+    assert read_record(done_dir / 'optimization.json')['body']['status'] == 'completed'
+    assert export_pareto_data(done, tmp_path / f'r3_h1_{method_name}.csv', study_dir=done_dir)['n_recommended'] == 1
+
+
+def test_hardening_r3_h2_one_ulp_legal_margin_boundary_production_evidence(tmp_path, monkeypatch):
+    """Hardening r3 H2: Production 1-ULP margin boundary passes read_record, scalar, resume, and strict audit."""
+    import math
+    import shutil
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    b_exact = 360.0
+    b_1ulp_in = math.nextafter(360.0, -math.inf)
+    b_2ulp_out = math.nextafter(b_1ulp_in, -math.inf)
+
+    for tag, re_b0, exp_status in (
+        ('exact_360', b_exact, 'within_margin'),
+        ('one_ulp_in', b_1ulp_in, 'within_margin'),
+        ('two_ulp_out', b_2ulp_out, 'outside_limit'),
+    ):
+        cond_row, qual, claims, acc, passed = _build_prod_applicability_evidence(
+            500.0, re_b0, fluid_a='air', fluid_b='air', re_a_rest=800.0, re_b_rest=800.0, corner_limit=1.0,
+        )
+        elig = cond_row['eligibility']
+        assert passed is True
+        nu_b_rows = [
+            r for r in claims['ranges']
+            if r.get('group') == 'final' and r.get('side') == 'B' and r.get('quantity') == 'Re'
+        ]
+        assert nu_b_rows and all(r['status'] == exp_status for r in nu_b_rows)
+
+        sdir = tmp_path / f'r3_h2_{tag}'
+
+        def _handler(conditions, *, output_dir, **kwargs):
+            pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+            res = _write_fake_batch(
+                Path(output_dir), conditions,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                formal=False,
+                exploration=True,
+                policy=pol,
+            )
+            bp = Path(output_dir) / 'batch.json'
+            bdoc = json.loads(bp.read_text(encoding='utf-8'))
+            c0 = bdoc['conditions'][0]
+            q_copy = deepcopy(qual)
+            q_copy['source_result_id'] = c0['qualification']['source_result_id']
+            q_copy['physical'] = deepcopy(c0['qualification']['physical'])
+            c0['qualification'] = q_copy
+            c0['claims'] = deepcopy(claims)
+            c0['acceptance'] = deepcopy(acc)
+            c0['eligibility'] = deepcopy(elig)
+            c0['drag_sources'] = deepcopy(cond_row['drag_sources'])
+            c0['df_application'] = deepcopy(cond_row['df_application'])
+            c0['df_metadata'] = deepcopy(cond_row['df_metadata'])
+            bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+            mp = Path(output_dir) / c0['metrics_file']
+            mdoc = json.loads(mp.read_text(encoding='utf-8'))
+            mdoc['qualification'] = q_copy
+            mp.write_text(json.dumps(mdoc, indent=2) + '\n', encoding='utf-8')
+            res['conditions'][0]['eligibility'] = deepcopy(elig)
+            res['conditions'][0]['drag_sources'] = deepcopy(cond_row['drag_sources'])
+            res['summaries']['C1']['eligibility'] = deepcopy(elig)
+            res['summaries']['C1']['acceptance'] = deepcopy(acc)
+            return res
+
+        monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _handler)
+        rep = opt.run_parametric_optimization(
+            conds,
+            output_dir=sdir,
+            variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open',
+            arrangement='cross',
+            method='sobol',
+            n_init=1,
+            n_iter=0,
+            q_batch=1,
+            seed=3,
+            workers=1,
+            allow_low_re_corners=True,
+            max_low_re_heat_share=1.0,
+        )
+        pfc.audit_fine_check_evidence(sdir, rep, strict=True)
+        assert opt.validate_completed_parametric_archive(sdir)['status'] == 'completed'
+        assert read_record(sdir / 'optimization.json')['body']['status'] == 'completed'
+
+        # Paused resume copy succeeds up to immediate pause_check.
+        pdir = tmp_path / f'r3_h2_paused_{tag}'
+        rdir = tmp_path / f'r3_h2_resumed_{tag}'
+        shutil.copytree(sdir, pdir)
+        pdoc = json.loads((pdir / 'optimization.json').read_text(encoding='utf-8'))
+        pdoc['status'] = 'paused'
+        pdoc['stage'] = 'initial'
+        (pdir / 'optimization.json').write_text(json.dumps(pdoc, indent=2) + '\n', encoding='utf-8')
+        with pytest.raises(PausedRun):
+            opt.resume_parametric_optimization(
+                pdir / 'optimization.json', output_dir=rdir, workers=1, pause_check=lambda: True,
+            )
+        assert (rdir / 'optimization.json').is_file()
+
+        # Negative control on 2-ULP-below value: forging status='within_margin' MUST still reject!
+        if tag == 'two_ulp_out':
+            bad_dir = tmp_path / 'r3_h2_bad_2ulp'
+            shutil.copytree(sdir, bad_dir)
+            bp = bad_dir / 'design_0000' / 'batch.json'
+            bdoc = json.loads(bp.read_text(encoding='utf-8'))
+            for rng in bdoc['conditions'][0]['claims']['ranges']:
+                if rng.get('group') == 'final' and rng.get('side') == 'B' and rng.get('quantity') == 'Re':
+                    rng['status'] = 'within_margin'
+            bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+            with pytest.raises(pfc.FineCheckEvidenceError, match='below allowed_min'):
+                pfc.audit_fine_check_evidence(bad_dir, rep, strict=True)
+            with pytest.raises(ValueError, match='below allowed_min'):
+                opt.validate_completed_parametric_archive(bad_dir)
+
+
+def test_hardening_r3_h3_bo_failure_radius_requires_prior_failed_history(tmp_path, monkeypatch):
+    """Hardening r3 H3: BO excluded_failure_radius > 0 requires a prior failed design in prefix history."""
+    import shutil
+    pytest.importorskip('botorch')
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _ok_coarse(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 60000.0 + idx * 1500.0,
+                'Q_cold': 60000.0 + idx * 1500.0,
+                'dP_A': 12000.0 + idx * 500.0,
+                'dP_B': 8000.0,
+            },
+            formal=True,
+            policy=pol,
+        )
+
+    base_dir = tmp_path / 'r3_h3_base'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _ok_coarse)
+    opt.run_parametric_optimization(
+        conds,
+        output_dir=base_dir,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method='qlognehvi',
+        n_init=2,
+        n_iter=2,
+        q_batch=1,
+        seed=11,
+        workers=1,
+    )
+
+    # 1. Zero-failure history with full 3-round (2560/9216/18432 = 30208) exhaustion attributed to failure_radius -> REJECT.
+    zero_rc = {s: 0 for s in ('bounds_cell_grid_mass_vol', 'speed', 'l1c_inlet_re', 'l1a_air_df', 'l1b_rounded')}
+    rad_dir = tmp_path / 'r3_h3_fake_radius'
+    shutil.copytree(base_dir, rad_dir)
+    doc = json.loads((rad_dir / 'optimization.json').read_text(encoding='utf-8'))
+    doc['history'] = doc['history'][:3]
+    doc['proposals'] = doc['proposals'][:1]
+    doc['n_evaluated'] = doc['n_usable'] = doc['n_coarse_formal'] = 3
+    doc['n_feasible'] = sum(int(r['feasible']) for r in doc['history'])
+    doc['n_failed'] = 0
+    doc['usable_fraction'] = 1.0
+    doc['stop_reason'] = 'candidate_pool_exhausted'
+    doc['iteration'] = 2
+    it1 = deepcopy(doc['analytic_prescreen']['iterations'][0])
+    fake_it2 = {
+        'iteration': 2,
+        'pool_total': 30208,
+        'pool_feasible': 0,
+        'excluded_dedupe': 0,
+        'excluded_failure_radius': 30208,
+        'excluded_analytic': 0,
+        'rejection_counts': dict(zero_rc),
+        'replaced_feasible': 0,
+        'rounds_used': 3,
+        'rounds': [
+            {
+                'round': r_idx,
+                'generated': gen,
+                'excluded_dedupe': 0,
+                'excluded_failure_radius': gen,
+                'excluded_analytic': 0,
+                'rejection_counts': dict(zero_rc),
+                'surviving': 0,
+            }
+            for r_idx, gen in enumerate((2560, 9216, 18432), 1)
+        ],
+        'has_feasible_anchors': True,
+        'exclusion_ratio': 0.0,
+    }
+    doc['analytic_prescreen']['iterations'] = [it1, fake_it2]
+    init_p = doc['analytic_prescreen']['initial']
+    tot_t = init_p['seed_tested'] + init_p['sobol_tested'] + it1['pool_total'] + 30208
+    tot_e = init_p['seed_excluded_analytic'] + init_p['sobol_excluded_analytic'] + it1['excluded_analytic']
+    doc['analytic_prescreen']['total_tested'] = tot_t
+    doc['analytic_prescreen']['total_excluded_analytic'] = tot_e
+    doc['analytic_prescreen']['analytic_exclusion_ratio'] = tot_e / tot_t
+    doc['analytic_prescreen']['rejection_counts'] = {
+        s: int(init_p['rejection_counts'][s]) + int(it1['rejection_counts'][s])
+        for s in init_p['rejection_counts']
+    }
+    pfc.apply_parametric_recommendations(doc)
+    (rad_dir / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+    before_bytes = (rad_dir / 'optimization.json').read_bytes()
+
+    with pytest.raises(pfc.FineCheckEvidenceError, match='excluded_failure_radius'):
+        pfc.audit_fine_check_evidence(rad_dir, doc, strict=True)
+    with pytest.raises(ValueError, match='excluded_failure_radius'):
+        opt.validate_completed_parametric_archive(rad_dir)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='excluded_failure_radius'):
+        pfc.verify_parametric_design(rad_dir, 0, workers=1)
+    assert (rad_dir / 'optimization.json').read_bytes() == before_bytes
+    with pytest.raises(pfc.FineCheckEvidenceError, match='excluded_failure_radius'):
+        export_pareto_data(doc, tmp_path / 'r3_h3_rad.csv', study_dir=rad_dir)
+
+    paused_rad = deepcopy(doc)
+    paused_rad['status'] = 'paused'
+    paused_rad['stage'] = 'fine_check'
+    (rad_dir / 'optimization.json').write_text(json.dumps(paused_rad, indent=2) + '\n', encoding='utf-8')
+    dst_rad = tmp_path / 'r3_h3_rad_dst'
+    with pytest.raises(ValueError, match='excluded_failure_radius'):
+        opt.resume_parametric_optimization(rad_dir / 'optimization.json', output_dir=dst_rad, workers=1)
+    assert not dst_rad.exists()
+
+    # 2. Failure appearing ONLY after iteration 1 still rejects excluded_failure_radius > 0 on iteration 1.
+    later_fail_doc = deepcopy(json.loads((base_dir / 'optimization.json').read_text(encoding='utf-8')))
+    later_fail_doc['history'][2]['status'] = 'failed'
+    it0 = later_fail_doc['analytic_prescreen']['iterations'][0]
+    it0['excluded_failure_radius'] = 1
+    it0['pool_feasible'] = int(it0['pool_feasible']) - 1
+    it0['rounds'][-1]['excluded_failure_radius'] = 1
+    it0['rounds'][-1]['surviving'] = int(it0['rounds'][-1]['surviving']) - 1
+    errs_later = pfc.validate_analytic_prescreen_record(
+        later_fail_doc, method='qlognehvi', q_batch=1, n_proposals=2, stop_reason=None,
+        require_completed_counts=True, allow_pre_4d_archive=False,
+        history=later_fail_doc['history'], n_init=2,
+    )
+    assert any('excluded_failure_radius' in e for e in errs_later)
+
+    # 3. Positive control: when a real failed design exists in prefix history, excluded_failure_radius > 0 is accepted.
+    prior_fail_doc = deepcopy(json.loads((base_dir / 'optimization.json').read_text(encoding='utf-8')))
+    prior_fail_doc['history'][0]['status'] = 'failed'
+    it0_ok = prior_fail_doc['analytic_prescreen']['iterations'][0]
+    it0_ok['excluded_failure_radius'] = 1
+    it0_ok['pool_feasible'] = int(it0_ok['pool_feasible']) - 1
+    it0_ok['rounds'][-1]['excluded_failure_radius'] = 1
+    it0_ok['rounds'][-1]['surviving'] = int(it0_ok['rounds'][-1]['surviving']) - 1
+    errs_ok = pfc.validate_analytic_prescreen_record(
+        prior_fail_doc, method='qlognehvi', q_batch=1, n_proposals=2, stop_reason=None,
+        require_completed_counts=True, allow_pre_4d_archive=False,
+        history=prior_fail_doc['history'], n_init=2,
+    )
+    assert errs_ok == []
+
+
+def test_hardening_r3_h4_missing_prescreen_and_sobol_rounds_or_excess_feasible(tmp_path, monkeypatch):
+    """Hardening r3 H4: Missing/null analytic_prescreen, Sobol non-empty rounds, and Sobol pool_feasible > q_batch reject everywhere."""
+    import shutil
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _ok_coarse(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 60000.0 + idx * 1500.0,
+                'Q_cold': 60000.0 + idx * 1500.0,
+                'dP_A': 12000.0 + idx * 500.0,
+                'dP_B': 8000.0,
+            },
+            formal=True,
+            policy=pol,
+        )
+
+    base_dir = tmp_path / 'r3_h4_sobol_base'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _ok_coarse)
+    opt.run_parametric_optimization(
+        conds,
+        output_dir=base_dir,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=2,
+        n_iter=1,
+        q_batch=1,
+        seed=5,
+        workers=1,
+    )
+
+    for case_name in ('delete_ps', 'null_ps', 'sobol_bad_rounds', 'sobol_excess_feasible'):
+        tdir = tmp_path / f'r3_h4_{case_name}'
+        shutil.copytree(base_dir, tdir)
+        doc = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        if case_name == 'delete_ps':
+            doc.pop('analytic_prescreen')
+        elif case_name == 'null_ps':
+            doc['analytic_prescreen'] = None
+        elif case_name == 'sobol_bad_rounds':
+            doc['analytic_prescreen']['iterations'][0]['rounds'] = [{
+                'round': 1,
+                'generated': 1,
+                'excluded_dedupe': 0,
+                'excluded_failure_radius': 0,
+                'excluded_analytic': 0,
+                'rejection_counts': {s: 0 for s in ('bounds_cell_grid_mass_vol', 'speed', 'l1c_inlet_re', 'l1a_air_df', 'l1b_rounded')},
+                'surviving': 201,
+            }]
+        elif case_name == 'sobol_excess_feasible':
+            it0 = doc['analytic_prescreen']['iterations'][0]
+            it0['pool_feasible'] = 2
+            it0['pool_total'] = int(it0['pool_total']) + 1
+            it0['exclusion_ratio'] = float(it0['excluded_analytic'] / it0['pool_total'])
+            doc['analytic_prescreen']['total_tested'] = int(doc['analytic_prescreen']['total_tested']) + 1
+            doc['analytic_prescreen']['analytic_exclusion_ratio'] = (
+                doc['analytic_prescreen']['total_excluded_analytic']
+                / doc['analytic_prescreen']['total_tested']
+            )
+        (tdir / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        before_bytes = (tdir / 'optimization.json').read_bytes()
+
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(tdir, doc, strict=True)
+        with pytest.raises(ValueError):
+            opt.validate_completed_parametric_archive(tdir)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.verify_parametric_design(tdir, 0, workers=1)
+        assert (tdir / 'optimization.json').read_bytes() == before_bytes
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            export_pareto_data(doc, tmp_path / f'r3_h4_{case_name}.csv', study_dir=tdir)
+        with pytest.raises(Exception):
+            read_record(tdir / 'optimization.json')
+
+
+def test_hardening_r3_h5_failed_condition_metrics_qualification_mismatch(tmp_path, monkeypatch):
+    """Hardening r3 H5: Tampering metrics.json qualification on a failed coarse design is rejected before publish."""
+    import shutil
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+
+    def _handler(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        if idx == 1:
+            return _write_fake_batch(
+                Path(output_dir), conditions,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                formal=False,
+                exploration=False,
+                fail_stage='qualification',
+                fail_kind='applicability',
+                policy=pol,
+            )
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 62000.0, 'Q_cold': 62000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True,
+            policy=pol,
+        )
+
+    base_dir = tmp_path / 'r3_h5_base'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _handler)
+    rep = opt.run_parametric_optimization(
+        conds,
+        output_dir=base_dir,
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open',
+        arrangement='cross',
+        method='sobol',
+        n_init=2,
+        n_iter=0,
+        q_batch=1,
+        seed=9,
+        workers=1,
+    )
+    pfc.audit_fine_check_evidence(base_dir, rep, strict=True)
+
+    for tamper_name in ('drop_req_metrics', 'flip_exec_passed'):
+        bad_dir = tmp_path / f'r3_h5_{tamper_name}'
+        shutil.copytree(base_dir, bad_dir)
+        mp = bad_dir / 'design_0001' / 'condition_001' / 'run' / 'metrics.json'
+        mdoc = json.loads(mp.read_text(encoding='utf-8'))
+        if tamper_name == 'drop_req_metrics':
+            mdoc['qualification']['design']['requirements'].pop('metrics')
+        else:
+            mdoc['qualification']['execution']['passed'] = False
+        mp.write_text(json.dumps(mdoc, indent=2) + '\n', encoding='utf-8')
+        before_opt = (bad_dir / 'optimization.json').read_bytes()
+
+        with pytest.raises(pfc.FineCheckEvidenceError, match='qualification disagrees'):
+            pfc.audit_fine_check_evidence(bad_dir, rep, strict=True)
+        with pytest.raises(pfc.FineCheckEvidenceError, match='qualification disagrees'):
+            pfc.verify_parametric_design(bad_dir, 0, workers=1)
+        assert (bad_dir / 'optimization.json').read_bytes() == before_opt
+        with pytest.raises(pfc.FineCheckEvidenceError, match='qualification disagrees'):
+            export_pareto_data(rep, tmp_path / f'r3_h5_{tamper_name}.csv', study_dir=bad_dir)
+        with pytest.raises(Exception):
+            read_record(bad_dir / 'optimization.json')
+
+
+def test_hardening_r4_h1_exhaustion_preconditions_bo_init_and_k_fail_stop(tmp_path, monkeypatch):
+    """Hardening r4 H1: Forged exhaustion cannot bypass BO 2-usable-init threshold or K_fail_stop; Sobol 1-usable still passes."""
+    import shutil
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    zero_rc = {s: 0 for s in ('bounds_cell_grid_mass_vol', 'speed', 'l1c_inlet_re', 'l1a_air_df', 'l1b_rounded')}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+
+    # 1. Sobol 6-init with 1 completed + 5 consecutive failures hits K_fail_stop=5; forging exhaustion MUST reject everywhere.
+    def _one_ok_five_fail(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        if idx == 0:
+            return _write_fake_batch(
+                Path(output_dir), conditions,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                formal=True, policy=pol,
+            )
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=False, exploration=False, fail_stage='qualification', fail_kind='applicability', policy=pol,
+        )
+
+    kstop_dir = tmp_path / 'r4_h1_kstop'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _one_ok_five_fail)
+    krep = opt.run_parametric_optimization(
+        conds, output_dir=kstop_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open', arrangement='cross', method='sobol',
+        n_init=6, n_iter=2, q_batch=1, seed=11, workers=1,
+    )
+    assert krep['stop_reason'] == 'consecutive_non_analytic_failures'
+
+    forged_k_dir = tmp_path / 'r4_h1_kstop_forged'
+    shutil.copytree(kstop_dir, forged_k_dir)
+    kdoc = json.loads((forged_k_dir / 'optimization.json').read_text(encoding='utf-8'))
+    kdoc['stop_reason'] = 'candidate_pool_exhausted'
+    kdoc['iteration'] = 1
+    rc_16384 = {**zero_rc, 'bounds_cell_grid_mass_vol': 16384}
+    kdoc['analytic_prescreen']['iterations'] = [{
+        'iteration': 1, 'pool_total': 16384, 'pool_feasible': 0,
+        'excluded_dedupe': 0, 'excluded_failure_radius': 0, 'excluded_analytic': 16384,
+        'rejection_counts': rc_16384, 'rounds_used': 1, 'exclusion_ratio': 1.0,
+        'prescreen_elapsed_s': 0.0, 'fit_elapsed_s': 0.0, 'acq_elapsed_s': 0.0,
+    }]
+    init_p = kdoc['analytic_prescreen']['initial']
+    tot_t = init_p['seed_tested'] + init_p['sobol_tested'] + 16384
+    tot_e = init_p['seed_excluded_analytic'] + init_p['sobol_excluded_analytic'] + 16384
+    kdoc['analytic_prescreen']['total_tested'] = tot_t
+    kdoc['analytic_prescreen']['total_excluded_analytic'] = tot_e
+    kdoc['analytic_prescreen']['analytic_exclusion_ratio'] = tot_e / tot_t
+    kdoc['analytic_prescreen']['rejection_counts'] = {
+        s: int(init_p['rejection_counts'][s]) + int(rc_16384[s]) for s in init_p['rejection_counts']
+    }
+    pfc.apply_parametric_recommendations(kdoc)
+    (forged_k_dir / 'optimization.json').write_text(json.dumps(kdoc, indent=2) + '\n', encoding='utf-8')
+    k_before = (forged_k_dir / 'optimization.json').read_bytes()
+
+    with pytest.raises(pfc.FineCheckEvidenceError, match='K_fail_stop'):
+        pfc.audit_fine_check_evidence(forged_k_dir, kdoc, strict=True)
+    with pytest.raises(ValueError, match='K_fail_stop'):
+        opt.validate_completed_parametric_archive(forged_k_dir)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='K_fail_stop'):
+        pfc.verify_parametric_design(forged_k_dir, 0, workers=1)
+    assert (forged_k_dir / 'optimization.json').read_bytes() == k_before
+    with pytest.raises(pfc.FineCheckEvidenceError, match='K_fail_stop'):
+        export_pareto_data(kdoc, tmp_path / 'r4_h1_kstop.csv', study_dir=forged_k_dir)
+    with pytest.raises(Exception):
+        read_record(forged_k_dir / 'optimization.json')
+    k_paused = deepcopy(kdoc)
+    k_paused['status'] = 'paused'
+    k_paused['stage'] = 'fine_check'
+    (forged_k_dir / 'optimization.json').write_text(json.dumps(k_paused, indent=2) + '\n', encoding='utf-8')
+    k_dst = tmp_path / 'r4_h1_kstop_dst'
+    with pytest.raises(ValueError, match='K_fail_stop'):
+        opt.resume_parametric_optimization(forged_k_dir / 'optimization.json', output_dir=k_dst, workers=1)
+    assert not k_dst.exists()
+
+    # 2. Legal control: Sobol with 2 init (1 completed + 1 failed, below K=5) legally exhausts and passes all entry points.
+    eval_n = {'n': 0}
+
+    def _sobol_1ok_1fail(conditions, *, output_dir, **kwargs):
+        eval_n['n'] += 1
+        return _one_ok_five_fail(conditions, output_dir=output_dir, **kwargs)
+
+    def _exhaust_after_2(self, x_mat, **kw):
+        if eval_n['n'] >= 2:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {**zero_rc, 'bounds_cell_grid_mass_vol': n_rows},
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0,
+                'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    sobol_1ok_dir = tmp_path / 'r4_h1_sobol_1ok_legal'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _sobol_1ok_1fail)
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_2)
+    srep = opt.run_parametric_optimization(
+        conds, output_dir=sobol_1ok_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open', arrangement='cross', method='sobol',
+        n_init=2, n_iter=2, q_batch=1, seed=11, workers=1,
+    )
+    assert srep['status'] == 'completed'
+    assert srep['stop_reason'] == 'candidate_pool_exhausted'
+    eval_n['n'] = 0
+    pfc.audit_fine_check_evidence(sobol_1ok_dir, srep, strict=True)
+    assert opt.validate_completed_parametric_archive(sobol_1ok_dir)['status'] == 'completed'
+    assert read_record(sobol_1ok_dir / 'optimization.json')['body']['status'] == 'completed'
+
+    # 3. BO (qlognehvi) with 2 init (1 completed + 1 failed) stops insufficient_usable_initial_designs; forged exhaustion MUST reject.
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', real_screen)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _one_ok_five_fail)
+    try:
+        import botorch  # noqa: F401
+        has_bo = True
+    except ImportError:
+        has_bo = False
+    if has_bo:
+        bo_dir = tmp_path / 'r4_h1_bo_1usable'
+        brep = opt.run_parametric_optimization(
+            conds, output_dir=bo_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open', arrangement='cross', method='qlognehvi',
+            n_init=2, n_iter=2, q_batch=1, seed=11, workers=1,
+        )
+        assert brep['status'] == 'failed'
+        assert brep['stop_reason'] == 'insufficient_usable_initial_designs'
+
+        for mode_tag in ('analytic', 'failure_radius'):
+            fdir = tmp_path / f'r4_h1_bo_forged_{mode_tag}'
+            shutil.copytree(bo_dir, fdir)
+            bdoc = json.loads((fdir / 'optimization.json').read_text(encoding='utf-8'))
+            bdoc['status'] = 'paused'
+            bdoc['stage'] = 'fine_check'
+            bdoc['stop_reason'] = 'candidate_pool_exhausted'
+            bdoc['iteration'] = 1
+            bdoc['ref_point'] = [0.95, -1.05]
+            gens = (2560, 9216, 18432)
+            tot_pool = sum(gens)
+            ex_a = tot_pool if mode_tag == 'analytic' else 0
+            ex_f = tot_pool if mode_tag == 'failure_radius' else 0
+            rc_tot = {**zero_rc, 'bounds_cell_grid_mass_vol': ex_a}
+            bdoc['analytic_prescreen']['iterations'] = [{
+                'iteration': 1, 'pool_total': tot_pool, 'pool_feasible': 0,
+                'excluded_dedupe': 0, 'excluded_failure_radius': ex_f, 'excluded_analytic': ex_a,
+                'rejection_counts': rc_tot, 'replaced_feasible': 0, 'rounds_used': 3,
+                'rounds': [
+                    {
+                        'round': r_i, 'generated': g, 'excluded_dedupe': 0,
+                        'excluded_failure_radius': g if mode_tag == 'failure_radius' else 0,
+                        'excluded_analytic': g if mode_tag == 'analytic' else 0,
+                        'rejection_counts': {**zero_rc, 'bounds_cell_grid_mass_vol': g if mode_tag == 'analytic' else 0},
+                        'surviving': 0,
+                    }
+                    for r_i, g in enumerate(gens, 1)
+                ],
+                'has_feasible_anchors': True,
+                'exclusion_ratio': float(ex_a / tot_pool),
+            }]
+            init_b = bdoc['analytic_prescreen']['initial']
+            tt = init_b['seed_tested'] + init_b['sobol_tested'] + tot_pool
+            te = init_b['seed_excluded_analytic'] + init_b['sobol_excluded_analytic'] + ex_a
+            bdoc['analytic_prescreen']['total_tested'] = tt
+            bdoc['analytic_prescreen']['total_excluded_analytic'] = te
+            bdoc['analytic_prescreen']['analytic_exclusion_ratio'] = te / tt
+            bdoc['analytic_prescreen']['rejection_counts'] = {
+                s: int(init_b['rejection_counts'][s]) + int(rc_tot[s]) for s in init_b['rejection_counts']
+            }
+            pfc.apply_parametric_recommendations(bdoc)
+            (fdir / 'optimization.json').write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+
+            dst_b = tmp_path / f'r4_h1_bo_dst_{mode_tag}'
+            with pytest.raises(ValueError, match='two distinct usable initial designs'):
+                opt.resume_parametric_optimization(fdir / 'optimization.json', output_dir=dst_b, workers=1)
+            assert not dst_b.exists()
+            with pytest.raises(pfc.FineCheckEvidenceError, match='two distinct usable initial designs'):
+                pfc.audit_fine_check_evidence(fdir, bdoc, strict=True, allow_incomplete_study=True)
+            bdoc_done = deepcopy(bdoc)
+            bdoc_done['status'] = 'completed'
+            bdoc_done['stage'] = 'finished'
+            (fdir / 'optimization.json').write_text(json.dumps(bdoc_done, indent=2) + '\n', encoding='utf-8')
+            with pytest.raises(pfc.FineCheckEvidenceError, match='two distinct usable initial designs'):
+                pfc.audit_fine_check_evidence(fdir, bdoc_done, strict=True)
+            with pytest.raises(ValueError, match='two distinct usable initial designs'):
+                opt.validate_completed_parametric_archive(fdir)
+
+
+def test_hardening_r4_h2_hard_geometry_bounds_strict_vs_non_hard_margin(tmp_path, monkeypatch):
+    """Hardening r4 H2: Hard geometry bounds (cell length, wall thickness) enforce exact endpoints and reject 1-ULP outside."""
+    import math
+    import shutil
+
+    study_dir = tmp_path / 'r4_h2_geom'
+    _build_synthetic_study(
+        study_dir,
+        n_designs=1,
+        coarse_specs={0: {'formal': True, 'exploration': False}},
+        monkeypatch=monkeypatch,
+    )
+    rep = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+
+    geom_cases = [
+        ('cell_length', ['geometry', 'L_field_m'], 'L_cell', 'mm', 4.0, 8.0),
+        ('wall_thickness', ['geometry', 't_wall_m'], 't_wall', 'mm', 0.4, 2.0),
+    ]
+    for name, source, qty, unit, lo, hi in geom_cases:
+        # 1. Legal exact endpoints (observed_min == lo, observed_max == hi) with within_original PASS everywhere.
+        ok_dir = tmp_path / f'r4_h2_{name}_exact'
+        shutil.copytree(study_dir, ok_dir)
+        bp = ok_dir / 'design_0000' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        bdoc['conditions'][0]['claims']['ranges'].append({
+            'group': 'geometry',
+            'side': 'solid',
+            'quantity': qty,
+            'source': source,
+            'unit': unit,
+            'status': 'within_original',
+            'observed_min': lo,
+            'observed_max': hi,
+            'allowed_min': lo,
+            'allowed_max': hi,
+            'bounds_status': 'recorded',
+            'extrapolated': False,
+            'study_exception': False,
+        })
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        pfc.audit_fine_check_evidence(ok_dir, rep, strict=True)
+        assert opt.validate_completed_parametric_archive(ok_dir)['status'] == 'completed'
+        assert read_record(ok_dir / 'optimization.json')['body']['status'] == 'completed'
+        assert export_pareto_data(rep, tmp_path / f'r4_h2_{name}_ok.csv', study_dir=ok_dir)['n_usable'] == 1
+
+        # 2. 1 ULP outside hi or lo (keeping within_original or within_margin) REJECTED everywhere before publish.
+        for bad_tag, omin, omax, st in (
+            ('hi_1ulp_orig', lo, math.nextafter(hi, math.inf), 'within_original'),
+            ('lo_1ulp_orig', math.nextafter(lo, -math.inf), hi, 'within_original'),
+            ('hi_1ulp_margin', lo, math.nextafter(hi, math.inf), 'within_margin'),
+            ('lo_1ulp_margin', math.nextafter(lo, -math.inf), hi, 'within_margin'),
+        ):
+            bad_dir = tmp_path / f'r4_h2_{name}_{bad_tag}'
+            shutil.copytree(ok_dir, bad_dir)
+            bbp = bad_dir / 'design_0000' / 'batch.json'
+            bbdoc = json.loads(bbp.read_text(encoding='utf-8'))
+            rng = bbdoc['conditions'][0]['claims']['ranges'][-1]
+            rng['observed_min'] = omin
+            rng['observed_max'] = omax
+            rng['status'] = st
+            bbp.write_text(json.dumps(bbdoc, indent=2) + '\n', encoding='utf-8')
+            before_opt = (bad_dir / 'optimization.json').read_bytes()
+
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.audit_fine_check_evidence(bad_dir, rep, strict=True)
+            with pytest.raises(ValueError):
+                opt.validate_completed_parametric_archive(bad_dir)
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.verify_parametric_design(bad_dir, 0, workers=1)
+            assert (bad_dir / 'optimization.json').read_bytes() == before_opt
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                export_pareto_data(rep, tmp_path / f'r4_h2_{name}_{bad_tag}.csv', study_dir=bad_dir)
+            with pytest.raises(Exception):
+                read_record(bad_dir / 'optimization.json')
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_r4_h4_finished_exhausted_immediate_pause_reopen_and_unchecked_pvs(tmp_path, monkeypatch, method_name):
+    """Hardening r4 H4: Resuming a finished exhausted archive with immediate pause reopens and finishes with no extra proposals."""
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+    eval_count = {'n': 0}
+
+    def _exhaust_after_3(self, x_mat, **kw):
+        if eval_count['n'] >= 3:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': n_rows,
+                    'speed': 0, 'l1c_inlet_re': 0, 'l1a_air_df': 0, 'l1b_rounded': 0,
+                },
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0, 'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    def _coarse_eval(conditions, *, output_dir, **kwargs):
+        eval_count['n'] += 1
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+
+    def _fine_ok(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+
+    fin_dir = tmp_path / f'r4_h4_fin_{method_name}'
+    repause_dir = tmp_path / f'r4_h4_repause_{method_name}'
+    cont_dir = tmp_path / f'r4_h4_cont_{method_name}'
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_3)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_eval)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_ok)
+
+    finished = opt.run_parametric_optimization(
+        conds, output_dir=fin_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open', arrangement='cross', method=method_name,
+        n_init=2, n_iter=2, q_batch=1, seed=7, workers=1,
+        fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+    )
+    assert finished['status'] == 'completed'
+    assert finished['stage'] == 'finished'
+    assert finished['stop_reason'] == 'candidate_pool_exhausted'
+    assert len(finished['proposals']) == 1
+    checked_idx = int(next(iter(finished['fine_checks'].keys())))
+    unchecked_indices = [r['index'] for r in finished['history'] if r['index'] != checked_idx]
+    assert unchecked_indices
+
+    # Immediate pause when resuming the finished archive must stay reopenable and strictly auditable.
+    eval_count['n'] = 0
+    with pytest.raises(PausedRun):
+        opt.resume_parametric_optimization(
+            fin_dir / 'optimization.json', output_dir=repause_dir, workers=1, pause_check=lambda: True,
+        )
+    rp_doc = read_record(repause_dir / 'optimization.json')['body']
+    assert rp_doc['status'] == 'paused'
+    assert rp_doc['stage'] == 'fine_check'
+    assert rp_doc['stop_reason'] == 'candidate_pool_exhausted'
+    assert rp_doc['iteration'] == 2
+    assert len(rp_doc['proposals']) == 1
+    assert [it['iteration'] for it in rp_doc['analytic_prescreen']['iterations']] == [1, 2]
+    pfc.audit_fine_check_evidence(repause_dir, rp_doc, strict=True, allow_incomplete_study=True)
+
+    # Continuing from the repaused checkpoint completes cleanly with zero extra proposals and preserves pvs distinction.
+    eval_count['n'] = 0
+    cont = opt.resume_parametric_optimization(repause_dir / 'optimization.json', output_dir=cont_dir, workers=1)
+    assert cont['status'] == 'completed'
+    assert cont['stage'] == 'finished'
+    assert cont['stop_reason'] == 'candidate_pool_exhausted'
+    assert len(cont['proposals']) == 1
+    assert [it['iteration'] for it in cont['analytic_prescreen']['iterations']] == [1, 2]
+    assert cont['recommended_indices'] == finished['recommended_indices']
+    assert cont['history'][checked_idx]['point_verification_status'] == finished['history'][checked_idx]['point_verification_status']
+    for uidx in unchecked_indices:
+        assert cont['history'][uidx]['point_verification_status'] == 'pending_fine_check'
+    pfc.audit_fine_check_evidence(cont_dir, cont, strict=True)
+    eval_count['n'] = 0
+    assert opt.validate_completed_parametric_archive(cont_dir)['status'] == 'completed'
+
+    # Normal (non-exhausted) resume still writes pending_fine_check for unchecked rows.
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', real_screen)
+    norm_src = tmp_path / f'r4_h4_norm_src_{method_name}'
+    norm_dst = tmp_path / f'r4_h4_norm_dst_{method_name}'
+    eval_count['n'] = 0
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=norm_src, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open', arrangement='cross', method=method_name,
+            n_init=2, n_iter=1, q_batch=1, seed=7, workers=1,
+            pause_check=lambda: eval_count['n'] >= 2,
+        )
+    norm_done = opt.resume_parametric_optimization(norm_src / 'optimization.json', output_dir=norm_dst, workers=1)
+    assert all(r['point_verification_status'] == 'pending_fine_check' for r in norm_done['history'])
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_r4_h5_exact_constraint_checks_on_exhausted_resume_and_audit(tmp_path, monkeypatch, method_name):
+    """Hardening r4 H5: Missing or 1-ULP-shifted constraint_checks rejects on exhausted resume and strict audit without new solves."""
+    import math
+    import shutil
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+    eval_count = {'n': 0}
+
+    def _exhaust_after_3(self, x_mat, **kw):
+        if eval_count['n'] >= 3:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': n_rows,
+                    'speed': 0, 'l1c_inlet_re': 0, 'l1a_air_df': 0, 'l1b_rounded': 0,
+                },
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0, 'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    def _coarse_eval(conditions, *, output_dir, **kwargs):
+        eval_count['n'] += 1
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+
+    def _fine_pause(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+        raise PausedRun(Path(output_dir) / 'batch.json')
+
+    src_dir = tmp_path / f'r4_h5_src_{method_name}'
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_3)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_eval)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_pause)
+
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open', arrangement='cross', method=method_name,
+            n_init=2, n_iter=2, q_batch=1, seed=7, workers=1,
+            fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+        )
+
+    fine_calls = {'n': 0}
+
+    def _fine_spy(*args, **kwargs):
+        fine_calls['n'] += 1
+        raise AssertionError('Tampered constraint_checks must fail before running fine checks')
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_spy)
+
+    for tamper_name in ('missing_cc', 'ulp_shift_cc'):
+        tdir = tmp_path / f'r4_h5_{tamper_name}_{method_name}'
+        dst_dir = tmp_path / f'r4_h5_dst_{tamper_name}_{method_name}'
+        shutil.copytree(src_dir, tdir)
+        doc = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        if tamper_name == 'missing_cc':
+            doc['history'][0].pop('constraint_checks')
+        else:
+            q_val = float(doc['history'][0]['constraint_checks']['C1']['Q_W'])
+            doc['history'][0]['constraint_checks']['C1']['Q_W'] = math.nextafter(q_val, -math.inf)
+        (tdir / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+
+        eval_count['n'] = 0
+        with pytest.raises(ValueError, match='constraint checks'):
+            opt.resume_parametric_optimization(tdir / 'optimization.json', output_dir=dst_dir, workers=1)
+        assert fine_calls['n'] == 0
+        with pytest.raises(pfc.FineCheckEvidenceError, match='constraint_checks'):
+            pfc.audit_fine_check_evidence(tdir, doc, strict=True, allow_incomplete_study=True)
+
+        # Also check completed copy rejects publish, export, and read_record before any write.
+        done_doc = deepcopy(doc)
+        done_doc['status'] = 'completed'
+        done_doc['stage'] = 'finished'
+        (tdir / 'optimization.json').write_text(json.dumps(done_doc, indent=2) + '\n', encoding='utf-8')
+        before_bytes = (tdir / 'optimization.json').read_bytes()
+        with pytest.raises(pfc.FineCheckEvidenceError, match='constraint_checks'):
+            pfc.verify_parametric_design(tdir, 0, workers=1)
+        assert (tdir / 'optimization.json').read_bytes() == before_bytes
+        assert fine_calls['n'] == 0
+        with pytest.raises(pfc.FineCheckEvidenceError, match='constraint_checks'):
+            export_pareto_data(done_doc, tmp_path / f'r4_h5_{tamper_name}_{method_name}.csv', study_dir=tdir)
+        with pytest.raises(Exception):
+            read_record(tdir / 'optimization.json')
