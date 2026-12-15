@@ -1003,14 +1003,32 @@ def _recompute_condition_eligibility(
                             f'{label}: claims.ranges Nu Re observed_min ({omin}) is below original lower bound ({orig_lo}) '
                             f'with status="within_original"'
                         )
-            if omax is not None and amax is not None and float(omax) > math.nextafter(float(amax), math.inf):
+            # Match producer hard-bound and 1-ULP margin band semantics in python/physical_models/range_policy.py:29-37,
+            # native/postprocess/result_checks.cpp:54-60, and native/solver/stage_records.hpp:105.
+            is_hard_bounds = isinstance(src, (list, tuple)) and bool(src) and str(src[0]) == 'geometry'
+            if is_hard_bounds and rng.get('status') == 'within_margin':
+                raise FineCheckEvidenceError(
+                    f'{label}: hard geometry range cannot declare status="within_margin"'
+                )
+            use_margin_nextafter = (not is_hard_bounds) and (rng.get('status') == 'within_margin')
+            eff_amax = (
+                math.nextafter(float(amax), math.inf)
+                if (amax is not None and use_margin_nextafter)
+                else (float(amax) if amax is not None else None)
+            )
+            eff_amin = (
+                math.nextafter(float(amin), -math.inf)
+                if (amin is not None and use_margin_nextafter)
+                else (float(amin) if amin is not None else None)
+            )
+            if omax is not None and eff_amax is not None and float(omax) > eff_amax:
                 if rng.get('status') != 'outside_limit':
                     raise FineCheckEvidenceError(
                         f'{label}: claims.ranges observed_max ({omax}) exceeds allowed_max ({amax}) with non-outside status {rng.get("status")!r}'
                     )
                 if is_nu_re:
                     has_nu_high_re_claim = True
-            if omin is not None and amin is not None and float(omin) < math.nextafter(float(amin), -math.inf) and rng.get('status') != 'outside_limit':
+            if omin is not None and eff_amin is not None and float(omin) < eff_amin and rng.get('status') != 'outside_limit':
                 raise FineCheckEvidenceError(
                     f'{label}: claims.ranges observed_min ({omin}) is below allowed_min ({amin}) with non-outside status {rng.get("status")!r}'
                 )
@@ -3159,6 +3177,82 @@ def _summarize_drag_sources_from_policy_rows(policy_rows: Sequence[Mapping[str, 
     return summary
 
 
+def _consecutive_failure_streak(
+    history: Sequence[Mapping[str, Any]],
+    max_consecutive_failures: int = DEFAULT_CONSECUTIVE_FAILURE_STOP,
+) -> tuple[int, int | None]:
+    """Return trailing failure streak and first design index reaching max_consecutive_failures."""
+    streak = 0
+    first_k_stop_idx: int | None = None
+    for idx, row in enumerate(history):
+        if isinstance(row, Mapping) and row.get('status') == 'failed':
+            streak += 1
+            if streak >= max_consecutive_failures and first_k_stop_idx is None:
+                first_k_stop_idx = idx
+        else:
+            streak = 0
+    return streak, first_k_stop_idx
+
+
+def _bo_has_two_distinct_usable_initial_designs(
+    history: Sequence[Mapping[str, Any]],
+    n_init: int,
+    space_dim: int,
+) -> bool:
+    """Return True iff the initial prefix has at least two distinct completed designs."""
+    initial_rows = [
+        row for row in history[:n_init]
+        if isinstance(row, Mapping) and row.get('status') == 'completed' and 'x_decision' in row
+    ]
+    if len(initial_rows) < 2:
+        return False
+    x_init = np.asarray([row['x_decision'] for row in initial_rows], dtype=np.float64).reshape(-1, space_dim)
+    return int(np.unique(x_init, axis=0).shape[0]) >= 2
+
+
+def validate_exhaustion_preconditions(
+    record: Mapping[str, Any],
+    *,
+    method: str,
+    n_init: int,
+    n_iter: int,
+    n_proposals: int,
+    n_decisions: int,
+    max_consecutive_failures: int,
+    space_dim: int,
+) -> list[str]:
+    """Validate that a candidate_pool_exhausted study was eligible to enter that proposal."""
+    errors: list[str] = []
+    history = record.get('history')
+    if not isinstance(history, list):
+        return ['candidate_pool_exhausted study history must be a list']
+    terminal_states = {'completed', 'failed'}
+    expected_fail_iter = n_proposals + 1
+    if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
+        errors.append('candidate_pool_exhausted study contains non-terminal history rows')
+    if len(history) != n_decisions or n_proposals >= n_iter or len(history) < n_init:
+        errors.append(
+            f'candidate_pool_exhausted study history/proposals ({len(history)}/{n_proposals}) '
+            f'disagree with legal exhaustion bounds'
+        )
+    if record.get('iteration') != expected_fail_iter:
+        errors.append(
+            f'candidate_pool_exhausted study iteration ({record.get("iteration")!r}) '
+            f'must equal {expected_fail_iter}'
+        )
+    _, first_k_stop_idx = _consecutive_failure_streak(history, max_consecutive_failures)
+    if first_k_stop_idx is not None:
+        errors.append(
+            f'candidate_pool_exhausted archive reached K_fail_stop earlier at design {first_k_stop_idx}'
+        )
+    if method != 'sobol' and len(history) >= n_init:
+        if not _bo_has_two_distinct_usable_initial_designs(history, n_init, space_dim):
+            errors.append(
+                'candidate_pool_exhausted BO study requires at least two distinct usable initial designs'
+            )
+    return errors
+
+
 def _validate_stage_rejection_counts(raw: Any, label: str) -> dict[str, int]:
     """Validate a 5-stage Layer 1 rejection_counts mapping of non-negative integers."""
     if not isinstance(raw, Mapping):
@@ -3726,6 +3820,7 @@ def _verify_proposal_sequence_and_counts(
 
     stop_reason = record.get('stop_reason')
     ps_errors: list[str] = []
+    ex_errors: list[str] = []
     if not is_fatal_diag:
         ps_errors = validate_analytic_prescreen_record(
             record,
@@ -3743,19 +3838,17 @@ def _verify_proposal_sequence_and_counts(
         )
         errors.extend(ps_errors)
         if stop_reason == 'candidate_pool_exhausted':
-            expected_fail_iter = len(proposals) + 1
-            if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
-                errors.append('candidate_pool_exhausted study contains non-terminal history rows')
-            if len(history) != len(decisions) or len(proposals) >= n_iter or len(history) < n_init:
-                errors.append(
-                    f'candidate_pool_exhausted study history/proposals ({len(history)}/{len(proposals)}) '
-                    f'disagree with legal exhaustion bounds'
-                )
-            if record.get('iteration') != expected_fail_iter:
-                errors.append(
-                    f'candidate_pool_exhausted study iteration ({record.get("iteration")!r}) '
-                    f'must equal {expected_fail_iter}'
-                )
+            ex_errors = validate_exhaustion_preconditions(
+                record,
+                method=str(frozen.get('method', '')),
+                n_init=n_init,
+                n_iter=n_iter,
+                n_proposals=len(proposals),
+                n_decisions=len(decisions),
+                max_consecutive_failures=int(frozen.get('max_consecutive_failures', DEFAULT_CONSECUTIVE_FAILURE_STOP)),
+                space_dim=space.dim,
+            )
+            errors.extend(ex_errors)
 
     if record.get('status') == 'completed' and not allow_incomplete_study:
         if any(not isinstance(r, Mapping) or r.get('status') not in terminal_states for r in history):
@@ -3764,21 +3857,12 @@ def _verify_proposal_sequence_and_counts(
             errors.append('completed study must contain at least one completed design')
         if len(history) < design_budget:
             max_consec = int(frozen.get('max_consecutive_failures', DEFAULT_CONSECUTIVE_FAILURE_STOP))
-            trailing_fail = 0
-            for r in reversed(history):
-                if isinstance(r, Mapping) and r.get('status') == 'failed':
-                    trailing_fail += 1
-                else:
-                    break
+            trailing_fail, _ = _consecutive_failure_streak(history, max_consec)
             legal_consec = stop_reason == 'consecutive_non_analytic_failures' and trailing_fail >= max_consec
-            expected_fail_iter = len(proposals) + 1
             legal_exhausted = (
                 stop_reason == 'candidate_pool_exhausted'
-                and len(history) == len(decisions)
-                and len(proposals) < n_iter
-                and len(history) >= n_init
-                and record.get('iteration') == expected_fail_iter
                 and not ps_errors
+                and not ex_errors
             )
             if not (legal_consec or legal_exhausted):
                 errors.append(
@@ -4366,9 +4450,9 @@ def _verify_coarse_history_rows(
                         raise FineCheckEvidenceError(
                             f'coarse design {idx}: history condition_eligibility disagrees with coarse batch'
                         )
-                if 'constraint_checks' in row and not _values_close(row.get('constraint_checks'), ev['constraint_checks']):
+                if 'constraint_checks' not in row or not _exact_values_equal(row.get('constraint_checks'), ev['constraint_checks']):
                     raise FineCheckEvidenceError(
-                        f'coarse design {idx}: history constraint_checks disagrees with coarse batch'
+                        f'coarse design {idx}: history constraint_checks missing or disagrees with coarse batch'
                     )
                 if 'drag_sources' in row and row.get('drag_sources') is not None:
                     exp_ds = _summarize_drag_sources_from_policy_rows(ev['policy_rows'])

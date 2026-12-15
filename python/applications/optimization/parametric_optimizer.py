@@ -68,7 +68,9 @@ from .parametric_fine_check import (
     StaleRecommendationError,
     _acquire_study_lock,
     _batch_has_fatal_failure,
+    _bo_has_two_distinct_usable_initial_designs,
     _check_runtime_preparation_extrap_policy,
+    _consecutive_failure_streak,
     _extract_space_kwargs,
     _extract_water_margins_from_batch_doc,
     _outside_saved_search,
@@ -83,6 +85,7 @@ from .parametric_fine_check import (
     resolve_parametric_fine_grid,
     run_automatic_fine_checks,
     validate_analytic_prescreen_record,
+    validate_exhaustion_preconditions,
 )
 from .parametric_objectives import (
     evaluate_parametric_observation,
@@ -3051,17 +3054,18 @@ def _check_saved_parametric_search(
     if ps_errors:
         raise ValueError('; '.join(ps_errors))
     if record.get('stop_reason') == 'candidate_pool_exhausted':
-        if any(not isinstance(r, Mapping) or r.get('status') not in terminal_row_states for r in history):
-            raise ValueError('saved candidate_pool_exhausted record contains unfinished history rows')
-        if (
-            len(history) != len(decisions)
-            or len(proposals) >= n_iter
-            or len(history) < n_init
-            or record.get('iteration') != len(proposals) + 1
-        ):
-            raise ValueError(
-                'saved candidate_pool_exhausted record disagrees with proposal sequence or exhaustion iteration'
-            )
+        ex_errors = validate_exhaustion_preconditions(
+            record,
+            method=str(frozen['method']),
+            n_init=n_init,
+            n_iter=n_iter,
+            n_proposals=len(proposals),
+            n_decisions=len(decisions),
+            max_consecutive_failures=int(frozen.get('max_consecutive_failures', DEFAULT_CONSECUTIVE_FAILURE_STOP)),
+            space_dim=space.dim,
+        )
+        if ex_errors:
+            raise ValueError('; '.join(ex_errors))
     if pending_bo_checks:
         bo_cap_ref = replay_cap if replay_cap is not None else space.build_capacity_reference()
         for item in pending_bo_checks:
@@ -3151,15 +3155,7 @@ def _validate_completed_archive_summaries(
     stop_reason = record.get('stop_reason')
     budget = n_init + n_iter * q_batch
 
-    streak = 0
-    first_k_stop_idx: int | None = None
-    for idx, row in enumerate(history):
-        if row['status'] == 'failed':
-            streak += 1
-            if streak >= DEFAULT_CONSECUTIVE_FAILURE_STOP and first_k_stop_idx is None:
-                first_k_stop_idx = idx
-        else:
-            streak = 0
+    streak, first_k_stop_idx = _consecutive_failure_streak(history, DEFAULT_CONSECUTIVE_FAILURE_STOP)
 
     if stop_reason is None:
         if len(history) != budget or len(proposals) != n_iter:
@@ -3928,7 +3924,7 @@ def _run_parametric_optimization(
             record['analytic_prescreen']['iterations'] = deepcopy(saved_prescreen['iterations'])
         if (
             saved.get('stop_reason') == 'candidate_pool_exhausted'
-            and saved.get('stage') == 'fine_check'
+            and saved.get('stage') in ('fine_check', 'finished')
             and len(record['analytic_prescreen']['iterations']) == len(record['proposals']) + 1
             and saved.get('iteration') == len(record['proposals']) + 1
             and len(history) == n_init + len(record['proposals']) * q_batch
@@ -4344,7 +4340,7 @@ def _run_parametric_optimization(
             if previous is not None and previous['status'] == 'completed':
                 if objectives != previous['objectives']:
                     raise ValueError('retained parametric design objectives differ from saved observation')
-                if checks != previous['constraint_checks']:
+                if 'constraint_checks' not in previous or checks != previous['constraint_checks']:
                     raise ValueError('retained parametric constraint checks differ from saved observation')
             y = parametric_model_observation(objectives, requirements)
             if not np.all(np.isfinite(y)):
@@ -4362,6 +4358,12 @@ def _run_parametric_optimization(
             design_drag_summary = _summarize_design_drag_sources(design_cond_rows)
             all_completed_condition_rows.extend(design_cond_rows)
 
+            saved_fc_entry = (record.get('fine_checks') or {}).get(str(row['index']))
+            pvs_val = (
+                saved_fc_entry.get('point_verification_status')
+                if isinstance(saved_fc_entry, Mapping) and saved_fc_entry.get('point_verification_status')
+                else 'pending_fine_check'
+            )
             row.pop('failure_kind', None)
             row.update(
                 status='completed',
@@ -4372,7 +4374,7 @@ def _run_parametric_optimization(
                 feasible=bool(objectives['feasible']),
                 coarse_formal_eligible=coarse_formal,
                 coarse_exploration_eligible=coarse_expl,
-                point_verification_status='pending_fine_check',
+                point_verification_status=pvs_val,
                 condition_eligibility=cond_elig,
                 drag_sources=design_drag_summary,
                 water_subcooling_margin=_extract_water_margins_from_batch_doc(
@@ -4559,32 +4561,17 @@ def _run_parametric_optimization(
     primary_error: BaseException | None = None
     try:
         check_stop()
-        if resumed_exhausted_iteration is not None:
-            # Coarse evaluations and exhaustion evidence were already verified; enter fine_check directly.
-            n_usable_now = len(observations()[2])
-            if mode == 'pareto_q_dp' and record.get('ref_point') is None:
-                initial_rows = [row for row in history[:n_init] if row['status'] == 'completed']
-                record['ref_point'] = parametric_reference_point(requirements, n_completed=len(initial_rows))
-            record.update(
-                status='completed' if n_usable_now > 0 else 'failed',
-                stage='finished',
-                stop_reason='candidate_pool_exhausted',
-                iteration=resumed_exhausted_iteration,
-                reason=saved.get('reason') or 'No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
-            )
-            maybe_run_auto_fine_checks()
-            return record
-        record['stage'] = 'initial'
+        if resumed_exhausted_iteration is None:
+            record['stage'] = 'initial'
         for x in initial_designs:
             if evaluate_design(x, 0):
                 return stop_on_consecutive_failures()
 
         initial_rows = [row for row in history[:n_init] if row['status'] == 'completed']
-        X_init = np.asarray([row['x_decision'] for row in initial_rows], dtype=np.float64).reshape(-1, space.dim)
         if mode == 'pareto_q_dp':
             record['ref_point'] = parametric_reference_point(requirements, n_completed=len(initial_rows))
 
-        if n_iter > 0 and method != 'sobol' and (len(X_init) < 2 or np.unique(X_init, axis=0).shape[0] < 2):
+        if n_iter > 0 and method != 'sobol' and not _bo_has_two_distinct_usable_initial_designs(history, n_init, space.dim):
             record['ref_point'] = None
             record.update(
                 status='failed',
@@ -4598,15 +4585,26 @@ def _run_parametric_optimization(
         for iteration in range(1, n_iter + 1):
             check_stop()
             replaying = iteration <= len(record['proposals'])
-            record.update(
-                stage='evaluation' if replaying else 'proposal',
-                iteration=iteration,
-            )
+            if resumed_exhausted_iteration is None:
+                record.update(
+                    stage='evaluation' if replaying else 'proposal',
+                    iteration=iteration,
+                )
             condition_states = []
             proposal_started = perf_counter()
             publish()
             if replaying:
                 proposed = np.asarray(record['proposals'][iteration - 1]['x_decisions'], dtype=np.float64)
+            elif resumed_exhausted_iteration == iteration:
+                n_usable_now = len(observations()[2])
+                record.update(
+                    status='completed' if n_usable_now > 0 else 'failed',
+                    stage='finished',
+                    stop_reason='candidate_pool_exhausted',
+                    reason=saved.get('reason') or 'No analytically feasible, non-excluded candidates remained in the expanded discrete pool',
+                )
+                maybe_run_auto_fine_checks()
+                return record
             elif method == 'sobol':
                 eval_x, _ = evaluated_and_failed_x()
                 try:
@@ -4734,7 +4732,8 @@ def _run_parametric_optimization(
                 raise ValueError('proposed parametric decisions must be finite and inside box bounds')
 
             proposal_started = None
-            record['stage'] = 'evaluation'
+            if resumed_exhausted_iteration is None:
+                record['stage'] = 'evaluation'
             publish()
             for x in proposed:
                 if evaluate_design(x, iteration):

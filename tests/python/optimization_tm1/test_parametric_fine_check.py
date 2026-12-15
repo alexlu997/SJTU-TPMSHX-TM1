@@ -6117,8 +6117,11 @@ def test_hardening_r3_h1_repause_during_exhausted_resume_reopens_and_finishes(tm
     pfc.audit_fine_check_evidence(repause_dir, rp_doc, strict=True, allow_incomplete_study=True)
 
     # Second resume from the repaused checkpoint finishes identically to single-shot resume.
+    eval_count['n'] = 0
     done = opt.resume_parametric_optimization(repause_dir / 'optimization.json', output_dir=done_dir, workers=1)
+    eval_count['n'] = 0
     direct = opt.resume_parametric_optimization(src_dir / 'optimization.json', output_dir=direct_dir, workers=1)
+    eval_count['n'] = 0
     assert done['status'] == 'completed'
     assert done['stop_reason'] == 'candidate_pool_exhausted'
     assert done['iteration'] == 2
@@ -6548,3 +6551,497 @@ def test_hardening_r3_h5_failed_condition_metrics_qualification_mismatch(tmp_pat
             export_pareto_data(rep, tmp_path / f'r3_h5_{tamper_name}.csv', study_dir=bad_dir)
         with pytest.raises(Exception):
             read_record(bad_dir / 'optimization.json')
+
+
+def test_hardening_r4_h1_exhaustion_preconditions_bo_init_and_k_fail_stop(tmp_path, monkeypatch):
+    """Hardening r4 H1: Forged exhaustion cannot bypass BO 2-usable-init threshold or K_fail_stop; Sobol 1-usable still passes."""
+    import shutil
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    zero_rc = {s: 0 for s in ('bounds_cell_grid_mass_vol', 'speed', 'l1c_inlet_re', 'l1a_air_df', 'l1b_rounded')}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+
+    # 1. Sobol 6-init with 1 completed + 5 consecutive failures hits K_fail_stop=5; forging exhaustion MUST reject everywhere.
+    def _one_ok_five_fail(conditions, *, output_dir, **kwargs):
+        idx = int(Path(output_dir).name.removeprefix('design_'))
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        if idx == 0:
+            return _write_fake_batch(
+                Path(output_dir), conditions,
+                metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+                formal=True, policy=pol,
+            )
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=False, exploration=False, fail_stage='qualification', fail_kind='applicability', policy=pol,
+        )
+
+    kstop_dir = tmp_path / 'r4_h1_kstop'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _one_ok_five_fail)
+    krep = opt.run_parametric_optimization(
+        conds, output_dir=kstop_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open', arrangement='cross', method='sobol',
+        n_init=6, n_iter=2, q_batch=1, seed=11, workers=1,
+    )
+    assert krep['stop_reason'] == 'consecutive_non_analytic_failures'
+
+    forged_k_dir = tmp_path / 'r4_h1_kstop_forged'
+    shutil.copytree(kstop_dir, forged_k_dir)
+    kdoc = json.loads((forged_k_dir / 'optimization.json').read_text(encoding='utf-8'))
+    kdoc['stop_reason'] = 'candidate_pool_exhausted'
+    kdoc['iteration'] = 1
+    rc_16384 = {**zero_rc, 'bounds_cell_grid_mass_vol': 16384}
+    kdoc['analytic_prescreen']['iterations'] = [{
+        'iteration': 1, 'pool_total': 16384, 'pool_feasible': 0,
+        'excluded_dedupe': 0, 'excluded_failure_radius': 0, 'excluded_analytic': 16384,
+        'rejection_counts': rc_16384, 'rounds_used': 1, 'exclusion_ratio': 1.0,
+        'prescreen_elapsed_s': 0.0, 'fit_elapsed_s': 0.0, 'acq_elapsed_s': 0.0,
+    }]
+    init_p = kdoc['analytic_prescreen']['initial']
+    tot_t = init_p['seed_tested'] + init_p['sobol_tested'] + 16384
+    tot_e = init_p['seed_excluded_analytic'] + init_p['sobol_excluded_analytic'] + 16384
+    kdoc['analytic_prescreen']['total_tested'] = tot_t
+    kdoc['analytic_prescreen']['total_excluded_analytic'] = tot_e
+    kdoc['analytic_prescreen']['analytic_exclusion_ratio'] = tot_e / tot_t
+    kdoc['analytic_prescreen']['rejection_counts'] = {
+        s: int(init_p['rejection_counts'][s]) + int(rc_16384[s]) for s in init_p['rejection_counts']
+    }
+    pfc.apply_parametric_recommendations(kdoc)
+    (forged_k_dir / 'optimization.json').write_text(json.dumps(kdoc, indent=2) + '\n', encoding='utf-8')
+    k_before = (forged_k_dir / 'optimization.json').read_bytes()
+
+    with pytest.raises(pfc.FineCheckEvidenceError, match='K_fail_stop'):
+        pfc.audit_fine_check_evidence(forged_k_dir, kdoc, strict=True)
+    with pytest.raises(ValueError, match='K_fail_stop'):
+        opt.validate_completed_parametric_archive(forged_k_dir)
+    with pytest.raises(pfc.FineCheckEvidenceError, match='K_fail_stop'):
+        pfc.verify_parametric_design(forged_k_dir, 0, workers=1)
+    assert (forged_k_dir / 'optimization.json').read_bytes() == k_before
+    with pytest.raises(pfc.FineCheckEvidenceError, match='K_fail_stop'):
+        export_pareto_data(kdoc, tmp_path / 'r4_h1_kstop.csv', study_dir=forged_k_dir)
+    with pytest.raises(Exception):
+        read_record(forged_k_dir / 'optimization.json')
+    k_paused = deepcopy(kdoc)
+    k_paused['status'] = 'paused'
+    k_paused['stage'] = 'fine_check'
+    (forged_k_dir / 'optimization.json').write_text(json.dumps(k_paused, indent=2) + '\n', encoding='utf-8')
+    k_dst = tmp_path / 'r4_h1_kstop_dst'
+    with pytest.raises(ValueError, match='K_fail_stop'):
+        opt.resume_parametric_optimization(forged_k_dir / 'optimization.json', output_dir=k_dst, workers=1)
+    assert not k_dst.exists()
+
+    # 2. Legal control: Sobol with 2 init (1 completed + 1 failed, below K=5) legally exhausts and passes all entry points.
+    eval_n = {'n': 0}
+
+    def _sobol_1ok_1fail(conditions, *, output_dir, **kwargs):
+        eval_n['n'] += 1
+        return _one_ok_five_fail(conditions, output_dir=output_dir, **kwargs)
+
+    def _exhaust_after_2(self, x_mat, **kw):
+        if eval_n['n'] >= 2:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {**zero_rc, 'bounds_cell_grid_mass_vol': n_rows},
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0,
+                'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    sobol_1ok_dir = tmp_path / 'r4_h1_sobol_1ok_legal'
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _sobol_1ok_1fail)
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_2)
+    srep = opt.run_parametric_optimization(
+        conds, output_dir=sobol_1ok_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open', arrangement='cross', method='sobol',
+        n_init=2, n_iter=2, q_batch=1, seed=11, workers=1,
+    )
+    assert srep['status'] == 'completed'
+    assert srep['stop_reason'] == 'candidate_pool_exhausted'
+    eval_n['n'] = 0
+    pfc.audit_fine_check_evidence(sobol_1ok_dir, srep, strict=True)
+    assert opt.validate_completed_parametric_archive(sobol_1ok_dir)['status'] == 'completed'
+    assert read_record(sobol_1ok_dir / 'optimization.json')['body']['status'] == 'completed'
+
+    # 3. BO (qlognehvi) with 2 init (1 completed + 1 failed) stops insufficient_usable_initial_designs; forged exhaustion MUST reject.
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', real_screen)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _one_ok_five_fail)
+    try:
+        import botorch  # noqa: F401
+        has_bo = True
+    except ImportError:
+        has_bo = False
+    if has_bo:
+        bo_dir = tmp_path / 'r4_h1_bo_1usable'
+        brep = opt.run_parametric_optimization(
+            conds, output_dir=bo_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open', arrangement='cross', method='qlognehvi',
+            n_init=2, n_iter=2, q_batch=1, seed=11, workers=1,
+        )
+        assert brep['status'] == 'failed'
+        assert brep['stop_reason'] == 'insufficient_usable_initial_designs'
+
+        for mode_tag in ('analytic', 'failure_radius'):
+            fdir = tmp_path / f'r4_h1_bo_forged_{mode_tag}'
+            shutil.copytree(bo_dir, fdir)
+            bdoc = json.loads((fdir / 'optimization.json').read_text(encoding='utf-8'))
+            bdoc['status'] = 'paused'
+            bdoc['stage'] = 'fine_check'
+            bdoc['stop_reason'] = 'candidate_pool_exhausted'
+            bdoc['iteration'] = 1
+            bdoc['ref_point'] = [0.95, -1.05]
+            gens = (2560, 9216, 18432)
+            tot_pool = sum(gens)
+            ex_a = tot_pool if mode_tag == 'analytic' else 0
+            ex_f = tot_pool if mode_tag == 'failure_radius' else 0
+            rc_tot = {**zero_rc, 'bounds_cell_grid_mass_vol': ex_a}
+            bdoc['analytic_prescreen']['iterations'] = [{
+                'iteration': 1, 'pool_total': tot_pool, 'pool_feasible': 0,
+                'excluded_dedupe': 0, 'excluded_failure_radius': ex_f, 'excluded_analytic': ex_a,
+                'rejection_counts': rc_tot, 'replaced_feasible': 0, 'rounds_used': 3,
+                'rounds': [
+                    {
+                        'round': r_i, 'generated': g, 'excluded_dedupe': 0,
+                        'excluded_failure_radius': g if mode_tag == 'failure_radius' else 0,
+                        'excluded_analytic': g if mode_tag == 'analytic' else 0,
+                        'rejection_counts': {**zero_rc, 'bounds_cell_grid_mass_vol': g if mode_tag == 'analytic' else 0},
+                        'surviving': 0,
+                    }
+                    for r_i, g in enumerate(gens, 1)
+                ],
+                'has_feasible_anchors': True,
+                'exclusion_ratio': float(ex_a / tot_pool),
+            }]
+            init_b = bdoc['analytic_prescreen']['initial']
+            tt = init_b['seed_tested'] + init_b['sobol_tested'] + tot_pool
+            te = init_b['seed_excluded_analytic'] + init_b['sobol_excluded_analytic'] + ex_a
+            bdoc['analytic_prescreen']['total_tested'] = tt
+            bdoc['analytic_prescreen']['total_excluded_analytic'] = te
+            bdoc['analytic_prescreen']['analytic_exclusion_ratio'] = te / tt
+            bdoc['analytic_prescreen']['rejection_counts'] = {
+                s: int(init_b['rejection_counts'][s]) + int(rc_tot[s]) for s in init_b['rejection_counts']
+            }
+            pfc.apply_parametric_recommendations(bdoc)
+            (fdir / 'optimization.json').write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+
+            dst_b = tmp_path / f'r4_h1_bo_dst_{mode_tag}'
+            with pytest.raises(ValueError, match='two distinct usable initial designs'):
+                opt.resume_parametric_optimization(fdir / 'optimization.json', output_dir=dst_b, workers=1)
+            assert not dst_b.exists()
+            with pytest.raises(pfc.FineCheckEvidenceError, match='two distinct usable initial designs'):
+                pfc.audit_fine_check_evidence(fdir, bdoc, strict=True, allow_incomplete_study=True)
+            bdoc_done = deepcopy(bdoc)
+            bdoc_done['status'] = 'completed'
+            bdoc_done['stage'] = 'finished'
+            (fdir / 'optimization.json').write_text(json.dumps(bdoc_done, indent=2) + '\n', encoding='utf-8')
+            with pytest.raises(pfc.FineCheckEvidenceError, match='two distinct usable initial designs'):
+                pfc.audit_fine_check_evidence(fdir, bdoc_done, strict=True)
+            with pytest.raises(ValueError, match='two distinct usable initial designs'):
+                opt.validate_completed_parametric_archive(fdir)
+
+
+def test_hardening_r4_h2_hard_geometry_bounds_strict_vs_non_hard_margin(tmp_path, monkeypatch):
+    """Hardening r4 H2: Hard geometry bounds (cell length, wall thickness) enforce exact endpoints and reject 1-ULP outside."""
+    import math
+    import shutil
+
+    study_dir = tmp_path / 'r4_h2_geom'
+    _build_synthetic_study(
+        study_dir,
+        n_designs=1,
+        coarse_specs={0: {'formal': True, 'exploration': False}},
+        monkeypatch=monkeypatch,
+    )
+    rep = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+
+    geom_cases = [
+        ('cell_length', ['geometry', 'L_field_m'], 'L_cell', 'mm', 4.0, 8.0),
+        ('wall_thickness', ['geometry', 't_wall_m'], 't_wall', 'mm', 0.4, 2.0),
+    ]
+    for name, source, qty, unit, lo, hi in geom_cases:
+        # 1. Legal exact endpoints (observed_min == lo, observed_max == hi) with within_original PASS everywhere.
+        ok_dir = tmp_path / f'r4_h2_{name}_exact'
+        shutil.copytree(study_dir, ok_dir)
+        bp = ok_dir / 'design_0000' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        bdoc['conditions'][0]['claims']['ranges'].append({
+            'group': 'geometry',
+            'side': 'solid',
+            'quantity': qty,
+            'source': source,
+            'unit': unit,
+            'status': 'within_original',
+            'observed_min': lo,
+            'observed_max': hi,
+            'allowed_min': lo,
+            'allowed_max': hi,
+            'bounds_status': 'recorded',
+            'extrapolated': False,
+            'study_exception': False,
+        })
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+        pfc.audit_fine_check_evidence(ok_dir, rep, strict=True)
+        assert opt.validate_completed_parametric_archive(ok_dir)['status'] == 'completed'
+        assert read_record(ok_dir / 'optimization.json')['body']['status'] == 'completed'
+        assert export_pareto_data(rep, tmp_path / f'r4_h2_{name}_ok.csv', study_dir=ok_dir)['n_usable'] == 1
+
+        # 2. 1 ULP outside hi or lo (keeping within_original or within_margin) REJECTED everywhere before publish.
+        for bad_tag, omin, omax, st in (
+            ('hi_1ulp_orig', lo, math.nextafter(hi, math.inf), 'within_original'),
+            ('lo_1ulp_orig', math.nextafter(lo, -math.inf), hi, 'within_original'),
+            ('hi_1ulp_margin', lo, math.nextafter(hi, math.inf), 'within_margin'),
+            ('lo_1ulp_margin', math.nextafter(lo, -math.inf), hi, 'within_margin'),
+        ):
+            bad_dir = tmp_path / f'r4_h2_{name}_{bad_tag}'
+            shutil.copytree(ok_dir, bad_dir)
+            bbp = bad_dir / 'design_0000' / 'batch.json'
+            bbdoc = json.loads(bbp.read_text(encoding='utf-8'))
+            rng = bbdoc['conditions'][0]['claims']['ranges'][-1]
+            rng['observed_min'] = omin
+            rng['observed_max'] = omax
+            rng['status'] = st
+            bbp.write_text(json.dumps(bbdoc, indent=2) + '\n', encoding='utf-8')
+            before_opt = (bad_dir / 'optimization.json').read_bytes()
+
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.audit_fine_check_evidence(bad_dir, rep, strict=True)
+            with pytest.raises(ValueError):
+                opt.validate_completed_parametric_archive(bad_dir)
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.verify_parametric_design(bad_dir, 0, workers=1)
+            assert (bad_dir / 'optimization.json').read_bytes() == before_opt
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                export_pareto_data(rep, tmp_path / f'r4_h2_{name}_{bad_tag}.csv', study_dir=bad_dir)
+            with pytest.raises(Exception):
+                read_record(bad_dir / 'optimization.json')
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_r4_h4_finished_exhausted_immediate_pause_reopen_and_unchecked_pvs(tmp_path, monkeypatch, method_name):
+    """Hardening r4 H4: Resuming a finished exhausted archive with immediate pause reopens and finishes with no extra proposals."""
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+    eval_count = {'n': 0}
+
+    def _exhaust_after_3(self, x_mat, **kw):
+        if eval_count['n'] >= 3:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': n_rows,
+                    'speed': 0, 'l1c_inlet_re': 0, 'l1a_air_df': 0, 'l1b_rounded': 0,
+                },
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0, 'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    def _coarse_eval(conditions, *, output_dir, **kwargs):
+        eval_count['n'] += 1
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+
+    def _fine_ok(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+
+    fin_dir = tmp_path / f'r4_h4_fin_{method_name}'
+    repause_dir = tmp_path / f'r4_h4_repause_{method_name}'
+    cont_dir = tmp_path / f'r4_h4_cont_{method_name}'
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_3)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_eval)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_ok)
+
+    finished = opt.run_parametric_optimization(
+        conds, output_dir=fin_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+        parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+        port_template='full_open', arrangement='cross', method=method_name,
+        n_init=2, n_iter=2, q_batch=1, seed=7, workers=1,
+        fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+    )
+    assert finished['status'] == 'completed'
+    assert finished['stage'] == 'finished'
+    assert finished['stop_reason'] == 'candidate_pool_exhausted'
+    assert len(finished['proposals']) == 1
+    checked_idx = int(next(iter(finished['fine_checks'].keys())))
+    unchecked_indices = [r['index'] for r in finished['history'] if r['index'] != checked_idx]
+    assert unchecked_indices
+
+    # Immediate pause when resuming the finished archive must stay reopenable and strictly auditable.
+    eval_count['n'] = 0
+    with pytest.raises(PausedRun):
+        opt.resume_parametric_optimization(
+            fin_dir / 'optimization.json', output_dir=repause_dir, workers=1, pause_check=lambda: True,
+        )
+    rp_doc = read_record(repause_dir / 'optimization.json')['body']
+    assert rp_doc['status'] == 'paused'
+    assert rp_doc['stage'] == 'fine_check'
+    assert rp_doc['stop_reason'] == 'candidate_pool_exhausted'
+    assert rp_doc['iteration'] == 2
+    assert len(rp_doc['proposals']) == 1
+    assert [it['iteration'] for it in rp_doc['analytic_prescreen']['iterations']] == [1, 2]
+    pfc.audit_fine_check_evidence(repause_dir, rp_doc, strict=True, allow_incomplete_study=True)
+
+    # Continuing from the repaused checkpoint completes cleanly with zero extra proposals and preserves pvs distinction.
+    eval_count['n'] = 0
+    cont = opt.resume_parametric_optimization(repause_dir / 'optimization.json', output_dir=cont_dir, workers=1)
+    assert cont['status'] == 'completed'
+    assert cont['stage'] == 'finished'
+    assert cont['stop_reason'] == 'candidate_pool_exhausted'
+    assert len(cont['proposals']) == 1
+    assert [it['iteration'] for it in cont['analytic_prescreen']['iterations']] == [1, 2]
+    assert cont['recommended_indices'] == finished['recommended_indices']
+    assert cont['history'][checked_idx]['point_verification_status'] == finished['history'][checked_idx]['point_verification_status']
+    for uidx in unchecked_indices:
+        assert cont['history'][uidx]['point_verification_status'] == 'pending_fine_check'
+    pfc.audit_fine_check_evidence(cont_dir, cont, strict=True)
+    eval_count['n'] = 0
+    assert opt.validate_completed_parametric_archive(cont_dir)['status'] == 'completed'
+
+    # Normal (non-exhausted) resume still writes pending_fine_check for unchecked rows.
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', real_screen)
+    norm_src = tmp_path / f'r4_h4_norm_src_{method_name}'
+    norm_dst = tmp_path / f'r4_h4_norm_dst_{method_name}'
+    eval_count['n'] = 0
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=norm_src, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open', arrangement='cross', method=method_name,
+            n_init=2, n_iter=1, q_batch=1, seed=7, workers=1,
+            pause_check=lambda: eval_count['n'] >= 2,
+        )
+    norm_done = opt.resume_parametric_optimization(norm_src / 'optimization.json', output_dir=norm_dst, workers=1)
+    assert all(r['point_verification_status'] == 'pending_fine_check' for r in norm_done['history'])
+
+
+@pytest.mark.parametrize('method_name', ['sobol', 'qlognehvi'])
+def test_hardening_r4_h5_exact_constraint_checks_on_exhausted_resume_and_audit(tmp_path, monkeypatch, method_name):
+    """Hardening r4 H5: Missing or 1-ULP-shifted constraint_checks rejects on exhausted resume and strict audit without new solves."""
+    import math
+    import shutil
+    if method_name == 'qlognehvi':
+        pytest.importorskip('botorch')
+    from tm1.applications.optimization.parametric_space import ParametricSpace
+    from tm1.run_control.paused_run import PausedRun
+
+    cfg = _air_3d_config(Nx=8, Ny=6, Nz=4, df_mode='cfd_smooth')
+    conds = [('C1', cfg, 0.877528, 1.211560)]
+    limits = {'C1': {'Q_min_W': 50000.0, 'dP_A_max_Pa': 30000.0, 'dP_B_max_Pa': 20000.0}}
+    real_screen = ParametricSpace.screen_candidates_with_stats
+    eval_count = {'n': 0}
+
+    def _exhaust_after_3(self, x_mat, **kw):
+        if eval_count['n'] >= 3:
+            n_rows = int(np.asarray(x_mat).shape[0])
+            return np.zeros(n_rows, dtype=bool), {
+                'rejection_counts': {
+                    'bounds_cell_grid_mass_vol': n_rows,
+                    'speed': 0, 'l1c_inlet_re': 0, 'l1a_air_df': 0, 'l1b_rounded': 0,
+                },
+                'stage_codes': np.ones(n_rows, dtype=np.int8),
+                'scalar_fallback_count': 0, 'n_total': n_rows,
+            }
+        return real_screen(self, x_mat, **kw)
+
+    def _coarse_eval(conditions, *, output_dir, **kwargs):
+        eval_count['n'] += 1
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        return _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+
+    def _fine_pause(conditions, *, output_dir, **kwargs):
+        pol = {k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')}
+        _write_fake_batch(
+            Path(output_dir), conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': 64000.0, 'Q_cold': 64000.0, 'dP_A': 12000.0, 'dP_B': 8000.0},
+            formal=True, policy=pol,
+        )
+        raise PausedRun(Path(output_dir) / 'batch.json')
+
+    src_dir = tmp_path / f'r4_h5_src_{method_name}'
+    monkeypatch.setattr(ParametricSpace, 'screen_candidates_with_stats', _exhaust_after_3)
+    monkeypatch.setattr(opt, 'evaluate_compact_condition_batch', _coarse_eval)
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_pause)
+
+    with pytest.raises(PausedRun):
+        opt.run_parametric_optimization(
+            conds, output_dir=src_dir, variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+            bounds=((0.8, 1.2), (0.4, 0.6), (0.4, 0.6)),
+            parametric_requirements={'objective_mode': 'pareto_q_dp', 'conditions': limits},
+            port_template='full_open', arrangement='cross', method=method_name,
+            n_init=2, n_iter=2, q_batch=1, seed=7, workers=1,
+            fine_check={'enabled': True, 'k_fine': 1, 'max_extra_after_flips': 0},
+        )
+
+    fine_calls = {'n': 0}
+
+    def _fine_spy(*args, **kwargs):
+        fine_calls['n'] += 1
+        raise AssertionError('Tampered constraint_checks must fail before running fine checks')
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _fine_spy)
+
+    for tamper_name in ('missing_cc', 'ulp_shift_cc'):
+        tdir = tmp_path / f'r4_h5_{tamper_name}_{method_name}'
+        dst_dir = tmp_path / f'r4_h5_dst_{tamper_name}_{method_name}'
+        shutil.copytree(src_dir, tdir)
+        doc = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        if tamper_name == 'missing_cc':
+            doc['history'][0].pop('constraint_checks')
+        else:
+            q_val = float(doc['history'][0]['constraint_checks']['C1']['Q_W'])
+            doc['history'][0]['constraint_checks']['C1']['Q_W'] = math.nextafter(q_val, -math.inf)
+        (tdir / 'optimization.json').write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+
+        eval_count['n'] = 0
+        with pytest.raises(ValueError, match='constraint checks'):
+            opt.resume_parametric_optimization(tdir / 'optimization.json', output_dir=dst_dir, workers=1)
+        assert fine_calls['n'] == 0
+        with pytest.raises(pfc.FineCheckEvidenceError, match='constraint_checks'):
+            pfc.audit_fine_check_evidence(tdir, doc, strict=True, allow_incomplete_study=True)
+
+        # Also check completed copy rejects publish, export, and read_record before any write.
+        done_doc = deepcopy(doc)
+        done_doc['status'] = 'completed'
+        done_doc['stage'] = 'finished'
+        (tdir / 'optimization.json').write_text(json.dumps(done_doc, indent=2) + '\n', encoding='utf-8')
+        before_bytes = (tdir / 'optimization.json').read_bytes()
+        with pytest.raises(pfc.FineCheckEvidenceError, match='constraint_checks'):
+            pfc.verify_parametric_design(tdir, 0, workers=1)
+        assert (tdir / 'optimization.json').read_bytes() == before_bytes
+        assert fine_calls['n'] == 0
+        with pytest.raises(pfc.FineCheckEvidenceError, match='constraint_checks'):
+            export_pareto_data(done_doc, tmp_path / f'r4_h5_{tamper_name}_{method_name}.csv', study_dir=tdir)
+        with pytest.raises(Exception):
+            read_record(tdir / 'optimization.json')
