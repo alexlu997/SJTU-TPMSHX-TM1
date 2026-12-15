@@ -836,7 +836,7 @@ def _extract_failure_channels_from_prefix(
                 if not isinstance(c_map, Mapping):
                     continue
                 entry = c_map.get(side)
-                if not isinstance(entry, Mapping):
+                if not isinstance(entry, Mapping) or entry.get('status') != 'available':
                     continue
                 val = _finite_share_value(entry.get('margin_min_lo_K'))
                 if val is None:
@@ -2925,13 +2925,9 @@ def _check_saved_parametric_search(
                         raise ValueError(
                             f'pre-4d archive completed design {index} must not carry water_subcooling_margin'
                         )
-                    if any(
-                        isinstance(c, Mapping) and 'water_subcooling_margin' in c
-                        for c in batch_doc.get('conditions', ())
-                    ):
-                        raise ValueError(
-                            f'pre-4d archive completed design {index} batch.json must not carry water_subcooling_margin'
-                        )
+                    _extract_water_margins_from_batch_doc(
+                        batch_doc, expected_cids, stage='raw_coarse', forbid_present=True,
+                    )
                 else:
                     if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
                         raise ValueError(
@@ -2975,13 +2971,9 @@ def _check_saved_parametric_search(
                             raise ValueError(
                                 f'pre-4d archive failed design {index} must not carry water_subcooling_margin'
                             )
-                        if any(
-                            isinstance(c, Mapping) and 'water_subcooling_margin' in c
-                            for c in batch_doc.get('conditions', ())
-                        ):
-                            raise ValueError(
-                                f'pre-4d archive failed design {index} batch.json must not carry water_subcooling_margin'
-                            )
+                        _extract_water_margins_from_batch_doc(
+                            batch_doc, expected_cids, stage='raw_coarse', forbid_present=True,
+                        )
                     else:
                         if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
                             raise ValueError(
@@ -3209,25 +3201,31 @@ def _validate_analytic_prescreen_record(
                     f'{it_label}: final round surviving ({rounds[-1]["surviving"]}) '
                     f'disagrees with pool_feasible ({it_p["pool_feasible"]})'
                 )
-            if 'excluded_dedupe' in it_p and (
-                type(it_p['excluded_dedupe']) is not int or rd_dedupe_sum != it_p['excluded_dedupe']
-            ):
-                raise ValueError(
-                    f'{it_label}: sum(rounds.excluded_dedupe) ({rd_dedupe_sum}) '
-                    f'disagrees with excluded_dedupe ({it_p["excluded_dedupe"]!r})'
-                )
-            if 'excluded_failure_radius' in it_p and (
-                type(it_p['excluded_failure_radius']) is not int or rd_fail_rad_sum != it_p['excluded_failure_radius']
-            ):
-                raise ValueError(
-                    f'{it_label}: sum(rounds.excluded_failure_radius) ({rd_fail_rad_sum}) '
-                    f'disagrees with excluded_failure_radius ({it_p["excluded_failure_radius"]!r})'
-                )
-            if 'replaced_feasible' in it_p:
-                expected_replaced = sum(int(rd['surviving']) for rd in rounds[:-1])
-                if type(it_p['replaced_feasible']) is not int or it_p['replaced_feasible'] != expected_replaced:
+            if is_bo or 'excluded_dedupe' in it_p:
+                if 'excluded_dedupe' not in it_p or type(it_p['excluded_dedupe']) is not int or rd_dedupe_sum != it_p['excluded_dedupe']:
                     raise ValueError(
-                        f'{it_label}: replaced_feasible ({it_p["replaced_feasible"]!r}) '
+                        f'{it_label}: sum(rounds.excluded_dedupe) ({rd_dedupe_sum}) '
+                        f'disagrees with excluded_dedupe ({it_p.get("excluded_dedupe")!r})'
+                    )
+            if is_bo or 'excluded_failure_radius' in it_p:
+                if (
+                    'excluded_failure_radius' not in it_p
+                    or type(it_p['excluded_failure_radius']) is not int
+                    or rd_fail_rad_sum != it_p['excluded_failure_radius']
+                ):
+                    raise ValueError(
+                        f'{it_label}: sum(rounds.excluded_failure_radius) ({rd_fail_rad_sum}) '
+                        f'disagrees with excluded_failure_radius ({it_p.get("excluded_failure_radius")!r})'
+                    )
+            if is_bo or 'replaced_feasible' in it_p:
+                expected_replaced = sum(int(rd['surviving']) for rd in rounds[:-1])
+                if (
+                    'replaced_feasible' not in it_p
+                    or type(it_p['replaced_feasible']) is not int
+                    or it_p['replaced_feasible'] != expected_replaced
+                ):
+                    raise ValueError(
+                        f'{it_label}: replaced_feasible ({it_p.get("replaced_feasible")!r}) '
                         f'disagrees with prior rounds surviving sum ({expected_replaced})'
                     )
             if rd_excl_sum != int(it_p['excluded_analytic']) or rd_rej_sum != it_rej:

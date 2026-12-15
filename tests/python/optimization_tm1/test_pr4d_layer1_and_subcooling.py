@@ -809,21 +809,40 @@ def test_l1c_four_fluid_bounds_nextafter_and_native_preparation_parity(monkeypat
         ([6.0, math.nextafter(0.3, -math.inf)], False),
         ([6.0, math.nextafter(0.6, math.inf)], False),
     ]
+    from unittest.mock import patch
+    from tm1.preprocess.three_d import preparation as three_d_prep
+
     df_mask, _ = sp_df_b.screen_candidates_with_stats(np.asarray([p[0] for p in df_probes], dtype=np.float64))
     for i_df, (pt_df, exp_ok) in enumerate(df_probes):
-        cfg_probe = replace(
-            cfg_df_b,
-            geometry=replace(cfg_df_b.geometry, L_cell_mm=float(pt_df[0]), t_wall_mm=float(pt_df[1])),
-        )
+        # Use the real condition config from the parametric space (real cross-flow direction (0, 3)).
+        cfg_probe = sp_df_b.build_condition_configs(pt_df)[0][1]
+        assert (cfg_probe.bc_A.dir, cfg_probe.bc_B.dir) == (0, 3)
+        # 1. Public preparation API check (includes Python ComputeConfig.validate static domain check).
         try:
             prepare_fixed_mass_flow_case(
                 cfg_probe, mass_flow_A_kg_s=m_air_df, mass_flow_B_kg_s=m_water_df, case_id=f'df-{i_df}',
             )
-            native_df_ok = True
+            public_df_ok = True
         except ValueError:
-            native_df_ok = False
+            public_df_ok = False
+        # 2. Direct native C++ volume preparation check (verify run_volume_preparation executes on every probe).
+        with patch.object(
+            three_d_prep.native_preparation,
+            'run_volume_preparation',
+            wraps=three_d_prep.native_preparation.run_volume_preparation,
+        ) as observe_native:
+            try:
+                three_d_prep._execute(
+                    cfg_probe, 'prepare_flow_case', targets=(m_air_df, m_water_df), case_id=f'df-nat-{i_df}',
+                )
+                native_df_ok = True
+            except ValueError:
+                native_df_ok = False
+            assert observe_native.call_count == 1, f'expected 1 native call for {pt_df}, got {observe_native.call_count}'
         v_df = sp_df_b._check_raw_analytic_feasibility(pt_df)
-        assert native_df_ok is exp_ok, f'native DF probe {pt_df} expected {exp_ok}, got {native_df_ok}'
+        assert public_df_ok is exp_ok and native_df_ok is exp_ok, (
+            f'DF probe {pt_df} expected {exp_ok}, got public={public_df_ok}, native={native_df_ok}'
+        )
         assert v_df['feasible'] is native_df_ok and bool(df_mask[i_df]) is native_df_ok
 
     # Exact CO2 Pr out-of-window rejection parity (high temperature -> Pr < 1.01372).

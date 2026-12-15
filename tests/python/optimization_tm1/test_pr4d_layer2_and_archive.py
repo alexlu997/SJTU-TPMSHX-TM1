@@ -2480,6 +2480,7 @@ def test_pr4d_r2_m1_sobol_valid_without_rounds(tmp_path, monkeypatch):
     )
     assert len(rep['analytic_prescreen']['iterations']) == 1
     assert 'rounds' not in rep['analytic_prescreen']['iterations'][0]
+    assert 'replaced_feasible' not in rep['analytic_prescreen']['iterations'][0]
     assert opt.validate_completed_parametric_archive(sob_dir)['status'] == 'completed'
 
 
@@ -2495,10 +2496,14 @@ def test_pr4d_r2_m1_sobol_valid_without_rounds(tmp_path, monkeypatch):
         'surviving_mismatch',
         'dedupe_sum_mismatch',
         'stage_mismatch',
+        'delete_excluded_dedupe',
+        'delete_excluded_failure_radius',
+        'delete_replaced_feasible',
+        'replaced_feasible_mismatch',
     ],
 )
 def test_pr4d_r2_m1_bo_prescreen_rounds_single_field_rejections(tmp_path, monkeypatch, round_case):
-    """r2 M1 regression: each BO analytic_prescreen per-round anomaly is independently rejected."""
+    """r2 M1 / r3 Low 2 regression: each BO analytic_prescreen per-round and summary anomaly is independently rejected."""
     pytest.importorskip('botorch', reason='requires the separately authorized locked BO environment')
 
     cfg = _air_3d_config()
@@ -2544,6 +2549,14 @@ def test_pr4d_r2_m1_bo_prescreen_rounds_single_field_rejections(tmp_path, monkey
         it0['excluded_dedupe'] = int(it0['excluded_dedupe']) + 1
     elif round_case == 'stage_mismatch':
         it0['rounds'][0]['rejection_counts']['speed'] = 77
+    elif round_case == 'delete_excluded_dedupe':
+        it0.pop('excluded_dedupe')
+    elif round_case == 'delete_excluded_failure_radius':
+        it0.pop('excluded_failure_radius')
+    elif round_case == 'delete_replaced_feasible':
+        it0.pop('replaced_feasible')
+    elif round_case == 'replaced_feasible_mismatch':
+        it0['replaced_feasible'] = int(it0['replaced_feasible']) + 1
     rec_p.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
 
     with pytest.raises(ValueError):

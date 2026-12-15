@@ -977,3 +977,299 @@ def test_pr4d_r2_h2_tier2_duplicate_ur_group_continues_to_lower_groups(tmp_path,
     assert res_resumed['recommended_indices'] == [0, 2, 3]
     assert res_resumed['fine_check_summary']['auto_fine_checks_attempted'] == 3
     assert pfc.audit_fine_check_evidence(pause_dir, res_resumed, strict=True)['valid'] is True
+
+
+# ---------------------------------------------------------------------------
+# 9. r3 H1 regression: shared water-margin validation across rounded coarse,
+#    fine, and deferral stages (live run, locked commit, and disk audit)
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_r3_h1_contradictory_rounded_coarse_fine_and_deferral_audits(tmp_path, monkeypatch):
+    """r3 H1 regression: reject contradictory diagnostic before deferral and in fine/deferral disk audits."""
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import numpy as np
+    from tm1.applications.optimization import multi_condition as mc
+
+    # Build real Stage-1 scan-exhaustion diagnostic_unavailable from multi_condition.py.
+    field_diag = SimpleNamespace(
+        run_status={'execution': 'completed', 'converged': True},
+        metadata={'parameters': {'fluid_type_A': 'air', 'fluid_type_B': 'water'}},
+        fields={
+            'Tb': np.array([300.0, 310.0], dtype=np.float64),
+            'P_report_B': np.array([101325.0, 101325.0], dtype=np.float64),
+        },
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            mc,
+            'exact_field_subcooling_margin_K',
+            partial(mc.exact_field_subcooling_margin_K, t_max_scan=350.0),
+        )
+        diag_entry = mc.extract_water_subcooling_margins(field_diag)['B']
+    assert diag_entry['status'] == 'diagnostic_unavailable' and diag_entry['margin_min_lo_K'] is None
+
+    cfg = _air_water_config(Nx=8, Ny=6, Nz=4)
+    req = {
+        'objective_mode': 'pareto_q_dp',
+        'conditions': {'C1': {'Q_min_W': 65000.0, 'dP_A_max_Pa': 25000.0, 'dP_B_max_Pa': 15000.0}},
+    }
+
+    def _run_case(tag: str):
+        root = tmp_path / f'r3_h1_{tag}'
+        calls: list[tuple[int, str]] = []
+
+        def _fake(conds, *, output_dir, **kw):
+            p = Path(output_dir)
+            idx = int(re.search(r'(?:coarse|design)_(\d+)', p.name).group(1))
+            stage = 'raw' if p.name.startswith('design_') else 'rc' if 'coarse' in p.name else 'fine'
+            calls.append((idx, stage))
+            wm_b = dict(diag_entry) if (stage == 'rc' and idx == 0) else _wm_entry(18.0 - idx, stage=None)
+            policy = {
+                k: kw[k]
+                for k in (
+                    'allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share',
+                    'allow_df_speed_admission', 'allow_calibration_transfer',
+                )
+            }
+            val = _write_fake_batch(
+                p,
+                conds,
+                metrics_fn=lambda *a, i=idx: {
+                    'Q_hot': 70000.0 + 12000.0 * i,
+                    'Q_cold': 70000.0 + 12000.0 * i,
+                    'dP_A': 12000.0 + 6000.0 * i,
+                    'dP_B': 6000.0,
+                },
+                formal=True,
+                exploration=False,
+                low_re_share=None,
+                policy=policy,
+                water_margins={'C1': {'A': None, 'B': wm_b}},
+            )
+            if tag == 'bad_lo' and stage == 'rc' and idx == 0:
+                bp = p / 'batch.json'
+                data = json.loads(bp.read_text(encoding='utf-8'))
+                data['conditions'][0]['water_subcooling_margin']['B']['margin_min_lo_K'] = 18.0
+                bp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+            return val
+
+        with monkeypatch.context() as mp:
+            mp.setattr(opt, 'evaluate_compact_condition_batch', _fake)
+            mp.setattr(pfc, 'evaluate_compact_condition_batch', _fake)
+            opt.run_parametric_optimization(
+                [('C1', cfg, 0.877528, 12.0)],
+                output_dir=root,
+                variables=('L_dom_m', 'H_dom_m'),
+                bounds=((0.7, 1.3), (0.35, 0.65)),
+                parametric_requirements=req,
+                method='sobol',
+                n_init=2,
+                n_iter=0,
+                seed=7,
+                workers=1,
+                allow_low_re_corners=True,
+                max_low_re_heat_share=1.0,
+            )
+            if tag == 'bad_lo':
+                with pytest.raises(pfc.FineCheckEvidenceError, match='margin_min_lo_K=None'):
+                    pfc.run_automatic_fine_checks(
+                        root, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 2}, workers=1,
+                    )
+                return root, calls, json.loads((root / 'optimization.json').read_text(encoding='utf-8'))
+            rec = pfc.run_automatic_fine_checks(
+                root, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 2}, workers=1,
+            )
+            return root, calls, rec
+
+    # A1. Valid control: design 0 defers, design 1 runs fine and becomes the sole recommendation.
+    valid_root, valid_calls, valid_rec = _run_case('valid')
+    assert valid_calls == [(0, 'raw'), (1, 'raw'), (0, 'rc'), (1, 'rc'), (1, 'fine')]
+    assert valid_rec['recommended_indices'] == [1]
+    assert list(valid_rec['auto_fine_check_deferrals']) == ['0']
+    assert pfc.audit_fine_check_evidence(valid_root, valid_rec, strict=True)['valid'] is True
+    assert opt.validate_completed_parametric_archive(valid_root)['status'] == 'completed'
+
+    # A2. Contradictory diagnostic on rounded coarse rejected BEFORE deferral decision: zero fine runs, zero records.
+    _bad_root, bad_calls, bad_doc = _run_case('bad_lo')
+    assert bad_calls == [(0, 'raw'), (1, 'raw'), (0, 'rc')]
+    assert not any(stage == 'fine' for _, stage in bad_calls)
+    assert bad_doc['fine_checks'] == {}
+    assert bad_doc['auto_fine_check_deferrals'] == {}
+
+    # B. Independent disk-audit negatives on fine batch, fine-check rounded coarse, and deferral rounded coarse.
+    fc1_dir = valid_root / valid_rec['fine_checks']['1']['directory']
+    def0_dir = valid_root / valid_rec['auto_fine_check_deferrals']['0']['directory']
+    contradictory_diag = dict(diag_entry, margin_min_lo_K=18.0)
+    orig_read_text = Path.read_text
+
+    audit_targets = [
+        ('fine_contradictory', fc1_dir / 'batch.json', {'A': None, 'B': contradictory_diag}),
+        ('fine_bogus', fc1_dir / 'batch.json', {'A': 42, 'B': 'bogus'}),
+        ('rc_fine_contradictory', fc1_dir / 'coarse_rounded' / 'batch.json', {'A': None, 'B': contradictory_diag}),
+        ('deferral_rc_contradictory', def0_dir / 'coarse_rounded' / 'batch.json', {'A': None, 'B': contradictory_diag}),
+    ]
+    for label, target_batch, bad_wm in audit_targets:
+        assert target_batch.is_file(), f'missing target for {label}: {target_batch}'
+
+        def _mut_read(path_self, *args, _tgt=target_batch, _wm=bad_wm, **kwargs):
+            text = orig_read_text(path_self, *args, **kwargs)
+            if path_self == _tgt:
+                doc = json.loads(text)
+                doc['conditions'][0]['water_subcooling_margin'] = deepcopy(_wm)
+                return json.dumps(doc)
+            return text
+
+        with patch.object(Path, 'read_text', _mut_read):
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.audit_fine_check_evidence(valid_root, valid_rec, strict=True)
+            with pytest.raises((ValueError, pfc.FineCheckEvidenceError)):
+                opt.validate_completed_parametric_archive(valid_root)
+
+
+# ---------------------------------------------------------------------------
+# 10. r3 M1 regression: full archive with committed fine checks (pre-4d & 4d)
+#     single-field batch/summary isolation across raw, rc, passed fine, failed fine
+# ---------------------------------------------------------------------------
+
+
+def test_pr4d_r3_m1_full_fine_checked_pre4d_and_4d_batch_isolation(tmp_path, monkeypatch):
+    """r3 M1 regression: pre-4d and 4d archives with committed fine checks enforce water_margin_mode on all batch stages."""
+    from unittest.mock import patch
+    from tests.python.optimization_tm1.test_parametric_fine_check import (
+        test_all_checked_points_flipped_rerank_and_fallback_to_exploration,
+    )
+
+    # 1. Build a complete 4d archive with raw coarse, rounded coarse, passed fine (#3), and failed fine (#1).
+    work_4d = tmp_path / 'm1_full_4d'
+    work_4d.mkdir()
+    with monkeypatch.context() as mp:
+        test_all_checked_points_flipped_rerank_and_fallback_to_exploration(work_4d, mp)
+    dir_4d = work_4d / 'flip_out'
+    rec_4d = json.loads((dir_4d / 'optimization.json').read_text(encoding='utf-8'))
+    assert rec_4d['fine_checks']['1']['point_verification_status'] != 'passed_formal'
+    assert rec_4d['fine_checks']['3']['point_verification_status'] in ('passed_formal', 'passed_exploration')
+
+    # 2. Construct an exact pre-4d (63e40079 schema) clone with committed fine checks and recomputed record SHA-256s.
+    dir_pre = tmp_path / 'm1_full_pre4d'
+    shutil.copytree(dir_4d, dir_pre)
+    inp_pre_p = dir_pre / 'optimization-input.json'
+    opt_pre_p = dir_pre / 'optimization.json'
+    inp_pre = json.loads(inp_pre_p.read_text(encoding='utf-8'))
+    opt_pre = json.loads(opt_pre_p.read_text(encoding='utf-8'))
+    for doc in (inp_pre, opt_pre):
+        doc.pop('layer1_prescreen_policy', None)
+        doc.pop('failure_model', None)
+        doc.pop('failure_model_summary', None)
+    opt_pre.pop('auto_fine_check_deferrals', None)
+    for row in opt_pre.get('history') or ():
+        row.pop('water_subcooling_margin', None)
+    fcs_pre = opt_pre.get('fine_check_summary')
+    if isinstance(fcs_pre, dict):
+        fcs_pre.pop('auto_fine_checks_attempted', None)
+        fcs_pre.pop('auto_deferrals_count', None)
+        fcs_pre.pop('auto_deferred_indices', None)
+    ps_pre = opt_pre.get('analytic_prescreen')
+    if isinstance(ps_pre, dict):
+        ps_pre.pop('rejection_counts', None)
+        if isinstance(ps_pre.get('initial'), dict):
+            ps_pre['initial'].pop('rejection_counts', None)
+        for it in ps_pre.get('iterations') or ():
+            it.pop('rejection_counts', None)
+            for rd in it.get('rounds') or ():
+                rd.pop('rejection_counts', None)
+    for fc_entry in (opt_pre.get('fine_checks') or {}).values():
+        fc_entry.pop('water_subcooling_margin', None)
+        fc_json_p = dir_pre / fc_entry['record_file']
+        fc_doc = json.loads(fc_json_p.read_text(encoding='utf-8'))
+        fc_doc.pop('water_subcooling_margin', None)
+        fc_json_p.write_text(json.dumps(fc_doc, indent=2) + '\n', encoding='utf-8')
+        fc_entry['record_sha256'] = pfc._sha256_file(fc_json_p)
+    for bp in sorted(dir_pre.rglob('batch.json')):
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        for crow in bdoc.get('conditions') or ():
+            if isinstance(crow, dict):
+                crow.pop('water_subcooling_margin', None)
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+    inp_pre_p.write_text(json.dumps(inp_pre, indent=2) + '\n', encoding='utf-8')
+    opt_pre_p.write_text(json.dumps(opt_pre, indent=2) + '\n', encoding='utf-8')
+
+    # Positive controls: clean pre-4d (allow_pre_4d_archive=True) and clean 4d (allow_pre_4d_archive=False) both pass!
+    assert opt.validate_completed_parametric_archive(dir_pre, allow_pre_4d_archive=True)['status'] == 'completed'
+    assert pfc.audit_fine_check_evidence(dir_pre, opt_pre, strict=True, allow_pre_4d_archive=True)['valid'] is True
+    assert opt.validate_completed_parametric_archive(dir_4d, allow_pre_4d_archive=False)['status'] == 'completed'
+    assert pfc.audit_fine_check_evidence(dir_4d, rec_4d, strict=True, allow_pre_4d_archive=False)['valid'] is True
+
+    orig_read_text = Path.read_text
+
+    # Pre-4d single-field negatives: raw, rc, passed fine, failed fine, summary.
+    pre_dir0 = dir_pre / opt_pre['fine_checks']['0']['directory']
+    pre_dir1 = dir_pre / opt_pre['fine_checks']['1']['directory']
+    pre_dir3 = dir_pre / opt_pre['fine_checks']['3']['directory']
+    for label, target in (
+        ('raw', dir_pre / 'design_0000' / 'batch.json'),
+        ('rc', pre_dir0 / 'coarse_rounded' / 'batch.json'),
+        ('fine', pre_dir3 / 'batch.json'),
+        ('failed_fine', pre_dir1 / 'batch.json'),
+        ('summary', opt_pre_p),
+    ):
+        assert target.is_file(), f'missing pre-4d target {label}: {target}'
+
+        def _mut_pre(path_self, *args, _lbl=label, _tgt=target, **kwargs):
+            text = orig_read_text(path_self, *args, **kwargs)
+            if path_self == _tgt:
+                doc = json.loads(text)
+                if _lbl == 'summary':
+                    doc['fine_check_summary']['auto_fine_checks_attempted'] = 4
+                else:
+                    doc['conditions'][0]['water_subcooling_margin'] = {'A': None, 'B': None}
+                return json.dumps(doc)
+            return text
+
+        with patch.object(Path, 'read_text', _mut_pre):
+            with pytest.raises((ValueError, pfc.FineCheckEvidenceError)):
+                opt.validate_completed_parametric_archive(dir_pre, allow_pre_4d_archive=True)
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.audit_fine_check_evidence(
+                    dir_pre,
+                    json.loads(opt_pre_p.read_text(encoding='utf-8')),
+                    strict=True,
+                    allow_pre_4d_archive=True,
+                )
+
+    # PR 4d single-field negatives: missing water_subcooling_margin on raw/rc/fine/failed_fine, plus {'A': 42, 'B': 'bogus'}.
+    d4_dir0 = dir_4d / rec_4d['fine_checks']['0']['directory']
+    d4_dir1 = dir_4d / rec_4d['fine_checks']['1']['directory']
+    d4_dir3 = dir_4d / rec_4d['fine_checks']['3']['directory']
+    for label, target in (
+        ('raw_missing', dir_4d / 'design_0000' / 'batch.json'),
+        ('rc_missing', d4_dir0 / 'coarse_rounded' / 'batch.json'),
+        ('fine_missing', d4_dir3 / 'batch.json'),
+        ('failed_fine_missing', d4_dir1 / 'batch.json'),
+        ('fine_bogus', d4_dir3 / 'batch.json'),
+    ):
+        assert target.is_file(), f'missing 4d target {label}: {target}'
+
+        def _mut_4d(path_self, *args, _lbl=label, _tgt=target, **kwargs):
+            text = orig_read_text(path_self, *args, **kwargs)
+            if path_self == _tgt:
+                doc = json.loads(text)
+                if _lbl == 'fine_bogus':
+                    doc['conditions'][0]['water_subcooling_margin'] = {'A': 42, 'B': 'bogus'}
+                else:
+                    doc['conditions'][0].pop('water_subcooling_margin')
+                return json.dumps(doc)
+            return text
+
+        with patch.object(Path, 'read_text', _mut_4d):
+            with pytest.raises((ValueError, pfc.FineCheckEvidenceError)):
+                opt.validate_completed_parametric_archive(dir_4d, allow_pre_4d_archive=False)
+            with pytest.raises(pfc.FineCheckEvidenceError):
+                pfc.audit_fine_check_evidence(
+                    dir_4d,
+                    json.loads((dir_4d / 'optimization.json').read_text(encoding='utf-8')),
+                    strict=True,
+                    allow_pre_4d_archive=False,
+                )

@@ -1527,10 +1527,11 @@ def _load_batch_evidence(
     expected_fixed_port_x_cells: tuple[int, ...] | None = None,
     expected_inputs: Sequence[ConditionInput] | None = None,
     require_completed_batch: bool = False,
-    require_water_margin: bool = False,
-    forbid_water_margin: bool = False,
+    water_margin_mode: str = 'require',
 ) -> dict[str, Any]:
     """Load, verify, and summarize one coarse or fine condition batch for BO comparison."""
+    if water_margin_mode not in ('require', 'forbid'):
+        raise ValueError(f'unsupported water_margin_mode {water_margin_mode!r}')
     batch_path = batch_dir / 'batch.json'
     input_path = batch_dir / 'batch-input.json'
     if not batch_path.is_file():
@@ -1809,17 +1810,12 @@ def _load_batch_evidence(
             }
 
     stage_summary = summarize_stage_conditions(policy_rows)
-    if forbid_water_margin:
-        for c_row in cond_rows:
-            if isinstance(c_row, Mapping) and 'water_subcooling_margin' in c_row:
-                raise FineCheckEvidenceError(
-                    f'{label}[{c_row.get("condition_id")}]: pre-4d archive batch.json must not carry water_subcooling_margin'
-                )
     try:
         water_margins_by_cid = _extract_water_margins_from_batch_doc(
             batch_doc,
             expected_cids,
-            require_present=require_water_margin,
+            require_present=(water_margin_mode == 'require'),
+            forbid_present=(water_margin_mode == 'forbid'),
         )
     except ValueError as exc:
         raise FineCheckEvidenceError(f'{label}: {exc}') from exc
@@ -1901,16 +1897,31 @@ def _extract_water_margins_from_batch_doc(
     *,
     stage: str | None = None,
     require_present: bool = False,
+    forbid_present: bool = False,
 ) -> dict[str, dict[str, dict[str, Any] | None]]:
-    """Extract per-condition per-side water subcooling margin entries from a saved batch.json.
+    """Extract and validate per-condition per-side water subcooling margin entries from a saved batch.json.
 
-    When ``require_present=True`` (PR 4d strict mode), every expected condition must exist in
-    ``batch_doc['conditions']`` and carry a ``water_subcooling_margin`` mapping with exact
-    side keys ``{'A', 'B'}`` (each side either ``None`` or a valid margin/diagnostic mapping).
+    Modes:
+    - ``require_present=True`` (PR 4d strict mode): every expected condition must exist in
+      ``batch_doc['conditions']`` and carry a ``water_subcooling_margin`` mapping with exact
+      side keys ``{'A', 'B'}`` passing ``_validate_water_margin_side_entry``.
+    - ``forbid_present=True`` (pre-4d read-only mode): no condition row in ``batch_doc['conditions']``
+      may carry ``water_subcooling_margin``.
+    - Whenever ``water_subcooling_margin`` is present on a condition row, it is validated strictly
+      and never silently normalized.
     """
+    if require_present and forbid_present:
+        raise ValueError('cannot both require and forbid water_subcooling_margin')
     cond_list = batch_doc.get('conditions')
-    if require_present and not isinstance(cond_list, list):
+    if (require_present or forbid_present) and not isinstance(cond_list, list):
         raise ValueError('batch.json is missing conditions list for water_subcooling_margin')
+    if forbid_present:
+        for c_row in cond_list:
+            if isinstance(c_row, Mapping) and 'water_subcooling_margin' in c_row:
+                raise ValueError(
+                    f'batch.json condition {c_row.get("condition_id")!r}: pre-4d archive must not carry water_subcooling_margin'
+                )
+        return {str(cid): {'A': None, 'B': None} for cid in expected_cids}
     by_cid = {
         str(c['condition_id']): c
         for c in (cond_list or ())
@@ -1922,20 +1933,19 @@ def _extract_water_margins_from_batch_doc(
         c_row = by_cid.get(cid_s)
         if require_present and c_row is None:
             raise ValueError(f'batch.json is missing condition {cid_s!r} for water_subcooling_margin')
-        raw_wm = c_row.get('water_subcooling_margin') if isinstance(c_row, Mapping) else None
-        if require_present:
-            if not isinstance(c_row, Mapping) or 'water_subcooling_margin' not in c_row:
-                raise ValueError(f'batch.json condition {cid_s!r} is missing required water_subcooling_margin')
+        has_wm = isinstance(c_row, Mapping) and 'water_subcooling_margin' in c_row
+        if require_present and not has_wm:
+            raise ValueError(f'batch.json condition {cid_s!r} is missing required water_subcooling_margin')
+        side_map: dict[str, dict[str, Any] | None] = {'A': None, 'B': None}
+        if has_wm:
+            raw_wm = c_row['water_subcooling_margin']
             if not isinstance(raw_wm, Mapping) or set(raw_wm.keys()) != {'A', 'B'}:
                 raise ValueError(
                     f'batch.json condition {cid_s!r} water_subcooling_margin must be a mapping with keys A and B'
                 )
-        side_map: dict[str, dict[str, Any] | None] = {'A': None, 'B': None}
-        if isinstance(raw_wm, Mapping):
             for side in ('A', 'B'):
-                entry = raw_wm.get(side)
-                if require_present:
-                    _validate_water_margin_side_entry(entry, f'batch.json[{cid_s}][{side}]')
+                entry = raw_wm[side]
+                _validate_water_margin_side_entry(entry, f'batch.json[{cid_s}][{side}]')
                 if isinstance(entry, Mapping):
                     copied = deepcopy(dict(entry))
                     if stage is not None:
@@ -1980,7 +1990,7 @@ def _min_water_subcooling_margin_K(
         if not isinstance(side_map, Mapping):
             return None
         entry = side_map.get(side)
-        if not isinstance(entry, Mapping):
+        if not isinstance(entry, Mapping) or entry.get('status') != 'available':
             return None
         val = entry.get('margin_min_lo_K')
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
@@ -3148,6 +3158,7 @@ def _audit_single_fine_check_dir(
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=rounded_coarse_inputs,
                 require_completed_batch=True,
+                water_margin_mode=('forbid' if allow_pre_4d_archive else 'require'),
             )
         expected_rc_obj = rounded_coarse_ev['objectives']
         expected_rc_summary = rounded_coarse_ev['stage_summary']
@@ -3186,6 +3197,7 @@ def _audit_single_fine_check_dir(
                     expected_fixed_port_x_cells=fine_fixed,
                     expected_inputs=fine_expected_inputs,
                     require_completed_batch=True,
+                    water_margin_mode=('forbid' if allow_pre_4d_archive else 'require'),
                 )
                 recomputed = _evaluate_fine_vs_coarse(
                     rounded_coarse_ev, fine_ev, fine_metric_tol=tol,
@@ -3204,13 +3216,18 @@ def _audit_single_fine_check_dir(
                     raw_coarse_ev['objectives'], fine_ev['objectives'],
                 )
 
-    if 'water_subcooling_margin' in fc_doc:
+    if allow_pre_4d_archive:
+        if 'water_subcooling_margin' in fc_doc:
+            raise FineCheckEvidenceError(
+                f'design {idx}: pre-4d archive fine_check.json must not carry water_subcooling_margin'
+            )
+    else:
+        if 'water_subcooling_margin' not in fc_doc:
+            raise FineCheckEvidenceError(f'design {idx}: fine_check.json is missing water_subcooling_margin')
         if not _values_close(fc_doc.get('water_subcooling_margin'), expected_water_margin):
             raise FineCheckEvidenceError(
                 f'design {idx}: fine_check.json.water_subcooling_margin disagrees with recomputed batch evidence'
             )
-    elif not allow_pre_4d_archive:
-        raise FineCheckEvidenceError(f'design {idx}: fine_check.json is missing water_subcooling_margin')
 
     for fname, exp_val in (
         ('point_verification_status', expected_status),
@@ -3346,6 +3363,7 @@ def _audit_single_deferral_dir(
             expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
             expected_inputs=rounded_coarse_inputs,
             require_completed_batch=True,
+            water_margin_mode='require',
         )
 
     if rounded_coarse_ev['physical_failures']:
@@ -3467,8 +3485,7 @@ def _verify_coarse_history_rows(
                     expected_grid=space.coarse_grid,
                     expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                     expected_inputs=raw_inputs,
-                    require_water_margin=not allow_pre_4d_archive,
-                    forbid_water_margin=allow_pre_4d_archive,
+                    water_margin_mode=('forbid' if allow_pre_4d_archive else 'require'),
                 )
                 if not _values_close(row.get('objectives'), ev['objectives']):
                     raise FineCheckEvidenceError(
@@ -3568,21 +3585,23 @@ def _verify_coarse_history_rows(
                         raise FineCheckEvidenceError(
                             f'failed coarse design {idx}: pre-4d archive must not carry water_subcooling_margin'
                         )
-                    if any(
-                        isinstance(c, Mapping) and 'water_subcooling_margin' in c
-                        for c in b_doc.get('conditions', ())
-                    ):
-                        raise FineCheckEvidenceError(
-                            f'failed coarse design {idx}: pre-4d archive batch.json must not carry water_subcooling_margin'
+                    try:
+                        _extract_water_margins_from_batch_doc(
+                            b_doc, expected_cids, stage='raw_coarse', forbid_present=True,
                         )
+                    except ValueError as exc:
+                        raise FineCheckEvidenceError(f'failed coarse design {idx}: {exc}') from exc
                 else:
                     if 'water_subcooling_margin' not in row or not isinstance(row.get('water_subcooling_margin'), Mapping):
                         raise FineCheckEvidenceError(
                             f'failed coarse design {idx}: history is missing required water_subcooling_margin'
                         )
-                    exp_fail_wm = _extract_water_margins_from_batch_doc(
-                        b_doc, expected_cids, stage='raw_coarse', require_present=True,
-                    )
+                    try:
+                        exp_fail_wm = _extract_water_margins_from_batch_doc(
+                            b_doc, expected_cids, stage='raw_coarse', require_present=True,
+                        )
+                    except ValueError as exc:
+                        raise FineCheckEvidenceError(f'failed coarse design {idx}: {exc}') from exc
                     if not _values_close(row.get('water_subcooling_margin'), exp_fail_wm):
                         raise FineCheckEvidenceError(
                             f'failed coarse design {idx}: history water_subcooling_margin disagrees with coarse batch'
@@ -3823,8 +3842,13 @@ def audit_fine_check_evidence(
                     raise FineCheckEvidenceError(
                         f'design {idx}: optimization.json fine_checks.{mkey} disagrees with audited fine_check.json'
                     )
-            if 'water_subcooling_margin' in fc_doc or 'water_subcooling_margin' in entry:
-                if entry.get('water_subcooling_margin') != fc_doc.get('water_subcooling_margin'):
+            if allow_pre_4d_archive:
+                if 'water_subcooling_margin' in fc_doc or 'water_subcooling_margin' in entry:
+                    raise FineCheckEvidenceError(
+                        f'design {idx}: pre-4d archive fine_checks entry must not carry water_subcooling_margin'
+                    )
+            else:
+                if 'water_subcooling_margin' not in entry or entry.get('water_subcooling_margin') != fc_doc.get('water_subcooling_margin'):
                     raise FineCheckEvidenceError(
                         f'design {idx}: optimization.json fine_checks.water_subcooling_margin disagrees with audited fine_check.json'
                     )
@@ -4195,6 +4219,7 @@ def _run_single_point_solve(
         expected_grid=space.coarse_grid,
         expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
         expected_inputs=raw_coarse_inputs,
+        water_margin_mode='require',
     )
 
     rounding = round_parametric_design(space, row['x_decision'])
@@ -4306,6 +4331,7 @@ def _run_single_point_solve(
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=rounded_coarse_inputs,
                 require_completed_batch=True,
+                water_margin_mode='require',
             )
             coarse_rounded_rel_dir = f'{final_rel_dir}/coarse_rounded'
 
@@ -4485,6 +4511,7 @@ def _run_single_point_solve(
             expected_fixed_port_x_cells=fine_fixed_port_x_cells,
             expected_inputs=fine_inputs,
             require_completed_batch=True,
+            water_margin_mode='require',
         )
         verdict = _evaluate_fine_vs_coarse(rounded_coarse_ev, fine_ev, fine_metric_tol=fine_metric_tol)
         delta_u_f, delta_r_f = _compute_objective_deltas(
@@ -4649,7 +4676,7 @@ def _commit_staged_fine_check(
                 expected_grid=space.coarse_grid,
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=raw_coarse_inputs,
-                require_water_margin=True,
+                water_margin_mode='require',
             )
             staged_record_path = staging_dir / 'fine_check.json'
             if not staged_record_path.is_file():
@@ -5009,6 +5036,7 @@ def _commit_staged_deferral(
                 expected_grid=space.coarse_grid,
                 expected_fixed_port_x_cells=space.base_config.flags.fixed_port_x_cells,
                 expected_inputs=raw_coarse_inputs,
+                water_margin_mode='require',
             )
             staged_record_path = staging_dir / 'deferral.json'
             if not staged_record_path.is_file():
