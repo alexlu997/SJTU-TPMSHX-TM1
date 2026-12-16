@@ -257,7 +257,7 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
     spec = args.get('verify_3d')
     if not spec or not spec.get('enabled', True):
         return None
-    from .verify_3d import DEFAULT_TOP_K, FINE_METRIC_TOL, verify_candidates_3d
+    from .verify_3d import DEFAULT_TOP_K, FINE_DP_METRIC_TOL, FINE_METRIC_TOL, verify_candidates_3d
     from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 
     requested_quick = args.get('df_mode') or 'cfd_smooth'
@@ -298,6 +298,7 @@ def _run_verification_3d(designs, cases, args, control, *, artifact_dir=None):
         fine_check=spec.get('fine_check', True),
         max_fine_checks=spec.get('max_fine_checks'),
         fine_metric_tol=spec.get('fine_metric_tol', FINE_METRIC_TOL),
+        fine_dp_metric_tol=spec.get('fine_dp_metric_tol', FINE_DP_METRIC_TOL),
         k_s=args['k_s_W_mK'],
         rho_s=args['rho_s_kg_m3'],
         allow_low_re_corners=spec.get('allow_low_re_corners', False),

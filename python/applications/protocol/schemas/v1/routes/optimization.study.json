@@ -205,6 +205,13 @@
           "maximum": 0.01,
           "default": 0.01,
           "x-unit": "1"
+        },
+        "fine_dp_metric_tol": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.02,
+          "default": 0.02,
+          "x-unit": "1"
         }
       },
       "required": [],

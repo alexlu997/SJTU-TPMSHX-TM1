@@ -294,3 +294,75 @@ def test_private_and_event_examples():
     catalog.validate('sys.shutdown', 'params', {})
     with pytest.raises(ProtocolError):
         catalog.validate('sys.shutdown', 'params', {'unexpected': 1})
+
+
+def test_followup_item1_fine_dp_metric_tol_route_schemas():
+    """Item 1: route schemas accept fine_dp_metric_tol in (0, 0.02] and reject > 0.02 or <= 0."""
+    catalog = Catalog()
+    catalog.validate('optimization.fine_check', 'args', {
+        'study_dir': 'study',
+        'mode': 'auto',
+        'fine_metric_tol': 0.01,
+        'fine_dp_metric_tol': 0.02,
+    })
+    for bad in (0.0, -0.01, 0.021, True):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.fine_check', 'args', {
+                'study_dir': 'study',
+                'mode': 'auto',
+                'fine_dp_metric_tol': bad,
+            })
+
+    # Verify all three route schemas carry fine_dp_metric_tol default=0.02 and maximum=0.02.
+    routes_dir = ROOT / 'python' / 'applications' / 'protocol' / 'schemas' / 'v1' / 'routes'
+    fc_route = json.loads((routes_dir / 'optimization.fine_check.json').read_text(encoding='utf-8'))['$defs']['args']['properties']
+    opt_study_fc = json.loads((routes_dir / 'optimization.study.json').read_text(encoding='utf-8'))['$defs']['parametric_fine_check']['properties']
+    qd_v3d = json.loads((routes_dir / 'quick_design.search.json').read_text(encoding='utf-8'))['$defs']['verify_3d_options']['properties']
+    for props in (fc_route, opt_study_fc, qd_v3d):
+        assert props['fine_dp_metric_tol']['maximum'] == 0.02
+        assert props['fine_dp_metric_tol']['default'] == 0.02
+        assert props['fine_metric_tol']['maximum'] == 0.01
+
+    # Validate real route payloads for quick_design.search and optimization.study fine_dp_metric_tol.
+    qd_base = {'screening_record': 'quick_design.json', 'output_dir': 'out', 'verify_3d': {'enabled': True}}
+    catalog.validate('quick_design.search', 'args', {**qd_base, 'verify_3d': {'enabled': True, 'fine_dp_metric_tol': 0.02}})
+    catalog.validate('quick_design.search', 'args', {**qd_base, 'verify_3d': {'enabled': True, 'fine_dp_metric_tol': 0.005}})
+    for bad in (0.0, 0.021, True):
+        with pytest.raises(ProtocolError):
+            catalog.validate('quick_design.search', 'args', {**qd_base, 'verify_3d': {'enabled': True, 'fine_dp_metric_tol': bad}})
+
+    opt_study_base = {
+        'format': 'optimization_parametric_v1',
+        'config': configs.ComputeConfig().to_dict(),
+        'conditions': None,
+        'parametric_space': {'variables': ['L_cell_mm', 't_wall_mm'], 'bounds': [[4.0, 8.0], [0.3, 0.6]]},
+        'parametric_requirements': {
+            'objective_mode': 'pareto_q_dp',
+            'conditions': {'C1': {'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0}},
+        },
+        'method': 'sobol',
+        'n_init': 2,
+        'n_iter': 0,
+        'q_batch': 1,
+        'seed': 7,
+        'output_dir': 'out',
+    }
+    catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': 0.02}})
+    catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': 0.005}})
+    for bad in (0.0, 0.021, True):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': bad}})
+
+
+def test_followup_r3_l3_protocol_failure_summary_counter_names():
+    """r3 R2-L3: docs/protocol.md lists all six exact failure_model_summary iteration counter keys."""
+    text = (ROOT / 'docs' / 'protocol.md').read_text(encoding='utf-8')
+    for key in (
+        'trigger_active_iterations',
+        'active_iterations',
+        'no_fittable_channel_iterations',
+        'margin_active_iterations',
+        'residual_active_iterations',
+        'fallback_iterations',
+    ):
+        assert f'`{key}`' in text

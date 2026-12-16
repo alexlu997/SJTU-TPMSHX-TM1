@@ -56,6 +56,13 @@
           "default": 0.01,
           "x-unit": "1"
         },
+        "fine_dp_metric_tol": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.02,
+          "default": 0.02,
+          "x-unit": "1"
+        },
         "k_fine": {"type": "integer", "minimum": 1, "maximum": 3},
         "max_extra_after_flips": {"type": "integer", "minimum": 0, "maximum": 2},
         "workers": {"type": "integer", "minimum": 1}

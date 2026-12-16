@@ -26,12 +26,14 @@ from tm1.file_io.metrics_io import load_metrics
 from tm1.file_io.output_lock import LockBusy, hold_lock
 from tm1.file_io.result_io import load_result, load_result_header
 from tm1.file_io.text_file import write_text
+from tm1.model_configs.model_parameters import load_model_parameters
 from tm1.physical_models.range_policy import parameter_bounds
 from tm1.postprocess.claims import DESIGN_GATES, claim_fields
 from tm1.postprocess.research_admission import DEFAULT_MAX_LOW_RE_HEAT_SHARE
 from tm1.postprocess.verification_policy import (
     BO_FINE_METRIC_NATIVE_SPECS,
     BO_FINE_METRICS,
+    FINE_DP_METRIC_TOL,
     FINE_METRIC_TOL,
     PER_SIDE_ACCURACY_STATEMENT,
     bo_expected_metric_specs,
@@ -39,6 +41,7 @@ from tm1.postprocess.verification_policy import (
     compare_coarse_fine_metrics,
     detect_transfer_and_extrapolation_flags,
     summarize_stage_conditions,
+    validate_fine_dp_metric_tol,
     validate_fine_metric_tol,
     validate_parametric_research_policy,
     validate_strict_refinement,
@@ -88,6 +91,10 @@ DEFAULT_POOL_MAX_GLOBAL = 16384
 FINE_CHECK_FORMAT = 'parametric_fine_check_v1'
 DEFERRAL_FORMAT = 'parametric_fine_check_deferral_v1'
 FINE_CHECK_WATER_SUBCOOLING_TIER_K = 15.0
+# The water property range ends at 363.15 K in model_parameters_v1.json.
+# That limit lies about 9.0 K below T_sat (~372.15 K) at the F-2 local pressure (~97.8 kPa, not 1 atm).
+# Setting a 6.0 K floor (357.15 K) matches the 15.0 K subcooling tier there until a fine check measures the actual shift.
+FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0
 DEFAULT_K_FINE = 3
 DEFAULT_MAX_EXTRA_AFTER_FLIPS = 2
 MAX_K_FINE = 3
@@ -284,6 +291,7 @@ _ALLOWED_FINE_CHECK_CONFIG_KEYS = frozenset({
     'fine_grid',
     'fine_fixed_port_x_cells',
     'fine_metric_tol',
+    'fine_dp_metric_tol',
 })
 
 # Verified PR 527 fixed-port D+YZ coarse-to-fine grid pairings.
@@ -322,6 +330,7 @@ def default_fine_check_config(*, enabled: bool = True) -> dict[str, Any]:
         'fine_grid': None,
         'fine_fixed_port_x_cells': None,
         'fine_metric_tol': FINE_METRIC_TOL,
+        'fine_dp_metric_tol': FINE_DP_METRIC_TOL,
     }
 
 
@@ -377,6 +386,7 @@ def normalize_fine_check_config(raw: Mapping[str, Any] | None) -> dict[str, Any]
                 f'fine_check.max_fine_checks ({raw_max!r}) must equal k_fine + max_extra_after_flips ({max_checks})'
             )
     tol = validate_fine_metric_tol(raw.get('fine_metric_tol', FINE_METRIC_TOL))
+    dp_tol = validate_fine_dp_metric_tol(raw.get('fine_dp_metric_tol', FINE_DP_METRIC_TOL))
     fine_grid = _validate_int_tuple(raw.get('fine_grid'), 3, 'fine_grid', minimum=3)
     fine_fixed = _validate_int_tuple(
         raw.get('fine_fixed_port_x_cells'), 5, 'fine_fixed_port_x_cells', minimum=2,
@@ -393,6 +403,7 @@ def normalize_fine_check_config(raw: Mapping[str, Any] | None) -> dict[str, Any]
         'fine_grid': list(fine_grid) if fine_grid is not None else None,
         'fine_fixed_port_x_cells': list(fine_fixed) if fine_fixed is not None else None,
         'fine_metric_tol': tol,
+        'fine_dp_metric_tol': dp_tol,
     }
 
 
@@ -2306,26 +2317,97 @@ def _annotate_water_margin_stage(
     return out
 
 
-def _min_water_subcooling_margin_K(
+def _water_stage_values(
     margins: Mapping[str, Any] | None,
     water_pairs: Sequence[tuple[str, str]],
-) -> float | None:
-    """Return min_{water cond, side} margin_min_lo_K, or None if any water side is missing or nonfinite."""
+    field: str,
+) -> list[float] | None:
+    """Return finite float values for ``field`` across all water (condition, side) pairs, or None."""
     if not water_pairs or not isinstance(margins, Mapping):
         return None
     vals: list[float] = []
     for cid, side in water_pairs:
         side_map = margins.get(cid)
-        if not isinstance(side_map, Mapping):
-            return None
-        entry = side_map.get(side)
+        entry = side_map.get(side) if isinstance(side_map, Mapping) else None
         if not isinstance(entry, Mapping) or entry.get('status') != 'available':
             return None
-        val = entry.get('margin_min_lo_K')
+        val = entry.get(field)
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
             return None
         vals.append(float(val))
-    return min(vals) if vals else None
+    return vals or None
+
+
+def _water_prop_upper_K() -> float:
+    """Return the original upper water temperature bound (K) from model_parameters_v1.json."""
+    return float(load_model_parameters()['water']['temperature_range_K'][1])
+
+
+def _effective_water_tier_thresholds(
+    fine_checks: Mapping[str, Any],
+    water_pairs: Sequence[tuple[str, str]],
+    *,
+    source_indices: Sequence[int] | None = None,
+) -> tuple[float, float, list[int]]:
+    """Compute monotonic coarse-to-fine water tier thresholds from committed fine checks."""
+    b_subcool, b_prop = float(FINE_CHECK_WATER_SUBCOOLING_TIER_K), float(FINE_CHECK_WATER_PROP_BIAS_FLOOR_K)
+    if not water_pairs:
+        return b_subcool, b_prop, []
+    idx_iter = list(source_indices) if source_indices is not None else sorted(
+        int(k) for k in fine_checks if isinstance(k, str) and k.isdigit()
+    )
+    used_sources: list[int] = []
+    for idx in idx_iter:
+        entry = fine_checks.get(str(idx), fine_checks.get(idx))
+        wm = entry.get('water_subcooling_margin') if isinstance(entry, Mapping) else None
+        rc_wm = wm.get('rounded_coarse') if isinstance(wm, Mapping) else None
+        fn_wm = wm.get('fine') if isinstance(wm, Mapping) else None
+        if not isinstance(rc_wm, Mapping) or not isinstance(fn_wm, Mapping):
+            if source_indices is not None:
+                raise FineCheckEvidenceError(f'water bias source fine_checks[{idx}] lacks paired coarse/fine water evidence')
+            continue
+        found_pair = False
+        for cid, side in water_pairs:
+            rc_e = rc_wm[cid].get(side) if isinstance(rc_wm.get(cid), Mapping) else None
+            fn_e = fn_wm[cid].get(side) if isinstance(fn_wm.get(cid), Mapping) else None
+            if (not isinstance(rc_e, Mapping) or rc_e.get('status') != 'available'
+                    or not isinstance(fn_e, Mapping) or fn_e.get('status') != 'available'):
+                continue
+            vals = (rc_e.get('margin_min_lo_K'), fn_e.get('margin_min_lo_K'), rc_e.get('tmax_K'), fn_e.get('tmax_K'))
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in vals):
+                continue
+            found_pair = True
+            b_subcool = max(b_subcool, max(0.0, float(vals[0]) - float(vals[1])))
+            b_prop = max(b_prop, max(0.0, float(vals[3]) - float(vals[2])))
+        if found_pair:
+            used_sources.append(int(idx))
+        elif source_indices is not None:
+            raise FineCheckEvidenceError(f'water bias source fine_checks[{idx}] lacks available paired water margins')
+    return b_subcool, b_prop, sorted(set(used_sources))
+
+
+def _water_tier_metrics(
+    margins: Mapping[str, Any] | None,
+    water_pairs: Sequence[tuple[str, str]],
+    *,
+    b_subcool_K: float,
+    b_prop_K: float,
+    prop_upper_K: float,
+    enforce_prop_ceiling: bool,
+) -> tuple[bool, float | None, float | None, float | None]:
+    """Return (is_tier1, worst_predicted_headroom_K, min_subcool_K, max_tmax_K) for one stage."""
+    m_vals = _water_stage_values(margins, water_pairs, 'margin_min_lo_K')
+    t_vals = _water_stage_values(margins, water_pairs, 'tmax_K')
+    m_min = min(m_vals) if m_vals is not None else None
+    t_max = max(t_vals) if t_vals is not None else None
+    if m_min is None or (enforce_prop_ceiling and t_max is None):
+        return False, None, m_min, t_max
+    subcool_hr = m_min - b_subcool_K
+    if enforce_prop_ceiling:
+        assert t_max is not None
+        prop_hr = (prop_upper_K - t_max) - b_prop_K
+        return (subcool_hr >= 0.0 and prop_hr >= 0.0), min(subcool_hr, prop_hr), m_min, t_max
+    return (subcool_hr >= 0.0), subcool_hr, m_min, t_max
 
 
 def _build_water_subcooling_record(
@@ -2565,20 +2647,22 @@ def _evaluate_fine_vs_coarse(
     fine_ev: Mapping[str, Any],
     *,
     fine_metric_tol: float,
+    fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
 ) -> dict[str, Any]:
     """Compare verified coarse and fine evidence under BO mode and classify the single-point status."""
     tol = validate_fine_metric_tol(fine_metric_tol)
+    dp_tol = validate_fine_dp_metric_tol(fine_dp_metric_tol)
     coarse_rows = coarse_ev['policy_rows']
     fine_rows = fine_ev['policy_rows']
     coarse_summary = coarse_ev['stage_summary']
     fine_summary = fine_ev['stage_summary']
 
     comparison = compare_coarse_fine_metrics(
-        coarse_rows, fine_rows, rel_tol=tol, mode='bo', id_key='condition_id',
+        coarse_rows, fine_rows, rel_tol=tol, dp_rel_tol=dp_tol, mode='bo', id_key='condition_id',
     )
     flip_reasons = check_fine_grid_flips(
         coarse_rows, fine_rows, coarse_summary, fine_summary, comparison,
-        fine_metric_tol=tol, mode='bo', id_key='condition_id',
+        fine_metric_tol=tol, fine_dp_metric_tol=dp_tol, mode='bo', id_key='condition_id',
     )
 
     # Verify study-wide per-side drag basis consistency across coarse and fine rows.
@@ -2593,6 +2677,7 @@ def _evaluate_fine_vs_coarse(
             coarse_rows,
             fine_ev['diagnostic_metric_rows'],
             rel_tol=tol,
+            dp_rel_tol=dp_tol,
             mode='bo',
             id_key='condition_id',
         )
@@ -3075,6 +3160,7 @@ _FINE_CHECK_ENTRY_MIRROR_KEYS = (
     'fine_grid',
     'fine_fixed_port_x_cells',
     'fine_metric_tol',
+    'fine_dp_metric_tol',
     'rounding',
     'low_re_heat_share',
     'point_verification_status',
@@ -3096,8 +3182,13 @@ _DEFERRAL_ENTRY_MIRROR_KEYS = (
     'record_file',
     'reason',
     'tier_threshold_K',
+    'water_prop_upper_K',
+    'water_tmax_bias_K',
+    'bias_source_indices',
     'raw_coarse_min_margin_lo_K',
     'rounded_coarse_min_margin_lo_K',
+    'raw_coarse_max_tmax_K',
+    'rounded_coarse_max_tmax_K',
     'coarse_grid',
     'rounding',
     'water_subcooling_margin',
@@ -3922,6 +4013,16 @@ def _audit_single_fine_check_dir(
         raise FineCheckEvidenceError(f'design {idx}: unexpected fine_fixed_port_x_cells')
 
     tol = validate_fine_metric_tol(fc_doc.get('fine_metric_tol', FINE_METRIC_TOL))
+    if allow_pre_4d_archive:
+        if 'fine_dp_metric_tol' in fc_doc:
+            raise FineCheckEvidenceError(
+                f'design {idx}: pre-4d archive fine_check.json must not carry fine_dp_metric_tol'
+            )
+        dp_tol = tol
+    else:
+        if 'fine_dp_metric_tol' not in fc_doc:
+            raise FineCheckEvidenceError(f'design {idx}: fine_check.json is missing required fine_dp_metric_tol')
+        dp_tol = validate_fine_dp_metric_tol(fc_doc['fine_dp_metric_tol'])
     saved_rounding = fc_doc.get('rounding')
     if not isinstance(saved_rounding, Mapping):
         raise FineCheckEvidenceError(f'design {idx}: fine_check.json missing rounding record')
@@ -4040,7 +4141,7 @@ def _audit_single_fine_check_dir(
                     water_margin_mode=('forbid' if allow_pre_4d_archive else 'require'),
                 )
                 recomputed = _evaluate_fine_vs_coarse(
-                    rounded_coarse_ev, fine_ev, fine_metric_tol=tol,
+                    rounded_coarse_ev, fine_ev, fine_metric_tol=tol, fine_dp_metric_tol=dp_tol,
                 )
                 expected_status = recomputed['point_verification_status']
                 expected_failure_kind = recomputed['failure_kind']
@@ -4050,6 +4151,14 @@ def _audit_single_fine_check_dir(
                 expected_fine_cc = recomputed['fine_constraint_checks']
                 expected_comparison = recomputed['comparison']
                 expected_diag_comparison = recomputed['diagnostic_comparison']
+                if allow_pre_4d_archive:
+                    _pre4d_omit = ('dp_tolerance_rel', 'metric_tolerances_rel', 'limiting_rel_diff')
+                    if isinstance(expected_comparison, Mapping):
+                        expected_comparison = {k: v for k, v in expected_comparison.items() if k not in _pre4d_omit}
+                    if isinstance(expected_diag_comparison, Mapping):
+                        expected_diag_comparison = {
+                            k: v for k, v in expected_diag_comparison.items() if k not in _pre4d_omit
+                        }
                 expected_low_re = _build_low_re_record(raw_coarse_ev, rounded_coarse_ev, fine_ev)
                 expected_water_margin = _build_water_subcooling_record(raw_coarse_ev, rounded_coarse_ev, fine_ev)
                 expected_du_f, expected_dr_f = _compute_objective_deltas(
@@ -4113,6 +4222,15 @@ def _audit_single_fine_check_dir(
             )
 
 
+def _enforce_water_prop_ceiling(frozen: Mapping[str, Any] | None, space: ParametricSpace) -> bool:
+    """Return True when water property within_margin (>363.15 K) is rejected under strict extrap policy."""
+    if isinstance(frozen, Mapping):
+        l1 = frozen.get('layer1_prescreen_policy')
+        if isinstance(l1, Mapping) and isinstance(l1.get('effective_preparation_extrap_allow'), bool):
+            return not l1['effective_preparation_extrap_allow']
+    return not resolve_preparation_extrap_allow(space.base_config)
+
+
 def _audit_single_deferral_dir(
     *,
     root: Path,
@@ -4126,6 +4244,9 @@ def _audit_single_deferral_dir(
     policy: Mapping[str, Any],
     expected_cids: Sequence[str],
     raw_coarse_ev: Mapping[str, Any],
+    fine_checks: Mapping[str, Any] | None = None,
+    enforce_prop_ceiling: bool | None = None,
+    deferral_revision: int | None = None,
 ) -> None:
     """Recompute and verify all fields of one deferral.json against its on-disk rounded-coarse batch."""
     if not isinstance(def_doc, Mapping) or def_doc.get('format') != DEFERRAL_FORMAT:
@@ -4142,8 +4263,6 @@ def _audit_single_deferral_dir(
         raise FineCheckEvidenceError(f'design {idx}: deferral.json record_file mismatch')
     if def_doc.get('reason') != 'rounded_coarse_water_subcooling_below_tier':
         raise FineCheckEvidenceError(f'design {idx}: unsupported deferral reason {def_doc.get("reason")!r}')
-    if not _values_close(def_doc.get('tier_threshold_K'), FINE_CHECK_WATER_SUBCOOLING_TIER_K):
-        raise FineCheckEvidenceError(f'design {idx}: deferral tier_threshold_K mismatch')
     if def_doc.get('policy') != policy:
         raise FineCheckEvidenceError(f'design {idx}: deferral.json policy disagrees with frozen study policy')
     coarse_grid = _validate_int_tuple(def_doc.get('coarse_grid'), 3, 'coarse_grid', minimum=2)
@@ -4153,6 +4272,36 @@ def _audit_single_deferral_dir(
     water_pairs = _study_water_pairs(space)
     if not water_pairs:
         raise FineCheckEvidenceError(f'design {idx}: water deferral recorded on a study without water sides')
+
+    enforce_prop = (not resolve_preparation_extrap_allow(space.base_config)
+                    if enforce_prop_ceiling is None else bool(enforce_prop_ceiling))
+    prop_upper_K = _water_prop_upper_K()
+    raw_sources = def_doc.get('bias_source_indices')
+    if (not isinstance(raw_sources, list) or raw_sources != sorted(set(raw_sources))
+            or any(type(v) is not int or v < 0 or v == idx for v in raw_sources)):
+        raise FineCheckEvidenceError(f'design {idx}: invalid deferral bias_source_indices {raw_sources!r}')
+    fc_map = fine_checks if isinstance(fine_checks, Mapping) else {}
+    if deferral_revision is not None:
+        prior_checks = {
+            k: v for k, v in fc_map.items()
+            if isinstance(v, Mapping)
+            and type(v.get('published_revision')) is int
+            and v['published_revision'] < deferral_revision
+        }
+    else:
+        prior_checks = fc_map
+    exp_subcool, exp_prop, exp_sources = _effective_water_tier_thresholds(prior_checks, water_pairs)
+    if raw_sources != exp_sources:
+        raise FineCheckEvidenceError(
+            f'design {idx}: deferral bias_source_indices {raw_sources!r} differs from recomputed {exp_sources!r}'
+        )
+    for field_name, exp_val in (
+        ('tier_threshold_K', exp_subcool),
+        ('water_prop_upper_K', prop_upper_K if enforce_prop else None),
+        ('water_tmax_bias_K', exp_prop if enforce_prop else None),
+    ):
+        if not _exact_values_equal(def_doc.get(field_name), exp_val):
+            raise FineCheckEvidenceError(f'design {idx}: deferral {field_name} mismatch')
 
     saved_rounding = def_doc.get('rounding')
     if not isinstance(saved_rounding, Mapping):
@@ -4241,20 +4390,21 @@ def _audit_single_deferral_dir(
                         f'design {idx}[{cid}]: deferral batch.json water_subcooling_margin disagrees with {res_rel}'
                     )
 
-    raw_min = _min_water_subcooling_margin_K(raw_coarse_ev.get('water_subcooling_margin'), water_pairs)
-    rc_min = _min_water_subcooling_margin_K(rounded_coarse_ev.get('water_subcooling_margin'), water_pairs)
-    if raw_min is None or raw_min < FINE_CHECK_WATER_SUBCOOLING_TIER_K:
-        raise FineCheckEvidenceError(
-            f'design {idx}: deferral requires Tier-1 raw coarse water margin >= {FINE_CHECK_WATER_SUBCOOLING_TIER_K} K, got {raw_min!r}'
-        )
-    if rc_min is not None and rc_min >= FINE_CHECK_WATER_SUBCOOLING_TIER_K:
-        raise FineCheckEvidenceError(
-            f'design {idx}: deferral requires rounded coarse water margin < {FINE_CHECK_WATER_SUBCOOLING_TIER_K} K or missing, got {rc_min!r}'
-        )
-    if not _values_close(def_doc.get('raw_coarse_min_margin_lo_K'), raw_min):
-        raise FineCheckEvidenceError(f'design {idx}: deferral raw_coarse_min_margin_lo_K mismatch')
-    if not _values_close(def_doc.get('rounded_coarse_min_margin_lo_K'), rc_min):
-        raise FineCheckEvidenceError(f'design {idx}: deferral rounded_coarse_min_margin_lo_K mismatch')
+    tier_kw = dict(b_subcool_K=exp_subcool, b_prop_K=exp_prop, prop_upper_K=prop_upper_K, enforce_prop_ceiling=enforce_prop)
+    raw_is_t1, _, raw_min, raw_tmax = _water_tier_metrics(raw_coarse_ev.get('water_subcooling_margin'), water_pairs, **tier_kw)
+    rc_is_t1, _, rc_min, rc_tmax = _water_tier_metrics(rounded_coarse_ev.get('water_subcooling_margin'), water_pairs, **tier_kw)
+    if not raw_is_t1:
+        raise FineCheckEvidenceError(f'design {idx}: deferral requires Tier-1 raw coarse water metrics (m={raw_min!r}, tmax={raw_tmax!r})')
+    if rc_is_t1:
+        raise FineCheckEvidenceError(f'design {idx}: deferral requires rounded coarse water metrics below Tier 1 (m={rc_min!r}, tmax={rc_tmax!r})')
+    for field_name, exp_val in (
+        ('raw_coarse_min_margin_lo_K', raw_min),
+        ('rounded_coarse_min_margin_lo_K', rc_min),
+        ('raw_coarse_max_tmax_K', raw_tmax),
+        ('rounded_coarse_max_tmax_K', rc_tmax),
+    ):
+        if not _values_close(def_doc.get(field_name), exp_val):
+            raise FineCheckEvidenceError(f'design {idx}: deferral {field_name} mismatch')
 
     expected_wm_rec = _build_water_subcooling_record(raw_coarse_ev, rounded_coarse_ev, None)
     if not _values_close(def_doc.get('water_subcooling_margin'), expected_wm_rec):
@@ -4811,6 +4961,10 @@ def audit_fine_check_evidence(
                     raise FineCheckEvidenceError(
                         f'design {idx}: pre-4d archive fine_checks entry must not carry water_subcooling_margin'
                     )
+                if 'fine_dp_metric_tol' in fc_doc or 'fine_dp_metric_tol' in entry:
+                    raise FineCheckEvidenceError(
+                        f'design {idx}: pre-4d archive fine_checks entry must not carry fine_dp_metric_tol'
+                    )
             else:
                 if 'water_subcooling_margin' not in entry or entry.get('water_subcooling_margin') != fc_doc.get('water_subcooling_margin'):
                     raise FineCheckEvidenceError(
@@ -4914,6 +5068,19 @@ def audit_fine_check_evidence(
                 policy=policy,
                 expected_cids=expected_cids,
                 raw_coarse_ev=coarse_ev_by_idx[idx],
+                fine_checks={
+                    str(k): {
+                        **audited_fine_checks[k],
+                        'published_revision': (fine_checks.get(str(k)) or {}).get('published_revision'),
+                    }
+                    for k in audited_fine_checks
+                },
+                enforce_prop_ceiling=_enforce_water_prop_ceiling(frozen, space),
+                deferral_revision=(
+                    entry.get('published_revision')
+                    if type(entry.get('published_revision')) is int
+                    else None
+                ),
             )
             for mkey in _DEFERRAL_ENTRY_MIRROR_KEYS:
                 if entry.get(mkey) != def_doc.get(mkey):
@@ -4973,13 +5140,37 @@ def audit_fine_check_evidence(
                 f'published_revision values {sorted(pub_revs)!r} must form a unique continuous sequence 1..{n_events}'
             )
 
-    # Validate study-wide automatic fine-check budget and normalized config.
+    # Validate study-wide automatic fine-check budget, normalized config, and tolerance consistency.
     fc_cfg_saved = record.get('fine_check_config')
+    frozen_fc_raw = frozen.get('fine_check')
+    if allow_pre_4d_archive and any(isinstance(c, Mapping) and 'fine_dp_metric_tol' in c for c in (fc_cfg_saved, frozen_fc_raw)):
+        errors.append('pre-4d archive fine_check config must not carry fine_dp_metric_tol')
     try:
         norm_fc_cfg = normalize_fine_check_config(fc_cfg_saved) if fc_cfg_saved is not None else None
+        frozen_fc_cfg = normalize_fine_check_config(frozen_fc_raw) if frozen_fc_raw is not None else None
     except Exception as exc:
         errors.append(f'invalid fine_check_config: {exc}')
         norm_fc_cfg = None
+        frozen_fc_cfg = None
+    if norm_fc_cfg is not None and frozen_fc_cfg is not None:
+        tol_diff = norm_fc_cfg['fine_metric_tol'] != frozen_fc_cfg['fine_metric_tol']
+        dp_diff = (not allow_pre_4d_archive) and (norm_fc_cfg['fine_dp_metric_tol'] != frozen_fc_cfg['fine_dp_metric_tol'])
+        if tol_diff or dp_diff:
+            errors.append('fine_check_config tolerances disagree with frozen optimization-input.json fine_check')
+    eff_tol_cfg = norm_fc_cfg if norm_fc_cfg is not None else frozen_fc_cfg
+    seen_point_tols: set[tuple[float, float | None]] = set()
+    for idx, fc_doc in audited_fine_checks.items():
+        pt_tol = float(fc_doc['fine_metric_tol'])
+        pt_dp = None if allow_pre_4d_archive else float(fc_doc['fine_dp_metric_tol'])
+        if eff_tol_cfg is not None:
+            if pt_tol != float(eff_tol_cfg['fine_metric_tol']) or (
+                not allow_pre_4d_archive and pt_dp != float(eff_tol_cfg['fine_dp_metric_tol'])
+            ):
+                errors.append(f'design {idx}: fine_check.json tolerances disagree with study fine_check_config')
+        else:
+            seen_point_tols.add((pt_tol, pt_dp))
+    if eff_tol_cfg is None and len(seen_point_tols) > 1:
+        errors.append('committed fine_checks disagree on fine-check tolerances')
     auto_attempted, _auto_flips, allowed_total, _max_checks = _auto_budget_state(record, norm_fc_cfg)
     if auto_attempted > allowed_total or auto_attempted > MAX_AUTO_FINE_CHECKS:
         errors.append(
@@ -5161,6 +5352,7 @@ def _run_single_point_solve(
     fine_grid: tuple[int, int, int],
     fine_fixed_port_x_cells: tuple[int, ...] | None,
     fine_metric_tol: float,
+    fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
     trigger: str,
     control: RunControl,
     workers: int | None,
@@ -5168,6 +5360,10 @@ def _run_single_point_solve(
     pause_check=None,
     allow_water_subcooling_deferral: bool = False,
     water_pairs: Sequence[tuple[str, str]] = (),
+    water_tier_subcool_K: float = FINE_CHECK_WATER_SUBCOOLING_TIER_K,
+    water_tier_prop_bias_K: float = FINE_CHECK_WATER_PROP_BIAS_FLOOR_K,
+    water_bias_source_indices: Sequence[int] = (),
+    enforce_water_prop_ceiling: bool | None = None,
 ) -> tuple[Path, dict[str, Any], str, bool]:
     """Run one single-point fine check with manufacturable rounding in an isolated staging directory.
 
@@ -5231,6 +5427,7 @@ def _run_single_point_solve(
                     list(fine_fixed_port_x_cells) if fine_fixed_port_x_cells is not None else None
                 ),
                 'fine_metric_tol': float(fine_metric_tol),
+                'fine_dp_metric_tol': float(fine_dp_metric_tol),
                 'policy': deepcopy(policy),
                 'rounding': rounding_record,
                 'low_re_heat_share': _build_low_re_record(raw_coarse_ev, None, None),
@@ -5353,6 +5550,7 @@ def _run_single_point_solve(
                     list(fine_fixed_port_x_cells) if fine_fixed_port_x_cells is not None else None
                 ),
                 'fine_metric_tol': float(fine_metric_tol),
+                'fine_dp_metric_tol': float(fine_dp_metric_tol),
                 'policy': deepcopy(policy),
                 'rounding': rounding_record,
                 'low_re_heat_share': _build_low_re_record(raw_coarse_ev, rounded_coarse_ev, None),
@@ -5378,15 +5576,16 @@ def _run_single_point_solve(
             record_sha = _sha256_file(record_path)
             return staging_dir, fc_record, record_sha, False
 
-        # Priority (c): clean rounded_coarse on a Tier-1 water candidate whose rounded water margin drops < 15 K.
+        # Priority (c): clean rounded_coarse on a Tier-1 water candidate that drops below active Tier-1 bounds.
         if allow_water_subcooling_deferral and water_pairs:
-            raw_min_margin = _min_water_subcooling_margin_K(raw_coarse_ev.get('water_subcooling_margin'), water_pairs)
-            rc_min_margin = _min_water_subcooling_margin_K(rounded_coarse_ev.get('water_subcooling_margin'), water_pairs)
-            if (
-                raw_min_margin is not None
-                and raw_min_margin >= FINE_CHECK_WATER_SUBCOOLING_TIER_K
-                and (rc_min_margin is None or rc_min_margin < FINE_CHECK_WATER_SUBCOOLING_TIER_K)
-            ):
+            enforce_prop = (not resolve_preparation_extrap_allow(space.base_config)
+                            if enforce_water_prop_ceiling is None else bool(enforce_water_prop_ceiling))
+            prop_upper_K = _water_prop_upper_K()
+            t_kw = dict(b_subcool_K=float(water_tier_subcool_K), b_prop_K=float(water_tier_prop_bias_K),
+                        prop_upper_K=prop_upper_K, enforce_prop_ceiling=enforce_prop)
+            raw_is_t1, _, raw_min_margin, raw_max_tmax = _water_tier_metrics(raw_coarse_ev.get('water_subcooling_margin'), water_pairs, **t_kw)
+            rc_is_t1, _, rc_min_margin, rc_max_tmax = _water_tier_metrics(rounded_coarse_ev.get('water_subcooling_margin'), water_pairs, **t_kw)
+            if raw_is_t1 and not rc_is_t1:
                 def_final_rel_dir = f'fine_checks/deferral_design_{design_index:04d}_{run_tag}'
                 def_rc_rel_dir = (
                     str(row['directory'])
@@ -5415,11 +5614,16 @@ def _run_single_point_solve(
                     'directory': def_final_rel_dir,
                     'record_file': f'{def_final_rel_dir}/deferral.json',
                     'reason': 'rounded_coarse_water_subcooling_below_tier',
-                    'tier_threshold_K': FINE_CHECK_WATER_SUBCOOLING_TIER_K,
-                    'raw_coarse_min_margin_lo_K': float(raw_min_margin),
+                    'tier_threshold_K': float(water_tier_subcool_K),
+                    'water_prop_upper_K': float(prop_upper_K) if enforce_prop else None,
+                    'water_tmax_bias_K': float(water_tier_prop_bias_K) if enforce_prop else None,
+                    'bias_source_indices': sorted(int(v) for v in water_bias_source_indices),
+                    'raw_coarse_min_margin_lo_K': float(raw_min_margin) if raw_min_margin is not None else None,
                     'rounded_coarse_min_margin_lo_K': (
                         float(rc_min_margin) if rc_min_margin is not None else None
                     ),
+                    'raw_coarse_max_tmax_K': float(raw_max_tmax) if raw_max_tmax is not None else None,
+                    'rounded_coarse_max_tmax_K': float(rc_max_tmax) if rc_max_tmax is not None else None,
                     'coarse_grid': list(space.coarse_grid),
                     'coarse_fixed_port_x_cells': (
                         list(space.base_config.flags.fixed_port_x_cells)
@@ -5477,7 +5681,9 @@ def _run_single_point_solve(
             require_completed_batch=True,
             water_margin_mode='require',
         )
-        verdict = _evaluate_fine_vs_coarse(rounded_coarse_ev, fine_ev, fine_metric_tol=fine_metric_tol)
+        verdict = _evaluate_fine_vs_coarse(
+            rounded_coarse_ev, fine_ev, fine_metric_tol=fine_metric_tol, fine_dp_metric_tol=fine_dp_metric_tol,
+        )
         delta_u_f, delta_r_f = _compute_objective_deltas(
             raw_coarse_ev['objectives'], verdict['fine_objectives'],
         )
@@ -5510,6 +5716,7 @@ def _run_single_point_solve(
                 list(fine_fixed_port_x_cells) if fine_fixed_port_x_cells is not None else None
             ),
             'fine_metric_tol': float(fine_metric_tol),
+            'fine_dp_metric_tol': float(fine_dp_metric_tol),
             'policy': deepcopy(policy),
             'rounding': rounding_record,
             'low_re_heat_share': _build_low_re_record(raw_coarse_ev, rounded_coarse_ev, fine_ev),
@@ -5542,6 +5749,39 @@ def _run_single_point_solve(
         shutil.rmtree(rc_staging_dir, ignore_errors=True)
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
+
+
+def _check_study_tolerance_consistency(
+    record: Mapping[str, Any],
+    frozen: Mapping[str, Any],
+    *,
+    req_tol: float,
+    req_dp_tol: float,
+) -> None:
+    """Reject a fine-check request whose tolerances differ from the study's stored config or committed checks."""
+    raw_stored = record.get('fine_check_config')
+    if raw_stored is None:
+        raw_stored = frozen.get('fine_check')
+    stored_cfg = normalize_fine_check_config(raw_stored) if raw_stored is not None else None
+    if stored_cfg is not None:
+        s_tol, s_dp = float(stored_cfg['fine_metric_tol']), float(stored_cfg['fine_dp_metric_tol'])
+        if s_tol != req_tol or s_dp != req_dp_tol:
+            raise FineCheckBudgetConflictError(
+                f'study already has stored fine-check tolerances (fine_metric_tol={s_tol}, '
+                f'fine_dp_metric_tol={s_dp}); requested ({req_tol}, {req_dp_tol}) differs; '
+                f'a new study is needed for a different tolerance'
+            )
+    for key, entry in (record.get('fine_checks') or {}).items():
+        if not isinstance(entry, Mapping):
+            continue
+        e_tol = entry.get('fine_metric_tol')
+        e_dp = entry.get('fine_dp_metric_tol')
+        if e_tol != req_tol or e_dp != req_dp_tol:
+            raise FineCheckBudgetConflictError(
+                f'study already has a committed fine check (design {key}) with stored tolerances '
+                f'(fine_metric_tol={e_tol}, fine_dp_metric_tol={e_dp}); requested ({req_tol}, {req_dp_tol}) '
+                f'differs; a new study is needed for a different tolerance'
+            )
 
 
 def _commit_staged_fine_check(
@@ -5608,6 +5848,12 @@ def _commit_staged_fine_check(
                     f'design {design_index} already has a committed fine check at revision {current_rev}'
                 )
 
+            _check_study_tolerance_consistency(
+                latest_record,
+                frozen,
+                req_tol=float(fc_record['fine_metric_tol']),
+                req_dp_tol=float(fc_record['fine_dp_metric_tol']),
+            )
             # Enforce study-wide automatic budget and on-disk config consistency under lock before publishing.
             if fc_record.get('trigger') == 'automatic':
                 on_disk_cfg_raw = latest_record.get('fine_check_config')
@@ -5678,6 +5924,7 @@ def _commit_staged_fine_check(
                 'fine_grid': staged_doc['fine_grid'],
                 'fine_fixed_port_x_cells': staged_doc['fine_fixed_port_x_cells'],
                 'fine_metric_tol': staged_doc['fine_metric_tol'],
+                'fine_dp_metric_tol': staged_doc['fine_dp_metric_tol'],
                 'rounding': staged_doc['rounding'],
                 'low_re_heat_share': staged_doc['low_re_heat_share'],
                 'water_subcooling_margin': staged_doc['water_subcooling_margin'],
@@ -5730,25 +5977,21 @@ def _select_next_auto_candidate(
     k_fine: int,
     objective_mode: str,
     verified_water_margins: Mapping[int, Mapping[str, Any] | None] | None = None,
+    enforce_water_prop_ceiling: bool | None = None,
 ) -> tuple[int | None, bool]:
-    """Select the next automatic fine-check design index and report whether another Tier-1 candidate remains.
-
-    On non-water studies, preserves the exact PR 4c formal-first representative selection.
-    On water studies (D2-D + Astra r4 M1):
-    - Computes the active coarse Pareto front over all active points (including passed and deferred points).
-    - Partitions the active front into Tier 1 (raw coarse min water subcooling margin >= 15.0 K)
-      and Tier 2 (< 15.0 K or missing).
-    - Ranks Tier 1 with passed Tier-1 points retained in the representative pool and deferred points excluded.
-    - Stops without checking Tier 2 whenever >= 1 Tier-1 point already passed fine and zero unchecked
-      non-deferred Tier-1 points remain.
-    - Falls back to Tier 2 only when zero Tier-1 points passed and zero unchecked non-deferred Tier-1 remain,
-      ordering Tier 2 by descending margin_min_lo_K (missing last) with PR 4c rank as tie-break.
-    """
+    """Select the next automatic fine-check design index and report whether another Tier-1 candidate remains."""
     history = rec.get('history') or ()
     fine_checks = rec.get('fine_checks') or {}
     deferrals = rec.get('auto_fine_check_deferrals') or {}
     deferred_set = {int(k) for k in deferrals.keys() if isinstance(k, str) and k.isdigit()}
     water_pairs = _study_water_pairs(space)
+    enforce_prop = (
+        not resolve_preparation_extrap_allow(space.base_config)
+        if enforce_water_prop_ceiling is None
+        else bool(enforce_water_prop_ceiling)
+    )
+    prop_upper_K = _water_prop_upper_K() if water_pairs else 0.0
+    b_subcool_K, b_prop_K, _ = _effective_water_tier_thresholds(fine_checks, water_pairs)
     by_idx = {
         int(row['index']): row
         for row in history
@@ -5801,7 +6044,7 @@ def _select_next_auto_candidate(
         if not front_indices:
             return None, False
 
-        raw_margin_by_idx: dict[int, float | None] = {}
+        raw_headroom_by_idx: dict[int, float | None] = {}
         tier1_passed: set[int] = set()
         tier1_unchecked: list[int] = []
         tier2_passed: set[int] = set()
@@ -5812,9 +6055,15 @@ def _select_next_auto_candidate(
                 if verified_water_margins is not None and idx in verified_water_margins
                 else by_idx[idx].get('water_subcooling_margin')
             )
-            m = _min_water_subcooling_margin_K(wm_source, water_pairs)
-            raw_margin_by_idx[idx] = m
-            is_tier1 = m is not None and m >= FINE_CHECK_WATER_SUBCOOLING_TIER_K
+            is_tier1, headroom, _m_min, _t_max = _water_tier_metrics(
+                wm_source,
+                water_pairs,
+                b_subcool_K=b_subcool_K,
+                b_prop_K=b_prop_K,
+                prop_upper_K=prop_upper_K,
+                enforce_prop_ceiling=enforce_prop,
+            )
+            raw_headroom_by_idx[idx] = headroom
             if idx in passed_set:
                 if is_tier1:
                     tier1_passed.add(idx)
@@ -5852,13 +6101,13 @@ def _select_next_auto_candidate(
 
         if tier2_unchecked:
             # Group all non-deferred Tier-2 front members (retaining already-passed Tier-2 points)
-            # by priority: finite margin descending first, missing margin strictly last.
+            # by priority: worst predicted headroom descending first, missing water data strictly last.
             # Within the highest-priority group with unchecked members, rank representatives with
             # actual remaining K_target = k_fine - higher_passed so PR 4c representative order holds on ties.
             groups: dict[tuple[int, float], list[int]] = {}
             for idx in sorted(tier2_passed | set(tier2_unchecked)):
-                m = raw_margin_by_idx[idx]
-                gkey = (0, -float(m)) if m is not None else (1, 0.0)
+                hr = raw_headroom_by_idx[idx]
+                gkey = (0, -float(hr)) if hr is not None else (1, 0.0)
                 groups.setdefault(gkey, []).append(idx)
             higher_passed = 0
             for gkey in sorted(groups.keys()):
@@ -6021,6 +6270,8 @@ def _commit_staged_deferral(
                 policy=policy,
                 expected_cids=expected_cids,
                 raw_coarse_ev=raw_coarse_ev,
+                fine_checks=existing_checks,
+                enforce_prop_ceiling=_enforce_water_prop_ceiling(frozen, space),
             )
 
             control.check_cancelled()
@@ -6035,8 +6286,13 @@ def _commit_staged_deferral(
                 'record_sha256': record_sha,
                 'reason': staged_doc['reason'],
                 'tier_threshold_K': staged_doc['tier_threshold_K'],
+                'water_prop_upper_K': staged_doc['water_prop_upper_K'],
+                'water_tmax_bias_K': staged_doc['water_tmax_bias_K'],
+                'bias_source_indices': staged_doc['bias_source_indices'],
                 'raw_coarse_min_margin_lo_K': staged_doc['raw_coarse_min_margin_lo_K'],
                 'rounded_coarse_min_margin_lo_K': staged_doc['rounded_coarse_min_margin_lo_K'],
+                'raw_coarse_max_tmax_K': staged_doc['raw_coarse_max_tmax_K'],
+                'rounded_coarse_max_tmax_K': staged_doc['rounded_coarse_max_tmax_K'],
                 'coarse_grid': staged_doc['coarse_grid'],
                 'rounding': staged_doc['rounding'],
                 'water_subcooling_margin': staged_doc['water_subcooling_margin'],
@@ -6078,6 +6334,7 @@ def verify_parametric_design(
     fine_grid: Sequence[int] | None = None,
     fine_fixed_port_x_cells: Sequence[int] | None = None,
     fine_metric_tol: float = FINE_METRIC_TOL,
+    fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
     expected_revision: int | None = None,
     control: RunControl = RunControl(),
     workers: int | None = None,
@@ -6098,6 +6355,7 @@ def verify_parametric_design(
         if type(expected_revision) is not int or expected_revision < 0:
             raise ValueError(f'expected_revision must be an integer >= 0, got {expected_revision!r}')
     tol = validate_fine_metric_tol(fine_metric_tol)
+    dp_tol = validate_fine_dp_metric_tol(fine_dp_metric_tol)
     control.check_cancelled()
 
     source_dir = Path(study_dir).resolve(strict=True)
@@ -6133,6 +6391,7 @@ def verify_parametric_design(
                 )
             if str(design_index) in (record.get('fine_checks') or {}):
                 raise StaleRecommendationError(f'design {design_index} already has a committed fine check')
+            _check_study_tolerance_consistency(record, frozen, req_tol=tol, req_dp_tol=dp_tol)
 
             base_fp = _study_coarse_fingerprint(stage_dir / 'optimization-input.json', record)
             row = deepcopy(history[design_index])
@@ -6147,6 +6406,7 @@ def verify_parametric_design(
                 fine_grid=resolved_grid,
                 fine_fixed_port_x_cells=resolved_fixed,
                 fine_metric_tol=tol,
+                fine_dp_metric_tol=dp_tol,
                 trigger='on_demand',
                 control=control,
                 workers=workers,
@@ -6199,6 +6459,7 @@ def verify_parametric_design(
             raise StaleRecommendationError(
                 f'design {design_index} already has a committed fine check at revision {current_rev}'
             )
+        _check_study_tolerance_consistency(record, frozen, req_tol=tol, req_dp_tol=dp_tol)
         base_fp = _study_coarse_fingerprint(input_path, record)
         row = deepcopy(history[design_index])
 
@@ -6213,6 +6474,7 @@ def verify_parametric_design(
         fine_grid=resolved_grid,
         fine_fixed_port_x_cells=resolved_fixed,
         fine_metric_tol=tol,
+        fine_dp_metric_tol=dp_tol,
         trigger='on_demand',
         control=control,
         workers=workers,
@@ -6301,7 +6563,10 @@ def run_automatic_fine_checks(
                 raise StaleRecommendationError(
                     f'expected revision {expected_revision}, but study is already at revision {current_rev}'
                 )
-            # H7: reject shrinking automatic budget below already recorded automatic fine checks before any write.
+            # Reject tolerance drift and budget shrinkage below already recorded checks before any write.
+            _check_study_tolerance_consistency(
+                latest, frozen, req_tol=float(cfg['fine_metric_tol']), req_dp_tol=float(cfg['fine_dp_metric_tol']),
+            )
             auto_attempted, _auto_flips, new_allowed_total, new_max_checks = _auto_budget_state(latest, cfg)
             if auto_attempted > new_allowed_total or auto_attempted > new_max_checks:
                 raise FineCheckBudgetConflictError(
@@ -6330,8 +6595,10 @@ def run_automatic_fine_checks(
 
         k_fine = int(cfg['k_fine'])
         tol = float(cfg['fine_metric_tol'])
+        dp_tol = float(cfg['fine_dp_metric_tol'])
         objective_mode = str(latest.get('objective_mode', 'pareto_q_dp'))
         water_pairs = _study_water_pairs(space)
+        enforce_prop = _enforce_water_prop_ceiling(frozen, space)
         auto_started = perf_counter()
         first_verified_s: float | None = None
 
@@ -6341,12 +6608,16 @@ def run_automatic_fine_checks(
             auto_attempted, _auto_flips, allowed_total, _max_checks = _auto_budget_state(latest, cfg)
             if auto_attempted >= allowed_total or auto_attempted >= MAX_AUTO_FINE_CHECKS:
                 break
+            b_subcool_K, b_prop_K, bias_sources = _effective_water_tier_thresholds(
+                latest.get('fine_checks') or {}, water_pairs,
+            )
             next_idx, has_other_tier1 = _select_next_auto_candidate(
                 latest,
                 space,
                 k_fine=k_fine,
                 objective_mode=objective_mode,
                 verified_water_margins=verified_coarse_water_margins,
+                enforce_water_prop_ceiling=enforce_prop,
             )
             if next_idx is None:
                 break
@@ -6368,6 +6639,7 @@ def run_automatic_fine_checks(
                 fine_grid=resolved_grid,
                 fine_fixed_port_x_cells=resolved_fixed,
                 fine_metric_tol=tol,
+                fine_dp_metric_tol=dp_tol,
                 trigger='automatic',
                 control=control,
                 workers=workers,
@@ -6375,6 +6647,10 @@ def run_automatic_fine_checks(
                 pause_check=pause_check,
                 allow_water_subcooling_deferral=allow_defer,
                 water_pairs=water_pairs,
+                water_tier_subcool_K=b_subcool_K,
+                water_tier_prop_bias_K=b_prop_K,
+                water_bias_source_indices=bias_sources,
+                enforce_water_prop_ceiling=enforce_prop,
             )
             elapsed_now = perf_counter() - auto_started
             if is_deferred:

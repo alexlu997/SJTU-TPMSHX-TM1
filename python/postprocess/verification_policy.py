@@ -14,6 +14,8 @@ from tm1.postprocess.research_admission import (
 )
 
 FINE_METRIC_TOL = 0.01
+FINE_DP_METRIC_TOL = 0.02
+DP_FINE_METRICS = ('dP_hot_Pa', 'dP_cold_Pa')
 MAX_APPROVED_LOW_RE_HEAT_SHARE = DEFAULT_MAX_LOW_RE_HEAT_SHARE
 # Temporary assumption ASSUMP-PARAMETRIC-LOW-RE-NU (docs/model-resources.en.md):
 # remove the 5% low-Re heat-share cap on the parametric 3D path only.
@@ -137,7 +139,7 @@ def validate_parametric_research_policy(
 
 
 def validate_fine_metric_tol(fine_metric_tol: float) -> float:
-    """Enforce the 1% final-check gate ceiling (callers may tighten, never loosen)."""
+    """Enforce the 1% heat/temperature final-check gate ceiling (callers may tighten, never loosen)."""
     if (isinstance(fine_metric_tol, bool)
             or not isinstance(fine_metric_tol, (int, float))
             or not math.isfinite(fine_metric_tol)
@@ -145,9 +147,23 @@ def validate_fine_metric_tol(fine_metric_tol: float) -> float:
             or float(fine_metric_tol) > FINE_METRIC_TOL):
         raise ValueError(
             f'fine_metric_tol must be in (0, {FINE_METRIC_TOL}]; '
-            f'the 1% final-check gate can only be tightened, got {fine_metric_tol!r}'
+            f'the 1% heat/temperature final-check gate can only be tightened, got {fine_metric_tol!r}'
         )
     return float(fine_metric_tol)
+
+
+def validate_fine_dp_metric_tol(fine_dp_metric_tol: float) -> float:
+    """Enforce the 2% pressure-drop final-check gate ceiling (callers may tighten, never loosen)."""
+    if (isinstance(fine_dp_metric_tol, bool)
+            or not isinstance(fine_dp_metric_tol, (int, float))
+            or not math.isfinite(fine_dp_metric_tol)
+            or fine_dp_metric_tol <= 0.0
+            or float(fine_dp_metric_tol) > FINE_DP_METRIC_TOL):
+        raise ValueError(
+            f'fine_dp_metric_tol must be in (0, {FINE_DP_METRIC_TOL}]; '
+            f'the 2% pressure-drop final-check gate can only be tightened, got {fine_dp_metric_tol!r}'
+        )
+    return float(fine_dp_metric_tol)
 
 
 def validate_strict_refinement(coarse: Sequence[int], fine: Sequence[int]) -> None:
@@ -782,6 +798,7 @@ def compare_coarse_fine_metrics(
     fine_conditions: Sequence[Mapping[str, Any]],
     *,
     rel_tol: float = FINE_METRIC_TOL,
+    dp_rel_tol: float = FINE_DP_METRIC_TOL,
     mode: str = 'quick',
     id_key: str = 'case',
 ) -> dict[str, Any]:
@@ -793,12 +810,18 @@ def compare_coarse_fine_metrics(
     In ``mode='bo'``, compares all six BO_FINE_METRICS (including both Q_A and -Q_B so
     max(rel_diff(Q_A), rel_diff(-Q_B)) <= rel_tol), requires complete current 3D native
     metric_specs (W, Pa, K) on both grids, and enforces exact condition-set equality.
-    Outlet temperatures use absolute temperature (K) as the relative-difference denominator.
+    Heat duties and outlet temperatures (absolute K denominator) use ``rel_tol`` (<= 1%);
+    pressure drops (dP_hot_Pa, dP_cold_Pa) use ``dp_rel_tol`` (<= 2%).
     """
     policy_mode = _validate_policy_mode(mode)
     is_bo = policy_mode == 'bo'
     tol = validate_fine_metric_tol(rel_tol)
+    dp_tol = validate_fine_dp_metric_tol(dp_rel_tol)
     metric_names = BO_FINE_METRICS if is_bo else FIVE_METRICS
+    metric_tols = {
+        name: (dp_tol if name in DP_FINE_METRICS else tol)
+        for name in metric_names
+    }
     coarse_ids = [row[id_key] for row in coarse_conditions]
     fine_ids = [row[id_key] for row in fine_conditions]
     if len(set(coarse_ids)) != len(coarse_ids) or len(set(fine_ids)) != len(fine_ids):
@@ -808,6 +831,8 @@ def compare_coarse_fine_metrics(
     coarse_id_set = set(coarse_ids)
     per_case: list[dict[str, Any]] = []
     max_rel_diff = 0.0
+    max_norm_ratio = -1.0
+    limiting_rel_diff = 0.0
     limiting_metric = ''
     limiting_case: Any = None
     all_comparable = True
@@ -839,22 +864,31 @@ def compare_coarse_fine_metrics(
 
         diffs: dict[str, float] = {}
         case_max = 0.0
+        case_within = True
         for name in metric_names:
             c_val, f_val = parsed[name]
             denom = max(abs(f_val), 1e-30)
             rel = abs(c_val - f_val) / denom
+            m_tol = metric_tols[name]
             diffs[name] = rel
+            if rel > m_tol:
+                case_within = False
             if rel > case_max:
                 case_max = rel
-            if rel >= max_rel_diff:
+            if rel > max_rel_diff:
                 max_rel_diff = rel
+            norm_ratio = rel / m_tol
+            if (norm_ratio > max_norm_ratio
+                    or (norm_ratio == max_norm_ratio and rel >= limiting_rel_diff)):
+                max_norm_ratio = norm_ratio
+                limiting_rel_diff = rel
                 limiting_metric = name
                 limiting_case = case_id
 
         row_entry: dict[str, Any] = {
             id_key: case_id,
             'comparable': True,
-            'within_tolerance': case_max <= tol,
+            'within_tolerance': case_within,
             'max_rel_diff': case_max,
             'rel_diffs': diffs,
         }
@@ -878,9 +912,12 @@ def compare_coarse_fine_metrics(
     within_tol = all_comparable and bool(per_case) and all(row['within_tolerance'] for row in per_case)
     result: dict[str, Any] = {
         'tolerance_rel': tol,
+        'dp_tolerance_rel': dp_tol,
+        'metric_tolerances_rel': dict(metric_tols),
         'comparable': all_comparable and bool(per_case),
         'within_tolerance': within_tol,
         'max_rel_diff': max_rel_diff if all_comparable and per_case else None,
+        'limiting_rel_diff': limiting_rel_diff if all_comparable and per_case else None,
         'limiting_metric': limiting_metric,
         'limiting_case': limiting_case,
         'per_case': per_case,
@@ -1033,6 +1070,7 @@ def check_fine_grid_flips(
     comparison: Mapping[str, Any],
     *,
     fine_metric_tol: float = FINE_METRIC_TOL,
+    fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
     mode: str | None = None,
     id_key: str = 'case',
 ) -> list[str]:
@@ -1053,6 +1091,7 @@ def check_fine_grid_flips(
             )
     is_bo = policy_mode == 'bo'
     tol = validate_fine_metric_tol(fine_metric_tol)
+    dp_tol = validate_fine_dp_metric_tol(fine_dp_metric_tol)
     flip_reasons: list[str] = []
     if not fine_summary['constraints_passed']:
         flip_reasons.append('constraint_flip_on_fine_grid')
@@ -1109,8 +1148,11 @@ def check_fine_grid_flips(
     if not (fine_summary['formal_eligible'] or fine_summary['exploration_eligible']):
         flip_reasons.append('eligibility_rejected_on_fine_grid')
     if not comparison['within_tolerance']:
+        lim_metric = str(comparison.get('limiting_metric') or '')
+        lim_tol = dp_tol if lim_metric in DP_FINE_METRICS else tol
+        lim_val = comparison.get('limiting_rel_diff', comparison.get('max_rel_diff'))
         flip_reasons.append(
-            f"fine_grid_diff_exceeds_{tol * 100:.2g}pct"
-            f"({comparison['limiting_metric']}={comparison['max_rel_diff']})"
+            f'fine_grid_diff_exceeds_{lim_tol * 100:.2g}pct'
+            f'({lim_metric}={lim_val})'
         )
     return list(dict.fromkeys(flip_reasons))
