@@ -80,6 +80,7 @@ class FailedCandidateItem:
 @dataclass(frozen=True)
 class ParametricSelectedDetails:
     """Wrapped drawer sections rendered below SelectedDesignPanel for parametric reports."""
+    governing_lines: tuple[tuple[str, str], ...]
     param_lines: tuple[tuple[str, str], ...]
     condition_summary: str
     condition_share: str
@@ -333,8 +334,8 @@ def parametric_live_summary(report: Mapping[str, Any]) -> dict[str, Any]:
     elif mode == "min_volume":
         cap, val = "最小体积 [L]", f"{1000.0 * min(float(r['objectives']['envelope_volume_m3']) for r in feas):.3f}" if feas else "暂无可行"
     else:
-        pool, cap = feas or done, "可行极值（不同方案）"
-        val = (f"最低 R={min(float(r['objectives']['R']) for r in pool):.3f} · 最高 U=" + (f"{max(float(r['objectives']['U']) for r in pool):.0f} W" if pool[0]["objectives"].get("heat_objective_unit") == "W" else f"{max(float(r['objectives']['U']) for r in pool):.3f}")) if pool else "—"
+        cap = "可行极值（不同方案）"
+        val = (f"最低 R={min(float(r['objectives']['R']) for r in feas):.3f} · 最高 U=" + (f"{max(float(r['objectives']['U']) for r in feas):.0f} W" if feas[0]["objectives"].get("heat_objective_unit") == "W" else f"{max(float(r['objectives']['U']) for r in feas):.3f}")) if feas else "暂无可行"
     extra: list[str] = []
     if isinstance(ps := report.get("analytic_prescreen"), Mapping) and ps.get("total_tested"):
         extra.append(f"第 1 层 解析预筛排除率：{100.0 * float(ps.get('analytic_exclusion_ratio') or 0.0):.1f}% ({int(ps.get('total_excluded_analytic') or 0)}/{int(ps['total_tested'])})")
@@ -365,12 +366,26 @@ def parametric_readout_spec(
     return items, notice
 
 
-def _extract_low_re(report: Mapping[str, Any], row: Mapping[str, Any], idx: int) -> tuple[float | None, float | None]:
-    if isinstance(flr := row.get("fine_low_re_heat_share_max"), Mapping):
-        return _opt_float(flr.get("A")), _opt_float(flr.get("B"))
+def _low_re_pair(mapping: Any) -> tuple[float | None, float | None]:
+    if not isinstance(mapping, Mapping):
+        return None, None
+    return _opt_float(mapping.get("A")), _opt_float(mapping.get("B"))
+
+
+def _extract_low_re(report: Mapping[str, Any], row: Mapping[str, Any], idx: int, *, grid_kind: str) -> tuple[float | None, float | None]:
     fc = (report.get("fine_checks") or {}).get(str(idx)) if isinstance(report.get("fine_checks"), Mapping) else None
-    if isinstance(fc, Mapping) and isinstance(lr := fc.get("low_re_heat_share"), Mapping) and isinstance(fm := lr.get("fine_max") or lr.get("coarse_max"), Mapping):
-        return _opt_float(fm.get("A")), _opt_float(fm.get("B"))
+    lr = fc.get("low_re_heat_share") if isinstance(fc, Mapping) and isinstance(fc.get("low_re_heat_share"), Mapping) else None
+    if grid_kind == "fine":
+        for src in (row.get("fine_low_re_heat_share_max"), lr.get("fine_max") if lr else None):
+            a, b = _low_re_pair(src)
+            if a is not None or b is not None:
+                return a, b
+        return None, None
+    if lr is not None:
+        for key in ("raw_coarse_max", "coarse_max"):
+            a, b = _low_re_pair(lr.get(key))
+            if a is not None or b is not None:
+                return a, b
     ce = row.get("condition_eligibility")
     a_v = [v for e in (ce.values() if isinstance(ce, Mapping) else ()) if isinstance(e, Mapping) and isinstance(s := e.get("low_re_heat_share"), Mapping) and (v := _opt_float(s.get("A"))) is not None]
     b_v = [v for e in (ce.values() if isinstance(ce, Mapping) else ()) if isinstance(e, Mapping) and isinstance(s := e.get("low_re_heat_share"), Mapping) and (v := _opt_float(s.get("B"))) is not None]
@@ -397,14 +412,13 @@ def build_parametric_selected_data(
         objectives = (ObjectiveCell("换热目标 U", u_txt, tone="ok" if (obj.get("heat_objective_unit") != "W" and u_v >= 1.0) else "fg"), ObjectiveCell("最紧压降比 R", f"{r_v:.3f}", tone="ok" if r_v <= 1.0 else "warn"))
         front_title, front_sort = "粗网前沿方案" if axis.front_is_coarse else "已验证推荐前沿", "压降比 R ↑"
 
-    lr_a, lr_b = _extract_low_re(report, row, idx)
+    lr_a, lr_b = _extract_low_re(report, row, idx, grid_kind=grid_kind)
     raw_st = POINT_VERIFICATION_LABELS_ZH.get(str(row.get("point_verification_status") or "pending_fine_check"), "待核")
     q_tol, dp_tol = read_fine_check_tolerances(report, design_index=idx)
     spec_rows = [
         SpecRow("当前网格", "细网复核" if grid_kind == "fine" else "粗网评估"),
         SpecRow("验证状态", badge.label if badge.label == raw_st else f"{badge.label} · {raw_st}", status_kind=badge.tone if badge.tone in ("ok", "warn", "err") else "idle", tone=badge.tone),
         SpecRow("细网容差", f"Q/T ≤ {q_tol * 100.0:g}% · ΔP ≤ {dp_tol * 100.0:g}%"),
-        SpecRow("控制工况", f"Q:{obj.get('governing_heat_condition') or '—'} · ΔP:{obj.get('governing_dp_condition') or '—'}/{obj.get('governing_dp_side') or '—'}"),
         SpecRow("低 Re 占比", f"A {f'{100.0 * lr_a:.2f}%' if lr_a is not None else '—'} · B {f'{100.0 * lr_b:.2f}%' if lr_b is not None else '—'}"),
     ]
     if axis.objective_mode in ("min_mass", "min_volume") and (m_pct := _same_grid_signed_margin_pct(checks, obj)) is not None:
@@ -427,6 +441,7 @@ def build_parametric_selected_data(
     fc = (report.get("fine_checks") or {}).get(str(idx)) if isinstance(report.get("fine_checks"), Mapping) else None
     cond_sum, cond_share = parametric_condition_header(report)
     details = ParametricSelectedDetails(
+        governing_lines=(("换热控制", str(obj.get("governing_heat_condition") or "—")), ("压降控制", f"{obj.get('governing_dp_condition') or '—'} / {obj.get('governing_dp_side') or '—'}")),
         param_lines=_param_lines(row.get("params"), row.get("rounded_params")),
         condition_summary=cond_sum, condition_share=cond_share, condition_cells=tuple(cond_cells),
         flip_reasons=tuple(str(r) for r in (fc.get("flip_reasons") or ())) if isinstance(fc, Mapping) else (),

@@ -1009,3 +1009,238 @@ def test_r2_7a_7b_7c_7d_7e_ui_labels_layout_failed_card_and_chinese(window):
     assert "第 2 层 失败模型（未启用）" in "\n".join(live_sobol["extra_lines"])
     live_unk = parametric_live_summary({**rep8, "failure_model_summary": {"model": "future_model_v9", "active_iterations": 1, "fallback_iterations": 0}})
     assert "future_model_v9" in "\n".join(live_unk["extra_lines"])
+
+
+def test_r3_h1_add_condition_row_clears_both_dp_limits(window):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+
+    cfg_w.add_condition_row()
+    assert len(cfg_w._cond_rows) == 2
+    r2 = cfg_w._cond_rows[1].to_raw_dict()
+    assert r2["dP_A_max_Pa"] == "" and r2["dP_B_max_Pa"] == ""
+    with pytest.raises(ValueError):
+        cfg_w.build_study_arguments(page.capture_case())
+
+    cfg_w._cond_rows[1].fields["dP_A_max_Pa"].setText("21000")
+    with pytest.raises(ValueError):
+        cfg_w.build_study_arguments(page.capture_case())
+
+    cfg_w._cond_rows[1].fields["dP_B_max_Pa"].setText("14000")
+    args = cfg_w.build_study_arguments(page.capture_case())
+    req_c = args["parametric_requirements"]["conditions"]
+    assert req_c["C1"]["dP_A_max_Pa"] == pytest.approx(18000.0)
+    assert req_c["C1"]["dP_B_max_Pa"] == pytest.approx(12000.0)
+    assert req_c["C2"]["dP_A_max_Pa"] == pytest.approx(21000.0)
+    assert req_c["C2"]["dP_B_max_Pa"] == pytest.approx(14000.0)
+
+
+def test_r3_h2_y1_import_rejects_unsupported_fields_and_keeps_exact_density(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+    base_cond = {"condition_id": "C1", "T_in_A_K": 420.0, "P_in_A_Pa": 190000.0, "mass_flow_A_kg_s": 0.02, "T_in_B_K": 300.0, "P_in_B_Pa": 101325.0, "mass_flow_B_kg_s": 0.08}
+
+    # Unsupported outlet limits rejected with Chinese field list before mutating widgets.
+    f_out = tmp_path / "outlet.json"
+    f_out.write_text(json.dumps({
+        "conditions": [base_cond],
+        "parametric_requirements": {"conditions": {"C1": {"dP_A_max_Pa": 15000.0, "dP_B_max_Pa": 10000.0, "Q_min_W": 50000.0, "T_out_B_max_K": 340.0, "P_out_A_min_Pa": 181000.0}}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(f_out), ""))
+    cfg_w.import_conditions_json()
+    assert "工况导入失败" in page.status.text()
+    assert "T_out_B_max_K" in page.status.text() and "P_out_A_min_Pa" in page.status.text()
+    assert cfg_w._cond_rows[0].to_raw_dict()["dP_A_max_Pa"] == "18000"
+
+    # Unsupported Q_ref_W rejected before mutating widgets.
+    f_ref = tmp_path / "ref.json"
+    f_ref.write_text(json.dumps({
+        "conditions": [base_cond],
+        "parametric_requirements": {"Q_ref_W": 44000.0, "conditions": {"C1": {"dP_A_max_Pa": 15000.0, "dP_B_max_Pa": 10000.0}}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(f_ref), ""))
+    cfg_w.import_conditions_json()
+    assert "工况导入失败" in page.status.text() and "Q_ref_W" in page.status.text()
+    assert cfg_w._cond_rows[0].to_raw_dict()["dP_A_max_Pa"] == "18000"
+
+    # Y1: arbitrary positive finite densities round-trip exactly without rounding or clamping.
+    for dens in (8310.25, 89.0, 8310.12345):
+        f_d = tmp_path / f"dens_{dens}.json"
+        f_d.write_text(json.dumps({
+            "conditions": [base_cond],
+            "parametric_requirements": {"solid_density_kg_m3": dens, "conditions": {"C1": {"dP_A_max_Pa": 15000.0, "dP_B_max_Pa": 10000.0}}},
+        }), encoding="utf-8")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(f_d), ""))
+        cfg_w.import_conditions_json()
+        args = cfg_w.build_study_arguments(page.capture_case())
+        assert args["parametric_requirements"]["solid_density_kg_m3"] == dens
+
+    # Y1: non-positive or non-numeric densities rejected before mutating widgets.
+    for bad_d in (0, -1, "abc"):
+        cfg_w.solid_density.setText("8310.25")
+        f_bad = tmp_path / f"bad_d_{bad_d}.json"
+        f_bad.write_text(json.dumps({
+            "conditions": [base_cond],
+            "parametric_requirements": {"solid_density_kg_m3": bad_d, "conditions": {"C1": {"dP_A_max_Pa": 15000.0, "dP_B_max_Pa": 10000.0}}},
+        }), encoding="utf-8")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(f_bad), ""))
+        cfg_w.import_conditions_json()
+        assert "工况导入失败" in page.status.text()
+        assert cfg_w.solid_density.value() == pytest.approx(8310.25)
+
+
+def test_r3_h3_velocity_inlet_recomputes_on_pressure_change_and_restore(window):
+    from tm1.applications.optimization import optimization_job as study
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.le_uA.setText("6")
+    cfg_w.use_current_condition()
+    old_flow = float(cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"])
+
+    # Change inlet pressure on Case form, return to Optimization, fill dP limits, and submit WITHOUT clicking Use Current again.
+    window.le_PinA.setText("210000")
+    page.refresh_setup()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+    cfg_new = page.capture_case()
+    expected_flow = study.condition_inputs(cfg_new, None)[0][2]
+    args = cfg_w.build_study_arguments(cfg_new)
+    assert args["conditions"][0]["P_in_A_Pa"] == pytest.approx(210000.0)
+    assert args["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(expected_flow, rel=1e-9)
+    assert args["conditions"][0]["mass_flow_A_kg_s"] != pytest.approx(old_flow, rel=1e-3)
+
+    # Save seeded velocity draft, add a row, then restore preset -> velocity flow recomputes (not empty).
+    preset = window.case_files.capture_current_preset("vel-seed")
+    cfg_w.add_condition_row()
+    window.case_files.apply_user_preset(preset, show_notice=False)
+    assert float(cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"]) == pytest.approx(expected_flow, rel=1e-9)
+
+    # Manually edited flow stays untouched when Case pressure changes.
+    cfg_w._cond_rows[0].fields["mass_flow_A_kg_s"].setText("0.015")
+    window.le_PinA.setText("220000")
+    page.refresh_setup()
+    args_man = cfg_w.build_study_arguments(page.capture_case())
+    assert args_man["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(0.015)
+
+
+def test_r3_m1_flipped_point_low_re_uses_coarse_source(window):
+    page = window.optimization
+    # Case 1: flipped point has fine_max B=11.67% and raw_coarse_max B=10.50% -> must show coarse 10.50%.
+    rep = _apply_backend_rec_record(rows_spec=[
+        {"index": 0, "exploration_eligible": True, "fine_status": "flipped", "flip_reasons": ["dp flipped"]},
+        {"index": 1, "exploration_eligible": True, "fine_status": "flipped", "flip_reasons": ["rounding flipped"]},
+    ])
+    rep["history"][0]["fine_low_re_heat_share_max"] = {"A": 0.01, "B": 0.1167}
+    rep["fine_checks"]["0"]["low_re_heat_share"] = {"fine_max": {"A": 0.01, "B": 0.1167}, "raw_coarse_max": {"A": 0.005, "B": 0.1049689424}}
+    rep["history"][1]["fine_low_re_heat_share_max"] = {"A": None, "B": None}
+    rep["fine_checks"]["1"]["low_re_heat_share"] = {"fine_max": {"A": None, "B": None}, "raw_coarse_max": {"A": 0.0, "B": 0.014}}
+
+    page.show_pareto(rep)
+    page.select_design(0)
+    spec0 = {r.label: r.value for r in page.selected_panel._data.spec_rows}
+    assert spec0["当前网格"] == "粗网评估"
+    assert "10.50%" in spec0["低 Re 占比"] and "11.67%" not in spec0["低 Re 占比"]
+
+    page.select_design(1)
+    spec1 = {r.label: r.value for r in page.selected_panel._data.spec_rows}
+    assert "1.40%" in spec1["低 Re 占比"]
+
+
+def test_r3_m2_live_summary_does_not_call_infeasible_points_feasible(window):
+    from tm1.applications.gui.ui.parametric_opt_state import parametric_live_summary
+
+    r0 = _parametric_report()["history"][0]
+    r0["feasible"] = False
+    r0["objectives"]["feasible"] = False
+    r0["objectives"]["R"] = 1.337
+    r0["objectives"]["U"] = 1.176
+    live = parametric_live_summary(_parametric_report(history=[r0]))
+    assert live["best_value"] == "暂无可行"
+    assert "1.337" not in live["best_value"]
+
+
+def test_r3_m3_narrow_drawer_width_with_failed_rows_and_long_condition_ids(window):
+    from PySide6.QtWidgets import QApplication, QScrollArea
+
+    page = window.optimization
+    window.resize(1280, 720)
+    window.show()
+    window.workbench.switch_tab("pareto")
+
+    # Mix completed + failed rows with long condition IDs and long failure reason.
+    rep = _apply_backend_rec_record(n_conditions=2, rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal"},
+    ])
+    for i, cid in enumerate(("C1_G08_scaled_nominal_hot", "C2_G10_scaled_peak_load")):
+        old_id = rep["conditions"][i]["condition_id"]
+        rep["conditions"][i]["condition_id"] = cid
+        rep["parametric_requirements"]["conditions"][cid] = rep["parametric_requirements"]["conditions"].pop(old_id)
+        for ck_map in (rep["history"][0]["constraint_checks"], rep["fine_checks"]["0"]["fine_constraint_checks"]):
+            ck_map[cid] = ck_map.pop(old_id)
+    for obj in (rep["history"][0]["objectives"], rep["history"][0]["fine_objectives"], rep["fine_checks"]["0"]["fine_objectives"]):
+        obj["governing_heat_condition"] = "C1_G08_scaled_nominal_hot"
+        obj["governing_dp_condition"] = "C2_G10_scaled_peak_load"
+    rep["history"].append({
+        "index": 1, "phase": "initial", "status": "failed", "failure_kind": "applicability",
+        "reason": "experimental calibration unavailable for active side A: air HX velocity 31.4 m/s exceeds upper limit",
+        "params": {"L_cell_mm": 5.0, "t_wall_mm": 0.4},
+    })
+    rep["n_evaluated"], rep["n_failed"], rep["usable_fraction"] = 2, 1, 0.5
+    page.show_pareto(rep)
+    page.select_design(0)
+    window.inspector_drawer._on_tab_changed(1)
+    QApplication.processEvents()
+
+    sc = page._selected_drawer_body.parentWidget()
+    while sc is not None and not isinstance(sc, QScrollArea):
+        sc = sc.parentWidget()
+    assert sc is not None
+    assert page._selected_drawer_body.width() <= sc.viewport().width() + 2
+    assert "C1_G08_scaled_nominal_hot" in _all_widget_text(page._parametric_details_host)
+
+
+def test_r3_l2_l3_draft_rejects_explicit_null_with_chinese_errors(window):
+    from tm1.applications.gui.ui.parametric_opt_config import validate_parametric_draft
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    base = page.parametric_config.capture_state()
+    for key in ("conditions", "active_variables", "bounds", "parameters", "fine_check"):
+        bad = deepcopy(base)
+        bad[key] = None
+        with pytest.raises(ValueError) as exc_info:
+            validate_parametric_draft(bad)
+        msg = str(exc_info.value)
+        assert "参数优化草稿" in msg
+        assert "Invalid parametric" not in msg and "Unsupported" not in msg
+
+
+def test_r3_l4_command_palette_d1_has_no_misleading_ctrl_enter_shortcut(window):
+    from tm1.applications.gui.ui.command_palette import build_actions
+
+    cmd = next(a for a in build_actions(window) if a.title == "开始连续场优化")
+    assert cmd.shortcut == ""
+
+
+def test_r3_l5_zero_usable_paused_cancelled_uses_warn_icon(window):
+    page = window.optimization
+    for st in ("paused", "cancelled"):
+        rep = _parametric_report(status=st, stage="initial", history=[], recommendation_track="not_final_checked")
+        page.show_pareto(rep)
+        assert page._fail_card_icon_tone == "warn"
+    rep_fail = _parametric_report(status="failed", stage="finished", history=[], recommendation_track="none")
+    page.show_pareto(rep_fail)
+    assert page._fail_card_icon_tone == "err"

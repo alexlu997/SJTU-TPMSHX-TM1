@@ -517,7 +517,6 @@ def build_actions(w) -> list[Action]:
         "计算",
         w.optimization.start_continuous,
         keywords=("pareto", "qlognehvi", "bayesian", "optimize", "search"),
-        shortcut="Ctrl+Enter",
     )
 
     def _open_sens() -> None:

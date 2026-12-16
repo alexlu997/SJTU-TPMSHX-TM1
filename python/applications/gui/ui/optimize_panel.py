@@ -961,23 +961,11 @@ class OptimizationPage(QWidget):
         v.setSpacing(12)
 
         ico_lbl = QLabel()
-        svg = (
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-            f'stroke="{t["err"]}" stroke-width="1.65" stroke-linecap="round" '
-            f'stroke-linejoin="round">'
-            '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>'
-            '<line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
-        )
-        pm = QPixmap(90, 90)
-        pm.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pm)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        QSvgRenderer(QByteArray(svg.encode())).render(painter)
-        painter.end()
-        pm.setDevicePixelRatio(3)
-        ico_lbl.setPixmap(pm)
         ico_lbl.setFixedSize(30, 30)
         ico_lbl.setStyleSheet("background: transparent;")
+        self._fail_card_icon = ico_lbl
+        self._fail_card_icon_tone = "err"
+        self._set_fail_card_icon("err")
         v.addWidget(ico_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
         title = QLabel("搜索没有开始")
@@ -2607,12 +2595,32 @@ class OptimizationPage(QWidget):
             f"QPushButton:hover {{ background: {t['hover']}; }}"
         )
         for item in items:
-            btn = QPushButton(f"#{item.index}  {item.failure_label} · {item.reason[:42]}")
+            full_txt = f"#{item.index}  {item.failure_label} · {item.reason}"
+            btn = QPushButton()
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(row_qss)
+            btn.setText(btn.fontMetrics().elidedText(full_txt, Qt.TextElideMode.ElideRight, 260))
+            btn.setToolTip(full_txt)
             btn.clicked.connect(lambda _=False, it=item: self._show_failed_candidate_detail(it))
             self._failed_list_layout.addWidget(btn)
         self._failed_candidates_box.show()
+
+    def _set_fail_card_icon(self, tone: str) -> None:
+        t = get_theme()
+        self._fail_card_icon_tone = tone
+        stroke = t.get(tone, t["err"])
+        inner = '<circle cx="12" cy="12" r="10"/><line x1="10" y1="9" x2="10" y2="15"/><line x1="14" y1="9" x2="14" y2="15"/>' if tone == "warn" else '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>'
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{stroke}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>'
+        pm = QPixmap(90, 90)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        QSvgRenderer(QByteArray(svg.encode())).render(painter)
+        painter.end()
+        pm.setDevicePixelRatio(3)
+        self._fail_card_icon.setPixmap(pm)
 
     def _clear_parametric_details(self) -> None:
         while self._parametric_details_layout.count():
@@ -2632,18 +2640,21 @@ class OptimizationPage(QWidget):
             lb.setWordWrap(True)
             lb.setTextFormat(Qt.TextFormat.PlainText)
             lb.setMinimumWidth(0)
-            lb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+            lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+            if len(text) > 18:
+                lb.setToolTip(text)
             lb.setStyleSheet(f"color: {color}; font-size: {size}px; font-weight: {weight}; background: transparent; border: none;")
             return lb
 
-        if details.param_lines:
-            self._parametric_details_layout.addWidget(BandHeader("设计参数", count=len(details.param_lines), collapsible=False, tokens=t))
-            pw = QWidget()
-            pw.setStyleSheet("background: transparent;")
-            pl = QVBoxLayout(pw)
-            pl.setContentsMargins(16, 6, 16, 8)
-            pl.setSpacing(4)
-            for name, val in details.param_lines:
+        def _add_kv_band(title: str, rows: tuple[tuple[str, str], ...], *, count: int | None = None) -> None:
+            if not rows:
+                return
+            self._parametric_details_layout.addWidget(BandHeader(title, count=count, collapsible=False, tokens=t))
+            bw = QWidget()
+            bl = QVBoxLayout(bw)
+            bl.setContentsMargins(16, 6, 16, 8)
+            bl.setSpacing(4)
+            for name, val in rows:
                 row_w = QWidget()
                 rl = QHBoxLayout(row_w)
                 rl.setContentsMargins(0, 0, 0, 0)
@@ -2653,8 +2664,11 @@ class OptimizationPage(QWidget):
                 kl.setStyleSheet(f"color: {t['sub']}; font-size: 12px; background: transparent;")
                 rl.addWidget(kl, 0, Qt.AlignmentFlag.AlignTop)
                 rl.addWidget(_wrap_lbl(val, t["fg"]), 1)
-                pl.addWidget(row_w)
-            self._parametric_details_layout.addWidget(pw)
+                bl.addWidget(row_w)
+            self._parametric_details_layout.addWidget(bw)
+
+        _add_kv_band("控制工况", details.governing_lines)
+        _add_kv_band("设计参数", details.param_lines, count=len(details.param_lines))
 
         if details.flip_reasons:
             self._parametric_details_layout.addWidget(BandHeader("细网翻转原因", collapsible=False, tokens=t))
@@ -2725,6 +2739,7 @@ class OptimizationPage(QWidget):
             t = get_theme()
             for lb, cap in zip(self._fail_row_labels, ("可用率", "停止原因", "失败分类")):
                 lb.setText(cap)
+            self._set_fail_card_icon("warn" if stopped_no_usable else "err")
             self._fail_card_title.setText(details["title"])
             self._fail_cond_val.setText(details["usable"])
             self._fail_stage_val.setText(details["stop_reason"])
@@ -2815,6 +2830,7 @@ class OptimizationPage(QWidget):
         self._failed_candidates_box.hide()
         for lb, cap in zip(self._fail_row_labels, ("工况", "失败阶段", "原因")):
             lb.setText(cap)
+        self._set_fail_card_icon("err")
         self._fail_reason_val.setStyleSheet(
             f"color: {get_theme()['err']}; font-size: 12.5px; font-weight: 500; background: transparent;"
         )
