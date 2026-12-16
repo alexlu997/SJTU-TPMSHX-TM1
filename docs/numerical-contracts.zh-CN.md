@@ -271,14 +271,14 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 4. 仅当自动核验出现翻转或物理失败时剔除该点并对剩余正式池重求前沿顺延补核，累计自动次数上限为 `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`。
 5. 重复或中断后继续的自动任务统一核销磁盘上已有的 `automatic` 终验与 `auto_fine_check_deferrals` 记录（`auto_attempted = len(auto fine_checks) + len(auto_fine_check_deferrals)`），绝不重置或突破全研究上限；`on_demand` 次数单列。
 6. 仅当正式池 `F` 无待核点且 0 点通过细网时，自动预算才转向探索前沿 `P(E)`。
-7. 含水研究在自动选点时启用在线粗细网水侧温差偏置分层与暂缓协议（非水研究保持 PR 4c 不变）：
+7. 含水研究在自动选点时启用在线粗细网水侧温差偏置分层与暂缓协议（BO 与 Sobol 均适用，非水研究保持 PR 4c 不变）：
    - 初始下限为过冷裕度 `b_subcool >= 15.0 K`（`fine_check_water_subcooling_tier_K = 15.0`）与物性上限偏置 `b_prop >= 6.0 K`（`FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0`，对应水物性上限 `363.15 K` 下的初始门槛 `357.15 K`）。
-   - 每当一条已提交细网终验同时具备粗网与细网成对水侧裕度时，两项门槛按实测粗细网偏移单调上调：`b_subcool = max(15.0, max(coarse_margin - fine_margin))` 与 `b_prop = max(6.0, max(fine_T_max - coarse_T_max))`。
-   - 先对全体未淘汰活跃点求当前优先前沿（暂缓点仍留在前沿支配池中）。当准备阶段禁止水物性外推（`effective_preparation_extrap_allow = false`）时，同步启用物性上限余量约束 `363.15 - coarse_T_max >= b_prop`。按两项有效门槛将前沿成员分为第一层（满足过冷裕度 `>= b_subcool` 且启用时满足物性余量 `>= b_prop`）与第二层（任一项不足或数据缺失；缺失排在最后）。
+   - 每当一条已提交细网终验同时具备 `rounded_coarse` 与 `fine` 成对水侧裕度时，两项门槛按实测粗细网偏移单调上调：`b_subcool = max(15.0, max(rounded_coarse.margin_min_lo_K - fine.margin_min_lo_K))` 与 `b_prop = max(6.0, max(fine.tmax_K - rounded_coarse.tmax_K))`。
+   - 先对全体未淘汰活跃点求当前优先前沿（暂缓点仍留在前沿支配池中）。当准备阶段禁止水物性外推（`effective_preparation_extrap_allow = false`）时，同步启用物性上限余量约束 `363.15 - raw_coarse.tmax_K >= b_prop`。按 `raw_coarse` 将前沿成员分为第一层（满足 `min raw_coarse.margin_min_lo_K >= b_subcool` 且启用时满足 `363.15 - max raw_coarse.tmax_K >= b_prop`）与第二层（任一项不足或数据缺失；缺失排在最后）。
    - 第一层代表点排序纳入同层已通过点、排除暂缓点，按 PR 4c 代表顺序取首个未查点。
    - 取整粗网求解后（启用 `collect_water_subcooling_margin = true`）按严格优先级判定：物理失败记 `fine_failed_physical`（+1 翻转加额）；资格或指标翻转记 `flipped`（+1 翻转加额）；其余正常取整粗网若跌破有效过冷门槛 `b_subcool`、启用时跌破物性余量门槛 `b_prop` 或水侧数据缺失，仅当同层尚有其他未查非暂缓点且 `auto_attempted + 1 < allowed_total` 时才暂缓细网求解（最后一格预算始终执行细网求解）。
    - 暂缓记录在 `.tm1-study.lock` 锁内原子提交至 `auto_fine_check_deferrals`（`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`，记录 `tier_threshold_K`、`water_prop_upper_K`、`water_tmax_bias_K`、`raw_coarse_max_tmax_K`、`rounded_coarse_max_tmax_K` 与 `bias_source_indices`），递增 `recommendation_revision`，消耗 1 格自动预算、加额 0，保持 `point_verification_status = pending_fine_check`，在暂停/续算中永久退出自动候选池但保留按需 `verify_parametric_design` 资格。
-   - 仅当第一层 0 点通过且无剩余未查非暂缓点时，自动预算才进入第二层，按最差预测余量降序（启用物性上限时取 `min(margin - b_subcool, (363.15 - T_max) - b_prop)`，否则取 `margin - b_subcool`，缺失排最后，再按 PR 4c 破平）选点。
+   - 仅当第一层 0 点通过且无剩余未查非暂缓点时，自动预算才进入第二层，按最差预测余量降序（启用物性上限时取 `min(margin - b_subcool, (363.15 - tmax_K) - b_prop)`，否则取 `margin - b_subcool`，缺失排最后，再按 PR 4c 破平）选点。
 
 | 字段 | 状态与规则 |
 | --- | --- |

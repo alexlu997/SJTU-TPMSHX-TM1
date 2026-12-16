@@ -1446,8 +1446,3 @@ def test_followup_item1_quick_design_dp_2pct_and_validation():
     res_bad = verify_3d.compare_coarse_fine_metrics(coarse_q_bad, fine)
     assert res_bad['within_tolerance'] is False
     assert res_bad['limiting_metric'] == 'Q_hot_W'
-
-
-
-
-

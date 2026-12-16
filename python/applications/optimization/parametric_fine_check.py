@@ -92,9 +92,9 @@ FINE_CHECK_FORMAT = 'parametric_fine_check_v1'
 DEFERRAL_FORMAT = 'parametric_fine_check_deferral_v1'
 FINE_CHECK_WATER_SUBCOOLING_TIER_K = 15.0
 # Derivation of the 6.0 K water-property bias floor: the water property range ends at 363.15 K
-# (model_parameters_v1.json), about 9.0 K below T_sat (~372.15 K) at 1 atm; 363.15 - 6.0 = 357.15 K
-# gives the same initial strictness as the 15.0 K subcooling tier at 1 atm before a fine check
-# measures the actual coarse-to-fine peak-temperature shift.
+# (model_parameters_v1.json), about 9.0 K below T_sat (~372.15 K at the F-2 local water pressure
+# of ~97.8 kPa, not 1 atm); 363.15 - 6.0 = 357.15 K gives roughly the same initial strictness as
+# the 15.0 K subcooling tier there before a fine check measures the actual coarse-to-fine peak shift.
 FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0
 DEFAULT_K_FINE = 3
 DEFAULT_MAX_EXTRA_AFTER_FLIPS = 2
@@ -2339,15 +2339,6 @@ def _water_stage_values(
     return vals or None
 
 
-def _min_water_subcooling_margin_K(
-    margins: Mapping[str, Any] | None,
-    water_pairs: Sequence[tuple[str, str]],
-) -> float | None:
-    """Return min_{water cond, side} margin_min_lo_K, or None if any water side is missing or nonfinite."""
-    vals = _water_stage_values(margins, water_pairs, 'margin_min_lo_K')
-    return min(vals) if vals is not None else None
-
-
 def _water_prop_upper_K() -> float:
     """Return the original upper water temperature bound (K) from model_parameters_v1.json."""
     return float(load_model_parameters()['water']['temperature_range_K'][1])
@@ -4024,7 +4015,11 @@ def _audit_single_fine_check_dir(
 
     tol = validate_fine_metric_tol(fc_doc.get('fine_metric_tol', FINE_METRIC_TOL))
     if allow_pre_4d_archive:
-        dp_tol = validate_fine_dp_metric_tol(fc_doc.get('fine_dp_metric_tol', tol))
+        if 'fine_dp_metric_tol' in fc_doc:
+            raise FineCheckEvidenceError(
+                f'design {idx}: pre-4d archive fine_check.json must not carry fine_dp_metric_tol'
+            )
+        dp_tol = tol
     else:
         if 'fine_dp_metric_tol' not in fc_doc:
             raise FineCheckEvidenceError(f'design {idx}: fine_check.json is missing required fine_dp_metric_tol')
@@ -4157,6 +4152,14 @@ def _audit_single_fine_check_dir(
                 expected_fine_cc = recomputed['fine_constraint_checks']
                 expected_comparison = recomputed['comparison']
                 expected_diag_comparison = recomputed['diagnostic_comparison']
+                if allow_pre_4d_archive:
+                    _pre4d_omit = ('dp_tolerance_rel', 'metric_tolerances_rel', 'limiting_rel_diff')
+                    if isinstance(expected_comparison, Mapping):
+                        expected_comparison = {k: v for k, v in expected_comparison.items() if k not in _pre4d_omit}
+                    if isinstance(expected_diag_comparison, Mapping):
+                        expected_diag_comparison = {
+                            k: v for k, v in expected_diag_comparison.items() if k not in _pre4d_omit
+                        }
                 expected_low_re = _build_low_re_record(raw_coarse_ev, rounded_coarse_ev, fine_ev)
                 expected_water_margin = _build_water_subcooling_record(raw_coarse_ev, rounded_coarse_ev, fine_ev)
                 expected_du_f, expected_dr_f = _compute_objective_deltas(
@@ -4280,27 +4283,25 @@ def _audit_single_deferral_dir(
         raise FineCheckEvidenceError(f'design {idx}: invalid deferral bias_source_indices {raw_sources!r}')
     fc_map = fine_checks if isinstance(fine_checks, Mapping) else {}
     if deferral_revision is not None:
-        for src_idx in raw_sources:
-            src_ent = fc_map.get(str(src_idx), fc_map.get(src_idx))
-            src_rev = src_ent.get('published_revision') if isinstance(src_ent, Mapping) else None
-            if type(src_rev) is int and src_rev >= deferral_revision:
-                raise FineCheckEvidenceError(f'design {idx}: bias_source_indices[{src_idx}] rev {src_rev} >= {deferral_revision}')
-        prior_auto = {
+        prior_checks = {
             k: v for k, v in fc_map.items()
-            if isinstance(v, Mapping) and v.get('trigger') == 'automatic'
-            and type(v.get('published_revision')) is int and v['published_revision'] < deferral_revision
+            if isinstance(v, Mapping)
+            and type(v.get('published_revision')) is int
+            and v['published_revision'] < deferral_revision
         }
-        _, _, req_auto_sources = _effective_water_tier_thresholds(prior_auto, water_pairs)
-        missing_auto = [s for s in req_auto_sources if s not in raw_sources]
-        if missing_auto:
-            raise FineCheckEvidenceError(f'design {idx}: deferral bias_source_indices omits prior automatic checks {missing_auto}')
-    exp_subcool, exp_prop, _ = _effective_water_tier_thresholds(fc_map, water_pairs, source_indices=raw_sources)
+    else:
+        prior_checks = fc_map
+    exp_subcool, exp_prop, exp_sources = _effective_water_tier_thresholds(prior_checks, water_pairs)
+    if raw_sources != exp_sources:
+        raise FineCheckEvidenceError(
+            f'design {idx}: deferral bias_source_indices {raw_sources!r} differs from recomputed {exp_sources!r}'
+        )
     for field_name, exp_val in (
         ('tier_threshold_K', exp_subcool),
         ('water_prop_upper_K', prop_upper_K if enforce_prop else None),
         ('water_tmax_bias_K', exp_prop if enforce_prop else None),
     ):
-        if not _values_close(def_doc.get(field_name), exp_val):
+        if not _exact_values_equal(def_doc.get(field_name), exp_val):
             raise FineCheckEvidenceError(f'design {idx}: deferral {field_name} mismatch')
 
     saved_rounding = def_doc.get('rounding')
@@ -4961,6 +4962,10 @@ def audit_fine_check_evidence(
                     raise FineCheckEvidenceError(
                         f'design {idx}: pre-4d archive fine_checks entry must not carry water_subcooling_margin'
                     )
+                if 'fine_dp_metric_tol' in fc_doc or 'fine_dp_metric_tol' in entry:
+                    raise FineCheckEvidenceError(
+                        f'design {idx}: pre-4d archive fine_checks entry must not carry fine_dp_metric_tol'
+                    )
             else:
                 if 'water_subcooling_margin' not in entry or entry.get('water_subcooling_margin') != fc_doc.get('water_subcooling_margin'):
                     raise FineCheckEvidenceError(
@@ -5136,13 +5141,37 @@ def audit_fine_check_evidence(
                 f'published_revision values {sorted(pub_revs)!r} must form a unique continuous sequence 1..{n_events}'
             )
 
-    # Validate study-wide automatic fine-check budget and normalized config.
+    # Validate study-wide automatic fine-check budget, normalized config, and tolerance consistency.
     fc_cfg_saved = record.get('fine_check_config')
+    frozen_fc_raw = frozen.get('fine_check')
+    if allow_pre_4d_archive and any(isinstance(c, Mapping) and 'fine_dp_metric_tol' in c for c in (fc_cfg_saved, frozen_fc_raw)):
+        errors.append('pre-4d archive fine_check config must not carry fine_dp_metric_tol')
     try:
         norm_fc_cfg = normalize_fine_check_config(fc_cfg_saved) if fc_cfg_saved is not None else None
+        frozen_fc_cfg = normalize_fine_check_config(frozen_fc_raw) if frozen_fc_raw is not None else None
     except Exception as exc:
         errors.append(f'invalid fine_check_config: {exc}')
         norm_fc_cfg = None
+        frozen_fc_cfg = None
+    if norm_fc_cfg is not None and frozen_fc_cfg is not None:
+        tol_diff = norm_fc_cfg['fine_metric_tol'] != frozen_fc_cfg['fine_metric_tol']
+        dp_diff = (not allow_pre_4d_archive) and (norm_fc_cfg['fine_dp_metric_tol'] != frozen_fc_cfg['fine_dp_metric_tol'])
+        if tol_diff or dp_diff:
+            errors.append('fine_check_config tolerances disagree with frozen optimization-input.json fine_check')
+    eff_tol_cfg = norm_fc_cfg if norm_fc_cfg is not None else frozen_fc_cfg
+    seen_point_tols: set[tuple[float, float | None]] = set()
+    for idx, fc_doc in audited_fine_checks.items():
+        pt_tol = float(fc_doc['fine_metric_tol'])
+        pt_dp = None if allow_pre_4d_archive else float(fc_doc['fine_dp_metric_tol'])
+        if eff_tol_cfg is not None:
+            if pt_tol != float(eff_tol_cfg['fine_metric_tol']) or (
+                not allow_pre_4d_archive and pt_dp != float(eff_tol_cfg['fine_dp_metric_tol'])
+            ):
+                errors.append(f'design {idx}: fine_check.json tolerances disagree with study fine_check_config')
+        else:
+            seen_point_tols.add((pt_tol, pt_dp))
+    if eff_tol_cfg is None and len(seen_point_tols) > 1:
+        errors.append('committed fine_checks disagree on fine-check tolerances')
     auto_attempted, _auto_flips, allowed_total, _max_checks = _auto_budget_state(record, norm_fc_cfg)
     if auto_attempted > allowed_total or auto_attempted > MAX_AUTO_FINE_CHECKS:
         errors.append(
@@ -5723,6 +5752,39 @@ def _run_single_point_solve(
         raise
 
 
+def _check_study_tolerance_consistency(
+    record: Mapping[str, Any],
+    frozen: Mapping[str, Any],
+    *,
+    req_tol: float,
+    req_dp_tol: float,
+) -> None:
+    """Reject a fine-check request whose tolerances differ from the study's stored config or committed checks."""
+    raw_stored = record.get('fine_check_config')
+    if raw_stored is None:
+        raw_stored = frozen.get('fine_check')
+    stored_cfg = normalize_fine_check_config(raw_stored) if raw_stored is not None else None
+    if stored_cfg is not None:
+        s_tol, s_dp = float(stored_cfg['fine_metric_tol']), float(stored_cfg['fine_dp_metric_tol'])
+        if s_tol != req_tol or s_dp != req_dp_tol:
+            raise FineCheckBudgetConflictError(
+                f'study already has stored fine-check tolerances (fine_metric_tol={s_tol}, '
+                f'fine_dp_metric_tol={s_dp}); requested ({req_tol}, {req_dp_tol}) differs; '
+                f'a new study is needed for a different tolerance'
+            )
+    for key, entry in (record.get('fine_checks') or {}).items():
+        if not isinstance(entry, Mapping):
+            continue
+        e_tol = entry.get('fine_metric_tol')
+        e_dp = entry.get('fine_dp_metric_tol')
+        if e_tol != req_tol or e_dp != req_dp_tol:
+            raise FineCheckBudgetConflictError(
+                f'study already has a committed fine check (design {key}) with stored tolerances '
+                f'(fine_metric_tol={e_tol}, fine_dp_metric_tol={e_dp}); requested ({req_tol}, {req_dp_tol}) '
+                f'differs; a new study is needed for a different tolerance'
+            )
+
+
 def _commit_staged_fine_check(
     study_dir: Path,
     design_index: int,
@@ -5787,6 +5849,12 @@ def _commit_staged_fine_check(
                     f'design {design_index} already has a committed fine check at revision {current_rev}'
                 )
 
+            _check_study_tolerance_consistency(
+                latest_record,
+                frozen,
+                req_tol=float(fc_record['fine_metric_tol']),
+                req_dp_tol=float(fc_record['fine_dp_metric_tol']),
+            )
             # Enforce study-wide automatic budget and on-disk config consistency under lock before publishing.
             if fc_record.get('trigger') == 'automatic':
                 on_disk_cfg_raw = latest_record.get('fine_check_config')
@@ -6034,7 +6102,7 @@ def _select_next_auto_candidate(
 
         if tier2_unchecked:
             # Group all non-deferred Tier-2 front members (retaining already-passed Tier-2 points)
-            # by priority: finite margin descending first, missing margin strictly last.
+            # by priority: worst predicted headroom descending first, missing water data strictly last.
             # Within the highest-priority group with unchecked members, rank representatives with
             # actual remaining K_target = k_fine - higher_passed so PR 4c representative order holds on ties.
             groups: dict[tuple[int, float], list[int]] = {}
@@ -6324,6 +6392,7 @@ def verify_parametric_design(
                 )
             if str(design_index) in (record.get('fine_checks') or {}):
                 raise StaleRecommendationError(f'design {design_index} already has a committed fine check')
+            _check_study_tolerance_consistency(record, frozen, req_tol=tol, req_dp_tol=dp_tol)
 
             base_fp = _study_coarse_fingerprint(stage_dir / 'optimization-input.json', record)
             row = deepcopy(history[design_index])
@@ -6391,6 +6460,7 @@ def verify_parametric_design(
             raise StaleRecommendationError(
                 f'design {design_index} already has a committed fine check at revision {current_rev}'
             )
+        _check_study_tolerance_consistency(record, frozen, req_tol=tol, req_dp_tol=dp_tol)
         base_fp = _study_coarse_fingerprint(input_path, record)
         row = deepcopy(history[design_index])
 
@@ -6494,7 +6564,10 @@ def run_automatic_fine_checks(
                 raise StaleRecommendationError(
                     f'expected revision {expected_revision}, but study is already at revision {current_rev}'
                 )
-            # H7: reject shrinking automatic budget below already recorded automatic fine checks before any write.
+            # Reject tolerance drift and budget shrinkage below already recorded checks before any write.
+            _check_study_tolerance_consistency(
+                latest, frozen, req_tol=float(cfg['fine_metric_tol']), req_dp_tol=float(cfg['fine_dp_metric_tol']),
+            )
             auto_attempted, _auto_flips, new_allowed_total, new_max_checks = _auto_budget_state(latest, cfg)
             if auto_attempted > new_allowed_total or auto_attempted > new_max_checks:
                 raise FineCheckBudgetConflictError(

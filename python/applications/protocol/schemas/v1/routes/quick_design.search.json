@@ -167,7 +167,7 @@
         "fine_check": {"type": "boolean"},
         "max_fine_checks": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
         "fine_metric_tol": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.01, "x-unit": "1"},
-        "fine_dp_metric_tol": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.02, "x-unit": "1"},
+        "fine_dp_metric_tol": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.02, "default": 0.02, "x-unit": "1"},
         "allow_low_re_corners": {"type": "boolean"},
         "max_low_re_heat_share": {"type": "number", "minimum": 0, "maximum": 0.05, "x-unit": "1"},
         "allow_df_speed_admission": {"type": "boolean"},

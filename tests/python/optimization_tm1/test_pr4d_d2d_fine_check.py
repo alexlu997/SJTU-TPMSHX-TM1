@@ -1179,6 +1179,10 @@ def test_pr4d_r3_m1_full_fine_checked_pre4d_and_4d_batch_isolation(tmp_path, mon
         doc.pop('failure_model', None)
         doc.pop('failure_model_summary', None)
     opt_pre.pop('auto_fine_check_deferrals', None)
+    if isinstance(inp_pre.get('fine_check'), dict):
+        inp_pre['fine_check'].pop('fine_dp_metric_tol', None)
+    if isinstance(opt_pre.get('fine_check_config'), dict):
+        opt_pre['fine_check_config'].pop('fine_dp_metric_tol', None)
     for row in opt_pre.get('history') or ():
         row.pop('water_subcooling_margin', None)
     fcs_pre = opt_pre.get('fine_check_summary')
@@ -1195,11 +1199,22 @@ def test_pr4d_r3_m1_full_fine_checked_pre4d_and_4d_batch_isolation(tmp_path, mon
             it.pop('rejection_counts', None)
             for rd in it.get('rounds') or ():
                 rd.pop('rejection_counts', None)
+    _post4d_comp_keys = ('dp_tolerance_rel', 'metric_tolerances_rel', 'limiting_rel_diff')
     for fc_entry in (opt_pre.get('fine_checks') or {}).values():
         fc_entry.pop('water_subcooling_margin', None)
+        fc_entry.pop('fine_dp_metric_tol', None)
+        for ck in ('comparison', 'diagnostic_comparison'):
+            if isinstance(fc_entry.get(ck), dict):
+                for pk in _post4d_comp_keys:
+                    fc_entry[ck].pop(pk, None)
         fc_json_p = dir_pre / fc_entry['record_file']
         fc_doc = json.loads(fc_json_p.read_text(encoding='utf-8'))
         fc_doc.pop('water_subcooling_margin', None)
+        fc_doc.pop('fine_dp_metric_tol', None)
+        for ck in ('comparison', 'diagnostic_comparison'):
+            if isinstance(fc_doc.get(ck), dict):
+                for pk in _post4d_comp_keys:
+                    fc_doc[ck].pop(pk, None)
         fc_json_p.write_text(json.dumps(fc_doc, indent=2) + '\n', encoding='utf-8')
         fc_entry['record_sha256'] = pfc._sha256_file(fc_json_p)
     for bp in sorted(dir_pre.rglob('batch.json')):
@@ -1466,3 +1481,226 @@ def test_followup_item2_online_water_bias_tier_demotion_and_deferral_audit(tmp_p
         with pytest.raises(pfc.FineCheckEvidenceError):
             pfc.audit_fine_check_evidence(tdir, trec, strict=True)
 
+
+def test_followup_r2_m1_deferral_audit_all_triggers_and_exact_thresholds(tmp_path, monkeypatch):
+    """r2 M1: deferral audit recomputes full ordered sources across both triggers and compares thresholds exactly."""
+    import math
+
+    def _wm_custom(margin_K: float, tmax_K: float, *, stage: str | None = 'raw_coarse'):
+        d = {
+            'status': 'available',
+            'margin_min_lo_K': float(margin_K),
+            'margin_min_hi_K': float(margin_K) + 0.01,
+            'bracket_width_K': 0.01,
+            'tmax_K': float(tmax_K),
+            'p_at_min_Pa': 97760.0,
+            't_at_min_K': float(tmax_K),
+            'tsat_lo_at_min_K': float(tmax_K) + float(margin_K),
+            'tsat_hi_at_min_K': float(tmax_K) + float(margin_K) + 0.01,
+            'cell_index': 0,
+            'pressure_source': 'field',
+        }
+        if stage is not None:
+            d['stage'] = stage
+        return d
+
+    study_dir = tmp_path / 'm1_ondemand_deferral'
+    designs = [
+        {'x': [1.0004, 0.5004, 0.5004], 'Q_cold': 66000.0, 'dP_A': 10000.0, 'dP_B': 2000.0, 'margin_K': 25.0},
+        {'x': [1.1004, 0.5004, 0.5004], 'Q_cold': 75000.0, 'dP_A': 14000.0, 'dP_B': 2000.0, 'margin_K': 24.5},
+        {'x': [1.0504, 0.5004, 0.5004], 'Q_cold': 71000.0, 'dP_A': 11500.0, 'dP_B': 2000.0, 'margin_K': 32.0},
+        {'x': [1.0704, 0.5004, 0.5004], 'Q_cold': 73000.0, 'dP_A': 12500.0, 'dP_B': 2000.0, 'margin_K': 31.0},
+    ]
+    _build_completed_water_study(study_dir, designs=designs, k_fine=3, max_extra_after_flips=2, formal=True)
+    rec_init = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+    for idx_i, (m_i, t_i) in enumerate(((25.0, 347.5), (24.5, 348.2), (32.0, 340.5), (31.0, 341.5))):
+        rec_init['history'][idx_i]['water_subcooling_margin']['C1']['B'] = _wm_custom(m_i, t_i, stage='raw_coarse')
+        bp = study_dir / f'design_{idx_i:04d}' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        bdoc['conditions'][0]['water_subcooling_margin']['B'] = _wm_custom(m_i, t_i, stage=None)
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+    (study_dir / 'optimization.json').write_text(json.dumps(rec_init, indent=2) + '\n', encoding='utf-8')
+
+    def _mock_water_batch(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = out_p.name.startswith('.staging_coarse_')
+        idx = int(re.search(r'(?:design|coarse)_(\d{4})_', out_p.name).group(1))
+        d = designs[idx]
+        if idx == 0:
+            wm = {'A': None, 'B': _wm_custom(25.0 if is_rc else 10.5, 347.5 if is_rc else 362.0, stage=None)}
+        elif idx == 1:
+            # 14.2 K / 358.5 K triggers deferral under BOTH 6.0 K floor and 14.5 K updated bias.
+            wm = {'A': None, 'B': _wm_custom(14.2, 358.5, stage=None)}
+        else:
+            wm = {'A': None, 'B': _wm_custom(31.0 if is_rc else 12.0, 341.5 if is_rc else 359.5, stage=None)}
+        return _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': d['Q_cold'], 'Q_cold': d['Q_cold'], 'dP_A': d['dP_A'], 'dP_B': d['dP_B']},
+            formal=True, exploration=False, water_margins={'C1': wm},
+            policy={k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _mock_water_batch)
+    monkeypatch.setattr(pfc, 'load_result', lambda path: None)
+
+    # 1. Commit #0 on-demand (rev 1, +14.5 K bias), then run automatic (defers #1 at rev 2, passes #2 at rev 3 with +18 K).
+    rep_od = pfc.verify_parametric_design(study_dir, 0, workers=1)
+    assert rep_od['fine_checks']['0']['trigger'] == 'on_demand'
+    assert rep_od['fine_checks']['0']['published_revision'] == 1
+    rep = pfc.run_automatic_fine_checks(
+        study_dir, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 2}, workers=1,
+    )
+    def1 = rep['auto_fine_check_deferrals']['1']
+    assert def1['published_revision'] == 2
+    assert def1['bias_source_indices'] == [0]
+    assert def1['water_tmax_bias_K'] == 14.5
+    assert rep['fine_checks']['2']['published_revision'] > def1['published_revision']
+
+    # Later-record positive control: later paired check #2 (+18 K at rev > 2) does not invalidate rev-2 deferral #1.
+    assert pfc.audit_fine_check_evidence(study_dir, rep, strict=True)['valid'] is True
+
+    def1_rel = def1['record_file']
+    orig_def1 = json.loads((study_dir / def1_rel).read_text(encoding='utf-8'))
+
+    # Negative counterexamples: omit prior on-demand source #0, 1-ULP threshold drift, or include later rev #2.
+    for tag, mut_doc in (
+        ('omit_ondemand_src', {**orig_def1, 'bias_source_indices': [], 'water_tmax_bias_K': 6.0}),
+        ('ulp_bias', {**orig_def1, 'water_tmax_bias_K': math.nextafter(14.5, math.inf)}),
+        ('later_src', {**orig_def1, 'bias_source_indices': [0, 2], 'water_tmax_bias_K': 18.0}),
+    ):
+        tdir = tmp_path / f'm1_tamper_{tag}'
+        shutil.copytree(study_dir, tdir)
+        dp = tdir / def1_rel
+        dp.write_text(json.dumps(mut_doc, indent=2) + '\n', encoding='utf-8')
+        trec = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        trec['auto_fine_check_deferrals']['1']['record_sha256'] = pfc._sha256_file(dp)
+        trec['auto_fine_check_deferrals']['1']['bias_source_indices'] = mut_doc['bias_source_indices']
+        trec['auto_fine_check_deferrals']['1']['water_tmax_bias_K'] = mut_doc['water_tmax_bias_K']
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(tdir, trec, strict=True)
+
+
+def test_followup_r2_m2_readonly_pre4d_comparison_and_limiting_metric(tmp_path, monkeypatch):
+    """r2 M2: read-only pre-4d audit accepts baseline comparison/diagnostic_comparison shape and preserves limiting_metric."""
+    from tests.python.optimization_tm1.test_parametric_fine_check import (
+        test_all_checked_points_flipped_rerank_and_fallback_to_exploration,
+    )
+    from tm1.data_types.metric_spec import full_metric_version
+    from tm1.postprocess import verification_policy as vp
+
+    # 1. Verify dp_rel_tol == rel_tol reproduces exact baseline raw-maximum limiting_metric ordering.
+    bo_specs = {
+        'Q_hot_W': ('W', full_metric_version('Q_A')),
+        'Q_cold_uptake_W': ('W', full_metric_version('Q_B')),
+        'dP_hot_Pa': ('Pa', full_metric_version('dP_A')),
+        'dP_cold_Pa': ('Pa', full_metric_version('dP_B')),
+        'T_out_hot_K': ('K', full_metric_version('T_out_A')),
+        'T_out_cold_K': ('K', full_metric_version('T_out_B')),
+    }
+    coarse_eq = [{'case': 1, 'status': 'completed', 'metrics': {
+        'Q_hot_W': 1005.0, 'Q_cold_uptake_W': 1005.0, 'dP_hot_Pa': 5040.0, 'dP_cold_Pa': 2016.0,
+        'T_out_hot_K': 330.0, 'T_out_cold_K': 380.0,
+    }, 'metric_specs': bo_specs}]
+    fine_eq = [{'case': 1, 'status': 'completed', 'metrics': {
+        'Q_hot_W': 1000.0, 'Q_cold_uptake_W': 1000.0, 'dP_hot_Pa': 5000.0, 'dP_cold_Pa': 2000.0,
+        'T_out_hot_K': 330.0, 'T_out_cold_K': 380.0,
+    }, 'metric_specs': bo_specs}]
+    cmp_pre = vp.compare_coarse_fine_metrics(coarse_eq, fine_eq, rel_tol=0.01, dp_rel_tol=0.01, mode='bo')
+    # dP_hot_Pa and dP_cold_Pa tie at 0.8% > Q 0.5%; baseline `rel >= max_rel_diff` selects later metric dP_cold_Pa.
+    assert cmp_pre['limiting_metric'] == 'dP_cold_Pa'
+    assert cmp_pre['max_rel_diff'] == cmp_pre['limiting_rel_diff']
+
+    # 2. Construct true baseline-shape pre-4d archive (with both comparison and diagnostic_comparison).
+    work_4d = tmp_path / 'm2_4d'
+    work_4d.mkdir()
+    with monkeypatch.context() as mp:
+        test_all_checked_points_flipped_rerank_and_fallback_to_exploration(work_4d, mp)
+    dir_pre = tmp_path / 'm2_baseline_pre4d'
+    shutil.copytree(work_4d / 'flip_out', dir_pre)
+    inp_p, opt_p = dir_pre / 'optimization-input.json', dir_pre / 'optimization.json'
+    inp_pre = json.loads(inp_p.read_text(encoding='utf-8'))
+    opt_pre = json.loads(opt_p.read_text(encoding='utf-8'))
+    for doc in (inp_pre, opt_pre):
+        for k in ('layer1_prescreen_policy', 'failure_model', 'failure_model_summary'):
+            doc.pop(k, None)
+    opt_pre.pop('auto_fine_check_deferrals', None)
+    if isinstance(inp_pre.get('fine_check'), dict):
+        inp_pre['fine_check'].pop('fine_dp_metric_tol', None)
+    if isinstance(opt_pre.get('fine_check_config'), dict):
+        opt_pre['fine_check_config'].pop('fine_dp_metric_tol', None)
+    for row in opt_pre.get('history') or ():
+        row.pop('water_subcooling_margin', None)
+    if isinstance(opt_pre.get('fine_check_summary'), dict):
+        for k in ('auto_fine_checks_attempted', 'auto_deferrals_count', 'auto_deferred_indices'):
+            opt_pre['fine_check_summary'].pop(k, None)
+    if isinstance(opt_pre.get('analytic_prescreen'), dict):
+        ps = opt_pre['analytic_prescreen']
+        ps.pop('rejection_counts', None)
+        if isinstance(ps.get('initial'), dict):
+            ps['initial'].pop('rejection_counts', None)
+        for it in ps.get('iterations') or ():
+            it.pop('rejection_counts', None)
+            for rd in it.get('rounds') or ():
+                rd.pop('rejection_counts', None)
+    _post4d_keys = ('dp_tolerance_rel', 'metric_tolerances_rel', 'limiting_rel_diff')
+    saw_diag = False
+    for fc_ent in (opt_pre.get('fine_checks') or {}).values():
+        fc_ent.pop('water_subcooling_margin', None)
+        fc_ent.pop('fine_dp_metric_tol', None)
+        fcp = dir_pre / fc_ent['record_file']
+        fc_doc = json.loads(fcp.read_text(encoding='utf-8'))
+        fc_doc.pop('water_subcooling_margin', None)
+        fc_doc.pop('fine_dp_metric_tol', None)
+        for ck in ('comparison', 'diagnostic_comparison'):
+            if isinstance(fc_doc.get(ck), dict):
+                if ck == 'diagnostic_comparison':
+                    saw_diag = True
+                for pk in _post4d_keys:
+                    fc_doc[ck].pop(pk, None)
+                    fc_ent[ck].pop(pk, None)
+        fcp.write_text(json.dumps(fc_doc, indent=2) + '\n', encoding='utf-8')
+        fc_ent['record_sha256'] = pfc._sha256_file(fcp)
+    assert saw_diag is True
+    for bp in sorted(dir_pre.rglob('batch.json')):
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        for crow in bdoc.get('conditions') or ():
+            if isinstance(crow, dict):
+                crow.pop('water_subcooling_margin', None)
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+    inp_p.write_text(json.dumps(inp_pre, indent=2) + '\n', encoding='utf-8')
+    opt_p.write_text(json.dumps(opt_pre, indent=2) + '\n', encoding='utf-8')
+
+    # Positive: baseline pre-4d archive passes explicit read-only audit and completed-archive read.
+    assert pfc.audit_fine_check_evidence(dir_pre, opt_pre, strict=True, allow_pre_4d_archive=True)['valid'] is True
+    assert opt.validate_completed_parametric_archive(dir_pre, allow_pre_4d_archive=True)['recommended_indices'] == [3]
+
+    # Negative 1: current-format read, resume, and repeat MUST reject baseline pre-4d archive.
+    with pytest.raises(pfc.FineCheckEvidenceError):
+        pfc.audit_fine_check_evidence(dir_pre, opt_pre, strict=True, allow_pre_4d_archive=False)
+    with pytest.raises(ValueError):
+        opt.validate_completed_parametric_archive(dir_pre, allow_pre_4d_archive=False)
+    with pytest.raises(ValueError):
+        opt.resume_parametric_optimization(opt_p, output_dir=tmp_path / 'm2_resume_out')
+    with pytest.raises(ValueError):
+        opt.repeat_parametric_optimization(inp_p, output_dir=tmp_path / 'm2_repeat_out', on_output_created=None)
+
+    # Negative 2: pre-4d read-only audit rejects mixed post-4d keys or tampered comparison values.
+    for tag, inject_key in (('mixed_dp_key', 'dp_tolerance_rel'), ('bad_max_diff', 'max_rel_diff')):
+        tdir = tmp_path / f'm2_bad_{tag}'
+        shutil.copytree(dir_pre, tdir)
+        trec = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        fc3_ent = trec['fine_checks']['3']
+        fc3_p = tdir / fc3_ent['record_file']
+        fc3_doc = json.loads(fc3_p.read_text(encoding='utf-8'))
+        fc3_doc['comparison'][inject_key] = 0.02 if inject_key == 'dp_tolerance_rel' else 0.99
+        fc3_ent['comparison'][inject_key] = fc3_doc['comparison'][inject_key]
+        fc3_p.write_text(json.dumps(fc3_doc, indent=2) + '\n', encoding='utf-8')
+        fc3_ent['record_sha256'] = pfc._sha256_file(fc3_p)
+        (tdir / 'optimization.json').write_text(json.dumps(trec, indent=2) + '\n', encoding='utf-8')
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(tdir, trec, strict=True, allow_pre_4d_archive=True)
+
+    # L1 doc key hygiene check: numerical-contracts EN/ZH must use tmax_K, not T_max_K.
+    repo_root = Path(__file__).resolve().parents[3]
+    for rel in ('docs/numerical-contracts.md', 'docs/numerical-contracts.zh-CN.md'):
+        assert 'T_max_K' not in (repo_root / rel).read_text(encoding='utf-8')

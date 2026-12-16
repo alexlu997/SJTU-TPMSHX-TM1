@@ -308,14 +308,29 @@ Automatic fine checks follow a formal-first study-wide budget:
 4. After an automatic flip or physical failure, remove that point, re-rank remaining formal candidates, and check replacements up to `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`.
 5. Repeated or resumed automatic runs count prior `automatic` checks and `auto_fine_check_deferrals` on disk (`auto_attempted = len(auto fine_checks) + len(auto_fine_check_deferrals)`) and never reset or exceed this study-wide budget; `on_demand` checks are counted separately.
 6. Automatic budget moves to the exploration front `P(E)` only after `F` has zero pending points and zero passing points.
-7. On water studies, automatic selection applies online coarse-to-fine water bias thresholds and deferral (non-water studies stay unchanged):
-   - Start from floor thresholds `b_subcool >= 15.0 K` (`fine_check_water_subcooling_tier_K = 15.0`) and `b_prop >= 6.0 K` (`FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0`, giving `363.15 - 6.0 = 357.15 K` initial strictness against the `363.15 K` water property upper limit).
-   - After each committed fine check with paired coarse and fine water margins, update both thresholds monotonically upward from the observed coarse-to-fine shifts: `b_subcool = max(15.0, max(coarse_margin - fine_margin))` and `b_prop = max(6.0, max(fine_T_max - coarse_T_max))`.
-   - Compute the active priority front first (deferred points remain in the dominance pool). Enforce the property headroom ceiling (`363.15 - coarse_T_max >= b_prop`) when preparation forbids water property extrapolation (`effective_preparation_extrap_allow = false`). Split front members into Tier 1 (`min raw_coarse.margin_min_lo_K >= b_subcool` and, when enforced, `363.15 - max raw_coarse.T_max_K >= b_prop`) and Tier 2 (below either threshold, or missing; missing sorts last).
-   - Rank Tier-1 representatives over all non-deferred Tier-1 front points including already-passed Tier-1 points, then pick the first unchecked representative.
-   - After `rounded_coarse` solves (with `collect_water_subcooling_margin = true`), enforce strict priority: physical failure -> `fine_failed_physical` (+1 flip budget); qualification/metric flip -> `flipped` (+1 flip budget); clean `rounded_coarse` that falls below `b_subcool`, below `b_prop` property headroom when enforced, or has missing water data -> defer the fine solve only if another unchecked non-deferred Tier-1 front member remains AND `auto_attempted + 1 < allowed_total` (the final remaining budget slot always executes the fine solve).
-   - Each deferral commits atomically under `.tm1-study.lock` in `auto_fine_check_deferrals` (`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`, recording `tier_threshold_K`, `water_prop_upper_K`, `water_tmax_bias_K`, `raw_coarse_max_tmax_K`, `rounded_coarse_max_tmax_K`, and `bias_source_indices`), bumps `recommendation_revision`, consumes 1 automatic budget slot with 0 extra flip budget, keeps `point_verification_status = pending_fine_check`, leaves the automatic candidate pool permanently across pause/resume, and stays eligible for on-demand `verify_parametric_design`.
-   - Automatic selection enters Tier 2 only when 0 Tier-1 points passed fine and 0 unchecked non-deferred Tier-1 points remain. Tier 2 sorts by descending worst predicted headroom (`min(margin - b_subcool, (363.15 - T_max) - b_prop)` when the property ceiling applies, else `margin - b_subcool`), missing last, then PR 4c tie-breaks.
+7. On water studies, automatic selection uses online water bias thresholds and deferral (non-water studies stay unchanged):
+   - Start from floor thresholds `b_subcool >= 15.0 K` (`fine_check_water_subcooling_tier_K = 15.0`) and `b_prop >= 6.0 K` (`FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0`).
+     The `6.0 K` floor gives `357.15 K` initial strictness against the `363.15 K` water property upper bound.
+   - After each committed fine check with paired `rounded_coarse` and `fine` water margins, update both thresholds monotonically upward.
+     Set `b_subcool = max(15.0, max(rounded_coarse.margin_min_lo_K - fine.margin_min_lo_K))` and `b_prop = max(6.0, max(fine.tmax_K - rounded_coarse.tmax_K))`.
+   - Compute the active priority front first (deferred points stay in the dominance pool).
+     Enforce the property ceiling (`363.15 - raw_coarse.tmax_K >= b_prop`) when `effective_preparation_extrap_allow = false`.
+     Tier 1 requires `min raw_coarse.margin_min_lo_K >= b_subcool` and, when enforced, `363.15 - max raw_coarse.tmax_K >= b_prop`.
+     Other front members, including those with missing water data, enter Tier 2.
+   - Rank Tier-1 representatives over all non-deferred Tier-1 front points including already-passed points, then pick the first unchecked representative.
+   - After `rounded_coarse` solves with `collect_water_subcooling_margin = true`, apply strict status priority.
+     Physical failure sets `fine_failed_physical` (`+1` flip budget).
+     Qualification or metric flip sets `flipped` (`+1` flip budget).
+     Defer clean `rounded_coarse` points below `b_subcool`, below `b_prop` headroom when enforced, or with missing water data.
+     Defer only when another unchecked non-deferred Tier-1 member remains and `auto_attempted + 1 < allowed_total`.
+     The final remaining budget slot always runs the fine solve.
+   - Commit each deferral atomically under `.tm1-study.lock` in `auto_fine_check_deferrals` (`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`).
+     Each deferral records `tier_threshold_K`, `water_prop_upper_K`, `water_tmax_bias_K`, `raw_coarse_max_tmax_K`, `rounded_coarse_max_tmax_K`, and `bias_source_indices`.
+     It bumps `recommendation_revision`, consumes 1 automatic slot with 0 extra flip budget, and keeps `pending_fine_check`.
+     Deferred points leave the automatic pool permanently across pause/resume and remain eligible for on-demand `verify_parametric_design`.
+   - Enter Tier 2 only when 0 Tier-1 points passed fine and 0 unchecked non-deferred Tier-1 points remain.
+     Sort Tier 2 by descending worst predicted headroom: `min(margin - b_subcool, (363.15 - tmax_K) - b_prop)` when the ceiling applies, else `margin - b_subcool`.
+     Sort missing water data last, then apply PR 4c tie-breaks.
 
 | Field | States and rules |
 | --- | --- |

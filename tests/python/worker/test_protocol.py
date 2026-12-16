@@ -313,12 +313,42 @@ def test_followup_item1_fine_dp_metric_tol_route_schemas():
                 'fine_dp_metric_tol': bad,
             })
 
-    # Verify optimization.study and quick_design.search schema definitions carry fine_dp_metric_tol <= 0.02.
+    # Verify all three route schemas carry fine_dp_metric_tol default=0.02 and maximum=0.02.
     routes_dir = ROOT / 'python' / 'applications' / 'protocol' / 'schemas' / 'v1' / 'routes'
+    fc_route = json.loads((routes_dir / 'optimization.fine_check.json').read_text(encoding='utf-8'))['$defs']['args']['properties']
     opt_study_fc = json.loads((routes_dir / 'optimization.study.json').read_text(encoding='utf-8'))['$defs']['parametric_fine_check']['properties']
-    assert opt_study_fc['fine_dp_metric_tol']['maximum'] == 0.02
-    assert opt_study_fc['fine_metric_tol']['maximum'] == 0.01
     qd_v3d = json.loads((routes_dir / 'quick_design.search.json').read_text(encoding='utf-8'))['$defs']['verify_3d_options']['properties']
-    assert qd_v3d['fine_dp_metric_tol']['maximum'] == 0.02
-    assert qd_v3d['fine_metric_tol']['maximum'] == 0.01
+    for props in (fc_route, opt_study_fc, qd_v3d):
+        assert props['fine_dp_metric_tol']['maximum'] == 0.02
+        assert props['fine_dp_metric_tol']['default'] == 0.02
+        assert props['fine_metric_tol']['maximum'] == 0.01
 
+    # Validate real route payloads for quick_design.search and optimization.study fine_dp_metric_tol.
+    qd_base = {'screening_record': 'quick_design.json', 'output_dir': 'out', 'verify_3d': {'enabled': True}}
+    catalog.validate('quick_design.search', 'args', {**qd_base, 'verify_3d': {'enabled': True, 'fine_dp_metric_tol': 0.02}})
+    catalog.validate('quick_design.search', 'args', {**qd_base, 'verify_3d': {'enabled': True, 'fine_dp_metric_tol': 0.005}})
+    for bad in (0.0, 0.021, True):
+        with pytest.raises(ProtocolError):
+            catalog.validate('quick_design.search', 'args', {**qd_base, 'verify_3d': {'enabled': True, 'fine_dp_metric_tol': bad}})
+
+    opt_study_base = {
+        'format': 'optimization_parametric_v1',
+        'config': configs.ComputeConfig().to_dict(),
+        'conditions': None,
+        'parametric_space': {'variables': ['L_cell_mm', 't_wall_mm'], 'bounds': [[4.0, 8.0], [0.3, 0.6]]},
+        'parametric_requirements': {
+            'objective_mode': 'pareto_q_dp',
+            'conditions': {'C1': {'dP_A_max_Pa': 50000.0, 'dP_B_max_Pa': 50000.0}},
+        },
+        'method': 'sobol',
+        'n_init': 2,
+        'n_iter': 0,
+        'q_batch': 1,
+        'seed': 7,
+        'output_dir': 'out',
+    }
+    catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': 0.02}})
+    catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': 0.005}})
+    for bad in (0.0, 0.021, True):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': bad}})

@@ -318,9 +318,16 @@ Variable-envelope mode stays as an advanced option.
 Under [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.en.md#assump-parametric-low-re-nu), parametric requests accept `max_low_re_heat_share` in `[0, 1]` with default `1.0`.
 The parametric path removes the 5% cap, still records per-side low-Re shares, and keeps low-Re results in the exploration track.
 Parametric requests lock `allow_nu_re_extrapolation = false`, `failure_exclusion_radius = 0.02`, and `max_consecutive_failures = 5`.
-Parametric BO methods (`qlognehvi`, `qlognei`) lock `failure_model = gp_failure_handling_v1` (guard floor `p_min = 0.70`, water subcooling soft buffer `T_buf = 5.0 K`, proactive activation `15.0 K`, fine-check water subcooling floor `15.0 K`, and water property bias floor `6.0 K` updated monotonically from committed fine checks), and `sobol` records `failure_model = none`.
+Parametric BO methods (`qlognehvi`, `qlognei`) lock `failure_model = gp_failure_handling_v1` (`p_min = 0.70`, water `T_buf = 5.0 K`, proactive activation `15.0 K`).
+`sobol` records `failure_model = none`.
+On water studies, automatic fine checks (both BO and `sobol`) apply online water bias thresholds starting from `15.0 K` subcooling and `6.0 K` property floors.
+Each committed fine check with paired `rounded_coarse` and `fine` water margins updates both thresholds monotonically upward.
 Frozen `optimization-input.json` records `failure_model` and `layer1_prescreen_policy` (`layer1_v1`: ordered stages `bounds_cell_grid_mass_vol`, `speed`, `l1c_inlet_re`, `l1a_air_df`, `l1b_rounded`).
-`optimization.json` adds `failure_model_summary` (including `water_subcooling_T_buf_K`, `water_subcooling_activate_K`, `fine_check_water_subcooling_tier_K`, `trigger_active_iterations`, `no_fittable_channel_iterations`, `margin_active_iterations`, `residual_active_iterations`, and `fallback_iterations`), per-proposal BO failure diagnostics (`failure_margin_channels`, `failure_residual_active`, `failure_guard_mode`, `failure_p_min`, `pool_p_usable_summary`, `base_acq_values`, `acq_values`), per-row `water_subcooling_margin`, and `auto_fine_check_deferrals` (each recording `tier_threshold_K`, `water_prop_upper_K`, `water_tmax_bias_K`, `raw_coarse_max_tmax_K`, `rounded_coarse_max_tmax_K`, and `bias_source_indices`, with `fine_check_summary` recording `auto_checks_attempted`, `auto_fine_checks_attempted`, `auto_deferrals_count`, and `auto_deferred_indices`).
+`optimization.json` adds `failure_model_summary`, per-proposal BO failure diagnostics, per-row `water_subcooling_margin`, and `auto_fine_check_deferrals`.
+`failure_model_summary` records `water_subcooling_T_buf_K`, `water_subcooling_activate_K`, `fine_check_water_subcooling_tier_K`, and iteration counters (`trigger_active`, `no_fittable_channel`, `margin_active`, `residual_active`, `fallback`).
+BO proposals record `failure_margin_channels`, `failure_residual_active`, `failure_guard_mode`, `failure_p_min`, `pool_p_usable_summary`, `base_acq_values`, and `acq_values`.
+Each deferral records `tier_threshold_K`, `water_prop_upper_K`, `water_tmax_bias_K`, `raw_coarse_max_tmax_K`, `rounded_coarse_max_tmax_K`, and `bias_source_indices`.
+`fine_check_summary` records `auto_checks_attempted`, `auto_fine_checks_attempted`, `auto_deferrals_count`, and `auto_deferred_indices`.
 Inactive and `no_fittable_channel` BO rounds record `selected_p_usable = null`, `selected_log_p_usable = null`, `pool_p_usable_summary = null`, and `acq_values = base_acq_values`; Sobol proposals keep `sobol_cursor` and omit all BO failure keys.
 `optimization.resume` strictly validates `optimization-input.json` and `optimization.json` (including `failure_model`, `layer1_prescreen_policy`, `auto_fine_check_deferrals`, consistent proposal diagnostics, and pool/guard binding for pending active BO proposals), while `optimization.repeat` validates standalone `optimization-input.json` only.
 Both routes reject pre-4d archives (including old Sobol without `layer1_prescreen_policy`, `gp_usability_v1`, and `gp_margin_usability_v2`); uniform pre-4d completed archives open only through the read-only archive validator with `allow_pre_4d_archive=True`.
@@ -337,7 +344,10 @@ On resume, an interrupted coarse batch reruns its unfinished condition from the 
 A paused fine-check stage continues within the remaining automatic budget.
 To run an automatic or on-demand fine check on a completed parametric study, submit `optimization.fine_check`.
 Route arguments are `study_dir`, `mode` (`single` or `auto`), `design_index` (required for `single`), `output_dir`, and `expected_revision`.
-Optional tuning arguments are `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol` (`<= 0.01`, default `0.01`, for `Q_A`, `-Q_B`, `T_out_A`, and `T_out_B`), `fine_dp_metric_tol` (`<= 0.02`, default `0.02`, for `dP_A` and `dP_B`), `k_fine` (`1..3`), `max_extra_after_flips` (`0..2`), and `workers`.
+Optional tuning arguments are `fine_grid`, `fine_fixed_port_x_cells`, `fine_metric_tol`, `fine_dp_metric_tol`, `k_fine` (`1..3`), `max_extra_after_flips` (`0..2`), and `workers`.
+`fine_metric_tol` (`<= 0.01`, default `0.01`) checks `Q_A`, `-Q_B`, `T_out_A`, and `T_out_B`.
+`fine_dp_metric_tol` (`<= 0.02`, default `0.02`) checks `dP_A` and `dP_B`.
+Requests on an existing study cannot change stored tolerances (`job.state_conflict`); start a new study for different tolerances.
 Standalone `optimization.fine_check` supports cancel and does not support pause.
 Both `single` and `auto` modes return an empty public `summary = {}`.
 `mode = single` returns `outputs.report` (`optimization.json`) and `outputs.fine_check` (`fine_check.json`).
