@@ -515,7 +515,7 @@ def build_actions(w) -> list[Action]:
     add(
         "开始连续场优化",
         "计算",
-        w.optimization.start,
+        w.optimization.start_continuous,
         keywords=("pareto", "qlognehvi", "bayesian", "optimize", "search"),
         shortcut="Ctrl+Enter",
     )

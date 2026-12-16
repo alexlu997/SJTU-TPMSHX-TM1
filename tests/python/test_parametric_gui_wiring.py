@@ -29,6 +29,25 @@ def window(win):
     win.chk_zones.setChecked(False)
     page.conditions = None
     page.mass_requirements = None
+    cfg_w = page.parametric_config
+    cfg_w.objective_mode.set_value("pareto_q_dp")
+    cfg_w.envelope_mode.set_value("fixed")
+    cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("full_open"))
+    cfg_w.arrangement.setCurrentIndex(cfg_w.arrangement.findData("cross"))
+    cfg_w.solid_density.setValue(float(DEFAULT_SOLID_DENSITY_KG_M3))
+    cfg_w.material_label.setText("304 不锈钢")
+    cfg_w.m_max_edit.setText("")
+    cfg_w.v_max_edit.setText("")
+    for key, (lo_sp, hi_sp) in cfg_w.var_bounds.items():
+        _, _, l_lo, l_hi, d_lo, d_hi, _, _ = cfg_w._var_specs[key]
+        lo_sp.setRange(l_lo, l_hi)
+        hi_sp.setRange(l_lo, l_hi)
+        lo_sp.setValue(d_lo)
+        hi_sp.setValue(d_hi)
+        if cfg_w.var_checks[key].isEnabled():
+            cfg_w.var_checks[key].setChecked(key in ("L_cell_mm", "t_wall_mm"))
+    cfg_w._seed_initial_row()
+    cfg_w._sync_ui()
     return win
 
 
@@ -158,6 +177,8 @@ def test_mode_switch_preserves_d1_and_validates_parametric_schema(window):
     assert page._d1_config_container.isHidden()
     assert not page.parametric_config.isHidden()
 
+    page.parametric_config._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    page.parametric_config._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
     args = page.parametric_config.build_study_arguments(page.capture_case())
     args_with_dir = dict(args, output_dir="/tmp/parametric-schema-check")
     Catalog().validate("optimization.study", "args", args_with_dir)
@@ -213,10 +234,12 @@ def test_parametric_config_bounds_conditions_density_and_high_re_lock(window, tm
     cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("full_open"))
     cfg_w.var_checks["L_cell_mm"].setChecked(True)
     cfg_w.var_checks["t_wall_mm"].setChecked(True)
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
     cfg_w.objective_mode.set_value("min_volume")
     assert cfg_w.method.currentData() == "qlognei"
     cfg_w._cond_rows[0].fields["Q_min_W"].setText("50000")
-    with pytest.raises(ValueError, match="min_volume"):
+    with pytest.raises(ValueError, match="最小体积"):
         cfg_w.build_study_arguments(page.capture_case())
 
     # min_mass with editable density 8000 kg/m3 passes schema validation.
@@ -266,8 +289,8 @@ def test_live_update_handles_fine_check_stage_and_usable_fraction(window):
     assert page.status_badge_spec()[1] == "细网终验中…"
     assert page.kpi_dp_caption.text() == "可用率"
     assert "1/1 (100.0%)" in page.kpi_dp.text()
-    assert "Layer 1 预筛排除率：25.0%" in page.live_details.text()
-    assert "Layer 2 失败模型" in page.live_details.text()
+    assert "第 1 层 解析预筛排除率：25.0%" in page.live_details.text()
+    assert "第 2 层 失败模型（高斯过程失败模型）" in page.live_details.text()
 
 
 @pytest.mark.parametrize(
@@ -278,8 +301,8 @@ def test_live_update_handles_fine_check_stage_and_usable_fraction(window):
         ("pareto_q_dp", 2, True, "worst_ratio", "parametric_pareto", "最坏工况换热达标比 Q/Q_min [1]", "最紧压降限值占用比 R"),
         ("pareto_q_dp", 2, True, "mean_ratio", "parametric_pareto", "多工况均值换热达标比 Q/Q_min [1]", "最紧压降限值占用比 R"),
         ("pareto_q_dp", 2, False, "worst_ratio", "parametric_pareto", "多工况平均换热量 Q [W]", "最紧压降限值占用比 R"),
-        ("min_mass", 1, True, "worst_ratio", "parametric_mass", "芯体质量 m [kg]", "最大约束残差 [%]"),
-        ("min_volume", 1, True, "worst_ratio", "parametric_volume", "外包体积 V [L]", "最大约束残差 [%]"),
+        ("min_mass", 1, True, "worst_ratio", "parametric_mass", "芯体质量 m [kg]", "最大约束违反量 [%]"),
+        ("min_volume", 1, True, "worst_ratio", "parametric_volume", "外包体积 V [L]", "最大约束违反量 [%]"),
     ],
 )
 def test_result_axes_single_vs_multi_condition_and_a1_a2_modes(
@@ -297,59 +320,50 @@ def test_result_axes_single_vs_multi_condition_and_a1_a2_modes(
 
 def test_point_badges_bold_exploration_formal_pending_flipped(window):
     page = window.optimization
-    base_row = _parametric_report()["history"][0]
-    rows = []
-    for idx, (st, r_val, u_val) in enumerate((
-        ("passed_formal", 0.65, 1.18),
-        ("passed_exploration", 0.72, 1.15),
-        ("pending_fine_check", 0.80, 1.10),
-        ("flipped", 0.75, 1.12),
-    )):
-        r = deepcopy(base_row)
-        r["index"] = idx
-        r["point_verification_status"] = st
-        r["objectives"]["R"] = r_val
-        r["objectives"]["U"] = u_val
-        rows.append(r)
-    rep = _parametric_report(
-        history=rows,
-        fine_checks={"3": {"point_verification_status": "flipped", "flip_reasons": ["dP_cold_Pa rel_diff=0.031 > 0.02"]}},
-    )
-    page.show_pareto(rep)
-
-    page.select_design(1)
+    # Exploration recommendation track -> bold 探索推荐 badge & triangle marker.
+    rep_expl = _apply_backend_rec_record(rows_spec=[
+        {"index": 0, "exploration_eligible": True, "fine_status": "passed_exploration", "coarse_R": 0.72, "coarse_U": 1.15, "fine_R": 0.72, "fine_U": 1.15},
+        {"index": 1, "exploration_eligible": True, "fine_status": "flipped", "flip_reasons": ["dP_cold_Pa rel_diff=0.031 > 0.02"], "coarse_R": 0.75, "coarse_U": 1.12},
+    ])
+    page.show_pareto(rep_expl)
+    page.select_design(0)
     assert page.parametric_status_badge.text() == "探索推荐"
     assert page.parametric_status_badge.font().weight() >= 700
     assert "font-weight: 800" in page.parametric_status_badge.styleSheet()
+    page.select_design(1)
+    assert page.parametric_status_badge.text() == "细网翻转"
+    assert "dP_cold_Pa" in _all_widget_text(page._parametric_details_host)
+    legend_expl = [t.get_text() for t in page.pareto_view.figure.axes[0].get_legend().get_texts()]
+    assert any("探索推荐" in s for s in legend_expl)
+    assert any("细网翻转" in s for s in legend_expl)
 
+    # Formal recommendation track -> 正式推荐 (not bold) + 待核.
+    rep_formal = _apply_backend_rec_record(rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal", "coarse_R": 0.65, "coarse_U": 1.18, "fine_R": 0.65, "fine_U": 1.18},
+        {"index": 1, "formal_eligible": True, "coarse_R": 0.80, "coarse_U": 1.10},
+    ])
+    page.show_pareto(rep_formal)
     page.select_design(0)
     assert page.parametric_status_badge.text() == "正式推荐"
     assert page.parametric_status_badge.font().weight() < 700
-
-    page.select_design(2)
+    page.select_design(1)
     assert page.parametric_status_badge.text() == "待核"
-
-    page.select_design(3)
-    assert page.parametric_status_badge.text() == "细网翻转"
-    flip_rows = [r for r in page.selected_panel._data.spec_rows if r.label == "细网翻转原因"]
-    assert flip_rows and "dP_cold_Pa" in flip_rows[0].value
-
-    legend_texts = [t.get_text() for t in page.pareto_view.figure.axes[0].get_legend().get_texts()]
-    assert any("正式推荐" in s for s in legend_texts)
-    assert any("探索推荐" in s for s in legend_texts)
-    assert any("待核" in s for s in legend_texts)
-    assert any("细网翻转" in s for s in legend_texts)
+    legend_f = [t.get_text() for t in page.pareto_view.figure.axes[0].get_legend().get_texts()]
+    assert any("正式推荐" in s for s in legend_f)
+    assert any("待核" in s for s in legend_f)
 
 
 def test_failed_points_have_no_invented_coordinates_and_show_kind(window):
+    from tm1.applications.optimization.parametric_fine_check import DEFAULT_CONSECUTIVE_FAILURE_STOP
+
     page = window.optimization
     assert set(FAILURE_KIND_LABELS_ZH) == set(_FAILURE_KINDS)
 
-    # Case A: n_usable == 0 -> f09 failure card, zero plotted coordinates.
+    # Case A: n_usable == 0 -> f09 failure card with backend-consistent 5 failed rows, zero plotted coordinates.
+    kinds = ("choked_flow", "water_state", "not_converged", "applicability", "preparation")
     failed_only = [
-        {"index": 0, "phase": "initial", "status": "failed", "failure_kind": "choked_flow", "reason": "air outlet choked", "params": {"L_cell_mm": 4.2, "t_wall_mm": 0.55}},
-        {"index": 1, "phase": "initial", "status": "failed", "failure_kind": "water_state", "reason": "near boiling", "params": {"L_cell_mm": 5.1, "t_wall_mm": 0.45}},
-        {"index": 2, "phase": "initial", "status": "failed", "failure_kind": "not_converged", "reason": "max outer iter", "params": {"L_cell_mm": 5.5, "t_wall_mm": 0.50}},
+        {"index": i, "phase": "initial", "status": "failed", "failure_kind": kinds[i % len(kinds)], "reason": f"fail {i}", "params": {"L_cell_mm": 4.2 + 0.2 * i, "t_wall_mm": 0.55}}
+        for i in range(DEFAULT_CONSECUTIVE_FAILURE_STOP)
     ]
     rep_all_fail = _parametric_report(
         status="failed", history=failed_only, recommendation_track="none",
@@ -360,7 +374,7 @@ def test_failed_points_have_no_invented_coordinates_and_show_kind(window):
     assert len(page.pareto_view._points) == 0
     assert page._result_body_stack.currentWidget() is page._failed_card_host
     assert page._fail_card_title.text() == "未获得可用设计"
-    assert "0/3 (0.0%)" in page._fail_cond_val.text()
+    assert f"0/{DEFAULT_CONSECUTIVE_FAILURE_STOP} (0.0%)" in page._fail_cond_val.text()
     for word in ("窒息", "水相异常", "未收敛"):
         assert word in page._fail_reason_val.text()
 
@@ -379,7 +393,7 @@ def test_failed_points_have_no_invented_coordinates_and_show_kind(window):
     assert "窒息" in first_btn.text()
     first_btn.click()
     assert not page.failed_detail_label.isHidden()
-    assert "L_cell=4.2 mm" in page.failed_detail_label.text()
+    assert "4.2 mm" in page.failed_detail_label.text()
     assert [pt.index for pt in page.pareto_view._points] == [0]
 
 
@@ -391,9 +405,9 @@ def test_display_reads_backend_accuracy_tolerances_and_custom_record_limits(wind
     page.select_design(0)
     assert f"{FINE_METRIC_TOL * 100:g}%" in page.parametric_tolerance_label.text()
     assert f"{FINE_DP_METRIC_TOL * 100:g}%" in page.parametric_tolerance_label.text()
-    spec_map = {r.label: r.value for r in page.selected_panel._data.spec_rows}
-    assert PER_SIDE_ACCURACY_STATEMENT["air_side"]["note_zh"] in spec_map["精度说明"]
-    assert PER_SIDE_ACCURACY_STATEMENT["water_side"]["note_zh"] in spec_map["精度说明"]
+    det_txt = _all_widget_text(page._parametric_details_host)
+    assert PER_SIDE_ACCURACY_STATEMENT["air_side"]["note_zh"] in det_txt
+    assert PER_SIDE_ACCURACY_STATEMENT["water_side"]["note_zh"] in det_txt
 
     # Custom record tolerances and statement appear verbatim (C3).
     custom_stmt = {
@@ -414,8 +428,9 @@ def test_display_reads_backend_accuracy_tolerances_and_custom_record_limits(wind
     assert "1.5%" in page.parametric_tolerance_label.text()
     custom_spec = {r.label: r.value for r in page.selected_panel._data.spec_rows}
     assert "0.5%" in custom_spec["细网容差"] and "1.5%" in custom_spec["细网容差"]
-    assert "定制空气侧精度记录 3.21%" in custom_spec["精度说明"]
-    assert "定制水侧精度记录 4.56%" in custom_spec["精度说明"]
+    custom_det = _all_widget_text(page._parametric_details_host)
+    assert "定制空气侧精度记录 3.21%" in custom_det
+    assert "定制水侧精度记录 4.56%" in custom_det
 
 
 def test_pause_and_resume_parametric_study_without_reading_widgets(window, tmp_path, monkeypatch):
@@ -480,3 +495,517 @@ def test_pause_and_resume_parametric_study_without_reading_widgets(window, tmp_p
     assert page.mode_selector.isEnabled()
     assert not page.has_active_job()
     assert page.pareto_view.mode == "parametric_pareto"
+
+
+def _apply_backend_rec_record(
+    *,
+    objective_mode: str = "pareto_q_dp",
+    n_conditions: int = 2,
+    has_q_min: bool = True,
+    heat_aggregation: str = "worst_ratio",
+    rows_spec: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a consistent synthetic parametric record finalized by real apply_parametric_recommendations."""
+    from tm1.applications.optimization.parametric_fine_check import apply_parametric_recommendations
+
+    conds = []
+    req_conds: dict[str, dict[str, Any]] = {}
+    for i in range(1, n_conditions + 1):
+        cid = f"C{i}"
+        conds.append({
+            "condition_id": cid, "config": {},
+            "mass_flow_A_kg_s": 0.02276073333333333 * i, "mass_flow_B_kg_s": 0.0864722781 * i,
+        })
+        lim: dict[str, Any] = {"dP_A_max_Pa": 25000.0, "dP_B_max_Pa": 15000.0}
+        if has_q_min:
+            lim["Q_min_W"] = 60000.0
+        req_conds[cid] = lim
+
+    history: list[dict[str, Any]] = []
+    fine_checks: dict[str, Any] = {}
+    for spec in rows_spec:
+        idx = int(spec["index"])
+        coarse_q = float(spec.get("coarse_Q_W", 69000.0))
+        coarse_dpa = float(spec.get("coarse_dP_A_Pa", 21250.0))
+        coarse_dpb = float(spec.get("coarse_dP_B_Pa", 9000.0))
+        coarse_res = float(spec.get("coarse_max_residual", -0.15))
+        coarse_viol = float(spec.get("coarse_max_violation", max(0.0, coarse_res)))
+        coarse_feas = bool(spec.get("feasible", coarse_viol <= 0.0))
+        coarse_checks = {
+            c["condition_id"]: {
+                "Q_W": coarse_q, "Q_hot_W": coarse_q + 120.0,
+                "dP_A_Pa": coarse_dpa, "dP_B_Pa": coarse_dpb,
+                "max_residual": coarse_res, "feasible": coarse_feas,
+            }
+            for c in conds
+        }
+        coarse_obj = {
+            "objective_mode": objective_mode,
+            "U": float(spec.get("coarse_U", 1.15 if has_q_min else coarse_q)),
+            "R": float(spec.get("coarse_R", coarse_dpa / 25000.0)),
+            "heat_objective_unit": "1" if has_q_min else "W",
+            "heat_aggregation": heat_aggregation if has_q_min else "mean_W",
+            "governing_heat_condition": "C1", "governing_dp_condition": "C1", "governing_dp_side": "A",
+            "core_mass_kg": float(spec.get("coarse_mass_kg", 15.04)),
+            "envelope_volume_m3": float(spec.get("coarse_vol_m3", 0.0625)),
+            "feasible": coarse_feas, "max_violation": coarse_viol,
+        }
+        row = {
+            "index": idx, "phase": "initial", "status": "completed",
+            "params": spec.get("params") or {"L_cell_mm": 6.12, "t_wall_mm": 0.42},
+            "objectives": coarse_obj, "constraint_checks": coarse_checks, "feasible": coarse_feas,
+            "coarse_formal_eligible": bool(spec.get("formal_eligible", False)),
+            "coarse_exploration_eligible": bool(spec.get("exploration_eligible", False)),
+        }
+        history.append(row)
+        if "fine_status" in spec:
+            f_st = spec["fine_status"]
+            f_q = float(spec.get("fine_Q_W", 68520.0))
+            f_dpa = float(spec.get("fine_dP_A_Pa", 21550.0))
+            f_dpb = float(spec.get("fine_dP_B_Pa", 9000.0))
+            f_res = float(spec.get("fine_max_residual", -0.138))
+            f_viol = float(spec.get("fine_max_violation", max(0.0, f_res)))
+            f_obj = {
+                **coarse_obj,
+                "U": float(spec.get("fine_U", 1.142 if has_q_min else f_q)),
+                "R": float(spec.get("fine_R", f_dpa / 25000.0)),
+                "core_mass_kg": float(spec.get("fine_mass_kg", coarse_obj["core_mass_kg"])),
+                "envelope_volume_m3": float(spec.get("fine_vol_m3", coarse_obj["envelope_volume_m3"])),
+                "feasible": f_viol <= 0.0, "max_violation": f_viol,
+            }
+            f_checks = {
+                c["condition_id"]: {
+                    "Q_W": f_q, "Q_hot_W": f_q + 100.0,
+                    "dP_A_Pa": f_dpa, "dP_B_Pa": f_dpb,
+                    "max_residual": f_res, "feasible": f_viol <= 0.0,
+                }
+                for c in conds
+            }
+            is_formal = f_st == "passed_formal"
+            is_expl = f_st == "passed_exploration"
+            fine_checks[str(idx)] = {
+                "trigger": "automatic",
+                "point_verification_status": f_st,
+                "flip_reasons": list(spec.get("flip_reasons") or ()),
+                "fine_summary": {
+                    "formal_eligible": is_formal,
+                    "exploration_eligible": is_expl,
+                    "transfer_flags": [], "extrapolation_flags": [],
+                    "exceptions_used": ["low_re_corners"] if is_expl else [],
+                    "unapproved_rejects": [],
+                },
+                "fine_objectives": f_obj,
+                "fine_constraint_checks": f_checks,
+            }
+
+    rec = _parametric_report(
+        objective_mode=objective_mode, n_conditions=n_conditions, has_q_min=has_q_min,
+        heat_aggregation=heat_aggregation, history=history, fine_checks=fine_checks,
+    )
+    apply_parametric_recommendations(rec)
+    return rec
+
+
+def _all_widget_text(root) -> str:
+    from PySide6.QtWidgets import QLabel, QPushButton
+    parts = [w.text() for w in root.findChildren(QLabel) if not w.isHidden()]
+    parts.extend(w.text() for w in root.findChildren(QPushButton) if not w.isHidden())
+    return "\n".join(parts)
+
+
+def test_r2_h1_recommendations_follow_backend_indices_and_track(window):
+    page = window.optimization
+    # Negative 1: exploration passed, formal pending -> blocked (recommended_indices == []).
+    blocked = _apply_backend_rec_record(rows_spec=[
+        {"index": 0, "exploration_eligible": True, "fine_status": "passed_exploration", "coarse_U": 1.15, "coarse_R": 0.85, "fine_U": 1.142, "fine_R": 0.862},
+        {"index": 1, "formal_eligible": True, "coarse_U": 1.128, "coarse_R": 0.81},
+    ])
+    assert blocked["recommendation_track"] == "not_final_checked"
+    assert blocked["recommended_indices"] == []
+    page.show_pareto(blocked)
+    legend = [t.get_text() for t in page.pareto_view.figure.axes[0].get_legend().get_texts()]
+    assert not any("探索推荐" in s for s in legend)
+    assert any("粗网前沿" in s for s in legend)
+    page.select_design(0)
+    assert "探索推荐" not in page.parametric_status_badge.text()
+    assert page.parametric_status_badge.font().weight() < 700
+
+    # Negative 2: two formal-passed min_mass points, #1 dominated -> only [0] recommended.
+    dom = _apply_backend_rec_record(objective_mode="min_mass", rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal", "coarse_mass_kg": 15.04, "fine_mass_kg": 15.04},
+        {"index": 1, "formal_eligible": True, "fine_status": "passed_formal", "coarse_mass_kg": 15.18, "fine_mass_kg": 15.18},
+        {"index": 2, "formal_eligible": True, "coarse_mass_kg": 15.28},
+    ])
+    assert dom["recommendation_track"] == "formal"
+    assert dom["recommended_indices"] == [0]
+    page.show_pareto(dom)
+    legend_dom = [t.get_text() for t in page.pareto_view.figure.axes[0].get_legend().get_texts()]
+    assert "正式推荐 (1)" in legend_dom
+    page.select_design(1)
+    assert "正式推荐" not in page.parametric_status_badge.text()
+
+
+def test_r2_h2_same_grid_conditions_and_max_violation_x_axis(window):
+    page = window.optimization
+    # Pareto: #0 passed fine check -> both objectives and condition C1 must come from fine grid.
+    rep = _apply_backend_rec_record(rows_spec=[
+        {"index": 0, "exploration_eligible": True, "fine_status": "passed_exploration",
+         "coarse_Q_W": 69000.0, "coarse_dP_A_Pa": 21250.0, "coarse_U": 1.15, "coarse_R": 0.85,
+         "fine_Q_W": 68520.0, "fine_dP_A_Pa": 21550.0, "fine_U": 1.142, "fine_R": 0.862},
+    ])
+    page.show_pareto(rep)
+    page.select_design(0)
+    drawer_txt = _all_widget_text(page._selected_drawer_body)
+    assert "68520" in drawer_txt and "21550" in drawer_txt
+    assert "69000" not in drawer_txt and "21250" not in drawer_txt
+
+    # min_mass / min_volume: x-axis must use same-grid 100 * max_violation (0.0% feasible, 8.5% infeasible).
+    for mode in ("min_mass", "min_volume"):
+        rep_m = _apply_backend_rec_record(objective_mode=mode, rows_spec=[
+            {"index": 0, "formal_eligible": True, "fine_status": "passed_formal",
+             "coarse_max_residual": -0.15, "coarse_max_violation": 0.0,
+             "fine_max_residual": -0.138, "fine_max_violation": 0.0},
+            {"index": 1, "feasible": False, "coarse_max_residual": 0.085, "coarse_max_violation": 0.085, "coarse_mass_kg": 14.5},
+        ])
+        page.show_pareto(rep_m)
+        xs = {pt.index: pt.x for pt in page.pareto_view._points}
+        assert xs[0] == pytest.approx(0.0)
+        assert xs[1] == pytest.approx(8.5)
+
+
+def test_r2_h3_worst_ratio_never_shows_mean_or_equal_share(window):
+    page = window.optimization
+    rep_w = _apply_backend_rec_record(n_conditions=2, has_q_min=True, heat_aggregation="worst_ratio", rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal"},
+    ])
+    page.show_pareto(rep_w)
+    page.select_design(0)
+    txt_w = _all_widget_text(page._selected_drawer_body)
+    assert "最弱工况" in txt_w
+    assert "各占 1/2" not in txt_w
+    assert "2 工况均值" not in txt_w
+
+    rep_m = _apply_backend_rec_record(n_conditions=2, has_q_min=True, heat_aggregation="mean_ratio", rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal"},
+    ])
+    page.show_pareto(rep_m)
+    page.select_design(0)
+    txt_m = _all_widget_text(page._selected_drawer_body)
+    assert "均值" in txt_m and "各占 1/2" in txt_m
+
+
+def test_r2_h4_velocity_inlet_uses_backend_conversion_and_blocks_blank(window):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+
+    # Mass-flow normal path preserves exact Shanghai flows; blank mass flow blocks submit.
+    cfg_w.use_current_condition()
+    assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == "0.02276073333333333"
+    window.le_mass_flowA.setText("")
+    cfg_w.use_current_condition()
+    assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == ""
+    with pytest.raises(ValueError):
+        cfg_w.build_study_arguments(page.capture_case())
+    window.case_files.load_named_preset("Shanghai (3D Gyroid)")
+
+    # Side A velocity inlet: in-window 6 vs 12 m/s converts via backend condition_inputs (2x scaling).
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.le_uA.setText("6")
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+    m_a_6 = cfg_w.build_study_arguments(page.capture_case())["conditions"][0]["mass_flow_A_kg_s"]
+
+    window.le_uA.setText("12")
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+    m_a_12 = cfg_w.build_study_arguments(page.capture_case())["conditions"][0]["mass_flow_A_kg_s"]
+    assert m_a_6 != pytest.approx(0.02276073333333333)
+    assert m_a_12 == pytest.approx(2.0 * m_a_6, rel=1e-6)
+
+    # Side B velocity inlet: 0.05 vs 0.10 m/s converts via backend condition_inputs (2x scaling).
+    window.combo_inlet_modeA.setCurrentIndex(1)
+    window.combo_inlet_modeB.setCurrentIndex(0)
+    window.le_uB.setText("0.05")
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+    m_b_1 = cfg_w.build_study_arguments(page.capture_case())["conditions"][0]["mass_flow_B_kg_s"]
+    window.le_uB.setText("0.10")
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+    m_b_2 = cfg_w.build_study_arguments(page.capture_case())["conditions"][0]["mass_flow_B_kg_s"]
+    assert m_b_2 == pytest.approx(2.0 * m_b_1, rel=1e-6)
+
+    # Out-of-window velocity (2 m/s in experimental mode) and blank velocity leave flow empty & block submit.
+    window.combo_inlet_modeB.setCurrentIndex(1)
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    for bad_u in ("2", ""):
+        window.le_uA.setText(bad_u)
+        cfg_w.use_current_condition()
+        assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == ""
+        with pytest.raises(ValueError):
+            cfg_w.build_study_arguments(page.capture_case())
+
+
+def test_r2_h5_x1_import_rejects_bad_limits_and_has_no_default_dp(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+
+    # X1: fresh / use_current row has empty dP limits and blocks submit.
+    cfg_w.use_current_condition()
+    raw0 = cfg_w._cond_rows[0].to_raw_dict()
+    assert raw0["dP_A_max_Pa"] == "" and raw0["dP_B_max_Pa"] == ""
+    with pytest.raises(ValueError):
+        cfg_w.build_study_arguments(page.capture_case())
+
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+
+    # Wrong condition IDs in parametric_requirements must fail and preserve existing rows.
+    wrong = tmp_path / "wrong-ids.json"
+    wrong.write_text(json.dumps({
+        "conditions": [{"condition_id": "C1", "T_in_A_K": 420.0, "P_in_A_Pa": 190000.0, "mass_flow_A_kg_s": 0.02, "T_in_B_K": 300.0, "P_in_B_Pa": 101325.0, "mass_flow_B_kg_s": 0.08}],
+        "parametric_requirements": {"conditions": {"C2": {"dP_A_max_Pa": 10000.0, "dP_B_max_Pa": 9000.0, "Q_min_W": 50000.0}}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(wrong), ""))
+    cfg_w.import_conditions_json()
+    assert "工况导入失败" in page.status.text()
+    assert cfg_w._cond_rows[0].to_raw_dict()["dP_A_max_Pa"] == "18000"
+
+    # Non-mapping parametric_requirements (list) must not raise uncaught AttributeError.
+    bad_list = tmp_path / "list-req.json"
+    bad_list.write_text(json.dumps({
+        "conditions": [{"condition_id": "C1", "T_in_A_K": 420.0, "P_in_A_Pa": 190000.0, "mass_flow_A_kg_s": 0.02, "T_in_B_K": 300.0, "P_in_B_Pa": 101325.0, "mass_flow_B_kg_s": 0.08}],
+        "parametric_requirements": ["not-a-dict"],
+    }), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(bad_list), ""))
+    cfg_w.import_conditions_json()
+    assert "工况导入失败" in page.status.text()
+    assert cfg_w._cond_rows[0].to_raw_dict()["dP_A_max_Pa"] == "18000"
+
+    # Conditions-only JSON imports with empty dP limits (X1).
+    cond_only = tmp_path / "cond-only.json"
+    cond_only.write_text(json.dumps({
+        "conditions": [{"condition_id": "C_only", "T_in_A_K": 420.0, "P_in_A_Pa": 190000.0, "mass_flow_A_kg_s": 0.02, "T_in_B_K": 300.0, "P_in_B_Pa": 101325.0, "mass_flow_B_kg_s": 0.08}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(cond_only), ""))
+    cfg_w.import_conditions_json()
+    imported = cfg_w._cond_rows[0].to_raw_dict()
+    assert imported["condition_id"] == "C_only"
+    assert imported["dP_A_max_Pa"] == "" and imported["dP_B_max_Pa"] == ""
+
+
+def test_r2_h6_full_nested_draft_validation_and_roundtrips(window):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    cfg_w.use_current_condition()
+    orig_t = window.le_TinA.text()
+
+    # Bad preset with conditions=[None] and altered TinA=511 must fail BEFORE mutating any widget.
+    preset = window.case_files.capture_current_preset("bad-nested")
+    bad = deepcopy(preset)
+    bad["line_edits"]["le_TinA"] = "511"
+    bad["optimization_parametric"]["conditions"] = [None]
+    with pytest.raises(ValueError):
+        window.case_files.validate_preset(bad, complete=True)
+    with pytest.raises(ValueError):
+        window.case_files.apply_user_preset(bad, show_notice=False)
+    assert window.le_TinA.text() == orig_t
+    assert len(cfg_w._cond_rows) == 1
+
+    # Round-trip 1: empty active_variables=[] stays empty.
+    for chk in cfg_w.var_checks.values():
+        chk.setChecked(False)
+    assert cfg_w.active_variables() == []
+    st_empty = cfg_w.capture_state()
+    cfg_w.var_checks["L_cell_mm"].setChecked(True)
+    cfg_w.restore_state(st_empty)
+    assert cfg_w.active_variables() == []
+
+    # Round-trip 2: seeded single row keeps syncing after restore.
+    cfg_w.use_current_condition()
+    st_seed = cfg_w.capture_state()
+    cfg_w.restore_state(st_seed)
+    window.le_TinA.setText("462")
+    page.refresh_setup()
+    assert cfg_w._cond_rows[0].to_raw_dict()["T_in_A_K"] == "462"
+
+
+def test_r2_h7_rejects_invalid_design_space_and_reads_backend_domain(window):
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+
+    df_dom = load_preparation_df_parameters()["domain"]
+    assert cfg_w.var_bounds["L_cell_mm"][0].minimum() == pytest.approx(float(df_dom["L_nodes_mm"][0]))
+    assert cfg_w.var_bounds["L_cell_mm"][1].maximum() == pytest.approx(float(df_dom["L_nodes_mm"][-1]))
+    assert cfg_w.var_bounds["t_wall_mm"][0].minimum() == pytest.approx(float(df_dom["t_nodes_mm"][0]))
+    assert cfg_w.var_bounds["t_wall_mm"][1].maximum() == pytest.approx(float(df_dom["t_nodes_mm"][-1]))
+
+    # shanghai_staggered + counter rejected before submission.
+    cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("shanghai_staggered"))
+    assert cfg_w.arrangement.currentData() == "cross"
+    cfg_w.arrangement.setEnabled(True)
+    cfg_w.arrangement.setCurrentIndex(cfg_w.arrangement.findData("counter"))
+    with pytest.raises(ValueError, match="端口模板|流动布置|搜索空间"):
+        cfg_w.build_study_arguments(page.capture_case())
+
+    # Out-of-domain L_cell_mm=[5, 20] rejected before submission.
+    cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("full_open"))
+    cfg_w.var_bounds["L_cell_mm"][1].setMaximum(50.0)
+    cfg_w.var_bounds["L_cell_mm"][0].setValue(5.0)
+    cfg_w.var_bounds["L_cell_mm"][1].setValue(20.0)
+    with pytest.raises(ValueError, match="胞元|标定域|搜索空间"):
+        cfg_w.build_study_arguments(page.capture_case())
+
+
+def test_r2_h8_command_palette_d1_command_always_runs_d1(window, tmp_path, monkeypatch):
+    from tm1.applications.gui.ui.command_palette import build_actions
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    job = controlled_job(window, monkeypatch)
+    monkeypatch.setattr(panel, "optimization_output_dir", lambda: tmp_path)
+
+    cmd = next(a for a in build_actions(window) if a.title == "开始连续场优化")
+    cmd.callback()
+    assert job.route == "optimization.study"
+    assert job.args.get("format") != "optimization_parametric_v1"
+    assert not page.is_parametric_mode()
+    page._study_key = None
+    page._launching = False
+    page._set_busy(False)
+
+
+def test_r2_m1_completed_fine_check_stage_and_non_composite_extrema(window, tmp_path, monkeypatch):
+    from tm1.applications.gui.ui.parametric_opt_state import parametric_live_summary
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    controlled_job(window, monkeypatch)
+    monkeypatch.setattr(panel, "optimization_output_dir", lambda: tmp_path)
+    page.parametric_config._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    page.parametric_config._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
+    page.start()
+
+    # Exact backend sequence: status="completed" with stage="fine_check" while job still runs.
+    rep_fc = _parametric_report(status="completed", stage="fine_check")
+    page.show_live_update({
+        "report": rep_fc, "n_usable": 1, "n_failed": 0, "n_pareto": 1,
+        "elapsed_s": 60.0, "eta_s": 0.0, "conditions_total": 1, "conditions_visible": [], "reasons": [],
+    })
+    assert "细网终验" in page.status.text() and page.status.text() != "完成"
+    assert page.status_badge_spec() == ("run", "细网终验中…")
+    assert "0.0 min" not in page.kpi_eta.text()
+    assert "含均匀基准" not in page.spark_caption.text()
+    page._study_key = None
+    page._launching = False
+    page._set_busy(False)
+
+    # Distinct extrema must be labeled separately (最低 R / 最高 U).
+    r0 = _parametric_report()["history"][0]
+    r1 = deepcopy(r0)
+    r0["objectives"]["R"], r0["objectives"]["U"] = 0.850, 1.150
+    r1["index"], r1["objectives"]["R"], r1["objectives"]["U"] = 1, 0.810, 1.128
+    live = parametric_live_summary(_parametric_report(history=[r0, r1]))
+    assert "最低 R=0.810" in live["best_value"] and "最高 U=1.150" in live["best_value"]
+
+
+def test_r2_m2_zero_usable_paused_and_cancelled_not_rendered_as_failed(window):
+    page = window.optimization
+    for st, exp_short in (("paused", "已暂停"), ("cancelled", "已取消")):
+        rep = _parametric_report(status=st, stage="initial", history=[], recommendation_track="not_final_checked")
+        page.show_pareto(rep)
+        assert page.status_badge_spec() == ("warn", exp_short)
+        assert "失败" not in page._fail_card_title.text()
+        assert exp_short in page._fail_card_title.text()
+
+
+def test_r2_7a_7b_7c_7d_7e_ui_labels_layout_failed_card_and_chinese(window):
+    from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+    from tm1.applications.optimization.parametric_fine_check import DEFAULT_CONSECUTIVE_FAILURE_STOP
+    from tm1.applications.optimization.parametric_optimizer import DEFAULT_BO_FAILURE_MODEL, SOBOL_FAILURE_MODEL
+
+    page = window.optimization
+    window.resize(1280, 720)
+    window.show()
+    window.workbench.switch_tab("pareto")
+    page.set_optimization_mode("parametric")
+    QApplication.processEvents()
+
+    # 7a + 7e: persistent labels/units, concise formatted display with exact underlying float, Chinese default material.
+    cfg_w = page.parametric_config
+    cfg_w.use_current_condition()
+    row0 = cfg_w._cond_rows[0]
+    row_labels = "\n".join(lb.text() for lb in row0.findChildren(QLabel))
+    assert "流量" in row_labels and "kg/s" in row_labels and "入口温度" in row_labels
+    assert len(row0.fields["mass_flow_A_kg_s"].text()) < len("0.02276073333333333")
+    assert row0.to_raw_dict()["mass_flow_A_kg_s"] == "0.02276073333333333"
+    assert cfg_w.material_label.text() == "304 不锈钢"
+    cfg_labels = "\n".join(lb.text() for lb in cfg_w.findChildren(QLabel))
+    assert "下界" in cfg_labels and "上界" in cfg_labels and "质量上限" in cfg_labels and "体积上限" in cfg_labels
+
+    # 7b: ready card has no vertical clipping at 1280x720.
+    need_h = page._ready_desc.heightForWidth(page._ready_desc.width())
+    assert page._ready_desc.height() >= need_h
+
+    # 7c: 8-variable selected drawer does not overflow 1280x720 viewport and keeps label column readable.
+    params_8 = {
+        "L_dom_m": 1.0, "H_dom_m": 0.25, "Lz_m": 0.25, "L_cell_mm": 6.12,
+        "t_wall_mm": 0.42, "w_frac": 0.22, "in_ctr_frac": 0.75, "out_ctr_frac": 0.25,
+    }
+    rep8 = _apply_backend_rec_record(rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal", "params": params_8},
+    ])
+    page.show_pareto(rep8)
+    page.select_design(0)
+    window.inspector_drawer._on_tab_changed(1)
+    QApplication.processEvents()
+    scroll = page._selected_drawer_body.parentWidget()
+    while scroll is not None and not isinstance(scroll, QScrollArea):
+        scroll = scroll.parentWidget()
+    assert scroll is not None
+    assert page._selected_drawer_body.width() <= scroll.viewport().width() + 2
+
+    # 7d: 5-row consecutive failure + insufficient_usable_initial_designs + row labels without duplication.
+    failed_5 = [
+        {"index": i, "phase": "initial", "status": "failed", "failure_kind": "choked_flow" if i < 3 else "water_state", "reason": "failed", "params": {"L_cell_mm": 5.0, "t_wall_mm": 0.4}}
+        for i in range(DEFAULT_CONSECUTIVE_FAILURE_STOP)
+    ]
+    rep_f5 = _parametric_report(status="failed", history=failed_5, recommendation_track="none", stop_reason="consecutive_non_analytic_failures")
+    page.show_pareto(rep_f5)
+    assert tuple(lb.text() for lb in page._fail_row_labels) == ("可用率", "停止原因", "失败分类")
+    assert page._fail_stage_val.text() not in page._fail_reason_val.text()
+
+    rep_insuf = _parametric_report(
+        status="failed", history=failed_5[:3], recommendation_track="none",
+        stop_reason="insufficient_usable_initial_designs",
+    )
+    rep_insuf["reason"] = "BO requires at least two distinct usable initial designs"
+    page.show_pareto(rep_insuf)
+    assert "BO requires" not in page._fail_stage_val.text()
+    assert "初始" in page._fail_stage_val.text()
+
+    # 7e + X3/X4: 第 1 层 / 第 2 层 and exact backend failure-model constants.
+    from tm1.applications.gui.ui.parametric_opt_state import parametric_live_summary
+    live_bo = parametric_live_summary({**rep8, "failure_model_summary": {"model": DEFAULT_BO_FAILURE_MODEL, "active_iterations": 1, "fallback_iterations": 0}})
+    joined_bo = "\n".join(live_bo["extra_lines"])
+    assert "第 1 层 解析预筛排除率" in joined_bo and "第 2 层 失败模型（高斯过程失败模型）" in joined_bo
+    assert "Layer 1" not in joined_bo and "Layer 2" not in joined_bo
+    live_sobol = parametric_live_summary({**rep8, "failure_model_summary": {"model": SOBOL_FAILURE_MODEL, "active_iterations": 0, "fallback_iterations": 0}})
+    assert "第 2 层 失败模型（未启用）" in "\n".join(live_sobol["extra_lines"])
+    live_unk = parametric_live_summary({**rep8, "failure_model_summary": {"model": "future_model_v9", "active_iterations": 1, "fallback_iterations": 0}})
+    assert "future_model_v9" in "\n".join(live_unk["extra_lines"])

@@ -18,12 +18,16 @@ from tm1.applications.optimization.parametric_fine_check import (
     DEFAULT_K_FINE, DEFAULT_MAX_EXTRA_AFTER_FLIPS, MAX_EXTRA_AFTER_FLIPS, MAX_K_FINE,
 )
 from tm1.applications.optimization.parametric_objectives import (
-    DEFAULT_SOLID_DENSITY_KG_M3, DEFAULT_SOLID_MATERIAL_LABEL, HEAT_AGGREGATION_MODES,
-    MACRO_VARIABLES, OBJECTIVE_MODES, validate_objective_degrees_of_freedom,
+    DEFAULT_SOLID_DENSITY_KG_M3, HEAT_AGGREGATION_MODES, MACRO_VARIABLES, OBJECTIVE_MODES,
+    validate_objective_degrees_of_freedom, validate_parametric_requirements,
 )
-from tm1.applications.optimization.parametric_space import ALL_PARAMETRIC_VARIABLES, PORT_VARIABLES, _SHANGHAI_PORT_RATIOS
+from tm1.applications.optimization.parametric_space import (
+    ALL_PARAMETRIC_VARIABLES, PORT_VARIABLES, _SHANGHAI_PORT_RATIOS, build_parametric_space,
+)
 from tm1.data_types.validator import temp_text_to_kelvin
-from tm1.model_configs.model_parameters import air_max_pressure_pa, air_pressure_limit_error_zh
+from tm1.model_configs.model_parameters import (
+    air_max_pressure_pa, air_pressure_limit_error_zh, load_preparation_df_parameters,
+)
 from tm1.postprocess.verification_policy import FINE_DP_METRIC_TOL, FINE_METRIC_TOL, PARAMETRIC_MAX_LOW_RE_HEAT_SHARE
 
 from .colormap_popover import ToggleSwitch
@@ -31,26 +35,61 @@ from .inspector_drawer import BandHeader
 from .parametric_opt_state import format_fine_check_tolerance_text
 from .quick_design_panel import _SegmentedChoice
 from .theme import RADIUS_INPUT, get_theme
-from .window_config import fluid_types_from_window
+from .window_config import config_from_window, fluid_types_from_window, mass_flow_active
 
-_VAR_DEFAULTS = {
-    "L_dom_m": ("长度 L", "m", 0.02, 5.0, 0.70, 1.30, 0.05, 3),
-    "H_dom_m": ("高度 H", "m", 0.02, 5.0, 0.35, 0.65, 0.05, 3),
-    "Lz_m": ("深度 Lz", "m", 0.02, 5.0, 0.35, 0.65, 0.05, 3),
-    "L_cell_mm": ("胞元 L", "mm", 1.0, 50.0, 5.0, 8.0, 0.5, 2),
-    "t_wall_mm": ("壁厚 t", "mm", 0.1, 5.0, 0.30, 0.60, 0.05, 2),
-    "w_frac": ("端口宽比", "", 0.05, 0.90, 0.18, 0.28, 0.02, 3),
-    "in_ctr_frac": ("入口中心", "", 0.05, 0.95, 0.65, 0.85, 0.02, 3),
-    "out_ctr_frac": ("出口中心", "", 0.05, 0.95, 0.15, 0.35, 0.02, 3),
-}
-_DEFAULT_LIMITS = {"Q_min_W": "", "dP_A_max_Pa": "25000", "dP_B_max_Pa": "15000"}
-_COND_SPECS = (
-    ("mass_flow_A_kg_s", "mA [kg/s]", 0, 0), ("mass_flow_B_kg_s", "mB [kg/s]", 0, 1),
-    ("T_in_A_K", "T_A [K]", 1, 0), ("T_in_B_K", "T_B [K]", 1, 1),
-    ("P_in_A_Pa", "P_A [Pa]", 2, 0), ("P_in_B_Pa", "P_B [Pa]", 2, 1),
-    ("dP_A_max_Pa", "dP_A 上限 [Pa]", 3, 0), ("dP_B_max_Pa", "dP_B 上限 [Pa]", 3, 1),
-    ("Q_min_W", "Q_min [W] 可选", 4, 0),
+_DEFAULT_MATERIAL_ZH = "304 不锈钢"
+_COND_FIELDS_AB = (
+    ("mass_flow_A_kg_s", "mass_flow_B_kg_s", "流量 [kg/s]"),
+    ("T_in_A_K", "T_in_B_K", "入口温度 [K]"),
+    ("P_in_A_Pa", "P_in_B_Pa", "入口绝压 [Pa]"),
+    ("dP_A_max_Pa", "dP_B_max_Pa", "压降上限 [Pa]"),
 )
+_COND_REQUIRED_LABELS = (
+    ("T_in_A_K", "流体 A 入口温度 [K]"), ("P_in_A_Pa", "流体 A 入口绝压 [Pa]"), ("mass_flow_A_kg_s", "流体 A 质量流量 [kg/s]"),
+    ("T_in_B_K", "流体 B 入口温度 [K]"), ("P_in_B_Pa", "流体 B 入口绝压 [Pa]"), ("mass_flow_B_kg_s", "流体 B 质量流量 [kg/s]"),
+)
+_COND_KEYS = frozenset({"condition_id", *(k for k, _ in _COND_REQUIRED_LABELS), "dP_A_max_Pa", "dP_B_max_Pa", "Q_min_W"})
+_PORT_TEMPLATES = ("full_open", "shanghai_staggered", "partial_template")
+_ARRANGEMENTS = ("cross", "counter")
+_METHODS = ("qlognehvi", "qlognei", "sobol")
+_PARAM_LIMITS = {"n_init": (2, 256, 8), "n_iter": (0, 200, 12), "q_batch": (1, 8, 1), "seed": (0, 9999, 7)}
+_ALLOWED_DRAFT_KEYS = frozenset({
+    "mode", "objective_mode", "heat_aggregation", "solid_density_kg_m3", "material_label",
+    "M_max_kg", "V_max_m3", "conditions", "envelope_mode", "port_template", "arrangement",
+    "active_variables", "bounds", "method", "parameters", "allow_low_re_corners",
+    "allow_df_speed_admission", "allow_calibration_transfer", "fine_check", "uses_current_seed",
+})
+
+
+def _cell_domain_bounds() -> tuple[tuple[float, float], tuple[float, float]]:
+    """Read CFD calibration L_cell and t_wall endpoints from backend model parameters."""
+    dom = load_preparation_df_parameters()["domain"]
+    return (float(dom["L_nodes_mm"][0]), float(dom["L_nodes_mm"][-1])), (float(dom["t_nodes_mm"][0]), float(dom["t_nodes_mm"][-1]))
+
+
+def _variable_specs() -> dict[str, tuple[str, str, float, float, float, float, float, int]]:
+    (l_lo, l_hi), (t_lo, t_hi) = _cell_domain_bounds()
+    return {
+        "L_dom_m": ("长度 L", "m", 0.02, 5.0, 0.70, 1.30, 0.05, 3),
+        "H_dom_m": ("高度 H", "m", 0.02, 5.0, 0.35, 0.65, 0.05, 3),
+        "Lz_m": ("深度 Lz", "m", 0.02, 5.0, 0.35, 0.65, 0.05, 3),
+        "L_cell_mm": ("胞元 L", "mm", l_lo, l_hi, min(max(5.0, l_lo), l_hi), l_hi, 0.5, 2),
+        "t_wall_mm": ("壁厚 t", "mm", t_lo, t_hi, t_lo, t_hi, 0.05, 2),
+        "w_frac": ("端口宽比", "", 0.05, 0.90, 0.18, 0.28, 0.02, 3),
+        "in_ctr_frac": ("入口中心", "", 0.05, 0.95, 0.65, 0.85, 0.02, 3),
+        "out_ctr_frac": ("出口中心", "", 0.05, 0.95, 0.15, 0.35, 0.02, 3),
+    }
+
+
+def _format_display_num(raw: str) -> str:
+    txt = str(raw).strip()
+    if not txt:
+        return ""
+    try:
+        val = float(txt)
+    except ValueError:
+        return txt
+    return f"{val:.6g}" if math.isfinite(val) and len(txt) > 9 else txt
 
 
 def _parse_pos_float(text: str, label: str, *, allow_empty: bool = False) -> float | None:
@@ -68,22 +107,50 @@ def _parse_pos_float(text: str, label: str, *, allow_empty: bool = False) -> flo
     return val
 
 
+def _is_finite_num(val: Any) -> bool:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
+
+
 def validate_parametric_draft(draft: Any) -> None:
-    """Validate persisted parametric draft fields inside a preset or session."""
+    """Validate every persisted parametric draft key and nested structure before widget mutation."""
     if not isinstance(draft, Mapping):
         raise ValueError("Invalid optimization_parametric draft.")
-    for key, allowed in (("mode", ("continuous", "parametric")), ("objective_mode", OBJECTIVE_MODES), ("heat_aggregation", HEAT_AGGREGATION_MODES), ("envelope_mode", ("fixed", "variable"))):
+    if unknown := set(draft) - _ALLOWED_DRAFT_KEYS:
+        raise ValueError(f"Unsupported optimization_parametric keys: {sorted(unknown)}")
+    for key, allowed in (
+        ("mode", ("continuous", "parametric")), ("objective_mode", OBJECTIVE_MODES), ("heat_aggregation", HEAT_AGGREGATION_MODES),
+        ("envelope_mode", ("fixed", "variable")), ("port_template", _PORT_TEMPLATES), ("arrangement", _ARRANGEMENTS), ("method", _METHODS),
+    ):
         if key in draft and draft[key] not in allowed:
             raise ValueError(f"Unsupported parametric {key}: {draft[key]!r}")
     density = draft.get("solid_density_kg_m3", DEFAULT_SOLID_DENSITY_KG_M3)
-    if isinstance(density, bool) or not isinstance(density, (int, float)) or not math.isfinite(density) or density <= 0:
+    if not _is_finite_num(density) or float(density) <= 0.0:
         raise ValueError("Parametric solid_density_kg_m3 must be a positive finite number.")
-    conds = draft.get("conditions")
-    if conds is not None and (not isinstance(conds, list) or not (1 <= len(conds) <= 4)):
-        raise ValueError("Parametric draft conditions must contain 1 to 4 rows.")
-    fc = draft.get("fine_check")
-    if fc is not None:
-        if not isinstance(fc, Mapping):
+    for k, allow_none in (("material_label", False), ("M_max_kg", True), ("V_max_m3", True)):
+        if k in draft and not (isinstance(draft[k], str) or (allow_none and draft[k] is None)):
+            raise ValueError(f"Parametric {k} must be a string.")
+    for k in ("allow_low_re_corners", "allow_df_speed_admission", "allow_calibration_transfer", "uses_current_seed"):
+        if k in draft and type(draft[k]) is not bool:
+            raise ValueError(f"Parametric {k} must be a bool.")
+    if (conds := draft.get("conditions")) is not None:
+        if not isinstance(conds, list) or not (1 <= len(conds) <= 4):
+            raise ValueError("Parametric draft conditions must contain 1 to 4 rows.")
+        for i, row in enumerate(conds):
+            if not isinstance(row, Mapping) or (set(row) - _COND_KEYS):
+                raise ValueError(f"Invalid parametric draft condition row {i}.")
+            if any(not (isinstance(cv, str) or _is_finite_num(cv) or (ck == "Q_min_W" and cv is None)) for ck, cv in row.items()):
+                raise ValueError(f"Invalid field value in parametric draft condition row {i}.")
+    if (av := draft.get("active_variables")) is not None:
+        if not isinstance(av, list) or any(not isinstance(v, str) or v not in ALL_PARAMETRIC_VARIABLES for v in av) or len(set(av)) != len(av):
+            raise ValueError("Invalid parametric active_variables draft.")
+    if (bmap := draft.get("bounds")) is not None:
+        if not isinstance(bmap, Mapping) or any(k not in ALL_PARAMETRIC_VARIABLES or not isinstance(p, (list, tuple)) or len(p) != 2 or not all(_is_finite_num(x) for x in p) for k, p in bmap.items()):
+            raise ValueError("Invalid parametric bounds draft.")
+    if (pmap := draft.get("parameters")) is not None:
+        if not isinstance(pmap, Mapping) or any(k not in _PARAM_LIMITS or type(v) is not int or not (_PARAM_LIMITS[k][0] <= v <= _PARAM_LIMITS[k][1]) for k, v in pmap.items()):
+            raise ValueError("Invalid parametric parameters draft.")
+    if (fc := draft.get("fine_check")) is not None:
+        if not isinstance(fc, Mapping) or ("enabled" in fc and type(fc["enabled"]) is not bool):
             raise ValueError("Invalid parametric fine_check draft.")
         kf, ex = fc.get("k_fine", DEFAULT_K_FINE), fc.get("max_extra_after_flips", DEFAULT_MAX_EXTRA_AFTER_FLIPS)
         if type(kf) is not int or not (1 <= kf <= MAX_K_FINE) or type(ex) is not int or not (0 <= ex <= MAX_EXTRA_AFTER_FLIPS):
@@ -91,7 +158,7 @@ def validate_parametric_draft(draft: Any) -> None:
 
 
 class _ConditionRowWidget(QFrame):
-    """Compact inline editor for one parametric operating condition and its limits."""
+    """Labeled inline editor for one parametric operating condition and its limits."""
 
     changed = Signal()
     remove_requested = Signal(object)
@@ -99,15 +166,19 @@ class _ConditionRowWidget(QFrame):
     def __init__(self, data: Mapping[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         t = get_theme()
+        self._raw_values: dict[str, str] = {}
+        self._loading_display = False
         self.setStyleSheet(f"QFrame {{ background: {t['canvas']}; border: 1px solid {t['border']}; border-radius: {RADIUS_INPUT}px; }}")
         qss = f"QLineEdit {{ background: {t['inp_bg']}; color: {t['inp_fg']}; border: 1px solid {t['inp_border']}; border-radius: 4px; padding: 1px 5px; font-size: 11.5px; }} QLineEdit:focus {{ border: 1.5px solid {t['inp_focus']}; }}"
+        cap_qss = f"color: {t['sub']}; font-size: 10.5px; border: none; background: transparent;"
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(4)
+
         top = QHBoxLayout()
         top.setSpacing(6)
         id_lbl = QLabel("工况 ID")
-        id_lbl.setStyleSheet(f"color: {t['sub']}; font-size: 11px; border: none; background: transparent;")
+        id_lbl.setStyleSheet(cap_qss)
         self.id_edit = QLineEdit(str(data.get("condition_id", "C1")))
         self.id_edit.setFixedHeight(24)
         self.id_edit.setStyleSheet(qss)
@@ -117,26 +188,65 @@ class _ConditionRowWidget(QFrame):
         self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_btn.setStyleSheet(f"QPushButton {{ background: transparent; color: {t['sub']}; border: none; font-size: 13px; }} QPushButton:hover {{ color: {t['err']}; }} QPushButton:disabled {{ color: {t['tert']}; }}")
         self.remove_btn.clicked.connect(lambda _=False: self.remove_requested.emit(self))
-        for w, stretch in ((id_lbl, 0), (self.id_edit, 1), (self.remove_btn, 0)):
-            top.addWidget(w, stretch)
+        for w, st in ((id_lbl, 0), (self.id_edit, 1), (self.remove_btn, 0)):
+            top.addWidget(w, st)
         lay.addLayout(top)
+
         grid = QGridLayout()
         grid.setHorizontalSpacing(4)
-        grid.setVerticalSpacing(4)
+        grid.setVerticalSpacing(3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
+        for c_i, hdr in ((1, "流体 A 侧"), (2, "流体 B 侧")):
+            hl = QLabel(hdr)
+            hl.setStyleSheet(f"color: {t['tert']}; font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
+            grid.addWidget(hl, 0, c_i)
+
         self.fields: dict[str, QLineEdit] = {}
-        for key, ph, r_i, c_i in _COND_SPECS:
-            le = QLineEdit(str(data.get(key, "")))
-            le.setPlaceholderText(ph)
-            le.setToolTip(ph)
-            le.setFixedHeight(24)
-            le.setStyleSheet(qss)
-            le.textChanged.connect(lambda _text: self.changed.emit())
-            self.fields[key] = le
-            grid.addWidget(le, r_i, c_i, 1, 2 if key == "Q_min_W" else 1)
+        for r_i, (ka, kb, caption) in enumerate(_COND_FIELDS_AB, start=1):
+            cl = QLabel(caption)
+            cl.setStyleSheet(cap_qss)
+            grid.addWidget(cl, r_i, 0)
+            for c_i, key in ((1, ka), (2, kb)):
+                grid.addWidget(self._mk_field(key, "必填" if "dP" in key else "", qss), r_i, c_i)
+        q_lbl = QLabel("最小换热量 Q_min [W]")
+        q_lbl.setStyleSheet(cap_qss)
+        grid.addWidget(q_lbl, 5, 0)
+        grid.addWidget(self._mk_field("Q_min_W", "可选（最小质量/体积必填）", qss), 5, 1, 1, 2)
         lay.addLayout(grid)
+        for key in self.fields:
+            self.set_field_raw(key, "" if data.get(key) is None else str(data[key]).strip())
+
+    def _mk_field(self, key: str, placeholder: str, qss: str) -> QLineEdit:
+        le = QLineEdit()
+        le.setPlaceholderText(placeholder)
+        le.setFixedHeight(24)
+        le.setStyleSheet(qss)
+        le.textChanged.connect(lambda text, k=key: self._on_field_edited(k, text))
+        self.fields[key] = le
+        return le
+
+    def _on_field_edited(self, key: str, text: str) -> None:
+        if self._loading_display:
+            return
+        self._raw_values[key] = text.strip()
+        self.fields[key].setToolTip(self._raw_values[key])
+        self.changed.emit()
+
+    def set_field_raw(self, key: str, raw: str) -> None:
+        """Store exact underlying string while showing concise display text."""
+        clean = str(raw).strip()
+        self._raw_values[key] = clean
+        disp = _format_display_num(clean)
+        self._loading_display = True
+        try:
+            self.fields[key].setText(disp)
+            self.fields[key].setToolTip(f"精确值：{clean}" if clean and disp != clean else clean)
+        finally:
+            self._loading_display = False
 
     def to_raw_dict(self) -> dict[str, str]:
-        return {"condition_id": self.id_edit.text().strip(), **{k: e.text().strip() for k, e in self.fields.items()}}
+        return {"condition_id": self.id_edit.text().strip(), **{k: self._raw_values.get(k, self.fields[k].text().strip()) for k in self.fields}}
 
 
 class ParametricConfigWidget(QWidget):
@@ -147,10 +257,8 @@ class ParametricConfigWidget(QWidget):
 
     def __init__(self, form, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._form = form
-        self._cond_rows: list[_ConditionRowWidget] = []
-        self._uses_current_seed = True
-        self._syncing_seed = False
+        self._form, self._cond_rows, self._uses_current_seed, self._syncing_seed, self._velocity_sig = form, [], True, False, None
+        self._var_specs = _variable_specs()
         t = get_theme()
         self._qss = (
             f"QLineEdit, QAbstractSpinBox, QComboBox {{ background: {t['inp_bg']}; color: {t['inp_fg']}; border: 1px solid {t['inp_border']}; border-radius: {RADIUS_INPUT}px; padding: 2px 6px; font-size: 12px; }}"
@@ -159,7 +267,7 @@ class ParametricConfigWidget(QWidget):
             "QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 0px; height: 0px; border: none; }"
         )
         self._build(t)
-        self.use_current_condition()
+        self._seed_initial_row()
         self._sync_ui()
 
     def _lbl(self, text: str, *, muted: bool = False) -> QLabel:
@@ -173,40 +281,26 @@ class ParametricConfigWidget(QWidget):
         cb = QComboBox()
         for label, key in items:
             cb.addItem(label, key)
-        cb.setFixedHeight(28)
-        cb.setStyleSheet(self._qss)
-        cb.currentIndexChanged.connect(slot)
+        cb.setFixedHeight(28); cb.setStyleSheet(self._qss); cb.currentIndexChanged.connect(slot)
         return cb
 
     def _mk_spin(self, lo: int, hi: int, val: int, slot, height: int = 28) -> QSpinBox:
         sp = QSpinBox()
-        sp.setRange(lo, hi)
-        sp.setValue(val)
-        sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        sp.setFixedHeight(height)
-        sp.setStyleSheet(self._qss)
-        sp.valueChanged.connect(slot)
+        sp.setRange(lo, hi); sp.setValue(val); sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        sp.setFixedHeight(height); sp.setStyleSheet(self._qss); sp.valueChanged.connect(slot)
         return sp
 
     def _mk_dspin(self, lo: float, hi: float, val: float, step: float, dec: int, unit: str, slot, height: int = 24) -> QDoubleSpinBox:
         sp = QDoubleSpinBox()
-        sp.setRange(lo, hi)
-        sp.setDecimals(dec)
-        sp.setSingleStep(step)
-        sp.setValue(val)
+        sp.setRange(lo, hi); sp.setDecimals(dec); sp.setSingleStep(step); sp.setValue(val)
         if unit:
             sp.setSuffix(f" {unit}")
-        sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        sp.setFixedHeight(height)
-        sp.setStyleSheet(self._qss)
-        sp.valueChanged.connect(slot)
+        sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons); sp.setFixedHeight(height); sp.setStyleSheet(self._qss); sp.valueChanged.connect(slot)
         return sp
 
     def _mk_edit(self, text: str = "", placeholder: str = "", slot=None) -> QLineEdit:
         le = QLineEdit(text)
-        le.setPlaceholderText(placeholder)
-        le.setFixedHeight(28)
-        le.setStyleSheet(self._qss)
+        le.setPlaceholderText(placeholder); le.setFixedHeight(28); le.setStyleSheet(self._qss)
         if slot is not None:
             le.textChanged.connect(slot)
         return le
@@ -232,16 +326,13 @@ class ParametricConfigWidget(QWidget):
         self.heat_agg_label = self._lbl("换热汇总")
         self.heat_aggregation = self._mk_combo((("最弱工况 Q/Q_min", "worst_ratio"), ("多工况均值", "mean_ratio")), self._emit_changed)
         self.solid_density = self._mk_dspin(100.0, 30000.0, float(DEFAULT_SOLID_DENSITY_KG_M3), 50.0, 1, "kg/m³", self._emit_changed, height=28)
-        self.material_label = self._mk_edit(DEFAULT_SOLID_MATERIAL_LABEL, slot=self._emit_changed)
-        lim_pair = QWidget()
-        lp = QHBoxLayout(lim_pair)
-        lp.setContentsMargins(0, 0, 0, 0)
-        lp.setSpacing(6)
-        self.m_max_edit = self._mk_edit(placeholder="M_max [kg]", slot=self._emit_changed)
-        self.v_max_edit = self._mk_edit(placeholder="V_max [m³]", slot=self._emit_changed)
-        lp.addWidget(self.m_max_edit, 1)
-        lp.addWidget(self.v_max_edit, 1)
-        for r_i, (lw, fw) in enumerate(((self._lbl("目标模式"), self.objective_mode), (self.heat_agg_label, self.heat_aggregation), (self._lbl("实体密度"), self.solid_density), (self._lbl("材料标签"), self.material_label), (self._lbl("可选上限"), lim_pair))):
+        self.material_label = self._mk_edit(_DEFAULT_MATERIAL_ZH, placeholder="例如 304 不锈钢", slot=self._emit_changed)
+        self.m_max_edit, self.v_max_edit = self._mk_edit(placeholder="不限", slot=self._emit_changed), self._mk_edit(placeholder="不限", slot=self._emit_changed)
+        for r_i, (lw, fw) in enumerate((
+            (self._lbl("目标模式"), self.objective_mode), (self.heat_agg_label, self.heat_aggregation),
+            (self._lbl("实体密度"), self.solid_density), (self._lbl("材料标签"), self.material_label),
+            (self._lbl("质量上限 M_max [kg]"), self.m_max_edit), (self._lbl("体积上限 V_max [m³]"), self.v_max_edit),
+        )):
             obj_grid.addWidget(lw, r_i, 0)
             obj_grid.addWidget(fw, r_i, 1)
         root.addWidget(obj_body)
@@ -257,7 +348,7 @@ class ParametricConfigWidget(QWidget):
         self._cond_rows_layout.setContentsMargins(0, 0, 0, 0)
         self._cond_rows_layout.setSpacing(6)
         cw.addLayout(self._cond_rows_layout)
-        self.cond_hint = self._lbl(f"Q_min 须全有或全无（最小质量/体积必填）；空气入口绝压须低于 {air_max_pressure_pa() / 1e6:g} MPa。", muted=True)
+        self.cond_hint = self._lbl(f"压降上限 dP_A/dP_B 须显式填写；Q_min 须全有或全无（最小质量/体积必填）；空气入口绝压须低于 {air_max_pressure_pa() / 1e6:g} MPa。", muted=True)
         cw.addWidget(self.cond_hint)
         root.addWidget(cond_wrap)
 
@@ -282,10 +373,12 @@ class ParametricConfigWidget(QWidget):
         var_grid = QGridLayout()
         var_grid.setHorizontalSpacing(4)
         var_grid.setVerticalSpacing(4)
+        for col_i, hdr in enumerate(("决策变量", "下界", "上界")):
+            var_grid.addWidget(self._lbl(hdr, muted=True), 0, col_i)
         self.var_checks: dict[str, QCheckBox] = {}
         self.var_bounds: dict[str, tuple[QDoubleSpinBox, QDoubleSpinBox]] = {}
-        for row_i, key in enumerate(ALL_PARAMETRIC_VARIABLES):
-            lbl, unit, l_lo, l_hi, d_lo, d_hi, step, dec = _VAR_DEFAULTS[key]
+        for row_i, key in enumerate(ALL_PARAMETRIC_VARIABLES, start=1):
+            lbl, unit, l_lo, l_hi, d_lo, d_hi, step, dec = self._var_specs[key]
             chk = QCheckBox(lbl)
             chk.setChecked(key in ("L_cell_mm", "t_wall_mm"))
             chk.setStyleSheet(f"QCheckBox {{ color: {t['fg']}; font-size: 11.5px; }}")
@@ -302,55 +395,35 @@ class ParametricConfigWidget(QWidget):
         root.addWidget(BandHeader("方法、外推与细网终验", collapsible=False, tokens=t))
         m_body, mg = self._grid_box()
         self.method = self._mk_combo((), self._emit_changed)
-        mg.addWidget(self._lbl("算法"), 0, 0)
-        mg.addWidget(self.method, 0, 1)
-        self.parameters = {k: self._mk_spin(lo, hi, dv, self._sync_counts) for k, _, lo, hi, dv in (("n_init", "初始候选", 2, 256, 8), ("n_iter", "迭代轮数", 0, 200, 12), ("q_batch", "每轮候选", 1, 8, 1), ("seed", "随机种子", 0, 9999, 7))}
-        for r_i, (k, cap) in enumerate((("n_init", "初始候选"), ("n_iter", "迭代轮数"), ("q_batch", "每轮候选"), ("seed", "随机种子")), start=1):
-            mg.addWidget(self._lbl(cap), r_i, 0)
-            mg.addWidget(self.parameters[k], r_i, 1)
+        self.parameters = {k: self._mk_spin(lo, hi, dv, self._sync_counts) for k, (lo, hi, dv) in _PARAM_LIMITS.items()}
         self.max_eval_val = QLabel("—")
         self.max_eval_val.setStyleSheet(f"color: {t['fg']}; font-size: 12px; font-weight: 500;")
-        mg.addWidget(self._lbl("最多评估"), 5, 0)
-        mg.addWidget(self.max_eval_val, 5, 1)
-        self.sw_low_re, self.sw_df_speed, self.sw_cal_transfer = ToggleSwitch(False, tokens=t), ToggleSwitch(False, tokens=t), ToggleSwitch(True, tokens=t)
-        for r_i, (sw, txt) in enumerate(((self.sw_low_re, "低 Re 死角（无 5% 上限，双侧显示）"), (self.sw_df_speed, "速度准备窗 (1c-A)"), (self.sw_cal_transfer, "标定迁移 (1a / 1b-C)")), start=6):
-            sw.toggled.connect(self._emit_changed)
-            mg.addWidget(self._lbl(txt), r_i, 0)
-            mg.addWidget(sw, r_i, 1, Qt.AlignmentFlag.AlignRight)
+        for r_i, (cap, w) in enumerate((("算法", self.method), ("初始候选", self.parameters["n_init"]), ("迭代轮数", self.parameters["n_iter"]), ("每轮候选", self.parameters["q_batch"]), ("随机种子", self.parameters["seed"]), ("最多评估", self.max_eval_val))):
+            mg.addWidget(self._lbl(cap), r_i, 0)
+            mg.addWidget(w, r_i, 1)
+        self.sw_low_re, self.sw_df_speed, self.sw_cal_transfer, self.sw_fine_check = ToggleSwitch(False, tokens=t), ToggleSwitch(False, tokens=t), ToggleSwitch(True, tokens=t), ToggleSwitch(True, tokens=t)
         self.high_re_lock_label = QLabel("已禁用（不可开启）")
         self.high_re_lock_label.setStyleSheet(f"color: {t['warn']}; font-size: 11.5px; font-weight: 600; background: transparent;")
-        mg.addWidget(self._lbl("高 Re 主流外推"), 9, 0)
-        mg.addWidget(self.high_re_lock_label, 9, 1, Qt.AlignmentFlag.AlignRight)
-        self.sw_fine_check = ToggleSwitch(True, tokens=t)
-        self.sw_fine_check.toggled.connect(self._sync_ui)
-        mg.addWidget(self._lbl("自动细网终验"), 10, 0)
-        mg.addWidget(self.sw_fine_check, 10, 1, Qt.AlignmentFlag.AlignRight)
+        for r_i, (w, txt, slot) in enumerate(((self.sw_low_re, "低 Re 死角（探索，双侧显示）", self._emit_changed), (self.sw_df_speed, "速度准备窗 (1c-A)", self._emit_changed), (self.sw_cal_transfer, "标定迁移 (1a / 1b-C)", self._emit_changed), (self.high_re_lock_label, "高 Re 主流外推", None), (self.sw_fine_check, "自动细网终验", self._sync_ui)), start=6):
+            if slot is not None:
+                w.toggled.connect(slot)
+            mg.addWidget(self._lbl(txt), r_i, 0)
+            mg.addWidget(w, r_i, 1, Qt.AlignmentFlag.AlignRight)
         self.spin_k_fine = self._mk_spin(1, MAX_K_FINE, DEFAULT_K_FINE, self._emit_changed, height=26)
         self.spin_max_extra = self._mk_spin(0, MAX_EXTRA_AFTER_FLIPS, DEFAULT_MAX_EXTRA_AFTER_FLIPS, self._emit_changed, height=26)
         mg.addWidget(self._lbl("代表点 k_fine (1–3)"), 11, 0)
         mg.addWidget(self.spin_k_fine, 11, 1)
         mg.addWidget(self._lbl("翻转补核 (0–2)"), 12, 0)
         mg.addWidget(self.spin_max_extra, 12, 1)
-        self.fine_tol_label = self._lbl(f"终验容差：{format_fine_check_tolerance_text(None)}", muted=True)
-        mg.addWidget(self.fine_tol_label, 13, 0, 1, 2)
+        self.fine_tol_note = self._lbl(f"复核容差：{format_fine_check_tolerance_text(None)}", muted=True)
+        mg.addWidget(self.fine_tol_note, 13, 0, 1, 2)
         root.addWidget(m_body)
-        self._rebuild_method_choices("pareto_q_dp")
+        root.addStretch(1)
 
     def _emit_changed(self, *_args) -> None:
-        self._sync_counts()
         self.changed.emit()
 
-    def _rebuild_method_choices(self, obj_mode: str) -> None:
-        prev = self.method.currentData()
-        self.method.blockSignals(True)
-        self.method.clear()
-        for label, key in ((("qLogNEHVI", "qlognehvi"), ("Sobol", "sobol")) if obj_mode == "pareto_q_dp" else (("qLogNEI", "qlognei"), ("Sobol", "sobol"))):
-            self.method.addItem(label, key)
-        self.method.setCurrentIndex(idx if (idx := self.method.findData(prev)) >= 0 else 0)
-        self.method.blockSignals(False)
-
-    def _on_objective_changed(self, mode: str) -> None:
-        self._rebuild_method_choices(mode)
+    def _on_objective_changed(self, _val: str) -> None:
         self._sync_ui()
         self.changed.emit()
 
@@ -358,94 +431,150 @@ class ParametricConfigWidget(QWidget):
         self._sync_ui()
         self.changed.emit()
 
-    def _sync_ui(self) -> None:
-        show_agg = self.objective_mode.current_value() == "pareto_q_dp" and len(self._cond_rows) > 1
-        self.heat_agg_label.setVisible(show_agg)
-        self.heat_aggregation.setVisible(show_agg)
-        fixed_env, partial = self.envelope_mode.current_value() == "fixed", self.port_template.currentData() == "partial_template"
+    def _sync_counts(self, *_args) -> None:
+        p = self.parameters
+        self.max_eval_val.setText(f"{p['n_init'].value() + p['n_iter'].value() * p['q_batch'].value()} 个设计 × {max(1, len(self._cond_rows))} 工况")
+        self.changed.emit()
+
+    def _sync_ui(self, *_args) -> None:
+        obj = self.objective_mode.current_value()
+        self.heat_agg_label.setVisible(obj == "pareto_q_dp")
+        self.heat_aggregation.setVisible(obj == "pareto_q_dp")
+        cur_m = self.method.currentData()
+        opts = (("qLogNEHVI (多目标)", "qlognehvi"), ("Sobol 均匀采样", "sobol")) if obj == "pareto_q_dp" else (("qLogNEI (单目标)", "qlognei"), ("Sobol 均匀采样", "sobol"))
+        self.method.blockSignals(True)
+        self.method.clear()
+        for lbl, key in opts:
+            self.method.addItem(lbl, key)
+        self.method.setCurrentIndex(idx if (idx := self.method.findData(cur_m)) >= 0 else 0)
+        self.method.blockSignals(False)
+
+        allow_macro, pt_kind = self.envelope_mode.current_value() == "variable", str(self.port_template.currentData() or "full_open")
+        allow_ports = pt_kind == "partial_template"
+        if pt_kind == "shanghai_staggered":
+            if (c_idx := self.arrangement.findData("cross")) >= 0 and self.arrangement.currentIndex() != c_idx:
+                self.arrangement.blockSignals(True)
+                self.arrangement.setCurrentIndex(c_idx)
+                self.arrangement.blockSignals(False)
+            self.arrangement.setEnabled(False)
+            self.arrangement.setToolTip("上海错列端口模板仅支持交叉流布置")
+        else:
+            self.arrangement.setEnabled(True)
+            self.arrangement.setToolTip("")
+
         for key in ALL_PARAMETRIC_VARIABLES:
-            chk, (lo_sp, hi_sp) = self.var_checks[key], self.var_bounds[key]
-            locked = (key in MACRO_VARIABLES and fixed_env) or (key in PORT_VARIABLES and not partial)
-            if locked:
+            en = (key not in MACRO_VARIABLES or allow_macro) and (key not in PORT_VARIABLES or allow_ports)
+            chk = self.var_checks[key]
+            chk.setEnabled(en)
+            if not en and chk.isChecked():
                 chk.blockSignals(True)
                 chk.setChecked(False)
                 chk.blockSignals(False)
-            chk.setEnabled(not locked)
-            active = chk.isChecked() and chk.isEnabled()
-            lo_sp.setEnabled(active)
-            hi_sp.setEnabled(active)
+            for sp in self.var_bounds[key]:
+                sp.setEnabled(en and chk.isChecked())
+
         fc_on = self.sw_fine_check.isChecked()
         self.spin_k_fine.setEnabled(fc_on)
         self.spin_max_extra.setEnabled(fc_on)
-        self._sync_counts()
-
-    def _sync_counts(self) -> None:
         n_c = len(self._cond_rows)
         self.cond_header.set_count(n_c)
         self.add_cond_btn.setEnabled(n_c < 4)
-        for row in self._cond_rows:
-            row.remove_btn.setEnabled(n_c > 1)
-        n_v = len(self.active_variables())
-        self.space_summary.setText(f"当前激活 {n_v} 维{'' if 2 <= n_v <= 8 else '（须选择 2–8 个变量）'}")
-        b = self.parameters["n_init"].value() + self.parameters["n_iter"].value() * self.parameters["q_batch"].value()
-        self.max_eval_val.setText(f"{b * max(1, n_c)} 次 ({b} 候选 × {max(1, n_c)} 工况)")
+        for r in self._cond_rows:
+            r.remove_btn.setEnabled(n_c > 1)
+        act = self.active_variables()
+        note = f"已激活 {len(act)} 维（须 2–8 维）" + (" · 最小体积须勾选至少 1 个外形尺寸变量" if obj == "min_volume" and not (set(act) & set(MACRO_VARIABLES)) else "")
+        self.space_summary.setText(note)
+        self._sync_counts()
 
     def _dispose_row(self, row: _ConditionRowWidget) -> None:
         self._cond_rows_layout.removeWidget(row)
-        row.hide()
         row.setParent(None)
         row.deleteLater()
 
     def _clear_condition_rows(self) -> None:
-        for row in self._cond_rows:
-            self._dispose_row(row)
-        self._cond_rows.clear()
+        while self._cond_rows:
+            self._dispose_row(self._cond_rows.pop())
 
     def _append_condition_row(self, data: Mapping[str, Any]) -> None:
-        if len(self._cond_rows) >= 4:
-            return
         row = _ConditionRowWidget(data, self)
-        row.changed.connect(self._on_condition_edited)
+        row.changed.connect(self._on_condition_row_changed)
         row.remove_requested.connect(self._remove_condition_row)
         self._cond_rows.append(row)
         self._cond_rows_layout.addWidget(row)
         self._sync_ui()
 
-    def _on_condition_edited(self) -> None:
+    def _on_condition_row_changed(self) -> None:
         if not self._syncing_seed:
-            self._uses_current_seed = False
+            self._uses_current_seed, self._velocity_sig = False, None
         self._emit_changed()
 
     def _remove_condition_row(self, row: _ConditionRowWidget) -> None:
         if len(self._cond_rows) <= 1 or row not in self._cond_rows:
             return
-        self._uses_current_seed = False
+        self._uses_current_seed, self._velocity_sig = False, None
         self._cond_rows.remove(row)
         self._dispose_row(row)
         self._sync_ui()
         self.changed.emit()
 
-    def _current_form_row(self, cid: str = "C1") -> dict[str, str]:
+    def _inlet_signature(self) -> tuple[Any, ...]:
+        f = self._form
+        return tuple((mass_flow_active(f, s), str(getattr(f, f"le_u{s}").text()).strip(), str(getattr(f, f"le_mass_flow{s}").text()).strip()) for s in "AB")
+
+    def _current_form_row(self, cid: str = "C1", *, convert_velocity: bool = False) -> tuple[dict[str, str], str | None]:
         f, unit = self._form, getattr(self._form, "_temp_unit", "K")
-        t_a = temp_text_to_kelvin(str(f.le_TinA.text()), unit)
-        t_b = temp_text_to_kelvin(str(f.le_TinB.text()), unit)
+        t_a, t_b = temp_text_to_kelvin(str(f.le_TinA.text()), unit), temp_text_to_kelvin(str(f.le_TinB.text()), unit)
+        mf_a_on, mf_b_on = mass_flow_active(f, "A"), mass_flow_active(f, "B")
+        flow_a = str(f.le_mass_flowA.text()).strip() if mf_a_on else ""
+        flow_b = str(f.le_mass_flowB.text()).strip() if mf_b_on else ""
+        conv_err: str | None = None
+        if convert_velocity and (not mf_a_on or not mf_b_on):
+            try:
+                cfg = config_from_window(f, strict=True)
+                if not cfg.is_3d:
+                    raise ValueError("速度换算仅适用于三维 (3D) 模式")
+                _, _, conv_a, conv_b = study.condition_inputs(cfg, None)[0]
+                if not mf_a_on:
+                    flow_a = format(float(conv_a), ".17g")
+                if not mf_b_on:
+                    flow_b = format(float(conv_b), ".17g")
+                self._velocity_sig = self._inlet_signature()
+            except Exception as exc:
+                self._velocity_sig = None
+                conv_err = f"无法按当前入口速度换算质量流量：{exc}；请在工况行显式填写质量流量 [kg/s] 或检查算例页入口输入。"
         return {
             "condition_id": cid, "T_in_A_K": str(t_a) if t_a.is_finite() else str(f.le_TinA.text()).strip(),
-            "P_in_A_Pa": str(f.le_PinA.text()).strip(), "mass_flow_A_kg_s": str(f.le_mass_flowA.text()).strip() or "0.02",
+            "P_in_A_Pa": str(f.le_PinA.text()).strip(), "mass_flow_A_kg_s": flow_a,
             "T_in_B_K": str(t_b) if t_b.is_finite() else str(f.le_TinB.text()).strip(),
-            "P_in_B_Pa": str(f.le_PinB.text()).strip(), "mass_flow_B_kg_s": str(f.le_mass_flowB.text()).strip() or "0.08", **_DEFAULT_LIMITS,
-        }
+            "P_in_B_Pa": str(f.le_PinB.text()).strip(), "mass_flow_B_kg_s": flow_b,
+            "dP_A_max_Pa": "", "dP_B_max_Pa": "", "Q_min_W": "",
+        }, conv_err
+
+    def _seed_initial_row(self) -> None:
+        self._syncing_seed = True
+        try:
+            self._clear_condition_rows()
+            self._append_condition_row(self._current_form_row("C1", convert_velocity=False)[0])
+            self._uses_current_seed = True
+        finally:
+            self._syncing_seed = False
 
     def sync_from_form_if_seeded(self) -> None:
-        """Keep the initial single condition synchronized with the Case form until edited."""
+        """Keep the untouched initial condition synchronized with the Case form."""
         if not self._uses_current_seed or len(self._cond_rows) != 1:
             return
         self._syncing_seed = True
         try:
             row = self._cond_rows[0]
-            fresh = self._current_form_row(row.id_edit.text().strip() or "C1")
-            for k in ("T_in_A_K", "P_in_A_Pa", "mass_flow_A_kg_s", "T_in_B_K", "P_in_B_Pa", "mass_flow_B_kg_s"):
-                row.fields[k].setText(fresh[k])
+            fresh, _ = self._current_form_row(row.id_edit.text().strip() or "C1", convert_velocity=False)
+            sig = self._inlet_signature()
+            for k in ("T_in_A_K", "P_in_A_Pa", "T_in_B_K", "P_in_B_Pa"):
+                row.set_field_raw(k, fresh[k])
+            for side, key in (("A", "mass_flow_A_kg_s"), ("B", "mass_flow_B_kg_s")):
+                if mass_flow_active(self._form, side):
+                    row.set_field_raw(key, fresh[key])
+                elif self._velocity_sig != sig:
+                    row.set_field_raw(key, "")
         finally:
             self._syncing_seed = False
 
@@ -454,27 +583,30 @@ class ParametricConfigWidget(QWidget):
         self._syncing_seed = True
         try:
             self._clear_condition_rows()
-            self._append_condition_row(self._current_form_row("C1"))
+            row_data, conv_err = self._current_form_row("C1", convert_velocity=True)
+            self._append_condition_row(row_data)
             self._uses_current_seed = True
         finally:
             self._syncing_seed = False
+        if conv_err is not None:
+            self.notice_emitted.emit("入口速度换算失败", conv_err, "warn")
         self.changed.emit()
 
     def add_condition_row(self) -> None:
         """Append one editable condition row up to the 4-condition limit."""
         if len(self._cond_rows) >= 4:
             return
-        self._uses_current_seed = False
+        self._uses_current_seed, self._velocity_sig = False, None
         used, idx = {r.id_edit.text().strip() for r in self._cond_rows}, len(self._cond_rows) + 1
         while f"C{idx}" in used:
             idx += 1
-        seed = self._cond_rows[-1].to_raw_dict() if self._cond_rows else self._current_form_row()
+        seed = self._cond_rows[-1].to_raw_dict() if self._cond_rows else self._current_form_row()[0]
         seed["condition_id"] = f"C{idx}"
         self._append_condition_row(seed)
         self.changed.emit()
 
     def import_conditions_json(self) -> None:
-        """Import 1 to 4 conditions and optional limits from a JSON file."""
+        """Import 1 to 4 conditions and optional validated limits from a JSON file."""
         path, _ = QFileDialog.getOpenFileName(self, "导入参数优化工况表", "", "JSON (*.json)")
         if not path:
             return
@@ -488,20 +620,44 @@ class ParametricConfigWidget(QWidget):
                 raise ValueError("参数优化最多支持 4 个工况")
             fluids = fluid_types_from_window(self._form)
             study.validate_condition_air_pressures(rows, fluids["A"], fluids["B"], error_text=air_pressure_limit_error_zh)
-            req_map = (payload.get("parametric_requirements") or {}).get("conditions") or {}
+            ids, raw_req, validated_req = [str(r["condition_id"]) for r in rows], payload.get("parametric_requirements"), None
+            if "parametric_requirements" in payload and raw_req is not None:
+                if not isinstance(raw_req, Mapping) or not isinstance(raw_req.get("conditions"), Mapping):
+                    raise ValueError("性能要求校验失败：parametric_requirements 及其 conditions 须为对象映射")
+                if set(raw_req["conditions"]) != set(ids):
+                    raise ValueError(f"性能要求校验失败：限值工况 ID 与工况表不匹配（缺失 {sorted(set(ids) - set(raw_req['conditions']))}，多余 {sorted(set(raw_req['conditions']) - set(ids))}）")
+                cand = {"objective_mode": self.objective_mode.current_value(), "heat_aggregation": str(self.heat_aggregation.currentData() or "worst_ratio"), "solid_density_kg_m3": float(self.solid_density.value()), "material_label": self.material_label.text().strip() or _DEFAULT_MATERIAL_ZH, **dict(raw_req)}
+                try:
+                    validated_req = validate_parametric_requirements(cand, ids)
+                except ValueError as exc:
+                    raise ValueError(f"性能要求校验失败：{exc}") from exc
         except (OSError, ValueError, TypeError) as exc:
             self.notice_emitted.emit("工况导入失败", str(exc), "err")
             return
-        self._uses_current_seed = False
+
+        self._uses_current_seed, self._velocity_sig = False, None
         self._clear_condition_rows()
+        req_conds = validated_req["conditions"] if validated_req is not None else {}
         for row in rows:
-            lim = req_map.get(str(row["condition_id"])) if isinstance(req_map, Mapping) else None
+            lim = req_conds.get(str(row["condition_id"]))
             entry = {k: str(v) for k, v in row.items()}
             entry["Q_min_W"] = "" if not isinstance(lim, Mapping) or lim.get("Q_min_W") is None else str(lim["Q_min_W"])
             for k in ("dP_A_max_Pa", "dP_B_max_Pa"):
-                entry[k] = str(lim[k]) if isinstance(lim, Mapping) and k in lim else _DEFAULT_LIMITS[k]
+                entry[k] = str(lim[k]) if isinstance(lim, Mapping) and k in lim else ""
             self._append_condition_row(entry)
-        self.notice_emitted.emit("工况导入成功", f"已导入 {len(rows)} 个参数优化工况", "ok")
+        if validated_req is not None and isinstance(raw_req, Mapping):
+            if "objective_mode" in raw_req:
+                self.objective_mode.set_value(validated_req["objective_mode"])
+            if "heat_aggregation" in raw_req and (idx := self.heat_aggregation.findData(validated_req["heat_aggregation"])) >= 0:
+                self.heat_aggregation.setCurrentIndex(idx)
+            if "solid_density_kg_m3" in raw_req:
+                self.solid_density.setValue(float(validated_req["solid_density_kg_m3"]))
+            if "material_label" in raw_req:
+                self.material_label.setText(str(validated_req["material_label"]))
+            for key, edit in (("M_max_kg", self.m_max_edit), ("V_max_m3", self.v_max_edit)):
+                if key in raw_req:
+                    edit.setText("" if validated_req.get(key) is None else str(validated_req[key]))
+        self.notice_emitted.emit("工况导入成功", f"已导入 {len(rows)} 个参数优化工况" + ("（文件未含限值，请填写压降上限）" if validated_req is None else "与性能限值"), "ok")
         self.changed.emit()
 
     def active_variables(self) -> list[str]:
@@ -515,21 +671,36 @@ class ParametricConfigWidget(QWidget):
         return {"kind": "partial_template", "side_B": {"dir": 3 if self.arrangement.currentData() == "cross" else 1, **{k: float(v) for k, v in _SHANGHAI_PORT_RATIOS.items()}}}
 
     def build_study_arguments(self, config) -> dict[str, Any]:
-        """Validate all drawer inputs and build a schema-valid optimization_parametric_v1 payload."""
+        """Validate all drawer inputs via GUI checks and backend space/requirement validators."""
         if not config.is_3d:
             raise ValueError("参数优化 (3D) 需要在算例页选择三维模式 (3D)")
         if config.zones.enabled:
             raise ValueError("参数优化 (3D) 使用均匀胞元几何，请先关闭连续场/分区开关")
-        active = self.active_variables()
+        active, obj_mode = self.active_variables(), self.objective_mode.current_value()
         if not (2 <= len(active) <= 8):
             raise ValueError(f"参数优化须激活 2–8 个决策变量，当前为 {len(active)} 个")
-        validate_objective_degrees_of_freedom(self.objective_mode.current_value(), active)
+        if obj_mode == "min_volume" and not (set(active) & set(MACRO_VARIABLES)):
+            raise ValueError("搜索空间校验失败：最小体积目标须至少激活 1 个外形尺寸变量（长度 L / 高度 H / 深度 Lz）")
+        try:
+            validate_objective_degrees_of_freedom(obj_mode, active)
+        except ValueError as exc:
+            raise ValueError(f"搜索空间校验失败：{exc}") from exc
+
+        pt_kind, arr = str(self.port_template.currentData() or "full_open"), str(self.arrangement.currentData() or "cross")
+        if pt_kind == "shanghai_staggered" and arr != "cross":
+            raise ValueError("端口模板与流动布置冲突：上海错列模板仅支持交叉流，请修改「端口模板」或「流动布置」")
+        (l_dom_lo, l_dom_hi), (t_dom_lo, t_dom_hi) = _cell_domain_bounds()
         bounds: list[list[float]] = []
         for var in active:
             lo, hi = float(self.var_bounds[var][0].value()), float(self.var_bounds[var][1].value())
             if lo >= hi:
-                raise ValueError(f"变量 {var} 的下界 ({lo:g}) 必须小于上界 ({hi:g})")
+                raise ValueError(f"搜索空间校验失败：变量 {self._var_specs[var][0]} 的下界 ({lo:g}) 必须小于上界 ({hi:g})")
+            if var == "L_cell_mm" and (lo < l_dom_lo or hi > l_dom_hi):
+                raise ValueError(f"搜索空间校验失败：胞元 L 范围 [{lo:g}, {hi:g}] 超出当前标定域 [{l_dom_lo:g}, {l_dom_hi:g}] mm")
+            if var == "t_wall_mm" and (lo < t_dom_lo or hi > t_dom_hi):
+                raise ValueError(f"搜索空间校验失败：壁厚 t 范围 [{lo:g}, {hi:g}] 超出当前标定域 [{t_dom_lo:g}, {t_dom_hi:g}] mm")
             bounds.append([lo, hi])
+
         cond_rows, req_conds, seen = [], {}, set()
         for idx, row_w in enumerate(self._cond_rows, start=1):
             raw = row_w.to_raw_dict()
@@ -537,40 +708,41 @@ class ParametricConfigWidget(QWidget):
             if not cid or cid in seen:
                 raise ValueError(f"第 {idx} 行工况 ID 必须唯一且非空")
             seen.add(cid)
-            cond_rows.append({"condition_id": cid, **{k: _parse_pos_float(raw[k], f"{cid}.{k}") for k in ("T_in_A_K", "P_in_A_Pa", "mass_flow_A_kg_s", "T_in_B_K", "P_in_B_Pa", "mass_flow_B_kg_s")}})
-            lim: dict[str, Any] = {k: _parse_pos_float(raw[k], f"{cid}.{k}") for k in ("dP_A_max_Pa", "dP_B_max_Pa")}
-            if (q_min := _parse_pos_float(raw["Q_min_W"], f"{cid}.Q_min_W", allow_empty=True)) is not None:
+            cond_rows.append({"condition_id": cid, **{k: _parse_pos_float(raw[k], f"工况 {cid} {lbl}") for k, lbl in _COND_REQUIRED_LABELS}})
+            lim: dict[str, Any] = {k: _parse_pos_float(raw[k], f"工况 {cid} 流体 {s} 压降上限 [Pa]") for k, s in (("dP_A_max_Pa", "A"), ("dP_B_max_Pa", "B"))}
+            if (q_min := _parse_pos_float(raw["Q_min_W"], f"工况 {cid} 最小换热量 Q_min [W]", allow_empty=True)) is not None:
                 lim["Q_min_W"] = q_min
             req_conds[cid] = lim
         study.validate_condition_air_pressures(cond_rows, config.fluid_A.type, config.fluid_B.type, error_text=air_pressure_limit_error_zh)
-        space = {"variables": active, "bounds": bounds, "port_template": self._build_port_template(), "arrangement": str(self.arrangement.currentData() or "cross")}
-        reqs: dict[str, Any] = {
-            "objective_mode": self.objective_mode.current_value(), "heat_aggregation": str(self.heat_aggregation.currentData() or "worst_ratio"),
-            "solid_density_kg_m3": float(self.solid_density.value()), "material_label": self.material_label.text().strip() or DEFAULT_SOLID_MATERIAL_LABEL, "conditions": req_conds,
-        }
-        if (m_max := _parse_pos_float(self.m_max_edit.text(), "M_max_kg", allow_empty=True)) is not None:
-            reqs["M_max_kg"] = m_max
-        if (v_max := _parse_pos_float(self.v_max_edit.text(), "V_max_m3", allow_empty=True)) is not None:
-            reqs["V_max_m3"] = v_max
+        space = {"variables": active, "bounds": bounds, "port_template": self._build_port_template(), "arrangement": arr}
+        reqs: dict[str, Any] = {"objective_mode": obj_mode, "heat_aggregation": str(self.heat_aggregation.currentData() or "worst_ratio"), "solid_density_kg_m3": float(self.solid_density.value()), "material_label": self.material_label.text().strip() or _DEFAULT_MATERIAL_ZH, "conditions": req_conds}
+        for key, edit, cap in (("M_max_kg", self.m_max_edit, "质量上限 M_max [kg]"), ("V_max_m3", self.v_max_edit, "体积上限 V_max [m³]")):
+            if (val := _parse_pos_float(edit.text(), cap, allow_empty=True)) is not None:
+                reqs[key] = val
         kf, ex = int(self.spin_k_fine.value()), int(self.spin_max_extra.value())
         fc = {"enabled": bool(self.sw_fine_check.isChecked()), "k_fine": kf, "max_extra_after_flips": ex, "max_fine_checks": kf + ex, "fine_metric_tol": float(FINE_METRIC_TOL), "fine_dp_metric_tol": float(FINE_DP_METRIC_TOL)}
-        return study.parametric_study_arguments(
-            config, cond_rows, space, reqs, str(self.method.currentData()),
-            self.parameters["n_init"].value(), self.parameters["n_iter"].value(), self.parameters["q_batch"].value(), self.parameters["seed"].value(),
-            allow_low_re_corners=bool(self.sw_low_re.isChecked()), max_low_re_heat_share=float(PARAMETRIC_MAX_LOW_RE_HEAT_SHARE),
-            allow_df_speed_admission=bool(self.sw_df_speed.isChecked()), allow_calibration_transfer=bool(self.sw_cal_transfer.isChecked()),
-            allow_nu_re_extrapolation=False, fine_check=fc,
-        )
+        pol = dict(allow_low_re_corners=bool(self.sw_low_re.isChecked()), max_low_re_heat_share=float(PARAMETRIC_MAX_LOW_RE_HEAT_SHARE), allow_df_speed_admission=bool(self.sw_df_speed.isChecked()), allow_calibration_transfer=bool(self.sw_cal_transfer.isChecked()), allow_nu_re_extrapolation=False)
+        try:
+            args = study.parametric_study_arguments(config, cond_rows, space, reqs, str(self.method.currentData()), *(self.parameters[k].value() for k in ("n_init", "n_iter", "q_batch", "seed")), fine_check=fc, **pol)
+        except ValueError as exc:
+            raise ValueError(f"性能要求校验失败：{exc}") from exc
+        try:
+            build_parametric_space(study.condition_inputs(config, cond_rows), variables=active, bounds=bounds, port_template=space["port_template"], arrangement=arr, objective_mode=obj_mode, solid_density_kg_m3=reqs["solid_density_kg_m3"], material_label=reqs["material_label"], M_max_kg=reqs.get("M_max_kg"), V_max_m3=reqs.get("V_max_m3"), **pol)
+        except ValueError as exc:
+            raise ValueError(f"搜索空间校验失败：{exc}") from exc
+        return args
 
     def capture_state(self) -> dict[str, Any]:
         """Serialize current parametric drawer draft fields for preset or session storage."""
+        self.sync_from_form_if_seeded()
         return {
             "objective_mode": self.objective_mode.current_value(), "heat_aggregation": str(self.heat_aggregation.currentData() or "worst_ratio"),
-            "solid_density_kg_m3": float(self.solid_density.value()), "material_label": self.material_label.text().strip() or DEFAULT_SOLID_MATERIAL_LABEL,
+            "solid_density_kg_m3": float(self.solid_density.value()), "material_label": self.material_label.text().strip() or _DEFAULT_MATERIAL_ZH,
             "M_max_kg": self.m_max_edit.text().strip(), "V_max_m3": self.v_max_edit.text().strip(),
-            "conditions": [row.to_raw_dict() for row in self._cond_rows], "envelope_mode": self.envelope_mode.current_value(),
-            "port_template": str(self.port_template.currentData() or "full_open"), "arrangement": str(self.arrangement.currentData() or "cross"),
-            "active_variables": self.active_variables(), "bounds": {k: [float(lo.value()), float(hi.value())] for k, (lo, hi) in self.var_bounds.items()},
+            "conditions": [row.to_raw_dict() for row in self._cond_rows], "uses_current_seed": bool(self._uses_current_seed),
+            "envelope_mode": self.envelope_mode.current_value(), "port_template": str(self.port_template.currentData() or "full_open"),
+            "arrangement": str(self.arrangement.currentData() or "cross"), "active_variables": self.active_variables(),
+            "bounds": {k: [float(lo.value()), float(hi.value())] for k, (lo, hi) in self.var_bounds.items()},
             "method": str(self.method.currentData() or "qlognehvi"), "parameters": {k: int(sp.value()) for k, sp in self.parameters.items()},
             "allow_low_re_corners": bool(self.sw_low_re.isChecked()), "allow_df_speed_admission": bool(self.sw_df_speed.isChecked()),
             "allow_calibration_transfer": bool(self.sw_cal_transfer.isChecked()),
@@ -585,17 +757,21 @@ class ParametricConfigWidget(QWidget):
             if (idx := cb.findData(state.get(key, dv))) >= 0:
                 cb.setCurrentIndex(idx)
         self.solid_density.setValue(float(state.get("solid_density_kg_m3", DEFAULT_SOLID_DENSITY_KG_M3)))
-        self.material_label.setText(str(state.get("material_label") or DEFAULT_SOLID_MATERIAL_LABEL))
+        self.material_label.setText(str(state.get("material_label") or _DEFAULT_MATERIAL_ZH))
         self.m_max_edit.setText(str(state.get("M_max_kg") or ""))
         self.v_max_edit.setText(str(state.get("V_max_m3") or ""))
         if isinstance(state.get("conditions"), list) and state["conditions"]:
-            self._uses_current_seed = False
-            self._clear_condition_rows()
-            for row in deepcopy(state["conditions"])[:4]:
-                self._append_condition_row(row)
+            self._syncing_seed = True
+            try:
+                self._clear_condition_rows()
+                for row in deepcopy(state["conditions"])[:4]:
+                    self._append_condition_row(row)
+                self._uses_current_seed = bool(state.get("uses_current_seed", False))
+            finally:
+                self._syncing_seed = False
         self.envelope_mode.set_value(str(state.get("envelope_mode", "fixed")))
         self._sync_ui()
-        active_set = set(state.get("active_variables") or ("L_cell_mm", "t_wall_mm"))
+        active_set = set(state["active_variables"]) if "active_variables" in state and state["active_variables"] is not None else {"L_cell_mm", "t_wall_mm"}
         for k, chk in self.var_checks.items():
             if chk.isEnabled():
                 chk.setChecked(k in active_set)
@@ -608,9 +784,8 @@ class ParametricConfigWidget(QWidget):
         for k, sp in self.parameters.items():
             if k in (state.get("parameters") or {}):
                 sp.setValue(int(state["parameters"][k]))
-        self.sw_low_re.setChecked(bool(state.get("allow_low_re_corners", False)))
-        self.sw_df_speed.setChecked(bool(state.get("allow_df_speed_admission", False)))
-        self.sw_cal_transfer.setChecked(bool(state.get("allow_calibration_transfer", True)))
+        for sw, key, dv in ((self.sw_low_re, "allow_low_re_corners", False), (self.sw_df_speed, "allow_df_speed_admission", False), (self.sw_cal_transfer, "allow_calibration_transfer", True)):
+            sw.setChecked(bool(state.get(key, dv)))
         fc = state.get("fine_check") or {}
         self.sw_fine_check.setChecked(bool(fc.get("enabled", True)))
         self.spin_k_fine.setValue(int(fc.get("k_fine", DEFAULT_K_FINE)))

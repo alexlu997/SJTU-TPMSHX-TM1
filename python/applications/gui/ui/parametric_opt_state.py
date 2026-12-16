@@ -7,9 +7,12 @@ import math
 from typing import Any
 
 from tm1.applications.optimization.parametric_fine_check import (
-    PARAMETRIC_OPTIMIZATION_FORMAT, POINT_VERIFICATION_STATUSES, RECOMMENDATION_LABELS_ZH,
+    DEFAULT_CONSECUTIVE_FAILURE_STOP, PARAMETRIC_OPTIMIZATION_FORMAT,
+    POINT_VERIFICATION_STATUSES, RECOMMENDATION_LABELS_ZH,
 )
-from tm1.applications.optimization.parametric_optimizer import _FAILURE_KINDS
+from tm1.applications.optimization.parametric_optimizer import (
+    DEFAULT_BO_FAILURE_MODEL, SOBOL_FAILURE_MODEL, _FAILURE_KINDS,
+)
 from tm1.postprocess.verification_policy import FINE_DP_METRIC_TOL, FINE_METRIC_TOL, PER_SIDE_ACCURACY_STATEMENT
 
 from .design_peek import ConditionCell, FrontListItem, ObjectiveCell, SelectedDesignData, SpecRow
@@ -23,30 +26,24 @@ FAILURE_KIND_LABELS_ZH: dict[str, str] = {
 }
 assert set(FAILURE_KIND_LABELS_ZH) == set(_FAILURE_KINDS)
 
-POINT_STATUS_META: dict[str, tuple[str, str, int]] = {
-    "passed_formal": ("正式推荐", "ok", 600), "passed_exploration": ("探索推荐", "warn", 800),
-    "pending_fine_check": ("待核", "sub", 500), "flipped": ("细网翻转", "err", 600),
-    "fine_failed_physical": ("细网求解失败", "err", 600), "fine_missing_or_corrupt": ("细网证据异常", "err", 600),
+POINT_VERIFICATION_LABELS_ZH: dict[str, str] = {
+    "passed_formal": "细网通过（正式）", "passed_exploration": "细网通过（探索）",
+    "pending_fine_check": "待核", "flipped": "细网翻转",
+    "fine_failed_physical": "细网求解失败", "fine_missing_or_corrupt": "细网证据异常",
 }
-assert set(POINT_STATUS_META) == set(POINT_VERIFICATION_STATUSES)
+assert set(POINT_VERIFICATION_LABELS_ZH) == set(POINT_VERIFICATION_STATUSES)
 
-_STOP_REASON_LABELS_ZH = {
-    "consecutive_non_analytic_failures": "连续 5 次非解析失败 (K_fail_stop)",
-    "insufficient_initial_usable": "初始可用点不足 (< 2)",
-    "candidate_pool_exhausted": "候选池耗尽（无剩余解析可行点）",
-    "fatal_error": "遇到致命运行错误",
-}
+_FAILURE_MODEL_LABELS_ZH: dict[str, str] = {DEFAULT_BO_FAILURE_MODEL: "高斯过程失败模型", SOBOL_FAILURE_MODEL: "未启用"}
 _PARAM_SHORT = {
-    "L_dom_m": ("L", "m"), "H_dom_m": ("H", "m"), "Lz_m": ("Lz", "m"),
-    "L_cell_mm": ("L_cell", "mm"), "t_wall_mm": ("t_wall", "mm"),
-    "w_frac": ("w_frac", ""), "in_ctr_frac": ("in_ctr", ""), "out_ctr_frac": ("out_ctr", ""),
+    "L_dom_m": ("长度 L", "m"), "H_dom_m": ("高度 H", "m"), "Lz_m": ("深度 Lz", "m"),
+    "L_cell_mm": ("胞元 L", "mm"), "t_wall_mm": ("壁厚 t", "mm"),
+    "w_frac": ("端口宽比", ""), "in_ctr_frac": ("入口中心", ""), "out_ctr_frac": ("出口中心", ""),
 }
 
 
 @dataclass(frozen=True)
 class PointBadge:
     """Display metadata for one verification or recommendation status badge."""
-
     status: str
     label: str
     tone: str
@@ -57,7 +54,6 @@ class PointBadge:
 @dataclass(frozen=True)
 class ParametricAxisSpec:
     """Plot mode, axis labels, and feasible boundary lines for a parametric report."""
-
     plot_mode: str
     objective_mode: str
     x_label: str
@@ -67,18 +63,29 @@ class ParametricAxisSpec:
     x_boundary_label: str
     y_boundary_label: str
     single_condition_q_min_w: float | None = None
+    front_is_coarse: bool = False
 
 
 @dataclass(frozen=True)
 class FailedCandidateItem:
     """Drawer summary for one failed candidate row with zero plot coordinates."""
-
     index: int
     failure_kind: str
     failure_label: str
     reason: str
     params_text: str
     detail_text: str
+
+
+@dataclass(frozen=True)
+class ParametricSelectedDetails:
+    """Wrapped drawer sections rendered below SelectedDesignPanel for parametric reports."""
+    param_lines: tuple[tuple[str, str], ...]
+    condition_summary: str
+    condition_share: str
+    condition_cells: tuple[ConditionCell, ...]
+    flip_reasons: tuple[str, ...]
+    accuracy_text: str
 
 
 def is_parametric_report(report: Any) -> bool:
@@ -91,11 +98,41 @@ def failure_kind_label(kind: Any) -> str:
     return FAILURE_KIND_LABELS_ZH[str(kind) if kind in FAILURE_KIND_LABELS_ZH else "other"]
 
 
-def point_status_badge(status: str | None) -> PointBadge:
-    """Return label, tone, and font weight for a point verification status."""
-    key = str(status) if status in POINT_STATUS_META else "pending_fine_check"
-    label, tone, weight = POINT_STATUS_META[key]
-    return PointBadge(key, label, tone, weight, weight >= 700)
+def _recommended_set(report: Mapping[str, Any]) -> set[int]:
+    if isinstance(rec := report.get("recommended_indices"), Sequence):
+        return {int(i) for i in rec}
+    if isinstance(ver := report.get("verified_pareto_indices"), Sequence) and str(report.get("recommendation_track") or "") in ("formal", "exploration"):
+        return {int(i) for i in ver}
+    return set()
+
+
+def resolve_point_display_role(report: Mapping[str, Any], row: Mapping[str, Any]) -> str:
+    """Resolve visual display role using backend recommended_indices and recommendation_track."""
+    st = str(row.get("point_verification_status") or "pending_fine_check")
+    if st in ("flipped", "fine_failed_physical", "fine_missing_or_corrupt", "pending_fine_check"):
+        return st
+    track, idx, rec_ids = str(report.get("recommendation_track") or "not_final_checked"), int(row.get("index", -1)), _recommended_set(report)
+    if st == "passed_formal" and track == "formal" and idx in rec_ids:
+        return "recommended_formal"
+    if st == "passed_exploration" and track == "exploration" and idx in rec_ids:
+        return "recommended_exploration"
+    return "verified_not_recommended" if st in ("passed_formal", "passed_exploration") else "pending_fine_check"
+
+
+def point_display_badge(report: Mapping[str, Any], row: Mapping[str, Any]) -> PointBadge:
+    """Return badge label, tone, and weight combining verification status with recommendation track."""
+    role = resolve_point_display_role(report, row)
+    if role == "recommended_formal":
+        return PointBadge(role, "正式推荐", "ok", 600, False)
+    if role == "recommended_exploration":
+        return PointBadge(role, "探索推荐", "warn", 800, True)
+    if role == "verified_not_recommended":
+        st, track = str(row.get("point_verification_status") or ""), str(report.get("recommendation_track") or "not_final_checked")
+        lbl = ("已核（探索·待正式终验）" if st == "passed_exploration" else "已核（待终验）") if track in ("not_final_checked", "pending_fine_check") else "已核（未入选推荐）"
+        return PointBadge(role, lbl, "sub", 500, False)
+    if role == "pending_fine_check":
+        return PointBadge(role, "待核", "sub", 500, False)
+    return PointBadge(role, POINT_VERIFICATION_LABELS_ZH.get(role, "细网异常"), "err", 600, False)
 
 
 def recommendation_track_badge(report: Mapping[str, Any]) -> PointBadge:
@@ -131,8 +168,7 @@ def read_fine_check_tolerances(report: Mapping[str, Any] | None, *, design_index
     q_tol = dp_tol = None
     if isinstance(report, Mapping):
         sources: list[Any] = [report["fine_checks"].get(str(design_index))] if (design_index is not None and isinstance(report.get("fine_checks"), Mapping)) else []
-        sources.extend((report.get("fine_check_config"), report.get("fine_check")))
-        for src in sources:
+        for src in (*sources, report.get("fine_check_config"), report.get("fine_check")):
             if isinstance(src, Mapping):
                 q_tol = q_tol if q_tol is not None else _opt_float(src.get("fine_metric_tol"), positive=True)
                 dp_tol = dp_tol if dp_tol is not None else _opt_float(src.get("fine_dp_metric_tol"), positive=True)
@@ -153,69 +189,88 @@ def usable_fraction_summary(report: Mapping[str, Any]) -> str:
     return f"{n_u}/{n_e} ({pct})"
 
 
+def _active_grid_snapshot(report: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[str, Mapping[str, Any], Mapping[str, Any]]:
+    """Return (grid_kind, objectives, constraint_checks) strictly from the same grid."""
+    idx, st, fine_obj = int(row.get("index", -1)), str(row.get("point_verification_status") or ""), row.get("fine_objectives")
+    fc = (report.get("fine_checks") or {}).get(str(idx)) if isinstance(report.get("fine_checks"), Mapping) else None
+    if st in ("passed_formal", "passed_exploration") and isinstance(fine_obj, Mapping):
+        if isinstance(fc, Mapping) and isinstance(fc.get("fine_constraint_checks"), Mapping):
+            return "fine", fine_obj, fc["fine_constraint_checks"]
+        if not isinstance(fc, Mapping) and not (isinstance(row.get("constraint_checks"), Mapping) and row["constraint_checks"]):
+            return "fine", fine_obj, {}
+    return "coarse", row.get("objectives") or {}, row.get("constraint_checks") or {}
+
+
 def parametric_axis_spec(report: Mapping[str, Any]) -> ParametricAxisSpec:
     """Resolve plot mode, axis labels, and feasible lines for a parametric report."""
     req = report.get("parametric_requirements") or {}
     mode = str(req.get("objective_mode") or report.get("objective_mode") or "pareto_q_dp")
     conds = report.get("conditions") or ()
-    n_cond = len(conds) if conds else len(req.get("conditions") or ())
-    has_q_min, agg = bool(req.get("has_q_min")), str(req.get("heat_aggregation") or "worst_ratio")
+    n_cond, has_q_min, agg = (len(conds) if conds else len(req.get("conditions") or ())), bool(req.get("has_q_min")), str(req.get("heat_aggregation") or "worst_ratio")
+    front_is_coarse = not bool(set(report.get("verified_pareto_indices") or ()) & _recommended_set(report))
     if mode in ("min_mass", "min_volume"):
         is_m = mode == "min_mass"
-        return ParametricAxisSpec("parametric_mass" if is_m else "parametric_volume", mode, "← 可行     最大约束残差 [%]", "← 更轻     芯体质量 m [kg]" if is_m else "← 更小     外包体积 V [L]", 0.0, None, "可行边界 0%", "")
+        return ParametricAxisSpec("parametric_mass" if is_m else "parametric_volume", mode, "← 可行 (0%)     最大约束违反量 [%]", "← 更轻     芯体质量 m [kg]" if is_m else "← 更小     外包体积 V [L]", 0.0, None, "可行边界 0%", "", None, front_is_coarse)
     x_lbl = "← 压降更低     最紧压降限值占用比 R [1]"
     if n_cond <= 1 and has_q_min:
-        req_c = req.get("conditions") or {}
-        q_min = _opt_float(next(iter(req_c.values()), {}).get("Q_min_W"), positive=True) if isinstance(req_c, Mapping) else None
-        return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "换热量 Q [W]（达标比 Q/Q_min）", 1.0, q_min if q_min is not None else 1.0, "压降上限 R=1", "换热下限 Q_min" if q_min is not None else "达标线 U=1", q_min)
+        q_min = _opt_float(next(iter((req.get("conditions") or {}).values()), {}).get("Q_min_W"), positive=True) if isinstance(req.get("conditions"), Mapping) else None
+        return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "换热量 Q [W]（达标比 Q/Q_min）", 1.0, q_min if q_min is not None else 1.0, "压降上限 R=1", "换热下限 Q_min" if q_min is not None else "达标线 U=1", q_min, front_is_coarse)
     if n_cond <= 1:
-        return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "换热量 Q [W]", 1.0, None, "压降上限 R=1", "")
+        return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "换热量 Q [W]", 1.0, None, "压降上限 R=1", "", None, front_is_coarse)
     if has_q_min:
-        return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "最坏工况换热达标比 Q/Q_min [1]" if agg == "worst_ratio" else "多工况均值换热达标比 Q/Q_min [1]", 1.0, 1.0, "压降上限 R=1", "达标线 U=1")
-    return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "多工况平均换热量 Q [W]", 1.0, None, "压降上限 R=1", "")
+        return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "最坏工况换热达标比 Q/Q_min [1]" if agg == "worst_ratio" else "多工况均值换热达标比 Q/Q_min [1]", 1.0, 1.0, "压降上限 R=1", "达标线 U=1", None, front_is_coarse)
+    return ParametricAxisSpec("parametric_pareto", mode, x_lbl, "多工况平均换热量 Q [W]", 1.0, None, "压降上限 R=1", "", None, front_is_coarse)
 
 
-def _active_objectives(row: Mapping[str, Any]) -> Mapping[str, Any]:
-    fine_obj = row.get("fine_objectives")
-    if row.get("point_verification_status") in ("passed_formal", "passed_exploration") and isinstance(fine_obj, Mapping):
-        return fine_obj
-    return row.get("objectives") or {}
+def parametric_condition_header(report: Mapping[str, Any]) -> tuple[str, str]:
+    """Return accurate Chinese condition-band objective summary and share text."""
+    req = report.get("parametric_requirements") or {}
+    mode = str(req.get("objective_mode") or report.get("objective_mode") or "pareto_q_dp")
+    conds = report.get("conditions") or ()
+    n_cond = len(conds) if conds else len(req.get("conditions") or ())
+    if mode in ("min_mass", "min_volume"):
+        return "逐项达标", "逐项约束"
+    if n_cond <= 1:
+        return "当前工况", ""
+    if bool(req.get("has_q_min")):
+        return ("最弱工况达标比", "按最弱工况取最小") if str(req.get("heat_aggregation") or "worst_ratio") == "worst_ratio" else (f"{n_cond} 工况均值达标比", f"各占 1/{n_cond}")
+    return f"{n_cond} 工况平均换热量", f"各占 1/{n_cond}"
 
 
-def _signed_max_residual_pct(row: Mapping[str, Any], obj: Mapping[str, Any]) -> float:
-    vals = [v for e in (row["constraint_checks"].values() if isinstance(row.get("constraint_checks"), Mapping) else ()) if isinstance(e, Mapping) and (v := _opt_float(e.get("max_residual"))) is not None]
+def _same_grid_signed_margin_pct(checks: Mapping[str, Any], obj: Mapping[str, Any]) -> float | None:
+    vals = [v for e in checks.values() if isinstance(e, Mapping) and (v := _opt_float(e.get("max_residual"))) is not None]
     vals.extend(v for raw in (obj["analytic_residuals"].values() if isinstance(obj.get("analytic_residuals"), Mapping) else ()) if (v := _opt_float(raw)) is not None)
-    return 100.0 * (max(vals) if vals else float(obj.get("max_violation") or 0.0))
+    return 100.0 * max(vals) if vals else None
 
 
-def _point_xy(row: Mapping[str, Any], axis: ParametricAxisSpec) -> tuple[float, float, str]:
-    obj, badge = _active_objectives(row), point_status_badge(row.get("point_verification_status"))
+def _point_xy(report: Mapping[str, Any], row: Mapping[str, Any], axis: ParametricAxisSpec) -> tuple[float, float, str]:
+    grid_kind, obj, _ = _active_grid_snapshot(report, row)
+    badge, g_lbl = point_display_badge(report, row), ("细网" if grid_kind == "fine" else "粗网")
     if axis.objective_mode in ("min_mass", "min_volume"):
-        x, is_m = _signed_max_residual_pct(row, obj), axis.objective_mode == "min_mass"
+        viol_pct, is_m = 100.0 * float(obj.get("max_violation") or 0.0), axis.objective_mode == "min_mass"
         y = float(obj.get("core_mass_kg", 0.0)) if is_m else 1000.0 * float(obj.get("envelope_volume_m3", 0.0))
-        return x, y, f"{badge.label} · {'质量' if is_m else '体积'} {val_unit(f'{y:.3f}', 'kg' if is_m else 'L')} · 残差 {val_unit(signed(x, '+.2f'), '%')}"
+        return viol_pct, y, f"{badge.label} ({g_lbl}) · {'质量' if is_m else '体积'} {val_unit(f'{y:.3f}', 'kg' if is_m else 'L')} · 违反量 {val_unit(f'{viol_pct:.2f}', '%')}"
     r_v, u_v = float(obj.get("R", 0.0)), float(obj.get("U", 0.0))
     if axis.single_condition_q_min_w is not None:
         q_w = u_v * axis.single_condition_q_min_w
-        return r_v, q_w, f"{badge.label} · Q {val_unit(f'{q_w:.0f}', 'W')} (Q/Q_min={u_v:.3f}) · R={r_v:.3f}"
+        return r_v, q_w, f"{badge.label} ({g_lbl}) · Q {val_unit(f'{q_w:.0f}', 'W')} (Q/Q_min={u_v:.3f}) · R={r_v:.3f}"
     y_txt = val_unit(f"{u_v:.0f}", "W") if obj.get("heat_objective_unit") == "W" else f"{u_v:.3f}"
-    return r_v, u_v, f"{badge.label} · U={y_txt} · R={r_v:.3f}"
+    return r_v, u_v, f"{badge.label} ({g_lbl}) · U={y_txt} · R={r_v:.3f}"
 
 
 def build_parametric_points(report: Mapping[str, Any]) -> tuple[list[ParetoPoint], list[int], ParametricAxisSpec]:
     """Build scatter points for completed parametric rows only (zero failed points)."""
     axis = parametric_axis_spec(report)
-    verified = set(report.get("verified_pareto_indices") or ())
-    front_ids = verified or set(report.get("pareto_indices") or report.get("coarse_pareto_indices") or ())
+    ver_rec = set(report.get("verified_pareto_indices") or ()) & _recommended_set(report)
+    front_ids = ver_rec or set(report.get("coarse_pareto_indices") or report.get("pareto_indices") or ())
     points, front_pos, pos_x = [], [], {}
     for pos, row in enumerate(report.get("history") or ()):
-        if not isinstance(row, Mapping) or row.get("status") != "completed" or not _active_objectives(row):
+        _, obj, _ = _active_grid_snapshot(report, row) if isinstance(row, Mapping) else ("coarse", {}, {})
+        if not isinstance(row, Mapping) or row.get("status") != "completed" or not obj:
             continue
-        idx = int(row.get("index", pos))
-        x, y, callout = _point_xy(row, axis)
-        st = str(row.get("point_verification_status") or "pending_fine_check")
-        on_front = (idx in front_ids or pos in front_ids) and st not in ("flipped", "fine_failed_physical")
-        points.append(ParetoPoint(idx, x, y, str(row.get("phase") or ""), on_front, False, bool(row.get("feasible", False)), st, callout))
+        idx, (x, y, callout), role = int(row.get("index", pos)), _point_xy(report, row, axis), resolve_point_display_role(report, row)
+        on_front = idx in front_ids and role not in ("flipped", "fine_failed_physical", "fine_missing_or_corrupt")
+        points.append(ParetoPoint(idx, x, y, str(row.get("phase") or ""), on_front, False, bool(obj.get("feasible", row.get("feasible", False))), role, callout))
         pos_x[pos] = x
         if on_front:
             front_pos.append(pos)
@@ -230,6 +285,18 @@ def _fmt_params(params: Mapping[str, Any] | None) -> str:
     return " · ".join(parts) if parts else "—"
 
 
+def _param_lines(raw_params: Mapping[str, Any] | None, rounded_params: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...]:
+    raw_m, rnd_m, lines = (raw_params if isinstance(raw_params, Mapping) else {}), (rounded_params if isinstance(rounded_params, Mapping) else {}), []
+    for k, (lbl, u) in _PARAM_SHORT.items():
+        r_num, o_num = (_opt_float(rnd_m.get(k)) if k in rnd_m else None), (_opt_float(raw_m.get(k)) if k in raw_m else None)
+        if r_num is None and o_num is None:
+            continue
+        unit = f" {u}" if u else ""
+        val = f"{r_num:.4g}{unit}（原值 {o_num:.4g}{unit}）" if (r_num is not None and o_num is not None and not math.isclose(r_num, o_num, rel_tol=1e-9, abs_tol=1e-9)) else f"{(r_num if r_num is not None else o_num):.4g}{unit}"
+        lines.append((lbl, val))
+    return tuple(lines)
+
+
 def failed_candidates(report: Mapping[str, Any]) -> list[FailedCandidateItem]:
     """Return drawer items for every failed parametric candidate row."""
     items: list[FailedCandidateItem] = []
@@ -240,7 +307,7 @@ def failed_candidates(report: Mapping[str, Any]) -> list[FailedCandidateItem]:
         label, batch = failure_kind_label(kind), row.get("batch")
         c_notes = [f"{c.get('condition_id')}: {c.get('reason')}" if c.get("condition_id") else str(c.get("reason")) for c in (batch.get("conditions") or () if isinstance(batch, Mapping) else ()) if isinstance(c, Mapping) and c.get("status") == "failed" and (c.get("condition_id") or c.get("reason"))]
         p_txt = _fmt_params(row.get("params"))
-        items.append(FailedCandidateItem(idx, kind, label, c_notes[0] if c_notes else reason, p_txt, f"方案 #{idx} · {label} ({kind})\n参数：{p_txt}\n原因：{'; '.join(c_notes) if c_notes else reason}"))
+        items.append(FailedCandidateItem(idx, kind, label, c_notes[0] if c_notes else reason, p_txt, f"方案 #{idx} · {label}\n参数：{p_txt}\n原因：{'; '.join(c_notes) if c_notes else reason}"))
     return items
 
 
@@ -266,20 +333,14 @@ def parametric_live_summary(report: Mapping[str, Any]) -> dict[str, Any]:
     elif mode == "min_volume":
         cap, val = "最小体积 [L]", f"{1000.0 * min(float(r['objectives']['envelope_volume_m3']) for r in feas):.3f}" if feas else "暂无可行"
     else:
-        pool, cap = feas or done, "最优目标 (R · U)"
-        if pool:
-            br = min(float(r["objectives"]["R"]) for r in pool)
-            bu = max(float(r["objectives"]["U"]) for r in pool)
-            u_s = f"{bu:.0f} W" if pool[0]["objectives"].get("heat_objective_unit") == "W" else f"{bu:.3f}"
-            val = f"R={br:.3f} · U={u_s}"
-        else:
-            val = "—"
+        pool, cap = feas or done, "可行极值（不同方案）"
+        val = (f"最低 R={min(float(r['objectives']['R']) for r in pool):.3f} · 最高 U=" + (f"{max(float(r['objectives']['U']) for r in pool):.0f} W" if pool[0]["objectives"].get("heat_objective_unit") == "W" else f"{max(float(r['objectives']['U']) for r in pool):.3f}")) if pool else "—"
     extra: list[str] = []
     if isinstance(ps := report.get("analytic_prescreen"), Mapping) and ps.get("total_tested"):
-        extra.append(f"Layer 1 预筛排除率：{100.0 * float(ps.get('analytic_exclusion_ratio') or 0.0):.1f}% ({int(ps.get('total_excluded_analytic') or 0)}/{int(ps['total_tested'])})")
+        extra.append(f"第 1 层 解析预筛排除率：{100.0 * float(ps.get('analytic_exclusion_ratio') or 0.0):.1f}% ({int(ps.get('total_excluded_analytic') or 0)}/{int(ps['total_tested'])})")
     if isinstance(fms := report.get("failure_model_summary"), Mapping):
-        act, fb = int(fms.get("active_iterations") or 0), int(fms.get("fallback_iterations") or 0)
-        extra.append(f"Layer 2 失败模型 ({fms.get('model') or 'none'})：{'未激活' if act == 0 else f'已激活 {act} 轮' + (f'（可行优先 {fb} 轮）' if fb else '')}")
+        raw_m, act, fb = str(fms.get("model") or SOBOL_FAILURE_MODEL), int(fms.get("active_iterations") or 0), int(fms.get("fallback_iterations") or 0)
+        extra.append(f"第 2 层 失败模型（{_FAILURE_MODEL_LABELS_ZH.get(raw_m, raw_m)}）：{'未激活' if act == 0 else f'已激活 {act} 轮' + (f'（可行优先 {fb} 轮）' if fb else '')}")
     if fail_txt := format_failure_counts(report):
         extra.append(f"失败分类：{fail_txt}")
     return {"best_caption": cap, "best_value": val, "usable_caption": "可用率", "usable_value": usable_fraction_summary(report), "extra_lines": extra}
@@ -297,7 +358,7 @@ def parametric_readout_spec(
     else:
         items.append(ReadoutItem("推荐轨道", track.label, tone=track.tone))
         history = report.get("history") or ()
-        if selected_pos is not None and 0 <= selected_pos < len(history) and (obj := _active_objectives(history[selected_pos])):
+        if selected_pos is not None and 0 <= selected_pos < len(history) and (obj := _active_grid_snapshot(report, history[selected_pos])[1]):
             idx, mode = int(history[selected_pos].get("index", selected_pos)), str(obj.get("objective_mode") or report.get("objective_mode") or "pareto_q_dp")
             items.append(ReadoutItem(f"方案 #{idx} 质量", f"{float(obj['core_mass_kg']):.3f}", "kg") if mode == "min_mass" else (ReadoutItem(f"方案 #{idx} 体积", f"{1000.0 * float(obj['envelope_volume_m3']):.3f}", "L") if mode == "min_volume" else ReadoutItem(f"方案 #{idx} R", f"{float(obj['R']):.3f}")))
     notice = action_notice or {"cancelled": ReadoutNotice("已取消", "保留已完成样本", kind="warn"), "paused": ReadoutNotice("已暂停", "已保存检查点，可继续任务", kind="warn"), "failed": ReadoutNotice("运行中止", str(report.get("reason") or "详见状态记录"), kind="err")}.get(str(report.get("status") or ""))
@@ -316,62 +377,84 @@ def _extract_low_re(report: Mapping[str, Any], row: Mapping[str, Any], idx: int)
     return (max(a_v) if a_v else None, max(b_v) if b_v else None)
 
 
-def build_parametric_selected_data(report: Mapping[str, Any], history_pos: int, plot_indices: Sequence[int]) -> tuple[SelectedDesignData, PointBadge, str]:
-    """Build SelectedDesignData, PointBadge, and tolerance text for one completed row."""
+def build_parametric_selected_data(
+    report: Mapping[str, Any], history_pos: int, plot_indices: Sequence[int]
+) -> tuple[SelectedDesignData, PointBadge, str, ParametricSelectedDetails]:
+    """Build compact SelectedDesignData and wrapped parametric detail sections for one row."""
     history = report["history"]
     row = history[history_pos]
-    idx, axis, obj = int(row.get("index", history_pos)), parametric_axis_spec(report), _active_objectives(row)
-    badge, tol_text = point_status_badge(row.get("point_verification_status")), format_fine_check_tolerance_text(report, design_index=idx)
+    idx, axis = int(row.get("index", history_pos)), parametric_axis_spec(report)
+    grid_kind, obj, checks = _active_grid_snapshot(report, row)
+    badge, tol_text = point_display_badge(report, row), format_fine_check_tolerance_text(report, design_index=idx)
     if axis.objective_mode in ("min_mass", "min_volume"):
-        res_pct, is_m = _signed_max_residual_pct(row, obj), axis.objective_mode == "min_mass"
+        viol_pct, is_m = 100.0 * float(obj.get("max_violation") or 0.0), axis.objective_mode == "min_mass"
         val_txt = val_unit(f"{float(obj.get('core_mass_kg', 0.0)):.3f}", "kg") if is_m else val_unit(f"{1000.0 * float(obj.get('envelope_volume_m3', 0.0)):.3f}", "L")
-        objectives = (ObjectiveCell("芯体质量" if is_m else "外包体积", val_txt), ObjectiveCell("最大约束残差", val_unit(signed(res_pct, "+.2f"), "%"), tone="ok" if res_pct <= 0 else "warn"))
+        objectives = (ObjectiveCell("芯体质量" if is_m else "外包体积", val_txt), ObjectiveCell("最大约束违反量", val_unit(f"{viol_pct:.2f}", "%"), tone="ok" if viol_pct <= 0.0 else "warn"))
         front_title, front_sort = "前沿 / 可行方案", "质量 ↑" if is_m else "体积 ↑"
     else:
         u_v, r_v = float(obj.get("U", 0.0)), float(obj.get("R", 0.0))
         u_txt = val_unit(f"{u_v:.0f}", "W") if obj.get("heat_objective_unit") == "W" else f"{u_v:.3f}"
         objectives = (ObjectiveCell("换热目标 U", u_txt, tone="ok" if (obj.get("heat_objective_unit") != "W" and u_v >= 1.0) else "fg"), ObjectiveCell("最紧压降比 R", f"{r_v:.3f}", tone="ok" if r_v <= 1.0 else "warn"))
-        front_title, front_sort = "前沿方案", "压降比 R ↑"
+        front_title, front_sort = "粗网前沿方案" if axis.front_is_coarse else "已验证推荐前沿", "压降比 R ↑"
 
-    raw_p, rnd_p = _fmt_params(row.get("params")), row.get("rounded_params")
     lr_a, lr_b = _extract_low_re(report, row, idx)
+    raw_st = POINT_VERIFICATION_LABELS_ZH.get(str(row.get("point_verification_status") or "pending_fine_check"), "待核")
+    q_tol, dp_tol = read_fine_check_tolerances(report, design_index=idx)
     spec_rows = [
-        SpecRow("验证状态", badge.label, status_kind=badge.tone if badge.tone in ("ok", "warn", "err") else "idle", tone=badge.tone),
-        SpecRow("细网容差", tol_text),
-        SpecRow("设计参数", f"{_fmt_params(rnd_p)}（原值：{raw_p}）" if isinstance(rnd_p, Mapping) and rnd_p else raw_p),
-        SpecRow("控制工况 / 侧", f"换热 {obj.get('governing_heat_condition') or '—'} · 压降 {obj.get('governing_dp_condition') or '—'}/{obj.get('governing_dp_side') or '—'}"),
-        SpecRow("双侧低 Re 占比", f"A {f'{100.0 * lr_a:.2f}%' if lr_a is not None else '—'} · B {f'{100.0 * lr_b:.2f}%' if lr_b is not None else '—'}"),
+        SpecRow("当前网格", "细网复核" if grid_kind == "fine" else "粗网评估"),
+        SpecRow("验证状态", badge.label if badge.label == raw_st else f"{badge.label} · {raw_st}", status_kind=badge.tone if badge.tone in ("ok", "warn", "err") else "idle", tone=badge.tone),
+        SpecRow("细网容差", f"Q/T ≤ {q_tol * 100.0:g}% · ΔP ≤ {dp_tol * 100.0:g}%"),
+        SpecRow("控制工况", f"Q:{obj.get('governing_heat_condition') or '—'} · ΔP:{obj.get('governing_dp_condition') or '—'}/{obj.get('governing_dp_side') or '—'}"),
+        SpecRow("低 Re 占比", f"A {f'{100.0 * lr_a:.2f}%' if lr_a is not None else '—'} · B {f'{100.0 * lr_b:.2f}%' if lr_b is not None else '—'}"),
     ]
-    fc = (report.get("fine_checks") or {}).get(str(idx)) if isinstance(report.get("fine_checks"), Mapping) else None
-    if isinstance(fc, Mapping) and fc.get("flip_reasons"):
-        spec_rows.append(SpecRow("细网翻转原因", "；".join(str(r) for r in fc["flip_reasons"]), status_kind="err", tone="err"))
-    spec_rows.append(SpecRow("精度说明", format_accuracy_summary(report), status_kind="idle"))
+    if axis.objective_mode in ("min_mass", "min_volume") and (m_pct := _same_grid_signed_margin_pct(checks, obj)) is not None:
+        spec_rows.append(SpecRow("同网有符号裕量", val_unit(signed(m_pct, "+.2f"), "%")))
 
     front_items = [
         FrontListItem(int(history[p].get("index", p)), pv, f"{pv:.3f}", hb.label, hb.tone if hb.tone in ("ok", "warn", "err") else "sub")
         for p in plot_indices
-        for ho, hb in ((_active_objectives(history[p]), point_status_badge(history[p].get("point_verification_status"))),)
+        for ho, hb in ((_active_grid_snapshot(report, history[p])[1], point_display_badge(report, history[p])),)
         for pv in (float(ho.get("core_mass_kg", 0.0)) if axis.objective_mode == "min_mass" else (1000.0 * float(ho.get("envelope_volume_m3", 0.0)) if axis.objective_mode == "min_volume" else float(ho.get("R", 0.0))),)
     ]
-    checks = row.get("constraint_checks") or {}
     cond_cells = []
     for c in report.get("conditions") or ():
         cid = str(c.get("condition_id") or "—")
-        lines = [f"A {float(c['mass_flow_A_kg_s']):.4f} · B {float(c['mass_flow_B_kg_s']):.4f}"]
+        lines = [f"A {float(c['mass_flow_A_kg_s']):.4f} · B {float(c['mass_flow_B_kg_s']):.4f} kg/s"]
         if isinstance(ck := checks.get(cid) if isinstance(checks, Mapping) else None, Mapping):
-            lines.append(f"Q {float(ck.get('Q_W', 0.0)):.0f} W · dP_A {float(ck.get('dP_A_Pa', 0.0)):.0f} Pa · dP_B {float(ck.get('dP_B_Pa', 0.0)):.0f} Pa")
+            lines.append(f"Q {float(ck.get('Q_W', 0.0)):.0f} W · ΔP_A {float(ck.get('dP_A_Pa', 0.0)):.0f} Pa · ΔP_B {float(ck.get('dP_B_Pa', 0.0)):.0f} Pa")
         cond_cells.append(ConditionCell(cid, c.get("mass_flow_A_kg_s"), c.get("mass_flow_B_kg_s"), "\n".join(lines)))
+
+    fc = (report.get("fine_checks") or {}).get(str(idx)) if isinstance(report.get("fine_checks"), Mapping) else None
+    cond_sum, cond_share = parametric_condition_header(report)
+    details = ParametricSelectedDetails(
+        param_lines=_param_lines(row.get("params"), row.get("rounded_params")),
+        condition_summary=cond_sum, condition_share=cond_share, condition_cells=tuple(cond_cells),
+        flip_reasons=tuple(str(r) for r in (fc.get("flip_reasons") or ())) if isinstance(fc, Mapping) else (),
+        accuracy_text=format_accuracy_summary(report),
+    )
     data = SelectedDesignData(
         index=idx, objectives=objectives, spec_rows=tuple(spec_rows), front_items=tuple(front_items),
-        conditions=tuple(cond_cells), tag=badge.label, front_title=front_title, front_sort_label=front_sort,
+        conditions=(), tag=badge.label, front_title=front_title, front_sort_label=front_sort,
         objective_mode="mass_requirements" if axis.objective_mode != "pareto_q_dp" else "mean",
         imported_conditions=True, can_load=False, can_export=False,
     )
-    return data, badge, tol_text
+    return data, badge, tol_text, details
+
+
+def _stop_reason_zh(report: Mapping[str, Any]) -> str:
+    key, k_stop = str(report.get("stop_reason") or ""), int(report.get("max_consecutive_failures") or DEFAULT_CONSECUTIVE_FAILURE_STOP)
+    return {
+        "consecutive_non_analytic_failures": f"连续 {k_stop} 次非解析失败 (K_fail_stop)",
+        "insufficient_usable_initial_designs": "初始可用设计不足（贝叶斯优化至少需要 2 个不同可用初始点）",
+        "candidate_pool_exhausted": "候选池耗尽（无剩余解析可行点）",
+        "fatal_error": "遇到致命运行错误",
+    }.get(key) or str(report.get("reason") or "未产生可用候选")
 
 
 def all_failed_card_details(report: Mapping[str, Any]) -> dict[str, str]:
-    """Return display fields for the centered f09 card when n_usable == 0."""
-    stop_txt = _STOP_REASON_LABELS_ZH.get(str(report.get("stop_reason") or "")) or str(report.get("reason") or "未产生可用候选")
-    fail_txt = format_failure_counts(report)
-    return {"title": "未获得可用设计", "condition": f"可用率 {usable_fraction_summary(report)}", "stage": stop_txt, "reason": f"{stop_txt}（{fail_txt}）" if fail_txt else stop_txt}
+    """Return non-duplicated display fields for the centered card when n_usable == 0."""
+    st, fail_txt, usable = str(report.get("status") or ""), format_failure_counts(report), usable_fraction_summary(report)
+    if st in ("paused", "cancelled"):
+        is_p = st == "paused"
+        return {"title": "搜索已暂停（暂无可用设计）" if is_p else "搜索已取消（暂无可用设计）", "usable": usable, "stop_reason": "已保存检查点，可点击页首「继续已有任务…」恢复" if is_p else "用户已取消运行，尚未产生可用设计", "failure_breakdown": fail_txt or "无失败记录"}
+    return {"title": "未获得可用设计", "usable": usable, "stop_reason": _stop_reason_zh(report), "failure_breakdown": fail_txt or "详见右侧失败候选列表"}
