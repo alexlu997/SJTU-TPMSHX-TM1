@@ -336,7 +336,7 @@ class CaseFiles:
             for state in views.values():
                 validate_color_range_state(state)
         if complete and set(preset) - {'fixed_port_x_cells', 'sco2_nu_parameters', 'continuous_field', 'optimization_conditions', 'optimization_controls',
-                                      'optimization_mass_requirements', 'optimization_bounds'} != {'name', 'temp_unit', 'line_edits',
+                                      'optimization_mass_requirements', 'optimization_bounds', 'optimization_parametric'} != {'name', 'temp_unit', 'line_edits',
                                        'combos', 'checks', 'zone_inputs'}:
             raise ValueError('Incomplete or unsupported preset fields.')
         from tm1.data_types.compute_config import Sco2NuConfig
@@ -393,6 +393,9 @@ class CaseFiles:
             if (not isinstance(controls, dict) or set(controls) != set('xyz')
                     or any(type(value) is not int or not 1 <= value <= 99 for value in controls.values())):
                 raise ValueError('Optimization control counts must be integers in 1..99 for X/Y/Z')
+        if 'optimization_parametric' in preset:
+            from tm1.applications.gui.ui.parametric_opt_config import validate_parametric_draft
+            validate_parametric_draft(preset['optimization_parametric'])
         if combos.get('combo_sco2_nu_mode', 0) == 1:
             replace(parameters, mode='experimental').validate()
         validate_domain_shape(combos.get('combo_shape', 0))

@@ -114,7 +114,7 @@ nonzero level-set offset, and CO₂ Quick Design are outside this added path.
 
 Custom or historical parameters can be imported with provenance, version, and applicability. Current `alpha_D=4.1064` and `alpha_G=2.4824` are total Nu amplitudes, applied one time without another historical multiplier. Generic `cfd_smooth` stays the default. Loading saved inputs does not silently replace their parameters. See [model resources](model-resources.en.md#sco2-有效-nu-系数) for selection, Gyroid calibration, and Diamond transfer limits.
 
-Optimization uses continuous-field search settings. The original discrete zone table stays for single-case computation.
+The Optimization page supports Parametric (3D) and Continuous-Field (D1) modes. The original discrete zone table stays for single-case computation.
 
 The built-in Shanghai preset selects experimental D-F calibration by default. For Gyroid 7/0.6 mm, the straight-air 3D fit gives `sF=2.8475190`. The straight-water factor is `4.198913430360186`. The solver calculates the core pressure drop. The taps on the external pipes also measure losses outside the core. Complete saved configurations keep the selected mode. Older sessions or presets without a resistance mode still use smooth CFD. Generic API/CLI defaults are unchanged.
 
