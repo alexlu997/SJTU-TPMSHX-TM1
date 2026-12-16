@@ -468,7 +468,7 @@ def fine_check(args, context):
         run_automatic_fine_checks,
         verify_parametric_design,
     )
-    from tm1.postprocess.verification_policy import FINE_METRIC_TOL
+    from tm1.postprocess.verification_policy import FINE_DP_METRIC_TOL, FINE_METRIC_TOL
 
     study_dir = Path(args['study_dir']).resolve()
     out_raw = args.get('output_dir')
@@ -509,6 +509,7 @@ def fine_check(args, context):
                 'fine_grid': args.get('fine_grid'),
                 'fine_fixed_port_x_cells': args.get('fine_fixed_port_x_cells'),
                 'fine_metric_tol': args.get('fine_metric_tol', FINE_METRIC_TOL),
+                'fine_dp_metric_tol': args.get('fine_dp_metric_tol', FINE_DP_METRIC_TOL),
             }
             report = run_automatic_fine_checks(
                 study_dir,
@@ -528,6 +529,7 @@ def fine_check(args, context):
                 fine_grid=args.get('fine_grid'),
                 fine_fixed_port_x_cells=args.get('fine_fixed_port_x_cells'),
                 fine_metric_tol=args.get('fine_metric_tol', FINE_METRIC_TOL),
+                fine_dp_metric_tol=args.get('fine_dp_metric_tol', FINE_DP_METRIC_TOL),
                 expected_revision=args.get('expected_revision'),
                 control=control,
                 workers=args.get('workers'),

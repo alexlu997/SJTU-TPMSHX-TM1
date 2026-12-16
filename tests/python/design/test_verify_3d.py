@@ -1423,5 +1423,31 @@ def test_r3_02_shared_per_side_drag_check_ignores_unknown_side_after_solve_failu
     assert any('mixed_drag_source_within_candidate' in r for r in summary_mix['unapproved_rejects'])
 
 
+def test_followup_item1_quick_design_dp_2pct_and_validation():
+    """Item 1: Quick Design shares the 2% dP ceiling and validates fine_dp_metric_tol upfront."""
+    cand = _design()
+    case = _sample_case()
+    assert verify_3d.FINE_DP_METRIC_TOL == 0.02
+    for bad in (0.0200000000000005, 0.03, 0.0, -0.01, True):
+        with pytest.raises(ValueError, match='fine_dp_metric_tol'):
+            verify_3d.verify_candidates_3d([cand], [case], fine_dp_metric_tol=bad)
+    coarse = [{'case': 1, 'status': 'completed', 'metrics': {
+        'Q_hot_W': 1000.0, 'dP_hot_Pa': 5075.0, 'dP_cold_Pa': 2030.0, 'T_out_hot_K': 330.0, 'T_out_cold_K': 380.0,
+    }}]
+    fine = [{'case': 1, 'status': 'completed', 'metrics': {
+        'Q_hot_W': 1000.0, 'dP_hot_Pa': 5000.0, 'dP_cold_Pa': 2000.0, 'T_out_hot_K': 330.0, 'T_out_cold_K': 380.0,
+    }}]
+    res_ok = verify_3d.compare_coarse_fine_metrics(coarse, fine)
+    assert res_ok['within_tolerance'] is True
+    assert res_ok['dp_tolerance_rel'] == 0.02
+    coarse_q_bad = [{'case': 1, 'status': 'completed', 'metrics': {
+        'Q_hot_W': 1011.0, 'dP_hot_Pa': 5075.0, 'dP_cold_Pa': 2030.0, 'T_out_hot_K': 330.0, 'T_out_cold_K': 380.0,
+    }}]
+    res_bad = verify_3d.compare_coarse_fine_metrics(coarse_q_bad, fine)
+    assert res_bad['within_tolerance'] is False
+    assert res_bad['limiting_metric'] == 'Q_hot_W'
+
+
+
 
 

@@ -170,22 +170,33 @@ def test_fine_metric_tolerance_exact_1pct_passes_and_just_over_rejects():
     assert cmp_over['limiting_metric'] == 'Q_cold_uptake_W'
 
 
-def test_non_dominant_condition_over_1pct_rejects():
-    """A non-dominant condition exceeding 1% MUST reject even when the dominant condition passes."""
+def test_non_dominant_condition_over_tolerance_rejects():
+    """A non-dominant condition exceeding its tolerance MUST reject even when the dominant condition passes."""
     fine = [
         _bo_fine_row('C1_dominant', q_hot=80_000.0, q_cold=80_000.0, dp_hot=24_000.0, id_key='condition_id'),
         _bo_fine_row('C2_nondominant', q_hot=50_000.0, q_cold=50_000.0, dp_hot=8_000.0, id_key='condition_id'),
     ]
-    coarse = [
+    # 1.25% dP diff on C2 now passes the 2% pressure-drop gate.
+    coarse_dp_pass = [
         _bo_row('C1_dominant', q_hot=80_100.0, q_cold=80_100.0, dp_hot=24_020.0, id_key='condition_id'),
         _bo_row('C2_nondominant', q_hot=50_050.0, q_cold=50_050.0, dp_hot=8_100.0, id_key='condition_id'),
     ]
-    cmp_res = vp.compare_coarse_fine_metrics(coarse, fine, mode='bo', id_key='condition_id')
+    cmp_pass = vp.compare_coarse_fine_metrics(coarse_dp_pass, fine, mode='bo', id_key='condition_id')
+    assert cmp_pass['comparable'] is True
+    assert cmp_pass['within_tolerance'] is True
+    assert cmp_pass['max_rel_diff'] == pytest.approx(0.0125, rel=1e-12)
+
+    # 2.25% dP diff on C2 rejects under the 2% pressure-drop gate.
+    coarse_dp_fail = [
+        _bo_row('C1_dominant', q_hot=80_100.0, q_cold=80_100.0, dp_hot=24_020.0, id_key='condition_id'),
+        _bo_row('C2_nondominant', q_hot=50_050.0, q_cold=50_050.0, dp_hot=8_180.0, id_key='condition_id'),
+    ]
+    cmp_res = vp.compare_coarse_fine_metrics(coarse_dp_fail, fine, mode='bo', id_key='condition_id')
     assert cmp_res['comparable'] is True
     assert cmp_res['within_tolerance'] is False
     assert cmp_res['limiting_case'] == 'C2_nondominant'
     assert cmp_res['limiting_metric'] == 'dP_hot_Pa'
-    assert cmp_res['max_rel_diff'] == pytest.approx(0.0125, rel=1e-12)
+    assert cmp_res['max_rel_diff'] == pytest.approx(0.0225, rel=1e-12)
 
 
 def test_quick_vs_bo_policy_modes_and_margin_sign_flip_coupling():
@@ -536,3 +547,76 @@ def test_shared_4arg_detect_flags_preserves_custom_small_limit_failure_dict():
     )
     assert tampered['exploration_eligible'] is False
     assert 'B:low_re_heat_share_exceeds_limit(0.03000>0.02500)' in tampered['unapproved_rejects']
+
+
+def test_followup_item1_split_dp_2pct_and_strict_q_t_tolerances():
+    """Item 1: dP_hot_Pa and dP_cold_Pa allow up to 2%; Q and T_out stay strict at 1%."""
+    assert vp.FINE_METRIC_TOL == 0.01
+    assert vp.FINE_DP_METRIC_TOL == 0.02
+    assert vp.validate_fine_dp_metric_tol(0.02) == 0.02
+    assert vp.validate_fine_dp_metric_tol(0.015) == 0.015
+    for bad in (0.0200001, 0.025, 0.0, -0.01, True, False, float('nan'), float('inf')):
+        with pytest.raises(ValueError, match='fine_dp_metric_tol'):
+            vp.validate_fine_dp_metric_tol(bad)
+
+    fine = [_bo_fine_row(1, q_hot=1000.0, q_cold=1000.0, dp_hot=5000.0, dp_cold=2000.0, t_out_hot=330.0, t_out_cold=380.0)]
+
+    # 1.50% dP_cold and 1.99% dP_hot with 0.01% Q pass both BO and Quick modes.
+    coarse_dp_ok = [_bo_row(1, q_hot=1000.1, q_cold=1000.1, dp_hot=5099.5, dp_cold=2030.0)]
+    for mode in ('bo', 'quick'):
+        cmp_ok = vp.compare_coarse_fine_metrics(coarse_dp_ok, fine, mode=mode)
+        assert cmp_ok['comparable'] is True
+        assert cmp_ok['within_tolerance'] is True
+        assert cmp_ok['tolerance_rel'] == 0.01
+        assert cmp_ok['dp_tolerance_rel'] == 0.02
+        assert cmp_ok['metric_tolerances_rel']['Q_hot_W'] == 0.01
+        assert cmp_ok['metric_tolerances_rel']['dP_hot_Pa'] == 0.02
+        assert cmp_ok['metric_tolerances_rel']['dP_cold_Pa'] == 0.02
+        assert cmp_ok['metric_tolerances_rel']['T_out_hot_K'] == 0.01
+        assert cmp_ok['metric_tolerances_rel']['T_out_cold_K'] == 0.01
+        if mode == 'bo':
+            assert cmp_ok['metric_tolerances_rel']['Q_cold_uptake_W'] == 0.01
+
+    # 2.01% dP_cold flips with 2pct reason.
+    coarse_dp_over = [_bo_row(1, dp_cold=2040.2)]
+    cmp_dp_over = vp.compare_coarse_fine_metrics(coarse_dp_over, fine, mode='bo')
+    assert cmp_dp_over['within_tolerance'] is False
+    assert cmp_dp_over['limiting_metric'] == 'dP_cold_Pa'
+    flips_dp = vp.check_fine_grid_flips(
+        coarse_dp_over, fine, vp.summarize_stage_conditions(coarse_dp_over),
+        vp.summarize_stage_conditions(fine), cmp_dp_over,
+    )
+    assert any('fine_grid_diff_exceeds_2pct(dP_cold_Pa=' in r for r in flips_dp)
+
+    # 1.05% Q_hot with passing 1.50% dP_cold MUST fail and report Q_hot_W (never masked by larger dP diff).
+    coarse_q_over = [_bo_row(1, q_hot=1010.5, q_cold=1000.0, dp_cold=2030.0)]
+    cmp_q_over = vp.compare_coarse_fine_metrics(coarse_q_over, fine, mode='bo')
+    assert cmp_q_over['within_tolerance'] is False
+    assert cmp_q_over['limiting_metric'] == 'Q_hot_W'
+    assert cmp_q_over['limiting_rel_diff'] == pytest.approx(0.0105, rel=1e-12)
+    flips_q = vp.check_fine_grid_flips(
+        coarse_q_over, fine, vp.summarize_stage_conditions(coarse_q_over),
+        vp.summarize_stage_conditions(fine), cmp_q_over,
+    )
+    assert any('fine_grid_diff_exceeds_1pct(Q_hot_W=' in r for r in flips_q)
+
+    # Strict 1% checks remain enforced on Q_cold_uptake_W, T_out_hot_K, and T_out_cold_K.
+    for kw, expected_metric in (
+        ({'q_cold': 1010.1}, 'Q_cold_uptake_W'),
+        ({'t_out_hot': 333.34}, 'T_out_hot_K'),
+        ({'t_out_cold': 383.84}, 'T_out_cold_K'),
+    ):
+        c_row = [_bo_row(1, **kw)]
+        cmp_bad = vp.compare_coarse_fine_metrics(c_row, fine, mode='bo')
+        assert cmp_bad['within_tolerance'] is False
+        assert cmp_bad['limiting_metric'] == expected_metric
+
+    # Tightened dp_rel_tol=0.015 rejects 1.60% dP_cold with 1.5pct reason.
+    coarse_16 = [_bo_row(1, dp_cold=2032.0)]
+    cmp_16 = vp.compare_coarse_fine_metrics(coarse_16, fine, mode='bo', dp_rel_tol=0.015)
+    assert cmp_16['within_tolerance'] is False
+    flips_16 = vp.check_fine_grid_flips(
+        coarse_16, fine, vp.summarize_stage_conditions(coarse_16),
+        vp.summarize_stage_conditions(fine), cmp_16, fine_dp_metric_tol=0.015,
+    )
+    assert any('fine_grid_diff_exceeds_1.5pct(dP_cold_Pa=' in r for r in flips_16)

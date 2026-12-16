@@ -1288,3 +1288,181 @@ def test_pr4d_r3_m1_full_fine_checked_pre4d_and_4d_batch_isolation(tmp_path, mon
                     strict=True,
                     allow_pre_4d_archive=False,
                 )
+
+
+def _wm_custom(margin_lo: float, tmax_K: float, *, stage: str | None = 'raw_coarse') -> dict:
+    d = _wm_entry(margin_lo, stage=stage)
+    d['tmax_K'] = float(tmax_K)
+    return d
+
+
+def test_followup_item2_online_water_bias_tier_demotion_and_deferral_audit(tmp_path, monkeypatch):
+    """Item 2: online coarse-to-fine water bias updates Tier 1/2 around 363.15 K and binds deferral audit."""
+    cfg = _air_water_config(Nx=8, Ny=6, Nz=4)
+    space = build_parametric_space(
+        [('C1', cfg, 0.877528, 12.0)],
+        variables=('L_dom_m', 'H_dom_m', 'Lz_m'),
+        bounds=((0.75, 1.25), (0.40, 0.60), (0.40, 0.60)),
+        port_template='full_open',
+        arrangement='cross',
+        allow_low_re_corners=True,
+        max_low_re_heat_share=1.0,
+    )
+
+    # 1. G4-G3 replay: after Check 1 (#0 ~ #31) observes dTmax = +14.24 K, #1 (~ #22, Tmax=351.23 K) is demoted
+    #    out of Tier 1 while #2/#3 (~ #11/#2, Tmax=341.6..341.9 K) stay Tier 1.
+    def _row(idx, u, r, m_k, tmax_k):
+        row = _make_history_row(idx, U=u, R=r, formal=True, exploration=False)
+        row['water_subcooling_margin'] = {'C1': {'A': None, 'B': _wm_custom(m_k, tmax_k, stage='raw_coarse')}}
+        return row
+
+    g3_rows = [
+        _row(0, 1.176447, 0.3045, 24.55, 347.49),  # lowest R (#31)
+        _row(1, 1.176451, 0.3465, 20.58, 351.23),  # near-limit (#22)
+        _row(2, 1.176456, 0.3936, 30.09, 341.57),  # safe knee (#11)
+        _row(3, 1.176467, 0.5444, 29.07, 341.87),  # safe highest U (#2)
+    ]
+    fc_check1 = {
+        '0': {
+            'point_verification_status': 'passed_formal',
+            'trigger': 'automatic',
+            'water_subcooling_margin': {
+                'raw_coarse': {'C1': {'A': None, 'B': _wm_custom(24.55, 347.49, stage='raw_coarse')}},
+                'rounded_coarse': {'C1': {'A': None, 'B': _wm_custom(24.79, 347.32, stage='rounded_coarse')}},
+                'fine': {'C1': {'A': None, 'B': _wm_custom(10.56, 361.56, stage='fine')}},
+            },
+        },
+    }
+    b_sub, b_prop, srcs = pfc._effective_water_tier_thresholds(fc_check1, [('C1', 'B')])
+    assert b_sub == pytest.approx(15.0, abs=1e-12)
+    assert b_prop == pytest.approx(14.24, abs=1e-12)
+    assert srcs == [0]
+    rec_g3 = {'objective_mode': 'pareto_q_dp', 'history': g3_rows, 'fine_checks': fc_check1, 'auto_fine_check_deferrals': {}}
+    nxt, _ = pfc._select_next_auto_candidate(rec_g3, space, k_fine=3, objective_mode='pareto_q_dp', enforce_water_prop_ceiling=True)
+    assert nxt == 2
+    rec_g3_step2 = {**rec_g3, 'fine_checks': {**fc_check1, '2': {'point_verification_status': 'passed_formal'}}}
+    nxt2, _ = pfc._select_next_auto_candidate(rec_g3_step2, space, k_fine=3, objective_mode='pareto_q_dp', enforce_water_prop_ceiling=True)
+    assert nxt2 == 3
+    # Mark #3 and #2 as passed: #1 (351.23 K > 363.15 - 14.24) is never promoted into Tier 1.
+    fc_g3_done = {**fc_check1, '2': {'point_verification_status': 'passed_formal'}, '3': {'point_verification_status': 'passed_formal'}}
+    rec_g3_done = {**rec_g3, 'fine_checks': fc_g3_done}
+    assert pfc._select_next_auto_candidate(rec_g3_done, space, k_fine=3, objective_mode='pareto_q_dp', enforce_water_prop_ceiling=True) == (None, False)
+
+    # 2. G4-G2 replay: after Check 1 (#0 ~ #18) flips with dTmax = +14.72 K, all remaining points enter Tier 2
+    #    ordered by headroom descending (#2: 349.03 -> #1: 349.17 -> #3: 351.71), skipping #4 (354.51 K).
+    g2_rows = [
+        _row(0, 1.176446, 0.2801, 22.69, 349.45),  # #18 (flipped)
+        _row(1, 1.176481, 0.3035, 22.80, 349.17),  # #33
+        _row(2, 1.176482, 0.3155, 22.88, 349.03),  # #31
+        _row(3, 1.176486, 0.3783, 20.05, 351.71),  # #24
+        _row(4, 1.176490, 0.4574, 16.79, 354.51),  # #30 (must be skipped)
+    ]
+    fc_g2_flip = {
+        '0': {
+            'point_verification_status': 'flipped',
+            'trigger': 'automatic',
+            'water_subcooling_margin': {
+                'raw_coarse': {'C1': {'A': None, 'B': _wm_custom(22.69, 349.45, stage='raw_coarse')}},
+                'rounded_coarse': {'C1': {'A': None, 'B': _wm_custom(22.70, 349.43, stage='rounded_coarse')}},
+                'fine': {'C1': {'A': None, 'B': _wm_custom(7.99, 364.15, stage='fine')}},
+            },
+        },
+    }
+    fc_g2 = dict(fc_g2_flip)
+    picked_g2 = []
+    for _ in range(3):
+        rec_g2 = {'objective_mode': 'pareto_q_dp', 'history': g2_rows, 'fine_checks': fc_g2, 'auto_fine_check_deferrals': {}}
+        cand, _ = pfc._select_next_auto_candidate(rec_g2, space, k_fine=3, objective_mode='pareto_q_dp', enforce_water_prop_ceiling=True)
+        assert cand is not None
+        picked_g2.append(cand)
+        fc_g2[str(cand)] = {'point_verification_status': 'passed_formal', 'trigger': 'automatic'}
+    assert picked_g2 == [2, 1, 3]
+    assert 4 not in picked_g2
+
+    # 3. High-pressure water (T_sat=425 K, m=65 K, Tmax=360 K): demoted under strict extrap, Tier 1 under allow_extrap.
+    hp_rows = [
+        _row(0, 1.10, 0.25, 65.0, 360.0),  # 363.15 - 360 = 3.15 < 6.0 K -> Tier 2 if strict
+        _row(1, 1.15, 0.45, 75.0, 350.0),  # 363.15 - 350 = 13.15 >= 6.0 K -> Tier 1
+    ]
+    rec_hp = {'objective_mode': 'pareto_q_dp', 'history': hp_rows, 'fine_checks': {}, 'auto_fine_check_deferrals': {}}
+    assert pfc._select_next_auto_candidate(rec_hp, space, k_fine=1, objective_mode='pareto_q_dp', enforce_water_prop_ceiling=True)[0] == 1
+    assert pfc._select_next_auto_candidate(rec_hp, space, k_fine=1, objective_mode='pareto_q_dp', enforce_water_prop_ceiling=False)[0] == 0
+
+    # 4. Non-regression on F-1 small bias (dTmax=3.75 K < 6.0 K floor): floors stay at (15.0, 6.0 K).
+    fc_f1 = {'0': {'water_subcooling_margin': {
+        'rounded_coarse': {'C1': {'A': None, 'B': _wm_custom(37.96, 334.96, stage='rounded_coarse')}},
+        'fine': {'C1': {'A': None, 'B': _wm_custom(34.21, 338.71, stage='fine')}},
+    }}}
+    assert pfc._effective_water_tier_thresholds(fc_f1, [('C1', 'B')]) == (15.0, 6.0, [0])
+
+    # 5. End-to-end deferral triggered by updated online bias + strict tamper audit.
+    study_dir = tmp_path / 'item2_bias_deferral'
+    designs = [
+        {'x': [1.0004, 0.5004, 0.5004], 'Q_cold': 66000.0, 'dP_A': 10000.0, 'dP_B': 2000.0, 'margin_K': 25.0},  # #0 lowest R -> Check 1 (measures +14.5 K)
+        {'x': [1.1004, 0.5004, 0.5004], 'Q_cold': 75000.0, 'dP_A': 14000.0, 'dP_B': 2000.0, 'margin_K': 24.5},  # #1 highest U -> rc crosses updated bias -> deferred!
+        {'x': [1.0504, 0.5004, 0.5004], 'Q_cold': 71000.0, 'dP_A': 11500.0, 'dP_B': 2000.0, 'margin_K': 32.0},  # #2 knee -> safe Tier 1
+        {'x': [1.0704, 0.5004, 0.5004], 'Q_cold': 73000.0, 'dP_A': 12500.0, 'dP_B': 2000.0, 'margin_K': 31.0},  # #3 extra Tier 1
+    ]
+    _build_completed_water_study(study_dir, designs=designs, k_fine=3, max_extra_after_flips=2, formal=True)
+    # Fix raw coarse Tmax for #0 (347.5), #1 (348.2 -> rc 349.5 crosses 363.15-14.5=348.65), #2 (340.5), #3 (341.5).
+    rec_init = json.loads((study_dir / 'optimization.json').read_text(encoding='utf-8'))
+    for idx_i, (m_i, t_i) in enumerate(((25.0, 347.5), (24.5, 348.2), (32.0, 340.5), (31.0, 341.5))):
+        rec_init['history'][idx_i]['water_subcooling_margin']['C1']['B'] = _wm_custom(m_i, t_i, stage='raw_coarse')
+        bp = study_dir / f'design_{idx_i:04d}' / 'batch.json'
+        bdoc = json.loads(bp.read_text(encoding='utf-8'))
+        bdoc['conditions'][0]['water_subcooling_margin']['B'] = _wm_custom(m_i, t_i, stage=None)
+        bp.write_text(json.dumps(bdoc, indent=2) + '\n', encoding='utf-8')
+    (study_dir / 'optimization.json').write_text(json.dumps(rec_init, indent=2) + '\n', encoding='utf-8')
+
+    def _mock_water_batch(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = out_p.name.startswith('.staging_coarse_')
+        m_idx = re.search(r'(?:design|coarse)_(\d{4})_', out_p.name)
+        idx = int(m_idx.group(1))
+        d = designs[idx]
+        if idx == 0:
+            wm = {'A': None, 'B': _wm_custom(25.0 if is_rc else 10.5, 347.5 if is_rc else 362.0, stage=None)}
+        elif idx == 1:
+            # Raw Tmax=348.2 <= 348.65 (Tier 1 under 14.5 K bias), rc Tmax=349.5 > 348.65 -> deferred!
+            wm = {'A': None, 'B': _wm_custom(23.2, 349.5, stage=None)}
+        else:
+            wm = {'A': None, 'B': _wm_custom(31.0 if is_rc else 20.0, 341.5 if is_rc else 352.5, stage=None)}
+        return _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': d['Q_cold'], 'Q_cold': d['Q_cold'], 'dP_A': d['dP_A'], 'dP_B': d['dP_B']},
+            formal=True, exploration=False, water_margins={'C1': wm},
+            policy={k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _mock_water_batch)
+    monkeypatch.setattr(pfc, 'load_result', lambda path: None)
+    rep = pfc.run_automatic_fine_checks(
+        study_dir, fine_check={'enabled': True, 'k_fine': 3, 'max_extra_after_flips': 2}, workers=1,
+    )
+    assert '0' in rep['fine_checks'] and '2' in rep['fine_checks']
+    assert list(rep['auto_fine_check_deferrals']) == ['1']
+    def1 = rep['auto_fine_check_deferrals']['1']
+    assert def1['bias_source_indices'] == [0]
+    assert def1['water_prop_upper_K'] == pytest.approx(363.15, abs=1e-12)
+    assert def1['water_tmax_bias_K'] == pytest.approx(14.5, abs=1e-12)
+    assert pfc.audit_fine_check_evidence(study_dir, rep, strict=True)['valid'] is True
+
+    # Strict deferral tamper tests: wrong bias, omitted prior auto source, or nonexistent source MUST fail audit.
+    def1_rel = def1['record_file']
+    orig_def1 = json.loads((study_dir / def1_rel).read_text(encoding='utf-8'))
+    for tag, mut_doc in (
+        ('bad_bias', {**orig_def1, 'water_tmax_bias_K': 6.0}),
+        ('omit_src', {**orig_def1, 'bias_source_indices': [], 'water_tmax_bias_K': 6.0}),
+        ('missing_src', {**orig_def1, 'bias_source_indices': [0, 99]}),
+    ):
+        tdir = tmp_path / f'tamper_def_{tag}'
+        shutil.copytree(study_dir, tdir)
+        dp = tdir / def1_rel
+        dp.write_text(json.dumps(mut_doc, indent=2) + '\n', encoding='utf-8')
+        trec = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        trec['auto_fine_check_deferrals']['1']['record_sha256'] = pfc._sha256_file(dp)
+        trec['auto_fine_check_deferrals']['1']['water_tmax_bias_K'] = mut_doc['water_tmax_bias_K']
+        trec['auto_fine_check_deferrals']['1']['bias_source_indices'] = mut_doc['bias_source_indices']
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(tdir, trec, strict=True)
+

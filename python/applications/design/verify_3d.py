@@ -32,6 +32,7 @@ from tm1.postprocess.research_admission import (
     evaluate_research_acceptance,
 )
 from tm1.postprocess.verification_policy import (
+    FINE_DP_METRIC_TOL as FINE_DP_METRIC_TOL,
     FINE_METRIC_TOL as FINE_METRIC_TOL,
     FIVE_METRICS as FIVE_METRICS,
     MAX_APPROVED_LOW_RE_HEAT_SHARE as MAX_APPROVED_LOW_RE_HEAT_SHARE,
@@ -45,6 +46,7 @@ from tm1.postprocess.verification_policy import (
     format_side_source_key as _format_side_source_key,  # noqa: F401
     known_side_source_key as _known_side_source_key,  # noqa: F401
     summarize_stage_conditions as summarize_stage_conditions,
+    validate_fine_dp_metric_tol as _validate_fine_dp_metric_tol,
     validate_fine_metric_tol as _validate_fine_metric_tol,
     validate_low_re_corner_policy as _validate_low_re_corner_policy,
     validate_strict_refinement as _validate_strict_refinement,
@@ -1146,6 +1148,7 @@ def verify_candidates_3d(
     fine_check: bool = True,
     max_fine_checks: int | None = None,
     fine_metric_tol: float = FINE_METRIC_TOL,
+    fine_dp_metric_tol: float = FINE_DP_METRIC_TOL,
     k_s: float = K_STEEL,
     rho_s: float = RHO_S,
     allow_low_re_corners: bool = False,
@@ -1166,6 +1169,7 @@ def verify_candidates_3d(
     if max_fine_checks is not None:
         _validate_positive_int(max_fine_checks, 'max_fine_checks', minimum=1)
     tol = _validate_fine_metric_tol(fine_metric_tol)
+    dp_tol = _validate_fine_dp_metric_tol(fine_dp_metric_tol)
     _validate_low_re_corner_policy(allow_low_re_corners, max_low_re_heat_share)
     if type(allow_df_speed_admission) is not bool:
         raise ValueError('allow_df_speed_admission must be a boolean')
@@ -1205,6 +1209,7 @@ def verify_candidates_3d(
         'port_wall_refine': port_wall_refine,
         'fine_check': fine_check,
         'fine_metric_tol': tol,
+        'fine_dp_metric_tol': dp_tol,
         'allow_low_re_corners': allow_low_re_corners,
         'max_low_re_heat_share': float(max_low_re_heat_share),
         'allow_df_speed_admission': allow_df_speed_admission,
@@ -1412,7 +1417,7 @@ def verify_candidates_3d(
 
             fine_summary = summarize_stage_conditions(fine_conditions)
             comparison = compare_coarse_fine_metrics(
-                entry['coarse_conditions'], fine_conditions, rel_tol=tol,
+                entry['coarse_conditions'], fine_conditions, rel_tol=tol, dp_rel_tol=dp_tol,
             )
             entry['fine_conditions'] = fine_conditions
             entry['fine_summary'] = fine_summary
@@ -1421,7 +1426,7 @@ def verify_candidates_3d(
             coarse_s = entry['coarse_summary']
             flip_reasons = _check_fine_grid_flips(
                 entry['coarse_conditions'], fine_conditions, coarse_s, fine_summary, comparison,
-                fine_metric_tol=tol,
+                fine_metric_tol=tol, fine_dp_metric_tol=dp_tol,
             )
             entry['fine_flip_reasons'] = flip_reasons
 

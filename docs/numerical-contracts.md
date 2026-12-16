@@ -204,10 +204,11 @@ The batch retains the strict qualification, range checks, and separate low-Re de
 In research and optimization mode (`python/postprocess/research_admission.py`), `allow_df_speed_admission=true` admits an inlet speed inside the preparation window (`application_u_mps`) but outside the strict admission gate `[0.9 * L, 1.1 * U]`. It preserves the strict speed rejection reason and adds the note `"no measured data at this speed"`. Preparation still rejects speeds outside `application_u_mps`. `allow_calibration_transfer=true` admits approved size and port transfers for air or water. It also admits cell geometry transfers for water and Gyroid air.
 In Quick Design 3D verification (`python/applications/design/verify_3d.py`), formal recommendations require strict `design_eligible` and compliance with all fine-grid constraints.
 Shared verification policy lives in `python/postprocess/verification_policy.py` and depends only on postprocess evidence (no `DesignCase`, GUI, or BO imports).
-Quick Design compares five metrics (`Q`, `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`) within 1% under `mode='quick'`.
+Quick Design compares five metrics under `mode='quick'`: `Q`, `T_out_A`, and `T_out_B` within `fine_metric_tol` (`<= 1%`), and `dP_A` and `dP_B` within `fine_dp_metric_tol` (`<= 2%`, default `0.02`).
 Quick Design keeps its original flip reasons, condition-matching behavior, and ignores attached `metric_specs` metadata.
 Parametric BO fine-grid checks run under `mode='bo'`.
-They compare both heat sides (`Q_A` and `-Q_B`) together with `dP_A`, `dP_B`, `T_out_A`, and `T_out_B`, so `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01` for every condition.
+They compare six metrics: `Q_A`, `-Q_B`, `T_out_A`, and `T_out_B` within `fine_metric_tol` (`<= 1%`, so `max(rel_diff(Q_A), rel_diff(-Q_B)) <= fine_metric_tol`), and `dP_A` and `dP_B` within `fine_dp_metric_tol` (`<= 2%`, default `0.02`).
+Callers can tighten either tolerance and cannot exceed `0.01` for `Q` and `T_out` or `0.02` for `dP`.
 Parametric BO checks require current 3D native `metric_specs` (`W`, `Pa`, `K`) on both grids and exact condition-set equality.
 They also enforce strict 3-axis grid refinement and explicit `worst_margin_norm` sign-flip detection.
 Outlet temperature comparisons (`T_out_A` and `T_out_B`) use absolute temperature in K as the relative-difference denominator.
@@ -307,12 +308,14 @@ Automatic fine checks follow a formal-first study-wide budget:
 4. After an automatic flip or physical failure, remove that point, re-rank remaining formal candidates, and check replacements up to `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`.
 5. Repeated or resumed automatic runs count prior `automatic` checks and `auto_fine_check_deferrals` on disk (`auto_attempted = len(auto fine_checks) + len(auto_fine_check_deferrals)`) and never reset or exceed this study-wide budget; `on_demand` checks are counted separately.
 6. Automatic budget moves to the exploration front `P(E)` only after `F` has zero pending points and zero passing points.
-7. On water studies, automatic selection applies the frozen `fine_check_water_subcooling_tier_K = 15.0` tiering and deferral protocol (non-water studies stay unchanged):
-   - Compute the active priority front first (deferred points remain in the dominance pool). Split front members by `min_{water cond, side} raw_coarse.margin_min_lo_K` into Tier 1 (`>= 15.0 K`) and Tier 2 (`< 15.0 K` or missing; missing sorts last).
+7. On water studies, automatic selection applies online coarse-to-fine water bias thresholds and deferral (non-water studies stay unchanged):
+   - Start from floor thresholds `b_subcool >= 15.0 K` (`fine_check_water_subcooling_tier_K = 15.0`) and `b_prop >= 6.0 K` (`FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0`, giving `363.15 - 6.0 = 357.15 K` initial strictness against the `363.15 K` water property upper limit).
+   - After each committed fine check with paired coarse and fine water margins, update both thresholds monotonically upward from the observed coarse-to-fine shifts: `b_subcool = max(15.0, max(coarse_margin - fine_margin))` and `b_prop = max(6.0, max(fine_T_max - coarse_T_max))`.
+   - Compute the active priority front first (deferred points remain in the dominance pool). Enforce the property headroom ceiling (`363.15 - coarse_T_max >= b_prop`) when preparation forbids water property extrapolation (`effective_preparation_extrap_allow = false`). Split front members into Tier 1 (`min raw_coarse.margin_min_lo_K >= b_subcool` and, when enforced, `363.15 - max raw_coarse.T_max_K >= b_prop`) and Tier 2 (below either threshold, or missing; missing sorts last).
    - Rank Tier-1 representatives over all non-deferred Tier-1 front points including already-passed Tier-1 points, then pick the first unchecked representative.
-   - After `rounded_coarse` solves (with `collect_water_subcooling_margin = true`), enforce strict priority: physical failure -> `fine_failed_physical` (+1 flip budget); qualification/metric flip -> `flipped` (+1 flip budget); clean `rounded_coarse` with min water margin `< 15.0 K` (or missing) -> defer the fine solve only if another unchecked non-deferred Tier-1 front member remains AND `auto_attempted + 1 < allowed_total` (the final remaining budget slot always executes the fine solve).
-   - Each deferral commits atomically under `.tm1-study.lock` in `auto_fine_check_deferrals` (`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`), bumps `recommendation_revision`, consumes 1 automatic budget slot with 0 extra flip budget, keeps `point_verification_status = pending_fine_check`, leaves the automatic candidate pool permanently across pause/resume, and stays eligible for on-demand `verify_parametric_design`.
-   - Automatic selection enters Tier 2 (descending finite `margin_min_lo_K`, missing last, then PR 4c tie-breaks) only when 0 Tier-1 points passed fine and 0 unchecked non-deferred Tier-1 points remain.
+   - After `rounded_coarse` solves (with `collect_water_subcooling_margin = true`), enforce strict priority: physical failure -> `fine_failed_physical` (+1 flip budget); qualification/metric flip -> `flipped` (+1 flip budget); clean `rounded_coarse` that falls below `b_subcool`, below `b_prop` property headroom when enforced, or has missing water data -> defer the fine solve only if another unchecked non-deferred Tier-1 front member remains AND `auto_attempted + 1 < allowed_total` (the final remaining budget slot always executes the fine solve).
+   - Each deferral commits atomically under `.tm1-study.lock` in `auto_fine_check_deferrals` (`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`, recording `tier_threshold_K`, `water_prop_upper_K`, `water_tmax_bias_K`, `raw_coarse_max_tmax_K`, `rounded_coarse_max_tmax_K`, and `bias_source_indices`), bumps `recommendation_revision`, consumes 1 automatic budget slot with 0 extra flip budget, keeps `point_verification_status = pending_fine_check`, leaves the automatic candidate pool permanently across pause/resume, and stays eligible for on-demand `verify_parametric_design`.
+   - Automatic selection enters Tier 2 only when 0 Tier-1 points passed fine and 0 unchecked non-deferred Tier-1 points remain. Tier 2 sorts by descending worst predicted headroom (`min(margin - b_subcool, (363.15 - T_max) - b_prop)` when the property ceiling applies, else `margin - b_subcool`), missing last, then PR 4c tie-breaks.
 
 | Field | States and rules |
 | --- | --- |
@@ -361,7 +364,7 @@ Before a fine check solves a selected design, it rounds manufacturable dimension
    If the rounded coarse batch fails physically or flips constraints, eligibility tier, or drag basis, record that result.
    Then skip the fine solve.
 6. Otherwise solve the same rounded geometry on the fine grid.
-   Compare rounded coarse against rounded fine under the 1% metric gate.
+   Compare rounded coarse against rounded fine under the split metric gate (`fine_metric_tol <= 1%` for `Q_A`, `-Q_B`, `T_out_A`, and `T_out_B`; `fine_dp_metric_tol <= 2%` for `dP_A` and `dP_B`).
    Recommend the rounded design, and record raw and rounded values with `delta_U` and `delta_R`.
 
 Fine checks enforce the study's saved research policy (`max_low_re_heat_share` in `[0, 1]`).

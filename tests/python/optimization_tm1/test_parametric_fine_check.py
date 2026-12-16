@@ -7045,3 +7045,82 @@ def test_hardening_r4_h5_exact_constraint_checks_on_exhausted_resume_and_audit(t
             export_pareto_data(done_doc, tmp_path / f'r4_h5_{tamper_name}_{method_name}.csv', study_dir=tdir)
         with pytest.raises(Exception):
             read_record(tdir / 'optimization.json')
+
+
+def test_followup_item1_bo_dp_2pct_audit_and_g4_g3_replay(tmp_path, monkeypatch):
+    """Item 1: G4-G3 #31 (dP_cold=1.0079%) passes under 2% dP tol; audit catches tamper; within_margin still flips."""
+    study_dir = tmp_path / 'item1_g4_g3'
+    coarse_specs = {
+        0: {'Q_cold': 65000.0, 'dP_A': 12000.0, 'dP_B': 8000.0, 'formal': False, 'exploration': True, 'transfer_flags': ['A:size_transfer']},
+        1: {'Q_cold': 66000.0, 'dP_A': 13000.0, 'dP_B': 8000.0, 'formal': False, 'exploration': True, 'transfer_flags': ['A:size_transfer']},
+    }
+    _build_synthetic_study(
+        study_dir, n_designs=2, coarse_specs=coarse_specs,
+        allow_calibration_transfer=True, monkeypatch=monkeypatch,
+    )
+
+    def _run_dp_1p0079(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = out_p.name.startswith('.staging_coarse_')
+        # Exact G4-G3 #31 ratio: Q diff 0.0012%, dP_hot diff 0.1716%, dP_cold diff 1.0079%.
+        dp_b = 8080.632 if is_rc else 8000.0
+        dp_a = 12020.592 if is_rc else 12000.0
+        q_val = 65000.78 if is_rc else 65000.0
+        return _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {'Q_hot': q_val, 'Q_cold': q_val, 'dP_A': dp_a, 'dP_B': dp_b},
+            formal=False, exploration=True, transfer_flags=['A:size_transfer'],
+            policy={k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _run_dp_1p0079)
+    rep = pfc.verify_parametric_design(study_dir, 0, workers=1)
+    fc0 = rep['fine_checks']['0']
+    assert fc0['point_verification_status'] == 'passed_exploration'
+    assert fc0['fine_metric_tol'] == 0.01
+    assert fc0['fine_dp_metric_tol'] == 0.02
+    assert fc0['comparison']['dp_tolerance_rel'] == 0.02
+    assert fc0['comparison']['within_tolerance'] is True
+    assert pfc.audit_fine_check_evidence(study_dir, rep, strict=True)['valid'] is True
+
+    # Design 1: dP_cold = 1.2788% (within 2%) BUT fine water property within_margin -> MUST still flip.
+    def _run_within_margin(conditions, *, output_dir, **kwargs):
+        out_p = Path(output_dir)
+        is_rc = out_p.name.startswith('.staging_coarse_')
+        return _write_fake_batch(
+            out_p, conditions,
+            metrics_fn=lambda cid, c, ma, mb: {
+                'Q_hot': 66000.0, 'Q_cold': 66000.0,
+                'dP_A': 13000.0, 'dP_B': 8102.304 if is_rc else 8000.0,
+            },
+            formal=False, exploration=True if is_rc else False,
+            transfer_flags=['A:size_transfer'],
+            unapproved_rejects=[] if is_rc else ['unapproved_extrapolation:final:B:property/water_density:within_margin'],
+            fail_stage=None if is_rc else 'qualification',
+            fail_kind=None if is_rc else 'applicability',
+            policy={k: kwargs[k] for k in ('allow_nu_re_extrapolation', 'allow_low_re_corners', 'max_low_re_heat_share', 'allow_df_speed_admission', 'allow_calibration_transfer')},
+        )
+
+    monkeypatch.setattr(pfc, 'evaluate_compact_condition_batch', _run_within_margin)
+    rep1 = pfc.verify_parametric_design(study_dir, 1, workers=1)
+    assert rep1['fine_checks']['1']['point_verification_status'] == 'flipped'
+    assert any('eligibility_flip_on_fine_grid' in r for r in rep1['fine_checks']['1']['flip_reasons'])
+
+    # Tampering or deleting fine_dp_metric_tol in fine_check.json MUST fail strict audit.
+    import shutil
+    fc0_path = study_dir / fc0['record_file']
+    orig_fc0 = json.loads(fc0_path.read_text(encoding='utf-8'))
+    for bad_doc in ({**orig_fc0, 'fine_dp_metric_tol': 0.01}, {k: v for k, v in orig_fc0.items() if k != 'fine_dp_metric_tol'}):
+        tdir = tmp_path / f'tamper_{"del" if "fine_dp_metric_tol" not in bad_doc else "val"}'
+        shutil.copytree(study_dir, tdir)
+        t_fc = tdir / fc0['record_file']
+        t_fc.write_text(json.dumps(bad_doc, indent=2) + '\n', encoding='utf-8')
+        t_rec = json.loads((tdir / 'optimization.json').read_text(encoding='utf-8'))
+        t_rec['fine_checks']['0']['record_sha256'] = pfc._sha256_file(t_fc)
+        if 'fine_dp_metric_tol' in bad_doc:
+            t_rec['fine_checks']['0']['fine_dp_metric_tol'] = bad_doc['fine_dp_metric_tol']
+        else:
+            t_rec['fine_checks']['0'].pop('fine_dp_metric_tol', None)
+        with pytest.raises(pfc.FineCheckEvidenceError):
+            pfc.audit_fine_check_evidence(tdir, t_rec, strict=True)
+

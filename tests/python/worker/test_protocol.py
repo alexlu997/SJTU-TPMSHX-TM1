@@ -294,3 +294,31 @@ def test_private_and_event_examples():
     catalog.validate('sys.shutdown', 'params', {})
     with pytest.raises(ProtocolError):
         catalog.validate('sys.shutdown', 'params', {'unexpected': 1})
+
+
+def test_followup_item1_fine_dp_metric_tol_route_schemas():
+    """Item 1: route schemas accept fine_dp_metric_tol in (0, 0.02] and reject > 0.02 or <= 0."""
+    catalog = Catalog()
+    catalog.validate('optimization.fine_check', 'args', {
+        'study_dir': 'study',
+        'mode': 'auto',
+        'fine_metric_tol': 0.01,
+        'fine_dp_metric_tol': 0.02,
+    })
+    for bad in (0.0, -0.01, 0.021, True):
+        with pytest.raises(ProtocolError):
+            catalog.validate('optimization.fine_check', 'args', {
+                'study_dir': 'study',
+                'mode': 'auto',
+                'fine_dp_metric_tol': bad,
+            })
+
+    # Verify optimization.study and quick_design.search schema definitions carry fine_dp_metric_tol <= 0.02.
+    routes_dir = ROOT / 'python' / 'applications' / 'protocol' / 'schemas' / 'v1' / 'routes'
+    opt_study_fc = json.loads((routes_dir / 'optimization.study.json').read_text(encoding='utf-8'))['$defs']['parametric_fine_check']['properties']
+    assert opt_study_fc['fine_dp_metric_tol']['maximum'] == 0.02
+    assert opt_study_fc['fine_metric_tol']['maximum'] == 0.01
+    qd_v3d = json.loads((routes_dir / 'quick_design.search.json').read_text(encoding='utf-8'))['$defs']['verify_3d_options']['properties']
+    assert qd_v3d['fine_dp_metric_tol']['maximum'] == 0.02
+    assert qd_v3d['fine_metric_tol']['maximum'] == 0.01
+

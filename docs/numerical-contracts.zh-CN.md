@@ -197,10 +197,10 @@ T-SOU 诊断运行可按放宽的能量容差收敛。任一能量比超过 `0.0
 在研究与优化模式（`python/postprocess/research_admission.py`）中，`allow_df_speed_admission=true` 允许将处于准备应用速度窗（`application_u_mps`）内但超出严格准入窗 `[0.9 * L, 1.1 * U]` 的入口速度纳入研究排序，同时保留严格速度拒因并附注 `"no measured data at this speed"`；超出 `application_u_mps` 的速度仍在前处理阶段硬拒绝。`allow_calibration_transfer=true` 允许接纳已批准的空气/水尺寸与未知端口迁移以及水侧和 Gyroid 空气侧的胞元几何迁移标志。
 在快速设计三维复核（`python/applications/design/verify_3d.py`）中，正式推荐要求全部工况在细网上通过原约束与严格 `design_eligible`。
 公共三维复核策略抽离至 `python/postprocess/verification_policy.py`，仅依赖后处理证据（不依赖 `DesignCase`、GUI 或 BO）。
-快速设计复核在 `mode='quick'` 下比较 `Q`、`dP_A`、`dP_B`、`T_out_A`、`T_out_B` 五项指标（相对细网变化不超过 1%），保持原有 Quick 翻转原因与工况匹配契约，并忽略附带的 `metric_specs` 元数据。
-参数 BO 细网终验在 `mode='bo'` 下同步比较双侧换热量 `Q_A` 与 `-Q_B` 以及 `dP_A`、`dP_B`、`T_out_A`、`T_out_B`，逐工况要求 `max(rel_diff(Q_A), rel_diff(-Q_B)) <= 0.01`。
+快速设计复核在 `mode='quick'` 下比较五项指标：`Q`、`T_out_A` 与 `T_out_B` 相对细网变化不超过 `fine_metric_tol`（硬上限 `1%`），`dP_A` 与 `dP_B` 不超过 `fine_dp_metric_tol`（硬上限 `2%`，默认 `0.02`），保持原有 Quick 翻转原因与工况匹配契约，并忽略附带的 `metric_specs` 元数据。
+参数 BO 细网终验在 `mode='bo'` 下同步比较六项指标：`Q_A`、`-Q_B`、`T_out_A`、`T_out_B` 满足 `fine_metric_tol <= 1%`（逐工况 `max(rel_diff(Q_A), rel_diff(-Q_B)) <= fine_metric_tol`），`dP_A` 与 `dP_B` 满足 `fine_dp_metric_tol <= 2%`（默认 `0.02`）；调用方仅可收紧两项容差，不得放宽至上限以上。
 参数 BO 细网终验强制要求两档网格均具备当前三维原生 `metric_specs`（`W`、`Pa`、`K`）、工况集合完全一致、严格三轴网格加密以及显式 `worst_margin_norm` 余量符号翻转检查。
-出口温度（`T_out_A`、`T_out_B`）的 1% 相对差以绝对温度（K）为分母。
+出口温度（`T_out_A`、`T_out_B`）的相对差以绝对温度（K）为分母。
 细网上出现任何约束翻转、资格翻转、阻力来源变化、非有限指标或指标超限均拒绝候选；参数 BO 路径还拒绝余量符号翻转、多余细网工况或缺失/陈旧的三维指标定义。
 正式推荐不得带有任何迁移、外推或研究例外标志。
 只有在没有正式推荐时才可给出探索推荐，且须通过细网约束与研究准入。
@@ -271,12 +271,14 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 4. 仅当自动核验出现翻转或物理失败时剔除该点并对剩余正式池重求前沿顺延补核，累计自动次数上限为 `min(k_fine + min(auto_flips, max_extra_after_flips), max_fine_checks)`。
 5. 重复或中断后继续的自动任务统一核销磁盘上已有的 `automatic` 终验与 `auto_fine_check_deferrals` 记录（`auto_attempted = len(auto fine_checks) + len(auto_fine_check_deferrals)`），绝不重置或突破全研究上限；`on_demand` 次数单列。
 6. 仅当正式池 `F` 无待核点且 0 点通过细网时，自动预算才转向探索前沿 `P(E)`。
-7. 含水研究在自动选点时启用冻结的 `fine_check_water_subcooling_tier_K = 15.0` 分层与暂缓协议（非水研究保持 PR 4c 不变）：
-   - 先对全体未淘汰活跃点求当前优先前沿（暂缓点仍留在前沿支配池中），再按 `min_{水工况, 侧} raw_coarse.margin_min_lo_K` 将前沿成员分为第一层（`>= 15.0 K`）与第二层（`< 15.0 K` 或缺失；缺失排在最后）。
+7. 含水研究在自动选点时启用在线粗细网水侧温差偏置分层与暂缓协议（非水研究保持 PR 4c 不变）：
+   - 初始下限为过冷裕度 `b_subcool >= 15.0 K`（`fine_check_water_subcooling_tier_K = 15.0`）与物性上限偏置 `b_prop >= 6.0 K`（`FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0`，对应水物性上限 `363.15 K` 下的初始门槛 `357.15 K`）。
+   - 每当一条已提交细网终验同时具备粗网与细网成对水侧裕度时，两项门槛按实测粗细网偏移单调上调：`b_subcool = max(15.0, max(coarse_margin - fine_margin))` 与 `b_prop = max(6.0, max(fine_T_max - coarse_T_max))`。
+   - 先对全体未淘汰活跃点求当前优先前沿（暂缓点仍留在前沿支配池中）。当准备阶段禁止水物性外推（`effective_preparation_extrap_allow = false`）时，同步启用物性上限余量约束 `363.15 - coarse_T_max >= b_prop`。按两项有效门槛将前沿成员分为第一层（满足过冷裕度 `>= b_subcool` 且启用时满足物性余量 `>= b_prop`）与第二层（任一项不足或数据缺失；缺失排在最后）。
    - 第一层代表点排序纳入同层已通过点、排除暂缓点，按 PR 4c 代表顺序取首个未查点。
-   - 取整粗网求解后（启用 `collect_water_subcooling_margin = true`）按严格优先级判定：物理失败记 `fine_failed_physical`（+1 翻转加额）；资格或指标翻转记 `flipped`（+1 翻转加额）；其余正常取整粗网若水裕度跌破 `15.0 K`（或缺失），仅当同层尚有其他未查非暂缓点且 `auto_attempted + 1 < allowed_total` 时才暂缓细网求解（最后一格预算始终执行细网求解）。
-   - 暂缓记录在 `.tm1-study.lock` 锁内原子提交至 `auto_fine_check_deferrals`（`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`），递增 `recommendation_revision`，消耗 1 格自动预算、加额 0，保持 `point_verification_status = pending_fine_check`，在暂停/续算中永久退出自动候选池但保留按需 `verify_parametric_design` 资格。
-   - 仅当第一层 0 点通过且无剩余未查非暂缓点时，自动预算才按降序有限 `margin_min_lo_K`（缺失排最后，再按 PR 4c 破平）进入第二层。
+   - 取整粗网求解后（启用 `collect_water_subcooling_margin = true`）按严格优先级判定：物理失败记 `fine_failed_physical`（+1 翻转加额）；资格或指标翻转记 `flipped`（+1 翻转加额）；其余正常取整粗网若跌破有效过冷门槛 `b_subcool`、启用时跌破物性余量门槛 `b_prop` 或水侧数据缺失，仅当同层尚有其他未查非暂缓点且 `auto_attempted + 1 < allowed_total` 时才暂缓细网求解（最后一格预算始终执行细网求解）。
+   - 暂缓记录在 `.tm1-study.lock` 锁内原子提交至 `auto_fine_check_deferrals`（`fine_checks/deferral_design_{index:04d}_{run_tag}/deferral.json`，记录 `tier_threshold_K`、`water_prop_upper_K`、`water_tmax_bias_K`、`raw_coarse_max_tmax_K`、`rounded_coarse_max_tmax_K` 与 `bias_source_indices`），递增 `recommendation_revision`，消耗 1 格自动预算、加额 0，保持 `point_verification_status = pending_fine_check`，在暂停/续算中永久退出自动候选池但保留按需 `verify_parametric_design` 资格。
+   - 仅当第一层 0 点通过且无剩余未查非暂缓点时，自动预算才进入第二层，按最差预测余量降序（启用物性上限时取 `min(margin - b_subcool, (363.15 - T_max) - b_prop)`，否则取 `margin - b_subcool`，缺失排最后，再按 PR 4c 破平）选点。
 
 | 字段 | 状态与规则 |
 | --- | --- |
@@ -301,7 +303,7 @@ BO 迭代要求至少 2 个互异可用初始点；不足 2 个时中止 BO，�
 3. 先对每条物理端口边独立执行 `1 mm` 精确十进制四舍五入（half-up）；仅当独立结果越出 BO 盒界（或破坏成对端口等宽约束）时，再在精确十进制盒界内选取距离最近的合法整数边组合；若盒内无合法整数边组合则判为解析拒入。
 4. 在取整几何与取整端口模板上运行 `check_analytic_feasibility`；若解析复核失败，则标为 `flipped`（附 `rounding_analytic_reject` 原因）且跳过全部求解。
 5. 先在粗网求解取整设计；若取整粗网出现物理失败或发生约束、资格轨或阻力基翻转，则直接记录结果并跳过细网求解。
-6. 否则在细网求解同一取整几何，按 1% 门限比较取整粗网与取整细网，以取整设计作为推荐，并记录原始点、取整点及 `delta_U`、`delta_R`。
+6. 否则在细网求解同一取整几何，按分指标门限比较取整粗网与取整细网（`Q_A`、`-Q_B`、`T_out_A`、`T_out_B` 满足 `fine_metric_tol <= 1%`，`dP_A`、`dP_B` 满足 `fine_dp_metric_tol <= 2%`），以取整设计作为推荐，并记录原始点、取整点及 `delta_U`、`delta_R`。
 
 细网终验沿用研究冻结策略（临时假设 [ASSUMP-PARAMETRIC-LOW-RE-NU](model-resources.md#assump-parametric-low-re-nu) 下参数上限默认 `1.0`、允许 `[0, 1]`，读取 PR 4b 归档时保持冻结 `0.05`），继续强制 `allow_nu_re_extrapolation = false`、高 Re 拒入、入口窗校验与物理守恒核对，并将含低 Re 单元的方案严格限制在探索轨。
 细网终验证据与导出表格均记录粗网与细网的分侧低 Re 热量占比。
