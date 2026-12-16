@@ -91,10 +91,9 @@ DEFAULT_POOL_MAX_GLOBAL = 16384
 FINE_CHECK_FORMAT = 'parametric_fine_check_v1'
 DEFERRAL_FORMAT = 'parametric_fine_check_deferral_v1'
 FINE_CHECK_WATER_SUBCOOLING_TIER_K = 15.0
-# Derivation of the 6.0 K water-property bias floor: the water property range ends at 363.15 K
-# (model_parameters_v1.json), about 9.0 K below T_sat (~372.15 K at the F-2 local water pressure
-# of ~97.8 kPa, not 1 atm); 363.15 - 6.0 = 357.15 K gives roughly the same initial strictness as
-# the 15.0 K subcooling tier there before a fine check measures the actual coarse-to-fine peak shift.
+# The water property range ends at 363.15 K in model_parameters_v1.json.
+# That limit lies about 9.0 K below T_sat (~372.15 K) at the F-2 local pressure (~97.8 kPa, not 1 atm).
+# Setting a 6.0 K floor (357.15 K) matches the 15.0 K subcooling tier there until a fine check measures the actual shift.
 FINE_CHECK_WATER_PROP_BIAS_FLOOR_K = 6.0
 DEFAULT_K_FINE = 3
 DEFAULT_MAX_EXTRA_AFTER_FLIPS = 2
@@ -5785,6 +5784,33 @@ def _check_study_tolerance_consistency(
             )
 
 
+def _preflight_study_tolerance_conflict(
+    source_dir: Path,
+    src_frozen: Any,
+    *,
+    req_tol: float,
+    req_dp_tol: float,
+) -> None:
+    """Fail fast read-only on tolerance conflict before staging, parent mkdir, or locking."""
+    if not isinstance(src_frozen, Mapping):
+        return
+    src_report_path = source_dir / 'optimization.json'
+    if not src_report_path.is_file():
+        return
+    try:
+        src_record = json.loads(src_report_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return
+    if not isinstance(src_record, Mapping) or src_record.get('status') != 'completed':
+        return
+    try:
+        _check_study_tolerance_consistency(src_record, src_frozen, req_tol=req_tol, req_dp_tol=req_dp_tol)
+    except FineCheckBudgetConflictError:
+        raise
+    except ValueError:
+        return
+
+
 def _commit_staged_fine_check(
     study_dir: Path,
     design_index: int,
@@ -6366,6 +6392,7 @@ def verify_parametric_design(
         src_frozen = json.loads(src_input_path.read_text(encoding='utf-8'))
         if isinstance(src_frozen, Mapping) and 'layer1_prescreen_policy' in src_frozen and isinstance(src_frozen.get('conditions'), list):
             _check_runtime_preparation_extrap_policy(src_frozen, _saved_conditions(src_frozen), 'optimization-input.json')
+        _preflight_study_tolerance_conflict(source_dir, src_frozen, req_tol=tol, req_dp_tol=dp_tol)
     if output_dir is not None:
         stage_dir, target_dir = _snapshot_study_readonly_to_staging(source_dir, Path(output_dir))
         try:
@@ -6526,6 +6553,9 @@ def run_automatic_fine_checks(
         src_frozen = json.loads(src_input_path.read_text(encoding='utf-8'))
         if isinstance(src_frozen, Mapping) and 'layer1_prescreen_policy' in src_frozen and isinstance(src_frozen.get('conditions'), list):
             _check_runtime_preparation_extrap_policy(src_frozen, _saved_conditions(src_frozen), 'optimization-input.json')
+        _preflight_study_tolerance_conflict(
+            source_dir, src_frozen, req_tol=float(cfg['fine_metric_tol']), req_dp_tol=float(cfg['fine_dp_metric_tol']),
+        )
     stage_dir: Path | None = None
     publish_target: Path | None = None
     if output_dir is not None:

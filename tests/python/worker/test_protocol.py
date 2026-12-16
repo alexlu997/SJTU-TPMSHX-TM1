@@ -352,3 +352,17 @@ def test_followup_item1_fine_dp_metric_tol_route_schemas():
     for bad in (0.0, 0.021, True):
         with pytest.raises(ProtocolError):
             catalog.validate('optimization.study', 'args', {**opt_study_base, 'fine_check': {'enabled': True, 'fine_dp_metric_tol': bad}})
+
+
+def test_followup_r3_l3_protocol_failure_summary_counter_names():
+    """r3 R2-L3: docs/protocol.md lists all six exact failure_model_summary iteration counter keys."""
+    text = (ROOT / 'docs' / 'protocol.md').read_text(encoding='utf-8')
+    for key in (
+        'trigger_active_iterations',
+        'active_iterations',
+        'no_fittable_channel_iterations',
+        'margin_active_iterations',
+        'residual_active_iterations',
+        'fallback_iterations',
+    ):
+        assert f'`{key}`' in text

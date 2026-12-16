@@ -324,7 +324,8 @@ On water studies, automatic fine checks (both BO and `sobol`) apply online water
 Each committed fine check with paired `rounded_coarse` and `fine` water margins updates both thresholds monotonically upward.
 Frozen `optimization-input.json` records `failure_model` and `layer1_prescreen_policy` (`layer1_v1`: ordered stages `bounds_cell_grid_mass_vol`, `speed`, `l1c_inlet_re`, `l1a_air_df`, `l1b_rounded`).
 `optimization.json` adds `failure_model_summary`, per-proposal BO failure diagnostics, per-row `water_subcooling_margin`, and `auto_fine_check_deferrals`.
-`failure_model_summary` records `water_subcooling_T_buf_K`, `water_subcooling_activate_K`, `fine_check_water_subcooling_tier_K`, and iteration counters (`trigger_active`, `no_fittable_channel`, `margin_active`, `residual_active`, `fallback`).
+`failure_model_summary` records `water_subcooling_T_buf_K`, `water_subcooling_activate_K`, and `fine_check_water_subcooling_tier_K`.
+It also records `trigger_active_iterations`, `active_iterations`, `no_fittable_channel_iterations`, `margin_active_iterations`, `residual_active_iterations`, and `fallback_iterations`.
 BO proposals record `failure_margin_channels`, `failure_residual_active`, `failure_guard_mode`, `failure_p_min`, `pool_p_usable_summary`, `base_acq_values`, and `acq_values`.
 Each deferral records `tier_threshold_K`, `water_prop_upper_K`, `water_tmax_bias_K`, `raw_coarse_max_tmax_K`, `rounded_coarse_max_tmax_K`, and `bias_source_indices`.
 `fine_check_summary` records `auto_checks_attempted`, `auto_fine_checks_attempted`, `auto_deferrals_count`, and `auto_deferred_indices`.
