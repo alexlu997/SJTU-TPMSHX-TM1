@@ -699,12 +699,13 @@ def test_r2_h4_velocity_inlet_uses_backend_conversion_and_blocks_blank(window):
     page.set_optimization_mode("parametric")
     cfg_w = page.parametric_config
 
-    # Mass-flow normal path preserves exact Shanghai flows; blank mass flow blocks submit.
+    # Mass-flow normal path preserves exact Shanghai flows; blank mass flow refuses copy & blocks submit.
     cfg_w.use_current_condition()
     assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == "0.02276073333333333"
+    before_blank = cfg_w._cond_rows[0].to_raw_dict(include_signature=True)
     window.le_mass_flowA.setText("")
     cfg_w.use_current_condition()
-    assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == ""
+    assert cfg_w._cond_rows[0].to_raw_dict(include_signature=True) == before_blank
     with pytest.raises(ValueError):
         cfg_w.build_study_arguments(page.capture_case())
     window.case_files.load_named_preset("Shanghai (3D Gyroid)")
@@ -740,13 +741,14 @@ def test_r2_h4_velocity_inlet_uses_backend_conversion_and_blocks_blank(window):
     m_b_2 = cfg_w.build_study_arguments(page.capture_case())["conditions"][0]["mass_flow_B_kg_s"]
     assert m_b_2 == pytest.approx(2.0 * m_b_1, rel=1e-6)
 
-    # Out-of-window velocity (2 m/s in experimental mode) and blank velocity leave flow empty & block submit.
+    # Out-of-window velocity (2 m/s in experimental mode) and blank velocity refuse copy, keep old row, & block submit.
     window.combo_inlet_modeB.setCurrentIndex(1)
     window.combo_inlet_modeA.setCurrentIndex(0)
+    before_bad_u = cfg_w._cond_rows[0].to_raw_dict(include_signature=True)
     for bad_u in ("2", ""):
         window.le_uA.setText(bad_u)
         cfg_w.use_current_condition()
-        assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == ""
+        assert cfg_w._cond_rows[0].to_raw_dict(include_signature=True) == before_bad_u
         with pytest.raises(ValueError):
             cfg_w.build_study_arguments(page.capture_case())
 
@@ -1507,9 +1509,135 @@ def test_r4_m3_l1_zero_prepare_case_on_hidden_page_d1_typing_and_restore(window,
     assert calls == []
     assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] != ""
 
-    # Explicit Use Current click on out-of-window 2 m/s converts and emits warning notice.
+    # Explicit Use Current click on out-of-window 2 m/s refuses copy, emits warning notice, and preserves old row.
+    before_click = cfg_w._cond_rows[0].to_raw_dict(include_signature=True)
     notices: list[tuple[str, str, str]] = []
     cfg_w.notice_emitted.connect(lambda t, m, k: notices.append((t, m, k)))
     cfg_w.use_current_condition()
     assert len(notices) == 1 and "换算失败" in notices[0][0]
-    assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == ""
+    assert cfg_w._cond_rows[0].to_raw_dict(include_signature=True) == before_click
+
+
+def test_r5_h1_velocity_copy_refuses_zones_unedited_and_edited(window, tmp_path, monkeypatch):
+    from tm1.applications.optimization import optimization_job as study
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    job = controlled_job(window, monkeypatch)
+    monkeypatch.setattr(panel, "optimization_output_dir", lambda: tmp_path)
+
+    # Shanghai 3D cfd_smooth, A velocity 6 m/s, B mass flow.
+    window.combo_df_mode.setCurrentIndex(window.combo_df_mode.findData("cfd_smooth"))
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.combo_inlet_modeB.setCurrentIndex(1)
+    window.le_uA.setText("6")
+    uniform_flow = study.condition_inputs(page.capture_case(), None)[0][2]
+
+    # Pre-seed an identifiable row so we prove a refused copy never overwrites existing rows.
+    cfg_w._cond_rows[0].fields["mass_flow_A_kg_s"].setText("0.0111")
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+    before = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+
+    notices: list[tuple[str, str, str]] = []
+    cfg_w.notice_emitted.connect(lambda t, m, k: notices.append((t, m, k)))
+
+    for edited_left in (False, True):
+        notices.clear()
+        window.chk_zones.setChecked(True)
+        window.combo_zone_axis.setCurrentIndex(2)  # 2D grid 2x2 default 6 mm / 0.3 mm
+        if edited_left:
+            for r_idx in (0, 2):
+                window.zone_table.item(r_idx, 4).setText("5.5")
+                window.zone_table.item(r_idx, 5).setText("0.45")
+        cfg_w.use_current_condition()
+        assert len(notices) == 1 and ("分区" in notices[0][1] or "连续场" in notices[0][1])
+        assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before
+
+        # Turning zones off does not submit any zoned flow; fresh Use Current sends exact uniform flow.
+        window.chk_zones.setChecked(False)
+        cfg_w.use_current_condition()
+        cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+        cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+        page.start()
+        assert job.args["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(uniform_flow, rel=1e-9)
+        page._study_key = None; page._launching = False; page._set_busy(False)
+        # Restore pre-seed row for the second iteration.
+        cfg_w._cond_rows[0].fields["mass_flow_A_kg_s"].setText("0.0111")
+        cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+        cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+        before = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+
+
+def test_r5_h2_dual_mass_flow_copy_with_invalid_nz_keeps_signature(window):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    window.combo_inlet_modeA.setCurrentIndex(1)
+    window.combo_inlet_modeB.setCurrentIndex(1)
+
+    for row_name in ("C1", "summer"):
+        window.le_PinA.setText("192362.40144727775")
+        window.le_Nz.setText("1")
+        cfg_w.use_current_condition()
+        assert cfg_w._cond_rows[0].case_signature is not None
+        assert set(cfg_w._cond_rows[0].case_signature) == {"fluid_A", "fluid_B"}
+        if row_name != "C1":
+            cfg_w._cond_rows[0].id_edit.setText(row_name)
+        cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+        cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+
+        # Fix grid Nz=10 and change PinA -> submit MUST block naming row_name.
+        window.le_Nz.setText("10")
+        window.le_PinA.setText("210000")
+        with pytest.raises(ValueError) as exc_info:
+            cfg_w.build_study_arguments(page.capture_case())
+        assert row_name in str(exc_info.value) and "公共工况已改，请点“使用当前”更新工况行" in str(exc_info.value)
+
+    # Velocity side with Nz=1 still uses strict read and refuses copy, preserving existing rows.
+    before = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+    notices: list[tuple[str, str, str]] = []
+    cfg_w.notice_emitted.connect(lambda t, m, k: notices.append((t, m, k)))
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.le_uA.setText("6")
+    window.le_Nz.setText("1")
+    cfg_w.use_current_condition()
+    assert len(notices) == 1
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before
+    window.le_Nz.setText("10")
+
+
+def test_r5_h3_empty_inlet_temp_refuses_copy_preserves_rows_and_d1_save(window):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+
+    # Build two valid rows: nominal + peak (445.3 K, dP_B=17000 Pa).
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].id_edit.setText("nominal")
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+    cfg_w.add_condition_row()
+    cfg_w._cond_rows[1].id_edit.setText("peak")
+    cfg_w._cond_rows[1].fields["T_in_A_K"].setText("445.3")
+    cfg_w._cond_rows[1].fields["dP_A_max_Pa"].setText("22000")
+    cfg_w._cond_rows[1].fields["dP_B_max_Pa"].setText("17000")
+    before = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+    assert len(before) == 2 and before[0].get("case_signature") is not None
+
+    # Clear inlet A temperature and click Use Current -> no exception, Chinese notice, both rows intact.
+    orig_t = window.le_TinA.text()
+    window.le_TinA.setText("")
+    notices: list[tuple[str, str, str]] = []
+    cfg_w.notice_emitted.connect(lambda t, m, k: notices.append((t, m, k)))
+    cfg_w.use_current_condition()
+    assert len(notices) == 1 and "入口温度" in notices[0][1]
+    assert len(cfg_w._cond_rows) == 2
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before
+
+    # Restore valid temperature, switch to D1 -> session save succeeds and keeps both rows.
+    window.le_TinA.setText(orig_t)
+    page.set_optimization_mode("continuous")
+    assert window.case_files.save_session() is True
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before

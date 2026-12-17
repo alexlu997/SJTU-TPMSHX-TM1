@@ -112,6 +112,17 @@ def _parse_pos_float(text: str, label: str, *, allow_empty: bool = False) -> flo
     return val
 
 
+def _parse_temp_k(text: str, unit: str, label: str) -> tuple[str, float]:
+    try:
+        dec = temp_text_to_kelvin(str(text), unit)
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        raise ValueError(f"{label}：请输入有限正数") from exc
+    val = float(dec)
+    if not dec.is_finite() or not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"{label}：请输入有限正数")
+    return str(dec), val
+
+
 def _is_finite_num(val: Any) -> bool:
     return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
 
@@ -623,50 +634,88 @@ class ParametricConfigWidget(QWidget):
         _, _, conv_a, conv_b = study.condition_inputs(cfg, None)[0]
         return float(conv_a), float(conv_b)
 
-    def _current_form_row(self, cid: str = "C1", *, convert_velocity: bool = False) -> tuple[dict[str, Any], str | None]:
+    def _seed_form_row(self, cid: str = "C1") -> dict[str, Any]:
         f, unit = self._form, getattr(self._form, "_temp_unit", "K")
-        t_a, t_b = temp_text_to_kelvin(str(f.le_TinA.text()), unit), temp_text_to_kelvin(str(f.le_TinB.text()), unit)
-        mf_a_on, mf_b_on = mass_flow_active(f, "A"), mass_flow_active(f, "B")
-        flow_a = str(f.le_mass_flowA.text()).strip() if mf_a_on else ""
-        flow_b = str(f.le_mass_flowB.text()).strip() if mf_b_on else ""
-        conv_err: str | None = None
-        case_sig: dict[str, Any] | None = None
-        if convert_velocity:
-            need_vel = not mf_a_on or not mf_b_on
+        t_strs: dict[str, str] = {}
+        for side in "AB":
+            raw_t = str(getattr(f, f"le_Tin{side}").text()).strip()
             try:
-                cfg = config_from_window(f, strict=True)
-                if need_vel:
-                    conv_a, conv_b = self._velocity_flows_from_config(cfg)
-                    if not mf_a_on:
-                        flow_a = format(conv_a, ".17g")
-                    if not mf_b_on:
-                        flow_b = format(conv_b, ".17g")
-                case_sig = _case_condition_signature(cfg)
-            except Exception as exc:
-                if need_vel:
-                    conv_err = f"无法按当前入口速度换算质量流量：{exc}；请在工况行显式填写质量流量 [kg/s] 或检查算例页入口输入。"
-        row_data: dict[str, Any] = {
-            "condition_id": cid, "T_in_A_K": str(t_a) if t_a.is_finite() else str(f.le_TinA.text()).strip(),
-            "P_in_A_Pa": str(f.le_PinA.text()).strip(), "mass_flow_A_kg_s": flow_a,
-            "T_in_B_K": str(t_b) if t_b.is_finite() else str(f.le_TinB.text()).strip(),
-            "P_in_B_Pa": str(f.le_PinB.text()).strip(), "mass_flow_B_kg_s": flow_b,
+                dec = temp_text_to_kelvin(raw_t, unit)
+                t_strs[side] = str(dec) if dec.is_finite() else raw_t
+            except Exception:
+                t_strs[side] = raw_t
+        return {
+            "condition_id": cid, "T_in_A_K": t_strs["A"], "P_in_A_Pa": str(f.le_PinA.text()).strip(),
+            "mass_flow_A_kg_s": str(f.le_mass_flowA.text()).strip() if mass_flow_active(f, "A") else "",
+            "T_in_B_K": t_strs["B"], "P_in_B_Pa": str(f.le_PinB.text()).strip(),
+            "mass_flow_B_kg_s": str(f.le_mass_flowB.text()).strip() if mass_flow_active(f, "B") else "",
             "dP_A_max_Pa": "", "dP_B_max_Pa": "", "Q_min_W": "",
         }
-        if case_sig is not None:
-            row_data["case_signature"] = case_sig
-        return row_data, conv_err
+
+    def _build_current_snapshot_row(self, cid: str = "C1") -> dict[str, Any]:
+        f, unit = self._form, getattr(self._form, "_temp_unit", "K")
+        t_txt: dict[str, str] = {}
+        p_txt: dict[str, str] = {}
+        mf_txt: dict[str, str] = {}
+        parsed: dict[str, tuple[float, float, float | None]] = {}
+        for side in "AB":
+            t_txt[side], t_v = _parse_temp_k(str(getattr(f, f"le_Tin{side}").text()), unit, f"流体 {side} 入口温度 [K]")
+            p_txt[side] = str(getattr(f, f"le_Pin{side}").text()).strip()
+            p_v = float(_parse_pos_float(p_txt[side], f"流体 {side} 入口绝压 [Pa]"))
+            mf_v: float | None = None
+            if mass_flow_active(f, side):
+                mf_txt[side] = str(getattr(f, f"le_mass_flow{side}").text()).strip()
+                mf_v = float(_parse_pos_float(mf_txt[side], f"流体 {side} 质量流量 [kg/s]"))
+            parsed[side] = (t_v, p_v, mf_v)
+        if parsed["A"][2] is not None and parsed["B"][2] is not None:
+            fluids = fluid_types_from_window(f)
+            case_sig: dict[str, Any] = {
+                f"fluid_{side}": {
+                    "type": str(fluids[side]), "inlet_mode": "mass_flow",
+                    "T_in_K": parsed[side][0], "P_in_Pa": parsed[side][1], "flow_value": parsed[side][2],
+                }
+                for side in "AB"
+            }
+        else:
+            zone_err = "入口速度换算需要均匀胞元几何，请先关闭算例页的连续场/分区开关后再点“使用当前”。"
+            chk_z = getattr(f, "chk_zones", None)
+            if chk_z is not None and chk_z.isChecked():
+                raise ValueError(zone_err)
+            try:
+                cfg = config_from_window(f, strict=True)
+            except Exception as exc:
+                raise ValueError(f"无法按当前入口速度换算质量流量：{exc}") from exc
+            if cfg.zones.enabled:
+                raise ValueError(zone_err)
+            try:
+                conv_a, conv_b = self._velocity_flows_from_config(cfg)
+            except Exception as exc:
+                raise ValueError(f"无法按当前入口速度换算质量流量：{exc}；请在工况行显式填写质量流量 [kg/s] 或检查算例页入口输入。") from exc
+            if parsed["A"][2] is None:
+                mf_txt["A"] = format(conv_a, ".17g")
+            if parsed["B"][2] is None:
+                mf_txt["B"] = format(conv_b, ".17g")
+            case_sig = _case_condition_signature(cfg)
+        return {
+            "condition_id": cid, "T_in_A_K": t_txt["A"], "P_in_A_Pa": p_txt["A"], "mass_flow_A_kg_s": mf_txt["A"],
+            "T_in_B_K": t_txt["B"], "P_in_B_Pa": p_txt["B"], "mass_flow_B_kg_s": mf_txt["B"],
+            "dP_A_max_Pa": "", "dP_B_max_Pa": "", "Q_min_W": "", "case_signature": case_sig,
+        }
 
     def _seed_initial_row(self) -> None:
         self._clear_condition_rows()
-        self._append_condition_row(self._current_form_row("C1", convert_velocity=False)[0])
+        self._append_condition_row(self._seed_form_row("C1"))
 
     def use_current_condition(self) -> None:
-        """Reset condition rows to one snapshot copied once from the active Case form."""
+        """Validate and copy the active Case form once; preserve existing rows on any error."""
+        try:
+            row_data = self._build_current_snapshot_row("C1")
+        except Exception as exc:
+            has_vel = not mass_flow_active(self._form, "A") or not mass_flow_active(self._form, "B")
+            self.notice_emitted.emit("入口速度换算失败" if has_vel else "无法使用当前工况", str(exc), "warn")
+            return
         self._clear_condition_rows()
-        row_data, conv_err = self._current_form_row("C1", convert_velocity=True)
         self._append_condition_row(row_data)
-        if conv_err is not None:
-            self.notice_emitted.emit("入口速度换算失败", conv_err, "warn")
         self.changed.emit()
 
     def add_condition_row(self) -> None:
@@ -676,7 +725,7 @@ class ParametricConfigWidget(QWidget):
         used, idx = {r.id_edit.text().strip() for r in self._cond_rows}, len(self._cond_rows) + 1
         while f"C{idx}" in used:
             idx += 1
-        seed = self._cond_rows[-1].to_raw_dict() if self._cond_rows else self._current_form_row()[0]
+        seed = self._cond_rows[-1].to_raw_dict() if self._cond_rows else self._seed_form_row()
         seed["condition_id"], seed["dP_A_max_Pa"], seed["dP_B_max_Pa"] = f"C{idx}", "", ""
         self._append_condition_row(seed)
         self.changed.emit()
