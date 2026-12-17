@@ -1071,8 +1071,8 @@ def test_seed_drag_constant_field_parity_and_d1_isolation():
     )
     u_snap = _first_snap(u_case)
     c_snap = _first_snap(c_case)
-    assert np.array_equal(c_snap['drag_k'], u_snap['drag_k'])
-    assert np.array_equal(c_snap['drag_cf'], u_snap['drag_cf'])
+    assert np.array_equal(c_snap['state.drag_k'], u_snap['state.drag_k'])
+    assert np.array_equal(c_snap['state.drag_cf'], u_snap['state.drag_cf'])
 
     # 3: non-constant graded-t field must use the spatial average rather than cell [0].
     g_case = prepare_case(
@@ -1085,10 +1085,10 @@ def test_seed_drag_constant_field_parity_and_d1_isolation():
         np.asarray(g_case.design_fields['cF_per_m'], dtype=np.float64)
         * np.asarray(g_case.design_fields['forchheimer_scale_A'], dtype=np.float64)
     )
-    assert float(g_snap['drag_k'][0]) == pytest.approx(float(np.mean(g_k)), rel=1e-13)
-    assert abs(float(g_snap['drag_k'][0]) - float(g_k.ravel()[0])) > 1e-12 * float(np.mean(g_k))
-    assert float(g_snap['drag_cf'][0]) == pytest.approx(float(np.mean(g_cf_a)), rel=1e-13)
-    assert abs(float(g_snap['drag_cf'][0]) - float(g_cf_a.ravel()[0])) > 1e-6 * float(np.mean(g_cf_a))
+    assert float(g_snap['state.drag_k'][0]) == pytest.approx(float(np.mean(g_k)), rel=1e-13)
+    assert abs(float(g_snap['state.drag_k'][0]) - float(g_k.ravel()[0])) > 1e-12 * float(np.mean(g_k))
+    assert float(g_snap['state.drag_cf'][0]) == pytest.approx(float(np.mean(g_cf_a)), rel=1e-13)
+    assert abs(float(g_snap['state.drag_cf'][0]) - float(g_cf_a.ravel()[0])) > 1e-6 * float(np.mean(g_cf_a))
 
     # 4: legacy empty-field spatial path (D1 isolation) keeps naive spatial average.
     leg_cfg = replace(
@@ -1102,6 +1102,6 @@ def test_seed_drag_constant_field_parity_and_d1_isolation():
     leg_snap = _first_snap(leg_case)
     leg_k = np.asarray(leg_case.design_fields['K_m2'], dtype=np.float64)
     leg_cf = np.asarray(leg_case.design_fields['cF_per_m'], dtype=np.float64)
-    assert float(leg_snap['drag_k'][0]) == _naive_average(leg_k)
-    assert float(leg_snap['drag_cf'][0]) == _naive_average(leg_cf)
-    assert float(leg_snap['drag_k'][0]) != float(leg_k.ravel()[0]) or float(leg_snap['drag_cf'][0]) != float(leg_cf.ravel()[0])
+    assert float(leg_snap['state.drag_k'][0]) == _naive_average(leg_k)
+    assert float(leg_snap['state.drag_cf'][0]) == _naive_average(leg_cf)
+    assert float(leg_snap['state.drag_k'][0]) != float(leg_k.ravel()[0]) or float(leg_snap['state.drag_cf'][0]) != float(leg_cf.ravel()[0])
