@@ -133,7 +133,7 @@ def pressure_gradient(rho, mu, u, permeability, inertial):
 
 def compressible_slice_step(inv_k, eff_cf, mass_flux, temperature, inlet_pressure, viscosity, slice_length, *,
                             strict=False):
-    """Evaluate one isothermal compressible Darcy-Forchheimer slice step from effective coefficients."""
+    """Compute one isothermal compressible slice pressure drop from effective drag values."""
     packed = [
         real_scalar(value, name=name, allow_nonfinite=True)
         for name, value in (
@@ -155,7 +155,7 @@ def compressible_slice_step(inv_k, eff_cf, mass_flux, temperature, inlet_pressur
 
 
 def gyroid_air_hx_sf(lengths, walls):
-    """Evaluate per-cell Gyroid air HX Rule C inertial scale factors."""
+    """Compute per-cell Rule C inertial scale factors for Gyroid air."""
     reject_boolean(lengths)
     reject_boolean(walls)
     lengths, walls = np.asarray(lengths, dtype=np.float64), np.asarray(walls, dtype=np.float64)

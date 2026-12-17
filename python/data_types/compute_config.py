@@ -478,9 +478,9 @@ class FeatureFlags:
     temp_unit: Literal['K', 'C'] = 'K'
     # Explicit 3D study grid. Counts follow the five segments from x=0.
     fixed_port_x_cells: tuple[int, ...] | None = None
-    # Opt-in 3D continuous Gyroid air/water per-cell Rule C inertial scaling.
+    # Enable per-cell Rule C inertial scaling for 3D continuous Gyroid air/water cases.
     per_cell_hx_transfer: bool = False
-    # Explicit graded-t study provenance flag forcing exploration-only status.
+    # Mark this case as a graded-t study; results remain exploration-only.
     graded_t_study: bool = False
 
 
@@ -1007,9 +1007,15 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             raise ValueError(f'graded_t_study L/t bounds must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
         ny = (spec['n_ctrl_y'] + 1) // 2 if spec['symmetric_y'] else spec['n_ctrl_y']
         half = spec['n_ctrl_x'] * ny * spec.get('n_ctrl_z', 1)
-        if (abs(l_lo - ge.L_cell_mm) > 1e-9 or abs(l_hi - ge.L_cell_mm) > 1e-9
-                or any(abs(val - ge.L_cell_mm) > 1e-9 for val in spec['x_decision'][:half])):
+        from tm1.model_configs.model_parameters import load_preparation_df_parameters
+        geom_tol = float(load_preparation_df_parameters()['hx']['geometry_absolute_tolerance_mm'])
+        if (abs(l_lo - ge.L_cell_mm) > geom_tol or abs(l_hi - ge.L_cell_mm) > geom_tol
+                or any(abs(val - ge.L_cell_mm) > geom_tol for val in spec['x_decision'][:half])):
             raise ValueError('ComputeConfig.flags.graded_t_study requires uniform L controls matching geometry.L_cell_mm')
+        t_ctrl = spec['x_decision'][half:]
+        mean_t_mm = sum(t_ctrl) / len(t_ctrl)
+        if abs(ge.t_wall_mm - mean_t_mm) > geom_tol:
+            raise ValueError('ComputeConfig.flags.graded_t_study requires geometry.t_wall_mm equal to mean(t_ctrl)')
     if flags.per_cell_hx_transfer:
         if df_mode != 'experimental':
             raise ValueError("ComputeConfig.flags.per_cell_hx_transfer requires df_mode='experimental'")

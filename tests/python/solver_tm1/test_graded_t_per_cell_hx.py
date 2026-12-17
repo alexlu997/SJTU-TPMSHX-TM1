@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pytest
 
-from tm1.cpp_interface import _native_df, extensions
+from tm1.cpp_interface import _native_df, _native_preparation_3d, extensions, native_preparation
 from tm1.cpp_interface.solver_library import saved_volume
 from tm1.data_types.compute_config import (
     ComputeConfig, ExtrapPolicy, FeatureFlags, FluidConfig,
@@ -19,8 +19,17 @@ from tm1.data_types.persistence_validation import (
     validate_forchheimer_scale_field,
 )
 from tm1.data_types.portable_data import mutable_data
+from tm1.file_io import hdf5_data
 from tm1.file_io.case_io import load_case, save_case
-from tm1.file_io.result_io import load_result, save_result
+from tm1.file_io.result_io import (
+    load_result,
+    load_result_field,
+    load_result_header,
+    save_result,
+)
+from tm1.model_configs.model_parameters import load_preparation_df_parameters
+from tm1.physical_models import fluid_props
+from tm1.physical_models.fluid_props import WaterStateError
 from tm1.postprocess.api import evaluate
 from tm1.postprocess.claims import claim_fields
 from tm1.postprocess.research_admission import evaluate_research_acceptance
@@ -30,9 +39,12 @@ from tm1.preprocess.api import (
     prepare_fixed_mass_flow_case,
     prepare_inlet_mass_capacities,
 )
+from tm1.preprocess.preparation import PreparationObservers
 from tm1.run_control.module_ports import RunControl
 from tm1.solvers import full_3d
 from tm1.solvers.api import run_case
+
+_WATER_GYROID_SF = float(load_preparation_df_parameters()['hx']['sf']['water']['Gyroid'])
 
 
 def _continuous_spec(l_mm: float, t_ctrl: list[float], *,
@@ -58,7 +70,7 @@ def _shanghai_like_cfg(*, l_mm: float = 7.0, t_ctrl: list[float] | None = None,
                        nx: int = 12, ny: int = 8, nz: int = 4,
                        per_cell: bool = True, graded_t_study: bool = True,
                        df_mode: str = 'experimental',
-                       u_a: float = 8.0, u_b: float = 0.20,
+                       u_a: float = 10.0, u_b: float = 0.20,
                        mass_flow_a: float | None = None, mass_flow_b: float | None = None,
                        domain: tuple[float, float, float] = (0.182, 0.042, 0.042),
                        bc_a: PartialBCConfig | None = None,
@@ -106,7 +118,7 @@ def _shanghai_like_cfg(*, l_mm: float = 7.0, t_ctrl: list[float] | None = None,
 
 def _uniform_cfg(*, l_mm: float = 7.0, t_mm: float = 0.6,
                  nx: int = 12, ny: int = 8, nz: int = 4,
-                 u_a: float = 8.0, u_b: float = 0.20,
+                 u_a: float = 10.0, u_b: float = 0.20,
                  domain: tuple[float, float, float] = (0.182, 0.042, 0.042),
                  bc_a: PartialBCConfig | None = None,
                  bc_b: PartialBCConfig | None = None,
@@ -146,15 +158,51 @@ def _tamper_case(case, *, parameters_patch=None, design_patch=None, drop_design=
     return replace(case, parameters=params, design_fields=design)
 
 
-# ── 1. Config serialization, guardrails W1/W2, and D1 isolation ──────
+def _tamper_result(result, *, metadata_patch):
+    meta = mutable_data(result.metadata)
+    metadata_patch(meta)
+    return replace(result, metadata=meta)
+
+
+def _audit_policy(field_result, *, allow_transfer: bool = True):
+    qual = evaluate(field_result).qualification
+    app_ev = field_result.metadata.get('applicability_evidence')
+    acc = evaluate_research_acceptance(
+        field_result, qual,
+        corner_limit=1.0,
+        allow_df_speed_admission=True,
+        allow_calibration_transfer=allow_transfer,
+        include_low_re_margin=True,
+    )
+    claims = claim_fields(
+        'bo_condition', qual, applicability_evidence=app_ev, study_acceptance=acc,
+    )
+    pol = detect_transfer_and_extrapolation_flags(
+        field_result.metadata, qual, claims, acc,
+        max_low_re_heat_share_cap=1.0,
+        allow_low_re_within_margin=True,
+    )
+    return qual, acc, pol
+
+
+# ── 1. Config serialization, guardrails W1/W2/M3, and D1 isolation ───
 
 
 def test_config_serialization_omits_false_flags_and_roundtrips():
     base = ComputeConfig()
     raw = base.to_dict()
+    # Independent frozen baseline check (not self-roundtrip only).
+    assert raw['flags'] == {
+        'port_wall_refine': False,
+        'variable_rho_cp': True,
+        'temp_unit': 'K',
+    }
+    assert json.dumps(raw['flags'], separators=(',', ':')) == (
+        '{"port_wall_refine":false,"variable_rho_cp":true,"temp_unit":"K"}'
+    )
     assert 'per_cell_hx_transfer' not in raw['flags']
     assert 'graded_t_study' not in raw['flags']
-    assert json.dumps(raw, sort_keys=True) == json.dumps(ComputeConfig.from_dict(raw).to_dict(), sort_keys=True)
+    assert ComputeConfig.from_dict(raw) == base
 
     enabled = _shanghai_like_cfg(l_mm=7.5, t_ctrl=[0.35, 0.45, 0.55])
     enabled_dict = enabled.to_dict()
@@ -163,10 +211,13 @@ def test_config_serialization_omits_false_flags_and_roundtrips():
     assert ComputeConfig.from_dict(enabled_dict) == enabled
 
 
-def test_config_guardrails_w1_w2_and_invalid_combinations():
+def test_config_guardrails_w1_w2_m3_and_invalid_combinations():
     # W1: per_cell_hx_transfer=True without graded_t_study=True must raise.
     with pytest.raises(ValueError, match='graded_t_study=True'):
         _shanghai_like_cfg(per_cell=True, graded_t_study=False).validate()
+
+    # Layer A: graded_t_study=True without per_cell_hx_transfer is valid under cfd_smooth.
+    _shanghai_like_cfg(per_cell=False, graded_t_study=True, df_mode='cfd_smooth').validate()
 
     # W2: unresolved mass-flow speed deferral must stay intact under per_cell_hx_transfer=True.
     deferred = _shanghai_like_cfg(
@@ -180,7 +231,16 @@ def test_config_guardrails_w1_w2_and_invalid_combinations():
     with pytest.raises(ValueError, match='experimental calibration unavailable for active side A'):
         _shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.35, 0.45, 0.55], u_a=100.0).validate()
 
-    # Reject 2D, non-continuous, cfd_smooth, Diamond, wrong fluids, non-zero delta, non-uniform L.
+    # M3: scalar geometry.t_wall_mm must equal mean(t_ctrl) within 1e-12 mm.
+    with pytest.raises(ValueError, match='mean\\(t_ctrl\\)'):
+        _shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], t_wall_ref=0.35).validate()
+
+    # M3: Python uniform-L check must use the single-resource 1e-12 mm tolerance (reject 5e-10 mm).
+    with pytest.raises(ValueError, match='uniform L'):
+        cfg_tol = _shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.4, 0.5, 0.6])
+        replace(cfg_tol, geometry=replace(cfg_tol.geometry, L_cell_mm=8.0 - 5e-10)).validate()
+
+    # Reject 2D, non-continuous, cfd_smooth+per_cell, Diamond, wrong fluids, non-zero delta, non-uniform L.
     with pytest.raises(ValueError, match='3D'):
         _shanghai_like_cfg(nz=1).validate()
     with pytest.raises(ValueError, match='continuous'):
@@ -206,37 +266,46 @@ def test_config_guardrails_w1_w2_and_invalid_combinations():
 
 def test_d1_isolation_3d_and_rejection(tmp_path):
     from tm1.applications.optimization.multi_condition_optimizer import run_multi_condition_optimization
+    from tm1.physical_models.continuous_field import decision_bounds, decision_dim
 
-    cfg_blocked = _shanghai_like_cfg(l_mm=7.0, t_ctrl=[0.4, 0.5, 0.6], df_mode='experimental')
-    with pytest.raises(ValueError, match='per_cell_hx_transfer or graded_t_study'):
-        run_multi_condition_optimization(
-            [('c1', cfg_blocked, 0.01, 0.05)],
-            output_dir=tmp_path / 'd1_reject',
-            n_init=2, n_iter=0,
+    # Single-flag rejections (graded_t_study alone, per_cell alone, and both).
+    for per_cell, graded in ((True, True), (False, True), (True, False)):
+        cfg_blocked = _shanghai_like_cfg(
+            l_mm=7.0, t_ctrl=[0.4, 0.5, 0.6],
+            df_mode='experimental' if per_cell else 'cfd_smooth',
+            per_cell=per_cell, graded_t_study=graded,
         )
+        with pytest.raises(ValueError, match='per_cell_hx_transfer or graded_t_study'):
+            run_multi_condition_optimization(
+                [('c1', cfg_blocked, 0.01, 0.05)],
+                output_dir=tmp_path / f'd1_reject_{per_cell}_{graded}',
+                n_init=2, n_iter=0,
+            )
 
-    # Dedicated 3D D1 continuous cfd_smooth case must keep PR G0 flags/fields absent.
-    d1_cfg = ComputeConfig(
-        fluid_A=FluidConfig(type='air', u_mps=8.0, T_in_K=420.0, P_in_Pa=150000.0),
-        fluid_B=FluidConfig(type='water', u_mps=0.20, T_in_K=300.0, P_in_Pa=120000.0),
-        geometry=GeometryConfig(tpms='Gyroid', L_cell_mm=7.0, t_wall_mm=0.5,
-                                k_s_W_mK=16.0, L_dom_m=0.10, H_dom_m=0.042, Lz_m=0.030),
-        solver=SolverConfig(Nx=8, Ny=6, Nz=3),
-        bc_A=PartialBCConfig(dir=0, in_ctr=0.021, in_w=0.042, out_ctr=0.021, out_w=0.042),
-        bc_B=PartialBCConfig(dir=3, in_ctr=0.075, in_w=0.030, out_ctr=0.025, out_w=0.030),
-        zones=ZoneInputConfig(
-            enabled=True, axis='continuous',
-            config={
-                'n_ctrl_x': 2, 'n_ctrl_y': 2, 'n_ctrl_z': 2,
-                'spline_order': 1, 'symmetric_y': False,
-                'L_bounds': [5.0, 8.0], 't_bounds': [0.3, 0.6],
-                'x_decision': [6.0, 7.0, 6.5, 7.5, 6.0, 7.0, 6.5, 7.5,
-                               0.35, 0.45, 0.40, 0.55, 0.35, 0.45, 0.40, 0.55],
-            },
-        ),
-        extrap=ExtrapPolicy(allow=True),
-        df_mode='cfd_smooth',
-    )
+    # field_spec must reject PR G0 flag keys.
+    base_d1 = _uniform_cfg(l_mm=7.0, t_mm=0.5, nx=8, ny=6, nz=3, domain=(0.10, 0.042, 0.030))
+    base_d1 = replace(base_d1, df_mode='cfd_smooth')
+    for bad_key in ('per_cell_hx_transfer', 'graded_t_study'):
+        with pytest.raises((TypeError, ValueError)):
+            run_multi_condition_optimization(
+                [('c1', base_d1, 0.01, 0.05)],
+                output_dir=tmp_path / f'd1_spec_{bad_key}',
+                field_spec={bad_key: True},
+                n_init=2, n_iter=0,
+            )
+
+    # Real D1 continuous config construction keeps PR G0 flags False/omitted on 3D cfd_smooth.
+    spec_d1 = {'n_ctrl_x': 2, 'n_ctrl_y': 2, 'n_ctrl_z': 2, 'spline_order': 1, 'symmetric_y': False,
+               'L_bounds': [5.0, 8.0], 't_bounds': [0.3, 0.6]}
+    assert decision_dim(2, 2, False, n_ctrl_z=2) == 16
+    lo, hi = decision_bounds(2, 2, False, spec_d1['L_bounds'], spec_d1['t_bounds'], n_ctrl_z=2)
+    assert len(lo) == len(hi) == 16
+    x_dec = [6.0, 7.0, 6.5, 7.5, 6.0, 7.0, 6.5, 7.5,
+             0.35, 0.45, 0.40, 0.55, 0.35, 0.45, 0.40, 0.55]
+    d1_cfg = replace(base_d1, zones=ZoneInputConfig(enabled=True, axis='continuous', config={**spec_d1, 'x_decision': x_dec}))
+    d1_cfg.validate_static_inputs()
+    assert d1_cfg.flags.per_cell_hx_transfer is False
+    assert d1_cfg.flags.graded_t_study is False
     case = prepare_case(d1_cfg, case_id='d1-3d-control')
     assert 'per_cell_hx_transfer' not in case.parameters
     assert 'graded_t_study' not in case.parameters
@@ -255,7 +324,7 @@ def test_gyroid_air_hx_sf_matches_scalar_selection_and_rejects_out_of_bounds():
     batch = _native_df.gyroid_air_hx_sf(lengths, walls)
     assert batch.shape == lengths.shape
     for idx in np.ndindex(lengths.shape):
-        sel = _native_df.selection('Gyroid', 'air', float(lengths[idx]), float(walls[idx]), 8.0, hx_design=True)
+        sel = _native_df.selection('Gyroid', 'air', float(lengths[idx]), float(walls[idx]), 10.0, hx_design=True)
         assert batch[idx] == pytest.approx(sel.scale_F, rel=1e-15, abs=0.0)
     assert float(_native_df.gyroid_air_hx_sf(7.0, 0.6)) == pytest.approx(2.8475190, rel=1e-6)
 
@@ -302,16 +371,17 @@ def test_compressible_slice_step_parity_and_choking():
 # ── 3. Uniform-field parity & non-constant graded-t behavior ─────────
 
 
-@pytest.mark.parametrize('l_mm,t_mm,domain', [
-    (7.0, 0.60, (0.182, 0.042, 0.042)),
-    (6.8, 0.55, (0.182, 0.042, 0.042)),
-    (8.0, 0.40, (1.000, 0.250, 0.250)),
-    (6.0, 0.30, (0.182, 0.042, 0.042)),
-    (8.0, 0.50, (0.182, 0.042, 0.042)),
+@pytest.mark.parametrize('l_mm,t_mm,domain,bc_b', [
+    (7.0, 0.60, (0.182, 0.042, 0.042), None),
+    (6.8, 0.55, (0.182, 0.042, 0.042), PartialBCConfig(dir=3, in_ctr=0.154, in_w=0.038, out_ctr=0.030, out_w=0.038)),
+    (7.2, 0.30, (0.182, 0.042, 0.042), PartialBCConfig(dir=3, in_ctr=0.1545, in_w=0.041, out_ctr=0.0305, out_w=0.041)),
+    (8.0, 0.40, (1.000, 0.250, 0.250), PartialBCConfig(dir=3, in_ctr=0.6575, in_w=0.223, out_ctr=0.2025, out_w=0.223)),
+    (6.0, 0.30, (0.182, 0.042, 0.042), None),
+    (8.0, 0.50, (0.182, 0.042, 0.042), None),
 ])
-def test_uniform_field_parity_against_uniform_experimental(l_mm, t_mm, domain):
-    cfg_u = _uniform_cfg(l_mm=l_mm, t_mm=t_mm, nx=12, ny=8, nz=4, domain=domain)
-    cfg_f = _shanghai_like_cfg(l_mm=l_mm, t_ctrl=[t_mm, t_mm, t_mm], nx=12, ny=8, nz=4, domain=domain)
+def test_uniform_field_parity_against_uniform_experimental(l_mm, t_mm, domain, bc_b):
+    cfg_u = _uniform_cfg(l_mm=l_mm, t_mm=t_mm, nx=12, ny=8, nz=4, domain=domain, bc_b=bc_b)
+    cfg_f = _shanghai_like_cfg(l_mm=l_mm, t_ctrl=[t_mm, t_mm, t_mm], nx=12, ny=8, nz=4, domain=domain, bc_b=bc_b)
 
     case_u = prepare_case(cfg_u, case_id='parity-u')
     case_f = prepare_case(cfg_f, case_id='parity-f')
@@ -321,7 +391,7 @@ def test_uniform_field_parity_against_uniform_experimental(l_mm, t_mm, domain):
     np.testing.assert_allclose(case_f.design_fields['forchheimer_scale_A'], expected_sf, rtol=1e-15, atol=0.0)
     assert 'scale_F' not in case_f.parameters['df_application']['A']
     assert case_f.parameters['df_application']['A']['scale_F_mode'] == 'field'
-    assert case_f.parameters['df_application']['B']['scale_F'] == pytest.approx(4.19891343, rel=1e-8)
+    assert case_f.parameters['df_application']['B']['scale_F'] == pytest.approx(_WATER_GYROID_SF, rel=1e-12)
 
     for key in ('eps_arr', 'K_m2', 'cF_per_m', 'K_ss'):
         np.testing.assert_allclose(case_f.design_fields[key], case_u.design_fields[key], rtol=1e-14, atol=0.0)
@@ -334,6 +404,8 @@ def test_uniform_field_parity_against_uniform_experimental(l_mm, t_mm, domain):
 
     res_u = run_case(case_u)
     res_f = run_case(case_f)
+    assert res_u.run_status['converged'] is True
+    assert res_f.run_status['converged'] is True
 
     for metric in ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B'):
         vu = float(res_u.metadata['reporting_reference'][metric])
@@ -352,10 +424,10 @@ def test_uniform_field_parity_against_uniform_experimental(l_mm, t_mm, domain):
     assert eff_a['scale_F_mode'] == 'field'
     assert eff_a['scale_F_min'] == pytest.approx(expected_sf, rel=1e-14)
     assert eff_a['scale_F_max'] == pytest.approx(expected_sf, rel=1e-14)
-    assert eff_b['scale_F'] == pytest.approx(4.19891343, rel=1e-8)
+    assert eff_b['scale_F'] == pytest.approx(_WATER_GYROID_SF, rel=1e-12)
 
 
-def test_non_constant_graded_t_scale_field_and_reference_invariance():
+def test_non_constant_graded_t_scale_field_and_reference_invariance(tmp_path):
     # Fixed-port 5-segment grid on F-2 envelope with non-constant T1X t(x).
     bc_a = PartialBCConfig(dir=0, in_ctr=0.125, in_w=0.25, out_ctr=0.125, out_w=0.25)
     bc_b = PartialBCConfig(dir=3, in_ctr=0.6575, in_w=0.223, out_ctr=0.2025, out_w=0.223)
@@ -365,15 +437,17 @@ def test_non_constant_graded_t_scale_field_and_reference_invariance():
         bc_a=bc_a, bc_b=bc_b, fixed_port_x_cells=(2, 3, 4, 3, 2),
         t_wall_ref=0.45,
     )
-    cfg_2 = _shanghai_like_cfg(
-        l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60],
-        nx=14, ny=10, nz=9, domain=(1.0, 0.25, 0.25),
-        bc_a=bc_a, bc_b=bc_b, fixed_port_x_cells=(2, 3, 4, 3, 2),
-        t_wall_ref=0.35,  # Different scalar reference must not alter per-cell sF or solve.
-    )
-
     case_1 = prepare_case(cfg_1, case_id='graded-1')
-    case_2 = prepare_case(cfg_2, case_id='graded-2')
+
+    # M3: study reference [8.0, 0.45] is distinct from HX calibration reference {L: 7.0, t: 0.6} and survives reload.
+    assert list(case_1.parameters['study_reference_geometry_mm']) == pytest.approx([8.0, 0.45], abs=1e-12)
+    hx_ref = case_1.parameters['df_application']['A']['reference_geometry_mm']
+    assert [hx_ref['L'], hx_ref['t']] == pytest.approx([7.0, 0.6], abs=1e-12)
+    assert case_1.parameters['t_wall_m'] == pytest.approx(0.45e-3, abs=1e-15)
+    case_path = tmp_path / 'study_ref.h5'
+    save_case(case_1, case_path)
+    reloaded = load_case(case_path)
+    assert list(reloaded.parameters['study_reference_geometry_mm']) == pytest.approx([8.0, 0.45], abs=1e-12)
 
     sf = case_1.design_fields['forchheimer_scale_A']
     expected_sf = _native_df.gyroid_air_hx_sf(
@@ -382,9 +456,8 @@ def test_non_constant_graded_t_scale_field_and_reference_invariance():
     )
     np.testing.assert_allclose(sf, expected_sf, rtol=1e-13, atol=0.0)
     assert float(sf.max() - sf.min()) > 0.05
-    np.testing.assert_array_equal(sf, case_2.design_fields['forchheimer_scale_A'])
 
-    # Shared cF_per_m must match unscaled fixed_df_batch; water side must have spatial applied_cF.
+    # Shared cF_per_m matches unscaled fixed_df_batch; water side has spatial applied_cF.
     _, cf0_ref = _native_df.fixed('Gyroid', case_1.design_fields['L_field_m'] * 1e3,
                                   case_1.design_fields['t_field_m'] * 1e3)
     np.testing.assert_allclose(case_1.design_fields['cF_per_m'], cf0_ref, rtol=1e-14)
@@ -395,15 +468,34 @@ def test_non_constant_graded_t_scale_field_and_reference_invariance():
     assert app_b['applied_cF']['min'] == pytest.approx(float(np.min(cf0_ref * app_b['scale_F'])), rel=1e-13)
     assert app_b['applied_cF']['max'] == pytest.approx(float(np.max(cf0_ref * app_b['scale_F'])), rel=1e-13)
 
-    res_1 = run_case(case_1)
-    res_2 = run_case(case_2)
-    for metric in ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B'):
-        assert res_1.metadata['reporting_reference'][metric] == pytest.approx(
-            res_2.metadata['reporting_reference'][metric], rel=1e-14,
+    # R2-N2: low-level native preparation check perturbing scalar wall_thickness_mm directly.
+    cfg_perturbed = replace(cfg_1, geometry=replace(cfg_1.geometry, t_wall_mm=0.35))
+    outputs = []
+    for cfg in (cfg_1, cfg_perturbed):
+        source, _ = _native_preparation_3d.pack_input(cfg, None, lambda fl: fl.u_mps, 2_000_000)
+        recorded_ranges: list[tuple] = []
+
+        class _RangeProbe(PreparationObservers):
+            def observe_range(self, key, record, cached, scalar):
+                recorded_ranges.append((key, record.minimum, record.maximum))
+                super().observe_range(key, record, cached, scalar)
+
+        _, detached = native_preparation.run_volume_preparation(
+            'prepare_flow_case', source, chi=None, allow=True,
+            validate=lambda _stage, _side: None, policy=_RangeProbe(None), water_error=WaterStateError,
+            per_cell_hx_transfer=True,
         )
+        outputs.append((detached, recorded_ranges))
+    (det_1, rng_1), (det_2, rng_2) = outputs
+    np.testing.assert_array_equal(det_1.sides[0].forchheimer_scale_field,
+                                  det_2.sides[0].forchheimer_scale_field)
+    np.testing.assert_array_equal(det_1.total_porosity, det_2.total_porosity)
+    np.testing.assert_array_equal(det_1.thermal_fields.hydraulic_diameter_m,
+                                  det_2.thermal_fields.hydraulic_diameter_m)
+    assert rng_1 == rng_2 and rng_1
 
 
-# ── 4. Axis permutation/reversal, persistence/reload, negative & resume ──
+# ── 4. Axis permutation/reversal, persistence/reload, M1/M2/H2 & resume ──
 
 
 def test_to_solver_permutation_and_reversal_with_asymmetric_scale_field():
@@ -425,6 +517,7 @@ def test_to_solver_permutation_and_reversal_with_asymmetric_scale_field():
     case_neg = prepare_case(cfg_neg, case_id='mirror-neg')
     res_pos = run_case(case_pos)
     res_neg = run_case(case_neg)
+    assert res_neg.run_status['converged'] is True and res_pos.run_status['converged'] is True
     assert res_neg.metadata['reporting_reference']['dP_A'] == pytest.approx(
         res_pos.metadata['reporting_reference']['dP_A'], rel=1e-4,
     )
@@ -432,25 +525,57 @@ def test_to_solver_permutation_and_reversal_with_asymmetric_scale_field():
         res_pos.metadata['reporting_reference']['Q'], rel=1e-4,
     )
 
-    # Also test axis-permuted air flow along -y (dir=3) with B along +x (dir=0).
-    cfg_perm = _shanghai_like_cfg(
-        l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=8, ny=10, nz=4, domain=(0.060, 0.120, 0.042),
-        bc_a=PartialBCConfig(dir=3, in_ctr=0.030, in_w=0.060, out_ctr=0.030, out_w=0.060),
-        bc_b=PartialBCConfig(dir=0, in_ctr=0.060, in_w=0.120, out_ctr=0.060, out_w=0.120),
-        ctrl_nx=1, ctrl_ny=3, order=2,
-    )
-    case_perm = prepare_case(cfg_perm, case_id='perm-y')
-    cf0_before = case_perm.design_fields['cF_per_m'].copy()
-    res_perm = run_case(case_perm)
-    assert res_perm.run_status['converged'] is True
-    np.testing.assert_array_equal(case_perm.design_fields['cF_per_m'], cf0_before)
+    # M5 item 4: verify cell-by-cell marker positions after reversal (dir=1) and axis permutation (dir=3).
+    solver_mod = extensions.load('solver').module
+    for label, cfg_marker in (
+        ('rev-x', _shanghai_like_cfg(
+            l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=6, ny=5, nz=3, domain=domain,
+            bc_a=PartialBCConfig(dir=1, in_ctr=0.021, in_w=0.042, out_ctr=0.021, out_w=0.042),
+            bc_b=PartialBCConfig(dir=2, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
+        )),
+        ('perm-neg-y', _shanghai_like_cfg(
+            l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=6, ny=5, nz=3, domain=(0.060, 0.120, 0.042),
+            bc_a=PartialBCConfig(dir=3, in_ctr=0.030, in_w=0.060, out_ctr=0.030, out_w=0.060),
+            bc_b=PartialBCConfig(dir=0, in_ctr=0.060, in_w=0.120, out_ctr=0.060, out_w=0.120),
+            ctrl_nx=1, ctrl_ny=3, order=2,
+        )),
+    ):
+        case_m = prepare_case(cfg_marker, case_id=f'marker-{label}')
+        shape = case_m.design_fields['cF_per_m'].shape
+        marker = 1.5 + np.arange(int(np.prod(shape)), dtype=np.float64).reshape(shape) * 1e-3
+        marked_case = _tamper_case(
+            case_m,
+            design_patch=lambda d, m=marker: d.__setitem__('forchheimer_scale_A', m),
+            parameters_patch=lambda p, m=marker: p['df_application']['A'].update(
+                scale_F_min=float(np.min(m)),
+                scale_F_max=float(np.max(m)),
+                scale_F_sha256=forchheimer_scale_digest(m),
+            ),
+        )
+        nu = full_3d.Sco2NuConfig(**marked_case.parameters['sco2_nu'])
+        data = saved_volume.saved_case(marked_case, shape, 8.0, 0.45, nu)
+        run = solver_mod.Run3D(data, {}, f'marker-{label}', None, 1, lambda: False, lambda _p: None, lambda _d, _t: None, None)
+        run.drive(lambda: True)
+        snap = run.snapshot()
+        axis_a = marked_case.parameters['prepared']['axes']['A']
+        solver_axes = (axis_a['cross1_real_axis'], axis_a['stream_real_axis'], axis_a['cross2_real_axis'])
+        eff_real = marked_case.design_fields['cF_per_m'] * marker
+        expected = np.transpose(eff_real, solver_axes)
+        if axis_a['is_reverse']:
+            expected = expected[:, ::-1, :]
+        np.testing.assert_allclose(
+            np.asarray(snap['state.result.flow.0.forchheimer'], dtype=np.float64),
+            expected.ravel(order='C'),
+            rtol=1e-14, atol=0.0,
+        )
 
 
-def test_persistence_bidirectional_reload_and_negative_tampering(tmp_path):
-    cfg = _shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=10, ny=6, nz=3)
+def test_persistence_h2_m1_m2_and_negative_tampering(tmp_path):
+    cfg = _shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=8, ny=6, nz=3)
     case = prepare_case(cfg, case_id='persist-g0')
+    shape = (8, 6, 3)
 
-    # Save & reload HDF5 with omitted scale_F on side A must roundtrip and solve identically.
+    # Save & reload HDF5 with omitted scale_F on side A must roundtrip cleanly.
     path = tmp_path / 'graded.h5'
     save_case(case, path)
     reloaded = load_case(path)
@@ -458,68 +583,142 @@ def test_persistence_bidirectional_reload_and_negative_tampering(tmp_path):
                                   case.design_fields['forchheimer_scale_A'])
     assert 'scale_F' not in reloaded.parameters['df_application']['A']
 
-    # Also allow explicit None for scale_F when scale_F_mode == 'field' (saved_volume.py:299).
+    # Explicit None for scale_F on side A must survive save -> load -> solve.
     with_none = _tamper_case(reloaded, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', None))
-    validate_forchheimer_scale_field(with_none, (10, 6, 3))
-    packed = saved_volume.pack_input(with_none, (10, 6, 3), 8.0, full_3d.Sco2NuConfig(**with_none.parameters['sco2_nu']))
-    assert packed['sides'][0]['scales'][1] == 1.0
-    assert packed['sides'][0]['forchheimer_scale_field'] is not None
-    assert packed['sides'][1]['forchheimer_scale_field'] is None
+    none_path = tmp_path / 'graded_none_a.h5'
+    save_case(with_none, none_path)
+    reloaded_none = load_case(none_path)
+    res_none = run_case(reloaded_none)
+    assert res_none.run_status['converged'] is True
 
-    # Negative tests: every tampering case must raise ValueError.
+    # Extremum-preserving permutation keeps scale_F_min/max identical so only SHA-256 catches it.
+    arr_orig = case.design_fields['forchheimer_scale_A']
+    arr_perm = arr_orig[::-1, :, :].copy()
+    assert not np.array_equal(arr_perm, arr_orig)
+    assert float(np.min(arr_perm)) == float(np.min(arr_orig))
+    assert float(np.max(arr_perm)) == float(np.max(arr_orig))
+
+    # Negative tampering cases (including H2 missing B row, missing B scale_F, wrong B scalar 2.0, M3 wrong t_wall_m).
     tamper_cases = [
-        ('missing field', _tamper_case(case, drop_design=('forchheimer_scale_A',))),
-        ('missing mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].pop('scale_F_mode'))),
-        ('unknown mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F_mode', 'bogus'))),
-        ('side B field key', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_B', d['forchheimer_scale_A'].copy()))),
-        ('side B field mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F_mode', 'field'))),
-        ('scalar sentinel 1.0', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 1.0))),
-        ('scalar sentinel 2.0', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 2.0))),
-        ('scalar None on B', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', None))),
-        ('missing graded_t_study', _tamper_case(case, parameters_patch=lambda p: p.pop('graded_t_study'))),
-        ('shifted field digest', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', d['forchheimer_scale_A'] * 1.01))),
+        ('missing_field', _tamper_case(case, drop_design=('forchheimer_scale_A',))),
+        ('missing_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].pop('scale_F_mode'))),
+        ('unknown_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F_mode', 'bogus'))),
+        ('side_b_field_key', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_B', d['forchheimer_scale_A'].copy()))),
+        ('side_b_field_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F_mode', 'field'))),
+        ('scalar_sentinel_1', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 1.0))),
+        ('scalar_sentinel_2', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 2.0))),
+        ('missing_graded_flag', _tamper_case(case, parameters_patch=lambda p: p.pop('graded_t_study'))),
+        ('extremum_preserving_perm', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', arr_perm))),
+        ('h2_missing_b_row', _tamper_case(case, parameters_patch=lambda p: p['df_application'].pop('B'))),
+        ('h2_missing_b_scale_f', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].pop('scale_F'))),
+        ('h2_none_b_scale_f', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', None))),
+        ('h2_wrong_b_scale_f', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', 2.0))),
+        ('h2_bad_b_applied_cf', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B']['applied_cF'].__setitem__('max', 1.0))),
+        ('m3_wrong_t_wall_m', _tamper_case(case, parameters_patch=lambda p: p.__setitem__('t_wall_m', 0.35e-3))),
     ]
     for label, bad in tamper_cases:
         with pytest.raises(ValueError):
-            validate_forchheimer_scale_field(bad, (10, 6, 3))
+            validate_forchheimer_scale_field(bad, shape)
         with pytest.raises(ValueError):
-            save_case(bad, tmp_path / f'bad_{label.replace(" ", "_")}.h5')
+            save_case(bad, tmp_path / f'bad_save_{label}.h5')
+        # Bypass save_case and write raw tampered HDF5 to prove load_case rejects corrupted archives.
+        raw_path = tmp_path / f'raw_bad_{label}.h5'
+        hdf5_data.write_record(raw_path, bad, 'PreparedCase')
+        with pytest.raises(ValueError):
+            load_case(raw_path)
+        with pytest.raises(ValueError):
+            run_case(bad)
 
     # Extra field on a legacy uniform case must also fail.
-    uniform_case = prepare_case(_uniform_cfg(l_mm=7.0, t_mm=0.6, nx=10, ny=6, nz=3), case_id='u-extra')
-    bad_extra = _tamper_case(uniform_case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', np.ones((10, 6, 3))))
+    uniform_case = prepare_case(_uniform_cfg(l_mm=7.0, t_mm=0.6, nx=8, ny=6, nz=3), case_id='u-extra')
+    bad_extra = _tamper_case(uniform_case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', np.ones(shape)))
     with pytest.raises(ValueError):
-        validate_forchheimer_scale_field(bad_extra, (10, 6, 3))
+        validate_forchheimer_scale_field(bad_extra, shape)
 
-    # Direct native Run3D must reject non-unit scalar forchheimer_scale != 1.0 alongside a non-empty field.
-    solver_mod = extensions.load('solver').module
+    # M1: finish_saved_case must reject tampered packed data['sides'].
     nu = full_3d.Sco2NuConfig(**case.parameters['sco2_nu'])
-    data = saved_volume.saved_case(case, (10, 6, 3), 8.0, 0.45, nu)
-    bad_sides = list(data['sides'])
-    bad_side_a = dict(bad_sides[0])
-    bad_side_a['scales'] = (bad_side_a['scales'][0], 1.5, bad_side_a['scales'][2])
-    bad_sides[0] = bad_side_a
-    data['sides'] = tuple(bad_sides)
-    with pytest.raises(solver_mod.VolumeError, match='forchheimer_scale == 1.0'):
-        solver_mod.Run3D(data, {}, 'neg-non-unit', None, 1, lambda: False, lambda _p: None, lambda _d, _t: None, None)
+    base_packed = saved_volume.pack_input(case, shape, 8.0, nu)
+    for patch_fn in (
+        lambda s: s[0].__setitem__('forchheimer_scale_field', None),
+        lambda s: s[0].__setitem__('forchheimer_scale_field', arr_perm),
+        lambda s: s[1].__setitem__('forchheimer_scale_field', arr_orig.copy()),
+        lambda s: s[0].__setitem__('scales', (s[0]['scales'][0], 1.5, s[0]['scales'][2])),
+        lambda s: s[1].__setitem__('scales', (s[1]['scales'][0], 1.0, s[1]['scales'][2])),
+    ):
+        tampered_data = dict(base_packed)
+        tampered_sides = [dict(base_packed['sides'][0]), dict(base_packed['sides'][1])]
+        patch_fn(tampered_sides)
+        tampered_data['sides'] = tuple(tampered_sides)
+        with pytest.raises(ValueError):
+            saved_volume.finish_saved_case(case, tampered_data, 8.0, 0.45, nu)
+
+    # M2: mutating a writable input copy after Run3D construction must not corrupt report or solve.
+    solver_mod = extensions.load('solver').module
+    data_m2 = saved_volume.saved_case(case, shape, 8.0, 0.45, nu)
+    writable = np.array(data_m2['sides'][0]['forchheimer_scale_field'], dtype=np.float64, copy=True)
+    orig_min, orig_max = float(np.min(writable)), float(np.max(writable))
+    sides_m2 = (dict(data_m2['sides'][0], forchheimer_scale_field=writable), data_m2['sides'][1])
+    data_m2 = dict(data_m2, sides=sides_m2)
+    run_m2 = solver_mod.Run3D(data_m2, {}, 'm2-owned', None, 1, lambda: False, lambda _p: None, lambda _d, _t: None, None)
+    writable.fill(9.0)
+    del writable, sides_m2, data_m2
+    run_m2.drive(lambda: True)
+    snap_m2 = run_m2.snapshot()
+    run_m2.drive(None)
+    capture_m2 = run_m2.take_result()
+    report_m2 = json.loads(capture_m2['report'])
+    eff_a_m2 = report_m2['effective_settings']['flow']['sides']['A']
+    assert eff_a_m2['scale_F_mode'] == 'field'
+    assert 'scale_F' not in eff_a_m2
+    assert eff_a_m2['scale_F_min'] == pytest.approx(orig_min, rel=1e-14)
+    assert eff_a_m2['scale_F_max'] == pytest.approx(orig_max, rel=1e-14)
+    snap_sf = np.asarray(snap_m2['input.a.forchheimer_scale_field'], dtype=np.float64)
+    assert float(np.min(snap_sf)) == pytest.approx(orig_min, rel=1e-14)
+    assert float(np.max(snap_sf)) == pytest.approx(orig_max, rel=1e-14)
+
+    # Native Run3D boundary rejections: non-unit scalar, wrong length, NaN, Inf, zero, negative, active side B field.
+    base_data = saved_volume.saved_case(case, shape, 8.0, 0.45, nu)
+    n_cells = int(np.prod(shape))
+    native_bad_specs = [
+        lambda s: s[0].__setitem__('scales', (s[0]['scales'][0], 1.5, s[0]['scales'][2])),
+        lambda s: s[0].__setitem__('forchheimer_scale_field', np.ones(n_cells - 1, dtype=np.float64)),
+        lambda s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, np.nan, dtype=np.float64)),
+        lambda s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, np.inf, dtype=np.float64)),
+        lambda s: s[0].__setitem__('forchheimer_scale_field', np.zeros(shape, dtype=np.float64)),
+        lambda s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, -1.0, dtype=np.float64)),
+        lambda s: s[1].__setitem__('forchheimer_scale_field', np.ones(shape, dtype=np.float64)),
+    ]
+    for patch_fn in native_bad_specs:
+        bad_data = dict(base_data)
+        bad_sides = [dict(base_data['sides'][0]), dict(base_data['sides'][1])]
+        patch_fn(bad_sides)
+        bad_data['sides'] = tuple(bad_sides)
+        with pytest.raises((solver_mod.VolumeError, ValueError)):
+            solver_mod.Run3D(bad_data, {}, 'neg-native', None, 1, lambda: False, lambda _p: None, lambda _d, _t: None, None)
 
 
 def test_checkpoint_resume_and_run_state_identity():
     solver_path = str(extensions.load('solver').path)
     control = RunControl(cpu_threads=1, native_library=solver_path)
 
-    # 1. Legacy empty-field snapshot must omit input.a.forchheimer_scale_field.
-    u_case = prepare_case(_uniform_cfg(l_mm=7.0, t_mm=0.6, nx=10, ny=6, nz=3), case_id='ckpt-legacy')
-    u_snaps: list[dict] = []
-    full_3d.run_case(
-        u_case, control,
-        checkpoint=lambda snap: u_snaps.append(snap),
-        checkpoint_due=lambda: len(u_snaps) == 0,
-    )
-    assert u_snaps and 'input.a.forchheimer_scale_field' not in u_snaps[0]
+    # 1. Legacy empty-field snapshot omits input.a.forchheimer_scale_field and matches independent run bytes.
+    u_case = prepare_case(_uniform_cfg(l_mm=7.0, t_mm=0.6, nx=8, ny=6, nz=3), case_id='ckpt-legacy')
+    u_snaps_1: list[dict] = []
+    u_snaps_2: list[dict] = []
+    for bucket in (u_snaps_1, u_snaps_2):
+        full_3d.run_case(
+            u_case, control,
+            checkpoint=lambda snap, b=bucket: b.append(snap),
+            checkpoint_due=lambda b=bucket: len(b) == 0,
+        )
+    assert u_snaps_1 and 'input.a.forchheimer_scale_field' not in u_snaps_1[0]
+    u_input_keys = sorted(k for k in u_snaps_1[0] if k.startswith('input.'))
+    assert u_input_keys == sorted(k for k in u_snaps_2[0] if k.startswith('input.'))
+    for key in u_input_keys:
+        assert np.array_equal(u_snaps_1[0][key], u_snaps_2[0][key])
 
-    # 2. Field-mode snapshot must record input.a.forchheimer_scale_field, resume cleanly, and reject shifted field.
-    g_case = prepare_case(_shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=10, ny=6, nz=3), case_id='ckpt-graded')
+    # 2. Field-mode snapshot records input.a.forchheimer_scale_field, resumes cleanly, and rejects cross-mode resume.
+    g_case = prepare_case(_shanghai_like_cfg(l_mm=7.0, t_ctrl=[0.6, 0.6, 0.6], nx=8, ny=6, nz=3), case_id='ckpt-graded')
     ref_res = full_3d.run_case(g_case, control)
     g_snaps: list[dict] = []
     full_3d.run_case(
@@ -533,16 +732,21 @@ def test_checkpoint_resume_and_run_state_identity():
         ref_res.metadata['reporting_reference']['dP_A'], rel=1e-13,
     )
 
+    # Same-build bidirectional cross-resume (field -> empty and empty -> field) must fail.
+    with pytest.raises(ValueError):
+        full_3d.run_case(u_case, control, resume_state=g_snaps[0])
+    with pytest.raises(ValueError):
+        full_3d.run_case(g_case, control, resume_state=u_snaps_1[0])
+
     # Shifted field must be rejected by native state identity check.
     shifted_arr = g_case.design_fields['forchheimer_scale_A'] * 1.02
-    shifted_sha = forchheimer_scale_digest(shifted_arr)
     shifted_case = _tamper_case(
         g_case,
         design_patch=lambda d: d.__setitem__('forchheimer_scale_A', shifted_arr),
         parameters_patch=lambda p: p['df_application']['A'].update(
             scale_F_min=float(np.min(shifted_arr)),
             scale_F_max=float(np.max(shifted_arr)),
-            scale_F_sha256=shifted_sha,
+            scale_F_sha256=forchheimer_scale_digest(shifted_arr),
         ),
     )
     with pytest.raises(ValueError, match='forchheimer_scale_field'):
@@ -553,16 +757,16 @@ def test_checkpoint_resume_and_run_state_identity():
 
 
 def test_unified_preflight_velocity_massflow_reverse_port_and_nonmonotonic_dh():
-    # Reverse partial opening on side B (dir=3 -> entry face is y = H_dom_m, j = Ny - 1).
-    # Grade t along y: thin t=0.30 at j=0 (outlet), thick t=0.60 at j=Ny-1 (inlet).
+    # 2D bilinear t(x,y) with reverse partial opening on side B (dir=3 -> entry face j=Ny-1).
+    # Choose distinct t along both x and y so closed-port cells and opposite face (j=0) differ from open entry face.
     cfg_v = _shanghai_like_cfg(
-        l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60],
-        nx=10, ny=8, nz=3, ctrl_nx=1, ctrl_ny=3, order=2,
-        u_a=8.0, u_b=0.20, allow_extrap=False,
+        l_mm=8.0, t_ctrl=[0.30, 0.55, 0.40, 0.60],
+        nx=8, ny=6, nz=3, ctrl_nx=2, ctrl_ny=2, order=1,
+        u_a=10.0, u_b=0.20, allow_extrap=False,
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.145, in_w=0.060, out_ctr=0.037, out_w=0.060),
     )
     case_v = prepare_case(cfg_v, case_id='preflight-vel')
 
-    # Compute exact mass flows matching those inlet speeds and prepare via mass-flow path.
     caps = prepare_inlet_mass_capacities(cfg_v)
     mdot_a = caps['A'] * cfg_v.fluid_A.u_mps
     mdot_b = caps['B'] * cfg_v.fluid_B.u_mps
@@ -574,17 +778,55 @@ def test_unified_preflight_velocity_massflow_reverse_port_and_nonmonotonic_dh():
     np.testing.assert_allclose(case_m.design_fields['forchheimer_scale_A'],
                                case_v.design_fields['forchheimer_scale_A'], rtol=1e-14)
 
+    # Independently verify recorded inlet Re min/max over positive-opening cells on true entry faces (A: i=0, B: j=Ny-1).
+    dh = case_v.parameters['thermal_geometry']['fields']['D_h']
+    air_m = fluid_props.get('air')
+    water_m = fluid_props.get('water')
+    rho_a = float(air_m.rho(cfg_v.fluid_A.T_in_K, cfg_v.fluid_A.P_in_Pa))
+    mu_a = float(air_m.mu(cfg_v.fluid_A.T_in_K, cfg_v.fluid_A.P_in_Pa))
+    rho_b = float(water_m.rho(cfg_v.fluid_B.T_in_K, cfg_v.fluid_B.P_in_Pa))
+    mu_b = float(water_m.mu(cfg_v.fluid_B.T_in_K, cfg_v.fluid_B.P_in_Pa))
+    open_a = np.asarray(case_v.parameters['prepared']['openings']['A']['inlet']) > 0
+    open_b = np.asarray(case_v.parameters['prepared']['openings']['B']['inlet']) > 0
+    re_a_cells = rho_a * float(case_v.parameters['u_A']) * dh[0, :, :][open_a] / mu_a
+    re_b_cells = rho_b * float(case_v.parameters['u_B']) * dh[:, -1, :][open_b] / mu_b
+    re_b_opposite = rho_b * float(case_v.parameters['u_B']) * dh[:, 0, :][open_b] / mu_b
+    assert float(np.max(re_b_cells)) < float(np.min(re_b_opposite))
+
+    for case_checked in (case_v, case_m):
+        re_rows = {
+            row['side']: row
+            for row in case_checked.metadata['applicability_inputs']
+            if row.get('stage') == 'inlet-preflight'
+            and row.get('layout') == 'inlet-open-cells'
+            and row.get('quantity') == 'Re'
+        }
+        assert re_rows['A']['minimum'][0] == pytest.approx(float(np.min(re_a_cells)), rel=1e-12)
+        assert re_rows['A']['maximum'][0] == pytest.approx(float(np.max(re_a_cells)), rel=1e-12)
+        assert re_rows['B']['minimum'][0] == pytest.approx(float(np.min(re_b_cells)), rel=1e-12)
+        assert re_rows['B']['maximum'][0] == pytest.approx(float(np.max(re_b_cells)), rel=1e-12)
+
+    # Fully blocked opening must fail on both velocity and mass-flow paths.
+    cfg_blocked = _shanghai_like_cfg(
+        l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=8, ny=6, nz=3,
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.145, in_w=1e-21, out_ctr=0.037, out_w=0.042),
+    )
+    with pytest.raises(ValueError):
+        prepare_case(cfg_blocked, case_id='preflight-blocked-v')
+    with pytest.raises(ValueError):
+        prepare_inlet_mass_capacities(cfg_blocked)
+
     # Non-monotonic D_h counterexample at L=8 mm: t=0.3022362 -> 0.3022382 mm raises D_h.
     cfg_nm = _shanghai_like_cfg(
         l_mm=8.0, t_ctrl=[0.3022362, 0.3022372, 0.3022382],
         nx=8, ny=8, nz=3, ctrl_nx=1, ctrl_ny=3, order=1,
-        u_a=8.0, u_b=0.20, allow_extrap=True,
+        u_a=10.0, u_b=0.20, allow_extrap=True,
     )
     case_nm = prepare_case(cfg_nm, case_id='preflight-nonmono')
-    dh = case_nm.parameters['thermal_geometry']['fields']['D_h']
-    # Side A enters at i=0; verify actual inlet cells include the non-monotonic jump.
-    assert float(dh[0, -1, 0]) > float(dh[0, 0, 0])
-    # Verify preflight fails cleanly when inlet speed pushes open-inlet Re above upper Nu bound (allow=False).
+    dh_nm = case_nm.parameters['thermal_geometry']['fields']['D_h']
+    assert float(dh_nm[0, -1, 0]) > float(dh_nm[0, 0, 0])
+
+    # High-Re inlet must still fail under allow_extrap=False.
     cfg_high_re = _shanghai_like_cfg(
         l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60],
         nx=8, ny=8, nz=3, ctrl_nx=1, ctrl_ny=3, order=2,
@@ -595,66 +837,47 @@ def test_unified_preflight_velocity_massflow_reverse_port_and_nonmonotonic_dh():
         prepare_case(cfg_high_re, case_id='preflight-high-re')
 
 
-# ── 6. End-to-end G-3 admission, eligibility, and reload re-audit ────
+# ── 6. End-to-end G-3 admission, H1 tampering, Layer A smooth & legacy ──
 
 
 @pytest.mark.parametrize('with_other_transfers', [False, True])
 def test_end_to_end_g3_admission_eligibility_and_reload(with_other_transfers, tmp_path):
     if with_other_transfers:
-        # F-2 envelope + non-7/0.6 graded t -> has size, port, geometry, AND graded_t flags.
         cfg = _shanghai_like_cfg(
             l_mm=8.0, t_ctrl=[0.35, 0.45, 0.55],
-            nx=10, ny=6, nz=3, domain=(1.0, 0.25, 0.25),
+            nx=10, ny=6, nz=3, domain=(1.0, 0.25, 0.25), u_a=10.0, u_b=0.20,
         )
     else:
-        # Shanghai domain + 7/0.6 constant t -> NO size/port/geometry flags, ONLY graded_t_uncalibrated_closures.
+        # Clean single-flag 7/0.6 Shanghai control: u_a=10.0 inside Gyroid air calibration window [8.01, 22.45].
         cfg = _shanghai_like_cfg(
             l_mm=7.0, t_ctrl=[0.60, 0.60, 0.60],
-            nx=10, ny=6, nz=3, domain=(0.182, 0.042, 0.042),
+            nx=8, ny=6, nz=3, domain=(0.182, 0.042, 0.042), u_a=10.0, u_b=0.20,
+            bc_b=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
         )
 
     case = prepare_case(cfg, case_id=f'g3-{with_other_transfers}')
     result = run_case(case)
+    assert result.run_status['converged'] is True
 
     def _audit(field_result):
-        qual = evaluate(field_result).qualification
-        app_ev = field_result.metadata.get('applicability_evidence')
-        assert qual['design']['eligible'] is False
-        assert qual['optimization']['passed'] is False
-        assert 'graded_t_uncalibrated_closures' in (qual['design'].get('transfer_flags') or ())
-
-        # Without allow_calibration_transfer, must be rejected.
-        acc_strict = evaluate_research_acceptance(field_result, qual, allow_calibration_transfer=False)
-        claims_strict = claim_fields(
-            'bo_condition', qual, applicability_evidence=app_ev, study_acceptance=acc_strict,
-        )
-        pol_strict = detect_transfer_and_extrapolation_flags(
-            field_result.metadata, qual, claims_strict, acc_strict,
-        )
+        qual_strict, _, pol_strict = _audit_policy(field_result, allow_transfer=False)
+        assert qual_strict['design']['eligible'] is False
+        assert qual_strict['optimization']['passed'] is False
         assert pol_strict['formal_eligible'] is False
         assert pol_strict['exploration_eligible'] is False
 
-        # With allow_calibration_transfer (+ low-Re corner limit if needed), exploration_eligible=True, formal=False.
-        acc = evaluate_research_acceptance(
-            field_result, qual,
-            corner_limit=1.0,
-            allow_df_speed_admission=True,
-            allow_calibration_transfer=True,
-            include_low_re_margin=True,
-        )
-        claims = claim_fields(
-            'bo_condition', qual, applicability_evidence=app_ev, study_acceptance=acc,
-        )
-        pol = detect_transfer_and_extrapolation_flags(
-            field_result.metadata, qual, claims, acc,
-            max_low_re_heat_share_cap=1.0,
-            allow_low_re_within_margin=True,
-        )
+        qual, _, pol = _audit_policy(field_result, allow_transfer=True)
         assert pol['formal_eligible'] is False
         assert pol['exploration_eligible'] is True
         assert 'graded_t_uncalibrated_closures' in pol['exceptions_used']
         if with_other_transfers:
             assert 'graded_t_per_cell_rule_c' in pol['exceptions_used']
+        else:
+            # Clean single-flag control must have zero other transfer or speed extrapolation flags.
+            assert list(qual['design'].get('transfer_flags') or ()) == ['graded_t_uncalibrated_closures']
+            assert not (qual['design'].get('speed_extrapolation_flags') or ())
+            assert pol['transfer_flags'] == ['graded_t_uncalibrated_closures']
+            assert pol['extrapolation_flags'] == []
         assert 'scale_F' not in pol['drag_sources']['A']
         assert pol['drag_sources']['A']['scale_F_mode'] == 'field'
         return pol
@@ -662,10 +885,70 @@ def test_end_to_end_g3_admission_eligibility_and_reload(with_other_transfers, tm
     pol_mem = _audit(result)
     res_path = tmp_path / 'g3_result.h5'
     save_result(result, res_path)
+    # Selective readers using ArrayDescriptor must also validate cleanly on valid results.
+    header = load_result_header(res_path)
+    assert 'L_field_m' in header.available_design_fields
+    assert 'forchheimer_scale_A' in header.metadata['design_fields']
+    ta_field = load_result_field(res_path, 'Ta')
+    assert ta_field.values.shape == (10 if with_other_transfers else 8, 6, 3)
+
     pol_reloaded = _audit(load_result(res_path))
     assert pol_reloaded['exceptions_used'] == pol_mem['exceptions_used']
     assert pol_reloaded['formal_eligible'] is False
     assert pol_reloaded['exploration_eligible'] is True
+
+
+def test_h1_result_provenance_tampering_and_layer_a_smooth(tmp_path):
+    # Layer A (R2-N1): cfd_smooth graded_t_study=True without per_cell_hx_transfer stays exploration-only.
+    cfg_smooth = _shanghai_like_cfg(
+        l_mm=7.0, t_ctrl=[0.40, 0.50, 0.60],
+        nx=8, ny=6, nz=3, domain=(0.182, 0.042, 0.042),
+        per_cell=False, graded_t_study=True, df_mode='cfd_smooth', u_a=10.0, u_b=0.20,
+    )
+    res_smooth = run_case(prepare_case(cfg_smooth, case_id='layer-a-smooth'))
+    smooth_path = tmp_path / 'layer_a_smooth.h5'
+    save_result(res_smooth, smooth_path)
+    res_smooth_loaded = load_result(smooth_path)
+    qual_s, _, pol_s = _audit_policy(res_smooth_loaded, allow_transfer=True)
+    assert qual_s['design']['eligible'] is False
+    assert pol_s['formal_eligible'] is False
+    assert pol_s['exploration_eligible'] is True
+    assert pol_s['transfer_flags'] == ['graded_t_uncalibrated_closures']
+    _, _, pol_s_strict = _audit_policy(res_smooth_loaded, allow_transfer=False)
+    assert pol_s_strict['formal_eligible'] is False and pol_s_strict['exploration_eligible'] is False
+
+    # Layer B (H1): clean 7/0.6 Rule C result with no other transfer flags.
+    cfg_clean = _shanghai_like_cfg(
+        l_mm=7.0, t_ctrl=[0.60, 0.60, 0.60],
+        nx=8, ny=6, nz=3, domain=(0.182, 0.042, 0.042), u_a=10.0, u_b=0.20,
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
+    )
+    ref = run_case(prepare_case(cfg_clean, case_id='h1-clean'))
+    h1_tampers = [
+        ('drop_graded_t_study', lambda m: m['parameters'].pop('graded_t_study')),
+        ('drop_scale_field_a', lambda m: m['design_fields'].pop('forchheimer_scale_A')),
+        ('bad_campaign_a', lambda m: m['parameters']['df_application']['A'].__setitem__('campaign', 'invalid')),
+        ('drop_b_scale_f', lambda m: m['parameters']['df_application']['B'].pop('scale_F')),
+        ('wrong_eff_min', lambda m: m['effective_settings']['flow']['sides']['A'].__setitem__('scale_F_min', 9.0)),
+    ]
+    for label, patch_fn in h1_tampers:
+        bad_res = _tamper_result(ref, metadata_patch=patch_fn)
+        with pytest.raises(ValueError):
+            save_result(bad_res, tmp_path / f'bad_res_{label}.h5')
+        raw_res_path = tmp_path / f'raw_bad_res_{label}.h5'
+        hdf5_data.write_record(raw_res_path, bad_res, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result(raw_res_path)
+        with pytest.raises(ValueError):
+            load_result_header(raw_res_path)
+        with pytest.raises(ValueError):
+            load_result_field(raw_res_path, 'Ta')
+        # In-memory re-audit must also block BOTH formal and exploration eligibility.
+        qual_b, _, pol_b = _audit_policy(bad_res, allow_transfer=True)
+        assert qual_b['design']['eligible'] is False, label
+        assert qual_b['optimization']['passed'] is False, label
+        assert pol_b['formal_eligible'] is False, label
+        assert pol_b['exploration_eligible'] is False, label
 
 
 def test_legacy_continuous_frozen_transfer_remains_rejected():
@@ -673,25 +956,10 @@ def test_legacy_continuous_frozen_transfer_remains_rejected():
     cfg_legacy = _shanghai_like_cfg(
         l_mm=7.0, t_ctrl=[0.55, 0.60, 0.60],
         nx=10, ny=6, nz=3, domain=(0.182, 0.042, 0.042),
-        per_cell=False, graded_t_study=False, t_wall_ref=0.60,
+        per_cell=False, graded_t_study=False, t_wall_ref=0.60, u_a=10.0,
     )
     case = prepare_case(cfg_legacy, case_id='legacy-cont-reject')
     result = run_case(case)
-    qual = evaluate(result).qualification
-    app_ev = result.metadata.get('applicability_evidence')
-    acc = evaluate_research_acceptance(
-        result, qual,
-        corner_limit=1.0,
-        allow_df_speed_admission=True,
-        allow_calibration_transfer=True,
-        include_low_re_margin=True,
-    )
-    claims = claim_fields('bo_condition', qual, applicability_evidence=app_ev, study_acceptance=acc)
-    pol = detect_transfer_and_extrapolation_flags(
-        result.metadata, qual, claims, acc,
-        max_low_re_heat_share_cap=1.0,
-        allow_low_re_within_margin=True,
-    )
+    _, _, pol = _audit_policy(result, allow_transfer=True)
     assert pol['formal_eligible'] is False
     assert pol['exploration_eligible'] is False
-

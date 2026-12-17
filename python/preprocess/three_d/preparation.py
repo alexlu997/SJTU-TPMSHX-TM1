@@ -83,6 +83,7 @@ def _parameters(config, uniform, context):
         params['per_cell_hx_transfer'] = True
     if config.flags.graded_t_study:
         params['graded_t_study'] = True
+        params['study_reference_geometry_mm'] = [float(geometry.L_cell_mm), float(geometry.t_wall_mm)]
     if solver.require_enthalpy_update_on_temperature:
         params['require_enthalpy_update_on_temperature'] = True
     for name, variable, default, selected in (

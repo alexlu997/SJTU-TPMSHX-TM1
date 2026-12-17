@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -213,6 +214,47 @@ int check_per_cell_hx_transfer() {
     CHECK(out.prepared.sides[0].drag_evidence.scale_forchheimer_mode == "field");
     CHECK(out.prepared.sides[0].drag_evidence.geometry_application == "graded-t-per-cell-rule-c");
     CHECK(out.prepared.sides[0].drag_evidence.transfer_policy.empty());
+
+    auto expect_throws = [](auto&& fn) -> bool {
+        try {
+            fn();
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(expect_throws([&] {
+        (void)p::gyroid_air_hx_sf_batch({l_vals, 2}, {t_vals, 1});
+    }));
+    const double nan_val = std::numeric_limits<double>::quiet_NaN();
+    const double bad_t[]{0.6, nan_val};
+    CHECK(expect_throws([&] {
+        (void)p::gyroid_air_hx_sf_batch({l_vals, 2}, {bad_t, 2});
+    }));
+    CHECK(expect_throws([&] {
+        p::CaseInput2D cfg2{};
+        (void)p::prepare_flow_case_2d({cfg2, std::nullopt}, opt, {});
+    }));
+    CHECK(expect_throws([&] {
+        auto bad = cfg;
+        bad.geometry.topology = tpmshx::Topology::diamond;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }));
+    CHECK(expect_throws([&] {
+        auto bad = cfg;
+        bad.df_mode = 0;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }));
+    CHECK(expect_throws([&] {
+        auto bad = cfg;
+        bad.sides[1].fluid = tpmshx::Fluid::co2;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }));
+    CHECK(expect_throws([&] {
+        auto bad = cfg;
+        bad.continuous->decision_mm[1] = 8.0 + 5e-10;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }));
     return 0;
 }
 

@@ -366,6 +366,11 @@ void SavedVolumeRun::initialize(const VolumeInput* in, const VolumeControl* c,
 }
 
 Full3DPhase SavedVolumeRun::phase() const { return impl_->run->phase(); }
+VolumeArray SavedVolumeRun::owned_scale_field(size_t side) const noexcept {
+    if (!impl_) return {};
+    const auto& view = side == 0 ? impl_->data.a.forchheimer_scale_field : impl_->data.b.forchheimer_scale_field;
+    return {view.data, view.size};
+}
 Full3DPhase SavedVolumeRun::advance() { return volume_work([&] { return impl_->run->advance_step(); }); }
 Full3DPhase SavedVolumeRun::advance_complete() { return volume_work([&] { return impl_->run->advance(); }); }
 

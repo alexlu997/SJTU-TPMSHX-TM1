@@ -116,6 +116,7 @@ private:
     std::string result_id_, table_directory_;
     void initialize(const VolumeInput*, const VolumeControl*, const tpmshx_energy_options_v2*,
                     const tpmshx_model_h_iteration_options_v1*, const VolumeHostControl&, const RunStateRecord*);
+    VolumeArray owned_scale_field(size_t side) const noexcept;
     std::unique_ptr<VolumeRaw> transfer();
 };
 }  // namespace tpmshx::stages

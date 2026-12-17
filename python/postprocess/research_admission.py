@@ -88,8 +88,11 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
     metadata = getattr(field, 'metadata', None)
     if not isinstance(metadata, Mapping):
         return transfer_flags, speed_flags
-    params = metadata.get('parameters')
-    if isinstance(params, Mapping) and params.get('graded_t_study') is True:
+    from tm1.data_types.persistence_validation import audit_result_rule_c
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(metadata, getattr(field, 'grid', None))
+    if rule_c_issues:
+        _add_transfer('graded_t_provenance_invalid')
+    if layer_a or layer_b:
         _add_transfer('graded_t_uncalibrated_closures')
     for side in ('A', 'B'):
         for src in _side_df_sources(field, side):
@@ -385,21 +388,30 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
     metadata = getattr(field, 'metadata', None)
     params = metadata.get('parameters') if isinstance(metadata, Mapping) else None
     params = params if isinstance(params, Mapping) else {}
+    from tm1.data_types.persistence_validation import audit_result_rule_c
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(metadata, getattr(field, 'grid', None))
+    if rule_c_issues:
+        reasons.append(f'graded_t_provenance_invalid:{rule_c_issues[0]}')
 
     for flag in transfer_flags:
         if flag.endswith(':df_velocity_extrapolated'):
             continue
         if flag == 'graded_t_uncalibrated_closures':
-            grid = getattr(field, 'grid', None)
-            is_3d = isinstance(grid, Mapping) and grid.get('dimension') == 3
-            if (params.get('graded_t_study') is True and is_3d
-                    and params.get('delta_levelset', 0.) == 0.
-                    and bool(params.get('continuous_field'))
-                    and not params.get('zone_grid_cells')):
-                admitted_flags.append(flag)
-                exceptions.append('graded_t_uncalibrated_closures')
-            else:
-                reasons.append(f'unapproved_transfer:{flag} (missing explicit 3D continuous graded_t_study provenance)')
+            if rule_c_issues or not layer_a:
+                reasons.append(f'unapproved_transfer:{flag} (invalid graded_t_study provenance)')
+                continue
+            if layer_b:
+                hx_failed = False
+                for side_name in ('A', 'B'):
+                    fl_s, topo_s = _side_fluid_and_topology(field, side_name)
+                    hx_ok, hx_why = _approved_hx_source(fl_s, topo_s, _side_df_sources(field, side_name))
+                    if not hx_ok:
+                        reasons.append(f'unapproved_transfer:{flag} (side {side_name}: {hx_why})')
+                        hx_failed = True
+                if hx_failed:
+                    continue
+            admitted_flags.append(flag)
+            exceptions.append('graded_t_uncalibrated_closures')
             continue
         if ':' not in flag:
             reasons.append(f'unapproved_transfer:{flag}')

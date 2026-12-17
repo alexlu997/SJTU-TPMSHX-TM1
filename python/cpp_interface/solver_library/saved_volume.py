@@ -1,5 +1,6 @@
 """Normalize a saved 3D case before the solver borrows its fields."""
 from collections.abc import Mapping
+import math
 import os
 import sys
 
@@ -298,9 +299,14 @@ def pack_input(case, shape, cell_mm, nu):
             scale_f_scalar = 1.0
             scale_f_field = _field(design['forchheimer_scale_A'], shape)
         else:
-            raw_scale_f = correction.get('scale_F', 1.)
-            if raw_scale_f is None:
-                raise ValueError(f'scalar scale_F_mode for side {label} requires numeric scale_F')
+            if cfg.get('per_cell_hx_transfer') and label == 'B':
+                if not isinstance(correction, Mapping) or 'scale_F' not in correction or correction['scale_F'] is None:
+                    raise ValueError('per_cell_hx_transfer requires explicit numeric df_application.B.scale_F')
+                raw_scale_f = correction['scale_F']
+            else:
+                raw_scale_f = correction.get('scale_F', 1.)
+                if raw_scale_f is None:
+                    raise ValueError(f'scalar scale_F_mode for side {label} requires numeric scale_F')
             scale_f_scalar = number(raw_scale_f)
             scale_f_field = None
         sides.append(dict(
@@ -332,11 +338,46 @@ def pack_input(case, shape, cell_mm, nu):
     )
 
 
+def _verify_packed_sides(case, sides, shape):
+    """Verify packed side inputs match validated case scale-field and water-scalar contracts."""
+    from tm1.data_types.persistence_validation import forchheimer_scale_digest
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+
+    if not isinstance(sides, (tuple, list)) or len(sides) != 2:
+        raise ValueError('packed saved 3D data requires two sides')
+    cfg = case.parameters
+    field_mode = bool(cfg.get('per_cell_hx_transfer', False))
+    side_a, side_b = sides[0], sides[1]
+    field_a = side_a.get('forchheimer_scale_field')
+    field_b = side_b.get('forchheimer_scale_field')
+    if field_b is not None and np.asarray(field_b).size != 0:
+        raise ValueError('packed side B forbids forchheimer_scale_field')
+    if not field_mode:
+        if field_a is not None and np.asarray(field_a).size != 0:
+            raise ValueError('scalar scale_F_mode forbids packed forchheimer_scale_field on side A')
+        return
+    if field_a is None:
+        raise ValueError('per_cell_hx_transfer requires packed forchheimer_scale_field on side A')
+    arr_a = np.asarray(field_a)
+    expected_a = np.asarray(case.design_fields['forchheimer_scale_A'], dtype=np.float64)
+    if arr_a.dtype.kind != 'f' or arr_a.shape != tuple(shape) or not np.array_equal(arr_a, expected_a):
+        raise ValueError('packed side A forchheimer_scale_field disagrees with validated case field')
+    recorded_sha = ((cfg.get('df_application') or {}).get('A') or {}).get('scale_F_sha256')
+    if forchheimer_scale_digest(arr_a) != recorded_sha:
+        raise ValueError('packed side A forchheimer_scale_field digest disagrees with df_application.A')
+    if number(side_a['scales'][1]) != 1.0:
+        raise ValueError('packed side A in field mode requires neutral scalar scale_F=1.0')
+    water_sf = float(load_preparation_df_parameters()['hx']['sf']['water']['Gyroid'])
+    if not math.isclose(number(side_b['scales'][1]), water_sf, rel_tol=1e-12, abs_tol=1e-15):
+        raise ValueError('packed side B scale_F disagrees with calibrated hx.sf.water.Gyroid')
+
+
 def finish_saved_case(case, data, cell_mm, wall_mm, nu):
     """Attach saved-case evidence, model resources, and axis maps after run controls."""
     from tm1.data_types.persistence_validation import validate_forchheimer_scale_field
 
     validate_forchheimer_scale_field(case, data['shape'])
+    _verify_packed_sides(case, data['sides'], data['shape'])
     cfg = case.parameters
     prepared = cfg['prepared']
     ranges = _ranges(case.metadata.get('applicability_inputs', ()))

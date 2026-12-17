@@ -349,7 +349,16 @@ def detect_transfer_and_extrapolation_flags(
     if not isinstance(df_meta, Mapping):
         df_meta = {}
     meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
-    if isinstance(params, Mapping) and params.get('graded_t_study') is True:
+    from tm1.data_types.persistence_validation import audit_result_rule_c
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(field_metadata)
+    if rule_c_issues:
+        transfer_flags.append('graded_t_provenance_invalid')
+        transfer_sources.append({
+            'side': 'shared',
+            'flag': 'graded_t_provenance_invalid',
+            'reason': rule_c_issues[0],
+        })
+    if layer_a or layer_b:
         transfer_flags.append('graded_t_uncalibrated_closures')
         transfer_sources.append({
             'side': 'shared',
