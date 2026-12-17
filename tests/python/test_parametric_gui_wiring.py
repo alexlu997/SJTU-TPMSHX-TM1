@@ -1900,6 +1900,10 @@ def test_single_point_fine_check_submit_cancel_and_stale_revision(window, tmp_pa
     rep_done["verified_pareto_indices"] = [0]
     rep_done["history"][0]["point_verification_status"] = "passed_exploration"
     rep_done["history"][0]["fine_objectives"] = dict(rep_done["history"][0]["objectives"], R=0.74, U=1.12)
+    rep_done["history"][0]["fine_batch"] = {
+        "status": "completed",
+        "conditions": [{"condition_id": "C1", "status": "completed"}],
+    }
     rep_done["fine_checks"] = {
         "0": {
             "design_index": 0, "point_verification_status": "passed_exploration",
@@ -2055,6 +2059,9 @@ def test_load_parametric_design_populates_3d_single_run_and_clears_old(window, t
     loaded_dict["solver"]["Nz"] = 10
     loaded_dict["flags"]["port_wall_refine"] = False
     loaded_dict["flags"]["fixed_port_x_cells"] = [2, 11, 22, 11, 2]
+    loaded_dict["flags"]["temp_unit"] = "K"
+    loaded_dict["bc_A"]["uniform_inlet_2d"] = False
+    loaded_dict["bc_B"]["uniform_inlet_2d"] = False
     loaded_dict["fluid_A"]["T_in_K"] = 435.0
     loaded_dict["fluid_A"]["P_in_Pa"] = 185000.0
     loaded_dict["fluid_A"]["mass_flow_kg_s"] = 0.04
@@ -2089,7 +2096,10 @@ def test_load_parametric_design_populates_3d_single_run_and_clears_old(window, t
         on_ok(res)
 
     monkeypatch.setattr(window, "_form_query", _fake_query)
-    # Seed stale single-run result to confirm load clears it.
+    # Seed stale single-run result and °C display unit to confirm load clears stale result and switches to K.
+    if window._temp_unit != "C":
+        window._toggle_temp_unit()
+    assert window._temp_unit == "C"
     window.cache.set_result("3d", _result("3d"))
     assert window.cache.has_any_results()
 
@@ -2112,6 +2122,17 @@ def test_load_parametric_design_populates_3d_single_run_and_clears_old(window, t
     assert (cfg_after.solver.Nx, cfg_after.solver.Ny, cfg_after.solver.Nz) == (48, 22, 10)
     assert list(cfg_after.flags.fixed_port_x_cells) == [2, 11, 22, 11, 2]
     assert cfg_after.fluid_A.mass_flow_kg_s == 0.04 and cfg_after.fluid_B.mass_flow_kg_s == 0.16
+    # R1-L3: explicitly verify the two known GUI-derivation / display differences and 3D-relevant equality.
+    after_d = cfg_after.to_dict()
+    expected_d = deepcopy(loaded_dict)
+    assert window._temp_unit == "K" and after_d["flags"]["temp_unit"] == "K"
+    assert after_d["fluid_A"]["T_in_K"] == 435.0 and after_d["fluid_B"]["T_in_K"] == 305.0
+    assert expected_d["bc_A"]["uniform_inlet_2d"] is False and after_d["bc_A"]["uniform_inlet_2d"] is True
+    assert expected_d["bc_B"]["uniform_inlet_2d"] is False and after_d["bc_B"]["uniform_inlet_2d"] is True
+    for side in ("bc_A", "bc_B"):
+        expected_d[side].pop("uniform_inlet_2d", None)
+        after_d[side].pop("uniform_inlet_2d", None)
+    assert after_d == expected_d
     assert prep_calls == []
 
     # Pending design without fine batch must lock grid combo to coarse only.
@@ -2196,7 +2217,7 @@ def test_quick_to_bo_passes_initial_values_only_without_converting_dt_or_hot_q(w
     )
     qd = window.quick_design
     before_rows = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
-    qd.last_result = {"cases": {1: bad_case}, "params": params, "all": [design], "feasible": [design]}
+    qd.last_result = {"cases": {1: bad_case}, "case_list": [bad_case], "params": params, "all": [design], "feasible": [design]}
     qd._feasible_rows = [design]
     qd._selected_row = 0
     qd.transfer_to_parametric_bo()
@@ -2211,7 +2232,7 @@ def test_quick_to_bo_passes_initial_values_only_without_converting_dt_or_hot_q(w
             cold_fluid="water", T_in_c=300.0, P_in_c=150000.0, mdot_c=0.12,
             dPlim_h=0.05, dPlim_c=0.02, **duty_kw,
         )
-        qd.last_result = {"cases": {1: case_ok}, "params": params, "all": [design], "feasible": [design]}
+        qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": params, "all": [design], "feasible": [design]}
         qd._feasible_rows = [design]
         qd._selected_row = 0
         qd.transfer_to_parametric_bo()
@@ -2250,7 +2271,7 @@ def test_quick_to_bo_converts_dp_fractions_per_side_and_shows_both_units(window)
         cold_fluid="water", T_in_c=310.0, P_in_c=150000.0, mdot_c=0.14,
         Q=None, dT=25.0, dPlim_h=0.06, dPlim_c=0.0,  # X1: non-positive dPlim_c must stay blank, never invented
     )
-    qd.last_result = {"cases": {1: c1, 2: c2}, "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design], "feasible": [design]}
+    qd.last_result = {"cases": {1: c1, 2: c2}, "case_list": [c1, c2], "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design], "feasible": [design]}
     qd._feasible_rows = [design]
     qd._selected_row = 0
     qd.transfer_to_parametric_bo()
@@ -2266,3 +2287,427 @@ def test_quick_to_bo_converts_dp_fractions_per_side_and_shows_both_units(window)
     assert "4%" in banner and "9600 Pa" in banner
     assert "2.5%" in banner and "3000 Pa" in banner
     assert "6%" in banner and "18000 Pa" in banner
+
+
+def test_r2_h1_quick_to_bo_duplicate_case_ids_rejected_via_record_reader(window, tmp_path):
+    """R1-H1 + V1: preserve full ordered case_list through real record reader and reject duplicate case IDs."""
+    from tm1.applications.design import record
+    from tm1.applications.design.cases import load_cases
+    from tm1.applications.design.sizing import Design
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    qd = window.quick_design
+    design = Design(
+        True, topo="Gyroid", l=6.8, t=0.45, arrangement="cross", s=0.10, height=0.10, Lx=0.20,
+        V=0.002, weight=2.0, dP_hot_max=0.02, dP_cold_max=0.01, Re_hot_max=1000.0, Re_cold_max=200.0, percase=[],
+    )
+    header = "case,hot_fluid,T_in_h_K,P_in_h_kPa,mdot_h,cold_fluid,T_in_c_K,P_in_c_kPa,mdot_c,dT_h_K,dPlim_h,dPlim_c\n"
+    dup_csv = tmp_path / "dup_cases.csv"
+    dup_csv.write_text(
+        header
+        + "1,air,430,200,0.08,water,300,150,0.12,25,0.05,0.02\n"
+        + "1,air,450,210,0.09,water,305,160,0.13,30,0.04,0.03\n",
+        encoding="utf-8",
+    )
+    dup_cases = load_cases(dup_csv)
+    assert len(dup_cases) == 2 and [c.case for c in dup_cases] == [1, 1]
+
+    rec_dup = tmp_path / "dup" / record.FILE_NAME
+    rec_dup.parent.mkdir()
+    record.write(
+        rec_dup, cases_file=str(dup_csv), cases=dup_cases,
+        options={"mode": "fixed", "arrangement": "cross", "rho_s": 7900.0, "df_mode": "cfd_smooth"},
+        designs=[design], termination_reason="completed", elapsed_s=0.1,
+        provenance={"status": "not_recorded", "reason": "test"},
+    )
+    qd._params = {"rho_s": 7900.0, "arrangement": "cross"}
+    res_dup = qd._read_result(rec_dup)
+    assert len(res_dup["case_list"]) == 2
+    qd._show_result(res_dup)
+    qd._select_feasible_row(0)
+
+    before_rows = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+    qd.transfer_to_parametric_bo()
+    assert not page.is_parametric_mode()
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before_rows
+    assert "无法转入参数优化" in qd._qd_status.text()
+
+    # Control: distinct case IDs 1, 2 pass through the same record reader and create 2 ordered rows.
+    ok_csv = tmp_path / "ok_cases.csv"
+    ok_csv.write_text(
+        header
+        + "1,air,430,200,0.08,water,300,150,0.12,25,0.05,0.02\n"
+        + "2,air,450,210,0.09,water,305,160,0.13,30,0.04,0.03\n",
+        encoding="utf-8",
+    )
+    rec_ok = tmp_path / "ok" / record.FILE_NAME
+    rec_ok.parent.mkdir()
+    record.write(
+        rec_ok, cases_file=str(ok_csv), cases=load_cases(ok_csv),
+        options={"mode": "fixed", "arrangement": "cross", "rho_s": 7900.0, "df_mode": "cfd_smooth"},
+        designs=[design], termination_reason="completed", elapsed_s=0.1,
+        provenance={"status": "not_recorded", "reason": "test"},
+    )
+    res_ok = qd._read_result(rec_ok)
+    assert [c.case for c in res_ok["case_list"]] == [1, 2]
+    qd._show_result(res_ok)
+    qd._select_feasible_row(0)
+    qd.transfer_to_parametric_bo()
+    assert page.is_parametric_mode()
+    assert [r.to_raw_dict()["condition_id"] for r in cfg_w._cond_rows] == ["C1", "C2"]
+
+    # V1: no fallback to cases.values() when case_list is empty/missing.
+    page.set_optimization_mode("continuous")
+    qd.last_result = {**res_ok, "case_list": []}
+    qd._select_feasible_row(0)
+    assert not qd.to_parametric_bo_btn.isEnabled()
+    qd.transfer_to_parametric_bo()
+    assert not page.is_parametric_mode()
+
+
+def test_r2_h2_quick_to_bo_preserves_m_max_and_v_max(window):
+    """R1-H2: Quick Design handoff must never clear user-entered M_max or V_max."""
+    from tm1.applications.design.cases import DesignCase
+    from tm1.applications.design.sizing import Design
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    qd = window.quick_design
+    cfg_w.m_max_edit.setText("2.5")
+    cfg_w.v_max_edit.setText("0.004")
+
+    design = Design(True, topo="Gyroid", l=6.8, t=0.45, arrangement="cross", s=0.10, height=0.10, Lx=0.20)
+    case_ok = DesignCase(
+        case=1, hot_fluid="air", T_in_h=430.0, P_in_h=200000.0, mdot_h=0.08,
+        cold_fluid="water", T_in_c=300.0, P_in_c=150000.0, mdot_c=0.12,
+        Q=None, dT=25.0, dPlim_h=0.05, dPlim_c=0.02,
+    )
+    qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design], "feasible": [design]}
+    qd._feasible_rows = [design]
+    qd._selected_row = 0
+    qd.transfer_to_parametric_bo()
+
+    assert page.is_parametric_mode()
+    assert cfg_w.m_max_edit.text() == "2.5"
+    assert cfg_w.v_max_edit.text() == "0.004"
+    args = cfg_w.build_study_arguments(page.capture_case())
+    assert args["parametric_requirements"]["M_max_kg"] == pytest.approx(2.5)
+    assert args["parametric_requirements"]["V_max_m3"] == pytest.approx(0.004)
+
+
+def test_r2_h3_quick_to_bo_keeps_compatible_port_template_and_refuses_grid_conflict(window, monkeypatch):
+    """R1-H3 + V2: keep compatible port_template; refuse grid/arrangement conflict before mutating widgets, 0 prepare_case."""
+    from tm1.applications.design.cases import DesignCase
+    from tm1.applications.design.sizing import Design
+    from tm1.preprocess import api as preprocess_api
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    qd = window.quick_design
+    prep_calls: list[Any] = []
+    monkeypatch.setattr(preprocess_api, "prepare_case", lambda *a, **kw: prep_calls.append((a, kw)))
+
+    design_cross = Design(True, topo="Gyroid", l=6.8, t=0.45, arrangement="cross", s=0.10, height=0.10, Lx=0.20)
+    case_ok = DesignCase(
+        case=1, hot_fluid="air", T_in_h=430.0, P_in_h=200000.0, mdot_h=0.08,
+        cold_fluid="water", T_in_c=300.0, P_in_c=150000.0, mdot_c=0.12,
+        Q=None, dT=25.0, dPlim_h=0.05, dPlim_c=0.02,
+    )
+
+    # 1. Fixed port grid + compatible shanghai_staggered -> preserves shanghai_staggered (does NOT reset to full_open).
+    window.case_files._set_study_grid([2, 11, 22, 11, 2])
+    window.combo_grid.setCurrentIndex(2)
+    window.le_Nx.setText("48")
+    cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("shanghai_staggered"))
+    qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design_cross], "feasible": [design_cross]}
+    qd._feasible_rows = [design_cross]
+    qd._selected_row = 0
+    qd.transfer_to_parametric_bo()
+    assert page.is_parametric_mode()
+    assert cfg_w.port_template.currentData() == "shanghai_staggered"
+
+    # 2. Fixed port grid + incompatible full_open -> refused by public backend check BEFORE mutating widgets.
+    page.set_optimization_mode("continuous")
+    cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("full_open"))
+    cfg_w.clear_quick_seed()
+    before_rows = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+    before_dens = cfg_w.solid_density.text()
+    qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": {"rho_s": 8123.0, "arrangement": "cross"}, "all": [design_cross], "feasible": [design_cross]}
+    qd.transfer_to_parametric_bo()
+    assert not page.is_parametric_mode()
+    assert cfg_w.port_template.currentData() == "full_open"
+    assert cfg_w.solid_density.text() == before_dens
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before_rows
+    assert cfg_w.quick_seed_banner.isHidden()
+    assert "无法转入参数优化" in qd._qd_status.text()
+
+    # 3. shanghai_staggered + Quick counterflow -> refused BEFORE mutating widgets.
+    cfg_w.port_template.setCurrentIndex(cfg_w.port_template.findData("shanghai_staggered"))
+    design_counter = Design(True, topo="Gyroid", l=6.8, t=0.45, arrangement="counter", s=0.10, height=0.10, Lx=0.20)
+    qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": {"rho_s": 8123.0, "arrangement": "counter"}, "all": [design_counter], "feasible": [design_counter]}
+    qd.transfer_to_parametric_bo()
+    assert not page.is_parametric_mode()
+    assert cfg_w.port_template.currentData() == "shanghai_staggered"
+    assert cfg_w.arrangement.currentData() == "cross"
+    assert "无法转入参数优化" in qd._qd_status.text()
+    assert prep_calls == []
+
+
+def test_r2_h4_d1_export_restored_after_early_cancel_and_validation_failure(window, tmp_path, monkeypatch):
+    """R1-H4: D1 Pareto export button and menu action must re-enable after early cancel and start-validation failure."""
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    warnings: list[Any] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **kw: warnings.append(a))
+    page = window.optimization
+    page.set_optimization_mode("continuous")
+    window.workbench.switch_tab("pareto")
+    d1_report = {
+        "schema_version": 1,
+        "status": "completed",
+        "termination_reason": "completed",
+        "stage": "finished",
+        "method": "qlognehvi",
+        "dimension": 3,
+        "design_budget": 1,
+        "n_evaluated": 1,
+        "n_usable": 1,
+        "n_failed": 0,
+        "n_feasible": 1,
+        "n_pareto": 1,
+        "pareto_indices": [0],
+        "baseline": {"status": "completed", "objectives": {"heat_gain_percent": 0.0, "pressure_ratio": 1.0}},
+        "conditions": [{"condition_id": "C1"}],
+        "history": [
+            {
+                "index": 0, "phase": "initial", "status": "completed", "feasible": True,
+                "directory": "design_0000",
+                "objectives": {"heat_gain_percent": 8.5, "pressure_ratio": 0.92},
+                "metrics": {"heat_gain_percent": 8.5, "pressure_ratio": 0.92},
+            }
+        ],
+    }
+    page.last_output_dir = tmp_path
+    page.show_pareto(d1_report)
+    page._sync_export_menu_action()
+    assert page.export_pareto_button.isEnabled()
+    assert page._act_export_pareto.isEnabled()
+
+    # 1. Early cancel before any report output -> busy ends -> D1 export restored.
+    submitted: list[str] = []
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda k, _r, _a, _c: submitted.append(k))
+    page.start()
+    assert len(submitted) == 1 and not page.export_pareto_button.isEnabled()
+    page._job_state(submitted[0], {"state": "cancelled", "error": None, "outputs": {}})
+    page._sync_export_menu_action()
+    assert page.is_idle()
+    assert page.export_pareto_button.isEnabled()
+    assert page._act_export_pareto.isEnabled()
+
+    # 2. Start validation failure (empty Nx) -> busy ends -> D1 export restored and menu action exports CSV.
+    old_nx = window.le_Nx.text()
+    window.le_Nx.setText("")
+    try:
+        page.start()
+    finally:
+        window.le_Nx.setText(old_nx)
+    page._sync_export_menu_action()
+    assert page.is_idle()
+    assert page.export_pareto_button.isEnabled()
+    assert page._act_export_pareto.isEnabled()
+
+    out_csv = tmp_path / "d1_export.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(out_csv), "CSV (*.csv)"))
+    page._act_export_pareto.trigger()
+    assert warnings == []
+    assert out_csv.is_file() and out_csv.stat().st_size > 0
+
+
+def test_r2_m1_l1_fine_check_errors_and_failed_reload_reset_header_and_keep_old_report(window, tmp_path, monkeypatch):
+    """R1-M1 & R1-L1: fine-check errors and failed reloads reset header status, keep old report, and skip success toast."""
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    study_dir = tmp_path / "study_err"
+    study_dir.mkdir()
+    rep = _parametric_report(n_conditions=1, has_q_min=True, recommendation_track="not_final_checked", fine_checks={})
+    rep["history"][0]["point_verification_status"] = "pending_fine_check"
+    rep["recommendation_revision"] = 3
+    rep["recommended_indices"] = []
+    rep["verified_pareto_indices"] = []
+    rep["coarse_pareto_indices"] = [0]
+    (study_dir / "optimization.json").write_text(json.dumps(rep), encoding="utf-8")
+
+    page.last_output_dir = study_dir
+    page.show_pareto(rep)
+    page.select_design(0)
+
+    toasts: list[tuple[str, str]] = []
+    monkeypatch.setattr(window.dialogs, "notify", lambda msg, kind="info", **_kw: toasts.append((kind, str(msg))))
+
+    # 1. Sync submit_job failure resets header status from "细网复核中…" to err.
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("worker down")))
+    page.run_single_fine_check()
+    assert page.is_idle() and page.stack.currentIndex() == 2
+    assert page.status_badge_spec()[0] == "err" and "细网复核中" not in page.status_badge_spec()[1]
+    assert page.report["recommendation_revision"] == 3
+
+    # 2. Worker failed terminal resets header status to err and keeps old report.
+    submitted: list[str] = []
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda k, _r, _a, _c: submitted.append(k))
+    page.run_single_fine_check()
+    assert page.status_badge_spec() == ("run", "细网复核中…")
+    page._job_state(submitted[-1], {"state": "failed", "error": {"message": "solver boom", "details": {}}, "outputs": {}})
+    assert page.is_idle() and page.stack.currentIndex() == 2
+    assert page.status_badge_spec()[0] == "err" and "细网复核中" not in page.status_badge_spec()[1]
+    assert page.report["recommendation_revision"] == 3
+
+    # 3. Completed fine check with unreadable record resets header status to err and keeps old report.
+    monkeypatch.setattr(panel, "read_record", lambda _p: (_ for _ in ()).throw(ValueError("corrupt json")))
+    page.run_single_fine_check()
+    page._job_state(submitted[-1], {"state": "completed", "error": None, "outputs": {"report": str(study_dir / "optimization.json")}})
+    assert page.is_idle() and page.stack.currentIndex() == 2
+    assert page.status_badge_spec()[0] == "err" and "细网复核中" not in page.status_badge_spec()[1]
+    assert page.report["recommendation_revision"] == 3
+
+    # 4. Stale fine check when reload fails: keeps old revision, emits error (no "已重载最新记录" toast).
+    toasts.clear()
+    page.run_single_fine_check()
+    page._job_state(submitted[-1], {
+        "state": "failed",
+        "error": {"code": "optimization.stale_recommendation", "message": "stale", "details": {}},
+        "outputs": {},
+    })
+    assert page.is_idle() and page.report["recommendation_revision"] == 3
+    assert page.status_badge_spec()[0] == "err"
+    assert not any("已重载最新记录" in msg for _, msg in toasts)
+    assert any(k == "error" for k, _ in toasts)
+
+    # 5. Stale export when reload fails: aborts export, keeps old revision, emits error (no "已重载最新结果" toast).
+    newer = deepcopy(rep)
+    newer["recommendation_revision"] = 9
+    (study_dir / "optimization.json").write_text(json.dumps(newer), encoding="utf-8")
+    toasts.clear()
+    page.export_pareto_data()
+    assert page.report["recommendation_revision"] == 3
+    assert page.status_badge_spec()[0] == "err"
+    assert not any("已重载最新结果" in msg for _, msg in toasts)
+    assert any(k == "error" for k, _ in toasts)
+
+
+def test_r2_m2_quick_to_bo_banner_widgets_and_request_share_exact_bounds(window):
+    """R1-M2: Quick->BO banner text, 2-decimal spinboxes, and submitted bounds must match identically and contain seed."""
+    from tm1.applications.design.cases import DesignCase
+    from tm1.applications.design.sizing import Design
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    qd = window.quick_design
+    design = Design(True, topo="Gyroid", l=6.8234, t=0.4567, arrangement="cross", s=0.10, height=0.10, Lx=0.20)
+    case_ok = DesignCase(
+        case=1, hot_fluid="air", T_in_h=430.0, P_in_h=200000.0, mdot_h=0.08,
+        cold_fluid="water", T_in_c=300.0, P_in_c=150000.0, mdot_c=0.12,
+        Q=None, dT=25.0, dPlim_h=0.05, dPlim_c=0.02,
+    )
+    qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design], "feasible": [design]}
+    qd._feasible_rows = [design]
+    qd._selected_row = 0
+    qd.transfer_to_parametric_bo()
+
+    l_lo, l_hi = cfg_w.var_bounds["L_cell_mm"][0].value(), cfg_w.var_bounds["L_cell_mm"][1].value()
+    t_lo, t_hi = cfg_w.var_bounds["t_wall_mm"][0].value(), cfg_w.var_bounds["t_wall_mm"][1].value()
+    assert (l_lo, l_hi) == (5.82, 7.83)
+    assert (t_lo, t_hi) == (0.35, 0.56)
+    banner = cfg_w.quick_seed_label.text()
+    assert "L [5.82, 7.83] mm" in banner and "t [0.35, 0.56] mm" in banner
+    args = cfg_w.build_study_arguments(page.capture_case())
+    assert args["parametric_space"]["bounds"] == [[5.82, 7.83], [0.35, 0.56]]
+    assert args["parametric_space"]["initial_candidates"] == [[6.8234, 0.4567]]
+
+
+def test_r2_m3_same_prefix_condition_ids_distinguishable_and_combo_tooltip_set(window):
+    """R1-M3: same-prefix long condition IDs stay distinguishable in combo, tooltip shows full ID, drawer fits 1280x720."""
+    from PySide6.QtWidgets import QApplication, QScrollArea
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    id_cold = "Shanghai@2026@InletGroup@cold"
+    id_hot = "Shanghai@2026@InletGroup@hot"
+    rep = _parametric_report(n_conditions=2, has_q_min=True, recommendation_track="exploration")
+    rep["conditions"][0]["condition_id"] = id_cold
+    rep["conditions"][1]["condition_id"] = id_hot
+    rep["parametric_requirements"]["conditions"] = {
+        id_cold: rep["parametric_requirements"]["conditions"]["C1"],
+        id_hot: rep["parametric_requirements"]["conditions"]["C2"],
+    }
+    page.show_pareto(rep)
+    page.select_design(0)
+
+    cb = page.parametric_cond_combo
+    assert cb.count() == 2
+    assert cb.itemText(0) != cb.itemText(1)
+    assert cb.itemData(0) == id_cold and cb.itemData(1) == id_hot
+    assert cb.toolTip() == id_cold
+    cb.setCurrentIndex(1)
+    assert cb.toolTip() == id_hot
+
+    orig_size = window.size()
+    window.show()
+    try:
+        window.resize(1280, 720)
+        window.workbench.switch_tab("pareto")
+        window.appearance.select_drawer_tab("opt", 1, open_drawer=True)
+        QApplication.processEvents()
+        scroll = next(
+            s for s in window.inspector_drawer.findChildren(QScrollArea)
+            if s.isAncestorOf(page._selected_drawer_body)
+        )
+        assert scroll.horizontalScrollBar().maximum() == 0
+        assert page._selected_drawer_body.width() <= scroll.viewport().width()
+    finally:
+        window.resize(orig_size)
+        window.hide()
+
+
+def test_r2_l2_fine_grid_requires_completed_fine_batch_no_inference(window):
+    """R1-L2: fine grid selector requires a completed fine_batch entry; no fallback inference from fine_constraint_checks."""
+    from tm1.applications.gui.ui.parametric_opt_state import has_completed_fine_grid
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    rep = _parametric_report(
+        n_conditions=2, has_q_min=True, recommendation_track="exploration",
+        fine_checks={
+            "0": {
+                "design_index": 0, "point_verification_status": "passed_exploration",
+                "fine_constraint_checks": {
+                    "C1": {"Q_W": 68500.0, "dP_A_Pa": 18200.0, "dP_B_Pa": 9100.0},
+                    "C2": {"Q_W": 71000.0, "dP_A_Pa": 21000.0, "dP_B_Pa": 10500.0},
+                },
+                "rounding": {"applied": True, "analytic_feasible": True, "rounded_x_decision": [6.1, 0.4]},
+            }
+        },
+    )
+    rep["history"][0].pop("fine_batch", None)
+    assert not has_completed_fine_grid(rep, rep["history"][0], "C1")
+    page.show_pareto(rep)
+    page.select_design(0)
+    assert page.parametric_grid_combo.count() == 1
+    assert page.parametric_grid_combo.currentData() == "coarse"
+
+    # With fine_batch having C1 completed and C2 failed -> only C1 unlocks fine grid.
+    rep["history"][0]["fine_batch"] = {
+        "status": "failed",
+        "conditions": [
+            {"condition_id": "C1", "status": "completed"},
+            {"condition_id": "C2", "status": "failed"},
+        ],
+    }
+    assert has_completed_fine_grid(rep, rep["history"][0], "C1")
+    assert not has_completed_fine_grid(rep, rep["history"][0], "C2")
+    page.show_pareto(rep)
+    page.select_design(0)
+    page.parametric_cond_combo.setCurrentIndex(page.parametric_cond_combo.findData("C1"))
+    assert page.parametric_grid_combo.currentData() == "fine"
+    page.parametric_cond_combo.setCurrentIndex(page.parametric_cond_combo.findData("C2"))
+    assert page.parametric_grid_combo.count() == 1 and page.parametric_grid_combo.currentData() == "coarse"

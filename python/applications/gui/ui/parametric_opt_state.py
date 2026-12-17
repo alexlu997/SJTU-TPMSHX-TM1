@@ -542,9 +542,7 @@ def has_completed_fine_grid(
             isinstance(c, Mapping) and c.get("condition_id") == condition_id and c.get("status") == "completed"
             for c in fine_batch["conditions"]
         )
-    st = str(row.get("point_verification_status") or fc.get("point_verification_status") or "")
-    fcc = fc.get("fine_constraint_checks")
-    return st in ("passed_formal", "passed_exploration", "flipped") and isinstance(fcc, Mapping) and condition_id in fcc
+    return False
 
 
 def preset_from_loaded_parametric_design(window, cfg: Any) -> dict[str, Any]:
@@ -685,8 +683,8 @@ def build_quick_to_bo_seed(
     study.validate_condition_air_pressures(backend_rows, case_fluid_a, case_fluid_b, error_text=air_pressure_limit_error_zh)
 
     def _window_bounds(val: float, half: float, lo_lim: float, hi_lim: float) -> tuple[float, float]:
-        lo = max(lo_lim, round(val - half, 4))
-        hi = min(hi_lim, round(val + half, 4))
+        lo = max(lo_lim, math.floor((val - half) * 100.0 + 1e-12) / 100.0)
+        hi = min(hi_lim, math.ceil((val + half) * 100.0 - 1e-12) / 100.0)
         if hi <= lo:
             lo, hi = lo_lim, hi_lim
         return lo, hi

@@ -731,7 +731,7 @@ class QuickDesignPage(QWidget):
         window = self._window
         if window._close_pending or self._selected_row is None or not self.last_result:
             return
-        cases = list((self.last_result.get("cases") or {}).values())
+        cases = list(self.last_result.get("case_list") or ())
         if not (0 <= self._selected_row < len(self._feasible_rows)) or not cases:
             return
         opt = getattr(window, "optimization", None)
@@ -747,10 +747,10 @@ class QuickDesignPage(QWidget):
                 case_fluid_a=fluids["A"],
                 case_fluid_b=fluids["B"],
             )
+            opt.seed_from_quick_design(seed)
         except (ValueError, TypeError) as exc:
             self._set_status(f"无法转入参数优化：{exc}", kind="warn", short_text="无法转入")
             return
-        opt.seed_from_quick_design(seed)
 
     @Slot()
     def submit(self):
@@ -900,6 +900,7 @@ class QuickDesignPage(QWidget):
             "partial": body["partial"], "case_limits": record.case_limits(body),
             "elapsed_s": body["elapsed_s"], "record_path": str(path),
             "cases": {row["case"]: record.design_case(row) for row in body["inputs"]["cases"]},
+            "case_list": [record.design_case(row) for row in body["inputs"]["cases"]],
             "verification_3d": body.get("verification_3d"),
             "screening_df_mode": screening_df_mode,
             "screening_drag_note": screening_drag_note,
@@ -1269,7 +1270,7 @@ class QuickDesignPage(QWidget):
         self.verification_panel.title.setText(f"三维复核 · {d.topo} · {d.l:g} / {d.t:g} mm")
         self.verification_panel.set_result((self.last_result or {}).get("verification_3d"),
                                            self._verified_entries.get(id(d)))
-        self.to_parametric_bo_btn.setEnabled(bool((self.last_result or {}).get("cases")))
+        self.to_parametric_bo_btn.setEnabled(bool((self.last_result or {}).get("case_list")))
         self._sync_peek_visibility()
 
     def _sync_peek_visibility(self) -> None:

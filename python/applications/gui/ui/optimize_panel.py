@@ -1893,18 +1893,38 @@ class OptimizationPage(QWidget):
                 return row
         return None
 
+    @staticmethod
+    def _elide_condition_labels(cids: list[str], max_len: int = 22) -> list[str]:
+        head = (max_len - 1) // 2
+        tail = max_len - 1 - head
+        raw = [c if len(c) <= max_len else f"{c[:head]}…{c[-tail:]}" for c in cids]
+        counts: dict[str, int] = {}
+        for lbl in raw:
+            counts[lbl] = counts.get(lbl, 0) + 1
+        seen: dict[str, int] = {}
+        out: list[str] = []
+        for lbl in raw:
+            if counts[lbl] == 1:
+                out.append(lbl)
+                continue
+            seen[lbl] = seen.get(lbl, 0) + 1
+            suffix = f"#{seen[lbl]}"
+            keep = max(4, max_len - len(suffix) - 1)
+            h2, t2 = keep // 2, keep - keep // 2
+            base = lbl if len(lbl) + len(suffix) <= max_len else f"{lbl[:h2]}…{lbl[-t2:]}"
+            out.append(f"{base}{suffix}")
+        return out
+
     def _populate_parametric_actions(self, report: dict[str, Any], row: dict[str, Any]) -> None:
         prev_cid = self.parametric_cond_combo.currentData()
         self.parametric_cond_combo.blockSignals(True)
         self.parametric_cond_combo.clear()
-        for cond in report.get("conditions") or ():
-            cid = str(cond.get("condition_id") or "")
-            if cid:
-                disp = cid if len(cid) <= 22 else cid[:19] + "…"
-                self.parametric_cond_combo.addItem(disp, cid)
-                self.parametric_cond_combo.setItemData(
-                    self.parametric_cond_combo.count() - 1, cid, Qt.ItemDataRole.ToolTipRole
-                )
+        cids = [str(cond.get("condition_id") or "") for cond in (report.get("conditions") or ()) if cond.get("condition_id")]
+        for cid, disp in zip(cids, self._elide_condition_labels(cids)):
+            self.parametric_cond_combo.addItem(disp, cid)
+            self.parametric_cond_combo.setItemData(
+                self.parametric_cond_combo.count() - 1, cid, Qt.ItemDataRole.ToolTipRole
+            )
         if prev_cid is not None and (idx := self.parametric_cond_combo.findData(prev_cid)) >= 0:
             self.parametric_cond_combo.setCurrentIndex(idx)
         self.parametric_cond_combo.blockSignals(False)
@@ -1915,6 +1935,7 @@ class OptimizationPage(QWidget):
     def _refresh_parametric_grid_selector(self, *_args) -> None:
         row = self._selected_parametric_row()
         cid = self.parametric_cond_combo.currentData()
+        self.parametric_cond_combo.setToolTip(str(cid or ""))
         has_fine = has_completed_fine_grid(self.report, row, cid)
         self.parametric_grid_combo.blockSignals(True)
         self.parametric_grid_combo.clear()
@@ -1931,6 +1952,10 @@ class OptimizationPage(QWidget):
     def _sync_parametric_actions(self) -> None:
         if not is_parametric_report(self.report):
             self._parametric_action_bar.hide()
+            usable = isinstance(self.report, dict) and self.report.get("status") != "running" and any(
+                isinstance(r, dict) and r.get("status") == "completed" for r in (self.report.get("history") or ())
+            )
+            self.export_pareto_button.setEnabled(self.is_idle() and usable)
             return
         idle = self.is_idle()
         has_dir = self.last_output_dir is not None
@@ -1954,6 +1979,7 @@ class OptimizationPage(QWidget):
         if not self.is_idle():
             self._report_notice("无法转入参数优化", "当前优化任务仍在运行，请等待结束后再转入。", kind="warn")
             return False
+        self.parametric_config.validate_quick_seed_compatibility(self.capture_case(), seed)
         self.parametric_config.apply_quick_seed(seed)
         self.set_optimization_mode("parametric")
         if self._shell_attached:
@@ -2005,6 +2031,8 @@ class OptimizationPage(QWidget):
             self._active_study_dir = None
             self._fine_check_design_id = None
             self.fine_check_button.setText("单点细网复核")
+            self._status_kind = "err"
+            self._status_short = "复核失败"
             self._report_notice("单点细网复核启动失败", str(exc), kind="err")
         finally:
             self._launching = False
@@ -2288,8 +2316,10 @@ class OptimizationPage(QWidget):
     def _reload_parametric_study(self, study_dir: Path, reselect_id: int | None) -> bool:
         try:
             saved = read_record(study_dir / "optimization.json")["body"]
-        except (OSError, ValueError, KeyError) as exc:
-            self._report_notice("读取优化记录失败", f"{type(exc).__name__}: {exc}", kind="err")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._status_kind = "err"
+            self._status_short = "读取失败"
+            self._report_notice("读取优化记录失败", f"{type(exc).__name__}: {exc}（已保留当前已加载版本）", kind="err")
             return False
         self.last_output_dir = study_dir
         self.show_pareto(saved)
@@ -2303,7 +2333,11 @@ class OptimizationPage(QWidget):
         if state == "completed":
             report_file = (data.get("outputs") or {}).get("report")
             target_dir = Path(report_file).parent if report_file else study_dir
-            if target_dir is not None and self._reload_parametric_study(target_dir, design_id):
+            if target_dir is None:
+                self._status_kind = "err"
+                self._status_short = "复核失败"
+                self._report_notice("单点细网复核失败", "未返回优化记录路径，已保留当前已加载版本。", kind="err")
+            elif self._reload_parametric_study(target_dir, design_id):
                 self._report_notice("单点细网复核完成", f"已更新方案 #{design_id} 细网复核结果。", kind="ok")
             return
         if state == "cancelled":
@@ -2312,14 +2346,19 @@ class OptimizationPage(QWidget):
             self._report_notice("细网复核已取消", "已保留原优化结果。", kind="warn")
             return
         if isinstance(problem, dict) and problem.get("code") == "optimization.stale_recommendation":
-            if study_dir is not None:
-                self._reload_parametric_study(study_dir, design_id)
-            self._report_notice(
-                "已重载最新记录",
-                "检测到更新的推荐版本，迟到细网结果未覆盖当前结果，已重载最新记录。",
-                kind="warn",
-            )
+            if study_dir is None:
+                self._status_kind = "err"
+                self._status_short = "读取失败"
+                self._report_notice("读取优化记录失败", "缺少研究目录，无法重载最新记录（已保留当前已加载版本）。", kind="err")
+            elif self._reload_parametric_study(study_dir, design_id):
+                self._report_notice(
+                    "已重载最新记录",
+                    "检测到更新的推荐版本，迟到细网结果未覆盖当前结果，已重载最新记录。",
+                    kind="warn",
+                )
             return
+        self._status_kind = "err"
+        self._status_short = "复核失败"
         self._report_notice("单点细网复核失败", error or "细网复核未完成", kind="err")
 
     def _terminal(self, report, error, directory):
@@ -2504,8 +2543,8 @@ class OptimizationPage(QWidget):
                 self._report_notice("Pareto 导出失败", f"读取磁盘 optimization.json 失败：{exc}", kind="err")
                 return
             if raw_disk.get("recommendation_revision") != report.get("recommendation_revision"):
-                self._reload_parametric_study(study_dir, None)
-                self._report_notice("记录版本已更新", "磁盘记录版本已更新，已重载最新结果，请重新导出。", kind="warn")
+                if self._reload_parametric_study(study_dir, None):
+                    self._report_notice("记录版本已更新", "磁盘记录版本已更新，已重载最新结果，请重新导出。", kind="warn")
                 return
             export_report = raw_disk
             export_kwargs["study_dir"] = study_dir

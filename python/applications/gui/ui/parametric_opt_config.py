@@ -853,6 +853,41 @@ class ParametricConfigWidget(QWidget):
         self.quick_seed_banner.hide()
         self.changed.emit()
 
+    def validate_quick_seed_compatibility(self, config, seed: QuickToBoSeed) -> None:
+        """Check current port_template against Case grid and Quick arrangement via public backend validators."""
+        backend_rows = [
+            {
+                "condition_id": str(row["condition_id"]),
+                **{k: float(row[k]) for k, _ in _COND_REQUIRED_LABELS},
+            }
+            for row in seed.conditions
+        ]
+        active = list(seed.active_variables)
+        bounds = [list(seed.bounds[v]) for v in active]
+        try:
+            space = build_parametric_space(
+                study.condition_inputs(config, backend_rows),
+                variables=active,
+                bounds=bounds,
+                port_template=self._build_port_template(seed.arrangement),
+                arrangement=seed.arrangement,
+                objective_mode="pareto_q_dp",
+                solid_density_kg_m3=float(seed.solid_density_kg_m3),
+                screen_rounded=False,
+                screen_air_1d_df=False,
+                screen_inlet_re=False,
+            )
+        except ValueError as exc:
+            raise ValueError(f"当前端口模板与算例网格或流动布置不兼容：{exc}") from exc
+        chk = space.check_analytic_feasibility([float(seed.initial_candidate[v]) for v in active])
+        grid_prefixes = (
+            "coarse_grid_invalid:", "discrete_port_mask_empty:", "discrete_port_span_lt2:",
+            "port_out_of_face:", "port_below_min_width:", "port_z_out_of_face:", "port_z_below_min_width:",
+        )
+        bad = [str(r) for r in (chk.get("reasons") or ()) if str(r).startswith(grid_prefixes)]
+        if bad:
+            raise ValueError(f"当前端口模板与算例网格不兼容：{'; '.join(bad)}")
+
     def apply_quick_seed(self, seed: QuickToBoSeed) -> None:
         """Validate and apply a Quick Design handoff seed with manual (signature-free) condition rows."""
         if not isinstance(seed, QuickToBoSeed) or not (1 <= len(seed.conditions) <= 4):
@@ -863,13 +898,9 @@ class ParametricConfigWidget(QWidget):
             raise ValueError("快速设计实体密度无效")
         self.objective_mode.set_value("pareto_q_dp")
         self.envelope_mode.set_value("fixed")
-        if (pt_idx := self.port_template.findData("full_open")) >= 0:
-            self.port_template.setCurrentIndex(pt_idx)
         if (arr_idx := self.arrangement.findData(seed.arrangement)) >= 0:
             self.arrangement.setCurrentIndex(arr_idx)
         self.solid_density.setValue(float(seed.solid_density_kg_m3))
-        self.m_max_edit.setText("")
-        self.v_max_edit.setText("")
         self._clear_condition_rows()
         for row in seed.conditions:
             clean_row = {k: v for k, v in row.items() if k != "case_signature"}
@@ -894,11 +925,12 @@ class ParametricConfigWidget(QWidget):
         """Return currently enabled and checked decision variable names."""
         return [k for k in ALL_PARAMETRIC_VARIABLES if self.var_checks[k].isEnabled() and self.var_checks[k].isChecked()]
 
-    def _build_port_template(self) -> str | dict[str, Any]:
+    def _build_port_template(self, arrangement: str | None = None) -> str | dict[str, Any]:
         kind = str(self.port_template.currentData() or "full_open")
         if kind != "partial_template":
             return kind
-        return {"kind": "partial_template", "side_B": {"dir": 3 if self.arrangement.currentData() == "cross" else 1, **{k: float(v) for k, v in _SHANGHAI_PORT_RATIOS.items()}}}
+        arr = str(arrangement or self.arrangement.currentData() or "cross")
+        return {"kind": "partial_template", "side_B": {"dir": 3 if arr == "cross" else 1, **{k: float(v) for k, v in _SHANGHAI_PORT_RATIOS.items()}}}
 
     def build_study_arguments(self, config) -> dict[str, Any]:
         """Validate all drawer inputs via GUI checks and backend space/requirement validators."""

@@ -873,7 +873,7 @@ def test_quick_to_bo_button_enabled_on_selection_and_respects_busy_opt(win, monk
     assert not qd.to_parametric_bo_btn.isEnabled()
     design = Design(True, topo="Gyroid", l=7.0, t=0.5, arrangement="cross", s=0.1, height=0.1, Lx=0.2, V=0.002,
                     weight=2.0, dP_hot_max=0.02, dP_cold_max=0.01, Re_hot_max=1000.0, Re_cold_max=200.0, percase=[])
-    qd.last_result = {"cases": {1: _CASE}, "params": {"rho_s": 7900.0, "arrangement": "cross"},
+    qd.last_result = {"cases": {1: _CASE}, "case_list": [_CASE], "params": {"rho_s": 7900.0, "arrangement": "cross"},
                       "all": [design], "feasible": [design], "best": design, "partial": False,
                       "termination_reason": "completed", "case_limits": []}
     qd._fill_table([design], partial=False)
