@@ -10,7 +10,7 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from tm1.applications.optimization import optimization_job as study
@@ -32,7 +32,7 @@ from tm1.postprocess.verification_policy import FINE_DP_METRIC_TOL, FINE_METRIC_
 
 from .colormap_popover import ToggleSwitch
 from .inspector_drawer import BandHeader
-from .parametric_opt_state import format_fine_check_tolerance_text
+from .parametric_opt_state import QuickToBoSeed, format_fine_check_tolerance_text
 from .quick_design_panel import _SegmentedChoice
 from .theme import RADIUS_INPUT, get_theme
 from .window_config import config_from_window, fluid_types_from_window, mass_flow_active
@@ -63,6 +63,7 @@ _ALLOWED_DRAFT_KEYS = frozenset({
     "M_max_kg", "V_max_m3", "conditions", "envelope_mode", "port_template", "arrangement",
     "active_variables", "bounds", "method", "parameters", "allow_low_re_corners",
     "allow_df_speed_admission", "allow_calibration_transfer", "fine_check",
+    "quick_seed", "quick_seed_banner",
 })
 
 
@@ -267,6 +268,15 @@ def validate_parametric_draft(draft: Any) -> None:
         kf, ex = fc.get("k_fine", DEFAULT_K_FINE), fc.get("max_extra_after_flips", DEFAULT_MAX_EXTRA_AFTER_FLIPS)
         if type(kf) is not int or not (1 <= kf <= MAX_K_FINE) or type(ex) is not int or not (0 <= ex <= MAX_EXTRA_AFTER_FLIPS):
             raise ValueError("参数优化草稿字段 fine_check 参数范围无效。")
+    if "quick_seed" in draft:
+        qs = draft["quick_seed"]
+        if (
+            not isinstance(qs, Mapping) or not qs
+            or any(k not in ALL_PARAMETRIC_VARIABLES or not _is_finite_num(v) for k, v in qs.items())
+        ):
+            raise ValueError("参数优化草稿字段 quick_seed 格式无效。")
+    if "quick_seed_banner" in draft and not isinstance(draft["quick_seed_banner"], str):
+        raise ValueError("参数优化草稿字段 quick_seed_banner 须为字符串。")
 
 
 class _RawNumberEdit(QLineEdit):
@@ -378,6 +388,8 @@ class ParametricConfigWidget(QWidget):
         super().__init__(parent)
         self._form, self._cond_rows = form, []
         self._var_specs = _variable_specs()
+        self._quick_seed: dict[str, float] | None = None
+        self._quick_seed_banner_text: str = ""
         t = get_theme()
         self._qss = (
             f"QLineEdit, QAbstractSpinBox, QComboBox {{ background: {t['inp_bg']}; color: {t['inp_fg']}; border: 1px solid {t['inp_border']}; border-radius: {RADIUS_INPUT}px; padding: 2px 6px; font-size: 12px; }}"
@@ -437,6 +449,39 @@ class ParametricConfigWidget(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+
+        self.quick_seed_banner = QWidget()
+        self.quick_seed_banner.setStyleSheet("background: transparent; border: none;")
+        qbw = QVBoxLayout(self.quick_seed_banner)
+        qbw.setContentsMargins(16, 8, 16, 4)
+        qbw.setSpacing(0)
+        qb_card = QFrame()
+        qb_card.setStyleSheet(
+            f"QFrame {{ background: {t['canvas']}; border: 1px solid {t['border']}; border-radius: {RADIUS_INPUT}px; }}"
+        )
+        qb_lay = QVBoxLayout(qb_card)
+        qb_lay.setContentsMargins(10, 6, 10, 6)
+        qb_lay.setSpacing(4)
+        self.quick_seed_label = QLabel("")
+        self.quick_seed_label.setWordWrap(True)
+        self.quick_seed_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.quick_seed_label.setMinimumWidth(0)
+        self.quick_seed_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self.quick_seed_label.setStyleSheet(f"color: {t['sub']}; font-size: 11px; background: transparent; border: none;")
+        qb_lay.addWidget(self.quick_seed_label)
+        self.clear_quick_seed_btn = QPushButton("清除快速设计初值")
+        self.clear_quick_seed_btn.setFixedHeight(22)
+        self.clear_quick_seed_btn.setMinimumWidth(0)
+        self.clear_quick_seed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_quick_seed_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {t['sub']}; border: 1px solid {t['border']}; "
+            f"border-radius: 4px; padding: 0 8px; font-size: 10.5px; }} QPushButton:hover {{ color: {t['fg']}; }}"
+        )
+        self.clear_quick_seed_btn.clicked.connect(self.clear_quick_seed)
+        qb_lay.addWidget(self.clear_quick_seed_btn, 0, Qt.AlignmentFlag.AlignRight)
+        qbw.addWidget(qb_card)
+        self.quick_seed_banner.hide()
+        root.addWidget(self.quick_seed_banner)
 
         root.addWidget(BandHeader("目标与材料", collapsible=False, tokens=t))
         obj_body, obj_grid = self._grid_box()
@@ -800,6 +845,51 @@ class ParametricConfigWidget(QWidget):
         self.notice_emitted.emit("工况导入成功", f"已导入 {len(rows)} 个参数优化工况" + ("（文件未含限值，请填写压降上限）" if validated_req is None else "与性能限值"), "ok")
         self.changed.emit()
 
+    def clear_quick_seed(self) -> None:
+        """Clear stored Quick Design initial candidate seed and hide the banner."""
+        self._quick_seed = None
+        self._quick_seed_banner_text = ""
+        self.quick_seed_label.clear()
+        self.quick_seed_banner.hide()
+        self.changed.emit()
+
+    def apply_quick_seed(self, seed: QuickToBoSeed) -> None:
+        """Validate and apply a Quick Design handoff seed with manual (signature-free) condition rows."""
+        if not isinstance(seed, QuickToBoSeed) or not (1 <= len(seed.conditions) <= 4):
+            raise ValueError("快速设计初值数据无效")
+        if any(row.get("case_signature") is not None for row in seed.conditions):
+            raise ValueError("快速设计转入的工况行不得携带算例页快照签名")
+        if not _is_finite_num(seed.solid_density_kg_m3) or float(seed.solid_density_kg_m3) <= 0.0:
+            raise ValueError("快速设计实体密度无效")
+        self.objective_mode.set_value("pareto_q_dp")
+        self.envelope_mode.set_value("fixed")
+        if (pt_idx := self.port_template.findData("full_open")) >= 0:
+            self.port_template.setCurrentIndex(pt_idx)
+        if (arr_idx := self.arrangement.findData(seed.arrangement)) >= 0:
+            self.arrangement.setCurrentIndex(arr_idx)
+        self.solid_density.setValue(float(seed.solid_density_kg_m3))
+        self.m_max_edit.setText("")
+        self.v_max_edit.setText("")
+        self._clear_condition_rows()
+        for row in seed.conditions:
+            clean_row = {k: v for k, v in row.items() if k != "case_signature"}
+            self._append_condition_row(clean_row)
+        self._sync_ui()
+        active_set = set(seed.active_variables)
+        for k, chk in self.var_checks.items():
+            if chk.isEnabled():
+                chk.setChecked(k in active_set)
+        for k, (lo_v, hi_v) in seed.bounds.items():
+            if k in self.var_bounds:
+                self.var_bounds[k][0].setValue(float(lo_v))
+                self.var_bounds[k][1].setValue(float(hi_v))
+        self._quick_seed = {k: float(v) for k, v in seed.initial_candidate.items()}
+        self._quick_seed_banner_text = str(seed.banner_text)
+        self.quick_seed_label.setText(self._quick_seed_banner_text)
+        self.quick_seed_banner.setVisible(bool(self._quick_seed_banner_text))
+        self._sync_ui()
+        self.changed.emit()
+
     def active_variables(self) -> list[str]:
         """Return currently enabled and checked decision variable names."""
         return [k for k in ALL_PARAMETRIC_VARIABLES if self.var_checks[k].isEnabled() and self.var_checks[k].isChecked()]
@@ -858,7 +948,11 @@ class ParametricConfigWidget(QWidget):
             req_conds[cid] = lim
         study.validate_condition_air_pressures(cond_rows, config.fluid_A.type, config.fluid_B.type, error_text=air_pressure_limit_error_zh)
         solid_dens = _parse_pos_float(self.solid_density.text(), "实体密度 [kg/m³]")
-        space = {"variables": active, "bounds": bounds, "port_template": self._build_port_template(), "arrangement": arr}
+        space: dict[str, Any] = {"variables": active, "bounds": bounds, "port_template": self._build_port_template(), "arrangement": arr}
+        if self._quick_seed and all(v in self._quick_seed for v in active):
+            seed_vec = [float(self._quick_seed[v]) for v in active]
+            if all(lo <= val <= hi for val, (lo, hi) in zip(seed_vec, bounds)):
+                space["initial_candidates"] = [seed_vec]
         reqs: dict[str, Any] = {"objective_mode": obj_mode, "heat_aggregation": str(self.heat_aggregation.currentData() or "worst_ratio"), "solid_density_kg_m3": solid_dens, "material_label": self.material_label.text().strip() or _DEFAULT_MATERIAL_ZH, "conditions": req_conds}
         for key, edit, cap in (("M_max_kg", self.m_max_edit, "质量上限 M_max [kg]"), ("V_max_m3", self.v_max_edit, "体积上限 V_max [m³]")):
             if (val := _parse_pos_float(edit.text(), cap, allow_empty=True)) is not None:
@@ -894,6 +988,7 @@ class ParametricConfigWidget(QWidget):
             "allow_low_re_corners": bool(self.sw_low_re.isChecked()), "allow_df_speed_admission": bool(self.sw_df_speed.isChecked()),
             "allow_calibration_transfer": bool(self.sw_cal_transfer.isChecked()),
             "fine_check": {"enabled": bool(self.sw_fine_check.isChecked()), "k_fine": int(self.spin_k_fine.value()), "max_extra_after_flips": int(self.spin_max_extra.value())},
+            **({"quick_seed": deepcopy(self._quick_seed), "quick_seed_banner": self._quick_seed_banner_text} if self._quick_seed else {}),
         }
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
@@ -932,4 +1027,15 @@ class ParametricConfigWidget(QWidget):
         self.sw_fine_check.setChecked(bool(fc.get("enabled", True)))
         self.spin_k_fine.setValue(int(fc.get("k_fine", DEFAULT_K_FINE)))
         self.spin_max_extra.setValue(int(fc.get("max_extra_after_flips", DEFAULT_MAX_EXTRA_AFTER_FLIPS)))
+        qs = state.get("quick_seed")
+        if isinstance(qs, Mapping) and qs:
+            self._quick_seed = {str(k): float(v) for k, v in qs.items()}
+            self._quick_seed_banner_text = str(state.get("quick_seed_banner") or "")
+            self.quick_seed_label.setText(self._quick_seed_banner_text)
+            self.quick_seed_banner.setVisible(bool(self._quick_seed_banner_text))
+        else:
+            self._quick_seed = None
+            self._quick_seed_banner_text = ""
+            self.quick_seed_label.clear()
+            self.quick_seed_banner.hide()
         self._sync_ui()

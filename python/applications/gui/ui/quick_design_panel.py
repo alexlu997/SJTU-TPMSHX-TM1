@@ -723,6 +723,36 @@ class QuickDesignPage(QWidget):
             self._set_status(f"无法载入复核算例：{exc}", kind="err", short_text="载入失败")
 
     @Slot()
+    def transfer_to_parametric_bo(self) -> None:
+        """Pass the selected Quick Design candidate as initial values into parametric 3D BO."""
+        from .parametric_opt_state import build_quick_to_bo_seed
+        from .window_config import fluid_types_from_window
+
+        window = self._window
+        if window._close_pending or self._selected_row is None or not self.last_result:
+            return
+        cases = list((self.last_result.get("cases") or {}).values())
+        if not (0 <= self._selected_row < len(self._feasible_rows)) or not cases:
+            return
+        opt = getattr(window, "optimization", None)
+        if opt is None or not opt.is_idle():
+            self._set_status("无法转入参数优化：优化任务运行中，请等待完成后重试。", kind="warn", short_text="优化运行中")
+            return
+        try:
+            fluids = fluid_types_from_window(window)
+            seed = build_quick_to_bo_seed(
+                self._feasible_rows[self._selected_row],
+                cases,
+                self.last_result.get("params") or {},
+                case_fluid_a=fluids["A"],
+                case_fluid_b=fluids["B"],
+            )
+        except (ValueError, TypeError) as exc:
+            self._set_status(f"无法转入参数优化：{exc}", kind="warn", short_text="无法转入")
+            return
+        opt.seed_from_quick_design(seed)
+
+    @Slot()
     def submit(self):
         if self._window._close_pending:
             return
@@ -754,6 +784,7 @@ class QuickDesignPage(QWidget):
         self.selected_panel.set_data(None)
         self.verification_panel.set_result(None, None)
         self.verification_panel.hide()
+        self.to_parametric_bo_btn.setEnabled(False)
         execution = "单进程串行（桌面包）" if args["jobs"] == 1 else "并行候选"
         if params["mode"] == "fixed":
             execution = "单候选定尺"
@@ -1077,6 +1108,7 @@ class QuickDesignPage(QWidget):
             self._selected_row = None
             self.peek_card.set_design(None)
             self.selected_panel.set_data(None)
+            self.to_parametric_bo_btn.setEnabled(False)
         QTimer.singleShot(0, self, self._balance_table_columns)
 
     def _populate_volume_dp(self, result: dict[str, Any]) -> None:
@@ -1237,6 +1269,7 @@ class QuickDesignPage(QWidget):
         self.verification_panel.title.setText(f"三维复核 · {d.topo} · {d.l:g} / {d.t:g} mm")
         self.verification_panel.set_result((self.last_result or {}).get("verification_3d"),
                                            self._verified_entries.get(id(d)))
+        self.to_parametric_bo_btn.setEnabled(bool((self.last_result or {}).get("cases")))
         self._sync_peek_visibility()
 
     def _sync_peek_visibility(self) -> None:
@@ -1823,6 +1856,26 @@ class QuickDesignPage(QWidget):
         self.verification_panel.options_changed.connect(self._clear_verification)
         self.verification_panel.hide()
         sel_lay.addWidget(self.verification_panel)
+        handoff_bar = QWidget(self._selected_drawer_body)
+        handoff_bar.setStyleSheet("background: transparent;")
+        hb_lay = QHBoxLayout(handoff_bar)
+        hb_lay.setContentsMargins(16, 8, 16, 4)
+        hb_lay.setSpacing(6)
+        self.to_parametric_bo_btn = QPushButton("转入参数优化")
+        self.to_parametric_bo_btn.setFixedHeight(28)
+        self.to_parametric_bo_btn.setMinimumWidth(0)
+        self.to_parametric_bo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.to_parametric_bo_btn.setEnabled(False)
+        self.to_parametric_bo_btn.setStyleSheet(
+            f"QPushButton {{ background: {t['panel']}; color: {t['fg']}; "
+            f"border: 1px solid {t['border']}; border-radius: {RADIUS_BTN}px; "
+            "padding: 0 12px; font-size: 12px; font-weight: 500; }"
+            f"QPushButton:hover {{ background: {t['hover']}; border-color: {t['border_strong']}; }}"
+            f"QPushButton:disabled {{ color: {t['tert']}; border-color: {t['border']}; }}"
+        )
+        self.to_parametric_bo_btn.clicked.connect(self.transfer_to_parametric_bo)
+        hb_lay.addWidget(self.to_parametric_bo_btn, 1)
+        sel_lay.addWidget(handoff_bar)
         sel_lay.addWidget(self.selected_panel)
         sel_lay.addStretch(1)
 

@@ -47,6 +47,7 @@ def window(win):
         if cfg_w.var_checks[key].isEnabled():
             cfg_w.var_checks[key].setChecked(key in ("L_cell_mm", "t_wall_mm"))
     cfg_w._seed_initial_row()
+    cfg_w.clear_quick_seed()
     cfg_w._sync_ui()
     return win
 
@@ -1493,15 +1494,39 @@ def test_r4_m3_l1_zero_prepare_case_on_hidden_page_d1_typing_and_restore(window,
     cfg_w.use_current_condition()
     assert len(calls) == 1
 
-    # Reset counter: switching to D1, capturing preset, editing D1 controls, typing PinA with cached result,
-    # and restoring an out-of-window velocity preset must invoke prepare_case ZERO times.
+    # Reset counter: switching to D1, capturing preset, editing D1 controls, typing PinA with a real cached
+    # result containing run_provenance.preset (test_passive.py method), and restoring an out-of-window velocity
+    # preset must invoke prepare_case ZERO times while really capturing each intermediate pressure.
+    from types import SimpleNamespace
+    from PySide6.QtTest import QTest
+    from tm1.applications.gui.ui.ui_builders import reveal_parameter
+
     calls.clear()
     preset_ok = window.case_files.capture_current_preset("vel-r4")
     page.set_optimization_mode("continuous")
+    d1_preset = window.case_files.capture_current_preset("d1-r4")
     page.parameters["n_init"].setValue(page.parameters["n_init"].value() + 1)
-    window.cache.run_provenance = {"preset": deepcopy(preset_ok)}
-    for txt in ("2", "21", "210"):
-        window.le_PinA.setText(txt)
+    page.edit_common_settings()
+    reveal_parameter(window, window.le_PinA)
+    QTest.qWait(50)
+    window.le_PinA.setFocus()
+    window.le_PinA.selectAll()
+    captured_pressures: list[float] = []
+    with monkeypatch.context() as mp:
+        prior = SimpleNamespace(metadata={"run_provenance": {"preset": d1_preset}})
+        mp.setattr(window.cache, "get_result", lambda *a, **kw: prior)
+        orig_capture = window.case_files.capture_current_preset
+
+        def _spy_capture(*a, **kw):
+            txt = window.le_PinA.text().strip()
+            if txt:
+                captured_pressures.append(float(txt))
+            return orig_capture(*a, **kw)
+
+        mp.setattr(window.case_files, "capture_current_preset", _spy_capture)
+        QTest.keyClicks(window.le_PinA, "210")
+    assert all(p in captured_pressures for p in (2000.0, 21000.0, 210000.0))
+    assert calls == []
 
     preset_bad_u = deepcopy(preset_ok)
     preset_bad_u["line_edits"]["le_uA"] = "2"
@@ -1712,3 +1737,532 @@ def test_r6_h1_dual_mass_flow_copy_refuses_air_pressure_limit_both_sides(window,
     assert set(cfg_w._cond_rows[0].case_signature) == {"fluid_A", "fluid_B"}
     assert prep_calls == []
     window.le_Nz.setText("10")
+
+
+# ── PR 5b tests (carryover R2-L1, R4-M1 + fine check, C2, 3D load, export, Quick->BO) ──
+
+
+def test_r2_l1_blocked_coarse_front_line_and_list_use_coarse_only(window):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    rep = _parametric_report(
+        n_conditions=2,
+        has_q_min=True,
+        recommendation_track="not_final_checked",
+        history=[
+            {
+                "index": 0, "phase": "initial", "status": "completed",
+                "x_decision": [6.5, 0.45],
+                "params": {"L_cell_mm": 6.5, "t_wall_mm": 0.45},
+                "objectives": {
+                    "objective_mode": "pareto_q_dp", "U": 1.150, "R": 0.850,
+                    "heat_objective_unit": "1", "governing_heat_condition": "C1",
+                    "governing_dp_condition": "C1", "governing_dp_side": "A",
+                    "core_mass_kg": 1.5, "envelope_volume_m3": 0.002, "feasible": True, "max_violation": 0.0,
+                },
+                "fine_objectives": {
+                    "objective_mode": "pareto_q_dp", "U": 1.142, "R": 0.862,
+                    "heat_objective_unit": "1", "governing_heat_condition": "C1",
+                    "governing_dp_condition": "C1", "governing_dp_side": "A",
+                    "core_mass_kg": 1.5, "envelope_volume_m3": 0.002, "feasible": True, "max_violation": 0.0,
+                },
+                "constraint_checks": {"C1": {"Q_W": 69000.0, "dP_A_Pa": 21250.0, "dP_B_Pa": 9000.0}},
+                "feasible": True, "point_verification_status": "passed_exploration",
+            },
+            {
+                "index": 1, "phase": "iteration", "status": "completed",
+                "x_decision": [7.0, 0.40],
+                "params": {"L_cell_mm": 7.0, "t_wall_mm": 0.40},
+                "objectives": {
+                    "objective_mode": "pareto_q_dp", "U": 1.128, "R": 0.810,
+                    "heat_objective_unit": "1", "governing_heat_condition": "C1",
+                    "governing_dp_condition": "C1", "governing_dp_side": "A",
+                    "core_mass_kg": 1.4, "envelope_volume_m3": 0.002, "feasible": True, "max_violation": 0.0,
+                },
+                "constraint_checks": {"C1": {"Q_W": 67680.0, "dP_A_Pa": 20250.0, "dP_B_Pa": 8800.0}},
+                "feasible": True, "point_verification_status": "pending_fine_check",
+            },
+        ],
+        fine_checks={
+            "0": {
+                "design_index": 0, "point_verification_status": "passed_exploration",
+                "fine_constraint_checks": {"C1": {"Q_W": 68520.0, "dP_A_Pa": 21550.0, "dP_B_Pa": 9100.0}},
+                "rounding": {"applied": False, "analytic_feasible": True, "rounded_x_decision": [6.5, 0.45]},
+            }
+        },
+    )
+    rep["recommended_indices"] = []
+    rep["verified_pareto_indices"] = []
+    rep["coarse_pareto_indices"] = [0, 1]
+    rep["pareto_indices"] = [0, 1]
+
+    page.show_pareto(rep)
+    page.select_design(0)
+    # Front line in ParetoView must use pure coarse coordinates (0.810, 1.128) and (0.850, 1.150), NEVER fine 0.862/1.142.
+    ax = page.pareto_view.figure.axes[0]
+    step_lines = [ln for ln in ax.get_lines() if len(ln.get_xdata()) >= 4]
+    assert step_lines, "expected coarse front step line"
+    xs = [float(v) for v in step_lines[0].get_xdata()]
+    ys = [float(v) for v in step_lines[0].get_ydata()]
+    assert any(abs(v - 0.850) < 1e-9 for v in xs) and any(abs(v - 0.810) < 1e-9 for v in xs)
+    assert not any(abs(v - 0.862) < 1e-9 for v in xs)
+    assert any(abs(v - 1.150) < 1e-9 for v in ys) and not any(abs(v - 1.142) < 1e-9 for v in ys)
+    # Front list items must also be sorted and valued from coarse objectives only.
+    front_items = page.selected_panel._data.front_items
+    assert [(it.index, it.primary_text) for it in front_items] == [(1, "0.810"), (0, "0.850")]
+
+
+def test_r4_m1_soft_break_all_ascii_separators_and_drawer_width(window):
+    from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    long_id = "G08@InletA@420K@HighLoad@WaterLoop@ValveOpen@LowReturn@NominalPower"
+    long_fail_id = "G10#OutletB+Peak=9999Pa@Overheat@BoilingMarginExceeded@WaterLoop"
+    rep = _parametric_report(n_conditions=1, has_q_min=True)
+    rep["conditions"][0]["condition_id"] = long_id
+    rep["parametric_requirements"]["conditions"] = {
+        long_id: rep["parametric_requirements"]["conditions"]["C1"]
+    }
+    rep["history"][0]["objectives"]["governing_heat_condition"] = long_id
+    rep["history"][0]["objectives"]["governing_dp_condition"] = long_id
+    rep["history"][0]["constraint_checks"] = {long_id: rep["history"][0]["constraint_checks"]["C1"]}
+    rep["history"].append({
+        "index": 1, "phase": "iteration", "status": "failed",
+        "failure_kind": "water_state", "reason": "boiling",
+        "params": {"L_cell_mm": 5.2, "t_wall_mm": 0.35},
+        "batch": {"conditions": [{"condition_id": long_fail_id, "status": "failed", "reason": "water_boiling_at_wall"}]},
+    })
+    rep["n_failed"] = 1
+    rep["n_evaluated"] = 2
+
+    page.show_pareto(rep)
+    page.select_design(0)
+    page._show_failed_candidate_detail(page._failed_items[0])
+
+    orig_size = window.size()
+    window.show()
+    try:
+        for w_px, h_px in ((1280, 720), (1440, 900)):
+            window.resize(w_px, h_px)
+            window.workbench.switch_tab("pareto")
+            window.appearance.select_drawer_tab("opt", 1, open_drawer=True)
+            QApplication.processEvents()
+            scroll = next(
+                s for s in window.inspector_drawer.findChildren(QScrollArea)
+                if s.isAncestorOf(page._selected_drawer_body)
+            )
+            vp_w = scroll.viewport().width()
+            assert page._selected_drawer_body.width() <= vp_w
+            assert scroll.horizontalScrollBar().maximum() == 0
+            gov_lbls = [
+                lb for lb in page._parametric_details_host.findChildren(QLabel)
+                if lb.toolTip() == long_id
+            ]
+            assert gov_lbls, "expected governing label preserving raw tooltip"
+            lb = gov_lbls[0]
+            assert "\u200b" in lb.text()
+            fm = lb.fontMetrics()
+            frags = [f for chunk in lb.text().split() for f in chunk.split("\u200b") if f]
+            assert max(fm.horizontalAdvance(f) for f in frags) <= lb.width()
+            assert lb.height() >= 2 * fm.height()
+            assert page.parametric_cond_combo.currentData() == long_id
+    finally:
+        window.resize(orig_size)
+        window.hide()
+
+
+def test_single_point_fine_check_submit_cancel_and_stale_revision(window, tmp_path, monkeypatch):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    study_dir = tmp_path / "study_fc"
+    study_dir.mkdir()
+    rep = _parametric_report(
+        n_conditions=1, has_q_min=True, recommendation_track="not_final_checked",
+        fine_check_config={
+            "enabled": False, "k_fine": 2, "max_extra_after_flips": 1, "max_fine_checks": 3,
+            "fine_metric_tol": 0.005, "fine_dp_metric_tol": 0.015,
+        },
+        fine_checks={},
+    )
+    rep["history"][0]["point_verification_status"] = "pending_fine_check"
+    rep["recommendation_revision"] = 3
+    rep["recommended_indices"] = []
+    rep["verified_pareto_indices"] = []
+    rep["coarse_pareto_indices"] = [0]
+    (study_dir / "optimization.json").write_text(json.dumps(rep), encoding="utf-8")
+
+    # Updated record returned on completion or stale reload.
+    rep_done = deepcopy(rep)
+    rep_done["recommendation_revision"] = 4
+    rep_done["recommendation_track"] = "exploration"
+    rep_done["recommended_indices"] = [0]
+    rep_done["verified_pareto_indices"] = [0]
+    rep_done["history"][0]["point_verification_status"] = "passed_exploration"
+    rep_done["history"][0]["fine_objectives"] = dict(rep_done["history"][0]["objectives"], R=0.74, U=1.12)
+    rep_done["fine_checks"] = {
+        "0": {
+            "design_index": 0, "point_verification_status": "passed_exploration",
+            "fine_metric_tol": 0.005, "fine_dp_metric_tol": 0.015,
+            "fine_constraint_checks": {"C1": {"Q_W": 67200.0, "dP_A_Pa": 18500.0, "dP_B_Pa": 9100.0}},
+            "rounding": {"applied": True, "analytic_feasible": True, "rounded_x_decision": [6.1, 0.4]},
+        }
+    }
+    monkeypatch.setattr(panel, "read_record", lambda p: {"body": json.loads(Path(p).read_text(encoding="utf-8"))})
+
+    submitted: list[tuple[str, str, dict[str, Any]]] = []
+    actions: list[tuple[str, str]] = []
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda k, r, a, _c: submitted.append((k, r, deepcopy(a))))
+    monkeypatch.setattr(window.worker_link, "job_action", lambda k, act: actions.append((k, act)))
+
+    page.last_output_dir = study_dir
+    page.show_pareto(rep)
+    page.select_design(0)
+    assert page.fine_check_button.isEnabled()
+
+    # 1. Submit + Cancel: preserves existing report on Stage 2, pause button hidden, cancel sent.
+    page.run_single_fine_check()
+    assert len(submitted) == 1
+    key1, route1, args1 = submitted[-1]
+    assert route1 == "optimization.fine_check"
+    Catalog().validate("optimization.fine_check", "args", args1)
+    assert args1["mode"] == "single" and args1["design_index"] == 0 and args1["expected_revision"] == 3
+    assert args1["fine_metric_tol"] == 0.005 and args1["fine_dp_metric_tol"] == 0.015
+    assert not page.can_pause_active_job()
+    page.cancel()
+    assert actions == [(key1, "cancel")]
+    page._job_state(key1, {"state": "cancelled", "error": None, "outputs": {}})
+    assert page.is_idle() and page.stack.currentIndex() == 2
+    assert page.report["recommendation_revision"] == 3 and page.fine_check_button.isEnabled()
+
+    # 2. Stale revision: disk advanced to rev 4; late job fails with optimization.stale_recommendation -> reloads without overwrite.
+    (study_dir / "optimization.json").write_text(json.dumps(rep_done), encoding="utf-8")
+    page.run_single_fine_check()
+    key2 = submitted[-1][0]
+    page._job_state(key2, {
+        "state": "failed",
+        "error": {"code": "optimization.stale_recommendation", "message": "stale revision", "details": {}},
+        "outputs": {},
+    })
+    assert page.is_idle() and page.report["recommendation_revision"] == 4
+    assert "迟到细网结果未覆盖当前结果" in page.status.text()
+    assert page.parametric_status_badge.text() == "探索推荐"
+    assert not page.fine_check_button.isEnabled()
+
+    # 3. Completed fine check reloads updated report and enables fine grid selector.
+    page.show_pareto(rep)
+    page.select_design(0)
+    page.run_single_fine_check()
+    key3 = submitted[-1][0]
+    page._job_state(key3, {"state": "completed", "error": None, "outputs": {"report": str(study_dir / "optimization.json")}})
+    assert page.is_idle() and page.report["recommendation_revision"] == 4
+    assert page.parametric_grid_combo.currentData() == "fine"
+
+
+def test_single_job_per_study_disables_controls_and_blocks_fine_check(window, tmp_path, monkeypatch):
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    study_dir = tmp_path / "study_c2"
+    study_dir.mkdir()
+    rep = _parametric_report(n_conditions=1, has_q_min=True, recommendation_track="not_final_checked", fine_checks={})
+    rep["history"][0]["point_verification_status"] = "pending_fine_check"
+    rep["recommendation_revision"] = 1
+    rep["recommended_indices"] = []
+    rep["verified_pareto_indices"] = []
+    rep["coarse_pareto_indices"] = [0]
+
+    submitted: list[tuple[str, str, dict[str, Any]]] = []
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda k, r, a, _c: submitted.append((k, r, deepcopy(a))))
+
+    page.last_output_dir = study_dir
+    page.show_pareto(rep)
+    page.select_design(0)
+    window.workbench.switch_tab("pareto")
+    refresh_header_status(window)
+    assert page.fine_check_button.isEnabled() and page.start_button.isEnabled() and page.resume_button.isEnabled()
+
+    # Start single-point fine check -> C2 disables start, resume, mode, fine_check, load, export; hides pause.
+    page.run_single_fine_check()
+    try:
+        refresh_header_status(window)
+        assert len(submitted) == 1
+        assert not page.start_button.isEnabled()
+        assert not page.resume_button.isEnabled()
+        assert not page.mode_selector.isEnabled()
+        assert not page.fine_check_button.isEnabled()
+        assert not page.parametric_load_button.isEnabled()
+        assert not page.export_pareto_button.isEnabled()
+        assert page.pause_button.isHidden() and not page.cancel_button.isHidden()
+        assert page.has_active_job_for_dir(study_dir)
+
+        # Attempt second fine check on same study dir -> blocked, zero extra submissions.
+        page.run_single_fine_check()
+        assert len(submitted) == 1
+    finally:
+        if submitted and not page.is_idle():
+            page._job_state(submitted[0][0], {"state": "cancelled", "error": None, "outputs": {}})
+    assert page.is_idle() and page.start_button.isEnabled() and page.resume_button.isEnabled()
+    rep_paused = deepcopy(rep)
+    rep_paused["status"] = "paused"
+    page.show_pareto(rep_paused)
+    page.select_design(0)
+    assert not page.fine_check_button.isEnabled()
+    page.run_single_fine_check()
+    assert len(submitted) == 1
+
+
+def test_load_parametric_design_populates_3d_single_run_and_clears_old(window, tmp_path, monkeypatch):
+    from tm1.applications.gui.ui.window_config import config_from_window
+    from tm1.preprocess import api as preprocess_api
+    from tests.python.gui_workbench_support import _result
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    study_dir = tmp_path / "study_load"
+    study_dir.mkdir()
+    rep = _parametric_report(
+        n_conditions=2, has_q_min=True, recommendation_track="exploration",
+        fine_checks={
+            "0": {
+                "design_index": 0, "point_verification_status": "passed_exploration",
+                "fine_constraint_checks": {
+                    "C1": {"Q_W": 68500.0, "dP_A_Pa": 18200.0, "dP_B_Pa": 9100.0},
+                    "C2": {"Q_W": 71000.0, "dP_A_Pa": 21000.0, "dP_B_Pa": 10500.0},
+                },
+                "rounding": {"applied": True, "analytic_feasible": True, "rounded_x_decision": [6.1, 0.4]},
+            }
+        },
+    )
+    rep["history"][0]["fine_batch"] = {
+        "status": "completed",
+        "conditions": [
+            {"condition_id": "C1", "status": "completed"},
+            {"condition_id": "C2", "status": "completed"},
+        ],
+    }
+
+    # Build a valid 3D loaded config with fixed_port_x_cells and different envelope/flows/cell params.
+    base_cfg = config_from_window(window, strict=True)
+    loaded_dict = base_cfg.to_dict()
+    loaded_dict["zones"]["enabled"] = False
+    loaded_dict["geometry"]["L_dom_m"] = 0.24
+    loaded_dict["geometry"]["H_dom_m"] = 0.06
+    loaded_dict["geometry"]["Lz_m"] = 0.05
+    loaded_dict["geometry"]["L_cell_mm"] = 6.1
+    loaded_dict["geometry"]["t_wall_mm"] = 0.4
+    loaded_dict["solver"]["Nx"] = 48
+    loaded_dict["solver"]["Ny"] = 22
+    loaded_dict["solver"]["Nz"] = 10
+    loaded_dict["flags"]["port_wall_refine"] = False
+    loaded_dict["flags"]["fixed_port_x_cells"] = [2, 11, 22, 11, 2]
+    loaded_dict["fluid_A"]["T_in_K"] = 435.0
+    loaded_dict["fluid_A"]["P_in_Pa"] = 185000.0
+    loaded_dict["fluid_A"]["mass_flow_kg_s"] = 0.04
+    loaded_dict["fluid_B"]["T_in_K"] = 305.0
+    loaded_dict["fluid_B"]["P_in_Pa"] = 140000.0
+    loaded_dict["fluid_B"]["mass_flow_kg_s"] = 0.16
+
+    prep_calls: list[Any] = []
+    monkeypatch.setattr(preprocess_api, "prepare_case", lambda *a, **kw: prep_calls.append((a, kw)))
+    queries: list[tuple[str, dict[str, Any]]] = []
+    tabs: list[str] = []
+    monkeypatch.setattr(window.workbench, "switch_tab", lambda tab, **kw: tabs.append(tab))
+
+    def _fake_query(route, args, on_ok, on_error=None, **_kw):
+        queries.append((route, deepcopy(args)))
+        Catalog().validate("optimization.load_design", "params", args)
+        res = {
+            "config": deepcopy(loaded_dict),
+            "condition_id": args["condition_id"],
+            "grid": args["grid"],
+            "design_variant": "rounded",
+            "rounding_applied": True,
+            "low_re_heat_share": {"A": 0.012, "B": 0.145},
+            "point_verification_status": "passed_exploration",
+            "recommendation_track": "exploration",
+            "verification_coverage": "partial",
+            "is_recommended": True,
+            "is_verified_pareto": True,
+            "is_coarse_pareto": True,
+            "is_formal_coarse_pareto": False,
+        }
+        on_ok(res)
+
+    monkeypatch.setattr(window, "_form_query", _fake_query)
+    # Seed stale single-run result to confirm load clears it.
+    window.cache.set_result("3d", _result("3d"))
+    assert window.cache.has_any_results()
+
+    page.last_output_dir = study_dir
+    page.show_pareto(rep)
+    page.select_design(0)
+    assert page.parametric_grid_combo.currentData() == "fine"
+    page.parametric_cond_combo.setCurrentIndex(page.parametric_cond_combo.findData("C2"))
+    page.load_selected()
+
+    assert len(queries) == 1
+    assert queries[0][0] == "optimization.load_design"
+    assert queries[0][1]["condition_id"] == "C2" and queries[0][1]["grid"] == "fine"
+    assert queries[0][1]["design_index"] == 0
+    assert not window.cache.has_any_results()
+    assert tabs[-1] == "layout"
+    cfg_after = config_from_window(window, strict=True)
+    assert cfg_after.is_3d and not cfg_after.zones.enabled
+    assert (cfg_after.geometry.L_dom_m, cfg_after.geometry.L_cell_mm, cfg_after.geometry.t_wall_mm) == (0.24, 6.1, 0.4)
+    assert (cfg_after.solver.Nx, cfg_after.solver.Ny, cfg_after.solver.Nz) == (48, 22, 10)
+    assert list(cfg_after.flags.fixed_port_x_cells) == [2, 11, 22, 11, 2]
+    assert cfg_after.fluid_A.mass_flow_kg_s == 0.04 and cfg_after.fluid_B.mass_flow_kg_s == 0.16
+    assert prep_calls == []
+
+    # Pending design without fine batch must lock grid combo to coarse only.
+    rep_pending = deepcopy(rep)
+    rep_pending["history"][0]["point_verification_status"] = "pending_fine_check"
+    rep_pending["history"][0].pop("fine_batch", None)
+    rep_pending["fine_checks"] = {}
+    page.show_pareto(rep_pending)
+    page.select_design(0)
+    assert page.parametric_grid_combo.currentData() == "coarse"
+    assert page.parametric_grid_combo.count() == 1
+
+
+def test_parametric_export_uses_study_dir_and_raw_disk_report(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from tm1.applications.optimization import pareto_io
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    study_dir = tmp_path / "study_exp"
+    study_dir.mkdir()
+    raw_disk = _parametric_report(n_conditions=1, has_q_min=True, recommendation_track="exploration")
+    raw_disk["recommendation_revision"] = 2
+    (study_dir / "optimization.json").write_text(json.dumps(raw_disk), encoding="utf-8")
+
+    # Simulate read_record() enrichment on in-memory report (condition_count, batch, fine_batch).
+    in_mem = deepcopy(raw_disk)
+    in_mem["condition_count"] = 1
+    in_mem["history"][0]["batch"] = {"status": "completed", "conditions": []}
+    in_mem["history"][0]["fine_batch"] = {"status": "completed", "conditions": []}
+
+    export_calls: list[tuple[dict[str, Any], Path, Any]] = []
+
+    def _spy_export(report_arg, target_arg, *, study_dir=None):
+        export_calls.append((deepcopy(report_arg), Path(target_arg), study_dir))
+        return {"n_usable": 1, "n_pareto": 1}
+
+    monkeypatch.setattr(pareto_io, "export_pareto_data", _spy_export)
+    out_xlsx = tmp_path / "out.xlsx"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(out_xlsx), "Excel (*.xlsx)"))
+
+    page.last_output_dir = study_dir
+    page.show_pareto(in_mem)
+    assert page.export_pareto_button.isEnabled()
+    page.export_pareto_data()
+    assert len(export_calls) == 1
+    passed_rep, passed_target, passed_dir = export_calls[0]
+    assert passed_rep == raw_disk and "condition_count" not in passed_rep and "batch" not in passed_rep["history"][0]
+    assert passed_target == out_xlsx and Path(passed_dir) == study_dir
+
+    # Stale revision on disk -> abort export without writing, reload latest record, emit warn notice.
+    newer_disk = deepcopy(raw_disk)
+    newer_disk["recommendation_revision"] = 5
+    (study_dir / "optimization.json").write_text(json.dumps(newer_disk), encoding="utf-8")
+    monkeypatch.setattr(panel, "read_record", lambda p: {"body": json.loads(Path(p).read_text(encoding="utf-8"))})
+    export_calls.clear()
+    page.export_pareto_data()
+    assert export_calls == []
+    assert page.report["recommendation_revision"] == 5
+    assert "版本" in page.status.text() or "已重载" in page.status.text()
+
+
+def test_quick_to_bo_passes_initial_values_only_without_converting_dt_or_hot_q(window, monkeypatch):
+    from tm1.applications.design.cases import DesignCase
+    from tm1.applications.design.sizing import Design
+    from tm1.preprocess import api as preprocess_api
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    prep_calls: list[Any] = []
+    monkeypatch.setattr(preprocess_api, "prepare_case", lambda *a, **kw: prep_calls.append((a, kw)))
+    # Shanghai preset has fluid A = air, fluid B = water.
+    before_tin_a = window.le_TinA.text()
+    design = Design(True, topo="Gyroid", l=6.8, t=0.45, arrangement="cross", s=0.12, height=0.10, Lx=0.25)
+    params = {"rho_s": 8000.0, "arrangement": "cross"}
+
+    # W2: fluid mismatch (hot=water, cold=air vs case A=air, B=water) MUST refuse before mutating widgets and name both pairs.
+    bad_case = DesignCase(
+        case=1, hot_fluid="water", T_in_h=360.0, P_in_h=200000.0, mdot_h=0.1,
+        cold_fluid="air", T_in_c=300.0, P_in_c=120000.0, mdot_c=0.05,
+        Q=None, dT=20.0, dPlim_h=0.05, dPlim_c=0.03,
+    )
+    qd = window.quick_design
+    before_rows = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+    qd.last_result = {"cases": {1: bad_case}, "params": params, "all": [design], "feasible": [design]}
+    qd._feasible_rows = [design]
+    qd._selected_row = 0
+    qd.transfer_to_parametric_bo()
+    assert "water" in qd._qd_status.text() and "air" in qd._qd_status.text()
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before_rows
+    assert not page.is_parametric_mode()
+
+    # Valid transfer for both dT_h_K and hot Q_kW cases: manual rows (case_signature=None), blank Q_min_W, initial_candidates emitted.
+    for duty_kw in ({"Q": None, "dT": 35.0}, {"Q": 15000.0, "dT": None}):
+        case_ok = DesignCase(
+            case=1, hot_fluid="air", T_in_h=430.0, P_in_h=200000.0, mdot_h=0.08,
+            cold_fluid="water", T_in_c=300.0, P_in_c=150000.0, mdot_c=0.12,
+            dPlim_h=0.05, dPlim_c=0.02, **duty_kw,
+        )
+        qd.last_result = {"cases": {1: case_ok}, "params": params, "all": [design], "feasible": [design]}
+        qd._feasible_rows = [design]
+        qd._selected_row = 0
+        qd.transfer_to_parametric_bo()
+        assert page.is_parametric_mode()
+        assert len(cfg_w._cond_rows) == 1
+        row_w = cfg_w._cond_rows[0]
+        assert row_w.case_signature is None
+        raw = row_w.to_raw_dict()
+        assert raw["Q_min_W"] == ""
+        assert not cfg_w.quick_seed_banner.isHidden()
+        assert "未将" in cfg_w.quick_seed_label.text() and "Q_min" in cfg_w.quick_seed_label.text()
+        args = cfg_w.build_study_arguments(page.capture_case())
+        Catalog().validate("optimization.study", "args", dict(args, output_dir="out"))
+        assert args["parametric_space"]["initial_candidates"] == [[6.8, 0.45]]
+        assert args["parametric_requirements"]["has_q_min"] is False
+        assert window.le_TinA.text() == before_tin_a
+    assert prep_calls == []
+
+
+def test_quick_to_bo_converts_dp_fractions_per_side_and_shows_both_units(window):
+    from tm1.applications.design.cases import DesignCase
+    from tm1.applications.design.sizing import Design
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    qd = window.quick_design
+    design = Design(True, topo="Gyroid", l=7.0, t=0.5, arrangement="cross", s=0.10, height=0.10, Lx=0.20)
+    # P_in_h != P_in_c and dPlim_h != dPlim_c to catch any swapped-side or wrong-pressure conversion.
+    c1 = DesignCase(
+        case=1, hot_fluid="air", T_in_h=440.0, P_in_h=240000.0, mdot_h=0.06,
+        cold_fluid="water", T_in_c=300.0, P_in_c=120000.0, mdot_c=0.10,
+        Q=12000.0, dT=None, dPlim_h=0.04, dPlim_c=0.025,
+    )
+    c2 = DesignCase(
+        case=2, hot_fluid="air", T_in_h=460.0, P_in_h=300000.0, mdot_h=0.09,
+        cold_fluid="water", T_in_c=310.0, P_in_c=150000.0, mdot_c=0.14,
+        Q=None, dT=25.0, dPlim_h=0.06, dPlim_c=0.0,  # X1: non-positive dPlim_c must stay blank, never invented
+    )
+    qd.last_result = {"cases": {1: c1, 2: c2}, "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design], "feasible": [design]}
+    qd._feasible_rows = [design]
+    qd._selected_row = 0
+    qd.transfer_to_parametric_bo()
+
+    assert len(cfg_w._cond_rows) == 2
+    r1 = cfg_w._cond_rows[0].to_raw_dict()
+    r2 = cfg_w._cond_rows[1].to_raw_dict()
+    assert float(r1["dP_A_max_Pa"]) == pytest.approx(0.04 * 240000.0)
+    assert float(r1["dP_B_max_Pa"]) == pytest.approx(0.025 * 120000.0)
+    assert float(r2["dP_A_max_Pa"]) == pytest.approx(0.06 * 300000.0)
+    assert r2["dP_B_max_Pa"] == ""  # X1: never invent missing/non-positive dP limit
+    banner = cfg_w.quick_seed_label.text()
+    assert "4%" in banner and "9600 Pa" in banner
+    assert "2.5%" in banner and "3000 Pa" in banner
+    assert "6%" in banner and "18000 Pa" in banner

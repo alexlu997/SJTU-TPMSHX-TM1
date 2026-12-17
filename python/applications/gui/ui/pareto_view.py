@@ -189,6 +189,7 @@ class ParetoView(QWidget):
         self._x_boundary_label = ""
         self._y_boundary_label = ""
         self._front_is_coarse = False
+        self._front_xy: tuple[tuple[float, float], ...] = ()
         self._ax = None
         self._hover_annot = None
 
@@ -252,6 +253,7 @@ class ParetoView(QWidget):
         x_boundary_label: str = "",
         y_boundary_label: str = "",
         front_is_coarse: bool = False,
+        front_xy: Sequence[tuple[float, float]] | None = None,
         draw_now: bool = False,
     ) -> None:
         """Replace plotted history records and redraw the chart."""
@@ -269,6 +271,7 @@ class ParetoView(QWidget):
         self._x_boundary_label = str(x_boundary_label or "")
         self._y_boundary_label = str(y_boundary_label or "")
         self._front_is_coarse = bool(front_is_coarse)
+        self._front_xy = tuple((float(x), float(y)) for x, y in (front_xy or ()))
         valid_ids = {pt.index for pt in self._points}
         self._selected_index = selected_index if selected_index in valid_ids else None
         self._hovered_index = None
@@ -319,6 +322,7 @@ class ParetoView(QWidget):
     def clear(self) -> None:
         """Remove all plotted points and show the empty state."""
         self._points.clear()
+        self._front_xy = ()
         self._selected_index = None
         self._hovered_index = None
         self._redraw()
@@ -987,11 +991,13 @@ class ParetoView(QWidget):
         t, dark, pts = self._tokens, _is_dark(self._tokens), self._points
         xs, ys = np.array([p.x for p in pts], dtype=float), np.array([p.y for p in pts], dtype=float)
         is_pareto = self._mode == _MODE_PARAMETRIC_PARETO
-        xlo, xhi = _padded_bounds(xs, lo_pad=0.11, hi_pad=0.13, min_span=0.08 if is_pareto else 4.0, include=[self._x_boundary] if self._x_boundary is not None else [])
+        inc_x = ([self._x_boundary] if self._x_boundary is not None else []) + [xy[0] for xy in self._front_xy]
+        inc_y = ([self._y_boundary] if self._y_boundary is not None else []) + [xy[1] for xy in self._front_xy]
+        xlo, xhi = _padded_bounds(xs, lo_pad=0.11, hi_pad=0.13, min_span=0.08 if is_pareto else 4.0, include=inc_x)
         if not is_pareto and self._x_boundary == 0.0:
             xlo = min(xlo, -0.6)
         y_span = 0.05 if not is_pareto else max(0.05, 0.02 * float(np.max(np.abs(ys))) if len(ys) else 0.05)
-        ylo, yhi = _padded_bounds(ys, lo_pad=0.11, hi_pad=0.14, min_span=y_span, include=[self._y_boundary] if self._y_boundary is not None else [])
+        ylo, yhi = _padded_bounds(ys, lo_pad=0.11, hi_pad=0.14, min_span=y_span, include=inc_y)
         ax.set_xlim(xlo, xhi)
         ax.set_ylim(ylo, yhi)
 
@@ -1010,16 +1016,21 @@ class ParetoView(QWidget):
                 ax.annotate(self._y_boundary_label, (xlo, yb), xytext=(6, 5), textcoords="offset points", ha="left", va="bottom", fontsize=10 * _PT, color=t["ok"], fontweight=500, zorder=2.1)
 
         front_handle: list[Line2D] = []
-        if is_pareto and (front := sorted((p for p in pts if p.on_front), key=lambda p: (p.x, -p.y))):
-            sx, sy = [front[0].x], [ylo]
-            for k, pt in enumerate(front):
-                sx.append(pt.x)
-                sy.append(pt.y)
-                if k < len(front) - 1:
-                    sx.append(front[k + 1].x)
-                    sy.append(pt.y)
+        front_coords = (
+            sorted(self._front_xy, key=lambda xy: (xy[0], -xy[1]))
+            if self._front_xy
+            else [(p.x, p.y) for p in sorted((p for p in pts if p.on_front), key=lambda p: (p.x, -p.y))]
+        )
+        if is_pareto and front_coords:
+            sx, sy = [front_coords[0][0]], [ylo]
+            for k, (fx, fy) in enumerate(front_coords):
+                sx.append(fx)
+                sy.append(fy)
+                if k < len(front_coords) - 1:
+                    sx.append(front_coords[k + 1][0])
+                    sy.append(fy)
             sx.append(xhi)
-            sy.append(front[-1].y)
+            sy.append(front_coords[-1][1])
             ax.fill_between(sx, ylo, sy, color=t["accent"], alpha=0.04 if self._front_is_coarse else (0.068 if dark else 0.04), lw=0, zorder=0.8)
             ls_front = (0, (5, 3)) if self._front_is_coarse else "-"
             lw_front = 1.2 if self._front_is_coarse else 1.4

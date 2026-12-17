@@ -63,15 +63,21 @@ from .parametric_opt_state import (
     FailedCandidateItem,
     ParametricSelectedDetails,
     PointBadge,
+    QuickToBoSeed,
     all_failed_card_details,
     build_parametric_points,
     build_parametric_selected_data,
+    can_run_single_fine_check,
     failed_candidates,
     format_fine_check_tolerance_text,
+    has_completed_fine_grid,
     is_parametric_report,
+    parametric_front_xy,
     parametric_live_summary,
     parametric_plot_title_note,
     parametric_readout_spec,
+    preset_from_loaded_parametric_design,
+    read_fine_check_tolerances,
     recommendation_track_badge,
 )
 from .quick_design_panel import _SegmentedChoice
@@ -244,6 +250,7 @@ class OptimizationPage(QWidget):
         self._study_key = None
         self._active_job_kind: str | None = None
         self._active_study_dir: Path | None = None
+        self._fine_check_design_id: int | None = None
         self._failed_items: list[FailedCandidateItem] = []
         self.active_directory = None
         self._exports = {}
@@ -902,6 +909,62 @@ class OptimizationPage(QWidget):
         )
         pb_lay.addWidget(self.parametric_status_badge)
         pb_lay.addWidget(self.parametric_tolerance_label)
+        self._parametric_action_bar = QWidget()
+        self._parametric_action_bar.setStyleSheet("background: transparent; border: none;")
+        pa_lay = QVBoxLayout(self._parametric_action_bar)
+        pa_lay.setContentsMargins(0, 4, 0, 0)
+        pa_lay.setSpacing(6)
+        cb_qss = (
+            f"QComboBox {{ background: {t['inp_bg']}; color: {t['inp_fg']}; "
+            f"border: 1px solid {t['inp_border']}; border-radius: {RADIUS_INPUT}px; "
+            "padding: 2px 6px; font-size: 11.5px; }"
+        )
+        btn_qss = (
+            f"QPushButton {{ background: {t['panel']}; color: {t['fg']}; "
+            f"border: 1px solid {t['border']}; border-radius: {RADIUS_BTN}px; "
+            "padding: 0 8px; font-size: 11.5px; font-weight: 500; }"
+            f"QPushButton:hover {{ background: {t['hover']}; border-color: {t['border_strong']}; }}"
+            f"QPushButton:disabled {{ color: {t['tert']}; border-color: {t['border']}; }}"
+        )
+        sel_row = QHBoxLayout()
+        sel_row.setContentsMargins(0, 0, 0, 0)
+        sel_row.setSpacing(6)
+        self.parametric_cond_combo = QComboBox()
+        self.parametric_cond_combo.setMinimumWidth(0)
+        self.parametric_cond_combo.setFixedHeight(26)
+        self.parametric_cond_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.parametric_cond_combo.setStyleSheet(cb_qss)
+        self.parametric_cond_combo.currentIndexChanged.connect(self._refresh_parametric_grid_selector)
+        self.parametric_grid_combo = QComboBox()
+        self.parametric_grid_combo.setMinimumWidth(0)
+        self.parametric_grid_combo.setFixedHeight(26)
+        self.parametric_grid_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.parametric_grid_combo.setStyleSheet(cb_qss)
+        sel_row.addWidget(self.parametric_cond_combo, 2)
+        sel_row.addWidget(self.parametric_grid_combo, 1)
+        pa_lay.addLayout(sel_row)
+        act_row = QHBoxLayout()
+        act_row.setContentsMargins(0, 0, 0, 0)
+        act_row.setSpacing(6)
+        self.fine_check_button = QPushButton("单点细网复核")
+        self.fine_check_button.setMinimumWidth(0)
+        self.fine_check_button.setFixedHeight(28)
+        self.fine_check_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fine_check_button.setStyleSheet(btn_qss)
+        self.fine_check_button.setEnabled(False)
+        self.fine_check_button.clicked.connect(self.run_single_fine_check)
+        self.parametric_load_button = QPushButton("载入三维算例")
+        self.parametric_load_button.setMinimumWidth(0)
+        self.parametric_load_button.setFixedHeight(28)
+        self.parametric_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.parametric_load_button.setStyleSheet(btn_qss)
+        self.parametric_load_button.setEnabled(False)
+        self.parametric_load_button.clicked.connect(self.load_selected)
+        act_row.addWidget(self.fine_check_button, 1)
+        act_row.addWidget(self.parametric_load_button, 1)
+        pa_lay.addLayout(act_row)
+        self._parametric_action_bar.hide()
+        pb_lay.addWidget(self._parametric_action_bar)
         self._parametric_status_banner.hide()
         sel_lay.addWidget(self._parametric_status_banner)
 
@@ -1811,8 +1874,144 @@ class OptimizationPage(QWidget):
         self.mode_selector.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
         self.pause_button.setEnabled(busy and self._active_job_kind != "fine_check")
+        if busy:
+            self.fine_check_button.setEnabled(False)
+            self.parametric_load_button.setEnabled(False)
+            self.export_pareto_button.setEnabled(False)
+        else:
+            self._sync_parametric_actions()
         self.activity_changed.emit()
         self._notify_shell()
+
+    def _selected_parametric_row(self) -> dict[str, Any] | None:
+        if not is_parametric_report(self.report) or self.selected_index is None:
+            return None
+        history = self.report.get("history") or ()
+        if 0 <= self.selected_index < len(history):
+            row = history[self.selected_index]
+            if isinstance(row, dict) and row.get("status") == "completed":
+                return row
+        return None
+
+    def _populate_parametric_actions(self, report: dict[str, Any], row: dict[str, Any]) -> None:
+        prev_cid = self.parametric_cond_combo.currentData()
+        self.parametric_cond_combo.blockSignals(True)
+        self.parametric_cond_combo.clear()
+        for cond in report.get("conditions") or ():
+            cid = str(cond.get("condition_id") or "")
+            if cid:
+                disp = cid if len(cid) <= 22 else cid[:19] + "…"
+                self.parametric_cond_combo.addItem(disp, cid)
+                self.parametric_cond_combo.setItemData(
+                    self.parametric_cond_combo.count() - 1, cid, Qt.ItemDataRole.ToolTipRole
+                )
+        if prev_cid is not None and (idx := self.parametric_cond_combo.findData(prev_cid)) >= 0:
+            self.parametric_cond_combo.setCurrentIndex(idx)
+        self.parametric_cond_combo.blockSignals(False)
+        self._refresh_parametric_grid_selector()
+        self._parametric_action_bar.show()
+        self._sync_parametric_actions()
+
+    def _refresh_parametric_grid_selector(self, *_args) -> None:
+        row = self._selected_parametric_row()
+        cid = self.parametric_cond_combo.currentData()
+        has_fine = has_completed_fine_grid(self.report, row, cid)
+        self.parametric_grid_combo.blockSignals(True)
+        self.parametric_grid_combo.clear()
+        if has_fine:
+            self.parametric_grid_combo.addItem("细网", "fine")
+            self.parametric_grid_combo.addItem("粗网", "coarse")
+            self.parametric_grid_combo.setCurrentIndex(0)
+        else:
+            self.parametric_grid_combo.addItem("粗网", "coarse")
+            self.parametric_grid_combo.setCurrentIndex(0)
+        self.parametric_grid_combo.blockSignals(False)
+        self._sync_parametric_actions()
+
+    def _sync_parametric_actions(self) -> None:
+        if not is_parametric_report(self.report):
+            self._parametric_action_bar.hide()
+            return
+        idle = self.is_idle()
+        has_dir = self.last_output_dir is not None
+        row = self._selected_parametric_row()
+        if self._active_job_kind != "fine_check":
+            self.fine_check_button.setText("单点细网复核")
+        can_fc = (
+            idle and has_dir and not self.has_active_job_for_dir(self.last_output_dir)
+            and can_run_single_fine_check(self.report, row)
+        )
+        self.fine_check_button.setEnabled(can_fc)
+        self.parametric_load_button.setEnabled(
+            idle and has_dir and row is not None and self.parametric_cond_combo.count() > 0
+        )
+        self.export_pareto_button.setEnabled(idle and has_dir and self._plotted_count > 0)
+
+    def seed_from_quick_design(self, seed: QuickToBoSeed) -> bool:
+        """Apply a validated Quick Design seed into parametric mode and open Search Setup."""
+        if self._form._close_pending:
+            return False
+        if not self.is_idle():
+            self._report_notice("无法转入参数优化", "当前优化任务仍在运行，请等待结束后再转入。", kind="warn")
+            return False
+        self.parametric_config.apply_quick_seed(seed)
+        self.set_optimization_mode("parametric")
+        if self._shell_attached:
+            self._form.workbench.switch_tab("pareto")
+            self._form.appearance.select_drawer_tab("opt", 0, open_drawer=True)
+        self._report_notice("已转入参数优化", "已填入快速设计初值、搜索范围与换算压降上限（Q_min 已留空）。", kind="ok")
+        return True
+
+    @Slot()
+    def run_single_fine_check(self) -> None:
+        """Submit one cancel-only optimization.fine_check job for the selected pending parametric design."""
+        if self._form._close_pending or self.has_active_job() or self.last_output_dir is None:
+            return
+        row = self._selected_parametric_row()
+        if not can_run_single_fine_check(self.report, row) or self.has_active_job_for_dir(self.last_output_dir):
+            return
+        study_dir = Path(self.last_output_dir)
+        design_id = int(row["index"])
+        q_tol, dp_tol = read_fine_check_tolerances(self.report)
+        args: dict[str, Any] = {
+            "study_dir": str(study_dir),
+            "mode": "single",
+            "design_index": design_id,
+            "fine_metric_tol": q_tol,
+            "fine_dp_metric_tol": dp_tol,
+        }
+        rev = self.report.get("recommendation_revision")
+        if type(rev) is int and rev >= 0:
+            args["expected_revision"] = rev
+        self._launching = True
+        self._action_notice = None
+        self._active_job_kind = "fine_check"
+        self._active_study_dir = study_dir
+        self._fine_check_design_id = design_id
+        self._stop_requested = self._pause_requested = False
+        self._set_busy(True)
+        try:
+            self._study_key = uuid4().hex
+            self.fine_check_button.setText("复核中…")
+            self._status_kind = "run"
+            self._status_short = "细网复核中…"
+            self.status.setText(f"方案 #{design_id} 单点细网复核中…")
+            self._form.worker_link.submit_job(
+                self._study_key, "optimization.fine_check", args, self._form.run_control.cpu_threads
+            )
+        except Exception as exc:
+            self._study_key = None
+            self._active_job_kind = None
+            self._active_study_dir = None
+            self._fine_check_design_id = None
+            self.fine_check_button.setText("单点细网复核")
+            self._report_notice("单点细网复核启动失败", str(exc), kind="err")
+        finally:
+            self._launching = False
+            if self._study_key is None:
+                self._set_busy(False)
+            else:
+                self._notify_shell()
 
     def set_stage(self, key: str, state: str) -> None:
         if state == "active":
@@ -2045,9 +2244,13 @@ class OptimizationPage(QWidget):
             return
         if key != self._study_key:
             return
+        was_fine_check = self._active_job_kind == "fine_check"
+        fc_dir = self._active_study_dir
+        fc_design_id = self._fine_check_design_id
         self._study_key = None
         self._active_job_kind = None
         self._active_study_dir = None
+        self._fine_check_design_id = None
         self._live_timer.stop()
         self._update_timer.stop()
         received_update = self._pending_update is not None or self._last_drawn >= 0
@@ -2056,6 +2259,11 @@ class OptimizationPage(QWidget):
         self._awaiting_first_update = False
         directory = self.active_directory
         self.active_directory = None
+        if was_fine_check:
+            if not self._form._close_pending:
+                self._handle_fine_check_terminal(data, problem, error, fc_dir, fc_design_id)
+            self._set_busy(False)
+            return
         if not self._form._close_pending:
             report = None
             if filename := data['outputs'].get('report'):
@@ -2076,6 +2284,43 @@ class OptimizationPage(QWidget):
                             error = f"{error}\nPareto 绘图失败：{render_error}"
             self._terminal(report, error, directory)
         self._set_busy(False)
+
+    def _reload_parametric_study(self, study_dir: Path, reselect_id: int | None) -> bool:
+        try:
+            saved = read_record(study_dir / "optimization.json")["body"]
+        except (OSError, ValueError, KeyError) as exc:
+            self._report_notice("读取优化记录失败", f"{type(exc).__name__}: {exc}", kind="err")
+            return False
+        self.last_output_dir = study_dir
+        self.show_pareto(saved)
+        if reselect_id is not None and reselect_id in self._id_to_pos:
+            self.select_design(reselect_id)
+        return True
+
+    def _handle_fine_check_terminal(self, data, problem, error, study_dir: Path | None, design_id: int | None) -> None:
+        self.fine_check_button.setText("单点细网复核")
+        state = data.get("state")
+        if state == "completed":
+            report_file = (data.get("outputs") or {}).get("report")
+            target_dir = Path(report_file).parent if report_file else study_dir
+            if target_dir is not None and self._reload_parametric_study(target_dir, design_id):
+                self._report_notice("单点细网复核完成", f"已更新方案 #{design_id} 细网复核结果。", kind="ok")
+            return
+        if state == "cancelled":
+            self._status_kind = "warn"
+            self._status_short = "复核已取消"
+            self._report_notice("细网复核已取消", "已保留原优化结果。", kind="warn")
+            return
+        if isinstance(problem, dict) and problem.get("code") == "optimization.stale_recommendation":
+            if study_dir is not None:
+                self._reload_parametric_study(study_dir, design_id)
+            self._report_notice(
+                "已重载最新记录",
+                "检测到更新的推荐版本，迟到细网结果未覆盖当前结果，已重载最新记录。",
+                kind="warn",
+            )
+            return
+        self._report_notice("单点细网复核失败", error or "细网复核未完成", kind="err")
 
     def _terminal(self, report, error, directory):
         if report is not None:
@@ -2242,6 +2487,28 @@ class OptimizationPage(QWidget):
         if report is None:
             self.status.setText("没有可导出的优化结果。")
             return
+        is_param = is_parametric_report(report)
+        export_report = report
+        export_kwargs: dict[str, Any] = {}
+        if is_param:
+            if not self.is_idle():
+                self._report_notice("无法导出", "优化或细网复核任务运行中，请等待完成后再导出。", kind="warn")
+                return
+            if self.last_output_dir is None:
+                self._report_notice("Pareto 导出失败", "缺少原始优化归档目录，无法审计导出。", kind="err")
+                return
+            study_dir = Path(self.last_output_dir)
+            try:
+                raw_disk = json.loads((study_dir / "optimization.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError) as exc:
+                self._report_notice("Pareto 导出失败", f"读取磁盘 optimization.json 失败：{exc}", kind="err")
+                return
+            if raw_disk.get("recommendation_revision") != report.get("recommendation_revision"):
+                self._reload_parametric_study(study_dir, None)
+                self._report_notice("记录版本已更新", "磁盘记录版本已更新，已重载最新结果，请重新导出。", kind="warn")
+                return
+            export_report = raw_disk
+            export_kwargs["study_dir"] = study_dir
         default = Path(self.last_output_dir or ".") / "pareto_data.xlsx"
         path, selected_filter = QFileDialog.getSaveFileName(
             self, "导出 Pareto 数据", str(default), "Excel (*.xlsx);;CSV (*.csv)"
@@ -2252,7 +2519,7 @@ class OptimizationPage(QWidget):
         if target.suffix.lower() not in (".csv", ".xlsx"):
             target = target.with_suffix(".csv" if "CSV" in selected_filter else ".xlsx")
         try:
-            counts = export(report, target)
+            counts = export(export_report, target, **export_kwargs)
         except (KeyError, TypeError, ValueError, OSError, ImportError) as error:
             _log.exception("Could not export Pareto data")
             QMessageBox.warning(self, "Pareto 导出失败", str(error))
@@ -2763,7 +3030,7 @@ class OptimizationPage(QWidget):
                     title_note=parametric_plot_title_note(report), x_label=axis.x_label, y_label=axis.y_label,
                     x_boundary=axis.x_boundary, y_boundary=axis.y_boundary,
                     x_boundary_label=axis.x_boundary_label, y_boundary_label=axis.y_boundary_label,
-                    front_is_coarse=axis.front_is_coarse, draw_now=True,
+                    front_is_coarse=axis.front_is_coarse, front_xy=parametric_front_xy(report, axis), draw_now=True,
                 )
                 self.pareto_canvas.show()
                 self._plot_indices, self._plotted_count = front_positions, len(points)
@@ -2778,7 +3045,8 @@ class OptimizationPage(QWidget):
                 self.pareto_canvas.figure.clear()
                 self.pareto_canvas.hide()
 
-        self.export_pareto_button.setEnabled(False)
+        self._parametric_action_bar.hide()
+        self.export_pareto_button.setEnabled(bool(points) and not running and self.last_output_dir is not None and self.is_idle())
         self._populate_failed_candidates(failed_list)
         track_badge = recommendation_track_badge(report)
         self._apply_parametric_badge(track_badge, format_fine_check_tolerance_text(report))
@@ -2994,6 +3262,7 @@ class OptimizationPage(QWidget):
             self.pareto_view.set_selected_index(int(row["index"]))
             data, badge, tol_text, details = build_parametric_selected_data(self.report, pos, self._plot_indices)
             self._apply_parametric_badge(badge, tol_text)
+            self._populate_parametric_actions(self.report, row)
             self.selected_panel.set_data(data)
             self._populate_parametric_details(details)
             if self._shell_attached:
@@ -3022,6 +3291,9 @@ class OptimizationPage(QWidget):
         return self.show_field_preview(x_decision, switch_to_field=False)
 
     def load_selected(self):
+        if is_parametric_report(self.report):
+            self._load_parametric_selected()
+            return
         form = self._form
         try:
             current = config_from_window(form, strict=True)
@@ -3037,6 +3309,74 @@ class OptimizationPage(QWidget):
         form._form_query('optimization.load_design', args,
                          lambda result: self._apply_design(result, row, design_id),
                          on_error=lambda error: self._report_notice("连续场载入失败", error['message'], kind="err"))
+
+    def _load_parametric_selected(self) -> None:
+        form = self._form
+        if form._close_pending or not self.is_idle():
+            return
+        try:
+            row = self._selected_parametric_row()
+            if row is None:
+                raise ValueError("请先选择一个已完成的参数优化方案")
+            if self.last_output_dir is None:
+                raise ValueError("缺少原始优化归档目录")
+            cond_id = self.parametric_cond_combo.currentData()
+            grid = self.parametric_grid_combo.currentData()
+            if not isinstance(cond_id, str) or not cond_id:
+                raise ValueError("请选择要载入的工况")
+            if grid not in ("coarse", "fine"):
+                raise ValueError("请选择有效的网格（粗网或细网）")
+            current = config_from_window(form, strict=True)
+            design_id = int(row["index"])
+            args = {
+                "study_dir": str(self.last_output_dir),
+                "design_index": design_id,
+                "current_config": current.to_dict(),
+                "condition_id": cond_id,
+                "grid": grid,
+            }
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+            self._report_notice("三维算例载入失败", str(exc), kind="err")
+            return
+        form._form_query(
+            "optimization.load_design",
+            args,
+            lambda result: self._apply_parametric_design(result, design_id),
+            on_error=lambda error: self._report_notice("三维算例载入失败", error["message"], kind="err"),
+        )
+
+    def _apply_parametric_design(self, result: dict[str, Any], design_id: int) -> None:
+        form = self._form
+        if form._close_pending or not self.is_idle():
+            return
+        try:
+            raw_cfg = result.get("config") if isinstance(result, dict) else None
+            if not isinstance(raw_cfg, dict):
+                raise ValueError("载入结果缺少有效的三维算例配置")
+            loaded_cfg = ComputeConfig.from_dict(raw_cfg, prepared_grid=True).validate()
+            preset = preset_from_loaded_parametric_design(form, loaded_cfg)
+            cond_id = str(result.get("condition_id") or "")
+            grid_zh = "细网" if result.get("grid") == "fine" else "粗网"
+            form.case_files.apply_user_preset(
+                preset,
+                partial=True,
+                show_notice=False,
+                source_name=f"参数优化方案 #{design_id} · {cond_id} ({grid_zh})",
+            )
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self._report_notice("三维算例载入失败", str(exc), kind="err")
+            return
+        self._action_notice = None
+        self.refresh_setup()
+        form.workbench.switch_tab("layout")
+        lr = result.get("low_re_heat_share") or {}
+        lr_a = f"{100.0 * lr['A']:.2f}%" if isinstance(lr.get("A"), (int, float)) else "—"
+        lr_b = f"{100.0 * lr['B']:.2f}%" if isinstance(lr.get("B"), (int, float)) else "—"
+        rnd_txt = "已圆整" if result.get("rounding_applied") else "原值"
+        detail = f"方案 #{design_id} · 工况 {cond_id} · {grid_zh}（{rnd_txt}）· 低 Re A {lr_a} / B {lr_b}"
+        self.status.setText(f"已载入三维算例：{detail}")
+        if self._shell_attached:
+            form.dialogs.notify(f"已载入三维算例：{detail}", kind="success", duration_ms=3500)
 
     def _apply_design(self, result, row, design_id):
         form = self._form
@@ -3252,19 +3592,12 @@ class OptimizationPage(QWidget):
 
 
 def _soft_break_tokens(text: str) -> str:
-    """Insert zero-width break points after '_' and every 16 characters in long ASCII runs."""
+    """Insert zero-width break points every 16 printable non-whitespace ASCII characters in display text."""
     def _split_run(match: re.Match[str]) -> str:
-        chunks: list[str] = []
-        for part in re.split(r"(?<=_)", match.group(0)):
-            if not part:
-                continue
-            if len(part) <= 16:
-                chunks.append(part)
-            else:
-                chunks.extend(part[i:i + 16] for i in range(0, len(part), 16))
-        return "\u200b".join(chunks)
+        run = match.group(0)
+        return "\u200b".join(run[i:i + 16] for i in range(0, len(run), 16))
 
-    return re.sub(r"[A-Za-z0-9_./:-]{17,}", _split_run, text)
+    return re.sub(r"[\x21-\x7e]{17,}", _split_run, text)
 
 
 def _research_policy_label(report):
