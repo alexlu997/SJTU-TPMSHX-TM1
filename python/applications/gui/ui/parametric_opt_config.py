@@ -669,6 +669,8 @@ class ParametricConfigWidget(QWidget):
             parsed[side] = (t_v, p_v, mf_v)
         if parsed["A"][2] is not None and parsed["B"][2] is not None:
             fluids = fluid_types_from_window(f)
+            study.validate_condition_air_pressures(
+                [{"P_in_A_Pa": parsed["A"][1], "P_in_B_Pa": parsed["B"][1]}], fluids["A"], fluids["B"], error_text=air_pressure_limit_error_zh)
             case_sig: dict[str, Any] = {
                 f"fluid_{side}": {
                     "type": str(fluids[side]), "inlet_mode": "mass_flow",

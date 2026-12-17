@@ -1524,7 +1524,15 @@ def test_r5_h1_velocity_copy_refuses_zones_unedited_and_edited(window, tmp_path,
     page = window.optimization
     page.set_optimization_mode("parametric")
     cfg_w = page.parametric_config
-    job = controlled_job(window, monkeypatch)
+    controlled_job(window, monkeypatch)
+    submits: list[dict[str, Any]] = []
+    orig_submit = window.worker_link.submit_job
+
+    def _spy_submit(key, route, args, cpu_limit):
+        submits.append(deepcopy(args))
+        return orig_submit(key, route, args, cpu_limit)
+
+    monkeypatch.setattr(window.worker_link, "submit_job", _spy_submit)
     monkeypatch.setattr(panel, "optimization_output_dir", lambda: tmp_path)
 
     # Shanghai 3D cfd_smooth, A velocity 6 m/s, B mass flow.
@@ -1560,8 +1568,10 @@ def test_r5_h1_velocity_copy_refuses_zones_unedited_and_edited(window, tmp_path,
         cfg_w.use_current_condition()
         cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
         cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+        before_submits = len(submits)
         page.start()
-        assert job.args["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(uniform_flow, rel=1e-9)
+        assert len(submits) == before_submits + 1
+        assert submits[-1]["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(uniform_flow, rel=1e-9)
         page._study_key = None; page._launching = False; page._set_busy(False)
         # Restore pre-seed row for the second iteration.
         cfg_w._cond_rows[0].fields["mass_flow_A_kg_s"].setText("0.0111")
@@ -1641,3 +1651,64 @@ def test_r5_h3_empty_inlet_temp_refuses_copy_preserves_rows_and_d1_save(window):
     page.set_optimization_mode("continuous")
     assert window.case_files.save_session() is True
     assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before
+
+
+def test_r6_h1_dual_mass_flow_copy_refuses_air_pressure_limit_both_sides(window, monkeypatch):
+    from tm1.preprocess import api as preprocess_api
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    prep_calls: list[Any] = []
+    monkeypatch.setattr(preprocess_api, "prepare_case", lambda *a, **kw: prep_calls.append((a, kw)))
+    notices: list[tuple[str, str, str]] = []
+    cfg_w.notice_emitted.connect(lambda t, m, k: notices.append((t, m, k)))
+
+    for air_side in ("A", "B"):
+        window.case_files.load_named_preset("Shanghai (3D Gyroid)")
+        page.set_optimization_mode("parametric")
+        window.combo_inlet_modeA.setCurrentIndex(1)
+        window.combo_inlet_modeB.setCurrentIndex(1)
+        if air_side == "B":
+            window.combo_fluidB.setCurrentIndex(window.combo_fluidB.findText("Air"))
+            window.le_PinB.setText("150000")
+        cfg_w.use_current_condition()
+        cfg_w._cond_rows[0].id_edit.setText("nominal")
+        cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+        cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+        cfg_w.add_condition_row()
+        cfg_w._cond_rows[1].id_edit.setText("peak")
+        cfg_w._cond_rows[1].fields["T_in_A_K"].setText("445.3")
+        cfg_w._cond_rows[1].fields["dP_A_max_Pa"].setText("22000")
+        cfg_w._cond_rows[1].fields["dP_B_max_Pa"].setText("17000")
+        before = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+
+        # At 10 MPa air limit: refuse copy, emit Chinese notice, keep both rows & signatures intact.
+        p_edit = getattr(window, f"le_Pin{air_side}")
+        p_edit.setText("10000000")
+        notices.clear()
+        cfg_w.use_current_condition()
+        assert len(notices) == 1 and "10 MPa" in notices[0][1] and f"流体 {air_side}" in notices[0][1]
+        assert len(cfg_w._cond_rows) == 2
+        assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before
+
+        # Repair pressure to 210 kPa -> D1 save_session succeeds and keeps both original rows.
+        p_edit.setText("210000")
+        page.set_optimization_mode("continuous")
+        assert window.case_files.save_session() is True
+        assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before
+
+    # Boundary below limit (9999 kPa) copies cleanly with signature even when Nz=1, with 0 prepare_case calls.
+    window.case_files.load_named_preset("Shanghai (3D Gyroid)")
+    page.set_optimization_mode("parametric")
+    window.combo_inlet_modeA.setCurrentIndex(1)
+    window.combo_inlet_modeB.setCurrentIndex(1)
+    window.le_PinA.setText("9999000")
+    window.le_Nz.setText("1")
+    cfg_w.use_current_condition()
+    assert len(cfg_w._cond_rows) == 1
+    assert cfg_w._cond_rows[0].to_raw_dict()["P_in_A_Pa"] == "9999000"
+    assert cfg_w._cond_rows[0].case_signature is not None
+    assert set(cfg_w._cond_rows[0].case_signature) == {"fluid_A", "fluid_B"}
+    assert prep_calls == []
+    window.le_Nz.setText("10")
