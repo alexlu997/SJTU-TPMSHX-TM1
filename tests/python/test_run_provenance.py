@@ -155,7 +155,7 @@ def test_accepted_state_reaches_recent_menu_and_persisted_timeline(
 
     entry = win.history.recent_runs[0]
     timeline = win.case_files.store.base_dir / '.session_timeline.jsonl'
-    persisted = json.loads(timeline.read_text().splitlines()[-1])
+    persisted = json.loads(timeline.read_text(encoding='utf-8').splitlines()[-1])
     # History owns only a small snapshot, independent of mutable GUI results.
     cached = win.cache.get_result(mode)
     cached.converged = not converged
@@ -175,7 +175,7 @@ def test_accepted_state_reaches_recent_menu_and_persisted_timeline(
         assert record['T_out_A_K'] == 300.533042577627
         assert record['T_out_B_K'] == (288.917364512 if q_status == 'available' else None)
         assert 'ToutA' not in record
-    assert 'NaN' not in timeline.read_text()
+    assert 'NaN' not in timeline.read_text(encoding='utf-8')
     menu = win.btn_recent.menu()
     action = next(a for a in menu.actions() if a.text().strip().startswith('#1'))
     assert label in action.text()
@@ -449,14 +449,16 @@ def test_nu_run_snapshot_history_and_export(run_window, monkeypatch, tmp_path, d
     assert win.history.recent_runs[0]['model_metadata']['sco2_nu'] == expected
     assert win.history.recent_runs[0]['model_metadata'][eos_key] == eos
     assert win.history.recent_runs[0]['runtime_resources'] == resources
-    timeline = json.loads((win.case_files.store.base_dir / '.session_timeline.jsonl').read_text().splitlines()[-1])
+    timeline = json.loads(
+        (win.case_files.store.base_dir / '.session_timeline.jsonl').read_text(encoding='utf-8').splitlines()[-1]
+    )
     assert timeline['model_metadata']['sco2_nu'] == expected
     assert timeline['model_metadata'][eos_key] == eos
     assert timeline['runtime_resources'] == resources
     output = tmp_path / 'result.csv'
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a: (str(output), ''))
     win.result_export.export_results()
-    with output.open() as stream:
+    with output.open(encoding='utf-8') as stream:
         rows = dict(csv.reader(stream))
     assert json.loads(rows['metadata'])['sco2_nu'] == expected
     assert json.loads(rows['metadata'])[eos_key] == eos
