@@ -131,28 +131,6 @@ def _hx_df_rules():
     )
 
 
-def graded_t_mean_wall_mm(continuous_field) -> float | None:
-    """Return the arithmetic mean of continuous t controls in mm, or None if malformed."""
-    if not isinstance(continuous_field, Mapping):
-        return None
-    try:
-        nx = int(continuous_field['n_ctrl_x'])
-        ny_raw = int(continuous_field['n_ctrl_y'])
-        nz = int(continuous_field.get('n_ctrl_z', 1))
-        sym_y = bool(continuous_field.get('symmetric_y', False))
-        x_dec = continuous_field['x_decision']
-    except (KeyError, TypeError, ValueError):
-        return None
-    ny = (ny_raw + 1) // 2 if sym_y else ny_raw
-    half = nx * ny * nz
-    if half <= 0 or not isinstance(x_dec, (list, tuple)) or len(x_dec) != 2 * half:
-        return None
-    t_ctrl = x_dec[half:]
-    if not all(_is_real_number(v) for v in t_ctrl):
-        return None
-    return float(sum(float(v) for v in t_ctrl) / len(t_ctrl))
-
-
 def _check_hx_source_mapping(src, expected_campaign: str, label: str, issues: list[str]) -> bool:
     if not isinstance(src, Mapping):
         return False
@@ -206,7 +184,7 @@ def audit_rule_c_provenance(
         issues.append('prepared parameters.graded_t_study must be boolean')
 
     for side in ('A', 'B'):
-        for src in (df_app.get(side), df_meta.get(side)):
+        for src in (df_app.get(side), df_meta.get(side), eff_sides.get(side)):
             if not isinstance(src, Mapping):
                 continue
             mode = src.get('scale_F_mode')
@@ -237,7 +215,11 @@ def audit_rule_c_provenance(
             for src in (side_a, meta_a)
         )
     )
-    layer_a = ('graded_t_study' in params and raw_graded is not False) or layer_b
+    layer_a = (
+        ('graded_t_study' in params and raw_graded is not False)
+        or ('study_reference_geometry_mm' in params)
+        or layer_b
+    )
     if not layer_a:
         return False, False, issues
 
@@ -252,13 +234,20 @@ def audit_rule_c_provenance(
         issues.append('graded_t_study requires continuous_field parameters')
     if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
         issues.append('graded_t_study requires delta_levelset=0 and no discrete zone_grid_cells')
+    from tm1.data_types.compute_config import graded_t_mean_wall_mm, validate_uniform_graded_l_mm
+    l_cell_m = params.get('L_cell_m')
+    if not _is_real_number(l_cell_m):
+        issues.append('graded_t_study requires finite L_cell_m')
+    else:
+        l_err = validate_uniform_graded_l_mm(params.get('continuous_field'), float(l_cell_m) * 1e3, geom_tol_mm)
+        if l_err is not None:
+            issues.append(l_err)
     mean_t_mm = graded_t_mean_wall_mm(params.get('continuous_field'))
     t_wall_m = params.get('t_wall_m')
     if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
         issues.append('graded_t_study requires t_wall_m matching mean(t_ctrl)')
     if 'study_reference_geometry_mm' in params:
         ref = params['study_reference_geometry_mm']
-        l_cell_m = params.get('L_cell_m')
         if (not isinstance(ref, (list, tuple)) or len(ref) != 2
                 or not all(_is_real_number(v) for v in ref)
                 or not _is_real_number(l_cell_m)
@@ -269,7 +258,7 @@ def audit_rule_c_provenance(
     if not layer_b:
         return True, False, issues
 
-    # Layer B: explicit per-cell Rule C invariants (H1 + H2).
+    # Layer B: explicit per-cell Rule C invariants (H1 + H2 + R2-M1).
     if raw_per_cell is not True:
         issues.append('per-cell Rule C evidence requires parameters.per_cell_hx_transfer=True')
     if (params.get('df_mode') != 'experimental' or params.get('tpms_type') != 'Gyroid'
@@ -282,8 +271,6 @@ def audit_rule_c_provenance(
         issues.append('per-cell Rule C requires df_application.A.scale_F_mode="field"')
     else:
         _check_hx_source_mapping(side_a, air_campaign, 'df_application.A', issues)
-        if meta_a is not None:
-            _check_hx_source_mapping(meta_a, air_campaign, 'df_metadata.A', issues)
         if side_a.get('scale_F') is not None:
             issues.append('field scale_F_mode forbids scalar scale_F')
         rec_min, rec_max = side_a.get('scale_F_min'), side_a.get('scale_F_max')
@@ -292,6 +279,17 @@ def audit_rule_c_provenance(
         rec_sha = side_a.get('scale_F_sha256')
         if not isinstance(rec_sha, str) or len(rec_sha) != 64 or any(c not in '0123456789abcdef' for c in rec_sha):
             issues.append('field scale_F_mode requires a 64-char hex scale_F_sha256')
+        if meta_a is not None:
+            _check_hx_source_mapping(meta_a, air_campaign, 'df_metadata.A', issues)
+            if meta_a.get('scale_F_mode') != 'field' or meta_a.get('scale_F') is not None:
+                issues.append('df_metadata.A must use field scale_F_mode without scalar scale_F')
+            for key in ('scale_F_min', 'scale_F_max'):
+                mv, rv = meta_a.get(key), side_a.get(key)
+                if not (_is_real_number(mv) and _is_real_number(rv)
+                        and math.isclose(float(mv), float(rv), rel_tol=1e-12, abs_tol=1e-15)):
+                    issues.append(f'df_metadata.A.{key} disagrees with df_application.A')
+            if meta_a.get('scale_F_sha256') != rec_sha:
+                issues.append('df_metadata.A.scale_F_sha256 disagrees with df_application.A')
         if 'forchheimer_scale_A' not in design:
             issues.append('per-cell Rule C requires design_fields["forchheimer_scale_A"]')
         else:
@@ -314,6 +312,8 @@ def audit_rule_c_provenance(
                     if isinstance(rec_sha, str) and rec_sha != forchheimer_scale_digest(arr):
                         issues.append('df_application.A.scale_F_sha256 disagrees with forchheimer_scale_A')
         if eff_a is not None:
+            if eff_a.get('solved') is not True:
+                issues.append('effective_settings.flow.sides.A must be solved')
             if eff_a.get('scale_F_mode') != 'field' or eff_a.get('scale_F') is not None:
                 issues.append('effective_settings.flow.sides.A must use field mode without scalar scale_F')
             for key in ('scale_F_min', 'scale_F_max'):
@@ -326,8 +326,6 @@ def audit_rule_c_provenance(
         issues.append('per_cell_hx_transfer requires explicit df_application.B water calibration record')
     else:
         _check_hx_source_mapping(side_b, water_campaign, 'df_application.B', issues)
-        if meta_b is not None:
-            _check_hx_source_mapping(meta_b, water_campaign, 'df_metadata.B', issues)
         raw_b_sf = side_b.get('scale_F') if 'scale_F' in side_b else None
         if not (_is_real_number(raw_b_sf) and math.isclose(float(raw_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
             issues.append('df_application.B.scale_F must match calibrated hx.sf.water.Gyroid')
@@ -338,8 +336,15 @@ def audit_rule_c_provenance(
                 if _is_real_number(bv) and _is_real_number(av):
                     if not math.isclose(float(av), float(bv) * float(raw_b_sf), rel_tol=1e-12, abs_tol=1e-15):
                         issues.append(f'df_application.B.applied_cF.{key} disagrees with scale_F * base_cF')
+    if meta_b is not None:
+        _check_hx_source_mapping(meta_b, water_campaign, 'df_metadata.B', issues)
+        if meta_b.get('scale_F_mode') not in (None, 'scalar'):
+            issues.append('df_metadata.B must use scalar scale_F_mode')
+        raw_meta_b_sf = meta_b.get('scale_F') if 'scale_F' in meta_b else None
+        if not (_is_real_number(raw_meta_b_sf) and math.isclose(float(raw_meta_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
+            issues.append('df_metadata.B.scale_F must match calibrated hx.sf.water.Gyroid')
     if eff_b is not None:
-        if eff_b.get('solved') is not True or eff_b.get('scale_F_mode') == 'field':
+        if eff_b.get('solved') is not True or eff_b.get('scale_F_mode') not in (None, 'scalar'):
             issues.append('effective_settings.flow.sides.B must be solved in scalar mode')
         ev_b = eff_b.get('scale_F')
         if not (_is_real_number(ev_b) and math.isclose(float(ev_b), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):

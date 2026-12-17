@@ -377,6 +377,12 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
     from tm1.data_types.persistence_validation import validate_forchheimer_scale_field
 
     validate_forchheimer_scale_field(case, data['shape'])
+    expected_solve_b = case.parameters.get('fluid_B_cfg') is not None
+    packed_solve_b = data.get('solve_b')
+    if type(packed_solve_b) is not bool or packed_solve_b is not expected_solve_b:
+        raise ValueError('packed solve_b disagrees with validated case fluid_B_cfg')
+    if case.parameters.get('per_cell_hx_transfer') and packed_solve_b is not True:
+        raise ValueError('per_cell_hx_transfer requires solve_b=True')
     _verify_packed_sides(case, data['sides'], data['shape'])
     cfg = case.parameters
     prepared = cfg['prepared']

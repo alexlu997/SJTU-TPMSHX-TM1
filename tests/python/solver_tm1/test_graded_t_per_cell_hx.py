@@ -598,44 +598,55 @@ def test_persistence_h2_m1_m2_and_negative_tampering(tmp_path):
     assert float(np.min(arr_perm)) == float(np.min(arr_orig))
     assert float(np.max(arr_perm)) == float(np.max(arr_orig))
 
-    # Negative tampering cases (including H2 missing B row, missing B scale_F, wrong B scalar 2.0, M3 wrong t_wall_m).
+    # R2-M4: valid control written via hdf5_data.write_record(..., 'CaseData') must reload cleanly.
+    valid_raw_path = tmp_path / 'raw_valid_control.h5'
+    hdf5_data.write_record(valid_raw_path, case, 'CaseData')
+    reloaded_ctrl = load_case(valid_raw_path)
+    np.testing.assert_array_equal(reloaded_ctrl.design_fields['forchheimer_scale_A'], arr_orig)
+
+    # Negative tampering cases (H2, M3, R2-M3, R2-M4) with explicit expected error patterns.
+    def _mutate_nonuniform_l(p):
+        p['continuous_field']['L_bounds'] = [6.0, 8.0]
+        p['continuous_field']['x_decision'][0] = 6.0
+
     tamper_cases = [
-        ('missing_field', _tamper_case(case, drop_design=('forchheimer_scale_A',))),
-        ('missing_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].pop('scale_F_mode'))),
-        ('unknown_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F_mode', 'bogus'))),
-        ('side_b_field_key', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_B', d['forchheimer_scale_A'].copy()))),
-        ('side_b_field_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F_mode', 'field'))),
-        ('scalar_sentinel_1', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 1.0))),
-        ('scalar_sentinel_2', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 2.0))),
-        ('missing_graded_flag', _tamper_case(case, parameters_patch=lambda p: p.pop('graded_t_study'))),
-        ('extremum_preserving_perm', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', arr_perm))),
-        ('h2_missing_b_row', _tamper_case(case, parameters_patch=lambda p: p['df_application'].pop('B'))),
-        ('h2_missing_b_scale_f', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].pop('scale_F'))),
-        ('h2_none_b_scale_f', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', None))),
-        ('h2_wrong_b_scale_f', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', 2.0))),
-        ('h2_bad_b_applied_cf', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B']['applied_cF'].__setitem__('max', 1.0))),
-        ('m3_wrong_t_wall_m', _tamper_case(case, parameters_patch=lambda p: p.__setitem__('t_wall_m', 0.35e-3))),
+        ('missing_field', r'forchheimer_scale_A', _tamper_case(case, drop_design=('forchheimer_scale_A',))),
+        ('missing_mode', r'scale_F_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].pop('scale_F_mode'))),
+        ('unknown_mode', r'unknown scale_F_mode', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F_mode', 'bogus'))),
+        ('side_b_field_key', r'unsupported per-cell Forchheimer scale keys', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_B', d['forchheimer_scale_A'].copy()))),
+        ('side_b_field_mode', r'supported only on side A', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F_mode', 'field'))),
+        ('scalar_sentinel_1', r'forbids scalar scale_F', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 1.0))),
+        ('scalar_sentinel_2', r'forbids scalar scale_F', _tamper_case(case, parameters_patch=lambda p: p['df_application']['A'].__setitem__('scale_F', 2.0))),
+        ('missing_graded_flag', r'graded_t_study=True', _tamper_case(case, parameters_patch=lambda p: p.pop('graded_t_study'))),
+        ('extremum_preserving_perm', r'scale_F_sha256 disagrees', _tamper_case(case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', arr_perm))),
+        ('h2_missing_b_row', r'df_application\.B', _tamper_case(case, parameters_patch=lambda p: p['df_application'].pop('B'))),
+        ('h2_missing_b_scale_f', r'df_application\.B\.scale_F', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].pop('scale_F'))),
+        ('h2_none_b_scale_f', r'requires numeric scale_F', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', None))),
+        ('h2_wrong_b_scale_f', r'df_application\.B\.scale_F', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B'].__setitem__('scale_F', 2.0))),
+        ('h2_bad_b_applied_cf', r'applied_cF\.max disagrees', _tamper_case(case, parameters_patch=lambda p: p['df_application']['B']['applied_cF'].__setitem__('max', 1.0))),
+        ('m3_wrong_t_wall_m', r'mean\(t_ctrl\)', _tamper_case(case, parameters_patch=lambda p: p.__setitem__('t_wall_m', 0.35e-3))),
+        ('r2_m3_nonuniform_l', r'uniform L controls', _tamper_case(case, parameters_patch=_mutate_nonuniform_l)),
     ]
-    for label, bad in tamper_cases:
-        with pytest.raises(ValueError):
+    for label, pattern, bad in tamper_cases:
+        with pytest.raises(ValueError, match=pattern):
             validate_forchheimer_scale_field(bad, shape)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=pattern):
             save_case(bad, tmp_path / f'bad_save_{label}.h5')
-        # Bypass save_case and write raw tampered HDF5 to prove load_case rejects corrupted archives.
+        # Bypass save_case with real 'CaseData' record kind so load_case executes business validation.
         raw_path = tmp_path / f'raw_bad_{label}.h5'
-        hdf5_data.write_record(raw_path, bad, 'PreparedCase')
-        with pytest.raises(ValueError):
+        hdf5_data.write_record(raw_path, bad, 'CaseData')
+        with pytest.raises(ValueError, match=pattern):
             load_case(raw_path)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=pattern):
             run_case(bad)
 
     # Extra field on a legacy uniform case must also fail.
     uniform_case = prepare_case(_uniform_cfg(l_mm=7.0, t_mm=0.6, nx=8, ny=6, nz=3), case_id='u-extra')
     bad_extra = _tamper_case(uniform_case, design_patch=lambda d: d.__setitem__('forchheimer_scale_A', np.ones(shape)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='graded_t_study=True'):
         validate_forchheimer_scale_field(bad_extra, shape)
 
-    # M1: finish_saved_case must reject tampered packed data['sides'].
+    # M1 + R2-M2: finish_saved_case must reject tampered packed data['sides'] and data['solve_b']=False.
     nu = full_3d.Sco2NuConfig(**case.parameters['sco2_nu'])
     base_packed = saved_volume.pack_input(case, shape, 8.0, nu)
     for patch_fn in (
@@ -651,6 +662,11 @@ def test_persistence_h2_m1_m2_and_negative_tampering(tmp_path):
         tampered_data['sides'] = tuple(tampered_sides)
         with pytest.raises(ValueError):
             saved_volume.finish_saved_case(case, tampered_data, 8.0, 0.45, nu)
+
+    # R2-M2: disabling solve_b after pack_input must be rejected by finish_saved_case.
+    tampered_solve_b = dict(base_packed, solve_b=False)
+    with pytest.raises(ValueError, match='solve_b'):
+        saved_volume.finish_saved_case(case, tampered_solve_b, 8.0, 0.45, nu)
 
     # M2: mutating a writable input copy after Run3D construction must not corrupt report or solve.
     solver_mod = extensions.load('solver').module
@@ -676,24 +692,30 @@ def test_persistence_h2_m1_m2_and_negative_tampering(tmp_path):
     assert float(np.min(snap_sf)) == pytest.approx(orig_min, rel=1e-14)
     assert float(np.max(snap_sf)) == pytest.approx(orig_max, rel=1e-14)
 
-    # Native Run3D boundary rejections: non-unit scalar, wrong length, NaN, Inf, zero, negative, active side B field.
+    # Native Run3D boundary rejections: non-unit scalar, wrong length, NaN, Inf, zero, negative, active/inactive side B field.
     base_data = saved_volume.saved_case(case, shape, 8.0, 0.45, nu)
     n_cells = int(np.prod(shape))
     native_bad_specs = [
-        lambda s: s[0].__setitem__('scales', (s[0]['scales'][0], 1.5, s[0]['scales'][2])),
-        lambda s: s[0].__setitem__('forchheimer_scale_field', np.ones(n_cells - 1, dtype=np.float64)),
-        lambda s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, np.nan, dtype=np.float64)),
-        lambda s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, np.inf, dtype=np.float64)),
-        lambda s: s[0].__setitem__('forchheimer_scale_field', np.zeros(shape, dtype=np.float64)),
-        lambda s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, -1.0, dtype=np.float64)),
-        lambda s: s[1].__setitem__('forchheimer_scale_field', np.ones(shape, dtype=np.float64)),
+        (r'forchheimer_scale == 1\.0', lambda d, s: s[0].__setitem__('scales', (s[0]['scales'][0], 1.5, s[0]['scales'][2]))),
+        (r'full 3D array extent mismatch', lambda d, s: s[0].__setitem__('forchheimer_scale_field', np.ones(n_cells - 1, dtype=np.float64))),
+        (r'invalid full 3D field coefficient', lambda d, s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, np.nan, dtype=np.float64))),
+        (r'invalid full 3D field coefficient', lambda d, s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, np.inf, dtype=np.float64))),
+        (r'invalid full 3D field coefficient', lambda d, s: s[0].__setitem__('forchheimer_scale_field', np.zeros(shape, dtype=np.float64))),
+        (r'invalid full 3D field coefficient', lambda d, s: s[0].__setitem__('forchheimer_scale_field', np.full(shape, -1.0, dtype=np.float64))),
+        (r'forchheimer_scale == 1\.0', lambda d, s: s[1].__setitem__('forchheimer_scale_field', np.ones(shape, dtype=np.float64))),
+        # R2-L1: isolate inactive-B rejection with neutral scalar 1.0 and explicit solve_b=False.
+        (r'inactive full 3D side B cannot set forchheimer_scale_field', lambda d, s: (
+            d.__setitem__('solve_b', False),
+            s[1].__setitem__('scales', (s[1]['scales'][0], 1.0, s[1]['scales'][2])),
+            s[1].__setitem__('forchheimer_scale_field', np.ones(shape, dtype=np.float64)),
+        )),
     ]
-    for patch_fn in native_bad_specs:
+    for pattern, patch_fn in native_bad_specs:
         bad_data = dict(base_data)
         bad_sides = [dict(base_data['sides'][0]), dict(base_data['sides'][1])]
-        patch_fn(bad_sides)
+        patch_fn(bad_data, bad_sides)
         bad_data['sides'] = tuple(bad_sides)
-        with pytest.raises((solver_mod.VolumeError, ValueError)):
+        with pytest.raises((solver_mod.VolumeError, ValueError), match=pattern):
             solver_mod.Run3D(bad_data, {}, 'neg-native', None, 1, lambda: False, lambda _p: None, lambda _d, _t: None, None)
 
 
@@ -905,7 +927,8 @@ def test_h1_result_provenance_tampering_and_layer_a_smooth(tmp_path):
         nx=8, ny=6, nz=3, domain=(0.182, 0.042, 0.042),
         per_cell=False, graded_t_study=True, df_mode='cfd_smooth', u_a=10.0, u_b=0.20,
     )
-    res_smooth = run_case(prepare_case(cfg_smooth, case_id='layer-a-smooth'))
+    case_smooth = prepare_case(cfg_smooth, case_id='layer-a-smooth')
+    res_smooth = run_case(case_smooth)
     smooth_path = tmp_path / 'layer_a_smooth.h5'
     save_result(res_smooth, smooth_path)
     res_smooth_loaded = load_result(smooth_path)
@@ -917,19 +940,66 @@ def test_h1_result_provenance_tampering_and_layer_a_smooth(tmp_path):
     _, _, pol_s_strict = _audit_policy(res_smooth_loaded, allow_transfer=False)
     assert pol_s_strict['formal_eligible'] is False and pol_s_strict['exploration_eligible'] is False
 
-    # Layer B (H1): clean 7/0.6 Rule C result with no other transfer flags.
+    # R2-H1: Layer A study_reference_geometry_mm with dropped or False graded_t_study must fail everywhere.
+    for s_label, s_patch in (
+        ('smooth_pop_flag', lambda p: p.pop('graded_t_study')),
+        ('smooth_false_flag', lambda p: p.__setitem__('graded_t_study', False)),
+    ):
+        bad_smooth_case = _tamper_case(case_smooth, parameters_patch=s_patch)
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            validate_forchheimer_scale_field(bad_smooth_case, (8, 6, 3))
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            save_case(bad_smooth_case, tmp_path / f'{s_label}_case.h5')
+        raw_sc = tmp_path / f'raw_{s_label}_case.h5'
+        hdf5_data.write_record(raw_sc, bad_smooth_case, 'CaseData')
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            load_case(raw_sc)
+
+        bad_smooth_res = _tamper_result(res_smooth, metadata_patch=lambda m, fn=s_patch: fn(m['parameters']))
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            save_result(bad_smooth_res, tmp_path / f'{s_label}_res.h5')
+        raw_sr = tmp_path / f'raw_{s_label}_res.h5'
+        hdf5_data.write_record(raw_sr, bad_smooth_res, 'FieldResult')
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            load_result(raw_sr)
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            load_result_header(raw_sr)
+        with pytest.raises(ValueError, match='graded_t_study=True'):
+            load_result_field(raw_sr, 'Ta')
+        qual_sb, _, pol_sb = _audit_policy(bad_smooth_res, allow_transfer=True)
+        assert qual_sb['design']['eligible'] is False, s_label
+        assert qual_sb['optimization']['passed'] is False, s_label
+        assert pol_sb['formal_eligible'] is False, s_label
+        assert pol_sb['exploration_eligible'] is False, s_label
+
+    # Layer B (H1 + R2-M1 + R2-M3): clean 7/0.6 Rule C result with no other transfer flags.
     cfg_clean = _shanghai_like_cfg(
         l_mm=7.0, t_ctrl=[0.60, 0.60, 0.60],
         nx=8, ny=6, nz=3, domain=(0.182, 0.042, 0.042), u_a=10.0, u_b=0.20,
         bc_b=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
     )
     ref = run_case(prepare_case(cfg_clean, case_id='h1-clean'))
+
+    def _res_nonuniform_l(m):
+        m['parameters']['continuous_field']['L_bounds'] = [6.0, 7.0]
+        m['parameters']['continuous_field']['x_decision'][0] = 6.0
+
     h1_tampers = [
         ('drop_graded_t_study', lambda m: m['parameters'].pop('graded_t_study')),
         ('drop_scale_field_a', lambda m: m['design_fields'].pop('forchheimer_scale_A')),
         ('bad_campaign_a', lambda m: m['parameters']['df_application']['A'].__setitem__('campaign', 'invalid')),
         ('drop_b_scale_f', lambda m: m['parameters']['df_application']['B'].pop('scale_F')),
         ('wrong_eff_min', lambda m: m['effective_settings']['flow']['sides']['A'].__setitem__('scale_F_min', 9.0)),
+        # R2-M1 duplicate df_metadata & effective_settings conflicts:
+        ('df_meta_a_scalar', lambda m: m['df_metadata']['A'].__setitem__('scale_F', 1.0)),
+        ('df_meta_b_scalar_1', lambda m: m['df_metadata']['B'].__setitem__('scale_F', 1.0)),
+        ('df_meta_a_mode_scalar', lambda m: m['df_metadata']['A'].__setitem__('scale_F_mode', 'scalar')),
+        ('df_meta_a_min_9', lambda m: m['df_metadata']['A'].__setitem__('scale_F_min', 9.0)),
+        ('df_meta_a_zero_sha', lambda m: m['df_metadata']['A'].__setitem__('scale_F_sha256', '0' * 64)),
+        ('eff_a_unsolved', lambda m: m['effective_settings']['flow']['sides']['A'].__setitem__('solved', False)),
+        ('eff_b_bogus_mode', lambda m: m['effective_settings']['flow']['sides']['B'].__setitem__('scale_F_mode', 'bogus')),
+        # R2-M3 non-uniform L on persisted result:
+        ('r2_m3_res_nonuniform_l', _res_nonuniform_l),
     ]
     for label, patch_fn in h1_tampers:
         bad_res = _tamper_result(ref, metadata_patch=patch_fn)

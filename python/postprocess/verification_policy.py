@@ -181,10 +181,25 @@ def validate_strict_refinement(coarse: Sequence[int], fine: Sequence[int]) -> No
 
 
 def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: str | None) -> dict[str, Any]:
-    """Merge base df_metadata with per-side df_application, giving real corrections priority."""
+    """Merge base df_metadata with per-side df_application and flag conflicts."""
     merged: dict[str, Any] = {}
     if df_mode:
         merged['mode'] = str(df_mode)
+    conflict = False
+    if isinstance(df_app_side, Mapping) and isinstance(df_meta_side, Mapping):
+        for key in ('campaign', 'scope', 'scale_F_mode', 'scale_F_sha256'):
+            av, mv = df_app_side.get(key), df_meta_side.get(key)
+            if av is not None and mv is not None and av != mv:
+                conflict = True
+        for key in ('scale_F', 'scale_F_min', 'scale_F_max'):
+            av, mv = df_app_side.get(key), df_meta_side.get(key)
+            if (av is not None and mv is not None and not isinstance(av, bool) and not isinstance(mv, bool)
+                    and isinstance(av, (int, float)) and isinstance(mv, (int, float))
+                    and not math.isclose(float(av), float(mv), rel_tol=1e-12, abs_tol=1e-15)):
+                conflict = True
+        if ((df_app_side.get('scale_F_mode') == 'field' and df_meta_side.get('scale_F') is not None)
+                or (df_meta_side.get('scale_F_mode') == 'field' and df_app_side.get('scale_F') is not None)):
+            conflict = True
     for src in (df_meta_side, df_app_side):
         if not isinstance(src, Mapping):
             continue
@@ -195,6 +210,8 @@ def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: s
                 merged[key] = src[key]
     if merged.get('scale_F_mode') == 'field':
         merged.pop('scale_F', None)
+    if conflict:
+        merged['source_conflict'] = True
     return merged
 
 
@@ -370,6 +387,11 @@ def detect_transfer_and_extrapolation_flags(
         merged_side = drag_source_entry(side, df_app.get(side), df_meta.get(side), meta_mode)
         if merged_side:
             drag_sources[side] = merged_side
+            if merged_side.get('source_conflict'):
+                conflict_flag = f'{side}:drag_source_conflict'
+                if conflict_flag not in transfer_flags:
+                    transfer_flags.append(conflict_flag)
+                    transfer_sources.append({'side': side, 'flag': conflict_flag})
         fi_side = flow_inputs.get(side)
         fi_meta = fi_side.get('metadata') if isinstance(fi_side, Mapping) else None
         for src in (df_app.get(side), df_meta.get(side), fi_meta):
