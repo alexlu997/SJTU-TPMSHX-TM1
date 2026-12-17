@@ -24,7 +24,11 @@ _HOVER_RADIUS_PX = 14.0
 
 _MODE_HEAT_PRESSURE = "heat_pressure"
 _MODE_MASS = "mass"
-_VALID_MODES = (_MODE_HEAT_PRESSURE, _MODE_MASS)
+_MODE_PARAMETRIC_PARETO = "parametric_pareto"
+_MODE_PARAMETRIC_MASS = "parametric_mass"
+_MODE_PARAMETRIC_VOLUME = "parametric_volume"
+_PARAMETRIC_MODES = (_MODE_PARAMETRIC_PARETO, _MODE_PARAMETRIC_MASS, _MODE_PARAMETRIC_VOLUME)
+_VALID_MODES = (_MODE_HEAT_PRESSURE, _MODE_MASS, *_PARAMETRIC_MODES)
 
 _PHASE_LABELS: dict[str, str] = {
     "initial": "初始候选",
@@ -52,6 +56,8 @@ class ParetoPoint:
     on_front: bool = False
     is_baseline: bool = False
     feasible: bool = True
+    verification_status: str = ""
+    callout_extra: str = ""
 
 
 def _is_dark(tokens: Mapping[str, Any]) -> bool:
@@ -176,6 +182,13 @@ class ParetoView(QWidget):
         self._hovered_index: int | None = None
         self._interactive = True
         self._title_note = ""
+        self._x_label: str | None = None
+        self._y_label: str | None = None
+        self._x_boundary: float | None = None
+        self._y_boundary: float | None = None
+        self._x_boundary_label = ""
+        self._y_boundary_label = ""
+        self._front_is_coarse = False
         self._ax = None
         self._hover_annot = None
 
@@ -232,6 +245,13 @@ class ParetoView(QWidget):
         mode: str | None = None,
         interactive: bool = True,
         title_note: str = "",
+        x_label: str | None = None,
+        y_label: str | None = None,
+        x_boundary: float | None = None,
+        y_boundary: float | None = None,
+        x_boundary_label: str = "",
+        y_boundary_label: str = "",
+        front_is_coarse: bool = False,
         draw_now: bool = False,
     ) -> None:
         """Replace plotted history records and redraw the chart."""
@@ -242,6 +262,13 @@ class ParetoView(QWidget):
         self._points = list(points)
         self._interactive = bool(interactive)
         self._title_note = str(title_note or "")
+        self._x_label = x_label
+        self._y_label = y_label
+        self._x_boundary = x_boundary
+        self._y_boundary = y_boundary
+        self._x_boundary_label = str(x_boundary_label or "")
+        self._y_boundary_label = str(y_boundary_label or "")
+        self._front_is_coarse = bool(front_is_coarse)
         valid_ids = {pt.index for pt in self._points}
         self._selected_index = selected_index if selected_index in valid_ids else None
         self._hovered_index = None
@@ -334,6 +361,9 @@ class ParetoView(QWidget):
 
     def _point_callout_text(self, pt: ParetoPoint) -> str:
         phase_s = _phase_label(pt.phase)
+        if self._mode in _PARAMETRIC_MODES:
+            detail = pt.callout_extra or f"x={pt.x:.4g}   y={pt.y:.4g}"
+            return f"方案 #{pt.index} · {phase_s}\n{detail}"
         if self._mode == _MODE_MASS:
             state = "可行" if pt.feasible else "未达标"
             return (
@@ -392,7 +422,9 @@ class ParetoView(QWidget):
             )
             self._ax = ax
 
-            if self._mode == _MODE_MASS:
+            if self._mode in _PARAMETRIC_MODES:
+                self._draw_parametric(ax, compact=compact)
+            elif self._mode == _MODE_MASS:
                 self._draw_mass(ax, compact=compact)
             else:
                 self._draw_heat_pressure(ax, compact=compact)
@@ -949,6 +981,83 @@ class ParetoView(QWidget):
                 handletextpad=0.4,
                 borderpad=0.55,
             )
+
+    def _draw_parametric(self, ax, *, compact: bool) -> None:
+        """Render parametric Pareto, min-mass, or min-volume scatter plots with verification markers."""
+        t, dark, pts = self._tokens, _is_dark(self._tokens), self._points
+        xs, ys = np.array([p.x for p in pts], dtype=float), np.array([p.y for p in pts], dtype=float)
+        is_pareto = self._mode == _MODE_PARAMETRIC_PARETO
+        xlo, xhi = _padded_bounds(xs, lo_pad=0.11, hi_pad=0.13, min_span=0.08 if is_pareto else 4.0, include=[self._x_boundary] if self._x_boundary is not None else [])
+        if not is_pareto and self._x_boundary == 0.0:
+            xlo = min(xlo, -0.6)
+        y_span = 0.05 if not is_pareto else max(0.05, 0.02 * float(np.max(np.abs(ys))) if len(ys) else 0.05)
+        ylo, yhi = _padded_bounds(ys, lo_pad=0.11, hi_pad=0.14, min_span=y_span, include=[self._y_boundary] if self._y_boundary is not None else [])
+        ax.set_xlim(xlo, xhi)
+        ax.set_ylim(ylo, yhi)
+
+        if self._x_boundary is not None:
+            xb = float(self._x_boundary)
+            y_bot = float(self._y_boundary) if (is_pareto and self._y_boundary is not None) else ylo
+            if xlo < xb and yhi > y_bot:
+                ax.fill_between([xlo, xb], y_bot, yhi, color=t["ok_soft"], alpha=0.60 if dark else 0.48, lw=0, zorder=0.4)
+            ax.axvline(xb, color=t["ok"], lw=1.0, ls=(0, (4, 3)), alpha=0.85, zorder=1.3)
+            if self._x_boundary_label:
+                ax.annotate(self._x_boundary_label, (xb, yhi), xytext=(6, -6), textcoords="offset points", ha="left", va="top", fontsize=10 * _PT, color=t["ok"], fontweight=500, zorder=2.1)
+        if is_pareto and self._y_boundary is not None:
+            yb = float(self._y_boundary)
+            ax.axhline(yb, color=t["ok"], lw=0.95, ls=(0, (4, 3)), alpha=0.82, zorder=1.3)
+            if self._y_boundary_label:
+                ax.annotate(self._y_boundary_label, (xlo, yb), xytext=(6, 5), textcoords="offset points", ha="left", va="bottom", fontsize=10 * _PT, color=t["ok"], fontweight=500, zorder=2.1)
+
+        front_handle: list[Line2D] = []
+        if is_pareto and (front := sorted((p for p in pts if p.on_front), key=lambda p: (p.x, -p.y))):
+            sx, sy = [front[0].x], [ylo]
+            for k, pt in enumerate(front):
+                sx.append(pt.x)
+                sy.append(pt.y)
+                if k < len(front) - 1:
+                    sx.append(front[k + 1].x)
+                    sy.append(pt.y)
+            sx.append(xhi)
+            sy.append(front[-1].y)
+            ax.fill_between(sx, ylo, sy, color=t["accent"], alpha=0.04 if self._front_is_coarse else (0.068 if dark else 0.04), lw=0, zorder=0.8)
+            ls_front = (0, (5, 3)) if self._front_is_coarse else "-"
+            lw_front = 1.2 if self._front_is_coarse else 1.4
+            al_front = 0.72 if self._front_is_coarse else 0.88
+            ax.plot(sx, sy, color=t["accent"], lw=lw_front, ls=ls_front, alpha=al_front, zorder=3.0)
+            front_handle.append(Line2D([], [], color=t["accent"], lw=lw_front, ls=ls_front, label="粗网前沿（未验证）" if self._front_is_coarse else "已验证推荐前沿"))
+
+        if (sel_pt := next((p for p in pts if p.index == self._selected_index), None)) is not None:
+            ax.plot([sel_pt.x, sel_pt.x], [ylo, sel_pt.y], color=t["accent"], lw=0.75, ls=(0, (2, 3)), alpha=0.45, zorder=2.5)
+            ax.plot([xlo, sel_pt.x], [sel_pt.y, sel_pt.y], color=t["accent"], lw=0.75, ls=(0, (2, 3)), alpha=0.45, zorder=2.5)
+
+        bad_st = ("flipped", "fine_failed_physical", "fine_missing_or_corrupt")
+        formal = [p for p in pts if p.verification_status == "recommended_formal"]
+        expl = [p for p in pts if p.verification_status == "recommended_exploration"]
+        verified_other = [p for p in pts if p.verification_status == "verified_not_recommended"]
+        flipped = [p for p in pts if p.verification_status in bad_st]
+        pending = [p for p in pts if p.verification_status == "pending_fine_check" and (p.on_front or p.feasible)]
+        other = [p for p in pts if p not in formal and p not in expl and p not in verified_other and p not in flipped and p not in pending]
+        groups = (
+            (other, dict(s=36, facecolors=t["canvas"], edgecolors=t["tert"], linewidths=1.3, alpha=0.8, zorder=3.2), dict(marker="o", mfc=t["canvas"], mec=t["tert"], mew=1.3, ms=5.4), "非前沿"),
+            (flipped, dict(marker="x", s=64, color=t["err"], linewidths=1.8, zorder=4.0), dict(marker="x", color=t["err"], mew=1.6, ms=6.4), "细网翻转/失败"),
+            (pending, dict(marker="o", s=56, color=t["accent"], edgecolors=t["canvas"], linewidths=1.1, zorder=4.4), dict(marker="o", color=t["accent"], ms=6.2), "待核"),
+            (verified_other, dict(marker="D", s=56, facecolors=t["canvas"], edgecolors=t["sub"], linewidths=1.4, zorder=4.5), dict(marker="D", mfc=t["canvas"], mec=t["sub"], mew=1.4, ms=5.8), "已核（非推荐）"),
+            (expl, dict(marker="^", s=84, color=t["warn"], edgecolors=t["canvas"], linewidths=1.0, zorder=4.7), dict(marker="^", color=t["warn"], ms=7.0), "探索推荐"),
+            (formal, dict(marker="*", s=130, color=t["ok"], edgecolors=t["canvas"], linewidths=0.8, zorder=4.9), dict(marker="*", color=t["ok"], ms=8.5), "正式推荐"),
+        )
+        for grp, sc_kw, _, _ in groups:
+            if grp:
+                ax.scatter([p.x for p in grp], [p.y for p in grp], **sc_kw)
+        if sel_pt is not None:
+            self._draw_selection_callout(ax, sel_pt, compact=compact)
+        ax.set_xlabel(self._x_label or ("最紧压降限值占用比 R [1]" if is_pareto else _MASS_X_LABEL), labelpad=8)
+        ax.set_ylabel(self._y_label or ("换热量 Q [W]" if is_pareto else (_MASS_Y_LABEL if self._mode == _MODE_PARAMETRIC_MASS else "外包体积 V [L]")), labelpad=8)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
+        handles = [*front_handle, *(Line2D([], [], ls="", label=f"{lbl} ({len(grp)})", **lg_kw) for grp, _, lg_kw, lbl in reversed(groups) if grp)]
+        if handles:
+            ax.legend(handles=handles, frameon=True, facecolor=t["popover"], edgecolor=t["border"], framealpha=0.95, fontsize=10.5 * _PT, loc="lower right", labelcolor=t["fg"], handletextpad=0.4, borderpad=0.55)
 
     def _draw_selection_callout(self, ax, pt: ParetoPoint, *, compact: bool) -> None:
         t = self._tokens

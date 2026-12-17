@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import html
 import json
 from math import isfinite
 from pathlib import Path
+import re
 import time
 from typing import Any
 from uuid import uuid4
@@ -56,6 +58,23 @@ from .inspector_drawer import BandHeader
 from .matplotlib_canvas import MatplotlibCanvas
 from .fmt import claim_reasons
 from .pareto_view import ParetoPoint, ParetoView
+from .parametric_opt_config import ParametricConfigWidget
+from .parametric_opt_state import (
+    FailedCandidateItem,
+    ParametricSelectedDetails,
+    PointBadge,
+    all_failed_card_details,
+    build_parametric_points,
+    build_parametric_selected_data,
+    failed_candidates,
+    format_fine_check_tolerance_text,
+    is_parametric_report,
+    parametric_live_summary,
+    parametric_plot_title_note,
+    parametric_readout_spec,
+    recommendation_track_badge,
+)
+from .quick_design_panel import _SegmentedChoice
 from .readout_strip import ReadoutItem, ReadoutNotice
 from .sparkline import Sparkline
 from .symbols import SYM, TIMES, rng, signed, val_unit
@@ -223,6 +242,9 @@ class OptimizationPage(QWidget):
         self._volume_loading = False
         self._volume_ranges: dict[str, Any] = {}
         self._study_key = None
+        self._active_job_kind: str | None = None
+        self._active_study_dir: Path | None = None
+        self._failed_items: list[FailedCandidateItem] = []
         self.active_directory = None
         self._exports = {}
         self._pending_update = None
@@ -329,6 +351,14 @@ class OptimizationPage(QWidget):
             rep = self.report
         if not isinstance(rep, dict):
             return [], self._action_notice
+        if is_parametric_report(rep):
+            return parametric_readout_spec(
+                rep,
+                self.selected_index,
+                is_idle=self.is_idle(),
+                eta_text=self.kpi_eta.text(),
+                action_notice=self._action_notice,
+            )
 
         n_eval = rep.get("n_evaluated")
         budget = rep.get("design_budget")
@@ -670,6 +700,7 @@ class OptimizationPage(QWidget):
         p1v.setSpacing(12)
 
         ready_card = _CrispPanel(radius=11.0, bg_key="panel")
+        ready_card.setMinimumWidth(460)
         ready_card.setMaximumWidth(520)
         rc_lay = QVBoxLayout(ready_card)
         rc_lay.setContentsMargins(24, 22, 24, 22)
@@ -683,11 +714,17 @@ class OptimizationPage(QWidget):
             "点击页首「启动搜索」开始评估，或点击「继续已有任务…」恢复检查点。"
         )
         rc_desc.setWordWrap(True)
+        rc_desc.setFixedWidth(440)
+        rc_desc.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
         rc_desc.setStyleSheet(
             f"color: {t['sub']}; font-size: 12.5px; background: transparent;"
         )
+        self._ready_card = ready_card
+        self._ready_title = rc_title
+        self._ready_desc = rc_desc
         rc_lay.addWidget(rc_title)
         rc_lay.addWidget(rc_desc)
+        self._sync_ready_card_height()
 
         p1v.addStretch(2)
         p1v.addWidget(ready_card, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -750,6 +787,7 @@ class OptimizationPage(QWidget):
         spark_cap.setStyleSheet(
             f"color: {t['sub']}; font-size: 11px; font-weight: 600; background: transparent;"
         )
+        self.spark_caption = spark_cap
         self.sparkline = Sparkline(height=40)
         scl.addWidget(spark_cap)
         scl.addWidget(self.sparkline, 1)
@@ -849,11 +887,64 @@ class OptimizationPage(QWidget):
         sel_lay = QVBoxLayout(self._selected_drawer_body)
         sel_lay.setContentsMargins(0, 0, 0, 0)
         sel_lay.setSpacing(0)
+
+        self._parametric_status_banner = QFrame()
+        self._parametric_status_banner.setStyleSheet("background: transparent; border: none;")
+        pb_lay = QVBoxLayout(self._parametric_status_banner)
+        pb_lay.setContentsMargins(16, 10, 16, 6)
+        pb_lay.setSpacing(3)
+        self.parametric_status_badge = QLabel("")
+        self.parametric_status_badge.setWordWrap(True)
+        self.parametric_tolerance_label = QLabel("")
+        self.parametric_tolerance_label.setWordWrap(True)
+        self.parametric_tolerance_label.setStyleSheet(
+            f"color: {t['sub']}; font-size: 11px; background: transparent;"
+        )
+        pb_lay.addWidget(self.parametric_status_badge)
+        pb_lay.addWidget(self.parametric_tolerance_label)
+        self._parametric_status_banner.hide()
+        sel_lay.addWidget(self._parametric_status_banner)
+
         self.selected_panel = SelectedDesignPanel(None, tokens=t)
         self.selected_panel.load_requested.connect(lambda _idx: self.load_selected())
         self.selected_panel.export_requested.connect(lambda _idx: self.export_geometry())
         self.selected_panel.front_item_selected.connect(self.select_design)
         sel_lay.addWidget(self.selected_panel)
+
+        self._parametric_details_host = QWidget()
+        self._parametric_details_host.setStyleSheet("background: transparent;")
+        self._parametric_details_layout = QVBoxLayout(self._parametric_details_host)
+        self._parametric_details_layout.setContentsMargins(0, 0, 0, 0)
+        self._parametric_details_layout.setSpacing(0)
+        self._parametric_details_host.hide()
+        sel_lay.addWidget(self._parametric_details_host)
+
+        self._failed_candidates_box = QWidget()
+        self._failed_candidates_box.setStyleSheet("background: transparent;")
+        fc_lay = QVBoxLayout(self._failed_candidates_box)
+        fc_lay.setContentsMargins(0, 0, 0, 0)
+        fc_lay.setSpacing(0)
+        self._failed_band_header = BandHeader("失败候选", count=0, collapsible=True, expanded=True, tokens=t)
+        fc_lay.addWidget(self._failed_band_header)
+        self._failed_list_wrap = QWidget()
+        self._failed_list_wrap.setStyleSheet("background: transparent;")
+        self._failed_list_layout = QVBoxLayout(self._failed_list_wrap)
+        self._failed_list_layout.setContentsMargins(16, 6, 16, 8)
+        self._failed_list_layout.setSpacing(4)
+        self.failed_detail_label = QLabel("")
+        self.failed_detail_label.setWordWrap(True)
+        self.failed_detail_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.failed_detail_label.setMinimumWidth(0)
+        self.failed_detail_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self.failed_detail_label.setStyleSheet(
+            f"color: {t['sub']}; font-size: 11.5px; padding: 6px 16px 10px 16px; background: transparent;"
+        )
+        self.failed_detail_label.hide()
+        fc_lay.addWidget(self._failed_list_wrap)
+        fc_lay.addWidget(self.failed_detail_label)
+        self._failed_band_header.clicked.connect(self._toggle_failed_list)
+        self._failed_candidates_box.hide()
+        sel_lay.addWidget(self._failed_candidates_box)
         sel_lay.addStretch(1)
 
         form.combo_dim.currentIndexChanged.connect(self.refresh_setup)
@@ -873,23 +964,11 @@ class OptimizationPage(QWidget):
         v.setSpacing(12)
 
         ico_lbl = QLabel()
-        svg = (
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-            f'stroke="{t["err"]}" stroke-width="1.65" stroke-linecap="round" '
-            f'stroke-linejoin="round">'
-            '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>'
-            '<line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
-        )
-        pm = QPixmap(90, 90)
-        pm.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pm)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        QSvgRenderer(QByteArray(svg.encode())).render(painter)
-        painter.end()
-        pm.setDevicePixelRatio(3)
-        ico_lbl.setPixmap(pm)
         ico_lbl.setFixedSize(30, 30)
         ico_lbl.setStyleSheet("background: transparent;")
+        self._fail_card_icon = ico_lbl
+        self._fail_card_icon_tone = "err"
+        self._set_fail_card_icon("err")
         v.addWidget(ico_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
         title = QLabel("搜索没有开始")
@@ -897,6 +976,7 @@ class OptimizationPage(QWidget):
         title.setStyleSheet(
             f"color: {t['fg']}; font-size: 16px; font-weight: 600; background: transparent;"
         )
+        self._fail_card_title = title
         v.addWidget(title)
 
         card = _CrispPanel(radius=11.0, bg_key="panel")
@@ -912,6 +992,7 @@ class OptimizationPage(QWidget):
         self._fail_cond_val = QLabel("—")
         self._fail_stage_val = QLabel("—")
         self._fail_reason_val = QLabel("—")
+        row_labels: list[QLabel] = []
         for r_i, (k, val_lbl, is_err) in enumerate(
             (
                 ("工况", self._fail_cond_val, False),
@@ -924,9 +1005,10 @@ class OptimizationPage(QWidget):
             kl.setStyleSheet(
                 f"color: {t['sub']}; font-size: 12.5px; font-weight: 500; background: transparent;"
             )
+            row_labels.append(kl)
             val_lbl.setWordWrap(True)
             val_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            val_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            val_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             if is_err:
                 val_lbl.setTextFormat(Qt.TextFormat.RichText)
             val_lbl.setStyleSheet(
@@ -935,6 +1017,7 @@ class OptimizationPage(QWidget):
             )
             cl.addWidget(kl, r_i, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
             cl.addWidget(val_lbl, r_i, 1)
+        self._fail_row_labels = tuple(row_labels)
         v.addSpacing(2)
         v.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
         v.addSpacing(4)
@@ -985,10 +1068,26 @@ class OptimizationPage(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
+        # Band 0: 优化模式 (Parametric 3D vs D1 Continuous Field)
+        mode_header = BandHeader("优化模式", first=True, collapsible=False, tokens=t)
+        v.addWidget(mode_header)
+        mode_wrap = QWidget()
+        mode_wrap.setStyleSheet("background: transparent;")
+        mw_lay = QVBoxLayout(mode_wrap)
+        mw_lay.setContentsMargins(16, 8, 16, 8)
+        mw_lay.setSpacing(0)
+        self.mode_selector = _SegmentedChoice(
+            (("参数优化 (3D)", "parametric"), ("连续场 (D1)", "continuous"))
+        )
+        self.mode_selector.set_value("continuous")
+        self.mode_selector.value_changed.connect(self._on_mode_changed)
+        mw_lay.addWidget(self.mode_selector)
+        v.addWidget(mode_wrap)
+
         # Band 1: 公共工况 (with 编辑 action)
         pub_header = BandHeader(
             "公共工况",
-            first=True,
+            first=False,
             collapsible=False,
             actions=(("编辑", self.edit_common_settings),),
             tokens=t,
@@ -1009,11 +1108,13 @@ class OptimizationPage(QWidget):
         self._pub_topo_val = QLabel("—")
         self._pub_dom_val = QLabel("—")
         self._pub_fluid_val = QLabel("—")
+        self._pub_drag_val = QLabel("—")
         for r_i, (k, val_lbl) in enumerate(
             (
                 ("拓扑", self._pub_topo_val),
                 ("计算域", self._pub_dom_val),
                 ("流体", self._pub_fluid_val),
+                ("阻力口径", self._pub_drag_val),
             )
         ):
             kl = QLabel(k)
@@ -1035,6 +1136,12 @@ class OptimizationPage(QWidget):
         self.public_summary.setTextFormat(Qt.TextFormat.PlainText)
         self.public_summary.hide()
 
+        self._d1_config_container = QWidget()
+        self._d1_config_container.setStyleSheet("background: transparent;")
+        d1_v = QVBoxLayout(self._d1_config_container)
+        d1_v.setContentsMargins(0, 0, 0, 0)
+        d1_v.setSpacing(0)
+
         # Band 2: 工况 N (with 使用当前, 导入 JSON… actions)
         self._cond_header = BandHeader(
             "工况",
@@ -1046,7 +1153,7 @@ class OptimizationPage(QWidget):
             ),
             tokens=t,
         )
-        v.addWidget(self._cond_header)
+        d1_v.addWidget(self._cond_header)
 
         cond_table_wrap = QWidget()
         cond_table_wrap.setStyleSheet("background: transparent;")
@@ -1058,7 +1165,7 @@ class OptimizationPage(QWidget):
         self._cond_table_layout.setContentsMargins(1, 1, 1, 1)
         self._cond_table_layout.setSpacing(0)
         ct_lay.addWidget(self._cond_table_box)
-        v.addWidget(cond_table_wrap)
+        d1_v.addWidget(cond_table_wrap)
 
         cond_extra = QWidget()
         cond_extra.setStyleSheet("background: transparent;")
@@ -1108,7 +1215,7 @@ class OptimizationPage(QWidget):
         ce_grid.addWidget(
             self.depth, 1, 1, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
-        v.addWidget(cond_extra)
+        d1_v.addWidget(cond_extra)
 
         self.condition_summary = QLabel()
         self.condition_summary.setWordWrap(True)
@@ -1173,7 +1280,7 @@ class OptimizationPage(QWidget):
         method_rows.append(("最多评估", self._max_eval_val))
 
         method_sec, _ = self._make_rule_a_section("方法与预算", method_rows)
-        v.addWidget(method_sec)
+        d1_v.addWidget(method_sec)
 
         self.eval_preview = QLabel()
         self.eval_preview.setWordWrap(True)
@@ -1292,9 +1399,18 @@ class OptimizationPage(QWidget):
             f"color: {t['sub']}; font-size: 11px; padding: 0 16px 10px 16px; background: transparent;"
         )
 
-        v.addWidget(space_sec)
-        v.addWidget(self.field_layout)
-        v.addWidget(self.selected_field)
+        d1_v.addWidget(space_sec)
+        d1_v.addWidget(self.field_layout)
+        d1_v.addWidget(self.selected_field)
+        v.addWidget(self._d1_config_container)
+
+        self.parametric_config = ParametricConfigWidget(form, self._config_drawer_body)
+        self.parametric_config.changed.connect(self.fit_requested.emit)
+        self.parametric_config.notice_emitted.connect(
+            lambda title, detail, kind: self._report_notice(title, detail, kind=kind)
+        )
+        self.parametric_config.hide()
+        v.addWidget(self.parametric_config)
         v.addStretch(1)
         self._apply_field_widths()
 
@@ -1472,6 +1588,47 @@ class OptimizationPage(QWidget):
             self.method.setCurrentIndex(self.method.findData("qlognehvi"))
         self.refresh_setup()
 
+    def is_parametric_mode(self) -> bool:
+        """Return True when the Parametric (3D) mode is selected."""
+        return self.mode_selector.current_value() == "parametric"
+
+    def set_optimization_mode(self, mode: str) -> None:
+        """Switch the optimization drawer between parametric and continuous modes."""
+        self.mode_selector.set_value(mode)
+
+    def _on_mode_changed(self, mode: str) -> None:
+        is_param = mode == "parametric"
+        self._d1_config_container.setVisible(not is_param)
+        self.parametric_config.setVisible(is_param)
+        if is_param:
+            self._ready_title.setText("参数化三维贝叶斯优化")
+            self._ready_desc.setText(
+                "在右侧「搜索配置」检查器设置目标模式、1–4 个工况限值与 2–8 维参数空间，"
+                "点击页首「启动搜索」开始评估，或点击「继续已有任务…」恢复检查点。"
+            )
+            self.start_button.setToolTip("启动参数化三维贝叶斯优化 (Ctrl+Enter)")
+            self.spark_caption.setText("总预算进度 [%]")
+        else:
+            self._ready_title.setText("多工况连续场优化")
+            self._ready_desc.setText(
+                "在右侧「搜索配置」检查器设置工况、算法预算与 L / t 连续场范围，"
+                "点击页首「启动搜索」开始评估，或点击「继续已有任务…」恢复检查点。"
+            )
+            self.start_button.setToolTip("启动多工况连续场搜索 (Ctrl+Enter)")
+            self.spark_caption.setText("总预算进度 [%]（含均匀基准）")
+        self._sync_ready_card_height()
+        self.fit_requested.emit()
+        self._notify_shell()
+
+    def _sync_ready_card_height(self) -> None:
+        self._ready_desc.ensurePolished()
+        width = max(1, self._ready_desc.width() or 440)
+        need_h = self._ready_desc.heightForWidth(width)
+        if need_h > 0:
+            self._ready_desc.setMinimumHeight(need_h)
+            self._ready_desc.updateGeometry()
+            self._ready_card.adjustSize()
+
     def capture_study(self):
         state: dict[str, Any] = {}
         if self.conditions is not None:
@@ -1484,6 +1641,10 @@ class OptimizationPage(QWidget):
         state["optimization_bounds"] = {
             name: [self.bounds[name + "_" + end].value() for end in ("min", "max")]
             for name in ("L", "t")
+        }
+        state["optimization_parametric"] = {
+            "mode": self.mode_selector.current_value(),
+            **self.parametric_config.capture_state(),
         }
         return state
 
@@ -1502,6 +1663,12 @@ class OptimizationPage(QWidget):
         for name in ("L", "t"):
             for end, value in zip(("min", "max"), bounds[name]):
                 self.bounds[name + "_" + end].setValue(value)
+        param_draft = preset.get("optimization_parametric")
+        if isinstance(param_draft, dict):
+            self.parametric_config.restore_state(param_draft)
+            self.mode_selector.set_value(str(param_draft.get("mode", "continuous")))
+        elif not partial:
+            self.mode_selector.set_value("continuous")
         self.refresh_setup()
 
     def edit_common_settings(self):
@@ -1548,6 +1715,8 @@ class OptimizationPage(QWidget):
         self._pub_topo_val.setText(form.combo_tpms.currentText() or "—")
         self._pub_dom_val.setText(f"{f' {TIMES} '.join(mm_parts)} mm · {dim_tag}")
         self._pub_fluid_val.setText(f"{fluid_a} / {fluid_b}")
+        df_mode = form.combo_df_mode.currentData() if hasattr(form, "combo_df_mode") else "cfd_smooth"
+        self._pub_drag_val.setText("实验标定" if df_mode == "experimental" else "CFD 光滑壁面")
         self.public_summary.setText(
             f"公共工况 · {form.combo_tpms.currentText()} · {fluid_a} / {fluid_b}\n"
             f"计算域 {' × '.join(raw_lengths)} m · 网格 {' × '.join(grids)} · 材料、端口与求解设置沿用当前算例"
@@ -1616,11 +1785,32 @@ class OptimizationPage(QWidget):
     def is_idle(self) -> bool:
         return self._study_key is None and not self._exports and not self._launching
 
+    def has_active_job(self) -> bool:
+        """Return True while a study, resume, or fine-check job is launching or active."""
+        return self._study_key is not None or self._launching
+
+    def has_active_job_for_dir(self, directory: Path | str | None) -> bool:
+        """Return True when any optimization job blocks starting another job on directory."""
+        if not self.has_active_job():
+            return False
+        if directory is None or self._active_study_dir is None:
+            return True
+        return Path(directory).resolve() == self._active_study_dir.resolve()
+
+    def can_pause_active_job(self) -> bool:
+        """Return True when the active job supports pause (study or resume, never fine_check)."""
+        return self._study_key is not None and self._active_job_kind != "fine_check"
+
+    def shows_result_pill(self) -> bool:
+        """Return True when the D1 Field / 3D Field result pill should appear."""
+        return self.stack.currentIndex() == 2 and not is_parametric_report(self.report)
+
     def _set_busy(self, busy: bool) -> None:
         self.start_button.setEnabled(not busy)
         self.resume_button.setEnabled(not busy)
+        self.mode_selector.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
-        self.pause_button.setEnabled(busy)
+        self.pause_button.setEnabled(busy and self._active_job_kind != "fine_check")
         self.activity_changed.emit()
         self._notify_shell()
 
@@ -1652,20 +1842,37 @@ class OptimizationPage(QWidget):
         )
 
     @Slot()
-    def start(self, *, resume_file=None):
+    def start_continuous(self) -> None:
+        """Start a D1 continuous-field optimization regardless of the active mode tab."""
+        if not self.is_idle():
+            return
+        if self.is_parametric_mode():
+            self.set_optimization_mode("continuous")
+        self.start(force_mode="continuous")
+
+    @Slot()
+    def start(self, *, resume_file=None, force_mode: str | None = None):
         if self._form._close_pending or self._study_key is not None or self._launching:
             return
         self._launching = True
         self._awaiting_first_update = True
         self._action_notice = None
+        self._active_job_kind = "study" if resume_file is None else "resume"
         self._set_busy(True)
         try:
             if resume_file is None:
                 route = 'optimization.study'
-                args = self._capture_input()
-                method = args['method']
-                count = len(args['conditions']) if args['conditions'] else 1
-                dimension = 3 if 'n_ctrl_z' in args['field_spec'] else 2
+                use_param = (force_mode == "parametric") if force_mode is not None else self.is_parametric_mode()
+                if use_param:
+                    args = self.parametric_config.build_study_arguments(self.capture_case())
+                    method = args['method']
+                    count = len(args['conditions']) if args['conditions'] else 1
+                    dimension = 3
+                else:
+                    args = self._capture_input()
+                    method = args['method']
+                    count = len(args['conditions']) if args['conditions'] else 1
+                    dimension = 3 if 'n_ctrl_z' in args['field_spec'] else 2
             else:
                 route = 'optimization.resume'
                 saved = read_record(Path(resume_file).with_name('optimization-input.json'))['body']
@@ -1675,6 +1882,7 @@ class OptimizationPage(QWidget):
                 return
             name = f'{method}_{time.strftime("%Y%m%d_%H%M%S")}_{uuid4().hex[:6]}'
             self.active_directory = optimization_output_dir() / name
+            self._active_study_dir = self.active_directory
             args['output_dir'] = str(self.active_directory)
             self._study_key = uuid4().hex
             self._pending_update = None
@@ -1699,6 +1907,8 @@ class OptimizationPage(QWidget):
             self._form.worker_link.submit_job(self._study_key, route, args, self._form.run_control.cpu_threads)
         except Exception as exc:
             self._study_key = None
+            self._active_job_kind = None
+            self._active_study_dir = None
             self.active_directory = None
             self._awaiting_first_update = False
             self._status_kind = "err"
@@ -1836,6 +2046,8 @@ class OptimizationPage(QWidget):
         if key != self._study_key:
             return
         self._study_key = None
+        self._active_job_kind = None
+        self._active_study_dir = None
         self._live_timer.stop()
         self._update_timer.stop()
         received_update = self._pending_update is not None or self._last_drawn >= 0
@@ -1935,26 +2147,52 @@ class OptimizationPage(QWidget):
             "model_fit": "拟合模型",
             "proposal": "选择候选",
             "evaluation": "候选计算",
+            "fine_check": "细网终验",
             "finished": "搜索结束",
         }
         stage = stages[report["stage"]]
         active = next((row for row in report["history"] if row["status"] == "running"), None)
         if active is not None:
             stage += f' {active["index"] + 1}/{report["design_budget"]}'
-        if report["status"] != "running":
+        in_fine_check = is_parametric_report(report) and report.get("stage") == "fine_check"
+        if in_fine_check:
+            self._status_short = "细网终验中…"
+            if self._stop_requested:
+                stage = "取消请求已收到；等待安全停止点 · " + stage
+            elif self._pause_requested:
+                stage = "暂停请求已收到；等待保存检查点 · " + stage
+        elif report["status"] != "running":
             stage = _termination_label(report)
         elif self._stop_requested:
             stage = "取消请求已收到；等待安全停止点 · " + stage
         elif self._pause_requested:
             stage = "暂停请求已收到；等待保存检查点 · " + stage
+        elif report["stage"] == "fine_check":
+            self._status_short = "细网终验中…"
         self.status.setText(stage)
         usable = [row for row in report["history"] if row["status"] == "completed"]
         eta = update["eta_s"]
-        self._set_kpi(
-            gen=f'{report["n_evaluated"]}/{report["design_budget"]}',
-            **self._objective_kpis(report, usable),
-            eta=f"≈{eta / 60:.1f} min" if eta is not None else "采样中",
-        )
+        if is_parametric_report(report):
+            self.spark_caption.setText("总预算进度 [%]")
+            live_p = parametric_live_summary(report)
+            self.kpi_q_caption.setText(live_p["best_caption"])
+            self.kpi_dp_caption.setText(live_p["usable_caption"])
+            eta_txt = "细网复核中" if in_fine_check else (f"≈{eta / 60:.1f} min" if eta is not None else "采样中")
+            self._set_kpi(
+                gen=f'{report["n_evaluated"]}/{report["design_budget"]}',
+                best_q=live_p["best_value"],
+                best_dp=live_p["usable_value"],
+                eta=eta_txt,
+            )
+            extra_param_lines = live_p["extra_lines"]
+        else:
+            self.spark_caption.setText("总预算进度 [%]（含均匀基准）")
+            self._set_kpi(
+                gen=f'{report["n_evaluated"]}/{report["design_budget"]}',
+                **self._objective_kpis(report, usable),
+                eta=f"≈{eta / 60:.1f} min" if eta is not None else "采样中",
+            )
+            extra_param_lines = []
         phases = {
             "input": "等待准备",
             "prepare": "前处理",
@@ -1980,6 +2218,7 @@ class OptimizationPage(QWidget):
             f'已评估 {report["n_evaluated"]}/{report["design_budget"]} · '
             f'数值合格 {update["n_usable"]} · 失败 {update["n_failed"]} · Pareto {update["n_pareto"]}',
             f'已用时 {update["elapsed_s"] / 60:.1f} min · 时间估算依据已完成的工况批次与提案',
+            *extra_param_lines,
         ]
         lines.extend(
             f'{row["condition_id"]}：' + states.get(row["status"], phases.get(row["stage"], row["stage"]))
@@ -2322,6 +2561,260 @@ class OptimizationPage(QWidget):
         )
         return reasons
 
+    def _apply_parametric_badge(self, badge: PointBadge, tol_text: str) -> None:
+        t = get_theme()
+        color = t.get(badge.tone, t["fg"])
+        font = self.parametric_status_badge.font()
+        font.setWeight(QFont.Weight.ExtraBold if badge.bold else QFont.Weight.DemiBold)
+        self.parametric_status_badge.setFont(font)
+        self.parametric_status_badge.setText(badge.label)
+        self.parametric_status_badge.setStyleSheet(
+            f"color: {color}; font-size: 13px; font-weight: {badge.weight}; background: transparent;"
+        )
+        self.parametric_tolerance_label.setText(f"细网终验容差：{tol_text}")
+        self._parametric_status_banner.show()
+
+    def _populate_failed_candidates(self, items: list[FailedCandidateItem]) -> None:
+        self._failed_items = list(items)
+        while self._failed_list_layout.count():
+            w = self._failed_list_layout.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self.failed_detail_label.clear()
+        self.failed_detail_label.hide()
+        if not items:
+            self._failed_candidates_box.hide()
+            return
+        t = get_theme()
+        self._failed_band_header.set_count(len(items))
+        row_qss = (
+            f"QPushButton {{ text-align: left; background: {t['canvas']}; color: {t['fg']}; "
+            f"border: 1px solid {t['border']}; border-radius: 5px; padding: 4px 8px; font-size: 11.5px; }}"
+            f"QPushButton:hover {{ background: {t['hover']}; }}"
+        )
+        for item in items:
+            full_txt = f"#{item.index}  {item.failure_label} · {item.reason}"
+            btn = QPushButton()
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(row_qss)
+            btn.setText(btn.fontMetrics().elidedText(full_txt, Qt.TextElideMode.ElideRight, 260))
+            btn.setToolTip(full_txt)
+            btn.clicked.connect(lambda _=False, it=item: self._show_failed_candidate_detail(it))
+            self._failed_list_layout.addWidget(btn)
+        self._failed_list_wrap.setVisible(True)
+        self._failed_band_header.set_expanded(True)
+        self._failed_candidates_box.show()
+
+    def _set_fail_card_icon(self, tone: str) -> None:
+        t = get_theme()
+        self._fail_card_icon_tone = tone
+        stroke = t.get(tone, t["err"])
+        inner = '<circle cx="12" cy="12" r="10"/><line x1="10" y1="9" x2="10" y2="15"/><line x1="14" y1="9" x2="14" y2="15"/>' if tone == "warn" else '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>'
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{stroke}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>'
+        pm = QPixmap(90, 90)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        QSvgRenderer(QByteArray(svg.encode())).render(painter)
+        painter.end()
+        pm.setDevicePixelRatio(3)
+        self._fail_card_icon.setPixmap(pm)
+
+    def _clear_parametric_details(self) -> None:
+        while self._parametric_details_layout.count():
+            w = self._parametric_details_layout.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._parametric_details_host.hide()
+
+    def _populate_parametric_details(self, details: ParametricSelectedDetails) -> None:
+        self._clear_parametric_details()
+        t = get_theme()
+
+        def _wrap_lbl(text: str, color: str, *, size: int = 12, weight: int = 400) -> QLabel:
+            disp = _soft_break_tokens(text)
+            lb = QLabel(disp)
+            lb.setWordWrap(True)
+            lb.setTextFormat(Qt.TextFormat.PlainText)
+            lb.setMinimumWidth(0)
+            lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+            if disp != text or len(text) > 18:
+                lb.setToolTip(text)
+            lb.setStyleSheet(f"color: {color}; font-size: {size}px; font-weight: {weight}; background: transparent; border: none;")
+            return lb
+
+        def _add_kv_band(title: str, rows: tuple[tuple[str, str], ...], *, count: int | None = None) -> None:
+            if not rows:
+                return
+            self._parametric_details_layout.addWidget(BandHeader(title, count=count, collapsible=False, tokens=t))
+            bw = QWidget()
+            bl = QVBoxLayout(bw)
+            bl.setContentsMargins(16, 6, 16, 8)
+            bl.setSpacing(4)
+            for name, val in rows:
+                row_w = QWidget()
+                rl = QHBoxLayout(row_w)
+                rl.setContentsMargins(0, 0, 0, 0)
+                rl.setSpacing(8)
+                kl = QLabel(name)
+                kl.setFixedWidth(74)
+                kl.setStyleSheet(f"color: {t['sub']}; font-size: 12px; background: transparent;")
+                rl.addWidget(kl, 0, Qt.AlignmentFlag.AlignTop)
+                rl.addWidget(_wrap_lbl(val, t["fg"]), 1)
+                bl.addWidget(row_w)
+            self._parametric_details_layout.addWidget(bw)
+
+        _add_kv_band("控制工况", details.governing_lines)
+        _add_kv_band("设计参数", details.param_lines, count=len(details.param_lines))
+
+        if details.flip_reasons:
+            self._parametric_details_layout.addWidget(BandHeader("细网翻转原因", collapsible=False, tokens=t))
+            fw = QWidget()
+            fl = QVBoxLayout(fw)
+            fl.setContentsMargins(16, 6, 16, 8)
+            fl.addWidget(_wrap_lbl("；".join(details.flip_reasons), t["err"], size=11.5))
+            self._parametric_details_layout.addWidget(fw)
+
+        if details.condition_cells:
+            ch = BandHeader("工况", count=len(details.condition_cells), collapsible=False, tokens=t)
+            r_lbl = QLabel(f"目标：{details.condition_summary}")
+            r_lbl.setStyleSheet(f"color: {t['sub']}; font-size: 11px; background: transparent; border: none;")
+            ch.set_right_widget(r_lbl)
+            self._parametric_details_layout.addWidget(ch)
+            cw = QWidget()
+            cl = QVBoxLayout(cw)
+            cl.setContentsMargins(16, 6, 16, 8)
+            cl.setSpacing(6)
+            sub_hdr = "质量流量 m_A / m_B [kg/s]" + (f" · {details.condition_share}" if details.condition_share else "")
+            cl.addWidget(_wrap_lbl(sub_hdr, t["sub"], size=11, weight=500))
+            for cell in details.condition_cells:
+                card = QFrame()
+                card.setStyleSheet(f"QFrame {{ background: {t['canvas']}; border: 1px solid {t['border']}; border-radius: 6px; }}")
+                cv = QVBoxLayout(card)
+                cv.setContentsMargins(10, 6, 10, 6)
+                cv.setSpacing(2)
+                cv.addWidget(_wrap_lbl(cell.condition_id, t["fg"], size=12, weight=600))
+                if cell.detail_text:
+                    cv.addWidget(_wrap_lbl(cell.detail_text, t["sub"], size=11.5))
+                cl.addWidget(card)
+            self._parametric_details_layout.addWidget(cw)
+
+        if details.accuracy_text and details.accuracy_text != "—":
+            self._parametric_details_layout.addWidget(BandHeader("精度说明", collapsible=False, tokens=t))
+            aw = QWidget()
+            al = QVBoxLayout(aw)
+            al.setContentsMargins(16, 6, 16, 10)
+            al.addWidget(_wrap_lbl(details.accuracy_text, t["sub"], size=11.5))
+            self._parametric_details_layout.addWidget(aw)
+
+        self._parametric_details_host.show()
+
+    def _toggle_failed_list(self) -> None:
+        visible = not self._failed_list_wrap.isVisible()
+        self._failed_list_wrap.setVisible(visible)
+        self.failed_detail_label.setVisible(visible and bool(self.failed_detail_label.text()))
+        self._failed_band_header.set_expanded(visible)
+
+    def _show_failed_candidate_detail(self, item: FailedCandidateItem) -> None:
+        self.failed_detail_label.setText(_soft_break_tokens(item.detail_text))
+        self.failed_detail_label.setToolTip(item.detail_text)
+        self.failed_detail_label.show()
+
+    def _show_parametric_pareto(self, report: dict[str, Any], *, running: bool = False):
+        history = report["history"]
+        self._id_to_pos = {int(row["index"]): pos for pos, row in enumerate(history)}
+        points, front_positions, axis = build_parametric_points(report)
+        failed_list = failed_candidates(report)
+        st = str(report.get("status") or "")
+        no_usable = int(report.get("n_usable") or len(points)) == 0 and not running
+        stopped_no_usable = no_usable and st in ("paused", "cancelled")
+        all_failed = no_usable and not stopped_no_usable
+        self._clear_parametric_details()
+        render_error = None
+        if no_usable:
+            self._plot_indices, self._plotted_count = [], 0
+            self.pareto_view.clear()
+            details = all_failed_card_details(report)
+            t = get_theme()
+            for lb, cap in zip(self._fail_row_labels, ("可用率", "停止原因", "失败分类")):
+                lb.setText(cap)
+            self._set_fail_card_icon("warn" if stopped_no_usable else "err")
+            self._fail_card_title.setText(details["title"])
+            self._fail_cond_val.setText(details["usable"])
+            self._fail_stage_val.setText(details["stop_reason"])
+            self._fail_reason_val.setStyleSheet(
+                f"color: {t['sub'] if stopped_no_usable else t['err']}; font-size: 12.5px; font-weight: 500; background: transparent;"
+            )
+            self._fail_reason_val.setText(html.escape(details["failure_breakdown"]))
+            self._fail_open_dir_btn.setEnabled(self._form.dialogs.resolve_output_directory(scope="optimization") is not None)
+            self._result_body_stack.setCurrentWidget(self._failed_card_host)
+        else:
+            self._result_body_stack.setCurrentWidget(self.result_tabs)
+            try:
+                self.pareto_view.apply_theme(get_theme())
+                self.pareto_view.set_data(
+                    points, selected_index=None, mode=axis.plot_mode, interactive=bool(points) and not running,
+                    title_note=parametric_plot_title_note(report), x_label=axis.x_label, y_label=axis.y_label,
+                    x_boundary=axis.x_boundary, y_boundary=axis.y_boundary,
+                    x_boundary_label=axis.x_boundary_label, y_boundary_label=axis.y_boundary_label,
+                    front_is_coarse=axis.front_is_coarse, draw_now=True,
+                )
+                self.pareto_canvas.show()
+                self._plot_indices, self._plotted_count = front_positions, len(points)
+                if points and not running:
+                    self.pareto_view.point_picked.connect(self._on_pareto_point_picked)
+                    self._pick_id = True
+            except Exception as exc:
+                _log.exception("Could not render parametric optimization plot")
+                render_error = f"{type(exc).__name__}: {exc}"
+                self._plot_indices, self._plotted_count = [], 0
+                self._disconnect_pick()
+                self.pareto_canvas.figure.clear()
+                self.pareto_canvas.hide()
+
+        self.export_pareto_button.setEnabled(False)
+        self._populate_failed_candidates(failed_list)
+        track_badge = recommendation_track_badge(report)
+        self._apply_parametric_badge(track_badge, format_fine_check_tolerance_text(report))
+        self.figures_changed.emit()
+        if running:
+            return render_error
+
+        live_p, label = parametric_live_summary(report), _termination_label(report)
+        self.kpi_q_caption.setText(live_p["best_caption"])
+        self.kpi_dp_caption.setText(live_p["usable_caption"])
+        self._set_kpi(gen=label, best_q=live_p["best_value"], best_dp=live_p["usable_value"], eta="—")
+        self.set_stage("running", "idle" if report["status"] == "failed" else "done")
+        self.set_stage("result", "active")
+
+        if stopped_no_usable:
+            summary = f"{label} · 暂无可用设计 · {parametric_plot_title_note(report)}"
+            self._status_kind, self._status_short = "warn", label
+        elif all_failed:
+            summary = f"未获得可用设计 · {parametric_plot_title_note(report)}"
+            self._status_kind, self._status_short = "err", "失败 · 无可用设计"
+            if self._shell_attached:
+                self._form.appearance.select_drawer_tab("opt", 0, open_drawer=True)
+        else:
+            summary = f"{label} · {track_badge.label} · {parametric_plot_title_note(report)}"
+            self._status_kind = ("warn" if track_badge.status == "exploration" else "ok") if st == "completed" else ("warn" if st in ("cancelled", "paused") else "err")
+            self._status_short = "完成" if st == "completed" else label
+        if report.get("reason"):
+            summary += f' · {report["reason"]}'
+        if render_error:
+            summary += f" · Pareto 绘图失败：{render_error}"
+        self.summary_banner.setText(summary)
+        self.status.setText(summary)
+        self.fit_requested.emit()
+        self._notify_shell()
+        return render_error
+
     def show_pareto(self, report, *, running: bool = False):
         self.report = report
         self._action_notice = None
@@ -2333,6 +2826,20 @@ class OptimizationPage(QWidget):
         self._disconnect_pick()
         self.result_tabs.setCurrentWidget(self.pareto_canvas)
         self._result_pill.set_current_index(0, emit=False)
+
+        if is_parametric_report(report):
+            return self._show_parametric_pareto(report, running=running)
+
+        self._parametric_status_banner.hide()
+        self._clear_parametric_details()
+        self._failed_candidates_box.hide()
+        for lb, cap in zip(self._fail_row_labels, ("工况", "失败阶段", "原因")):
+            lb.setText(cap)
+        self._set_fail_card_icon("err")
+        self._fail_reason_val.setStyleSheet(
+            f"color: {get_theme()['err']}; font-size: 12.5px; font-weight: 500; background: transparent;"
+        )
+        self._fail_card_title.setText("搜索没有开始")
 
         history = report["history"]
         self._id_to_pos = {int(row["index"]): pos for pos, row in enumerate(history)}
@@ -2481,6 +2988,18 @@ class OptimizationPage(QWidget):
         if row.get("status") != "completed":
             return
         self.selected_index = pos
+        if is_parametric_report(self.report):
+            self.load_button.setEnabled(False)
+            self.export_geometry_button.setEnabled(False)
+            self.pareto_view.set_selected_index(int(row["index"]))
+            data, badge, tol_text, details = build_parametric_selected_data(self.report, pos, self._plot_indices)
+            self._apply_parametric_badge(badge, tol_text)
+            self.selected_panel.set_data(data)
+            self._populate_parametric_details(details)
+            if self._shell_attached:
+                self._form.appearance.select_drawer_tab("opt", 1, open_drawer=True)
+            self._notify_shell()
+            return
         on_front = pos in set(self.report.get("pareto_indices") or ())
         self.load_button.setEnabled(on_front)
         self.export_geometry_button.setEnabled(on_front)
@@ -2730,6 +3249,22 @@ class OptimizationPage(QWidget):
         self._volume_ranges = deepcopy(ranges)
         if self.volume_panel is not None:
             self.volume_panel.restore_color_ranges(ranges)
+
+
+def _soft_break_tokens(text: str) -> str:
+    """Insert zero-width break points after '_' and every 16 characters in long ASCII runs."""
+    def _split_run(match: re.Match[str]) -> str:
+        chunks: list[str] = []
+        for part in re.split(r"(?<=_)", match.group(0)):
+            if not part:
+                continue
+            if len(part) <= 16:
+                chunks.append(part)
+            else:
+                chunks.extend(part[i:i + 16] for i in range(0, len(part), 16))
+        return "\u200b".join(chunks)
+
+    return re.sub(r"[A-Za-z0-9_./:-]{17,}", _split_run, text)
 
 
 def _research_policy_label(report):
