@@ -168,6 +168,8 @@ Each row contains `X,Y,Z,S` in mm without a header. XY maps use Z = 0 mm.
 `geometry.csv` and `controls.csv` have column headers. `provenance.json` records the source.
 If a write fails, the previous complete export stays available.
 
+3D uniform-cell parametric optimization (`optimization_parametric_v1`) supports 1 to 4 conditions, on-demand fine checks, 3D load, audited export, and Quick Design handoff. See [GUI guide — Parametric optimization](gui-guide.en.md#parametric-optimization).
+
 <a id="数据与研究工具"></a>
 
 ## Data and research tools

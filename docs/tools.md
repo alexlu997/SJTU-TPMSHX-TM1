@@ -198,6 +198,8 @@ PowerShell 读取 `.venv-path` 后使用 `& $tm1Python` 和相同参数，环境
 历史 `pareto_*.csv` / `history*.csv` 仍可通过 `export_ntop_csv` 导出几何：
 必须提供原 `config.json`，具名决策列按数值编号恢复；缺列、重复列或非有限值直接拒绝。
 配套 `*_status.json` 中的失败状态继续写入导出元数据，导出几何不重新评估旧模型。
+
+三维均匀胞元参数优化（`optimization_parametric_v1`，含固定／可变外形、1–4 工况、按需单点细网复核、显式工况／网格载入三维算例、审计导出与快速设计初值转入）的图形界面操作说明见[图形界面操作 — 参数优化](gui-guide.md#parametric-optimization)。
 API 和 CLI 成组发布五个文件。用 nTop 的 Import Scalar Point Map 可直接导入 `Lfield.csv`
 和 `tfield.csv`。两份文件无表头，每行是以 mm 计的 `X,Y,Z,S`。二维点图的 Z 为 0 mm。
 `geometry.csv` 和 `controls.csv` 带有列名，`provenance.json` 记录来源。写入失败时保留上一组完整导出。

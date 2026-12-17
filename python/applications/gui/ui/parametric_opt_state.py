@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import math
 from typing import Any
 
+from tm1.applications.optimization import optimization_job as study
 from tm1.applications.optimization.parametric_fine_check import (
     DEFAULT_CONSECUTIVE_FAILURE_STOP, PARAMETRIC_OPTIMIZATION_FORMAT,
     POINT_VERIFICATION_STATUSES, RECOMMENDATION_LABELS_ZH,
@@ -13,12 +14,14 @@ from tm1.applications.optimization.parametric_fine_check import (
 from tm1.applications.optimization.parametric_optimizer import (
     DEFAULT_BO_FAILURE_MODEL, SOBOL_FAILURE_MODEL, _FAILURE_KINDS,
 )
+from tm1.model_configs.model_parameters import air_pressure_limit_error_zh, load_preparation_df_parameters
 from tm1.postprocess.verification_policy import FINE_DP_METRIC_TOL, FINE_METRIC_TOL, PER_SIDE_ACCURACY_STATEMENT
 
 from .design_peek import ConditionCell, FrontListItem, ObjectiveCell, SelectedDesignData, SpecRow
 from .pareto_view import ParetoPoint
 from .readout_strip import ReadoutItem, ReadoutNotice
 from .symbols import signed, val_unit
+from .window_config import LINE_EDITS
 
 FAILURE_KIND_LABELS_ZH: dict[str, str] = {
     "choked_flow": "窒息", "water_state": "水相异常", "not_converged": "未收敛",
@@ -259,6 +262,34 @@ def _point_xy(report: Mapping[str, Any], row: Mapping[str, Any], axis: Parametri
     return r_v, u_v, f"{badge.label} ({g_lbl}) · U={y_txt} · R={r_v:.3f}"
 
 
+def _coarse_point_xy(row: Mapping[str, Any], axis: ParametricAxisSpec) -> tuple[float, float]:
+    """Compute scatter coordinates strictly from coarse objectives (no fine-grid mixing)."""
+    obj = row.get("objectives") or {}
+    if axis.objective_mode in ("min_mass", "min_volume"):
+        is_m = axis.objective_mode == "min_mass"
+        return 100.0 * float(obj.get("max_violation") or 0.0), (
+            float(obj.get("core_mass_kg", 0.0)) if is_m else 1000.0 * float(obj.get("envelope_volume_m3", 0.0))
+        )
+    r_v, u_v = float(obj.get("R", 0.0)), float(obj.get("U", 0.0))
+    return r_v, (u_v * axis.single_condition_q_min_w if axis.single_condition_q_min_w is not None else u_v)
+
+
+def parametric_front_xy(report: Mapping[str, Any], axis: ParametricAxisSpec) -> tuple[tuple[float, float], ...]:
+    """Return same-grid front vertices: pure coarse data when front_is_coarse, else empty (use verified fine pts)."""
+    if axis.plot_mode != "parametric_pareto" or not axis.front_is_coarse:
+        return ()
+    front_ids = set(report.get("coarse_pareto_indices") or report.get("pareto_indices") or ())
+    coords: list[tuple[float, float]] = []
+    for pos, row in enumerate(report.get("history") or ()):
+        if not isinstance(row, Mapping) or row.get("status") != "completed" or not (row.get("objectives") or {}):
+            continue
+        idx, role = int(row.get("index", pos)), resolve_point_display_role(report, row)
+        if idx in front_ids and role not in ("flipped", "fine_failed_physical", "fine_missing_or_corrupt"):
+            coords.append(_coarse_point_xy(row, axis))
+    coords.sort(key=lambda xy: (xy[0], -xy[1]))
+    return tuple(coords)
+
+
 def build_parametric_points(report: Mapping[str, Any]) -> tuple[list[ParetoPoint], list[int], ParametricAxisSpec]:
     """Build scatter points for completed parametric rows only (zero failed points)."""
     axis = parametric_axis_spec(report)
@@ -272,7 +303,7 @@ def build_parametric_points(report: Mapping[str, Any]) -> tuple[list[ParetoPoint
         idx, (x, y, callout), role = int(row.get("index", pos)), _point_xy(report, row, axis), resolve_point_display_role(report, row)
         on_front = idx in front_ids and role not in ("flipped", "fine_failed_physical", "fine_missing_or_corrupt")
         points.append(ParetoPoint(idx, x, y, str(row.get("phase") or ""), on_front, False, bool(obj.get("feasible", row.get("feasible", False))), role, callout))
-        pos_x[pos] = x
+        pos_x[pos] = _coarse_point_xy(row, axis)[0] if axis.front_is_coarse else x
         if on_front:
             front_pos.append(pos)
     front_pos.sort(key=lambda p: pos_x.get(p, 0.0))
@@ -427,7 +458,7 @@ def build_parametric_selected_data(
     front_items = [
         FrontListItem(int(history[p].get("index", p)), pv, f"{pv:.3f}", hb.label, hb.tone if hb.tone in ("ok", "warn", "err") else "sub")
         for p in plot_indices
-        for ho, hb in ((_active_grid_snapshot(report, history[p])[1], point_display_badge(report, history[p])),)
+        for ho, hb in (((history[p].get("objectives") or {}) if axis.front_is_coarse else _active_grid_snapshot(report, history[p])[1], point_display_badge(report, history[p])),)
         for pv in (float(ho.get("core_mass_kg", 0.0)) if axis.objective_mode == "min_mass" else (1000.0 * float(ho.get("envelope_volume_m3", 0.0)) if axis.objective_mode == "min_volume" else float(ho.get("R", 0.0))),)
     ]
     cond_cells = []
@@ -473,3 +504,212 @@ def all_failed_card_details(report: Mapping[str, Any]) -> dict[str, str]:
         is_p = st == "paused"
         return {"title": "搜索已暂停（暂无可用设计）" if is_p else "搜索已取消（暂无可用设计）", "usable": usable, "stop_reason": "已保存检查点，可点击页首「继续已有任务…」恢复" if is_p else "用户已取消运行，尚未产生可用设计", "failure_breakdown": fail_txt or "无失败记录"}
     return {"title": "未获得可用设计", "usable": usable, "stop_reason": _stop_reason_zh(report), "failure_breakdown": fail_txt or "详见右侧失败候选列表"}
+
+
+def can_run_single_fine_check(report: Mapping[str, Any] | None, row: Mapping[str, Any] | None) -> bool:
+    """Return True when a completed parametric study row is eligible for on-demand fine check."""
+    if not is_parametric_report(report) or report.get("status") != "completed":
+        return False
+    if not isinstance(row, Mapping) or row.get("status") != "completed":
+        return False
+    idx = row.get("index")
+    if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+        return False
+    if str(row.get("point_verification_status") or "pending_fine_check") != "pending_fine_check":
+        return False
+    fine_checks = report.get("fine_checks")
+    return not (isinstance(fine_checks, Mapping) and str(idx) in fine_checks)
+
+
+def has_completed_fine_grid(
+    report: Mapping[str, Any] | None, row: Mapping[str, Any] | None, condition_id: str | None
+) -> bool:
+    """Return True when the selected parametric design has a completed fine-grid solve for condition_id."""
+    if not is_parametric_report(report) or not isinstance(row, Mapping) or row.get("status") != "completed":
+        return False
+    if not isinstance(condition_id, str) or not condition_id.strip():
+        return False
+    idx = row.get("index")
+    fc = (report.get("fine_checks") or {}).get(str(idx)) if isinstance(report.get("fine_checks"), Mapping) else None
+    if not isinstance(fc, Mapping):
+        return False
+    rounding = fc.get("rounding")
+    if isinstance(rounding, Mapping) and not rounding.get("analytic_feasible"):
+        return False
+    fine_batch = row.get("fine_batch")
+    if isinstance(fine_batch, Mapping) and isinstance(fine_batch.get("conditions"), Sequence):
+        return any(
+            isinstance(c, Mapping) and c.get("condition_id") == condition_id and c.get("status") == "completed"
+            for c in fine_batch["conditions"]
+        )
+    return False
+
+
+def preset_from_loaded_parametric_design(window, cfg: Any) -> dict[str, Any]:
+    """Map a validated 3D ComputeConfig into a CaseFiles partial preset."""
+    if not getattr(cfg, "is_3d", False):
+        raise ValueError("参数优化设计仅支持载入三维 (3D) 算例")
+    snapshot = cfg.to_dict()
+    fixed_cells = list(cfg.flags.fixed_port_x_cells) if cfg.flags.fixed_port_x_cells is not None else None
+    combos = {
+        "combo_dim": 1,
+        "combo_zone_axis": 0,
+        "combo_tpms": window.combo_tpms.findText(cfg.geometry.tpms),
+        "combo_grid": 2 if fixed_cells is not None else window.combo_grid.findData(bool(cfg.flags.port_wall_refine)),
+        "combo_df_mode": window.combo_df_mode.findData(cfg.df_mode),
+        "combo_sco2_nu_mode": window.combo_sco2_nu_mode.findData(cfg.sco2_nu.mode),
+    }
+    if combos["combo_tpms"] < 0 or combos["combo_df_mode"] < 0 or combos["combo_sco2_nu_mode"] < 0 or combos["combo_grid"] < 0:
+        raise ValueError("当前界面缺少与载入算例匹配的选项")
+    for side in "AB":
+        fl = getattr(cfg, f"fluid_{side}")
+        cb_fl = getattr(window, f"combo_fluid{side}")
+        labels = [cb_fl.itemText(i).lower().replace("₂", "2") for i in range(cb_fl.count())]
+        if fl.type not in labels:
+            raise ValueError(f"当前界面不支持流体 {side}：{fl.type}")
+        combos[f"combo_fluid{side}"] = labels.index(fl.type)
+        inlet_mode = "mass_flow" if fl.mass_flow_kg_s is not None else "velocity"
+        combos[f"combo_inlet_mode{side}"] = getattr(window, f"combo_inlet_mode{side}").findData(inlet_mode)
+        combos[f"combo_dir{side}"] = int(getattr(cfg, f"bc_{side}").dir)
+    edits: dict[str, str] = {}
+    for name, spec in LINE_EDITS.items():
+        sec, key = spec.path.split(".")
+        val = snapshot[sec][key]
+        edits[name] = "" if val is None else (format(val, ".17g") if isinstance(val, float) else str(val))
+    sco2_params = asdict(cfg.sco2_nu) if cfg.sco2_nu.mode == "experimental" else {}
+    preset: dict[str, Any] = {
+        "line_edits": edits,
+        "combos": combos,
+        "checks": {"chk_zones": False, "chk_allow_extrap": bool(cfg.extrap.allow)},
+        "zone_inputs": {
+            "rows": [], "grid_nx": 2, "pareto_x_decision": None,
+            "pareto_y_trans_inlet": float(cfg.zones.pareto_y_trans_inlet),
+            "pareto_y_trans_outlet": float(cfg.zones.pareto_y_trans_outlet),
+        },
+        "continuous_field": None,
+        "sco2_nu_parameters": sco2_params,
+        "temp_unit": "K",
+    }
+    if fixed_cells is not None:
+        preset["fixed_port_x_cells"] = fixed_cells
+    return preset
+
+
+@dataclass(frozen=True)
+class QuickToBoSeed:
+    """Validated Quick Design handoff payload for parametric 3D BO (initial values only)."""
+    conditions: tuple[dict[str, Any], ...]
+    solid_density_kg_m3: float
+    arrangement: str
+    active_variables: tuple[str, ...]
+    bounds: dict[str, tuple[float, float]]
+    initial_candidate: dict[str, float]
+    dp_display_lines: tuple[str, ...]
+    banner_text: str
+
+
+def build_quick_to_bo_seed(
+    design: Any,
+    cases: Sequence[Any],
+    params: Mapping[str, Any],
+    *,
+    case_fluid_a: str,
+    case_fluid_b: str,
+) -> QuickToBoSeed:
+    """Validate and map a Quick Design candidate into manual parametric BO rows and initial seed."""
+    case_list = list(cases or ())
+    if not (1 <= len(case_list) <= 4):
+        raise ValueError(f"参数优化支持 1 至 4 个工况，当前快速设计包含 {len(case_list)} 个工况")
+    # W2: require exact fluid-type match before hot->A, cold->B mapping.
+    for c in case_list:
+        hf, cf = str(getattr(c, "hot_fluid", "")).strip().lower(), str(getattr(c, "cold_fluid", "")).strip().lower()
+        if hf != case_fluid_a or cf != case_fluid_b:
+            raise ValueError(
+                f"快速设计工况 {getattr(c, 'case', '—')} 的流体（热侧 {hf} / 冷侧 {cf}）与当前算例页流体"
+                f"（A 侧 {case_fluid_a} / B 侧 {case_fluid_b}）不一致，请先在算例页切换对应流体后再转入。"
+            )
+    rho_s = _opt_float(params.get("rho_s"), positive=True)
+    if rho_s is None:
+        raise ValueError("快速设计实体密度无效，无法转入参数优化")
+    arr = str(params.get("arrangement") or getattr(design, "arrangement", "cross") or "cross")
+    if arr not in ("cross", "counter"):
+        raise ValueError(f"不支持的流动布置：{arr}")
+    l_val, t_val = _opt_float(getattr(design, "l", None), positive=True), _opt_float(getattr(design, "t", None), positive=True)
+    if l_val is None or t_val is None:
+        raise ValueError("快速设计胞元参数无效，无法转入参数优化")
+    dom = load_preparation_df_parameters()["domain"]
+    l_lo, l_hi = float(dom["L_nodes_mm"][0]), float(dom["L_nodes_mm"][-1])
+    t_lo, t_hi = float(dom["t_nodes_mm"][0]), float(dom["t_nodes_mm"][-1])
+    if not (l_lo <= l_val <= l_hi) or not (t_lo <= t_val <= t_hi):
+        raise ValueError(
+            f"快速设计胞元尺寸 ({l_val:g} / {t_val:g} mm) 超出后端标定域 "
+            f"L ∈ [{l_lo:g}, {l_hi:g}] mm, t ∈ [{t_lo:g}, {t_hi:g}] mm"
+        )
+    # W1: validate condition rows strictly through backend validators.
+    backend_rows: list[dict[str, Any]] = []
+    gui_rows: list[dict[str, Any]] = []
+    dp_lines: list[str] = []
+    duty_kinds: list[str] = []
+    for c in case_list:
+        cid = f"C{c.case}"
+        b_row = {
+            "condition_id": cid,
+            "T_in_A_K": float(c.T_in_h), "P_in_A_Pa": float(c.P_in_h), "mass_flow_A_kg_s": float(c.mdot_h),
+            "T_in_B_K": float(c.T_in_c), "P_in_B_Pa": float(c.P_in_c), "mass_flow_B_kg_s": float(c.mdot_c),
+        }
+        backend_rows.append(b_row)
+        # C5 + X1: convert positive dPlim fraction using same-side inlet pressure of same Quick case; leave blank if non-positive.
+        dp_a_f, dp_b_f = _opt_float(getattr(c, "dPlim_h", None), positive=True), _opt_float(getattr(c, "dPlim_c", None), positive=True)
+        dp_a_pa = dp_a_f * float(c.P_in_h) if dp_a_f is not None else None
+        dp_b_pa = dp_b_f * float(c.P_in_c) if dp_b_f is not None else None
+        a_txt = f"{dp_a_f * 100.0:g}% → {dp_a_pa:.6g} Pa" if dp_a_pa is not None else "未设定（请手填）"
+        b_txt = f"{dp_b_f * 100.0:g}% → {dp_b_pa:.6g} Pa" if dp_b_pa is not None else "未设定（请手填）"
+        dp_lines.append(f"{cid}：A(热) {a_txt} · B(冷) {b_txt}")
+        if getattr(c, "dT", None) is not None and "热侧温降 dT_h" not in duty_kinds:
+            duty_kinds.append("热侧温降 dT_h")
+        if getattr(c, "Q", None) is not None and "热侧放热量 Q" not in duty_kinds:
+            duty_kinds.append("热侧放热量 Q")
+        gui_rows.append({
+            "condition_id": cid,
+            "T_in_A_K": format(float(c.T_in_h), ".17g"), "P_in_A_Pa": format(float(c.P_in_h), ".17g"),
+            "mass_flow_A_kg_s": format(float(c.mdot_h), ".17g"),
+            "T_in_B_K": format(float(c.T_in_c), ".17g"), "P_in_B_Pa": format(float(c.P_in_c), ".17g"),
+            "mass_flow_B_kg_s": format(float(c.mdot_c), ".17g"),
+            "dP_A_max_Pa": "" if dp_a_pa is None else format(dp_a_pa, ".17g"),
+            "dP_B_max_Pa": "" if dp_b_pa is None else format(dp_b_pa, ".17g"),
+            "Q_min_W": "",
+        })
+    study.validate_condition_table({"conditions": backend_rows})
+    study.validate_condition_air_pressures(backend_rows, case_fluid_a, case_fluid_b, error_text=air_pressure_limit_error_zh)
+
+    def _window_bounds(val: float, half: float, lo_lim: float, hi_lim: float) -> tuple[float, float]:
+        lo = max(lo_lim, math.floor((val - half) * 100.0 + 1e-12) / 100.0)
+        hi = min(hi_lim, math.ceil((val + half) * 100.0 - 1e-12) / 100.0)
+        if hi <= lo:
+            lo, hi = lo_lim, hi_lim
+        return lo, hi
+
+    bounds = {
+        "L_cell_mm": _window_bounds(l_val, 1.0, l_lo, l_hi),
+        "t_wall_mm": _window_bounds(t_val, 0.1, t_lo, t_hi),
+    }
+    lx = _opt_float(getattr(design, "Lx", None), positive=True)
+    s_v = _opt_float(getattr(design, "s", None), positive=True)
+    h_v = _opt_float(getattr(design, "height", None), positive=True) or s_v
+    env_txt = f"快速设计外包参考 {lx * 1e3:.0f}×{s_v * 1e3:.0f}×{h_v * 1e3:.0f} mm（未改动算例页外包）" if (lx and s_v and h_v) else ""
+    duty_src = " / ".join(duty_kinds) if duty_kinds else "dT / 热侧 Q"
+    banner_parts = [
+        f"来自快速设计初值：L={l_val:g} mm, t={t_val:g} mm · 范围 L [{bounds['L_cell_mm'][0]:g}, {bounds['L_cell_mm'][1]:g}] mm, t [{bounds['t_wall_mm'][0]:g}, {bounds['t_wall_mm'][1]:g}] mm",
+        f"压降上限按同侧入口绝压换算：{'；'.join(dp_lines)}",
+        f"提示：未将快速设计的{duty_src}转为冷侧 Q_min_W（已留空，可按需手填）。" + (f" {env_txt}" if env_txt else ""),
+    ]
+    return QuickToBoSeed(
+        conditions=tuple(gui_rows),
+        solid_density_kg_m3=rho_s,
+        arrangement=arr,
+        active_variables=("L_cell_mm", "t_wall_mm"),
+        bounds=bounds,
+        initial_candidate={"L_cell_mm": l_val, "t_wall_mm": t_val},
+        dp_display_lines=tuple(dp_lines),
+        banner_text="\n".join(banner_parts),
+    )
