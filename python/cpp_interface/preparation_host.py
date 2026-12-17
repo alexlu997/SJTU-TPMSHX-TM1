@@ -318,7 +318,14 @@ def drag_evidence(raw_drag):
     if raw_ext is None:
         extension = None
     else:
-        if len(raw_ext) >= 8:
+        scale_f_mode = ''
+        scale_f_summary = None
+        if len(raw_ext) >= 10:
+            (transfer_policy, geometry_application, have_ref, ref_mm,
+             size_transfer, port_transfer, geometry_extrapolation, transfer_flags,
+             scale_f_mode, raw_scale_summary) = raw_ext[:10]
+            scale_f_summary = _summary_ns(raw_scale_summary) if raw_scale_summary is not None else None
+        elif len(raw_ext) >= 8:
             (transfer_policy, geometry_application, have_ref, ref_mm,
              size_transfer, port_transfer, geometry_extrapolation, transfer_flags) = raw_ext
         else:
@@ -334,6 +341,8 @@ def drag_evidence(raw_drag):
             port_transfer=bool(port_transfer),
             geometry_extrapolation=bool(geometry_extrapolation),
             transfer_flags=tuple(transfer_flags),
+            scale_forchheimer_mode=str(scale_f_mode) if scale_f_mode else '',
+            scale_forchheimer_summary=scale_f_summary,
         )
     return value, details, extension
 

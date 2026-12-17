@@ -10,7 +10,7 @@ from tm1.data_types.field_result import FieldResult, execution_record
 from tm1.data_types.model_refs import freeze_value
 from tm1.data_types.persistence_validation import (
     grid_axes, validate_axis_permutation, validate_case_air_pressures,
-    validate_grid, validate_thermal_geometry,
+    validate_forchheimer_scale_field, validate_grid, validate_thermal_geometry,
 )
 from tm1.run_control.run_warnings import current_warnings, merge_warnings, replay_sco2_notices
 from .stage_execution import closure_diagnostics, link_execution, stage_notice
@@ -102,7 +102,8 @@ def validate_saved_case(case, checked_shape=None):
                 if np.shape(mask) != (axis['N_cross1'], axis['N_cross2']):
                     raise ValueError(f'invalid prepared fluid {side} opening mask')
     nu = Sco2NuConfig(**cfg['sco2_nu'])
-    known = {'eps_arr', 'eps_A', 'eps_B', 'K_m2', 'cF_per_m', 'K_ss', 'L_field_m', 't_field_m'}
+    validate_forchheimer_scale_field(case, shape)
+    known = {'eps_arr', 'eps_A', 'eps_B', 'K_m2', 'cF_per_m', 'K_ss', 'L_field_m', 't_field_m', 'forchheimer_scale_A'}
     for name, field in case.design_fields.items():
         arr = np.asarray(field)
         if arr.ndim and arr.shape != shape:

@@ -1864,13 +1864,20 @@ SigmoidLUT2D build_sigmoid_table(Topology topology,SigmoidLUT2D output,std::size
     return output;
 }
 
+void reject_per_cell_2d(const PreparationOptions& options) {
+    if (options.per_cell_hx_transfer)
+        throw std::invalid_argument("per_cell_hx_transfer is supported only for 3D continuous Gyroid air/water experimental cases");
+}
+
 PreparedCase2D prepare_case_2d(const CaseInput2D& input,const PreparationOptions& options,
     const PreparationCallbacks& callbacks,CaseScope scope) {
+    reject_per_cell_2d(options);
     return prepare_case(input,options,callbacks,scope);
 }
 
 InletFlow2D prepare_inlet_mass_capacities_2d(const CaseInput2D& input,
     const PreparationOptions& options,const PreparationCallbacks& callbacks) {
+    reject_per_cell_2d(options);
     FloatingEnvironment floating_environment;
     InletFlow2D output;output.input=input;
     prepare_inlet_geometry(input,options,callbacks,output);
@@ -1879,6 +1886,7 @@ InletFlow2D prepare_inlet_mass_capacities_2d(const CaseInput2D& input,
 
 InletFlow2D resolve_inlet_flow_2d(const InletFlowRequest2D& request,
     const PreparationOptions& options,const PreparationCallbacks& callbacks) {
+    reject_per_cell_2d(options);
     FloatingEnvironment floating_environment;
     InletFlow2D output;const auto targets=flow_targets(request,output.input);
     if (!targets[0] && !targets[1]) return output;
@@ -1888,6 +1896,7 @@ InletFlow2D resolve_inlet_flow_2d(const InletFlowRequest2D& request,
 
 PreparedFlowCase2D prepare_flow_case_2d(const InletFlowRequest2D& request,
     const PreparationOptions& options,const PreparationCallbacks& callbacks) {
+    reject_per_cell_2d(options);
     FloatingEnvironment floating_environment;
     PreparedFlowCase2D output;const auto targets=flow_targets(request,output.flow.input);
     if (!targets[0] && !targets[1]) {
@@ -1902,6 +1911,7 @@ PreparedFlowCase2D prepare_flow_case_2d(const InletFlowRequest2D& request,
 
 PreparedZonedCase2D prepare_zoned_case_2d(const ZonedInput2D& input,const PreparationOptions& options,
     const PreparationCallbacks& callbacks) {
+    reject_per_cell_2d(options);
     ZonedCache cache;
     auto prefix=zoned_prefix(input,options,callbacks,cache,false);
     return finish_zoned_case(input,std::move(prefix),callbacks,cache);
@@ -1909,6 +1919,7 @@ PreparedZonedCase2D prepare_zoned_case_2d(const ZonedInput2D& input,const Prepar
 
 ZonedPreparation start_zoned(const ZonedFlowRequest2D& request,ZonedOperation operation,
     const PreparationOptions& options,const PreparationCallbacks& callbacks,bool defer_missing_table) {
+    reject_per_cell_2d(options);
     FloatingEnvironment floating_environment;
     ZonedPreparation state{};
     state.operation=operation;state.options=options;state.flow.input=request.input;
@@ -2108,11 +2119,36 @@ g::Port checked_port_3d(g::Port port,const GridInput3D& input,const std::string&
     return port;
 }
 
-CaseInput3D validate_3d(CaseInput3D input,CaseScope3D scope,bool allow_mass=false,bool velocities=true) {
+CaseInput3D validate_3d(CaseInput3D input,CaseScope3D scope,bool allow_mass=false,bool velocities=true,
+                        bool per_cell_hx_transfer=false) {
+    if (per_cell_hx_transfer) {
+        if (scope!=CaseScope3D::symmetric_v3 || !input.continuous || input.geometry_mode!=1)
+            throw std::invalid_argument("per_cell_hx_transfer requires 3D continuous geometry mode");
+        if (input.df_mode!=1)
+            throw std::invalid_argument("per_cell_hx_transfer requires df_mode='experimental'");
+        if (input.geometry.topology!=Topology::gyroid
+            || input.sides[0].fluid!=Fluid::air || input.sides[1].fluid!=Fluid::water)
+            throw std::invalid_argument("per_cell_hx_transfer requires Gyroid with air (A) and water (B)");
+        if (input.geometry.delta_levelset!=0.)
+            throw std::invalid_argument("per_cell_hx_transfer requires delta_levelset=0");
+    }
     if (input.continuous) {
         if (input.geometry_mode!=1)
             throw std::invalid_argument("native continuous 3D preparation requires geometry_mode=1");
         validate_controls(*input.continuous,input.continuous->nz.value_or(1));
+        if (per_cell_hx_transfer) {
+            const auto& ctrl=*input.continuous;
+            const double tol=df_data::hx_geometry_absolute_tolerance;
+            const auto half_y=ctrl.symmetric_y?ctrl.ny/2+ctrl.ny%2:ctrl.ny;
+            const auto half=count(count(ctrl.nx,half_y),ctrl.nz.value_or(1));
+            if (std::abs(ctrl.cell_bounds_mm[0]-input.geometry.cell_length_mm)>tol
+                || std::abs(ctrl.cell_bounds_mm[1]-input.geometry.cell_length_mm)>tol)
+                throw std::invalid_argument("per_cell_hx_transfer requires uniform L_bounds matching geometry.L_cell_mm");
+            for (std::size_t idx=0;idx<half;++idx) {
+                if (std::abs(ctrl.decision_mm[idx]-input.geometry.cell_length_mm)>tol)
+                    throw std::invalid_argument("per_cell_hx_transfer requires uniform L controls matching geometry.L_cell_mm");
+            }
+        }
     } else if (scope==CaseScope3D::spatial_v4) {
         if (input.geometry_mode==2) {
             if (input.grid_cells.empty()) throw std::invalid_argument("Enabled grid zones require non-empty grid cells");
@@ -2163,8 +2199,26 @@ CaseInput3D validate_3d(CaseInput3D input,CaseScope3D scope,bool allow_mass=fals
     }
     if (velocities) for (std::size_t i=0;i<2;++i) positive(input.sides[i].velocity_m_s,std::string("fluid_")+(i?"B":"A")+".u_mps");
     if (velocities && input.df_mode) {
-        const double domain[]{input.grid.lengths[0],input.grid.lengths[1],input.grid.lengths[2]};
-        validate_experiment_scope(input,input.sides,input.geometry_mode,{domain,3});
+        if (per_cell_hx_transfer) {
+            for (std::size_t side=0;side<2;++side) {
+                try {
+                    (void)df_select_per_cell_hx(
+                        static_cast<std::uint32_t>(input.geometry.topology),
+                        static_cast<std::uint32_t>(input.sides[side].fluid),
+                        {&input.geometry.cell_length_mm,1},
+                        {&input.geometry.wall_thickness_mm,1},
+                        input.sides[side].velocity_m_s);
+                } catch (const DfExperimentError& error) {
+                    std::vector<PreparationFailureCause> causes{{1,error.what()}};
+                    if (error.velocity_window) causes.push_back({1,"HX velocity outside application window"});
+                    throw PreparationError(1,"experimental calibration unavailable for active side "+
+                        std::string(side?"B":"A")+": "+error.what(),1,static_cast<std::uint32_t>(side),std::move(causes));
+                }
+            }
+        } else {
+            const double domain[]{input.grid.lengths[0],input.grid.lengths[1],input.grid.lengths[2]};
+            validate_experiment_scope(input,input.sides,input.geometry_mode,{domain,3});
+        }
     }
     for (std::size_t axis=0;axis<3;++axis) if (input.grid.lengths[axis]>10.) {
         const char* names[]{"L","H","Lz"};
@@ -2341,6 +2395,15 @@ void continuous_geometry_3d(PreparedCase3D& output,Records& records) {
     auto cell_mm=extrude(std::move(sampled[0])),wall_mm=extrude(std::move(sampled[1]));
     output.total_porosity=extrude(std::move(epsilon));output.area_density=extrude(std::move(area));
     output.hydraulic_diameter=extrude(std::move(diameter));output.thermal_porosity=extrude(std::move(thermal_epsilon));
+    if (output.options.per_cell_hx_transfer) {
+        const double tol=df_data::hx_geometry_absolute_tolerance;
+        for (const double cell_val : cell_mm) {
+            if (std::abs(cell_val-input.geometry.cell_length_mm)>tol)
+                throw std::invalid_argument("per_cell_hx_transfer requires uniform sampled L field matching geometry.L_cell_mm");
+        }
+        output.sampled_cell_mm=cell_mm;
+        output.sampled_wall_mm=wall_mm;
+    }
     store_spatial_fields_3d(output,std::move(cell_mm),std::move(wall_mm));
 }
 
@@ -2466,6 +2529,88 @@ void air_uniform_ranges_3d(const PreparedCase3D& output,std::size_t side,Records
         [&] {return material_geometry(input,output.options).geometry;},records);
 }
 
+void preflight_per_cell_3d(const PreparedCase3D& output,Records& records) {
+    const auto& input=output.input;
+    const auto& options=output.options;
+    const std::array<std::size_t,3> dims{
+        output.widths[0].size(),output.widths[1].size(),output.widths[2].size()};
+    for (std::size_t i=0;i<2;++i) {
+        const auto& inlet=input.sides[i];
+        const auto& side_data=output.sides[i];
+        const std::string side=i?"B":"A";
+        check_co2_inlet(inlet,i);
+        const double rho=side_data.properties[0];
+        const double mu=side_data.properties[1];
+        const int direction=inlet.port.direction;
+        const std::size_t stream_axis=static_cast<std::size_t>(direction/2);
+        const bool reverse=(direction%2)!=0;
+        const std::size_t entry_index=reverse?(dims[stream_axis]-1):0;
+        const std::size_t cross1_axis=static_cast<std::size_t>(side_data.axes[0]);
+        const std::size_t cross2_axis=static_cast<std::size_t>(side_data.axes[2]);
+        const std::size_t n_c1=dims[cross1_axis];
+        const std::size_t n_c2=dims[cross2_axis];
+        const auto& opening=side_data.openings[0];
+        std::vector<double> re_values;
+        re_values.reserve(n_c1*n_c2);
+        std::array<std::uint32_t,property_event_count> events{};
+        for (std::size_t ic1=0;ic1<n_c1;++ic1) {
+            for (std::size_t ic2=0;ic2<n_c2;++ic2) {
+                if (!(opening[ic1*n_c2+ic2]>0.)) continue;
+                std::array<std::size_t,3> idx{};
+                idx[cross1_axis]=ic1;
+                idx[stream_axis]=entry_index;
+                idx[cross2_axis]=ic2;
+                const std::size_t flat=(idx[0]*dims[1]+idx[1])*dims[2]+idx[2];
+                re_values.push_back(reynolds_point(
+                    rho,inlet.velocity_m_s,output.hydraulic_diameter[flat],mu,events));
+            }
+        }
+        records.floating(events);
+        if (re_values.empty()) {
+            throw PreparationError(1,"Fluid "+side+": inlet face has no open cells",
+                1,static_cast<std::uint32_t>(i));
+        }
+        const auto& bounds=re_range(inlet.fluid);
+        const auto fluid=std::string(fluid_name(inlet.fluid));
+        records.range({"nu",fluid,topology_name(input.geometry.topology)},side,"inlet-preflight","inlet-open-cells",
+            fluid+" inlet Nu","Re","-",bounds,re_values,{re_values.size()});
+        const auto [min_it,max_it]=std::minmax_element(re_values.begin(),re_values.end());
+        const double re_min=*min_it,re_max=*max_it;
+        std::vector<std::string> reasons;
+        if (!(bounds[0]<=re_min && re_max<=bounds[1])) {
+            reasons.push_back("Fluid "+side+": inlet Re range ["+fixed(re_min,0)+", "+fixed(re_max,0)+
+                "] outside "+fluid+" Nu window ["+fixed(bounds[0],0)+", "+fixed(bounds[1],0)+"] (u="+
+                decimal(inlet.velocity_m_s)+" m/s, T="+decimal(inlet.temperature_K)+" K, P="+
+                fixed(inlet.pressure_Pa,0)+" Pa, L="+decimal(input.geometry.cell_length_mm)+"mm).");
+        }
+        const auto nu_count=reasons.size();
+        const auto [l_min_it,l_max_it]=std::minmax_element(
+            output.sampled_cell_mm.begin(),output.sampled_cell_mm.end());
+        const auto [t_min_it,t_max_it]=std::minmax_element(
+            output.sampled_wall_mm.begin(),output.sampled_wall_mm.end());
+        if (*l_min_it<df_data::df_L_nodes.front() || *l_max_it>df_data::df_L_nodes.back())
+            reasons.push_back("V2 L_cell must be inside the "+significant(df_data::df_L_nodes.front(),6)+".."+
+                significant(df_data::df_L_nodes.back(),6)+" mm CFD grid.");
+        if (*t_min_it<df_data::df_t_nodes.front() || *t_max_it>df_data::df_t_nodes.back())
+            reasons.push_back("V2 wall thickness must be inside the "+significant(df_data::df_t_nodes.front(),6)+".."+
+                significant(df_data::df_t_nodes.back(),6)+" mm CFD grid.");
+        if (!reasons.empty() && !options.allow_extrapolation) {
+            std::string text;
+            for (const auto& reason:reasons) {if(!text.empty())text+=" | ";text+=reason;}
+            throw PreparationError(1,std::move(text),1,static_cast<std::uint32_t>(i));
+        }
+        for (const auto& reason:reasons)
+            records.emit({PreparationEventKind::warning,"","[surrogate extrap] "+reason});
+        if (records.callbacks.observe_notice) for (std::size_t j=nu_count;j<reasons.size();++j)
+            records.callbacks.observe_notice(records.callbacks.context,2,static_cast<std::uint32_t>(i),0.,reasons[j]);
+        if (nu_count) {
+            records.warning(reasons.front());
+            if (records.callbacks.observe_notice)
+                records.callbacks.observe_notice(records.callbacks.context,1,static_cast<std::uint32_t>(i),0.,reasons.front());
+        }
+    }
+}
+
 void finish_case_3d(PreparedCase3D& output,Records& records) {
     const auto& input=output.input;
     const auto cells=output.total_porosity.size();
@@ -2478,6 +2623,102 @@ void finish_case_3d(PreparedCase3D& output,Records& records) {
         if (inlet.fluid!=Fluid::co2 && !input.df_mode) continue;
         side.have_drag_application=true;
         auto& evidence=side.drag_evidence;
+        if (output.options.per_cell_hx_transfer) {
+            DfSelection selection{};
+            try {
+                selection=df_select_per_cell_hx(
+                    static_cast<std::uint32_t>(input.geometry.topology),
+                    static_cast<std::uint32_t>(inlet.fluid),
+                    {output.sampled_cell_mm.data(),cells},
+                    {output.sampled_wall_mm.data(),cells},
+                    inlet.velocity_m_s);
+            } catch (const DfExperimentError& error) {
+                std::vector<PreparationFailureCause> causes{{1,error.what()}};
+                if (error.velocity_window) causes.push_back({1,"HX velocity outside application window"});
+                throw PreparationError(1,"experimental calibration unavailable for active side "+
+                    std::string(i?"B":"A")+": "+error.what(),1,static_cast<std::uint32_t>(i),std::move(causes));
+            }
+            const char* campaigns[]{"air-specimen-friction","water-air-hx-7-6",
+                                    df_data::hx_air_calibration[0][1],"sco2-hx-hot-ok-dp"};
+            evidence.campaign=campaigns[selection.campaign];
+            evidence.scope="HX-effective";
+            const bool campaign_domain=campaign_domain_matches(input);
+            const bool size_transfer=!campaign_domain;
+            const bool port_transfer=!port_is_calibrated(input,inlet,campaign_domain);
+            const bool geometry_transfer=(selection.flags & TPMSHX_DF_FLAG_GEOMETRY_TRANSFER)!=0;
+            if (size_transfer) {
+                selection.flags |= TPMSHX_DF_FLAG_SIZE_TRANSFER;
+                evidence.size_transfer=true;
+                evidence.transfer_flags.push_back("size transfer");
+            }
+            if (port_transfer) {
+                selection.flags |= TPMSHX_DF_FLAG_PORT_TRANSFER;
+                evidence.port_transfer=true;
+                evidence.transfer_flags.push_back("unknown port transfer");
+            }
+            if (geometry_transfer) {
+                const bool air=inlet.fluid==Fluid::air;
+                evidence.geometry_extrapolation=true;
+                evidence.geometry_application=air?"graded-t-per-cell-rule-c":"water-geometry-transfer";
+                evidence.reference_geometry_mm=std::array<double,2>{df_data::hx_geometry_mm[0],df_data::hx_geometry_mm[1]};
+                evidence.transfer_flags.push_back(air?df_data::gyroid_air_geometry_transfer:
+                    "geometry transfer of drag calibration (water, single geometry source)");
+            }
+            if (size_transfer || port_transfer || geometry_transfer) {
+                std::string scope_text;
+                if (size_transfer || port_transfer)
+                    scope_text="core drag only, no manifold loss, no physical validation at this size or port layout";
+                if (geometry_transfer) {
+                    if (!scope_text.empty()) scope_text+="; ";
+                    scope_text+=evidence.transfer_flags.back();
+                }
+                evidence.application_scope=std::move(scope_text);
+            } else {
+                evidence.application_scope=df_data::hx_application_scope;
+            }
+            if (inlet.fluid==Fluid::air) {
+                for (const auto& item:df_data::hx_air_calibration) evidence.calibration.push_back({item[0],item[1]});
+                side.forchheimer_scale_field=gyroid_air_hx_sf_batch(
+                    {output.sampled_cell_mm.data(),cells},{output.sampled_wall_mm.data(),cells});
+                const auto applied_f=df_apply_scale(
+                    {output.forchheimer.data(),cells},
+                    {side.forchheimer_scale_field.data(),cells},true);
+                evidence.base_permeability=df_summary({output.permeability.data(),cells},false);
+                evidence.base_forchheimer=df_summary({output.forchheimer.data(),cells},false);
+                evidence.applied_permeability=evidence.base_permeability;
+                evidence.applied_forchheimer=df_summary({applied_f.data(),cells},false);
+                evidence.scale_permeability=1.;
+                evidence.scale_forchheimer=1.;
+                evidence.scale_forchheimer_mode="field";
+                evidence.scale_forchheimer_summary=df_summary(
+                    {side.forchheimer_scale_field.data(),cells},false);
+            } else {
+                side.forchheimer_scale_field.clear();
+                const std::vector<double> scale_f(cells,selection.scale_F);
+                const auto applied_f=df_apply_scale(
+                    {output.forchheimer.data(),cells},{scale_f.data(),cells},true);
+                evidence.base_permeability=df_summary({output.permeability.data(),cells},false);
+                evidence.base_forchheimer=df_summary({output.forchheimer.data(),cells},false);
+                evidence.applied_permeability=evidence.base_permeability;
+                evidence.applied_forchheimer=df_summary({applied_f.data(),cells},false);
+                evidence.scale_permeability=1.;
+                evidence.scale_forchheimer=selection.scale_F;
+                evidence.scale_forchheimer_mode.clear();
+                evidence.scale_forchheimer_summary.reset();
+            }
+            evidence.selection=selection;
+            const auto fluid=std::string(fluid_name(inlet.fluid));
+            const auto label="[D-F extrap] "+fluid+"/Gyroid; "+
+                (inlet.fluid==Fluid::air?"per-cell Rule C sF":"frozen sF")+"; "+
+                ((size_transfer||port_transfer||geometry_transfer)?"calibrated drag transfer":"approved application")+
+                "; reference window ["+decimal(selection.application_u[0])+", "+decimal(selection.application_u[1])+
+                "] m/s; "+evidence.application_scope;
+            records.range({"df-experimental",fluid,"Gyroid"},i?"B":"A","prepared-df",
+                inlet.fluid==Fluid::air?"field":"scalar",label,
+                "inlet u","m/s",{selection.runtime_u[0],selection.runtime_u[1]},inlet.velocity_m_s,
+                {},false,{},df_data::hx_velocity_absolute_tolerance);
+            continue;
+        }
         const auto factors=drag_factors(input,inlet,i,records,evidence,input.continuous.has_value(),"scalar");
         const bool scalar_summary=inlet.fluid!=Fluid::co2;
         const std::size_t size=scalar_summary?1:cells;
@@ -2549,7 +2790,7 @@ std::array<std::optional<double>,2> flow_targets(const InletFlowRequest3D& reque
 }
 
 void resolve_speeds(const std::array<std::optional<double>,2>& targets,
-                    InletFlow3D& flow,CaseScope3D scope) {
+                    InletFlow3D& flow,CaseScope3D scope,bool per_cell_hx_transfer=false) {
     for (std::size_t i=0;i<2;++i) {
         auto& inlet=flow.input.sides[i];
         if (targets[i]) {
@@ -2557,16 +2798,20 @@ void resolve_speeds(const std::array<std::optional<double>,2>& targets,
             inlet.velocity_m_s=flow.speeds[i];
         } else flow.speeds[i]=inlet.velocity_m_s;
     }
-    flow.input=validate_3d(flow.input,scope,true);
+    flow.input=validate_3d(flow.input,scope,true,true,per_cell_hx_transfer);
 }
 }  // namespace
 
 PreparedCase3D prepare_case_3d(const CaseInput3D& requested,const PreparationOptions& options,
                              const PreparationCallbacks& callbacks,CaseScope3D scope) {
     FloatingEnvironment floating_environment;
-    PreparedCase3D output{};output.input=validate_3d(requested,scope);output.options=options;
+    PreparedCase3D output{};
+    output.input=validate_3d(requested,scope,false,true,options.per_cell_hx_transfer);
+    output.options=options;
     Records records{output.evidence,callbacks,{},{}};
-    prepare_geometry_3d(output,records,true);finish_case_3d(output,records);
+    prepare_geometry_3d(output,records,!options.per_cell_hx_transfer);
+    if (options.per_cell_hx_transfer) preflight_per_cell_3d(output,records);
+    finish_case_3d(output,records);
     return output;
 }
 
@@ -2574,7 +2819,9 @@ InletFlow3D prepare_inlet_mass_capacities_3d(const CaseInput3D& input,const Prep
                                           const PreparationCallbacks& callbacks,CaseScope3D scope) {
     FloatingEnvironment floating_environment;
     InletFlow3D output;output.input=input;
-    PreparedCase3D prepared{};prepared.input=validate_3d(input,scope,true,false);prepared.options=options;
+    PreparedCase3D prepared{};
+    prepared.input=validate_3d(input,scope,true,false,options.per_cell_hx_transfer);
+    prepared.options=options;
     Records records{prepared.evidence,callbacks,{},{}};
     prepare_geometry_3d(prepared,records,false);capacities_3d(prepared,output);finish_warnings(records);
     output.evidence=std::move(prepared.evidence);return output;
@@ -2586,7 +2833,7 @@ InletFlow3D resolve_inlet_flow_3d(const InletFlowRequest3D& request,const Prepar
     InletFlow3D output;const auto targets=flow_targets(request,output.input);
     if (!targets[0] && !targets[1]) return output;
     output=prepare_inlet_mass_capacities_3d(output.input,options,callbacks,scope);
-    resolve_speeds(targets,output,scope);return output;
+    resolve_speeds(targets,output,scope,options.per_cell_hx_transfer);return output;
 }
 
 PreparedFlowCase3D prepare_flow_case_3d(const InletFlowRequest3D& request,const PreparationOptions& options,
@@ -2597,15 +2844,17 @@ PreparedFlowCase3D prepare_flow_case_3d(const InletFlowRequest3D& request,const 
         output.prepared=prepare_case_3d(output.flow.input,options,callbacks,scope);return output;
     }
     auto& prepared=output.prepared;
-    prepared.input=validate_3d(output.flow.input,scope,true,false);prepared.options=options;
+    prepared.input=validate_3d(output.flow.input,scope,true,false,options.per_cell_hx_transfer);
+    prepared.options=options;
     Records records{prepared.evidence,callbacks,{},{}};
     prepare_geometry_3d(prepared,records,false);capacities_3d(prepared,output.flow);
     output.flow.evidence=prepared.evidence;
     Records preliminary{output.flow.evidence,callbacks,records.warning_order,records.plain_warnings};
     finish_warnings(preliminary);
-    resolve_speeds(targets,output.flow,scope);
+    resolve_speeds(targets,output.flow,scope,options.per_cell_hx_transfer);
     prepared.input=output.flow.input;
-    preflight(prepared.input,options,prepared.input.sides,records);
+    if (options.per_cell_hx_transfer) preflight_per_cell_3d(prepared,records);
+    else preflight(prepared.input,options,prepared.input.sides,records);
     finish_case_3d(prepared,records);return output;
 }
 

@@ -21,6 +21,7 @@ struct VolumeSide {
     VolumeArray inlet_opening, outlet_opening;
     double permeability_scale, forchheimer_scale, dispersion, sco2_nusselt_multiplier;
     double heat_transfer_geometry[4];
+    VolumeArray forchheimer_scale_field;
 };
 
 struct VolumeInput {

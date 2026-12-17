@@ -2,6 +2,7 @@
 #include "quick_design_stage.hpp"
 #include "full_3d_thermal_controls.hpp"
 #include "tpmshx/model_coefficients.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace tpmshx::stages {
@@ -120,9 +121,20 @@ Report thermal_recipe(const tpmshx_stage_execution_v1& run, const tpmshx_energy_
     if (temperature && temperature->algorithm) return Object{{"algorithm", temperature->algorithm}};
     return unavailable("no_completed_thermal_call");
 }
-Report side_settings(bool solved, const char* fluid, double scale_k, double scale_f, Report nu) {
-    return Object{{"solved", solved}, {"fluid", fluid}, {"scale_K", scale_k}, {"scale_F", scale_f},
-        {"nusselt", solved ? std::move(nu) : unavailable("prescribed_side")}};
+Report side_settings(bool solved, const char* fluid, double scale_k, double scale_f, Report nu,
+                     VolumeArray scale_f_field = {}) {
+    Object row{{"solved", solved}, {"fluid", fluid}, {"scale_K", scale_k}};
+    if (scale_f_field.size != 0) {
+        const auto [lo, hi] = std::minmax_element(
+            scale_f_field.data, scale_f_field.data + scale_f_field.size);
+        row.emplace("scale_F_mode", "field");
+        row.emplace("scale_F_min", *lo);
+        row.emplace("scale_F_max", *hi);
+    } else {
+        row.emplace("scale_F", scale_f);
+    }
+    row.emplace("nusselt", solved ? std::move(nu) : unavailable("prescribed_side"));
+    return row;
 }
 void encode_measurements(Report& measurement) {
     if (auto* number=std::get_if<double>(&measurement.value)) {
@@ -241,7 +253,8 @@ Report effective_settings(const SavedVolume& saved, const VolumeResultView& resu
         const auto& side=p.sides[i];
         active.emplace(sides[i], side_settings(result.evidence.active_fluids[i], result.evidence.executed_sides[i].fluid,
             side.permeability_scale, side.forchheimer_scale,
-            nusselt(side.fluid,p.topology,side.sco2_nusselt_multiplier,saved.sco2_nu)));
+            nusselt(side.fluid,p.topology,side.sco2_nusselt_multiplier,saved.sco2_nu),
+            side.forchheimer_scale_field));
     }
     const auto& raw=result.raw;
     auto main=thermal_recipe(run, view.settings.last, false);

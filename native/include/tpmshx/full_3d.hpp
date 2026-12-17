@@ -52,6 +52,8 @@ struct Full3DSide {
     double dispersion = 0., sco2_nusselt_multiplier = 1.;
     // Prepared asymmetric side and its own symmetric reference A0,Dh.
     std::array<double,4> heat_transfer_geometry{1.,1.,1.,1.};
+    // Optional physical (x,y,z) per-cell inertial scale field; empty uses forchheimer_scale.
+    ArrayView<const double> forchheimer_scale_field{};
 };
 
 enum class Full3DThermalMode { temperature, model_h, true_h };

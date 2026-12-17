@@ -115,8 +115,19 @@ def drag_application_metadata(evidence, inlet_speed):
     metadata = {key: _summary(getattr(value, name)) for name, key in (
         ('base_permeability', 'base_K'), ('base_forchheimer', 'base_cF'),
         ('applied_permeability', 'applied_K'), ('applied_forchheimer', 'applied_cF'))}
-    metadata.update(scale_K=value.scale_permeability, scale_F=value.scale_forchheimer,
-                    campaign=value.campaign, scope=value.scope)
+    scale_f_mode = getattr(extension, 'scale_forchheimer_mode', '') if extension is not None else ''
+    scale_f_summary = getattr(extension, 'scale_forchheimer_summary', None) if extension is not None else None
+    metadata.update(scale_K=value.scale_permeability, campaign=value.campaign, scope=value.scope)
+    if scale_f_mode == 'field':
+        if scale_f_summary is None:
+            raise ValueError('field scale_F_mode requires scale_F summary bounds')
+        metadata.update(
+            scale_F_mode='field',
+            scale_F_min=float(scale_f_summary.minimum),
+            scale_F_max=float(scale_f_summary.maximum),
+        )
+    else:
+        metadata['scale_F'] = value.scale_forchheimer
     for name in ('application_scope', 'fluid'):
         text = getattr(extra, name)
         if text:

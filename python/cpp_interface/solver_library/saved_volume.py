@@ -278,6 +278,9 @@ def pack_input(case, shape, cell_mm, nu):
     fields['hydraulic_diameter'] = _field(geometry['D_h'], shape if spatial else None)
     asymmetric = number(cfg.get('delta_levelset', 0.)) != 0.
     solve_b = cfg.get('fluid_B_cfg') is not None
+    from tm1.data_types.persistence_validation import validate_forchheimer_scale_field
+
+    validate_forchheimer_scale_field(case, shape)
     sides = []
     for label in 'AB':
         bc = cfg['fluid_' + label + '_cfg']
@@ -287,6 +290,19 @@ def pack_input(case, shape, cell_mm, nu):
         rect = (0., 1., 0., 1.) if bc is None else (0., 0., 0., 0.)
         solver_axes = ((0, 1, 2) if axis is None
                        else tuple(count(axis[key + '_real_axis']) for key in ('cross1', 'stream', 'cross2')))
+        if correction.get('scale_F_mode') == 'field':
+            if label != 'A' or 'forchheimer_scale_A' not in design:
+                raise ValueError('field scale_F_mode requires forchheimer_scale_A on side A')
+            if correction.get('scale_F') is not None:
+                raise ValueError('field scale_F_mode forbids scalar scale_F')
+            scale_f_scalar = 1.0
+            scale_f_field = _field(design['forchheimer_scale_A'], shape)
+        else:
+            raw_scale_f = correction.get('scale_F', 1.)
+            if raw_scale_f is None:
+                raise ValueError(f'scalar scale_F_mode for side {label} requires numeric scale_F')
+            scale_f_scalar = number(raw_scale_f)
+            scale_f_field = None
         sides.append(dict(
             fluid=_FLUIDS.index(cfg['fluid_type_' + label]),
             direction=3 if bc is None else count(bc['dir']),
@@ -296,10 +312,10 @@ def pack_input(case, shape, cell_mm, nu):
             outlet_rectangle=rect,
             inlet_opening=_opening_mask(np.empty(0) if openings is None else openings['inlet']),
             outlet_opening=_opening_mask(np.empty(0) if openings is None else openings['outlet']),
-            scales=tuple(map(number, (correction.get('scale_K', 1.), correction.get('scale_F', 1.),
-                                      cfg.get('disp_C_' + label, 0.)))),
+            scales=(number(correction.get('scale_K', 1.)), scale_f_scalar, number(cfg.get('disp_C_' + label, 0.))),
             heat_transfer_geometry=(tuple(map(number, thermal['side_geometry'][label])) if asymmetric
                                     else (1., 1., 1., 1.)),
+            forchheimer_scale_field=scale_f_field,
         ))
     sources = tuple(_field(cfg.get('mms_S_' + s + '_field', np.empty(0))) for s in ('A', 'B', 's'))
     return dict(
@@ -318,6 +334,9 @@ def pack_input(case, shape, cell_mm, nu):
 
 def finish_saved_case(case, data, cell_mm, wall_mm, nu):
     """Attach saved-case evidence, model resources, and axis maps after run controls."""
+    from tm1.data_types.persistence_validation import validate_forchheimer_scale_field
+
+    validate_forchheimer_scale_field(case, data['shape'])
     cfg = case.parameters
     prepared = cfg['prepared']
     ranges = _ranges(case.metadata.get('applicability_inputs', ()))

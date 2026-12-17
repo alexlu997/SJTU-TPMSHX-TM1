@@ -471,6 +471,8 @@ def _collect_c1_flags(metadata, parameters):
         if text not in transfer_flags:
             transfer_flags.append(text)
 
+    if isinstance(parameters, Mapping) and parameters.get('graded_t_study') is True:
+        _add_transfer('graded_t_uncalibrated_closures')
     for side in ('A', 'B'):
         sources = []
         if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):

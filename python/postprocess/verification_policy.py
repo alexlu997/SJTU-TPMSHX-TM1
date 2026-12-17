@@ -189,9 +189,12 @@ def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: s
         if not isinstance(src, Mapping):
             continue
         for key in ('mode', 'campaign', 'scope', 'application_scope', 'transfer_policy',
-                    'geometry_application', 'scale_K', 'scale_F', 'extrapolated'):
+                    'geometry_application', 'scale_K', 'scale_F', 'scale_F_mode',
+                    'scale_F_min', 'scale_F_max', 'scale_F_sha256', 'extrapolated'):
             if key in src and src[key] is not None:
                 merged[key] = src[key]
+    if merged.get('scale_F_mode') == 'field':
+        merged.pop('scale_F', None)
     return merged
 
 
@@ -346,6 +349,12 @@ def detect_transfer_and_extrapolation_flags(
     if not isinstance(df_meta, Mapping):
         df_meta = {}
     meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
+    if isinstance(params, Mapping) and params.get('graded_t_study') is True:
+        transfer_flags.append('graded_t_uncalibrated_closures')
+        transfer_sources.append({
+            'side': 'shared',
+            'flag': 'graded_t_uncalibrated_closures',
+        })
 
     drag_sources: dict[str, Any] = {}
     for side in ('A', 'B'):
@@ -597,7 +606,9 @@ def detect_transfer_and_extrapolation_flags(
             approved_transfer_flags.add(str(item))
         for item in transfer_adm.get('exceptions') or ():
             text = str(item)
-            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer', 'air_geometry_transfer'):
+            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer',
+                        'air_geometry_transfer', 'graded_t_per_cell_rule_c',
+                        'graded_t_uncalibrated_closures'):
                 transfer_exceptions.append(text)
 
     speed_adm = acceptance.get('df_speed_admission')

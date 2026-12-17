@@ -59,7 +59,67 @@ double gyroid_air_hx_sf(double cell, double wall) {
     const double ratio = data::hx_sf[0][1] / table(data::hx_geometry_mm[0], data::hx_geometry_mm[1]);
     return table(cell, wall) * ratio;
 }
+template<class Nodes> bool inside_cfd_bounds(double value, const Nodes& nodes) {
+    if (!std::isfinite(value)) return false;
+    const double tolerance = data::df_bracket_relative_tolerance * std::max(1., std::abs(value));
+    return value >= nodes.front() - tolerance && value <= nodes.back() + tolerance;
+}
 }  // namespace
+
+std::vector<double> gyroid_air_hx_sf_batch(ArrayView<const double> lengths_mm,
+    ArrayView<const double> walls_mm) {
+    if (lengths_mm.size != walls_mm.size)
+        throw std::invalid_argument("Gyroid air HX scale fields must have matching extents");
+    if (lengths_mm.size && (!lengths_mm.data || !walls_mm.data))
+        throw std::invalid_argument("nonempty Gyroid air HX scale input is null");
+    std::vector<double> output(lengths_mm.size);
+    for (std::size_t i = 0; i < lengths_mm.size; ++i) {
+        if (!inside_cfd_bounds(lengths_mm[i], data::df_L_nodes)
+            || !inside_cfd_bounds(walls_mm[i], data::df_t_nodes))
+            throw std::invalid_argument(std::string("geometry is outside the fixed sCO2 CFD grid: ")
+                                        + data::fixed_geometry_limits);
+        output[i] = gyroid_air_hx_sf(lengths_mm[i], walls_mm[i]);
+    }
+    return output;
+}
+
+DfSelection df_select_per_cell_hx(std::uint32_t topology, std::uint32_t fluid,
+    ArrayView<const double> lengths_mm, ArrayView<const double> walls_mm, double speed) {
+    if (topology != 1 || fluid > 1)
+        throw DfExperimentError("per_cell_hx_transfer supports Gyroid air/water only", false);
+    if (!lengths_mm.size || lengths_mm.size != walls_mm.size || !lengths_mm.data || !walls_mm.data)
+        throw DfExperimentError("per_cell_hx_transfer requires nonempty matching L/t fields", false);
+    for (std::size_t i = 0; i < lengths_mm.size; ++i) {
+        if (!inside_cfd_bounds(lengths_mm[i], data::df_L_nodes)
+            || !inside_cfd_bounds(walls_mm[i], data::df_t_nodes))
+            throw DfExperimentError("per_cell_hx_transfer requires L/t inside the CFD table", false);
+    }
+    if (!(std::isfinite(speed) && speed > 0.))
+        throw DfExperimentError("HX experiment calibration requires finite positive inlet velocity", false);
+    const bool geometry = at_geometry(lengths_mm, data::hx_geometry_mm[0])
+                       && at_geometry(walls_mm, data::hx_geometry_mm[1]);
+    DfSelection selected{};
+    selected.branch = 1;
+    selected.campaign = fluid == 0 ? 2u : 1u;
+    selected.scope = 1;
+    selected.flags = TPMSHX_DF_FLAG_HX | (!geometry ? TPMSHX_DF_FLAG_GEOMETRY_TRANSFER : 0u);
+    selected.scale_K = 1.;
+    selected.scale_F = fluid == 0 ? 1. : data::hx_sf[1][1];
+    for (std::size_t i = 0; i < 2; ++i) {
+        selected.application_u[i] = data::application_u[fluid][1][i];
+        selected.calibration_u[i] = data::calibration_u[fluid][1][i];
+        selected.runtime_u[i] = data::runtime_u[fluid][1][i];
+    }
+    if (outside_velocity_window(speed, selected.application_u)) {
+        const auto& window = data::application_u[fluid][1];
+        throw DfExperimentError(std::string(fluid_names[fluid]) + " HX experiment calibration requires "
+            + significant(window[0], 6) + "<=u<=" + significant(window[1], 6)
+            + " m/s for Gyroid; got " + decimal(speed), true);
+    }
+    if (outside_velocity_window(speed, selected.runtime_u))
+        selected.flags |= TPMSHX_DF_FLAG_VELOCITY_EXTRAP;
+    return selected;
+}
 
 std::uint32_t df_experiment_scope(std::uint32_t topology, std::uint32_t fluid_a,
     std::uint32_t fluid_b, std::uint32_t geometry_mode, bool symmetric,

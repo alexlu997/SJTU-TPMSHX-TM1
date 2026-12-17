@@ -88,6 +88,9 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
     metadata = getattr(field, 'metadata', None)
     if not isinstance(metadata, Mapping):
         return transfer_flags, speed_flags
+    params = metadata.get('parameters')
+    if isinstance(params, Mapping) and params.get('graded_t_study') is True:
+        _add_transfer('graded_t_uncalibrated_closures')
     for side in ('A', 'B'):
         for src in _side_df_sources(field, side):
             policy = src.get('transfer_policy')
@@ -379,9 +382,24 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
     exceptions: list[str] = []
     if qualification['model_scope']['passed'] is not True:
         reasons.append('model_scope')
+    metadata = getattr(field, 'metadata', None)
+    params = metadata.get('parameters') if isinstance(metadata, Mapping) else None
+    params = params if isinstance(params, Mapping) else {}
 
     for flag in transfer_flags:
         if flag.endswith(':df_velocity_extrapolated'):
+            continue
+        if flag == 'graded_t_uncalibrated_closures':
+            grid = getattr(field, 'grid', None)
+            is_3d = isinstance(grid, Mapping) and grid.get('dimension') == 3
+            if (params.get('graded_t_study') is True and is_3d
+                    and params.get('delta_levelset', 0.) == 0.
+                    and bool(params.get('continuous_field'))
+                    and not params.get('zone_grid_cells')):
+                admitted_flags.append(flag)
+                exceptions.append('graded_t_uncalibrated_closures')
+            else:
+                reasons.append(f'unapproved_transfer:{flag} (missing explicit 3D continuous graded_t_study provenance)')
             continue
         if ':' not in flag:
             reasons.append(f'unapproved_transfer:{flag}')
@@ -405,6 +423,11 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
                 exception = 'water_geometry_transfer'
             elif fluid == 'air' and topology == 'Gyroid' and geom_app == 'gyroid-air-geometry-transfer':
                 exception = 'air_geometry_transfer'
+            elif (fluid == 'air' and topology == 'Gyroid'
+                  and geom_app == 'graded-t-per-cell-rule-c'
+                  and params.get('per_cell_hx_transfer') is True
+                  and any(s.get('scale_F_mode') == 'field' for s in sources)):
+                exception = 'graded_t_per_cell_rule_c'
             else:
                 reasons.append(f'unapproved_transfer:{flag} (unsupported geometry transfer)')
                 continue

@@ -64,6 +64,7 @@ Full3DSide side(const VolumeSide& a) {
     s.permeability_scale = a.permeability_scale; s.forchheimer_scale = a.forchheimer_scale;
     s.dispersion = a.dispersion; s.sco2_nusselt_multiplier = a.sco2_nusselt_multiplier;
     std::copy(a.heat_transfer_geometry, a.heat_transfer_geometry + 4, s.heat_transfer_geometry.begin());
+    s.forchheimer_scale_field = input(a.forchheimer_scale_field);
     return s;
 }
 bool cancel(void* context) {
@@ -323,7 +324,7 @@ struct SavedVolumeRun::Impl {
         }
         if (!cpu_threads) throw std::invalid_argument("CPU thread count must be positive");
         control.enthalpy.cpu_threads = cpu_threads;
-        storage.reserve(19);
+        storage.reserve(21);
         auto copy = [&](ArrayView<const double>& field, size_t uniform_cells = 0) {
             if (field.size && !field.data) throw std::invalid_argument("null full 3D input array");
             if (uniform_cells && field.size == 1) storage.emplace_back(uniform_cells, field[0]);
@@ -334,7 +335,8 @@ struct SavedVolumeRun::Impl {
         auto& g = data.geometry;
         for (auto* field : {&g.grid.dx, &g.grid.dy, &g.grid.dz, &g.epsilon, &g.epsilon_a, &g.epsilon_b, &g.permeability,
             &g.forchheimer, &g.solid_conductivity, &g.cell_length,
-            &data.a.inlet_opening, &data.a.outlet_opening, &data.b.inlet_opening, &data.b.outlet_opening})
+            &data.a.inlet_opening, &data.a.outlet_opening, &data.b.inlet_opening, &data.b.outlet_opening,
+            &data.a.forchheimer_scale_field, &data.b.forchheimer_scale_field})
             copy(*field);
         const size_t uniform_cells = g.spatial ? 0 : g.cell_length.size;
         copy(g.area_density, uniform_cells);

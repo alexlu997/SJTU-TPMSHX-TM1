@@ -242,6 +242,8 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
     for(const auto* side:{&in.a,&in.b}) {
         const auto& s=*side;
         if(side==&in.b && !in.solve_b) {
+            if(s.forchheimer_scale_field.size)
+                throw std::invalid_argument("inactive full 3D side B cannot set forchheimer_scale_field");
             if(!std::isfinite(s.inlet_temperature) || s.inlet_temperature<=0.
                || !std::isfinite(s.inlet_pressure) || s.inlet_pressure<=0.)
                 throw std::invalid_argument("invalid prescribed B inlet state");
@@ -254,6 +256,11 @@ void validate(const Full3DInput& in,const Full3DControl& c) {
         for(double v:{s.inlet_temperature,s.inlet_pressure,s.permeability_scale,s.forchheimer_scale,
                       s.sco2_nusselt_multiplier,x.reference_cell_length,x.reference_hydraulic_diameter})
             if(!std::isfinite(v) || v<=0.) throw std::invalid_argument("invalid full 3D scalar input");
+        if(s.forchheimer_scale_field.size) {
+            extent(s.forchheimer_scale_field,n,true);
+            if(s.forchheimer_scale!=1.)
+                throw std::invalid_argument("full 3D forchheimer_scale_field requires scalar forchheimer_scale == 1.0");
+        }
         if(!std::isfinite(s.inlet_velocity) || !std::isfinite(s.dispersion))
             throw std::invalid_argument("nonfinite full 3D flow or dispersion input");
         const auto counts=shape(g);const auto np=counts[s.solver_axes[0]]*counts[s.solver_axes[2]];
@@ -619,7 +626,12 @@ void FlowRun::initialize(std::size_t s) {
     state.epsilon=to_solver(g,a,geo.epsilon);
     state.permeability=to_solver(g,a,geo.permeability);state.forchheimer=to_solver(g,a,geo.forchheimer);
     for(double& value:state.permeability) value*=a.permeability_scale;
-    for(double& value:state.forchheimer) value*=a.forchheimer_scale;
+    if(a.forchheimer_scale_field.size) {
+        const auto scale_f=to_solver(g,a,a.forchheimer_scale_field);
+        for(std::size_t p=0;p<n;++p) state.forchheimer[p]*=scale_f[p];
+    } else {
+        for(double& value:state.forchheimer) value*=a.forchheimer_scale;
+    }
     // Uniform preparation retains scalar drag coefficients for its 1D pressure
     // seed. Summing repeated copies would introduce a grid-dependent roundoff.
     drag_k[s]=geo.spatial?average(state.permeability):state.permeability[0];
@@ -2155,7 +2167,12 @@ void validate_continuation(const Full3DInput& input,const Full3DControl& control
         const auto& geo=input.geometry;
         auto expected_k=to_solver(g,a,geo.permeability),expected_cf=to_solver(g,a,geo.forchheimer);
         for(auto& value:expected_k)value*=a.permeability_scale;
-        for(auto& value:expected_cf)value*=a.forchheimer_scale;
+        if(a.forchheimer_scale_field.size) {
+            const auto scale_f=to_solver(g,a,a.forchheimer_scale_field);
+            for(std::size_t p=0;p<n;++p) expected_cf[p]*=scale_f[p];
+        } else {
+            for(auto& value:expected_cf)value*=a.forchheimer_scale;
+        }
         if(flow.epsilon!=to_solver(g,a,geo.epsilon) || flow.permeability!=expected_k || flow.forchheimer!=expected_cf
            || flow.inlet_opening!=Values(a.inlet_opening.data,a.inlet_opening.data+a.inlet_opening.size)
            || flow.outlet_opening!=Values(a.outlet_opening.data,a.outlet_opening.data+a.outlet_opening.size))

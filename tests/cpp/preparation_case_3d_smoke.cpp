@@ -176,6 +176,46 @@ int check_spatial_grid_cells() {
     return 0;
 }
 
+int check_per_cell_hx_transfer() {
+    const double l_vals[]{7.0, 8.0};
+    const double t_vals[]{0.6, 0.3};
+    const auto sf = p::gyroid_air_hx_sf_batch({l_vals, 2}, {t_vals, 2});
+    CHECK(sf.size() == 2 && std::abs(sf[0] - 2.847519) < 1e-4 && sf[1] > 1.9 && sf[1] < 2.1);
+
+    const auto drag = p::fixed_df(1, 7.0, 0.45);
+    const auto p_ref = p::df_compressible(1, 7.0, 0.45, 10.0, 420.0, 150000.0, 2.3e-5, 0.182, true);
+    const auto p_slice = p::df_compressible_slice_step(1.0 / drag.K, drag.cF, 10.0, 420.0, 150000.0, 2.3e-5, 0.182, true);
+    CHECK(!p_slice.no_positive_outlet && std::abs(p_slice.dP_Pa - p_ref.dP_Pa) <= 1e-12 * std::abs(p_ref.dP_Pa));
+
+    auto cfg = base_input();
+    cfg.grid.lengths = {0.5, 0.12, 0.08};
+    cfg.geometry.topology = tpmshx::Topology::gyroid;
+    cfg.geometry.cell_length_mm = 8.0;
+    cfg.geometry.wall_thickness_mm = 0.45;
+    cfg.sides[0].fluid = tpmshx::Fluid::air;
+    cfg.sides[0].velocity_m_s = 8.0;
+    cfg.sides[0].port.ends[0] = {0.06, 0.12, std::nullopt, std::nullopt};
+    cfg.sides[0].port.ends[1] = {0.06, 0.12, std::nullopt, std::nullopt};
+    cfg.sides[1].fluid = tpmshx::Fluid::water;
+    cfg.sides[1].velocity_m_s = 0.20;
+    cfg.sides[1].port.ends[0] = {0.35, 0.10, std::nullopt, std::nullopt};
+    cfg.sides[1].port.ends[1] = {0.15, 0.10, std::nullopt, std::nullopt};
+    cfg.geometry_mode = 1;
+    cfg.df_mode = 1;
+    cfg.continuous = p::ContinuousControls3D{
+        3, 1, std::nullopt, 2, false, {8.0, 8.0}, {0.3, 0.6},
+        {8.0, 8.0, 8.0, 0.3, 0.45, 0.6},
+    };
+    const p::PreparationOptions opt{std::nullopt, true, false, true};
+    const auto out = p::prepare_flow_case_3d({cfg, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out.prepared.sides[0].forchheimer_scale_field.size() == 32);
+    CHECK(out.prepared.sides[1].forchheimer_scale_field.empty());
+    CHECK(out.prepared.sides[0].drag_evidence.scale_forchheimer_mode == "field");
+    CHECK(out.prepared.sides[0].drag_evidence.geometry_application == "graded-t-per-cell-rule-c");
+    CHECK(out.prepared.sides[0].drag_evidence.transfer_policy.empty());
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -183,6 +223,7 @@ int main() {
         if (check_uniform_and_offset()) return 1;
         if (check_continuous_xy_and_xyz()) return 1;
         if (check_spatial_grid_cells()) return 1;
+        if (check_per_cell_hx_transfer()) return 1;
     } catch (const std::exception& err) {
         std::fprintf(stderr, "3D preparation case smoke uncaught: %s\n", err.what());
         return 1;

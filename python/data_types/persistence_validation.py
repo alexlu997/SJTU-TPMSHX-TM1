@@ -1,5 +1,7 @@
 """Physical schema checks at portable file trust boundaries."""
 from collections.abc import Mapping
+import hashlib
+import math
 
 import numpy as np
 
@@ -109,6 +111,86 @@ def validate_case_air_pressures(case):
         _check_quick_sides(operating)
 
 
+def forchheimer_scale_digest(values) -> str:
+    """Return the little-endian float64 SHA-256 digest of a per-cell scale field."""
+    return hashlib.sha256(np.ascontiguousarray(values, dtype='<f8').tobytes()).hexdigest()
+
+
+def validate_forchheimer_scale_field(case, shape):
+    """Enforce bidirectional consistency for per-cell side A Rule C scale fields."""
+    params = getattr(case, 'parameters', None)
+    params = params if isinstance(params, Mapping) else {}
+    design = getattr(case, 'design_fields', None)
+    design = design if isinstance(design, Mapping) else {}
+
+    extra_scale_keys = sorted(
+        key for key in design
+        if isinstance(key, str) and key.startswith('forchheimer_scale_') and key != 'forchheimer_scale_A'
+    )
+    if extra_scale_keys:
+        raise ValueError(f'unsupported per-cell Forchheimer scale keys: {extra_scale_keys}')
+
+    flag_enabled = params.get('per_cell_hx_transfer', False)
+    if type(flag_enabled) is not bool:
+        raise ValueError('prepared parameters.per_cell_hx_transfer must be boolean')
+    graded_study = params.get('graded_t_study', False)
+    if type(graded_study) is not bool:
+        raise ValueError('prepared parameters.graded_t_study must be boolean')
+    if flag_enabled and not graded_study:
+        raise ValueError('prepared per_cell_hx_transfer requires graded_t_study=True')
+
+    df_app = params.get('df_application')
+    for side in ('A', 'B'):
+        side_app = df_app.get(side) if isinstance(df_app, Mapping) else None
+        if not isinstance(side_app, Mapping):
+            continue
+        mode = side_app.get('scale_F_mode')
+        if mode is not None and mode not in ('scalar', 'field'):
+            raise ValueError(f'unknown scale_F_mode {mode!r} for side {side}')
+        if side == 'B' and mode == 'field':
+            raise ValueError('per-cell forchheimer_scale_field is supported only on side A')
+        if mode != 'field' and 'scale_F' in side_app and side_app['scale_F'] is None:
+            raise ValueError(f'scalar scale_F_mode for side {side} requires numeric scale_F')
+
+    side_a = df_app.get('A') if isinstance(df_app, Mapping) else None
+    mode_a_field = isinstance(side_a, Mapping) and side_a.get('scale_F_mode') == 'field'
+    has_field_a = 'forchheimer_scale_A' in design
+    if not (flag_enabled == mode_a_field == has_field_a):
+        raise ValueError(
+            'per_cell_hx_transfer, df_application.A.scale_F_mode="field", '
+            'and design_fields["forchheimer_scale_A"] must agree'
+        )
+    if not has_field_a:
+        return
+
+    if len(shape) != 3 or getattr(case, 'grid', {}).get('dimension') != 3:
+        raise ValueError('forchheimer_scale_A requires a 3D prepared case')
+    if (params.get('df_mode') != 'experimental'
+            or params.get('tpms_type') != 'Gyroid'
+            or params.get('fluid_type_A') != 'air'
+            or params.get('fluid_type_B') != 'water'
+            or params.get('continuous_field') is None):
+        raise ValueError('forchheimer_scale_A requires 3D continuous Gyroid air/water experimental parameters')
+
+    arr = np.asarray(design['forchheimer_scale_A'])
+    if arr.dtype.kind != 'f' or arr.shape != shape or not np.all(np.isfinite(arr) & (arr > 0)):
+        raise ValueError('forchheimer_scale_A must be a finite positive float 3D array matching the grid')
+    if side_a.get('scale_F') is not None:
+        raise ValueError('field scale_F_mode forbids scalar scale_F')
+    actual_min, actual_max = float(np.min(arr)), float(np.max(arr))
+    for key, actual in (('scale_F_min', actual_min), ('scale_F_max', actual_max)):
+        recorded = side_a.get(key)
+        if (isinstance(recorded, bool) or not isinstance(recorded, (int, float))
+                or not math.isfinite(recorded) or recorded <= 0):
+            raise ValueError(f'field scale_F_mode requires finite positive {key}')
+        if not math.isclose(float(recorded), actual, rel_tol=1e-12, abs_tol=1e-15):
+            raise ValueError(f'df_application.A.{key} disagrees with forchheimer_scale_A')
+    recorded_sha = side_a.get('scale_F_sha256')
+    actual_sha = forchheimer_scale_digest(arr)
+    if not isinstance(recorded_sha, str) or recorded_sha != actual_sha:
+        raise ValueError('df_application.A.scale_F_sha256 disagrees with forchheimer_scale_A')
+
+
 def validate_case(case):
     shape = validate_grid(case.grid)
     validate_case_air_pressures(case)
@@ -117,6 +199,7 @@ def validate_case(case):
     for key, value in case.design_fields.items():
         if isinstance(value, np.ndarray) and value.ndim and value.shape != shape:
             raise ValueError(f'design field {key} shape disagrees with grid')
+    validate_forchheimer_scale_field(case, shape)
     return case
 
 

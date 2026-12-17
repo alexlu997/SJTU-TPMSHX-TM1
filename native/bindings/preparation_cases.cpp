@@ -19,15 +19,18 @@ using namespace nb::literals;
 prep::PreparationOptions unpack_options(nb::handle obj) {
     if (obj.is_none()) return {};
     auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 3) throw nb::value_error("options require 3 fields");
+    if (row.size() != 3 && row.size() != 4)
+        throw nb::value_error("options require 3 or 4 fields");
     const auto chi_tag = strict_number<std::uint32_t>(row[0]);
     if (chi_tag > 2) throw nb::value_error("invalid chi selection tag");
     const bool allow = strict_bool(row[1]);
     const double chi = strict_number<double>(row[2]);
+    const bool per_cell_hx_transfer = row.size() == 4 ? strict_bool(row[3]) : false;
     return {
         chi_tag == 1 ? std::optional<double>(chi) : std::nullopt,
         allow,
         chi_tag == 2,
+        per_cell_hx_transfer,
     };
 }
 
@@ -313,16 +316,26 @@ nb::tuple pack_drag_evidence(const prep::PreparationDragEvidence& d, bool contin
     nb::object ext = nb::none();
     const bool has_transfer = continuous_ext || d.size_transfer || d.port_transfer
         || d.geometry_extrapolation || !d.transfer_policy.empty() || !d.geometry_application.empty()
-        || !d.transfer_flags.empty();
+        || !d.transfer_flags.empty() || !d.scale_forchheimer_mode.empty();
     if (has_transfer) {
         nb::object ref = d.reference_geometry_mm
             ? nb::object(nb::make_tuple((*d.reference_geometry_mm)[0], (*d.reference_geometry_mm)[1]))
             : nb::none();
         nb::list flags;
         for (const auto& flag : d.transfer_flags) flags.append(nb::cast(flag));
-        ext = nb::make_tuple(d.transfer_policy, d.geometry_application,
-                             d.reference_geometry_mm.has_value(), ref,
-                             d.size_transfer, d.port_transfer, d.geometry_extrapolation, nb::tuple(flags));
+        if (!d.scale_forchheimer_mode.empty()) {
+            nb::object scale_summary = d.scale_forchheimer_summary
+                ? nb::object(pack_df_summary(*d.scale_forchheimer_summary))
+                : nb::none();
+            ext = nb::make_tuple(d.transfer_policy, d.geometry_application,
+                                 d.reference_geometry_mm.has_value(), ref,
+                                 d.size_transfer, d.port_transfer, d.geometry_extrapolation,
+                                 nb::tuple(flags), d.scale_forchheimer_mode, scale_summary);
+        } else {
+            ext = nb::make_tuple(d.transfer_policy, d.geometry_application,
+                                 d.reference_geometry_mm.has_value(), ref,
+                                 d.size_transfer, d.port_transfer, d.geometry_extrapolation, nb::tuple(flags));
+        }
     }
     return nb::make_tuple(base, details, ext);
 }
@@ -875,6 +888,9 @@ public:
             sd["drag"] = side.have_drag_application
                 ? nb::object(pack_drag_evidence(side.drag_evidence, s.continuous))
                 : nb::none();
+            sd["forchheimer_scale_field"] = side.forchheimer_scale_field.empty()
+                ? nb::none()
+                : nb::object(bytes_from_vec(side.forchheimer_scale_field));
             sides.append(sd);
         }
         out["sides"] = nb::tuple(sides);

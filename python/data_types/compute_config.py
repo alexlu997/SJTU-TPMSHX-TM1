@@ -478,6 +478,10 @@ class FeatureFlags:
     temp_unit: Literal['K', 'C'] = 'K'
     # Explicit 3D study grid. Counts follow the five segments from x=0.
     fixed_port_x_cells: tuple[int, ...] | None = None
+    # Opt-in 3D continuous Gyroid air/water per-cell Rule C inertial scaling.
+    per_cell_hx_transfer: bool = False
+    # Explicit graded-t study provenance flag forcing exploration-only status.
+    graded_t_study: bool = False
 
 
 def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
@@ -589,6 +593,10 @@ class ComputeConfig:
             data['flags'].pop('fixed_port_x_cells')
         else:
             data['flags']['fixed_port_x_cells'] = list(self.flags.fixed_port_x_cells)
+        if not self.flags.per_cell_hx_transfer:
+            data['flags'].pop('per_cell_hx_transfer')
+        if not self.flags.graded_t_study:
+            data['flags'].pop('graded_t_study')
         return data
 
     def to_json(self, path: Union[str, Path]) -> None:
@@ -628,7 +636,25 @@ class ComputeConfig:
         ge = self.geometry
         if self.df_mode == 'experimental' and not native_preparation:
             from tm1.cpp_interface import _native_df
+            from tm1.model_configs.df_domain import CASE_GEOMETRY_LIMITS, TRAIN_L, TRAIN_T
             from tm1.model_configs.model_parameters import load_preparation_df_parameters
+
+            if self.flags.per_cell_hx_transfer:
+                if not TRAIN_L[0] <= ge.L_cell_mm <= TRAIN_L[1] or not TRAIN_T[0] <= ge.t_wall_mm <= TRAIN_T[1]:
+                    raise ValueError(f'V2 geometry must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+                for side, fl in (('A', self.fluid_A), ('B', self.fluid_B)):
+                    if fl.mass_flow_kg_s is not None and not resolved_inlet_speeds:
+                        continue  # Preparation checks calibration after resolving the prescribed flow.
+                    try:
+                        _native_df.selection(
+                            ge.tpms, fl.type, ge.L_cell_mm, ge.t_wall_mm,
+                            fl.u_mps, transfer=False, hx_design=True,
+                        )
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"experimental calibration unavailable for active side "
+                            f"{side}: {exc}") from exc
+                return self
 
             domain = (ge.L_dom_m, ge.H_dom_m, ge.Lz_m) if self.is_3d else (ge.L_dom_m, ge.H_dom_m)
             native_domain = all(type(value) in (int, float) for value in (*domain, ge.delta_levelset))
@@ -791,7 +817,9 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             ('zones.enabled', zones.enabled),
             ('extrap.allow', extrap.allow),
             ('flags.port_wall_refine', flags.port_wall_refine),
-            ('flags.variable_rho_cp', flags.variable_rho_cp)):
+            ('flags.variable_rho_cp', flags.variable_rho_cp),
+            ('flags.per_cell_hx_transfer', flags.per_cell_hx_transfer),
+            ('flags.graded_t_study', flags.graded_t_study)):
         if type(value) is not bool:
             raise ValueError(f'ComputeConfig.{name} must be boolean')
     for name in ('Nx', 'Ny', 'Nz', 'max_iter_simple', 'max_outer_ltne'):
@@ -962,6 +990,31 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
     from tm1.model_configs.df_domain import CASE_GEOMETRY_LIMITS, TRAIN_L, TRAIN_T
     if not TRAIN_L[0] <= ge.L_cell_mm <= TRAIN_L[1] or not TRAIN_T[0] <= ge.t_wall_mm <= TRAIN_T[1]:
         raise ValueError(f'V2 geometry must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+
+    if flags.per_cell_hx_transfer and not flags.graded_t_study:
+        raise ValueError('ComputeConfig.flags.per_cell_hx_transfer requires flags.graded_t_study=True')
+    if flags.graded_t_study:
+        if not is_3d():
+            raise ValueError('ComputeConfig.flags.graded_t_study requires 3D (solver.Nz >= 2)')
+        if not (zones.enabled and zones.axis == 'continuous' and isinstance(zones.config, dict)):
+            raise ValueError('ComputeConfig.flags.graded_t_study requires enabled continuous zones')
+        if ge.delta_levelset != 0.0:
+            raise ValueError('ComputeConfig.flags.graded_t_study requires delta_levelset=0')
+        spec = zones.config
+        l_lo, l_hi = spec['L_bounds']
+        t_lo, t_hi = spec['t_bounds']
+        if not (TRAIN_L[0] <= l_lo <= l_hi <= TRAIN_L[1]) or not (TRAIN_T[0] <= t_lo <= t_hi <= TRAIN_T[1]):
+            raise ValueError(f'graded_t_study L/t bounds must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+        ny = (spec['n_ctrl_y'] + 1) // 2 if spec['symmetric_y'] else spec['n_ctrl_y']
+        half = spec['n_ctrl_x'] * ny * spec.get('n_ctrl_z', 1)
+        if (abs(l_lo - ge.L_cell_mm) > 1e-9 or abs(l_hi - ge.L_cell_mm) > 1e-9
+                or any(abs(val - ge.L_cell_mm) > 1e-9 for val in spec['x_decision'][:half])):
+            raise ValueError('ComputeConfig.flags.graded_t_study requires uniform L controls matching geometry.L_cell_mm')
+    if flags.per_cell_hx_transfer:
+        if df_mode != 'experimental':
+            raise ValueError("ComputeConfig.flags.per_cell_hx_transfer requires df_mode='experimental'")
+        if ge.tpms != 'Gyroid' or (fluid_a.type, fluid_b.type) != ('air', 'water'):
+            raise ValueError('ComputeConfig.flags.per_cell_hx_transfer requires Gyroid with air (A) and water (B)')
 
     fluids = (fluid_a.type, fluid_b.type)
     for side, fl in (('A', fluid_a), ('B', fluid_b)):

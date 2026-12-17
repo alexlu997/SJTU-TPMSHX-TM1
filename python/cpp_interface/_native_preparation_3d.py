@@ -154,6 +154,8 @@ def _copy_side(current, shape):
     inlet_opening = _detach_array(current['inlet_opening'], cross_shape)
     outlet_opening = _detach_array(current['outlet_opening'], cross_shape)
     drag = host.drag_evidence(current['drag']) if current['drag'] is not None else None
+    raw_sf = current.get('forchheimer_scale_field')
+    forchheimer_scale_field = _detach_array(raw_sf, shape) if raw_sf is not None else None
     return SimpleNamespace(
         port=port,
         axes=axes,
@@ -164,6 +166,7 @@ def _copy_side(current, shape):
         cp=current['cp'],
         k_f=current['k_f'],
         drag=drag,
+        forchheimer_scale_field=forchheimer_scale_field,
     )
 
 
@@ -216,9 +219,12 @@ def _copy_case(result):
     )
 
 
-def run_preparation(action, source, *, chi, allow, validate, policy, water_error):
+def run_preparation(action, source, *, chi, allow, validate, policy, water_error,
+                    per_cell_hx_transfer=False):
     """Run one 3D preparation operation and return detached Python values."""
     options = (2 if policy.chi_error is not None else int(chi is not None), bool(allow), 0. if chi is None else float(chi))
+    if per_cell_hx_transfer:
+        options = (*options, True)
     with host.volume_operation(action, source, options, validate, policy, water_error) as result:
         if action == 'prepare_inlet_mass_capacities':
             return tuple(result.capacities)
