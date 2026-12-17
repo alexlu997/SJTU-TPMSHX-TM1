@@ -634,8 +634,16 @@ void FlowRun::initialize(std::size_t s) {
     }
     // Uniform preparation retains scalar drag coefficients for its 1D pressure
     // seed. Summing repeated copies would introduce a grid-dependent roundoff.
-    drag_k[s]=geo.spatial?average(state.permeability):state.permeability[0];
-    drag_cf[s]=geo.spatial?average(state.forchheimer):state.forchheimer[0];
+    // Opt-in per-cell scale fields also keep exact scalar seeds when uniform.
+    const auto seed_drag=[&](const Values& values) {
+        if(!geo.spatial) return values[0];
+        if((input.a.forchheimer_scale_field.size!=0 || input.b.forchheimer_scale_field.size!=0)
+           && std::all_of(values.begin(),values.end(),[&](double v) { return v==values[0]; }))
+            return values[0];
+        return average(values);
+    };
+    drag_k[s]=seed_drag(state.permeability);
+    drag_cf[s]=seed_drag(state.forchheimer);
     state.inlet_opening=Values(a.inlet_opening.data,a.inlet_opening.data+a.inlet_opening.size);
     state.outlet_opening=Values(a.outlet_opening.data,a.outlet_opening.data+a.outlet_opening.size);
     const auto xo=port_overlap_1d(sg.dx,a.outlet_rectangle[0],a.outlet_rectangle[1]);

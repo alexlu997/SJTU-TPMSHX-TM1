@@ -1039,3 +1039,69 @@ def test_legacy_continuous_frozen_transfer_remains_rejected():
     _, _, pol = _audit_policy(result, allow_transfer=True)
     assert pol['formal_eligible'] is False
     assert pol['exploration_eligible'] is False
+
+
+def test_seed_drag_constant_field_parity_and_d1_isolation():
+    # Verify gated seed_drag keeps exact scalar seeds for constant per-cell fields,
+    # uses spatial average for graded fields, and preserves naive average for legacy spatial runs.
+    solver_path = str(extensions.load('solver').path)
+    control = RunControl(cpu_threads=1, native_library=solver_path)
+
+    def _first_snap(case):
+        snaps: list[dict] = []
+        full_3d.run_case(
+            case, control,
+            checkpoint=lambda snap: snaps.append(snap),
+            checkpoint_due=lambda: len(snaps) == 0,
+        )
+        assert snaps
+        return snaps[0]
+
+    def _naive_average(arr: np.ndarray) -> float:
+        total = 0.0
+        for val in np.asarray(arr, dtype=np.float64).ravel():
+            total += float(val)
+        return total / int(arr.size)
+
+    # 1 & 2: uniform scalar vs constant per-cell field must produce bit-identical drag_k / drag_cf.
+    u_case = prepare_case(_uniform_cfg(l_mm=6.8, t_mm=0.55, nx=13, ny=7, nz=7), case_id='seed-uniform')
+    c_case = prepare_case(
+        _shanghai_like_cfg(l_mm=6.8, t_ctrl=[0.55, 0.55, 0.55], nx=13, ny=7, nz=7, t_wall_ref=0.55),
+        case_id='seed-const-percell',
+    )
+    u_snap = _first_snap(u_case)
+    c_snap = _first_snap(c_case)
+    assert np.array_equal(c_snap['drag_k'], u_snap['drag_k'])
+    assert np.array_equal(c_snap['drag_cf'], u_snap['drag_cf'])
+
+    # 3: non-constant graded-t field must use the spatial average rather than cell [0].
+    g_case = prepare_case(
+        _shanghai_like_cfg(l_mm=8.0, t_ctrl=[0.30, 0.45, 0.60], nx=10, ny=6, nz=3, t_wall_ref=0.45),
+        case_id='seed-graded-percell',
+    )
+    g_snap = _first_snap(g_case)
+    g_k = np.asarray(g_case.design_fields['K_m2'], dtype=np.float64)
+    g_cf_a = (
+        np.asarray(g_case.design_fields['cF_per_m'], dtype=np.float64)
+        * np.asarray(g_case.design_fields['forchheimer_scale_A'], dtype=np.float64)
+    )
+    assert float(g_snap['drag_k'][0]) == pytest.approx(float(np.mean(g_k)), rel=1e-13)
+    assert abs(float(g_snap['drag_k'][0]) - float(g_k.ravel()[0])) > 1e-12 * float(np.mean(g_k))
+    assert float(g_snap['drag_cf'][0]) == pytest.approx(float(np.mean(g_cf_a)), rel=1e-13)
+    assert abs(float(g_snap['drag_cf'][0]) - float(g_cf_a.ravel()[0])) > 1e-6 * float(np.mean(g_cf_a))
+
+    # 4: legacy empty-field spatial path (D1 isolation) keeps naive spatial average.
+    leg_cfg = replace(
+        _shanghai_like_cfg(
+            l_mm=6.8, t_ctrl=[0.55, 0.55, 0.55], nx=13, ny=7, nz=7,
+            per_cell=False, graded_t_study=False, t_wall_ref=0.55,
+        ),
+        df_mode='cfd_smooth',
+    )
+    leg_case = prepare_case(leg_cfg, case_id='seed-legacy-spatial')
+    leg_snap = _first_snap(leg_case)
+    leg_k = np.asarray(leg_case.design_fields['K_m2'], dtype=np.float64)
+    leg_cf = np.asarray(leg_case.design_fields['cF_per_m'], dtype=np.float64)
+    assert float(leg_snap['drag_k'][0]) == _naive_average(leg_k)
+    assert float(leg_snap['drag_cf'][0]) == _naive_average(leg_cf)
+    assert float(leg_snap['drag_k'][0]) != float(leg_k.ravel()[0]) or float(leg_snap['drag_cf'][0]) != float(leg_cf.ravel()[0])
