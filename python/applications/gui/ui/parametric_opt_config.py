@@ -48,9 +48,12 @@ _COND_REQUIRED_LABELS = (
     ("T_in_A_K", "流体 A 入口温度 [K]"), ("P_in_A_Pa", "流体 A 入口绝压 [Pa]"), ("mass_flow_A_kg_s", "流体 A 质量流量 [kg/s]"),
     ("T_in_B_K", "流体 B 入口温度 [K]"), ("P_in_B_Pa", "流体 B 入口绝压 [Pa]"), ("mass_flow_B_kg_s", "流体 B 质量流量 [kg/s]"),
 )
-_COND_KEYS = frozenset({"condition_id", *(k for k, _ in _COND_REQUIRED_LABELS), "dP_A_max_Pa", "dP_B_max_Pa", "Q_min_W"})
+_PHYSICAL_COND_KEYS = frozenset(k for k, _ in _COND_REQUIRED_LABELS)
+_COND_KEYS = frozenset({"condition_id", *_PHYSICAL_COND_KEYS, "dP_A_max_Pa", "dP_B_max_Pa", "Q_min_W", "case_signature"})
 _GUI_REQ_KEYS = frozenset({"objective_mode", "heat_aggregation", "has_q_min", "solid_density_kg_m3", "material_label", "M_max_kg", "V_max_m3", "conditions"})
 _GUI_COND_LIM_KEYS = frozenset({"dP_A_max_Pa", "dP_B_max_Pa", "Q_min_W"})
+_SIG_FLUID_KEYS = frozenset({"type", "inlet_mode", "T_in_K", "P_in_Pa", "flow_value"})
+_SIG_VEL_KEYS = frozenset({"fluid_A", "fluid_B", "is_3d", "geometry", "grid", "bc_A", "bc_B"})
 _PORT_TEMPLATES = ("full_open", "shanghai_staggered", "partial_template")
 _ARRANGEMENTS = ("cross", "counter")
 _METHODS = ("qlognehvi", "qlognei", "sobol")
@@ -59,7 +62,7 @@ _ALLOWED_DRAFT_KEYS = frozenset({
     "mode", "objective_mode", "heat_aggregation", "solid_density_kg_m3", "material_label",
     "M_max_kg", "V_max_m3", "conditions", "envelope_mode", "port_template", "arrangement",
     "active_variables", "bounds", "method", "parameters", "allow_low_re_corners",
-    "allow_df_speed_admission", "allow_calibration_transfer", "fine_check", "uses_current_seed", "follows_case_flow",
+    "allow_df_speed_admission", "allow_calibration_transfer", "fine_check",
 })
 
 
@@ -113,6 +116,92 @@ def _is_finite_num(val: Any) -> bool:
     return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
 
 
+def _case_condition_signature(cfg) -> dict[str, Any]:
+    """Compute a pure-config snapshot signature for condition_inputs without prepare_case."""
+    sides: dict[str, Any] = {}
+    has_vel = False
+    for side in "AB":
+        fl = getattr(cfg, f"fluid_{side}")
+        is_mf = fl.mass_flow_kg_s is not None
+        has_vel = has_vel or (not is_mf)
+        sides[f"fluid_{side}"] = {
+            "type": str(fl.type),
+            "inlet_mode": "mass_flow" if is_mf else "velocity",
+            "T_in_K": float(fl.T_in_K),
+            "P_in_Pa": float(fl.P_in_Pa),
+            "flow_value": float(fl.mass_flow_kg_s) if is_mf else float(fl.u_mps),
+        }
+    if not has_vel:
+        return sides
+    g, sv, fg = cfg.geometry, cfg.solver, cfg.flags
+    sig: dict[str, Any] = {
+        **sides,
+        "is_3d": bool(cfg.is_3d),
+        "geometry": [
+            str(g.tpms), float(g.L_cell_mm), float(g.t_wall_mm),
+            float(g.L_dom_m), float(g.H_dom_m),
+            None if g.Lz_m is None else float(g.Lz_m), float(g.delta_levelset),
+        ],
+        "grid": [
+            int(sv.Nx), int(sv.Ny), int(sv.Nz), bool(fg.port_wall_refine),
+            None if fg.fixed_port_x_cells is None else [int(x) for x in fg.fixed_port_x_cells],
+        ],
+    }
+    for side in "AB":
+        bc = getattr(cfg, f"bc_{side}")
+        sig[f"bc_{side}"] = [
+            int(bc.dir), float(bc.in_ctr), float(bc.in_w),
+            None if bc.in_z_ctr is None else float(bc.in_z_ctr),
+            None if bc.in_z_w is None else float(bc.in_z_w),
+        ]
+    return sig
+
+
+def _validate_case_signature(sig: Any, row_num: int) -> None:
+    if sig is None:
+        return
+    err = f"参数优化草稿第 {row_num} 行工况的 case_signature 格式无效。"
+    if not isinstance(sig, Mapping) or set(sig) not in ({"fluid_A", "fluid_B"}, _SIG_VEL_KEYS):
+        raise ValueError(err)
+    modes = []
+    for side in ("fluid_A", "fluid_B"):
+        fl = sig[side]
+        if not isinstance(fl, Mapping) or set(fl) != _SIG_FLUID_KEYS:
+            raise ValueError(err)
+        if not isinstance(fl["type"], str) or fl["inlet_mode"] not in ("mass_flow", "velocity"):
+            raise ValueError(err)
+        if not all(_is_finite_num(fl[k]) for k in ("T_in_K", "P_in_Pa", "flow_value")):
+            raise ValueError(err)
+        modes.append(fl["inlet_mode"])
+    if set(sig) == {"fluid_A", "fluid_B"}:
+        if any(m != "mass_flow" for m in modes):
+            raise ValueError(err)
+        return
+    if type(sig["is_3d"]) is not bool or "velocity" not in modes:
+        raise ValueError(err)
+    geom, grid = sig["geometry"], sig["grid"]
+    if (
+        not isinstance(geom, list) or len(geom) != 7 or not isinstance(geom[0], str)
+        or not all(_is_finite_num(geom[i]) for i in (1, 2, 3, 4, 6))
+        or (geom[5] is not None and not _is_finite_num(geom[5]))
+    ):
+        raise ValueError(err)
+    if (
+        not isinstance(grid, list) or len(grid) != 5
+        or not all(type(grid[i]) is int for i in (0, 1, 2)) or type(grid[3]) is not bool
+        or (grid[4] is not None and (not isinstance(grid[4], list) or any(type(x) is not int for x in grid[4])))
+    ):
+        raise ValueError(err)
+    for side in ("bc_A", "bc_B"):
+        bc = sig[side]
+        if (
+            not isinstance(bc, list) or len(bc) != 5 or type(bc[0]) is not int
+            or not _is_finite_num(bc[1]) or not _is_finite_num(bc[2])
+            or any(bc[i] is not None and not _is_finite_num(bc[i]) for i in (3, 4))
+        ):
+            raise ValueError(err)
+
+
 def validate_parametric_draft(draft: Any) -> None:
     """Validate every persisted parametric draft key and nested structure before widget mutation."""
     if not isinstance(draft, Mapping):
@@ -131,13 +220,9 @@ def validate_parametric_draft(draft: Any) -> None:
     for k, allow_none in (("material_label", False), ("M_max_kg", True), ("V_max_m3", True)):
         if k in draft and not (isinstance(draft[k], str) or (allow_none and draft[k] is None)):
             raise ValueError(f"参数优化草稿字段 {k} 须为字符串。")
-    for k in ("allow_low_re_corners", "allow_df_speed_admission", "allow_calibration_transfer", "uses_current_seed"):
+    for k in ("allow_low_re_corners", "allow_df_speed_admission", "allow_calibration_transfer"):
         if k in draft and type(draft[k]) is not bool:
             raise ValueError(f"参数优化草稿字段 {k} 须为布尔值。")
-    if "follows_case_flow" in draft:
-        ff = draft["follows_case_flow"]
-        if not isinstance(ff, Mapping) or (set(ff) - {"A", "B"}) or any(type(v) is not bool for v in ff.values()):
-            raise ValueError("参数优化草稿字段 follows_case_flow 格式无效。")
     if "conditions" in draft:
         conds = draft["conditions"]
         if not isinstance(conds, list) or not (1 <= len(conds) <= 4):
@@ -145,7 +230,12 @@ def validate_parametric_draft(draft: Any) -> None:
         for i, row in enumerate(conds):
             if not isinstance(row, Mapping) or (set(row) - _COND_KEYS):
                 raise ValueError(f"参数优化草稿第 {i + 1} 行工况格式无效。")
-            if any(not (isinstance(cv, str) or _is_finite_num(cv) or (ck == "Q_min_W" and cv is None)) for ck, cv in row.items()):
+            if "case_signature" in row:
+                _validate_case_signature(row["case_signature"], i + 1)
+            if any(
+                ck != "case_signature" and not (isinstance(cv, str) or _is_finite_num(cv) or (ck == "Q_min_W" and cv is None))
+                for ck, cv in row.items()
+            ):
                 raise ValueError(f"参数优化草稿第 {i + 1} 行工况包含无效数值。")
     if "active_variables" in draft:
         av = draft["active_variables"]
@@ -175,14 +265,17 @@ class _RawNumberEdit(QLineEdit):
         return float(self.text().strip())
 
     def setValue(self, val: float) -> None:
-        self.setText(f"{float(val):g}" if float(val).is_integer() and abs(float(val)) < 1e12 else str(float(val)))
+        if type(val) is int:
+            self.setText(str(val))
+            return
+        num = float(val)
+        self.setText(str(int(num)) if num.is_integer() and abs(num) < (1 << 53) else repr(num))
 
 
 class _ConditionRowWidget(QFrame):
     """Labeled inline editor for one parametric operating condition and its limits."""
 
     changed = Signal()
-    field_edited = Signal(str)
     remove_requested = Signal(object)
 
     def __init__(self, data: Mapping[str, Any], parent: QWidget | None = None) -> None:
@@ -190,6 +283,8 @@ class _ConditionRowWidget(QFrame):
         t = get_theme()
         self._raw_values: dict[str, str] = {}
         self._loading_display = False
+        raw_sig = data.get("case_signature")
+        self.case_signature: dict[str, Any] | None = deepcopy(dict(raw_sig)) if isinstance(raw_sig, Mapping) else None
         self.setStyleSheet(f"QFrame {{ background: {t['canvas']}; border: 1px solid {t['border']}; border-radius: {RADIUS_INPUT}px; }}")
         qss = f"QLineEdit {{ background: {t['inp_bg']}; color: {t['inp_fg']}; border: 1px solid {t['inp_border']}; border-radius: 4px; padding: 1px 5px; font-size: 11.5px; }} QLineEdit:focus {{ border: 1.5px solid {t['inp_focus']}; }}"
         cap_qss = f"color: {t['sub']}; font-size: 10.5px; border: none; background: transparent;"
@@ -199,7 +294,7 @@ class _ConditionRowWidget(QFrame):
         id_lbl = QLabel("工况 ID"); id_lbl.setStyleSheet(cap_qss)
         self.id_edit = QLineEdit(str(data.get("condition_id", "C1")))
         self.id_edit.setFixedHeight(24); self.id_edit.setStyleSheet(qss)
-        self.id_edit.textChanged.connect(lambda _text: (self.field_edited.emit("condition_id"), self.changed.emit()))
+        self.id_edit.textChanged.connect(lambda _text: self.changed.emit())
         self.remove_btn = QPushButton("×")
         self.remove_btn.setFixedSize(22, 22); self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_btn.setStyleSheet(f"QPushButton {{ background: transparent; color: {t['sub']}; border: none; font-size: 13px; }} QPushButton:hover {{ color: {t['err']}; }} QPushButton:disabled {{ color: {t['tert']}; }}")
@@ -239,7 +334,8 @@ class _ConditionRowWidget(QFrame):
             return
         self._raw_values[key] = text.strip()
         self.fields[key].setToolTip(self._raw_values[key])
-        self.field_edited.emit(key)
+        if key in _PHYSICAL_COND_KEYS:
+            self.case_signature = None
         self.changed.emit()
 
     def set_field_raw(self, key: str, raw: str) -> None:
@@ -254,8 +350,11 @@ class _ConditionRowWidget(QFrame):
         finally:
             self._loading_display = False
 
-    def to_raw_dict(self) -> dict[str, str]:
-        return {"condition_id": self.id_edit.text().strip(), **{k: self._raw_values.get(k, self.fields[k].text().strip()) for k in self.fields}}
+    def to_raw_dict(self, *, include_signature: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {"condition_id": self.id_edit.text().strip(), **{k: self._raw_values.get(k, self.fields[k].text().strip()) for k in self.fields}}
+        if include_signature and self.case_signature is not None:
+            out["case_signature"] = deepcopy(self.case_signature)
+        return out
 
 
 class ParametricConfigWidget(QWidget):
@@ -266,8 +365,7 @@ class ParametricConfigWidget(QWidget):
 
     def __init__(self, form, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._form, self._cond_rows, self._uses_current_seed, self._syncing_seed = form, [], True, False
-        self._follows_case_flow: dict[str, bool] = {"A": True, "B": True}
+        self._form, self._cond_rows = form, []
         self._var_specs = _variable_specs()
         t = get_theme()
         self._qss = (
@@ -505,26 +603,15 @@ class ParametricConfigWidget(QWidget):
 
     def _append_condition_row(self, data: Mapping[str, Any]) -> None:
         row = _ConditionRowWidget(data, self)
-        row.field_edited.connect(self._on_condition_row_changed)
+        row.changed.connect(self._emit_changed)
         row.remove_requested.connect(self._remove_condition_row)
         self._cond_rows.append(row)
         self._cond_rows_layout.addWidget(row)
         self._sync_ui()
 
-    def _on_condition_row_changed(self, key: str) -> None:
-        if not self._syncing_seed and key not in _GUI_COND_LIM_KEYS:
-            if key == "mass_flow_A_kg_s":
-                self._follows_case_flow["A"] = False
-            elif key == "mass_flow_B_kg_s":
-                self._follows_case_flow["B"] = False
-            else:
-                self._uses_current_seed, self._follows_case_flow = False, {"A": False, "B": False}
-        self._emit_changed()
-
     def _remove_condition_row(self, row: _ConditionRowWidget) -> None:
         if len(self._cond_rows) <= 1 or row not in self._cond_rows:
             return
-        self._uses_current_seed, self._follows_case_flow = False, {"A": False, "B": False}
         self._cond_rows.remove(row)
         self._dispose_row(row)
         self._sync_ui()
@@ -536,66 +623,48 @@ class ParametricConfigWidget(QWidget):
         _, _, conv_a, conv_b = study.condition_inputs(cfg, None)[0]
         return float(conv_a), float(conv_b)
 
-    def _current_form_row(self, cid: str = "C1", *, convert_velocity: bool = False) -> tuple[dict[str, str], str | None]:
+    def _current_form_row(self, cid: str = "C1", *, convert_velocity: bool = False) -> tuple[dict[str, Any], str | None]:
         f, unit = self._form, getattr(self._form, "_temp_unit", "K")
         t_a, t_b = temp_text_to_kelvin(str(f.le_TinA.text()), unit), temp_text_to_kelvin(str(f.le_TinB.text()), unit)
         mf_a_on, mf_b_on = mass_flow_active(f, "A"), mass_flow_active(f, "B")
         flow_a = str(f.le_mass_flowA.text()).strip() if mf_a_on else ""
         flow_b = str(f.le_mass_flowB.text()).strip() if mf_b_on else ""
         conv_err: str | None = None
-        if convert_velocity and (not mf_a_on or not mf_b_on):
+        case_sig: dict[str, Any] | None = None
+        if convert_velocity:
+            need_vel = not mf_a_on or not mf_b_on
             try:
-                conv_a, conv_b = self._velocity_flows_from_config(config_from_window(f, strict=True))
-                if not mf_a_on:
-                    flow_a = format(conv_a, ".17g")
-                if not mf_b_on:
-                    flow_b = format(conv_b, ".17g")
+                cfg = config_from_window(f, strict=True)
+                if need_vel:
+                    conv_a, conv_b = self._velocity_flows_from_config(cfg)
+                    if not mf_a_on:
+                        flow_a = format(conv_a, ".17g")
+                    if not mf_b_on:
+                        flow_b = format(conv_b, ".17g")
+                case_sig = _case_condition_signature(cfg)
             except Exception as exc:
-                conv_err = f"无法按当前入口速度换算质量流量：{exc}；请在工况行显式填写质量流量 [kg/s] 或检查算例页入口输入。"
-        return {
+                if need_vel:
+                    conv_err = f"无法按当前入口速度换算质量流量：{exc}；请在工况行显式填写质量流量 [kg/s] 或检查算例页入口输入。"
+        row_data: dict[str, Any] = {
             "condition_id": cid, "T_in_A_K": str(t_a) if t_a.is_finite() else str(f.le_TinA.text()).strip(),
             "P_in_A_Pa": str(f.le_PinA.text()).strip(), "mass_flow_A_kg_s": flow_a,
             "T_in_B_K": str(t_b) if t_b.is_finite() else str(f.le_TinB.text()).strip(),
             "P_in_B_Pa": str(f.le_PinB.text()).strip(), "mass_flow_B_kg_s": flow_b,
             "dP_A_max_Pa": "", "dP_B_max_Pa": "", "Q_min_W": "",
-        }, conv_err
+        }
+        if case_sig is not None:
+            row_data["case_signature"] = case_sig
+        return row_data, conv_err
 
     def _seed_initial_row(self) -> None:
-        self._syncing_seed = True
-        try:
-            self._clear_condition_rows()
-            self._append_condition_row(self._current_form_row("C1", convert_velocity=False)[0])
-            self._uses_current_seed, self._follows_case_flow = True, {"A": True, "B": True}
-        finally:
-            self._syncing_seed = False
-
-    def sync_from_form_if_seeded(self) -> None:
-        """Keep the seeded single condition synchronized with the Case form."""
-        if not self._uses_current_seed or len(self._cond_rows) != 1:
-            return
-        self._syncing_seed = True
-        try:
-            row = self._cond_rows[0]
-            need_vel = any(self._follows_case_flow[s] and not mass_flow_active(self._form, s) for s in "AB")
-            fresh, _ = self._current_form_row(row.id_edit.text().strip() or "C1", convert_velocity=need_vel)
-            for k in ("T_in_A_K", "P_in_A_Pa", "T_in_B_K", "P_in_B_Pa"):
-                row.set_field_raw(k, fresh[k])
-            for side, key in (("A", "mass_flow_A_kg_s"), ("B", "mass_flow_B_kg_s")):
-                if self._follows_case_flow[side]:
-                    row.set_field_raw(key, fresh[key])
-        finally:
-            self._syncing_seed = False
+        self._clear_condition_rows()
+        self._append_condition_row(self._current_form_row("C1", convert_velocity=False)[0])
 
     def use_current_condition(self) -> None:
-        """Reset condition rows to one row populated from the active Case form."""
-        self._syncing_seed = True
-        try:
-            self._clear_condition_rows()
-            row_data, conv_err = self._current_form_row("C1", convert_velocity=True)
-            self._append_condition_row(row_data)
-            self._uses_current_seed, self._follows_case_flow = True, {"A": True, "B": True}
-        finally:
-            self._syncing_seed = False
+        """Reset condition rows to one snapshot copied once from the active Case form."""
+        self._clear_condition_rows()
+        row_data, conv_err = self._current_form_row("C1", convert_velocity=True)
+        self._append_condition_row(row_data)
         if conv_err is not None:
             self.notice_emitted.emit("入口速度换算失败", conv_err, "warn")
         self.changed.emit()
@@ -604,7 +673,6 @@ class ParametricConfigWidget(QWidget):
         """Append one editable condition row with blank dP limits up to the 4-condition limit."""
         if len(self._cond_rows) >= 4:
             return
-        self._uses_current_seed, self._follows_case_flow = False, {"A": False, "B": False}
         used, idx = {r.id_edit.text().strip() for r in self._cond_rows}, len(self._cond_rows) + 1
         while f"C{idx}" in used:
             idx += 1
@@ -657,7 +725,6 @@ class ParametricConfigWidget(QWidget):
             self.notice_emitted.emit("工况导入失败", str(exc), "err")
             return
 
-        self._uses_current_seed, self._follows_case_flow = False, {"A": False, "B": False}
         self._clear_condition_rows()
         req_conds = validated_req["conditions"] if validated_req is not None else {}
         for row in rows:
@@ -724,26 +791,14 @@ class ParametricConfigWidget(QWidget):
             bounds.append([lo, hi])
 
         cond_rows, req_conds, seen = [], {}, set()
-        vel_flows: tuple[float, float] | None = None
-        if self._uses_current_seed and len(self._cond_rows) == 1 and any(self._follows_case_flow[s] and not mass_flow_active(self._form, s) for s in "AB"):
-            try:
-                vel_flows = self._velocity_flows_from_config(config)
-            except Exception as exc:
-                raise ValueError(f"无法按当前入口速度换算质量流量：{exc}") from exc
+        current_sig = _case_condition_signature(config)
         for idx, row_w in enumerate(self._cond_rows, start=1):
             raw = row_w.to_raw_dict()
-            if idx == 1 and vel_flows is not None:
-                self._syncing_seed = True
-                try:
-                    for side, key, val in (("A", "mass_flow_A_kg_s", vel_flows[0]), ("B", "mass_flow_B_kg_s", vel_flows[1])):
-                        if self._follows_case_flow[side] and not mass_flow_active(self._form, side):
-                            raw[key] = format(val, ".17g")
-                            row_w.set_field_raw(key, raw[key])
-                finally:
-                    self._syncing_seed = False
             cid = raw["condition_id"]
             if not cid or cid in seen:
                 raise ValueError(f"第 {idx} 行工况 ID 必须唯一且非空")
+            if row_w.case_signature is not None and row_w.case_signature != current_sig:
+                raise ValueError(f"工况 {cid}：公共工况已改，请点“使用当前”更新工况行")
             seen.add(cid)
             cond_rows.append({"condition_id": cid, **{k: _parse_pos_float(raw[k], f"工况 {cid} {lbl}") for k, lbl in _COND_REQUIRED_LABELS}})
             lim: dict[str, Any] = {k: _parse_pos_float(raw[k], f"工况 {cid} 流体 {s} 压降上限 [Pa]") for k, s in (("dP_A_max_Pa", "A"), ("dP_B_max_Pa", "B"))}
@@ -772,7 +827,6 @@ class ParametricConfigWidget(QWidget):
 
     def capture_state(self) -> dict[str, Any]:
         """Serialize current parametric drawer draft fields for preset or session storage."""
-        self.sync_from_form_if_seeded()
         try:
             dens_val: Any = _parse_pos_float(self.solid_density.text(), "实体密度 [kg/m³]")
         except ValueError:
@@ -781,8 +835,7 @@ class ParametricConfigWidget(QWidget):
             "objective_mode": self.objective_mode.current_value(), "heat_aggregation": str(self.heat_aggregation.currentData() or "worst_ratio"),
             "solid_density_kg_m3": dens_val, "material_label": self.material_label.text().strip() or _DEFAULT_MATERIAL_ZH,
             "M_max_kg": self.m_max_edit.text().strip(), "V_max_m3": self.v_max_edit.text().strip(),
-            "conditions": [row.to_raw_dict() for row in self._cond_rows], "uses_current_seed": bool(self._uses_current_seed),
-            "follows_case_flow": dict(self._follows_case_flow),
+            "conditions": [row.to_raw_dict(include_signature=True) for row in self._cond_rows],
             "envelope_mode": self.envelope_mode.current_value(), "port_template": str(self.port_template.currentData() or "full_open"),
             "arrangement": str(self.arrangement.currentData() or "cross"), "active_variables": self.active_variables(),
             "bounds": {k: [float(lo.value()), float(hi.value())] for k, (lo, hi) in self.var_bounds.items()},
@@ -804,17 +857,9 @@ class ParametricConfigWidget(QWidget):
         self.m_max_edit.setText(str(state.get("M_max_kg") or ""))
         self.v_max_edit.setText(str(state.get("V_max_m3") or ""))
         if isinstance(state.get("conditions"), list) and state["conditions"]:
-            self._syncing_seed = True
-            try:
-                self._clear_condition_rows()
-                for row in deepcopy(state["conditions"])[:4]:
-                    self._append_condition_row(row)
-                self._uses_current_seed = bool(state.get("uses_current_seed", False))
-                ff = state.get("follows_case_flow")
-                self._follows_case_flow = {s: bool(ff.get(s, self._uses_current_seed)) for s in "AB"} if isinstance(ff, Mapping) else {"A": self._uses_current_seed, "B": self._uses_current_seed}
-            finally:
-                self._syncing_seed = False
-            self.sync_from_form_if_seeded()
+            self._clear_condition_rows()
+            for row in deepcopy(state["conditions"])[:4]:
+                self._append_condition_row(row)
         self.envelope_mode.set_value(str(state.get("envelope_mode", "fixed")))
         self._sync_ui()
         active_set = set(state["active_variables"]) if "active_variables" in state and state["active_variables"] is not None else {"L_cell_mm", "t_wall_mm"}

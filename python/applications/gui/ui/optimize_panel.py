@@ -7,6 +7,7 @@ import html
 import json
 from math import isfinite
 from pathlib import Path
+import re
 import time
 from typing import Any
 from uuid import uuid4
@@ -933,6 +934,8 @@ class OptimizationPage(QWidget):
         self.failed_detail_label = QLabel("")
         self.failed_detail_label.setWordWrap(True)
         self.failed_detail_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.failed_detail_label.setMinimumWidth(0)
+        self.failed_detail_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
         self.failed_detail_label.setStyleSheet(
             f"color: {t['sub']}; font-size: 11.5px; padding: 6px 16px 10px 16px; background: transparent;"
         )
@@ -1595,8 +1598,6 @@ class OptimizationPage(QWidget):
 
     def _on_mode_changed(self, mode: str) -> None:
         is_param = mode == "parametric"
-        if is_param:
-            self.parametric_config.sync_from_form_if_seeded()
         self._d1_config_container.setVisible(not is_param)
         self.parametric_config.setVisible(is_param)
         if is_param:
@@ -1716,7 +1717,6 @@ class OptimizationPage(QWidget):
         self._pub_fluid_val.setText(f"{fluid_a} / {fluid_b}")
         df_mode = form.combo_df_mode.currentData() if hasattr(form, "combo_df_mode") else "cfd_smooth"
         self._pub_drag_val.setText("实验标定" if df_mode == "experimental" else "CFD 光滑壁面")
-        self.parametric_config.sync_from_form_if_seeded()
         self.public_summary.setText(
             f"公共工况 · {form.combo_tpms.currentText()} · {fluid_a} / {fluid_b}\n"
             f"计算域 {' × '.join(raw_lengths)} m · 网格 {' × '.join(grids)} · 材料、端口与求解设置沿用当前算例"
@@ -2605,6 +2605,8 @@ class OptimizationPage(QWidget):
             btn.setToolTip(full_txt)
             btn.clicked.connect(lambda _=False, it=item: self._show_failed_candidate_detail(it))
             self._failed_list_layout.addWidget(btn)
+        self._failed_list_wrap.setVisible(True)
+        self._failed_band_header.set_expanded(True)
         self._failed_candidates_box.show()
 
     def _set_fail_card_icon(self, tone: str) -> None:
@@ -2636,12 +2638,13 @@ class OptimizationPage(QWidget):
         t = get_theme()
 
         def _wrap_lbl(text: str, color: str, *, size: int = 12, weight: int = 400) -> QLabel:
-            lb = QLabel(text)
+            disp = _soft_break_tokens(text)
+            lb = QLabel(disp)
             lb.setWordWrap(True)
             lb.setTextFormat(Qt.TextFormat.PlainText)
             lb.setMinimumWidth(0)
             lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
-            if len(text) > 18:
+            if disp != text or len(text) > 18:
                 lb.setToolTip(text)
             lb.setStyleSheet(f"color: {color}; font-size: {size}px; font-weight: {weight}; background: transparent; border: none;")
             return lb
@@ -2715,10 +2718,12 @@ class OptimizationPage(QWidget):
     def _toggle_failed_list(self) -> None:
         visible = not self._failed_list_wrap.isVisible()
         self._failed_list_wrap.setVisible(visible)
+        self.failed_detail_label.setVisible(visible and bool(self.failed_detail_label.text()))
         self._failed_band_header.set_expanded(visible)
 
     def _show_failed_candidate_detail(self, item: FailedCandidateItem) -> None:
-        self.failed_detail_label.setText(item.detail_text)
+        self.failed_detail_label.setText(_soft_break_tokens(item.detail_text))
+        self.failed_detail_label.setToolTip(item.detail_text)
         self.failed_detail_label.show()
 
     def _show_parametric_pareto(self, report: dict[str, Any], *, running: bool = False):
@@ -3244,6 +3249,22 @@ class OptimizationPage(QWidget):
         self._volume_ranges = deepcopy(ranges)
         if self.volume_panel is not None:
             self.volume_panel.restore_color_ranges(ranges)
+
+
+def _soft_break_tokens(text: str) -> str:
+    """Insert zero-width break points after '_' and every 16 characters in long ASCII runs."""
+    def _split_run(match: re.Match[str]) -> str:
+        chunks: list[str] = []
+        for part in re.split(r"(?<=_)", match.group(0)):
+            if not part:
+                continue
+            if len(part) <= 16:
+                chunks.append(part)
+            else:
+                chunks.extend(part[i:i + 16] for i in range(0, len(part), 16))
+        return "\u200b".join(chunks)
+
+    return re.sub(r"[A-Za-z0-9_./:-]{17,}", _split_run, text)
 
 
 def _research_policy_label(report):

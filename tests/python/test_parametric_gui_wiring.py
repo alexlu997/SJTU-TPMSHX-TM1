@@ -608,8 +608,8 @@ def _apply_backend_rec_record(
 
 def _all_widget_text(root) -> str:
     from PySide6.QtWidgets import QLabel, QPushButton
-    parts = [w.text() for w in root.findChildren(QLabel) if not w.isHidden()]
-    parts.extend(w.text() for w in root.findChildren(QPushButton) if not w.isHidden())
+    parts = [w.text().replace("\u200b", "") for w in root.findChildren(QLabel) if not w.isHidden()]
+    parts.extend(w.text().replace("\u200b", "") for w in root.findChildren(QPushButton) if not w.isHidden())
     return "\n".join(parts)
 
 
@@ -830,13 +830,21 @@ def test_r2_h6_full_nested_draft_validation_and_roundtrips(window):
     cfg_w.restore_state(st_empty)
     assert cfg_w.active_variables() == []
 
-    # Round-trip 2: seeded single row keeps syncing after restore.
+    # Round-trip 2: snapshot case_signature survives save/restore and blocks stale Case changes without auto-follow.
+    cfg_w.var_checks["L_cell_mm"].setChecked(True)
+    cfg_w.var_checks["t_wall_mm"].setChecked(True)
     cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
     st_seed = cfg_w.capture_state()
+    assert st_seed["conditions"][0].get("case_signature") is not None
     cfg_w.restore_state(st_seed)
+    assert cfg_w._cond_rows[0].case_signature == st_seed["conditions"][0]["case_signature"]
     window.le_TinA.setText("462")
     page.refresh_setup()
-    assert cfg_w._cond_rows[0].to_raw_dict()["T_in_A_K"] == "462"
+    assert cfg_w._cond_rows[0].to_raw_dict()["T_in_A_K"] != "462"
+    with pytest.raises(ValueError, match="公共工况已改，请点“使用当前”更新工况行"):
+        cfg_w.build_study_arguments(page.capture_case())
 
 
 def test_r2_h7_rejects_invalid_design_space_and_reads_backend_domain(window):
@@ -1099,7 +1107,7 @@ def test_r3_h2_y1_import_rejects_unsupported_fields_and_keeps_exact_density(wind
         assert cfg_w.solid_density.value() == pytest.approx(8310.25)
 
 
-def test_r3_h3_velocity_inlet_recomputes_on_pressure_change_and_restore(window):
+def test_r3_h3_velocity_snapshot_persists_and_blocks_until_refreshed(window):
     from tm1.applications.optimization import optimization_job as study
 
     page = window.optimization
@@ -1109,10 +1117,23 @@ def test_r3_h3_velocity_inlet_recomputes_on_pressure_change_and_restore(window):
     window.le_uA.setText("6")
     cfg_w.use_current_condition()
     old_flow = float(cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"])
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
 
-    # Change inlet pressure on Case form, return to Optimization, fill dP limits, and submit WITHOUT clicking Use Current again.
+    # Save velocity snapshot preset, add a row, restore preset -> stored flow & signature preserved.
+    preset = window.case_files.capture_current_preset("vel-snap")
+    cfg_w.add_condition_row()
+    window.case_files.apply_user_preset(preset, show_notice=False)
+    assert float(cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"]) == pytest.approx(old_flow, rel=1e-9)
+    assert cfg_w._cond_rows[0].case_signature is not None
+
+    # Change Case inlet pressure -> row does NOT auto-mutate, submit blocks until explicit Use Current.
     window.le_PinA.setText("210000")
     page.refresh_setup()
+    with pytest.raises(ValueError, match="公共工况已改，请点“使用当前”更新工况行"):
+        cfg_w.build_study_arguments(page.capture_case())
+
+    cfg_w.use_current_condition()
     cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("25000")
     cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("15000")
     cfg_new = page.capture_case()
@@ -1122,16 +1143,10 @@ def test_r3_h3_velocity_inlet_recomputes_on_pressure_change_and_restore(window):
     assert args["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(expected_flow, rel=1e-9)
     assert args["conditions"][0]["mass_flow_A_kg_s"] != pytest.approx(old_flow, rel=1e-3)
 
-    # Save seeded velocity draft, add a row, then restore preset -> velocity flow recomputes (not empty).
-    preset = window.case_files.capture_current_preset("vel-seed")
-    cfg_w.add_condition_row()
-    window.case_files.apply_user_preset(preset, show_notice=False)
-    assert float(cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"]) == pytest.approx(expected_flow, rel=1e-9)
-
-    # Manually edited flow stays untouched when Case pressure changes.
+    # Manually edited flow clears signature and stays untouched when Case pressure changes.
     cfg_w._cond_rows[0].fields["mass_flow_A_kg_s"].setText("0.015")
+    assert cfg_w._cond_rows[0].case_signature is None
     window.le_PinA.setText("220000")
-    page.refresh_setup()
     args_man = cfg_w.build_study_arguments(page.capture_case())
     assert args_man["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(0.015)
 
@@ -1244,3 +1259,257 @@ def test_r3_l5_zero_usable_paused_cancelled_uses_warn_icon(window):
     rep_fail = _parametric_report(status="failed", stage="finished", history=[], recommendation_track="none")
     page.show_pareto(rep_fail)
     assert page._fail_card_icon_tone == "err"
+
+
+def test_r4_h1_z1_snapshot_blocks_stale_shortcut_without_refresh_and_allows_mass_flow_geometry_edit(window, tmp_path, monkeypatch):
+    from PySide6.QtGui import QKeySequence, QShortcut
+    from tm1.applications.optimization import optimization_job as study
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    submitted: list[dict[str, Any]] = []
+    job = controlled_job(window, monkeypatch)
+    orig_submit = window.worker_link.submit_job
+
+    def _spy_submit(key, route, args, cpu_limit):
+        submitted.append({"route": route, "args": deepcopy(args)})
+        return orig_submit(key, route, args, cpu_limit)
+
+    monkeypatch.setattr(window.worker_link, "submit_job", _spy_submit)
+    monkeypatch.setattr(panel, "optimization_output_dir", lambda: tmp_path)
+
+    # 1. Velocity inlet (6 m/s): click Use Current, fill dP, switch to setup tab, edit PinA -> 210000 Pa.
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.le_uA.setText("6")
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+    window.workbench.switch_tab("layout")
+    window.le_PinA.setText("210000")
+
+    # Fire both Ctrl+Return and Ctrl+Enter directly from setup tab WITHOUT refresh_setup().
+    shortcuts = [s for s in window.findChildren(QShortcut) if s.key() in (QKeySequence("Ctrl+Return"), QKeySequence("Ctrl+Enter"))]
+    assert len(shortcuts) == 2
+    for sc in shortcuts:
+        sc.activated.emit()
+        assert len(submitted) == 0
+        assert "公共工况已改，请点“使用当前”更新工况行" in page.status.text()
+        assert "C1" in page.status.text()
+
+    # Clicking Use Current again updates row & signature; submit sends matching 210 kPa + converted flow.
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+    cfg_now = page.capture_case()
+    expected_flow = study.condition_inputs(cfg_now, None)[0][2]
+    shortcuts[0].activated.emit()
+    assert len(submitted) == 1
+    assert job.args["conditions"][0]["P_in_A_Pa"] == pytest.approx(210000.0)
+    assert job.args["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(expected_flow, rel=1e-9)
+    page._study_key = None; page._launching = False; page._set_busy(False)
+
+    # Velocity row also blocks when geometry changes (le_L).
+    orig_l = window.le_L.text()
+    window.le_L.setText("200")
+    with pytest.raises(ValueError, match="公共工况已改，请点“使用当前”更新工况行"):
+        cfg_w.build_study_arguments(page.capture_case())
+    window.le_L.setText(orig_l)
+
+    # 2. Z1: both sides mass-flow -> geometry edit MUST NOT block; pressure edit MUST block via shortcut.
+    window.combo_inlet_modeA.setCurrentIndex(1)
+    window.combo_inlet_modeB.setCurrentIndex(1)
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+    window.le_L.setText("200")
+    args_mf = cfg_w.build_study_arguments(page.capture_case())
+    assert args_mf["conditions"][0]["P_in_A_Pa"] == pytest.approx(210000.0)
+    window.le_L.setText(orig_l)
+
+    window.le_PinA.setText("225000")
+    before_n = len(submitted)
+    shortcuts[1].activated.emit()
+    assert len(submitted) == before_n
+    assert "公共工况已改，请点“使用当前”更新工况行" in page.status.text()
+
+
+def test_r4_h2_integer_density_exact_roundtrip_json_and_preset(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    base_cond = {"condition_id": "C1", "T_in_A_K": 420.0, "P_in_A_Pa": 190000.0, "mass_flow_A_kg_s": 0.02, "T_in_B_K": 300.0, "P_in_B_Pa": 101325.0, "mass_flow_B_kg_s": 0.08}
+    values = (1000001, 1234567, 987654321, 8310.25, 89, 8310.12345, 1.23456789123e-7)
+
+    for dens in values:
+        # Path A: JSON import -> submit exact.
+        f_d = tmp_path / f"r4_dens_{dens}.json"
+        f_d.write_text(json.dumps({
+            "conditions": [base_cond],
+            "parametric_requirements": {"solid_density_kg_m3": dens, "conditions": {"C1": {"dP_A_max_Pa": 15000.0, "dP_B_max_Pa": 10000.0}}},
+        }), encoding="utf-8")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(f_d), ""))
+        cfg_w.import_conditions_json()
+        args_imp = cfg_w.build_study_arguments(page.capture_case())
+        assert args_imp["parametric_requirements"]["solid_density_kg_m3"] == float(dens)
+
+        # Path B: manual input -> preset save/restore -> submit exact.
+        cfg_w.solid_density.setText(str(dens))
+        preset = window.case_files.capture_current_preset(f"dens-{dens}")
+        cfg_w.solid_density.setText("7900")
+        window.case_files.apply_user_preset(preset, show_notice=False)
+        args_pre = cfg_w.build_study_arguments(page.capture_case())
+        assert args_pre["parametric_requirements"]["solid_density_kg_m3"] == float(dens)
+
+
+def test_r4_m1_rename_and_limits_keep_signature_while_physical_edit_clears_it(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.le_uA.setText("6")
+    cfg_w.use_current_condition()
+    cfg_w._cond_rows[0].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[0].fields["dP_B_max_Pa"].setText("12000")
+
+    # Rename C1 -> summer keeps signature and blocks on PinA edit naming summer.
+    cfg_w._cond_rows[0].id_edit.setText("summer")
+    window.le_PinA.setText("210000")
+    with pytest.raises(ValueError) as exc_info:
+        cfg_w.build_study_arguments(page.capture_case())
+    assert "summer" in str(exc_info.value) and "公共工况已改，请点“使用当前”更新工况行" in str(exc_info.value)
+
+    # Editing a physical field clears signature (row becomes manual) -> submit succeeds with manual flow.
+    cfg_w._cond_rows[0].fields["mass_flow_A_kg_s"].setText("0.015")
+    args_man = cfg_w.build_study_arguments(page.capture_case())
+    assert args_man["conditions"][0]["condition_id"] == "summer"
+    assert args_man["conditions"][0]["mass_flow_A_kg_s"] == pytest.approx(0.015)
+
+    # Added and imported rows have no signature and never block on Case change.
+    cfg_w.add_condition_row()
+    cfg_w._cond_rows[1].fields["dP_A_max_Pa"].setText("18000")
+    cfg_w._cond_rows[1].fields["dP_B_max_Pa"].setText("12000")
+    window.le_PinA.setText("220000")
+    assert len(cfg_w.build_study_arguments(page.capture_case())["conditions"]) == 2
+
+    base_cond = {"condition_id": "C_imp", "T_in_A_K": 420.0, "P_in_A_Pa": 190000.0, "mass_flow_A_kg_s": 0.02, "T_in_B_K": 300.0, "P_in_B_Pa": 101325.0, "mass_flow_B_kg_s": 0.08}
+    f_imp = tmp_path / "imp_nosig.json"
+    f_imp.write_text(json.dumps({
+        "conditions": [base_cond],
+        "parametric_requirements": {"conditions": {"C_imp": {"dP_A_max_Pa": 15000.0, "dP_B_max_Pa": 10000.0}}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(f_imp), ""))
+    cfg_w.import_conditions_json()
+    window.le_PinA.setText("230000")
+    assert cfg_w.build_study_arguments(page.capture_case())["conditions"][0]["condition_id"] == "C_imp"
+
+
+def test_r4_m2_long_id_failure_detail_wraps_and_hides_on_collapse(window):
+    from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea
+
+    page = window.optimization
+    cid1 = "C1_G08_scaled_nominal_hot_water_outlet_condition_A_at_steady_state"
+    cid2 = "C2_G10_scaled_peak_load_water_outlet_condition_B_at_steady_state"
+    rep = _apply_backend_rec_record(n_conditions=2, rows_spec=[
+        {"index": 0, "formal_eligible": True, "fine_status": "passed_formal"},
+    ])
+    for i, cid in enumerate((cid1, cid2)):
+        old_id = rep["conditions"][i]["condition_id"]
+        rep["conditions"][i]["condition_id"] = cid
+        rep["parametric_requirements"]["conditions"][cid] = rep["parametric_requirements"]["conditions"].pop(old_id)
+        for ck_map in (rep["history"][0]["constraint_checks"], rep["fine_checks"]["0"]["fine_constraint_checks"]):
+            ck_map[cid] = ck_map.pop(old_id)
+    for obj in (rep["history"][0]["objectives"], rep["history"][0]["fine_objectives"], rep["fine_checks"]["0"]["fine_objectives"]):
+        obj["governing_heat_condition"] = cid1
+        obj["governing_dp_condition"] = cid2
+    rep["history"].append({
+        "index": 1, "phase": "initial", "status": "failed", "failure_kind": "water_state",
+        "reason": f"{cid1}: water state error on unbrokenIdentifierTokenWithoutAnySpaces1234567890",
+        "params": {"L_cell_mm": 5.0, "t_wall_mm": 0.4},
+    })
+    rep["n_evaluated"], rep["n_failed"], rep["usable_fraction"] = 2, 1, 0.5
+
+    for w_px, h_px in ((1280, 720), (1440, 900)):
+        window.resize(w_px, h_px)
+        window.show()
+        window.workbench.switch_tab("pareto")
+        page.show_pareto(rep)
+        page.select_design(0)
+        window.inspector_drawer._on_tab_changed(1)
+        QApplication.processEvents()
+
+        sc = page._selected_drawer_body.parentWidget()
+        while sc is not None and not isinstance(sc, QScrollArea):
+            sc = sc.parentWidget()
+        assert sc is not None
+        assert page._selected_drawer_body.width() <= sc.viewport().width() + 2
+
+        # Click failed candidate row -> detail shows, wraps within viewport, preserves raw ID in tooltip & stripped text.
+        btns = page._failed_list_wrap.findChildren(QPushButton)
+        assert len(btns) == 1
+        btns[0].click()
+        QApplication.processEvents()
+        assert not page.failed_detail_label.isHidden()
+        assert page._selected_drawer_body.width() <= sc.viewport().width() + 2
+        assert cid1 in page.failed_detail_label.toolTip()
+        assert cid1 in page.failed_detail_label.text().replace("\u200b", "")
+        det_w = max(1, page.failed_detail_label.width())
+        assert page.failed_detail_label.height() >= page.failed_detail_label.heightForWidth(det_w) - 2
+        from PySide6.QtWidgets import QLabel
+        gov_val_lbl = next(lb for lb in page._parametric_details_host.findChildren(QLabel) if cid1 in lb.text().replace("\u200b", ""))
+        assert gov_val_lbl.height() >= gov_val_lbl.heightForWidth(max(1, gov_val_lbl.width())) - 2
+        gov_key_lbl = next(lb for lb in page._parametric_details_host.findChildren(QLabel) if lb.text() == "换热控制")
+        assert gov_key_lbl.width() > 48
+
+        # Collapse failed list -> detail hides and width remains within viewport.
+        page._toggle_failed_list()
+        QApplication.processEvents()
+        assert page.failed_detail_label.isHidden()
+        assert page._selected_drawer_body.width() <= sc.viewport().width() + 2
+
+
+def test_r4_m3_l1_zero_prepare_case_on_hidden_page_d1_typing_and_restore(window, monkeypatch):
+    from tm1.preprocess import api as preprocess_api
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cfg_w = page.parametric_config
+    calls: list[Any] = []
+    real_prepare = preprocess_api.prepare_case
+
+    def _spy_prepare(*args, **kwargs):
+        calls.append(kwargs.get("case_id"))
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(preprocess_api, "prepare_case", _spy_prepare)
+    window.combo_inlet_modeA.setCurrentIndex(0)
+    window.le_uA.setText("6")
+    cfg_w.use_current_condition()
+    assert len(calls) == 1
+
+    # Reset counter: switching to D1, capturing preset, editing D1 controls, typing PinA with cached result,
+    # and restoring an out-of-window velocity preset must invoke prepare_case ZERO times.
+    calls.clear()
+    preset_ok = window.case_files.capture_current_preset("vel-r4")
+    page.set_optimization_mode("continuous")
+    page.parameters["n_init"].setValue(page.parameters["n_init"].value() + 1)
+    window.cache.run_provenance = {"preset": deepcopy(preset_ok)}
+    for txt in ("2", "21", "210"):
+        window.le_PinA.setText(txt)
+
+    preset_bad_u = deepcopy(preset_ok)
+    preset_bad_u["line_edits"]["le_uA"] = "2"
+    window.case_files.apply_user_preset(preset_bad_u, show_notice=False)
+    assert calls == []
+    assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] != ""
+
+    # Explicit Use Current click on out-of-window 2 m/s converts and emits warning notice.
+    notices: list[tuple[str, str, str]] = []
+    cfg_w.notice_emitted.connect(lambda t, m, k: notices.append((t, m, k)))
+    cfg_w.use_current_condition()
+    assert len(notices) == 1 and "换算失败" in notices[0][0]
+    assert cfg_w._cond_rows[0].to_raw_dict()["mass_flow_A_kg_s"] == ""
