@@ -1898,21 +1898,30 @@ class OptimizationPage(QWidget):
         head = (max_len - 1) // 2
         tail = max_len - 1 - head
         raw = [c if len(c) <= max_len else f"{c[:head]}…{c[-tail:]}" for c in cids]
+        if len(set(raw)) == len(raw):
+            return raw
         counts: dict[str, int] = {}
         for lbl in raw:
             counts[lbl] = counts.get(lbl, 0) + 1
-        seen: dict[str, int] = {}
+        reserved = {lbl for lbl, n in counts.items() if n == 1}
+        used: set[str] = set()
         out: list[str] = []
-        for lbl in raw:
-            if counts[lbl] == 1:
+        next_num = 1
+        for cid, lbl in zip(cids, raw):
+            if counts[lbl] == 1 and lbl not in used:
                 out.append(lbl)
+                used.add(lbl)
                 continue
-            seen[lbl] = seen.get(lbl, 0) + 1
-            suffix = f"#{seen[lbl]}"
-            keep = max(4, max_len - len(suffix) - 1)
-            h2, t2 = keep // 2, keep - keep // 2
-            base = lbl if len(lbl) + len(suffix) <= max_len else f"{lbl[:h2]}…{lbl[-t2:]}"
-            out.append(f"{base}{suffix}")
+            while True:
+                suffix = f"#{next_num}"
+                next_num += 1
+                keep = max(4, max_len - len(suffix) - 1)
+                h2, t2 = keep // 2, keep - keep // 2
+                cand = f"{cid[:h2]}…{cid[-t2:]}{suffix}" if len(cid) + len(suffix) > max_len else f"{cid}{suffix}"
+                if cand not in used and cand not in reserved:
+                    out.append(cand)
+                    used.add(cand)
+                    break
         return out
 
     def _populate_parametric_actions(self, report: dict[str, Any], row: dict[str, Any]) -> None:
@@ -2263,6 +2272,8 @@ class OptimizationPage(QWidget):
             error = '\n'.join((message, *details.get('notes', ())))
         if key in self._exports:
             index = self._exports.pop(key)
+            if not self._exports:
+                self._sync_parametric_actions()
             if not self._form._close_pending:
                 if error:
                     self._report_notice("建模坐标导出失败", error, kind="err")
@@ -2637,6 +2648,8 @@ class OptimizationPage(QWidget):
             self._form.worker_link.submit_job(key, 'optimization.export_ntop', args, self._form.run_control.cpu_threads)
         except (OSError, ValueError) as error:
             self._exports.pop(key)
+            if not self._exports:
+                self._sync_parametric_actions()
             self.activity_changed.emit()
             self._report_notice("建模坐标导出失败", str(error), kind="err")
 

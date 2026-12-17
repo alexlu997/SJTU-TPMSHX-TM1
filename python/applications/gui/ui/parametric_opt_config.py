@@ -878,7 +878,7 @@ class ParametricConfigWidget(QWidget):
                 screen_inlet_re=False,
             )
         except ValueError as exc:
-            raise ValueError(f"当前端口模板与算例网格或流动布置不兼容：{exc}") from exc
+            raise ValueError(f"当前算例不满足参数优化要求：{exc}") from exc
         chk = space.check_analytic_feasibility([float(seed.initial_candidate[v]) for v in active])
         grid_prefixes = (
             "coarse_grid_invalid:", "discrete_port_mask_empty:", "discrete_port_span_lt2:",

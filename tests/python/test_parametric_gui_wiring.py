@@ -2711,3 +2711,159 @@ def test_r2_l2_fine_grid_requires_completed_fine_batch_no_inference(window):
     assert page.parametric_grid_combo.currentData() == "fine"
     page.parametric_cond_combo.setCurrentIndex(page.parametric_cond_combo.findData("C2"))
     assert page.parametric_grid_combo.count() == 1 and page.parametric_grid_combo.currentData() == "coarse"
+
+
+def test_r3_h1_d1_export_restored_when_coord_export_finishes_after_start_failure_or_cancel(window, tmp_path, monkeypatch):
+    """R2-H1: re-sync D1 export eligibility when last coordinate export ends after overlapping start failure or cancel."""
+    import csv
+    from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
+
+    warnings: list[Any] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **kw: warnings.append(a))
+    page = window.optimization
+    page.set_optimization_mode("continuous")
+    window.workbench.switch_tab("pareto")
+    d1_report = {
+        "schema_version": 1, "status": "completed", "termination_reason": "completed", "stage": "finished",
+        "method": "qlognehvi", "dimension": 3, "design_budget": 1, "n_evaluated": 1, "n_usable": 1,
+        "n_failed": 0, "n_feasible": 1, "n_pareto": 1, "pareto_indices": [0],
+        "baseline": {"status": "completed", "objectives": {"heat_gain_percent": 0.0, "pressure_ratio": 1.0}},
+        "conditions": [{"condition_id": "C1"}],
+        "history": [{
+            "index": 0, "phase": "initial", "status": "completed", "feasible": True, "directory": "design_0000",
+            "objectives": {"heat_gain_percent": 8.5, "pressure_ratio": 0.92},
+            "metrics": {"heat_gain_percent": 8.5, "pressure_ratio": 0.92},
+        }],
+    }
+    page.last_output_dir = tmp_path
+    page.show_pareto(d1_report)
+    page._sync_export_menu_action()
+    assert page.export_pareto_button.isEnabled() and page._act_export_pareto.isEnabled()
+
+    # 1. Start-validation failure (empty Nx) while coordinate export is running, then coordinate export finishes.
+    page._exports["exp-val"] = 0
+    old_nx = window.le_Nx.text()
+    window.le_Nx.setText("")
+    try:
+        page.start()
+    finally:
+        window.le_Nx.setText(old_nx)
+    assert not page.export_pareto_button.isEnabled()
+    page._job_state("exp-val", {"state": "completed", "error": None, "outputs": {"directory": str(tmp_path)}})
+    page._sync_export_menu_action()
+    assert page.is_idle() and page.export_pareto_button.isEnabled() and page._act_export_pareto.isEnabled()
+    csv1 = tmp_path / "after_val_fail.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(csv1), "CSV (*.csv)"))
+    page._act_export_pareto.trigger()
+    assert warnings == [] and csv1.is_file()
+    with csv1.open("r", encoding="utf-8-sig", newline="") as f:
+        rows1 = list(csv.DictReader(f))
+    assert len(rows1) == 1 and rows1[0]["design_id"] == "0" and float(rows1[0]["heat_gain_percent"]) == pytest.approx(8.5)
+
+    # 2. Early cancel while coordinate export is running, then coordinate export finishes.
+    submitted: list[str] = []
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda k, _r, _a, _c: submitted.append(k))
+    page._exports["exp-can"] = 0
+    page.start()
+    assert len(submitted) == 1 and not page.export_pareto_button.isEnabled()
+    page._job_state(submitted[0], {"state": "cancelled", "error": None, "outputs": {}})
+    assert not page.export_pareto_button.isEnabled()  # coordinate export still active
+    page._job_state("exp-can", {"state": "completed", "error": None, "outputs": {"directory": str(tmp_path)}})
+    page._sync_export_menu_action()
+    assert page.is_idle() and page.export_pareto_button.isEnabled() and page._act_export_pareto.isEnabled()
+    csv2 = tmp_path / "after_cancel.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(csv2), "CSV (*.csv)"))
+    page._act_export_pareto.trigger()
+    assert warnings == [] and csv2.is_file()
+    with csv2.open("r", encoding="utf-8-sig", newline="") as f:
+        rows2 = list(csv.DictReader(f))
+    assert len(rows2) == 1 and rows2[0]["design_id"] == "0" and float(rows2[0]["pressure_ratio"]) == pytest.approx(0.92)
+
+    # 3. Coordinate export finishing while a search is still active MUST keep export disabled.
+    page._exports["exp-busy"] = 0
+    page.start()
+    assert len(submitted) == 2
+    page._job_state("exp-busy", {"state": "completed", "error": None, "outputs": {"directory": str(tmp_path)}})
+    assert not page.export_pareto_button.isEnabled()
+    page._job_state(submitted[1], {"state": "cancelled", "error": None, "outputs": {}})
+    assert page.export_pareto_button.isEnabled()
+
+    # 4. export_geometry submit-exception branch re-syncs export eligibility if button was disabled.
+    page.select_design(0)
+    page.export_pareto_button.setEnabled(False)
+    monkeypatch.setattr(QDialog, "exec", lambda _self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(window.worker_link, "submit_job", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("submit down")))
+    page.export_geometry()
+    assert not page._exports and page.export_pareto_button.isEnabled()
+
+    # 5. Report with zero completed points keeps export disabled even after coordinate export ends.
+    empty_d1 = deepcopy(d1_report)
+    empty_d1["n_usable"] = 0
+    empty_d1["n_pareto"] = 0
+    empty_d1["pareto_indices"] = []
+    empty_d1["history"][0]["status"] = "failed"
+    page.show_pareto(empty_d1)
+    page._exports["exp-empty"] = 0
+    page._job_state("exp-empty", {"state": "completed", "error": None, "outputs": {"directory": str(tmp_path)}})
+    assert not page.export_pareto_button.isEnabled()
+
+
+def test_r3_m1_four_grouped_long_condition_ids_stay_strictly_unique(window):
+    """R2-M1: four long condition IDs in two clashing pairs must produce four distinct combo labels and full tooltips."""
+    from PySide6.QtCore import Qt
+
+    page = window.optimization
+    page.set_optimization_mode("parametric")
+    cids = [
+        "Shanghai@A001@InletGroup@cold",
+        "Shanghai@A002@InletGroup@cold",
+        "Shanghai@B001@InletGroup@cold",
+        "Shanghai@B002@InletGroup@cold",
+    ]
+    rep = _parametric_report(n_conditions=2, has_q_min=True, recommendation_track="exploration")
+    base_cond = deepcopy(rep["conditions"][0])
+    base_lim = deepcopy(rep["parametric_requirements"]["conditions"]["C1"])
+    rep["conditions"] = [dict(base_cond, condition_id=cid) for cid in cids]
+    rep["parametric_requirements"]["conditions"] = {cid: deepcopy(base_lim) for cid in cids}
+    page.show_pareto(rep)
+    page.select_design(0)
+
+    cb = page.parametric_cond_combo
+    assert cb.count() == 4
+    labels = [cb.itemText(i) for i in range(4)]
+    assert len(set(labels)) == 4, f"expected 4 distinct labels, got {labels!r}"
+    assert all(len(lbl) <= 22 for lbl in labels)
+    for i, cid in enumerate(cids):
+        assert cb.itemData(i) == cid
+        assert cb.itemData(i, Qt.ItemDataRole.ToolTipRole) == cid
+        cb.setCurrentIndex(i)
+        assert cb.toolTip() == cid
+
+
+def test_r3_l1_quick_to_bo_2d_case_uses_general_prefix_not_port_template(window):
+    """R2-L1: non-port build_parametric_space failures (e.g. 2D case) use general prefix, not port-template mismatch."""
+    from tm1.applications.design.cases import DesignCase
+    from tm1.applications.design.sizing import Design
+
+    page = window.optimization
+    cfg_w = page.parametric_config
+    qd = window.quick_design
+    window.combo_dim.setCurrentIndex(0)  # switch Case page to 2D
+    design = Design(True, topo="Gyroid", l=6.8, t=0.45, arrangement="cross", s=0.10, height=0.10, Lx=0.20)
+    case_ok = DesignCase(
+        case=1, hot_fluid="air", T_in_h=430.0, P_in_h=200000.0, mdot_h=0.08,
+        cold_fluid="water", T_in_c=300.0, P_in_c=150000.0, mdot_c=0.12,
+        Q=None, dT=25.0, dPlim_h=0.05, dPlim_c=0.02,
+    )
+    before_rows = [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows]
+    qd.last_result = {"cases": {1: case_ok}, "case_list": [case_ok], "params": {"rho_s": 7900.0, "arrangement": "cross"}, "all": [design], "feasible": [design]}
+    qd._feasible_rows = [design]
+    qd._selected_row = 0
+    qd.transfer_to_parametric_bo()
+
+    assert not page.is_parametric_mode()
+    assert [r.to_raw_dict(include_signature=True) for r in cfg_w._cond_rows] == before_rows
+    status = qd._qd_status.text()
+    assert "当前算例不满足参数优化要求" in status
+    assert "当前端口模板" not in status
