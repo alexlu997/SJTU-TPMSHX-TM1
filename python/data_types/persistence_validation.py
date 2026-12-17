@@ -343,6 +343,20 @@ def audit_rule_c_provenance(
         raw_meta_b_sf = meta_b.get('scale_F') if 'scale_F' in meta_b else None
         if not (_is_real_number(raw_meta_b_sf) and math.isclose(float(raw_meta_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
             issues.append('df_metadata.B.scale_F must match calibrated hx.sf.water.Gyroid')
+        if 'applied_cF' in meta_b:
+            meta_app_cf = meta_b.get('applied_cF')
+            if (not isinstance(meta_app_cf, Mapping)
+                    or not (_is_real_number(meta_app_cf.get('min')) and _is_real_number(meta_app_cf.get('max')))
+                    or float(meta_app_cf['min']) > float(meta_app_cf['max'])):
+                issues.append('df_metadata.B.applied_cF requires finite min <= max')
+            else:
+                side_app_cf = side_b.get('applied_cF') if isinstance(side_b, Mapping) else None
+                if isinstance(side_app_cf, Mapping):
+                    for key in ('min', 'max'):
+                        sv = side_app_cf.get(key)
+                        if not (_is_real_number(sv) and math.isclose(
+                                float(meta_app_cf[key]), float(sv), rel_tol=1e-12, abs_tol=1e-15)):
+                            issues.append(f'df_metadata.B.applied_cF.{key} disagrees with df_application.B')
     if eff_b is not None:
         if eff_b.get('solved') is not True or eff_b.get('scale_F_mode') not in (None, 'scalar'):
             issues.append('effective_settings.flow.sides.B must be solved in scalar mode')

@@ -200,6 +200,26 @@ def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: s
         if ((df_app_side.get('scale_F_mode') == 'field' and df_meta_side.get('scale_F') is not None)
                 or (df_meta_side.get('scale_F_mode') == 'field' and df_app_side.get('scale_F') is not None)):
             conflict = True
+    if isinstance(df_meta_side, Mapping) and 'applied_cF' in df_meta_side:
+        meta_cf = df_meta_side.get('applied_cF')
+        if not isinstance(meta_cf, Mapping):
+            conflict = True
+        else:
+            m_lo, m_hi = meta_cf.get('min'), meta_cf.get('max')
+            m_ok = (not isinstance(m_lo, bool) and not isinstance(m_hi, bool)
+                    and isinstance(m_lo, (int, float)) and isinstance(m_hi, (int, float))
+                    and math.isfinite(float(m_lo)) and math.isfinite(float(m_hi))
+                    and float(m_lo) <= float(m_hi))
+            if not m_ok:
+                conflict = True
+            elif isinstance(df_app_side, Mapping) and isinstance(df_app_side.get('applied_cF'), Mapping):
+                app_cf = df_app_side['applied_cF']
+                for key in ('min', 'max'):
+                    av = app_cf.get(key)
+                    if (isinstance(av, bool) or not isinstance(av, (int, float))
+                            or not math.isfinite(float(av))
+                            or not math.isclose(float(meta_cf[key]), float(av), rel_tol=1e-12, abs_tol=1e-15)):
+                        conflict = True
     for src in (df_meta_side, df_app_side):
         if not isinstance(src, Mapping):
             continue

@@ -998,9 +998,13 @@ def test_h1_result_provenance_tampering_and_layer_a_smooth(tmp_path):
         ('df_meta_a_zero_sha', lambda m: m['df_metadata']['A'].__setitem__('scale_F_sha256', '0' * 64)),
         ('eff_a_unsolved', lambda m: m['effective_settings']['flow']['sides']['A'].__setitem__('solved', False)),
         ('eff_b_bogus_mode', lambda m: m['effective_settings']['flow']['sides']['B'].__setitem__('scale_F_mode', 'bogus')),
+        # R3-M1 duplicate water applied_cF summary conflict:
+        ('r3_m1_df_meta_b_applied_cf', lambda m: m['df_metadata']['B']['applied_cF'].__setitem__('max', 1.0)),
         # R2-M3 non-uniform L on persisted result:
         ('r2_m3_res_nonuniform_l', _res_nonuniform_l),
     ]
+    _, _, pol_ref = _audit_policy(ref, allow_transfer=True)
+    assert pol_ref['drag_sources']['B'].get('source_conflict') is None
     for label, patch_fn in h1_tampers:
         bad_res = _tamper_result(ref, metadata_patch=patch_fn)
         with pytest.raises(ValueError):
@@ -1019,6 +1023,8 @@ def test_h1_result_provenance_tampering_and_layer_a_smooth(tmp_path):
         assert qual_b['optimization']['passed'] is False, label
         assert pol_b['formal_eligible'] is False, label
         assert pol_b['exploration_eligible'] is False, label
+        if label == 'r3_m1_df_meta_b_applied_cf':
+            assert pol_b['drag_sources']['B'].get('source_conflict') is True
 
 
 def test_legacy_continuous_frozen_transfer_remains_rejected():
