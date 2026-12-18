@@ -396,11 +396,11 @@ def test_uniform_field_parity_against_uniform_experimental(l_mm, t_mm, domain, b
     for key in ('eps_arr', 'K_m2', 'cF_per_m', 'K_ss'):
         np.testing.assert_allclose(case_f.design_fields[key], case_u.design_fields[key], rtol=1e-14, atol=0.0)
     for key in ('A_0', 'D_h'):
-        np.testing.assert_allclose(
-            case_f.parameters['thermal_geometry']['fields'][key],
-            case_u.parameters['thermal_geometry']['uniform'][key],
-            rtol=1e-14, atol=0.0,
-        )
+        field_vals = np.asarray(case_f.parameters['thermal_geometry']['fields'][key], dtype=np.float64)
+        uniform_val = float(case_u.parameters['thermal_geometry']['uniform'][key])
+        np.testing.assert_allclose(field_vals, uniform_val, rtol=1e-14, atol=0.0)
+        if key == 'A_0' and (l_mm, t_mm) == (7.2, 0.30):
+            assert float(np.max(np.abs(field_vals - uniform_val))) == 0.0
 
     res_u = run_case(case_u)
     res_f = run_case(case_f)

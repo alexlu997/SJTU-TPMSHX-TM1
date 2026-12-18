@@ -2360,7 +2360,8 @@ void continuous_geometry_3d(PreparedCase3D& output,Records& records) {
     std::array<std::vector<double>,2> thermal;
     for (std::size_t field=0;field<2;++field) {
         thermal[field].resize(local_count);
-        for (std::size_t i=0;i<local_count;++i) thermal[field][i]=(sampled[field][i]*1e-3)*1e3;
+        for (std::size_t i=0;i<local_count;++i)
+            thermal[field][i]=output.options.per_cell_hx_transfer?sampled[field][i]:(sampled[field][i]*1e-3)*1e3;
     }
     std::vector<double> epsilon(local_count),area(local_count),diameter(local_count),thermal_epsilon(local_count);
     if (co2_geometry(input)) {
