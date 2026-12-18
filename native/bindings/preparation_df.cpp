@@ -187,6 +187,38 @@ void bind_preparation_df(nb::module_& module) {
     }, "topology"_a, "length"_a, "wall"_a, "flux"_a, "temperature"_a, "pressure"_a,
        "viscosity"_a, "channel"_a, "strict"_a);
 
+    module.def("df_compressible_slice_step", [](nb::handle inv_k_obj, nb::handle eff_cf_obj,
+                                                nb::handle flux_obj, nb::handle temperature_obj,
+                                                nb::handle pressure_obj, nb::handle viscosity_obj,
+                                                nb::handle slice_obj, nb::handle strict_obj) {
+        const double inv_k = strict_number<double>(inv_k_obj);
+        const double eff_cf = strict_number<double>(eff_cf_obj);
+        const double flux = strict_number<double>(flux_obj);
+        const double temperature = strict_number<double>(temperature_obj);
+        const double pressure = strict_number<double>(pressure_obj);
+        const double viscosity = strict_number<double>(viscosity_obj);
+        const double slice_length = strict_number<double>(slice_obj);
+        const bool strict = strict_bool(strict_obj);
+        return call_df_fp([&] {
+            return pack_pressure(prep::df_compressible_slice_step(
+                inv_k, eff_cf, flux, temperature, pressure, viscosity, slice_length, strict));
+        });
+    }, "inv_k"_a, "eff_cf"_a, "flux"_a, "temperature"_a, "pressure"_a,
+       "viscosity"_a, "slice_length"_a, "strict"_a);
+
+    module.def("df_gyroid_air_hx_sf", [](nb::handle length_obj, nb::handle wall_obj, nb::handle out_obj) {
+        const auto length = DoubleReadView::from(length_obj, "length");
+        const auto wall = DoubleReadView::from(wall_obj, "wall");
+        const auto out = DoubleWriteView::from(out_obj, "out");
+        return call_df([&] {
+            if (length.size != wall.size || out.size != length.size)
+                throw std::invalid_argument("Gyroid air HX scale buffer extents differ");
+            reject_output_overlap(out, length, wall);
+            const auto result = prep::gyroid_air_hx_sf_batch(length.view(), wall.view());
+            copy_out(result, out, "Gyroid air HX scale output extent is incorrect");
+        });
+    }, "length"_a, "wall"_a, "out"_a);
+
     module.def("df_pressure_gradient", [](nb::handle density_obj, nb::handle viscosity_obj, nb::handle speed_obj,
                                           nb::handle permeability_obj, nb::handle inertial_obj, nb::handle out_obj) {
         const auto density = DoubleReadView::from(density_obj, "density");

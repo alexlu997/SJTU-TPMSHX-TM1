@@ -9,6 +9,7 @@ from tm1.cpp_interface import native_preparation
 from tm1.data_types.case_data import CaseData
 from tm1.data_types.compute_config import ComputeConfig, TPMSType
 from tm1.data_types.model_refs import ModelRef
+from tm1.data_types.persistence_validation import forchheimer_scale_digest
 from tm1.physical_models.fluid_props import WaterStateError, validate_fluid_type
 from tm1.physical_models.grid import max_cells_3d
 from tm1.run_control.run_environment import capture_environment, run_environment
@@ -78,6 +79,11 @@ def _parameters(config, uniform, context):
             params[name] = value
     if config.flags.fixed_port_x_cells is not None:
         params['fixed_port_x_cells'] = tuple(config.flags.fixed_port_x_cells)
+    if config.flags.per_cell_hx_transfer:
+        params['per_cell_hx_transfer'] = True
+    if config.flags.graded_t_study:
+        params['graded_t_study'] = True
+        params['study_reference_geometry_mm'] = [float(geometry.L_cell_mm), float(geometry.t_wall_mm)]
     if solver.require_enthalpy_update_on_temperature:
         params['require_enthalpy_update_on_temperature'] = True
     for name, variable, default, selected in (
@@ -128,6 +134,14 @@ def _case(detached, config, case_id, context):
                             (('rho', 'rho'), ('mu', 'mu'), ('cp', 'cp'), ('k_f', 'k'))}
         if current.drag is not None:
             drag[side] = shared.drag_application_metadata(current.drag, params['u_' + side])
+        scale_field = getattr(current, 'forchheimer_scale_field', None)
+        if scale_field is not None:
+            if side != 'A':
+                raise ValueError('per-cell forchheimer_scale_field is supported only on side A')
+            design['forchheimer_scale_A'] = scale_field
+            if side not in drag or drag[side].get('scale_F_mode') != 'field':
+                raise ValueError('forchheimer_scale_A requires scale_F_mode="field" drag metadata')
+            drag[side]['scale_F_sha256'] = forchheimer_scale_digest(scale_field)
     prepared = dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
         max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
         compact=False, geometry=uniform, axes=axes, openings=openings, properties=properties)
@@ -209,7 +223,8 @@ def _execute(config, action, *, targets=None, case_id=None, start_observations=N
             raise RuntimeError(f'unknown 3D preparation host stage {stage}')
 
     output = native_preparation.run_volume_preparation(
-        action, source, chi=chi, allow=allow, validate=host_input, policy=cache, water_error=WaterStateError)
+        action, source, chi=chi, allow=allow, validate=host_input, policy=cache, water_error=WaterStateError,
+        per_cell_hx_transfer=bool(config.flags.per_cell_hx_transfer))
     if action == 'prepare_inlet_mass_capacities':
         return {side: output[index] for index, side in enumerate('AB')}
     if action == 'resolve_inlet_flow':

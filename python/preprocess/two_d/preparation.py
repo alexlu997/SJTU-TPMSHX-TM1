@@ -222,7 +222,8 @@ def _execute(config, operation, *, targets=None, case_id=None, start_observation
         return load_default_table(topology, resolution, lengths, walls, image)
 
     return native_preparation.run_preparation(operation, source, chi=chi, allow=allow, validate=host_input,
-        policy=observers, load_table=load_table, water_error=WaterStateError, finish=finish)
+        policy=observers, load_table=load_table, water_error=WaterStateError, finish=finish,
+        per_cell_hx_transfer=bool(config.flags.per_cell_hx_transfer))
 
 
 def prepare_case(config, *, case_id):

@@ -80,6 +80,11 @@ void VolumeInputHolder::side(nb::dict data, size_t i) {
     s.forchheimer_scale = number<double>(scales[1]);
     s.dispersion = number<double>(scales[2]);
     numbers(data["heat_transfer_geometry"], s.heat_transfer_geometry);
+    if (data.contains("forchheimer_scale_field") && !data["forchheimer_scale_field"].is_none()) {
+        const auto view = array(data["forchheimer_scale_field"]);
+        scale_fields[i].assign(view.data, view.data + view.size);
+        s.forchheimer_scale_field = {scale_fields[i].data(), scale_fields[i].size()};
+    }
 }
 
 void VolumeInputHolder::axes(nb::dict data, size_t i) {

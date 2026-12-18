@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -176,6 +177,101 @@ int check_spatial_grid_cells() {
     return 0;
 }
 
+int check_per_cell_hx_transfer() {
+    const double l_vals[]{7.0, 8.0};
+    const double t_vals[]{0.6, 0.3};
+    const auto sf = p::gyroid_air_hx_sf_batch({l_vals, 2}, {t_vals, 2});
+    CHECK(sf.size() == 2 && std::abs(sf[0] - 2.847519) < 1e-4 && sf[1] > 1.9 && sf[1] < 2.1);
+
+    const auto drag = p::fixed_df(1, 7.0, 0.45);
+    const auto p_ref = p::df_compressible(1, 7.0, 0.45, 10.0, 420.0, 150000.0, 2.3e-5, 0.182, true);
+    const auto p_slice = p::df_compressible_slice_step(1.0 / drag.K, drag.cF, 10.0, 420.0, 150000.0, 2.3e-5, 0.182, true);
+    CHECK(!p_slice.no_positive_outlet && std::abs(p_slice.dP_Pa - p_ref.dP_Pa) <= 1e-12 * std::abs(p_ref.dP_Pa));
+
+    auto cfg = base_input();
+    cfg.grid.lengths = {0.5, 0.12, 0.08};
+    cfg.geometry.topology = tpmshx::Topology::gyroid;
+    cfg.geometry.cell_length_mm = 8.0;
+    cfg.geometry.wall_thickness_mm = 0.45;
+    cfg.sides[0].fluid = tpmshx::Fluid::air;
+    cfg.sides[0].velocity_m_s = 8.0;
+    cfg.sides[0].port.ends[0] = {0.06, 0.12, std::nullopt, std::nullopt};
+    cfg.sides[0].port.ends[1] = {0.06, 0.12, std::nullopt, std::nullopt};
+    cfg.sides[1].fluid = tpmshx::Fluid::water;
+    cfg.sides[1].velocity_m_s = 0.20;
+    cfg.sides[1].port.ends[0] = {0.35, 0.10, std::nullopt, std::nullopt};
+    cfg.sides[1].port.ends[1] = {0.15, 0.10, std::nullopt, std::nullopt};
+    cfg.geometry_mode = 1;
+    cfg.df_mode = 1;
+    cfg.continuous = p::ContinuousControls3D{
+        3, 1, std::nullopt, 2, false, {8.0, 8.0}, {0.3, 0.6},
+        {8.0, 8.0, 8.0, 0.3, 0.45, 0.6},
+    };
+    const p::PreparationOptions opt{std::nullopt, true, false, true};
+    const auto out = p::prepare_flow_case_3d({cfg, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out.prepared.sides[0].forchheimer_scale_field.size() == 32);
+    CHECK(out.prepared.sides[1].forchheimer_scale_field.empty());
+    CHECK(out.prepared.sides[0].drag_evidence.scale_forchheimer_mode == "field");
+    CHECK(out.prepared.sides[0].drag_evidence.geometry_application == "graded-t-per-cell-rule-c");
+    CHECK(out.prepared.sides[0].drag_evidence.transfer_policy.empty());
+
+    auto expect_throws_msg = [](auto&& fn, const char* expected) -> bool {
+        try {
+            fn();
+        } catch (const std::exception& err) {
+            return std::string(err.what()).find(expected) != std::string::npos;
+        }
+        return false;
+    };
+    CHECK(expect_throws_msg([&] {
+        (void)p::gyroid_air_hx_sf_batch({l_vals, 2}, {t_vals, 1});
+    }, "matching extents"));
+    const double nan_val = std::numeric_limits<double>::quiet_NaN();
+    const double bad_t[]{0.6, nan_val};
+    CHECK(expect_throws_msg([&] {
+        (void)p::gyroid_air_hx_sf_batch({l_vals, 2}, {bad_t, 2});
+    }, "outside the fixed sCO2 CFD grid"));
+
+    // Valid 2D control succeeds without per_cell_hx_transfer, then fails with the 3D-only error when enabled.
+    p::CaseInput2D cfg2{};
+    cfg2.grid = {.182, .042, 8, 6, false};
+    cfg2.geometry = {tpmshx::Topology::gyroid, 7.0, 0.6, 16.0, 0.0};
+    cfg2.sides[0] = {tpmshx::Fluid::air, 10.0, 420.0, 150000.0, {0, .021, .042, .021, .042, false}, std::nullopt};
+    cfg2.sides[1] = {tpmshx::Fluid::water, 0.20, 300.0, 120000.0, {3, .091, .182, .091, .182, false}, std::nullopt};
+    cfg2.physical_depth_m = .042;
+    cfg2.geometry_mode = 0;
+    cfg2.df_mode = 1;
+    const p::PreparationOptions opt_off{std::nullopt, true, false, false};
+    const auto out2_ok = p::prepare_flow_case_2d({cfg2, std::nullopt}, opt_off, {});
+    CHECK(out2_ok.prepared.grid.nx > 0 && out2_ok.prepared.grid.dx.size() == out2_ok.prepared.grid.nx);
+    CHECK(expect_throws_msg([&] {
+        (void)p::prepare_flow_case_2d({cfg2, std::nullopt}, opt, {});
+    }, "per_cell_hx_transfer is supported only for 3D continuous Gyroid air/water experimental cases"));
+
+    CHECK(expect_throws_msg([&] {
+        auto bad = cfg;
+        bad.geometry.topology = tpmshx::Topology::diamond;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }, "per_cell_hx_transfer requires Gyroid with air (A) and water (B)"));
+    CHECK(expect_throws_msg([&] {
+        auto bad = cfg;
+        bad.df_mode = 0;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }, "per_cell_hx_transfer requires df_mode='experimental'"));
+    CHECK(expect_throws_msg([&] {
+        auto bad = cfg;
+        bad.sides[1].fluid = tpmshx::Fluid::co2;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }, "per_cell_hx_transfer requires Gyroid with air (A) and water (B)"));
+    // Shift scalar cell_length_mm by 5e-10 mm (leaving L_bounds and controls valid) to hit the 1e-12 mm uniform-L guard.
+    CHECK(expect_throws_msg([&] {
+        auto bad = cfg;
+        bad.geometry.cell_length_mm = 8.0 - 5e-10;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
+    }, "per_cell_hx_transfer requires uniform L_bounds matching geometry.L_cell_mm"));
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -183,6 +279,7 @@ int main() {
         if (check_uniform_and_offset()) return 1;
         if (check_continuous_xy_and_xyz()) return 1;
         if (check_spatial_grid_cells()) return 1;
+        if (check_per_cell_hx_transfer()) return 1;
     } catch (const std::exception& err) {
         std::fprintf(stderr, "3D preparation case smoke uncaught: %s\n", err.what());
         return 1;

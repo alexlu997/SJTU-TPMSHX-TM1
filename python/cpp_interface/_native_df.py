@@ -131,6 +131,43 @@ def pressure_gradient(rho, mu, u, permeability, inertial):
     return _properties._restore(output, events, shape)
 
 
+def compressible_slice_step(inv_k, eff_cf, mass_flux, temperature, inlet_pressure, viscosity, slice_length, *,
+                            strict=False):
+    """Compute one isothermal compressible slice pressure drop from effective drag values."""
+    packed = [
+        real_scalar(value, name=name, allow_nonfinite=True)
+        for name, value in (
+            ('inv_k', inv_k),
+            ('eff_cf', eff_cf),
+            ('mass_flux', mass_flux),
+            ('temperature', temperature),
+            ('inlet_pressure', inlet_pressure),
+            ('viscosity', viscosity),
+            ('slice_length', slice_length),
+        )
+    ]
+    status, message, fp_failure, payload = _module().df_compressible_slice_step(*packed, bool(strict))
+    _pressure_failure(status, message, fp_failure)
+    dP, outlet_squared, no_positive_outlet, events = payload
+    _properties._floating_events(events)
+    result = packed[4] if no_positive_outlet and not strict else dP
+    return result, outlet_squared, bool(no_positive_outlet)
+
+
+def gyroid_air_hx_sf(lengths, walls):
+    """Compute per-cell Rule C inertial scale factors for Gyroid air."""
+    reject_boolean(lengths)
+    reject_boolean(walls)
+    lengths, walls = np.asarray(lengths, dtype=np.float64), np.asarray(walls, dtype=np.float64)
+    if lengths.shape != walls.shape:
+        raise ValueError('Gyroid air HX scale fields must have matching extents')
+    shape = lengths.shape
+    l_flat, t_flat = _array(lengths), _array(walls)
+    output = np.empty(shape, dtype=np.float64)
+    _call('gyroid_air_hx_sf', l_flat, t_flat, output)
+    return output[()] if shape == () else output
+
+
 def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, domain):
     code = geometry_topology(topology)
     if code not in (0, 1):

@@ -69,6 +69,7 @@ follow the read timing stated below.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import warnings
 from dataclasses import asdict, dataclass, field
 from math import isfinite
@@ -478,6 +479,10 @@ class FeatureFlags:
     temp_unit: Literal['K', 'C'] = 'K'
     # Explicit 3D study grid. Counts follow the five segments from x=0.
     fixed_port_x_cells: tuple[int, ...] | None = None
+    # Enable per-cell Rule C inertial scaling for 3D continuous Gyroid air/water cases.
+    per_cell_hx_transfer: bool = False
+    # Mark this case as a graded-t study; results remain exploration-only.
+    graded_t_study: bool = False
 
 
 def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
@@ -487,6 +492,60 @@ def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
     if (not isinstance(cells, (list, tuple)) or len(cells) != 5
             or any(type(n) is not int or n < 2 for n in cells) or sum(cells) != nx):
         raise ValueError('fixed_port_x_cells requires five integers >= 2 that sum to Nx')
+
+
+def _is_finite_real(value) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and isfinite(float(value))
+
+
+def _extract_continuous_halves(continuous_field):
+    if not isinstance(continuous_field, Mapping):
+        return None
+    try:
+        nx = int(continuous_field['n_ctrl_x'])
+        ny_raw = int(continuous_field['n_ctrl_y'])
+        nz = int(continuous_field.get('n_ctrl_z', 1))
+        sym_y = bool(continuous_field.get('symmetric_y', False))
+        x_dec = continuous_field['x_decision']
+    except (KeyError, TypeError, ValueError):
+        return None
+    ny = (ny_raw + 1) // 2 if sym_y else ny_raw
+    half = nx * ny * nz
+    if half <= 0 or not isinstance(x_dec, (list, tuple)) or len(x_dec) != 2 * half:
+        return None
+    l_ctrl, t_ctrl = x_dec[:half], x_dec[half:]
+    if not (all(_is_finite_real(v) for v in l_ctrl) and all(_is_finite_real(v) for v in t_ctrl)):
+        return None
+    return [float(v) for v in l_ctrl], [float(v) for v in t_ctrl]
+
+
+def graded_t_mean_wall_mm(continuous_field) -> float | None:
+    """Return the arithmetic mean of continuous t controls in mm, or None if malformed."""
+    halves = _extract_continuous_halves(continuous_field)
+    if halves is None:
+        return None
+    _, t_ctrl = halves
+    return float(sum(t_ctrl) / len(t_ctrl))
+
+
+def validate_uniform_graded_l_mm(continuous_field, l_cell_mm: float, geom_tol_mm: float) -> str | None:
+    """Return an error message if graded-t L bounds or controls depart from uniform l_cell_mm."""
+    if not _is_finite_real(l_cell_mm):
+        return 'graded_t_study requires finite L_cell_mm'
+    halves = _extract_continuous_halves(continuous_field)
+    if halves is None:
+        return 'graded_t_study requires valid continuous_field control layout'
+    l_bounds = continuous_field.get('L_bounds')
+    if (not isinstance(l_bounds, (list, tuple)) or len(l_bounds) != 2
+            or not all(_is_finite_real(v) for v in l_bounds)):
+        return 'graded_t_study requires finite two-element L_bounds'
+    l_lo, l_hi = float(l_bounds[0]), float(l_bounds[1])
+    l_ref = float(l_cell_mm)
+    l_ctrl, _ = halves
+    if (abs(l_lo - l_ref) > geom_tol_mm or abs(l_hi - l_ref) > geom_tol_mm
+            or any(abs(val - l_ref) > geom_tol_mm for val in l_ctrl)):
+        return 'graded_t_study requires uniform L controls matching geometry.L_cell_mm'
+    return None
 
 
 @dataclass(frozen=True)
@@ -589,6 +648,10 @@ class ComputeConfig:
             data['flags'].pop('fixed_port_x_cells')
         else:
             data['flags']['fixed_port_x_cells'] = list(self.flags.fixed_port_x_cells)
+        if not self.flags.per_cell_hx_transfer:
+            data['flags'].pop('per_cell_hx_transfer')
+        if not self.flags.graded_t_study:
+            data['flags'].pop('graded_t_study')
         return data
 
     def to_json(self, path: Union[str, Path]) -> None:
@@ -628,7 +691,25 @@ class ComputeConfig:
         ge = self.geometry
         if self.df_mode == 'experimental' and not native_preparation:
             from tm1.cpp_interface import _native_df
+            from tm1.model_configs.df_domain import CASE_GEOMETRY_LIMITS, TRAIN_L, TRAIN_T
             from tm1.model_configs.model_parameters import load_preparation_df_parameters
+
+            if self.flags.per_cell_hx_transfer:
+                if not TRAIN_L[0] <= ge.L_cell_mm <= TRAIN_L[1] or not TRAIN_T[0] <= ge.t_wall_mm <= TRAIN_T[1]:
+                    raise ValueError(f'V2 geometry must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+                for side, fl in (('A', self.fluid_A), ('B', self.fluid_B)):
+                    if fl.mass_flow_kg_s is not None and not resolved_inlet_speeds:
+                        continue  # Preparation checks calibration after resolving the prescribed flow.
+                    try:
+                        _native_df.selection(
+                            ge.tpms, fl.type, ge.L_cell_mm, ge.t_wall_mm,
+                            fl.u_mps, transfer=False, hx_design=True,
+                        )
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"experimental calibration unavailable for active side "
+                            f"{side}: {exc}") from exc
+                return self
 
             domain = (ge.L_dom_m, ge.H_dom_m, ge.Lz_m) if self.is_3d else (ge.L_dom_m, ge.H_dom_m)
             native_domain = all(type(value) in (int, float) for value in (*domain, ge.delta_levelset))
@@ -791,7 +872,9 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             ('zones.enabled', zones.enabled),
             ('extrap.allow', extrap.allow),
             ('flags.port_wall_refine', flags.port_wall_refine),
-            ('flags.variable_rho_cp', flags.variable_rho_cp)):
+            ('flags.variable_rho_cp', flags.variable_rho_cp),
+            ('flags.per_cell_hx_transfer', flags.per_cell_hx_transfer),
+            ('flags.graded_t_study', flags.graded_t_study)):
         if type(value) is not bool:
             raise ValueError(f'ComputeConfig.{name} must be boolean')
     for name in ('Nx', 'Ny', 'Nz', 'max_iter_simple', 'max_outer_ltne'):
@@ -962,6 +1045,34 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
     from tm1.model_configs.df_domain import CASE_GEOMETRY_LIMITS, TRAIN_L, TRAIN_T
     if not TRAIN_L[0] <= ge.L_cell_mm <= TRAIN_L[1] or not TRAIN_T[0] <= ge.t_wall_mm <= TRAIN_T[1]:
         raise ValueError(f'V2 geometry must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+
+    if flags.per_cell_hx_transfer and not flags.graded_t_study:
+        raise ValueError('ComputeConfig.flags.per_cell_hx_transfer requires flags.graded_t_study=True')
+    if flags.graded_t_study:
+        if not is_3d():
+            raise ValueError('ComputeConfig.flags.graded_t_study requires 3D (solver.Nz >= 2)')
+        if not (zones.enabled and zones.axis == 'continuous' and isinstance(zones.config, dict)):
+            raise ValueError('ComputeConfig.flags.graded_t_study requires enabled continuous zones')
+        if ge.delta_levelset != 0.0:
+            raise ValueError('ComputeConfig.flags.graded_t_study requires delta_levelset=0')
+        spec = zones.config
+        l_lo, l_hi = spec['L_bounds']
+        t_lo, t_hi = spec['t_bounds']
+        if not (TRAIN_L[0] <= l_lo <= l_hi <= TRAIN_L[1]) or not (TRAIN_T[0] <= t_lo <= t_hi <= TRAIN_T[1]):
+            raise ValueError(f'graded_t_study L/t bounds must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+        from tm1.model_configs.model_parameters import load_preparation_df_parameters
+        geom_tol = float(load_preparation_df_parameters()['hx']['geometry_absolute_tolerance_mm'])
+        l_err = validate_uniform_graded_l_mm(spec, ge.L_cell_mm, geom_tol)
+        if l_err is not None:
+            raise ValueError(f'ComputeConfig.flags.{l_err}')
+        mean_t_mm = graded_t_mean_wall_mm(spec)
+        if mean_t_mm is None or abs(ge.t_wall_mm - mean_t_mm) > geom_tol:
+            raise ValueError('ComputeConfig.flags.graded_t_study requires geometry.t_wall_mm equal to mean(t_ctrl)')
+    if flags.per_cell_hx_transfer:
+        if df_mode != 'experimental':
+            raise ValueError("ComputeConfig.flags.per_cell_hx_transfer requires df_mode='experimental'")
+        if ge.tpms != 'Gyroid' or (fluid_a.type, fluid_b.type) != ('air', 'water'):
+            raise ValueError('ComputeConfig.flags.per_cell_hx_transfer requires Gyroid with air (A) and water (B)')
 
     fluids = (fluid_a.type, fluid_b.type)
     for side, fl in (('A', fluid_a), ('B', fluid_b)):

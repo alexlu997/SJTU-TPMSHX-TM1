@@ -160,6 +160,8 @@ CONFIG_FIELDS = (
     *(FieldSpec(f'zones.{name}', f'_{name}', disposition='derived')
       for name in ('pareto_x_decision', 'pareto_y_trans_inlet', 'pareto_y_trans_outlet')),
     FieldSpec('flags.variable_rho_cp', disposition='derived'),
+    FieldSpec('flags.per_cell_hx_transfer', disposition='api-only'),
+    FieldSpec('flags.graded_t_study', disposition='api-only'),
     *(FieldSpec(f'bc_{side}.uniform_inlet_2d', disposition='derived') for side in 'AB'),
     FieldSpec('geometry.delta_levelset', disposition='api-only'),
     FieldSpec('envelope_mode', disposition='api-only'),

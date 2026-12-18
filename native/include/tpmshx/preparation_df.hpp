@@ -29,6 +29,13 @@ DfPressure df_incompressible(std::uint32_t topology, double length_mm, double wa
 DfPressure df_compressible(std::uint32_t topology, double length_mm, double wall_mm,
     double mass_flux, double temperature, double inlet_pressure, double viscosity,
     double channel_length, bool strict, double scale_F = 1.);
+DfPressure df_compressible_slice_step(double inv_permeability, double effective_forchheimer,
+    double mass_flux, double temperature, double inlet_pressure, double viscosity,
+    double slice_length, bool strict);
+std::vector<double> gyroid_air_hx_sf_batch(ArrayView<const double> lengths_mm,
+    ArrayView<const double> walls_mm);
+DfSelection df_select_per_cell_hx(std::uint32_t topology, std::uint32_t fluid,
+    ArrayView<const double> lengths_mm, ArrayView<const double> walls_mm, double speed);
 std::uint32_t df_experiment_scope(std::uint32_t topology, std::uint32_t fluid_a,
     std::uint32_t fluid_b, std::uint32_t geometry_mode, bool symmetric,
     double cell_length_mm, double wall_thickness_mm, ArrayView<const double> domain);

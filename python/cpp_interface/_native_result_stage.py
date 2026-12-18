@@ -451,13 +451,14 @@ class _Evidence:
                 except (TypeError, ValueError) as error:
                     flag = self.fault(error)
             executed[_text(name)] = self.text(_read(row, 'fluid', None)), flag
-        transfer_flags, speed_extrapolation_flags = _collect_c1_flags(result.metadata, parameters)
+        transfer_flags, speed_extrapolation_flags = _collect_c1_flags(result.metadata, parameters, result.grid)
         output['transfer_flags'] = transfer_flags
         output['speed_extrapolation_flags'] = speed_extrapolation_flags
 
 
-def _collect_c1_flags(metadata, parameters):
+def _collect_c1_flags(metadata, parameters, grid=None):
     """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
+    from tm1.data_types.persistence_validation import audit_result_rule_c
     transfer_flags: list[str] = []
     speed_flags: list[str] = []
     if not isinstance(metadata, Mapping):
@@ -471,6 +472,11 @@ def _collect_c1_flags(metadata, parameters):
         if text not in transfer_flags:
             transfer_flags.append(text)
 
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(metadata, grid)
+    if rule_c_issues:
+        _add_transfer('graded_t_provenance_invalid')
+    if layer_a or layer_b:
+        _add_transfer('graded_t_uncalibrated_closures')
     for side in ('A', 'B'):
         sources = []
         if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):

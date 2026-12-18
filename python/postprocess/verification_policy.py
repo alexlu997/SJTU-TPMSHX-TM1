@@ -181,17 +181,62 @@ def validate_strict_refinement(coarse: Sequence[int], fine: Sequence[int]) -> No
 
 
 def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: str | None) -> dict[str, Any]:
-    """Merge base df_metadata with per-side df_application, giving real corrections priority."""
+    """Merge base df_metadata with per-side df_application and flag conflicts."""
     merged: dict[str, Any] = {}
     if df_mode:
         merged['mode'] = str(df_mode)
+    conflict = False
+    if isinstance(df_app_side, Mapping) and isinstance(df_meta_side, Mapping):
+        for key in ('campaign', 'scope', 'scale_F_mode', 'scale_F_sha256'):
+            av, mv = df_app_side.get(key), df_meta_side.get(key)
+            if av is not None and mv is not None and av != mv:
+                conflict = True
+        for key in ('scale_F', 'scale_F_min', 'scale_F_max'):
+            av, mv = df_app_side.get(key), df_meta_side.get(key)
+            if (av is not None and mv is not None and not isinstance(av, bool) and not isinstance(mv, bool)
+                    and isinstance(av, (int, float)) and isinstance(mv, (int, float))
+                    and not math.isclose(float(av), float(mv), rel_tol=1e-12, abs_tol=1e-15)):
+                conflict = True
+        if ((df_app_side.get('scale_F_mode') == 'field' and df_meta_side.get('scale_F') is not None)
+                or (df_meta_side.get('scale_F_mode') == 'field' and df_app_side.get('scale_F') is not None)):
+            conflict = True
+    if isinstance(df_meta_side, Mapping) and 'applied_cF' in df_meta_side:
+        def _cf_bounds(value: Any) -> tuple[float, float] | None:
+            if isinstance(value, Mapping):
+                lo, hi = value.get('min'), value.get('max')
+                if (not isinstance(lo, bool) and not isinstance(hi, bool)
+                        and isinstance(lo, (int, float)) and isinstance(hi, (int, float))
+                        and math.isfinite(float(lo)) and math.isfinite(float(hi))
+                        and float(lo) <= float(hi)):
+                    return (float(lo), float(hi))
+                return None
+            if not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value)):
+                scalar = float(value)
+                return (scalar, scalar)
+            return None
+
+        meta_bounds = _cf_bounds(df_meta_side.get('applied_cF'))
+        app_cf = df_app_side.get('applied_cF') if isinstance(df_app_side, Mapping) else None
+        if meta_bounds is None:
+            conflict = True
+        elif app_cf is not None:
+            app_bounds = _cf_bounds(app_cf)
+            if (app_bounds is None
+                    or not math.isclose(meta_bounds[0], app_bounds[0], rel_tol=1e-12, abs_tol=1e-15)
+                    or not math.isclose(meta_bounds[1], app_bounds[1], rel_tol=1e-12, abs_tol=1e-15)):
+                conflict = True
     for src in (df_meta_side, df_app_side):
         if not isinstance(src, Mapping):
             continue
         for key in ('mode', 'campaign', 'scope', 'application_scope', 'transfer_policy',
-                    'geometry_application', 'scale_K', 'scale_F', 'extrapolated'):
+                    'geometry_application', 'scale_K', 'scale_F', 'scale_F_mode',
+                    'scale_F_min', 'scale_F_max', 'scale_F_sha256', 'extrapolated'):
             if key in src and src[key] is not None:
                 merged[key] = src[key]
+    if merged.get('scale_F_mode') == 'field':
+        merged.pop('scale_F', None)
+    if conflict:
+        merged['source_conflict'] = True
     return merged
 
 
@@ -346,12 +391,32 @@ def detect_transfer_and_extrapolation_flags(
     if not isinstance(df_meta, Mapping):
         df_meta = {}
     meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
+    from tm1.data_types.persistence_validation import audit_result_rule_c
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(field_metadata)
+    if rule_c_issues:
+        transfer_flags.append('graded_t_provenance_invalid')
+        transfer_sources.append({
+            'side': 'shared',
+            'flag': 'graded_t_provenance_invalid',
+            'reason': rule_c_issues[0],
+        })
+    if layer_a or layer_b:
+        transfer_flags.append('graded_t_uncalibrated_closures')
+        transfer_sources.append({
+            'side': 'shared',
+            'flag': 'graded_t_uncalibrated_closures',
+        })
 
     drag_sources: dict[str, Any] = {}
     for side in ('A', 'B'):
         merged_side = drag_source_entry(side, df_app.get(side), df_meta.get(side), meta_mode)
         if merged_side:
             drag_sources[side] = merged_side
+            if merged_side.get('source_conflict'):
+                conflict_flag = f'{side}:drag_source_conflict'
+                if conflict_flag not in transfer_flags:
+                    transfer_flags.append(conflict_flag)
+                    transfer_sources.append({'side': side, 'flag': conflict_flag})
         fi_side = flow_inputs.get(side)
         fi_meta = fi_side.get('metadata') if isinstance(fi_side, Mapping) else None
         for src in (df_app.get(side), df_meta.get(side), fi_meta):
@@ -597,7 +662,9 @@ def detect_transfer_and_extrapolation_flags(
             approved_transfer_flags.add(str(item))
         for item in transfer_adm.get('exceptions') or ():
             text = str(item)
-            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer', 'air_geometry_transfer'):
+            if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer',
+                        'air_geometry_transfer', 'graded_t_per_cell_rule_c',
+                        'graded_t_uncalibrated_closures'):
                 transfer_exceptions.append(text)
 
     speed_adm = acceptance.get('df_speed_admission')

@@ -293,7 +293,15 @@
           "items": {"type": "integer", "minimum": 2}
         },
         "variable_rho_cp": {"type": "boolean"},
-        "temp_unit": {"enum": ["K", "C"]}
+        "temp_unit": {"enum": ["K", "C"]},
+        "per_cell_hx_transfer": {
+          "description": "Enable opt-in per-cell Gyroid air Forchheimer calibration transfer.",
+          "type": "boolean"
+        },
+        "graded_t_study": {
+          "description": "Mark a graded-t continuous study configuration.",
+          "type": "boolean"
+        }
       },
       "required": ["port_wall_refine", "variable_rho_cp", "temp_unit"],
       "dependentSchemas": {

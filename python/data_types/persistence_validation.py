@@ -1,5 +1,7 @@
 """Physical schema checks at portable file trust boundaries."""
 from collections.abc import Mapping
+import hashlib
+import math
 
 import numpy as np
 
@@ -109,6 +111,297 @@ def validate_case_air_pressures(case):
         _check_quick_sides(operating)
 
 
+def forchheimer_scale_digest(values) -> str:
+    """Return the little-endian float64 SHA-256 digest of a per-cell scale field."""
+    return hashlib.sha256(np.ascontiguousarray(values, dtype='<f8').tobytes()).hexdigest()
+
+
+def _is_real_number(value) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _hx_df_rules():
+    from tm1.model_configs.model_parameters import load_preparation_df_parameters
+    hx = load_preparation_df_parameters()['hx']
+    return (
+        float(hx['sf']['water']['Gyroid']),
+        float(hx['geometry_absolute_tolerance_mm']),
+        str(hx['gyroid_air_calibration']['version']),
+        'water-air-hx-7-6',
+    )
+
+
+def _check_hx_source_mapping(src, expected_campaign: str, label: str, issues: list[str]) -> bool:
+    if not isinstance(src, Mapping):
+        return False
+    scope = src.get('scope')
+    campaign = src.get('campaign')
+    if scope != 'HX-effective':
+        issues.append(f'{label} requires scope="HX-effective"')
+    if campaign != expected_campaign:
+        issues.append(f'{label} requires campaign={expected_campaign!r}')
+    return scope == 'HX-effective' and campaign == expected_campaign
+
+
+def _is_array_descriptor(value) -> bool:
+    return (not isinstance(value, np.ndarray) and type(value).__name__ == 'ArrayDescriptor'
+            and hasattr(value, 'shape') and hasattr(value, 'dtype'))
+
+
+def audit_rule_c_provenance(
+    params,
+    design,
+    shape,
+    *,
+    grid_dimension,
+    df_meta=None,
+    effective_settings=None,
+    allow_descriptors: bool = False,
+    strict_case: bool = False,
+) -> tuple[bool, bool, list[str]]:
+    """Audit Layer A (graded-t study) and Layer B (per-cell Rule C) provenance invariants."""
+    params = params if isinstance(params, Mapping) else {}
+    design = design if isinstance(design, Mapping) else {}
+    df_app = params.get('df_application') if isinstance(params.get('df_application'), Mapping) else {}
+    df_meta = df_meta if isinstance(df_meta, Mapping) else {}
+    eff_flow = effective_settings.get('flow') if isinstance(effective_settings, Mapping) else None
+    eff_sides = eff_flow.get('sides') if isinstance(eff_flow, Mapping) else None
+    eff_sides = eff_sides if isinstance(eff_sides, Mapping) else {}
+    issues: list[str] = []
+
+    extra_scale_keys = sorted(
+        key for key in design
+        if isinstance(key, str) and key.startswith('forchheimer_scale_') and key != 'forchheimer_scale_A'
+    )
+    if extra_scale_keys:
+        issues.append(f'unsupported per-cell Forchheimer scale keys: {extra_scale_keys}')
+
+    raw_per_cell = params.get('per_cell_hx_transfer', False)
+    if type(raw_per_cell) is not bool:
+        issues.append('prepared parameters.per_cell_hx_transfer must be boolean')
+    raw_graded = params.get('graded_t_study', False)
+    if type(raw_graded) is not bool:
+        issues.append('prepared parameters.graded_t_study must be boolean')
+
+    for side in ('A', 'B'):
+        for src in (df_app.get(side), df_meta.get(side), eff_sides.get(side)):
+            if not isinstance(src, Mapping):
+                continue
+            mode = src.get('scale_F_mode')
+            if mode is not None and mode not in ('scalar', 'field'):
+                issues.append(f'unknown scale_F_mode {mode!r} for side {side}')
+            if side == 'B' and mode == 'field':
+                issues.append('per-cell forchheimer_scale_field is supported only on side A')
+            if mode != 'field' and 'scale_F' in src and src['scale_F'] is None:
+                issues.append(f'scalar scale_F_mode for side {side} requires numeric scale_F')
+
+    side_a = df_app.get('A') if isinstance(df_app.get('A'), Mapping) else None
+    side_b = df_app.get('B') if isinstance(df_app.get('B'), Mapping) else None
+    meta_a = df_meta.get('A') if isinstance(df_meta.get('A'), Mapping) else None
+    meta_b = df_meta.get('B') if isinstance(df_meta.get('B'), Mapping) else None
+    eff_a = eff_sides.get('A') if isinstance(eff_sides.get('A'), Mapping) else None
+    eff_b = eff_sides.get('B') if isinstance(eff_sides.get('B'), Mapping) else None
+
+    layer_b = (
+        ('per_cell_hx_transfer' in params and raw_per_cell is not False)
+        or 'forchheimer_scale_A' in design
+        or bool(extra_scale_keys)
+        or any(
+            isinstance(src, Mapping) and src.get('scale_F_mode') == 'field'
+            for src in (side_a, side_b, meta_a, meta_b, eff_a, eff_b)
+        )
+        or any(
+            isinstance(src, Mapping) and src.get('geometry_application') == 'graded-t-per-cell-rule-c'
+            for src in (side_a, meta_a)
+        )
+    )
+    layer_a = (
+        ('graded_t_study' in params and raw_graded is not False)
+        or ('study_reference_geometry_mm' in params)
+        or layer_b
+    )
+    if not layer_a:
+        return False, False, issues
+
+    water_gyroid_sf, geom_tol_mm, air_campaign, water_campaign = _hx_df_rules()
+
+    # Layer A: explicit graded-t study invariants (covers both cfd_smooth and Rule C).
+    if raw_graded is not True:
+        issues.append('graded-t study and per_cell_hx_transfer require graded_t_study=True')
+    if (shape is not None and len(shape) != 3) or (grid_dimension is not None and grid_dimension != 3):
+        issues.append('graded_t_study requires a 3D case or result')
+    if not isinstance(params.get('continuous_field'), Mapping):
+        issues.append('graded_t_study requires continuous_field parameters')
+    if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
+        issues.append('graded_t_study requires delta_levelset=0 and no discrete zone_grid_cells')
+    from tm1.data_types.compute_config import graded_t_mean_wall_mm, validate_uniform_graded_l_mm
+    l_cell_m = params.get('L_cell_m')
+    if not _is_real_number(l_cell_m):
+        issues.append('graded_t_study requires finite L_cell_m')
+    else:
+        l_err = validate_uniform_graded_l_mm(params.get('continuous_field'), float(l_cell_m) * 1e3, geom_tol_mm)
+        if l_err is not None:
+            issues.append(l_err)
+    mean_t_mm = graded_t_mean_wall_mm(params.get('continuous_field'))
+    t_wall_m = params.get('t_wall_m')
+    if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
+        issues.append('graded_t_study requires t_wall_m matching mean(t_ctrl)')
+    if 'study_reference_geometry_mm' in params:
+        ref = params['study_reference_geometry_mm']
+        if (not isinstance(ref, (list, tuple)) or len(ref) != 2
+                or not all(_is_real_number(v) for v in ref)
+                or not _is_real_number(l_cell_m)
+                or abs(float(ref[0]) - float(l_cell_m) * 1e3) > geom_tol_mm
+                or abs(float(ref[1]) - (mean_t_mm if mean_t_mm is not None else -1.0)) > geom_tol_mm):
+            issues.append('study_reference_geometry_mm disagrees with [L_cell_mm, mean(t_ctrl)]')
+
+    if not layer_b:
+        return True, False, issues
+
+    # Layer B: explicit per-cell Rule C invariants (H1 + H2 + R2-M1).
+    if raw_per_cell is not True:
+        issues.append('per-cell Rule C evidence requires parameters.per_cell_hx_transfer=True')
+    if (params.get('df_mode') != 'experimental' or params.get('tpms_type') != 'Gyroid'
+            or params.get('fluid_type_A') != 'air' or params.get('fluid_type_B') != 'water'):
+        issues.append('forchheimer_scale_A requires 3D continuous Gyroid air/water experimental parameters')
+    if strict_case and params.get('fluid_B_cfg') is None:
+        issues.append('per_cell_hx_transfer requires active water side B')
+
+    if side_a is None or side_a.get('scale_F_mode') != 'field':
+        issues.append('per-cell Rule C requires df_application.A.scale_F_mode="field"')
+    else:
+        _check_hx_source_mapping(side_a, air_campaign, 'df_application.A', issues)
+        if side_a.get('scale_F') is not None:
+            issues.append('field scale_F_mode forbids scalar scale_F')
+        rec_min, rec_max = side_a.get('scale_F_min'), side_a.get('scale_F_max')
+        if not (_is_real_number(rec_min) and float(rec_min) > 0 and _is_real_number(rec_max) and float(rec_max) >= float(rec_min)):
+            issues.append('field scale_F_mode requires finite positive scale_F_min <= scale_F_max')
+        rec_sha = side_a.get('scale_F_sha256')
+        if not isinstance(rec_sha, str) or len(rec_sha) != 64 or any(c not in '0123456789abcdef' for c in rec_sha):
+            issues.append('field scale_F_mode requires a 64-char hex scale_F_sha256')
+        if meta_a is not None:
+            _check_hx_source_mapping(meta_a, air_campaign, 'df_metadata.A', issues)
+            if meta_a.get('scale_F_mode') != 'field' or meta_a.get('scale_F') is not None:
+                issues.append('df_metadata.A must use field scale_F_mode without scalar scale_F')
+            for key in ('scale_F_min', 'scale_F_max'):
+                mv, rv = meta_a.get(key), side_a.get(key)
+                if not (_is_real_number(mv) and _is_real_number(rv)
+                        and math.isclose(float(mv), float(rv), rel_tol=1e-12, abs_tol=1e-15)):
+                    issues.append(f'df_metadata.A.{key} disagrees with df_application.A')
+            if meta_a.get('scale_F_sha256') != rec_sha:
+                issues.append('df_metadata.A.scale_F_sha256 disagrees with df_application.A')
+        if 'forchheimer_scale_A' not in design:
+            issues.append('per-cell Rule C requires design_fields["forchheimer_scale_A"]')
+        else:
+            raw_field = design['forchheimer_scale_A']
+            if allow_descriptors and _is_array_descriptor(raw_field):
+                if (shape is not None and tuple(raw_field.shape) != shape) or np.dtype(raw_field.dtype).kind != 'f':
+                    issues.append('forchheimer_scale_A descriptor disagrees with float 3D grid')
+            elif _is_array_descriptor(raw_field):
+                issues.append('forchheimer_scale_A requires numeric array values, not an unloaded descriptor')
+            else:
+                arr = np.asarray(raw_field)
+                if (arr.dtype.kind != 'f' or (shape is not None and arr.shape != shape)
+                        or arr.ndim != 3 or not np.all(np.isfinite(arr) & (arr > 0))):
+                    issues.append('forchheimer_scale_A must be a finite positive float 3D array matching the grid')
+                else:
+                    if _is_real_number(rec_min) and not math.isclose(float(rec_min), float(np.min(arr)), rel_tol=1e-12, abs_tol=1e-15):
+                        issues.append('df_application.A.scale_F_min disagrees with forchheimer_scale_A')
+                    if _is_real_number(rec_max) and not math.isclose(float(rec_max), float(np.max(arr)), rel_tol=1e-12, abs_tol=1e-15):
+                        issues.append('df_application.A.scale_F_max disagrees with forchheimer_scale_A')
+                    if isinstance(rec_sha, str) and rec_sha != forchheimer_scale_digest(arr):
+                        issues.append('df_application.A.scale_F_sha256 disagrees with forchheimer_scale_A')
+        if eff_a is not None:
+            if eff_a.get('solved') is not True:
+                issues.append('effective_settings.flow.sides.A must be solved')
+            if eff_a.get('scale_F_mode') != 'field' or eff_a.get('scale_F') is not None:
+                issues.append('effective_settings.flow.sides.A must use field mode without scalar scale_F')
+            for key in ('scale_F_min', 'scale_F_max'):
+                ev, rv = eff_a.get(key), side_a.get(key)
+                if not (_is_real_number(ev) and _is_real_number(rv)
+                        and math.isclose(float(ev), float(rv), rel_tol=1e-12, abs_tol=1e-15)):
+                    issues.append(f'effective_settings.flow.sides.A.{key} disagrees with df_application.A')
+
+    if side_b is None:
+        issues.append('per_cell_hx_transfer requires explicit df_application.B water calibration record')
+    else:
+        _check_hx_source_mapping(side_b, water_campaign, 'df_application.B', issues)
+        raw_b_sf = side_b.get('scale_F') if 'scale_F' in side_b else None
+        if not (_is_real_number(raw_b_sf) and math.isclose(float(raw_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
+            issues.append('df_application.B.scale_F must match calibrated hx.sf.water.Gyroid')
+        base_cf, app_cf = side_b.get('base_cF'), side_b.get('applied_cF')
+        if isinstance(base_cf, Mapping) and isinstance(app_cf, Mapping) and _is_real_number(raw_b_sf):
+            for key in ('min', 'max'):
+                bv, av = base_cf.get(key), app_cf.get(key)
+                if _is_real_number(bv) and _is_real_number(av):
+                    if not math.isclose(float(av), float(bv) * float(raw_b_sf), rel_tol=1e-12, abs_tol=1e-15):
+                        issues.append(f'df_application.B.applied_cF.{key} disagrees with scale_F * base_cF')
+    if meta_b is not None:
+        _check_hx_source_mapping(meta_b, water_campaign, 'df_metadata.B', issues)
+        if meta_b.get('scale_F_mode') not in (None, 'scalar'):
+            issues.append('df_metadata.B must use scalar scale_F_mode')
+        raw_meta_b_sf = meta_b.get('scale_F') if 'scale_F' in meta_b else None
+        if not (_is_real_number(raw_meta_b_sf) and math.isclose(float(raw_meta_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
+            issues.append('df_metadata.B.scale_F must match calibrated hx.sf.water.Gyroid')
+        if 'applied_cF' in meta_b:
+            meta_app_cf = meta_b.get('applied_cF')
+            if (not isinstance(meta_app_cf, Mapping)
+                    or not (_is_real_number(meta_app_cf.get('min')) and _is_real_number(meta_app_cf.get('max')))
+                    or float(meta_app_cf['min']) > float(meta_app_cf['max'])):
+                issues.append('df_metadata.B.applied_cF requires finite min <= max')
+            else:
+                side_app_cf = side_b.get('applied_cF') if isinstance(side_b, Mapping) else None
+                if isinstance(side_app_cf, Mapping):
+                    for key in ('min', 'max'):
+                        sv = side_app_cf.get(key)
+                        if not (_is_real_number(sv) and math.isclose(
+                                float(meta_app_cf[key]), float(sv), rel_tol=1e-12, abs_tol=1e-15)):
+                            issues.append(f'df_metadata.B.applied_cF.{key} disagrees with df_application.B')
+    if eff_b is not None:
+        if eff_b.get('solved') is not True or eff_b.get('scale_F_mode') not in (None, 'scalar'):
+            issues.append('effective_settings.flow.sides.B must be solved in scalar mode')
+        ev_b = eff_b.get('scale_F')
+        if not (_is_real_number(ev_b) and math.isclose(float(ev_b), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
+            issues.append('effective_settings.flow.sides.B.scale_F must match calibrated hx.sf.water.Gyroid')
+
+    return True, True, issues
+
+
+def validate_forchheimer_scale_field(case, shape):
+    """Enforce bidirectional consistency for graded-t and per-cell side A Rule C fields."""
+    _, _, issues = audit_rule_c_provenance(
+        getattr(case, 'parameters', None),
+        getattr(case, 'design_fields', None),
+        shape,
+        grid_dimension=getattr(case, 'grid', {}).get('dimension'),
+        strict_case=True,
+    )
+    if issues:
+        raise ValueError(issues[0])
+
+
+def audit_result_rule_c(metadata, grid=None) -> tuple[bool, bool, list[str]]:
+    """Audit Layer A/B graded-t and Rule C provenance on result metadata."""
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
+    shape = None
+    dim = grid.get('dimension') if isinstance(grid, Mapping) else meta.get('dimension')
+    if isinstance(grid, Mapping):
+        axes = grid.get('axis_order')
+        if isinstance(axes, (list, tuple)) and all(('d' + str(a)) in grid for a in axes):
+            shape = tuple(len(grid['d' + str(a)]) for a in axes)
+    if shape is None and all(_is_real_number(params.get(k)) for k in ('Nx', 'Ny', 'Nz')):
+        shape = (int(params['Nx']), int(params['Ny']), int(params['Nz']))
+    return audit_rule_c_provenance(
+        params,
+        meta.get('design_fields'),
+        shape,
+        grid_dimension=dim,
+        df_meta=meta.get('df_metadata'),
+        effective_settings=meta.get('effective_settings'),
+    )
+
+
 def validate_case(case):
     shape = validate_grid(case.grid)
     validate_case_air_pressures(case)
@@ -117,6 +410,7 @@ def validate_case(case):
     for key, value in case.design_fields.items():
         if isinstance(value, np.ndarray) and value.ndim and value.shape != shape:
             raise ValueError(f'design field {key} shape disagrees with grid')
+    validate_forchheimer_scale_field(case, shape)
     return case
 
 
@@ -151,7 +445,7 @@ def validate_result_declarations(result):
     return dimension
 
 
-def validate_result(result):
+def validate_result(result, *, allow_descriptors: bool = False):
     shape = validate_grid(result.grid)
     validate_result_declarations(result)
     execution = result.run_status.get('execution')
@@ -173,4 +467,16 @@ def validate_result(result):
             raise ValueError(f'field {key} axes disagree with grid')
         if np.shape(value) != shape:
             raise ValueError(f'field {key} shape disagrees with grid')
+    meta = result.metadata if isinstance(result.metadata, Mapping) else {}
+    _, _, issues = audit_rule_c_provenance(
+        meta.get('parameters'),
+        meta.get('design_fields'),
+        shape,
+        grid_dimension=result.grid.get('dimension'),
+        df_meta=meta.get('df_metadata'),
+        effective_settings=meta.get('effective_settings'),
+        allow_descriptors=allow_descriptors,
+    )
+    if issues:
+        raise ValueError(issues[0])
     return result

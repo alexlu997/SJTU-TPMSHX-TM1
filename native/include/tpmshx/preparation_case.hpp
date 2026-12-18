@@ -99,6 +99,7 @@ struct PreparationOptions {
     std::optional<double> chi_override;
     bool allow_extrapolation=false;
     bool invalid_chi=false;
+    bool per_cell_hx_transfer=false;
 };
 // Keep each C interface's scope checks in the shared validation order.
 enum class CaseScope { air_cfd_v1, uniform_fluids_v2, uniform_mass_v3, continuous_v4, offset_v10 };
@@ -126,6 +127,8 @@ struct PreparationDragEvidence {
     bool port_transfer=false;
     bool geometry_extrapolation=false;
     std::vector<std::string> transfer_flags;
+    std::string scale_forchheimer_mode;
+    std::optional<DfSummary> scale_forchheimer_summary;
 };
 struct PreparedSide2D {
     InletInput2D inlet;
@@ -279,6 +282,7 @@ struct PreparedSide3D {
     std::array<double,4> properties;
     bool have_drag_application=false;
     PreparationDragEvidence drag_evidence;
+    std::vector<double> forchheimer_scale_field;
 };
 struct PreparedCase3D {
     CaseInput3D input;
@@ -291,6 +295,8 @@ struct PreparedCase3D {
     std::vector<double> area_density,hydraulic_diameter,thermal_porosity;
     // Empty B storage keeps the symmetric A/B view identity.
     std::vector<double> side_b_porosity;
+    // Exact spline-sampled mm fields retained only for per-cell HX transfer.
+    std::vector<double> sampled_cell_mm,sampled_wall_mm;
     geometry::asym::PreparedSides thermal_sides{.5,std::nullopt};
     std::array<PreparedSide3D,2> sides;
     PreparationEvidence evidence;

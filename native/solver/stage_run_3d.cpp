@@ -248,6 +248,8 @@ SavedVolumeRun::SavedVolumeRun(const SavedVolume& saved, const VolumeRequest& re
         resolved_.table_directory = table_directory_.c_str();
     }
     initialize(&packed_->input, &resolved_, controls.energy_pointer, controls.model_h_pointer, control, state);
+    packed_->input.sides[0].forchheimer_scale_field = owned_scale_field(0);
+    packed_->input.sides[1].forchheimer_scale_field = owned_scale_field(1);
 }
 
 OwnedCapture3D SavedVolumeRun::take_result() {

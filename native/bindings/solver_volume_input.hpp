@@ -22,6 +22,7 @@ private:
     std::deque<std::vector<size_t>> shapes;
     std::vector<tpmshx_preparation_range_v1> ranges;
     std::vector<uint32_t> captured;
+    std::vector<double> scale_fields[2];
     tpmshx_preparation_text_v1 text(nb::handle);
     tpmshx_preparation_array_v1 prep_array(nb::handle);
     stages::VolumeArray array(nb::handle);

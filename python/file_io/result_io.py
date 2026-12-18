@@ -58,7 +58,7 @@ def _validate_selected_result_data(data: dict[str, Any]) -> tuple[int, ...]:
     """Run the same identity, container, and schema validation as load_result."""
     record = SimpleNamespace(**data)
     validate_field_result_invariants(record, freeze=False, preserved_types=(ArrayDescriptor,))
-    validate_result(record)
+    validate_result(record, allow_descriptors=True)
     grid = data['grid']
     return tuple(len(grid['d' + axis]) for axis in grid['axis_order'])
 

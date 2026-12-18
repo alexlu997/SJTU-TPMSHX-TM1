@@ -74,6 +74,21 @@ DfPressure pressure_result(double value, double outlet_squared, bool no_positive
     std::copy(events.begin(),events.end(),result.floating_events);
     return result;
 }
+DfPressure compressible_from_force(PropertyNumber force, double temperature, double inlet_pressure,
+    double channel_length, bool strict, PropertyArithmetic& arithmetic,
+    const std::array<std::uint32_t, property_event_count>& events) {
+    const auto squared_pressure = arithmetic.power(inlet_pressure, 2.);
+    const auto gas_factor = arithmetic.multiply(2., data::r_air_default);
+    const auto thermal_factor = arithmetic.multiply(gas_factor, temperature);
+    const auto pressure_gradient = arithmetic.multiply(thermal_factor, force);
+    const auto pressure_loss = arithmetic.multiply(pressure_gradient, channel_length);
+    const auto outlet_squared = arithmetic.subtract(squared_pressure, pressure_loss);
+    if (outlet_squared <= 0.)
+        return pressure_result(strict ? std::numeric_limits<double>::quiet_NaN() : inlet_pressure,
+                               outlet_squared, true, events);
+    const auto drop = arithmetic.subtract(inlet_pressure, std::sqrt(outlet_squared));
+    return pressure_result(drop, outlet_squared, false, events);
+}
 }  // namespace
 
 DfPair fixed_df(std::uint32_t topology, double length_mm, double wall_mm) {
@@ -130,17 +145,35 @@ DfPressure df_compressible(std::uint32_t topology, double length_mm, double wall
     const auto inertial_cF = scale_F == 1. ? drag.cF : arithmetic.multiply(drag.cF,scale_F);
     const auto inertial = arithmetic.multiply(inertial_cF,squared_flux);
     const auto force = arithmetic.add(viscous,inertial);
-    const auto squared_pressure = arithmetic.power(inlet_pressure,2.);
-    const auto gas_factor = arithmetic.multiply(2.,data::r_air_default);
-    const auto thermal_factor = arithmetic.multiply(gas_factor,temperature);
-    const auto pressure_gradient = arithmetic.multiply(thermal_factor,force);
-    const auto pressure_loss = arithmetic.multiply(pressure_gradient,channel_length);
-    const auto outlet_squared = arithmetic.subtract(squared_pressure,pressure_loss);
-    if (outlet_squared <= 0.)
-        return pressure_result(strict ? std::numeric_limits<double>::quiet_NaN() : inlet_pressure,
-                               outlet_squared,true,events);
-    const auto drop = arithmetic.subtract(inlet_pressure,std::sqrt(outlet_squared));
-    return pressure_result(drop,outlet_squared,false,events);
+    return compressible_from_force(force, temperature, inlet_pressure, channel_length, strict, arithmetic, events);
+}
+
+DfPressure df_compressible_slice_step(double inv_permeability, double effective_forchheimer,
+    double mass_flux, double temperature, double inlet_pressure, double viscosity,
+    double slice_length, bool strict) {
+    if (!(std::isfinite(inv_permeability) && inv_permeability > 0.))
+        throw std::invalid_argument("slice inverse permeability must be finite and positive");
+    if (!(std::isfinite(effective_forchheimer) && effective_forchheimer >= 0.))
+        throw std::invalid_argument("slice effective Forchheimer coefficient must be finite and non-negative");
+    if (!(std::isfinite(mass_flux) && mass_flux >= 0.))
+        throw std::invalid_argument("slice mass flux must be finite and non-negative");
+    if (!(std::isfinite(temperature) && temperature > 0.))
+        throw std::invalid_argument("slice temperature must be finite and positive");
+    if (!(std::isfinite(inlet_pressure) && inlet_pressure > 0.))
+        throw std::invalid_argument("slice inlet pressure must be finite and positive");
+    if (!(std::isfinite(viscosity) && viscosity > 0.))
+        throw std::invalid_argument("slice viscosity must be finite and positive");
+    if (!(std::isfinite(slice_length) && slice_length > 0.))
+        throw std::invalid_argument("slice length must be finite and positive");
+    FloatingEnvironment environment;
+    std::array<std::uint32_t, property_event_count> events{};
+    PropertyArithmetic arithmetic(events);
+    const auto viscous_product = arithmetic.multiply(viscosity, mass_flux);
+    const auto viscous = arithmetic.multiply(viscous_product, inv_permeability);
+    const auto squared_flux = arithmetic.power(mass_flux, 2.);
+    const auto inertial = arithmetic.multiply(effective_forchheimer, squared_flux);
+    const auto force = arithmetic.add(viscous, inertial);
+    return compressible_from_force(force, temperature, inlet_pressure, slice_length, strict, arithmetic, events);
 }
 
 PropertyResult df_pressure_gradient(PropertyInput density,PropertyInput viscosity,

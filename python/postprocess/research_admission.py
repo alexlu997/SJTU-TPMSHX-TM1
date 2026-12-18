@@ -88,6 +88,12 @@ def _collect_recorded_c1_flags(field, qualification) -> tuple[list[str], list[st
     metadata = getattr(field, 'metadata', None)
     if not isinstance(metadata, Mapping):
         return transfer_flags, speed_flags
+    from tm1.data_types.persistence_validation import audit_result_rule_c
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(metadata, getattr(field, 'grid', None))
+    if rule_c_issues:
+        _add_transfer('graded_t_provenance_invalid')
+    if layer_a or layer_b:
+        _add_transfer('graded_t_uncalibrated_closures')
     for side in ('A', 'B'):
         for src in _side_df_sources(field, side):
             policy = src.get('transfer_policy')
@@ -379,9 +385,33 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
     exceptions: list[str] = []
     if qualification['model_scope']['passed'] is not True:
         reasons.append('model_scope')
+    metadata = getattr(field, 'metadata', None)
+    params = metadata.get('parameters') if isinstance(metadata, Mapping) else None
+    params = params if isinstance(params, Mapping) else {}
+    from tm1.data_types.persistence_validation import audit_result_rule_c
+    layer_a, layer_b, rule_c_issues = audit_result_rule_c(metadata, getattr(field, 'grid', None))
+    if rule_c_issues:
+        reasons.append(f'graded_t_provenance_invalid:{rule_c_issues[0]}')
 
     for flag in transfer_flags:
         if flag.endswith(':df_velocity_extrapolated'):
+            continue
+        if flag == 'graded_t_uncalibrated_closures':
+            if rule_c_issues or not layer_a:
+                reasons.append(f'unapproved_transfer:{flag} (invalid graded_t_study provenance)')
+                continue
+            if layer_b:
+                hx_failed = False
+                for side_name in ('A', 'B'):
+                    fl_s, topo_s = _side_fluid_and_topology(field, side_name)
+                    hx_ok, hx_why = _approved_hx_source(fl_s, topo_s, _side_df_sources(field, side_name))
+                    if not hx_ok:
+                        reasons.append(f'unapproved_transfer:{flag} (side {side_name}: {hx_why})')
+                        hx_failed = True
+                if hx_failed:
+                    continue
+            admitted_flags.append(flag)
+            exceptions.append('graded_t_uncalibrated_closures')
             continue
         if ':' not in flag:
             reasons.append(f'unapproved_transfer:{flag}')
@@ -405,6 +435,11 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
                 exception = 'water_geometry_transfer'
             elif fluid == 'air' and topology == 'Gyroid' and geom_app == 'gyroid-air-geometry-transfer':
                 exception = 'air_geometry_transfer'
+            elif (fluid == 'air' and topology == 'Gyroid'
+                  and geom_app == 'graded-t-per-cell-rule-c'
+                  and params.get('per_cell_hx_transfer') is True
+                  and any(s.get('scale_F_mode') == 'field' for s in sources)):
+                exception = 'graded_t_per_cell_rule_c'
             else:
                 reasons.append(f'unapproved_transfer:{flag} (unsupported geometry transfer)')
                 continue

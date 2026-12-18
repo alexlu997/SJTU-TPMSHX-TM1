@@ -249,9 +249,12 @@ def _copy_case(result):
     return case
 
 
-def run_preparation(name, source, *, chi, allow, validate, policy, water_error, finish, load_table=None):
+def run_preparation(name, source, *, chi, allow, validate, policy, water_error, finish, load_table=None,
+                    per_cell_hx_transfer=False):
     """Run one planar operation and deliver its flow or detached case to the host."""
     options = (2 if policy.chi_error is not None else int(chi is not None), bool(allow), 0. if chi is None else float(chi))
+    if per_cell_hx_transfer:
+        options = (*options, True)
     with host.operation(name, source, options, validate, water_error, observe_range=policy.observe_range,
                         observe_notice=policy.observe_notice, observe_event=policy.observe_event,
                         chi_error=policy.chi_error, load_table=load_table) as result:

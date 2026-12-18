@@ -25,6 +25,7 @@ template<class Archive,class Value> void walk(Archive& archive,Value& value,Full
     FIELD(fluid) FIELD(direction) FIELD(solver_axes) FIELD(inlet_temperature) FIELD(inlet_pressure)
     FIELD(inlet_velocity) FIELD(inlet_rectangle) FIELD(outlet_rectangle) FIELD(inlet_opening) FIELD(outlet_opening)
     FIELD(permeability_scale) FIELD(forchheimer_scale) FIELD(dispersion) FIELD(sco2_nusselt_multiplier) FIELD(heat_transfer_geometry)
+    if(value.forchheimer_scale_field.size) FIELD(forchheimer_scale_field)
 }
 template<class Archive,class Value> void walk(Archive& archive,Value& value,Full3DInput*) {
     FIELD(geometry) FIELD(topology) FIELD(a) FIELD(b) FIELD(solve_b)
