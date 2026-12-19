@@ -269,6 +269,148 @@ int check_per_cell_hx_transfer() {
         bad.geometry.cell_length_mm = 8.0 - 5e-10;
         (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt, {}, p::CaseScope3D::symmetric_v3);
     }, "per_cell_hx_transfer requires uniform L_bounds matching geometry.L_cell_mm"));
+
+    // Graded-L mode (per_cell=true, allow_nonuniform_cell_length=true, allow_coupled_lt_sensitivity=false).
+    const p::PreparationOptions opt_l{std::nullopt, true, false, true, true, false};
+    const p::PreparationOptions opt_lt{std::nullopt, true, false, true, true, true};
+    auto cfg_l = cfg;
+    cfg_l.geometry.cell_length_mm = 7.0;
+    cfg_l.geometry.wall_thickness_mm = 0.45;
+    cfg_l.continuous = p::ContinuousControls3D{
+        3, 1, std::nullopt, 2, false, {6.0, 8.0}, {0.45, 0.45},
+        {6.0, 7.0, 8.0, 0.45, 0.45, 0.45},
+    };
+    const auto out_l = p::prepare_flow_case_3d({cfg_l, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out_l.prepared.sides[0].forchheimer_scale_field.size() == 32);
+    CHECK(out_l.prepared.sides[0].drag_evidence.geometry_extrapolation);
+    CHECK(out_l.prepared.sides[0].drag_evidence.geometry_application == "graded-l-per-cell-rule-c");
+
+    // Exact (7.0, 0.6) under graded-L and coupled modes must NOT forge geometry_extrapolation or geometry_application.
+    auto cfg_76 = cfg;
+    cfg_76.grid.lengths = {.182, .042, .042};
+    cfg_76.geometry.cell_length_mm = 7.0;
+    cfg_76.geometry.wall_thickness_mm = 0.6;
+    cfg_76.sides[0].port.ends[0] = {.021, .042, std::nullopt, std::nullopt};
+    cfg_76.sides[0].port.ends[1] = {.021, .042, std::nullopt, std::nullopt};
+    cfg_76.sides[1].port.ends[0] = {.154, .042, std::nullopt, std::nullopt};
+    cfg_76.sides[1].port.ends[1] = {.028, .042, std::nullopt, std::nullopt};
+    cfg_76.continuous = p::ContinuousControls3D{
+        3, 1, std::nullopt, 2, false, {7.0, 7.0}, {0.6, 0.6},
+        {7.0, 7.0, 7.0, 0.6, 0.6, 0.6},
+    };
+    for (const auto& opt_cur : {opt_l, opt_lt}) {
+        const auto out_76 = p::prepare_flow_case_3d({cfg_76, std::nullopt}, opt_cur, {}, p::CaseScope3D::symmetric_v3);
+        CHECK(!out_76.prepared.sides[0].drag_evidence.geometry_extrapolation);
+        CHECK(out_76.prepared.sides[0].drag_evidence.geometry_application.empty());
+    }
+
+    // Constant-L graded-L away from (7.0, 0.6) must label graded-l-per-cell-rule-c.
+    auto cfg_l_const = cfg_76;
+    cfg_l_const.geometry.wall_thickness_mm = 0.55;
+    cfg_l_const.continuous = p::ContinuousControls3D{
+        3, 1, std::nullopt, 2, false, {7.0, 7.0}, {0.55, 0.55},
+        {7.0, 7.0, 7.0, 0.55, 0.55, 0.55},
+    };
+    const auto out_l_const = p::prepare_flow_case_3d({cfg_l_const, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out_l_const.prepared.sides[0].drag_evidence.geometry_extrapolation);
+    CHECK(out_l_const.prepared.sides[0].drag_evidence.geometry_application == "graded-l-per-cell-rule-c");
+
+    // Symmetric-y mean(L_ctrl) uses stored independent half controls.
+    auto cfg_sym = cfg_l;
+    cfg_sym.geometry.cell_length_mm = 6.5;
+    cfg_sym.continuous = p::ContinuousControls3D{
+        1, 3, std::nullopt, 2, true, {6.0, 7.0}, {0.45, 0.45},
+        {6.0, 7.0, 0.45, 0.45},
+    };
+    const auto out_sym = p::prepare_flow_case_3d({cfg_sym, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out_sym.prepared.sides[0].drag_evidence.geometry_application == "graded-l-per-cell-rule-c");
+
+    // Preflight warning formats L=[min, max]mm when L varies.
+    auto cfg_warn = cfg_l;
+    cfg_warn.sides[0].velocity_m_s = 22.0;
+    cfg_warn.sides[0].temperature_K = 300.0;
+    cfg_warn.sides[0].pressure_Pa = 450000.0;
+    const auto out_warn = p::prepare_flow_case_3d({cfg_warn, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+    bool found_l_range_warn = false;
+    for (const auto& w : out_warn.prepared.evidence.warnings) {
+        if (w.find("L=[") != std::string::npos && w.find("]mm") != std::string::npos) {
+            found_l_range_warn = true;
+            break;
+        }
+    }
+    CHECK(found_l_range_warn);
+
+    // Coupled (L, t) sensitivity mode: non-uniform and degenerate cases emit graded-lt-sensitivity.
+    auto cfg_lt = cfg_l;
+    cfg_lt.geometry.cell_length_mm = 7.0;
+    cfg_lt.geometry.wall_thickness_mm = 0.45;
+    cfg_lt.continuous = p::ContinuousControls3D{
+        3, 1, std::nullopt, 2, false, {6.0, 8.0}, {0.35, 0.55},
+        {6.0, 7.0, 8.0, 0.35, 0.45, 0.55},
+    };
+    const auto out_lt = p::prepare_flow_case_3d({cfg_lt, std::nullopt}, opt_lt, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out_lt.prepared.sides[0].drag_evidence.geometry_application == "graded-lt-sensitivity");
+    const auto out_lt_degen = p::prepare_flow_case_3d({cfg_l_const, std::nullopt}, opt_lt, {}, p::CaseScope3D::symmetric_v3);
+    CHECK(out_lt_degen.prepared.sides[0].drag_evidence.geometry_application == "graded-lt-sensitivity");
+
+    // Graded-L negative checks: uniform-t lock (5e-10 mm), mean(L_ctrl) mismatch, illegal option combos in 2D and 3D.
+    CHECK(expect_throws_msg([&] {
+        auto bad = cfg_l;
+        bad.geometry.wall_thickness_mm = 0.45 - 5e-10;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+    }, "allow_nonuniform_cell_length requires uniform t_bounds matching geometry.t_wall_mm"));
+    CHECK(expect_throws_msg([&] {
+        auto bad = cfg_l;
+        bad.geometry.cell_length_mm = 7.1;
+        (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+    }, "allow_nonuniform_cell_length requires geometry.L_cell_mm equal to mean(L_ctrl)"));
+
+    // L1: compensated summation keeps 21x21x21 = 9261 constant 6.9 mm controls within 1e-12 mm of 6.9 mm.
+    {
+        auto cfg_kahan = cfg_l;
+        cfg_kahan.geometry.cell_length_mm = 6.9;
+        cfg_kahan.geometry.wall_thickness_mm = 0.45;
+        std::vector<double> dec(9261 * 2, 0.45);
+        std::fill_n(dec.begin(), 9261, 6.9);
+        cfg_kahan.continuous = p::ContinuousControls3D{
+            21, 21, 21, 1, false, {6.9, 6.9}, {0.45, 0.45}, std::move(dec),
+        };
+        const auto out_kahan = p::prepare_flow_case_3d({cfg_kahan, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+        CHECK(out_kahan.prepared.sides[0].drag_evidence.geometry_application == "graded-l-per-cell-rule-c");
+    }
+
+    const p::PreparationOptions opt_bad_l{std::nullopt, true, false, false, true, false};
+    const p::PreparationOptions opt_bad_lt1{std::nullopt, true, false, false, false, true};
+    const p::PreparationOptions opt_bad_lt2{std::nullopt, true, false, true, false, true};
+    const p::PreparationOptions opt_bad_lt3{std::nullopt, true, false, false, true, true};
+    for (const auto& bad_opt : {opt_bad_l, opt_bad_lt1, opt_bad_lt3}) {
+        CHECK(expect_throws_msg([&] {
+            (void)p::prepare_flow_case_2d({cfg2, std::nullopt}, bad_opt, {});
+        }, "allow_nonuniform_cell_length and allow_coupled_lt_sensitivity require per_cell_hx_transfer"));
+    }
+    const std::array<std::pair<p::PreparationOptions, const char*>, 4> bad_3d_opts{{
+        {opt_bad_l, "require per_cell_hx_transfer=true"},
+        {opt_bad_lt1, "require per_cell_hx_transfer=true"},
+        {opt_bad_lt2, "allow_coupled_lt_sensitivity requires allow_nonuniform_cell_length=true"},
+        {opt_bad_lt3, "require per_cell_hx_transfer=true"},
+    }};
+    for (const auto& entry : bad_3d_opts) {
+        const auto& bad_opt = entry.first;
+        const auto& expected_msg = entry.second;
+        CHECK(expect_throws_msg([&] {
+            (void)p::prepare_case_3d(cfg_l, bad_opt, {}, p::CaseScope3D::symmetric_v3);
+        }, expected_msg));
+        CHECK(expect_throws_msg([&] {
+            (void)p::prepare_inlet_mass_capacities_3d(cfg_l, bad_opt, {}, p::CaseScope3D::symmetric_v3);
+        }, expected_msg));
+        // Must reject illegal options even when explicit_targets and stored mass flows are empty.
+        CHECK(expect_throws_msg([&] {
+            (void)p::resolve_inlet_flow_3d({cfg_l, std::nullopt}, bad_opt, {}, p::CaseScope3D::symmetric_v3);
+        }, expected_msg));
+        CHECK(expect_throws_msg([&] {
+            (void)p::prepare_flow_case_3d({cfg_l, std::nullopt}, bad_opt, {}, p::CaseScope3D::symmetric_v3);
+        }, expected_msg));
+    }
     return 0;
 }
 

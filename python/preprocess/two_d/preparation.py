@@ -221,9 +221,16 @@ def _execute(config, operation, *, targets=None, case_id=None, start_observation
         from tm1.physical_models.sigmoid_field import load_default_table
         return load_default_table(topology, resolution, lengths, walls, image)
 
+    per_cell = bool(config.flags.per_cell_hx_transfer)
+    allow_nonuniform_l = per_cell and bool(
+        config.flags.graded_l_study or config.flags.graded_lt_sensitivity_study
+    )
+    allow_coupled_lt = per_cell and bool(config.flags.graded_lt_sensitivity_study)
     return native_preparation.run_preparation(operation, source, chi=chi, allow=allow, validate=host_input,
         policy=observers, load_table=load_table, water_error=WaterStateError, finish=finish,
-        per_cell_hx_transfer=bool(config.flags.per_cell_hx_transfer))
+        per_cell_hx_transfer=per_cell,
+        allow_nonuniform_cell_length=allow_nonuniform_l,
+        allow_coupled_lt_sensitivity=allow_coupled_lt)
 
 
 def prepare_case(config, *, case_id):

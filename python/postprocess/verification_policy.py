@@ -191,7 +191,7 @@ def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: s
             av, mv = df_app_side.get(key), df_meta_side.get(key)
             if av is not None and mv is not None and av != mv:
                 conflict = True
-        for key in ('scale_F', 'scale_F_min', 'scale_F_max'):
+        for key in ('scale_K', 'scale_F', 'scale_F_min', 'scale_F_max'):
             av, mv = df_app_side.get(key), df_meta_side.get(key)
             if (av is not None and mv is not None and not isinstance(av, bool) and not isinstance(mv, bool)
                     and isinstance(av, (int, float)) and isinstance(mv, (int, float))
@@ -391,21 +391,29 @@ def detect_transfer_and_extrapolation_flags(
     if not isinstance(df_meta, Mapping):
         df_meta = {}
     meta_mode = df_meta.get('mode') or (params.get('df_mode') if isinstance(params, Mapping) else None)
-    from tm1.data_types.persistence_validation import audit_result_rule_c
-    layer_a, layer_b, rule_c_issues = audit_result_rule_c(field_metadata)
+    from tm1.data_types.persistence_validation import audit_study_rule_c
+    study_kind, layer_a, layer_b, rule_c_issues = audit_study_rule_c(field_metadata)
     if rule_c_issues:
-        transfer_flags.append('graded_t_provenance_invalid')
+        invalid_flag = 'graded_t_provenance_invalid' if study_kind == 'graded_t' else 'graded_l_provenance_invalid'
+        transfer_flags.append(invalid_flag)
         transfer_sources.append({
             'side': 'shared',
-            'flag': 'graded_t_provenance_invalid',
+            'flag': invalid_flag,
             'reason': rule_c_issues[0],
         })
     if layer_a or layer_b:
-        transfer_flags.append('graded_t_uncalibrated_closures')
+        study_flag = 'graded_t_uncalibrated_closures' if study_kind == 'graded_t' else 'graded_l_uncalibrated_closures'
+        transfer_flags.append(study_flag)
         transfer_sources.append({
             'side': 'shared',
-            'flag': 'graded_t_uncalibrated_closures',
+            'flag': study_flag,
         })
+        if study_kind == 'graded_lt_sensitivity':
+            transfer_flags.append('graded_lt_sensitivity_mode')
+            transfer_sources.append({
+                'side': 'shared',
+                'flag': 'graded_lt_sensitivity_mode',
+            })
 
     drag_sources: dict[str, Any] = {}
     for side in ('A', 'B'):
@@ -664,7 +672,9 @@ def detect_transfer_and_extrapolation_flags(
             text = str(item)
             if text in ('size_transfer', 'unknown_port_transfer', 'water_geometry_transfer',
                         'air_geometry_transfer', 'graded_t_per_cell_rule_c',
-                        'graded_t_uncalibrated_closures'):
+                        'graded_t_uncalibrated_closures', 'graded_l_per_cell_rule_c',
+                        'graded_l_uncalibrated_closures', 'graded_lt_sensitivity',
+                        'graded_lt_sensitivity_mode'):
                 transfer_exceptions.append(text)
 
     speed_adm = acceptance.get('df_speed_admission')

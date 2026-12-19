@@ -220,10 +220,15 @@ def _copy_case(result):
 
 
 def run_preparation(action, source, *, chi, allow, validate, policy, water_error,
-                    per_cell_hx_transfer=False):
+                    per_cell_hx_transfer=False, allow_nonuniform_cell_length=False,
+                    allow_coupled_lt_sensitivity=False):
     """Run one 3D preparation operation and return detached Python values."""
     options = (2 if policy.chi_error is not None else int(chi is not None), bool(allow), 0. if chi is None else float(chi))
-    if per_cell_hx_transfer:
+    if allow_coupled_lt_sensitivity:
+        options = (*options, bool(per_cell_hx_transfer), bool(allow_nonuniform_cell_length), True)
+    elif allow_nonuniform_cell_length:
+        options = (*options, bool(per_cell_hx_transfer), True)
+    elif per_cell_hx_transfer:
         options = (*options, True)
     with host.volume_operation(action, source, options, validate, policy, water_error) as result:
         if action == 'prepare_inlet_mass_capacities':

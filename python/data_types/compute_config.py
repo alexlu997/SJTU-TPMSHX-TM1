@@ -483,6 +483,10 @@ class FeatureFlags:
     per_cell_hx_transfer: bool = False
     # Mark this case as a graded-t study; results remain exploration-only.
     graded_t_study: bool = False
+    # Mark this case as a graded-L study; results remain exploration-only.
+    graded_l_study: bool = False
+    # Mark this case as a coupled (L, t) sensitivity study; exploration-only and excluded from optimization.
+    graded_lt_sensitivity_study: bool = False
 
 
 def validate_fixed_port_grid(cells, *, nx, is_3d, port_wall_refine):
@@ -521,11 +525,67 @@ def _extract_continuous_halves(continuous_field):
 
 def graded_t_mean_wall_mm(continuous_field) -> float | None:
     """Return the arithmetic mean of continuous t controls in mm, or None if malformed."""
+    from math import fsum
+
     halves = _extract_continuous_halves(continuous_field)
     if halves is None:
         return None
     _, t_ctrl = halves
-    return float(sum(t_ctrl) / len(t_ctrl))
+    return float(fsum(t_ctrl) / len(t_ctrl))
+
+
+def graded_l_mean_cell_mm(continuous_field) -> float | None:
+    """Return the arithmetic mean of continuous L controls in mm, or None if malformed."""
+    from math import fsum
+
+    halves = _extract_continuous_halves(continuous_field)
+    if halves is None:
+        return None
+    l_ctrl, _ = halves
+    return float(fsum(l_ctrl) / len(l_ctrl))
+
+
+def validate_continuous_field_spec(spec, *, is_3d: bool = True) -> str | None:
+    """Validate continuous_field layout, bounds, and every control value against [4, 8] x [0.3, 0.6] mm."""
+    from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
+
+    required = {'x_decision', 'n_ctrl_x', 'n_ctrl_y', 'symmetric_y',
+                'spline_order', 'L_bounds', 't_bounds'}
+    if not isinstance(spec, Mapping):
+        return 'Continuous field config must be a mapping'
+    allowed_extra = {'n_ctrl_z'} if is_3d else set()
+    if not required <= set(spec) or set(spec) - required - allowed_extra:
+        return f'Continuous field config requires {sorted(required)} and optional n_ctrl_z'
+    control_keys = ('n_ctrl_x', 'n_ctrl_y') + (('n_ctrl_z',) if 'n_ctrl_z' in spec else ())
+    for name in (*control_keys, 'spline_order'):
+        if type(spec[name]) is not int:
+            return f'Continuous field {name} must be an integer'
+    order = spec['spline_order']
+    if not 1 <= order <= 3:
+        return 'Continuous field spline_order must be 1..3'
+    if any(spec[name] < 1 for name in control_keys):
+        return 'Continuous field needs >=1 controls per axis'
+    if type(spec['symmetric_y']) is not bool:
+        return 'Continuous field symmetric_y must be boolean'
+    for name in ('x_decision', 'L_bounds', 't_bounds'):
+        values = spec[name]
+        if not isinstance(values, (list, tuple)) or any(not _is_finite_real(v) for v in values):
+            return f'Continuous field {name} must be a sequence of finite numbers'
+    for name, resource in (('L_bounds', TRAIN_L), ('t_bounds', TRAIN_T)):
+        bounds = spec[name]
+        if len(bounds) != 2 or not resource[0] <= float(bounds[0]) <= float(bounds[1]) <= resource[1]:
+            return f'Continuous field {name} must be ordered within {resource} mm'
+    ny = (spec['n_ctrl_y'] + 1) // 2 if spec['symmetric_y'] else spec['n_ctrl_y']
+    count = spec['n_ctrl_x'] * ny * spec.get('n_ctrl_z', 1)
+    if len(spec['x_decision']) != 2 * count:
+        return f'Continuous field x_decision must contain {2 * count} values'
+    l_lo, l_hi = float(spec['L_bounds'][0]), float(spec['L_bounds'][1])
+    t_lo, t_hi = float(spec['t_bounds'][0]), float(spec['t_bounds'][1])
+    if any(not (l_lo <= float(v) <= l_hi) for v in spec['x_decision'][:count]):
+        return 'Continuous field L control values must lie within L_bounds'
+    if any(not (t_lo <= float(v) <= t_hi) for v in spec['x_decision'][count:]):
+        return 'Continuous field t control values must lie within t_bounds'
+    return None
 
 
 def validate_uniform_graded_l_mm(continuous_field, l_cell_mm: float, geom_tol_mm: float) -> str | None:
@@ -545,6 +605,26 @@ def validate_uniform_graded_l_mm(continuous_field, l_cell_mm: float, geom_tol_mm
     if (abs(l_lo - l_ref) > geom_tol_mm or abs(l_hi - l_ref) > geom_tol_mm
             or any(abs(val - l_ref) > geom_tol_mm for val in l_ctrl)):
         return 'graded_t_study requires uniform L controls matching geometry.L_cell_mm'
+    return None
+
+
+def validate_uniform_graded_t_mm(continuous_field, t_wall_mm: float, geom_tol_mm: float) -> str | None:
+    """Return an error message if graded-L t bounds or controls depart from uniform t_wall_mm."""
+    if not _is_finite_real(t_wall_mm):
+        return 'graded_l_study requires finite t_wall_mm'
+    halves = _extract_continuous_halves(continuous_field)
+    if halves is None:
+        return 'graded_l_study requires valid continuous_field control layout'
+    t_bounds = continuous_field.get('t_bounds')
+    if (not isinstance(t_bounds, (list, tuple)) or len(t_bounds) != 2
+            or not all(_is_finite_real(v) for v in t_bounds)):
+        return 'graded_l_study requires finite two-element t_bounds'
+    t_lo, t_hi = float(t_bounds[0]), float(t_bounds[1])
+    t_ref = float(t_wall_mm)
+    _, t_ctrl = halves
+    if (abs(t_lo - t_ref) > geom_tol_mm or abs(t_hi - t_ref) > geom_tol_mm
+            or any(abs(val - t_ref) > geom_tol_mm for val in t_ctrl)):
+        return 'graded_l_study requires uniform t controls matching geometry.t_wall_mm'
     return None
 
 
@@ -652,6 +732,10 @@ class ComputeConfig:
             data['flags'].pop('per_cell_hx_transfer')
         if not self.flags.graded_t_study:
             data['flags'].pop('graded_t_study')
+        if not self.flags.graded_l_study:
+            data['flags'].pop('graded_l_study')
+        if not self.flags.graded_lt_sensitivity_study:
+            data['flags'].pop('graded_lt_sensitivity_study')
         return data
 
     def to_json(self, path: Union[str, Path]) -> None:
@@ -874,7 +958,9 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             ('flags.port_wall_refine', flags.port_wall_refine),
             ('flags.variable_rho_cp', flags.variable_rho_cp),
             ('flags.per_cell_hx_transfer', flags.per_cell_hx_transfer),
-            ('flags.graded_t_study', flags.graded_t_study)):
+            ('flags.graded_t_study', flags.graded_t_study),
+            ('flags.graded_l_study', flags.graded_l_study),
+            ('flags.graded_lt_sensitivity_study', flags.graded_lt_sensitivity_study)):
         if type(value) is not bool:
             raise ValueError(f'ComputeConfig.{name} must be boolean')
     for name in ('Nx', 'Ny', 'Nz', 'max_iter_simple', 'max_outer_ltne'):
@@ -1046,28 +1132,72 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
     if not TRAIN_L[0] <= ge.L_cell_mm <= TRAIN_L[1] or not TRAIN_T[0] <= ge.t_wall_mm <= TRAIN_T[1]:
         raise ValueError(f'V2 geometry must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
 
-    if flags.per_cell_hx_transfer and not flags.graded_t_study:
-        raise ValueError('ComputeConfig.flags.per_cell_hx_transfer requires flags.graded_t_study=True')
-    if flags.graded_t_study:
+    active_studies = [
+        name for name, enabled in (
+            ('graded_t_study', flags.graded_t_study),
+            ('graded_l_study', flags.graded_l_study),
+            ('graded_lt_sensitivity_study', flags.graded_lt_sensitivity_study),
+        )
+        if enabled
+    ]
+    if len(active_studies) > 1:
+        raise ValueError(f'ComputeConfig.flags study modes are mutually exclusive: {active_studies}')
+    if flags.per_cell_hx_transfer and not active_studies:
+        raise ValueError(
+            'ComputeConfig.flags.per_cell_hx_transfer requires flags.graded_t_study=True, '
+            'flags.graded_l_study=True, or flags.graded_lt_sensitivity_study=True'
+        )
+    if active_studies:
+        study_flag = active_studies[0]
         if not is_3d():
-            raise ValueError('ComputeConfig.flags.graded_t_study requires 3D (solver.Nz >= 2)')
+            raise ValueError(f'ComputeConfig.flags.{study_flag} requires 3D (solver.Nz >= 2)')
         if not (zones.enabled and zones.axis == 'continuous' and isinstance(zones.config, dict)):
-            raise ValueError('ComputeConfig.flags.graded_t_study requires enabled continuous zones')
+            raise ValueError(f'ComputeConfig.flags.{study_flag} requires enabled continuous zones')
         if ge.delta_levelset != 0.0:
-            raise ValueError('ComputeConfig.flags.graded_t_study requires delta_levelset=0')
+            raise ValueError(f'ComputeConfig.flags.{study_flag} requires delta_levelset=0')
         spec = zones.config
         l_lo, l_hi = spec['L_bounds']
         t_lo, t_hi = spec['t_bounds']
         if not (TRAIN_L[0] <= l_lo <= l_hi <= TRAIN_L[1]) or not (TRAIN_T[0] <= t_lo <= t_hi <= TRAIN_T[1]):
-            raise ValueError(f'graded_t_study L/t bounds must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
+            raise ValueError(f'{study_flag} L/t bounds must lie inside the CFD grid: {CASE_GEOMETRY_LIMITS}')
         from tm1.model_configs.model_parameters import load_preparation_df_parameters
         geom_tol = float(load_preparation_df_parameters()['hx']['geometry_absolute_tolerance_mm'])
-        l_err = validate_uniform_graded_l_mm(spec, ge.L_cell_mm, geom_tol)
-        if l_err is not None:
-            raise ValueError(f'ComputeConfig.flags.{l_err}')
-        mean_t_mm = graded_t_mean_wall_mm(spec)
-        if mean_t_mm is None or abs(ge.t_wall_mm - mean_t_mm) > geom_tol:
-            raise ValueError('ComputeConfig.flags.graded_t_study requires geometry.t_wall_mm equal to mean(t_ctrl)')
+        if study_flag == 'graded_t_study':
+            l_err = validate_uniform_graded_l_mm(spec, ge.L_cell_mm, geom_tol)
+            if l_err is not None:
+                raise ValueError(f'ComputeConfig.flags.{l_err}')
+            mean_t_mm = graded_t_mean_wall_mm(spec)
+            if mean_t_mm is None or abs(ge.t_wall_mm - mean_t_mm) > geom_tol:
+                raise ValueError('ComputeConfig.flags.graded_t_study requires geometry.t_wall_mm equal to mean(t_ctrl)')
+        elif study_flag == 'graded_l_study':
+            if ge.tpms != 'Gyroid' or (fluid_a.type, fluid_b.type) != ('air', 'water'):
+                raise ValueError('ComputeConfig.flags.graded_l_study requires Gyroid with air (A) and water (B)')
+            if df_mode == 'experimental' and not flags.per_cell_hx_transfer:
+                raise ValueError(
+                    "ComputeConfig.flags.graded_l_study with df_mode='experimental' requires "
+                    'flags.per_cell_hx_transfer=True'
+                )
+            t_err = validate_uniform_graded_t_mm(spec, ge.t_wall_mm, geom_tol)
+            if t_err is not None:
+                raise ValueError(f'ComputeConfig.flags.{t_err}')
+            mean_l_mm = graded_l_mean_cell_mm(spec)
+            if mean_l_mm is None or abs(ge.L_cell_mm - mean_l_mm) > geom_tol:
+                raise ValueError('ComputeConfig.flags.graded_l_study requires geometry.L_cell_mm equal to mean(L_ctrl)')
+        else:
+            if not flags.per_cell_hx_transfer:
+                raise ValueError(
+                    'ComputeConfig.flags.graded_lt_sensitivity_study requires flags.per_cell_hx_transfer=True'
+                )
+            mean_l_mm = graded_l_mean_cell_mm(spec)
+            if mean_l_mm is None or abs(ge.L_cell_mm - mean_l_mm) > geom_tol:
+                raise ValueError(
+                    'ComputeConfig.flags.graded_lt_sensitivity_study requires geometry.L_cell_mm equal to mean(L_ctrl)'
+                )
+            mean_t_mm = graded_t_mean_wall_mm(spec)
+            if mean_t_mm is None or abs(ge.t_wall_mm - mean_t_mm) > geom_tol:
+                raise ValueError(
+                    'ComputeConfig.flags.graded_lt_sensitivity_study requires geometry.t_wall_mm equal to mean(t_ctrl)'
+                )
     if flags.per_cell_hx_transfer:
         if df_mode != 'experimental':
             raise ValueError("ComputeConfig.flags.per_cell_hx_transfer requires df_mode='experimental'")
