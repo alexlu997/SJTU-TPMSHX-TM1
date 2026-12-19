@@ -394,7 +394,9 @@ int check_per_cell_hx_transfer() {
         {opt_bad_lt2, "allow_coupled_lt_sensitivity requires allow_nonuniform_cell_length=true"},
         {opt_bad_lt3, "require per_cell_hx_transfer=true"},
     }};
-    for (const auto& [bad_opt, expected_msg] : bad_3d_opts) {
+    for (const auto& entry : bad_3d_opts) {
+        const auto& bad_opt = entry.first;
+        const auto& expected_msg = entry.second;
         CHECK(expect_throws_msg([&] {
             (void)p::prepare_case_3d(cfg_l, bad_opt, {}, p::CaseScope3D::symmetric_v3);
         }, expected_msg));
