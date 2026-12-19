@@ -1070,3 +1070,198 @@ def test_astra_r1_l1_compensated_mean_and_raw_mm_tolerance():
         cur.validate()
         case = prepare_case(cur, case_id=f'l1-{idx}')
         assert 'forchheimer_scale_A' in case.design_fields
+
+
+def test_astra_r2_h1_h2_m1_m2_counterexamples(tmp_path):
+    """Reproduce every Astra r2 counterexample across all 7 reload paths, case I/O, pre-solve, and admission."""
+    from tm1.data_types.persistence_validation import audit_study_rule_c
+
+    def _assert_result_rejected_all_7(bad_res, tag: str, *, full_only: bool = False) -> None:
+        with pytest.raises(ValueError):
+            save_result(bad_res, tmp_path / f'r2_save_{tag}.h5')
+        raw_path = tmp_path / f'r2_raw_{tag}.h5'
+        hdf5_data.write_record(raw_path, bad_res, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result(raw_path)
+        if not full_only:
+            with pytest.raises(ValueError):
+                load_result_header(raw_path, include_model_parameters=True)
+            with pytest.raises(ValueError):
+                load_result_header(raw_path, include_model_parameters=False)
+            with pytest.raises(ValueError):
+                load_result_field(raw_path, 'Ta')
+            with pytest.raises(ValueError):
+                load_result_design_field(raw_path, 'L_field_m')
+            with pytest.raises(ValueError):
+                load_result_design_field(raw_path, 't_field_m')
+        _, _, _, issues = audit_study_rule_c(bad_res.metadata, bad_res.grid)
+        assert issues, tag
+        qual, _, pol = _audit_policy(bad_res, allow_transfer=True)
+        assert qual['design']['eligible'] is False, tag
+        assert qual['optimization']['passed'] is False, tag
+        assert pol['formal_eligible'] is False, tag
+        assert pol['exploration_eligible'] is False, tag
+
+    case_a = prepare_case(_graded_l_cfg(nx=8, ny=6, nz=3, per_cell=False, df_mode='cfd_smooth', t_mm=0.35), case_id='r2-A')
+    case_b = prepare_case(_graded_l_cfg(nx=8, ny=6, nz=3), case_id='r2-B')
+    res_a = run_case(case_a)
+    res_b = run_case(case_b)
+
+    # Non-uniform grid Layer A explicit scalar_sf_const_air fixture.
+    cfg_vol = _graded_l_cfg(
+        l_ctrl=[6.0, 6.2, 8.0], t_mm=0.35, nx=12, ny=10, nz=9,
+        per_cell=False, df_mode='cfd_smooth',
+        fixed_port_x_cells=(2, 3, 2, 3, 2),
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.140, in_w=0.040, out_ctr=0.042, out_w=0.040),
+    )
+    case_c = prepare_case(cfg_vol, case_id='r2-vol')
+    dx, dy, dz = (case_c.grid['d' + ax] for ax in 'xyz')
+    vol = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
+    l_vol = float(np.average(case_c.design_fields['L_field_m'] * 1e3, weights=vol))
+    sf_vol = float(_native_df.gyroid_air_hx_sf(l_vol, 0.35))
+    case_s = _tamper_case(
+        case_c,
+        parameters_patch=lambda p: p.__setitem__(
+            'df_application',
+            {
+                'A': {'scale_K': 1.0, 'scale_F': sf_vol, 'scale_F_mode': 'scalar', 'sensitivity_variant': 'scalar_sf_const_air'},
+                'B': {'scale_K': 1.0, 'scale_F': _WATER_GYROID_SF, 'scale_F_mode': 'scalar'},
+            },
+        ),
+    )
+    res_s = run_case(case_s)
+    _, _, pol_s = _audit_policy(res_s, allow_transfer=True)
+    assert pol_s['formal_eligible'] is False and pol_s['exploration_eligible'] is True
+
+    # --- R2-H1: null/corrupt study_execution, missing/non-mapping effective_settings, corrupt config_snapshot.flags ---
+    def _strip_l(p):
+        p.pop('graded_l_study')
+        p.pop('study_reference_geometry_mm')
+
+    def _null_identity(m):
+        _strip_l(m['parameters'])
+        m['effective_settings']['study_execution'] = None
+
+    for tag, patch_fn in (
+        ('h1_null_identity', _null_identity),
+        ('h1_pop_eff', lambda m: m.pop('effective_settings')),
+        ('h1_eff_zero', lambda m: m.__setitem__('effective_settings', 0)),
+        ('h1_strip_and_eff_zero', lambda m: (_strip_l(m['parameters']), m.__setitem__('effective_settings', 0))),
+    ):
+        _assert_result_rejected_all_7(_tamper_result(res_a, metadata_patch=patch_fn), tag)
+
+    snap_null = mutable_data(case_a.config_snapshot)
+    snap_null['flags'] = None
+    bad_case_snap = replace(_tamper_case(case_a, parameters_patch=_strip_l), config_snapshot=snap_null)
+    with pytest.raises(ValueError, match='config_snapshot.flags'):
+        save_case(bad_case_snap, tmp_path / 'r2_h1_snap_null.h5')
+    raw_snap = tmp_path / 'r2_h1_snap_null_raw.h5'
+    hdf5_data.write_record(raw_snap, bad_case_snap, 'CaseData')
+    with pytest.raises(ValueError, match='config_snapshot.flags'):
+        load_case(raw_snap)
+    with pytest.raises(ValueError, match='config_snapshot.flags'):
+        run_case(bad_case_snap)
+
+    # --- R2-H2: 2*K_m2, K_m2[::-1], orphan applied_K, cross-copy K mismatch, and pre-solve packed K tampering ---
+    for tag, d_patch in (
+        ('h2_k_double', lambda d: d.__setitem__('K_m2', 2.0 * d['K_m2'])),
+        ('h2_k_flipped', lambda d: d.__setitem__('K_m2', np.ascontiguousarray(d['K_m2'][::-1]))),
+    ):
+        bad_c = _tamper_case(case_b, design_patch=d_patch)
+        with pytest.raises(ValueError, match='K_m2'):
+            save_case(bad_c, tmp_path / f'r2_{tag}_case.h5')
+        raw_c = tmp_path / f'r2_{tag}_raw_case.h5'
+        hdf5_data.write_record(raw_c, bad_c, 'CaseData')
+        with pytest.raises(ValueError, match='K_m2'):
+            load_case(raw_c)
+        with pytest.raises(ValueError, match='K_m2'):
+            run_case(bad_c)
+        # Also reject tampered K_m2 on full FieldResult load & audit (header/partial loads do not load K_m2 payload).
+        bad_r = _tamper_result(res_b, metadata_patch=lambda m, fn=d_patch: fn(m['design_fields']))
+        _assert_result_rejected_all_7(bad_r, f'{tag}_res', full_only=True)
+
+    # Packed permeability tampered after pack_input must be caught by saved_volume.finish_saved_case.
+    from tm1.data_types.compute_config import Sco2NuConfig
+    nu_b = Sco2NuConfig(**case_b.parameters['sco2_nu'])
+    shape_b = tuple(len(case_b.grid['d' + ax]) for ax in 'xyz')
+    packed_b = saved_volume.pack_input(case_b, shape_b, 7.0, nu_b)
+    packed_b['fields']['permeability'] = np.ascontiguousarray(packed_b['fields']['permeability'][::-1])
+    with pytest.raises(ValueError, match='packed permeability'):
+        saved_volume.finish_saved_case(case_b, packed_b, 7.0, 0.35, nu_b)
+
+    def _orphan_k(m):
+        row = m['parameters']['df_application']['B']
+        row.pop('base_K')
+        row['applied_K']['max'] = 999.0
+
+    def _cross_copy_k_mismatch(m):
+        for k_name in ('base_K', 'applied_K'):
+            m['df_metadata']['A'][k_name] = {
+                'min': 2.0 * m['df_metadata']['A'][k_name]['min'],
+                'max': 2.0 * m['df_metadata']['A'][k_name]['max'],
+            }
+
+    for tag, patch_fn in (
+        ('h2_orphan_k', _orphan_k),
+        ('h2_cross_copy_k', _cross_copy_k_mismatch),
+    ):
+        _assert_result_rejected_all_7(_tamper_result(res_b, metadata_patch=patch_fn), tag)
+
+    # --- R2-M1: 3 mutually exclusive study sub-modes ---
+    # (1) Plain Layer A smooth rejects effective_settings.flow.sides.B.scale_F = 2.0.
+    _assert_result_rejected_all_7(
+        _tamper_result(res_a, metadata_patch=lambda m: m['effective_settings']['flow']['sides']['B'].__setitem__('scale_F', 2.0)),
+        'm1_plain_eff_b_sf2',
+    )
+
+    # (2) Layer B forbids sensitivity_variant on case, solve, result, and study_execution.
+    bad_b_var_case = _tamper_case(
+        case_b,
+        parameters_patch=lambda p: p['df_application']['A'].__setitem__('sensitivity_variant', 'scalar_sf_const_air'),
+    )
+    with pytest.raises(ValueError, match='sensitivity_variant'):
+        save_case(bad_b_var_case, tmp_path / 'r2_m1_b_var_case.h5')
+    raw_bv = tmp_path / 'r2_m1_b_var_raw.h5'
+    hdf5_data.write_record(raw_bv, bad_b_var_case, 'CaseData')
+    with pytest.raises(ValueError, match='sensitivity_variant'):
+        load_case(raw_bv)
+    with pytest.raises(ValueError, match='sensitivity_variant'):
+        run_case(bad_b_var_case)
+    _assert_result_rejected_all_7(
+        _tamper_result(res_b, metadata_patch=lambda m: m['effective_settings']['study_execution'].__setitem__('sensitivity_variant', 'scalar_sf_const_air')),
+        'm1_layer_b_eff_study_var',
+    )
+
+    # (3) Stripping sensitivity_variant and setting scale_F=2 on all copies + eff rejected across all 7 paths (and on CaseData).
+    def _hide_scalar_variant(m):
+        copies = (m['parameters']['df_application'], m['df_metadata'], m['diagnostics']['df_metadata'])
+        for root in copies:
+            root['A'].pop('sensitivity_variant')
+        m['effective_settings']['study_execution'].pop('sensitivity_variant')
+        for root in (*copies, m['effective_settings']['flow']['sides']):
+            for side in 'AB':
+                row = root[side]
+                row['scale_F'] = 2.0
+                if 'applied_cF' in row:
+                    row['applied_cF'] = {k: 2.0 * v for k, v in row['base_cF'].items()}
+
+    _assert_result_rejected_all_7(_tamper_result(res_s, metadata_patch=_hide_scalar_variant), 'm1_hide_variant_2_2')
+    bad_s_strip_case = _tamper_case(case_s, parameters_patch=lambda p: p['df_application']['A'].pop('sensitivity_variant'))
+    with pytest.raises(ValueError, match='scale_F'):
+        save_case(bad_s_strip_case, tmp_path / 'r2_m1_strip_case.h5')
+
+    # --- R2-M2: missing or non-mapping parent rows & solved status across both layers ---
+    for tag, patch_fn in (
+        ('m2_b_pop_eff_b', lambda m: m['effective_settings']['flow']['sides'].pop('B')),
+        ('m2_b_df_meta_b_42', lambda m: m['df_metadata'].__setitem__('B', 42)),
+        ('m2_b_diag_meta_b_42', lambda m: m['diagnostics']['df_metadata'].__setitem__('B', 42)),
+    ):
+        _assert_result_rejected_all_7(_tamper_result(res_b, metadata_patch=patch_fn), tag)
+
+    for tag, patch_fn in (
+        ('m2_s_eff_b_unsolved', lambda m: m['effective_settings']['flow']['sides']['B'].__setitem__('solved', False)),
+        ('m2_s_pop_eff_b', lambda m: m['effective_settings']['flow']['sides'].pop('B')),
+        ('m2_s_df_meta_b_42', lambda m: m['df_metadata'].__setitem__('B', 42)),
+        ('m2_s_diag_meta_b_42', lambda m: m['diagnostics']['df_metadata'].__setitem__('B', 42)),
+    ):
+        _assert_result_rejected_all_7(_tamper_result(res_s, metadata_patch=patch_fn), tag)

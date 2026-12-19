@@ -338,8 +338,8 @@ def pack_input(case, shape, cell_mm, nu):
     )
 
 
-def _verify_packed_sides(case, sides, shape):
-    """Verify packed side inputs match validated case scale-field and water-scalar contracts."""
+def _verify_packed_sides(case, sides, shape, *, fields=None):
+    """Verify packed side inputs match validated case scale-field, K_m2, and water-scalar contracts."""
     from tm1.data_types.persistence_validation import forchheimer_scale_digest
     from tm1.model_configs.model_parameters import load_preparation_df_parameters
 
@@ -360,6 +360,14 @@ def _verify_packed_sides(case, sides, shape):
         for label, side_row in (('A', side_a), ('B', side_b)):
             if not math.isclose(number(side_row['scales'][0]), 1.0, rel_tol=0.0, abs_tol=1e-15):
                 raise ValueError(f'packed side {label} in graded study mode requires scale_K=1.0')
+        if fields is not None:
+            packed_k = fields.get('permeability')
+            expected_k = np.asarray(case.design_fields['K_m2'], dtype=np.float64)
+            if packed_k is None:
+                raise ValueError('packed study case requires permeability field')
+            arr_k = np.asarray(packed_k)
+            if arr_k.dtype.kind != 'f' or arr_k.shape != tuple(shape) or not np.array_equal(arr_k, expected_k):
+                raise ValueError('packed permeability disagrees with validated case K_m2 field')
     if not field_mode:
         if field_a is not None and np.asarray(field_a).size != 0:
             raise ValueError('scalar scale_F_mode forbids packed forchheimer_scale_field on side A')
@@ -404,7 +412,7 @@ def finish_saved_case(case, data, cell_mm, wall_mm, nu):
         raise ValueError('packed solve_b disagrees with validated case fluid_B_cfg')
     if case.parameters.get('per_cell_hx_transfer') and packed_solve_b is not True:
         raise ValueError('per_cell_hx_transfer requires solve_b=True')
-    _verify_packed_sides(case, data['sides'], data['shape'])
+    _verify_packed_sides(case, data['sides'], data['shape'], fields=data['fields'])
     cfg = case.parameters
     prepared = cfg['prepared']
     ranges = _ranges(case.metadata.get('applicability_inputs', ()))

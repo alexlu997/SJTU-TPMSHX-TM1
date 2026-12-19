@@ -150,11 +150,14 @@ def _study_execution_identity(cfg):
         per_cell_hx_transfer=bool(cfg.get('per_cell_hx_transfer', False)),
         df_mode=str(cfg.get('df_mode', 'cfd_smooth')),
     )
-    app_a = (cfg.get('df_application') or {}).get('A')
-    if isinstance(app_a, Mapping):
-        variant = app_a.get('sensitivity_variant')
-        if variant is not None:
-            identity['sensitivity_variant'] = str(variant)
+    if (
+        mode == 'graded_l'
+        and not cfg.get('per_cell_hx_transfer', False)
+        and cfg.get('df_mode', 'cfd_smooth') == 'cfd_smooth'
+    ):
+        app_a = (cfg.get('df_application') or {}).get('A')
+        if isinstance(app_a, Mapping) and app_a.get('sensitivity_variant') == 'scalar_sf_const_air':
+            identity['sensitivity_variant'] = 'scalar_sf_const_air'
     return identity
 
 
