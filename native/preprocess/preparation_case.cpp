@@ -2153,9 +2153,14 @@ CaseInput3D validate_3d(CaseInput3D input,CaseScope3D scope,bool allow_mass=fals
             const auto half_y=ctrl.symmetric_y?ctrl.ny/2+ctrl.ny%2:ctrl.ny;
             const auto half=count(count(ctrl.nx,half_y),ctrl.nz.value_or(1));
             const auto control_mean=[&](std::size_t offset) {
-                double sum=0.;
-                for (std::size_t idx=0;idx<half;++idx) sum+=ctrl.decision_mm[offset+idx];
-                return sum/static_cast<double>(half);
+                double sum=0.,comp=0.;
+                for (std::size_t idx=0;idx<half;++idx) {
+                    const double val=ctrl.decision_mm[offset+idx];
+                    const double next=sum+val;
+                    comp+=std::abs(sum)>=std::abs(val)?(sum-next)+val:(val-next)+sum;
+                    sum=next;
+                }
+                return (sum+comp)/static_cast<double>(half);
             };
             if (!options.allow_nonuniform_cell_length) {
                 if (std::abs(ctrl.cell_bounds_mm[0]-input.geometry.cell_length_mm)>tol

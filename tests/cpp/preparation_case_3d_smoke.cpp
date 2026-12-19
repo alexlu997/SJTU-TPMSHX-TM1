@@ -365,28 +365,49 @@ int check_per_cell_hx_transfer() {
         (void)p::prepare_flow_case_3d({bad, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
     }, "allow_nonuniform_cell_length requires geometry.L_cell_mm equal to mean(L_ctrl)"));
 
+    // L1: compensated summation keeps 21x21x21 = 9261 constant 6.9 mm controls within 1e-12 mm of 6.9 mm.
+    {
+        auto cfg_kahan = cfg_l;
+        cfg_kahan.geometry.cell_length_mm = 6.9;
+        cfg_kahan.geometry.wall_thickness_mm = 0.45;
+        std::vector<double> dec(9261 * 2, 0.45);
+        std::fill_n(dec.begin(), 9261, 6.9);
+        cfg_kahan.continuous = p::ContinuousControls3D{
+            21, 21, 21, 1, false, {6.9, 6.9}, {0.45, 0.45}, std::move(dec),
+        };
+        const auto out_kahan = p::prepare_flow_case_3d({cfg_kahan, std::nullopt}, opt_l, {}, p::CaseScope3D::symmetric_v3);
+        CHECK(out_kahan.prepared.sides[0].drag_evidence.geometry_application == "graded-l-per-cell-rule-c");
+    }
+
     const p::PreparationOptions opt_bad_l{std::nullopt, true, false, false, true, false};
     const p::PreparationOptions opt_bad_lt1{std::nullopt, true, false, false, false, true};
     const p::PreparationOptions opt_bad_lt2{std::nullopt, true, false, true, false, true};
-    for (const auto& bad_opt : {opt_bad_l, opt_bad_lt1}) {
+    const p::PreparationOptions opt_bad_lt3{std::nullopt, true, false, false, true, true};
+    for (const auto& bad_opt : {opt_bad_l, opt_bad_lt1, opt_bad_lt3}) {
         CHECK(expect_throws_msg([&] {
             (void)p::prepare_flow_case_2d({cfg2, std::nullopt}, bad_opt, {});
-        }, "require per_cell_hx_transfer"));
+        }, "allow_nonuniform_cell_length and allow_coupled_lt_sensitivity require per_cell_hx_transfer"));
     }
-    for (const auto& bad_opt : {opt_bad_l, opt_bad_lt1, opt_bad_lt2}) {
+    const std::array<std::pair<p::PreparationOptions, const char*>, 4> bad_3d_opts{{
+        {opt_bad_l, "require per_cell_hx_transfer=true"},
+        {opt_bad_lt1, "require per_cell_hx_transfer=true"},
+        {opt_bad_lt2, "allow_coupled_lt_sensitivity requires allow_nonuniform_cell_length=true"},
+        {opt_bad_lt3, "require per_cell_hx_transfer=true"},
+    }};
+    for (const auto& [bad_opt, expected_msg] : bad_3d_opts) {
         CHECK(expect_throws_msg([&] {
             (void)p::prepare_case_3d(cfg_l, bad_opt, {}, p::CaseScope3D::symmetric_v3);
-        }, "require"));
+        }, expected_msg));
         CHECK(expect_throws_msg([&] {
             (void)p::prepare_inlet_mass_capacities_3d(cfg_l, bad_opt, {}, p::CaseScope3D::symmetric_v3);
-        }, "require"));
+        }, expected_msg));
         // Must reject illegal options even when explicit_targets and stored mass flows are empty.
         CHECK(expect_throws_msg([&] {
             (void)p::resolve_inlet_flow_3d({cfg_l, std::nullopt}, bad_opt, {}, p::CaseScope3D::symmetric_v3);
-        }, "require"));
+        }, expected_msg));
         CHECK(expect_throws_msg([&] {
             (void)p::prepare_flow_case_3d({cfg_l, std::nullopt}, bad_opt, {}, p::CaseScope3D::symmetric_v3);
-        }, "require"));
+        }, expected_msg));
     }
     return 0;
 }

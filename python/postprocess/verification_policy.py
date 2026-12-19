@@ -191,7 +191,7 @@ def drag_source_entry(side: str, df_app_side: Any, df_meta_side: Any, df_mode: s
             av, mv = df_app_side.get(key), df_meta_side.get(key)
             if av is not None and mv is not None and av != mv:
                 conflict = True
-        for key in ('scale_F', 'scale_F_min', 'scale_F_max'):
+        for key in ('scale_K', 'scale_F', 'scale_F_min', 'scale_F_max'):
             av, mv = df_app_side.get(key), df_meta_side.get(key)
             if (av is not None and mv is not None and not isinstance(av, bool) and not isinstance(mv, bool)
                     and isinstance(av, (int, float)) and isinstance(mv, (int, float))

@@ -1,4 +1,5 @@
 """Run a saved full 3D case and assemble its portable FieldResult."""
+from collections.abc import Mapping
 from uuid import uuid4
 
 import numpy as np
@@ -42,8 +43,13 @@ def run_case(case, control, *, resume_state=None, checkpoint=None, checkpoint_du
     detached = output['detached']
     report = output['report']
     detached.update({name: report[name] for name in
-                     ('effective_settings', 'property_sampling', 'enthalpy_update_normalization',
+                     ('property_sampling', 'enthalpy_update_normalization',
                       'model_h_iterations', 'solver_warnings')})
+    eff = dict(report['effective_settings'])
+    study_exec = _study_execution_identity(cfg)
+    if study_exec is not None:
+        eff['study_execution'] = study_exec
+    detached['effective_settings'] = eff
     add_run_evidence(detached, output['resolved'], output['entry_version'], control, output['cpu_threads'], resume_state)
     if 'temperature_evidence' in output:
         detached['temperature_evidence'] = output['temperature_evidence']
@@ -127,6 +133,31 @@ _SOLVER_MESSAGES = {
 }
 
 
+def _study_execution_identity(cfg):
+    """Return independent study execution identity for study runs, or None for non-study runs."""
+    if cfg.get('graded_lt_sensitivity_study'):
+        mode = 'graded_lt_sensitivity'
+    elif cfg.get('graded_l_study'):
+        mode = 'graded_l'
+    elif cfg.get('graded_t_study'):
+        mode = 'graded_t'
+    elif cfg.get('per_cell_hx_transfer'):
+        mode = 'graded_t'
+    else:
+        return None
+    identity = dict(
+        study_mode=mode,
+        per_cell_hx_transfer=bool(cfg.get('per_cell_hx_transfer', False)),
+        df_mode=str(cfg.get('df_mode', 'cfd_smooth')),
+    )
+    app_a = (cfg.get('df_application') or {}).get('A')
+    if isinstance(app_a, Mapping):
+        variant = app_a.get('sensitivity_variant')
+        if variant is not None:
+            identity['sensitivity_variant'] = str(variant)
+    return identity
+
+
 def diagnostics(raw, config, design):
     def drag(value):
         return value['minimum'] if value['scalar'] else dict(min=value['minimum'], max=value['maximum'])
@@ -137,6 +168,15 @@ def diagnostics(raw, config, design):
     ]
     summary = dict(mode=mode)
     ratios = {}
+    app_map = config.get('df_application') if isinstance(config.get('df_application'), Mapping) else {}
+    app_a = app_map.get('A')
+    scalar_sf_variant = (
+        mode == 'cfd_smooth'
+        and config.get('graded_l_study') is True
+        and not config.get('per_cell_hx_transfer', False)
+        and isinstance(app_a, Mapping)
+        and app_a.get('sensitivity_variant') == 'scalar_sf_const_air'
+    )
     for index, side in enumerate('AB'):
         for offset, suffix in enumerate(('', '_cellmax')):
             ratios['eps_' + side + '_strict' + suffix] = raw['strict_ratios'][2 * index + offset]
@@ -145,7 +185,18 @@ def diagnostics(raw, config, design):
             continue
         applied_k, applied_cf = [drag(value) for value in raw['applied_drag'][index]]
         if mode == 'experimental':
-            row = dict((config.get('df_application') or {}).get(side, {}))
+            row = dict(app_map.get(side, {}))
+        elif scalar_sf_variant:
+            app_side = app_map.get(side) or {}
+            row = dict(
+                scale_K=float(app_side.get('scale_K', 1.)),
+                scale_F=float(app_side.get('scale_F', 1.)),
+                scale_F_mode='scalar',
+                campaign=raw['cfd_campaign'],
+                scope=raw['cfd_scope'],
+            )
+            if side == 'A':
+                row['sensitivity_variant'] = 'scalar_sf_const_air'
         else:
             row = dict(scale_K=1., scale_F=1., campaign=raw['cfd_campaign'], scope=raw['cfd_scope'])
         summary[side] = dict(row, base_K=base_k, base_cF=base_cf, applied_K=applied_k, applied_cF=applied_cf)

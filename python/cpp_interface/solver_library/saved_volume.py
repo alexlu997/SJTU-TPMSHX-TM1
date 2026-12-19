@@ -347,14 +347,35 @@ def _verify_packed_sides(case, sides, shape):
         raise ValueError('packed saved 3D data requires two sides')
     cfg = case.parameters
     field_mode = bool(cfg.get('per_cell_hx_transfer', False))
+    study_active = bool(
+        field_mode or cfg.get('graded_t_study') or cfg.get('graded_l_study')
+        or cfg.get('graded_lt_sensitivity_study')
+    )
     side_a, side_b = sides[0], sides[1]
     field_a = side_a.get('forchheimer_scale_field')
     field_b = side_b.get('forchheimer_scale_field')
     if field_b is not None and np.asarray(field_b).size != 0:
         raise ValueError('packed side B forbids forchheimer_scale_field')
+    if study_active:
+        for label, side_row in (('A', side_a), ('B', side_b)):
+            if not math.isclose(number(side_row['scales'][0]), 1.0, rel_tol=0.0, abs_tol=1e-15):
+                raise ValueError(f'packed side {label} in graded study mode requires scale_K=1.0')
     if not field_mode:
         if field_a is not None and np.asarray(field_a).size != 0:
             raise ValueError('scalar scale_F_mode forbids packed forchheimer_scale_field on side A')
+        if study_active:
+            app_map = cfg.get('df_application') or {}
+            app_a = app_map.get('A') if isinstance(app_map, Mapping) else None
+            if isinstance(app_a, Mapping) and app_a.get('sensitivity_variant') == 'scalar_sf_const_air':
+                water_sf = float(load_preparation_df_parameters()['hx']['sf']['water']['Gyroid'])
+                if not math.isclose(number(side_a['scales'][1]), number(app_a.get('scale_F')), rel_tol=1e-12, abs_tol=1e-15):
+                    raise ValueError('packed side A scalar_sf_const_air scale_F disagrees with df_application.A')
+                if not math.isclose(number(side_b['scales'][1]), water_sf, rel_tol=1e-12, abs_tol=1e-15):
+                    raise ValueError('packed side B scalar_sf_const_air scale_F disagrees with calibrated hx.sf.water.Gyroid')
+            else:
+                for label, side_row in (('A', side_a), ('B', side_b)):
+                    if not math.isclose(number(side_row['scales'][1]), 1.0, rel_tol=0.0, abs_tol=1e-15):
+                        raise ValueError(f'packed side {label} in cfd_smooth study mode requires scale_F=1.0')
         return
     if field_a is None:
         raise ValueError('per_cell_hx_transfer requires packed forchheimer_scale_field on side A')

@@ -362,9 +362,15 @@ def test_graded_l_truth_table_tolerances_symmetric_y_and_d1_rejection(tmp_path):
 
 
 @pytest.mark.parametrize('l_mm,t_mm,domain', [
-    (7.0, 0.60, (0.182, 0.042, 0.042)),
-    (7.0, 0.55, (0.182, 0.042, 0.042)),
     (6.0, 0.30, (0.182, 0.042, 0.042)),
+    (6.0, 0.55, (0.182, 0.042, 0.042)),
+    (6.0, 0.60, (0.182, 0.042, 0.042)),
+    (7.0, 0.30, (0.182, 0.042, 0.042)),
+    (7.0, 0.55, (0.182, 0.042, 0.042)),
+    (7.0, 0.60, (0.182, 0.042, 0.042)),
+    (8.0, 0.30, (0.182, 0.042, 0.042)),
+    (8.0, 0.55, (0.182, 0.042, 0.042)),
+    (8.0, 0.60, (0.182, 0.042, 0.042)),
     (8.0, 0.35, (1.000, 0.250, 0.250)),
 ])
 def test_graded_l_uniform_field_parity_and_equal_iterations(l_mm, t_mm, domain):
@@ -490,28 +496,40 @@ def test_direct_native_tuple_packing_and_illegal_option_rejections():
     assert det.sides[0].drag[2].geometry_application == 'graded-l-per-cell-rule-c'
 
     # Direct illegal option combinations rejected across ALL 3D actions including no-target resolve_inlet_flow.
-    for bad_kwargs in (
-        dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=True, allow_coupled_lt_sensitivity=False),
-        dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=False, allow_coupled_lt_sensitivity=True),
-        dict(per_cell_hx_transfer=True, allow_nonuniform_cell_length=False, allow_coupled_lt_sensitivity=True),
+    for bad_kwargs, pattern in (
+        (dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=True, allow_coupled_lt_sensitivity=False),
+         r'require per_cell_hx_transfer=true'),
+        (dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=False, allow_coupled_lt_sensitivity=True),
+         r'require per_cell_hx_transfer=true'),
+        (dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=True, allow_coupled_lt_sensitivity=True),
+         r'require per_cell_hx_transfer=true'),
+        (dict(per_cell_hx_transfer=True, allow_nonuniform_cell_length=False, allow_coupled_lt_sensitivity=True),
+         r'allow_coupled_lt_sensitivity requires allow_nonuniform_cell_length=true'),
     ):
         for action in ('prepare_inlet_mass_capacities', 'resolve_inlet_flow', 'prepare_flow_case'):
-            with pytest.raises(ValueError, match='require'):
+            with pytest.raises(ValueError, match=pattern):
                 native_preparation.run_volume_preparation(
                     action, source, chi=None, allow=True,
                     validate=lambda _s, _side: None, policy=policy, water_error=WaterStateError,
                     **bad_kwargs,
                 )
 
-    # Low-level nanobind tuple arity & strict-bool validation.
+    # Low-level nanobind tuple arity & strict-bool validation at every bool index (1, 3, 4, 5).
     from tm1.cpp_interface import extensions, preparation_host as host
     mod = extensions.load('preparation').module
     callbacks = host._callback_tuple(lambda _s, _side: None)
     for bad_opts in (
+        (),
         (0, True),
         (0, True, 0.0, True, True, True, False),
+        (0, 1, 0.0),
+        (0, None, 0.0),
+        (0, True, 0.0, 1),
+        (0, True, 0.0, None),
         (0, True, 0.0, True, 1),
+        (0, True, 0.0, True, None),
         (0, True, 0.0, True, True, 1),
+        (0, True, 0.0, True, True, None),
     ):
         with pytest.raises((TypeError, ValueError)):
             mod.prepare_3d_continuous_case(source.base, source.explicit_targets, source.controls, bad_opts, callbacks)
@@ -566,12 +584,15 @@ def test_coupled_lt_sensitivity_and_degenerate_label_priority(tmp_path):
 
 
 def test_layer_a_scalar_sf_sensitivity_dual_side_scales_and_reload(tmp_path):
-    # Layer A: graded_l_study=True, per_cell_hx_transfer=False, df_mode='cfd_smooth'.
+    # H2: nonlinear L_ctrl=[6.0, 6.2, 8.0] on non-uniform fixed-port grid distinguishes L_vol_mean from mean(L_ctrl).
     cfg_smooth = _graded_l_cfg(
-        l_ctrl=[6.0, 7.0, 8.0], t_mm=0.35, nx=8, ny=6, nz=3,
+        l_ctrl=[6.0, 6.2, 8.0], t_mm=0.35, nx=12, ny=10, nz=9,
+        fixed_port_x_cells=(2, 3, 2, 3, 2),
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.140, in_w=0.040, out_ctr=0.042, out_w=0.040),
         per_cell=False, graded_l_study=True, df_mode='cfd_smooth',
     )
     base_case = prepare_case(cfg_smooth, case_id='gl-scalar-sf-sens')
+    shape = (12, 10, 9)
     assert 'forchheimer_scale_A' not in base_case.design_fields
     assert base_case.parameters['graded_l_study'] is True
 
@@ -591,42 +612,78 @@ def test_layer_a_scalar_sf_sensitivity_dual_side_scales_and_reload(tmp_path):
     dx, dy, dz = base_case.grid['dx'], base_case.grid['dy'], base_case.grid['dz']
     vol = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
     l_vol_mean = float(np.sum(base_case.design_fields['L_field_m'] * 1e3 * vol) / np.sum(vol))
-    air_sf_const = float(_native_df.gyroid_air_hx_sf(l_vol_mean, 0.35))
-    sens_case = _tamper_case(
-        base_case,
-        parameters_patch=lambda p: p.__setitem__('df_application', {
-            'A': {
-                'scale_K': 1.0,
-                'scale_F': air_sf_const,
-                'scale_F_mode': 'scalar',
-                'sensitivity_variant': 'scalar_sf_const_air',
-            },
-            'B': {
-                'scale_K': 1.0,
-                'scale_F': _WATER_GYROID_SF,
-                'scale_F_mode': 'scalar',
-            },
-        }),
-    )
-    nu = full_3d.Sco2NuConfig(**sens_case.parameters['sco2_nu'])
-    packed = saved_volume.saved_case(sens_case, (8, 6, 3), 7.0, 0.35, nu)
-    assert packed['sides'][0]['scales'] == pytest.approx((1.0, air_sf_const, 0.0), rel=1e-14)
+    t_vol_mean = float(np.sum(base_case.design_fields['t_field_m'] * 1e3 * vol) / np.sum(vol))
+    l_ctrl_mean = float(np.mean([6.0, 6.2, 8.0]))
+    assert abs(l_vol_mean - l_ctrl_mean) > 0.05
+    air_sf_vol = float(_native_df.gyroid_air_hx_sf(l_vol_mean, t_vol_mean))
+    air_sf_ctrl = float(_native_df.gyroid_air_hx_sf(l_ctrl_mean, t_vol_mean))
+    assert not np.isclose(air_sf_vol, air_sf_ctrl, rtol=1e-3)
+
+    def _sens_case(a_sf: float, b_sf: float, *, a_sk: float = 1.0, b_sk: float = 1.0):
+        return _tamper_case(
+            base_case,
+            parameters_patch=lambda p: p.__setitem__('df_application', {
+                'A': {
+                    'scale_K': a_sk,
+                    'scale_F': a_sf,
+                    'scale_F_mode': 'scalar',
+                    'sensitivity_variant': 'scalar_sf_const_air',
+                },
+                'B': {
+                    'scale_K': b_sk,
+                    'scale_F': b_sf,
+                    'scale_F_mode': 'scalar',
+                },
+            }),
+        )
+
+    sens_case = _sens_case(air_sf_vol, _WATER_GYROID_SF)
+    sens_case_path = tmp_path / 'sens_case.h5'
+    save_case(sens_case, sens_case_path)
+    sens_reloaded = load_case(sens_case_path)
+    nu = full_3d.Sco2NuConfig(**sens_reloaded.parameters['sco2_nu'])
+    packed = saved_volume.saved_case(sens_reloaded, shape, l_ctrl_mean, 0.35, nu)
+    assert packed['sides'][0]['scales'] == pytest.approx((1.0, air_sf_vol, 0.0), rel=1e-14)
     assert packed['sides'][1]['scales'] == pytest.approx((1.0, _WATER_GYROID_SF, 0.0), rel=1e-14)
 
-    res_sens = run_case(sens_case)
+    res_sens = run_case(sens_reloaded)
     assert res_sens.run_status['converged'] is True
     eff_sides = res_sens.metadata['effective_settings']['flow']['sides']
-    assert eff_sides['A']['scale_F'] == pytest.approx(air_sf_const, rel=1e-13)
+    assert eff_sides['A']['scale_F'] == pytest.approx(air_sf_vol, rel=1e-13)
     assert eff_sides['B']['scale_F'] == pytest.approx(_WATER_GYROID_SF, rel=1e-13)
+    assert res_sens.metadata['df_metadata']['A']['scale_F'] == pytest.approx(air_sf_vol, rel=1e-13)
+    assert res_sens.metadata['df_metadata']['B']['scale_F'] == pytest.approx(_WATER_GYROID_SF, rel=1e-13)
+    assert res_sens.metadata['diagnostics']['df_metadata']['A']['scale_F'] == pytest.approx(air_sf_vol, rel=1e-13)
+    assert res_sens.metadata['diagnostics']['df_metadata']['B']['scale_F'] == pytest.approx(_WATER_GYROID_SF, rel=1e-13)
 
     out_path = tmp_path / 'layer_a_scalar_sf.h5'
     save_result(res_sens, out_path)
+    assert load_result_header(out_path).metadata['effective_settings']['study_execution']['sensitivity_variant'] == 'scalar_sf_const_air'
     reloaded = load_result(out_path)
     qual, _, pol = _audit_policy(reloaded, allow_transfer=True)
     assert qual['design']['eligible'] is False
-    assert pol['formal_eligible'] is False
-    assert 'graded_l_uncalibrated_closures' in pol['transfer_flags']
-    assert reloaded.metadata['parameters']['df_application']['A']['sensitivity_variant'] == 'scalar_sf_const_air'
+    assert pol['formal_eligible'] is False and pol['exploration_eligible'] is True
+    assert pol['transfer_flags'] == ['graded_l_uncalibrated_closures']
+    assert 'source_conflict' not in pol['drag_sources']['A']
+    assert 'source_conflict' not in pol['drag_sources']['B']
+
+    # H2 negative checks: tampered (1.0, 1.0), control-mean instead of volume-mean, and non-unit scale_K must fail.
+    for tag, bad_c in (
+        ('ones', _sens_case(1.0, 1.0)),
+        ('ctrl_mean', _sens_case(air_sf_ctrl, _WATER_GYROID_SF)),
+        ('bad_sk_a', _sens_case(air_sf_vol, _WATER_GYROID_SF, a_sk=2.0)),
+        ('bad_sk_b', _sens_case(air_sf_vol, _WATER_GYROID_SF, b_sk=2.0)),
+    ):
+        with pytest.raises(ValueError):
+            validate_forchheimer_scale_field(bad_c, shape)
+        with pytest.raises(ValueError):
+            save_case(bad_c, tmp_path / f'bad_sens_{tag}.h5')
+        raw_p = tmp_path / f'raw_sens_{tag}.h5'
+        hdf5_data.write_record(raw_p, bad_c, 'CaseData')
+        with pytest.raises(ValueError):
+            load_case(raw_p)
+        with pytest.raises(ValueError):
+            run_case(bad_c)
 
 
 # ── 5. Save, full/header reload, admission & two-side tampering ──────
@@ -741,3 +798,275 @@ def test_graded_l_reload_header_validation_and_tampering(tmp_path):
         load_result_header(raw_f76)
     with pytest.raises(ValueError, match='geometry_application must be absent'):
         load_result(raw_f76)
+
+
+# ── 6. Explicit Astra r1 regression tests (H1, H3, M1-M5, L1) ───────
+
+
+def test_astra_r1_h1_identity_stripping_relabeling_and_nonstudy_omission(tmp_path):
+    # Non-study uniform result must omit effective_settings.study_execution (byte-identical default/D1).
+    res_uniform = run_case(prepare_case(_uniform_cfg(l_mm=7.0, t_mm=0.60, nx=8, ny=6, nz=3), case_id='h1-u'))
+    assert 'study_execution' not in res_uniform.metadata['effective_settings']
+
+    # Layer A stripping (graded_l_study + study_reference_geometry_mm) must fail on CaseData and FieldResult.
+    case_a = prepare_case(
+        _graded_l_cfg(per_cell=False, df_mode='cfd_smooth', t_mm=0.35, nx=8, ny=6, nz=3),
+        case_id='h1-layer-a',
+    )
+    res_a = run_case(case_a)
+    assert res_a.metadata['effective_settings']['study_execution']['study_mode'] == 'graded_l'
+
+    def _strip(p):
+        p.pop('graded_l_study')
+        p.pop('study_reference_geometry_mm')
+
+    bad_case_a = _tamper_case(case_a, parameters_patch=_strip)
+    assert bad_case_a.config_snapshot['flags']['graded_l_study'] is True
+    raw_ca = tmp_path / 'h1_strip_case.h5'
+    hdf5_data.write_record(raw_ca, bad_case_a, 'CaseData')
+    with pytest.raises(ValueError):
+        load_case(raw_ca)
+    with pytest.raises(ValueError):
+        run_case(bad_case_a)
+
+    for tag, patch_fn in (
+        ('strip_params', lambda m: _strip(m['parameters'])),
+        ('strip_eff_study', lambda m: m['effective_settings'].pop('study_execution')),
+        ('relabel_eff_study', lambda m: m['effective_settings']['study_execution'].__setitem__('study_mode', 'graded_t')),
+    ):
+        bad_res = _tamper_result(res_a, metadata_patch=patch_fn)
+        raw_r = tmp_path / f'h1_{tag}_res.h5'
+        hdf5_data.write_record(raw_r, bad_res, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result(raw_r)
+        with pytest.raises(ValueError):
+            load_result_header(raw_r)
+        with pytest.raises(ValueError):
+            load_result_field(raw_r, 'Ta')
+        _, _, pol = _audit_policy(bad_res, allow_transfer=True)
+        assert pol['formal_eligible'] is False and pol['exploration_eligible'] is False, tag
+
+    # Exact (7.0, 0.6) relabeling graded_l -> graded_t or graded_lt -> graded_t must fail CaseData & FieldResult.
+    for src_flag, kwargs in (
+        ('graded_l_study', dict(graded_l_study=True, graded_lt_sensitivity_study=False)),
+        ('graded_lt_sensitivity_study', dict(graded_l_study=False, graded_lt_sensitivity_study=True)),
+    ):
+        case_76 = prepare_case(
+            _graded_l_cfg(l_ctrl=[7.0, 7.0, 7.0], t_ctrl=[0.6, 0.6, 0.6], nx=8, ny=6, nz=3, **kwargs),
+            case_id=f'h1-relabel-{src_flag}',
+        )
+        sf_mod = case_76.design_fields['forchheimer_scale_A'].copy()
+        sf_mod.flat[0] *= 1.01
+
+        def _relabel(p, key=src_flag, arr=sf_mod):
+            p.pop(key)
+            p['graded_t_study'] = True
+            p['df_application']['A'].update(
+                scale_F_min=float(arr.min()),
+                scale_F_max=float(arr.max()),
+                scale_F_sha256=forchheimer_scale_digest(arr),
+            )
+
+        bad_relabel = _tamper_case(
+            case_76,
+            parameters_patch=_relabel,
+            design_patch=lambda d, arr=sf_mod: d.__setitem__('forchheimer_scale_A', arr),
+        )
+        raw_rl = tmp_path / f'h1_relabel_{src_flag}.h5'
+        hdf5_data.write_record(raw_rl, bad_relabel, 'CaseData')
+        with pytest.raises(ValueError, match='config_snapshot'):
+            load_case(raw_rl)
+        with pytest.raises(ValueError, match='config_snapshot'):
+            run_case(bad_relabel)
+
+        res_76 = run_case(case_76)
+        bad_res_rl = _tamper_result(
+            res_76,
+            metadata_patch=lambda m, key=src_flag: (m['parameters'].pop(key), m['parameters'].__setitem__('graded_t_study', True)),
+        )
+        raw_rrl = tmp_path / f'h1_relabel_res_{src_flag}.h5'
+        hdf5_data.write_record(raw_rrl, bad_res_rl, 'FieldResult')
+        with pytest.raises(ValueError, match='study_execution'):
+            load_result_header(raw_rrl)
+        with pytest.raises(ValueError, match='study_execution'):
+            load_result(raw_rrl)
+
+
+def test_astra_r1_h3_scale_k_and_applied_k_enforcement(tmp_path):
+    case_b = prepare_case(_graded_l_cfg(nx=8, ny=6, nz=3), case_id='h3-base')
+    res_b = run_case(case_b)
+    shape = (8, 6, 3)
+
+    # CaseData and pre-solve must reject scale_K != 1.0 (numeric or bool) on both sides A and B.
+    for side in ('A', 'B'):
+        for bad_sk in (2.0, True):
+            bad_c = _tamper_case(case_b, parameters_patch=lambda p, s=side, v=bad_sk: p['df_application'][s].__setitem__('scale_K', v))
+            raw_c = tmp_path / f'h3_case_{side}_{bad_sk}.h5'
+            hdf5_data.write_record(raw_c, bad_c, 'CaseData')
+            with pytest.raises(ValueError, match='scale_K'):
+                load_case(raw_c)
+            with pytest.raises(ValueError, match='scale_K'):
+                run_case(bad_c)
+
+    # saved_volume._verify_packed_sides rejects tampered packed scale_K != 1.0 even after pack_input.
+    nu = full_3d.Sco2NuConfig(**case_b.parameters['sco2_nu'])
+    packed = saved_volume.pack_input(case_b, shape, 7.0, nu)
+    for idx in (0, 1):
+        tampered_sides = [dict(packed['sides'][0]), dict(packed['sides'][1])]
+        tampered_sides[idx]['scales'] = (2.0, tampered_sides[idx]['scales'][1], tampered_sides[idx]['scales'][2])
+        with pytest.raises(ValueError, match='scale_K=1.0'):
+            saved_volume.finish_saved_case(case_b, dict(packed, sides=tuple(tampered_sides)), 7.0, 0.45, nu)
+
+    # Result-level tampering across df_application, df_metadata, diagnostics.df_metadata, effective_settings, applied_K.
+    for tag, patch_fn in (
+        ('app_a_sk', lambda m: m['parameters']['df_application']['A'].__setitem__('scale_K', 2.0)),
+        ('meta_b_sk', lambda m: m['df_metadata']['B'].__setitem__('scale_K', 2.0)),
+        ('diag_a_sk', lambda m: m['diagnostics']['df_metadata']['A'].__setitem__('scale_K', 2.0)),
+        ('eff_b_sk', lambda m: m['effective_settings']['flow']['sides']['B'].__setitem__('scale_K', 2.0)),
+        ('applied_k_mismatch', lambda m: m['parameters']['df_application']['A']['applied_K'].__setitem__('max', 999.0)),
+    ):
+        bad_r = _tamper_result(res_b, metadata_patch=patch_fn)
+        raw_r = tmp_path / f'h3_res_{tag}.h5'
+        hdf5_data.write_record(raw_r, bad_r, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result(raw_r)
+        with pytest.raises(ValueError):
+            load_result_header(raw_r)
+        _, _, pol = _audit_policy(bad_r, allow_transfer=True)
+        assert pol['formal_eligible'] is False and pol['exploration_eligible'] is False, tag
+
+
+def test_astra_r1_m1_m2_m3_m4_m5_counterexamples(tmp_path):
+    # M1: Layer A graded_l_study rejects Diamond and air/air at config.validate(), persistence, and admission.
+    cfg_a = _graded_l_cfg(per_cell=False, df_mode='cfd_smooth', t_mm=0.35, nx=8, ny=6, nz=3)
+    with pytest.raises(ValueError, match='Gyroid with air \\(A\\) and water \\(B\\)'):
+        replace(cfg_a, geometry=replace(cfg_a.geometry, tpms='Diamond')).validate()
+    with pytest.raises(ValueError, match='Gyroid with air \\(A\\) and water \\(B\\)'):
+        replace(cfg_a, fluid_B=replace(cfg_a.fluid_B, type='air')).validate()
+
+    case_a = prepare_case(cfg_a, case_id='m-layer-a')
+    res_a = run_case(case_a)
+    bad_df_mode = _tamper_result(res_a, metadata_patch=lambda m: m['parameters'].__setitem__('df_mode', 'other'))
+    raw_m1 = tmp_path / 'm1_df_mode.h5'
+    hdf5_data.write_record(raw_m1, bad_df_mode, 'FieldResult')
+    with pytest.raises(ValueError, match='df_mode'):
+        load_result(raw_m1)
+    _, _, pol_m1 = _audit_policy(bad_df_mode, allow_transfer=True)
+    assert pol_m1['formal_eligible'] is False and pol_m1['exploration_eligible'] is False
+
+    case_b = prepare_case(_graded_l_cfg(nx=8, ny=6, nz=3), case_id='m-layer-b')
+    res_b = run_case(case_b)
+
+    # M2: out-of-bounds controls with valid mean, narrowed bounds, missing study_reference_geometry_mm.
+    def _oob_l(p):
+        p['continuous_field']['x_decision'][:3] = [-1.0, 7.0, 15.0]
+
+    bad_m2_case = _tamper_case(case_b, parameters_patch=_oob_l)
+    raw_m2c = tmp_path / 'm2_case_oob.h5'
+    hdf5_data.write_record(raw_m2c, bad_m2_case, 'CaseData')
+    with pytest.raises(ValueError, match='L_bounds'):
+        load_case(raw_m2c)
+
+    for tag, patch_fn in (
+        ('oob_l', _oob_l),
+        ('missing_ref', lambda p: p.pop('study_reference_geometry_mm')),
+        ('narrow_bounds', lambda p: p['continuous_field'].__setitem__('L_bounds', [7.0, 7.0])),
+        ('missing_bounds', lambda p: p['continuous_field'].pop('L_bounds')),
+    ):
+        bad_r = _tamper_result(res_b, metadata_patch=lambda m, fn=patch_fn: fn(m['parameters']))
+        raw_r = tmp_path / f'm2_{tag}.h5'
+        hdf5_data.write_record(raw_r, bad_r, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result_header(raw_r)
+        with pytest.raises(ValueError):
+            load_result(raw_r)
+
+    # M3: missing t_field_m or L_field_m rejected on BOTH Layer A and Layer B across header, partial, and full loads.
+    for key in ('L_field_m', 't_field_m'):
+        bad_ca = _tamper_case(case_a, drop_design=(key,))
+        raw_ca = tmp_path / f'm3_case_a_{key}.h5'
+        hdf5_data.write_record(raw_ca, bad_ca, 'CaseData')
+        with pytest.raises(ValueError, match=key):
+            load_case(raw_ca)
+        for layer_tag, res_cur in (('a', res_a), ('b', res_b)):
+            bad_r = _tamper_result(res_cur, metadata_patch=lambda m, k=key: m['design_fields'].pop(k))
+            raw_r = tmp_path / f'm3_res_{layer_tag}_{key}.h5'
+            hdf5_data.write_record(raw_r, bad_r, 'FieldResult')
+            with pytest.raises(ValueError, match=key):
+                load_result_header(raw_r, include_model_parameters=False)
+            with pytest.raises(ValueError, match=key):
+                load_result_field(raw_r, 'Ta')
+            other_key = 't_field_m' if key == 'L_field_m' else 'L_field_m'
+            with pytest.raises(ValueError, match=key):
+                load_result_design_field(raw_r, other_key)
+            with pytest.raises(ValueError, match=key):
+                load_result(raw_r)
+
+    # M4: non-bool geometry_extrapolation=1, cross-copy/side omission on header+partial loads, bad reference_geometry_mm.
+    def _nonbool(m):
+        a = m['parameters']['df_application']['A']
+        a.pop('geometry_application')
+        a['geometry_extrapolation'] = 1
+
+    def _omit_pair(m):
+        a = m['parameters']['df_application']['A']
+        a.pop('geometry_application')
+        a.pop('geometry_extrapolation')
+
+    def _bad_hx_ref(m):
+        m['parameters']['df_application']['A']['reference_geometry_mm'] = {'L': 4.0, 't': 0.3}
+
+    for tag, patch_fn in (('nonbool', _nonbool), ('omit_pair', _omit_pair), ('bad_hx_ref', _bad_hx_ref)):
+        bad_r = _tamper_result(res_b, metadata_patch=patch_fn)
+        raw_r = tmp_path / f'm4_{tag}.h5'
+        hdf5_data.write_record(raw_r, bad_r, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result_header(raw_r)
+        with pytest.raises(ValueError):
+            load_result_design_field(raw_r, 'L_field_m')
+        with pytest.raises(ValueError):
+            load_result(raw_r)
+        _, _, pol = _audit_policy(bad_r, allow_transfer=True)
+        assert pol['formal_eligible'] is False and pol['exploration_eligible'] is False, tag
+
+    # M5 (and PR G0 r4 L1): scalar/None applied_cF and diagnostics.df_metadata contradiction rejected everywhere.
+    def _scalar_b(m):
+        m['parameters']['df_application']['B']['applied_cF'] = 1.0
+
+    for tag, patch_fn in (
+        ('scalar_b', _scalar_b),
+        ('scalar_b_drop_meta', lambda m: (_scalar_b(m), m['df_metadata']['B'].pop('applied_cF'))),
+        ('none_b', lambda m: m['parameters']['df_application']['B'].__setitem__('applied_cF', None)),
+        ('diag_b_sf1', lambda m: m['diagnostics']['df_metadata']['B'].__setitem__('scale_F', 1.0)),
+    ):
+        bad_r = _tamper_result(res_b, metadata_patch=patch_fn)
+        raw_r = tmp_path / f'm5_{tag}.h5'
+        hdf5_data.write_record(raw_r, bad_r, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result_header(raw_r)
+        with pytest.raises(ValueError):
+            load_result_field(raw_r, 'Ta')
+        with pytest.raises(ValueError):
+            load_result(raw_r)
+        _, _, pol = _audit_policy(bad_r, allow_transfer=True)
+        assert pol['formal_eligible'] is False and pol['exploration_eligible'] is False, tag
+
+
+def test_astra_r1_l1_compensated_mean_and_raw_mm_tolerance():
+    # Exact 3 Astra r1 L1 counterexamples must pass both validate() and prepare_case().
+    cfg_large = _graded_l_cfg(
+        nx=8, ny=6, nz=3, ctrl_nx=21, ctrl_ny=21, ctrl_nz=21, order=1,
+        l_ctrl=[6.9] * 9261, l_cell_ref=6.9, t_mm=0.45,
+    )
+    cfg_l_rt = _graded_l_cfg(
+        nx=8, ny=6, nz=3,
+        l_ctrl=[4.130415207603802] * 3, l_cell_ref=4.130415207604801, t_mm=0.45,
+    )
+    cfg_t_rt = _graded_l_cfg(
+        nx=8, ny=6, nz=3,
+        l_ctrl=[6.0, 7.0, 8.0], t_mm=0.3049349349349349, t_wall_ref=0.3049349349359349,
+    )
+    for idx, cur in enumerate((cfg_large, cfg_l_rt, cfg_t_rt)):
+        cur.validate()
+        case = prepare_case(cur, case_id=f'l1-{idx}')
+        assert 'forchheimer_scale_A' in case.design_fields

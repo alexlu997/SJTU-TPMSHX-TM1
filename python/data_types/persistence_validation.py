@@ -162,6 +162,84 @@ def _is_array_descriptor(value) -> bool:
             and hasattr(value, 'shape') and hasattr(value, 'dtype'))
 
 
+def _parse_bounds_mapping(value, *, allow_unordered: bool = False) -> tuple[float, float] | None:
+    """Parse a required {min, max} float summary mapping; reject scalars, booleans, and None."""
+    if not isinstance(value, Mapping):
+        return None
+    lo, hi = value.get('min'), value.get('max')
+    if not (_is_real_number(lo) and _is_real_number(hi)):
+        return None
+    flo, fhi = float(lo), float(hi)
+    if not allow_unordered and flo > fhi:
+        return None
+    return flo, fhi
+
+
+def _parse_bounds_or_scalar(value) -> tuple[float, float] | None:
+    """Parse either a {min, max} mapping or a finite real scalar (used for K checks)."""
+    if isinstance(value, Mapping):
+        return _parse_bounds_mapping(value)
+    if _is_real_number(value):
+        val = float(value)
+        return val, val
+    return None
+
+
+def _bounds_close(a: tuple[float, float], b: tuple[float, float], *, rel_tol: float = 1e-12, abs_tol: float = 1e-15) -> bool:
+    return (
+        math.isclose(a[0], b[0], rel_tol=rel_tol, abs_tol=abs_tol)
+        and math.isclose(a[1], b[1], rel_tol=rel_tol, abs_tol=abs_tol)
+    )
+
+
+def _check_unit_scale_k(src, label: str, issues: list[str], *, required: bool = False) -> None:
+    if not isinstance(src, Mapping):
+        return
+    if 'scale_K' not in src:
+        if required:
+            issues.append(f'{label}.scale_K must equal 1.0')
+        return
+    val = src.get('scale_K')
+    if not (_is_real_number(val) and math.isclose(float(val), 1.0, rel_tol=0.0, abs_tol=1e-15)):
+        issues.append(f'{label}.scale_K must equal 1.0')
+
+
+def _check_applied_k_matches_base_k(src, label: str, issues: list[str]) -> None:
+    if not isinstance(src, Mapping):
+        return
+    if 'base_K' not in src or 'applied_K' not in src:
+        return
+    base_k = _parse_bounds_or_scalar(src.get('base_K'))
+    app_k = _parse_bounds_or_scalar(src.get('applied_K'))
+    if base_k is None or app_k is None or not _bounds_close(app_k, base_k, rel_tol=1e-12, abs_tol=1e-18):
+        issues.append(f'{label}.applied_K disagrees with base_K')
+
+
+def _extract_grid_widths(grid, params, shape) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Return physical (dx, dy, dz) width vectors from grid or prepared.axes.A."""
+    if isinstance(grid, Mapping) and all(('d' + axis) in grid for axis in ('x', 'y', 'z')):
+        widths = tuple(np.asarray(grid['d' + axis], dtype=np.float64) for axis in ('x', 'y', 'z'))
+        if (all(w.ndim == 1 and w.size > 0 and np.all(np.isfinite(w) & (w > 0)) for w in widths)
+                and (shape is None or tuple(w.size for w in widths) == shape)):
+            return widths[0], widths[1], widths[2]
+    prepared = params.get('prepared') if isinstance(params, Mapping) else None
+    axes_map = prepared.get('axes') if isinstance(prepared, Mapping) else None
+    axis_a = axes_map.get('A') if isinstance(axes_map, Mapping) else None
+    if isinstance(axis_a, Mapping):
+        slots: list[np.ndarray | None] = [None, None, None]
+        for key, idx_key in (('dstream', 'stream_real_axis'), ('dcross1', 'cross1_real_axis'), ('dcross2', 'cross2_real_axis')):
+            idx = axis_a.get(idx_key)
+            raw_w = axis_a.get(key)
+            if type(idx) is int and 0 <= idx < 3 and raw_w is not None:
+                arr_w = np.asarray(raw_w, dtype=np.float64)
+                if arr_w.ndim == 1 and arr_w.size > 0 and np.all(np.isfinite(arr_w) & (arr_w > 0)):
+                    slots[idx] = arr_w
+        if slots[0] is not None and slots[1] is not None and slots[2] is not None:
+            if shape is None or (slots[0].size, slots[1].size, slots[2].size) == shape:
+                return slots[0], slots[1], slots[2]
+    return None
+
+
 def _audit_study_rule_c_core(
     params,
     design,
@@ -169,7 +247,10 @@ def _audit_study_rule_c_core(
     *,
     grid_dimension,
     df_meta=None,
+    diag_df_meta=None,
     effective_settings=None,
+    config_snapshot=None,
+    grid=None,
     allow_descriptors: bool = False,
     strict_case: bool = False,
 ) -> tuple[str | None, bool, bool, list[str]]:
@@ -178,9 +259,17 @@ def _audit_study_rule_c_core(
     design = design if isinstance(design, Mapping) else {}
     df_app = params.get('df_application') if isinstance(params.get('df_application'), Mapping) else {}
     df_meta = df_meta if isinstance(df_meta, Mapping) else {}
-    eff_flow = effective_settings.get('flow') if isinstance(effective_settings, Mapping) else None
+    diag_df_meta = diag_df_meta if isinstance(diag_df_meta, Mapping) else {}
+    eff_map = effective_settings if isinstance(effective_settings, Mapping) else None
+    eff_flow = eff_map.get('flow') if isinstance(eff_map, Mapping) else None
     eff_sides = eff_flow.get('sides') if isinstance(eff_flow, Mapping) else None
     eff_sides = eff_sides if isinstance(eff_sides, Mapping) else {}
+    eff_study = eff_map.get('study_execution') if isinstance(eff_map, Mapping) else None
+    snap_flags = (
+        config_snapshot.get('flags')
+        if isinstance(config_snapshot, Mapping) and isinstance(config_snapshot.get('flags'), Mapping)
+        else None
+    )
     issues: list[str] = []
 
     extra_scale_keys = sorted(
@@ -203,8 +292,20 @@ def _audit_study_rule_c_core(
     if type(raw_graded_lt) is not bool:
         issues.append('prepared parameters.graded_lt_sensitivity_study must be boolean')
 
+    snap_per_cell = False
+    snap_any_study = False
+    if snap_flags is not None:
+        for flag_key in ('per_cell_hx_transfer', 'graded_t_study', 'graded_l_study', 'graded_lt_sensitivity_study'):
+            if flag_key in snap_flags and type(snap_flags[flag_key]) is not bool:
+                issues.append(f'config_snapshot.flags.{flag_key} must be boolean')
+        snap_per_cell = snap_flags.get('per_cell_hx_transfer') is True
+        snap_any_study = any(
+            snap_flags.get(k) is True
+            for k in ('per_cell_hx_transfer', 'graded_t_study', 'graded_l_study', 'graded_lt_sensitivity_study')
+        )
+
     for side in ('A', 'B'):
-        for src in (df_app.get(side), df_meta.get(side), eff_sides.get(side)):
+        for src in (df_app.get(side), df_meta.get(side), diag_df_meta.get(side), eff_sides.get(side)):
             if not isinstance(src, Mapping):
                 continue
             mode = src.get('scale_F_mode')
@@ -219,27 +320,39 @@ def _audit_study_rule_c_core(
     side_b = df_app.get('B') if isinstance(df_app.get('B'), Mapping) else None
     meta_a = df_meta.get('A') if isinstance(df_meta.get('A'), Mapping) else None
     meta_b = df_meta.get('B') if isinstance(df_meta.get('B'), Mapping) else None
+    diag_a = diag_df_meta.get('A') if isinstance(diag_df_meta.get('A'), Mapping) else None
+    diag_b = diag_df_meta.get('B') if isinstance(diag_df_meta.get('B'), Mapping) else None
     eff_a = eff_sides.get('A') if isinstance(eff_sides.get('A'), Mapping) else None
     eff_b = eff_sides.get('B') if isinstance(eff_sides.get('B'), Mapping) else None
 
+    eff_study_per_cell = isinstance(eff_study, Mapping) and eff_study.get('per_cell_hx_transfer') is True
     layer_b = (
         ('per_cell_hx_transfer' in params and raw_per_cell is not False)
+        or snap_per_cell
+        or eff_study_per_cell
         or 'forchheimer_scale_A' in design
         or bool(extra_scale_keys)
         or any(
             isinstance(src, Mapping) and src.get('scale_F_mode') == 'field'
-            for src in (side_a, side_b, meta_a, meta_b, eff_a, eff_b)
+            for src in (side_a, side_b, meta_a, meta_b, diag_a, diag_b, eff_a, eff_b)
         )
         or any(
             isinstance(src, Mapping) and src.get('geometry_application') in _RULE_C_GEOM_APPS
-            for src in (side_a, meta_a)
+            for src in (side_a, meta_a, diag_a)
         )
+    )
+    has_sensitivity_variant = any(
+        isinstance(src, Mapping) and 'sensitivity_variant' in src
+        for src in (side_a, side_b, meta_a, meta_b, diag_a, diag_b, eff_study)
     )
     layer_a = (
         ('graded_t_study' in params and raw_graded_t is not False)
         or ('graded_l_study' in params and raw_graded_l is not False)
         or ('graded_lt_sensitivity_study' in params and raw_graded_lt is not False)
         or ('study_reference_geometry_mm' in params)
+        or snap_any_study
+        or (eff_study is not None)
+        or has_sensitivity_variant
         or layer_b
     )
     if not layer_a:
@@ -269,15 +382,50 @@ def _audit_study_rule_c_core(
             'graded study and per_cell_hx_transfer require graded_t_study=True, '
             'graded_l_study=True, or graded_lt_sensitivity_study=True'
         )
-        inferred = next(
-            (
-                _RULE_C_GEOM_APPS[src['geometry_application']]
-                for src in (side_a, meta_a)
-                if isinstance(src, Mapping) and src.get('geometry_application') in _RULE_C_GEOM_APPS
-            ),
-            None,
-        )
+        inferred = None
+        if isinstance(eff_study, Mapping) and eff_study.get('study_mode') in _EXPECTED_GEOM_APP:
+            inferred = str(eff_study['study_mode'])
+        if inferred is None and snap_flags is not None:
+            for k, m in (('graded_lt_sensitivity_study', 'graded_lt_sensitivity'),
+                         ('graded_l_study', 'graded_l'), ('graded_t_study', 'graded_t')):
+                if snap_flags.get(k) is True:
+                    inferred = m
+                    break
+        if inferred is None:
+            inferred = next(
+                (
+                    _RULE_C_GEOM_APPS[src['geometry_application']]
+                    for src in (side_a, meta_a, diag_a)
+                    if isinstance(src, Mapping) and src.get('geometry_application') in _RULE_C_GEOM_APPS
+                ),
+                None,
+            )
         study_kind = inferred or 'graded_t'
+
+    # H1: cross-check CaseData config_snapshot.flags against parameters (reject contradictions only).
+    if snap_flags is not None:
+        for flag_key, param_val in (
+            ('per_cell_hx_transfer', raw_per_cell),
+            ('graded_t_study', raw_graded_t),
+            ('graded_l_study', raw_graded_l),
+            ('graded_lt_sensitivity_study', raw_graded_lt),
+        ):
+            snap_val = snap_flags.get(flag_key, False)
+            if type(snap_val) is bool and type(param_val) is bool and snap_val is not param_val:
+                issues.append(f'config_snapshot.flags.{flag_key} disagrees with parameters.{flag_key}')
+
+    # H1: cross-check FieldResult effective_settings.study_execution against parameters.
+    if eff_map is not None:
+        if not isinstance(eff_study, Mapping):
+            issues.append('effective_settings.study_execution is required for graded study results')
+        else:
+            if eff_study.get('study_mode') != study_kind:
+                issues.append('effective_settings.study_execution.study_mode disagrees with parameters')
+            eff_pc = eff_study.get('per_cell_hx_transfer')
+            if type(eff_pc) is not bool or eff_pc is not layer_b or (type(raw_per_cell) is bool and eff_pc is not raw_per_cell):
+                issues.append('effective_settings.study_execution.per_cell_hx_transfer disagrees with parameters')
+            if eff_study.get('df_mode') != params.get('df_mode'):
+                issues.append('effective_settings.study_execution.df_mode disagrees with parameters')
 
     study_label = {
         'graded_t': 'graded_t_study',
@@ -293,73 +441,98 @@ def _audit_study_rule_c_core(
     if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
         issues.append(f'{study_label} requires delta_levelset=0 and no discrete zone_grid_cells')
 
+    # M1: strict df_mode and Gyroid air/water applicability on graded_l / graded_lt_sensitivity (both layers).
+    expected_df_mode = 'experimental' if layer_b else 'cfd_smooth'
+    if params.get('df_mode') != expected_df_mode:
+        issues.append(f'{study_label} requires parameters.df_mode={expected_df_mode!r}')
+    if study_kind in ('graded_l', 'graded_lt_sensitivity'):
+        if (params.get('tpms_type') != 'Gyroid'
+                or params.get('fluid_type_A') != 'air'
+                or params.get('fluid_type_B') != 'water'):
+            issues.append(f'{study_label} requires Gyroid with air (A) and water (B)')
+
     from tm1.data_types.compute_config import (
         graded_l_mean_cell_mm,
         graded_t_mean_wall_mm,
+        validate_continuous_field_spec,
         validate_uniform_graded_l_mm,
         validate_uniform_graded_t_mm,
     )
 
+    # M2: validate continuous_field layout, bounds, and every control against [4, 8] x [0.3, 0.6] mm.
     cf = params.get('continuous_field')
+    if isinstance(cf, Mapping):
+        cf_err = validate_continuous_field_spec(cf, is_3d=True)
+        if cf_err is not None:
+            issues.append(cf_err)
+
+    # L1 + M2: evaluate control tolerances in raw mm from study_reference_geometry_mm, checking SI separately.
     l_cell_m = params.get('L_cell_m')
     t_wall_m = params.get('t_wall_m')
-    ref_l_expected: float | None = None
-    ref_t_expected: float | None = None
+    raw_study_ref = params.get('study_reference_geometry_mm')
+    valid_study_ref = (
+        isinstance(raw_study_ref, (list, tuple))
+        and len(raw_study_ref) == 2
+        and all(_is_real_number(v) for v in raw_study_ref)
+    )
+    if study_kind in ('graded_l', 'graded_lt_sensitivity') and 'study_reference_geometry_mm' not in params:
+        issues.append(f'{study_label} requires parameters.study_reference_geometry_mm')
+    elif 'study_reference_geometry_mm' in params and not valid_study_ref:
+        issues.append('study_reference_geometry_mm must be a two-element finite [L_mm, t_mm] pair')
+
+    if not _is_real_number(l_cell_m):
+        issues.append(f'{study_label} requires finite L_cell_m')
+    if not _is_real_number(t_wall_m):
+        issues.append(f'{study_label} requires finite t_wall_m')
+
+    ref_l_mm = float(raw_study_ref[0]) if valid_study_ref else (float(l_cell_m) * 1e3 if _is_real_number(l_cell_m) else None)
+    ref_t_mm = float(raw_study_ref[1]) if valid_study_ref else (float(t_wall_m) * 1e3 if _is_real_number(t_wall_m) else None)
+
+    if valid_study_ref and _is_real_number(l_cell_m) and ref_l_mm is not None:
+        if not math.isclose(float(l_cell_m), ref_l_mm * 1e-3, rel_tol=1e-15, abs_tol=1e-18):
+            issues.append('L_cell_m disagrees with study_reference_geometry_mm[0] / mean(L_ctrl)')
+    if valid_study_ref and _is_real_number(t_wall_m) and ref_t_mm is not None:
+        if not math.isclose(float(t_wall_m), ref_t_mm * 1e-3, rel_tol=1e-15, abs_tol=1e-18):
+            issues.append('t_wall_m disagrees with study_reference_geometry_mm[1] / mean(t_ctrl)')
 
     if study_kind == 'graded_t':
-        if not _is_real_number(l_cell_m):
-            issues.append('graded_t_study requires finite L_cell_m')
-        else:
-            ref_l_expected = float(l_cell_m) * 1e3
-            l_err = validate_uniform_graded_l_mm(cf, ref_l_expected, geom_tol_mm)
+        if ref_l_mm is not None:
+            l_err = validate_uniform_graded_l_mm(cf, ref_l_mm, geom_tol_mm)
             if l_err is not None:
                 issues.append(l_err)
         mean_t_mm = graded_t_mean_wall_mm(cf)
-        ref_t_expected = mean_t_mm
-        if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
+        if mean_t_mm is None or ref_t_mm is None or abs(ref_t_mm - mean_t_mm) > geom_tol_mm:
             issues.append('graded_t_study requires t_wall_m matching mean(t_ctrl)')
     elif study_kind == 'graded_l':
-        if not _is_real_number(t_wall_m):
-            issues.append('graded_l_study requires finite t_wall_m')
-        else:
-            ref_t_expected = float(t_wall_m) * 1e3
-            t_err = validate_uniform_graded_t_mm(cf, ref_t_expected, geom_tol_mm)
+        if ref_t_mm is not None:
+            t_err = validate_uniform_graded_t_mm(cf, ref_t_mm, geom_tol_mm)
             if t_err is not None:
                 issues.append(t_err)
         mean_l_mm = graded_l_mean_cell_mm(cf)
-        ref_l_expected = mean_l_mm
-        if mean_l_mm is None or not _is_real_number(l_cell_m) or abs(float(l_cell_m) * 1e3 - mean_l_mm) > geom_tol_mm:
+        if mean_l_mm is None or ref_l_mm is None or abs(ref_l_mm - mean_l_mm) > geom_tol_mm:
             issues.append('graded_l_study requires L_cell_m matching mean(L_ctrl)')
-        if not layer_b and params.get('df_mode') == 'experimental':
-            issues.append('graded_l_study with df_mode="experimental" requires per_cell_hx_transfer=True')
     else:
         mean_l_mm = graded_l_mean_cell_mm(cf)
         mean_t_mm = graded_t_mean_wall_mm(cf)
-        ref_l_expected = mean_l_mm
-        ref_t_expected = mean_t_mm
-        if mean_l_mm is None or not _is_real_number(l_cell_m) or abs(float(l_cell_m) * 1e3 - mean_l_mm) > geom_tol_mm:
+        if mean_l_mm is None or ref_l_mm is None or abs(ref_l_mm - mean_l_mm) > geom_tol_mm:
             issues.append('graded_lt_sensitivity_study requires L_cell_m matching mean(L_ctrl)')
-        if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
+        if mean_t_mm is None or ref_t_mm is None or abs(ref_t_mm - mean_t_mm) > geom_tol_mm:
             issues.append('graded_lt_sensitivity_study requires t_wall_m matching mean(t_ctrl)')
         if not layer_b:
             issues.append('graded_lt_sensitivity_study requires per_cell_hx_transfer=True')
 
-    if 'study_reference_geometry_mm' in params:
-        ref = params['study_reference_geometry_mm']
-        if (not isinstance(ref, (list, tuple)) or len(ref) != 2
-                or not all(_is_real_number(v) for v in ref)
-                or ref_l_expected is None or ref_t_expected is None
-                or abs(float(ref[0]) - ref_l_expected) > geom_tol_mm
-                or abs(float(ref[1]) - ref_t_expected) > geom_tol_mm):
-            issues.append('study_reference_geometry_mm disagrees with study reference [L_mm, t_mm]')
-
-    def _loaded_3d_field(key: str) -> np.ndarray | None:
+    # M3: require L_field_m and t_field_m float 3D grid fields on BOTH Layer A and Layer B
+    # across BOTH descriptor (allow_descriptors=True) and loaded-array paths.
+    def _required_3d_field(key: str) -> np.ndarray | None:
         if key not in design:
+            issues.append(f'{study_label} requires design_fields["{key}"]')
             return None
         raw_val = design[key]
         if _is_array_descriptor(raw_val):
             if allow_descriptors:
-                if (shape is not None and tuple(raw_val.shape) != shape) or np.dtype(raw_val.dtype).kind != 'f':
+                desc_shape = tuple(raw_val.shape)
+                if (len(desc_shape) != 3 or (shape is not None and desc_shape != shape)
+                        or np.dtype(raw_val.dtype).kind != 'f'):
                     issues.append(f'{key} descriptor disagrees with float 3D grid')
             else:
                 issues.append(f'{key} requires numeric array values, not an unloaded descriptor')
@@ -371,19 +544,120 @@ def _audit_study_rule_c_core(
             return None
         return arr_val
 
-    arr_l = _loaded_3d_field('L_field_m')
-    arr_t = _loaded_3d_field('t_field_m')
-    if study_kind == 'graded_t' and arr_l is not None and _is_real_number(l_cell_m):
-        if float(np.max(np.abs(arr_l * 1e3 - float(l_cell_m) * 1e3))) > geom_tol_mm:
+    arr_l = _required_3d_field('L_field_m')
+    arr_t = _required_3d_field('t_field_m')
+    if study_kind == 'graded_t' and arr_l is not None and ref_l_mm is not None:
+        ref_l_m = ref_l_mm * 1e-3
+        tol_m = geom_tol_mm * 1e-3 + 4.0 * math.ulp(ref_l_m)
+        if float(np.max(np.abs(arr_l - ref_l_m))) > tol_m:
             issues.append('graded_t_study requires uniform sampled L_field_m matching L_cell_m')
-    if study_kind == 'graded_l' and arr_t is not None and _is_real_number(t_wall_m):
-        if float(np.max(np.abs(arr_t * 1e3 - float(t_wall_m) * 1e3))) > geom_tol_mm:
+    if study_kind == 'graded_l' and arr_t is not None and ref_t_mm is not None:
+        ref_t_m = ref_t_mm * 1e-3
+        tol_m = geom_tol_mm * 1e-3 + 4.0 * math.ulp(ref_t_m)
+        if float(np.max(np.abs(arr_t - ref_t_m))) > tol_m:
             issues.append('graded_l_study requires uniform sampled t_field_m matching t_wall_m')
 
+    # H3: enforce scale_K == 1.0 and applied_K == base_K across all study modes.
+    for label, src in (
+        ('df_application.A', side_a), ('df_application.B', side_b),
+        ('df_metadata.A', meta_a), ('df_metadata.B', meta_b),
+        ('diagnostics.df_metadata.A', diag_a), ('diagnostics.df_metadata.B', diag_b),
+        ('effective_settings.flow.sides.A', eff_a), ('effective_settings.flow.sides.B', eff_b),
+    ):
+        _check_unit_scale_k(src, label, issues, required=False)
+        _check_applied_k_matches_base_k(src, label, issues)
+
     if not layer_b:
+        # H2: audit explicit Layer A cfd_smooth sensitivity_variant='scalar_sf_const_air' & diagnostics parity.
+        for label, src in (('df_application.B', side_b), ('df_metadata.B', meta_b), ('diagnostics.df_metadata.B', diag_b)):
+            if isinstance(src, Mapping) and 'sensitivity_variant' in src:
+                issues.append(f'{label} forbids sensitivity_variant (supported only on side A)')
+        variants = [
+            (label, src['sensitivity_variant'])
+            for label, src in (
+                ('df_application.A', side_a),
+                ('df_metadata.A', meta_a),
+                ('diagnostics.df_metadata.A', diag_a),
+                ('effective_settings.study_execution', eff_study),
+            )
+            if isinstance(src, Mapping) and 'sensitivity_variant' in src
+        ]
+        for label, var_val in variants:
+            if var_val != 'scalar_sf_const_air':
+                issues.append(f'{label}.sensitivity_variant={var_val!r} is unsupported')
+        if variants:
+            if study_kind != 'graded_l' or params.get('df_mode') != 'cfd_smooth':
+                issues.append('sensitivity_variant="scalar_sf_const_air" requires Layer A cfd_smooth graded_l_study')
+            if side_a is None or side_b is None:
+                issues.append('scalar_sf_const_air requires explicit df_application.A and df_application.B')
+            else:
+                if side_a.get('sensitivity_variant') != 'scalar_sf_const_air':
+                    issues.append('scalar_sf_const_air requires df_application.A.sensitivity_variant="scalar_sf_const_air"')
+                _check_unit_scale_k(side_a, 'df_application.A', issues, required=True)
+                _check_unit_scale_k(side_b, 'df_application.B', issues, required=True)
+                raw_a_sf = side_a.get('scale_F')
+                raw_b_sf = side_b.get('scale_F')
+                if not (_is_real_number(raw_a_sf) and float(raw_a_sf) > 0.0):
+                    issues.append('scalar_sf_const_air requires finite positive df_application.A.scale_F')
+                if not (_is_real_number(raw_b_sf) and math.isclose(float(raw_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
+                    issues.append('scalar_sf_const_air requires df_application.B.scale_F matching hx.sf.water.Gyroid')
+                if not allow_descriptors and arr_l is not None and arr_t is not None and _is_real_number(raw_a_sf):
+                    widths = _extract_grid_widths(grid, params, shape)
+                    if widths is None:
+                        issues.append('scalar_sf_const_air requires physical 3D cell widths to verify volume-mean L/t')
+                    else:
+                        dx, dy, dz = widths
+                        vol = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
+                        total_vol = float(np.sum(vol))
+                        l_vol_mean = float(np.sum(arr_l * 1e3 * vol) / total_vol)
+                        t_vol_mean = float(np.sum(arr_t * 1e3 * vol) / total_vol)
+                        from tm1.cpp_interface import _native_df
+                        try:
+                            expected_air_sf = float(_native_df.gyroid_air_hx_sf(l_vol_mean, t_vol_mean))
+                        except ValueError as exc:
+                            issues.append(f'scalar_sf_const_air gyroid_air_hx_sf failed: {exc}')
+                        else:
+                            if not math.isclose(float(raw_a_sf), expected_air_sf, rel_tol=1e-12, abs_tol=1e-15):
+                                issues.append(
+                                    'scalar_sf_const_air df_application.A.scale_F disagrees with '
+                                    'gyroid_air_hx_sf(L_vol_mean, t_vol_mean)'
+                                )
+                if isinstance(eff_study, Mapping) and eff_study.get('sensitivity_variant') != 'scalar_sf_const_air':
+                    issues.append('effective_settings.study_execution.sensitivity_variant disagrees with df_application.A')
+                for label, src, expected_sf, expect_var in (
+                    ('df_metadata.A', meta_a, raw_a_sf, True),
+                    ('diagnostics.df_metadata.A', diag_a, raw_a_sf, True),
+                    ('effective_settings.flow.sides.A', eff_a, raw_a_sf, False),
+                    ('df_metadata.B', meta_b, water_gyroid_sf, False),
+                    ('diagnostics.df_metadata.B', diag_b, water_gyroid_sf, False),
+                    ('effective_settings.flow.sides.B', eff_b, water_gyroid_sf, False),
+                ):
+                    if not isinstance(src, Mapping):
+                        continue
+                    _check_unit_scale_k(src, label, issues, required=True)
+                    if expect_var and src.get('sensitivity_variant') != 'scalar_sf_const_air':
+                        issues.append(f'{label}.sensitivity_variant must be "scalar_sf_const_air"')
+                    sf_val = src.get('scale_F')
+                    if _is_real_number(expected_sf):
+                        if not (_is_real_number(sf_val) and math.isclose(float(sf_val), float(expected_sf), rel_tol=1e-12, abs_tol=1e-15)):
+                            issues.append(f'{label}.scale_F disagrees with scalar_sf_const_air')
+                    if 'base_cF' in src and 'applied_cF' in src and _is_real_number(sf_val):
+                        b_cf = _parse_bounds_or_scalar(src.get('base_cF'))
+                        a_cf = _parse_bounds_or_scalar(src.get('applied_cF'))
+                        if b_cf is None or a_cf is None or not _bounds_close(a_cf, (b_cf[0] * float(sf_val), b_cf[1] * float(sf_val))):
+                            issues.append(f'{label}.applied_cF disagrees with scale_F * base_cF')
+        else:
+            # Plain Layer A cfd_smooth: diagnostics.df_metadata must agree with df_metadata when both present.
+            for side_name, m_src, d_src in (('A', meta_a, diag_a), ('B', meta_b, diag_b)):
+                if isinstance(m_src, Mapping) and isinstance(d_src, Mapping):
+                    for key in ('scale_K', 'scale_F'):
+                        mv, dv = m_src.get(key), d_src.get(key)
+                        if not (_is_real_number(mv) and _is_real_number(dv)
+                                and math.isclose(float(mv), float(dv), rel_tol=1e-12, abs_tol=1e-15)):
+                            issues.append(f'diagnostics.df_metadata.{side_name}.{key} disagrees with df_metadata.{side_name}')
         return study_kind, True, False, issues
 
-    # Layer B: explicit per-cell Rule C invariants (H1 + H2 + R2-M1 + PR L0 decoupled 7/0.6 & parity).
+    # Layer B: explicit per-cell Rule C invariants (H1-H3, M1-M5).
     if raw_per_cell is not True:
         issues.append('per-cell Rule C evidence requires parameters.per_cell_hx_transfer=True')
     if (params.get('df_mode') != 'experimental' or params.get('tpms_type') != 'Gyroid'
@@ -392,37 +666,47 @@ def _audit_study_rule_c_core(
     if strict_case and params.get('fluid_B_cfg') is None:
         issues.append('per_cell_hx_transfer requires active water side B')
 
+    # M4: strict bool geometry_extrapolation, cross-copy & cross-side consistency, and HX reference_geometry_mm.
     expected_geom_app = _EXPECTED_GEOM_APP[study_kind]
-    for label, src in (('df_application.A', side_a), ('df_metadata.A', meta_a)):
+    observed_extrap: list[tuple[str, bool]] = []
+    for label, src, side_is_a in (
+        ('df_application.A', side_a, True),
+        ('df_metadata.A', meta_a, True),
+        ('diagnostics.df_metadata.A', diag_a, True),
+        ('df_application.B', side_b, False),
+        ('df_metadata.B', meta_b, False),
+        ('diagnostics.df_metadata.B', diag_b, False),
+    ):
         if not isinstance(src, Mapping):
             continue
-        g_extrap = src.get('geometry_extrapolation')
-        g_app = src.get('geometry_application')
-        if g_extrap is True:
-            if g_app != expected_geom_app:
-                issues.append(
-                    f'{label}.geometry_application must be {expected_geom_app!r} when geometry_extrapolation=True'
-                )
-        elif g_app:
-            issues.append(f'{label}.geometry_application must be absent when geometry_extrapolation is not True')
-    for label, src in (('df_application.B', side_b), ('df_metadata.B', meta_b)):
-        if not isinstance(src, Mapping):
+        if 'geometry_extrapolation' in src and type(src['geometry_extrapolation']) is not bool:
+            issues.append(f'{label}.geometry_extrapolation must be boolean')
             continue
-        g_extrap = src.get('geometry_extrapolation')
+        g_extrap = src.get('geometry_extrapolation', False)
+        observed_extrap.append((label, g_extrap))
         g_app = src.get('geometry_application')
+        target_app = expected_geom_app if side_is_a else 'water-geometry-transfer'
         if g_extrap is True:
-            if g_app != 'water-geometry-transfer':
-                issues.append(
-                    f'{label}.geometry_application must be "water-geometry-transfer" when geometry_extrapolation=True'
-                )
+            if g_app != target_app:
+                issues.append(f'{label}.geometry_application must be {target_app!r} when geometry_extrapolation=True')
         elif g_app:
             issues.append(f'{label}.geometry_application must be absent when geometry_extrapolation is not True')
+        if g_extrap is True or 'reference_geometry_mm' in src:
+            ref_geom = src.get('reference_geometry_mm')
+            if (not isinstance(ref_geom, Mapping) or set(ref_geom) != {'L', 't'}
+                    or not (_is_real_number(ref_geom.get('L')) and _is_real_number(ref_geom.get('t')))
+                    or abs(float(ref_geom['L']) - hx_l_mm) > geom_tol_mm
+                    or abs(float(ref_geom['t']) - hx_t_mm) > geom_tol_mm):
+                issues.append(f'{label}.reference_geometry_mm must match hx.geometry_mm ({hx_l_mm}, {hx_t_mm})')
+    if len({val for _, val in observed_extrap}) > 1:
+        issues.append('geometry_extrapolation declarations disagree across df_application, df_metadata, and sides A/B')
 
     sf_arr: np.ndarray | None = None
     if side_a is None or side_a.get('scale_F_mode') != 'field':
         issues.append('per-cell Rule C requires df_application.A.scale_F_mode="field"')
     else:
         _check_hx_source_mapping(side_a, air_campaign, 'df_application.A', issues)
+        _check_unit_scale_k(side_a, 'df_application.A', issues, required=True)
         if side_a.get('scale_F') is not None:
             issues.append('field scale_F_mode forbids scalar scale_F')
         rec_min, rec_max = side_a.get('scale_F_min'), side_a.get('scale_F_max')
@@ -431,17 +715,36 @@ def _audit_study_rule_c_core(
         rec_sha = side_a.get('scale_F_sha256')
         if not isinstance(rec_sha, str) or len(rec_sha) != 64 or any(c not in '0123456789abcdef' for c in rec_sha):
             issues.append('field scale_F_mode requires a 64-char hex scale_F_sha256')
-        if meta_a is not None:
-            _check_hx_source_mapping(meta_a, air_campaign, 'df_metadata.A', issues)
-            if meta_a.get('scale_F_mode') != 'field' or meta_a.get('scale_F') is not None:
-                issues.append('df_metadata.A must use field scale_F_mode without scalar scale_F')
+        side_a_base_cf = _parse_bounds_mapping(side_a.get('base_cF'))
+        side_a_app_cf = _parse_bounds_mapping(side_a.get('applied_cF'))
+        if side_a_base_cf is None:
+            issues.append('df_application.A.base_cF requires a finite {min, max} mapping')
+        if side_a_app_cf is None:
+            issues.append('df_application.A.applied_cF requires a finite {min, max} mapping')
+        for copy_label, copy_a in (('df_metadata.A', meta_a), ('diagnostics.df_metadata.A', diag_a)):
+            if copy_a is None:
+                continue
+            _check_hx_source_mapping(copy_a, air_campaign, copy_label, issues)
+            _check_unit_scale_k(copy_a, copy_label, issues, required=True)
+            if copy_a.get('scale_F_mode') != 'field' or copy_a.get('scale_F') is not None:
+                issues.append(f'{copy_label} must use field scale_F_mode without scalar scale_F')
             for key in ('scale_F_min', 'scale_F_max'):
-                mv, rv = meta_a.get(key), side_a.get(key)
+                mv, rv = copy_a.get(key), side_a.get(key)
                 if not (_is_real_number(mv) and _is_real_number(rv)
                         and math.isclose(float(mv), float(rv), rel_tol=1e-12, abs_tol=1e-15)):
-                    issues.append(f'df_metadata.A.{key} disagrees with df_application.A')
-            if meta_a.get('scale_F_sha256') != rec_sha:
-                issues.append('df_metadata.A.scale_F_sha256 disagrees with df_application.A')
+                    issues.append(f'{copy_label}.{key} disagrees with df_application.A')
+            if copy_a.get('scale_F_sha256') != rec_sha:
+                issues.append(f'{copy_label}.scale_F_sha256 disagrees with df_application.A')
+            copy_base_cf = _parse_bounds_mapping(copy_a.get('base_cF'))
+            copy_app_cf = _parse_bounds_mapping(copy_a.get('applied_cF'))
+            if copy_base_cf is None:
+                issues.append(f'{copy_label}.base_cF requires a finite {{min, max}} mapping')
+            elif side_a_base_cf is not None and not _bounds_close(copy_base_cf, side_a_base_cf):
+                issues.append(f'{copy_label}.base_cF disagrees with df_application.A')
+            if copy_app_cf is None:
+                issues.append(f'{copy_label}.applied_cF requires a finite {{min, max}} mapping')
+            elif side_a_app_cf is not None and not _bounds_close(copy_app_cf, side_a_app_cf):
+                issues.append(f'{copy_label}.applied_cF disagrees with df_application.A')
         if 'forchheimer_scale_A' not in design:
             issues.append('per-cell Rule C requires design_fields["forchheimer_scale_A"]')
         else:
@@ -467,6 +770,7 @@ def _audit_study_rule_c_core(
         if eff_a is not None:
             if eff_a.get('solved') is not True:
                 issues.append('effective_settings.flow.sides.A must be solved')
+            _check_unit_scale_k(eff_a, 'effective_settings.flow.sides.A', issues, required=True)
             if eff_a.get('scale_F_mode') != 'field' or eff_a.get('scale_F') is not None:
                 issues.append('effective_settings.flow.sides.A must use field mode without scalar scale_F')
             for key in ('scale_F_min', 'scale_F_max'):
@@ -475,9 +779,6 @@ def _audit_study_rule_c_core(
                         and math.isclose(float(ev), float(rv), rel_tol=1e-12, abs_tol=1e-15)):
                     issues.append(f'effective_settings.flow.sides.A.{key} disagrees with df_application.A')
 
-    if not allow_descriptors and (arr_l is None or arr_t is None):
-        if 'L_field_m' not in design or 't_field_m' not in design:
-            issues.append('per-cell Rule C requires design_fields["L_field_m"] and design_fields["t_field_m"]')
     if not allow_descriptors and arr_l is not None and arr_t is not None:
         l_mm_arr = arr_l * 1e3
         t_mm_arr = arr_t * 1e3
@@ -489,11 +790,14 @@ def _audit_study_rule_c_core(
         for label, src in (
             ('df_application.A', side_a),
             ('df_metadata.A', meta_a),
+            ('diagnostics.df_metadata.A', diag_a),
             ('df_application.B', side_b),
             ('df_metadata.B', meta_b),
+            ('diagnostics.df_metadata.B', diag_b),
         ):
-            if isinstance(src, Mapping) and bool(src.get('geometry_extrapolation', False)) != expected_extrap:
-                issues.append(f'{label}.geometry_extrapolation disagrees with sampled L/t fields')
+            if isinstance(src, Mapping) and type(src.get('geometry_extrapolation', False)) is bool:
+                if src.get('geometry_extrapolation', False) is not expected_extrap:
+                    issues.append(f'{label}.geometry_extrapolation disagrees with sampled L/t fields')
         if sf_arr is not None and (study_kind != 'graded_t' or not strict_case):
             from tm1.cpp_interface import _native_df
             try:
@@ -504,44 +808,61 @@ def _audit_study_rule_c_core(
                 if not np.all(np.abs(sf_arr - expected_sf) <= 1e-12 * np.abs(expected_sf)):
                     issues.append('forchheimer_scale_A disagrees with per-cell Rule C gyroid_air_hx_sf(L, t)')
 
+    # M5: strict {min, max} base_cF/applied_cF, multiplication check, and diagnostics.df_metadata parity on side B.
+    side_b_base_cf: tuple[float, float] | None = None
+    side_b_app_cf: tuple[float, float] | None = None
     if side_b is None:
         issues.append('per_cell_hx_transfer requires explicit df_application.B water calibration record')
     else:
         _check_hx_source_mapping(side_b, water_campaign, 'df_application.B', issues)
+        _check_unit_scale_k(side_b, 'df_application.B', issues, required=True)
         raw_b_sf = side_b.get('scale_F') if 'scale_F' in side_b else None
         if not (_is_real_number(raw_b_sf) and math.isclose(float(raw_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
             issues.append('df_application.B.scale_F must match calibrated hx.sf.water.Gyroid')
-        base_cf, app_cf = side_b.get('base_cF'), side_b.get('applied_cF')
-        if isinstance(base_cf, Mapping) and isinstance(app_cf, Mapping) and _is_real_number(raw_b_sf):
-            for key in ('min', 'max'):
-                bv, av = base_cf.get(key), app_cf.get(key)
-                if _is_real_number(bv) and _is_real_number(av):
-                    if not math.isclose(float(av), float(bv) * float(raw_b_sf), rel_tol=1e-12, abs_tol=1e-15):
+        side_b_base_cf = _parse_bounds_mapping(side_b.get('base_cF'))
+        side_b_app_cf = _parse_bounds_mapping(side_b.get('applied_cF'), allow_unordered=True)
+        if side_b_base_cf is None:
+            issues.append('df_application.B.base_cF requires a finite {min, max} mapping')
+        if side_b_app_cf is None:
+            issues.append('df_application.B.applied_cF requires a finite {min, max} mapping')
+        else:
+            if side_b_base_cf is not None and _is_real_number(raw_b_sf):
+                for idx, key in ((0, 'min'), (1, 'max')):
+                    if not math.isclose(side_b_app_cf[idx], side_b_base_cf[idx] * float(raw_b_sf), rel_tol=1e-12, abs_tol=1e-15):
                         issues.append(f'df_application.B.applied_cF.{key} disagrees with scale_F * base_cF')
-    if meta_b is not None:
-        _check_hx_source_mapping(meta_b, water_campaign, 'df_metadata.B', issues)
-        if meta_b.get('scale_F_mode') not in (None, 'scalar'):
-            issues.append('df_metadata.B must use scalar scale_F_mode')
-        raw_meta_b_sf = meta_b.get('scale_F') if 'scale_F' in meta_b else None
-        if not (_is_real_number(raw_meta_b_sf) and math.isclose(float(raw_meta_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
-            issues.append('df_metadata.B.scale_F must match calibrated hx.sf.water.Gyroid')
-        if 'applied_cF' in meta_b:
-            meta_app_cf = meta_b.get('applied_cF')
-            if (not isinstance(meta_app_cf, Mapping)
-                    or not (_is_real_number(meta_app_cf.get('min')) and _is_real_number(meta_app_cf.get('max')))
-                    or float(meta_app_cf['min']) > float(meta_app_cf['max'])):
-                issues.append('df_metadata.B.applied_cF requires finite min <= max')
-            else:
-                side_app_cf = side_b.get('applied_cF') if isinstance(side_b, Mapping) else None
-                if isinstance(side_app_cf, Mapping):
-                    for key in ('min', 'max'):
-                        sv = side_app_cf.get(key)
-                        if not (_is_real_number(sv) and math.isclose(
-                                float(meta_app_cf[key]), float(sv), rel_tol=1e-12, abs_tol=1e-15)):
-                            issues.append(f'df_metadata.B.applied_cF.{key} disagrees with df_application.B')
+            if side_b_app_cf[0] > side_b_app_cf[1]:
+                issues.append('df_application.B.applied_cF requires finite min <= max')
+    for copy_label, copy_b in (('df_metadata.B', meta_b), ('diagnostics.df_metadata.B', diag_b)):
+        if copy_b is None:
+            continue
+        _check_hx_source_mapping(copy_b, water_campaign, copy_label, issues)
+        _check_unit_scale_k(copy_b, copy_label, issues, required=True)
+        if copy_b.get('scale_F_mode') not in (None, 'scalar'):
+            issues.append(f'{copy_label} must use scalar scale_F_mode')
+        raw_copy_b_sf = copy_b.get('scale_F') if 'scale_F' in copy_b else None
+        if not (_is_real_number(raw_copy_b_sf) and math.isclose(float(raw_copy_b_sf), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
+            issues.append(f'{copy_label}.scale_F must match calibrated hx.sf.water.Gyroid')
+        copy_base_cf = _parse_bounds_mapping(copy_b.get('base_cF'))
+        copy_app_cf = _parse_bounds_mapping(copy_b.get('applied_cF'))
+        if copy_base_cf is None:
+            issues.append(f'{copy_label}.base_cF requires a finite {{min, max}} mapping')
+        elif side_b_base_cf is not None and not _bounds_close(copy_base_cf, side_b_base_cf):
+            issues.append(f'{copy_label}.base_cF disagrees with df_application.B')
+        if copy_app_cf is None:
+            issues.append(f'{copy_label}.applied_cF requires a finite {{min, max}} mapping')
+        else:
+            if copy_base_cf is not None and _is_real_number(raw_copy_b_sf):
+                for idx, key in ((0, 'min'), (1, 'max')):
+                    if not math.isclose(copy_app_cf[idx], copy_base_cf[idx] * float(raw_copy_b_sf), rel_tol=1e-12, abs_tol=1e-15):
+                        issues.append(f'{copy_label}.applied_cF.{key} disagrees with scale_F * base_cF')
+            if side_b_app_cf is not None:
+                for idx, key in ((0, 'min'), (1, 'max')):
+                    if not math.isclose(copy_app_cf[idx], side_b_app_cf[idx], rel_tol=1e-12, abs_tol=1e-15):
+                        issues.append(f'{copy_label}.applied_cF.{key} disagrees with df_application.B')
     if eff_b is not None:
         if eff_b.get('solved') is not True or eff_b.get('scale_F_mode') not in (None, 'scalar'):
             issues.append('effective_settings.flow.sides.B must be solved in scalar mode')
+        _check_unit_scale_k(eff_b, 'effective_settings.flow.sides.B', issues, required=True)
         ev_b = eff_b.get('scale_F')
         if not (_is_real_number(ev_b) and math.isclose(float(ev_b), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
             issues.append('effective_settings.flow.sides.B.scale_F must match calibrated hx.sf.water.Gyroid')
@@ -556,7 +877,10 @@ def audit_rule_c_provenance(
     *,
     grid_dimension,
     df_meta=None,
+    diag_df_meta=None,
     effective_settings=None,
+    config_snapshot=None,
+    grid=None,
     allow_descriptors: bool = False,
     strict_case: bool = False,
 ) -> tuple[bool, bool, list[str]]:
@@ -567,7 +891,10 @@ def audit_rule_c_provenance(
         shape,
         grid_dimension=grid_dimension,
         df_meta=df_meta,
+        diag_df_meta=diag_df_meta,
         effective_settings=effective_settings,
+        config_snapshot=config_snapshot,
+        grid=grid,
         allow_descriptors=allow_descriptors,
         strict_case=strict_case,
     )
@@ -581,6 +908,8 @@ def validate_forchheimer_scale_field(case, shape):
         getattr(case, 'design_fields', None),
         shape,
         grid_dimension=getattr(case, 'grid', {}).get('dimension'),
+        config_snapshot=getattr(case, 'config_snapshot', None),
+        grid=getattr(case, 'grid', None),
         strict_case=True,
     )
     if issues:
@@ -591,6 +920,7 @@ def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, lis
     """Audit Layer A/B graded study and Rule C provenance on result metadata."""
     meta = metadata if isinstance(metadata, Mapping) else {}
     params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
+    diag = meta.get('diagnostics') if isinstance(meta.get('diagnostics'), Mapping) else {}
     shape = None
     dim = grid.get('dimension') if isinstance(grid, Mapping) else meta.get('dimension')
     if isinstance(grid, Mapping):
@@ -605,7 +935,9 @@ def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, lis
         shape,
         grid_dimension=dim,
         df_meta=meta.get('df_metadata'),
+        diag_df_meta=diag.get('df_metadata'),
         effective_settings=meta.get('effective_settings'),
+        grid=grid,
     )
 
 
@@ -681,13 +1013,16 @@ def validate_result(result, *, allow_descriptors: bool = False):
         if np.shape(value) != shape:
             raise ValueError(f'field {key} shape disagrees with grid')
     meta = result.metadata if isinstance(result.metadata, Mapping) else {}
+    diag = meta.get('diagnostics') if isinstance(meta.get('diagnostics'), Mapping) else {}
     _, _, issues = audit_rule_c_provenance(
         meta.get('parameters'),
         meta.get('design_fields'),
         shape,
         grid_dimension=result.grid.get('dimension'),
         df_meta=meta.get('df_metadata'),
+        diag_df_meta=diag.get('df_metadata'),
         effective_settings=meta.get('effective_settings'),
+        grid=result.grid,
         allow_descriptors=allow_descriptors,
     )
     if issues:

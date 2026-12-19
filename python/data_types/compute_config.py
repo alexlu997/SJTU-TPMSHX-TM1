@@ -525,20 +525,67 @@ def _extract_continuous_halves(continuous_field):
 
 def graded_t_mean_wall_mm(continuous_field) -> float | None:
     """Return the arithmetic mean of continuous t controls in mm, or None if malformed."""
+    from math import fsum
+
     halves = _extract_continuous_halves(continuous_field)
     if halves is None:
         return None
     _, t_ctrl = halves
-    return float(sum(t_ctrl) / len(t_ctrl))
+    return float(fsum(t_ctrl) / len(t_ctrl))
 
 
 def graded_l_mean_cell_mm(continuous_field) -> float | None:
     """Return the arithmetic mean of continuous L controls in mm, or None if malformed."""
+    from math import fsum
+
     halves = _extract_continuous_halves(continuous_field)
     if halves is None:
         return None
     l_ctrl, _ = halves
-    return float(sum(l_ctrl) / len(l_ctrl))
+    return float(fsum(l_ctrl) / len(l_ctrl))
+
+
+def validate_continuous_field_spec(spec, *, is_3d: bool = True) -> str | None:
+    """Validate continuous_field layout, bounds, and every control value against [4, 8] x [0.3, 0.6] mm."""
+    from tm1.model_configs.df_domain import TRAIN_L, TRAIN_T
+
+    required = {'x_decision', 'n_ctrl_x', 'n_ctrl_y', 'symmetric_y',
+                'spline_order', 'L_bounds', 't_bounds'}
+    if not isinstance(spec, Mapping):
+        return 'Continuous field config must be a mapping'
+    allowed_extra = {'n_ctrl_z'} if is_3d else set()
+    if not required <= set(spec) or set(spec) - required - allowed_extra:
+        return f'Continuous field config requires {sorted(required)} and optional n_ctrl_z'
+    control_keys = ('n_ctrl_x', 'n_ctrl_y') + (('n_ctrl_z',) if 'n_ctrl_z' in spec else ())
+    for name in (*control_keys, 'spline_order'):
+        if type(spec[name]) is not int:
+            return f'Continuous field {name} must be an integer'
+    order = spec['spline_order']
+    if not 1 <= order <= 3:
+        return 'Continuous field spline_order must be 1..3'
+    if any(spec[name] < 1 for name in control_keys):
+        return 'Continuous field needs >=1 controls per axis'
+    if type(spec['symmetric_y']) is not bool:
+        return 'Continuous field symmetric_y must be boolean'
+    for name in ('x_decision', 'L_bounds', 't_bounds'):
+        values = spec[name]
+        if not isinstance(values, (list, tuple)) or any(not _is_finite_real(v) for v in values):
+            return f'Continuous field {name} must be a sequence of finite numbers'
+    for name, resource in (('L_bounds', TRAIN_L), ('t_bounds', TRAIN_T)):
+        bounds = spec[name]
+        if len(bounds) != 2 or not resource[0] <= float(bounds[0]) <= float(bounds[1]) <= resource[1]:
+            return f'Continuous field {name} must be ordered within {resource} mm'
+    ny = (spec['n_ctrl_y'] + 1) // 2 if spec['symmetric_y'] else spec['n_ctrl_y']
+    count = spec['n_ctrl_x'] * ny * spec.get('n_ctrl_z', 1)
+    if len(spec['x_decision']) != 2 * count:
+        return f'Continuous field x_decision must contain {2 * count} values'
+    l_lo, l_hi = float(spec['L_bounds'][0]), float(spec['L_bounds'][1])
+    t_lo, t_hi = float(spec['t_bounds'][0]), float(spec['t_bounds'][1])
+    if any(not (l_lo <= float(v) <= l_hi) for v in spec['x_decision'][:count]):
+        return 'Continuous field L control values must lie within L_bounds'
+    if any(not (t_lo <= float(v) <= t_hi) for v in spec['x_decision'][count:]):
+        return 'Continuous field t control values must lie within t_bounds'
+    return None
 
 
 def validate_uniform_graded_l_mm(continuous_field, l_cell_mm: float, geom_tol_mm: float) -> str | None:
@@ -1123,6 +1170,8 @@ def _validate_static_settings(values, is_3d, *, _native_preparation=False, port_
             if mean_t_mm is None or abs(ge.t_wall_mm - mean_t_mm) > geom_tol:
                 raise ValueError('ComputeConfig.flags.graded_t_study requires geometry.t_wall_mm equal to mean(t_ctrl)')
         elif study_flag == 'graded_l_study':
+            if ge.tpms != 'Gyroid' or (fluid_a.type, fluid_b.type) != ('air', 'water'):
+                raise ValueError('ComputeConfig.flags.graded_l_study requires Gyroid with air (A) and water (B)')
             if df_mode == 'experimental' and not flags.per_cell_hx_transfer:
                 raise ValueError(
                     "ComputeConfig.flags.graded_l_study with df_mode='experimental' requires "

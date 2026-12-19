@@ -426,6 +426,15 @@ def calibration_transfer_admission(field, qualification, transfer_flags):
             if rule_c_issues or not layer_a or study_kind not in ('graded_l', 'graded_lt_sensitivity'):
                 reasons.append(f'unapproved_transfer:{flag} (invalid graded_l_study provenance)')
                 continue
+            expected_df_mode = 'experimental' if layer_b else 'cfd_smooth'
+            if params.get('df_mode') != expected_df_mode:
+                reasons.append(f'unapproved_transfer:{flag} (df_mode={params.get("df_mode")!r} != {expected_df_mode!r})')
+                continue
+            side_a_ft = _side_fluid_and_topology(field, 'A')
+            side_b_ft = _side_fluid_and_topology(field, 'B')
+            if side_a_ft != ('air', 'Gyroid') or side_b_ft != ('water', 'Gyroid'):
+                reasons.append(f'unapproved_transfer:{flag} (requires Gyroid air/water, got A={side_a_ft}, B={side_b_ft})')
+                continue
             if not _hx_sides_approved(flag):
                 continue
             admitted_flags.append(flag)
