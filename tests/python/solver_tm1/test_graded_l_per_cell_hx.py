@@ -1,0 +1,743 @@
+"""PR L0 regression and unit tests for opt-in graded-L and coupled (L, t) per-cell Rule C."""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+
+import numpy as np
+import pytest
+
+from tm1.cpp_interface import _native_df, _native_preparation_3d, native_preparation
+from tm1.cpp_interface.solver_library import saved_volume
+from tm1.data_types.compute_config import (
+    ComputeConfig, ExtrapPolicy, FeatureFlags, FluidConfig,
+    GeometryConfig, PartialBCConfig, SolverConfig, ZoneInputConfig,
+)
+from tm1.data_types.persistence_validation import (
+    forchheimer_scale_digest,
+    validate_forchheimer_scale_field,
+)
+from tm1.data_types.portable_data import mutable_data
+from tm1.file_io import hdf5_data
+from tm1.file_io.case_io import load_case, save_case
+from tm1.file_io.result_io import (
+    load_result,
+    load_result_design_field,
+    load_result_field,
+    load_result_header,
+    save_result,
+)
+from tm1.model_configs.model_parameters import load_preparation_df_parameters
+from tm1.physical_models.fluid_props import WaterStateError
+from tm1.postprocess.api import evaluate
+from tm1.postprocess.claims import claim_fields
+from tm1.postprocess.research_admission import evaluate_research_acceptance
+from tm1.postprocess.verification_policy import detect_transfer_and_extrapolation_flags
+from tm1.preprocess.api import (
+    prepare_case,
+    prepare_fixed_mass_flow_case,
+    prepare_inlet_mass_capacities,
+)
+from tm1.preprocess.preparation import PreparationObservers
+from tm1.solvers import full_3d
+from tm1.solvers.api import run_case
+
+_WATER_GYROID_SF = float(load_preparation_df_parameters()['hx']['sf']['water']['Gyroid'])
+
+
+def _continuous_spec(
+    l_ctrl: list[float],
+    t_ctrl: list[float],
+    *,
+    nx: int = 3,
+    ny: int = 1,
+    nz: int | None = None,
+    order: int = 2,
+    symmetric_y: bool = False,
+    l_bounds: list[float] | None = None,
+    t_bounds: list[float] | None = None,
+) -> dict:
+    half_y = (ny + 1) // 2 if symmetric_y else ny
+    count = nx * half_y * (1 if nz is None else nz)
+    assert len(l_ctrl) == count and len(t_ctrl) == count
+    spec: dict = {
+        'n_ctrl_x': nx,
+        'n_ctrl_y': ny,
+        'spline_order': order,
+        'symmetric_y': symmetric_y,
+        'L_bounds': list(l_bounds if l_bounds is not None else [min(l_ctrl), max(l_ctrl)]),
+        't_bounds': list(t_bounds if t_bounds is not None else [min(t_ctrl), max(t_ctrl)]),
+        'x_decision': list(l_ctrl) + list(t_ctrl),
+    }
+    if nz is not None:
+        spec['n_ctrl_z'] = nz
+    return spec
+
+
+def _graded_l_cfg(
+    *,
+    l_ctrl: list[float] | None = None,
+    t_mm: float = 0.45,
+    t_ctrl: list[float] | None = None,
+    nx: int = 12,
+    ny: int = 8,
+    nz: int = 4,
+    per_cell: bool = True,
+    graded_l_study: bool = True,
+    graded_t_study: bool = False,
+    graded_lt_sensitivity_study: bool = False,
+    df_mode: str = 'experimental',
+    u_a: float = 10.0,
+    u_b: float = 0.20,
+    mass_flow_a: float | None = None,
+    mass_flow_b: float | None = None,
+    domain: tuple[float, float, float] = (0.182, 0.042, 0.042),
+    bc_a: PartialBCConfig | None = None,
+    bc_b: PartialBCConfig | None = None,
+    fixed_port_x_cells: tuple[int, ...] | None = None,
+    l_cell_ref: float | None = None,
+    t_wall_ref: float | None = None,
+    l_bounds: list[float] | None = None,
+    t_bounds: list[float] | None = None,
+    allow_extrap: bool = True,
+    ctrl_nx: int = 3,
+    ctrl_ny: int = 1,
+    ctrl_nz: int | None = None,
+    order: int = 2,
+    symmetric_y: bool = False,
+) -> ComputeConfig:
+    half_y = (ctrl_ny + 1) // 2 if symmetric_y else ctrl_ny
+    count = ctrl_nx * half_y * (1 if ctrl_nz is None else ctrl_nz)
+    if l_ctrl is None:
+        l_ctrl = [6.0, 7.0, 8.0] if count == 3 else [7.0] * count
+    if t_ctrl is None:
+        t_ctrl = [t_mm] * count
+    l_ref = float(np.mean(l_ctrl)) if l_cell_ref is None else float(l_cell_ref)
+    t_ref = float(np.mean(t_ctrl)) if t_wall_ref is None else float(t_wall_ref)
+    if bc_a is None:
+        bc_a = PartialBCConfig(
+            dir=0, in_ctr=0.5 * domain[1], in_w=domain[1],
+            out_ctr=0.5 * domain[1], out_w=domain[1],
+        )
+    if bc_b is None:
+        bc_b = PartialBCConfig(
+            dir=3,
+            in_ctr=0.154 if domain[0] == 0.182 else 0.70 * domain[0],
+            in_w=0.042 if domain[0] == 0.182 else 0.22 * domain[0],
+            out_ctr=0.028 if domain[0] == 0.182 else 0.20 * domain[0],
+            out_w=0.042 if domain[0] == 0.182 else 0.22 * domain[0],
+        )
+    return ComputeConfig(
+        fluid_A=FluidConfig(
+            type='air', u_mps=u_a, T_in_K=420.0, P_in_Pa=150000.0,
+            mass_flow_kg_s=mass_flow_a,
+        ),
+        fluid_B=FluidConfig(
+            type='water', u_mps=u_b, T_in_K=300.0, P_in_Pa=120000.0,
+            mass_flow_kg_s=mass_flow_b,
+        ),
+        geometry=GeometryConfig(
+            tpms='Gyroid', L_cell_mm=l_ref, t_wall_mm=t_ref,
+            k_s_W_mK=16.0, L_dom_m=domain[0], H_dom_m=domain[1], Lz_m=domain[2],
+        ),
+        solver=SolverConfig(Nx=nx, Ny=ny, Nz=nz),
+        bc_A=bc_a,
+        bc_B=bc_b,
+        zones=ZoneInputConfig(
+            enabled=True,
+            axis='continuous',
+            config=_continuous_spec(
+                l_ctrl, t_ctrl,
+                nx=ctrl_nx, ny=ctrl_ny, nz=ctrl_nz, order=order,
+                symmetric_y=symmetric_y,
+                l_bounds=l_bounds if l_bounds is not None else [min(min(l_ctrl), 6.0), max(max(l_ctrl), 8.0)] if any(v != l_ctrl[0] for v in l_ctrl) else [l_ctrl[0], l_ctrl[0]],
+                t_bounds=t_bounds if t_bounds is not None else [min(t_ctrl), max(t_ctrl)],
+            ),
+        ),
+        extrap=ExtrapPolicy(allow=allow_extrap),
+        flags=FeatureFlags(
+            fixed_port_x_cells=fixed_port_x_cells,
+            per_cell_hx_transfer=per_cell,
+            graded_t_study=graded_t_study,
+            graded_l_study=graded_l_study,
+            graded_lt_sensitivity_study=graded_lt_sensitivity_study,
+        ),
+        df_mode=df_mode,
+    )
+
+
+def _uniform_cfg(
+    *,
+    l_mm: float = 7.0,
+    t_mm: float = 0.6,
+    nx: int = 12,
+    ny: int = 8,
+    nz: int = 4,
+    u_a: float = 10.0,
+    u_b: float = 0.20,
+    domain: tuple[float, float, float] = (0.182, 0.042, 0.042),
+    bc_a: PartialBCConfig | None = None,
+    bc_b: PartialBCConfig | None = None,
+    allow_extrap: bool = True,
+) -> ComputeConfig:
+    if bc_a is None:
+        bc_a = PartialBCConfig(
+            dir=0, in_ctr=0.5 * domain[1], in_w=domain[1],
+            out_ctr=0.5 * domain[1], out_w=domain[1],
+        )
+    if bc_b is None:
+        bc_b = PartialBCConfig(
+            dir=3,
+            in_ctr=0.154 if domain[0] == 0.182 else 0.70 * domain[0],
+            in_w=0.042 if domain[0] == 0.182 else 0.22 * domain[0],
+            out_ctr=0.028 if domain[0] == 0.182 else 0.20 * domain[0],
+            out_w=0.042 if domain[0] == 0.182 else 0.22 * domain[0],
+        )
+    return ComputeConfig(
+        fluid_A=FluidConfig(type='air', u_mps=u_a, T_in_K=420.0, P_in_Pa=150000.0),
+        fluid_B=FluidConfig(type='water', u_mps=u_b, T_in_K=300.0, P_in_Pa=120000.0),
+        geometry=GeometryConfig(
+            tpms='Gyroid', L_cell_mm=l_mm, t_wall_mm=t_mm,
+            k_s_W_mK=16.0, L_dom_m=domain[0], H_dom_m=domain[1], Lz_m=domain[2],
+        ),
+        solver=SolverConfig(Nx=nx, Ny=ny, Nz=nz),
+        bc_A=bc_a,
+        bc_B=bc_b,
+        extrap=ExtrapPolicy(allow=allow_extrap),
+        df_mode='experimental',
+    )
+
+
+def _tamper_case(case, *, parameters_patch=None, design_patch=None, drop_design=()):
+    params = mutable_data(case.parameters)
+    design = dict(case.design_fields)
+    if parameters_patch:
+        parameters_patch(params)
+    if design_patch:
+        design_patch(design)
+    for key in drop_design:
+        design.pop(key, None)
+    return replace(case, parameters=params, design_fields=design)
+
+
+def _tamper_result(result, *, metadata_patch):
+    meta = mutable_data(result.metadata)
+    metadata_patch(meta)
+    return replace(result, metadata=meta)
+
+
+def _audit_policy(field_result, *, allow_transfer: bool = True):
+    qual = evaluate(field_result).qualification
+    app_ev = field_result.metadata.get('applicability_evidence')
+    acc = evaluate_research_acceptance(
+        field_result, qual,
+        corner_limit=1.0,
+        allow_df_speed_admission=True,
+        allow_calibration_transfer=allow_transfer,
+        include_low_re_margin=True,
+    )
+    claims = claim_fields(
+        'bo_condition', qual, applicability_evidence=app_ev, study_acceptance=acc,
+    )
+    pol = detect_transfer_and_extrapolation_flags(
+        field_result.metadata, qual, claims, acc,
+        max_low_re_heat_share_cap=1.0,
+        allow_low_re_within_margin=True,
+    )
+    return qual, acc, pol
+
+
+# ── 1. Config serialization, truth table, tolerance & D1 isolation ───
+
+
+def test_graded_l_config_serialization_omits_false_flags_and_roundtrips():
+    base = ComputeConfig()
+    raw = base.to_dict()
+    assert json.dumps(raw['flags'], separators=(',', ':')) == (
+        '{"port_wall_refine":false,"variable_rho_cp":true,"temp_unit":"K"}'
+    )
+    assert 'graded_l_study' not in raw['flags']
+    assert 'graded_lt_sensitivity_study' not in raw['flags']
+    assert ComputeConfig.from_dict(raw) == base
+
+    cfg_l = _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.35)
+    d_l = cfg_l.to_dict()
+    assert d_l['flags']['per_cell_hx_transfer'] is True
+    assert d_l['flags']['graded_l_study'] is True
+    assert 'graded_t_study' not in d_l['flags']
+    assert 'graded_lt_sensitivity_study' not in d_l['flags']
+    assert ComputeConfig.from_dict(d_l) == cfg_l
+
+    cfg_lt = _graded_l_cfg(
+        l_ctrl=[6.0, 7.0, 8.0], t_ctrl=[0.35, 0.45, 0.55],
+        graded_l_study=False, graded_lt_sensitivity_study=True,
+    )
+    d_lt = cfg_lt.to_dict()
+    assert d_lt['flags']['per_cell_hx_transfer'] is True
+    assert d_lt['flags']['graded_lt_sensitivity_study'] is True
+    assert 'graded_l_study' not in d_lt['flags']
+    assert ComputeConfig.from_dict(d_lt) == cfg_lt
+
+
+def test_graded_l_truth_table_tolerances_symmetric_y_and_d1_rejection(tmp_path):
+    from tm1.applications.optimization.multi_condition_optimizer import run_multi_condition_optimization
+
+    # Mutual exclusion across study flags.
+    with pytest.raises(ValueError, match='mutually exclusive'):
+        _graded_l_cfg(l_ctrl=[7.0, 7.0, 7.0], t_mm=0.45, graded_t_study=True, graded_l_study=True).validate()
+    with pytest.raises(ValueError, match='mutually exclusive'):
+        _graded_l_cfg(
+            l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45,
+            graded_l_study=True, graded_lt_sensitivity_study=True,
+        ).validate()
+
+    # Experimental graded_l_study requires per_cell_hx_transfer=True; cfd_smooth Layer A allows False.
+    with pytest.raises(ValueError, match='per_cell_hx_transfer=True'):
+        _graded_l_cfg(per_cell=False, df_mode='experimental').validate()
+    _graded_l_cfg(per_cell=False, df_mode='cfd_smooth').validate()
+
+    # Coupled sensitivity always requires per_cell_hx_transfer=True.
+    with pytest.raises(ValueError, match='per_cell_hx_transfer=True'):
+        _graded_l_cfg(
+            l_ctrl=[6.0, 7.0, 8.0], t_ctrl=[0.35, 0.45, 0.55],
+            per_cell=False, graded_l_study=False, graded_lt_sensitivity_study=True,
+            df_mode='cfd_smooth',
+        ).validate()
+
+    # 1e-12 mm tolerance inside/outside for uniform t lock and L_cell_mm == mean(L_ctrl).
+    _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45, t_wall_ref=0.45 + 5e-13).validate()
+    with pytest.raises(ValueError, match='uniform t'):
+        _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45, t_wall_ref=0.45 + 5e-10).validate()
+    _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45, l_cell_ref=7.0 + 5e-13).validate()
+    with pytest.raises(ValueError, match='mean\\(L_ctrl\\)'):
+        _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45, l_cell_ref=7.0 + 5e-10).validate()
+
+    # Symmetric-y uses stored independent half controls for mean(L_ctrl).
+    _graded_l_cfg(
+        l_ctrl=[6.0, 7.0], t_mm=0.45, ctrl_nx=1, ctrl_ny=3, symmetric_y=True, l_cell_ref=6.5,
+    ).validate()
+    with pytest.raises(ValueError, match='mean\\(L_ctrl\\)'):
+        _graded_l_cfg(
+            l_ctrl=[6.0, 7.0], t_mm=0.45, ctrl_nx=1, ctrl_ny=3, symmetric_y=True, l_cell_ref=6.333333333333,
+        ).validate()
+
+    # Reject 2D, non-continuous, delta != 0, Diamond, wrong fluids, non-uniform t under graded_l.
+    with pytest.raises(ValueError, match='3D'):
+        _graded_l_cfg(nz=1).validate()
+    with pytest.raises(ValueError, match='continuous'):
+        replace(_graded_l_cfg(), zones=ZoneInputConfig()).validate()
+    with pytest.raises(ValueError, match='delta_levelset=0'):
+        cfg = _graded_l_cfg()
+        replace(cfg, geometry=replace(cfg.geometry, delta_levelset=0.1)).validate()
+    with pytest.raises(ValueError, match='Gyroid'):
+        cfg = _graded_l_cfg()
+        replace(cfg, geometry=replace(cfg.geometry, tpms='Diamond')).validate()
+    with pytest.raises(ValueError, match='air \\(A\\) and water \\(B\\)'):
+        cfg = _graded_l_cfg()
+        replace(cfg, fluid_B=replace(cfg.fluid_B, type='air')).validate()
+    with pytest.raises(ValueError, match='uniform t'):
+        _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_ctrl=[0.35, 0.45, 0.55]).validate()
+
+    # D1 multi_condition_optimizer rejects graded_l_study and graded_lt_sensitivity_study.
+    for cfg_bad, tag in (
+        (_graded_l_cfg(per_cell=True, graded_l_study=True), 'gl_pc'),
+        (_graded_l_cfg(per_cell=False, graded_l_study=True, df_mode='cfd_smooth'), 'gl_smooth'),
+        (
+            _graded_l_cfg(
+                l_ctrl=[6.0, 7.0, 8.0], t_ctrl=[0.35, 0.45, 0.55],
+                per_cell=True, graded_l_study=False, graded_lt_sensitivity_study=True,
+            ),
+            'glt_pc',
+        ),
+    ):
+        with pytest.raises(ValueError, match='graded_l_study'):
+            run_multi_condition_optimization(
+                [('c1', cfg_bad, 0.01, 0.05)],
+                output_dir=tmp_path / f'd1_reject_{tag}',
+                n_init=2, n_iter=0,
+            )
+
+
+# ── 2. Uniform-field parity (<= 1e-12 & equal iterations) ────────────
+
+
+@pytest.mark.parametrize('l_mm,t_mm,domain', [
+    (7.0, 0.60, (0.182, 0.042, 0.042)),
+    (7.0, 0.55, (0.182, 0.042, 0.042)),
+    (6.0, 0.30, (0.182, 0.042, 0.042)),
+    (8.0, 0.35, (1.000, 0.250, 0.250)),
+])
+def test_graded_l_uniform_field_parity_and_equal_iterations(l_mm, t_mm, domain):
+    cfg_u = _uniform_cfg(l_mm=l_mm, t_mm=t_mm, nx=10, ny=6, nz=3, domain=domain)
+    cfg_l = _graded_l_cfg(l_ctrl=[l_mm, l_mm, l_mm], t_mm=t_mm, nx=10, ny=6, nz=3, domain=domain)
+
+    case_u = prepare_case(cfg_u, case_id='gl-parity-u')
+    case_l = prepare_case(cfg_l, case_id='gl-parity-l')
+
+    expected_sf = float(_native_df.gyroid_air_hx_sf(l_mm, t_mm))
+    np.testing.assert_allclose(case_l.design_fields['forchheimer_scale_A'], expected_sf, rtol=1e-15, atol=0.0)
+    app_a = case_l.parameters['df_application']['A']
+    if l_mm == 7.0 and t_mm == 0.60:
+        assert not app_a.get('geometry_extrapolation', False)
+        assert 'geometry_application' not in app_a
+    else:
+        assert app_a.get('geometry_extrapolation') is True
+        assert app_a.get('geometry_application') == 'graded-l-per-cell-rule-c'
+
+    res_u = run_case(case_u)
+    res_l = run_case(case_l)
+    assert res_u.run_status['converged'] is True and res_l.run_status['converged'] is True
+
+    for metric in ('Q', 'dP_A', 'dP_B', 'T_out_A', 'T_out_B'):
+        vu = float(res_u.metadata['reporting_reference'][metric])
+        vl = float(res_l.metadata['reporting_reference'][metric])
+        assert vl == pytest.approx(vu, rel=1e-12, abs=1e-12), f'{metric}: {vl} vs {vu}'
+
+    cd_u = res_u.metadata['diagnostics']['convergence_detail']
+    cd_l = res_l.metadata['diagnostics']['convergence_detail']
+    assert cd_l['outer_iters'] == cd_u['outer_iters']
+    assert cd_l['simple_A']['iterations'] == cd_u['simple_A']['iterations']
+    assert cd_l['simple_B']['iterations'] == cd_u['simple_B']['iterations']
+
+
+# ── 3. Decoupled (7.0, 0.6), port/size transfer, XYZ, native calls ───
+
+
+def test_decoupled_7_06_port_size_transfer_xyz_massflow_and_preflight():
+    # 1. Exact (7.0, 0.6) Shanghai full-port control: zero geometry_extrapolation, no geometry_application,
+    #    single study transfer flag graded_l_uncalibrated_closures -> formal_eligible=False.
+    cfg_clean = _graded_l_cfg(
+        l_ctrl=[7.0, 7.0, 7.0], t_mm=0.60, nx=8, ny=6, nz=3,
+        domain=(0.182, 0.042, 0.042),
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
+    )
+    res_clean = run_case(prepare_case(cfg_clean, case_id='gl-clean-76'))
+    qual_s, _, pol_s = _audit_policy(res_clean, allow_transfer=False)
+    assert qual_s['design']['eligible'] is False and qual_s['optimization']['passed'] is False
+    assert pol_s['formal_eligible'] is False and pol_s['exploration_eligible'] is False
+    qual_c, _, pol_c = _audit_policy(res_clean, allow_transfer=True)
+    assert pol_c['formal_eligible'] is False and pol_c['exploration_eligible'] is True
+    assert list(qual_c['design'].get('transfer_flags') or ()) == ['graded_l_uncalibrated_closures']
+    assert pol_c['transfer_flags'] == ['graded_l_uncalibrated_closures']
+    assert 'geometry_application' not in res_clean.metadata['parameters']['df_application']['A']
+
+    # 2. Port/size-only transfer at exact (7.0, 0.6): size_transfer + port_transfer set, geometry_application absent.
+    cfg_ps = _graded_l_cfg(
+        l_ctrl=[7.0, 7.0, 7.0], t_mm=0.60, nx=8, ny=6, nz=3,
+        domain=(0.30, 0.06, 0.06),
+        bc_a=PartialBCConfig(dir=0, in_ctr=0.03, in_w=0.04, out_ctr=0.03, out_w=0.04),
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.22, in_w=0.06, out_ctr=0.08, out_w=0.06),
+    )
+    case_ps = prepare_case(cfg_ps, case_id='gl-port-size-76')
+    for side in ('A', 'B'):
+        app_ps = case_ps.parameters['df_application'][side]
+        assert app_ps.get('size_transfer') is True and app_ps.get('port_transfer') is True
+        assert not app_ps.get('geometry_extrapolation', False)
+        assert 'geometry_application' not in app_ps
+
+    # 3. Non-uniform mean-7 L (6, 7, 8) at t=0.60 MUST set geometry_extrapolation & graded-l-per-cell-rule-c.
+    cfg_mean7 = _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.60, nx=10, ny=6, nz=3)
+    case_mean7 = prepare_case(cfg_mean7, case_id='gl-mean7')
+    app_m7 = case_mean7.parameters['df_application']['A']
+    assert app_m7.get('geometry_extrapolation') is True
+    assert app_m7.get('geometry_application') == 'graded-l-per-cell-rule-c'
+    assert list(case_mean7.parameters['study_reference_geometry_mm']) == pytest.approx([7.0, 0.60], abs=1e-12)
+    expected_sf_m7 = _native_df.gyroid_air_hx_sf(
+        case_mean7.design_fields['L_field_m'] * 1e3,
+        case_mean7.design_fields['t_field_m'] * 1e3,
+    )
+    np.testing.assert_allclose(case_mean7.design_fields['forchheimer_scale_A'], expected_sf_m7, rtol=1e-14)
+    assert float(expected_sf_m7.max() - expected_sf_m7.min()) > 1.0
+
+    # 4. Non-uniform 3D XYZ (n_ctrl_z=2) + fixed mass flow preparation parity.
+    cfg_xyz = _graded_l_cfg(
+        l_ctrl=[6.0, 6.5, 7.0, 7.5, 6.5, 7.0, 7.5, 8.0], t_mm=0.40,
+        nx=8, ny=6, nz=4, ctrl_nx=2, ctrl_ny=2, ctrl_nz=2, order=1,
+    )
+    case_v = prepare_case(cfg_xyz, case_id='gl-xyz-v')
+    caps = prepare_inlet_mass_capacities(cfg_xyz)
+    case_m = prepare_fixed_mass_flow_case(
+        cfg_xyz,
+        mass_flow_A_kg_s=caps['A'] * cfg_xyz.fluid_A.u_mps,
+        mass_flow_B_kg_s=caps['B'] * cfg_xyz.fluid_B.u_mps,
+        case_id='gl-xyz-m',
+    )
+    assert case_m.parameters['u_A'] == pytest.approx(case_v.parameters['u_A'], rel=1e-13)
+    assert case_m.parameters['u_B'] == pytest.approx(case_v.parameters['u_B'], rel=1e-13)
+    np.testing.assert_allclose(case_m.design_fields['forchheimer_scale_A'], case_v.design_fields['forchheimer_scale_A'], rtol=1e-14)
+
+    # 5. Preflight warning formats L=[min, max]mm when L varies (high-Re inlet).
+    cfg_warn = replace(
+        cfg_mean7,
+        fluid_A=replace(cfg_mean7.fluid_A, u_mps=22.0, T_in_K=300.0, P_in_Pa=450000.0),
+        extrap=ExtrapPolicy(allow=False),
+    )
+    with pytest.raises(ValueError, match=r'L=\[.*\]mm'):
+        prepare_case(cfg_warn, case_id='gl-warn-range')
+
+
+def test_direct_native_tuple_packing_and_illegal_option_rejections():
+    cfg = _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45, nx=6, ny=4, nz=3)
+    source, _ = _native_preparation_3d.pack_input(cfg, None, lambda fl: fl.u_mps, 2_000_000)
+    policy = PreparationObservers(None)
+
+    # Direct valid 5-tuple graded-L call succeeds.
+    _, det = native_preparation.run_volume_preparation(
+        'prepare_flow_case', source, chi=None, allow=True,
+        validate=lambda _s, _side: None, policy=policy, water_error=WaterStateError,
+        per_cell_hx_transfer=True, allow_nonuniform_cell_length=True,
+    )
+    assert det.sides[0].drag[2].geometry_application == 'graded-l-per-cell-rule-c'
+
+    # Direct illegal option combinations rejected across ALL 3D actions including no-target resolve_inlet_flow.
+    for bad_kwargs in (
+        dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=True, allow_coupled_lt_sensitivity=False),
+        dict(per_cell_hx_transfer=False, allow_nonuniform_cell_length=False, allow_coupled_lt_sensitivity=True),
+        dict(per_cell_hx_transfer=True, allow_nonuniform_cell_length=False, allow_coupled_lt_sensitivity=True),
+    ):
+        for action in ('prepare_inlet_mass_capacities', 'resolve_inlet_flow', 'prepare_flow_case'):
+            with pytest.raises(ValueError, match='require'):
+                native_preparation.run_volume_preparation(
+                    action, source, chi=None, allow=True,
+                    validate=lambda _s, _side: None, policy=policy, water_error=WaterStateError,
+                    **bad_kwargs,
+                )
+
+    # Low-level nanobind tuple arity & strict-bool validation.
+    from tm1.cpp_interface import extensions, preparation_host as host
+    mod = extensions.load('preparation').module
+    callbacks = host._callback_tuple(lambda _s, _side: None)
+    for bad_opts in (
+        (0, True),
+        (0, True, 0.0, True, True, True, False),
+        (0, True, 0.0, True, 1),
+        (0, True, 0.0, True, True, 1),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            mod.prepare_3d_continuous_case(source.base, source.explicit_targets, source.controls, bad_opts, callbacks)
+
+
+# ── 4. Coupled (L, t) sensitivity & Layer A scalar-sF sensitivity ────
+
+
+def test_coupled_lt_sensitivity_and_degenerate_label_priority(tmp_path):
+    # Non-uniform coupled (L, t) sensitivity.
+    cfg_lt = _graded_l_cfg(
+        l_ctrl=[6.0, 7.0, 8.0], t_ctrl=[0.35, 0.45, 0.55],
+        nx=8, ny=6, nz=3, graded_l_study=False, graded_lt_sensitivity_study=True,
+    )
+    case_lt = prepare_case(cfg_lt, case_id='glt-coupled')
+    assert case_lt.parameters['df_application']['A']['geometry_application'] == 'graded-lt-sensitivity'
+    res_lt = run_case(case_lt)
+    assert res_lt.run_status['converged'] is True
+    qual_lt, _, pol_lt = _audit_policy(res_lt, allow_transfer=True)
+    assert qual_lt['design']['eligible'] is False and qual_lt['optimization']['passed'] is False
+    assert pol_lt['formal_eligible'] is False and pol_lt['exploration_eligible'] is True
+    assert 'graded_l_uncalibrated_closures' in pol_lt['exceptions_used']
+    assert 'graded_lt_sensitivity_mode' in pol_lt['exceptions_used']
+    assert 'graded_lt_sensitivity' in pol_lt['exceptions_used']
+
+    p_lt = tmp_path / 'glt_res.h5'
+    save_result(res_lt, p_lt)
+    assert load_result_header(p_lt).metadata['parameters']['graded_lt_sensitivity_study'] is True
+    reloaded_lt = load_result(p_lt)
+    _, _, pol_lt_r = _audit_policy(reloaded_lt, allow_transfer=True)
+    assert pol_lt_r['formal_eligible'] is False and pol_lt_r['exploration_eligible'] is True
+
+    # Degenerate coupled case (uniform L=7.0, t=0.55) still emits graded-lt-sensitivity.
+    cfg_degen = _graded_l_cfg(
+        l_ctrl=[7.0, 7.0, 7.0], t_ctrl=[0.55, 0.55, 0.55],
+        nx=8, ny=6, nz=3, graded_l_study=False, graded_lt_sensitivity_study=True,
+    )
+    case_degen = prepare_case(cfg_degen, case_id='glt-degen')
+    assert case_degen.parameters['df_application']['A']['geometry_application'] == 'graded-lt-sensitivity'
+
+    # Exact (7.0, 0.6) under coupled mode omits geometry_application and still emits study flags.
+    cfg_76 = _graded_l_cfg(
+        l_ctrl=[7.0, 7.0, 7.0], t_ctrl=[0.60, 0.60, 0.60],
+        nx=8, ny=6, nz=3, graded_l_study=False, graded_lt_sensitivity_study=True,
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
+    )
+    res_76 = run_case(prepare_case(cfg_76, case_id='glt-76'))
+    assert 'geometry_application' not in res_76.metadata['parameters']['df_application']['A']
+    _, _, pol_76 = _audit_policy(res_76, allow_transfer=True)
+    assert pol_76['formal_eligible'] is False and pol_76['exploration_eligible'] is True
+    assert set(pol_76['transfer_flags']) == {'graded_l_uncalibrated_closures', 'graded_lt_sensitivity_mode'}
+
+
+def test_layer_a_scalar_sf_sensitivity_dual_side_scales_and_reload(tmp_path):
+    # Layer A: graded_l_study=True, per_cell_hx_transfer=False, df_mode='cfd_smooth'.
+    cfg_smooth = _graded_l_cfg(
+        l_ctrl=[6.0, 7.0, 8.0], t_mm=0.35, nx=8, ny=6, nz=3,
+        per_cell=False, graded_l_study=True, df_mode='cfd_smooth',
+    )
+    base_case = prepare_case(cfg_smooth, case_id='gl-scalar-sf-sens')
+    assert 'forchheimer_scale_A' not in base_case.design_fields
+    assert base_case.parameters['graded_l_study'] is True
+
+    # Clean Layer A cfd_smooth graded_l_study is exploration-only (formal_eligible=False).
+    res_base = run_case(base_case)
+    assert res_base.run_status['converged'] is True
+    base_path = tmp_path / 'layer_a_base.h5'
+    save_result(res_base, base_path)
+    qual_base, _, pol_base = _audit_policy(load_result(base_path), allow_transfer=True)
+    assert qual_base['design']['eligible'] is False
+    assert pol_base['formal_eligible'] is False and pol_base['exploration_eligible'] is True
+    assert pol_base['transfer_flags'] == ['graded_l_uncalibrated_closures']
+    _, _, pol_base_strict = _audit_policy(load_result(base_path), allow_transfer=False)
+    assert pol_base_strict['formal_eligible'] is False and pol_base_strict['exploration_eligible'] is False
+
+    # Volume-weighted mean L and explicit dual-side scalar scale_F (air Rule C at L_vol_mean + water 4.19891343).
+    dx, dy, dz = base_case.grid['dx'], base_case.grid['dy'], base_case.grid['dz']
+    vol = dx[:, None, None] * dy[None, :, None] * dz[None, None, :]
+    l_vol_mean = float(np.sum(base_case.design_fields['L_field_m'] * 1e3 * vol) / np.sum(vol))
+    air_sf_const = float(_native_df.gyroid_air_hx_sf(l_vol_mean, 0.35))
+    sens_case = _tamper_case(
+        base_case,
+        parameters_patch=lambda p: p.__setitem__('df_application', {
+            'A': {
+                'scale_K': 1.0,
+                'scale_F': air_sf_const,
+                'scale_F_mode': 'scalar',
+                'sensitivity_variant': 'scalar_sf_const_air',
+            },
+            'B': {
+                'scale_K': 1.0,
+                'scale_F': _WATER_GYROID_SF,
+                'scale_F_mode': 'scalar',
+            },
+        }),
+    )
+    nu = full_3d.Sco2NuConfig(**sens_case.parameters['sco2_nu'])
+    packed = saved_volume.saved_case(sens_case, (8, 6, 3), 7.0, 0.35, nu)
+    assert packed['sides'][0]['scales'] == pytest.approx((1.0, air_sf_const, 0.0), rel=1e-14)
+    assert packed['sides'][1]['scales'] == pytest.approx((1.0, _WATER_GYROID_SF, 0.0), rel=1e-14)
+
+    res_sens = run_case(sens_case)
+    assert res_sens.run_status['converged'] is True
+    eff_sides = res_sens.metadata['effective_settings']['flow']['sides']
+    assert eff_sides['A']['scale_F'] == pytest.approx(air_sf_const, rel=1e-13)
+    assert eff_sides['B']['scale_F'] == pytest.approx(_WATER_GYROID_SF, rel=1e-13)
+
+    out_path = tmp_path / 'layer_a_scalar_sf.h5'
+    save_result(res_sens, out_path)
+    reloaded = load_result(out_path)
+    qual, _, pol = _audit_policy(reloaded, allow_transfer=True)
+    assert qual['design']['eligible'] is False
+    assert pol['formal_eligible'] is False
+    assert 'graded_l_uncalibrated_closures' in pol['transfer_flags']
+    assert reloaded.metadata['parameters']['df_application']['A']['sensitivity_variant'] == 'scalar_sf_const_air'
+
+
+# ── 5. Save, full/header reload, admission & two-side tampering ──────
+
+
+def test_graded_l_reload_header_validation_and_tampering(tmp_path):
+    cfg = _graded_l_cfg(l_ctrl=[6.0, 7.0, 8.0], t_mm=0.45, nx=8, ny=6, nz=3)
+    case = prepare_case(cfg, case_id='gl-reload')
+    shape = (8, 6, 3)
+
+    case_path = tmp_path / 'gl_case.h5'
+    save_case(case, case_path)
+    reloaded_case = load_case(case_path)
+    np.testing.assert_array_equal(
+        reloaded_case.design_fields['forchheimer_scale_A'],
+        case.design_fields['forchheimer_scale_A'],
+    )
+
+    res = run_case(reloaded_case)
+    assert res.run_status['converged'] is True
+    res_path = tmp_path / 'gl_res.h5'
+    save_result(res, res_path)
+    hdr = load_result_header(res_path)
+    assert 'L_field_m' in hdr.available_design_fields
+    assert load_result_field(res_path, 'Ta').values.shape == shape
+    assert load_result_design_field(res_path, 'L_field_m').values.shape == shape
+
+    reloaded_res = load_result(res_path)
+    _, _, pol = _audit_policy(reloaded_res, allow_transfer=True)
+    assert pol['formal_eligible'] is False and pol['exploration_eligible'] is True
+    assert 'graded_l_uncalibrated_closures' in pol['exceptions_used']
+    assert 'graded_l_per_cell_rule_c' in pol['exceptions_used']
+
+    # Case-level tampering: element-wise Rule C parity (even with recomputed SHA-256!), non-uniform t, forged label.
+    bad_sf = case.design_fields['forchheimer_scale_A'] * 1.05
+    case_bad_sf = _tamper_case(
+        case,
+        design_patch=lambda d: d.__setitem__('forchheimer_scale_A', bad_sf),
+        parameters_patch=lambda p: p['df_application']['A'].update(
+            scale_F_min=float(np.min(bad_sf)),
+            scale_F_max=float(np.max(bad_sf)),
+            scale_F_sha256=forchheimer_scale_digest(bad_sf),
+        ),
+    )
+    with pytest.raises(ValueError, match='gyroid_air_hx_sf'):
+        validate_forchheimer_scale_field(case_bad_sf, shape)
+    raw_bad_sf = tmp_path / 'raw_bad_sf_case.h5'
+    hdf5_data.write_record(raw_bad_sf, case_bad_sf, 'CaseData')
+    with pytest.raises(ValueError, match='gyroid_air_hx_sf'):
+        load_case(raw_bad_sf)
+
+    # Tampered t_field_m (non-uniform sampled wall thickness) must fail Layer A uniform-t lock.
+    bad_t_arr = case.design_fields['t_field_m'].copy()
+    bad_t_arr[0, 0, 0] += 1e-5
+    case_bad_t = _tamper_case(case, design_patch=lambda d: d.__setitem__('t_field_m', bad_t_arr))
+    with pytest.raises(ValueError, match='uniform sampled t_field_m'):
+        validate_forchheimer_scale_field(case_bad_t, shape)
+
+    # Result-level tampering across both sides, header/full reload, and in-memory audit.
+    def _res_bad_sf(m):
+        arr = m['design_fields']['forchheimer_scale_A'] * 1.05
+        m['design_fields']['forchheimer_scale_A'] = arr
+        sha = forchheimer_scale_digest(arr)
+        for blk in (m['parameters']['df_application']['A'], m['df_metadata']['A']):
+            blk['scale_F_min'] = float(np.min(arr))
+            blk['scale_F_max'] = float(np.max(arr))
+            blk['scale_F_sha256'] = sha
+        m['effective_settings']['flow']['sides']['A']['scale_F_min'] = float(np.min(arr))
+        m['effective_settings']['flow']['sides']['A']['scale_F_max'] = float(np.max(arr))
+
+    res_tampers = [
+        ('wrong_geom_app', True, lambda m: m['parameters']['df_application']['A'].__setitem__('geometry_application', 'graded-t-per-cell-rule-c')),
+        ('drop_graded_l_flag', True, lambda m: m['parameters'].pop('graded_l_study')),
+        ('water_b_wrong_sf', True, lambda m: m['parameters']['df_application']['B'].__setitem__('scale_F', 2.0)),
+        ('water_b_wrong_geom_app', True, lambda m: m['parameters']['df_application']['B'].__setitem__('geometry_application', 'graded-l-per-cell-rule-c')),
+        ('elementwise_sf_parity', False, _res_bad_sf),
+    ]
+    for label, fails_header, patch_fn in res_tampers:
+        bad_res = _tamper_result(res, metadata_patch=patch_fn)
+        with pytest.raises(ValueError):
+            save_result(bad_res, tmp_path / f'bad_res_{label}.h5')
+        raw_p = tmp_path / f'raw_res_{label}.h5'
+        hdf5_data.write_record(raw_p, bad_res, 'FieldResult')
+        with pytest.raises(ValueError):
+            load_result(raw_p)
+        if fails_header:
+            with pytest.raises(ValueError):
+                load_result_header(raw_p)
+        qual_b, _, pol_b = _audit_policy(bad_res, allow_transfer=True)
+        assert qual_b['design']['eligible'] is False, label
+        assert pol_b['formal_eligible'] is False, label
+        assert pol_b['exploration_eligible'] is False, label
+        assert 'graded_l_provenance_invalid' in pol_b['transfer_flags'], label
+
+    # Forged geometry_application on exact (7.0, 0.6) result must be rejected on BOTH header & full reload.
+    cfg_76 = _graded_l_cfg(
+        l_ctrl=[7.0, 7.0, 7.0], t_mm=0.60, nx=8, ny=6, nz=3,
+        bc_b=PartialBCConfig(dir=3, in_ctr=0.091, in_w=0.182, out_ctr=0.091, out_w=0.182),
+    )
+    res_76 = run_case(prepare_case(cfg_76, case_id='gl-76-forge'))
+    forged_76 = _tamper_result(
+        res_76,
+        metadata_patch=lambda m: m['parameters']['df_application']['A'].__setitem__(
+            'geometry_application', 'graded-l-per-cell-rule-c',
+        ),
+    )
+    with pytest.raises(ValueError, match='geometry_application must be absent'):
+        save_result(forged_76, tmp_path / 'forged_76.h5')
+    raw_f76 = tmp_path / 'raw_forged_76.h5'
+    hdf5_data.write_record(raw_f76, forged_76, 'FieldResult')
+    with pytest.raises(ValueError, match='geometry_application must be absent'):
+        load_result_header(raw_f76)
+    with pytest.raises(ValueError, match='geometry_application must be absent'):
+        load_result(raw_f76)

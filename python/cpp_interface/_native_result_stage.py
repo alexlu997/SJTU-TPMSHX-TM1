@@ -458,7 +458,7 @@ class _Evidence:
 
 def _collect_c1_flags(metadata, parameters, grid=None):
     """Split recorded D-F transfer flags from speed-extrapolation flags for strict C1 blocking."""
-    from tm1.data_types.persistence_validation import audit_result_rule_c
+    from tm1.data_types.persistence_validation import audit_study_rule_c
     transfer_flags: list[str] = []
     speed_flags: list[str] = []
     if not isinstance(metadata, Mapping):
@@ -472,11 +472,15 @@ def _collect_c1_flags(metadata, parameters, grid=None):
         if text not in transfer_flags:
             transfer_flags.append(text)
 
-    layer_a, layer_b, rule_c_issues = audit_result_rule_c(metadata, grid)
+    study_kind, layer_a, layer_b, rule_c_issues = audit_study_rule_c(metadata, grid)
     if rule_c_issues:
-        _add_transfer('graded_t_provenance_invalid')
+        _add_transfer('graded_t_provenance_invalid' if study_kind == 'graded_t' else 'graded_l_provenance_invalid')
     if layer_a or layer_b:
-        _add_transfer('graded_t_uncalibrated_closures')
+        _add_transfer(
+            'graded_t_uncalibrated_closures' if study_kind == 'graded_t' else 'graded_l_uncalibrated_closures'
+        )
+        if study_kind == 'graded_lt_sensitivity':
+            _add_transfer('graded_lt_sensitivity_mode')
     for side in ('A', 'B'):
         sources = []
         if isinstance(df_app, Mapping) and isinstance(df_app.get(side), Mapping):

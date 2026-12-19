@@ -9,7 +9,10 @@ from tm1.cpp_interface import native_preparation
 from tm1.data_types.case_data import CaseData
 from tm1.data_types.compute_config import ComputeConfig, TPMSType
 from tm1.data_types.model_refs import ModelRef
-from tm1.data_types.persistence_validation import forchheimer_scale_digest
+from tm1.data_types.persistence_validation import (
+    forchheimer_scale_digest,
+    validate_forchheimer_scale_field,
+)
 from tm1.physical_models.fluid_props import WaterStateError, validate_fluid_type
 from tm1.physical_models.grid import max_cells_3d
 from tm1.run_control.run_environment import capture_environment, run_environment
@@ -83,6 +86,12 @@ def _parameters(config, uniform, context):
         params['per_cell_hx_transfer'] = True
     if config.flags.graded_t_study:
         params['graded_t_study'] = True
+        params['study_reference_geometry_mm'] = [float(geometry.L_cell_mm), float(geometry.t_wall_mm)]
+    if config.flags.graded_l_study:
+        params['graded_l_study'] = True
+        params['study_reference_geometry_mm'] = [float(geometry.L_cell_mm), float(geometry.t_wall_mm)]
+    if config.flags.graded_lt_sensitivity_study:
+        params['graded_lt_sensitivity_study'] = True
         params['study_reference_geometry_mm'] = [float(geometry.L_cell_mm), float(geometry.t_wall_mm)]
     if solver.require_enthalpy_update_on_temperature:
         params['require_enthalpy_update_on_temperature'] = True
@@ -167,11 +176,15 @@ def _case(detached, config, case_id, context):
         for index, (name, version) in enumerate(detached.models)])
     mode = ('continuous_xyz' if 'n_ctrl_z' in config.zones.config else 'continuous_xy_extruded') if detached.continuous else (
         'xy_extruded' if config.zones.enabled else 'uniform')
-    return CaseData.from_compute_config(case_id, config, grid=grid, design_fields=design, parameters=params,
+    case = CaseData.from_compute_config(case_id, config, grid=grid, design_fields=design, parameters=params,
         model_refs=refs, metadata=dict(preprocessor='three_d_v1', quantity_basis='total', design_mode=mode,
             model_metadata=shared.model_metadata(detached.model_evidence, config),
             notices=list(detached.notices),
             model_roles={'fluid_A': 0, 'fluid_B': 1, 'geometry': 2, 'darcy_forchheimer': 3}))
+    if (config.flags.per_cell_hx_transfer or config.flags.graded_t_study
+            or config.flags.graded_l_study or config.flags.graded_lt_sensitivity_study):
+        validate_forchheimer_scale_field(case, shape)
+    return case
 
 
 def _execute(config, action, *, targets=None, case_id=None, start_observations=None):
@@ -222,9 +235,16 @@ def _execute(config, action, *, targets=None, case_id=None, start_observations=N
         else:
             raise RuntimeError(f'unknown 3D preparation host stage {stage}')
 
+    per_cell = bool(config.flags.per_cell_hx_transfer)
+    allow_nonuniform_l = per_cell and bool(
+        config.flags.graded_l_study or config.flags.graded_lt_sensitivity_study
+    )
+    allow_coupled_lt = per_cell and bool(config.flags.graded_lt_sensitivity_study)
     output = native_preparation.run_volume_preparation(
         action, source, chi=chi, allow=allow, validate=host_input, policy=cache, water_error=WaterStateError,
-        per_cell_hx_transfer=bool(config.flags.per_cell_hx_transfer))
+        per_cell_hx_transfer=per_cell,
+        allow_nonuniform_cell_length=allow_nonuniform_l,
+        allow_coupled_lt_sensitivity=allow_coupled_lt)
     if action == 'prepare_inlet_mass_capacities':
         return {side: output[index] for index, side in enumerate('AB')}
     if action == 'resolve_inlet_flow':

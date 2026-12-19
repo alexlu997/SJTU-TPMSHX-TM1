@@ -345,8 +345,12 @@ def _run_multi_condition_optimization(
     for name, config, flow_a, flow_b in inputs:
         if not isinstance(config, ComputeConfig):
             raise TypeError('condition config must be ComputeConfig')
-        if config.flags.per_cell_hx_transfer or config.flags.graded_t_study:
-            raise ValueError('multi_condition_optimizer does not permit per_cell_hx_transfer or graded_t_study')
+        if (config.flags.per_cell_hx_transfer or config.flags.graded_t_study
+                or config.flags.graded_l_study or config.flags.graded_lt_sensitivity_study):
+            raise ValueError(
+                'multi_condition_optimizer does not permit per_cell_hx_transfer or graded_t_study, '
+                'graded_l_study, or graded_lt_sensitivity_study'
+            )
         validate_inlet_temperatures(name, config.fluid_A.T_in_K, config.fluid_B.T_in_K)
         if not np.all(np.isfinite([flow_a, flow_b])) or min(flow_a, flow_b) <= 0:
             raise ValueError('total mass flows must be finite and positive')

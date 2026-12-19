@@ -100,6 +100,8 @@ struct PreparationOptions {
     bool allow_extrapolation=false;
     bool invalid_chi=false;
     bool per_cell_hx_transfer=false;
+    bool allow_nonuniform_cell_length=false;
+    bool allow_coupled_lt_sensitivity=false;
 };
 // Keep each C interface's scope checks in the shared validation order.
 enum class CaseScope { air_cfd_v1, uniform_fluids_v2, uniform_mass_v3, continuous_v4, offset_v10 };

@@ -19,18 +19,22 @@ using namespace nb::literals;
 prep::PreparationOptions unpack_options(nb::handle obj) {
     if (obj.is_none()) return {};
     auto row = nb::cast<nb::tuple>(obj, false);
-    if (row.size() != 3 && row.size() != 4)
-        throw nb::value_error("options require 3 or 4 fields");
+    if (row.size() < 3 || row.size() > 6)
+        throw nb::value_error("options require 3 to 6 fields");
     const auto chi_tag = strict_number<std::uint32_t>(row[0]);
     if (chi_tag > 2) throw nb::value_error("invalid chi selection tag");
     const bool allow = strict_bool(row[1]);
     const double chi = strict_number<double>(row[2]);
-    const bool per_cell_hx_transfer = row.size() == 4 ? strict_bool(row[3]) : false;
+    const bool per_cell_hx_transfer = row.size() >= 4 ? strict_bool(row[3]) : false;
+    const bool allow_nonuniform_cell_length = row.size() >= 5 ? strict_bool(row[4]) : false;
+    const bool allow_coupled_lt_sensitivity = row.size() >= 6 ? strict_bool(row[5]) : false;
     return {
         chi_tag == 1 ? std::optional<double>(chi) : std::nullopt,
         allow,
         chi_tag == 2,
         per_cell_hx_transfer,
+        allow_nonuniform_cell_length,
+        allow_coupled_lt_sensitivity,
     };
 }
 

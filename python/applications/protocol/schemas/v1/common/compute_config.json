@@ -301,6 +301,14 @@
         "graded_t_study": {
           "description": "Mark a graded-t continuous study configuration.",
           "type": "boolean"
+        },
+        "graded_l_study": {
+          "description": "Mark a graded-L continuous study configuration.",
+          "type": "boolean"
+        },
+        "graded_lt_sensitivity_study": {
+          "description": "Mark an opt-in coupled (L, t) sensitivity study configuration.",
+          "type": "boolean"
         }
       },
       "required": ["port_wall_refine", "variable_rho_cp", "temp_unit"],

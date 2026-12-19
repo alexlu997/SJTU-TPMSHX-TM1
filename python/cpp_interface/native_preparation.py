@@ -250,10 +250,15 @@ def _copy_case(result):
 
 
 def run_preparation(name, source, *, chi, allow, validate, policy, water_error, finish, load_table=None,
-                    per_cell_hx_transfer=False):
+                    per_cell_hx_transfer=False, allow_nonuniform_cell_length=False,
+                    allow_coupled_lt_sensitivity=False):
     """Run one planar operation and deliver its flow or detached case to the host."""
     options = (2 if policy.chi_error is not None else int(chi is not None), bool(allow), 0. if chi is None else float(chi))
-    if per_cell_hx_transfer:
+    if allow_coupled_lt_sensitivity:
+        options = (*options, bool(per_cell_hx_transfer), bool(allow_nonuniform_cell_length), True)
+    elif allow_nonuniform_cell_length:
+        options = (*options, bool(per_cell_hx_transfer), True)
+    elif per_cell_hx_transfer:
         options = (*options, True)
     with host.operation(name, source, options, validate, water_error, observe_range=policy.observe_range,
                         observe_notice=policy.observe_notice, observe_event=policy.observe_event,

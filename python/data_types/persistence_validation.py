@@ -128,7 +128,21 @@ def _hx_df_rules():
         float(hx['geometry_absolute_tolerance_mm']),
         str(hx['gyroid_air_calibration']['version']),
         'water-air-hx-7-6',
+        float(hx['geometry_mm'][0]),
+        float(hx['geometry_mm'][1]),
     )
+
+
+_RULE_C_GEOM_APPS: dict[str, str] = {
+    'graded-t-per-cell-rule-c': 'graded_t',
+    'graded-l-per-cell-rule-c': 'graded_l',
+    'graded-lt-sensitivity': 'graded_lt_sensitivity',
+}
+_EXPECTED_GEOM_APP: dict[str, str] = {
+    'graded_t': 'graded-t-per-cell-rule-c',
+    'graded_l': 'graded-l-per-cell-rule-c',
+    'graded_lt_sensitivity': 'graded-lt-sensitivity',
+}
 
 
 def _check_hx_source_mapping(src, expected_campaign: str, label: str, issues: list[str]) -> bool:
@@ -148,7 +162,7 @@ def _is_array_descriptor(value) -> bool:
             and hasattr(value, 'shape') and hasattr(value, 'dtype'))
 
 
-def audit_rule_c_provenance(
+def _audit_study_rule_c_core(
     params,
     design,
     shape,
@@ -158,8 +172,8 @@ def audit_rule_c_provenance(
     effective_settings=None,
     allow_descriptors: bool = False,
     strict_case: bool = False,
-) -> tuple[bool, bool, list[str]]:
-    """Audit Layer A (graded-t study) and Layer B (per-cell Rule C) provenance invariants."""
+) -> tuple[str | None, bool, bool, list[str]]:
+    """Audit Layer A (graded study) and Layer B (per-cell Rule C) provenance invariants."""
     params = params if isinstance(params, Mapping) else {}
     design = design if isinstance(design, Mapping) else {}
     df_app = params.get('df_application') if isinstance(params.get('df_application'), Mapping) else {}
@@ -179,9 +193,15 @@ def audit_rule_c_provenance(
     raw_per_cell = params.get('per_cell_hx_transfer', False)
     if type(raw_per_cell) is not bool:
         issues.append('prepared parameters.per_cell_hx_transfer must be boolean')
-    raw_graded = params.get('graded_t_study', False)
-    if type(raw_graded) is not bool:
+    raw_graded_t = params.get('graded_t_study', False)
+    if type(raw_graded_t) is not bool:
         issues.append('prepared parameters.graded_t_study must be boolean')
+    raw_graded_l = params.get('graded_l_study', False)
+    if type(raw_graded_l) is not bool:
+        issues.append('prepared parameters.graded_l_study must be boolean')
+    raw_graded_lt = params.get('graded_lt_sensitivity_study', False)
+    if type(raw_graded_lt) is not bool:
+        issues.append('prepared parameters.graded_lt_sensitivity_study must be boolean')
 
     for side in ('A', 'B'):
         for src in (df_app.get(side), df_meta.get(side), eff_sides.get(side)):
@@ -211,54 +231,159 @@ def audit_rule_c_provenance(
             for src in (side_a, side_b, meta_a, meta_b, eff_a, eff_b)
         )
         or any(
-            isinstance(src, Mapping) and src.get('geometry_application') == 'graded-t-per-cell-rule-c'
+            isinstance(src, Mapping) and src.get('geometry_application') in _RULE_C_GEOM_APPS
             for src in (side_a, meta_a)
         )
     )
     layer_a = (
-        ('graded_t_study' in params and raw_graded is not False)
+        ('graded_t_study' in params and raw_graded_t is not False)
+        or ('graded_l_study' in params and raw_graded_l is not False)
+        or ('graded_lt_sensitivity_study' in params and raw_graded_lt is not False)
         or ('study_reference_geometry_mm' in params)
         or layer_b
     )
     if not layer_a:
-        return False, False, issues
+        return None, False, False, issues
 
-    water_gyroid_sf, geom_tol_mm, air_campaign, water_campaign = _hx_df_rules()
+    water_gyroid_sf, geom_tol_mm, air_campaign, water_campaign, hx_l_mm, hx_t_mm = _hx_df_rules()
 
-    # Layer A: explicit graded-t study invariants (covers both cfd_smooth and Rule C).
-    if raw_graded is not True:
-        issues.append('graded-t study and per_cell_hx_transfer require graded_t_study=True')
-    if (shape is not None and len(shape) != 3) or (grid_dimension is not None and grid_dimension != 3):
-        issues.append('graded_t_study requires a 3D case or result')
-    if not isinstance(params.get('continuous_field'), Mapping):
-        issues.append('graded_t_study requires continuous_field parameters')
-    if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
-        issues.append('graded_t_study requires delta_levelset=0 and no discrete zone_grid_cells')
-    from tm1.data_types.compute_config import graded_t_mean_wall_mm, validate_uniform_graded_l_mm
-    l_cell_m = params.get('L_cell_m')
-    if not _is_real_number(l_cell_m):
-        issues.append('graded_t_study requires finite L_cell_m')
+    active_kinds = [
+        kind for kind, enabled in (
+            ('graded_t', raw_graded_t is True),
+            ('graded_l', raw_graded_l is True),
+            ('graded_lt_sensitivity', raw_graded_lt is True),
+        )
+        if enabled
+    ]
+    if len(active_kinds) == 1:
+        study_kind = active_kinds[0]
+    elif len(active_kinds) > 1:
+        issues.append('graded study flags are mutually exclusive')
+        study_kind = (
+            'graded_lt_sensitivity' if 'graded_lt_sensitivity' in active_kinds
+            else 'graded_l' if 'graded_l' in active_kinds
+            else 'graded_t'
+        )
     else:
-        l_err = validate_uniform_graded_l_mm(params.get('continuous_field'), float(l_cell_m) * 1e3, geom_tol_mm)
-        if l_err is not None:
-            issues.append(l_err)
-    mean_t_mm = graded_t_mean_wall_mm(params.get('continuous_field'))
+        issues.append(
+            'graded study and per_cell_hx_transfer require graded_t_study=True, '
+            'graded_l_study=True, or graded_lt_sensitivity_study=True'
+        )
+        inferred = next(
+            (
+                _RULE_C_GEOM_APPS[src['geometry_application']]
+                for src in (side_a, meta_a)
+                if isinstance(src, Mapping) and src.get('geometry_application') in _RULE_C_GEOM_APPS
+            ),
+            None,
+        )
+        study_kind = inferred or 'graded_t'
+
+    study_label = {
+        'graded_t': 'graded_t_study',
+        'graded_l': 'graded_l_study',
+        'graded_lt_sensitivity': 'graded_lt_sensitivity_study',
+    }[study_kind]
+
+    # Layer A: explicit graded study invariants (covers both cfd_smooth and Rule C).
+    if (shape is not None and len(shape) != 3) or (grid_dimension is not None and grid_dimension != 3):
+        issues.append(f'{study_label} requires a 3D case or result')
+    if not isinstance(params.get('continuous_field'), Mapping):
+        issues.append(f'{study_label} requires continuous_field parameters')
+    if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
+        issues.append(f'{study_label} requires delta_levelset=0 and no discrete zone_grid_cells')
+
+    from tm1.data_types.compute_config import (
+        graded_l_mean_cell_mm,
+        graded_t_mean_wall_mm,
+        validate_uniform_graded_l_mm,
+        validate_uniform_graded_t_mm,
+    )
+
+    cf = params.get('continuous_field')
+    l_cell_m = params.get('L_cell_m')
     t_wall_m = params.get('t_wall_m')
-    if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
-        issues.append('graded_t_study requires t_wall_m matching mean(t_ctrl)')
+    ref_l_expected: float | None = None
+    ref_t_expected: float | None = None
+
+    if study_kind == 'graded_t':
+        if not _is_real_number(l_cell_m):
+            issues.append('graded_t_study requires finite L_cell_m')
+        else:
+            ref_l_expected = float(l_cell_m) * 1e3
+            l_err = validate_uniform_graded_l_mm(cf, ref_l_expected, geom_tol_mm)
+            if l_err is not None:
+                issues.append(l_err)
+        mean_t_mm = graded_t_mean_wall_mm(cf)
+        ref_t_expected = mean_t_mm
+        if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
+            issues.append('graded_t_study requires t_wall_m matching mean(t_ctrl)')
+    elif study_kind == 'graded_l':
+        if not _is_real_number(t_wall_m):
+            issues.append('graded_l_study requires finite t_wall_m')
+        else:
+            ref_t_expected = float(t_wall_m) * 1e3
+            t_err = validate_uniform_graded_t_mm(cf, ref_t_expected, geom_tol_mm)
+            if t_err is not None:
+                issues.append(t_err)
+        mean_l_mm = graded_l_mean_cell_mm(cf)
+        ref_l_expected = mean_l_mm
+        if mean_l_mm is None or not _is_real_number(l_cell_m) or abs(float(l_cell_m) * 1e3 - mean_l_mm) > geom_tol_mm:
+            issues.append('graded_l_study requires L_cell_m matching mean(L_ctrl)')
+        if not layer_b and params.get('df_mode') == 'experimental':
+            issues.append('graded_l_study with df_mode="experimental" requires per_cell_hx_transfer=True')
+    else:
+        mean_l_mm = graded_l_mean_cell_mm(cf)
+        mean_t_mm = graded_t_mean_wall_mm(cf)
+        ref_l_expected = mean_l_mm
+        ref_t_expected = mean_t_mm
+        if mean_l_mm is None or not _is_real_number(l_cell_m) or abs(float(l_cell_m) * 1e3 - mean_l_mm) > geom_tol_mm:
+            issues.append('graded_lt_sensitivity_study requires L_cell_m matching mean(L_ctrl)')
+        if mean_t_mm is None or not _is_real_number(t_wall_m) or abs(float(t_wall_m) * 1e3 - mean_t_mm) > geom_tol_mm:
+            issues.append('graded_lt_sensitivity_study requires t_wall_m matching mean(t_ctrl)')
+        if not layer_b:
+            issues.append('graded_lt_sensitivity_study requires per_cell_hx_transfer=True')
+
     if 'study_reference_geometry_mm' in params:
         ref = params['study_reference_geometry_mm']
         if (not isinstance(ref, (list, tuple)) or len(ref) != 2
                 or not all(_is_real_number(v) for v in ref)
-                or not _is_real_number(l_cell_m)
-                or abs(float(ref[0]) - float(l_cell_m) * 1e3) > geom_tol_mm
-                or abs(float(ref[1]) - (mean_t_mm if mean_t_mm is not None else -1.0)) > geom_tol_mm):
-            issues.append('study_reference_geometry_mm disagrees with [L_cell_mm, mean(t_ctrl)]')
+                or ref_l_expected is None or ref_t_expected is None
+                or abs(float(ref[0]) - ref_l_expected) > geom_tol_mm
+                or abs(float(ref[1]) - ref_t_expected) > geom_tol_mm):
+            issues.append('study_reference_geometry_mm disagrees with study reference [L_mm, t_mm]')
+
+    def _loaded_3d_field(key: str) -> np.ndarray | None:
+        if key not in design:
+            return None
+        raw_val = design[key]
+        if _is_array_descriptor(raw_val):
+            if allow_descriptors:
+                if (shape is not None and tuple(raw_val.shape) != shape) or np.dtype(raw_val.dtype).kind != 'f':
+                    issues.append(f'{key} descriptor disagrees with float 3D grid')
+            else:
+                issues.append(f'{key} requires numeric array values, not an unloaded descriptor')
+            return None
+        arr_val = np.asarray(raw_val)
+        if (arr_val.dtype.kind != 'f' or (shape is not None and arr_val.shape != shape)
+                or arr_val.ndim != 3 or not np.all(np.isfinite(arr_val) & (arr_val > 0))):
+            issues.append(f'{key} must be a finite positive float 3D array matching the grid')
+            return None
+        return arr_val
+
+    arr_l = _loaded_3d_field('L_field_m')
+    arr_t = _loaded_3d_field('t_field_m')
+    if study_kind == 'graded_t' and arr_l is not None and _is_real_number(l_cell_m):
+        if float(np.max(np.abs(arr_l * 1e3 - float(l_cell_m) * 1e3))) > geom_tol_mm:
+            issues.append('graded_t_study requires uniform sampled L_field_m matching L_cell_m')
+    if study_kind == 'graded_l' and arr_t is not None and _is_real_number(t_wall_m):
+        if float(np.max(np.abs(arr_t * 1e3 - float(t_wall_m) * 1e3))) > geom_tol_mm:
+            issues.append('graded_l_study requires uniform sampled t_field_m matching t_wall_m')
 
     if not layer_b:
-        return True, False, issues
+        return study_kind, True, False, issues
 
-    # Layer B: explicit per-cell Rule C invariants (H1 + H2 + R2-M1).
+    # Layer B: explicit per-cell Rule C invariants (H1 + H2 + R2-M1 + PR L0 decoupled 7/0.6 & parity).
     if raw_per_cell is not True:
         issues.append('per-cell Rule C evidence requires parameters.per_cell_hx_transfer=True')
     if (params.get('df_mode') != 'experimental' or params.get('tpms_type') != 'Gyroid'
@@ -267,6 +392,33 @@ def audit_rule_c_provenance(
     if strict_case and params.get('fluid_B_cfg') is None:
         issues.append('per_cell_hx_transfer requires active water side B')
 
+    expected_geom_app = _EXPECTED_GEOM_APP[study_kind]
+    for label, src in (('df_application.A', side_a), ('df_metadata.A', meta_a)):
+        if not isinstance(src, Mapping):
+            continue
+        g_extrap = src.get('geometry_extrapolation')
+        g_app = src.get('geometry_application')
+        if g_extrap is True:
+            if g_app != expected_geom_app:
+                issues.append(
+                    f'{label}.geometry_application must be {expected_geom_app!r} when geometry_extrapolation=True'
+                )
+        elif g_app:
+            issues.append(f'{label}.geometry_application must be absent when geometry_extrapolation is not True')
+    for label, src in (('df_application.B', side_b), ('df_metadata.B', meta_b)):
+        if not isinstance(src, Mapping):
+            continue
+        g_extrap = src.get('geometry_extrapolation')
+        g_app = src.get('geometry_application')
+        if g_extrap is True:
+            if g_app != 'water-geometry-transfer':
+                issues.append(
+                    f'{label}.geometry_application must be "water-geometry-transfer" when geometry_extrapolation=True'
+                )
+        elif g_app:
+            issues.append(f'{label}.geometry_application must be absent when geometry_extrapolation is not True')
+
+    sf_arr: np.ndarray | None = None
     if side_a is None or side_a.get('scale_F_mode') != 'field':
         issues.append('per-cell Rule C requires df_application.A.scale_F_mode="field"')
     else:
@@ -305,6 +457,7 @@ def audit_rule_c_provenance(
                         or arr.ndim != 3 or not np.all(np.isfinite(arr) & (arr > 0))):
                     issues.append('forchheimer_scale_A must be a finite positive float 3D array matching the grid')
                 else:
+                    sf_arr = arr
                     if _is_real_number(rec_min) and not math.isclose(float(rec_min), float(np.min(arr)), rel_tol=1e-12, abs_tol=1e-15):
                         issues.append('df_application.A.scale_F_min disagrees with forchheimer_scale_A')
                     if _is_real_number(rec_max) and not math.isclose(float(rec_max), float(np.max(arr)), rel_tol=1e-12, abs_tol=1e-15):
@@ -321,6 +474,35 @@ def audit_rule_c_provenance(
                 if not (_is_real_number(ev) and _is_real_number(rv)
                         and math.isclose(float(ev), float(rv), rel_tol=1e-12, abs_tol=1e-15)):
                     issues.append(f'effective_settings.flow.sides.A.{key} disagrees with df_application.A')
+
+    if not allow_descriptors and (arr_l is None or arr_t is None):
+        if 'L_field_m' not in design or 't_field_m' not in design:
+            issues.append('per-cell Rule C requires design_fields["L_field_m"] and design_fields["t_field_m"]')
+    if not allow_descriptors and arr_l is not None and arr_t is not None:
+        l_mm_arr = arr_l * 1e3
+        t_mm_arr = arr_t * 1e3
+        at_shanghai = bool(
+            np.all(np.abs(l_mm_arr - hx_l_mm) <= geom_tol_mm)
+            and np.all(np.abs(t_mm_arr - hx_t_mm) <= geom_tol_mm)
+        )
+        expected_extrap = not at_shanghai
+        for label, src in (
+            ('df_application.A', side_a),
+            ('df_metadata.A', meta_a),
+            ('df_application.B', side_b),
+            ('df_metadata.B', meta_b),
+        ):
+            if isinstance(src, Mapping) and bool(src.get('geometry_extrapolation', False)) != expected_extrap:
+                issues.append(f'{label}.geometry_extrapolation disagrees with sampled L/t fields')
+        if sf_arr is not None and (study_kind != 'graded_t' or not strict_case):
+            from tm1.cpp_interface import _native_df
+            try:
+                expected_sf = _native_df.gyroid_air_hx_sf(l_mm_arr, t_mm_arr)
+            except ValueError as exc:
+                issues.append(f'forchheimer_scale_A Rule C parity failed: {exc}')
+            else:
+                if not np.all(np.abs(sf_arr - expected_sf) <= 1e-12 * np.abs(expected_sf)):
+                    issues.append('forchheimer_scale_A disagrees with per-cell Rule C gyroid_air_hx_sf(L, t)')
 
     if side_b is None:
         issues.append('per_cell_hx_transfer requires explicit df_application.B water calibration record')
@@ -364,11 +546,36 @@ def audit_rule_c_provenance(
         if not (_is_real_number(ev_b) and math.isclose(float(ev_b), water_gyroid_sf, rel_tol=1e-12, abs_tol=1e-15)):
             issues.append('effective_settings.flow.sides.B.scale_F must match calibrated hx.sf.water.Gyroid')
 
-    return True, True, issues
+    return study_kind, True, True, issues
+
+
+def audit_rule_c_provenance(
+    params,
+    design,
+    shape,
+    *,
+    grid_dimension,
+    df_meta=None,
+    effective_settings=None,
+    allow_descriptors: bool = False,
+    strict_case: bool = False,
+) -> tuple[bool, bool, list[str]]:
+    """Audit Layer A (graded study) and Layer B (per-cell Rule C) provenance invariants."""
+    _, layer_a, layer_b, issues = _audit_study_rule_c_core(
+        params,
+        design,
+        shape,
+        grid_dimension=grid_dimension,
+        df_meta=df_meta,
+        effective_settings=effective_settings,
+        allow_descriptors=allow_descriptors,
+        strict_case=strict_case,
+    )
+    return layer_a, layer_b, issues
 
 
 def validate_forchheimer_scale_field(case, shape):
-    """Enforce bidirectional consistency for graded-t and per-cell side A Rule C fields."""
+    """Enforce bidirectional consistency for graded study and per-cell side A Rule C fields."""
     _, _, issues = audit_rule_c_provenance(
         getattr(case, 'parameters', None),
         getattr(case, 'design_fields', None),
@@ -380,8 +587,8 @@ def validate_forchheimer_scale_field(case, shape):
         raise ValueError(issues[0])
 
 
-def audit_result_rule_c(metadata, grid=None) -> tuple[bool, bool, list[str]]:
-    """Audit Layer A/B graded-t and Rule C provenance on result metadata."""
+def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, list[str]]:
+    """Audit Layer A/B graded study and Rule C provenance on result metadata."""
     meta = metadata if isinstance(metadata, Mapping) else {}
     params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
     shape = None
@@ -392,7 +599,7 @@ def audit_result_rule_c(metadata, grid=None) -> tuple[bool, bool, list[str]]:
             shape = tuple(len(grid['d' + str(a)]) for a in axes)
     if shape is None and all(_is_real_number(params.get(k)) for k in ('Nx', 'Ny', 'Nz')):
         shape = (int(params['Nx']), int(params['Ny']), int(params['Nz']))
-    return audit_rule_c_provenance(
+    return _audit_study_rule_c_core(
         params,
         meta.get('design_fields'),
         shape,
@@ -400,6 +607,12 @@ def audit_result_rule_c(metadata, grid=None) -> tuple[bool, bool, list[str]]:
         df_meta=meta.get('df_metadata'),
         effective_settings=meta.get('effective_settings'),
     )
+
+
+def audit_result_rule_c(metadata, grid=None) -> tuple[bool, bool, list[str]]:
+    """Audit Layer A/B graded study and Rule C provenance on result metadata."""
+    _, layer_a, layer_b, issues = audit_study_rule_c(metadata, grid)
+    return layer_a, layer_b, issues
 
 
 def validate_case(case):
