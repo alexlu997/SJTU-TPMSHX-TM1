@@ -133,6 +133,8 @@ def _hx_df_rules():
     )
 
 
+_MISSING = object()
+
 _RULE_C_GEOM_APPS: dict[str, str] = {
     'graded-t-per-cell-rule-c': 'graded_t',
     'graded-l-per-cell-rule-c': 'graded_l',
@@ -233,9 +235,11 @@ def _audit_study_rule_c_core(
     shape,
     *,
     grid_dimension,
-    df_meta=None,
-    diag_df_meta=None,
-    effective_settings=None,
+    df_meta=_MISSING,
+    diag_df_meta=_MISSING,
+    effective_settings=_MISSING,
+    execution_record=_MISSING,
+    input_resolution=_MISSING,
     config_snapshot=None,
     grid=None,
     allow_descriptors: bool = False,
@@ -249,9 +253,9 @@ def _audit_study_rule_c_core(
     design = design if isinstance(design, Mapping) else {}
     raw_df_app = params.get('df_application')
     df_app = raw_df_app if isinstance(raw_df_app, Mapping) else {}
-    raw_df_meta = df_meta
+    raw_df_meta = None if df_meta is _MISSING else df_meta
     df_meta_map = raw_df_meta if isinstance(raw_df_meta, Mapping) else {}
-    raw_diag_df_meta = diag_df_meta
+    raw_diag_df_meta = None if diag_df_meta is _MISSING else diag_df_meta
     diag_df_meta_map = raw_diag_df_meta if isinstance(raw_diag_df_meta, Mapping) else {}
     eff_map = effective_settings if isinstance(effective_settings, Mapping) else None
     raw_eff_flow = eff_map.get('flow') if eff_map is not None else None
@@ -269,8 +273,13 @@ def _audit_study_rule_c_core(
             snap_flags = raw_snap_flags
         else:
             issues.append('config_snapshot.flags must be a mapping when present')
-    if is_result and effective_settings is not None and not isinstance(effective_settings, Mapping):
+    # R3-H1: preserve explicit key presence so explicit None/non-mapping parent rows never bypass validation.
+    if is_result and effective_settings is not _MISSING and not isinstance(effective_settings, Mapping):
         issues.append('effective_settings must be a mapping when present')
+    if is_result and df_meta is not _MISSING and not isinstance(df_meta, Mapping):
+        issues.append('df_metadata must be a mapping when present')
+    if is_result and diag_df_meta is not _MISSING and not isinstance(diag_df_meta, Mapping):
+        issues.append('diagnostics.df_metadata must be a mapping when present')
 
     extra_scale_keys = sorted(
         key for key in design
@@ -442,18 +451,34 @@ def _audit_study_rule_c_core(
     elif has_eff_study and not isinstance(eff_study, Mapping):
         issues.append('effective_settings.study_execution must be a mapping')
 
-    # R2-M2: reject corrupted parent containers and require dual-side mappings + solved status on completed results.
+    # R2-M2 / R3-L1: reject corrupted parent containers and detect dual-side execution evidence.
     if raw_df_app is not None and not isinstance(raw_df_app, Mapping):
         issues.append('parameters.df_application must be a mapping')
     elif isinstance(raw_df_app, Mapping):
         for s in ('A', 'B'):
             if s in raw_df_app and raw_df_app[s] is not None and not isinstance(raw_df_app[s], Mapping):
                 issues.append(f'df_application.{s} must be a mapping')
+    exec_sides = (
+        execution_record.get('sides')
+        if isinstance(execution_record, Mapping) and isinstance(execution_record.get('sides'), Mapping)
+        else None
+    )
+    exec_b_solved = (
+        isinstance(exec_sides.get('B'), Mapping) and exec_sides['B'].get('solved') is True
+        if exec_sides is not None
+        else False
+    )
+    active_sides = input_resolution.get('active_sides') if isinstance(input_resolution, Mapping) else None
+    input_has_b = isinstance(active_sides, (list, tuple)) and 'B' in active_sides
+    eff_b_solved = isinstance(eff_b, Mapping) and eff_b.get('solved') is True
     dual_side_result = (
         layer_b
         or (params.get('fluid_B_cfg') is not None)
         or isinstance(meta_b, Mapping)
         or isinstance(diag_b, Mapping)
+        or eff_b_solved
+        or exec_b_solved
+        or input_has_b
     )
     expected_sides = ('A', 'B') if dual_side_result else ('A',)
     if is_result and is_completed:
@@ -505,10 +530,14 @@ def _audit_study_rule_c_core(
     if params.get('delta_levelset', 0.0) != 0.0 or params.get('zone_grid_cells'):
         issues.append(f'{study_label} requires delta_levelset=0 and no discrete zone_grid_cells')
 
-    # M1: strict df_mode and Gyroid air/water applicability on graded_l / graded_lt_sensitivity (both layers).
+    # M1 / R3-M1: strict df_mode and allowed topology on ALL study modes (header/descriptor and full paths).
     expected_df_mode = 'experimental' if layer_b else 'cfd_smooth'
     if params.get('df_mode') != expected_df_mode:
         issues.append(f'{study_label} requires parameters.df_mode={expected_df_mode!r}')
+    allowed_tpms = ('Gyroid',) if (layer_b or study_kind in ('graded_l', 'graded_lt_sensitivity')) else ('Gyroid', 'Diamond')
+    tpms_type = params.get('tpms_type')
+    if not isinstance(tpms_type, str) or tpms_type not in allowed_tpms:
+        issues.append(f'{study_label} requires parameters.tpms_type in {allowed_tpms!r}')
     if study_kind in ('graded_l', 'graded_lt_sensitivity'):
         if (params.get('tpms_type') != 'Gyroid'
                 or params.get('fluid_type_A') != 'air'
@@ -611,6 +640,7 @@ def _audit_study_rule_c_core(
     arr_l = _required_3d_field('L_field_m')
     arr_t = _required_3d_field('t_field_m')
     arr_k = _required_3d_field('K_m2')
+    arr_cf = _required_3d_field('cF_per_m')
     if study_kind == 'graded_t' and arr_l is not None and ref_l_mm is not None:
         ref_l_m = ref_l_mm * 1e-3
         tol_m = geom_tol_mm * 1e-3 + 4.0 * math.ulp(ref_l_m)
@@ -622,27 +652,23 @@ def _audit_study_rule_c_core(
         if float(np.max(np.abs(arr_t - ref_t_m))) > tol_m:
             issues.append('graded_l_study requires uniform sampled t_field_m matching t_wall_m')
 
-    # R2-H2: verify local K_m2 (and loaded cF_per_m) element-wise against fixed TPMS surrogate.
+    # R2-H2 / R3-M1: verify local K_m2 and cF_per_m element-wise against fixed TPMS surrogate.
+    expected_cf_bounds: tuple[float, float] | None = None
     if not allow_descriptors and arr_k is not None and arr_l is not None and arr_t is not None:
-        tpms_type = params.get('tpms_type')
-        if tpms_type in ('Gyroid', 'Diamond'):
+        if isinstance(tpms_type, str) and tpms_type in allowed_tpms:
             from tm1.cpp_interface import _native_df
             try:
                 expected_k, expected_cf = _native_df.fixed(tpms_type, arr_l * 1e3, arr_t * 1e3)
             except ValueError as exc:
                 issues.append(f'K_m2 fixed-DF parity failed: {exc}')
             else:
+                expected_cf_bounds = (float(np.min(expected_cf)), float(np.max(expected_cf)))
                 if not np.all(np.abs(arr_k - expected_k) <= 1e-12 * np.abs(expected_k)):
                     issues.append('design_fields["K_m2"] disagrees with fixed TPMS permeability for sampled L/t')
-                raw_cf = design.get('cF_per_m')
-                if raw_cf is not None and not _is_array_descriptor(raw_cf):
-                    arr_cf = np.asarray(raw_cf)
-                    if (arr_cf.dtype.kind != 'f' or arr_cf.shape != arr_k.shape
-                            or not np.all(np.isfinite(arr_cf) & (arr_cf > 0))
-                            or not np.all(np.abs(arr_cf - expected_cf) <= 1e-12 * np.abs(expected_cf))):
-                        issues.append('design_fields["cF_per_m"] disagrees with fixed TPMS Forchheimer coefficient for sampled L/t')
+                if arr_cf is not None and not np.all(np.abs(arr_cf - expected_cf) <= 1e-12 * np.abs(expected_cf)):
+                    issues.append('design_fields["cF_per_m"] disagrees with fixed TPMS Forchheimer coefficient for sampled L/t')
 
-    # H3 / R2-H2: enforce scale_K == 1.0, base_K/applied_K pair completeness, and cross-copy K parity.
+    # H3 / R2-H2: enforce scale_K == 1.0, base_K/applied_K pair completeness, and cross-copy/cross-side K parity.
     for label, src in (
         ('df_application.A', side_a), ('df_application.B', side_b),
         ('df_metadata.A', meta_a), ('df_metadata.B', meta_b),
@@ -656,6 +682,12 @@ def _audit_study_rule_c_core(
         if (not allow_descriptors and arr_k is not None)
         else None
     )
+    cf_field_bounds = (
+        (float(np.min(arr_cf)), float(np.max(arr_cf)))
+        if (not allow_descriptors and arr_cf is not None)
+        else expected_cf_bounds
+    )
+    all_k_records: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
     for side_name, app_s, meta_s, diag_s in (('A', side_a, meta_a, diag_a), ('B', side_b, meta_b, diag_b)):
         side_expected_on_result = is_result and is_completed and (side_name in expected_sides)
         side_records = (
@@ -663,7 +695,6 @@ def _audit_study_rule_c_core(
             (f'df_metadata.{side_name}', meta_s, layer_b or side_expected_on_result),
             (f'diagnostics.df_metadata.{side_name}', diag_s, layer_b or side_expected_on_result),
         )
-        parsed_k_records: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
         for rec_label, rec, require_pair in side_records:
             if not isinstance(rec, Mapping):
                 continue
@@ -682,14 +713,35 @@ def _audit_study_rule_c_core(
                     issues.append(f'{rec_label}.applied_K disagrees with base_K')
                 if k_field_bounds is not None and not _bounds_close(bk, k_field_bounds, rel_tol=1e-12, abs_tol=1e-18):
                     issues.append(f'{rec_label}.base_K disagrees with design_fields["K_m2"]')
-                parsed_k_records.append((rec_label, bk, ak))
-        if len(parsed_k_records) > 1:
-            ref_label, ref_bk, ref_ak = parsed_k_records[0]
-            for rec_label, bk, ak in parsed_k_records[1:]:
-                if not _bounds_close(bk, ref_bk, rel_tol=1e-12, abs_tol=1e-18):
-                    issues.append(f'{rec_label}.base_K disagrees with {ref_label}')
-                if not _bounds_close(ak, ref_ak, rel_tol=1e-12, abs_tol=1e-18):
-                    issues.append(f'{rec_label}.applied_K disagrees with {ref_label}')
+                all_k_records.append((rec_label, bk, ak))
+    if len(all_k_records) > 1:
+        ref_label, ref_bk, ref_ak = all_k_records[0]
+        for rec_label, bk, ak in all_k_records[1:]:
+            if not _bounds_close(bk, ref_bk, rel_tol=1e-12, abs_tol=1e-18):
+                issues.append(f'{rec_label}.base_K disagrees with {ref_label}')
+            if not _bounds_close(ak, ref_ak, rel_tol=1e-12, abs_tol=1e-18):
+                issues.append(f'{rec_label}.applied_K disagrees with {ref_label}')
+
+    # R3-M2: verify shared base_cF against loaded cF_per_m (full) and across sides A/B & copies (header/partial + full).
+    all_base_cf_records: list[tuple[str, tuple[float, float]]] = []
+    for rec_label, rec in (
+        ('df_application.A', side_a), ('df_application.B', side_b),
+        ('df_metadata.A', meta_a), ('df_metadata.B', meta_b),
+        ('diagnostics.df_metadata.A', diag_a), ('diagnostics.df_metadata.B', diag_b),
+    ):
+        if not isinstance(rec, Mapping) or 'base_cF' not in rec:
+            continue
+        bcf = _parse_bounds_mapping(rec.get('base_cF'))
+        if bcf is None:
+            continue
+        if cf_field_bounds is not None and not _bounds_close(bcf, cf_field_bounds, rel_tol=1e-12, abs_tol=1e-15):
+            issues.append(f'{rec_label}.base_cF disagrees with design_fields["cF_per_m"]')
+        all_base_cf_records.append((rec_label, bcf))
+    if len(all_base_cf_records) > 1:
+        ref_cf_label, ref_bcf = all_base_cf_records[0]
+        for rec_label, bcf in all_base_cf_records[1:]:
+            if not _bounds_close(bcf, ref_bcf, rel_tol=1e-12, abs_tol=1e-15):
+                issues.append(f'{rec_label}.base_cF disagrees with {ref_cf_label}')
 
     if not layer_b:
         # H2 / R2-M1: mutually exclusive Layer A sub-modes (explicit scalar_sf_const_air vs plain cfd_smooth).
@@ -759,6 +811,8 @@ def _audit_study_rule_c_core(
                     ):
                         if not isinstance(src, Mapping):
                             continue
+                        if not is_meta_copy and side_name not in expected_sides and src.get('solved') is False:
+                            continue
                         _check_unit_scale_k(src, label, issues, required=True)
                         if src.get('scale_F_mode') not in (None, 'scalar'):
                             issues.append(f'{label} must use scalar scale_F_mode')
@@ -798,6 +852,9 @@ def _audit_study_rule_c_core(
                     (f'effective_settings.flow.sides.{side_name}', e_src, False),
                 ):
                     if not isinstance(src, Mapping):
+                        continue
+                    if (label.startswith('effective_settings.')
+                            and side_name not in expected_sides and src.get('solved') is False):
                         continue
                     if src.get('scale_F_mode') not in (None, 'scalar'):
                         issues.append(f'{label} must use scalar scale_F_mode in plain cfd_smooth study mode')
@@ -1044,9 +1101,11 @@ def audit_rule_c_provenance(
     shape,
     *,
     grid_dimension,
-    df_meta=None,
-    diag_df_meta=None,
-    effective_settings=None,
+    df_meta=_MISSING,
+    diag_df_meta=_MISSING,
+    effective_settings=_MISSING,
+    execution_record=_MISSING,
+    input_resolution=_MISSING,
     config_snapshot=None,
     grid=None,
     allow_descriptors: bool = False,
@@ -1063,6 +1122,8 @@ def audit_rule_c_provenance(
         df_meta=df_meta,
         diag_df_meta=diag_df_meta,
         effective_settings=effective_settings,
+        execution_record=execution_record,
+        input_resolution=input_resolution,
         config_snapshot=config_snapshot,
         grid=grid,
         allow_descriptors=allow_descriptors,
@@ -1093,7 +1154,8 @@ def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, lis
     """Audit Layer A/B graded study and Rule C provenance on result metadata."""
     meta = metadata if isinstance(metadata, Mapping) else {}
     params = meta.get('parameters') if isinstance(meta.get('parameters'), Mapping) else {}
-    diag = meta.get('diagnostics') if isinstance(meta.get('diagnostics'), Mapping) else {}
+    raw_diag = meta.get('diagnostics', _MISSING)
+    diag = raw_diag if isinstance(raw_diag, Mapping) else None
     shape = None
     dim = grid.get('dimension') if isinstance(grid, Mapping) else meta.get('dimension')
     if isinstance(grid, Mapping):
@@ -1107,9 +1169,11 @@ def audit_study_rule_c(metadata, grid=None) -> tuple[str | None, bool, bool, lis
         meta.get('design_fields'),
         shape,
         grid_dimension=dim,
-        df_meta=meta.get('df_metadata'),
-        diag_df_meta=diag.get('df_metadata'),
-        effective_settings=meta.get('effective_settings'),
+        df_meta=meta.get('df_metadata', _MISSING),
+        diag_df_meta=diag.get('df_metadata', _MISSING) if diag is not None else _MISSING,
+        effective_settings=meta.get('effective_settings', _MISSING),
+        execution_record=meta.get('execution_record', _MISSING),
+        input_resolution=meta.get('input_resolution', _MISSING),
         grid=grid,
         is_result=True,
         is_completed=True,
@@ -1188,15 +1252,18 @@ def validate_result(result, *, allow_descriptors: bool = False):
         if np.shape(value) != shape:
             raise ValueError(f'field {key} shape disagrees with grid')
     meta = result.metadata if isinstance(result.metadata, Mapping) else {}
-    diag = meta.get('diagnostics') if isinstance(meta.get('diagnostics'), Mapping) else {}
+    raw_diag = meta.get('diagnostics', _MISSING)
+    diag = raw_diag if isinstance(raw_diag, Mapping) else None
     _, _, issues = audit_rule_c_provenance(
         meta.get('parameters'),
         meta.get('design_fields'),
         shape,
         grid_dimension=result.grid.get('dimension'),
-        df_meta=meta.get('df_metadata'),
-        diag_df_meta=diag.get('df_metadata'),
-        effective_settings=meta.get('effective_settings'),
+        df_meta=meta.get('df_metadata', _MISSING),
+        diag_df_meta=diag.get('df_metadata', _MISSING) if diag is not None else _MISSING,
+        effective_settings=meta.get('effective_settings', _MISSING),
+        execution_record=meta.get('execution_record', _MISSING),
+        input_resolution=meta.get('input_resolution', _MISSING),
         grid=result.grid,
         allow_descriptors=allow_descriptors,
         is_result=True,
