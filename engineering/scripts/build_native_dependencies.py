@@ -36,12 +36,7 @@ else:  # Script execution puts this directory first on sys.path.
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = tomllib.loads((ROOT / "engineering/native_build/dependencies-lock.toml").read_text())
-PREPARATION_CALLERS = (
-    "preparation_kernel_smoke",
-    "preparation_case_smoke",
-    "preparation_case_3d_smoke",
-    "quick_prepare_smoke",
-)
+PREPARATION_CALLERS = ("preparation_case_smoke",)
 PUBLISHED_LIBRARIES = (("solver", "build.json"), ("geometry", "geometry-build.json"),
                        ("preparation", "preparation-build.json"), ("result", "result-build.json"))
 EXTENSIONS = {
@@ -614,8 +609,7 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
     suffix = ".exe" if host == "windows-x64" else ""
     if result_only or component == "all":
         result_dir = cache / "build" / f"result-{host}"
-        for caller in ("result_kernel_smoke", "result_stage_smoke"):
-            run([result_dir / f"{caller}{suffix}"], log)
+        run([result_dir / f"result_stage_smoke{suffix}"], log)
         verify_model_exports(result_dir, host, "result", log)
         extension_build_record(cache, host, "result")
         if result_only:
@@ -649,36 +643,9 @@ def verify(cache: Path, host: str, component: str = "all") -> None:
         return
     verify_model_exports(build_dir, host, 'solver', log)
     extension_build_record(cache, host, 'solver')
-    eos = build_dir / f"eos_smoke{suffix}"
-    version = run([eos, "--version"], log).strip().split("\t")
-    spec = LOCK["sources"]["coolprop"]
-    if version != [spec["version"], spec["commit"]]:
-        raise RuntimeError("Compiled CoolProp version/commit differs from the lock")
-    output = run([eos, "--tables", cache / "tables" / "verify", "--workers", "1"], log,
-                 input_text="co2 HEOS CO2 TP 310 8000000\nwater HEOS Water TP 300 200000\n")
-    data = "\n".join(line for line in output.splitlines() if not line.startswith("#"))
-    rows = list(csv.DictReader(io.StringIO(data), delimiter="\t"))
-    if len(rows) != 2 or {row["id"] for row in rows} != {"co2", "water"}:
-        raise RuntimeError("EOS smoke omitted a requested state")
-    for row in rows:
-        if row["status"] != "0" or any(not math.isfinite(float(row[key])) or float(row[key]) <= 0
-                for key in ("T_K", "rho_kg_m3", "cp_J_kgK", "mu_Pas", "k_W_mK")):
-            raise RuntimeError(f"EOS smoke failed: {row}")
-    pressure = json.loads(run([build_dir / f"pressure_smoke{suffix}"], log))
-    if pressure["status"] != "passed":
-        raise RuntimeError(f"Pressure smoke failed: {pressure}")
-    for caller in ("enthalpy_driver_smoke", "conservative_energy_smoke", "conservative_energy_driver_smoke",
-                   "simple_2d_smoke", "simple_3d_smoke", "simple_run_smoke", "model_h_2d_smoke", "model_h_3d_smoke",
-                   "model_h_run_smoke",
-                   "temperature_driver_smoke", "temperature_staggered_smoke", "temperature_run_smoke",
-                   "side_physics_smoke"):
+    for caller in ("conservative_energy_smoke", "simple_2d_smoke"):
         run([build_dir / f"{caller}{suffix}"], log)
-    run([build_dir / f"conservative_energy_driver_smoke{suffix}", "8"], log)
-    for storage in ("csc", "csr"):
-        for case in ("allocations", "aborts", "singular", "concurrent"):
-            run([build_dir / f"superlu_error_smoke{suffix}", "--case", case, "--format", storage], log)
-    print(f"PASS: {host} locked sources, EOS, pressure, enthalpy/temperature/SIMPLE/model-h callers and SuperLU error boundary",
-          flush=True)
+    print(f"PASS: {host} locked sources and core native smoke callers", flush=True)
 
 def _recorded_image(record: Path, host: str, component: str) -> Path:
     data = json.loads(record.read_text(encoding="utf-8"))

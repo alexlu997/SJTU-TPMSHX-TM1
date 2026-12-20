@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,26 +23,139 @@ jobs:
           python -m pip install --disable-pip-version-check ruff
           python -m ruff check .
 
-  test:
+  native-build:
     needs: lint
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        include:
+          - os: macos-15
+            host: macos-arm64
+          - os: windows-2025
+            host: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      MPLCONFIGDIR: .cache/mpl
+      XDG_CACHE_HOME: .cache/xdg
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Activate MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -version '[18.0,19.0)' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'Visual Studio 2026 (18.x) MSVC compiler is missing' }
+          & "$installation\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')) {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          'CXX=cl' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: engineering/requirements/base.txt
+      - name: Install build environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/tm1-build"
+          CI_PY="$RUNNER_TEMP/tm1-build/$([[ "$RUNNER_OS" == "Windows" ]] && echo Scripts/python.exe || echo bin/python)"
+          echo "$CI_PY" > .venv-path
+          echo "CI_PYTHON=$CI_PY" >> "$GITHUB_ENV"
+          "$CI_PY" -m pip install --disable-pip-version-check --no-compile -r engineering/requirements/base.txt
+      - name: Build and publish native extensions
+        shell: bash
+        run: |
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py build --component coolprop
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py publish --component all
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py verify-published
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-lib-${{ matrix.os }}
+          path: native/lib/${{ matrix.host }}/
+          if-no-files-found: error
+          retention-days: 3
+
+  tests:
+    needs: native-build
+    name: tests (${{ matrix.check_os }}, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            check_os: macos-14
+            python: '3.13'
+            host: macos-arm64
+          - os: windows-2025
+            check_os: windows-2022
+            python: '3.12'
+            host: windows-x64
+          - os: windows-2025
+            check_os: windows-2022
+            python: '3.13'
+            host: windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      QT_QPA_PLATFORM: offscreen
+      MPLCONFIGDIR: .cache/mpl
+      XDG_CACHE_HOME: .cache/xdg
+      PYTHONHASHSEED: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: engineering/requirements/base.txt
+      - uses: actions/download-artifact@v7
+        with:
+          name: native-lib-${{ matrix.os }}
+          path: native/lib/${{ matrix.host }}/
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check --no-compile -r engineering/requirements/base.txt
+          if [[ "${{ matrix.python }}" == "3.13" ]]; then
+            python -m tm1.development.runs.tools.check_locked_environment engineering/requirements/base.txt
+          fi
+          python -m pip check
+      - name: Run core pytest suite and GUI smoke
+        shell: bash
+        run: |
+          python -m pytest --timeout=60 -m "not slow and not heavy" -q tests/python
+          python -m tm1.development.runs.smokes.smoke_ui_offscreen
+
+  minimal-postprocess:
+    needs: lint
+    name: minimal-postprocess
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MPLCONFIGDIR: .cache/mpl
+      XDG_CACHE_HOME: .cache/xdg
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: Install Python dependencies
-        run: python -m pip install --disable-pip-version-check -r engineering/requirements/base.txt
-      - name: Build and publish native libraries
-        run: python engineering/scripts/build_native_dependencies.py build --publish
-      - name: Run core pytest suite
-        env:
-          QT_QPA_PLATFORM: offscreen
-          MPLCONFIGDIR: ${{ github.workspace }}/.cache/mpl
-          XDG_CACHE_HOME: ${{ github.workspace }}/.cache/xdg
-        run: python -m pytest -m "not slow and not heavy" tests/python
+      - name: Install minimal postprocess environment
+        run: |
+          python -m venv "$RUNNER_TEMP/tm1-result"
+          echo "$RUNNER_TEMP/tm1-result/bin/python" > .venv-path
+          echo "CI_PYTHON=$RUNNER_TEMP/tm1-result/bin/python" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/tm1-result/bin/python" -m pip install --disable-pip-version-check -r engineering/requirements/postprocess.txt
+      - name: Build and verify Linux result extension
+        run: |
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch-cmake --component result
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py fetch-nanobind --component result
+          "$CI_PYTHON" engineering/scripts/build_native_dependencies.py publish --component result --python-lock engineering/requirements/postprocess.txt
+      - name: Run postprocess tests
+        run: '"$CI_PYTHON" -m pytest -q tests/python/postprocess_tm1'
