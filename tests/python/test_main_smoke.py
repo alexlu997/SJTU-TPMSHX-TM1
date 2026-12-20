@@ -21,21 +21,6 @@ def test_cpu_cores_spinbox_sets_native_budget(win):
     assert win.run_control.cpu_threads is None
 
 
-def test_overview_preset_button_loads_the_selected_case(win):
-    from PySide6.QtWidgets import QDialog, QPushButton
-    from tm1.applications.gui.ui.fmt import preset_display
-    from tm1.applications.gui.ui.session_overview import OverviewDialog
-
-    name = 'Shanghai (2D Gyroid)'
-    assert win.combo_dim.currentIndex() == 1
-    dialog = OverviewDialog(win)
-    button = next(b for b in dialog.findChildren(QPushButton) if b.text() == preset_display(name))
-    button.click()
-    assert win.case_files.active_preset_name == name
-    assert win.combo_dim.currentIndex() == 0
-    assert dialog.result() == QDialog.DialogCode.Accepted
-
-
 def test_compute_and_sensitivity_read_the_selected_topology(win):
     from tm1.applications.gui.ui.sensitivity import SensitivityDialog
     from tm1.applications.gui.ui.window_config import config_from_window

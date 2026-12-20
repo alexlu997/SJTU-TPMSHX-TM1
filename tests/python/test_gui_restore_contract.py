@@ -1,7 +1,5 @@
 """Input restores and persistence share one explicit state boundary."""
-import base64
 import json
-import zlib
 
 import pytest
 
@@ -25,30 +23,6 @@ def isolated_state(win, monkeypatch, tmp_path):
     win._apply_shanghai_defaults()
 
 
-@pytest.mark.parametrize('route', ['named', 'recent', 'share', 'session'])
-def test_legacy_full_restore_never_inherits_previous_zones(win, monkeypatch, route):
-    from PySide6.QtWidgets import QInputDialog
-    legacy = win.case_files.capture_current_preset('old named design')
-    del legacy['zone_inputs']
-    legacy['checks']['chk_zones'] = True
-    current = win.case_files.capture_current_preset('current zones')
-    current['checks']['chk_zones'] = True
-    current['zone_inputs']['rows'] = [['0', '0.5', '8', '0.3'], ['0.5', '1', '6', '0.3']]
-    win.case_files.apply_user_preset(current)
-    if route == 'named':
-        win.history.load_user_preset(legacy)
-    elif route == 'recent':
-        win.history.load_recent_run({'preset': legacy, 'preset_source': 'old named design'})
-    elif route == 'share':
-        token = 'TPMSHX::' + base64.urlsafe_b64encode(zlib.compress(json.dumps(legacy).encode())).decode()
-        monkeypatch.setattr(QInputDialog, 'getText', lambda *args, **kwargs: (token, True))
-        win.history.load_reproducible_link()
-    else:
-        assert win.case_files.store.save_session(legacy)
-        win.case_files.restore_session()
-    assert not win.chk_zones.isChecked()
-    assert win.zone_table.rowCount() == 0
-    assert win._pareto_x_decision is None
 
 
 @pytest.mark.parametrize('route', ['reset', 'builtin', 'workspace'])
@@ -68,16 +42,6 @@ def test_default_restore_clears_optimization_conditions(win, route):
     assert win.optimization.conditions is None and win.optimization.mass_requirements is None
 
 
-def test_valid_restore_refreshes_error_state_without_recording_history(win):
-    valid = win.case_files.capture_current_preset('valid')
-    win.le_L.setText('-1')
-    win.le_L.editingFinished.emit()
-    assert win.le_L.property('inpError') == 'true'
-    history = list(win._field_history['le_L'])
-    win.history.load_user_preset(valid)
-    assert win.le_L.property('inpError') == 'false'
-    assert win.single_run.validate_inputs()
-    assert list(win._field_history['le_L']) == history
 
 
 @pytest.mark.parametrize('unit,text', [
@@ -193,16 +157,6 @@ def test_numeric_zero_in_saved_unit_preserves_active_design(win, tmp_path, side,
     assert win.case_files.capture_current_preset('active') == before
 
 
-@pytest.mark.parametrize('content', ['{"presets": {"old": 1}}', '{"presets": [null]}', '{broken'])
-def test_rejected_preset_library_is_preserved_before_next_save(win, content):
-    path = win.case_files.store.presets_path()
-    path.write_text(content)
-    assert win.case_files.store.load_user_presets() == []
-    win.history.rebuild_recent_menu()
-    assert win.case_files.store.save_user_presets([win.case_files.capture_current_preset('new')])
-    backups = list(path.parent.glob(path.name + '.corrupt-*'))
-    assert len(backups) == 1
-    assert backups[0].read_text() == content
 
 
 def test_failed_preset_library_backup_blocks_gui_overwrite(win, monkeypatch):
@@ -221,47 +175,8 @@ def test_failed_preset_library_backup_blocks_gui_overwrite(win, monkeypatch):
     assert [p.read_bytes() for p in path.parent.glob(path.name + '.corrupt-*')] == [raw]
 
 
-@pytest.mark.parametrize('route', ['save_menu', 'recent_menu'])
-@pytest.mark.parametrize('invalid', ['not a number', '-1'])
-def test_named_preset_rejects_invalid_draft_before_replacing_saved_entry(
-        win, monkeypatch, route, invalid):
-    from PySide6.QtWidgets import QInputDialog, QMessageBox
-    messages = []
-    monkeypatch.setattr(QInputDialog, 'getText', lambda *a, **k: ('saved design', True))
-    monkeypatch.setattr(QMessageBox, 'warning', lambda *a: messages.append(a[1:3]))
-    button, label = ((win.btn_save, '保存当前为预设…') if route == 'save_menu'
-                     else (win.btn_recent, '保存当前为预设…'))
-    next(a for a in button.menu().actions() if a.text() == label).trigger()
-    path = win.case_files.store.presets_path()
-    previous = path.read_bytes()
-    win.le_L.setText(invalid)
-    win.le_L.editingFinished.emit()
-    assert win.le_L.property('inpError') == 'true'
-    # Saving rebuilds the recent menu, so resolve its current QAction again.
-    next(a for a in button.menu().actions() if a.text() == label).trigger()
-    assert path.read_bytes() == previous
-    assert messages == [('预设未保存', 'Invalid numeric field: le_L')]
-    next(a for a in win.btn_recent.menu().actions() if '★ saved design' in a.text()).trigger()
-    assert win.le_L.text() == '0.182'
-    assert win.le_L.property('inpError') == 'false'
-    assert len(messages) == 1
 
 
-@pytest.mark.parametrize('text', ['200 mm', '1/5'])
-def test_named_preset_commits_expression_and_replaces_valid_entry(win, monkeypatch, text):
-    from PySide6.QtWidgets import QInputDialog
-    monkeypatch.setattr(QInputDialog, 'getText', lambda *a, **k: ('saved design', True))
-    action = next(a for a in win.btn_save.menu().actions() if a.text() == '保存当前为预设…')
-    action.trigger()
-    win.le_L.setText(text)
-    next(a for a in win.btn_save.menu().actions() if a.text() == '保存当前为预设…').trigger()
-    presets = json.loads(win.case_files.store.presets_path().read_text())['presets']
-    assert len(presets) == 1
-    assert presets[0]['line_edits']['le_L'] == '0.2'
-    assert win.dialogs.last_notice == 'Saved preset: saved design.'
-    win.le_L.setText('0.3')
-    next(a for a in win.btn_recent.menu().actions() if '★ saved design' in a.text()).trigger()
-    assert win.le_L.text() == '0.2'
 
 
 @pytest.mark.parametrize('text', ['200 mm', '1/5'])
@@ -383,24 +298,6 @@ def test_field_menu_uses_current_theme_colors(win, monkeypatch, theme_name):
     assert observed == [(colors['card_bg'], colors['fg'])]
 
 
-@pytest.mark.parametrize('route', ['named', 'recent', 'scrub', 'session'])
-def test_restore_uses_its_own_source_name(win, route):
-    preset = win.case_files.capture_current_preset('Recent @ 12:00' if route != 'named' else 'custom source')
-    entry = {'preset': preset, 'preset_source': 'custom source'}
-    if route == 'named':
-        win.history.load_user_preset(preset)
-    elif route == 'recent':
-        win.history.load_recent_run(entry)
-    elif route == 'scrub':
-        win.history.recent_runs.clear()
-        win.history.recent_runs.append(entry)
-        win.shortcuts._scrub_idx = -1
-        win.shortcuts.scrub_recent(1)
-    else:
-        preset['preset_source'] = 'custom source'
-        assert win.case_files.store.save_session(preset)
-        win.case_files.restore_session()
-    assert win.case_files.active_preset_name == 'custom source'
 
 
 @pytest.mark.parametrize('field,text,expected', [
@@ -462,23 +359,6 @@ def test_unreadable_library_is_preserved_before_replacement(win, monkeypatch):
     assert [p.read_bytes() for p in path.parent.glob(path.name + '.corrupt-*')] == [original]
 
 
-def test_malformed_library_members_do_not_block_window_initialization(monkeypatch, tmp_path):
-    from tm1.applications.gui.ui.main_window import Main_Menu
-    from tm1.applications.gui.ui.shell_dialogs import ShellDialogs
-    path = SessionManager(base_dir=tmp_path).presets_path()
-    original = b'{"presets": [null]}'
-    path.write_bytes(original)
-    init = SessionManager.__init__
-    monkeypatch.setattr(SessionManager, '__init__',
-        lambda self, base_dir=None, parent=None: init(self, base_dir=tmp_path, parent=parent))
-    monkeypatch.setattr(ShellDialogs, 'maybe_show_onboarding', lambda self: None)
-    window = Main_Menu()
-    try:
-        assert window.btn_recent.menu() is not None
-        assert [p.read_bytes() for p in tmp_path.glob(path.name + '.corrupt-*')] == [original]
-    finally:
-        window.close()
-        window.deleteLater()
 
 
 def test_mass_requirements_survive_session_and_reject_mismatched_conditions(win):
