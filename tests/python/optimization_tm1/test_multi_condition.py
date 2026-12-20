@@ -1129,3 +1129,147 @@ def test_corner_admission_encloses_nu_laminar_floor_kink_counterexample(monkeypa
     rejected = _optimization_acceptance(field, qualification, False, corner_limit=0.05)
     assert rejected['passed'] is False
     assert any('saved h_v differs' in r for r in rejected['low_re_corners']['reasons'])
+
+
+def test_corner_admission_excludes_non_low_straddling_cells_and_disambiguates_via_hv(monkeypatch):
+    from tm1.applications.optimization.multi_condition import _optimization_acceptance
+    from tm1.model_configs.model_parameters import load_model_parameters
+    from tm1.physical_models.fluid_props import get
+
+    mp = load_model_parameters()
+    r_air = float(mp['envelope']['r_air_default'])
+    pr_air = float(mp['nu']['pr_air'])
+    floor = float(mp['nu']['laminar_floor'])
+
+    def _configure_side(field, checks, side, fluid, re_vals, heat_weights, *, dt_step=0.008, t_prev_delta=None):
+        fl_model = get(fluid)
+        shape = (3, 1, 1)
+        vol = np.array([1.0, 2.0, 3.0]).reshape(shape)
+        t_final = np.full(shape, 320.0, dtype=float)
+        t_prev = t_final if t_prev_delta is None else (t_final + np.asarray(t_prev_delta, dtype=float).reshape(shape))
+        p_val = float(field.metadata['parameters']['P_in' + side])
+        p_arr = np.full(shape, p_val, dtype=float)
+        geom = field.metadata['parameters']['thermal_geometry']['uniform']
+        dh, area = float(geom['D_h']), float(geom['A_0'])
+        length = float(field.metadata['design_fields']['L_field_m'])
+
+        mu_p = np.asarray(fl_model.mu(t_prev, p_arr), dtype=float)
+        k_p = np.asarray(fl_model.k(t_prev, p_arr), dtype=float)
+        if fluid == 'air':
+            rho_p = p_arr / (r_air * t_prev)
+            pr_p = pr_air
+        else:
+            rho_p = np.asarray(fl_model.rho(t_prev, p_arr), dtype=float)
+            pr_p = np.asarray(fl_model.cp(t_prev, p_arr), dtype=float) * mu_p / k_p
+
+        re_arr = np.asarray(re_vals, dtype=float).reshape(shape)
+        u_arr = re_arr * mu_p / (rho_p * dh) - 1e-12
+        nu_p = np.maximum(
+            fl_model.nu('Gyroid', np.maximum(re_arr, 1.0), None, length * 1000.0, dh * 1000.0, pr_p),
+            floor,
+        )
+        hv_p = area * (nu_p * k_p / dh)
+
+        # Pick Ts so |hv_p * (Ts - T_final) * vol| matches exact relative heat_weights.
+        w_arr = np.asarray(heat_weights, dtype=float).reshape(shape)
+        dt_ts = (w_arr / (hv_p * vol)) * 1e-2
+        field.fields['T' + side.lower()] = t_final
+        field.fields['P_thermal_' + side] = p_arr
+        field.fields['uc' + side] = u_arr
+        field.fields['vc' + side] = np.zeros(shape, dtype=float)
+        field.fields['wc' + side] = np.zeros(shape, dtype=float)
+        field.fields['h_v' + side] = hv_p
+        field.fields['Ts'] = t_final + dt_ts
+
+        row = next(r for r in checks['final'] if r['side'] == side)
+        row['minimum'] = [float(re_arr.min()), []]
+        row['maximum'] = [float(re_arr.max()), []]
+        row['low'] = int((re_arr < row['bounds'][0]).sum())
+        row['high'] = int((re_arr > row['bounds'][1]).sum())
+        in_orig = re_arr.min() >= row['bounds'][0] and re_arr.max() <= row['bounds'][1]
+        in_allowed = re_arr.min() >= row['allowed_bounds'][0] and re_arr.max() <= row['allowed_bounds'][1]
+        row['status'] = 'within_original' if in_orig else ('within_margin' if in_allowed else 'outside_limit')
+        row['within_limit'] = bool(in_allowed)
+
+        diag = field.metadata.setdefault('diagnostics', {})
+        cd = diag.setdefault('convergence_detail', {})
+        outer_dt = cd.setdefault('outer_dT', [{'Ta': 0.0, 'Tb': 0.0}])
+        outer_dt[-1]['T' + side.lower()] = dt_step
+        return hv_p
+
+    # 1. R63-B1 exact counterexample: water triggers dual-side check (cell 0 low, <5% heat);
+    #    air has raw['low'] == 0, cell 1 has Re=400.01 at T=320 K (so re_min_c < 400 under
+    #    outer_dT=0.008 K) with 20% of side A heat.
+    field, qual, checks = _corner_sample(monkeypatch, pair=('air', 'water'))
+    _configure_side(field, checks, 'A', 'air', [500.0, 400.01, 500.0], [2.0, 20.0, 78.0], dt_step=0.008)
+    ts_shared = field.fields['Ts'].copy()
+    _configure_side(field, checks, 'B', 'water', [60.0, 110.0, 110.0], [2.0, 20.0, 78.0], dt_step=0.0)
+    field.fields['Ts'] = ts_shared
+    verdict = _optimization_acceptance(field, qual, False, corner_limit=0.05)
+    assert verdict['passed'] is True
+    assert verdict['low_re_corners']['sides']['A']['cells_below'] == 0
+    assert verdict['low_re_corners']['sides']['A']['heat_share'] == 0.0
+    assert verdict['low_re_corners']['sides']['B']['cells_below'] == 1
+    assert 0.0 < verdict['low_re_corners']['sides']['B']['heat_share'] <= 0.05
+
+    # 2. Confirmed low-Re cell (Re=350, 2% heat) + high-heat straddling cell (Re=400.01, 20% heat),
+    #    raw['low'] == 1 == low_min: must exclude the straddling cell and report ~2% share.
+    field, qual, checks = _corner_sample(monkeypatch, pair=('air', 'water'))
+    _configure_side(field, checks, 'A', 'air', [350.0, 400.01, 600.0], [2.0, 20.0, 78.0], dt_step=0.008)
+    ts_a = field.fields['Ts'].copy()
+    _configure_side(field, checks, 'B', 'water', [110.0, 110.0, 110.0], [10.0, 45.0, 45.0], dt_step=0.0)
+    field.fields['Ts'] = ts_a
+    verdict = _optimization_acceptance(field, qual, False, corner_limit=0.05)
+    assert verdict['passed'] is True
+    assert verdict['low_re_corners']['sides']['A']['cells_below'] == 1
+    assert verdict['low_re_corners']['sides']['A']['heat_share'] == pytest.approx(0.02, abs=1e-4)
+
+    # 3. Genuine ambiguity (low_min=0 < raw['low']=1 < low_max=2) on BOTH air and water:
+    #    cell 0 is truly low (2% heat), cell 1 is truly above lower (20% heat), both straddle under dt=0.008 K.
+    for side, fluid, other_side, other_fluid, re_pair in (
+        ('A', 'air', 'B', 'water', [399.995, 400.005, 600.0]),
+        ('B', 'water', 'A', 'air', [89.995, 90.005, 150.0]),
+    ):
+        field, qual, checks = _corner_sample(monkeypatch, pair=('air', 'water'))
+        qual['optimization'] = {'passed': True, 'reasons': []}
+        hv_orig = _configure_side(field, checks, side, fluid, re_pair, [2.0, 20.0, 78.0], dt_step=0.008)
+        ts_target = field.fields['Ts'].copy()
+        other_re = [110.0, 110.0, 110.0] if other_fluid == 'water' else [600.0, 600.0, 600.0]
+        _configure_side(field, checks, other_side, other_fluid, other_re, [10.0, 45.0, 45.0], dt_step=0.0)
+        field.fields['Ts'] = ts_target
+
+        verdict = _optimization_acceptance(
+            field, qual, False, corner_limit=0.05, include_low_re_margin=True)
+        assert verdict['passed'] is True
+        assert verdict['low_re_corners']['sides'][side]['cells_below'] == 1
+        assert verdict['low_re_corners']['sides'][side]['heat_share'] == pytest.approx(0.02, abs=1e-4)
+
+        # Tamper cell 0's h_v to correspond to T_prev shifted onto the non-low side while keeping raw['low']=1:
+        # still inside [hv_min_c, hv_max_c] yet inconsistent with raw['low']=1 -> rejected.
+        dt_flip = -0.005 if fluid == 'air' else 0.005
+        fl_model = get(fluid)
+        t_flip = np.full((3, 1, 1), 320.0 + dt_flip, dtype=float)
+        p_arr = field.fields['P_thermal_' + side]
+        geom = field.metadata['parameters']['thermal_geometry']['uniform']
+        dh, area = float(geom['D_h']), float(geom['A_0'])
+        length = float(field.metadata['design_fields']['L_field_m'])
+        mu_f = np.asarray(fl_model.mu(t_flip, p_arr), dtype=float)
+        k_f = np.asarray(fl_model.k(t_flip, p_arr), dtype=float)
+        if fluid == 'air':
+            rho_f = p_arr / (r_air * t_flip)
+            pr_f = pr_air
+        else:
+            rho_f = np.asarray(fl_model.rho(t_flip, p_arr), dtype=float)
+            pr_f = np.asarray(fl_model.cp(t_flip, p_arr), dtype=float) * mu_f / k_f
+        re_f = rho_f * (np.abs(field.fields['uc' + side]) + 1e-12) * dh / mu_f
+        nu_f = np.maximum(
+            fl_model.nu('Gyroid', np.maximum(re_f, 1.0), None, length * 1000.0, dh * 1000.0, pr_f),
+            floor,
+        )
+        hv_tampered = hv_orig.copy()
+        hv_tampered[0, 0, 0] = float((area * (nu_f * k_f / dh))[0, 0, 0])
+        field.fields['h_v' + side] = hv_tampered
+        rejected = _optimization_acceptance(
+            field, qual, False, corner_limit=0.05, include_low_re_margin=True)
+        assert rejected['passed'] is False
+        assert any('inconsistent with final nu_raw low count' in r for r in rejected['low_re_corners']['reasons'])

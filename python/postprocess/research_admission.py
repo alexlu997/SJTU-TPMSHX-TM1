@@ -668,13 +668,118 @@ def corner_heat_share(field, side, checks, volume):
         raise ValueError(f'{side}: reconstructed Re differs from final nu_raw')
     if not np.all(hv > 0) or not np.all((hv >= hv_min_c) & (hv <= hv_max_c)):
         raise ValueError(f'{side}: saved h_v differs from the final Nu Re sample')
-    below = re_min_c < lower
+
+    definitely_low = np.array(re_max_c < lower, dtype=bool, copy=True)
+    ambiguous = (re_min_c < lower) & ~definitely_low
+    raw_low = int(raw['low'])
+    ambiguous_count = int(np.count_nonzero(ambiguous))
+    if dt_bound > 0.0 and 0 < raw_low - low_min < ambiguous_count:
+        # Disambiguate straddling cells using saved h_v where Re(T) and h_v(T)
+        # are verified strictly monotone (and above the Nu laminar floor).
+        idx = np.flatnonzero(ambiguous)
+        t_lo_a = np.broadcast_to(t_lo, volume.shape).ravel()[idx]
+        t_hi_a = np.broadcast_to(t_hi, volume.shape).ravel()[idx]
+        p_a = np.broadcast_to(p_abs, volume.shape).ravel()[idx]
+        spd_a = np.broadcast_to(speed, volume.shape).ravel()[idx]
+        dh_a = np.broadcast_to(diameter, volume.shape).ravel()[idx]
+        area_a = np.broadcast_to(area, volume.shape).ravel()[idx]
+        len_a = np.broadcast_to(length, volume.shape).ravel()[idx]
+        hv_a = np.broadcast_to(hv, volume.shape).ravel()[idx]
+
+        def _eval_subset(temp_vec):
+            with warning_scope({}), cache_warning_records(None):
+                mu_v = np.asarray(fluid_model.mu(temp_vec, p_a), dtype=float)
+                k_v = np.asarray(fluid_model.k(temp_vec, p_a), dtype=float)
+                if fluid == 'air':
+                    rho_v = p_a / (r_air * temp_vec)
+                    pr_v = np.full(temp_vec.shape, pr_air, dtype=float)
+                else:
+                    rho_v = np.asarray(fluid_model.rho(temp_vec, p_a), dtype=float)
+                    cp_v = np.asarray(fluid_model.cp(temp_vec, p_a), dtype=float)
+                    pr_v = cp_v * mu_v / k_v
+                re_v = rho_v * spd_a * dh_a / mu_v
+                nu_raw_v = np.asarray(
+                    fluid_model.nu(topology, np.maximum(re_v, 1.0), None, len_a * 1000.0, dh_a * 1000.0, pr_v),
+                    dtype=float,
+                )
+            hv_v = area_a * (np.maximum(nu_raw_v, laminar_floor) * k_v / dh_a)
+            return re_v, nu_raw_v, hv_v
+
+        re_lo_a, nu_lo_a, _ = _eval_subset(t_lo_a)
+        re_hi_a, nu_hi_a, _ = _eval_subset(t_hi_a)
+        monotone_ok = (nu_lo_a > laminar_floor) & (nu_hi_a > laminar_floor)
+        if fluid == 'water':
+            monotone_ok &= (t_lo_a >= 273.15) & (t_hi_a <= 373.15)
+
+        re_pt_min = np.minimum(re_lo_a, re_hi_a)
+        re_pt_max = np.maximum(re_lo_a, re_hi_a)
+
+        resolved_low = monotone_ok & (re_pt_max * (1.0 + 1e-12) < lower)
+        resolved_high = monotone_ok & (re_pt_min * (1.0 - 1e-12) >= lower)
+        bracketed = monotone_ok & ~resolved_low & ~resolved_high & ((re_lo_a < lower) != (re_hi_a < lower))
+        if np.any(bracketed):
+            # Bisect Re(t_cross) = lower on [t_lo, t_hi]. Air Re decreases with T; water Re increases with T.
+            b_idx = np.flatnonzero(bracketed)
+            lo_t = t_lo_a[b_idx].copy()
+            hi_t = t_hi_a[b_idx].copy()
+            re_lo_b = re_lo_a[b_idx]
+            for _ in range(52):
+                mid_t = 0.5 * (lo_t + hi_t)
+                with warning_scope({}), cache_warning_records(None):
+                    mu_m = np.asarray(fluid_model.mu(mid_t, p_a[b_idx]), dtype=float)
+                    if fluid == 'air':
+                        rho_m = p_a[b_idx] / (r_air * mid_t)
+                    else:
+                        rho_m = np.asarray(fluid_model.rho(mid_t, p_a[b_idx]), dtype=float)
+                re_m = rho_m * spd_a[b_idx] * dh_a[b_idx] / mu_m
+                same_side = (re_m >= lower) == (re_lo_b >= lower)
+                lo_t = np.where(same_side, mid_t, lo_t)
+                hi_t = np.where(same_side, hi_t, mid_t)
+            t_cross = 0.5 * (lo_t + hi_t)
+            with warning_scope({}), cache_warning_records(None):
+                mu_c = np.asarray(fluid_model.mu(t_cross, p_a[b_idx]), dtype=float)
+                k_c = np.asarray(fluid_model.k(t_cross, p_a[b_idx]), dtype=float)
+                if fluid == 'air':
+                    pr_c = np.full(t_cross.shape, pr_air, dtype=float)
+                else:
+                    cp_c = np.asarray(fluid_model.cp(t_cross, p_a[b_idx]), dtype=float)
+                    pr_c = cp_c * mu_c / k_c
+                nu_c = np.asarray(
+                    fluid_model.nu(
+                        topology, np.full(t_cross.shape, max(lower, 1.0), dtype=float),
+                        None, len_a[b_idx] * 1000.0, dh_a[b_idx] * 1000.0, pr_c,
+                    ),
+                    dtype=float,
+                )
+            hv_cross = area_a[b_idx] * (np.maximum(nu_c, laminar_floor) * k_c / dh_a[b_idx])
+            # For both air (Re, h_v decreasing in T) and liquid water (Re, h_v increasing in T),
+            # Re(T) < lower iff h_v(T) < h_v(t_cross) when Nu > laminar_floor.
+            hv_b = hv_a[b_idx]
+            resolved_low[b_idx] = hv_b < hv_cross * (1.0 - 1e-12)
+            resolved_high[b_idx] = hv_b > hv_cross * (1.0 + 1e-12)
+
+        definitely_low.flat[idx[resolved_low]] = True
+        ambiguous.flat[idx[resolved_low | resolved_high]] = False
+        low_min = int(np.count_nonzero(definitely_low))
+        ambiguous_count = int(np.count_nonzero(ambiguous))
+        if not (low_min <= raw_low <= low_min + ambiguous_count):
+            raise ValueError(f'{side}: saved h_v inconsistent with final nu_raw low count')
+
     heat = np.abs(hv * (ts - tf) * volume)
     total = float(np.sum(heat))
     if not isfinite(total) or total <= 0:
         raise ValueError(f'{side}: unsigned heat is zero or nonfinite')
+    remaining_low = raw_low - low_min
+    if remaining_low == 0:
+        low_heat = float(np.sum(heat[definitely_low]))
+    elif remaining_low == ambiguous_count:
+        low_heat = float(np.sum(heat[definitely_low | ambiguous]))
+    else:
+        # Sound upper bound over the remaining unresolved boundary cells.
+        extra = float(np.sum(np.sort(heat[ambiguous])[-remaining_low:]))
+        low_heat = float(np.sum(heat[definitely_low])) + extra
     # Clamp pairwise-sum rounding so a non-negative subset share stays in [0, 1].
-    share = min(1.0, float(np.sum(heat[below])) / total)
+    share = min(1.0, low_heat / total)
     return dict(fluid=fluid, re_lower=lower, re_min=raw['minimum'][0], re_max=raw['maximum'][0],
                 cells_below=raw['low'], cells=raw['size'], heat_share=share,
                 hv_max_relative_error=float(np.max(np.abs(hv - hv_mid) / hv)))
