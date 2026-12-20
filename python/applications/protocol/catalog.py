@@ -1,81 +1,79 @@
-"""Load the local Draft 2020-12 schemas and resolve operation handlers on demand."""
+"""Resolve worker operations and route handlers with lightweight payload checks."""
 from importlib import import_module
-from importlib.resources import files
-import json
 from math import isfinite
-
-from jsonschema import Draft202012Validator, validators
-from referencing import Registry, Resource
-from referencing.jsonschema import DRAFT202012
-
-from tm1.data_types.solver_fields import FULL_SOLVER_FIELDS
 
 from .framing import ProtocolError
 
-HANDLER_PACKAGES = tuple('tm1.' + name + '.' for name in (
-    'applications.execution', 'applications.design', 'applications.optimization',
-    'applications.worker', 'preprocess', 'physical_models'))
+_OPERATIONS = {
+    'case.preflight': ('tm1.applications.worker.query.preflight', ('config',)),
+    'case.resolve_inlet_flow': ('tm1.applications.worker.query.resolve_inlet_flow', ('config',)),
+    'design.sensitivity_sweep': ('tm1.applications.design.sensitivity.sweep', ('topology', 'fixed', 'x_axis', 'y_axis', 'metric', 'steps')),
+    'job.cancel': ('tm1.applications.worker.control.cancel', ('job_id',)),
+    'job.events': ('tm1.applications.worker.job_store.events', ('job_id', 'after_seq', 'until_seq', 'limit')),
+    'job.pause': ('tm1.applications.worker.control.pause', ('job_id',)),
+    'job.status': ('tm1.applications.worker.job_store.status', ('job_id',)),
+    'job.submit': ('tm1.applications.worker.control.submit', ('route', 'idempotency_key', 'cpu_limit')),
+    'model.suggest_grid': ('tm1.applications.worker.query.suggest_grid', ()),
+    'model.tpms_geometry': ('tm1.applications.worker.query.geometry', ('topology', 'L_cell_mm', 't_wall_mm', 'k_s_W_mK', 'geometry_model')),
+    'model.tpms_point': ('tm1.applications.worker.query.tpms_point', ('topology', 'L_cell_mm', 't_wall_mm', 'k_s_W_mK', 'u_mps', 'T_in_K', 'P_in_Pa', 'fluid', 'sco2_nu', 'co2_geometry', 'df_mode')),
+    'optimization.load_design': ('tm1.applications.optimization.optimization_job.load_design', ('study_dir', 'design_index', 'current_config')),
+    'protocol.hello': ('tm1.applications.worker.control.hello', ('client', 'protocols')),
+    'record.list': ('tm1.applications.worker.record_scope.list_records', ()),
+    'record.read': ('tm1.applications.worker.record_scope.read_record', ('ref',)),
+}
+
+_ROUTES = {
+    'optimization.export_ntop': 'tm1.applications.optimization.export_ntop_csv.export_ntop',
+    'optimization.fine_check': 'tm1.applications.optimization.optimization_job.fine_check',
+    'optimization.repeat': 'tm1.applications.optimization.optimization_job.repeat',
+    'optimization.resume': 'tm1.applications.optimization.optimization_job.resume',
+    'optimization.study': 'tm1.applications.optimization.optimization_job.study',
+    'quick_design.search': 'tm1.applications.design.workflow.search',
+    'run.full': 'tm1.applications.execution.recovery.full',
+    'run.resume': 'tm1.applications.execution.recovery.resume',
+}
+
+_PRIVATE = {
+    'child.cancel': (),
+    'child.event': (),
+    'child.pause': (),
+    'child.ready': (),
+    'child.start': ('pause_requested', 'cancel_requested', 'host'),
+    'child.terminal': (),
+    'job.event': (),
+    'sys.shutdown': (),
+}
 
 
-def _finite_number(checker, value):
-    if not Draft202012Validator.TYPE_CHECKER.is_type(value, 'number'):
-        return False
-    try:
-        return isfinite(value)
-    except (OverflowError, TypeError, ValueError):
-        return False
-
-
-# JSON Schema accepts 2.0 as an integer. The worker requires a Python int.
-Validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
-    'integer', lambda checker, value: isinstance(value, int) and not isinstance(value, bool)))
-# A directly called tool must reject nonfinite values before it writes a worker frame.
-_ToolValidator = validators.extend(Validator, type_checker=Validator.TYPE_CHECKER.redefine('number', _finite_number))
-
-
-def validate_value(validator, part, value):
-    error = next(validator.iter_errors(value), None)
-    if error is not None:
-        path = '.'.join(map(str, (part, *error.absolute_path)))
-        # A validation message can contain the complete input (up to 16 MiB).
-        raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{path}: failed {error.validator}', path=path)
+def _check_finite(value, path):
+    if isinstance(value, float) and not isfinite(value):
+        raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{path}: nonfinite number', path=path)
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _check_finite(v, f'{path}.{k}')
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            _check_finite(v, f'{path}.{i}')
 
 
 class Catalog:
     def __init__(self):
-        root = files(__package__).joinpath('schemas', 'v1')
-        resources = []
-        self.schemas = {}
-        self.validators = {}
-        self.handlers = {}
+        self.operations = sorted(_OPERATIONS)
+        self.routes = sorted(_ROUTES)
+        self.handlers = {k: v[0] for k, v in _OPERATIONS.items()} | _ROUTES
+        self._required = {k: v[1] for k, v in _OPERATIONS.items()} | _PRIVATE
         self._loaded = {}
-        self.operations = []
-        self.routes = []
-        for folder in sorted(root.iterdir(), key=lambda p: p.name):
-            for file in sorted(folder.iterdir(), key=lambda p: p.name):
-                schema = json.loads(file.read_text(encoding='utf-8'))
-                resources.append((schema['$id'], Resource.from_contents(schema)))
-                name = file.name.removesuffix('.json')
-                self.schemas[name] = schema
-                if handler := schema.get('x-tm1-handler'):
-                    if not handler.startswith(HANDLER_PACKAGES):
-                        raise ValueError(f'Invalid handler for {name}: {handler}')
-                    self.handlers[name] = handler
-                    if folder.name == 'public':
-                        self.operations.append(name)
-                    elif folder.name == 'routes':
-                        self.routes.append(name)
-        field_names = DRAFT202012.create_resource({'type': 'string', 'enum': list(FULL_SOLVER_FIELDS)})
-        self.registry = Registry().with_resources(resources).with_resource('tm1:result/1/full_field_name', field_names)
-        for identifier, resource in resources:
-            validator_type = _ToolValidator if resource.contents.get('x-tm1-tool') else Validator
-            validator = validator_type(resource.contents, registry=self.registry)
-            name = identifier.rsplit('/', 1)[1]
-            for part in resource.contents['$defs']:
-                self.validators[name, part] = validator.evolve(schema={'$ref': identifier + '#/$defs/' + part})
 
     def validate(self, name, part, value):
-        validate_value(self.validators[name, part], part, value)
+        if name not in self._required and name not in _ROUTES:
+            raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{part}: unknown operation {name}', path=part)
+        if not isinstance(value, dict):
+            raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{part}: expected object', path=part)
+        if part == 'params':
+            for key in self._required.get(name, ()):
+                if key not in value:
+                    raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{part}.{key}: required', path=f'{part}.{key}')
+        _check_finite(value, part)
 
     def handler(self, name):
         if name not in self._loaded:

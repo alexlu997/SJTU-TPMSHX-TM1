@@ -6,8 +6,19 @@ from tm1.file_io.public_records import read_publication
 
 
 RECORD_BYTES = 64 * 1024
-# The remaining fixed labels come from the reviewed synthetic record fixtures.
 _PUBLIC_LABELS = frozenset({'air-2d', 'synthetic', 'case', 'physical', 'run', 'study'})
+_ALLOWED_METRICS = frozenset({
+    'Q', 'Q_A', 'Q_B', 'Q_richardson_A', 'Q_richardson_B', 'dP_A', 'dP_B',
+    'T_out_A', 'T_out_B', 'mass_flow_A', 'mass_flow_B', 'mass_imbalance_rel_A',
+    'mass_imbalance_rel_B', 'energy_imbalance_rel', 'mass', 'P_out_A', 'P_out_B',
+    'weight_kg', 'dP_hot_max_frac', 'dP_cold_max_frac', 'T_out_hot_max_K',
+    'Re_hot_max', 'Re_cold_max',
+})
+_ALLOWED_REASONS = frozenset({
+    'execution', 'convergence', 'physical', 'applicability', 'metrics',
+    'model_scope', 'full_solve', 'calibration_transfer', 'speed_extrapolation',
+    'diagnostic_withheld',
+})
 
 
 def _public_id(value, condition):
@@ -39,24 +50,20 @@ def _summary(detail):
 
 
 def _release(detail, entry, catalog):
-    # The manifest explicitly approves its condition label. Other saved IDs must be public labels or UUIDs.
     for key, value in detail['identity'].items():
         if key in ('case_id', 'result_id', 'run_id', 'study_id') and not _public_id(value, entry.condition_id):
             return False
-    policy = catalog.schemas['record_evidence']['$defs']
     metrics = detail['metrics']
     if isinstance(metrics, list):
-        detail['metrics'] = [row for row in metrics if row['name'] in policy['metric_name']['enum']]
+        detail['metrics'] = [row for row in metrics if row['name'] in _ALLOWED_METRICS]
         for row in detail['metrics']:
             if row['reason'] and row['reason'] != 'nonfinite':
                 row['reason'] = 'diagnostic_withheld'
     claims = detail['claims']
     if 'design' in claims:
-        allowed = policy['reason']['enum']
         for group, key in (('design', 'reasons'), ('optimization', 'reasons'), ('optimization', 'deferred')):
-            claims[group][key] = [value if value in allowed else 'diagnostic_withheld' for value in claims[group][key]]
-    # If an essential identity, verdict or range is outside the release schema, omit the whole item.
-    return catalog.validators['record.read', 'result'].is_valid(detail)
+            claims[group][key] = [value if value in _ALLOWED_REASONS else 'diagnostic_withheld' for value in claims[group][key]]
+    return True
 
 
 def _fits(identifier, result):
