@@ -38,9 +38,6 @@ class ShellShortcuts:
             ts(f"Alt+Shift+{digit}", lambda f=fluid: self.set_fluid("B", f))
         ts("[", lambda: self.cycle_density(-1))
         ts("]", lambda: self.cycle_density(+1))
-        ts("Alt+Up", lambda: self.scrub_recent(-1))
-        ts("Alt+Down", lambda: self.scrub_recent(+1))
-        ts("Ctrl+D", window.dialogs.show_overview)
         ts("Ctrl+Return", window.optimization.start)
         ts("Ctrl+Enter", window.optimization.start)
         ts("Ctrl+Up", lambda: self.cycle_tab(-1))
@@ -95,27 +92,3 @@ class ShellShortcuts:
             window.workbench.show_quick_design()
         else:
             window.workbench.switch_tab(target)
-
-    def scrub_recent(self, step: int) -> None:
-        """Step through recent runs with Alt+Up / Alt+Down and load as preset."""
-        window = self.window
-        recents = list(window.history.recent_runs)
-        if not recents:
-            window.dialogs.notify("暂无可浏览的最近运行记录。", kind="info", duration_ms=3000)
-            return
-        idx = max(0, min(len(recents) - 1, self._scrub_idx + step))
-        self._scrub_idx = idx
-        entry = recents[idx]
-        try:
-            window.case_files.apply_user_preset(
-                entry.get("preset") or {},
-                source_name=entry.get("preset_source") or "",
-            )
-            window.dialogs.notify(
-                f"最近运行 #{idx + 1}/{len(recents)} — {entry.get('label', '?')}"
-                f"  ·  Q={entry.get('Q', '?')}",
-                kind="info",
-                duration_ms=4000,
-            )
-        except Exception:
-            pass

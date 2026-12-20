@@ -18,11 +18,10 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
-from PySide6.QtCore import QEasingCurve, QPoint, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QImage, QKeySequence, QPainter, QRegion, QShortcut
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
-from tm1.applications.gui.ui.microanim import is_reduced_motion, start_animation
 from tm1.applications.gui.ui.symbols import MINUS, SYM, qsym
 from tm1.applications.gui.ui.theme import get_theme, get_theme_name, resolve_cmap
 from tm1.applications.gui.ui.typography import (
@@ -1046,17 +1045,11 @@ class ThreeDVisPanel(QWidget):
         cam.view_angle = 27.0
 
     def set_view(self, preset: str) -> None:
-        """Tween camera from its current pose to one of ``xy``, ``xz``, ``yz``, or ``iso``.
-
-        Uses the shared reduced-motion decision in ``microanim.py``; when reduced
-        motion is active or the panel is hidden, snaps directly to the target pose.
-        """
+        """Snap camera to one of ``xy``, ``xz``, ``yz``, or ``iso``."""
         if preset not in CAMERA_PRESETS:
             raise ValueError(f"Unsupported camera preset {preset!r}; expected one of {CAMERA_PRESETS}")
         self._stop_camera_tween()
         pl = self.plotter
-        cam = pl.camera
-        start = (tuple(cam.position), tuple(cam.focal_point), tuple(cam.up), cam.view_angle)
         if preset == "xy":
             pl.view_xy(render=False)
         elif preset == "xz":
@@ -1066,57 +1059,10 @@ class ThreeDVisPanel(QWidget):
         else:
             self._apply_isometric_pose()
         self.fit_view(render=False)
-        end = (tuple(cam.position), tuple(cam.focal_point), tuple(cam.up), cam.view_angle)
-
-        reduced = is_reduced_motion()
-        if reduced or start == end or not self.isVisible():
-            if self.isVisible():
-                pl.render()
-                self._update_port_chips()
-            self.toolbar.set_camera_preset(preset)
-            return
-
-        cam.position = start[0]
-        cam.focal_point = start[1]
-        cam.up = start[2]
-        cam.view_angle = start[3]
-
-        animation = QVariantAnimation(self)
-        animation.setStartValue(0.0)
-        animation.setEndValue(1.0)
-        animation.setDuration(300)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._tween_animation = animation
-        self._tween_end_pose = end
-        self._tween_preset = preset
-        self._tween_previous_update_rate = pl.ren_win.GetDesiredUpdateRate()
-        pl.ren_win.SetDesiredUpdateRate(_CAMERA_UPDATE_RATE)
-
-        def _step(ease: float) -> None:
-            def _lerp(a, b):
-                return tuple(a[k] + (b[k] - a[k]) * ease for k in range(3))
-
-            cam.position = _lerp(start[0], end[0])
-            cam.focal_point = _lerp(start[1], end[1])
-            cam.up = _lerp(start[2], end[2])
-            cam.view_angle = start[3] + (end[3] - start[3]) * ease
-            window = self.window().windowHandle()
-            if self.isVisible() and window is not None and window.isVisible():
-                pl.render()
-                self._update_port_chips()
-
-        def _finished() -> None:
-            if self._tween_animation is animation:
-                self._stop_camera_tween()
-                self.toolbar.set_camera_preset(preset)
-                window = self.window().windowHandle()
-                if self.isVisible() and window is not None and window.isVisible():
-                    pl.render()
-                    self._update_port_chips()
-
-        animation.valueChanged.connect(_step)
-        animation.finished.connect(_finished)
-        start_animation(self, animation)
+        if self.isVisible():
+            pl.render()
+            self._update_port_chips()
+        self.toolbar.set_camera_preset(preset)
 
     def fit_view(self, *, render: bool = True) -> None:
         """Frame the current orientation using the actual viewport aspect."""

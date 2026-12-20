@@ -367,7 +367,4 @@ class FieldResults:
                 )
             window.workbench.update_tab_visibility()
             window.result_export.refresh_export_button()
-            window.history.stamp_result_provenance(total_elapsed)
-            if success:
-                window.history.push_recent_run()
         return success

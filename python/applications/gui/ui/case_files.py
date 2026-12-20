@@ -616,7 +616,6 @@ class CaseFiles:
         if not self.store.save_user_presets(presets):
             QMessageBox.warning(window, "预设未保存", "无法写入用户预设，当前输入保持不变。请检查用户数据目录。")
             return
-        window.history.rebuild_recent_menu()
         window.dialogs.notify(f"Saved preset: {name}.", kind="success", duration_ms=5000)
 
     SESSION_LINE_EDITS = tuple(LINE_EDITS)
@@ -674,7 +673,6 @@ class CaseFiles:
         except Exception as e:
             QMessageBox.warning(window, "Workspace switch", str(e))
         self.rebuild_workspace_menu()
-        window.history.rebuild_recent_menu()
         if hasattr(window, '_refresh_workbench_navigation'):
             window._refresh_workbench_navigation()
         # Persist the choice so the next launch re-opens the same workspace.

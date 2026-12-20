@@ -82,7 +82,6 @@ from .parametric_opt_state import (
 )
 from .quick_design_panel import _SegmentedChoice
 from .readout_strip import ReadoutItem, ReadoutNotice
-from .sparkline import Sparkline
 from .symbols import SYM, TIMES, rng, signed, val_unit
 from .theme import RADIUS_BTN, RADIUS_INPUT, get_theme, resolve_cmap
 from .window_config import config_from_window
@@ -785,20 +784,6 @@ class OptimizationPage(QWidget):
         kpi_grid.addWidget(card_dp, 1, 0)
         kpi_grid.addWidget(card_eta, 1, 1)
 
-        spark_card = _CrispPanel(radius=10.0, bg_key="panel")
-        spark_card.setFixedHeight(72)
-        scl = QVBoxLayout(spark_card)
-        scl.setContentsMargins(14, 8, 14, 8)
-        scl.setSpacing(2)
-        spark_cap = QLabel("总预算进度 [%]（含均匀基准）")
-        spark_cap.setStyleSheet(
-            f"color: {t['sub']}; font-size: 11px; font-weight: 600; background: transparent;"
-        )
-        self.spark_caption = spark_cap
-        self.sparkline = Sparkline(height=40)
-        scl.addWidget(spark_cap)
-        scl.addWidget(self.sparkline, 1)
-        kpi_grid.addWidget(spark_card, 2, 0, 1, 2)
         p2v.addLayout(kpi_grid)
 
         self.progress_bar = QProgressBar()
@@ -2127,7 +2112,6 @@ class OptimizationPage(QWidget):
             self._live_update = None
             self.live_details.setText("正在准备工况；首次提案完成后可估算剩余时间。")
             self.live_details.setToolTip("")
-            self.sparkline.clear_data()
             self._set_kpi(gen="starting", best_q="—", best_dp="—", eta="—")
             self.progress_bar.show()
             self.progress_bar.setValue(0)
@@ -2196,7 +2180,6 @@ class OptimizationPage(QWidget):
     def _progress(self, percent: int) -> None:
         if not self._form._close_pending:
             self.progress_bar.setValue(percent)
-            self.sparkline.push(percent)
 
     @Slot(str, object)
     def _job_snapshot(self, key, snapshot):

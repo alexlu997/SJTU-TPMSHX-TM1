@@ -16,7 +16,6 @@ from tm1.applications.gui.ui.window_config import LINE_EDITS, parse_field_decima
 from tm1.applications.gui.ui.case_files import CaseFiles
 from tm1.applications.gui.ui.field_results import FieldResults
 from tm1.applications.gui.ui.result_export import ResultExport
-from tm1.applications.gui.ui.run_history import RunHistory
 from tm1.applications.gui.ui.shell_appearance import ShellAppearance
 from tm1.applications.gui.ui.shell_dialogs import ShellDialogs
 from tm1.applications.gui.ui.shell_shortcuts import ShellShortcuts
@@ -95,7 +94,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self.appearance = ShellAppearance(self)
         self.dialogs = ShellDialogs(self)
         self.shortcuts = ShellShortcuts(self)
-        self.history = RunHistory(self)
 
         from tm1.applications.gui.ui.ui_builders import build_ui
         build_ui(self)
@@ -105,7 +103,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._apply_accessibility()
         self._install_field_help()
         self._attach_field_validation()
-        self.history.rebuild_recent_menu()
         self._install_undo_stack()
         self._attach_stale_listeners()
         from PySide6.QtCore import QTimer as _QT
@@ -123,8 +120,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             self.workbench.schedule_3d_preinit()
         self._wire_fluid_defaults()
         self.dialogs.install_dialog_theme()
-        from tm1.applications.gui.ui.command_palette import install_command_palette
-        install_command_palette(self)
         from tm1.applications.gui.ui.coord_inspector import install_coord_inspector
         install_coord_inspector(self)
         from tm1.applications.gui.ui.zone_editor import ZoneHandleManager

@@ -35,7 +35,6 @@ from .icons import icon
 from .inspector_drawer import CollapsibleBand, InspectorDrawer
 from .nav_rail import ExpandedNavRail, NavRail
 from .readout_strip import ReadoutStrip
-from .run_info_popover import RunInfoPopover
 from .theme import RADIUS_CARD, get_theme
 
 
@@ -81,26 +80,38 @@ class _RailScrim(QWidget):
 
 
 def _open_run_info_popover(window) -> None:
-    """Open the floating RunInfoPopover below the header status pill."""
-    scope = window.dialogs.run_info_directory_scope()
-    folder = window.dialogs.resolve_output_directory(scope=scope)
-    data = window.history.build_run_info_data(folder_path=folder)
-    pop = getattr(window, "_run_info_popover", None)
-    if pop is None:
-        pop = RunInfoPopover(data, parent=window)
-        pop._folder_path = folder
-        pop.log_requested.connect(window.dialogs.show_solve_log)
-        pop.diagnostics_requested.connect(window.results.show_diag_dialog)
-        pop.open_folder_requested.connect(
-            lambda: pop._folder_path is not None
-            and window.dialogs.open_output_folder(pop._folder_path)
-        )
-        window._run_info_popover = pop
-    else:
-        pop._folder_path = folder
-        pop.apply_theme(get_theme())
-        pop.set_data(data)
-    pop.popup_below(window.btn_run_info)
+    window.dialogs.show_solve_log()
+
+
+def _show_load_menu(window) -> None:
+    menu = QMenu(window)
+    menu.addAction("加载配置文件…", window.case_files.load_config)
+    menu.addAction("打开已保存结果…", lambda: window.results.open_result_file())
+    menu.addAction("继续已保存的计算…", lambda: window.single_run.resume())
+    menu.addSeparator()
+    for ws_name in window.case_files.WORKSPACES:
+        prefix = "✓ " if ws_name == window.case_files.active_workspace else "   "
+        menu.addAction(f"{prefix}工作区 {ws_name}", lambda _c=False, n=ws_name: window.case_files.switch_workspace(n))
+    anchor = getattr(window, "btn_recent", None)
+    pos = anchor.mapToGlobal(anchor.rect().bottomLeft()) if anchor is not None else window.mapToGlobal(window.rect().center())
+    menu.exec(pos)
+
+
+def _show_save_menu(window) -> None:
+    menu = QMenu(window)
+    menu.addAction("保存配置文件…", window.case_files.save_config)
+    menu.addAction("保存当前为预设…", window.case_files.save_current_as_preset)
+    menu.addSeparator()
+    act_png = menu.addAction("导出当前视图图片…", window.result_export.export_figure)
+    act_png.setEnabled(bool(getattr(window, "btn_export", None) and window.btn_export.isEnabled()))
+    act_data = menu.addAction("导出完整计算数据…", window.result_export.export_results)
+    act_data.setEnabled(window.cache.has_any_results())
+    menu.addSeparator()
+    act_dir = menu.addAction("打开运行目录", lambda: window.dialogs.open_output_folder())
+    act_dir.setEnabled(window.dialogs.resolve_output_directory() is not None)
+    anchor = getattr(window, "btn_save", None)
+    pos = anchor.mapToGlobal(anchor.rect().bottomLeft()) if anchor is not None else window.mapToGlobal(window.rect().center())
+    menu.exec(pos)
 
 
 def build_ui(window):
@@ -168,14 +179,10 @@ def build_ui(window):
             window.workbench.split_with_current(target)
 
     def _on_nav_action(key: str) -> None:
-        if key == "search":
-            if window.appearance.is_rail_expanded():
-                window.appearance.set_rail_expanded(False)
-            window.dialogs.open_command_palette()
-        elif key == "open":
-            window.history.show_load_menu()
+        if key == "open":
+            _show_load_menu(window)
         elif key == "save":
-            window.history.show_save_menu()
+            _show_save_menu(window)
         elif key == "more":
             window.appearance.show_settings_popover()
         elif key == "expand":
@@ -330,12 +337,6 @@ def build_ui(window):
         lambda name: (
             window.appearance.set_rail_expanded(False),
             window.case_files.switch_workspace(name),
-        )
-    )
-    expanded.recent_run_selected.connect(
-        lambda rid: (
-            window.appearance.set_rail_expanded(False),
-            window.history.load_recent_by_index(rid),
         )
     )
     expanded.collapse_requested.connect(lambda: window.appearance.set_rail_expanded(False))

@@ -469,9 +469,8 @@ class SingleRun(QObject):
         if self._mode == '3d':
             QMessageBox.critical(window, "3D Compute Error", message)
         else:
-            from tm1.applications.gui.ui.microanim import toast
             QMessageBox.critical(window, "Compute Error", message)
-            toast(window, f"Compute failed — {message[:80]}", kind='error', copy_payload=log_text or message)
+            window.dialogs.notify(f"Compute failed — {message[:80]}", kind='error', copy_payload=log_text or message)
 
     @Slot(str)
     def _cancelled(self, log_text):
@@ -547,7 +546,6 @@ class SingleRun(QObject):
                 elapsed_label=elapsed_label,
             )
             if success:
-                from tm1.applications.gui.ui.microanim import pulse_glow
                 window.progress.setValue(100)
                 self._hide_progress.start(500)
                 if isinstance(solve_elapsed, (int, float)):
@@ -555,9 +553,6 @@ class SingleRun(QObject):
                 else:
                     done_msg = f"计算完成 · 端到端 {duration(elapsed)}"
                 window.dialogs.notify(done_msg, kind='success')
-                if window.workbench.active_tab == 'layout' and window.btn_tab_result.isEnabled():
-                    pulse_glow(window.btn_tab_result, color=get_theme()['accent_primary'],
-                               blur_peak=22, duration_ms=700)
             else:
                 window.progress.hide()
         finally:

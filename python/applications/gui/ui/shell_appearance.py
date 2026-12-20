@@ -6,7 +6,7 @@ import os
 import sys
 from typing import Any, Callable, Mapping
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -25,11 +25,6 @@ from tm1.applications.gui.controllers.user_storage import (
     save_appearance_setting,
 )
 from tm1.applications.gui.ui.colormap_popover import ToggleSwitch
-from tm1.applications.gui.ui.microanim import (
-    is_reduced_motion,
-    reveal,
-    set_reduced_motion as set_global_reduced_motion,
-)
 from tm1.applications.gui.ui.nav_rail import EXPANDED_RAIL_WIDTH
 from tm1.applications.gui.ui.theme import (
     RADIUS_BTN,
@@ -268,11 +263,6 @@ class _SettingsPopover(QFrame):
             get_density(),
             self._appearance.set_density,
         )
-        self._add_toggle_row(
-            "减少动态效果",
-            is_reduced_motion(),
-            self._appearance.set_reduced_motion,
-        )
 
         has_log = bool((window.single_run.last_log() or "").strip())
         has_result = window.cache.has_any_results()
@@ -283,10 +273,6 @@ class _SettingsPopover(QFrame):
         self._add_action_row("诊断详情…", window.results.show_diag_dialog, enabled=has_result)
         if hasattr(window, "_toggle_coord_inspector"):
             self._add_action_row("坐标探针", window._toggle_coord_inspector, "Ctrl+I")
-        self._add_action_row("会话总览…", window.dialogs.show_overview, "Ctrl+D")
-        self._add_action_row("历史记录…", window.history.show_full_timeline)
-        self._add_action_row("复制为 Python 脚本", window.history.copy_inputs_as_python)
-        self._add_action_row("复制复现链接", window.history.copy_reproducible_link)
         self._add_action_row("重置为默认参数", window._reset_defaults, "Ctrl+Shift+R")
 
         self._add_separator()
@@ -369,17 +355,7 @@ class ShellAppearance:
         return self._rail_expanded
 
     def schedule_initial_reveal(self) -> None:
-        """Warm up reveal transitions once on first window appearance."""
-        if self._initial_reveal_scheduled:
-            return
         self._initial_reveal_scheduled = True
-
-        def _do_reveal() -> None:
-            target = getattr(self.window, "inspector_drawer", None)
-            if target is not None and target.isVisible():
-                reveal(target)
-
-        QTimer.singleShot(0, self.window, _do_reveal)
 
     def pick_accent_color(self) -> None:
         """Save the chosen accent in the user configuration directory."""
@@ -421,25 +397,6 @@ class ShellAppearance:
             return
         set_theme(new)
         self.offer_restart("主题已保存为浅色。" if new == "light" else "主题已保存为深色。")
-
-    def set_reduced_motion(self, enabled: bool) -> bool:
-        """Persist and apply reduced motion immediately across UI and 3D camera."""
-        enabled = bool(enabled)
-        if not set_global_reduced_motion(enabled, persist=True):
-            QMessageBox.warning(
-                self.window, "设置未保存", "无法写入减少动态效果设置，请检查用户配置目录。"
-            )
-            return False
-        self.window.dialogs.notify(
-            "已开启减少动态效果" if enabled else "已恢复动态效果",
-            kind="info",
-            duration_ms=3000,
-        )
-        return True
-
-    def toggle_reduced_motion(self) -> bool:
-        """Toggle reduced motion and persist the new preference."""
-        return self.set_reduced_motion(not is_reduced_motion())
 
     def offer_restart(self, text: str) -> None:
         """Offer an immediate safe restart after saving an appearance preference."""
@@ -587,22 +544,12 @@ class ShellAppearance:
     def set_drawer_open(self, opened: bool, page_key: str | None = None) -> None:
         """Open or close the push inspector drawer for the active or named page."""
         page = page_key or self._current_drawer_page() or "run"
-        previous = bool(self._page_drawer[page]["open"])
         self._page_drawer[page]["open"] = bool(opened)
         self._save_inspector_prefs()
         self.sync_drawer_visibility()
         refresh_nav = getattr(self.window, "_refresh_workbench_navigation", None)
         if refresh_nav is not None:
             refresh_nav()
-        if (
-            not previous
-            and self._page_drawer[page]["open"]
-            and not self._focused
-            and self._current_drawer_page() == page
-        ):
-            drawer = getattr(self.window, "inspector_drawer", None)
-            if drawer is not None:
-                reveal(drawer)
 
     def toggle_drawer(self) -> None:
         """Toggle the right inspector drawer for the active page, exiting focus first."""
@@ -633,7 +580,6 @@ class ShellAppearance:
             scrim.raise_()
             overlay.show()
             overlay.raise_()
-            reveal(overlay)
         else:
             overlay.hide()
             scrim.hide()

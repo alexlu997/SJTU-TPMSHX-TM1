@@ -846,25 +846,6 @@ def _build_canvas_content(window, vlay, t):
             c.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             card_lay.addWidget(c)
 
-        if key == "3d":
-            try:
-                from .skeleton import Skeleton as _Sk
-
-                skel = _Sk(parent=c)
-                skel.setGeometry(0, 0, max(1, c.width()), max(1, c.height()))
-                prev_resize = c.resizeEvent
-
-                def _on_resize(ev, s=skel, cv=c, prev=prev_resize):
-                    s.setGeometry(0, 0, max(1, cv.width()), max(1, cv.height()))
-                    if prev is not None:
-                        prev(ev)
-
-                c.resizeEvent = _on_resize
-                skel.start()
-                window._3d_skeleton = skel
-            except Exception:
-                pass
-
         if key == "pareto":
             card.setMinimumHeight(460)
         else:

@@ -78,26 +78,10 @@ class ShellDialogs:
             self._active_toast = None
         if self.window is None:
             return
-        from tm1.applications.gui.ui.microanim import toast
-
-        ms = (
-            duration_ms
-            if duration_ms is not None
-            else (5000 if kind in ("warn", "error") else 3000)
-        )
-        self._active_toast = toast(
-            self.window,
-            text,
-            kind=kind,
-            duration_ms=ms,
-            copy_payload=copy_payload,
-        )
-
-    def show_overview(self) -> None:
-        """Open the session-overview dashboard dialog."""
-        from tm1.applications.gui.ui.session_overview import open_overview
-
-        open_overview(self.window)
+        ms = duration_ms if duration_ms is not None else (5000 if kind in ("warn", "error") else 3000)
+        sb = self.window.statusBar()
+        if sb is not None:
+            sb.showMessage(text, ms)
 
     def show_solve_log(self) -> None:
         """Show a read-only viewer for the last captured solver stdout."""
@@ -336,16 +320,6 @@ class ShellDialogs:
                 fh.write("1")
         except Exception:
             pass
-
-    def open_command_palette(self) -> None:
-        """Open the Ctrl+K command palette."""
-        pal = getattr(self.window, "_command_palette", None)
-        if pal is None:
-            from tm1.applications.gui.ui.command_palette import CommandPalette
-
-            pal = CommandPalette(self.window)
-            self.window._command_palette = pal
-        pal.open_palette()
 
     def install_dialog_theme(self) -> None:
         """Apply a scoped stylesheet so QMessageBox and QInputDialog match the theme."""

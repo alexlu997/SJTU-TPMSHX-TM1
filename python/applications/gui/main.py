@@ -39,7 +39,6 @@ def main(argv=None):
     main_thread_gc.install(app)
 
     from tm1.applications.gui.controllers.user_storage import load_appearance_settings
-    from tm1.applications.gui.ui.microanim import apply_saved_reduced_motion
     from tm1.applications.gui.ui.theme import (
         apply_saved_colormaps,
         set_accent_override,
@@ -50,7 +49,6 @@ def main(argv=None):
         if name in saved:
             setter(saved[name])
     apply_saved_colormaps(saved)
-    apply_saved_reduced_motion(saved)
     # Force grayscale anti-aliasing to eliminate sub-pixel color fringing
     from PySide6.QtGui import QFont
     font = app.font()
