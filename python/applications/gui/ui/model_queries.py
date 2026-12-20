@@ -1,4 +1,3 @@
-"""Read model query fields in their catalog units and report invalid edits."""
 from math import isfinite
 
 from PySide6.QtWidgets import QMessageBox
@@ -11,7 +10,6 @@ _POSITIVE_UNITS = {
     'model.tpms_geometry': {'L_cell_mm': 'mm', 't_wall_mm': 'mm', 'k_s_W_mK': 'W/(m·K)'},
     'model.tpms_point': {'L_cell_mm': 'mm', 'k_s_W_mK': 'W/(m·K)', 'u_mps': 'm/s', 'T_in_K': 'K', 'P_in_Pa': 'Pa'},
 }
-
 
 def model_fields(window, side=None, *, mass_flow=False):
     fields = ['le_Lcell', 'le_t', 'le_ks']
@@ -32,7 +30,6 @@ def model_fields(window, side=None, *, mass_flow=False):
             raise ValueError(f'请为{_LABELS[key]}（{key}）输入有限数值。') from None
         params[key] = value
     return params
-
 
 def valid_model_form(window, method, params, title, *, pending_speed=False):
     limits = _POSITIVE_UNITS.get(method, {})

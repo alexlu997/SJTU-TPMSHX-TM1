@@ -1,16 +1,3 @@
-"""Coordinate Inspector — persistent right-dock panel showing every
-field's value at the cursor point on contour canvases.
-
-Fills the gap left by the transient bottom-of-canvas `_hover_label`:
-engineers frequently need to cross-check multiple fields (Ta, Tb, Ts, u,
-v, P, ε) at the same (x, y) without toggling tabs. This panel resolves
-the point against the latest cached fields on every motion event
-and lets users **pin** a reading so they can sweep the cursor to a
-second point for comparison.
-
-Patterned after ParaView's "Probe Location" and Grafana's Explore
-inspector — right-aligned, mono-font, copy-able.
-"""
 from __future__ import annotations
 
 import numpy as np
@@ -27,11 +14,6 @@ from tm1.postprocess.result_display import RESULT_FIELD_SPECS
 from .theme import get_theme
 from .matplotlib_canvas import cell_index_mm
 
-
-# ────────────────────────────────────────────────────────────────────
-#  Catalogue of cached fields the inspector can read
-# ────────────────────────────────────────────────────────────────────
-
 _PROBE_FORMATS = {
     'temperature': '{:.2f}',
     'speed': '{:.3f}',
@@ -39,16 +21,11 @@ _PROBE_FORMATS = {
     'design': '{:.3f}',
 }
 
-
 def _spec_entry(key):
     spec = RESULT_FIELD_SPECS[key]
     fmt = '{:.2f}' if key == 'L_mm' else _PROBE_FORMATS[spec.quantity]
     return (spec.key, spec.symbol, spec.display_unit, spec.display_scale, fmt)
 
-
-# (key in cached fields, display label, display unit, display scale, fmt)
-# Scalar fields read their unit and scale from RESULT_FIELD_SPECS; velocity
-# component readouts stay beside the speed magnitudes.
 _FIELD_TABLE = [
     _spec_entry('Ta'),
     _spec_entry('Tb'),
@@ -67,14 +44,7 @@ _FIELD_TABLE = [
     _spec_entry('t_mm'),
 ]
 
-
 def _resolve_fields(window, x_mm, y_mm, *, fields=None):
-    """Return list of (label, value_str, unit) at the (x_mm, y_mm) point.
-
-    Reads fields from the accepted 2D/3D ComputeResult. If results haven't
-    been computed yet, returns an empty list (caller displays "— no
-    compute yet —" in that case).
-    """
     r = _display_fields(window) if fields is None else fields
     if r is None:
         return []
@@ -95,7 +65,6 @@ def _resolve_fields(window, x_mm, y_mm, *, fields=None):
         z_mm = (np.cumsum(dz) - dz / 2)[k] * 1000.
         out.append(('z', f"{z_mm:.2f}", 'mm'))
 
-    # Honour the global K ↔ °C toggle when rendering temperature fields.
     temp_unit = getattr(window, '_temp_unit', 'K')
     want_C = (temp_unit == 'C')
 
@@ -113,8 +82,6 @@ def _resolve_fields(window, x_mm, y_mm, *, fields=None):
             else:
                 continue
             v = v * scale
-            # Temperature conversion for display consistency with
-            # header K/°C toggle.
             disp_unit = unit
             if unit == 'K' and want_C:
                 v = kelvin_to_display(v, 'C')
@@ -123,7 +90,6 @@ def _resolve_fields(window, x_mm, y_mm, *, fields=None):
         except Exception:
             continue
 
-    # Zone-local L/t/eps from za (sigmoid_field projection)
     za = r.get('za') or {}
     for z_key, z_lbl, z_unit, z_fmt in (
             ('eps_arr', 'ε',    '',   '{:.4f}'),
@@ -145,9 +111,7 @@ def _resolve_fields(window, x_mm, y_mm, *, fields=None):
 
     return out
 
-
 def _display_fields(window):
-    """Read the same accepted result source as the active field canvas."""
     result_3d = window.cache.get_result('3d')
     mode = '3d' if result_3d is not None else '2d'
     result = result_3d if result_3d is not None else window.cache.get_result('2d')
@@ -174,17 +138,7 @@ def _display_fields(window):
     return {**f, 'N_x': nx, 'N_y': ny, 'L': f['Lx'], 'H': f['Ly'],
             'dx_arr': f['dx'], 'dy_arr': f['dy']}
 
-
-# ────────────────────────────────────────────────────────────────────
-
 class CoordInspector(QDockWidget):
-    """Dockable right-side panel that updates on hover.
-
-    The dock lives on `Qt.RightDockWidgetArea` of the main window and
-    starts hidden — Ctrl+I (or the palette entry) toggles it. Dock is
-    closable, resizable, and remembers its visibility via the host
-    window's saveState / restoreState.
-    """
 
     def __init__(self, window):
         super().__init__("Coordinate Inspector — Cell values", window)
@@ -211,7 +165,6 @@ class CoordInspector(QDockWidget):
         v.setContentsMargins(12, 10, 12, 10)
         v.setSpacing(10)
 
-        # Header row: title + pin button + status badge
         header = QHBoxLayout()
         header.setSpacing(6)
         title = QLabel("Cell values")
@@ -242,14 +195,11 @@ class CoordInspector(QDockWidget):
         header.addWidget(btn_pin)
         v.addLayout(header)
 
-        # Separator line
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
         line.setStyleSheet(f"background:{_border}; max-height:1px; border:none;")
         v.addWidget(line)
 
-        # Readout grid — two columns: label, value. Uses fira-code for
-        # numeric column so decimals align between rows.
         self._readout_host = QWidget()
         self._readout_layout = QVBoxLayout(self._readout_host)
         self._readout_layout.setContentsMargins(0, 0, 0, 0)
@@ -265,7 +215,6 @@ class CoordInspector(QDockWidget):
             "background:transparent; border:none;")
         self._readout_layout.addWidget(self._empty_lbl)
 
-        # Footer actions
         footer = QHBoxLayout()
         footer.setSpacing(6)
         btn_copy = QPushButton("Copy all")
@@ -292,19 +241,13 @@ class CoordInspector(QDockWidget):
         self._full_fields_cache = None
         super().hideEvent(event)
 
-    # ── External API ────────────────────────────────────────────────
     _last_ij: tuple | None = None
 
     def update_from_event(self, event):
-        """Called by Main_Menu._on_hover on motion_notify_event."""
         if self._pinned:
             return
         if event.inaxes is None or event.xdata is None or event.ydata is None:
             return
-        # 144 Hz friendly: skip re-render when the cursor stays within
-        # the same grid cell. Grid index resolution is the visual
-        # information limit of the inspector, so intra-cell motion events
-        # yield zero new pixels and can be dropped cheaply.
         r = _display_fields(self._window) or {}
         N_x = int(r.get('N_x', 0)); N_y = int(r.get('N_y', 0))
         L = float(r.get('L', 0.0)); H = float(r.get('H', 0.0))
@@ -326,8 +269,6 @@ class CoordInspector(QDockWidget):
 
     def _on_pin_toggled(self, checked):
         self._pinned = bool(checked)
-        # P2.1 lint (F821): _t was only assigned in the ELSE branch — pinning
-        # the inspector hit an unbound _t (NameError) on the styled path.
         _t = get_theme()
         if self._pinned:
             self._status.setText("◉ Pinned")
@@ -342,7 +283,6 @@ class CoordInspector(QDockWidget):
                 "font-size:9pt; font-weight:600; background:transparent;"
                 "border:none;")
 
-    # ── Rendering ───────────────────────────────────────────────────
     def _clear_rows(self):
         while self._readout_layout.count():
             item = self._readout_layout.takeAt(0)
@@ -395,11 +335,7 @@ class CoordInspector(QDockWidget):
             "已复制坐标探针读数到剪贴板。", kind="success", duration_ms=3000
         )
 
-
-# ────────────────────────────────────────────────────────────────────
-
 def install_coord_inspector(window):
-    """Construct the dock, attach to the right edge, and wire Ctrl+I."""
     dock = CoordInspector(window)
     window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
     dock.hide()

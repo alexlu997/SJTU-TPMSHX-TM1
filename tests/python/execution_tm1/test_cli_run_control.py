@@ -1,4 +1,3 @@
-"""CLI execution choices belong to RunControl, not portable configuration."""
 import argparse
 
 import pytest
@@ -7,7 +6,6 @@ from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.module_ports import RunControl
 from tm1.applications.cli.cli_options import add_run_control_arguments, run_control_from_args
 from tm1.applications.cli import stages as cli
-
 
 def test_default_and_relative_native_cli_paths(tmp_path, monkeypatch):
     parser = argparse.ArgumentParser()
@@ -19,7 +17,6 @@ def test_default_and_relative_native_cli_paths(tmp_path, monkeypatch):
     assert run_control_from_args(args) == RunControl(
         backend='cpp', native_library=str(tmp_path / 'solver.so'),
         native_table_directory=str(tmp_path / 'tables'))
-
 
 @pytest.mark.parametrize('platform,name', [('darwin', '_tm1_solver.abi3.so'),
                                          ('win32', '_tm1_solver.pyd')])
@@ -38,7 +35,6 @@ def test_frozen_cli_uses_only_explicit_or_bundled_library(tmp_path, monkeypatch,
         '--backend', 'cpp', '--native-library', str(explicit)]))
     assert actual.native_library == str(explicit)
 
-
 def test_retired_python_backend_is_rejected():
     parser = argparse.ArgumentParser()
     add_run_control_arguments(parser)
@@ -47,7 +43,6 @@ def test_retired_python_backend_is_rejected():
     assert caught.value.code == 2
     with pytest.raises(ValueError, match='Python numerical backend has been retired'):
         RunControl(backend='python')
-
 
 @pytest.mark.parametrize('platform,relative', [
     ('darwin', 'native/lib/macos-arm64/_tm1_solver.abi3.so'),
@@ -75,7 +70,6 @@ def test_source_cli_resolves_local_delivery_and_preserves_explicit_paths(
         '--backend', 'cpp', '--native-library', str(library)])) == RunControl(
         backend='cpp', native_library=str(library))
 
-
 def test_other_source_platform_requires_explicit_library(tmp_path, monkeypatch):
     from tm1.run_control import module_ports
     monkeypatch.setattr(module_ports.sys, 'platform', 'linux')
@@ -88,7 +82,6 @@ def test_other_source_platform_requires_explicit_library(tmp_path, monkeypatch):
     assert run_control_from_args(parser.parse_args([
         '--backend', 'cpp', '--native-library', str(library)])) == RunControl(
         backend='cpp', native_library=str(library))
-
 
 @pytest.mark.parametrize('stage', ['solve', 'run'])
 @pytest.mark.parametrize('backend', ['cpp'])
@@ -120,7 +113,6 @@ def test_workflow_control_reaches_execution_and_cancellation_keeps_output(
     if stage == 'solve':
         monkeypatch.setattr(api, 'run_case', cancel)
     else:
-        # Import recovery before the patch so its top-level compute binding stays unchanged.
         recovery = importlib.import_module('tm1.applications.execution.recovery')
         compute_module = importlib.import_module('tm1.compute')
         real_compute = compute_module.compute
@@ -140,7 +132,6 @@ def test_workflow_control_reaches_execution_and_cancellation_keeps_output(
     assert saved.read_bytes() == b'existing result'
     assert source.read_bytes() == previous_input
 
-
 @pytest.mark.parametrize('stage', ['prepare', 'postprocess'])
 def test_numerical_control_flags_are_limited_to_execution_stages(stage, tmp_path):
     arguments = [stage, str(tmp_path / 'input'), str(tmp_path / 'output'),
@@ -151,7 +142,6 @@ def test_numerical_control_flags_are_limited_to_execution_stages(stage, tmp_path
         cli.main(arguments)
     assert caught.value.code == 2
     assert not (tmp_path / 'output').exists()
-
 
 @pytest.mark.parametrize('stage', ['run', 'resume'])
 @pytest.mark.parametrize('outcome,code', [('complete', 0), ('unconverged', 2), ('paused', 3)])
@@ -200,7 +190,6 @@ def test_recoverable_cli_uses_saved_run_and_restores_sigint(stage, outcome, code
     assert ('paused = ' in text) == (outcome == 'paused')
     assert ('design = ' in text) == (outcome != 'paused')
 
-
 def test_recoverable_cli_restores_sigint_after_failure(tmp_path, monkeypatch):
     import signal
     from tm1.applications.execution import recovery
@@ -217,7 +206,6 @@ def test_recoverable_cli_restores_sigint_after_failure(tmp_path, monkeypatch):
     assert caught.value is failure
     assert signal.getsignal(signal.SIGINT) == previous
 
-
 @pytest.mark.parametrize('backend', ['cpp'])
 def test_cli_thread_limit_stays_in_execution_control(backend):
     parser = argparse.ArgumentParser()
@@ -225,12 +213,10 @@ def test_cli_thread_limit_stays_in_execution_control(backend):
     control = run_control_from_args(parser.parse_args(['--backend', backend, '--cpu-threads', '3']))
     assert control.cpu_threads == 3
 
-
 @pytest.mark.parametrize('count', [0, -1, True, 1.5, '2'])
 def test_thread_limit_requires_a_positive_integer(count):
     with pytest.raises(ValueError, match='cpu_threads'):
         RunControl(cpu_threads=count)
-
 
 def test_native_thread_limit_uses_available_cpus(monkeypatch):
     from tm1.run_control import module_ports

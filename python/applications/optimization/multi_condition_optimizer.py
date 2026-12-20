@@ -1,9 +1,3 @@
-"""Serial design search with native batches and fixed operating conditions.
-
-Search heat/pressure trade-offs, or minimize core mass under absolute limits.
-Only completed batch observations enter the model or Pareto set. Failed
-designs consume budget and retain their original batch evidence.
-"""
 from copy import deepcopy
 from dataclasses import asdict, replace
 from importlib import import_module
@@ -32,16 +26,9 @@ from tm1.applications.optimization.mass_design import (
     constraint_keys, mass_lower_bound, mass_observation, model_observation, validate_mass_requirements,
 )
 
-
 _log = get_logger(__name__)
 
-
 def _pareto_mask_max(Y: np.ndarray, *, valid=None) -> np.ndarray:
-    """Boolean mask of non-dominated rows under MAXIMIZATION semantics.
-
-    Y shape: (N, M). A row is non-dominated when no other row weakly dominates
-    it on every objective AND strictly dominates on at least one.
-    """
     N = Y.shape[0]
     mask = np.isfinite(Y).all(axis=1)
     if valid is not None:
@@ -57,24 +44,14 @@ def _pareto_mask_max(Y: np.ndarray, *, valid=None) -> np.ndarray:
                 break
     return mask
 
-
 def _batch_failure_kind(batch):
     return next((row['failure_kind'] for row in batch.get('conditions', ())
                  if row.get('failure_kind')), 'other')
 
-
 def _bo_versions():
-    """Import optional dependencies before spending any physical evaluations."""
     return {name: import_module(name).__version__ for name in ('torch', 'botorch', 'gpytorch')}
 
-
 def _propose_bo(X, Y, lower, upper, ref_point, *, method, q_batch, seed, on_stage=None):
-    """Fit independent standardized outputs, then optimize a log acquisition.
-
-    BoTorch 0.18.1 APIs; inputs are normalized with fixed design bounds and
-    posterior outputs retain their physical units or relative constraint margins. Fit/selection errors
-    propagate: an unfitted GP or another search method is never substituted.
-    """
     import torch
     from botorch.acquisition.multi_objective.logei import qLogNoisyExpectedHypervolumeImprovement
     from botorch.acquisition.multi_objective.parego import qLogNParEGO
@@ -120,7 +97,6 @@ def _propose_bo(X, Y, lower, upper, ref_point, *, method, q_batch, seed, on_stag
     full = np.tile(lower, (q_batch, 1))
     full[:, active] += candidates.detach().cpu().numpy()*(upper[active]-lower[active])
     return full
-
 
 def _check_saved_search(record, frozen, designs, lower, upper):
     for key in ('allow_low_re_corners', 'max_low_re_heat_share'):
@@ -181,7 +157,6 @@ def _check_saved_search(record, frozen, designs, lower, upper):
                     - .1*np.maximum(np.ptp(values, axis=0), [1., .01])).tolist()):
             raise ValueError('saved reference point differs from the initial observations')
 
-
 def run_multi_condition_optimization(
     conditions, *, output_dir, method='qlognehvi', n_init=16, n_iter=8,
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
@@ -189,7 +164,6 @@ def run_multi_condition_optimization(
     allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission=False, allow_calibration_transfer=False,
 ) -> dict:
-    """Start a search and retain its fixed input for recovery in a new directory."""
     return _run_multi_condition_optimization(conditions, output_dir=output_dir, method=method,
         n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, field_spec=field_spec,
         control=control, workers=workers, on_update=on_update, pause_check=pause_check,
@@ -198,18 +172,14 @@ def run_multi_condition_optimization(
         allow_df_speed_admission=allow_df_speed_admission,
         allow_calibration_transfer=allow_calibration_transfer)
 
-
 _FIXED_SETTINGS = ('method', 'n_init', 'n_iter', 'q_batch', 'seed', 'field_spec')
 
-
 def _outside_saved_search(search_directory, output_dir, message):
-    """Return the resolved output directory; refuse a directory inside a saved search."""
     destination = Path(output_dir).resolve()
     if any(parent.exists() and parent.samefile(search_directory)
            for parent in (destination, *destination.parents)):
         raise ValueError(message)
     return destination
-
 
 def _fixed_input(path):
     frozen = json.loads(path.read_text(encoding='utf-8'))
@@ -217,15 +187,12 @@ def _fixed_input(path):
         raise ValueError('saved search does not have a supported fixed input')
     return frozen
 
-
 def _saved_conditions(frozen):
     return [(row['condition_id'], saved_condition_config(row),
              row['mass_flow_A_kg_s'], row['mass_flow_B_kg_s']) for row in frozen['conditions']]
 
-
 def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=RunControl(),
                                         workers=None, on_update=None, pause_check=None, on_output_created=None):
-    """Validate and continue a saved search without changing its source directory."""
     source = Path(checkpoint_file).resolve(strict=True)
     if source.name != 'optimization.json':
         raise ValueError('select optimization.json to continue a search')
@@ -247,14 +214,8 @@ def resume_multi_condition_optimization(checkpoint_file, *, output_dir, control=
         allow_calibration_transfer=frozen.get('allow_calibration_transfer', False),
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
-
 def repeat_multi_condition_optimization(input_file, *, output_dir, on_output_created, control=RunControl(),
                                         workers=None, on_update=None, pause_check=None):
-    """Start a new search with the fixed input of a saved search.
-
-    If the given input or its link target is in a saved search directory, the new
-    directory must be outside that search.
-    """
     given = Path(input_file).absolute()
     source = given.resolve(strict=True)
     if source.name != 'optimization-input.json':
@@ -274,7 +235,6 @@ def repeat_multi_condition_optimization(input_file, *, output_dir, on_output_cre
         allow_calibration_transfer=frozen.get('allow_calibration_transfer', False),
         **{key: frozen[key] for key in _FIXED_SETTINGS})
 
-
 def _run_multi_condition_optimization(
     conditions, *, output_dir, on_output_created, method='qlognehvi', n_init=16, n_iter=8,
     q_batch=1, seed=0, field_spec=None, control=RunControl(), workers=None, on_update=None,
@@ -282,41 +242,6 @@ def _run_multi_condition_optimization(
     allow_low_re_corners=False, max_low_re_heat_share=DEFAULT_MAX_LOW_RE_HEAT_SHARE,
     allow_df_speed_admission=False, allow_calibration_transfer=False,
 ) -> dict:
-    """Optimize one complete XY/XYZ design across fixed operating conditions.
-
-    ``conditions`` has the public batch interface's
-    ``(condition_id, ComputeConfig, total_A_kg_s, total_B_kg_s)`` entries.
-    ``field_spec`` contains continuous control counts, symmetry, degree and
-    bounds, without ``x_decision``. Defaults are quadratic, unmirrored 3x3
-    (2D) or 3x3x3 (3D) controls. Every candidate carries that complete spec.
-
-    The maximum design budget is ``n_init + n_iter*q_batch``, plus one separate uniform
-    baseline batch. Initial design 0 is the original uniform L/t expressed as
-    a continuous field. New mass searches then check the geometry mass bound.
-    The remaining initial designs use the same seeded Sobol sequence.
-    The reference point is fixed from usable initial (G, -C) observations:
-    component minimum minus 10% of max(component span, [1 percent, 0.01]).
-    It is recorded for every method, and used by qLogNEHVI. qLogNParEGO uses
-    its sampled Chebyshev scalarization, not that hypervolume reference point.
-
-    With ``mass_requirements``, minimize core mass in kg. Each condition has
-    Q_min_W and dP_A_max_Pa / dP_B_max_Pa limits. The heat metric is -Q_B;
-    multiply 2D heat and mass by physical depth. qLogNEI models negative mass
-    and the requested worst-condition relative residuals. Optional outlet
-    temperature and pressure limits use native metrics. A residual <= 0 is feasible.
-    Keep usable infeasible observations in the model, but exclude them from
-    the selected designs. The supplied density covers the TPMS core only.
-
-    ``optimization.json`` checkpoints full inputs, field spec, decisions,
-    statuses, native batch paths, objectives and zero-based Pareto history
-    indices. Cancellation preserves that record and propagates CancelledError.
-    A completed search describes its finite budget, not physical validation or
-    convergence to the global Pareto front.
-
-    ``on_update`` receives independent search and condition snapshots. Time
-    estimates use observed batch and proposal durations. The first BO proposal
-    must finish before its remaining cost can be estimated.
-    """
     if method not in ('qlognehvi', 'qlognparego', 'qlognei', 'sobol'):
         raise ValueError('method must be qlognehvi, qlognparego, qlognei or sobol')
     corner_policy = research_admission_settings(
@@ -389,8 +314,6 @@ def _run_multi_condition_optimization(
                       np.full(count, config.geometry.t_wall_mm)]
     seed_zones = ZoneInputConfig(enabled=True, axis='continuous',
                                  config={**spec, 'x_decision': uniform_x.tolist()})
-    # Validates dimensionality, controls, resource bounds and the reference
-    # design's inclusion in the requested search interval before making files.
     for _, current, _, _ in inputs:
         replace(current, zones=seed_zones).validate_static_inputs()
     versions = {'scipy': scipy_version}
@@ -426,13 +349,11 @@ def _run_multi_condition_optimization(
         if saved_input != frozen:
             raise ValueError('saved search input or software versions differ from this execution')
         _check_saved_search(saved, frozen, designs, lower, upper)
-        # Keep all pending evidence local before a second pause can occur.
         from tm1.file_io.file_snapshot import copy_saved_file
 
         def copy_archive_file(source, target):
             nonlocal on_output_created
             if on_output_created is not None:
-                # copytree has created the destination before it calls the first copy.
                 on_output_created(root)
                 on_output_created = None
             return copy_saved_file(source, target)
@@ -570,7 +491,6 @@ def _run_multi_condition_optimization(
         return replace(control, progress=progress if control.progress is not None else None)
 
     def evaluate_batch(conditions, directory, unit, baseline=None):
-        # The copied archive keeps each started batch; continue it in place.
         return evaluate_compact_condition_batch(conditions, output_dir=root / directory,
             baseline=baseline, control=batch_control(unit), workers=workers, **notifications,
             resume_saved=resume_from is not None, **corner_policy,
@@ -664,8 +584,6 @@ def _run_multi_condition_optimization(
             record['baseline']['failure_kind'] = _batch_failure_kind(baseline)
             record.update(status='failed', reason='Uniform baseline batch failed')
             return record
-        # Resolve replayable speeds only after the baseline has retained each
-        # condition's preparation/solve outcome, including invalid target flows.
         inputs = tuple((name, ComputeConfig.from_dict(mutable_data(
             baseline['summaries'][name]['config_snapshot'])), a, b) for name, _, a, b in inputs)
         for archived, (_, cfg, _, _) in zip(record['conditions'], inputs):

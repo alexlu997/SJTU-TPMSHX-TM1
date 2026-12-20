@@ -1,4 +1,3 @@
-"""Window-local CPU limits shared by compute and design launches."""
 from dataclasses import replace
 import os
 
@@ -6,10 +5,8 @@ from PySide6.QtCore import QSignalBlocker
 
 from tm1.applications.gui.ui.background_tasks import has_active_tasks
 
-
 def refresh_resource_availability(window):
     window._cpu_card.setEnabled(not has_active_tasks(window))
-
 
 def bind_resource_controls(window):
     spin = window.spin_cpu_cores

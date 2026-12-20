@@ -1,6 +1,4 @@
-"""Unit spelling adapter for existing zone model and display consumers."""
 import numpy as np
-
 
 def _scale_float64(value, factor):
     if isinstance(value, np.ndarray):
@@ -9,9 +7,7 @@ def _scale_float64(value, factor):
         return np.float64(value) * factor
     return value * factor
 
-
 def _legacy_zone_units(value):
-    """Adapt prepared SI data to existing kernel/model parameter spellings."""
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
@@ -28,9 +24,7 @@ def _legacy_zone_units(value):
         return [_legacy_zone_units(item) for item in value]
     return value
 
-
 def _zone_data_si(value):
-    """Convert the existing zone builders' explicit millimetre fields to SI."""
     from collections.abc import Mapping
     if isinstance(value, Mapping):
         result = {}

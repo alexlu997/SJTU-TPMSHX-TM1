@@ -1,4 +1,3 @@
-"""Transfer operating conditions and verified fields between the two desktop pages."""
 from __future__ import annotations
 
 import csv
@@ -10,9 +9,7 @@ from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout,
 
 from .window_config import LINE_EDITS
 
-
 class ImportConditionDialog(QDialog):
-    """Collect design targets that the single-run case does not contain."""
 
     def __init__(self, config, parent):
         super().__init__(parent)
@@ -59,9 +56,7 @@ class ImportConditionDialog(QDialog):
             return
         super().accept()
 
-
 def write_imported_condition(directory, config, flows, dialog):
-    """Write the captured operating point in the standard Quick Design case-table units."""
     row = {"case": 1}
     for suffix, role, side in (("h", "hot", dialog.hot), ("c", "cold", dialog.cold)):
         fluid = getattr(config, "fluid_" + side)
@@ -81,9 +76,7 @@ def write_imported_condition(directory, config, flows, dialog):
         writer.writerow(row)
     return path
 
-
 def load_verified_condition(window, design, case, condition, policy):
-    """Apply the verified inputs and open the matching saved 3D field."""
     from tm1.applications.design.verify_3d import build_3d_config
     from tm1.applications.gui.controllers.result_field_loader import build_saved_compute_result
 

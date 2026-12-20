@@ -1,4 +1,3 @@
-"""Pack float64 sigmoid inputs for the field entries in the geometry module."""
 import warnings
 
 import numpy as np
@@ -7,14 +6,11 @@ from ._native_continuous import _call
 from ._native_values import real_scalar
 from tm1.data_types.numeric_inputs import reject_boolean
 
-
 def _scalar(value):
     return real_scalar(value, allow_nonfinite=True)
 
-
 def _scalars(values):
     return [_scalar(value) for value in values]
-
 
 def _array(value):
     if not isinstance(value, np.ndarray):
@@ -26,7 +22,6 @@ def _array(value):
         return np.asarray(values, dtype=np.float64)
     return np.ascontiguousarray(values, dtype=np.float64)
 
-
 def _exp_warnings(flags):
     mode = np.geterr()['over']
     for overflow in flags:
@@ -35,11 +30,9 @@ def _exp_warnings(flags):
         elif overflow and mode == 'raise':
             raise FloatingPointError('overflow encountered in exp')
 
-
 def _output(result, shape):
     result = result.reshape(shape)
     return result[()] if result.ndim == 0 else result
-
 
 def values(x, center, width):
     source = _array(x)
@@ -47,7 +40,6 @@ def values(x, center, width):
     flags = _call('sigmoid_values', source, _scalar(center), _scalar(width), result)
     _exp_warnings(flags)
     return _output(result, source.shape)
-
 
 def blend(x, boundaries, layers, width):
     boundaries, layers = tuple(boundaries), tuple(layers)
@@ -69,7 +61,6 @@ def blend(x, boundaries, layers, width):
             values(original_x, boundary, width)
     return _output(result, source.shape)
 
-
 def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
     boundaries = tuple(boundaries)
     original_x, original_y = _array(x), _array(y)
@@ -81,7 +72,6 @@ def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
     flags = _call('sigmoid_field', x, y, inlet, outlet, _scalar(uniform), _scalars(boundaries),
                   _scalar(width_x), _scalar(width_y), result)
     _exp_warnings(flags)
-    # The original exp inputs can be nonempty when the final broadcast is empty.
     if not x.size:
         if original_x.size:
             values(original_x, 1.0 / 3, width_x)
@@ -90,7 +80,6 @@ def field(x, y, inlet, outlet, uniform, boundaries, width_x, width_y):
             for boundary in boundaries:
                 values(original_y, boundary, width_y)
     return _output(result, x.shape)
-
 
 def clip(values, lower, upper):
     source = _array(values)

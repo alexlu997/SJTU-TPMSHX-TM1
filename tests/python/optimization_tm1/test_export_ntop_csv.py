@@ -1,11 +1,3 @@
-"""
-test_export_ntop_csv.py — Round-trip + format checks for the nTop CSV
-exporter in optimization/export_ntop_csv.py.
-
-Avoids hitting the live SIMPLE / energy stack — these tests work entirely
-on synthetic decision vectors and parsed CSVs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,19 +21,13 @@ from tm1.physical_models.continuous_field import (
     uniform_field,
 )
 
-
 ARCHIVED_GEOMETRY = dict(tpms_type='Diamond', k_s=17., L_domain=.1, H_domain=.05,
     n_ctrl_x=4, n_ctrl_y=4, symmetric_y=True, spline_order=3,
     L_bounds=DEFAULT_L_BOUNDS, t_bounds=DEFAULT_T_BOUNDS)
 
-
 def _uniform_decision_vector():
     fc = uniform_field(6.0, 0.4, 'Diamond', 17.0, 0.10, 0.05)
     return encode_decision_vector(fc.L_ctrl, fc.t_ctrl, symmetric_y=True)
-
-
-# ─── export_decision_vector basics ──────────────────────────────────
-
 
 def test_xyz_export_keeps_depth_variation_and_full_precision(tmp_path):
     x, y, z = np.meshgrid(*([np.linspace(0., 1., 3)] * 3), indexing='ij')
@@ -60,9 +46,7 @@ def test_xyz_export_keeps_depth_variation_and_full_precision(tmp_path):
         np.testing.assert_allclose(rows[:, 3], expected, rtol=2e-14, atol=2e-14)
         assert len(np.unique(rows[:, 2])) == 6
 
-
 def test_boundary_geometry_and_exact_controls_share_physical_coordinates(tmp_path):
-    # One x control fixes that direction; y/z retain independent gradients.
     y, z = np.meshgrid([0., 1.], [0., .5, 1.], indexing='ij')
     L = (5. + y + z)[None, :, :]
     t = (.35 + .1*z)[None, :, :]
@@ -85,7 +69,6 @@ def test_boundary_geometry_and_exact_controls_share_physical_coordinates(tmp_pat
     np.testing.assert_array_equal(controls[:, 4], t.ravel(order='F'))
     assert result['sampling'] == 'boundaries' and result['coordinate_units'] == 'mm'
 
-
 @pytest.mark.parametrize('counts', [(0, 5), (True, 5), (999, 999, 999)])
 def test_invalid_or_oversized_export_is_rejected_before_field_allocation(tmp_path, monkeypatch, counts):
     monkeypatch.setattr(export_ntop_csv, 'from_decision_vector',
@@ -94,7 +77,6 @@ def test_invalid_or_oversized_export_is_rejected_before_field_allocation(tmp_pat
         export_decision_vector([], tmp_path / 'unused', Nx_export=counts[0], Ny_export=counts[1],
             **(dict(Nz_export=counts[2], n_ctrl_z=3) if len(counts) == 3 else {}))
     assert not (tmp_path / 'unused').exists()
-
 
 def test_xy_export_writes_point_maps_and_named_tables(tmp_path):
     x = _uniform_decision_vector()
@@ -111,9 +93,7 @@ def test_xy_export_writes_point_maps_and_named_tables(tmp_path):
         np.testing.assert_array_equal(points[:, 2], 0.)
         np.testing.assert_allclose(points[:2, :2], [[.5, .5], [1.5, .5]])
 
-
 def test_uniform_field_csv_values_are_constant(tmp_path):
-    """Uniform decision vector → both fields constant at the seed values."""
     x = _uniform_decision_vector()
     out = tmp_path / 'uniform'
     export_decision_vector(x, str(out), Nx_export=10, Ny_export=8)
@@ -122,7 +102,6 @@ def test_uniform_field_csv_values_are_constant(tmp_path):
     assert L.shape == t.shape == (80, 4)
     assert np.allclose(L[:, 3], 6.0, atol=1e-6)
     assert np.allclose(t[:, 3], 0.4, atol=1e-6)
-
 
 def test_provenance_records_decision_and_summary(tmp_path):
     x = _uniform_decision_vector()
@@ -138,7 +117,6 @@ def test_provenance_records_decision_and_summary(tmp_path):
     assert data['decision_vector'] == x.tolist()
     assert data['csv_L'] == summary['csv_L'] == str(out / 'Lfield.csv')
     assert data['csv_t'] == summary['csv_t'] == str(out / 'tfield.csv')
-
 
 @pytest.mark.parametrize('failed_file', ['tfield.csv', 'provenance.json'])
 def test_failed_reexport_preserves_complete_previous_export(tmp_path, monkeypatch, failed_file):
@@ -171,11 +149,7 @@ def test_failed_reexport_preserves_complete_previous_export(tmp_path, monkeypatc
         export_decision_vector(replacement, str(tmp_path), **options)
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
-
 def test_export_clamps_to_surrogate_window(tmp_path):
-    """Out-of-bounds control points should be clamped to L_BOUNDS / T_BOUNDS
-    by the spline-evaluation guard. Verify CSV values respect those bounds.
-    """
     L_ctrl = np.array([[100.0]*4]*4, dtype=np.float64)   # absurdly high
     t_ctrl = np.full((4, 4), -10.0)                       # absurdly low
     x = encode_decision_vector(L_ctrl, t_ctrl, symmetric_y=True)
@@ -188,14 +162,7 @@ def test_export_clamps_to_surrogate_window(tmp_path):
     assert t[:, 3].max() <= DEFAULT_T_BOUNDS[1] + 1e-9
     assert t[:, 3].min() >= DEFAULT_T_BOUNDS[0] - 1e-9
 
-
-# ─── export_pareto_row plumbing ─────────────────────────────────────
-
-
 def test_pareto_row_loads_decision_vector(tmp_path):
-    """Construct a tiny synthetic pareto_final.csv with one row, route through
-    export_pareto_row, verify the same decisions came out.
-    """
     x = _uniform_decision_vector()
     Q_dummy  = 8044.0
     dP_dummy = 11916.0
@@ -213,7 +180,6 @@ def test_pareto_row_loads_decision_vector(tmp_path):
     assert summary['source']['pareto_dP_Pa'] == dP_dummy
     assert summary['Nx_export'] == 10
 
-
 def test_pareto_row_invalid_index_raises(tmp_path):
     x = _uniform_decision_vector()
     csv_path = tmp_path / 'fake.csv'
@@ -222,7 +188,6 @@ def test_pareto_row_invalid_index_raises(tmp_path):
     csv_path.write_text(header + '\n' + ','.join(row) + '\n')
     with pytest.raises(IndexError):
         export_pareto_row(str(csv_path), 5, str(tmp_path / 'nope'))
-
 
 @pytest.mark.parametrize('dimension', [16, 36])
 def test_historical_export_restores_named_decisions(tmp_path, monkeypatch, dimension):
@@ -243,7 +208,6 @@ def test_historical_export_restores_named_decisions(tmp_path, monkeypatch, dimen
     assert captured[0][1]['pareto_Q_W_m'] == 1234.
     assert captured[0][1]['pareto_dP_Pa'] == 567.
 
-
 @pytest.mark.parametrize('config', [{}, [], {k: v for k, v in ARCHIVED_GEOMETRY.items() if k != 'L_domain'}])
 def test_export_rejects_incomplete_geometry_metadata(tmp_path, monkeypatch, config):
     path = tmp_path / 'pareto.csv'
@@ -254,7 +218,6 @@ def test_export_rejects_incomplete_geometry_metadata(tmp_path, monkeypatch, conf
     with pytest.raises(ValueError, match='configuration'):
         export_pareto_row(str(path), 0, str(tmp_path / 'out'), config=config)
     assert not (tmp_path / 'out').exists()
-
 
 def test_historical_geometry_export_keeps_failure_verdict(tmp_path):
     path = tmp_path / 'history.csv'

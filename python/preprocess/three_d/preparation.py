@@ -1,4 +1,3 @@
-"""Build immutable 3D CaseData from detached native preparation values."""
 from copy import deepcopy
 from dataclasses import asdict
 from functools import partial
@@ -18,9 +17,7 @@ from tm1.physical_models.grid import max_cells_3d
 from tm1.run_control.run_environment import capture_environment, run_environment
 from .. import preparation as shared
 
-
 _TOPOLOGIES = get_args(TPMSType)
-
 
 def _max_cells_3d():
     try:
@@ -28,12 +25,10 @@ def _max_cells_3d():
     except ValueError as problem:
         return 0, problem
 
-
 def _inlet_speed(action, targets, fluid):
     if action == 'prepare_inlet_mass_capacities' or targets is not None or fluid.mass_flow_kg_s is not None:
         return 0.
     return fluid.u_mps
-
 
 def _axis_data(axes, widths, lengths):
     cross1, stream, cross2, p0, p1, p2, reverse = axes
@@ -47,7 +42,6 @@ def _axis_data(axes, widths, lengths):
         dstream=widths[stream], dcross1=widths[cross1], dcross2=widths[cross2],
         stream_real_axis=stream, cross1_real_axis=cross1, cross2_real_axis=cross2,
         solver_to_real_perm=(p0, p1, p2))
-
 
 def _parameters(config, uniform, context):
     geometry, solver = config.geometry, config.solver
@@ -102,7 +96,6 @@ def _parameters(config, uniform, context):
         params[name] = current != '0' if name == 'use_adaptive_amg_tol' else current == selected
     return params
 
-
 def _case(detached, config, case_id, context):
     widths, shape = detached.widths, detached.shape
     grid = dict(dimension=3, axis_order=('x', 'y', 'z'), length_unit='m')
@@ -153,7 +146,6 @@ def _case(detached, config, case_id, context):
     prepared = dict(Nx=shape[0], Ny=shape[1], Nz=shape[2],
         max_outer=None if config.solver.max_outer_ltne is None else int(config.solver.max_outer_ltne),
         compact=False, geometry=uniform, axes=axes, openings=openings, properties=properties)
-    # Coupled Model-H routes (3D and Nz=1 delegate) use coupled Newton budgets; EOS and staggered keep ltne_max_iter.
     vrho_env = run_environment(params, 'TPMSHX_VAR_RHOCP')
     var_rho_cp = (vrho_env == '1') if vrho_env in ('0', '1') else bool(params.get('variable_rho_cp', True))
     solve_b = params.get('fluid_B_cfg') is not None
@@ -184,7 +176,6 @@ def _case(detached, config, case_id, context):
             or config.flags.graded_l_study or config.flags.graded_lt_sensitivity_study):
         validate_forchheimer_scale_field(case, shape)
     return case
-
 
 def _execute(config, action, *, targets=None, case_id=None, start_observations=None):
     from tm1.run_control.run_environment import _resolve_chi_s
@@ -252,13 +243,11 @@ def _execute(config, action, *, targets=None, case_id=None, start_observations=N
     resolved = shared.resolved_flow_config(config, speeds, targets)
     return _case(detached, resolved, case_id, context)
 
-
 def prepare_case(config: ComputeConfig, *, case_id: str):
     config = ComputeConfig.from_dict(asdict(config), _native_preparation=True)
     if not config.is_3d:
         raise ValueError('3D preparation requires solver.Nz >= 2')
     return _execute(config, 'prepare_flow_case', case_id=case_id)
-
 
 def prepare_mass_flow_case(config, targets, *, case_id, start_observations):
     config = deepcopy(config).validate_static_inputs()
@@ -267,10 +256,8 @@ def prepare_mass_flow_case(config, targets, *, case_id, start_observations):
     return _execute(config, 'prepare_flow_case', targets=explicit, case_id=case_id,
                     start_observations=start_observations)
 
-
 def capacities(config):
     return _execute(config, 'prepare_inlet_mass_capacities')
-
 
 def resolve(config, *, targets=None):
     return _execute(deepcopy(config).validate_static_inputs(), 'resolve_inlet_flow', targets=targets)

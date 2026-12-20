@@ -1,9 +1,6 @@
-"""Report inlet and geometry observations from the preparation model."""
 from tm1.run_control.run_warnings import _range_context, current_warnings, merge_warnings
 
-
 def range_notices(key, record, cached, scalar, *, records=None):
-    """Replay source records and the original standalone warning filters."""
     stage = key[-1][1]
     if key[-1] == ('unbound', 'unbound', 'source'):
         key = (*key[:-1], _range_context.get())

@@ -1,4 +1,3 @@
-"""Query a single inlet without a mesh or a prepared case."""
 import numpy as np
 
 from tm1.run_control.run_warnings import RangeRecord, current_warnings, range_diagnostics
@@ -6,9 +5,7 @@ from . import _native_properties, extensions
 from ._native_diagnostics import native_error
 from ._native_values import geometry_topology, real_scalar
 
-
 _FLUIDS = ('air', 'water', 'sco2', 'co2')
-
 
 def _sample_dict(sample_tuple, shape):
     have_finite, minimum, maximum, min_idx, max_idx, low, high, size, nonfinite = sample_tuple
@@ -22,7 +19,6 @@ def _sample_dict(sample_tuple, shape):
     return dict(minimum=extreme(minimum, min_idx), maximum=extreme(maximum, max_idx),
                 low=low, high=high, size=size, nonfinite=nonfinite)
 
-
 def _range_record(range_tuple, bounds_list):
     source, side, stage, layout, label, quantity, unit, bounds, shape, sample, last = range_tuple
     context = (side, stage, layout)
@@ -30,7 +26,6 @@ def _range_record(range_tuple, bounds_list):
     record = RangeRecord(label, quantity, unit, limits,
                          **_sample_dict(sample, shape), last=_sample_dict(last, shape))
     return (*source, shape, context), record
-
 
 def _check_status(operation, status, text, kind, side_code, causes_data, water_error):
     if not status:
@@ -49,11 +44,9 @@ def _check_status(operation, status, text, kind, side_code, causes_data, water_e
         outer.__cause__ = inner
     raise problem
 
-
 def query_values(topology, cell, wall, velocity, temperature, pressure, fluid_name,
                  selection, geometry, observe, notice, observe_event, property_error, water_error, *,
                  records, exact_co2_drag, co2_geometry=False, validate_geometry=None, validate_model=None):
-    """Return the inlet values. A cached query also returns geometry and copies the source evidence into records."""
     def real(value, name):
         return real_scalar(value, name=name, allow_nonfinite=True)
 

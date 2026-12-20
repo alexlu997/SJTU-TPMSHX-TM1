@@ -1,4 +1,3 @@
-"""Real isolated prepare / solve / postprocess processes using YAML and HDF5."""
 import os
 from pathlib import Path
 import shutil
@@ -7,7 +6,6 @@ import sys
 
 import numpy as np
 import pytest
-
 
 @pytest.mark.slow
 @pytest.mark.parametrize('dimension', [2, 3])
@@ -51,8 +49,6 @@ raise SystemExit(status)
     shutil.rmtree(upstream)
     prepared = load_case(downstream / 'case.yaml')
     assert prepared.grid['dimension'] == dimension
-    # These receiver overrides would change physical/numerical execution if
-    # the frozen prepared Case were reinterpreted in the receiving process.
     receiver = dict(clean_env, TPMSHX_CHI_S='0.99', TPMSHX_VAR_RHOCP='0')
     result_path = downstream / 'results.h5'
     stage('solve', downstream / 'case.yaml', result_path, receiver)

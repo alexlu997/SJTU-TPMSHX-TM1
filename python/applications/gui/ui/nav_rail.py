@@ -1,4 +1,3 @@
-"""Collapsed 64 px navigation rail and 232 px expanded rail in Style P2."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -105,15 +104,12 @@ _ICON_PATHS: dict[str, str] = {
     "check": '<path d="M20 6 9 17l-5-5"/>',
 }
 
-
 @dataclass(frozen=True)
 class RecentRunItem:
-    """Single recent-run entry shown in the expanded navigation rail."""
 
     run_id: str
     label: str
     summary_html: str = ""
-
 
 def _render_icon(name: str, color: str, size: int = 18, stroke: float = 1.55) -> QIcon:
     svg = (
@@ -131,14 +127,12 @@ def _render_icon(name: str, color: str, size: int = 18, stroke: float = 1.55) ->
     pixmap.setDevicePixelRatio(3)
     return QIcon(pixmap)
 
-
 def _icon_label(name: str, color: str, size: int = 15, stroke: float = 1.55) -> QLabel:
     lab = QLabel()
     lab.setPixmap(_render_icon(name, color, size, stroke).pixmap(QSize(size, size)))
     lab.setFixedSize(size, size)
     lab.setStyleSheet("background: transparent;")
     return lab
-
 
 def _status_pixmap(kind: str, tokens: Mapping[str, Any], size: float = 6.0, halo: str | None = None) -> QPixmap:
     color = QColor(tokens[_STATUS_COLOR_KEY[kind]])
@@ -171,15 +165,12 @@ def _status_pixmap(kind: str, tokens: Mapping[str, Any], size: float = 6.0, halo
     pixmap.setDevicePixelRatio(3)
     return pixmap
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
 
-
 class _Hairline(QWidget):
-    """Single-device-pixel horizontal rule."""
 
     def __init__(self, tokens: Mapping[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -197,9 +188,7 @@ class _Hairline(QWidget):
         painter.drawLine(QPointF(0.0, 0.25), QPointF(float(self.width()), 0.25))
         painter.end()
 
-
 class _RailCell(QWidget):
-    """Icon button with a centered short label and an optional status mark."""
 
     clicked = Signal()
 
@@ -303,9 +292,7 @@ class _RailCell(QWidget):
         else:
             self._dot_label.hide()
 
-
 class NavRail(QFrame):
-    """Fixed 64 px left navigation rail for the four pages and five shell actions."""
 
     page_selected = Signal(str)
     page_split_requested = Signal(str)
@@ -370,47 +357,38 @@ class NavRail(QFrame):
         self.page_selected.emit(key)
 
     def active_page(self) -> str:
-        """Return the active page key."""
         return self._active_page
 
     def set_active_page(self, key: str) -> None:
-        """Highlight the selected page key."""
         if key not in self._page_cells:
             raise ValueError(f"Unknown page key {key!r}")
         self._active_page = key
         self._refresh()
 
     def set_page_enabled(self, key: str, enabled: bool) -> None:
-        """Enable or disable a navigation page button."""
         if key not in self._page_cells:
             raise ValueError(f"Unknown page key {key!r}")
         self._page_cells[key].button.setEnabled(enabled)
         self._refresh()
 
     def page_button(self, key: str) -> QToolButton:
-        """Return the QToolButton for a navigation page key."""
         return self._page_cells[key].button
 
     def action_button(self, key: str) -> QToolButton:
-        """Return the QToolButton for a rail action key."""
         return self._action_cells[key].button
 
     def set_open_action(self, key: str | None) -> None:
-        """Highlight the bottom action whose menu or palette is open."""
         self._open_action = key
         self._refresh()
 
     def set_status_dots(self, dots: Mapping[str, str | None]) -> None:
-        """Update per-page status marks (ok, warn, err, run, idle, or None)."""
         self._dots = dict(dots)
         self._refresh()
 
     def action_anchor(self, key: str) -> QWidget:
-        """Return the rail cell widget used to anchor popovers."""
         return self._action_cells[key]
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the collapsed rail."""
         self._tokens.update(tokens)
         self._refresh()
 
@@ -427,9 +405,7 @@ class NavRail(QFrame):
         for key, cell in self._action_cells.items():
             cell.set_state(t, opened=(key == self._open_action))
 
-
 class _ExpandedRowButton(QPushButton):
-    """Clickable row inside the expanded rail with icon, label, and optional trailing items."""
 
     def __init__(
         self,
@@ -526,9 +502,7 @@ class _ExpandedRowButton(QPushButton):
             )
             layout.addWidget(kbd, 0, Qt.AlignmentFlag.AlignVCenter)
 
-
 class ExpandedNavRail(QFrame):
-    """232 px expanded navigation panel with page status, workspaces, and recent runs."""
 
     page_selected = Signal(str)
     action_triggered = Signal(str)
@@ -572,33 +546,27 @@ class ExpandedNavRail(QFrame):
         self._rebuild()
 
     def set_active_page(self, key: str) -> None:
-        """Select the active page row."""
         self._active_page = key
         self._rebuild()
 
     def set_page_enabled(self, key: str, enabled: bool) -> None:
-        """Enable or disable a navigation page row."""
         self._page_enabled[key] = enabled
         self._rebuild()
 
     def set_page_meta(self, page_meta: Mapping[str, tuple[str | None, str]]) -> None:
-        """Set status mark and short metadata text for each page key."""
         self._page_meta = dict(page_meta)
         self._rebuild()
 
     def set_workspaces(self, workspaces: Sequence[str], active_workspace: str) -> None:
-        """Set the workspace names and active workspace."""
         self._workspaces = list(workspaces)
         self._active_workspace = active_workspace
         self._rebuild()
 
     def set_recent_runs(self, items: Sequence[RecentRunItem]) -> None:
-        """Set the recent run entries displayed in the rail."""
         self._recent_runs = list(items)
         self._rebuild()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the expanded rail."""
         self._tokens.update(tokens)
         self._rebuild()
 

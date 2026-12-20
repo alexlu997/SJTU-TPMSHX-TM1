@@ -1,4 +1,3 @@
-"""Inputs, recovery, and archived designs for a continuous-field study."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -16,9 +15,7 @@ from tm1.file_io.text_file import read_json, write_text
 from tm1.run_control.cancellation import CancelledError
 from tm1.run_control.paused_run import PausedRun
 
-
 _INLET_TEMPERATURE_ERROR = '工况 {} 的 A 侧入口温度必须高于 B 侧，且两侧温度均须为有限值'
-
 
 def positive_number(value, label):
     try:
@@ -28,7 +25,6 @@ def positive_number(value, label):
     if not np.isfinite(result) or result <= 0:
         raise ValueError(f'{label}: enter a finite positive number')
     return result
-
 
 def validate_condition_table(payload):
     from .multi_condition import validate_inlet_temperatures
@@ -58,9 +54,7 @@ def validate_condition_table(payload):
         validate_mass_requirements(payload['mass_requirements'], ids)
     return deepcopy(rows)
 
-
 def validate_condition_air_pressures(rows, fluid_a, fluid_b, *, error_text=None):
-    """Reject BO condition rows whose ideal-gas air inlet pressure is at or above the limit."""
     kwargs = {} if error_text is None else {'error_text': error_text}
     fluids = {'A': fluid_a, 'B': fluid_b}
     for row in rows:
@@ -69,13 +63,10 @@ def validate_condition_air_pressures(rows, fluid_a, fluid_b, *, error_text=None)
                 validate_air_inlet_pressure(
                     row[f'P_in_{side}_Pa'], side=side, field=f'fluid_{side}.P_in_Pa', **kwargs)
 
-
 def _validate_condition_air_pressures(config, rows):
     validate_condition_air_pressures(rows, config.fluid_A.type, config.fluid_B.type)
 
-
 def condition_inputs(cfg, rows):
-    """Build the condition inputs from the case and its mass flow rates."""
     if rows:
         _validate_condition_air_pressures(cfg, rows)
         return [(row['condition_id'], replace(cfg, **{
@@ -91,10 +82,8 @@ def condition_inputs(cfg, rows):
              * getattr(cfg, f'fluid_{side}').u_mps for side in 'AB']
     return [('current', cfg, *flows)]
 
-
 def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, seed, mass_requirements,
                     **corner_policy):
-    """Make a portable submission from the settings on the study page."""
     from .multi_condition import low_re_corner_settings, validate_inlet_temperatures
 
     if rows is None:
@@ -116,7 +105,6 @@ def study_arguments(config, rows, field_spec, method, n_init, n_iter, q_batch, s
     return dict(config=config.to_dict(), conditions=rows, field_spec=deepcopy(field_spec), method=method, **policy,
                 n_init=n_init, n_iter=n_iter, q_batch=q_batch, seed=seed, mass_requirements=mass_requirements)
 
-
 def parametric_study_arguments(
     config,
     rows,
@@ -129,7 +117,6 @@ def parametric_study_arguments(
     seed,
     **policy_and_options,
 ):
-    """Make a portable optimization_parametric_v1 submission from validated study settings."""
     from tm1.postprocess.verification_policy import (
         PARAMETRIC_MAX_LOW_RE_HEAT_SHARE,
         validate_parametric_research_policy,
@@ -199,9 +186,7 @@ def parametric_study_arguments(
         raise ValueError(f'unsupported parametric study options: {sorted(options)}')
     return args
 
-
 class LiveReports:
-    """Publish immutable reports and the samples that refer to them."""
 
     def __init__(self, job_directory, emit):
         self.directory = job_directory / 'live'
@@ -242,7 +227,6 @@ class LiveReports:
                 self._cancel_pending()
                 self._write_report(update)
             else:
-                # The optimizer gives each callback its own report and condition rows.
                 self._pending = update
                 if self._timer_stop is None:
                     self._timer_stop = Event()
@@ -250,7 +234,6 @@ class LiveReports:
             self._send_update(update)
 
     def _publish_pending(self, stop, deadline):
-        # A timed wait can end before the monotonic deadline on Windows.
         while (remaining := deadline - monotonic()) > 0:
             if stop.wait(remaining):
                 return
@@ -263,7 +246,6 @@ class LiveReports:
                 self._write_report(update)
                 self._send_update(update)
             except Exception as error:
-                # Report a timed write failure through the route on its next callback or exit.
                 self._error = error
 
     def _write_report(self, update):
@@ -290,7 +272,6 @@ class LiveReports:
                 try:
                     path.unlink()
                 except OSError:
-                    # A reader on Windows can still hold an older report open.
                     pass
 
     def _send_update(self, update):
@@ -303,11 +284,9 @@ class LiveReports:
                                      dict(condition_id=row['condition_id'][:120], status=row['status'], stage=row['stage'])
                                      for row in visible]))
 
-
 def _form_config(settings):
     from tm1.data_types.compute_config import _decode_canonical_settings
     return ComputeConfig(**_decode_canonical_settings(ComputeConfig, settings, prepared_grid=False))
-
 
 def _study(config, conditions, *, control, **settings):
     fmt = settings.pop('format', None)
@@ -344,15 +323,12 @@ def _study(config, conditions, *, control, **settings):
     if fmt not in (None, 'optimization_v1') or has_parametric:
         raise ValueError(f'unsupported optimization study format: {fmt!r}')
     from .multi_condition_optimizer import run_multi_condition_optimization
-    # The condition table supplies the inlet flows for each design.
     inputs = condition_inputs(_form_config(config), conditions)
     control.check_cancelled()
     return run_multi_condition_optimization(inputs, control=control, **settings)
 
-
 def failed_outcome(code, error, **details):
     return dict(state='failed', outputs={}, summary={}, error=dict(code=code, message=str(error), details=details))
-
 
 def _search(run, args, context):
     directory = Path(args['output_dir']).resolve()
@@ -401,17 +377,14 @@ def _search(run, args, context):
                               if (directory / name).is_file()}
     return outcome
 
-
 def study(args, context):
     return _search(_study, args, context)
-
 
 def _saved_study_format(path: Path) -> str:
     data = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or not isinstance(data.get('format'), str):
         raise ValueError(f'saved optimization file lacks a valid format: {path.name}')
     return data['format']
-
 
 def _resume(checkpoint_file, **kwargs):
     source = Path(checkpoint_file).resolve(strict=True)
@@ -434,7 +407,6 @@ def _resume(checkpoint_file, **kwargs):
         return resume_parametric_optimization(checkpoint_file=checkpoint_file, **kwargs)
     raise ValueError(f'unsupported optimization study format: {report_format!r}')
 
-
 def _repeat(input_file, **kwargs):
     source = Path(input_file).resolve(strict=True)
     if source.name != 'optimization-input.json':
@@ -448,17 +420,13 @@ def _repeat(input_file, **kwargs):
         return repeat_parametric_optimization(input_file=input_file, **kwargs)
     raise ValueError(f'unsupported optimization study format: {input_format!r}')
 
-
 def resume(args, context):
     return _search(_resume, args, context)
-
 
 def repeat(args, context):
     return _search(_repeat, args, context)
 
-
 def fine_check(args, context):
-    """Run an automatic or on-demand parametric fine-grid check as a cancelable worker job."""
     from .parametric_fine_check import (
         DEFAULT_K_FINE,
         DEFAULT_MAX_EXTRA_AFTER_FLIPS,
@@ -562,14 +530,7 @@ def fine_check(args, context):
             return dict(state='failed', outputs={}, summary={}, error=diagnostic)
         return failed_outcome('internal.error', error, type=type(error).__name__, notes=getattr(error, '__notes__', []))
 
-
 def stopped_search(output_dir, exc):
-    """Return the saved record of a paused or cancelled search.
-
-    A cancellation before the first save returns None. Raise ``exc`` again if the
-    search could not save its record (the error is in a note). Raise ValueError if
-    the record is missing for a pause or does not record the stop.
-    """
     if getattr(exc, '__notes__', None):
         raise exc
     checkpoint = output_dir / 'optimization.json' if output_dir is not None else None
@@ -584,7 +545,6 @@ def stopped_search(output_dir, exc):
         raise ValueError(f'Search checkpoint does not record {expected} status') from exc
     return report
 
-
 def _load_parametric_design(
     directory: Path,
     report: dict,
@@ -594,7 +554,6 @@ def _load_parametric_design(
     condition_id: str | None,
     grid: str | None,
 ):
-    """Load one parametric design on an explicit condition and grid, clearing old form fields."""
     from tm1.data_types.numeric_inputs import reject_boolean
     from .parametric_fine_check import (
         _reconstruct_space_and_policy,
@@ -605,7 +564,6 @@ def _load_parametric_design(
         verify_saved_condition_case,
     )
 
-    # Validate current_config input, then build the returned config strictly from the archive.
     _form_config(current_config)
     reject_boolean(design_index)
     if type(design_index) is not int or design_index < 0:
@@ -774,9 +732,7 @@ def _load_parametric_design(
         'is_formal_coarse_pareto': design_index in rec['formal_coarse_pareto_indices'],
     }
 
-
 def load_design(study_dir, design_index, current_config, *, condition_id=None, grid=None):
-    """Read the selected input and verify its geometry, field, and mass flows."""
     from tm1.data_types.portable_data import mutable_data
     from tm1.file_io.case_io import load_case
     from tm1.preprocess.inlet_flow import total_inlet_mass_capacity
@@ -791,13 +747,11 @@ def load_design(study_dir, design_index, current_config, *, condition_id=None, g
     if grid is not None or condition_id is not None:
         raise ValueError('condition_id and grid selectors apply only to optimization_parametric_v1')
     index = design_index
-    # The saved case supplies the inlet speeds and continuous field on load.
     current = _form_config(current_config)
     row = report['conditions'][0]
     source = ComputeConfig.from_dict(row['config'])
     geometry = current.geometry
     if not source.is_3d and not current.is_3d:
-        # Only the study uses this depth to convert a total mass flow rate.
         geometry = replace(geometry, Lz_m=source.geometry.Lz_m)
     fixed = ('solver', 'bc_A', 'bc_B', 'flags', 'df_mode', 'sco2_nu', 'extrap', 'envelope_mode')
     if source.geometry != geometry or any(getattr(source, key) != getattr(current, key) for key in fixed):
@@ -833,9 +787,7 @@ def load_design(study_dir, design_index, current_config, *, condition_id=None, g
             raise ValueError(f'归档入口速度未保持工况 {side} 总质量流量')
     return {'config': config.to_dict()}
 
-
 def baseline_failure_details(baseline, output_dir):
-    """Return structured recorded failure details for the failed-baseline card in one read."""
     stage_names = {
         'input': '输入准备',
         'prepare': '前处理',

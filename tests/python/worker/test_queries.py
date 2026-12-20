@@ -26,7 +26,6 @@ POINT = dict(topology='Gyroid', L_cell_mm=7., t_wall_mm=.6, k_s_W_mK=16., u_mps=
 SWEEP = dict(topology='Gyroid', fixed=dict(u_A_mps=12., T_in_K=365., P_in_Pa=101325.),
              x_axis='L_cell_mm', y_axis='t_wall_mm', metric='ratio', steps=3)
 
-
 def test_hello_and_queries_match_the_owners(tmp_path):
     cfg = ComputeConfig()
     cfg.geometry.Lz_m = .042
@@ -91,7 +90,6 @@ def test_hello_and_queries_match_the_owners(tmp_path):
                 client.catalog.validate(method, 'params', dict(params, extra=True))
         assert client.call('sys.shutdown', {}) == {}
 
-
 def test_warm_query_reuses_its_geometry_cache():
     from tm1.physical_models.tpms_geometry import compute_geometry
     compute_geometry.cache_clear()
@@ -100,7 +98,6 @@ def test_warm_query_reuses_its_geometry_cache():
     query.geometry(**GEOMETRY)
     after = compute_geometry.cache_info()
     assert warm.misses > 0 and after.misses == warm.misses and after.hits > warm.hits
-
 
 def test_geometry_and_inlet_domain_errors_on_worker_wire(tmp_path):
     geometry, point = 'model.tpms_geometry', 'model.tpms_point'
@@ -124,7 +121,6 @@ def test_geometry_and_inlet_domain_errors_on_worker_wire(tmp_path):
                                              u_mps=10., fluid=fluid, T_in_K=temperature))
             assert result['Re'] > 0 and result['re_window'] == list(nu_re_window(fluid))
         client.call('sys.shutdown', {})
-
 
 @pytest.mark.parametrize('method,owner,params,field', [
     ('model.tpms_geometry', 'geometry', GEOMETRY, 'geometry'),
@@ -153,7 +149,6 @@ def test_only_physical_input_errors_get_a_field_correction(monkeypatch, method, 
         assert (kind, error['code'], error['data']['code']) == ('reply', number, code)
         if code == 'input.invalid':
             assert error['data']['details']['field'] == field
-
 
 @pytest.mark.parametrize('stage', ['preparation', 'result', 'solver'])
 def test_hello_keeps_the_verified_record_and_rejects_a_republished_image(tmp_path, stage):
@@ -207,7 +202,6 @@ else:
 reply = hello()
 assert 'new process' in reply['error']['message'] and 'result' not in reply
 ''', image, stage], check=True)
-
 
 @pytest.mark.parametrize('missing,expected', [
     (('solver', 'geometry'), 'solver-absent'),

@@ -1,4 +1,3 @@
-"""3D engineering reductions over portable fields and boundary evidence."""
 import numpy as np
 
 from .shared_math import (
@@ -6,17 +5,14 @@ from .shared_math import (
     _conservative_boundary_power_duty, _temperature_boundary_power_duty, pressure_face_values,
 )
 
-
 def _outlet(field, direction):
     return np.take(field, -1 if direction % 2 == 0 else 0, axis=direction // 2)
-
 
 def _weighted(values, weights):
     total = float(np.sum(weights))
     if total <= 1e-30:
         raise ValueError('no flowing outlet evidence')
     return float(np.sum(np.asarray(values) * weights) / total)
-
 
 def _port_pressures(pressure):
     p = np.asarray(pressure['P'])
@@ -35,7 +31,6 @@ def _port_pressures(pressure):
     inlet, outlet = (values * area for values in openings)
     pin, pout = pressure_face_values(p, dy)
     return _weighted(pin, inlet), _weighted(pout, outlet)
-
 
 def thermal_duty(result, side):
     flux = result.boundary_fluxes
@@ -69,7 +64,6 @@ def thermal_duty(result, side):
         return _boundary_enthalpy_duty(enthalpy, native['h_in_' + side], mass)
     raise NotImplementedError('legacy temperature route has no captured complete enthalpy transport')
 
-
 def _mass_flow(result, side):
     faces = result.boundary_fluxes['mass_' + side]
     _boundary_face_shape(faces, 3, result.grid)
@@ -77,7 +71,6 @@ def _mass_flow(result, side):
                for end, sign in ((0, -1), (-1, 1))]
     return tuple(sum(float(np.maximum(sign * face, 0).sum()) for face in outward)
                  for sign in (-1, 1))
-
 
 def evaluate_metric(result, name, *, duty, mass_flow):
     if (name.endswith('_B') or name == 'energy_imbalance_rel') and 'B' not in result.metadata.get('active_fluids', ('A', 'B')):

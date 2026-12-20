@@ -1,4 +1,3 @@
-"""Run a saved study through the same route as a worker job."""
 from contextlib import ExitStack
 import signal
 import threading
@@ -7,7 +6,6 @@ from tm1.applications.cli.cli_options import run_control_from_args
 from tm1.applications.optimization.cli import parse_args
 from tm1.applications.protocol.catalog import Catalog
 from tm1.applications.worker.job_child import RouteContext
-
 
 def run(argv=None) -> int:
     args = parse_args(argv)

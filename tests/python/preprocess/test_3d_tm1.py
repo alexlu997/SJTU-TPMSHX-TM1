@@ -1,7 +1,5 @@
-"""The actual 3D physical grid and design can be prepared without a backend."""
 import subprocess
 import sys
-
 
 def test_three_d_preparation_without_solver_import():
     result = subprocess.run([sys.executable, '-c', '''

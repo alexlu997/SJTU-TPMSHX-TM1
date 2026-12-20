@@ -1,4 +1,3 @@
-"""Load one verified extension build for each native stage in this process."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -14,11 +13,9 @@ from types import ModuleType
 
 from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR
 
-
 _VERSIONS = {'result': 3, 'geometry': 3, 'preparation': 3, 'solver': 2}
 _LOCK = threading.Lock()
 _Identity = tuple[int, int, int, int]
-
 
 @dataclass
 class Loaded:
@@ -28,10 +25,8 @@ class Loaded:
     published: dict | None
     identities: set[tuple[Path, _Identity]] = field(default_factory=set)
 
-
 _loaded: dict[str, Loaded] = {}
 _changed: dict[str, str] = {}
-
 
 def _path(stage: str, selected: str | Path | None) -> Path:
     variable = f'TPMSHX_{stage.upper()}_EXTENSION'
@@ -55,11 +50,9 @@ def _path(stage: str, selected: str | Path | None) -> Path:
         raise RuntimeError(f'{variable} must name a prebuilt {stage} extension')
     return Path(selected).expanduser().resolve()
 
-
 def _identity(path: Path) -> _Identity:
     stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
-
 
 def _record(stage: str, path: Path, digest: str) -> dict | None:
     sidecar = path.with_name('build.json' if stage == 'solver' else f'{stage}-build.json')
@@ -69,9 +62,7 @@ def _record(stage: str, path: Path, digest: str) -> dict | None:
         return None
     return record if isinstance(record, dict) and record.get('sha256') == digest else None
 
-
 def load(stage: str, path: str | Path | None = None) -> Loaded:
-    """Return the selected build and its matching publication record."""
     version = _VERSIONS[stage]
     with _LOCK:
         if stage in _changed:

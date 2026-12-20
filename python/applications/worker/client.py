@@ -1,4 +1,3 @@
-"""Send framed read requests to one owned worker and match their replies."""
 import asyncio
 from contextlib import suppress
 from uuid import uuid4
@@ -7,14 +6,11 @@ from tm1.applications.protocol import VERSION
 from tm1.applications.protocol.envelope import reply
 from tm1.applications.protocol.framing import FrameDecoder, ProtocolError, encode
 
-
 class WorkerError(Exception):
-    """Keep a worker diagnostic on the host side of the client boundary."""
 
     def __init__(self, diagnostic):
         super().__init__(diagnostic['code'])
         self.diagnostic = diagnostic
-
 
 class WorkerClient:
     def __init__(self, process):
@@ -25,7 +21,6 @@ class WorkerClient:
 
     @classmethod
     async def start(cls, command, *, cwd, env, log):
-        # Open the log before spawn to capture errors before the worker takes its pipes.
         with log.open('ab') as stderr:
             process = await asyncio.create_subprocess_exec(
                 *command, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
@@ -78,7 +73,6 @@ class WorkerClient:
             self.disconnect(EOFError('End of worker output'))
 
     def disconnect(self, cause):
-        """Close the input and fail all reads if this channel is unusable."""
         if self.failure is None:
             self.failure = cause
             self.process.stdin.close()

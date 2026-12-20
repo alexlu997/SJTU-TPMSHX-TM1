@@ -1,18 +1,13 @@
-"""Apply the agreed parameter limits to captured original model bounds."""
 from math import prod
 
 from tm1.cpp_interface import _native_result_checks
 from tm1.data_types.numeric_inputs import non_boolean_float
 
-
 def parameter_bounds(bounds):
-    """Return the 10 percent envelope for positive original bounds."""
     lower, upper = map(non_boolean_float, bounds)
     return _native_result_checks.parameter_bounds(lower, upper)
 
-
 def assess_range(sample):
-    """Return a parameter verdict; this does not grant design qualification."""
     row = dict(sample)
     if type(sample['captured']) is not bool:
         raise ValueError('range evidence requires an explicit capture flag')

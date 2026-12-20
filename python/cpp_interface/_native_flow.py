@@ -1,4 +1,3 @@
-"""Pack float64 inlet-flow and quick-design inputs for the preparation extension."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,20 +7,16 @@ from . import extensions
 from ._native_diagnostics import native_error
 from ._native_values import count, real_scalar
 
-
 def _module():
     return extensions.load('preparation').module
-
 
 def _check_status(operation, status, error):
     if status:
         text = error if isinstance(error, str) else error.value.decode('utf-8', errors='replace')
         raise native_error('preparation', operation, status, text or f'native preparation failed with code {status}')
 
-
 def _scalar(value):
     return real_scalar(value, allow_nonfinite=True)
-
 
 def _values(value, *, shape=None):
     if not isinstance(value, np.ndarray):
@@ -31,12 +26,10 @@ def _values(value, *, shape=None):
         raise TypeError(f'inlet buffers require real numbers, got {array.dtype}')
     return np.ascontiguousarray(array if shape is None else np.broadcast_to(array, shape), dtype=np.float64).ravel()
 
-
 def _call(name, *arguments):
     status, message, result = getattr(_module(), name)(*arguments)
     _check_status(f'tpmshx_preparation_{name}_v1', status, message)
     return result
-
 
 def capacity_2d(epsilon, opening, geometric, widths, density, depth):
     for item in (epsilon, opening, geometric, widths):
@@ -45,7 +38,6 @@ def capacity_2d(epsilon, opening, geometric, widths, density, depth):
     shape = np.broadcast(np.asarray(epsilon), np.asarray(opening), np.asarray(geometric), np.asarray(widths)).shape
     packed = [_values(value, shape=shape) for value in (epsilon, opening, geometric, widths)]
     return float(_call('inlet_capacity_2d', *packed, _scalar(density), _scalar(depth)))
-
 
 def capacity_3d(epsilon, direction, widths1, widths2, opening, density):
     for item in (epsilon, widths1, widths2, opening):
@@ -60,7 +52,6 @@ def capacity_3d(epsilon, direction, widths1, widths2, opening, density):
     return float(_call('inlet_capacity_3d', e, tuple(epsilon_arr.shape), count(direction, name='direction'),
                        w1, w2, o, _scalar(density)))
 
-
 def inlet_speeds(targets, capacities):
     targets, capacities = tuple(targets), tuple(capacities)
     if len(targets) != len(capacities):
@@ -69,13 +60,11 @@ def inlet_speeds(targets, capacities):
     packed_capacities = np.array([_scalar(value) for value in capacities], dtype=np.float64)
     return tuple(_call('inlet_speeds', packed_targets, packed_capacities))
 
-
 def _flag(value, operation):
     code = int(value)
     if code not in (0, 1):
         raise native_error('preparation', operation, 1, 'preparation flag must be zero or one')
     return bool(code)
-
 
 def quick_design_sections(epsilon, width, length, height, cross):
     packed = tuple(map(_scalar, (epsilon, width, length, height)))
@@ -83,34 +72,27 @@ def quick_design_sections(epsilon, width, length, height, cross):
     values = _call('quick_design_sections', *packed, flag)
     return values[0], length, values[2], width if cross else length
 
-
 def quick_design_flow(mass_flow, area, density, air):
     packed = tuple(map(_scalar, (mass_flow, area, density)))
     flag = _flag(air, 'tpmshx_preparation_quick_design_flow_v1')
     values = _call('quick_design_flow', *packed, flag)
     return values[0], None if air else values[1]
 
-
 def relative_pressure(pressure_drop, inlet_pressure):
     return float(_call('relative_pressure', *map(_scalar, (pressure_drop, inlet_pressure))))
-
 
 def temperature_target(temperature, delta, duty, mass_flow, heat_capacity):
     values = (delta, 0., 0., 0.) if delta is not None else (0., duty, mass_flow, heat_capacity)
     return float(_call('design_temperature_target', _scalar(temperature), delta is not None, *map(_scalar, values)))
 
-
 def cooling_proxy(hot, cold, target, mass_flow):
     return float(_call('design_cooling_proxy', *map(_scalar, (hot, cold, target, mass_flow)))[0])
-
 
 def cooling_proxy_needs_target(hot, cold):
     return bool(_call('design_cooling_proxy', *map(_scalar, (hot, cold, 0., 1.)))[1])
 
-
 def volume(width, height, length):
     return float(_call('design_volume', *map(_scalar, (width, height, length))))
-
 
 def closure_geometry_ratio(diameter_m, cell_mm):
     for item in (diameter_m, cell_mm):
@@ -122,7 +104,6 @@ def closure_geometry_ratio(diameter_m, cell_mm):
     _call('closure_geometry_ratio', d, l, output)
     result = output.reshape(shape)
     return result if result.ndim else float(result)
-
 
 def collect_range(values, lower, upper, *, module=None):
     storage = np.require(reject_boolean(values), dtype=np.float64, requirements=['C', 'A']).ravel()

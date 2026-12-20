@@ -1,4 +1,3 @@
-"""B20 real prepared-only solve; baseline numbers are behavior, not Q accuracy."""
 from dataclasses import replace
 
 import numpy as np
@@ -14,7 +13,6 @@ from tm1.postprocess.api import evaluate
 from tests.python.integration_tm1.integration_support import (
     AIR_BASELINE_METRICS, AIR_NATIVE_Q, baseline_config,
 )
-
 
 @pytest.mark.slow
 def test_prepared_only_b20_air_baseline(monkeypatch):
@@ -43,7 +41,6 @@ def test_prepared_only_b20_air_baseline(monkeypatch):
     assert all(isinstance(index, int) and np.isfinite(value) for _, index, value in residuals)
     _assert_postprocessing(result)
 
-
 def _assert_postprocessing(result):
     reference = result.metadata['reporting_reference']
     metadata = dict(result.metadata)
@@ -65,12 +62,8 @@ def _assert_postprocessing(result):
         assert metrics['Q'].value == pytest.approx(AIR_NATIVE_Q, rel=1e-10)
         assert max(metrics[f'Q_richardson_{side}'].value for side in ('A', 'B')) == pytest.approx(reference['Q_total'], rel=1e-10)
 
-
 @pytest.mark.slow
 @pytest.mark.parametrize('fluid_A,u_A,P_A,fluid_B,P_B,expected_Q', [
-    # Physical inlet-face pressure anchoring; the deliberately short fixed
-    # outer budget still reports nonconvergence. Tolerances are unchanged.
-    # Explicit T-SOU references from cd67fd50, before algorithm retirement.
     ('sco2', .3, 12e6, 'water', 2e6, 47438.3936044042),
     ('air', 3., 2e5, 'sco2', 12e6, 4661.689806890786),
 ])
@@ -95,7 +88,6 @@ def test_mixed_partial_native_and_postprocessing(fluid_A,u_A,P_A,fluid_B,P_B,exp
     assert result.metadata['execution_record']['numerics']['algorithm'] == 'temperature_sou'
     assert_selected_enthalpy(result)
     _assert_postprocessing(result)
-
 
 @pytest.mark.slow
 @pytest.mark.parametrize('axis', ['x', 'y', 'grid'])

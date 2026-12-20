@@ -1,13 +1,3 @@
-"""Supercritical CO2 transport/thermo properties via CoolProp (Span-Wagner).
-
-Scalar and field APIs query CoolProp's CO2 model at supplied temperature and
-absolute pressure; inverse queries recover temperature from enthalpy and
-pressure. Thermodynamic properties use its equation of state, while viscosity
-and conductivity use its transport-property models.
-
-Properties can vary sharply near the pseudocritical line. The state bounds
-checked here are independent of Nu-fit applicability and solver validation.
-"""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -17,7 +7,6 @@ from tm1.data_types.compute_config import SCO2_P_RANGE_PA as P_RANGE_PA  # noqa:
 from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.cpp_interface import _native_properties
 T_RANGE_K = tuple(load_model_parameters()['sco2']['temperature_range_K'])
-
 
 def _validate_state(T_K, P_Pa, *, where=None) -> None:
     import numpy as _np
@@ -31,9 +20,7 @@ def _validate_state(T_K, P_Pa, *, where=None) -> None:
         return
     _raise_state_error(message, failure, T, P, where=where)
 
-
 def _raise_state_error(message, failure, T, P, *, where=None):
-    """Keep shape and location errors at the original state boundary."""
     import numpy as _np
     if failure.reason == 1:
         try:
@@ -56,31 +43,14 @@ def _raise_state_error(message, failure, T, P, *, where=None):
         message += f'; {where}, index={index}, T={broadcast_T[index]} K, P={broadcast_P[index]} Pa'
     raise ValueError(message) from None
 
-
 @_native_properties.cache_controls(_native_properties.SCO2_CACHE)
 def _prop(key: str, T_K: float, P_Pa: float) -> float:
-    """Cache scalar CoolProp queries for repeated identical (key, T, P)."""
     try:
         return _native_properties.cached_sco2(key, non_boolean_float(T_K), non_boolean_float(P_Pa))
     except _native_properties.StateError as error:
         raise ValueError(str(error)) from None
 
-
 def sco2_prop(key: str | tuple[str, ...], T_K, P_Pa):
-    """Scalar-OR-vectorised CoolProp query of `key` over (T, P).
-
-    The caller supplies inlet or local absolute pressure for the property
-    evaluation. Temperature and pressure may each be scalar or arrays:
-
-      * scalar T and scalar P  -> the cached scalar `_prop` (hot path, cached);
-      * any array T or P       -> a single vectorised CoolProp call, T and P
-        broadcast to a common shape (so a scalar P broadcasts across a T field,
-        and a per-cell P field is honoured cell-by-cell).
-
-    A tuple of keys queries one HEOS state per cell for all requested outputs;
-    its result has a leading property axis. A single key returns a float for
-    the all-scalar case, else an ndarray shaped like the broadcast of T and P.
-    """
     import numpy as _np
     T = _np.asarray(reject_boolean(T_K), dtype=float)
     P = _np.asarray(reject_boolean(P_Pa), dtype=float)
@@ -99,17 +69,6 @@ def sco2_prop(key: str | tuple[str, ...], T_K, P_Pa):
             (len(key),) + shape)
     return _np.asarray(out, dtype=float).reshape(shape)
 
-
-
-
-
-
-
-
-
-
-
-
 @lru_cache(maxsize=4096)
 def _sco2_temperature_cached(h_Jkg: float, P_Pa: float) -> float:
     _native_properties.sco2_scalar_pressure(float(P_Pa))
@@ -118,25 +77,16 @@ def _sco2_temperature_cached(h_Jkg: float, P_Pa: float) -> float:
     except _native_properties.StateError as error:
         raise ValueError(str(error)) from None
 
-
 def sco2_temperature(h_Jkg: float, P_Pa: float) -> float:
-    """Inverse T [K] = T(h, P) using CoolProp at supplied absolute pressure.
-
-    Validate both the supplied pressure and the returned temperature against
-    this module's state bounds.
-    """
     reject_boolean(h_Jkg)
     reject_boolean(P_Pa)
     return _sco2_temperature_cached(h_Jkg, P_Pa)
-
 
 sco2_temperature.cache_info = _sco2_temperature_cached.cache_info  # type: ignore[attr-defined]
 sco2_temperature.cache_clear = _sco2_temperature_cached.cache_clear  # type: ignore[attr-defined]
 sco2_temperature.cache_parameters = _sco2_temperature_cached.cache_parameters  # type: ignore[attr-defined]
 
-
 def sco2_temperature_from_enthalpy(h_Jkg, P_Pa):
-    """Scalar-or-field inverse ``T(h, P)`` using direct CoolProp."""
     import numpy as _np
     h = _np.asarray(reject_boolean(h_Jkg), dtype=float)
     P = _np.asarray(reject_boolean(P_Pa), dtype=float)

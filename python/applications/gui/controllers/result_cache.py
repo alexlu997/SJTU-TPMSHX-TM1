@@ -1,8 +1,3 @@
-"""Current 2D/3D results and rendered-tab state for the GUI.
-
-Window consumers use this store directly. ``RunHistory`` owns recent-run
-snapshots and their menu.
-"""
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -17,9 +12,7 @@ from tm1.data_types.compute_result import ComputeResult
 
 from PySide6.QtCore import QObject
 
-
 class ResultCache(QObject):
-    """One published result; a replacement invalidates rendered tabs."""
 
     MODES = ('2d', '3d')
 
@@ -30,11 +23,7 @@ class ResultCache(QObject):
         self._result_file: Path | None = None
         self._source_result_id: str = ''
         self._available_fields: frozenset[str] = frozenset()
-        # Which tabs have been drawn for the current result snapshot.
-        # Cleared when a new payload arrives so the canvas repaints.
         self._drawn_tabs: set = set()
-
-    # ------------------------------------------------------------------ result
 
     def _check_mode(self, mode: str) -> None:
         if mode not in self.MODES:
@@ -50,10 +39,6 @@ class ResultCache(QObject):
         source_result_id: str | None = None,
         available_fields: Iterable[str] = (),
     ) -> None:
-        """Store a fresh result for `mode`. Pass None to clear.
-
-        A non-None payload clears the drawn-tabs set for repainting.
-        """
         self._check_mode(mode)
         if payload is not None and result_file is not None:
             if not isinstance(source_result_id, str) or not source_result_id:
@@ -77,19 +62,16 @@ class ResultCache(QObject):
         return self._result if mode is None or mode == self._mode else None
 
     def result_file(self, mode: str | None = None) -> Path | None:
-        """Return the saved HDF5 file backing the active result, if any."""
         if self.get_result(mode) is None:
             return None
         return self._result_file
 
     def source_result_id(self, mode: str | None = None) -> str | None:
-        """Return the source result ID recorded for the backing HDF5 file, if any."""
         if self.get_result(mode) is None:
             return None
         return self._source_result_id or None
 
     def has_field(self, key: str, mode: str | None = None) -> bool:
-        """Return True if `key` is present in memory or in the backing result file."""
         result = self.get_result(mode)
         if result is None:
             return False
@@ -98,7 +80,6 @@ class ResultCache(QObject):
         return self._result_file is not None and key in self._available_fields
 
     def available_fields(self, mode: str | None = None) -> frozenset[str]:
-        """Return every display field key available in memory or in the backing file."""
         result = self.get_result(mode)
         if result is None:
             return frozenset()
@@ -108,7 +89,6 @@ class ResultCache(QObject):
         return frozenset(present)
 
     def read_field(self, key: str, mode: str | None = None) -> Any:
-        """Read one display field from memory or from the backing file on demand."""
         result = self.get_result(mode)
         if result is None:
             return None
@@ -129,7 +109,6 @@ class ResultCache(QObject):
         return None
 
     def load_all_fields(self, mode: str | None = None) -> dict[str, Any]:
-        """Return the full display-field dictionary, using full load_result when file-backed."""
         result = self.get_result(mode)
         if result is None:
             return {}
@@ -146,7 +125,6 @@ class ResultCache(QObject):
         return merged
 
     def clear(self, mode: Optional[str] = None) -> None:
-        """Clear one result, or all results and rendered-tab flags."""
         if mode is None:
             self._result = None
             self._mode = None
@@ -158,30 +136,22 @@ class ResultCache(QObject):
             self.set_result(mode, None)
 
     def has_results(self, mode: Optional[str] = None) -> bool:
-        """True if `mode` (or any mode if None) has a non-None result."""
         return self.get_result(mode) is not None
 
     def has_any_results(self) -> bool:
         return self.has_results(None)
 
-    # ------------------------------------------------------------------ tabs
-
     def mark_drawn(self, tab: str) -> None:
-        """Mark `tab` as having been drawn for the current result snapshot."""
         self._drawn_tabs.add(tab)
 
     def is_drawn(self, tab: str) -> bool:
         return tab in self._drawn_tabs
 
     def get_drawn_tabs(self) -> set:
-        """Return a copy of the drawn-tabs set."""
         return set(self._drawn_tabs)
 
     def replace_drawn_tabs(self, tabs: set) -> None:
-        """Replace the set after invalidating or rebuilding selected views."""
         self._drawn_tabs = set(tabs)
-
-    # ------------------------------------------------------------------ misc
 
     def __repr__(self) -> str:
         flags = ' '.join(

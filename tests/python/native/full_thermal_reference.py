@@ -1,17 +1,12 @@
-"""Independent selected enthalpy checks for full native runs."""
 import numpy as np
 
-
 def model_enthalpy(temperature, fluid):
-    """Integrate the existing polynomial with NumPy for independent evidence checks."""
     from tm1.physical_models.tpms_props import model_h_coefficients
     a, b, c, origin, reference = model_h_coefficients(fluid)
     integral = np.polynomial.Polynomial((a, b, c)).integ()
     return integral(np.asarray(temperature) - origin) - integral(reference - origin)
 
-
 def assert_selected_enthalpy(result):
-    """Check returned mixed enthalpy with the independent polynomial integral."""
     record = result.metadata['execution_record']
     native = result.boundary_fluxes['true_h']
     scale = record['numerics']['enthalpy_update_normalization']

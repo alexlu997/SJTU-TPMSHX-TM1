@@ -1,4 +1,3 @@
-"""Qt overlays drawn over a 3D viewport: colorbar, port chips, and lattice cards."""
 from __future__ import annotations
 
 import math
@@ -30,14 +29,12 @@ from .vis3d_constants import field_tick_format
 COLORBAR_WIDTH = 112
 COLORBAR_HEIGHT = 460
 
-
 def _font_families(*, export: bool) -> list[str]:
     if export:
         families = list(matplotlib_font_families())
         if families:
             return families
     return list(dict.fromkeys((*SCREEN_CHART_FAMILIES, *FONT_FAMILIES)))
-
 
 def _make_font(pixel_size: int, *, export: bool, weight: QFont.Weight | None = None, tnum: bool = False) -> QFont:
     font = QFont()
@@ -49,12 +46,10 @@ def _make_font(pixel_size: int, *, export: bool, weight: QFont.Weight | None = N
         font.setFeature(QFont.Tag("tnum"), 1)
     return font
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
-
 
 def _dot_pixmap(color_hex: str, diameter: float) -> QPixmap:
     side = int(diameter) + 3
@@ -70,7 +65,6 @@ def _dot_pixmap(color_hex: str, diameter: float) -> QPixmap:
     pixmap.setDevicePixelRatio(3)
     return pixmap
 
-
 def _format_unit(unit: str) -> str:
     clean = unit.strip()
     if not clean:
@@ -79,13 +73,11 @@ def _format_unit(unit: str) -> str:
         return clean
     return f"[{clean}]"
 
-
 def _fmt_iso(val: float, spec: str) -> str:
     text = spec.format(val)
     if text.startswith("-") and set(text[1:]) <= {"0", "."}:
         text = text[1:]
     return text.replace("-", MINUS)
-
 
 def colorbar_ticks(
     lo: float,
@@ -94,7 +86,6 @@ def colorbar_ticks(
     end_fmt: str | None = None,
     mid_fmt: str | None = None,
 ) -> list[tuple[float, str, bool]]:
-    """Build distinct colorbar tick labels, collapsing uniform ranges to one value."""
     span = hi - lo
     if not (math.isfinite(lo) and math.isfinite(hi)) or span <= max(abs(lo), abs(hi), 1.0) * 2e-6:
         fmt = end_fmt or "{:g}"
@@ -139,7 +130,6 @@ def colorbar_ticks(
         for idx, (val, label) in enumerate(zip(values, labels))
     ]
 
-
 def _format_triangles(count: int) -> str:
     if count >= 100_000:
         return f"{count / 1e6:.2f} M 三角面"
@@ -147,14 +137,12 @@ def _format_triangles(count: int) -> str:
         return f"{count / 1e3:.1f} k 三角面"
     return f"{count} 三角面"
 
-
 def _segment_intersects_rect(
     p0: tuple[float, float],
     p1: tuple[float, float],
     rect: QRect,
     pad: int = 0,
 ) -> bool:
-    """Return True if line segment ``[p0, p1]`` intersects ``rect`` expanded by ``pad``."""
     x_min = float(rect.left() - pad)
     x_max = float(rect.right() + pad)
     y_min = float(rect.top() - pad)
@@ -185,16 +173,13 @@ def _segment_intersects_rect(
                 t1 = min(t1, r)
     return t0 <= t1
 
-
 def _overlap_area(a: QRect, b: QRect) -> int:
     inter = a.intersected(b)
     if inter.isEmpty():
         return 0
     return inter.width() * inter.height()
 
-
 class _VerticalHairline(QWidget):
-    """Single-device-pixel vertical divider inside overlay chips."""
 
     def __init__(self, color_hex: str, height: int = 16, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -211,9 +196,7 @@ class _VerticalHairline(QWidget):
         painter.drawLine(QPointF(0.25, 0.0), QPointF(0.25, float(self.height())))
         painter.end()
 
-
 class _ThinProgressBar(QWidget):
-    """Compact 6 px progress bar used inside ``LatticeProgressCard``."""
 
     def __init__(self, tokens: Mapping[str, Any], width: int = 104, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -241,13 +224,7 @@ class _ThinProgressBar(QWidget):
             painter.drawRoundedRect(QRectF(0.0, 1.0, fill_w, 4.0), 2.0, 2.0)
         painter.end()
 
-
 class StudioColorbarCard(QFrame):
-    """Floating Style P2 vertical colorbar card for 3D fields.
-
-    Accepts an ISO 80000-1 rich-text symbol, physical unit, ``(vmin, vmax)`` range,
-    and one of the four curated colormap names in ``CURATED_COLORMAPS``.
-    """
 
     def __init__(
         self,
@@ -282,15 +259,12 @@ class StudioColorbarCard(QFrame):
         self.setFixedSize(COLORBAR_WIDTH, COLORBAR_HEIGHT)
 
     def colormap(self) -> str:
-        """Return the active colormap name."""
         return self._colormap
 
     def value_range(self) -> tuple[float, float]:
-        """Return the displayed ``(vmin, vmax)`` range."""
         return (self._vmin, self._vmax)
 
     def tick_labels(self) -> list[str]:
-        """Return the formatted tick strings currently displayed on the colorbar."""
         return [
             label
             for _val, label, _is_end in colorbar_ticks(
@@ -302,7 +276,6 @@ class StudioColorbarCard(QFrame):
         ]
 
     def set_export_mode(self, enabled: bool) -> None:
-        """Switch between on-screen sans-serif and publication export fonts."""
         self._export_mode = bool(enabled)
         self.update()
 
@@ -317,7 +290,6 @@ class StudioColorbarCard(QFrame):
         end_fmt: str | None = None,
         mid_fmt: str | None = None,
     ) -> None:
-        """Update symbol, unit, numeric range, and optionally the colormap."""
         if colormap is not None:
             self._validate_colormap(colormap)
             self._colormap = colormap
@@ -330,19 +302,16 @@ class StudioColorbarCard(QFrame):
         self.update()
 
     def set_range(self, vmin: float, vmax: float) -> None:
-        """Update the displayed numeric range ``(vmin, vmax)``."""
         self._vmin = float(vmin)
         self._vmax = float(vmax)
         self.update()
 
     def set_colormap(self, name: str) -> None:
-        """Select one of the four curated colormaps by name."""
         self._validate_colormap(name)
         self._colormap = name
         self.update()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the colorbar card."""
         self._tokens.update(tokens)
         self.update()
 
@@ -352,13 +321,11 @@ class StudioColorbarCard(QFrame):
         w, h = float(self.width()), float(self.height())
         t = self._tokens
 
-        # Card surface and 1-device-pixel border
         card_rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         painter.setBrush(QColor(t["popover"]))
         painter.setPen(QPen(QColor(t["border"]), 0.5))
         painter.drawRoundedRect(card_rect, 11.0, 11.0)
 
-        # Top-left ISO 80000-1 quantity symbol
         doc = QTextDocument()
         doc.setDocumentMargin(0)
         sym_font = _make_font(14, export=self._export_mode, weight=QFont.Weight.DemiBold)
@@ -374,7 +341,6 @@ class StudioColorbarCard(QFrame):
         doc.drawContents(painter)
         painter.restore()
 
-        # Top-right upright unit
         if self._unit:
             f_unit = _make_font(11, export=self._export_mode)
             painter.setFont(f_unit)
@@ -385,11 +351,9 @@ class StudioColorbarCard(QFrame):
                 self._unit,
             )
 
-        # Header divider
         painter.setPen(QPen(QColor(t["border"]), 0.5))
         painter.drawLine(QPointF(15.0, 41.0), QPointF(w - 15.0, 41.0))
 
-        # Vertical gradient bar
         bx, by, bw = 16.0, 56.0, 16.0
         bh = max(40.0, h - 76.0)
         cmap = mpl.colormaps[self._colormap]
@@ -406,7 +370,6 @@ class StudioColorbarCard(QFrame):
         painter.setPen(QPen(QColor(t["border_strong"]), 0.5))
         painter.drawPath(bar_path)
 
-        # Endpoint and interior ticks
         lo, hi = self._vmin, self._vmax
         span = hi - lo
         ticks = colorbar_ticks(lo, hi, end_fmt=self._end_fmt, mid_fmt=self._mid_fmt)
@@ -445,10 +408,8 @@ class StudioColorbarCard(QFrame):
                 f"Unsupported colormap {name!r}; expected one of {CURATED_COLORMAPS}"
             )
 
-
 @dataclass(frozen=True)
 class PortAnchor:
-    """Screen-space anchor for one 3D port label chip."""
 
     key: str
     label: str
@@ -457,9 +418,7 @@ class PortAnchor:
     inner: tuple[float, float] | None = None
     visible: bool = True
 
-
 class PortChip(QFrame):
-    """Floating pill chip showing a fluid-side color dot and port label."""
 
     def __init__(
         self,
@@ -494,17 +453,14 @@ class PortChip(QFrame):
         self.apply_theme(self._tokens)
 
     def set_label(self, text: str) -> None:
-        """Update the chip text and resize to fit."""
         self._label.setText(text)
         self.adjustSize()
 
     def set_side(self, side: str) -> None:
-        """Set the fluid side (``'A'`` or ``'B'``) that selects the dot color."""
         self._side = side
         self._refresh_dot()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the port chip."""
         self._tokens.update(tokens)
         self._apply_label_style(export=self._export_mode)
         self._refresh_dot()
@@ -512,7 +468,6 @@ class PortChip(QFrame):
         self.update()
 
     def set_export_mode(self, enabled: bool) -> None:
-        """Switch chip label typography between screen sans-serif and export fonts."""
         self._export_mode = bool(enabled)
         self._apply_label_style(export=self._export_mode)
         self.adjustSize()
@@ -540,7 +495,6 @@ class PortChip(QFrame):
         painter.drawRoundedRect(rect, 7.0, 7.0)
         painter.end()
 
-
 def place_port_chip(
     outer: tuple[float, float],
     chip_size: QSize | tuple[int, int],
@@ -552,14 +506,6 @@ def place_port_chip(
     gap: int = 12,
     arrow_clearance: int = 4,
 ) -> QRect:
-    """Compute a screen rectangle for a port chip that never covers its arrow.
-
-    Places the chip past ``outer`` along the outward direction ``outer - inner``
-    (or away from viewport center when ``inner`` is omitted). When the primary
-    placement leaves the safe viewport box or overlaps an obstacle, tests
-    perpendicular offsets around ``outer`` while rejecting placements that
-    intersect the arrow segment ``[inner, outer]``.
-    """
     tw, th = (
         (chip_size.width(), chip_size.height())
         if isinstance(chip_size, QSize)
@@ -578,7 +524,6 @@ def place_port_chip(
     dx = ox - float(ref[0])
     dy = oy - float(ref[1])
 
-    # Build ordered candidate placements: primary outward side first, then perpendicular sides.
     left_rect = QRect(int(round(ox - tw - gap)), int(round(oy - th / 2.0)), tw, th)
     right_rect = QRect(int(round(ox + gap)), int(round(oy - th / 2.0)), tw, th)
     above_rect = QRect(int(round(ox - tw / 2.0)), int(round(oy - th - gap)), tw, th)
@@ -587,8 +532,6 @@ def place_port_chip(
     if abs(dx) >= abs(dy):
         primary = left_rect if dx < 0.0 else right_rect
         perp = (above_rect, below_rect) if dy <= 0.0 else (below_rect, above_rect)
-        # Right-aligned or left-aligned perpendicular placements keep chips clear
-        # of a right-edge colorbar or left-edge toolbar without touching the arrow.
         edge_x = int(round(ox - tw)) if dx >= 0.0 else int(round(ox))
         aligned_above = QRect(edge_x, int(round(oy - th - gap)), tw, th)
         aligned_below = QRect(edge_x, int(round(oy + gap)), tw, th)
@@ -598,7 +541,6 @@ def place_port_chip(
         perp = (right_rect, left_rect) if dx >= 0.0 else (left_rect, right_rect)
         candidates = [primary, perp[0], perp[1]]
 
-    # Add obstacle-cleared nudges beside any obstacle blocking the primary/perpendicular slots.
     for obs in obstacles:
         for base in (above_rect, below_rect):
             if _overlap_area(base, obs) > 0:
@@ -636,9 +578,7 @@ def place_port_chip(
 
     return best_rect
 
-
 class PortChipOverlay(QWidget):
-    """Transparent overlay widget that anchors and lays out 3D port chips."""
 
     def __init__(
         self,
@@ -658,7 +598,6 @@ class PortChipOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
     def set_anchors(self, anchors: Sequence[PortAnchor]) -> None:
-        """Replace port anchors and reposition every chip."""
         self._anchors = list(anchors)
         active_keys = {a.key for a in self._anchors}
         for key in list(self._chips):
@@ -676,17 +615,14 @@ class PortChipOverlay(QWidget):
         self._relayout()
 
     def set_obstacles(self, rects: Sequence[QRect]) -> None:
-        """Set screen rectangles (such as colorbar or toolbars) that chips avoid."""
         self._obstacles = [QRect(r) for r in rects]
         self._relayout()
 
     def set_safe_margins(self, left: int, top: int, right: int, bottom: int) -> None:
-        """Set the viewport edge margins used during chip placement."""
         self._margins = (int(left), int(top), int(right), int(bottom))
         self._relayout()
 
     def chip_geometries(self) -> dict[str, QRect]:
-        """Return the current geometry of each visible port chip by key."""
         return {
             key: chip.geometry()
             for key, chip in self._chips.items()
@@ -694,14 +630,12 @@ class PortChipOverlay(QWidget):
         }
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to every port chip."""
         self._tokens.update(tokens)
         for chip in self._chips.values():
             chip.apply_theme(self._tokens)
         self._relayout()
 
     def set_export_mode(self, enabled: bool) -> None:
-        """Switch all port chips between screen and export typography."""
         for chip in self._chips.values():
             chip.set_export_mode(enabled)
         self._relayout()
@@ -731,9 +665,7 @@ class PortChipOverlay(QWidget):
             chip.setGeometry(rect)
             placed.append(rect.adjusted(-4, -4, 4, 4))
 
-
 class LatticeProgressCard(QFrame):
-    """Non-blocking lattice build progress card with cancel action (screen F20)."""
 
     cancel_requested = Signal()
 
@@ -781,17 +713,14 @@ class LatticeProgressCard(QFrame):
         self.apply_theme(self._tokens)
 
     def detail(self) -> str:
-        """Return the current build stage text."""
         return self._detail_label.text()
 
     def set_stage(self, domain_label: str, stage_label: str, step: int, total: int) -> None:
-        """Show the domain, the stage name and the stage count, for example ``壁面 2/5``."""
         self._detail_label.setText(f"{domain_label} · {stage_label} {step}/{total}")
         self._bar.set_progress(step / total)
         self.adjustSize()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the progress card."""
         self._tokens.update(tokens)
         t = self._tokens
         pm = _dot_pixmap(t["accent_fg"], 6.5)
@@ -826,9 +755,7 @@ class LatticeProgressCard(QFrame):
         painter.drawRoundedRect(rect, 9.0, 9.0)
         painter.end()
 
-
 class LatticeDomainCard(QFrame):
-    """Floating ready-state lattice domain and cache badge (screens F06 and F07)."""
 
     def __init__(
         self,
@@ -888,7 +815,6 @@ class LatticeDomainCard(QFrame):
         *,
         cached: bool,
     ) -> None:
-        """Show the domain name, its phase rule, the triangle count and the cache state."""
         self._domain_label.setText(domain_name)
         self._rule_label.setText(rule_html)
         self._tri_label.setText(_format_triangles(triangles))
@@ -897,7 +823,6 @@ class LatticeDomainCard(QFrame):
         self.adjustSize()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to the lattice domain card."""
         self._tokens.update(tokens)
         t = self._tokens
         self._domain_label.setStyleSheet(

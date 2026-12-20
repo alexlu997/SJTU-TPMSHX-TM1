@@ -1,4 +1,3 @@
-"""Submit, pause, resume and finish one full-domain calculation."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -14,9 +13,7 @@ from tm1.applications.gui.ui.icons import icon
 from tm1.applications.gui.ui.theme import get_theme
 from tm1.applications.gui.ui.ui_constants import HIGH_VELOCITY_NOTICE_MS, TOAST_MS_SHORT
 
-
 class SingleRun(QObject):
-    """Keep the captured inputs until the GUI receives the terminal outcome."""
 
     activity_changed = Signal()
 
@@ -160,7 +157,6 @@ class SingleRun(QObject):
             )
 
     def resume(self, checkpoint_file=None):
-        """Use the saved configuration and keep the current draft."""
         from tm1.applications.records import read_record
         from tm1.applications.gui.ui.background_tasks import has_active_tasks
         from tm1.data_types.compute_config import ComputeConfig
@@ -221,7 +217,6 @@ class SingleRun(QObject):
 
     def _start(self, config, directory, provenance, *, checkpoint_interval, saved_provenance,
                grid_cells=None, resume_checkpoint=None):
-        # A preflight or checkpoint dialog can run a nested Qt event loop.
         if self.window._close_pending or not self.is_idle():
             return False
         self._mode = provenance['mode']
@@ -247,7 +242,6 @@ class SingleRun(QObject):
         return True
 
     def last_log(self):
-        """Read the last 500,000 bytes of the current or last job log."""
         if self._job_id is None:
             return ''
         path = self.window.worker_link.store / self._job_id / 'child.log'
@@ -574,7 +568,6 @@ class SingleRun(QObject):
         self.activity_changed.emit()
 
     def _maybe_highvel_notice(self, compute_cfg):
-        """Report prescribed speeds; preparation resolves mass-flow speeds."""
         speeds = [(side, fluid.u_mps) for side, fluid in
                   (('A', compute_cfg.fluid_A), ('B', compute_cfg.fluid_B))
                   if fluid.mass_flow_kg_s is None]
@@ -588,13 +581,11 @@ class SingleRun(QObject):
             )
 
     def _preflight_3d(self, compute_cfg):
-        """Confirm large grids from the captured total cell counts."""
         solver = compute_cfg.solver
         Nx_u, Ny_u, Nz_u = solver.Nx, solver.Ny, solver.Nz
         est_cells = Nx_u * Ny_u * Nz_u
         if est_cells > 100_000:
             _expand = f"User grid {Nx_u}x{Ny_u}x{Nz_u}. "
-            # Estimate the working set with 50 float64 arrays per cell.
             _ram_gb = est_cells * 50 * 8 / 1e9
             reply = QMessageBox.question(
                 self.window, "Large 3D Grid",
@@ -612,11 +603,6 @@ class SingleRun(QObject):
         return True, est_cells, f"{Nx_u}×{Ny_u}×{Nz_u}"
 
     def validate_inputs(self):
-        """Check active fields before configuration capture.
-
-        Keep field errors and required blanks visible. A complete blank second
-        transverse span is valid.
-        """
         from html import escape
         from tm1.applications.gui.ui.window_config import LINE_EDITS, blank_second_span, field_active
 
@@ -628,14 +614,12 @@ class SingleRun(QObject):
                 continue
             le = getattr(window, name)
             if name in ('le_TinA', 'le_TinB', 'le_PinA', 'le_PinB'):
-                # The Compute shortcut can leave the inlet edit in focus.
                 window._field_validators[name]()
             if le.property('inpError') == 'true':
                 label = (le.accessibleName() or name)
                 val = le.text() or '(empty)'
                 bad.append((label, name, val))
             elif not le.text().strip() and not blank_second_span(window, name):
-                # Keep required empty fields in the same error list.
                 label = (le.accessibleName() or name)
                 bad.append((label, name, '(empty)'))
         if not bad:
@@ -662,7 +646,6 @@ class SingleRun(QObject):
         msg.setText(html)
         msg.setStandardButtons(QMessageBox.StandardButton.Ok)
         msg.exec()
-        # Focus the first invalid field so Tab navigation works from there.
         from tm1.applications.gui.ui.ui_builders import reveal_parameter
         first = getattr(window, bad[0][1])
         reveal_parameter(window, first)
@@ -671,7 +654,6 @@ class SingleRun(QObject):
         return False
 
     def _confirm_preflight(self, report):
-        """Show the findings from the worker and ask before starting a run with warnings."""
         errors, warnings, info = ([item['message'] for item in report[key]] for key in ('errors', 'warnings', 'info'))
         if not errors and not warnings:
             if info:

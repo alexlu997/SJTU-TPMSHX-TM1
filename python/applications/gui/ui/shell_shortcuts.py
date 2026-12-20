@@ -1,25 +1,20 @@
-"""Keyboard shortcut registration and navigation actions owner."""
 from __future__ import annotations
 
 from PySide6.QtGui import QKeySequence, QShortcut
 
-
 class ShellShortcuts:
-    """Owner of main-window keyboard shortcuts."""
 
     def __init__(self, window) -> None:
         self.window = window
         self._scrub_idx = -1
 
     def track(self, key: str, slot) -> QShortcut:
-        """Create a QShortcut on the window and register it with SignalRouter."""
         sc = QShortcut(QKeySequence(key), self.window)
         sc.activated.connect(slot)
         self.window.signals.adopt(sc.activated, slot, sender=sc)
         return sc
 
     def setup(self) -> None:
-        """Bind all desktop workbench keyboard shortcuts."""
         window = self.window
         ts = self.track
         ts("Ctrl+R", window.single_run.submit)
@@ -44,7 +39,6 @@ class ShellShortcuts:
         ts("Ctrl+Down", lambda: self.cycle_tab(+1))
 
     def set_fluid(self, side: str, fluid_name: str) -> None:
-        """Quick-switch channel A or B working fluid via Alt+digit."""
         combo = getattr(self.window, f"combo_fluid{side}", None)
         if combo is None:
             return
@@ -53,7 +47,6 @@ class ShellShortcuts:
             combo.setCurrentIndex(idx)
 
     def cycle_density(self, step: int) -> None:
-        """Cycle compact / cozy / comfortable density with wraparound."""
         from tm1.applications.gui.ui.theme import get_density
 
         order = ("compact", "cozy", "comfortable")
@@ -65,7 +58,6 @@ class ShellShortcuts:
         self.window.appearance.set_density(order[(idx + step) % len(order)])
 
     def cycle_tab(self, step: int) -> None:
-        """Cycle enabled workbench pages with Ctrl+Up / Ctrl+Down."""
         window = self.window
         order = ("layout", "result", "pareto", "qd")
         btn_map = {

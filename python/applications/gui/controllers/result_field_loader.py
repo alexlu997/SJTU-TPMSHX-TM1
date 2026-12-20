@@ -1,4 +1,3 @@
-"""Read saved HDF5 result summaries, single fields, and full field sets for the GUI."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,7 +24,6 @@ _DIRECT_RESULT_FIELDS = frozenset({
     'h_vA', 'h_vB',
 })
 
-
 def _read_checked(reader, result_file: str | Path, field_name: str, expected_result_id: str) -> np.ndarray:
     selected = reader(result_file, field_name)
     if selected.source_result_id != expected_result_id:
@@ -35,13 +33,11 @@ def _read_checked(reader, result_file: str | Path, field_name: str, expected_res
         )
     return selected.values
 
-
 def build_saved_compute_result(
     result_file: str | Path,
     *,
     metrics_file: str | Path | None = None,
 ) -> tuple[str, ComputeResult, str, tuple[str, ...]]:
-    """Build a lightweight ComputeResult from a saved HDF5 header and required metrics.json."""
     path = Path(result_file)
     metrics_path = path.with_name('metrics.json') if metrics_file is None else Path(metrics_file)
     header = load_result_header(path)
@@ -70,7 +66,6 @@ def build_saved_compute_result(
             available.append('t_mm')
     return mode, compute_result, header.result_id, tuple(dict.fromkeys(available))
 
-
 def read_saved_display_field(
     result_file: str | Path,
     field_key: str,
@@ -78,7 +73,6 @@ def read_saved_display_field(
     mode: str,
     expected_result_id: str,
 ) -> np.ndarray:
-    """Read one display field from a saved result file through the selected-field reader."""
     if field_key in _DIRECT_RESULT_FIELDS:
         return _read_checked(load_result_field, result_file, field_key, expected_result_id)
     if field_key == 'P_fA':
@@ -109,14 +103,12 @@ def read_saved_display_field(
         return reject_boolean(_read_checked(load_result_design_field, result_file, 't_field_m', expected_result_id)) * 1e3
     raise KeyError(field_key)
 
-
 def load_all_saved_display_fields(
     result_file: str | Path,
     *,
     mode: str,
     expected_result_id: str,
 ) -> dict[str, Any]:
-    """Read every display field from a saved result file through the full load_result path."""
     result = load_result(result_file)
     if result.result_id != expected_result_id:
         raise ValueError(

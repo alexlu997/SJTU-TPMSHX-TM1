@@ -1,4 +1,4 @@
-"""Real 2D/3D public solves share a process, but never per-run state."""
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 from threading import Barrier
@@ -14,9 +14,22 @@ from tm1.postprocess.api import evaluate
 from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 from tests.python.integration_tm1.integration_support import baseline_config
-from tests.python.integration_tm1.test_public_api import assert_slots
 from tests.python.cases_3d import small_air_config
 
+
+def assert_slots(actual, expected):
+    if isinstance(expected, Mapping):
+        for key, value in expected.items():
+            assert key in actual, key
+            assert_slots(actual[key], value)
+    elif isinstance(expected, (list, tuple)):
+        assert len(actual) == len(expected)
+        for left, right in zip(actual, expected):
+            assert_slots(left, right)
+    elif isinstance(expected, (np.ndarray, int, float, np.number)):
+        np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10, equal_nan=True)
+    else:
+        assert actual == expected
 
 @pytest.mark.slow
 def test_real_parallel_cases_and_cancelled_peer():
@@ -35,8 +48,6 @@ def test_real_parallel_cases_and_cancelled_peer():
             nonlocal first
             if first:
                 first = False
-                # Exercise the run-local warning registry with the same key
-                # in all three real executions, including the cancelled one.
                 assert record_warning('isolation-probe', f'isolation notice {index}')
                 rendezvous.wait()
             return index == 2
@@ -71,7 +82,6 @@ def test_real_parallel_cases_and_cancelled_peer():
             assert_slots(getattr(cases[index], field.name), snapshots[index][field.name])
         for name, value in result.fields.items():
             if isinstance(value, np.ndarray) and np.shares_memory(value, expected.fields[name]):
-                # Fixed design inputs can share immutable buffers between runs.
                 assert any(isinstance(source, np.ndarray) and np.shares_memory(value, source)
                            for source in cases[index].design_fields.values()), name
                 assert not value.flags.writeable and not expected.fields[name].flags.writeable

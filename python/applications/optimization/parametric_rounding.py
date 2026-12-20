@@ -1,9 +1,3 @@
-"""Pure unidirectional manufacturable geometry rounding for parametric_v1 designs.
-
-This module implements exact Decimal half-up rounding, inward bound clamping,
-paired-port edge rounding, and fixed-template edge rounding. It never imports
-parametric_space or parametric_fine_check and never calls check_analytic_feasibility.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -33,9 +27,7 @@ ROUNDING_RULES_SPEC: dict[str, Any] = {
 _OUTER_DIM_VARS = frozenset({'L_dom_m', 'H_dom_m', 'Lz_m'})
 _PORT_ROUNDED_VARS = frozenset({'w_frac', 'in_ctr_frac', 'out_ctr_frac'})
 
-
 def _cross_spans_for_rounding(direction: int, L_dom: float, H_dom: float, Lz: float) -> tuple[float, float]:
-    """Return (cross1_span, cross2_span) matching native 3D preparation."""
     axis = int(direction) // 2
     if axis == 0:
         return float(H_dom), float(Lz)
@@ -43,17 +35,14 @@ def _cross_spans_for_rounding(direction: int, L_dom: float, H_dom: float, Lz: fl
         return float(L_dom), float(Lz)
     return float(L_dom), float(H_dom)
 
-
 def _decimal_frac_in_bounds(
     num_dec: Decimal,
     den_dec: Decimal,
     lo: float,
     hi: float,
 ) -> float:
-    """Convert exact Decimal ratio num_dec / den_dec to float, clamping only 1-ULP boundary drift."""
     val = float(num_dec / den_dec)
     return min(max(val, float(lo)), float(hi))
-
 
 def _round_decimal_in_bounds(
     raw_val: float,
@@ -61,7 +50,6 @@ def _round_decimal_in_bounds(
     hi: float,
     step: Decimal,
 ) -> tuple[float | None, bool, bool]:
-    """Round raw_val to an integer multiple of step using exact Decimal bounds, clamping inward to [lo, hi]."""
     lo_d = Decimal(str(float(lo)))
     hi_d = Decimal(str(float(hi)))
     raw_d = Decimal(str(float(raw_val)))
@@ -86,17 +74,14 @@ def _round_decimal_in_bounds(
     val_f = min(max(float(Decimal(k_use) * step), float(lo)), float(hi))
     return val_f, (k_use != k_near), True
 
-
 def _is_full_open_pair(ctr_frac: float, w_frac: float) -> bool:
     return abs(float(w_frac) - 1.0) <= 1e-12 and abs(float(ctr_frac) - 0.5) <= 1e-12
-
 
 def _decimal_int_w_bounds(
     span_mm: Decimal,
     s_max: int,
     w_bounds: tuple[float, float] | None,
 ) -> tuple[int, int]:
-    """Return exact integer millimeter width bounds [w_min, w_max] inside [1, s_max] and optional w_bounds."""
     w_min = 1
     w_max = s_max
     if w_bounds is not None:
@@ -114,14 +99,12 @@ def _decimal_int_w_bounds(
             w_max += 1
     return w_min, w_max
 
-
 def _decimal_int_elo_bounds(
     w_mm: int,
     span_mm: Decimal,
     s_max: int,
     ctr_bounds: tuple[float, float] | None,
 ) -> tuple[int, int]:
-    """Return exact integer lower-edge bounds [elo_min, elo_max] for width w_mm inside [0, s_max] and ctr_bounds."""
     elo_min = 0
     elo_max = s_max - w_mm
     if elo_min > elo_max:
@@ -143,19 +126,16 @@ def _decimal_int_elo_bounds(
             elo_max += 1
     return elo_min, elo_max
 
-
 def _best_elo_for_width(
     raw_ctr_mm: Decimal,
     w_mm: int,
     elo_min: int,
     elo_max: int,
 ) -> tuple[int, bool]:
-    """Return nearest integer lower edge (half-up on ties) clamped to [elo_min, elo_max], and whether clamped."""
     target = raw_ctr_mm - Decimal(w_mm) / Decimal('2')
     near = int(target.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     use = min(max(near, elo_min), elo_max)
     return use, (use != near)
-
 
 def _round_single_port_edges_mm(
     ctr_frac: float,
@@ -165,11 +145,6 @@ def _round_single_port_edges_mm(
     w_bounds: tuple[float, float] | None = None,
     ctr_bounds: tuple[float, float] | None = None,
 ) -> tuple[int, int, bool, bool, bool]:
-    """Round one local port's two physical edges (e_lo, e_hi) to integer mm inside span_m and optional box bounds.
-
-    Returns (e_lo, e_hi, w_clamped, ctr_clamped, ok). Width is integer mm (e_hi - e_lo >= 1) and
-    center (e_lo + e_hi) / 2 lies on a 0.5 mm step.
-    """
     span_mm = Decimal(str(float(span_m))) * Decimal('1000')
     s_max = int(span_mm.to_integral_value(rounding=ROUND_FLOOR))
     if s_max < 1:
@@ -240,7 +215,6 @@ def _round_single_port_edges_mm(
                 ctr_clamped = c_clamped or ((e_lo + e_hi) != (u_lo + u_hi) and not w_clamped)
     return e_lo, e_hi, w_clamped, ctr_clamped, True
 
-
 def _round_paired_ports_edges_mm(
     in_ctr_frac: float,
     out_ctr_frac: float,
@@ -251,10 +225,6 @@ def _round_paired_ports_edges_mm(
     in_ctr_bounds: tuple[float, float] | None = None,
     out_ctr_bounds: tuple[float, float] | None = None,
 ) -> tuple[int, int, int, int, list[str], bool]:
-    """Jointly round inlet and outlet edges sharing one integer width w_mm inside box bounds.
-
-    Returns (in_e_lo, in_e_hi, out_e_lo, out_e_hi, clamped_vars, ok).
-    """
     span_mm = Decimal(str(float(span_m))) * Decimal('1000')
     s_max = int(span_mm.to_integral_value(rounding=ROUND_FLOOR))
     if s_max < 1:
@@ -348,12 +318,10 @@ def _round_paired_ports_edges_mm(
                     clamped.append('out_ctr_frac')
     return in_lo, in_hi, out_lo, out_hi, clamped, True
 
-
 def round_parametric_geometry_details(
     space: Any,
     x_decision: Sequence[float] | np.ndarray,
 ) -> dict[str, Any]:
-    """Perform pure manufacturable geometry rounding without running analytic feasibility checks."""
     raw_params = space.decode_decision(x_decision)
     raw_x = [float(v) for v in np.asarray(x_decision, dtype=np.float64).tolist()]
     raw_tpl = deepcopy(space.port_template)
@@ -617,15 +585,10 @@ def round_parametric_geometry_details(
         'bound_clamped_variables': bound_clamped,
     }
 
-
 def round_parametric_geometry(
     space: Any,
     x_decision: Sequence[float] | np.ndarray,
 ) -> tuple[list[float] | None, dict[str, Any] | None, dict[str, Any] | None, bool, list[str]]:
-    """Round continuous parametric geometry to manufacturable steps without analytic screening.
-
-    Returns ``(rounded_x, rounded_port_template, rounded_port_lengths_mm, ok, reasons)``.
-    """
     details = round_parametric_geometry_details(space, x_decision)
     return (
         details['rounded_x_decision'],

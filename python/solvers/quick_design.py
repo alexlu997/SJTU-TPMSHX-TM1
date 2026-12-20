@@ -1,4 +1,3 @@
-"""Run a saved Quick Design case and assemble its solver result."""
 from collections.abc import Mapping
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -12,7 +11,6 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from tm1.physical_models.fluid_props import Props
 from tm1.run_control.run_warnings import current_warnings, range_context, range_diagnostics, record_sample, warning_scope
 from .stage_execution import stage_notice
-
 
 def _saved_case(case):
     from tm1.data_types.persistence_validation import (
@@ -31,7 +29,6 @@ def _saved_case(case):
     fractions = p.get('inlet_pressure_fractions')
     if not isinstance(fractions, Mapping) or set(fractions) != {'A', 'B'} or any(not np.isscalar(v) for v in fractions.values()):
         raise ValueError('quick-design requires prepared nonnegative inlet pressure fractions')
-    # The native stage checks each saved model name, version and fluid.
     if not case.model_refs:
         raise ValueError('quick-design model resources are incomplete')
     fixed = case.design_fields
@@ -50,7 +47,6 @@ def _saved_case(case):
             raise ValueError(f'prepared {axis} grid disagrees with physical extent')
     return shape, p, op, widths, fixed
 
-
 def _record_pass(records):
     for key, sample in records.items():
         if key[:2] == ('nu', 'sco2'):
@@ -58,9 +54,7 @@ def _record_pass(records):
             record_quick_sco2_pr_notice()
         record_sample(key, sample)
 
-
 def _initial_fields(parameters, shape):
-    """Read the saved warm-start fields before the native solve."""
     seed = parameters['initial_fields']
     if seed is None:
         return
@@ -68,7 +62,6 @@ def _initial_fields(parameters, shape):
         raise ValueError('quick-design warm start disagrees with prepared grid')
     for value in seed:
         yield np.array(reject_boolean(value), dtype=np.float64, order='C', copy=True)
-
 
 def _saved_controls(parameters, check_native_size):
     settings = parameters['controls']
@@ -80,9 +73,7 @@ def _saved_controls(parameters, check_native_size):
             if not isinstance(value, int) or value <= 0:
                 raise ValueError('invalid quick-design numerical controls')
             check_native_size(value)
-    # The native stage compares the flow direction with the arrangement.
     return settings
-
 
 def run_case(case, control):
     control.check_cancelled()
@@ -99,14 +90,12 @@ def run_case(case, control):
             model_refs=case.model_refs,
             range_output=lambda: pass_ranges if current_warnings() is not None else None)
     finally:
-        # Keep earlier observations if a later native range query fails.
         for records in pass_ranges:
             _record_pass(records)
     if not pass_ranges:
         from tm1.physical_models.design_fluids import record_native_design_ranges
     pass_info = []
     for index, (native_pass, decision) in enumerate(zip(output.passes, output.decisions, strict=True)):
-        # The native stage decides the convergence of each pass.
         pass_info.append(dict(converged=decision['converged'], iterations=native_pass.iterations,
                               residual=native_pass.residual, delegated_to_2d=decision['delegated_to_2d']))
         if not pass_ranges:
@@ -140,14 +129,11 @@ def run_case(case, control):
                         notices=output.notices, native_metadata=dict(solver_abi=solver.abi, capability='quick_design_v1',
                                                                      temperature_algorithm=output.algorithm))
 
-
 _NOTICE_TEXT = {'quick.thermal_budget': 'Quick-design thermal solve did not converge.'}
-
 
 def field_result(case, fields, props_a, props_b, u_a, u_b, pass_info, *,
                  pressure, backend_id, field_metadata, result_id, native_metadata=None, effective_settings=None,
                  diagnostic_records=None, notices=()):
-    """Assemble the result. notices are the native stage decisions in their native order."""
     op = SimpleNamespace(**case.parameters['operating_point'])
     converged = bool(pass_info[-1]['converged'])
     messages = []

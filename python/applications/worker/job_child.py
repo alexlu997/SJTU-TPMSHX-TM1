@@ -1,4 +1,3 @@
-"""Run one validated route and publish its terminal outcome before exit."""
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -15,7 +14,6 @@ from tm1.file_io.text_file import read_json
 from tm1.run_control.module_ports import RunControl
 from .job_store import SAMPLES, bounded_event_data, failed, publish, supported_actions
 
-
 @dataclass
 class RouteContext:
     control: RunControl
@@ -30,7 +28,6 @@ class RouteContext:
     def lock_output(self, directory, *, new):
         self.locks.enter_context(hold_output_dir(directory, new=new, cli=self.cli))
         self.output_directory = Path(directory)
-
 
 class ChildChannel:
     def __init__(self, stream):
@@ -89,9 +86,7 @@ class ChildChannel:
             self.samples.clear()
             self._send('child.terminal', {})
 
-
 def run(reader, writer, directory):
-    """Keep the liveness lock through the complete route and output commit."""
     catalog = Catalog()
     channel = ChildChannel(writer)
     start, pause, cancel = Event(), Event(), Event()

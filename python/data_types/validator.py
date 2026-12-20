@@ -1,13 +1,3 @@
-"""Pure-function domain validation + helpers for TPMS HX.
-
-Phase 4 of 2026-05-06 main.py refactor (audit fix #4). See
-``domain/__init__.py`` for the rationale and high-level surface.
-
-Every function here is **Qt-free**: takes scalars / dicts, returns
-scalars / dicts / list of :class:`Warning`. No widget access, no
-side effects. This is what ``Main_Menu`` calls *after* it has
-collected the user's text from ``QLineEdit.text()``.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,18 +11,8 @@ import numpy as np
 from tm1.model_configs.df_domain import TRAIN_L_NODES, TRAIN_T_NODES
 from tm1.model_configs.units import CELSIUS_ZERO_K
 
-
-# ---------------------------------------------------------------- types
-
-
 @dataclass
 class Warning:
-    """One domain warning. Severity is informational only — the GUI
-    decides how to render it (status bar flash vs modal vs red border).
-
-    ``code`` is a short identifier (e.g. ``'t_over_L_extrapolation'``)
-    for programmatic filtering / unit testing without string matching.
-    """
     code: str
     message: str
     severity: str = 'warn'   # 'info' | 'warn' | 'error'
@@ -40,28 +20,10 @@ class Warning:
     def __str__(self) -> str:   # pragma: no cover (cosmetic)
         return f'[{self.severity}] {self.code}: {self.message}'
 
-
-# ---------------------------------------------------------------- geometry
-
-
 def validate_geometry(L_dom: float, H_dom: float, Lz_dom: Optional[float],
                       L_cell_mm: float, t_mm: float,
                       ks: float = 16.0,
                       is_3d: bool = False) -> List[Warning]:
-    """Sanity-check the geometric inputs. Returns a (possibly empty)
-    list of warnings; raises ``ValueError`` only on hard nonsense
-    (e.g. zero cell size).
-
-    Hard rules (raise):
-      * ``L_dom``, ``H_dom``, ``L_cell_mm``, ``t_mm``, ``ks`` all > 0
-      * 3D mode requires ``Lz_dom > 0``
-
-    Soft rules (warn):
-      * ``(L_cell_mm, t_mm)`` outside the current fixed geometry/D-F grid.
-        Nu and experimental-calibration applicability remain separate checks.
-      * ``L_cell_mm > min(L_dom, H_dom) * 1000`` — cell larger than a
-        domain dimension means single-cell HX, results untrustworthy.
-    """
     for name, v in (('L_dom', L_dom), ('H_dom', H_dom),
                     ('L_cell_mm', L_cell_mm), ('t_mm', t_mm),
                     ('ks', ks)):
@@ -90,17 +52,8 @@ def validate_geometry(L_dom: float, H_dom: float, Lz_dom: Optional[float],
 
     return out
 
-
 def geometry_extrapolation_warning(L_cell_mm: float,
                                     t_mm: float) -> Optional[Warning]:
-    """Check the fixed geometry/D-F grid, including interpolated points.
-
-    This is not the applicability envelope of a Nu correlation or an
-    experimental correction; those are checked by their selected models.
-
-    Lighter-weight than full ``validate_geometry`` — used by the live
-    UI to flash an inline tip without recomputing every check.
-    """
     L_train = TRAIN_L_NODES
     t_train = TRAIN_T_NODES
     in_L = L_train[0] <= L_cell_mm <= L_train[-1]
@@ -113,23 +66,10 @@ def geometry_extrapolation_warning(L_cell_mm: float,
         f'[{L_train[0]}, {L_train[-1]}] × [{t_train[0]}, {t_train[-1]}] mm. '
         'Nu correlations and experimental corrections have separate applicability limits.')
 
-
-# ---------------------------------------------------------------- physics
-
-
 def compute_volumetric_htc(A_0: float, H_sf: float) -> float:
-    """Convert face HTC [W/(m²·K)] to volumetric HTC [W/(m³·K)].
-
-    ``h_v = A_0 * H_sf`` where ``A_0`` is the specific surface area
-    [m²/m³] from the TPMS geometry.
-    """
     if A_0 < 0 or H_sf < 0:
         raise ValueError(f'A_0={A_0}, H_sf={H_sf} must both be >= 0')
     return float(A_0) * float(H_sf)
-
-
-# ---------------------------------------------------------------- direction maps
-
 
 _INLET_WALL = {0: 'left', 1: 'right',
                2: 'bottom', 3: 'top',
@@ -143,13 +83,7 @@ _CROSS_AXES = {
     4: ('X', 'Y'), 5: ('X', 'Y'),
 }
 
-
 def wall_for_dir(d: int, role: str = 'inlet') -> str:
-    """Map flow-axis index ``d`` (0..5) and role to wall name.
-
-    ``d``: 0=+x 1=-x 2=+y 3=-y 4=+z 5=-z
-    ``role``: ``'inlet'`` or ``'outlet'``
-    """
     if d not in _INLET_WALL:
         raise ValueError(f'unknown direction {d}, expected 0-5')
     if role == 'inlet':
@@ -158,36 +92,15 @@ def wall_for_dir(d: int, role: str = 'inlet') -> str:
         return _OUTLET_WALL[d]
     raise ValueError(f"role must be 'inlet' or 'outlet', got {role!r}")
 
-
 def cross_axes_for_dir(d: int) -> Tuple[str, str]:
-    """Return (cross1, cross2) axis labels for flow-axis index ``d``.
-
-    The UI's ``in_ctr/in_w`` always controls ``cross1`` (e.g. Y for
-    x-flow); ``in_z_ctr`` always controls ``cross2`` (e.g. Z for x-flow).
-    """
     if d not in _CROSS_AXES:
         raise ValueError(f'unknown direction {d}, expected 0-5')
     return _CROSS_AXES[d]
-
-
-# ---------------------------------------------------------------- pipe config
-
 
 def validate_pipe_config(cfg: Dict[str, object],
                          L_dom: float, H_dom: float,
                          Lz_dom: Optional[float] = None,
                          is_3d: bool = False) -> List[Warning]:
-    """Sanity-check a pipe BC dict (output of ``Main_Menu._fluid_config``).
-
-    cfg keys: ``dir`` (0-5), ``in_ctr``, ``in_w``, ``out_ctr``, ``out_w``,
-    optional ``in_z_ctr``, ``in_z_w``, ``out_z_ctr``, ``out_z_w``.
-
-    Checks:
-      * inlet/outlet centre ± width/2 stays inside the cross-axis range
-      * width > 0
-      * optional second-cross-axis fields are complete and in range in 3D
-      * 2D accepts only x/y directions; 3D also accepts z directions
-    """
     out: List[Warning] = []
     d = cfg.get('dir', 0)
     if isinstance(d, bool) or not isinstance(d, Integral):
@@ -208,7 +121,6 @@ def validate_pipe_config(cfg: Dict[str, object],
             f'2D pipe direction {d} must be in 0..3', severity='error'))
         return out
 
-    # Cross axis 1 length depends on flow axis
     cross1_len = {0: H_dom, 1: H_dom,
                   2: L_dom, 3: L_dom,
                   4: L_dom, 5: L_dom}[d]
@@ -219,7 +131,6 @@ def validate_pipe_config(cfg: Dict[str, object],
 
     for io in ('in', 'out'):
         try:
-            # float itself validates arbitrary external values in this try block.
             ctr = float(cast(Any, cfg.get(f'{io}_ctr', 0.0)))
             w = float(cast(Any, cfg.get(f'{io}_w', 0.0)))
         except (TypeError, ValueError):
@@ -298,10 +209,6 @@ def validate_pipe_config(cfg: Dict[str, object],
                     severity='error'))
     return out
 
-
-# ---------------------------------------------------------------- unit parser
-
-
 _UNIT_LENGTH_DEC = {
     'm': (Decimal('1'), Decimal('1')),
     'cm': (Decimal('1'), Decimal('100')),
@@ -351,44 +258,29 @@ _UNIT_CONDUCTIVITY_DEC = {
 _CELSIUS_ZERO_DEC = Decimal(str(CELSIUS_ZERO_K))
 
 TempUnit = Literal['K', 'C']
-# Addition, subtraction and normalize() in this context do not round and do not overflow.
 EXACT_CONTEXT = Context(prec=MAX_PREC, Emax=MAX_EMAX, Emin=MIN_EMIN)
 
-
 def convert_temp_decimal(value: Decimal, from_unit: TempUnit, to_unit: TempUnit) -> Decimal:
-    """Convert a temperature between K and degrees Celsius without rounding."""
     if from_unit == to_unit:
         return value
     if from_unit == 'C':
         return EXACT_CONTEXT.add(value, _CELSIUS_ZERO_DEC)
     return EXACT_CONTEXT.subtract(value, _CELSIUS_ZERO_DEC)
 
-
 def temp_text_to_kelvin(text: str, unit: TempUnit) -> Decimal:
-    """Read one inlet temperature text in the given unit and return kelvin."""
     raw = str(text).strip()
-    # Compute and Save read this text with float(). Accept the same syntax, then convert the exact Decimal.
     float(raw)
     try:
-        # Decimal() rejects an exponent outside its range, for example 1e-9999999999999999999.
         return convert_temp_decimal(Decimal(raw), unit, 'K')
     except InvalidOperation as exc:
         raise ValueError(f"could not convert string to float: {raw!r}") from exc
 
-
 def kelvin_to_display(kelvin, unit: TempUnit):
-    """Map result temperatures in K (float or ndarray) to the display unit.
-
-    Use one binary64 subtraction for fields, color limits, hover, probe and readout.
-    Compute color limits in K, then map them with this function.
-    """
     return np.subtract(kelvin, CELSIUS_ZERO_K, dtype=np.float64) if unit == 'C' else kelvin
-
 
 def parse_unit_decimal(raw_text: str, unit_text: str,
                        family: str, target_unit: Optional[str] = None,
                        temp_unit: TempUnit = 'K') -> Optional[Decimal]:
-    """Convert ``raw_text [unit_text]`` to ``target_unit`` with exact Decimal factors."""
     try:
         dec = Decimal(str(raw_text).strip())
     except (InvalidOperation, ValueError):
@@ -410,7 +302,6 @@ def parse_unit_decimal(raw_text: str, unit_text: str,
             table, default_target = _UNIT_MASS_FLOW_DEC, 'kg/s'
             target = (target_unit or default_target).lower()
         else:
-            # Preserve SI prefix case. Accept the unit on the form and its slash notation.
             table = _UNIT_CONDUCTIVITY_DEC
             u = unit_text.strip().replace(' ', '').replace('·', '')
             target = (target_unit or 'W/(m·K)').replace(' ', '').replace('·', '')
@@ -432,34 +323,16 @@ def parse_unit_decimal(raw_text: str, unit_text: str,
         return None
     raise ValueError(f"unknown family {family!r}")
 
-
 def parse_unit_value(value: float, unit_text: str,
                      family: str, target_unit: Optional[str] = None,
                      temp_unit: TempUnit = 'K') -> Optional[float]:
-    """Convert ``value [unit_text]`` to ``target_unit`` for ``family``.
-
-    Returns the converted scalar in ``target_unit``, or ``None`` if the
-    unit token is unrecognised for the family.
-
-    Temperature handling honours the GUI's current display toggle
-    (``temp_unit``): if ``temp_unit='K'`` the return is Kelvin even if
-    the user typed 25 °C. ``target_unit`` is ignored for temp.
-    """
     converted = parse_unit_decimal(
         repr(float(value)), unit_text, family,
         target_unit=target_unit, temp_unit=temp_unit,
     )
     return None if converted is None else float(converted)
 
-
 def format_unit_value(value: float, family: str) -> str:
-    """Format a parsed value for UI display.
-
-    Counts → ``int`` string.  Values outside ``[0.01, 1000)`` use
-    ``%.6g`` (compact scientific).  Everything else uses ``%.4g``.
-    Centralises the format heuristic that was inline in
-    ``Main_Menu._install_inline_unit_parser`` pre-C5.
-    """
     if family == 'count':
         return f"{int(round(value))}"
     if abs(value) >= 1000 or abs(value) < 0.01:

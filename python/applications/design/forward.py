@@ -1,4 +1,3 @@
-"""Quick design through public preparation, solver and postprocessing APIs."""
 from dataclasses import dataclass, field
 from uuid import uuid4
 from tm1.run_control.module_ports import RunControl
@@ -24,7 +23,6 @@ class ForwardResult:
     run_status: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     energy_imbalance: MetricValue | None = None
-    # Typed records {code, message, details}: the preparation records, then the solver records.
     diagnostic_records: tuple = ()
     drag_basis: dict | None = None
 

@@ -1,4 +1,3 @@
-"""Read the recorded identity, evidence and outputs of each supported application record."""
 from pathlib import Path
 import re
 from typing import TypedDict
@@ -6,7 +5,6 @@ from typing import TypedDict
 from tm1.data_types.portable_data import mutable_data
 from tm1.file_io.text_file import read_json
 from tm1.postprocess.claims import claim_fields
-
 
 class RecordView(TypedDict):
     kind: str
@@ -23,16 +21,13 @@ class RecordView(TypedDict):
     claims: object
     body: dict
 
-
 def _missing(reason='the file does not record this value'):
     return dict(status='not_recorded', reason=reason)
-
 
 def _view(kind, fmt, body, **values):
     result = {key: _missing() for key in RecordView.__annotations__}
     result.update(kind=kind, format=fmt, body=body, outputs={}, **values)
     return result
-
 
 def _field(path, metrics_file, *, include_model_parameters=True):
     from tm1.applications.result_adapter import validate_result_metrics
@@ -63,7 +58,6 @@ def _field(path, metrics_file, *, include_model_parameters=True):
     view['outputs'] = outputs
     return view
 
-
 def _run(path):
     from tm1.applications.execution.recovery import RUN_FILES, read_run_record
     record, body = read_run_record(path)
@@ -93,7 +87,6 @@ def _run(path):
                        if (path.parent / name).is_file()}
     return view
 
-
 def _condition(directory, row):
     from tm1.file_io.result_io import load_result_header
     evidence = None
@@ -106,9 +99,7 @@ def _condition(directory, row):
                           applicability_evidence=evidence)
     return dict(row, claims=claims)
 
-
 _OPTIMIZATION_FORMATS = ('optimization_v1', 'optimization_parametric_v1')
-
 
 def _optimization(path, kind):
     data = read_json(path)
@@ -182,7 +173,6 @@ def _optimization(path, kind):
     view['outputs'] = {'report' if report else 'input': str(path)}
     return view
 
-
 def _quick_design(path):
     from tm1.applications.design import record
     data = record.read(path)
@@ -192,7 +182,6 @@ def _quick_design(path):
                  claims=_missing('each candidate row has its own claims'))
     view['outputs'] = {'record': str(path)}
     return view
-
 
 def _selected_field(path, metrics_path):
     field = _field(path, metrics_path, include_model_parameters=False)
@@ -205,7 +194,6 @@ def _selected_field(path, metrics_path):
     return dict(format=field['format'], state=field['state'], identity=field['identity'],
                 dimension=data['dimension'], converged=data['converged'], fields=data['fields'],
                 metrics=metrics, claims=field['claims'])
-
 
 def _selected_run_or_field(entry):
     from tm1.file_io.case_io import load_case_header
@@ -242,7 +230,6 @@ def _selected_run_or_field(entry):
         raise ValueError('selected field and prepared case disagree')
     return selected
 
-
 def _selected_quick(entry):
     from tm1.applications.design import record
 
@@ -259,7 +246,6 @@ def _selected_quick(entry):
                 identity=dict(row=entry.row, feasible=row['feasible']),
                 dimension=_missing('not_recorded'), converged=_missing('not_recorded'), fields=[], metrics=metrics,
                 claims=claim_fields('quick_design_row', screening=row))
-
 
 def _selected_condition(entry):
     from tm1.file_io.result_io import load_result_header
@@ -302,9 +288,7 @@ def _selected_condition(entry):
                 claims=claim_fields('bo_condition', qualification, applicability_evidence=evidence,
                                     study_acceptance=row.get('acceptance')))
 
-
 def read_selected_record(entry):
-    """Read only the files and row selected by this enrollment."""
     if entry.kind == 'quick_design':
         result = _selected_quick(entry)
     elif entry.kind == 'bo_condition':
@@ -312,7 +296,6 @@ def read_selected_record(entry):
     else:
         result = _selected_run_or_field(entry)
     return dict(kind=entry.kind, **result)
-
 
 def read_record(path, *, metrics_file=None) -> RecordView:
     path = Path(path)

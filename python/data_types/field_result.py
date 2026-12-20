@@ -1,4 +1,3 @@
-"""Backend-neutral, immutable evidence passed from a solver to postprocessing."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -6,7 +5,6 @@ from typing import Any, Mapping, Sequence
 
 from tm1.data_types.model_refs import ModelRef, freeze_mapping
 from tm1.data_types.case_data import SCHEMA_VERSION
-
 
 FIELD_RESULT_MAPPINGS: tuple[str, ...] = (
     "grid",
@@ -18,14 +16,12 @@ FIELD_RESULT_MAPPINGS: tuple[str, ...] = (
     "field_metadata",
 )
 
-
 def validate_field_result_invariants(
     record: Any,
     *,
     freeze: bool = False,
     preserved_types: tuple[type, ...] = (),
 ) -> tuple[dict[str, Mapping[str, Any]], tuple[ModelRef, ...]]:
-    """Validate FieldResult identity, schema, mapping containers, and model references."""
     if not record.result_id or not record.case_id or not record.backend_id:
         raise ValueError("FieldResult requires result_id, case_id and backend_id")
     if record.schema_version != SCHEMA_VERSION:
@@ -42,10 +38,8 @@ def validate_field_result_invariants(
         raise TypeError("FieldResult.model_refs must contain ModelRef values")
     return mappings, tuple(record.model_refs)
 
-
 @dataclass(frozen=True)
 class FieldResult:
-    """Native fields, boundary evidence and run verdict for one completed or explicitly rejected run."""
 
     result_id: str
     case_id: str
@@ -67,9 +61,7 @@ class FieldResult:
             object.__setattr__(self, name, value)
         object.__setattr__(self, "model_refs", refs)
 
-
 def execution_record(backend, backend_version, metadata, *, version, dimension, roles, sides, thermal, evidence):
-    """Attach portable resource references and recorded solver options to executed facts."""
     settings = thermal['effective_settings']
     native = metadata.get('native', {})
     numerics = dict(thermal_mode=thermal['thermal_mode'], unknown=thermal['unknown'],

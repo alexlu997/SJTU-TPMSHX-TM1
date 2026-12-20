@@ -1,10 +1,8 @@
-"""Native sans-serif interface/screen chart fonts and publication export fonts."""
 from contextlib import contextmanager
 from functools import lru_cache
 import logging
 from pathlib import Path
 import sys
-
 
 REQUESTED_FAMILIES = ("Times New Roman", "Microsoft YaHei")
 CHART_FONT_FAMILIES = (*REQUESTED_FAMILIES, "PingFang SC", "Noto Sans CJK SC", "DejaVu Sans")
@@ -18,20 +16,16 @@ FONT_FAMILIES = {
 }.get(sys.platform, ("Noto Sans", "Noto Sans CJK SC", "DejaVu Sans"))
 FONT_STACK = ",".join(f"'{family}'" for family in FONT_FAMILIES)
 
-
 @lru_cache(maxsize=1)
 def screen_matplotlib_font_families() -> tuple[str, ...]:
-    """Return available sans-serif UI font families for on-screen Matplotlib plots."""
     from matplotlib import font_manager
 
     available = {font.name for font in font_manager.fontManager.ttflist}
     found = tuple(name for name in SCREEN_CHART_FAMILIES if name in available)
     return found or ("DejaVu Sans",)
 
-
 @contextmanager
 def publication_export_fonts(fig):
-    """Temporarily apply Times New Roman + CJK fallback to a figure during export."""
     import matplotlib as mpl
     from matplotlib.text import Text
 
@@ -79,10 +73,8 @@ def publication_export_fonts(fig):
         for k, val in saved_rc.items():
             mpl.rcParams[k] = val
 
-
 @lru_cache(maxsize=1)
 def _office_fonts() -> tuple[Path, ...]:
-    """Office on macOS has application-local fonts absent from system lists."""
     for app_name in ("Word", "Excel", "PowerPoint"):
         directory = Path(f"/Applications/Microsoft {app_name}.app/Contents/Resources/DFonts")
         if directory.is_dir():
@@ -92,9 +84,7 @@ def _office_fonts() -> tuple[Path, ...]:
             ) if (directory / name).is_file())
     return ()
 
-
 def apply_app_font(app) -> str:
-    """Use the platform's interface face; Qt supplies per-glyph CJK fallback."""
     from PySide6.QtGui import QFont, QFontDatabase
 
     font = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
@@ -104,10 +94,8 @@ def apply_app_font(app) -> str:
     app.setFont(font)
     return font.family()
 
-
 @lru_cache(maxsize=1)
 def matplotlib_font_families() -> tuple[str, ...]:
-    """Keep chart/export typography independent of the native interface face."""
     from matplotlib import font_manager
 
     available = {font.name for font in font_manager.fontManager.ttflist}
@@ -123,12 +111,7 @@ def matplotlib_font_families() -> tuple[str, ...]:
         )
     return tuple(name for name in CHART_FONT_FAMILIES if name in available)
 
-
 def apply_vtk_font(text_property) -> None:
-    """Set the Times New Roman file for VTK Latin labels.
-
-    VTK ignores SetItalic for a font file. An italic property thus gets the italic file.
-    """
     from matplotlib import font_manager
 
     text_property.SetFontFamilyToTimes()

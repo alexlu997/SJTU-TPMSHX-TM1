@@ -1,4 +1,3 @@
-"""Normalize result inputs and translate native numerical events and errors."""
 import os
 import warnings
 
@@ -7,9 +6,7 @@ import numpy as np
 from . import extensions
 from ._native_values import _OPERATIONS, _normalize_float64 as array, _normalize_int32 as labels
 
-
 __all__ = ['array', 'labels', 'scalar', 'notify', 'check', 'call']
-
 
 def scalar(value):
     if isinstance(value, (bool, np.bool_)):
@@ -24,9 +21,7 @@ def scalar(value):
         return float(value[()])
     raise TypeError(f'native result scalar requires a real number, got {type(value).__name__}')
 
-
 def notify(events, *, stacklevel=4):
-    """Emit the recorded RuntimeWarnings in operation order."""
     categories = ((1, 'divide by zero'), (2, 'overflow'), (8, 'invalid value'))
     for flags, operation, scalar_event in events:
         name = _OPERATIONS[operation]
@@ -35,7 +30,6 @@ def notify(events, *, stacklevel=4):
         for flag, label in categories:
             if flags & flag:
                 warnings.warn(f'{label} encountered in {name}', RuntimeWarning, stacklevel=stacklevel)
-
 
 def check(status, cause, error_number, message):
     if not status:
@@ -55,14 +49,12 @@ def check(status, cause, error_number, message):
         raise exception(text)
     raise RuntimeError(text)
 
-
 def call(name, *arguments, stacklevel=4):
     function = getattr(extensions.load('result').module, name)
     value, events, status, cause, error_number, _, message = function(*arguments)
     notify(events, stacklevel=stacklevel)
     check(status, cause, error_number, message)
     return value
-
 
 def zone_report(zones, rows, x, y):
     stats = []

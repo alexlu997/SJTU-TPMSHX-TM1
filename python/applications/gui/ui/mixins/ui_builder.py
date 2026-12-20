@@ -1,17 +1,8 @@
-"""Install undo stack and field help for the desktop workbench."""
-
 from __future__ import annotations
 
-
 class UIBuilderMixin:
-    """Undo stack and rich field-help tooltip installers."""
 
     def _install_undo_stack(self):
-        """Track every value change on a numeric input and push it onto a
-        QUndoStack so Ctrl+Z / Ctrl+Y can sweep back and forth across
-        *cross-field* edits. Qt's built-in per-widget undo only covers the
-        currently focused field; this extends it to the whole form.
-        """
         from PySide6.QtGui import QUndoStack, QUndoCommand, QShortcut, QKeySequence
 
         class _FieldEditCmd(QUndoCommand):
@@ -24,15 +15,6 @@ class UIBuilderMixin:
                 self._name = name
 
             def _apply(self, value):
-                # blockSignals(True) during setText prevents the editing-
-                # Finished slot (_on_finished) from pushing a *new* undo
-                # command for this programmatic change. We then update the
-                # baseline cache to `value` and re-emit editingFinished
-                # ourselves — because the cache now equals the field text,
-                # _on_finished sees no diff and does NOT re-push, while the
-                # OTHER editingFinished consumers (validator, edge-combo
-                # refresh on L/H, quick-slider sync) still run. Tier 25:
-                # fixes undo/redo silently bypassing that dependent logic.
                 self._le.blockSignals(True)
                 self._le.setText(value)
                 self._le.blockSignals(False)
@@ -78,10 +60,6 @@ class UIBuilderMixin:
                             sender=sc_r)
 
     def _install_field_help(self):
-        """Attach rich HTML tooltips to physics inputs. Tooltips include the
-        symbol, units, typical range, and any surrogate-training caveats —
-        the things the user can't derive from the UI label alone.
-        """
         for attr, html in self._FIELD_HELP.items():
             le = getattr(self, attr, None)
             if le is None:

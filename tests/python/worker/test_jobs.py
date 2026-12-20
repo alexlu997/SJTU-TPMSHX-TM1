@@ -1,4 +1,3 @@
-"""Exercise public submit, control, durable outputs and direct numerical equivalence."""
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,11 +13,9 @@ from tm1.file_io.text_file import read_json, write_json
 from tm1.run_control.module_ports import RunControl, resolve_control
 from .client import HELLO, ROOT, worker
 
-
 def run_args(directory, dimension=2):
     config = load_config(ROOT / f'examples/three_module/air_{dimension}d.json')
     return dict(config=config.to_dict(), case_id=f'air-{dimension}d', output_dir=str(directory))
-
 
 def test_file_submit_retry_conflict_and_early_cancel(tmp_path):
     store = tmp_path / 'store'
@@ -50,7 +47,6 @@ def test_file_submit_retry_conflict_and_early_cancel(tmp_path):
         page = client.call('job.events', dict(job_id=jid, after_seq=0, until_seq=terminal['last_seq'], limit=100))
         assert not page['has_more'] and [event['seq'] for event in page['events']] == list(range(1, terminal['last_seq'] + 1))
         assert sum(event['data'].get('state') in TERMINAL for event in page['events']) == 1
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_worker_fields_metrics_warnings_and_verdict_equal_direct(tmp_path, dimension):

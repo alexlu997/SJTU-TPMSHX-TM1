@@ -1,4 +1,3 @@
-"""Derive display fields and describe recorded result fields without Qt."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,10 +11,8 @@ DEFAULT_COLORMAPS = {
     'design': 'turbo',
 }
 
-
 @dataclass(frozen=True)
 class ResultFieldSpec:
-    """Qt-free display contract for one canonical ComputeResult scalar field."""
 
     key: str
     panel_key: str
@@ -32,7 +29,6 @@ class ResultFieldSpec:
     title_plain: str
     label: str
     dims: tuple[int, ...]
-
 
 _SPEC_ROWS = (
     ResultFieldSpec(
@@ -103,16 +99,12 @@ _SPEC_ROWS = (
 RESULT_FIELD_SPECS: dict[str, ResultFieldSpec] = {spec.key: spec for spec in _SPEC_ROWS}
 PANEL_FIELD_SPECS: dict[str, ResultFieldSpec] = {spec.panel_key: spec for spec in _SPEC_ROWS}
 
-
 def field_spec(key: str) -> ResultFieldSpec:
-    """Return the display specification for a canonical or 3D panel field key."""
     if key in RESULT_FIELD_SPECS:
         return RESULT_FIELD_SPECS[key]
     return PANEL_FIELD_SPECS[key]
 
-
 def extrapolation_model_label(metadata: dict | None) -> str:
-    """Return the recorded Darcy-Forchheimer model ID for one result."""
     if not isinstance(metadata, dict):
         raise ValueError('Result metadata must provide the recorded darcy_forchheimer model reference')
     for ref in metadata.get('model_refs') or ():
@@ -123,9 +115,7 @@ def extrapolation_model_label(metadata: dict | None) -> str:
                 return f'{version}（实验标定）' if mode == 'experimental' else version
     raise ValueError('Result metadata is missing the recorded darcy_forchheimer model reference')
 
-
 def extrapolation_watermark(metadata: dict | None, reasons, *, multiline: bool = False) -> str:
-    """Build figure watermark text from the recorded run model and reasons."""
     items = list(dict.fromkeys(str(reason) for reason in (reasons or ()) if reason))
     if not items:
         return ''
@@ -135,18 +125,14 @@ def extrapolation_watermark(metadata: dict | None, reasons, *, multiline: bool =
         return prefix + '\n' + '\n'.join(short)
     return prefix + '：' + ' | '.join(items)
 
-
 def display_fields_2d(temperature, pressure, velocity):
-    """Keep display aliases at the original cell values."""
     fields = dict(zip(('Ta_display', 'Tb_display', 'Ts_display'), temperature))
     for side, label in enumerate('AB'):
         fields.update({'P_f' + label + '_display': pressure[side],
                        'uc' + label: velocity[side][0], 'vc' + label: velocity[side][1]})
     return fields
 
-
 def describe_fields(fields, dimension):
-    """Return the existing units, axes and states for 2D or 3D fields."""
     metadata = {}
     axes = ('x', 'y') if dimension == 2 else ('x', 'y', 'z')
     for key in fields:
@@ -169,10 +155,8 @@ def describe_fields(fields, dimension):
         metadata[key] = dict(unit=unit, axes=axes, location='cell', state=state)
     return metadata
 
-
 def zone_statistics_2d(z_axis, zone_config, za, L, H,
                        energy_dx, energy_dy, Ta, Tb, Ts):
-    """Return area-weighted zone statistics and physical boundary positions."""
     if zone_config is None or za is None:
         return None
     if z_axis == 'continuous':

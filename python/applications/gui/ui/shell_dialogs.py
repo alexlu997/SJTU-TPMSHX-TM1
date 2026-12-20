@@ -1,4 +1,3 @@
-"""Window dialogs, onboarding, output folder access, and command palette owner."""
 from __future__ import annotations
 
 import os
@@ -22,9 +21,7 @@ from tm1._version import __version__
 from tm1.applications.gui.ui.theme import _btn_styles, get_theme
 from tm1.run_control.provenance import SOURCE_ROOT, repository_revision
 
-
 class ShellDialogs:
-    """Owner of modal info dialogs, onboarding, command palette, and folder opening."""
 
     SHORTCUT_ROWS: tuple[tuple[str, str], ...] = (
         ("命令面板", "Ctrl+K"),
@@ -63,7 +60,6 @@ class ShellDialogs:
         duration_ms: int | None = None,
         copy_payload: str | None = None,
     ) -> None:
-        """Display a visible floating toast notification and record the latest notice text."""
         text = str(message or "").strip()
         self.last_notice = text
         if not text:
@@ -84,7 +80,6 @@ class ShellDialogs:
             sb.showMessage(text, ms)
 
     def show_solve_log(self) -> None:
-        """Show a read-only viewer for the last captured solver stdout."""
         text = self.window.single_run.last_log() or ""
         if not text.strip():
             QMessageBox.information(
@@ -127,7 +122,6 @@ class ShellDialogs:
         dlg.exec()
 
     def run_info_directory_scope(self) -> str:
-        """Return the output-directory scope owned by the current RunInfoPopover trigger."""
         window = self.window
         in_qd = (
             getattr(window, "page_stack", None) is not None
@@ -138,7 +132,6 @@ class ShellDialogs:
         return "accepted_result"
 
     def resolve_output_directory(self, *, scope: str = "auto") -> Path | None:
-        """Return the task-scoped run, accepted-result, or optimization directory if present."""
         window = self.window
         if scope == "auto":
             in_qd = (
@@ -188,7 +181,6 @@ class ShellDialogs:
         return None
 
     def open_output_folder(self, path: str | Path | None = None, *, scope: str = "auto") -> bool:
-        """Open the task-scoped output folder in the system file manager."""
         folder = Path(path) if path is not None else self.resolve_output_directory(scope=scope)
         if folder is None or not folder.exists():
             QMessageBox.information(
@@ -209,7 +201,6 @@ class ShellDialogs:
         return ok
 
     def show_shortcuts(self) -> None:
-        """Show all keyboard shortcuts in a two-column dialog."""
         mono = get_theme()["mono_family"]
         edit_keys = {
             label: QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText)
@@ -239,7 +230,6 @@ class ShellDialogs:
         msg.exec()
 
     def show_about(self) -> None:
-        """Show version, commit, and runtime dependency information."""
         lines = [f"<b>SJTU-TPMSHX</b> v{__version__}"]
         commit = (repository_revision(SOURCE_ROOT)["revision"] or "")[:7]
         if commit:
@@ -286,7 +276,6 @@ class ShellDialogs:
         msg.exec()
 
     def show_quick_tour(self) -> None:
-        """Re-show the first-run onboarding dialog."""
         flag = self.window.case_files.store.base_dir / ".first_run_done"
         try:
             if os.path.exists(flag):
@@ -296,7 +285,6 @@ class ShellDialogs:
         self.maybe_show_onboarding()
 
     def maybe_show_onboarding(self) -> None:
-        """Show first-run guidance once and write `.first_run_done`."""
         flag = self.window.case_files.store.base_dir / ".first_run_done"
         if os.path.exists(flag):
             return
@@ -322,7 +310,6 @@ class ShellDialogs:
             pass
 
     def install_dialog_theme(self) -> None:
-        """Apply a scoped stylesheet so QMessageBox and QInputDialog match the theme."""
         app = QApplication.instance()
         if app is None:
             return

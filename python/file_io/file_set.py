@@ -1,19 +1,11 @@
-"""Stage related sibling files and restore previous exports on write failure."""
 from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
 import tempfile
 
-
 @contextmanager
 def staged_files(paths, *, remove=()):
-    """Write each named file in the yielded directory, then publish the set.
-
-    ponytail: one writer per export target; this recovers Python exceptions,
-    not a machine crash. A leftover .tm1-publish-* directory is incomplete
-    work (previous/ holds recovery files), never a completed export.
-    """
     paths = [Path(p) for p in paths]
     targets = paths + [Path(p) for p in remove]
     if len(set(targets)) != len(targets) or any(p.parent != paths[0].parent for p in targets):

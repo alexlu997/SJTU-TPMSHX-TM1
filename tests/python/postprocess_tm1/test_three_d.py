@@ -1,9 +1,7 @@
-"""Stored native 3D face arrays drive metrics, including physical W units."""
 import numpy as np
 
 from tm1.data_types.field_result import FieldResult
 from tm1.postprocess.api import evaluate
-
 
 def test_three_d_native_faces_and_pressure():
     pressure = dict(P=np.array([[[100.], [20.]]]), dx=np.array([1.]),
@@ -35,7 +33,6 @@ def test_three_d_native_faces_and_pressure():
     assert metrics['mass_flow_A'].value == 1.
     assert metrics['energy_imbalance_rel'].value == 0.
     assert metrics['mass'].status == 'insufficient_data'
-
 
 def test_three_d_outlet_ignores_reverse_flow_and_uses_native_enthalpy():
     from dataclasses import replace

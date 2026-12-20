@@ -1,4 +1,3 @@
-"""Check the explicit 3D fixed port grid independently of a flow solve."""
 from dataclasses import replace
 import json
 
@@ -13,7 +12,6 @@ from tm1.preprocess import api, preflight
 from tm1.solvers.full_3d import validate_saved_case
 from tests.python.cases_3d import air_air_config
 
-
 def _config(cells=(2, 12, 24, 12, 2), ny=24, nz=9, lengths=(.182, .042, .042)):
     cfg = air_air_config()
     cfg.flags.fixed_port_x_cells = cells
@@ -25,7 +23,6 @@ def _config(cells=(2, 12, 24, 12, 2), ny=24, nz=9, lengths=(.182, .042, .042)):
     cfg.bc_B = PartialBCConfig(dir=3, in_ctr=length * (154/182), out_ctr=length * (28/182),
                                in_w=length * .23, out_w=length * .23)
     return cfg
-
 
 def test_only_explicit_input_selects_the_grid():
     cfg = air_air_config()
@@ -52,7 +49,6 @@ def test_only_explicit_input_selects_the_grid():
     with pytest.raises(ValueError, match='requires 3D'):
         cfg.validate()
 
-
 @pytest.mark.parametrize('bad', [(), (2, 24, 24, 2), (2, 12, 24, 12, 3),
                                  (1, 13, 24, 12, 2), (True, 13, 24, 12, 2), (2., 12, 24, 12, 2)])
 def test_invalid_segments_are_not_normalized(bad):
@@ -60,7 +56,6 @@ def test_invalid_segments_are_not_normalized(bad):
     doc['flags']['fixed_port_x_cells'] = bad
     with pytest.raises(ValueError, match='fixed_port_x_cells'):
         ComputeConfig.from_dict(doc)
-
 
 def _reference_wall(n, length, *, depth=False):
     layers = 56e-6 * 3.24**np.arange(4)
@@ -70,7 +65,6 @@ def _reference_wall(n, length, *, depth=False):
     if count != n:
         widths = np.diff(np.interp(np.linspace(0, count, n+1), np.arange(count+1), np.r_[0., widths.cumsum()]))
     return widths * (length/.042)
-
 
 @pytest.mark.parametrize('cells, ny, nz, lengths', [
     ((2, 12, 24, 12, 2), 24, 9, (.182, .042, .042)),
@@ -113,7 +107,6 @@ def test_port_edges_move_without_reallocation(monkeypatch, cells, ny, nz, length
             np.testing.assert_allclose(opening, expected, rtol=0., atol=1e-12)
             assert dx @ opening @ dz == pytest.approx(width*depth, rel=1e-12, abs=0.)
 
-
 @pytest.mark.parametrize('direction', range(6))
 def test_fixed_flow_uses_the_actual_inlet(direction):
     cfg = _config(lengths=(.182, .052, .037))
@@ -142,7 +135,6 @@ def test_fixed_flow_uses_the_actual_inlet(direction):
         assert caps[side] == pytest.approx(capacity, rel=1e-12, abs=0.)
         assert capacity*case.parameters['u_'+side] == pytest.approx(target, rel=1e-12, abs=0.)
 
-
 def test_saved_grid_and_reprepared_input_agree(tmp_path):
     cfg = _config(nz=10)
     cfg.fluid_A.mass_flow_kg_s, cfg.fluid_B.mass_flow_kg_s = .01, .017
@@ -150,7 +142,6 @@ def test_saved_grid_and_reprepared_input_agree(tmp_path):
     path = tmp_path / 'fixed.yaml'
     save_case(case, path)
     saved = load_case(path)
-    # A saved volume already has the widths and masks. It needs no grid selection.
     shape, *_ = validate_saved_case(replace(saved, config_snapshot={}))
     assert shape == (52, 24, 10)
     snapshot = mutable_data(saved.config_snapshot)
@@ -167,7 +158,6 @@ def test_saved_grid_and_reprepared_input_agree(tmp_path):
                 np.testing.assert_array_equal(case.parameters['prepared']['openings'][side][end],
                                               other.parameters['prepared']['openings'][side][end])
 
-
 @pytest.mark.parametrize('changes', [
     dict(in_ctr=.08, out_ctr=.08), dict(in_ctr=.08, out_ctr=.07),
     dict(in_ctr=.09, out_ctr=.05, in_w=.04, out_w=.04),
@@ -183,7 +173,6 @@ def test_invalid_windows_never_select_another_grid(changes):
     with pytest.raises(ValueError, match='fixed'):
         api.prepare_inlet_mass_capacities(cfg)
 
-
 @pytest.mark.parametrize('ny,nz,limit', [(9, 9, 1000000), (24, 8, 1000000), (24, 9, 52*24*9-1)])
 def test_counts_and_cap_apply_in_preflight_and_preparation(monkeypatch, ny, nz, limit):
     cfg = _config(ny=ny, nz=nz)
@@ -191,7 +180,6 @@ def test_counts_and_cap_apply_in_preflight_and_preparation(monkeypatch, ny, nz, 
     assert preflight.preflight_config(cfg).errors
     with pytest.raises(ValueError, match='cells|cell cap'):
         api.prepare_case(cfg, case_id='invalid')
-
 
 def test_parametric_screen_uses_prepared_widths_and_distinguishes_moving_edges():
     from tm1.applications.optimization.parametric_space import build_parametric_space

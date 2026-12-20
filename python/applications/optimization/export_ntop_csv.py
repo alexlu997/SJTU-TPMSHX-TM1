@@ -1,39 +1,3 @@
-"""
-Export a selected design's XY or XYZ parameter samples and original controls.
-
-Import Lfield.csv and tfield.csv directly with nTop Import Scalar Point Map.
-Each row contains X,Y,Z,S without a header. Select mm for the point coordinates.
-S is the cell size L or the wall thickness t in mm.
-A parameter field does not define a cell-map phase or a complete TPMS body.
-Check the resulting solid, both fluid networks, and selective port seals.
-
-Geometric assumptions (must match the optimizer cfg):
-  * Coordinates use the solver's physical Cartesian frame with the origin
-    at the HX corner. XY point maps use Z = 0 mm. XYZ point maps use the
-    sampled z coordinates.
-  * L/t values use the archived bounds. Equal bounds fix that field.
-  * XY samples require an explicit depth when constructing a 3D body.
-
-Historical Pareto CSV export (the former screening optimizer is retired)::
-
-    python -m tm1.applications.optimization.export_ntop_csv \\
-        --pareto opt_runs/production_v1/pareto_final.csv \\
-        --config opt_runs/production_v1/config.json \\
-        --row    7 \\
-        --out    nTop_inputs/case_7 \\
-        --grid   100 50
-
-Or invoke the function programmatically::
-
-    from tm1.applications.optimization.export_ntop_csv import export_decision_vector
-    export_decision_vector(x_decision, out_dir='nTop_inputs/best_Q',
-                           Nx_export=100, Ny_export=50)
-
-The export also includes two tables with headers. ``geometry.csv`` contains
-both sampled fields. ``controls.csv`` contains their original controls.
-``provenance.json`` records the decision vector, configuration, and field statistics.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -60,10 +24,6 @@ from tm1.run_control.logutil import get_logger
 
 _log = get_logger(__name__)
 
-
-# ─── Defaults ───────────────────────────────────────────────────────
-
-
 DEFAULT_GRID_NX = 100        # cells along x_real (fluid A streamwise)
 DEFAULT_GRID_NY = 50         # cells along y_real (fluid B streamwise)
 DEFAULT_L_DOMAIN_M = 0.10    # m
@@ -74,12 +34,7 @@ MAX_EXPORT_POINTS = 1_000_000
 FIELD_CONFIG_KEYS = ('tpms_type', 'k_s', 'L_domain', 'H_domain', 'n_ctrl_x',
                      'n_ctrl_y', 'symmetric_y', 'spline_order', 'L_bounds', 't_bounds')
 
-
-# ─── Core conversion ────────────────────────────────────────────────
-
-
 def _write_scalar_field_csv(path: Path, axes_mm: tuple[np.ndarray, ...], field: np.ndarray) -> None:
-    """Write X,Y,Z,S rows with x varying fastest, then y and z."""
     if field.shape != tuple(axis.size for axis in axes_mm):
         raise ValueError('field shape must match its physical export coordinates')
     if len(axes_mm) == 2:
@@ -88,16 +43,11 @@ def _write_scalar_field_csv(path: Path, axes_mm: tuple[np.ndarray, ...], field: 
     arr = np.column_stack([value.ravel(order='F') for value in (*coordinates, field)])
     np.savetxt(path, arr, delimiter=',', fmt='%.17g')
 
-
 def _write_geometry_csv(path, axes, L, t):
     coordinates = np.meshgrid(*axes, indexing='ij')
     values = np.column_stack([v.ravel(order='F') for v in (*coordinates, L, t)])
     header = ','.join(f'{axis}_mm' for axis in 'xyz'[:len(axes)]) + ',L_mm,t_mm'
     np.savetxt(path, values, delimiter=',', header=header, comments='', fmt='%.17g')
-
-
-# ─── Public API ─────────────────────────────────────────────────────
-
 
 def export_decision_vector(x_decision: np.ndarray,
                            out_dir: str,
@@ -120,11 +70,6 @@ def export_decision_vector(x_decision: np.ndarray,
                            sampling: str = 'cell_centres',
                            extra_metadata: Optional[dict] = None,
                            create_directory=None) -> dict:
-    """Export full XY or XYZ L/t scalar fields and their original controls.
-
-    Returns a dict with the field summary statistics + paths so callers
-    (UI, batch scripts) can log the export back to the user.
-    """
     counts = (Nx_export, Ny_export) + (() if n_ctrl_z is None else (Nz_export,))
     if any(type(count) is not int or count < 1 for count in counts):
         raise ValueError('export counts must be positive integers')
@@ -203,9 +148,7 @@ def export_decision_vector(x_decision: np.ndarray,
 
     return summary
 
-
 def export_ntop(args, context):
-    """Write the five files for a saved design to a new export directory."""
     from .optimization_job import failed_outcome
     from tm1.file_io.text_file import read_json
 
@@ -230,9 +173,7 @@ def export_ntop(args, context):
         return outcome
     return dict(state='completed', outputs=outputs, summary={}, error=None)
 
-
 def export_study_design(report, history_index, out_dir, counts, *, create_directory=None):
-    """Export one selected Pareto design from its frozen study configuration."""
     from tm1.data_types.compute_config import ComputeConfig
 
     if history_index not in report['pareto_indices']:
@@ -253,7 +194,6 @@ def export_study_design(report, history_index, out_dir, counts, *, create_direct
             evidence.update(mass_lower_bound=report['mass_lower_bound'],
                             stop_reason=report.get('stop_reason'),
                             design_budget=report['design_budget'], n_evaluated=report['n_evaluated'])
-    # Export samples saved geometry without constructing a solver grid.
     cfg = ComputeConfig.from_dict(report['conditions'][0]['config'], prepared_grid=True)
     if len(counts) != report['dimension'] or report['dimension'] != (3 if cfg.is_3d else 2):
         raise ValueError('export sampling must match the archived field dimension')
@@ -270,7 +210,6 @@ def export_study_design(report, history_index, out_dir, counts, *, create_direct
         extra_metadata=dict(design_id=row['index'], history_index=history_index,
                             directory=row['directory'], run_status=report['status'], **evidence))
 
-
 def export_pareto_row(pareto_csv_path: str,
                       row_index: int,
                       out_dir: str,
@@ -278,20 +217,12 @@ def export_pareto_row(pareto_csv_path: str,
                       decision_dim_expected: int = None,
                       config: dict | None = None,
                       **kwargs) -> dict:
-    """Pull one row from a pareto_final.csv (or history.csv), strip the
-    trailing (Q, dP) columns, and route through export_decision_vector.
-
-    Both historical CSV formats contain named columns x0..x{D-1},
-    Q_W_per_m and dP_Pa. This restores geometry without rerunning the
-    retired screening model.
-    """
     from .pareto_io import read_pareto_csv
     data = read_pareto_csv(pareto_csv_path, decision_dim_expected)
     if row_index < 0 or row_index >= data.shape[0]:
         raise IndexError(
             f"row_index {row_index} out of range [0, {data.shape[0]})")
     row = data[row_index]
-    # The reader restores x0..xN order and places the named objectives last.
     decision_dim = row.size - 2
 
     x_decision = row[:decision_dim]
@@ -331,10 +262,6 @@ def export_pareto_row(pareto_csv_path: str,
     return export_decision_vector(x_decision, out_dir,
                                    extra_metadata=src, **geometry, **kwargs)
 
-
-# ─── CLI ────────────────────────────────────────────────────────────
-
-
 def _build_argparser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog='export_ntop_csv',
@@ -351,7 +278,6 @@ def _build_argparser() -> argparse.ArgumentParser:
                    help=f'export grid size (default {DEFAULT_GRID_NX} {DEFAULT_GRID_NY})')
     p.add_argument('--config', help='original run config.json; defaults to the CSV directory')
     return p
-
 
 def main(argv: Optional[list] = None) -> int:
     args = _build_argparser().parse_args(argv)
@@ -375,7 +301,6 @@ def main(argv: Optional[list] = None) -> int:
     print(f"  CSVs    : {summary['csv_L']}")
     print(f"            {summary['csv_t']}")
     return 0
-
 
 if __name__ == '__main__':
     raise SystemExit(main())

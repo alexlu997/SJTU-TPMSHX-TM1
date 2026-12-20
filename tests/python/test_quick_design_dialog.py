@@ -1,4 +1,3 @@
-"""Check visible Quick Design controls and workbook export."""
 from types import SimpleNamespace
 
 import pytest
@@ -10,14 +9,12 @@ from tm1.applications.gui.ui.quick_design_panel import QuickDesignPage
 from tm1.run_control.module_ports import RunControl
 from tests.python.gui_worker_support import InProcessJobs, _wait_for
 
-
 @pytest.fixture
 def make_page(tmp_path):
     window = QWidget()
     window.run_control = RunControl()
     window._close_pending = False
     window.case_files = SimpleNamespace(store=SimpleNamespace(base_dir=tmp_path))
-    # The page submits through this link. The real handler runs in a thread of the test process.
     window.worker_link = InProcessJobs()
     pages = []
 
@@ -37,7 +34,6 @@ def make_page(tmp_path):
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-
 @pytest.mark.parametrize('mode,arrangement,properties', [
     ('auto', 'counter', 'mean'), ('fixed', 'cross', 'const'),
 ])
@@ -56,7 +52,6 @@ def test_display_labels_do_not_change_backend_values(make_page, mode, arrangemen
         assert params['nodes']['t'] == [.3000004, .6]
     assert page.le_qd_l.isVisibleTo(page._input_drawer_body) == (mode == 'auto')
     assert page.le_qd_cell_l.isVisibleTo(page._input_drawer_body) == (mode == 'fixed')
-
 
 @pytest.mark.parametrize('alias', [False, True])
 def test_export_preserves_accepted_input_after_file_draft_changes(make_page, tmp_path, monkeypatch, alias):
@@ -84,11 +79,8 @@ def test_export_preserves_accepted_input_after_file_draft_changes(make_page, tmp
 
     import importlib
 
-    # Import workflow before the patch so select keeps the real size_fixed_cell binding.
     importlib.import_module('tm1.applications.design.workflow')
     monkeypatch.setattr('tm1.applications.design.sizing.size_fixed_cell', candidate)
-    # Actual buttons, route handler, input loader and XLSX writer; only numerical
-    # sizing and the headless file chooser's selected path are substituted.
     page = make_page()
     assert not page._qd_export_btn.isEnabled()
     page.le_qd_file.setText(str(source))
@@ -123,7 +115,6 @@ def test_export_preserves_accepted_input_after_file_draft_changes(make_page, tmp
         workbook.close()
     assert source.read_bytes() == previous
 
-
 @pytest.fixture
 def screened_design(make_page, monkeypatch, tmp_path):
     from tm1.applications.design import sizing, workflow  # Initialize the route before replacing sizing.
@@ -140,7 +131,6 @@ def screened_design(make_page, monkeypatch, tmp_path):
     _wait_for(page.is_idle)
     monkeypatch.setattr(workflow, "run_design", lambda *a, **kw: pytest.fail("Unexpected second sizing run"))
     return page, design, source
-
 
 @pytest.mark.parametrize("track", ["formal", "exploration", "pending_fine_check"])
 def test_verify_saved_inputs_display_and_export(screened_design, monkeypatch, tmp_path, track):
@@ -228,7 +218,6 @@ def test_verify_saved_inputs_display_and_export(screened_design, monkeypatch, tm
     if track == "exploration":
         assert panel.label.text() == "待核"
 
-
 @pytest.mark.parametrize("terminal", ["cancel", "error"])
 def test_verification_stop_keeps_screening_and_restores_controls(screened_design, monkeypatch, terminal):
     from pathlib import Path
@@ -273,9 +262,7 @@ def test_verification_stop_keeps_screening_and_restores_controls(screened_design
     assert import_button.isEnabled() and panel.verify.isEnabled() and page._qd_export_btn.isEnabled()
     assert not page._qd_cancel_btn.isEnabled()
 
-
 def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(make_page, monkeypatch, tmp_path):
-    """GUI selects drag model before screening; verification panel shows it read-only and reuses it."""
     from PySide6.QtWidgets import QComboBox, QLabel
     from tm1.applications.design import sizing, verify_3d
     from tm1.preprocess.quick_design import candidate_drag_basis, resolve_study_drag_basis
@@ -339,7 +326,6 @@ def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(m
     page.le_qd_length.setText("1000")
     panel.fine.setChecked(False)
 
-    # 1. Experimental screening on calibrated Gyroid 7/0.6 -> read-only panel shows 实验标定 and submits experimental.
     page.df_mode_selector.set_value("experimental")
     page._qd_run_btn.click()
     _wait_for(page.is_idle, timeout=30)
@@ -354,7 +340,6 @@ def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(m
     _wait_for(page.is_idle, timeout=30)
     assert seen_verify_df_modes[-1] == "experimental"
 
-    # 2. Smooth screening -> read-only panel shows CFD 光滑壁面 and submits cfd_smooth.
     page.df_mode_selector.set_value("cfd_smooth")
     page._qd_run_btn.click()
     _wait_for(page.is_idle, timeout=30)
@@ -365,7 +350,6 @@ def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(m
     _wait_for(page.is_idle, timeout=30)
     assert seen_verify_df_modes[-1] == "cfd_smooth"
 
-    # 3. Diamond air outside the specimen table stays smooth.
     page.df_mode_selector.set_value("experimental")
     page.combo_qd_cell_topo.setCurrentText("Diamond")
     page.le_qd_cell_l.setText("5.0")
@@ -379,4 +363,3 @@ def test_r3_01_gui_drag_model_before_screening_and_readonly_verification_panel(m
     panel.verify.click()
     _wait_for(page.is_idle, timeout=30)
     assert seen_verify_df_modes == ["experimental", "cfd_smooth", "cfd_smooth"]
-

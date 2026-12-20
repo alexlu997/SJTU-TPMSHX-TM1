@@ -1,4 +1,3 @@
-"""Main desktop window implementation (Main_Menu)."""
 from pathlib import Path
 
 import matplotlib
@@ -30,36 +29,21 @@ from tm1.applications.gui.ui.ui_constants import (
 
 from tm1.run_control.module_ports import RunControl
 
-
 class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
     def __init__(self, *, control=RunControl()):
         super().__init__()
         self.run_control = control
-        # Central widget created directly — the old `Ui_MainWindow` /
-        # `mainui.py` scaffolding (auto-generated from Designer and then
-        # fully hidden at startup) has been dropped. QMainWindow auto-
-        # creates menuBar() + statusBar() on first access, so no extra
-        # wiring is needed here.
         self.setCentralWidget(QWidget())
         self.setWindowTitle("SJTU-TPMSHX")
         self.resize(1440, 900)
         self.setMinimumSize(900, 720)
-        # Showing the window is the entry-point's responsibility —
-        # `window.showMaximized()` in `applications/gui/main.py`. Keeping
-        # that concern out of __init__ avoids a double show + the
-        # timing race with `_maybe_show_onboarding`.
 
-        # App icon
         import os
         from PySide6.QtGui import QIcon
         _icon_path = str(Path(__file__).resolve().parents[3] / 'assets' / 'logos' / 'sjtulogosilver.png')
         if os.path.exists(_icon_path):
             self.setWindowIcon(QIcon(_icon_path))
 
-        # Temperature unit state — toggled through the More menu. All
-        # compute paths read temperatures via `_temp_to_K(le)` which honours
-        # this flag, so internal physics always runs in Kelvin regardless of
-        # what the user is typing.
         self._temp_unit = 'K'
 
         self._form_revision = 0
@@ -70,15 +54,10 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         from tm1.applications.gui.ui.theme import apply_mpl_theme
         from tm1.applications.gui.ui.theme_manager import ThemeManager
 
-        # ThemeManager owns the styles consumed by FieldFactory and builders.
-        # SignalRouter records connections for bulk disconnect on closeEvent.
         self.theme = ThemeManager(self)
         apply_mpl_theme()
         self.signals = SignalRouter(self)
 
-        # Phase 5: install a process-wide FieldFactory backed by the live
-        # ThemeManager so ui_builders helpers (section/row/res_row/add_row)
-        # build widgets through DI rather than module globals.
         from tm1.applications.gui.ui.field_factory import FieldFactory, set_default_factory
         set_default_factory(FieldFactory(self.theme))
 
@@ -172,32 +151,18 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._user_edited_grid = True
 
     def _reset_defaults(self):
-        """Reset all parameters to Shanghai Electric preset."""
         self._user_edited_grid = False
-        # Tier 25: a reset changes every input, so the prior compute
-        # result is stale — invalidate it (disables result tabs + export,
-        # clears cached fields) before re-seeding defaults. Without this
-        # the old Temperature/Pressure/Velocity/3D plots stayed visible
-        # next to freshly-reset inputs.
         self.case_files.invalidate_results_for_preset_load()
         self._apply_shanghai_defaults()
         self.dialogs.notify("已重置为默认算例参数。", kind="info", duration_ms=TOAST_MS_MED)
 
-    # ─────────────────────────────────────────────────────────
-    #  Shanghai presets + deferred 3D init
-    # ─────────────────────────────────────────────────────────
     def _apply_shanghai_defaults(self):
-        """Restore Shanghai case 8 with its recorded inlet flows and states."""
         self._form_revision += 1
         self.case_files.active_preset_name = "Shanghai (3D Gyroid)"
         self.case_files.set_shanghai_grid(is_3d=True)
         self.combo_df_mode.setCurrentIndex(self.combo_df_mode.findData('experimental'))
         from tm1.applications.gui.ui.case_files import shanghai_field_defaults
         presets = shanghai_field_defaults(is_3d=True)
-        # Temperature fields are authored in Kelvin. If the UI is currently
-        # showing °C, convert on write so the displayed digits match the
-        # user's current unit (avoids the silent 273.15 bug where a preset
-        # dumps "422" into a °C field and compute then reads 695 K).
         temp_fields = {'le_TinA', 'le_TinB'}
         for attr, val in presets.items():
             w = getattr(self, attr, None)
@@ -205,29 +170,21 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                 continue
             try:
                 if attr in temp_fields and val != '':
-                    # Unified temp setter — handles K/°C dispatch in one
-                    # place so preset load can never disagree with session
-                    # restore on the 273.15 sign (latent bug fixed
-                    # 2026-05-05 audit).
                     self._set_temp_K(w, val)
                 else:
                     w.setText(val)
             except Exception:
                 pass
-        # TPMS type → Gyroid (index 1)
         try:
             if hasattr(self, 'combo_tpms'):
                 self.combo_tpms.setCurrentIndex(1)
         except Exception:
             pass
-        # Dimensionality → 3D (index 1)
         try:
             if hasattr(self, 'combo_dim'):
                 self.combo_dim.setCurrentIndex(1)
         except Exception:
             pass
-        # Restore both fluids and directions without overwriting the explicit
-        # Shanghai inlet values with generic fluid defaults.
         for combo_attr, idx in (('combo_dirA', 0),
                                 ('combo_dirB', 3),
                                 ('combo_fluidA', 0),
@@ -256,14 +213,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._pareto_x_decision = None
         self._pareto_y_trans_inlet = self._pareto_y_trans_outlet = 0.2
         self.optimization.use_current_condition()
-        # Treat preset Nx/Ny/Nz as authoritative — without this flag the next
-        # `compute_tpms` call would auto-overwrite the preset values with
-        # D_h-derived suggestions (e.g. 20/20/20 → 14/25/25).
         self._user_edited_grid = True
-        # Tier 25: snap the undo baseline to the just-written preset values
-        # so a later manual edit's Ctrl+Z stops at the preset state, not
-        # the values that preceded the preset load. Safe at init (the
-        # helper no-ops when `_undo_last` is not yet built).
         self._refresh_field_validation()
         self.case_files.resync_undo_baseline()
         from tm1.applications.gui.ui.builders_fluids import refresh_fluid_model_visibility
@@ -294,7 +244,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self.worker_link.call(method, params, receive, failed)
 
     def compute_tpms(self, *, on_ready=None):
-        """Read the geometry and apply a grid suggestion to the same form revision."""
         from tm1.applications.gui.ui.model_queries import model_fields
         from tm1.applications.gui.ui.window_config import fluid_types_from_window
         try:
@@ -346,15 +295,8 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
 
         self._form_query('model.tpms_geometry', params, geometry, title="几何输入错误")
 
-    #  Inlet / Outlet helpers (unified)
-    # ─────────────────────────────────────────────────────────
     _DIR_MAP = {0: '+x', 1: '-x', 2: '+y', 3: '-y', 4: '+z', 5: '-z'}
 
-
-    # Auto-defaults applied when the user swaps the fluid type for a given
-    # side. Values are editable starting points, not guarantees of local-state
-    # validity or convergence. Temperature stored in K; the parser
-    # converts to °C if the header toggle is currently °C.
     _FLUID_DEFAULTS = {
         'Air':   {'u': 20.0,  'T': 422.0, 'P': 101325.0},
         'Water': {'u': 0.15,  'T': 300.0, 'P': 101325.0},
@@ -362,11 +304,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         'CO₂':   {'u': .3,    'T': 340.0, 'P': 8000000.0},
     }
 
-
     def _redraw_temp_if_ready(self):
-        """Re-render the temperature tab using stored compute results.
-        Invoked by the Sync-colorbar toggle on canvas_temp's mini toolbar.
-        """
         try:
             from tm1.applications.gui.ui.plot_2d_results import redraw_result_fields
             redraw_result_fields(self)
@@ -374,7 +312,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             pass
 
     def closeEvent(self, event):
-        """Save inputs, wait for worker exit, then release views and connections."""
         if self.worker_link.closing:
             super().closeEvent(event)
             return
@@ -393,8 +330,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                 if choice != QMessageBox.StandardButton.Discard:
                     event.ignore()
                     return
-        # Keep every task owner alive until terminal delivery and worker exit.
-        # Native computation or view imports can exceed a fixed timeout.
         from tm1.applications.gui.ui.background_tasks import has_active_tasks
         if has_active_tasks(self):
             event.ignore()
@@ -413,7 +348,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self._close_pending = True
         if hasattr(self, '_close_retry_timer'):
             self._close_retry_timer.stop()
-        # The window can close before its process. Keep the Qt loop for shutdown.
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance()
@@ -439,11 +373,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         super().closeEvent(event)
 
     def _apply_accessibility(self):
-        """Set AccessibleName/AccessibleDescription on main controls for
-        screen readers. Tooltips are already AT-accessible but explicit
-        accessible text lets NVDA/JAWS announce *purpose* (e.g., "Run
-        heat-transfer solve") distinct from the visible label.
-        """
         _A = [
             ('btn_compute', "Compute",
              "Run heat-transfer and pressure-drop solve for current parameters"),
@@ -486,11 +415,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                 w.setAccessibleDescription(desc)
             except Exception:
                 continue
-        # LineEdits: rough accessible name from their row label. Reads the
-        # label text stripped of HTML and unit brackets so a screen reader
-        # hears "domain length" rather than "L [m]". Attach only to the
-        # ones we know have a corresponding stored `_lbl_<name>` or which
-        # map clearly to a physical quantity.
         _INP_A11Y = {
             'le_L': ("Domain length", "Overall domain length in metres"),
             'le_H': ("Domain height", "Overall domain height in metres"),
@@ -582,19 +506,7 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             "内部开口边缘会分段，每段均需足够单元，具体要求见网格检查。"),
     }
 
-
     def _attach_field_validation(self):
-        """Unified blur-time unit parser + numeric validator.
-
-        Audit C5 H4 fix (2026-05-28): replaces the pre-Phase-5 split where
-        ``_attach_input_validators`` and ``_install_inline_unit_parser``
-        each connected their own callback to ``editingFinished``. Qt
-        fired them in connection order, so the validator saw the raw
-        "5 mm" text *before* the unit parser converted it, leaving the
-        ``inpError`` red border stuck on freshly-valid fields.
-
-        The unified handler does parse → validate → apply in one slot.
-        """
         self._field_validators = {}
         for attr, spec in LINE_EDITS.items():
             le = getattr(self, attr)
@@ -605,7 +517,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                                 sender=le)
 
     def _attach_stale_listeners(self):
-        """Invalidate pending form replies and update the badge when an input changes."""
         from functools import partial
         from tm1.applications.gui.ui.builders_sidebar import refresh_stale_indicator
         from tm1.applications.gui.ui.window_config import inlet_input_active
@@ -639,12 +550,10 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         self.signals.connect(model.rowsInserted, _refresh, sender=model)
 
     def _refresh_field_validation(self):
-        """Commit/validate current text without recording an undo or recent edit."""
         for callback in self._field_validators.values():
             callback()
 
     def _make_field_handler(self, le, spec):
-        """Convert the active editor to its display unit before checking its value."""
         import math
         import re as _re_up
         base_tip = le.toolTip() or ""
@@ -659,11 +568,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             if not inlet_input_active(self, attr):
                 le.setProperty('inpError', 'false')
                 return
-            # Badge repaint FIRST — the empty-text case returns early below
-            # (empty is preflight's job, not a blur-time error), but the
-            # group ⚠N badge must still update for exactly that case.
-            # getattr-guarded: test mocks borrow this handler without the
-            # badge machinery.
             getattr(self, '_kick_badge_timer', lambda: None)()
             scale = le.display_scale()
             raw_txt = le.raw_display_text().strip()
@@ -683,7 +587,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             parsed_text = None
             if unit_match:
                 raw_num_str = unit_match[1]
-                # Read explicit temperature units in kelvin before display formatting.
                 dec_val = parse_field_decimal(attr, raw_num_str, unit_match[2])
                 if dec_val is not None:
                     value = float(dec_val)
@@ -707,12 +610,10 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
                                 parsed_text = repr(value)
 
             temp_unit = getattr(self, '_temp_unit', 'K')
-            # Other fields validate the committed text, including rounded cell counts.
             formatted = parsed_text if parsed_text is not None else le.text().strip()
             reason = ""
             if spec.positive:
                 try:
-                    # A temperature checks the K float that _temp_to_K stores from the committed text.
                     if not is_temperature:
                         v = float(formatted)
                     elif unit_match:
@@ -779,9 +680,6 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
         return _cb
 
     def _kick_badge_timer(self):
-        """Debounced accordion ⚠N badge repaint (ui-batch3 IA-4). Called on
-        every field blur; 150 ms coalesces preset loads that rewrite every
-        field in one burst."""
         timer = getattr(self, '_badge_timer', None)
         if timer is None:
             from PySide6.QtCore import QTimer
@@ -792,6 +690,5 @@ class Main_Menu(ZonePanelMixin, UIBuilderMixin, FluidInputMixin, QMainWindow):
             timer.timeout.connect(lambda: refresh_group_badges(self))
             self._badge_timer = timer
         timer.start()
-
 
     _MAX_RECENT_RUNS = 5

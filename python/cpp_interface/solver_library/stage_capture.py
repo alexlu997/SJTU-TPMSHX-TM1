@@ -1,4 +1,3 @@
-"""Normalize detached 2D and 3D solver capture records in pure Python."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -11,9 +10,7 @@ from tm1.run_control.run_warnings import RangeRecord, range_observations
 ENERGY_NAMES = ('legacy_h_fou', 'temperature_fou', 'temperature_sou')
 _STATE_DTYPES = (np.dtype('float64'), np.dtype('uint64'), np.dtype('int64'), np.dtype('uint8'))
 
-
 def state_dict(state: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Validate and align a continuation state mapping before a native call."""
     if state is None:
         return None
     result: dict[str, Any] = {}
@@ -27,9 +24,7 @@ def state_dict(state: Mapping[str, Any] | None) -> dict[str, Any] | None:
         result[name] = value
     return result
 
-
 def nu_observation(value: Mapping[str, Any], shape: Sequence[int], summary: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Build one portable sCO2 Nu observation record from detached scalars."""
     if not value['available']:
         return {}
     if summary is None:
@@ -52,9 +47,7 @@ def nu_observation(value: Mapping[str, Any], shape: Sequence[int], summary: Mapp
         P_abs_Pa=value['pressure'],
     )
 
-
 def closures(records: Sequence[tuple[dict[str, Any], int, str, str, str]]) -> tuple[list[dict[str, Any]], dict[tuple[Any, ...], RangeRecord]]:
-    """Aggregate detached closure range observations by source key."""
     rows: list[dict[str, Any]] = []
     merged: dict[tuple[Any, ...], RangeRecord] = {}
     for row, source_count, label, quantity, unit in records:
@@ -70,22 +63,18 @@ def closures(records: Sequence[tuple[dict[str, Any], int, str, str, str]]) -> tu
         merged[key] = record if previous is None else previous.merged(record)
     return rows, merged
 
-
 def stage_closures(
     records: tuple[
         Sequence[tuple[dict[str, Any], int, str, str, str]],
         Sequence[tuple[dict[str, Any], int, str, str, str]],
     ],
 ) -> tuple[list[dict[str, Any]], dict[tuple[Any, ...], RangeRecord], list[dict[str, Any]]]:
-    """Return closure observation rows, warning records, and final range summaries."""
     observations, last_ranges = records
     rows, warnings = closures(observations)
     _, last = closures(last_ranges)
     return rows, warnings, range_observations(last)
 
-
 def stage_ledger(thermal: Mapping[str, Any], temperature: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Assemble the portable heat-balance ledger from detached stage arrays."""
     value = thermal.get('temperature', thermal.get('energy'))
     if value is None:
         return None
@@ -111,9 +100,7 @@ def stage_ledger(thermal: Mapping[str, Any], temperature: Mapping[str, Any] | No
         )
     return out
 
-
 def copy_applicability(value: Mapping[str, Any], saved_inlet: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Merge detached native applicability evidence with saved host inlet rows."""
     if value.get('version') != 'applicability_evidence_v1' or len(value['inlet']) < len(saved_inlet):
         raise RuntimeError('native result lacks supported applicability evidence')
 
@@ -136,7 +123,6 @@ def copy_applicability(value: Mapping[str, Any], saved_inlet: Sequence[Mapping[s
         required=[dict(group=g, side=s, source=src) for g, s, src in value['required']],
     )
 
-
 def _result_info(
     result: Mapping[str, Any],
     *,
@@ -148,7 +134,6 @@ def _result_info(
     omega: float,
     abi: int = 1,
 ) -> dict[str, Any]:
-    """Format the common scalar audit returned by each complete true-h driver."""
     info: dict[str, Any] = dict(
         iterations=result['iterations'],
         converged=result['stop'] == 0,
@@ -190,9 +175,7 @@ def _result_info(
             )
     return info
 
-
 def executed_energy_settings(info: dict[str, Any], actual: Mapping[str, Any], abi: int) -> None:
-    """Record the executed thermal settings reported by the native stage."""
     if actual['available'] != 1 or actual['algorithm'] not in range(len(ENERGY_NAMES)):
         raise RuntimeError('native full driver omitted executed thermal settings')
     info['effective_settings'].update(
@@ -210,9 +193,7 @@ def executed_energy_settings(info: dict[str, Any], actual: Mapping[str, Any], ab
     if actual['algorithm']:
         info['effective_settings']['temperature_update_tol_K'] = actual['temperature_update_tolerance']
 
-
 def full_enthalpy_info(result: Mapping[str, Any], actual: Mapping[str, Any], abi: int) -> dict[str, Any]:
-    """Assemble the portable true-h summary from detached native records."""
     info = _result_info(
         result,
         update_tol=actual['update_tolerance'],
@@ -226,7 +207,6 @@ def full_enthalpy_info(result: Mapping[str, Any], actual: Mapping[str, Any], abi
     executed_energy_settings(info, actual, abi)
     return info
 
-
 def energy_result_info(
     info: dict[str, Any],
     result: Mapping[str, Any],
@@ -236,7 +216,6 @@ def energy_result_info(
     version: Any,
     state_update: str = 'HEOS_PT',
 ) -> dict[str, Any]:
-    """Decode executed native identity independently of the requested option."""
     algorithm = result['algorithm']
     if algorithm not in range(len(ENERGY_NAMES)):
         raise RuntimeError('native energy returned an unknown algorithm')

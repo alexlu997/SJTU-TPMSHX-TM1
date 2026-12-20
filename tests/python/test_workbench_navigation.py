@@ -1,4 +1,3 @@
-"""Real Qt checks for parameter storage and reversible canvas focus."""
 import pytest
 
 from tm1.data_types.compute_result import ComputeResult
@@ -8,7 +7,6 @@ pytest.importorskip('PySide6')
 from PySide6.QtGui import QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.python.gui_workbench_support import win as win  # noqa: E402
-
 
 def test_workbench_teardown_destroys_window_and_hidden_field_selector(tmp_path, monkeypatch):
     import weakref
@@ -29,7 +27,6 @@ def test_workbench_teardown_destroys_window_and_hidden_field_selector(tmp_path, 
         if field() is not None and isValid(field()) and field().parent() is None:
             field().deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
 
 def test_workbench_teardown_preserves_window_if_close_is_declined(tmp_path, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent
@@ -55,13 +52,11 @@ def test_workbench_teardown_preserves_window_if_close_is_declined(tmp_path, monk
                 field.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-
 def test_unified_boundary_sides_contain_fluid_and_port_bands(win):
     for side in ('A', 'B'):
         page = win._fluid_side_pages[side]
         assert page.isAncestorOf(win._ia_sections[f'fluid_{side.lower()}'])
         assert page.isAncestorOf(win._ia_sections[f'pipe_{side.lower()}'])
-
 
 def test_fit_view_targets_the_active_optimization_volume(win, monkeypatch):
     from types import SimpleNamespace
@@ -83,7 +78,6 @@ def test_fit_view_targets_the_active_optimization_volume(win, monkeypatch):
     win.workbench.active_tab = '3d'
     canvas_zoom_reset(win)
     main_panel.fit_view.assert_called_once_with()
-
 
 def test_window_close_cleans_both_volume_plotters_and_their_popups(win):
     from types import MethodType, SimpleNamespace
@@ -109,11 +103,6 @@ def test_window_close_cleans_both_volume_plotters_and_their_popups(win):
         panel._lattice.close.assert_called_once_with()
         assert panel._popup_dialogs == [] and not popup.isVisible()
 
-
-
-
-
-
 def test_drawer_collapse_restore_preserves_fields_and_page(win):
     win._select_param_page(1)
     win.le_Nx.setText('37')
@@ -134,7 +123,6 @@ def test_drawer_collapse_restore_preserves_fields_and_page(win):
     assert not win.appearance.is_drawer_open()
     win.appearance.toggle_drawer()
     assert win.appearance.is_drawer_open()
-
 
 @pytest.mark.parametrize('collapsed', [False, True])
 def test_optimization_space_restores_drawer_state_and_keeps_active_cancel(win, collapsed, monkeypatch):
@@ -164,7 +152,6 @@ def test_optimization_space_restores_drawer_state_and_keeps_active_cancel(win, c
     assert win.inspector_drawer.isVisibleTo(win) == (not collapsed)
     assert win.appearance.is_drawer_open() == (not collapsed) and win._param_page == 1
     assert win.le_Nx.text() == '37'
-
 
 def test_optimization_page_buttons_work_by_keyboard_and_public_edit_keeps_values(win):
     from PySide6.QtCore import Qt
@@ -196,7 +183,6 @@ def test_optimization_page_buttons_work_by_keyboard_and_public_edit_keeps_values
     assert not win.inspector_drawer.isVisibleTo(win)
     win.workbench.switch_tab('layout')
 
-
 @pytest.mark.parametrize('collapsed', [False, True])
 @pytest.mark.parametrize('restore_tab', ['layout', 'pareto'])
 def test_optimization_session_restores_saved_drawer_state(win, monkeypatch, collapsed, restore_tab):
@@ -218,7 +204,6 @@ def test_optimization_session_restores_saved_drawer_state(win, monkeypatch, coll
     assert win.appearance.is_drawer_open('opt') == (not collapsed)
     win.appearance.set_drawer_open(True, page_key='opt')
 
-
 def test_optimization_figure_menu_keeps_copy_and_export_reachable(win, monkeypatch):
     from types import SimpleNamespace
     from PySide6.QtGui import QGuiApplication
@@ -237,7 +222,6 @@ def test_optimization_figure_menu_keeps_copy_and_export_reachable(win, monkeypat
     assert len(copied) == 1 and not copied[0].isNull()
     actions['导出图像 — PNG / SVG / PDF'].trigger()
     assert 'Pareto / 优化' in choices
-
 
 @pytest.mark.parametrize('collapsed,summary', [(False, True), (True, False)])
 def test_focus_restores_preferences_and_does_not_persist_transient_hiding(
@@ -274,7 +258,6 @@ def test_focus_restores_preferences_and_does_not_persist_transient_hiding(
     assert win.btn_result_summary.isChecked() == summary
     assert win.readout_strip.isVisibleTo(win) == summary
 
-
 def test_session_restores_drawer_page_and_legacy_defaults(win, monkeypatch):
     win._select_param_page(2)
     win.btn_result_summary.setChecked(False)
@@ -286,7 +269,6 @@ def test_session_restores_drawer_page_and_legacy_defaults(win, monkeypatch):
     win.case_files.save_session()
     win.btn_result_summary.setChecked(True)
     saved.pop('geometry')
-    # Legacy global left_collapsed in session must not overwrite per-page inspector state.
     saved['ui_state']['left_collapsed'] = False
     saved['ui_state']['parameter_page'] = 0
     monkeypatch.setattr(win.case_files.store, 'load_session', lambda ws: saved)
@@ -304,11 +286,6 @@ def test_session_restores_drawer_page_and_legacy_defaults(win, monkeypatch):
     assert win.appearance.is_drawer_open('result')
     assert win._param_page == 2
     assert win.btn_result_summary.isChecked()
-
-
-
-
-
 
 def test_quick_design_keeps_its_page_and_valid_result_route(win):
     from tests.python.gui_workbench_support import _result
@@ -334,7 +311,6 @@ def test_quick_design_keeps_its_page_and_valid_result_route(win):
     assert win.case_files.save_session()
     assert win.case_files.store.load_session()['ui_state']['active_tab'] == 'layout'
 
-
 def test_volume_only_result_enables_the_result_tab(win):
     from tests.python.gui_workbench_support import _result
 
@@ -343,7 +319,6 @@ def test_volume_only_result_enables_the_result_tab(win):
     assert not win.workbench.rendered_slices
     assert win.workbench.result_view == '3d'
     assert win.btn_tab_result.isEnabled()
-
 
 def test_same_field_refreshes_result_dimension_and_slice_controls(win):
     from tests.python.gui_workbench_support import _result
@@ -364,7 +339,6 @@ def test_same_field_refreshes_result_dimension_and_slice_controls(win):
         assert win._page_title.text() == '计算结果'
         assert win._slice_controls.isVisibleTo(win) == (mode == '3d')
 
-
 def test_rail_and_drawer_shortcuts_are_bound_to_appearance_toggles(win):
     rail_sc = next(item for item in win.findChildren(QShortcut)
                    if item.key() == QKeySequence('Ctrl+\\'))
@@ -379,7 +353,6 @@ def test_rail_and_drawer_shortcuts_are_bound_to_appearance_toggles(win):
     assert not win.appearance.is_drawer_open()
     drawer_sc.activated.emit()
     assert win.appearance.is_drawer_open()
-
 
 def test_current_solver_controls_are_visible_and_roundtrip(win):
     from tm1.applications.gui.ui.window_config import config_from_window
@@ -409,7 +382,6 @@ def test_current_solver_controls_are_visible_and_roundtrip(win):
     assert after.flags == before.flags
     assert after.extrap == before.extrap
 
-
 def test_fast_drawer_tab_switches_keep_latest_page_and_editable_fields(win):
     win.le_Nx.setText('37')
     win.inspector_drawer.tab_strip._buttons[1].click()
@@ -419,7 +391,3 @@ def test_fast_drawer_tab_switches_keep_latest_page_and_editable_fields(win):
     assert win.le_Nx.isEnabled()
     win.le_Nx.setText('41')
     assert win.le_Nx.text() == '41'
-
-
-
-

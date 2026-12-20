@@ -1,4 +1,3 @@
-"""CO2 model identity, physical boundaries and shared preparation contracts."""
 from dataclasses import replace
 
 import CoolProp.CoolProp as CP
@@ -15,7 +14,6 @@ from tests.python.local_heat_transfer_reference import local_nusselt, real_fluid
 from tm1.physical_models.nu_correlations import NU_LAM_FLOOR
 from tm1.preprocess.api import prepare_case
 
-
 def co2_config(nz=1, side='A', other='water'):
     real = FluidConfig(type='co2', u_mps=.3, T_in_K=340., P_in_Pa=8e6)
     cold = {'water': FluidConfig(type='water', u_mps=.1, T_in_K=300., P_in_Pa=2e5),
@@ -26,13 +24,10 @@ def co2_config(nz=1, side='A', other='water'):
         fluid_A=real if side == 'A' else cold, fluid_B=cold if side == 'A' else real,
         solver=SolverConfig(Nx=8, Ny=6, Nz=nz, max_outer_ltne=24, outer_tol_K=.001))
 
-
 CO2_PAIRS = ('co2-co2', 'co2-air', 'air-co2', 'co2-water',
              'water-co2', 'co2-sco2', 'sco2-co2')
 
-
 def co2_engineering_config(dimension, pair):
-    """Frozen combination coverage: two topologies, gas/dense CO2 and ports."""
     index = CO2_PAIRS.index(pair)
     names = pair.split('-')
     def fluid(name, side):
@@ -57,7 +52,6 @@ def co2_engineering_config(dimension, pair):
         solver=SolverConfig(Nx=8, Ny=6, Nz=3 if dimension == 3 else 1,
                             max_outer_ltne=100, max_iter_simple=5000, outer_tol_K=.001))
 
-
 @pytest.mark.parametrize('temperature,pressure', [(280., 3e6), (300., 5e6), (300., 9e6), (340., 8e6)])
 def test_co2_properties_and_true_enthalpy_roundtrip(temperature, pressure):
     t = np.array([[temperature, temperature+1.]])
@@ -72,7 +66,6 @@ def test_co2_properties_and_true_enthalpy_roundtrip(temperature, pressure):
     restored = CP.PropsSI('T', 'H', h.ravel(), 'P', broadcast_p.ravel(), 'HEOS::CO2').reshape(h.shape)
     assert np.max(np.abs(restored-broadcast_t)) < 1e-7
 
-
 @pytest.mark.parametrize('temperature,pressure', [
     (200., 1e6), (300., None), (float('nan'), 1e6), (300., 0.),
     (CP.PropsSI('Tcrit', 'CO2'), CP.PropsSI('Pcrit', 'CO2')),
@@ -81,7 +74,6 @@ def test_co2_properties_and_true_enthalpy_roundtrip(temperature, pressure):
 def test_invalid_co2_states_are_rejected(temperature, pressure):
     with pytest.raises(ValueError):
         co2_prop('D', temperature, pressure)
-
 
 @pytest.mark.parametrize('nz', [1, 3])
 @pytest.mark.parametrize('mass_input', [False, True])
@@ -95,7 +87,6 @@ def test_preparation_rejects_co2_phase_boundary(nz, mass_input, temperature, pre
                           mass_flow_kg_s=.01 if mass_input else None)
     with pytest.raises(ValueError, match='single-phase'):
         prepare_case(cfg, case_id='invalid-co2-phase')
-
 
 @pytest.mark.parametrize('topology', ['Diamond', 'Gyroid'])
 def test_geometry_nodes_and_dimensionless_interpolation(topology):
@@ -111,7 +102,6 @@ def test_geometry_nodes_and_dimensionless_interpolation(topology):
     assert actual['A_0'] == pytest.approx(np.mean([n['A0_single_per_m']*n['L_mm'] for n in corners])/6.5)
     with pytest.raises(ValueError, match='no extrapolation'):
         co2.geometry(topology, 8.1, .6)
-
 
 def test_fixed_nu_factor_and_floor_apply_once_with_local_geometry():
     b = co2.coefficients()['topologies']['Gyroid']['Nu']['parameters']['theta']
@@ -131,7 +121,6 @@ def test_fixed_nu_factor_and_floor_apply_once_with_local_geometry():
     zero_nu = replace(get('co2'), nu=lambda *args: np.zeros(2))
     assert np.array_equal(local_nusselt(zero_nu, 'Gyroid', [1., 2.], .4, 7., 3., 1.4),
                           np.full(2, 1.28*NU_LAM_FLOOR))
-
 
 @pytest.mark.parametrize('nz', [1, 3])
 @pytest.mark.parametrize('side', ['A', 'B'])

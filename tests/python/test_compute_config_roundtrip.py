@@ -1,4 +1,3 @@
-"""Check coverage of desktop case inputs, submit order and archive round trips."""
 import json
 from dataclasses import asdict, fields, is_dataclass
 import warnings as _warnings
@@ -39,9 +38,7 @@ def test_registry_covers_case_leaves_and_live_editors(win):
             assert meta['dimensions'] in ((2, 3), (3,)), spec.path
             if spec.family != 'count':
                 assert parse_field_value(spec.widget, 1.0, spec.unit) == 1.0, spec.path
-    # Inspect the case form independently of its save and validation lists.
     assert set(LINE_EDITS) == {name for name in vars(win) if name.startswith('le_')}
-
 
 def test_explicit_study_grid_preset_preserves_counts_and_clears_on_replacement(win):
     from tm1.applications.gui.ui.builders_sidebar import _compare_config_snapshots
@@ -81,9 +78,7 @@ def test_explicit_study_grid_preset_preserves_counts_and_clears_on_replacement(w
     assert 'fixed_port_x_cells' not in files.capture_current_preset('regular')
     assert config_from_window(win, strict=True).flags.fixed_port_x_cells is None
 
-
 def test_validation_membership_and_order_preserved():
-    """Message order must match the retired _REQUIRED_2D/_3D_EXTRA lists."""
     class _Empty:
         pass
     with pytest.raises(ValueError) as e2:
@@ -97,7 +92,6 @@ def test_validation_membership_and_order_preserved():
         _validate_required_widgets(_Empty(), is_3d=True)
     assert str(e3.value) == \
         f"Invalid input in: {expect_2d}, Width Lz, Grid Nz"
-
 
 def test_cfg_json_roundtrip_non_defaults(tmp_path):
     cfg = ComputeConfig()
@@ -117,7 +111,6 @@ def test_cfg_json_roundtrip_non_defaults(tmp_path):
     assert back == cfg
     assert back.is_3d is True
 
-
 def test_window_to_json_roundtrip(tmp_path):
     window = _StubWindow(L='0.2', H='0.05', Nx='18', Ny='12', Nz='4',
                          uA='9.5', uB='0.2', TinA='400', TinB='305',
@@ -127,15 +120,12 @@ def test_window_to_json_roundtrip(tmp_path):
     cfg.to_json(p)
     back = ComputeConfig.from_json(p)
     assert back == cfg
-    # spot-check the table-driven reads landed
     assert cfg.geometry.L_dom_m == 0.2
     assert cfg.solver.Nx == 18 and cfg.solver.Nz == 4
     assert cfg.fluid_A.u_mps == 9.5 and cfg.fluid_B.u_mps == 0.2
 
-
 @pytest.mark.parametrize('absent', [True, False])
 def test_fluid_b_velocity_cross_default(absent):
-    """Partial capture uses side A's speed for a missing B speed."""
     window = _StubWindow(uA='7.25', uB='')
     if absent:
         delattr(window, 'le_uB')
@@ -144,27 +134,18 @@ def test_fluid_b_velocity_cross_default(absent):
     with pytest.raises(ValueError, match='Velocity B'):
         config_from_window(window, strict=True)
 
-
 def test_required_set_2d_vs_3d_parity():
-    """Lz/Nz blank: 2D validation passes, 3D validation flags exactly them."""
     window = _StubWindow(Lz='', Nz='')
     _validate_required_widgets(window, is_3d=False)   # must not raise
     with pytest.raises(ValueError) as e:
         _validate_required_widgets(window, is_3d=True)
     assert str(e.value) == "Invalid input in: Width Lz, Grid Nz"
 
-
-# ── W2 (2026-07-07): non-empty unparseable optional fields must raise ──
-
-
 def test_optional_pin_garbage_raises():
-    """Typo'd P_in ("3e5 Pa") must raise instead of silently running the
-    whole case at the 101325 Pa default (blind-spot audit W2)."""
     window = _StubWindow(PinA='3e5 Pa')
     with pytest.raises(ValueError) as e:
         _validate_required_widgets(window, is_3d=False)
     assert "P_inA" in str(e.value)
-
 
 def test_optional_pin_comma_decimal_raises():
     window = _StubWindow(PinB='1,5e5')
@@ -172,18 +153,13 @@ def test_optional_pin_comma_decimal_raises():
         _validate_required_widgets(window, is_3d=False)
     assert "P_inB" in str(e.value)
 
-
 def test_optional_pin_blank_keeps_default():
-    """Blank optional field stays legal — it means 'keep the default'."""
     window = _StubWindow(PinA='')
     _validate_required_widgets(window, is_3d=False)   # must not raise
     cfg = config_from_window(window)
     assert cfg.fluid_A.P_in_Pa == 101325.0
 
-
 def test_pipe_widget_garbage_raises():
-    """Malformed partial-BC width used to silently zero the pipe geometry
-    (bc degraded to full-face). Non-empty must parse."""
     from tests.python.window_stubs import _StubLineEdit
     window = _StubWindow()
     window.le_pipeA_in_w = _StubLineEdit('0,042')
@@ -191,14 +167,12 @@ def test_pipe_widget_garbage_raises():
         _validate_required_widgets(window, is_3d=False)
     assert "Pipe A in_w" in str(e.value)
 
-
 def test_pipe_widget_zero_and_blank_stay_legal():
     from tests.python.window_stubs import _StubLineEdit
     window = _StubWindow()
     window.le_pipeA_in_w = _StubLineEdit('0.0')
     window.le_pipeA_out_w = _StubLineEdit('')
     _validate_required_widgets(window, is_3d=False)   # must not raise
-
 
 @pytest.mark.parametrize('nz', [1, 4])
 def test_solver_defaults_from_public_config(nz):
@@ -209,9 +183,7 @@ def test_solver_defaults_from_public_config(nz):
     assert not hasattr(s, 'alpha_T')
     assert not hasattr(s, 'rough_mode')
 
-
 def test_retired_optimizer_config_is_removed(tmp_path):
-    """Retired OptimizerConfig / ComputeConfig.optimizer is removed from public API and serialization."""
     assert not hasattr(compute_config_mod, 'OptimizerConfig')
     cfg = ComputeConfig()
     assert not hasattr(cfg, 'optimizer')
@@ -223,9 +195,7 @@ def test_retired_optimizer_config_is_removed(tmp_path):
     with pytest.raises(ValueError, match="unknown ComputeConfig fields: \\['optimizer'\\]"):
         ComputeConfig.from_dict({'optimizer': {}})
 
-
 def test_legacy_json_with_retired_keys_loads(tmp_path):
-    """Archived configs carry solver.alpha_T / tol_simple — must load; retired rough_mode fails."""
     blob = {
         'fluid_A': {'type': 'air', 'u_mps': 5.0},
         'solver': {'Nx': 12, 'Ny': 10, 'alpha_T': 0.7, 'tol_simple': 1e-5},

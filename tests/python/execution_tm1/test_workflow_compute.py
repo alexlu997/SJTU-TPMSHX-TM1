@@ -1,4 +1,3 @@
-"""Common stage order, cancellation, progress and immutable run evidence."""
 from threading import Event
 
 import numpy as np
@@ -11,13 +10,11 @@ from tm1.run_control.module_ports import RunControl
 from tm1.run_control.run_warnings import current_warnings, record_warning
 from tm1.compute import compute
 
-
 @pytest.fixture
 def native_result():
     return FieldResult('result', 'case', 'test', fields={'Ta': np.arange(6.)},
                        metadata={'diagnostics': {'warnings_list': ['solver notice']},
                                  'units': {'Q': 'W'}})
-
 
 @pytest.mark.parametrize('progress_enabled', [True, False])
 def test_stage_order_progress_timing_and_shared_storage(monkeypatch, native_result, progress_enabled):
@@ -50,7 +47,6 @@ def test_stage_order_progress_timing_and_shared_storage(monkeypatch, native_resu
 
     def progress(percent):
         overall.append(percent)
-        # Stage callbacks are outside timing; in-solver callbacks are inside.
         if percent in (20, 90, 100):
             clock[0] += 100.
 
@@ -73,7 +69,6 @@ def test_stage_order_progress_timing_and_shared_storage(monkeypatch, native_resu
         result.fields['Ta'].setflags(write=True)
     assert 'timings_s' not in native_result.metadata
     assert current_warnings() is None
-
 
 @pytest.mark.parametrize('stage', ['before', 'prepare', 'solve', 'postprocess', 'complete'])
 def test_cancelled_work_never_returns_result(native_result, stage):
@@ -103,7 +98,6 @@ def test_cancelled_work_never_returns_result(native_result, stage):
     assert calls == expected[:count]
     assert (100 in progress) == (stage == 'complete')
     assert current_warnings() is None
-
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed'])
 def test_postprocess_outcome(native_result, outcome):
@@ -137,13 +131,11 @@ def test_postprocess_outcome(native_result, outcome):
             run()
         assert caught.value is error
 
-
 def test_invalid_config_never_reaches_preparation():
     config = ComputeConfig()
     config.solver.Nx = 0
     with pytest.raises(ValueError):
         compute(config, prepare=lambda *a, **k: pytest.fail('invalid config prepared'))
-
 
 @pytest.mark.parametrize('outcome', ['completed', 'cancelled', 'failed'])
 def test_application_mapping_keeps_cancellation_and_real_errors(monkeypatch, outcome):

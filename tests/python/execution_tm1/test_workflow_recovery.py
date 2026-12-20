@@ -1,4 +1,3 @@
-"""Saved runs preserve inputs, completed outputs and original failures."""
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -19,7 +18,6 @@ from tm1.file_io.result_io import load_result
 from tm1.file_io.solver_checkpoint_io import load_solver_checkpoint
 from tests.python.io_tm1.io_support import sample_case
 from tm1.applications.execution import recovery
-
 
 @pytest.fixture
 def stages(tmp_path, monkeypatch):
@@ -47,12 +45,10 @@ def stages(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery, 'run_case', solve)
     return config, case, result, metrics, control, state
 
-
 def start(stages, directory, **kwargs):
     config, case, _, _, control, _ = stages
     return recovery.compute_run(config, directory, case_id=case.case_id, control=control,
                                 checkpoint_interval_s=30., **kwargs)
-
 
 def test_complete_run_keeps_input_runtime_and_metric_identity(tmp_path, stages):
     directory = tmp_path / 'run'
@@ -69,7 +65,6 @@ def test_complete_run_keeps_input_runtime_and_metric_identity(tmp_path, stages):
     assert restored.case_id == saved.case_id == case.case_id
     assert result.metadata['recovery']['directory'] == str(directory)
 
-
 def test_pause_stops_before_postprocessing_and_result_publication(tmp_path, stages, monkeypatch):
     monkeypatch.setattr('tm1.postprocess.api.evaluate',
                         lambda result: pytest.fail('paused state reached postprocessing'))
@@ -84,7 +79,6 @@ def test_pause_stops_before_postprocessing_and_result_publication(tmp_path, stag
     assert status['diagnostic']['code'] == 'run.paused'
     assert status['effective_settings'] is None and status['effective_settings_status']
     assert load_solver_checkpoint(error.value.checkpoint_file).native_state['position'][0] == 1
-
 
 def test_resume_uses_relocated_prepared_input_and_keeps_source(tmp_path, stages, monkeypatch):
     original = tmp_path / 'original'
@@ -108,7 +102,6 @@ def test_resume_uses_relocated_prepared_input_and_keeps_source(tmp_path, stages,
     assert result.metadata['recovery']['resumed_from'] == str(moved / 'checkpoint.h5')
     assert json.loads((target / 'run.json').read_text())['gui_provenance'] == {'preset_source': 'saved'}
 
-
 def test_time_gate_and_pause_request_do_not_export_unneeded_snapshots(tmp_path, stages, monkeypatch):
     clock, pause = [100.], [False]
     monkeypatch.setattr(recovery, 'perf_counter', lambda: clock[0])
@@ -130,7 +123,6 @@ def test_time_gate_and_pause_request_do_not_export_unneeded_snapshots(tmp_path, 
     with pytest.raises(PausedRun):
         start(stages, directory, pause_check=lambda: pause[0])
     assert json.loads((directory / 'run.json').read_text())['checkpoint_count'] == 3
-
 
 def test_checkpoint_write_failure_keeps_last_complete_file(tmp_path, stages, monkeypatch):
     original_writer = recovery.save_solver_checkpoint
@@ -157,7 +149,6 @@ def test_checkpoint_write_failure_keeps_last_complete_file(tmp_path, stages, mon
     assert record['effective_settings']['checkpoint_controls']['thermal_iterations'] == 17
     assert not (directory / 'results.h5').exists()
 
-
 @pytest.mark.parametrize('cancelled', [True, False])
 def test_original_execution_error_survives_status_write_failure(tmp_path, stages, monkeypatch, cancelled):
     error = CancelledError('stop requested') if cancelled else ValueError('bad numerical state')
@@ -179,7 +170,6 @@ def test_original_execution_error_survives_status_write_failure(tmp_path, stages
     assert (directory / 'checkpoint.h5').is_file()
     assert not (directory / 'results.h5').exists()
 
-
 def test_new_attempt_cannot_replace_existing_outputs(tmp_path, stages):
     directory = tmp_path / 'accepted'
     directory.mkdir()
@@ -190,14 +180,12 @@ def test_new_attempt_cannot_replace_existing_outputs(tmp_path, stages):
     assert marker.read_bytes() == b'previous accepted result'
     assert not (directory / 'run.json').exists()
 
-
 @pytest.mark.parametrize('interval', [True, 0., -1., float('nan'), float('inf')])
 def test_invalid_interval_writes_no_run_directory(tmp_path, stages, interval):
     directory = tmp_path / 'invalid'
     with pytest.raises(ValueError, match='interval'):
         recovery.compute_run(stages[0], directory, control=stages[4], checkpoint_interval_s=interval)
     assert not directory.exists()
-
 
 @pytest.mark.parametrize('damage', ['format', 'case_id', 'case_file'])
 def test_bad_run_identity_cannot_start_a_new_attempt(tmp_path, stages, damage):
@@ -217,7 +205,6 @@ def test_bad_run_identity_cannot_start_a_new_attempt(tmp_path, stages, damage):
                             control=stages[4], checkpoint_interval_s=30.)
     assert not target.exists()
 
-
 @pytest.mark.parametrize('resume', [False, True])
 def test_pre_cancelled_run_does_not_read_inputs_or_create_outputs(tmp_path, resume):
     control = RunControl(backend='cpp', native_library=str(tmp_path / 'missing.dylib'),
@@ -228,7 +215,6 @@ def test_pre_cancelled_run_does_not_read_inputs_or_create_outputs(tmp_path, resu
     with pytest.raises(CancelledError):
         call(source, target, control=control, checkpoint_interval_s=30.)
     assert not target.exists()
-
 
 @pytest.mark.parametrize('change', ['same', 'new_build', 'moved'])
 def test_repeated_runs_reuse_only_the_matching_available_runtime(tmp_path, stages, monkeypatch, change):
@@ -259,7 +245,6 @@ def test_repeated_runs_reuse_only_the_matching_available_runtime(tmp_path, stage
     assert record['execution_library'] == str(libraries[-1])
     assert record['native_file'] == second_runtime.relative_to(second).as_posix()
 
-
 @pytest.mark.parametrize('when', ['before_save', 'during_save'])
 def test_cancel_takes_precedence_over_a_pending_pause(tmp_path, stages, monkeypatch, when):
     cancelled = [False]
@@ -282,8 +267,6 @@ def test_cancel_takes_precedence_over_a_pending_pause(tmp_path, stages, monkeypa
     assert not (directory / 'results.h5').exists()
     assert not (directory / 'metrics.json').exists()
 
-
-
 def test_prepared_run_uses_exact_supplied_case(tmp_path, stages, monkeypatch):
     case = replace(stages[1], parameters={**stages[1].parameters, 'u_A': 2.75})
     monkeypatch.setattr(recovery, 'prepare_case', lambda *a, **k: pytest.fail('prepared input rebuilt'))
@@ -298,7 +281,6 @@ def test_prepared_run_uses_exact_supplied_case(tmp_path, stages, monkeypatch):
     assert actual is case
     assert load_case(directory / 'case.h5').parameters['u_A'] == 2.75
     assert metrics.source_result_id == result.result_id
-
 
 @pytest.mark.parametrize('cancelled', [False, True])
 def test_completed_fields_survive_postprocess_failure_or_cancellation(tmp_path, stages, monkeypatch, cancelled):
@@ -318,7 +300,6 @@ def test_completed_fields_survive_postprocess_failure_or_cancellation(tmp_path, 
     assert saved.result_id == stages[2].result_id
     assert (directory / 'checkpoint.h5').is_file()
     assert not (directory / 'results.h5').exists() and not (directory / 'metrics.json').exists()
-
 
 def test_failed_field_save_keeps_original_postprocess_error(tmp_path, stages, monkeypatch):
     error = ValueError('original postprocess error')

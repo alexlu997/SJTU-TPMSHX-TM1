@@ -1,11 +1,3 @@
-"""
-test_continuous_field.py — Unit tests for models.continuous_field.
-
-Covers:
-  * decision-vector dim, bounds, decode/encode round-trips (symmetric + not)
-  * spline field evaluation (uniform, linear gradient, defensive clamping)
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,22 +17,14 @@ from tm1.physical_models.continuous_field import (
     DEFAULT_T_BOUNDS,
 )
 
-
-# ─── Decision-vector layout ─────────────────────────────────────────
-
-
 def test_decision_dim_4x4_symmetric_is_16():
     assert decision_dim(4, 4, symmetric_y=True) == 16
-
 
 def test_decision_dim_4x4_asymmetric_is_32():
     assert decision_dim(4, 4, symmetric_y=False) == 32
 
-
 def test_decision_dim_3x3_symmetric_is_12():
-    # ⌈3/2⌉ = 2 unique rows × 3 cols × 2 fields = 12
     assert decision_dim(3, 3, symmetric_y=True) == 12
-
 
 @pytest.mark.parametrize('shape', [(1, 1), (1, 5), (2, 3), (5, 1),
                                   (1, 1, 1), (1, 2, 5), (2, 1, 3), (5, 3, 1), (5, 5, 5)])
@@ -65,7 +49,6 @@ def test_mixed_control_counts_reproduce_linear_fields_and_constant_axes(shape):
     np.testing.assert_allclose(sampled[1], .4 + sum(.1*p for p in expected_positions), atol=1e-14)
     np.testing.assert_array_equal(encode_decision_vector(field.L_ctrl, field.t_ctrl, False), decisions)
 
-
 def test_single_symmetric_y_control_roundtrips_without_extra_mirror():
     L, t = np.array([[5.], [7.]]), np.array([[.3], [.6]])
     decision = encode_decision_vector(L, t, True)
@@ -73,17 +56,12 @@ def test_single_symmetric_y_control_roundtrips_without_extra_mirror():
     for expected, actual in zip((L, t), decode_decision_vector(decision, 2, 1, True)):
         np.testing.assert_array_equal(actual, expected)
 
-
 def test_decision_bounds_shape_and_range():
     lb, ub = decision_bounds(4, 4, symmetric_y=True,
                               L_bounds=(3.0, 10.0), t_bounds=(0.2, 0.8))
     assert lb.size == 16 and ub.size == 16
     assert np.all(lb[:8] == 3.0) and np.all(ub[:8] == 10.0)
     assert np.all(lb[8:] == 0.2) and np.all(ub[8:] == 0.8)
-
-
-# ─── Decode / encode round-trip ─────────────────────────────────────
-
 
 def test_decode_encode_roundtrip_symmetric_4x4():
     L = np.array([[5.0, 6.0, 6.0, 5.0],
@@ -96,7 +74,6 @@ def test_decode_encode_roundtrip_symmetric_4x4():
     assert np.allclose(L, L2)
     assert np.allclose(t, t2)
 
-
 def test_decode_encode_roundtrip_asymmetric_3x4():
     rng = np.random.default_rng(0)
     L = rng.uniform(3.0, 10.0, size=(3, 4))
@@ -106,10 +83,7 @@ def test_decode_encode_roundtrip_asymmetric_3x4():
     assert np.allclose(L, L2)
     assert np.allclose(t, t2)
 
-
 def test_decode_encode_roundtrip_symmetric_odd_my():
-    # 4×3 + symmetric_y: ⌈3/2⌉ = 2 unique rows; full reconstructed
-    # must mirror seam-skip.
     L = np.array([[5.0, 6.0, 5.0],
                   [5.5, 6.5, 5.5],
                   [6.0, 7.0, 6.0],
@@ -120,15 +94,10 @@ def test_decode_encode_roundtrip_symmetric_odd_my():
     assert np.allclose(L, L2)
     assert np.allclose(t, t2)
 
-
 def test_decode_dimension_mismatch_raises():
     bad_x = np.zeros(15)   # 16 expected
     with pytest.raises(ValueError):
         decode_decision_vector(bad_x, 4, 4, symmetric_y=True)
-
-
-# ─── Field evaluation ───────────────────────────────────────────────
-
 
 def test_uniform_field_eval_returns_uniform():
     fc = uniform_field(6.0, 0.4, 'Diamond', 15.0, 0.1, 0.1)
@@ -137,9 +106,7 @@ def test_uniform_field_eval_returns_uniform():
     assert np.allclose(L_field, 6.0, atol=1e-9)
     assert np.allclose(t_field, 0.4, atol=1e-9)
 
-
 def test_linear_gradient_in_y_is_monotonic():
-    """Ramping L from 4 → 8 along y should produce a monotonic field."""
     L_ctrl = np.tile(np.array([4.0, 5.5, 6.5, 8.0]), (4, 1))   # ramp in y
     t_ctrl = np.full((4, 4), 0.4)
     fc = ContinuousFieldConfig(
@@ -150,16 +117,11 @@ def test_linear_gradient_in_y_is_monotonic():
         L_domain=0.1, H_domain=0.1,
     )
     L_field, _ = fc.evaluate_grid(20, 20)
-    # Cell-row at y=0 < y=mid < y=H along centre slice
     assert L_field[10, 0] < L_field[10, 10] < L_field[10, -1]
     assert abs(L_field[10, 0] - 4.0) < 0.5
     assert abs(L_field[10, -1] - 8.0) < 0.5
 
-
 def test_bounds_clamping_after_spline_overshoot():
-    """Extreme corner control values: spline can overshoot — output must
-    still respect L_bounds / t_bounds.
-    """
     L_ctrl = np.array([[10.0, 10.0,  3.0,  3.0],
                        [10.0,  3.0, 10.0,  3.0],
                        [ 3.0, 10.0,  3.0, 10.0],
@@ -179,13 +141,9 @@ def test_bounds_clamping_after_spline_overshoot():
     assert t_field.min() >= DEFAULT_T_BOUNDS[0] - 1e-12
     assert t_field.max() <= DEFAULT_T_BOUNDS[1] + 1e-12
 
-
 def test_evaluate_grid_with_nonuniform_dx_dy():
-    """Non-uniform cell widths still produce correctly-shaped fields and
-    reasonable values (no NaNs / out-of-bounds)."""
     fc = uniform_field(6.0, 0.4, 'Diamond', 15.0, 0.1, 0.1)
     Nx, Ny = 12, 16
-    # mildly non-uniform: stretch toward each axis end
     dx = np.linspace(0.5, 1.5, Nx)
     dx = dx / dx.sum() * 0.1
     dy = np.linspace(1.5, 0.5, Ny)
@@ -195,12 +153,7 @@ def test_evaluate_grid_with_nonuniform_dx_dy():
     assert np.all(np.isfinite(L_field)) and np.all(np.isfinite(t_field))
     assert np.allclose(L_field, 6.0, atol=1e-9)
 
-
-# ─── from_decision_vector convenience ───────────────────────────────
-
-
 def test_from_decision_vector_round_trip():
-    """from_decision_vector + encode round-trips through ContinuousFieldConfig."""
     L = np.array([[5.0, 6.0, 6.0, 5.0],
                   [5.5, 6.5, 6.5, 5.5],
                   [6.0, 7.0, 7.0, 6.0],
@@ -216,7 +169,6 @@ def test_from_decision_vector_round_trip():
     assert np.allclose(fc.L_ctrl, L)
     assert np.allclose(fc.t_ctrl, t)
     assert fc.tpms_type == 'Diamond'
-
 
 def test_original_config_and_csv_replay_preserve_asymmetric_quadratic_field(tmp_path):
     from tm1.applications.optimization.pareto_io import read_pareto_csv
@@ -247,7 +199,6 @@ def test_original_config_and_csv_replay_preserve_asymmetric_quadratic_field(tmp_
         for expected, actual in zip(before, after):
             np.testing.assert_array_equal(actual, expected)
 
-
 @pytest.mark.parametrize('quadratic', [False, True])
 def test_asymmetric_field_matches_analytic_values_on_physical_grids(quadratic):
     cfg = {'tpms_type': 'Gyroid', 'k_s': 17., 'L_domain': 0.182,
@@ -256,7 +207,6 @@ def test_asymmetric_field_matches_analytic_values_on_physical_grids(quadratic):
            'L_bounds': DEFAULT_L_BOUNDS, 't_bounds': DEFAULT_T_BOUNDS}
 
     def analytic(x_m, y_m):
-        # Coordinates are metres, returned geometry parameters are millimetres.
         cell = 5.0 + 4.0 * x_m + 10.0 * y_m
         wall = 0.34 + 0.2 * x_m + 0.8 * y_m
         if quadratic:

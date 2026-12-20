@@ -1,4 +1,3 @@
-"""Public prepared-case execution entry point."""
 from collections.abc import Callable
 from dataclasses import replace
 from tm1.data_types.case_data import CaseData
@@ -6,7 +5,6 @@ from tm1.data_types.field_result import FieldResult
 from tm1.run_control.module_ports import RunControl
 from tm1.run_control.run_warnings import warning_scope, warning_messages
 from tm1.run_control.provenance import source_context
-
 
 def run_case(case: CaseData, control: RunControl = RunControl(), *,
              resume_state=None, checkpoint=None, checkpoint_due=None) -> FieldResult:
@@ -51,13 +49,11 @@ def run_case(case: CaseData, control: RunControl = RunControl(), *,
         if 'execution_record' not in metadata:
             from .execution_record import full_execution_record
             metadata['execution_record'] = full_execution_record(case, result)
-        # Both saved native stages select the applicability evidence before release.
         from tm1.run_control.run_warnings import captured_scope_notes
         metadata['applicability_evidence'] = dict(metadata.pop('_native_applicability'),
             scope_notes=captured_scope_notes(case, records))
         metadata.pop('_last_closure_ranges', None)
     return replace(result, metadata=metadata)
-
 
 def _validate_solver_controls(settings, dimension, mode):
     relaxation = settings.get('simple_velocity_relaxation')
@@ -84,4 +80,3 @@ def _validate_solver_controls(settings, dimension, mode):
     if any(settings.get(name) is not None for name in (
             'model_h_max_iterations', 'model_h_temperature_tol_K', 'model_h_q_relative_tol')):
         raise ValueError('explicit model-h controls require full compute with backend=cpp')
-

@@ -1,4 +1,3 @@
-"""Real backend observations cross the public non-persistent control port."""
 import pytest
 import numpy as np
 
@@ -7,7 +6,6 @@ from tm1.run_control.module_ports import RunControl
 from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 from tests.python.cases_3d import small_air_config
-
 
 @pytest.mark.slow
 def test_public_three_d_iteration_and_cancellation(monkeypatch, tmp_path):
@@ -38,7 +36,6 @@ def test_public_three_d_iteration_and_cancellation(monkeypatch, tmp_path):
         capture_hook.setattr(full_3d_stage, 'copy_result', copied)
         result = run_case(case, RunControl(iteration=iterations.append, progress=progress.append,
                                           outer_iteration=report_outer))
-    # The published fields equal the raw native real-axis arrays of the same run.
     for side, flow in zip('AB', raw[0]['flow']):
         np.testing.assert_array_equal(result.fields['P_f' + side + '_display'], flow['pressure_real'])
         for axis, value in zip(('uc', 'vc', 'wc'), flow['velocity_real']):
@@ -55,7 +52,6 @@ def test_public_three_d_iteration_and_cancellation(monkeypatch, tmp_path):
     for name in result.fields:
         np.testing.assert_array_equal(loaded.fields[name], result.fields[name])
 
-
 @pytest.mark.parametrize('callback', ['iteration', 'outer_iteration', 'progress'])
 def test_three_d_callback_failure_stops_before_result_capture(monkeypatch, callback):
     from tm1.solvers import full_3d
@@ -69,10 +65,8 @@ def test_three_d_callback_failure_stops_before_result_capture(monkeypatch, callb
                  RunControl(**{callback: fail}))
     assert caught.value is failure
 
-
 @pytest.mark.parametrize('error', [RuntimeError, CancelledError])
 def test_two_d_residual_failure_preserves_original_exception(monkeypatch, error):
-    """The full public solve propagates failures from the real SIMPLE callback."""
     from dataclasses import replace
     from tm1.solvers import full_2d
     from tests.python.execution_tm1.test_pipeline_2d_smoke import _shanghai_like_cfg

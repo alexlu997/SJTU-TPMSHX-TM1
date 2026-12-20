@@ -1,8 +1,3 @@
-"""Output-schema contract for ZoneConfig's structured grid-array builders.
-
-The 2D preparation path consumes these per-cell property dictionaries.
-Extra builder-specific keys such as ``zone_params`` are allowed.
-"""
 from __future__ import annotations
 
 import numpy as np
@@ -17,14 +12,7 @@ GRID_ARRAY_KEYS = (
     'L_field', 't_field',  # physical cell geometry, in millimetres
 )
 
-
 def validate_grid_arrays(d: dict, Nx: int, Ny: int, *, where: str) -> dict:
-    """Validate the grid-array output contract; return ``d`` unchanged.
-
-    Raises ValueError naming ``where`` (builder identity) plus every
-    violation found, so a contract drift fails loudly at build time
-    instead of as a downstream KeyError/shape blowup inside the solver.
-    """
     problems = []
     for key in GRID_ARRAY_KEYS:
         arr = d.get(key)

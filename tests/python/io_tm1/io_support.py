@@ -1,9 +1,7 @@
-"""Synthetic, explicitly non-physical CaseData shared by file tests."""
 import numpy as np
 
 from tm1.data_types.case_data import CaseData
 from tm1.data_types.model_refs import ModelRef
-
 
 def sample_case():
     grid = dict(dimension=2, length_unit='m', axis_order=('x', 'y'))

@@ -1,4 +1,3 @@
-"""Unified 3D viewport bottom toolbar for simplified and lattice geometry modes."""
 from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
@@ -45,15 +44,12 @@ _CAMERA_OPTIONS: tuple[tuple[str, str], ...] = (
     ("iso", "等轴"),
 )
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
 
-
 class _VerticalHairline(QWidget):
-    """Single-device-pixel vertical separator between toolbar groups."""
 
     def __init__(
         self,
@@ -75,13 +71,7 @@ class _VerticalHairline(QWidget):
         painter.drawLine(QPointF(0.25, 0.0), QPointF(0.25, float(self.height())))
         painter.end()
 
-
 class _SegmentButton(QAbstractButton):
-    """One clickable option pill inside a segmented control.
-
-    Uses an internal QLabel so rich-text ISO symbols render identically to
-    plain Chinese labels, and keeps tooltips active when disabled.
-    """
 
     def __init__(
         self,
@@ -176,9 +166,7 @@ class _SegmentButton(QAbstractButton):
             painter.drawRoundedRect(rect, 5.0, 5.0)
         painter.end()
 
-
 class _SegmentedGroup(QWidget):
-    """Labeled segmented capsule with discrete options."""
 
     option_activated = Signal(str)
 
@@ -255,19 +243,7 @@ class _SegmentedGroup(QWidget):
         self.set_current(key)
         self.option_activated.emit(key)
 
-
 class VolumeToolbar(QFrame):
-    """Unified floating bottom toolbar for both 3D geometry modes.
-
-    Group order:
-    - Always first: ``几何 [简化 | 晶格]``
-    - In ``simple`` mode: ``显示 [外表面 | 截面 | 体渲染]``, followed by
-      ``截面 x/y/z mm`` only for ``slice`` or ``不透明度`` only for ``volume``.
-    - In ``lattice`` mode: ``细节 [低 | 中 | 高]``.
-    - Always last: ``视角 [xy | xz | yz | 等轴]``
-
-    Groups that do not apply to the active mode are hidden, never disabled.
-    """
 
     geometry_mode_changed = Signal(str)
     display_mode_changed = Signal(str)
@@ -324,7 +300,6 @@ class VolumeToolbar(QFrame):
         layout.setContentsMargins(10, 5, 10, 5)
         layout.setSpacing(8)
 
-        # 1. Geometry mode group (always visible)
         self._geom_group = _SegmentedGroup(
             "几何", _GEOMETRY_OPTIONS, self._geometry_mode, self._tokens
         )
@@ -334,7 +309,6 @@ class VolumeToolbar(QFrame):
         self._sep_geom = self._make_sep()
         layout.addWidget(self._sep_geom)
 
-        # 2a. Simplified display mode group
         self._display_group = _SegmentedGroup(
             "显示", _DISPLAY_OPTIONS, self._display_mode, self._tokens
         )
@@ -344,21 +318,18 @@ class VolumeToolbar(QFrame):
         self._sep_display = self._make_sep()
         layout.addWidget(self._sep_display)
 
-        # 2b. Orthogonal slice x/y/z coordinate group (slice display only)
         self._slice_group = self._build_slice_group()
         layout.addWidget(self._slice_group)
 
         self._sep_slice = self._make_sep()
         layout.addWidget(self._sep_slice)
 
-        # 2c. Volume opacity group (volume display only)
         self._opacity_group = self._build_opacity_group()
         layout.addWidget(self._opacity_group)
 
         self._sep_opacity = self._make_sep()
         layout.addWidget(self._sep_opacity)
 
-        # 3a. Lattice detail group
         self._detail_group = _SegmentedGroup(
             "细节", _DETAIL_OPTIONS, self._detail_level, self._tokens
         )
@@ -368,7 +339,6 @@ class VolumeToolbar(QFrame):
         self._sep_detail = self._make_sep()
         layout.addWidget(self._sep_detail)
 
-        # 4. Camera preset group (always visible, always last)
         self._camera_group = _SegmentedGroup(
             "视角",
             _CAMERA_OPTIONS,
@@ -392,11 +362,9 @@ class VolumeToolbar(QFrame):
         self._sync_visibility()
 
     def geometry_mode(self) -> str:
-        """Return the active geometry mode (``'simple'`` or ``'lattice'``)."""
         return self._geometry_mode
 
     def set_geometry_mode(self, mode: str) -> None:
-        """Set the geometry mode without emitting ``geometry_mode_changed``."""
         self._validate_choice(mode, GEOMETRY_MODES, "geometry_mode")
         if mode == "lattice" and not self._lattice_enabled:
             return
@@ -405,22 +373,18 @@ class VolumeToolbar(QFrame):
         self._sync_visibility()
 
     def display_mode(self) -> str:
-        """Return the simplified display mode (``'surface'``, ``'slice'``, or ``'volume'``)."""
         return self._display_mode
 
     def set_display_mode(self, mode: str) -> None:
-        """Set the simplified display mode without emitting ``display_mode_changed``."""
         self._validate_choice(mode, DISPLAY_MODES, "display_mode")
         self._display_mode = mode
         self._display_group.set_current(mode)
         self._sync_visibility()
 
     def slice_position(self) -> tuple[float, float, float]:
-        """Return the current slice coordinates ``(x_mm, y_mm, z_mm)``."""
         return self._slice_xyz_mm
 
     def set_slice_position(self, x_mm: float, y_mm: float, z_mm: float) -> None:
-        """Set slice coordinates in mm without emitting ``slice_position_changed``."""
         self._slice_xyz_mm = self._clamp_slice((x_mm, y_mm, z_mm))
         self._write_slice_edits()
 
@@ -430,7 +394,6 @@ class VolumeToolbar(QFrame):
         y_bounds: tuple[float, float],
         z_bounds: tuple[float, float],
     ) -> None:
-        """Set inclusive ``(min_mm, max_mm)`` limits for the three slice inputs."""
         self._slice_bounds_mm = (
             (float(x_bounds[0]), float(x_bounds[1])),
             (float(y_bounds[0]), float(y_bounds[1])),
@@ -440,7 +403,6 @@ class VolumeToolbar(QFrame):
         self._write_slice_edits()
 
     def set_slice_decimals(self, decimals: tuple[int, int, int]) -> None:
-        """Set display decimal places for the ``x``, ``y``, ``z`` slice editors."""
         self._slice_decimals = tuple(max(1, min(6, int(d))) for d in decimals)
         for edit, dec in zip(self._slice_edits, self._slice_decimals):
             edit.setValidator(QDoubleValidator(-1e6, 1e6, max(3, dec), edit))
@@ -451,11 +413,9 @@ class VolumeToolbar(QFrame):
         self.layout_changed.emit()
 
     def opacity(self) -> float:
-        """Return the volume rendering opacity in ``[0.0, 1.0]``."""
         return self._opacity
 
     def set_opacity(self, value: float) -> None:
-        """Set volume opacity in ``[0.0, 1.0]`` without emitting ``opacity_changed``."""
         self._opacity = self._clamp_opacity(value)
         pct = int(round(self._opacity * 100))
         self._opacity_slider.blockSignals(True)
@@ -464,35 +424,28 @@ class VolumeToolbar(QFrame):
         self._opacity_value_label.setText(f"{pct}%")
 
     def detail_level(self) -> str:
-        """Return the lattice detail level (``'low'``, ``'medium'``, or ``'high'``)."""
         return self._detail_level
 
     def set_detail_level(self, level: str) -> None:
-        """Set the lattice detail level without emitting ``detail_level_changed``."""
         self._validate_choice(level, DETAIL_LEVELS, "detail_level")
         self._detail_level = level
         self._detail_group.set_current(level)
 
     def camera_preset(self) -> str | None:
-        """Return the highlighted camera preset or ``None`` after free orbit."""
         return self._camera_group.current()
 
     def set_camera_preset(self, preset: str | None) -> None:
-        """Highlight a camera preset without emitting ``camera_preset_requested``."""
         if preset is not None:
             self._validate_choice(preset, CAMERA_PRESETS, "camera_preset")
         self._camera_group.set_current(preset)
 
     def lattice_enabled(self) -> bool:
-        """Return True when the lattice geometry option can be selected."""
         return self._lattice_enabled
 
     def lattice_disabled_reason(self) -> str:
-        """Return the tooltip reason shown when the lattice option is disabled."""
         return self._lattice_disabled_reason
 
     def set_lattice_enabled(self, enabled: bool, reason: str = "") -> None:
-        """Enable or disable the ``晶格`` choice and set its disabled tooltip reason."""
         self._lattice_enabled = enabled
         self._lattice_disabled_reason = "" if enabled else reason
         self._geom_group.set_option_enabled(
@@ -504,7 +457,6 @@ class VolumeToolbar(QFrame):
             self._sync_visibility()
 
     def apply_theme(self, tokens: Mapping[str, Any]) -> None:
-        """Apply Style P2 theme tokens to all toolbar groups."""
         self._tokens.update(tokens)
         t = self._tokens
 

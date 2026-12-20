@@ -1,10 +1,7 @@
-"""Check the message direction and the JSON-RPC envelope."""
 from .framing import ProtocolError, read_frames
-
 
 def _invalid():
     raise ProtocolError(-32600, 'protocol.bad_frame', 'Invalid JSON-RPC message')
-
 
 def request(message):
     if (not isinstance(message, dict) or message.get('jsonrpc') != '2.0'
@@ -12,7 +9,6 @@ def request(message):
             or message.keys() - {'jsonrpc', 'method', 'id', 'params'}):
         _invalid()
     return message['id'], message['method'], message.get('params', {})
-
 
 def reply(message):
     if not isinstance(message, dict) or message.get('jsonrpc') != '2.0' or not isinstance(message.get('id'), str):
@@ -27,7 +23,6 @@ def reply(message):
             return message['id'], True, data
     _invalid()
 
-
 def notification(message, methods, catalog):
     if (not isinstance(message, dict) or message.get('jsonrpc') != '2.0'
             or message.keys() != {'jsonrpc', 'method', 'params'}
@@ -36,13 +31,10 @@ def notification(message, methods, catalog):
     catalog.validate(message['method'], 'params', message['params'])
     return message['method'], message['params']
 
-
 TO_CHILD = {'child.start', 'child.pause', 'child.cancel'}
 FROM_CHILD = {'child.ready', 'child.event', 'child.terminal'}
 
-
 def private_notifications(reader, methods, catalog):
-    """Close this input on EOF or on the first invalid private message."""
     with reader:
         for message in read_frames(reader):
             yield notification(message, methods, catalog)

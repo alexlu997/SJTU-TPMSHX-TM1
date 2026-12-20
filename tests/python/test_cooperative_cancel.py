@@ -1,5 +1,3 @@
-"""Cancellation after real work starts; no timing-dependent sleeps."""
-
 import pytest
 
 from contextlib import ExitStack
@@ -10,7 +8,6 @@ from tm1.run_control.module_ports import RunControl
 from tm1.data_types.compute_config import (
     ComputeConfig, FluidConfig, GeometryConfig, SolverConfig,
 )
-
 
 def _cfg(nz=1, enthalpy=False):
     return ComputeConfig(
@@ -25,7 +22,6 @@ def _cfg(nz=1, enthalpy=False):
                                 L_dom_m=0.06, H_dom_m=0.03, Lz_m=0.03),
         solver=SolverConfig(Nx=8, Ny=8, Nz=nz),
     )
-
 
 @pytest.mark.parametrize('error_type', [CancelledError, InterruptedError, ValueError])
 @pytest.mark.parametrize('requested', [False, True])
@@ -45,7 +41,6 @@ def test_ui_adapter_only_classifies_explicit_cancellation(tmp_path, monkeypatch,
         outcome = full(dict(config=_cfg(3).to_dict(), output_dir=str(tmp_path), checkpoint_interval_s=60.), context)
         assert context.cause is failure
     assert outcome['state'] == ('cancelled' if error_type is CancelledError else 'failed')
-
 
 def test_cancel_during_finalize_does_not_return_result(monkeypatch):
     from tm1.data_types.compute_result import ComputeResult

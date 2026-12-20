@@ -1,4 +1,3 @@
-"""Shared menu controls and collapsible sections for page builders."""
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import QToolButton, QSizePolicy
@@ -6,9 +5,7 @@ from PySide6.QtWidgets import QToolButton, QSizePolicy
 from .theme import get_theme, RADIUS_INPUT
 from .icons import icon
 
-
 class MenuToolButton(QToolButton):
-    """Native menu button with a small, theme-colored SVG chevron on the right."""
 
     def __init__(self, style, parent=None):
         super().__init__(parent)
@@ -21,7 +18,6 @@ class MenuToolButton(QToolButton):
         self.apply_button_style(style)
 
     def apply_button_style(self, style: str) -> None:
-        """Apply button styling while preserving right chevron padding and hiding Qt's indicator."""
         self._menu_chevron = icon('chevron-down', get_theme()['sub_fg'])
         self.setStyleSheet(
             style.replace('QPushButton', 'QToolButton')
@@ -38,21 +34,8 @@ class MenuToolButton(QToolButton):
             QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled)
         painter.end()
 
-
 def collapsible_section(parent_lay, title, title_style, frame_style,
                         expanded=False, on_toggle=None):
-    """Collapsible variant of ``FieldFactory.section``.
-
-    Same ``(grid, container)`` return and the same visual card, but the
-    title becomes a keyboard-accessible button that shows / hides the body.
-    A shared chevron indicates its state. Mirrors the top-level
-    accordion in ``ui_builders.build_param_tabs`` but scoped to one in-page
-    sub-section, so rarely-touched "advanced" controls collapse out of the
-    way by default.
-
-    ``on_toggle(is_open)`` — optional callback fired after state changes
-    (not the initial state), allowing mode-dependent visibility to refresh.
-    """
     from .field_factory import default_factory
     grid, container = default_factory().section(parent_lay, title,
                                                  title_style, frame_style)
@@ -88,8 +71,5 @@ def collapsible_section(parent_lay, title, title_style, frame_style,
 
     _apply(expanded)
     header.toggled.connect(_toggle)
-    # Programmatic expand/collapse hook (ui-ia-batch1): lets callers open a
-    # collapsed section when its content becomes relevant (e.g. fluid
-    # auto-fill opens the property details).
     container._set_expanded = header.setChecked
     return grid, container

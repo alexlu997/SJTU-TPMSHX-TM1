@@ -1,7 +1,3 @@
-"""Current water+sCO2 CFD geometry grid and allowed optimization bounds.
-
-These geometry bounds do not extend any fluid's Nu applicability window.
-"""
 from __future__ import annotations
 
 from tm1.model_configs.model_parameters import df_geometry_limits, load_preparation_df_parameters

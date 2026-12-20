@@ -1,4 +1,3 @@
-"""Lazy reductions retain side/fine isolation and expire after one evaluate."""
 from dataclasses import replace
 
 import warnings
@@ -11,7 +10,6 @@ from tm1.data_types.metric_spec import MetricSpec
 from tm1.data_types.portable_data import mutable_data
 from tm1.postprocess import api
 from tests.python.native.result_reference import api as reference
-
 
 def native_result(dimension):
     mass = (np.ones((3, 2)), np.zeros((2, 3)))
@@ -36,7 +34,6 @@ def native_result(dimension):
             residual=np.nan, model_h_balance=dict(sides={
                 side: dict(physical_boundary_complete=True) for side in ('A', 'B')}))))
 
-
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_side_and_fine_reductions_are_isolated_across_evaluations(dimension):
     result = native_result(dimension)
@@ -50,7 +47,6 @@ def test_side_and_fine_reductions_are_isolated_across_evaluations(dimension):
             assert values['mass_imbalance_rel_'+side].value == 0.
             if dimension == 2:
                 assert values['Q_richardson_'+side].value == 14.
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 def test_reduction_event_counts_match_success_and_failure_cache(dimension):
@@ -75,7 +71,6 @@ def test_reduction_event_counts_match_success_and_failure_cache(dimension):
         return [(item.category, str(item.message)) for item in emitted]
 
     assert count(api.evaluate) == count(reference.evaluate)
-
 
 @pytest.mark.parametrize('dimension', [2, 3])
 @pytest.mark.parametrize('failure', ['missing', 'incomplete', 'nonfinite'])

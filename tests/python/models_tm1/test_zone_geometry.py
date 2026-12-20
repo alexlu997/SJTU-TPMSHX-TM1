@@ -1,4 +1,3 @@
-"""Inlet-capacity geometry uses the full builders' fields without flow properties."""
 from functools import partial
 
 import numpy as np
@@ -7,13 +6,11 @@ import pytest
 from tm1.physical_models import nu_correlations, sigmoid_field, tpms_calc
 from tm1.physical_models.zone_config import Zone, ZoneConfig
 
-
 @pytest.mark.parametrize('axis', ['Y', 'typo', 'grid'])
 def test_stripe_geometry_rejects_unknown_axis(axis):
     zones = ZoneConfig.single_zone(6., .3, 'Diamond', 16.)
     with pytest.raises(ValueError, match='[Zz]one axis'):
         zones.build_structured_geometry(8, 6, .1, axis)
-
 
 @pytest.mark.parametrize('axis', ['x', 'y'])
 def test_stripe_geometry_keeps_sorted_zones_and_boundary_tolerance(axis):
@@ -27,7 +24,6 @@ def test_stripe_geometry_keeps_sorted_zones_and_boundary_tolerance(axis):
         expected[:, 3:] = 1
     np.testing.assert_array_equal(fields['zone_id'], expected)
     assert [zone.name for zone in zones.zones] == ['first', 'last']
-
 
 @pytest.mark.parametrize('mode', ['x', 'y', 'grid', 'sigmoid'])
 def test_geometry_matches_full_builder_without_evaluating_flow_properties(mode, monkeypatch):
@@ -46,8 +42,6 @@ def test_geometry_matches_full_builder_without_evaluating_flow_properties(mode, 
             zone.props_B.clear()
         geometry = partial(zones.build_structured_geometry, *args, **widths)
     elif mode == 'grid':
-        # Uncovered cells keep the first rectangle; physical cell centres
-        # determine membership on this nonuniform grid.
         cells = [dict(x0=0., x1=.4, y0=0., y1=1., L=4., t=.3),
                  dict(x0=.5, x1=1., y0=.25, y1=.9, L=8., t=.6)]
         args = (nx, ny, cells, 'Gyroid', 15.)
@@ -74,7 +68,6 @@ def test_geometry_matches_full_builder_without_evaluating_flow_properties(mode, 
         np.testing.assert_array_equal(actual[key], full[key])
     assert actual['axis'] == full['axis']
     if mode == 'sigmoid':
-        # Prove that the guard patches the symbol consumed by the full builder.
         with pytest.raises(pytest.fail.Exception, match='velocity-dependent closure'):
             sigmoid_field.build_continuous_arrays(
                 *args, 5., 3., 380., 310., lut, allow_extrap=False, **widths)

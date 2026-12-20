@@ -1,6 +1,4 @@
-"""Shared 3D regression inputs; historical numerical goldens are separate."""
 from dataclasses import replace
-
 
 def air_air_config():
     from tm1.data_types.compute_config import (
@@ -18,18 +16,14 @@ def air_air_config():
             in_z_ctr=.021, in_z_w=.042, out_z_ctr=.021, out_z_w=.042),
     )
 
-
 def full_face_config(port_wall_refine=True):
-    """Full-face B ports on a nonuniform-grid candidate of air_air_config."""
     config = air_air_config()
     return replace(config,
         solver=replace(config.solver, Nx=24, Ny=22, Nz=22),
         bc_B=replace(config.bc_B, in_ctr=.091, in_w=.182, out_ctr=.091, out_w=.182),
         flags=replace(config.flags, port_wall_refine=port_wall_refine))
 
-
 def small_air_config():
-    """Small air/air 3D workflow input for end-to-end smoke tests."""
     from tm1.data_types.compute_config import (
         ComputeConfig, ExtrapPolicy, FeatureFlags, FluidConfig, GeometryConfig,
         PartialBCConfig, SolverConfig,

@@ -1,4 +1,3 @@
-"""Parametric 3D design space (parametric_v1), PR 525 rule C hookup, and analytic pre-screen."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -74,16 +73,12 @@ _SHANGHAI_PORT_RATIOS = {
     'out_w_frac': 42.0 / 182.0,
 }
 
-
 def resolve_preparation_extrap_allow(base_config: ComputeConfig) -> bool:
-    """Return effective native preparation extrapolation allowance matching three_d/preparation.py:173."""
     return bool(base_config.extrap.allow) or (
         os.environ.get('TPMSHX_ALLOW_EXTRAP', '').lower() in ('1', 'true', 'yes')
     )
 
-
 def _inlet_re_bounds_by_fluid() -> dict[str, tuple[float, float]]:
-    """Return single-source inlet Nu Reynolds bounds matching native preparation_case.cpp."""
     nu_cfg = load_model_parameters()['nu']
     return {
         'air': (float(nu_cfg['air_re_range'][0]), float(nu_cfg['air_re_range'][1])),
@@ -92,9 +87,7 @@ def _inlet_re_bounds_by_fluid() -> dict[str, tuple[float, float]]:
         'co2': (float(co2_correlations.RE_RANGE[0]), float(co2_correlations.RE_RANGE[1])),
     }
 
-
 def _decimal_step_bounds(lo: float, hi: float, step: Decimal) -> tuple[int, int]:
-    """Return exact integer grid step bounds [k_min, k_max] inside [lo, hi]."""
     lo_d = Decimal(str(float(lo)))
     hi_d = Decimal(str(float(hi)))
     k_min = int((lo_d / step).to_integral_value(rounding=ROUND_CEILING))
@@ -109,10 +102,8 @@ def _decimal_step_bounds(lo: float, hi: float, step: Decimal) -> tuple[int, int]
         k_max += 1
     return k_min, k_max
 
-
 def _empty_rejection_counts() -> dict[str, int]:
     return {stage: 0 for stage in PRESCREEN_REJECTION_STAGES}
-
 
 def _finite_real(value: Any, name: str) -> float:
     reject_boolean(value)
@@ -120,13 +111,11 @@ def _finite_real(value: Any, name: str) -> float:
         raise ValueError(f'{name} must be a finite real number, got {value!r}')
     return float(value)
 
-
 def _positive_finite(value: Any, name: str) -> float:
     val = _finite_real(value, name)
     if val <= 0.0:
         raise ValueError(f'{name} must be positive, got {val}')
     return val
-
 
 def _unit_fraction(value: Any, name: str, *, allow_zero: bool = False) -> float:
     val = _finite_real(value, name)
@@ -134,11 +123,9 @@ def _unit_fraction(value: Any, name: str, *, allow_zero: bool = False) -> float:
         raise ValueError(f'{name} must be in {"[0, 1]" if allow_zero else "(0, 1]"}, got {val}')
     return val
 
-
 def normalize_parametric_port_template(
     port_template: str | Mapping[str, Any] = 'full_open',
 ) -> dict[str, Any]:
-    """Validate and normalize a full_open, shanghai_staggered, or partial_template specification."""
     if isinstance(port_template, str):
         kind = port_template.strip().lower()
         if kind not in ('full_open', 'shanghai_staggered'):
@@ -193,9 +180,7 @@ def normalize_parametric_port_template(
         normalized[side] = spec
     return normalized
 
-
 def _cross_axis_indices(direction: int) -> tuple[int, int]:
-    """Return (cross1_axis, cross2_axis) matching native 3D preparation."""
     axis = direction // 2
     if axis == 0:
         return 1, 2
@@ -203,12 +188,10 @@ def _cross_axis_indices(direction: int) -> tuple[int, int]:
         return 0, 2
     return 0, 1
 
-
 def _cross_spans(direction: int, L_dom: float, H_dom: float, Lz: float) -> tuple[float, float]:
     lengths = (L_dom, H_dom, Lz)
     c1, c2 = _cross_axis_indices(direction)
     return lengths[c1], lengths[c2]
-
 
 def _resolve_port_fractions(
     arrangement: str,
@@ -219,7 +202,6 @@ def _resolve_port_fractions(
     tuple[str, int, float, float, float, float, float, float, float, float],
     tuple[str, int, float, float, float, float, float, float, float, float],
 ]:
-    """Return canonical dimensionless per-side port ratios directly from template and active variables."""
     if arrangement not in ('cross', 'counter'):
         raise ValueError(f'unsupported arrangement: {arrangement!r}')
     kind = template['kind']
@@ -272,7 +254,6 @@ def _resolve_port_fractions(
         return out[0], out[1]
     return full_a, full_b
 
-
 def _build_port_bcs(
     arrangement: str,
     L_dom: float,
@@ -282,7 +263,6 @@ def _build_port_bcs(
     *,
     port_overrides: Mapping[str, float] | None = None,
 ) -> tuple[PartialBCConfig, PartialBCConfig]:
-    """Map arrangement, template, and active B-side port variables onto PartialBCConfig objects."""
     frac_a, frac_b = _resolve_port_fractions(arrangement, template, port_overrides=port_overrides)
     out: list[PartialBCConfig] = []
     for _, direction, in_ctr, in_w, out_ctr, out_w, in_z_ctr, in_z_w, out_z_ctr, out_z_w in (frac_a, frac_b):
@@ -295,7 +275,6 @@ def _build_port_bcs(
             out_z_ctr=out_z_ctr * c2, out_z_w=out_z_w * c2,
         ))
     return out[0], out[1]
-
 
 def _port_dict(bc: PartialBCConfig) -> dict[str, Any]:
     row: dict[str, Any] = {
@@ -311,7 +290,6 @@ def _port_dict(bc: PartialBCConfig) -> dict[str, Any]:
             row[key] = val
     return row
 
-
 def resolve_parametric_drag_basis(
     topology: str,
     df_mode: str,
@@ -321,10 +299,6 @@ def resolve_parametric_drag_basis(
     *,
     delta_levelset: float = 0.0,
 ) -> dict[str, Any]:
-    """Query native PR 525 selection across the cell box and enforce one drag basis per side.
-
-    Never copies R, specimen table values, or transfer text in Python.
-    """
     if df_mode not in ('cfd_smooth', 'experimental'):
         raise ValueError(f'unsupported df_mode: {df_mode!r}')
     df_params = load_preparation_df_parameters()
@@ -436,9 +410,7 @@ def resolve_parametric_drag_basis(
         'sides': sides_out,
     }
 
-
 def check_study_drag_basis_consistency(condition_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Verify single per-side drag basis across observed study rows using shared policy."""
     merged, records, consistent, signatures = collect_per_side_drag_sources(condition_rows)
     return {
         'consistent': consistent,
@@ -447,10 +419,8 @@ def check_study_drag_basis_consistency(condition_rows: Sequence[Mapping[str, Any
         'signatures': signatures,
     }
 
-
 @dataclass(frozen=True)
 class ParametricSpace:
-    """Validated parametric_v1 3D design space and deterministic analytic pre-screen."""
 
     base_config: ComputeConfig
     conditions: tuple[ConditionInput, ...]
@@ -483,7 +453,6 @@ class ParametricSpace:
         return resolve_preparation_extrap_allow(self.base_config)
 
     def layer1_prescreen_policy(self) -> dict[str, Any]:
-        """Return frozen Layer 1 pre-screen metadata for study persistence and audit."""
         return {
             'version': LAYER1_PRESCREEN_VERSION,
             'screen_rounded': bool(self.screen_rounded),
@@ -515,7 +484,6 @@ class ParametricSpace:
         return bool(self.base_config.flags.port_wall_refine)
 
     def base_parameters(self) -> dict[str, float]:
-        """Return full scalar parameter dict at the frozen base geometry and template."""
         geom = self.base_config.geometry
         params: dict[str, float] = {
             'L_dom_m': float(geom.L_dom_m),
@@ -537,7 +505,6 @@ class ParametricSpace:
         return params
 
     def decode_decision(self, x: Sequence[float] | np.ndarray) -> dict[str, float]:
-        """Map a decision vector onto the complete parameter dictionary."""
         if isinstance(x, (str, bytes)):
             raise ValueError('decision vector must be a numeric sequence')
         arr = np.asarray(reject_boolean(x), dtype=np.float64)
@@ -572,7 +539,6 @@ class ParametricSpace:
         lengths: tuple[float, float, float],
         ports: tuple[dict[str, Any], dict[str, Any]],
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return physical 3D coarse-grid widths for the configured solver counts."""
         counts = self.coarse_grid
         cells = self.base_config.flags.fixed_port_x_cells
         if cells is not None:
@@ -590,7 +556,6 @@ class ParametricSpace:
         self,
         x: Sequence[float] | np.ndarray,
     ) -> list[ConditionInput]:
-        """Build 3D ComputeConfig tuples for all operating conditions at decision vector x."""
         params = self.decode_decision(x)
         bc_a, bc_b = self._build_bcs_for_params(params)
         built: list[ConditionInput] = []
@@ -629,7 +594,6 @@ class ParametricSpace:
         x_a: Sequence[float] | np.ndarray,
         x_b: Sequence[float] | np.ndarray,
     ) -> dict[str, Any]:
-        """Check whether two decision points with different port fractions collapse to one discrete mask."""
         res_a = self._check_raw_analytic_feasibility(x_a)
         res_b = self._check_raw_analytic_feasibility(x_b)
         sig_a = res_a['port_mask_signature']
@@ -661,14 +625,6 @@ class ParametricSpace:
         sf_cache: dict[tuple[float, float], float] | None = None,
         df_cache: dict[tuple[float, float, float, float, float, float, float], bool] | None = None,
     ) -> dict[str, Any]:
-        """Run deterministic raw Layer 1 pre-screen (without L1-b rounding) in canonical stage order.
-
-        Stage order:
-        1. bounds/cell/grid/mass/vol (``bounds_cell_grid_mass_vol``)
-        2. inlet capacities & experimental speed window (``speed``)
-        3. L1-c native preparation inlet-Re & CO2 Pr preflight (``l1c_inlet_re``)
-        4. L1-a air 1D compressible Darcy-Forchheimer pressure-collapse check (``l1a_air_df``)
-        """
         reasons: list[str] = []
         rejection_stage: str | None = None
         speed_extrap_flags: list[str] = []
@@ -731,7 +687,6 @@ class ParametricSpace:
 
         params = self.decode_decision(arr)
 
-        # CFD fixed-grid cell domain check from single source of truth.
         df_params = load_preparation_df_parameters()
         l_nodes = df_params['domain']['L_nodes_mm']
         t_nodes = df_params['domain']['t_nodes_mm']
@@ -741,7 +696,6 @@ class ParametricSpace:
         if not (float(t_nodes[0]) <= t_wall <= float(t_nodes[-1])):
             reasons.append(f'cell_out_of_cfd_domain:t_wall_mm={t_wall:g}')
 
-        # Minimum cells per axis check.
         cell_m = l_cell * 1e-3
         dims_positive = True
         for axis_name in ('L_dom_m', 'H_dom_m', 'Lz_m'):
@@ -755,7 +709,6 @@ class ParametricSpace:
                     f'({length / cell_m:.2f} < {self.min_cells_per_axis} cells)'
                 )
 
-        # Port window in [0, 1] and physical minimum width check on BOTH transverse axes.
         bc_a: PartialBCConfig | None = None
         bc_b: PartialBCConfig | None = None
         port_face_valid = False
@@ -800,7 +753,6 @@ class ParametricSpace:
                                     f'< {self.min_port_width_m:g}m'
                                 )
 
-        # Discrete port mask span >= 2 cells on BOTH transverse axes of the actual coarse grid.
         if port_face_valid and bc_a is not None and bc_b is not None:
             lengths = (params['L_dom_m'], params['H_dom_m'], params['Lz_m'])
             ports = (_port_dict(bc_a), _port_dict(bc_b))
@@ -853,7 +805,6 @@ class ParametricSpace:
                 if len(support_parts) == 2:
                     port_mask_support_sig = tuple(support_parts)
                     if self.base_config.flags.fixed_port_x_cells is not None:
-                        # Different port edges can have the same opening fractions and cell indices.
                         full_parts.append(('dx', tuple(float(v).hex() for v in widths[0])))
                     port_mask_sig = tuple(full_parts)
                     if observed_port_masks is not None and port_fraction_state is not None:
@@ -862,7 +813,6 @@ class ParametricSpace:
                                 reasons.append('port_mask_degenerate:distinct_port_fractions_share_identical_mask')
                                 break
 
-        # Analytic volume & native box solid mass checks.
         volume: float | None = None
         core_mass: float | None = None
         if params['L_dom_m'] > 0.0 and params['H_dom_m'] > 0.0 and params['Lz_m'] > 0.0:
@@ -892,8 +842,6 @@ class ParametricSpace:
         if reasons:
             rejection_stage = 'bounds_cell_grid_mass_vol'
 
-        # Stage 2: Per-side inlet speed pre-screen via native prepare_inlet_mass_capacities
-        # (or calibrated capacity_reference scaling when called from batch L1-b, with exact fallback near bounds).
         cond_configs: list[ConditionInput] | None = None
         g_info: dict[str, Any] | None = None
         if not reasons:
@@ -1005,7 +953,6 @@ class ParametricSpace:
             if reasons:
                 rejection_stage = 'speed'
 
-        # Compute shared geometry once for Stage 3 (L1-c) and Stage 4 (L1-a).
         if not reasons and g_info is None and (
             (self.screen_inlet_re and not self.effective_preparation_extrap_allow)
             or self.screen_air_1d_df
@@ -1021,7 +968,6 @@ class ParametricSpace:
                 else tpms_geometry.compute_geometry(tpms, l_cell, t_wall)
             )
 
-        # Stage 3 (L1-c): Native preparation inlet-Re and CO2 Pr preflight check.
         if not reasons and self.screen_inlet_re and not self.effective_preparation_extrap_allow:
             assert cond_configs is not None and g_info is not None
             dh = float(g_info['D_h'])
@@ -1078,7 +1024,6 @@ class ParametricSpace:
             if reasons:
                 rejection_stage = 'l1c_inlet_re'
 
-        # Stage 4 (L1-a): Air 1D compressible Darcy-Forchheimer pressure-collapse check (D4-A1).
         if not reasons and self.screen_air_1d_df:
             assert cond_configs is not None and g_info is not None
             eps_side = 0.5 * float(g_info['epsilon'])
@@ -1174,13 +1119,6 @@ class ParametricSpace:
         *,
         observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Run deterministic Layer 1 pre-screen on continuous ``x`` and (under D1-A) rounded ``x_round``.
-
-        Runs Stages 1-4 (bounds/cell/grid/mass/vol -> speed -> L1-c inlet Re -> L1-a air DF) on
-        continuous ``x`` (with optional port-mask deduplication), then under ``screen_rounded=True``
-        rounds via ``round_parametric_geometry`` and runs Stages 1-4 on ``x_round`` without mask
-        deduplication.
-        """
         raw = self._check_raw_analytic_feasibility(x, observed_port_masks=observed_port_masks)
         if not raw['feasible'] or not self.screen_rounded:
             raw['rounded_check'] = None
@@ -1241,7 +1179,6 @@ class ParametricSpace:
         return raw
 
     def build_capacity_reference(self) -> dict[str, Any] | None:
-        """Calibrate one native prepare_inlet_mass_capacities reference for exact batch screening."""
         center = 0.5 * (self.lower + self.upper)
         base = self.base_parameters()
         base_vec = np.asarray([base[name] for name in self.variables], dtype=np.float64)
@@ -1320,7 +1257,6 @@ class ParametricSpace:
         df_quick_sel_fn: Any = None,
         reynolds_fn: Any = None,
     ) -> tuple[np.ndarray, np.ndarray, int]:
-        """Screen batch through raw Stages 1-4 (no L1-b rounding), returning (feasible, stage_codes, n_scalar)."""
         n = arr.shape[0]
         if n == 0:
             return np.zeros(0, dtype=bool), np.zeros(0, dtype=np.int8), 0
@@ -1336,7 +1272,6 @@ class ParametricSpace:
             return feasible, stage_code, 0
 
         if capacity_reference is None:
-            # Reference calibration failed (e.g. invalid properties at probe): resolve all via exact scalar.
             scalar_count = 0
             for i in np.flatnonzero(feasible):
                 scalar_count += 1
@@ -1383,7 +1318,6 @@ class ParametricSpace:
             _reject(ratio < min_cells - 1e-12, 1)
             needs_exact |= feasible & (np.abs(ratio - min_cells) <= 1e-6 * max(min_cells, 1.0))
 
-        # Check port face bounds, minimum physical widths, and fixed-port segment clearances.
         frac_a, frac_b = _resolve_port_fractions(self.arrangement, self.port_template)
         lengths_tuple = (l_dom, h_dom, lz)
         inlet_areas: dict[str, np.ndarray] = {}
@@ -1458,7 +1392,6 @@ class ParametricSpace:
         if fixed_cells is None and (self.port_wall_refine or has_partial_port):
             needs_exact |= feasible
 
-        # Analytic volume check.
         volume = l_dom * h_dom * lz
         if self.V_max_m3 is not None:
             v_lim = float(self.V_max_m3)
@@ -1469,7 +1402,6 @@ class ParametricSpace:
         if surv_idx.size == 0:
             return feasible, stage_code, 0
 
-        # Batch porosity and D_h via native geometry fields (or scalar when frozen).
         eps_ref = float(capacity_reference['epsilon'])
         dh_ref = float(capacity_reference.get('D_h', 0.0))
         uses_co2 = bool(capacity_reference['uses_co2'])
@@ -1507,12 +1439,10 @@ class ParametricSpace:
             stage_code[bad_idx] = np.int8(1)
             needs_exact[surv_idx[near_m]] = True
 
-        # Keep index-aligned arrays on surv_idx for Stage 2, Stage 3, Stage 4.
         caps_ref = capacity_reference['capacities']
         area_ref = capacity_reference['inlet_areas']
         eps_ratio = eps_surv / eps_ref
 
-        # Stage 2: Experimental speed window check anchored to native prepare_inlet_mass_capacities.
         u_by_cid_side: dict[tuple[str, str], np.ndarray] = {}
         for cid, cfg, mdot_a, mdot_b in self.conditions:
             for side, mdot in (('A', float(mdot_a)), ('B', float(mdot_b))):
@@ -1546,8 +1476,6 @@ class ParametricSpace:
                     stage_code[bad_idx] = np.int8(2)
                     needs_exact[surv_idx[near_u]] = True
 
-        # Resolve Stage 1 & Stage 2 boundary/mask candidates exactly before Stage 3 & Stage 4
-        # so rejection-stage attribution is exact.
         scalar_count = 0
         exact_12_idx = np.flatnonzero(feasible & needs_exact)
         resolved_exact = np.zeros(n, dtype=bool)
@@ -1559,7 +1487,6 @@ class ParametricSpace:
             if not feasible[i]:
                 stage_code[i] = np.int8(_STAGE_TO_CODE.get(str(v.get('rejection_stage')), 1))
 
-        # Stage 3 (L1-c): Vectorized native _native_properties.reynolds inlet-Re & CO2 Pr preflight.
         if self.screen_inlet_re and not self.effective_preparation_extrap_allow:
             active_pos = np.flatnonzero(feasible[surv_idx] & (~resolved_exact[surv_idx]))
             if active_pos.size > 0:
@@ -1635,7 +1562,6 @@ class ParametricSpace:
                     if not feasible[i]:
                         stage_code[i] = np.int8(_STAGE_TO_CODE.get(str(v.get('rejection_stage')), 3))
 
-        # Stage 4 (L1-a): Single-source native _native_df.pressure check on all air sides (no Python P^2/R_air).
         if self.screen_air_1d_df:
             active_pos = np.flatnonzero(feasible[surv_idx] & (~resolved_exact[surv_idx]))
             if active_pos.size > 0:
@@ -1729,21 +1655,17 @@ class ParametricSpace:
         self,
         arr: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray] | None:
-        """Vectorize exact rounding for eligible spaces; return (X_round, needs_scalar) or None if non-equivalent."""
         n = arr.shape[0]
         idx_map = {name: i for i, name in enumerate(self.variables)}
         tpl_kind = self.port_template['kind']
         env_varies = any(v in idx_map for v in ('L_dom_m', 'H_dom_m', 'Lz_m'))
 
-        # Non-equivalent branches route to exact scalar (Plan section 2.2):
-        # fixed templates with varying envelope, local z-ports, partial templates without paired side_B w_frac.
         if tpl_kind != 'full_open':
             if env_varies or tpl_kind != 'partial_template':
                 return None
             if 'w_frac' not in idx_map:
                 return None
             frac_a, frac_b = _resolve_port_fractions(self.arrangement, self.port_template)
-            # Local side_A ports or local z-ports route to exact scalar.
             for entry in (frac_a, frac_b):
                 if entry[7] < 1.0 - 1e-12 or entry[9] < 1.0 - 1e-12:
                     return None
@@ -1756,9 +1678,6 @@ class ParametricSpace:
             ):
                 return None
 
-        # Precompute exact Decimal step bounds; any zero-grid-step interval routes to exact scalar.
-        # Use exact float64 denominators (1000.0, 10.0, 20.0) so k_use / denom_f is bit-identical to
-        # float(Decimal(k_use) * step_dec) (avoiding e.g. 1001 * 0.001 == 1.0010000000000001).
         step_map: dict[str, tuple[Decimal, float]] = {
             'L_dom_m': (ROUND_OUTER_DIM_M_STEP, 1000.0),
             'H_dom_m': (ROUND_OUTER_DIM_M_STEP, 1000.0),
@@ -1823,7 +1742,6 @@ class ParametricSpace:
             in_bnd = self.bounds[idx_map['in_ctr_frac']] if 'in_ctr_frac' in idx_map else None
             out_bnd = self.bounds[idx_map['out_ctr_frac']] if 'out_ctr_frac' in idx_map else None
             if in_bnd is None or out_bnd is None:
-                # Fixed center fractions cannot change if not active variables -> route to scalar.
                 return None
 
             in_sum = ind_in_lo + ind_in_hi
@@ -1833,7 +1751,6 @@ class ParametricSpace:
             needs_scalar |= (in_ctr_r <= in_bnd[0] + 1e-12) | (in_ctr_r >= in_bnd[1] - 1e-12)
             needs_scalar |= (out_ctr_r <= out_bnd[0] + 1e-12) | (out_ctr_r >= out_bnd[1] - 1e-12)
 
-            # Map unique integer ratios through exact Decimal _decimal_frac_in_bounds for bit-exact parity.
             two_span_dec = Decimal('2') * c1_mm_dec
             uniq_w, inv_w = np.unique(ind_w_in, return_inverse=True)
             w_lut = np.asarray(
@@ -1863,7 +1780,6 @@ class ParametricSpace:
         capacity_reference: Mapping[str, Any] | None = None,
         observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        """Screen a batch with exact agreement to check_analytic_feasibility and ordered stage counters."""
         arr = np.asarray(candidates, dtype=np.float64)
         if arr.ndim != 2 or arr.shape[1] != self.dim:
             raise ValueError(f'candidates must have shape (N, {self.dim}), got {arr.shape}')
@@ -1877,7 +1793,6 @@ class ParametricSpace:
             }
 
         cap_ref = capacity_reference if capacity_reference is not None else self.build_capacity_reference()
-        # Verify the native preparation extension once per pool and reuse the bound entry across raw & rounded stages.
         pool_df_pressure = None
         pool_df_quick_sel = None
         if self.screen_air_1d_df and any(
@@ -1913,16 +1828,11 @@ class ParametricSpace:
             reynolds_fn=pool_reynolds,
         )
 
-        # Stage 5 (L1-b): Rounded-design screen on surviving candidates (D1-A).
         if self.screen_rounded:
             surv_idx = np.flatnonzero(feasible)
             if surv_idx.size > 0:
                 vec_round = self._try_vectorized_round_batch(arr[surv_idx])
                 if vec_round is None:
-                    # Non-equivalent branch (e.g. variable envelope + partial_template such as P-1/P-3,
-                    # or fixed partial template with varying envelope): round via exact Decimal scalar,
-                    # group surviving rows by normalized rounded port_template, and batch-screen each group
-                    # through _screen_raw_candidates_with_stages with the pool's verified native DF entry.
                     tpl_groups: dict[str, tuple[dict[str, Any], list[int], list[list[float]]]] = {}
                     for i in surv_idx.tolist():
                         scalar_count += 1
@@ -2022,7 +1932,6 @@ class ParametricSpace:
         capacity_reference: Mapping[str, Any] | None = None,
         observed_port_masks: Sequence[tuple[Any, Any]] | None = None,
     ) -> np.ndarray:
-        """Screen a batch of candidates with exact agreement to check_analytic_feasibility."""
         feasible, _ = self.screen_candidates_with_stats(
             candidates,
             capacity_reference=capacity_reference,
@@ -2031,7 +1940,6 @@ class ParametricSpace:
         return feasible
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize the parametric_v1 space specification to JSON-safe fields."""
         result = {
             'format': PARAMETRIC_SPACE_FORMAT,
             'dim': self.dim,
@@ -2062,7 +1970,6 @@ class ParametricSpace:
             result['fixed_port_x_cells'] = list(self.base_config.flags.fixed_port_x_cells)
         return result
 
-
 def build_parametric_space(
     conditions: Sequence[ConditionInput],
     *,
@@ -2087,7 +1994,6 @@ def build_parametric_space(
     screen_inlet_re: bool = True,
     preparation_extrap_allow: bool | None = None,
 ) -> ParametricSpace:
-    """Validate and build a parametric_v1 3D design space with PR 525 drag-basis checks."""
     inputs = deepcopy(tuple(conditions))
     if not inputs or len(inputs) > 4:
         raise ValueError('parametric_v1 requires 1 to 4 operating conditions')
@@ -2183,7 +2089,6 @@ def build_parametric_space(
             raise ValueError(f'{name} bounds [{lo}, {hi}] must lie in [0, 1]')
         norm_bounds.append((lo, hi))
 
-    # Validate frozen cell values lie in CFD domain too.
     if not (l_domain[0] <= float(base_config.geometry.L_cell_mm) <= l_domain[1]):
         raise ValueError(
             f'base L_cell_mm={base_config.geometry.L_cell_mm} exceeds CFD domain [{l_domain[0]}, {l_domain[1]}]'

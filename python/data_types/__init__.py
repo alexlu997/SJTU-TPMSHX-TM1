@@ -1,4 +1,3 @@
-"""Portable data types and the public geometry validation helpers."""
 __all__ = [
     'validate_geometry',
     'compute_volumetric_htc',
@@ -9,7 +8,6 @@ __all__ = [
     'geometry_extrapolation_warning',
     'DomainWarning',
 ]
-
 
 def __getattr__(name):
     if name in __all__:

@@ -1,4 +1,3 @@
-"""Pack 3D preparation inputs and detach owned native outputs."""
 from dataclasses import dataclass
 import sys
 from types import SimpleNamespace
@@ -9,9 +8,7 @@ from tm1.data_types.numeric_inputs import reject_boolean
 from . import preparation_host as host
 from ._native_values import TOPOLOGY_CODES, count, grid_count, real_array, real_scalar
 
-
 _SIZE_T_MAX = sys.maxsize * 2 + 1
-
 
 @dataclass
 class _ContinuousInput3D:
@@ -20,7 +17,6 @@ class _ContinuousInput3D:
     explicit_targets: tuple | None
     controls: tuple
 
-
 @dataclass
 class _SpatialInput3D:
     family: str
@@ -28,17 +24,12 @@ class _SpatialInput3D:
     explicit_targets: tuple | None
     cells: tuple
 
-
 def _real(value, name):
-    # Native validation rejects nonfinite physical inputs with ValueError.
     return real_scalar(value, name=name, allow_nonfinite=True)
 
-
 def _detach_array(raw, shape=None):
-    """Wrap one immutable native float64 bytes buffer as a read-only ndarray."""
     values = np.frombuffer(raw, dtype=np.float64) if raw else np.frombuffer(b'', dtype=np.float64)
     return values if shape is None else values.reshape(shape)
-
 
 def _pack_port_3d(port, side):
     direction = count(port.dir, name=f'bc_{side}.dir')
@@ -55,9 +46,7 @@ def _pack_port_3d(port, side):
         ends.append(tuple(row))
     return (direction, True, tuple(ends))
 
-
 def pack_input(config, targets, inlet_speed, max_cells):
-    """Pack one 3D preparation input record."""
     geometry = config.geometry
     errors = {}
     lengths = (
@@ -146,7 +135,6 @@ def pack_input(config, targets, inlet_speed, max_cells):
         source = _SpatialInput3D('spatial', base, explicit, cells)
     return source, errors
 
-
 def _copy_side(current, shape):
     port = host.port_3d_record(current['port'])
     axes = tuple(current['axes'])
@@ -169,9 +157,7 @@ def _copy_side(current, shape):
         forchheimer_scale_field=forchheimer_scale_field,
     )
 
-
 def _copy_case(result):
-    """Detach every native 3D preparation field while its handle is live."""
     snap = result.snapshot()
     widths = tuple([_detach_array(item) for item in snap['widths']])
     shape = tuple([len(item) for item in widths])
@@ -218,11 +204,9 @@ def _copy_case(result):
         notices=notices,
     )
 
-
 def run_preparation(action, source, *, chi, allow, validate, policy, water_error,
                     per_cell_hx_transfer=False, allow_nonuniform_cell_length=False,
                     allow_coupled_lt_sensitivity=False):
-    """Run one 3D preparation operation and return detached Python values."""
     options = (2 if policy.chi_error is not None else int(chi is not None), bool(allow), 0. if chi is None else float(chi))
     if allow_coupled_lt_sensitivity:
         options = (*options, bool(per_cell_hx_transfer), bool(allow_nonuniform_cell_length), True)

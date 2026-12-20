@@ -1,4 +1,3 @@
-"""ISO 80000-1 rich-text and Matplotlib symbols for the GUI."""
 from __future__ import annotations
 
 IT_STACK = "'Helvetica Neue', 'Arial', sans-serif"
@@ -15,22 +14,15 @@ EPS = "\u03b5"       # Lowercase Greek epsilon
 DELTA_LO = "\u03b4"  # Lowercase Greek delta
 MDOT = "m\u0307"     # Mass flow rate m-dot
 
-
 def it(symbol: str) -> str:
-    """Wrap a physical quantity symbol in italic HTML."""
     return f'<span style="font-family:{IT_STACK}; font-style:italic;">{symbol}</span>'
 
-
 def rm(text: str) -> str:
-    """Wrap an upright label, operator, or unit in normal HTML."""
     return f'<span style="font-family:{RM_STACK}; font-style:normal;">{text}</span>'
 
-
 def sub(text: str, italic: bool = False) -> str:
-    """Format an HTML subscript in italic or upright style."""
     inner = it(text) if italic else rm(text)
     return f'<sub style="font-size:74%;">{inner}</sub>'
-
 
 def qsym(
     base: str,
@@ -38,33 +30,23 @@ def qsym(
     sub_italic: bool = False,
     prefix: str = "",
 ) -> str:
-    """Format a physical quantity with an optional upright prefix and subscript."""
     out = (rm(prefix) if prefix else "") + it(base)
     if subscript is not None:
         out += sub(subscript, italic=sub_italic)
     return out
 
-
 def signed(val: float, fmt: str = "+.3f") -> str:
-    """Format a signed number with the true minus sign."""
     return format(val, fmt).replace("-", MINUS)
 
-
 def fnum_iso(val: float, digits: int = 1) -> str:
-    """Format a number with thin-space digit grouping and true minus sign."""
     return f"{val:,.{digits}f}".replace(",", NB_THIN).replace("-", MINUS)
 
-
 def val_unit(val_str: str, unit: str = "") -> str:
-    """Join a formatted value and its unit with a non-breaking thin space."""
     return f"{val_str}{NB_THIN}{unit}" if unit else val_str
 
-
 def rng(lo_str: str, hi_str: str, unit: str | None = None) -> str:
-    """Format a numeric range with an en dash and an optional unit."""
     text = f"{lo_str}{ENDASH}{hi_str}"
     return val_unit(text, unit) if unit else text
-
 
 SYM: dict[str, str] = {
     "u": qsym("u"),
@@ -137,7 +119,5 @@ MPL: dict[str, str] = {
     "hg_pct": r"平均有效换热提升 $\Delta\mathit{Q}/\mathit{Q}_0\ \mathrm{[\%]}$     更高 →",
 }
 
-
 def mpl_qd_row(topo: str, l_val: float, t_val: float) -> str:
-    """Format a Quick Design row label for Matplotlib axes."""
     return rf"{topo}  $\mathit{{L}}$ {l_val:g} · $\mathit{{t}}$ {t_val:g}"

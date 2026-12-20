@@ -1,10 +1,3 @@
-"""Approved experiment-effective corrections on the production CFD D-F base.
-
-These selectors route to matching experiment campaigns; they are not fluid
-physics.  The fitted differences may include rig, boundary, pressure-tap,
-manifold, flow-area, instrument, and reduction effects that are not separated
-by the available data.
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -34,20 +27,14 @@ _HX_APPLICATION_SCOPE = _HX['application_scope']
 _GYROID_AIR_CALIBRATION = dict(_HX['gyroid_air_calibration'])
 _GYROID_AIR_RUNTIME_CALIBRATION_U = tuple(_HX['runtime_u_mps']['air']['Gyroid'])
 
-
 def _summary(value: Any) -> float | dict[str, float]:
     return _native_df.summary(value)
 
-
 def hx_velocity_bounds(fluid: str, tpms: str) -> tuple[float, float]:
-    """Return the active calibration's source-convention velocity window."""
     return _HX_U_BOUNDS[(fluid, tpms)]
 
-
 def hx_application_velocity_bounds(fluid: str, tpms: str) -> tuple[float, float]:
-    """Return the approved production application window, with frozen sF."""
     return _HX_APPLICATION_U_BOUNDS[(fluid, tpms)]
-
 
 def _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_design):
     selected = _native_df.selection(tpms, fluid, L_mm, t_mm, u_mps,
@@ -58,22 +45,18 @@ def _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_d
     scope = 'HX-effective' if selected.scope else 'core-calibrated'
     return sK, sF, campaigns[selected.campaign], scope, selected
 
-
 def correction_scale(tpms: str, fluid: str, L_mm: Any,
                      t_mm: Any, u_mps: Any | None = None, *,
                      allow_hx_extrapolation: bool = False,
                      hx_design: bool = False,
                      ) -> tuple[Any, Any, str, str]:
-    """Set hx_design for an HX query. Specimen fits use the original table."""
     return _resolved_scale(tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_design)[:4]
-
 
 def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
                      K_base: Any, cF_base: Any, u_mps: Any | None = None, *,
                      allow_hx_extrapolation: bool = False,
                      hx_design: bool = False,
                      ) -> tuple[Any, Any, dict[str, Any]]:
-    """Apply one approved fixed correction and return audit metadata."""
     sK, sF, campaign, scope, selected = _resolved_scale(
         tpms, fluid, L_mm, t_mm, u_mps, allow_hx_extrapolation, hx_design)
     K0 = np.asarray(reject_boolean(K_base), dtype=float)
@@ -126,9 +109,7 @@ def apply_correction(tpms: str, fluid: str, L_mm: Any, t_mm: Any,
             quantity='inlet u', unit='m/s', absolute_tolerance=_HX['velocity_absolute_tolerance_mps'])
     return K_out, cF_out, metadata
 
-
 def apply_prepared_correction(K_base, cF_base, metadata):
-    """Apply already resolved scalar factors to the supplied physical fields."""
     sK, sF = metadata['scale_K'], metadata['scale_F']
     if not all(np.isscalar(v) for v in (sK, sF)):
         raise ValueError('prepared experimental correction requires positive finite scalar factors')
@@ -141,16 +122,13 @@ def apply_prepared_correction(K_base, cF_base, metadata):
             'applied_K': _summary(K), 'applied_cF': _summary(cF)}
     return K[()] if K.ndim == 0 else K, cF[()] if cF.ndim == 0 else cF, info
 
-
 def cfd_metadata(K: Any, cF: Any) -> dict[str, Any]:
-    """Audit metadata for the unchanged production CFD mode."""
     return {
         "base_K": _summary(K), "base_cF": _summary(cF),
         "applied_K": _summary(K), "applied_cF": _summary(cF),
         "scale_K": 1.0, "scale_F": 1.0,
         "campaign": CFD_CAMPAIGN, "scope": CFD_SCOPE,
     }
-
 
 __all__ = [
     "CFD_SMOOTH", "EXPERIMENTAL", "DF_MODES", "correction_scale",

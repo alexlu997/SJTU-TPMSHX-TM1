@@ -1,4 +1,3 @@
-"""Themed widget builders and Alignment Rule A input fields for the GUI."""
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
@@ -27,15 +26,11 @@ __all__ = [
 
 _FACTORY: Optional["FieldFactory"] = None
 
-
 def set_default_factory(factory: Optional["FieldFactory"]) -> None:
-    """Install the process-wide widget factory backed by the live ThemeManager."""
     global _FACTORY
     _FACTORY = factory
 
-
 def default_factory() -> "FieldFactory":
-    """Return the installed factory or build one backed by a fresh ThemeManager."""
     global _FACTORY
     if _FACTORY is None:
         from tm1.applications.gui.ui.theme_manager import ThemeManager
@@ -43,9 +38,7 @@ def default_factory() -> "FieldFactory":
         _FACTORY = FieldFactory(ThemeManager())
     return _FACTORY
 
-
 def _format_decimal_exact(value: Decimal) -> str:
-    """Format a finite Decimal without introducing premature 15-digit rounding."""
     if value == 0:
         return "0"
     mag = value.copy_abs()
@@ -56,9 +49,7 @@ def _format_decimal_exact(value: Decimal) -> str:
         text = text.rstrip("0").rstrip(".")
     return text or "0"
 
-
 def _si_to_display_full(si_text: str, scale: float) -> str:
-    """Convert an SI text string to full-precision displayed-unit text."""
     if scale == 1.0:
         return si_text
     raw = si_text.strip()
@@ -76,9 +67,7 @@ def _si_to_display_full(si_text: str, scale: float) -> str:
         return si_text
     return _format_decimal_exact(scaled)
 
-
 def _display_to_si(disp_text: str, scale: float) -> str:
-    """Convert a displayed-unit text string back to canonical SI storage text."""
     if scale == 1.0:
         return disp_text
     raw = disp_text.strip()
@@ -96,21 +85,10 @@ def _display_to_si(disp_text: str, scale: float) -> str:
         return disp_text
     return _format_decimal_exact(si)
 
-
 def _scale_numeric_to_si_text(value: float, scale: float) -> str:
-    """Format a finite evaluated display-unit float into canonical SI text."""
     return _format_decimal_exact(Decimal(repr(value)) / Decimal(str(scale)))
 
-
 class UnitLineEdit(QLineEdit):
-    """Line edit with an Alignment Rule A muted unit suffix painted inside the field.
-
-    Users view and edit in ``display_unit`` (for example, kPa for inlet pressure
-    and mm for port coordinates), with 6-significant-digit formatting when
-    unfocused and full precision while focused. ``text()`` and ``setText()``
-    keep the canonical SI storage boundary so saved files and solver configs stay
-    unchanged and unedited values keep exact precision.
-    """
 
     def __init__(
         self,
@@ -151,7 +129,6 @@ class UnitLineEdit(QLineEdit):
             self._si_text = _display_to_si(disp_text, self._display_scale)
 
     def text(self) -> str:
-        """Return canonical SI text for solver config, validation, and saved files."""
         if not self._syncing_display and self._display_scale != 1.0:
             cur_disp = super().text()
             if cur_disp == self._initial_disp_text:
@@ -160,7 +137,6 @@ class UnitLineEdit(QLineEdit):
         return self._si_text
 
     def setText(self, text: str) -> None:
-        """Store canonical SI text and synchronize the displayed-unit edit buffer."""
         si_str = "" if text is None else str(text)
         self._si_text = si_str
         self._initial_si_text = si_str
@@ -174,23 +150,18 @@ class UnitLineEdit(QLineEdit):
         self.update()
 
     def unit(self) -> str:
-        """Return the active muted unit suffix text."""
         return self._unit
 
     def display_unit(self) -> str:
-        """Return the unit shown and edited inside the field."""
         return self._display_unit
 
     def display_scale(self) -> float:
-        """Return the factor mapping canonical SI values into the displayed unit."""
         return self._display_scale
 
     def raw_display_text(self) -> str:
-        """Return the unscaled edit buffer text in the displayed unit."""
         return super().text()
 
     def set_display_unit(self, display_unit: str, display_scale: float = 1.0) -> None:
-        """Configure displayed/editable unit scaling (e.g. Pa -> kPa, m -> mm)."""
         si_str = self.text()
         self._display_unit = (display_unit or self._raw_unit).strip()
         self._display_scale = float(display_scale)
@@ -207,7 +178,6 @@ class UnitLineEdit(QLineEdit):
         self.update()
 
     def set_unit(self, unit: str) -> None:
-        """Update the raw unit suffix (and display unit when unscaled)."""
         clean = (unit or "").strip()
         self._raw_unit = clean
         if self._display_scale == 1.0:
@@ -254,7 +224,6 @@ class UnitLineEdit(QLineEdit):
         self.update()
 
     def formatted_display_text(self) -> str:
-        """Return the 6-significant-digit unfocused display text without mutating ``text()``."""
         raw = self.text().strip()
         if not raw:
             return raw
@@ -287,17 +256,13 @@ class UnitLineEdit(QLineEdit):
         painter.drawText(rect, int(self.alignment()), shown)
         painter.end()
 
-
 def _split_trailing_unit(label_text: str) -> tuple[str, str]:
-    """Split a trailing ``[unit]`` bracket off a row caption for Rule A suffixes."""
     match = re.search(r"\s*\[([^\[\]]+)\]\s*$", label_text or "")
     if not match:
         return label_text, ""
     return label_text[: match.start()].rstrip(), match.group(1).strip()
 
-
 class FieldFactory:
-    """Build Style P2 themed labels, Rule A inputs, result rows, and sections."""
 
     def __init__(self, theme_manager) -> None:
         self._tm = theme_manager
@@ -314,7 +279,6 @@ class FieldFactory:
         rich: bool = True,
         word_wrap: bool = True,
     ) -> QLabel:
-        """Build a themed QLabel."""
         lbl = QLabel(text)
         if rich:
             lbl.setTextFormat(Qt.TextFormat.RichText)
@@ -331,7 +295,6 @@ class FieldFactory:
         placeholder: Optional[str] = None,
         tooltip: Optional[str] = None,
     ) -> UnitLineEdit:
-        """Build a themed Rule A line edit with an optional muted unit suffix."""
         le = UnitLineEdit(default, unit=unit)
         le.setStyleSheet(self._tm.style(style_key))
         le.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -347,7 +310,6 @@ class FieldFactory:
         unit_hint: str = "",
         quantity_name: str = "",
     ) -> "_ResultLabel":
-        """Build a result label that switches empty and filled states."""
         val = _ResultLabel("—", unit_hint=unit_hint, quantity_name=quantity_name)
         val.setProperty("valState", "empty")
         val.setStyleSheet(self._tm.style("VAL"))
@@ -367,7 +329,6 @@ class FieldFactory:
         tooltip: Optional[str] = None,
         placeholder: Optional[str] = None,
     ) -> UnitLineEdit:
-        """Add ``(label, UnitLineEdit)`` on ``row_idx`` with Rule A unit suffix."""
         if unit is None:
             caption, suffix = _split_trailing_unit(text)
         else:
@@ -390,7 +351,6 @@ class FieldFactory:
         text: str,
         col: int = 0,
     ) -> "_ResultLabel":
-        """Add ``(label, _ResultLabel)`` on ``row_idx``."""
         lbl = self.label(text)
         unit_hint, qty_name = _parse_unit_from_label(text)
         val = self.result_label(unit_hint=unit_hint, quantity_name=qty_name)
@@ -405,7 +365,6 @@ class FieldFactory:
         text: str,
         widget: QWidget,
     ) -> QWidget:
-        """Add ``(label, widget)`` on ``row_idx``."""
         lbl = self.label(text)
         g.addWidget(lbl, row_idx, 0)
         g.addWidget(widget, row_idx, 1)
@@ -418,7 +377,6 @@ class FieldFactory:
         title_style: str,
         frame_style: str,
     ) -> Tuple[QGridLayout, QWidget]:
-        """Build a neutral Style P2 band section with a Rule A two-column grid."""
         from .theme import get_theme
 
         container = QWidget()
@@ -454,9 +412,7 @@ class FieldFactory:
     def __repr__(self) -> str:
         return f"<FieldFactory theme={self._tm!r}>"
 
-
 class _ResultLabel(QLabel):
-    """Show empty or filled value styles and provide unit-aware copy actions."""
 
     _EMPTY_TOKENS = ("—", "-", "", None)
 
@@ -501,7 +457,6 @@ class _ResultLabel(QLabel):
             q = self._quantity_name or "value"
             cb.setText(f"{q} = {txt}" + (f" [{self._unit_hint}]" if self._unit_hint else ""))
 
-
 _ENTITY_MAP = {
     "&nbsp;": " ",
     "&epsilon;": "ε",
@@ -527,9 +482,7 @@ _ENTITY_MAP = {
     "&deg;": "°",
 }
 
-
 def _parse_unit_from_label(text: str) -> tuple[str, str]:
-    """Read the trailing unit and quantity name after removing HTML markup."""
     plain = re.sub(r"<[^>]+>", "", text or "")
     for ent, ch in _ENTITY_MAP.items():
         plain = plain.replace(ent, ch)

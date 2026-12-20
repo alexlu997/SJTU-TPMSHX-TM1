@@ -1,4 +1,3 @@
-"""Keep the durable submit record and ordered lifecycle events for each job."""
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
@@ -11,13 +10,10 @@ from tm1.applications.protocol.framing import ProtocolError
 from tm1.file_io.output_lock import hold_lock, LockBusy
 from tm1.file_io.text_file import read_json, write_text
 
-
 TERMINAL = {'completed', 'failed', 'paused', 'cancelled', 'interrupted'}
 SAMPLES = {'progress', 'iteration', 'outer_iteration', 'update'}
 
-
 def bounded_event_data(value):
-    """Limit each text value to the event schema's 4096 characters."""
     if isinstance(value, str):
         return value[:4096]
     if isinstance(value, dict):
@@ -26,22 +22,17 @@ def bounded_event_data(value):
         return [bounded_event_data(item) for item in value]
     return value
 
-
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
-
 
 def compact(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'), sort_keys=True)
 
-
 def publish(path, value):
     write_text(path, compact(value) + '\n')
 
-
 def failed(state, code, message, **details):
     return dict(state=state, outputs={}, summary={}, error=dict(code=code, message=message, details=details))
-
 
 def supported_actions(route, args):
     if route == 'optimization.export_ntop':
@@ -51,7 +42,6 @@ def supported_actions(route, args):
             or route == 'run.full' and args.get('checkpoint_interval_s') is not None):
         actions.append('pause')
     return actions
-
 
 class Job:
     def __init__(self, directory, record):
@@ -122,7 +112,6 @@ class Job:
                     reclaim=read_json(reclaim) if reclaim.exists() else None)
 
     def settle(self, exit_code=None):
-        """Decide a terminal event after exit or while holding the child's lock."""
         if self.state in TERMINAL:
             return None
         path = self.directory / 'terminal.json'
@@ -138,7 +127,6 @@ class Job:
         else:
             outcome = failed('interrupted', 'worker.child_not_started', 'The job child did not start its route')
         return self.event('state', dict(outcome, exit_code=exit_code, ended_utc=utc_now()))
-
 
 class JobStore:
     def __init__(self, root):
@@ -206,10 +194,8 @@ class JobStore:
             if event is not None:
                 yield event
 
-
 def status(service, job_id):
     return service.store.get(job_id).snapshot()
-
 
 def events(service, job_id, after_seq, until_seq, limit):
     job = service.store.get(job_id)

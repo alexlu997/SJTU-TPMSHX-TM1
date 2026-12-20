@@ -1,4 +1,3 @@
-"""Pack fixed D-F, correction, and projection inputs for the preparation extension."""
 from __future__ import annotations
 
 from collections import namedtuple
@@ -13,16 +12,13 @@ from tm1.model_configs.model_parameters import fixed_geometry_error
 from . import _native_properties as _properties, extensions
 from ._native_values import TOPOLOGY_CODES, count, geometry_topology, real_scalar
 
-
 Selection = namedtuple(
     'Selection',
     'branch campaign scope flags scale_K scale_F application_u calibration_u runtime_u',
 )
 
-
 def _module():
     return extensions.load('preparation').module
-
 
 def _raise_status(status, message, cause=0):
     if status:
@@ -39,12 +35,10 @@ def _raise_status(status, message, cause=0):
             raise ZeroDivisionError(text)
         raise RuntimeError(text)
 
-
 def _call(name, *arguments):
     status, message, result = getattr(_module(), f'df_{name}')(*arguments)
     _raise_status(status, message)
     return result
-
 
 def _pressure_failure(status, message, failure):
     if status:
@@ -54,11 +48,9 @@ def _pressure_failure(status, message, failure):
         _properties._floating_events(events)
         _raise_status(status, message, cause)
 
-
 def _array(value):
     reject_boolean(value)
     return np.ascontiguousarray(np.asarray(value, dtype=np.float64)).ravel()
-
 
 def fixed(topology, lengths, walls):
     reject_boolean(lengths)
@@ -71,7 +63,6 @@ def fixed(topology, lengths, walls):
     k, f = np.empty(shape, dtype=np.float64), np.empty(shape, dtype=np.float64)
     _call('fixed', TOPOLOGY_CODES[topology], l_flat, t_flat, k, f)
     return k, f
-
 
 def _pack_pressure_args(topology, length, wall, *values, compressible=False, strict=False):
     reject_boolean(length)
@@ -86,7 +77,6 @@ def _pack_pressure_args(topology, length, wall, *values, compressible=False, str
         arguments.append(bool(strict))
     return arguments, packed
 
-
 def _finish_pressure_call(native_fn, arguments, packed, *, compressible=False, strict=False):
     status, message, fp_failure, payload = native_fn(*arguments)
     _pressure_failure(status, message, fp_failure)
@@ -97,9 +87,7 @@ def _finish_pressure_call(native_fn, arguments, packed, *, compressible=False, s
         return result, outlet_squared, bool(no_positive_outlet)
     return result
 
-
 def pressure(topology, length, wall, *values, compressible=False, strict=False):
-    # Preserve original argument validation and packing before resolving the native module.
     arguments, packed = _pack_pressure_args(
         topology, length, wall, *values, compressible=compressible, strict=strict,
     )
@@ -107,9 +95,7 @@ def pressure(topology, length, wall, *values, compressible=False, strict=False):
     native_fn = getattr(_module(), name)
     return _finish_pressure_call(native_fn, arguments, packed, compressible=compressible, strict=strict)
 
-
 def pressure_caller(*, compressible=False):
-    """Verify the preparation extension once and return a bound native pressure callable for one pool."""
     name = 'df_compressible' if compressible else 'df_incompressible'
     native_fn = getattr(_module(), name)
 
@@ -121,19 +107,15 @@ def pressure_caller(*, compressible=False):
 
     return _bound_pressure
 
-
 def pressure_gradient(rho, mu, u, permeability, inertial):
-    """Evaluate the original ordered gradient with supplied K/cF data."""
     shape, buffers = _properties._inputs((rho, mu, u, permeability, inertial))
     output = np.empty(buffers[0].size, dtype=np.float64)
     status, message, failure, events = _module().df_pressure_gradient(*buffers, output)
     _pressure_failure(status, message, failure)
     return _properties._restore(output, events, shape)
 
-
 def compressible_slice_step(inv_k, eff_cf, mass_flux, temperature, inlet_pressure, viscosity, slice_length, *,
                             strict=False):
-    """Compute one isothermal compressible slice pressure drop from effective drag values."""
     packed = [
         real_scalar(value, name=name, allow_nonfinite=True)
         for name, value in (
@@ -153,9 +135,7 @@ def compressible_slice_step(inv_k, eff_cf, mass_flux, temperature, inlet_pressur
     result = packed[4] if no_positive_outlet and not strict else dP
     return result, outlet_squared, bool(no_positive_outlet)
 
-
 def gyroid_air_hx_sf(lengths, walls):
-    """Compute per-cell Rule C inertial scale factors for Gyroid air."""
     reject_boolean(lengths)
     reject_boolean(walls)
     lengths, walls = np.asarray(lengths, dtype=np.float64), np.asarray(walls, dtype=np.float64)
@@ -167,7 +147,6 @@ def gyroid_air_hx_sf(lengths, walls):
     _call('gyroid_air_hx_sf', l_flat, t_flat, output)
     return output[()] if shape == () else output
 
-
 def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, domain):
     code = geometry_topology(topology)
     if code not in (0, 1):
@@ -175,13 +154,11 @@ def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, dom
     try:
         module = _module()
     except FileNotFoundError:
-        # Static checks can run before a preparation extension is installed.
         return None
     except RuntimeError as error:
         if 'no default preparation extension' in str(error):
             return None
         raise
-    # The native selector uses code 4 for an unknown fluid.
     codes = [next((i for i, name in enumerate(('air', 'water', 'sco2', 'co2')) if name == fluid), 4)
              for fluid in fluids]
     length, height, depth = (domain + (0., 0., 0.))[:3]
@@ -195,7 +172,6 @@ def experiment_scope(topology, fluids, geometry_mode, cell, wall, symmetric, dom
         len(domain))
     return bool(scope & 1), bool(scope & 2), bool(scope & 4)
 
-
 def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False, hx_design=False):
     if transfer and (topology != 'Gyroid' or fluid not in ('air', 'water')):
         raise ValueError('HX trend extrapolation is limited to Gyroid air/water')
@@ -205,7 +181,6 @@ def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False,
         raise ValueError(f'no approved experiment calibration for fluid {fluid!r}')
     l_flat, t_flat = _array(lengths), _array(walls)
     arguments = [TOPOLOGY_CODES[topology], ('air', 'water', 'sco2').index(fluid), bool(transfer), l_flat, t_flat]
-    # Native selection first checks geometry and can ignore a specimen's u.
     try:
         raw = _call('correction_select', *arguments, None, False, hx_design)
     except ValueError as failure:
@@ -217,13 +192,11 @@ def selection(topology, fluid, lengths, walls, velocity=None, *, transfer=False,
         except ValueError as invalid:
             if str(invalid) != 'HX velocity outside application window':
                 raise
-            # The message keeps the original source-window and summary text.
             from tm1.model_configs.model_parameters import load_preparation_df_parameters
             lo, hi = load_preparation_df_parameters()['hx']['application_u_mps'][fluid][topology]
             raise ValueError(f'{fluid} HX experiment calibration requires {lo:.6g}<=u<='
                              f'{hi:.6g} m/s for {topology}; got {summary(velocity)}') from invalid
     return Selection(*raw)
-
 
 def scales(topology, selected, lengths, walls, velocity=None):
     reject_boolean(lengths)
@@ -238,7 +211,6 @@ def scales(topology, selected, lengths, walls, velocity=None):
     _call('correction_scales', TOPOLOGY_CODES[topology], tuple(selected), l_flat, t_flat, k, f)
     return k, f[()] if not selected.branch and shape == () else f
 
-
 def apply_scale(base, scale, *, prepared=False):
     reject_boolean(base)
     reject_boolean(scale)
@@ -249,7 +221,6 @@ def apply_scale(base, scale, *, prepared=False):
     _call('apply_scale', b, s, bool(prepared), output)
     return output
 
-
 def summary(value):
     reject_boolean(value)
     value = np.asarray(value, dtype=float)
@@ -257,11 +228,9 @@ def summary(value):
     minimum, maximum, is_scalar = _call('summarize', array, bool(value.ndim == 0 or value.size == 1))
     return minimum if is_scalar else {'min': minimum, 'max': maximum}
 
-
 def co2_factors():
     k, f = _call('co2_factors')
     return float(k), float(f)
-
 
 def _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm):
     code = geometry_topology(topology)
@@ -272,7 +241,6 @@ def _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm):
         real_scalar(cell_mm, name='L_cell_mm'),
         real_scalar(wall_mm, name='t_wall_mm'),
     )
-
 
 def _finish_quick_side_selection_call(native_fn, packed_args):
     status, message, result = native_fn(*packed_args)
@@ -287,16 +255,11 @@ def _finish_quick_side_selection_call(native_fn, packed_args):
         reason=str(reason),
     )
 
-
 def quick_side_selection(topology, fluid, cell_mm, wall_mm):
-    """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
-    # Preserve original argument validation and packing before resolving the native module.
     packed_args = _pack_quick_side_selection_args(topology, fluid, cell_mm, wall_mm)
     return _finish_quick_side_selection_call(_module().df_quick_side_selection, packed_args)
 
-
 def quick_side_selection_caller():
-    """Verify the preparation extension once and return a bound Quick Design selector for one pool."""
     native_fn = _module().df_quick_side_selection
 
     def _bound_quick_side_selection(topology, fluid, cell_mm, wall_mm):
@@ -305,12 +268,9 @@ def quick_side_selection_caller():
 
     return _bound_quick_side_selection
 
-
 def _column_major(value):
-    # Keep the original reduction order before packing the values in C order.
     first, second = map(abs, value.strides)
     return 0 < first < second
-
 
 def project_rows(lengths, walls, target_count, direction, widths=None, source_grid=None):
     reject_boolean(lengths)
@@ -330,7 +290,6 @@ def project_rows(lengths, walls, target_count, direction, widths=None, source_gr
           dx, dy, target, lr, tr, indices)
     return lr, tr, indices
 
-
 def row_means(permeability, inertial):
     reject_boolean(permeability)
     reject_boolean(inertial)
@@ -342,7 +301,6 @@ def row_means(permeability, inertial):
     _call('row_means', *permeability.shape, k_flat, f_flat,
           _column_major(permeability), _column_major(inertial), kr, fr)
     return kr, fr
-
 
 _UNPATCHED_PRESSURE = pressure
 _UNPATCHED_QUICK_SIDE_SELECTION = quick_side_selection

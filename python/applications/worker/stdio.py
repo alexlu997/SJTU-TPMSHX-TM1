@@ -1,10 +1,8 @@
-"""Reserve the binary frame pipes before loading the application."""
 import argparse
 import os
 from pathlib import Path
 import signal
 import sys
-
 
 def private_pipes(log):
     reader, writer = os.dup(0), os.dup(1)
@@ -31,13 +29,7 @@ def private_pipes(log):
     sys.stderr = open(2, 'w', encoding='utf-8', buffering=1, closefd=False)
     return os.fdopen(reader, 'rb', buffering=0), os.fdopen(writer, 'wb', buffering=0)
 
-
 def join_job_object():
-    """Assign this job child to the Job Object of its worker, then close the inherited handle (Windows).
-
-    This is the first step of the child, before it starts a process. A failure ends the child before
-    child.ready, and the worker records worker.child_not_started.
-    """
     import ctypes
     from ctypes import wintypes
     handle = int(os.environ.pop('TM1_JOB_OBJECT'))
@@ -52,15 +44,12 @@ def join_job_object():
     finally:
         api.CloseHandle(handle)
 
-
 def main(argv):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     parser = argparse.ArgumentParser(description='Start the TM1 worker.')
     entry = parser.add_mutually_exclusive_group(required=True)
     entry.add_argument('--job-store', type=Path)
     entry.add_argument('--job-child', type=Path)
-    parser.add_argument('--example-records', type=Path, metavar='DIR',
-                        help='read the fixed publication from DIR/manifest.json')
     parser.add_argument('--native-library')
     parser.add_argument('--native-table-directory')
     args = parser.parse_args(argv)

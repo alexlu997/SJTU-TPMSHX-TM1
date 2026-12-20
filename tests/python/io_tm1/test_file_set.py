@@ -4,7 +4,6 @@ import pytest
 
 from tm1.file_io.file_set import staged_files
 
-
 @pytest.mark.parametrize('existing', [False, True])
 def test_final_publish_failure_restores_whole_set(tmp_path, monkeypatch, existing):
     from tm1.file_io import file_set
@@ -35,7 +34,6 @@ def test_final_publish_failure_restores_whole_set(tmp_path, monkeypatch, existin
             assert not target.exists()
     assert not list(tmp_path.glob('.tm1-publish-*'))
 
-
 def test_successful_2d_replacement_removes_stale_3d_companion(tmp_path):
     csv, npz = tmp_path / 'results.csv', tmp_path / 'results_fields.npz'
     csv.write_text('old-3d')
@@ -44,7 +42,6 @@ def test_successful_2d_replacement_removes_stale_3d_companion(tmp_path):
         (stage / csv.name).write_text('new-2d')
     assert csv.read_text() == 'new-2d'
     assert not npz.exists()
-
 
 def test_failed_rollback_retains_recovery_files(tmp_path, monkeypatch):
     from tm1.file_io import file_set
@@ -64,7 +61,6 @@ def test_failed_rollback_retains_recovery_files(tmp_path, monkeypatch):
     assert str(stage) in str(error.value)
     assert (stage / 'previous' / 'a').read_text() == 'previous A'
     assert (stage / 'previous' / 'b').read_text() == 'previous B'
-
 
 def test_file_export_never_replaces_a_directory(tmp_path):
     a, b = tmp_path / 'a', tmp_path / 'b'

@@ -1,4 +1,3 @@
-"""Parametric 3D Bayesian optimization configuration drawer widget."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -66,12 +65,9 @@ _ALLOWED_DRAFT_KEYS = frozenset({
     "quick_seed", "quick_seed_banner",
 })
 
-
 def _cell_domain_bounds() -> tuple[tuple[float, float], tuple[float, float]]:
-    """Read CFD calibration L_cell and t_wall endpoints from backend model parameters."""
     dom = load_preparation_df_parameters()["domain"]
     return (float(dom["L_nodes_mm"][0]), float(dom["L_nodes_mm"][-1])), (float(dom["t_nodes_mm"][0]), float(dom["t_nodes_mm"][-1]))
-
 
 def _variable_specs() -> dict[str, tuple[str, str, float, float, float, float, float, int]]:
     (l_lo, l_hi), (t_lo, t_hi) = _cell_domain_bounds()
@@ -86,7 +82,6 @@ def _variable_specs() -> dict[str, tuple[str, str, float, float, float, float, f
         "out_ctr_frac": ("出口中心", "", 0.05, 0.95, 0.15, 0.35, 0.02, 3),
     }
 
-
 def _format_display_num(raw: str) -> str:
     txt = str(raw).strip()
     if not txt:
@@ -96,7 +91,6 @@ def _format_display_num(raw: str) -> str:
     except ValueError:
         return txt
     return f"{val:.6g}" if math.isfinite(val) and len(txt) > 9 else txt
-
 
 def _parse_pos_float(text: str, label: str, *, allow_empty: bool = False) -> float | None:
     raw = str(text).strip()
@@ -112,7 +106,6 @@ def _parse_pos_float(text: str, label: str, *, allow_empty: bool = False) -> flo
         raise ValueError(f"{label}：请输入有限正数")
     return val
 
-
 def _parse_temp_k(text: str, unit: str, label: str) -> tuple[str, float]:
     try:
         dec = temp_text_to_kelvin(str(text), unit)
@@ -123,13 +116,10 @@ def _parse_temp_k(text: str, unit: str, label: str) -> tuple[str, float]:
         raise ValueError(f"{label}：请输入有限正数")
     return str(dec), val
 
-
 def _is_finite_num(val: Any) -> bool:
     return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
 
-
 def _case_condition_signature(cfg) -> dict[str, Any]:
-    """Compute a pure-config snapshot signature for condition_inputs without prepare_case."""
     sides: dict[str, Any] = {}
     has_vel = False
     for side in "AB":
@@ -167,7 +157,6 @@ def _case_condition_signature(cfg) -> dict[str, Any]:
             None if bc.in_z_w is None else float(bc.in_z_w),
         ]
     return sig
-
 
 def _validate_case_signature(sig: Any, row_num: int) -> None:
     if sig is None:
@@ -213,9 +202,7 @@ def _validate_case_signature(sig: Any, row_num: int) -> None:
         ):
             raise ValueError(err)
 
-
 def validate_parametric_draft(draft: Any) -> None:
-    """Validate every persisted parametric draft key and nested structure before widget mutation."""
     if not isinstance(draft, Mapping):
         raise ValueError("参数优化草稿格式无效：须为字典映射。")
     if unknown := set(draft) - _ALLOWED_DRAFT_KEYS:
@@ -278,9 +265,7 @@ def validate_parametric_draft(draft: Any) -> None:
     if "quick_seed_banner" in draft and not isinstance(draft["quick_seed_banner"], str):
         raise ValueError("参数优化草稿字段 quick_seed_banner 须为字符串。")
 
-
 class _RawNumberEdit(QLineEdit):
-    """Positive-finite numeric line edit that keeps the given text unchanged."""
 
     def value(self) -> float:
         return float(self.text().strip())
@@ -292,9 +277,7 @@ class _RawNumberEdit(QLineEdit):
         num = float(val)
         self.setText(str(int(num)) if num.is_integer() and abs(num) < (1 << 53) else repr(num))
 
-
 class _ConditionRowWidget(QFrame):
-    """Labeled inline editor for one parametric operating condition and its limits."""
 
     changed = Signal()
     remove_requested = Signal(object)
@@ -360,7 +343,6 @@ class _ConditionRowWidget(QFrame):
         self.changed.emit()
 
     def set_field_raw(self, key: str, raw: str) -> None:
-        """Store exact underlying string while showing concise display text."""
         clean = str(raw).strip()
         self._raw_values[key] = clean
         disp = _format_display_num(clean)
@@ -377,9 +359,7 @@ class _ConditionRowWidget(QFrame):
             out["case_signature"] = deepcopy(self.case_signature)
         return out
 
-
 class ParametricConfigWidget(QWidget):
-    """Rule A configuration drawer body for optimization_parametric_v1 studies."""
 
     changed = Signal()
     notice_emitted = Signal(str, str, str)
@@ -754,7 +734,6 @@ class ParametricConfigWidget(QWidget):
         self._append_condition_row(self._seed_form_row("C1"))
 
     def use_current_condition(self) -> None:
-        """Validate and copy the active Case form once; preserve existing rows on any error."""
         try:
             row_data = self._build_current_snapshot_row("C1")
         except Exception as exc:
@@ -766,7 +745,6 @@ class ParametricConfigWidget(QWidget):
         self.changed.emit()
 
     def add_condition_row(self) -> None:
-        """Append one editable condition row with blank dP limits up to the 4-condition limit."""
         if len(self._cond_rows) >= 4:
             return
         used, idx = {r.id_edit.text().strip() for r in self._cond_rows}, len(self._cond_rows) + 1
@@ -778,7 +756,6 @@ class ParametricConfigWidget(QWidget):
         self.changed.emit()
 
     def import_conditions_json(self) -> None:
-        """Import 1 to 4 conditions and optional validated limits from a JSON file."""
         path, _ = QFileDialog.getOpenFileName(self, "导入参数优化工况表", "", "JSON (*.json)")
         if not path:
             return
@@ -846,7 +823,6 @@ class ParametricConfigWidget(QWidget):
         self.changed.emit()
 
     def clear_quick_seed(self) -> None:
-        """Clear stored Quick Design initial candidate seed and hide the banner."""
         self._quick_seed = None
         self._quick_seed_banner_text = ""
         self.quick_seed_label.clear()
@@ -854,7 +830,6 @@ class ParametricConfigWidget(QWidget):
         self.changed.emit()
 
     def validate_quick_seed_compatibility(self, config, seed: QuickToBoSeed) -> None:
-        """Check current port_template against Case grid and Quick arrangement via public backend validators."""
         backend_rows = [
             {
                 "condition_id": str(row["condition_id"]),
@@ -889,7 +864,6 @@ class ParametricConfigWidget(QWidget):
             raise ValueError(f"当前端口模板与算例网格不兼容：{'; '.join(bad)}")
 
     def apply_quick_seed(self, seed: QuickToBoSeed) -> None:
-        """Validate and apply a Quick Design handoff seed with manual (signature-free) condition rows."""
         if not isinstance(seed, QuickToBoSeed) or not (1 <= len(seed.conditions) <= 4):
             raise ValueError("快速设计初值数据无效")
         if any(row.get("case_signature") is not None for row in seed.conditions):
@@ -922,7 +896,6 @@ class ParametricConfigWidget(QWidget):
         self.changed.emit()
 
     def active_variables(self) -> list[str]:
-        """Return currently enabled and checked decision variable names."""
         return [k for k in ALL_PARAMETRIC_VARIABLES if self.var_checks[k].isEnabled() and self.var_checks[k].isChecked()]
 
     def _build_port_template(self, arrangement: str | None = None) -> str | dict[str, Any]:
@@ -933,7 +906,6 @@ class ParametricConfigWidget(QWidget):
         return {"kind": "partial_template", "side_B": {"dir": 3 if arr == "cross" else 1, **{k: float(v) for k, v in _SHANGHAI_PORT_RATIOS.items()}}}
 
     def build_study_arguments(self, config) -> dict[str, Any]:
-        """Validate all drawer inputs via GUI checks and backend space/requirement validators."""
         if not config.is_3d:
             raise ValueError("参数优化 (3D) 需要在算例页选择三维模式 (3D)")
         if config.zones.enabled:
@@ -1003,7 +975,6 @@ class ParametricConfigWidget(QWidget):
         return args
 
     def capture_state(self) -> dict[str, Any]:
-        """Serialize current parametric drawer draft fields for preset or session storage."""
         try:
             dens_val: Any = _parse_pos_float(self.solid_density.text(), "实体密度 [kg/m³]")
         except ValueError:
@@ -1024,7 +995,6 @@ class ParametricConfigWidget(QWidget):
         }
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Restore parametric drawer draft fields from a validated state mapping."""
         validate_parametric_draft(state)
         self.objective_mode.set_value(str(state.get("objective_mode", "pareto_q_dp")))
         for cb, key, dv in ((self.heat_aggregation, "heat_aggregation", "worst_ratio"), (self.port_template, "port_template", "full_open"), (self.arrangement, "arrangement", "cross")):

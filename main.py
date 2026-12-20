@@ -1,4 +1,3 @@
-"""Start the TM1 desktop GUI or a command-line mode."""
 import multiprocessing
 import sys
 
@@ -9,14 +8,13 @@ USAGE = """Start TM1: the desktop GUI (default) or one command-line mode.
 Usage from the repository root:
 
     python main.py [gui] [GUI options]
-    python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR] [--example-records DIR]
+    python main.py worker --job-store DIR [--native-library PATH] [--native-table-directory DIR]
     python main.py {prepare,solve,postprocess,run,resume} ...
     python main.py summary CONFIG [--dry-run] [--json]
     python main.py design ...
     python main.py optimize INPUT OUTPUT_DIR ...
 
 Use MODE --help for the arguments of a mode."""
-
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
@@ -50,7 +48,6 @@ def main(argv=None):
         return run_gui(args)
     print(f"main.py: unknown mode '{mode}'; use one of: {', '.join(MODES)}", file=sys.stderr)
     return 2
-
 
 if __name__ == '__main__':
     multiprocessing.freeze_support()

@@ -1,10 +1,3 @@
-"""Check current GUI navigation and dimensions offscreen without solving.
-
-Run from the repository root as
-``python -m tm1.development.runs.smokes.smoke_ui_offscreen``.
-Uses temporary user state; missing controls, failed navigation or callback
-exceptions return exit code 1. This does not qualify native 3D rendering.
-"""
 from __future__ import annotations
 from contextlib import contextmanager
 import os
@@ -19,10 +12,8 @@ from tm1.development.runs import _smoke_boot   # sets QT_QPA=offscreen BEFORE an
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QPushButton, QToolButton, QComboBox
 
-
 @contextmanager
 def _smoke_window():
-    """Use the existing session-directory override without touching user files."""
     app = _smoke_boot.get_app()
     if app.platformName() != 'offscreen':
         raise RuntimeError('UI smoke requires QT_QPA_PLATFORM=offscreen')
@@ -58,13 +49,11 @@ def _smoke_window():
             if caught:
                 raise RuntimeError('Unhandled Qt callback exceptions:\n' + '\n'.join(caught))
 
-
 def _inspect_window(app, win):
     print("[1/5] Constructed Main_Menu", flush=True)
     print(f"      window title: {win.windowTitle()}", flush=True)
     print(f"      size: {win.size().width()}x{win.size().height()}", flush=True)
 
-    # Enumerate buttons
     print("\n[2/5] Enumerating QPushButton + QToolButton:", flush=True)
     btns = win.findChildren(QPushButton) + win.findChildren(QToolButton)
     print(f"      total: {len(btns)} buttons", flush=True)
@@ -75,7 +64,6 @@ def _inspect_window(app, win):
     print(f"      visible+disabled: {visible_disabled}", flush=True)
     print(f"      hidden:           {hidden}", flush=True)
 
-    # List visible-enabled non-toolbar buttons by text
     interesting = []
     for b in btns:
         if not (b.isVisible() and b.isEnabled()): continue
@@ -86,7 +74,6 @@ def _inspect_window(app, win):
         oname = b.objectName() or '<no-name>'
         print(f"        - {text!r:<35} obj={oname}", flush=True)
 
-    # Combo enumeration
     combos = win.findChildren(QComboBox)
     print(f"\n[3/5] QComboBox count: {len(combos)}", flush=True)
     for c in combos:
@@ -94,7 +81,6 @@ def _inspect_window(app, win):
             print(f"      {c.objectName() or '<no-name>'}: "
                   f"current = {c.currentText()!r}, items = {c.count()}", flush=True)
 
-    # Result exists but is normally disabled before any calculation.
     print("\n[4/5] Tab navigation test", flush=True)
     tab_attrs = ['btn_tab_layout', 'btn_tab_result', 'btn_tab_pareto']
     for t in tab_attrs:
@@ -115,7 +101,6 @@ def _inspect_window(app, win):
             if win.workbench.active_tab != expected or not win._canvas_cards[expected].isVisibleTo(win):
                 raise RuntimeError(f'Navigation did not show {expected}')
 
-    # Combo dim switch (2D ↔ 3D)
     print("\n[5/5] 2D ↔ 3D switching", flush=True)
     combo_dim = getattr(win, 'combo_dim', None)
     if combo_dim is None:
@@ -130,7 +115,6 @@ def _inspect_window(app, win):
             raise RuntimeError(f'Dimension did not change to {target}')
         print(f"      dimension = {target}: OK", flush=True)
 
-
 def main():
     try:
         with _smoke_window() as (app, win):
@@ -141,7 +125,6 @@ def main():
         return 1
     print('UI smoke PASS', flush=True)
     return 0
-
 
 if __name__ == '__main__':
     raise SystemExit(main())

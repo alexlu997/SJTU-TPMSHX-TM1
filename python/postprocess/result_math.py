@@ -1,4 +1,3 @@
-"""Raw result queries and the public conservation certificate."""
 import numpy as np
 
 from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
@@ -6,9 +5,7 @@ from tm1.data_types.numeric_inputs import non_boolean_float, reject_boolean
 from tm1.cpp_interface import _native_result_metrics as native
 from tm1.cpp_interface import _native_result_checks as checks
 
-
 def pressure_face_values(pressure, stream_widths):
-    """Extrapolate a +axis-1 pressure field to its physical end faces."""
     p = np.asarray(reject_boolean(pressure))
     if p.shape[1] < 2:
         return p[:, 0], p[:, -1]
@@ -18,16 +15,7 @@ def pressure_face_values(pressure, stream_widths):
     return (native.pressure_face(p[:, 0], p[:, 1], ri),
             native.pressure_face(p[:, -1], p[:, -2], ro))
 
-
 def compute_phase2a(res):
-    """Consume the existing strict certificate and actual model-h face ledger.
-
-    The thermal operator owns its final-state face masks, advective fluxes and
-    half-cell inlet diffusion. T5 uses the capacity-temperature operator and
-    has no model-h ledger; its active-fluid strict certificate still applies.
-    Rebuilding a budget from cell-centred velocities or guessed masks is not
-    equivalent to either discrete operator.
-    """
     balance = res['model_h_balance']
     active_b = res['_audit_fB'] is not None
     phases, ratios = {}, []

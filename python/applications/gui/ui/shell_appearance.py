@@ -1,4 +1,3 @@
-"""Shell appearance, theme, layout chrome, and settings popover owner."""
 from __future__ import annotations
 
 import json
@@ -38,9 +37,7 @@ from tm1.applications.gui.ui.theme import (
 
 _COMPACT_BREAKPOINT = 1360
 
-
 class _PopoverHairline(QWidget):
-    """Single-device-pixel horizontal rule inside the settings popover."""
 
     def __init__(self, color_hex: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -54,9 +51,7 @@ class _PopoverHairline(QWidget):
         painter.drawLine(QPointF(0.0, 0.25), QPointF(float(self.width()), 0.25))
         painter.end()
 
-
 class _SettingsPopover(QFrame):
-    """Style P2 floating settings popover opened from the rail settings action."""
 
     def __init__(
         self,
@@ -231,7 +226,6 @@ class _SettingsPopover(QFrame):
         callback()
 
     def rebuild(self, tokens: Mapping[str, Any]) -> None:
-        """Refresh the settings popover in place without leaking duplicate popups."""
         self._tokens = dict(tokens)
         while self._layout.count():
             item = self._layout.takeAt(0)
@@ -287,9 +281,7 @@ class _SettingsPopover(QFrame):
         if getattr(window, "_temp_unit", "K") != target:
             window._toggle_temp_unit()
 
-
 class ShellAppearance:
-    """Owner of theme, density, reduced motion, drawer, rail overlay, and focus state."""
 
     def __init__(self, window) -> None:
         self.window = window
@@ -323,7 +315,6 @@ class ShellAppearance:
                 pass
 
     def is_focused(self) -> bool:
-        """Return True when canvas focus mode hides surrounding chrome."""
         return self._focused
 
     def _current_drawer_page(self) -> str | None:
@@ -339,26 +330,22 @@ class ShellAppearance:
         return "run"
 
     def is_drawer_open(self, page_key: str | None = None) -> bool:
-        """Return True when the right inspector drawer is open for ``page_key``."""
         page = page_key or self._current_drawer_page() or "run"
         return bool(self._page_drawer.get(page, {}).get("open", True))
 
     def drawer_tab_for(self, page_key: str) -> int:
-        """Return the remembered drawer strip tab index for ``page_key``."""
         return int(self._page_drawer.get(page_key, {}).get("tab", 0))
 
     def _save_inspector_prefs(self) -> None:
         save_appearance_setting("inspector", json.dumps(self._page_drawer, sort_keys=True))
 
     def is_rail_expanded(self) -> bool:
-        """Return True when the 232 px navigation rail overlay is visible."""
         return self._rail_expanded
 
     def schedule_initial_reveal(self) -> None:
         self._initial_reveal_scheduled = True
 
     def pick_accent_color(self) -> None:
-        """Save the chosen accent in the user configuration directory."""
         cur = get_theme().get("accent", "#0E6275")
         col = QColorDialog.getColor(QColor(cur), self.window, "选择强调色")
         if not col.isValid():
@@ -372,7 +359,6 @@ class ShellAppearance:
         self.offer_restart(f"强调色已保存为 {col.name()}。")
 
     def set_density(self, name: str) -> None:
-        """Persist density; padded styles take effect after restarting."""
         if name not in ("compact", "cozy", "comfortable"):
             return
         if not save_appearance_setting("density", name):
@@ -385,7 +371,6 @@ class ShellAppearance:
         self.offer_restart(f"界面密度已保存为{label}。")
 
     def toggle_theme(self, target: str | None = None) -> None:
-        """Save the selected palette before offering a safe process restart."""
         current = get_theme_name()
         new = target if target in ("light", "dark") else ("light" if current == "dark" else "dark")
         if new == current:
@@ -399,7 +384,6 @@ class ShellAppearance:
         self.offer_restart("主题已保存为浅色。" if new == "light" else "主题已保存为深色。")
 
     def offer_restart(self, text: str) -> None:
-        """Offer an immediate safe restart after saving an appearance preference."""
         msg = QMessageBox(self.window)
         msg.setWindowTitle("外观设置已保存")
         msg.setIcon(QMessageBox.Icon.Information)
@@ -411,7 +395,6 @@ class ShellAppearance:
             self.restart()
 
     def restart(self) -> None:
-        """Never replace a process with live work or unsaved input fields."""
         from tm1.applications.gui.ui.background_tasks import has_active_tasks
 
         if has_active_tasks(self.window):
@@ -446,7 +429,6 @@ class ShellAppearance:
         return self._current_drawer_page() is not None
 
     def record_drawer_tab(self, strip_index: int) -> None:
-        """Remember the user-selected drawer tab for the active page."""
         if self._syncing_drawer:
             return
         page = self._current_drawer_page()
@@ -471,7 +453,6 @@ class ShellAppearance:
                     sync_btns()
 
     def sync_drawer_visibility(self) -> None:
-        """Reconcile drawer tabs, visibility, and header toggle with active page preferences."""
         window = self.window
         drawer = getattr(window, "inspector_drawer", None)
         if drawer is None:
@@ -528,7 +509,6 @@ class ShellAppearance:
         *,
         open_drawer: bool | None = None,
     ) -> None:
-        """Select a drawer tab for ``page_key`` and optionally open or close it."""
         if page_key not in self._page_drawer:
             return
         limit = 2 if page_key == "run" else 1
@@ -542,7 +522,6 @@ class ShellAppearance:
             self.sync_drawer_visibility()
 
     def set_drawer_open(self, opened: bool, page_key: str | None = None) -> None:
-        """Open or close the push inspector drawer for the active or named page."""
         page = page_key or self._current_drawer_page() or "run"
         self._page_drawer[page]["open"] = bool(opened)
         self._save_inspector_prefs()
@@ -552,7 +531,6 @@ class ShellAppearance:
             refresh_nav()
 
     def toggle_drawer(self) -> None:
-        """Toggle the right inspector drawer for the active page, exiting focus first."""
         if self._focused:
             self.toggle_focus()
             if not self.is_drawer_open():
@@ -561,7 +539,6 @@ class ShellAppearance:
         self.set_drawer_open(not self.is_drawer_open())
 
     def set_rail_expanded(self, expanded: bool) -> None:
-        """Show or hide the 232 px expanded navigation rail overlay."""
         expanded = bool(expanded)
         self._rail_expanded = expanded
         scrim = getattr(self.window, "_rail_scrim", None)
@@ -585,11 +562,9 @@ class ShellAppearance:
             scrim.hide()
 
     def toggle_rail(self) -> None:
-        """Toggle the 232 px expanded navigation rail overlay."""
         self.set_rail_expanded(not self._rail_expanded)
 
     def toggle_focus(self) -> None:
-        """Give the current canvas maximum room without changing saved preferences."""
         from tm1.applications.gui.ui.builders_sidebar import update_result_sidebar_visibility
 
         window = self.window
@@ -618,7 +593,6 @@ class ShellAppearance:
         )
 
     def sync_viewport_layout(self) -> None:
-        """Adjust compact drawer width, readout strip density, and rail overlay geometry."""
         window = self.window
         compact = window.width() < _COMPACT_BREAKPOINT
         drawer = getattr(window, "inspector_drawer", None)
@@ -648,7 +622,6 @@ class ShellAppearance:
             overlay.setGeometry(0, 0, EXPANDED_RAIL_WIDTH, rect.height())
 
     def show_settings_popover(self, anchor: QWidget | None = None) -> None:
-        """Open the Style P2 settings popover beside the rail settings button."""
         if self._rail_expanded:
             self.set_rail_expanded(False)
         rail = getattr(self.window, "nav_rail", None)

@@ -1,4 +1,3 @@
-"""Function-scoped workbench window and shared recorded-field sample."""
 import os
 import numpy as np
 import pytest
@@ -9,7 +8,6 @@ from tm1.run_control.module_ports import RunControl
 pytest.importorskip('PySide6')
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
-
 
 @pytest.fixture
 def win(tmp_path, monkeypatch):
@@ -35,7 +33,6 @@ def win(tmp_path, monkeypatch):
     _wait_for(lambda: not window.worker_link.active)
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
 
 def _result(mode):
     shape = (4, 3, 3) if mode == '3d' else (4, 3)

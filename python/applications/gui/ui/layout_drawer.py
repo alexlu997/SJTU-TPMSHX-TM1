@@ -1,4 +1,3 @@
-"""Geometry domain preview drawer for 2D and 3D case layouts in Style P2."""
 from __future__ import annotations
 
 import numpy as np
@@ -10,13 +9,11 @@ from .symbols import MPL
 from .theme import get_theme, resolve_cmap
 from .vis3d_constants import field_color_limits
 
-
 def _remove_thumb_axes(fig, canvas) -> None:
     for ax in getattr(canvas, "_thumb_axes", ()):
         if ax in fig.axes:
             fig.delaxes(ax)
     canvas._thumb_axes = ()
-
 
 def _read_2d_field(window, fields, key):
     value = fields.get(key)
@@ -24,9 +21,7 @@ def _read_2d_field(window, fields, key):
         return value
     return window.cache.read_field(key, "2d")
 
-
 def _render_2d_thumbnail_axes(window, fig) -> bool:
-    """Draw the accepted 2D temperature field below the 2D domain in physical mm."""
     result = window.cache.get_result("2d")
     if result is None:
         return False
@@ -114,9 +109,7 @@ def _render_2d_thumbnail_axes(window, fig) -> bool:
     window.canvas_layout._thumb_axes = (inset, cax)
     return True
 
-
 def _draw_last_2d_thumbnail(window) -> None:
-    """Position the 2D domain and render the accepted 2D temperature thumbnail below it."""
     canvas = window.canvas_layout
     fig = canvas.fig
     _remove_thumb_axes(fig, canvas)
@@ -125,9 +118,7 @@ def _draw_last_2d_thumbnail(window) -> None:
         if main_ax is not None:
             main_ax.set_position([0.11, 0.49, 0.76, 0.41])
 
-
 def refresh_last_2d_thumbnail(window) -> None:
-    """Refresh only the 2D accepted-result thumbnail without reading draft inputs."""
     canvas = getattr(window, "canvas_layout", None)
     if canvas is None or getattr(canvas, "_layout_mode", None) != "2d":
         return
@@ -141,9 +132,7 @@ def refresh_last_2d_thumbnail(window) -> None:
         main_ax.set_position([0.11, 0.14, 0.80, 0.76])
     canvas.draw_idle()
 
-
 def draw_layout(window, *, switch_tab: bool = True):
-    """Draw geometry: 2D rectangle or 3D cuboid wireframe based on active dimension."""
     try:
         L = float(window.le_L.text())
         H = float(window.le_H.text())
@@ -200,9 +189,7 @@ def draw_layout(window, *, switch_tab: bool = True):
 
     QTimer.singleShot(0, window.canvas_layout, window.canvas_layout.draw_idle)
 
-
 def draw_layout_rect(window, ax, Lmm, Hmm):
-    """Draw the 2D computational domain, ports, arrows, and optional zones."""
     theme = get_theme()
     from matplotlib.patches import Rectangle
 

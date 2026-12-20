@@ -1,4 +1,3 @@
-"""Pack native Quick Design preparation inputs and copy the returned data."""
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -8,7 +7,6 @@ from tm1.run_control.diagnostics import QuickDesignDragVelocityError, diagnosed
 
 from . import _native_df, _native_flow, _native_properties, extensions
 from ._native_values import real_array, real_scalar
-
 
 def _raise_quick_error(operation, status, message, reason, detail, state):
     if status == 1 and reason:
@@ -31,26 +29,20 @@ def _raise_quick_error(operation, status, message, reason, detail, state):
         raise diagnosed(problem, 'df.velocity_outside_application', **details) from None
     _native_flow._check_status(operation, status, message)
 
-
 def quick_side_selection(topology, fluid, cell_mm, wall_mm):
-    """Query native Quick Design inertial factor selection from preparation_df_v1.json."""
     return _native_df.quick_side_selection(topology, fluid, cell_mm, wall_mm)
-
 
 _NAMES = ('l', 't', 's', 'Lx', 'height', 'k_s', 'tol', 'mdot_h', 'mdot_c',
           'T_in_h', 'T_in_c', 'P_in_h', 'P_in_c')
-
 
 def _copy_bytes(raw, shape=None):
     result = np.frombuffer(raw, dtype=np.float64).copy() if raw else np.empty(0, dtype=np.float64)
     return result if shape is None else result.reshape(shape)
 
-
 def _copy_prepared(output):
     (shape, raw_axes, eps_raw, eps_a_raw, cond_raw, raw_controls,
      fractions, cell_length_m, wall_thickness_m,
      area_density_per_m, hydraulic_diameter_m) = output.snapshot()
-    # A generator would convert StopIteration from the copier into RuntimeError.
     axes = [(_copy_bytes(widths), _copy_bytes(edges)) for widths, edges in raw_axes]
     (dir_b, ny, nz, max_iterations, alpha, q_relative_tolerance,
      chunk_iterations, have_q_relative_tolerance, have_chunk_iterations) = raw_controls
@@ -73,14 +65,11 @@ def _copy_prepared(output):
         hydraulic_diameter_m=hydraulic_diameter_m,
     )
 
-
 def _loaded_module():
     return extensions.load('preparation')
 
-
 @contextmanager
 def _native_result(state, observe):
-    """Keep the native output live until the binding has copied it."""
     loaded = _loaded_module()
     module = loaded.module
     values = tuple(real_scalar(value, name='quick-design ' + _NAMES[n])
@@ -125,8 +114,6 @@ def _native_result(state, observe):
         if handle is not None:
             handle.close()
 
-
 def run_preparation(state, *, observe):
-    """Return copied preparation data or the two pressure fractions."""
     with _native_result(state, observe) as result:
         return _copy_prepared(result) if state.full else tuple(result[0])

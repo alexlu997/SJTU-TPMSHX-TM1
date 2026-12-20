@@ -22,16 +22,13 @@ HOST_OPTIONS = {"macos-arm64": "preparation-macos-options", "windows-x64": "wind
 
 Run = Callable[..., str]
 
-
 def coolprop_build_dir(cache: Path, host: str, role: str) -> Path:
     name = "coolprop-preparation" if role == "preparation" and host == "macos-arm64" else "coolprop"
     return cache / "build" / f"{name}-{host}"
 
-
 def coolprop_library(cache: Path, host: str, role: str) -> Path:
     return coolprop_build_dir(cache, host, role) / (
         "Release/CoolProp.lib" if host == "windows-x64" else "libCoolProp.a")
-
 
 def request_build_metadata(build_dir: Path) -> None:
     query = build_dir / ".cmake/api/v1/query"
@@ -39,15 +36,9 @@ def request_build_metadata(build_dir: Path) -> None:
     for name in ("codemodel-v2", "toolchains-v1"):
         (query / name).write_text("", encoding="utf-8")
 
-
 def build_archives(cache: Path, host: str, python: Path, cmake: Path, lock: dict, run: Run, *,
                    request_metadata: Callable[[Path], None] = request_build_metadata,
                    record: Callable[[Path, str, str], None] | None = None) -> None:
-    """Configure, build and record each CoolProp archive that this host needs.
-
-    The caller can supply the metadata request and record steps; by default the
-    record step uses ``record_coolprop_build`` with ``lock``.
-    """
     spec = lock["sources"]["coolprop"]
     generator = ["-G", lock["cmake"][host]["generator"]]
     if host == "windows-x64":
@@ -76,7 +67,6 @@ def build_archives(cache: Path, host: str, python: Path, cmake: Path, lock: dict
             record_coolprop_build(cache, host, role, lock)
         else:
             record(cache, host, role)
-
 
 def record_coolprop_build(cache: Path, host: str, role: str, lock: dict) -> None:
     build_dir = coolprop_build_dir(cache, host, role)
@@ -137,7 +127,6 @@ def record_coolprop_build(cache: Path, host: str, role: str, lock: dict) -> None
                                 cache=str(build_dir / "CMakeCache.txt")))
     (build_dir / "coolprop-build.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
-
 def coolprop_build_record(cache: Path, host: str, role: str, lock: dict) -> dict:
     archive_role = "preparation" if role == "preparation" and host == "macos-arm64" else "solver"
     library = coolprop_library(cache, host, role)
@@ -164,13 +153,7 @@ def coolprop_build_record(cache: Path, host: str, role: str, lock: dict) -> dict
                 raise RuntimeError(f"CoolProp effective optimization differs from {archive_role}: {record_path}")
     return dict(record, consumer_role=role, consumed_archive=str(library), record_source=str(record_path))
 
-
 def coolprop_cache_digest(root: Path, lock: dict, host: str) -> str:
-    """Return the SHA-256 key of the lock inputs that change a CoolProp archive on this host.
-
-    A ``patch`` entry names repository files; the key includes their bytes.
-    SuperLU and AMGCL have no ``cpm-name``, so they are not CoolProp inputs.
-    """
     if host not in HOST_OPTIONS:
         raise ValueError(f"CoolProp archives are not built for {host}")
     coolprop = {key: value for key, value in lock["sources"]["coolprop"].items()
@@ -186,7 +169,6 @@ def coolprop_cache_digest(root: Path, lock: dict, host: str) -> str:
     canonical = json.dumps(inputs, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -195,7 +177,6 @@ def main() -> None:
     args = parser.parse_args()
     lock = tomllib.loads((ROOT / LOCK_FILE).read_text(encoding="utf-8"))
     print(coolprop_cache_digest(ROOT, lock, args.host))
-
 
 if __name__ == "__main__":
     main()

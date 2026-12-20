@@ -1,4 +1,3 @@
-"""Style P2 desktop shell assembly, inspector drawer, and zone configuration."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, QSize, Qt
@@ -37,9 +36,7 @@ from .nav_rail import ExpandedNavRail, NavRail
 from .readout_strip import ReadoutStrip
 from .theme import RADIUS_CARD, get_theme
 
-
 class _WorkbenchSheet(QFrame):
-    """Rounded canvas sheet container hosting the active page and bottom readout strip."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -56,9 +53,7 @@ class _WorkbenchSheet(QFrame):
         painter.drawRoundedRect(rect, float(RADIUS_CARD), float(RADIUS_CARD))
         painter.end()
 
-
 class _RailScrim(QWidget):
-    """Translucent backdrop behind the 232 px expanded navigation rail overlay."""
 
     def __init__(self, on_click, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -78,10 +73,8 @@ class _RailScrim(QWidget):
             return
         super().mousePressEvent(event)
 
-
 def _open_run_info_popover(window) -> None:
     window.dialogs.show_solve_log()
-
 
 def _show_load_menu(window) -> None:
     menu = QMenu(window)
@@ -95,7 +88,6 @@ def _show_load_menu(window) -> None:
     anchor = getattr(window, "btn_recent", None)
     pos = anchor.mapToGlobal(anchor.rect().bottomLeft()) if anchor is not None else window.mapToGlobal(window.rect().center())
     menu.exec(pos)
-
 
 def _show_save_menu(window) -> None:
     menu = QMenu(window)
@@ -113,9 +105,7 @@ def _show_save_menu(window) -> None:
     pos = anchor.mapToGlobal(anchor.rect().bottomLeft()) if anchor is not None else window.mapToGlobal(window.rect().center())
     menu.exec(pos)
 
-
 def build_ui(window):
-    """Build the Style P2 desktop workbench shell."""
     from .field_factory import default_factory
     from .optimize_panel import OptimizationPage
     from .quick_design_panel import QuickDesignPage
@@ -129,13 +119,10 @@ def build_ui(window):
     outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(0)
 
-    # 1. Left navigation rail (64 px collapsed + 232 px expanded overlay)
     nav_rail = NavRail(active_page="run", parent=cw)
     window.nav_rail = nav_rail
     outer.addWidget(nav_rail)
 
-    # Alias real NavRail page buttons so existing tests, pulse_glow, and accessibility
-    # target the actual visible controls without hidden duplicate buttons.
     window.btn_tab_layout = nav_rail.page_button("run")
     window.btn_tab_result = nav_rail.page_button("result")
     window.btn_tab_pareto = nav_rail.page_button("opt")
@@ -146,7 +133,6 @@ def build_ui(window):
     window.btn_more = nav_rail.action_button("more")
     nav_rail.set_page_enabled("result", False)
 
-    # Build inputs first so canvas and optimization pages can read their references.
     drawer = build_param_tabs(window)
     window.optimization = OptimizationPage(window)
     window.quick_design = QuickDesignPage(window)
@@ -159,7 +145,6 @@ def build_ui(window):
     canvas = build_canvas_area(window)
     window._workbench_canvas = canvas
 
-    # Wire NavRail page switching, Shift+click split, right-click detach, and actions.
     def _on_nav_page(key: str) -> None:
         if window.appearance.is_rail_expanded():
             window.appearance.set_rail_expanded(False)
@@ -192,7 +177,6 @@ def build_ui(window):
     nav_rail.page_split_requested.connect(_on_nav_split)
     nav_rail.action_triggered.connect(_on_nav_action)
 
-    # Context menu for detaching layout / pareto canvases from rail page buttons
     for page_key, tab_key in (("run", "layout"), ("opt", "pareto")):
         btn = nav_rail.page_button(page_key)
         btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -209,7 +193,6 @@ def build_ui(window):
 
         btn.customContextMenuRequested.connect(_ctx_menu)
 
-    # 2. Right column: Header bar + [Sheet | Push InspectorDrawer]
     right_col = QVBoxLayout()
     right_col.setContentsMargins(0, 8, 8, 8)
     right_col.setSpacing(8)
@@ -296,7 +279,6 @@ def build_ui(window):
 
     right_col.addWidget(header)
 
-    # Workspace row: rounded Sheet (left, expanding) + push InspectorDrawer (right)
     workspace_row = QHBoxLayout()
     workspace_row.setContentsMargins(0, 0, 0, 0)
     workspace_row.setSpacing(8)
@@ -321,7 +303,6 @@ def build_ui(window):
     right_col.addLayout(workspace_row, 1)
     outer.addLayout(right_col, 1)
 
-    # 3. Overlay 232 px expanded rail + scrim (children of centralWidget)
     scrim = _RailScrim(lambda: window.appearance.set_rail_expanded(False), parent=cw)
     expanded = ExpandedNavRail(
         active_page="run",
@@ -432,9 +413,7 @@ def build_ui(window):
     window._refresh_workbench_navigation = refresh_navigation
     refresh_navigation()
 
-
 def refresh_group_badges(window):
-    """Update validation error badge counts on collapsible bands and drawer tabs."""
     from .window_config import blank_second_span, inlet_input_active
 
     bands = getattr(window, "_drawer_bands", None)
@@ -470,9 +449,7 @@ def refresh_group_badges(window):
 
     refresh_stale_indicator(window)
 
-
 def build_param_tabs(window) -> InspectorDrawer:
-    """Build the Style P2 push InspectorDrawer with 几何, 边界, 求解, and 结果 tabs."""
     staging = QWidget()
     staging_lay = QVBoxLayout(staging)
     staging_lay.setContentsMargins(0, 0, 0, 0)
@@ -504,7 +481,6 @@ def build_param_tabs(window) -> InspectorDrawer:
     )
     result_page = build_result_drawer_content(window)
 
-    # Register collapsible bands for validation badge counting & reveal_parameter.
     window._drawer_bands = {}
     band_pages = (
         (0, ("domain_geometry", "tpms_structure", "tpms_computed")),
@@ -517,7 +493,6 @@ def build_param_tabs(window) -> InspectorDrawer:
             if isinstance(w, CollapsibleBand):
                 window._drawer_bands[key] = (tab_idx, w)
 
-    # Re-assert 2D/3D visibility when a band expands.
     for _key, (_tab_idx, band) in window._drawer_bands.items():
         def _on_band_toggled(expanded: bool):
             if expanded:
@@ -545,7 +520,6 @@ def build_param_tabs(window) -> InspectorDrawer:
     window._param_panel = drawer
     window._param_page = window.appearance.drawer_tab_for("run")
 
-    # Compact parameter sub-bar shown only when inspecting 参数 from the 结果 page.
     theme = get_theme()
     subbar = QWidget()
     subbar.setStyleSheet(f"background: {theme['panel']}; border: none;")
@@ -612,16 +586,13 @@ def build_param_tabs(window) -> InspectorDrawer:
     refresh_group_badges(window)
     return drawer
 
-
 def reveal_parameter(window, widget):
-    """Open the inspector drawer, switch to the owning tab/side, and expand the band."""
     drawer = getattr(window, "inspector_drawer", None)
     if drawer is None:
         return
     if not window.appearance.is_drawer_open():
         window.appearance.set_drawer_open(True)
 
-    # Switch [流体 A | 流体 B] if the widget belongs to one of the fluid side pages.
     side_pages = getattr(window, "_fluid_side_pages", {})
     for idx, side in enumerate(("A", "B")):
         page = side_pages.get(side)
@@ -638,9 +609,7 @@ def reveal_parameter(window, widget):
                 scroll.ensureWidgetVisible(widget)
             break
 
-
 def build_page_zones(window):
-    """Build the Zone Layout configuration panel mounted inside the Optimize page."""
     from .field_factory import default_factory
 
     f = default_factory()

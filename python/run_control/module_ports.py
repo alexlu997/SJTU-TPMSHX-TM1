@@ -1,4 +1,3 @@
-"""Non-persistent controls shared by numerical execution entry points."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -12,7 +11,6 @@ from tm1.run_control.provenance import PUBLISHED_LIBRARY_DIR, SOURCE_ROOT
 
 @dataclass(frozen=True)
 class RunControl:
-    """Non-persistent execution controls; never part of CaseData."""
 
     backend: str = "cpp"
     progress: Callable[[int], None] | None = None
@@ -20,7 +18,6 @@ class RunControl:
     iteration: Callable[[str], None] | None = None
     outer_iteration: Callable[[int, int], None] | None = None
     residual: Callable[[str, int, float], None] | None = None
-    # Host-local library location; never persisted as part of CaseData.
     native_library: str | None = None
     native_table_directory: str | None = None
     cpu_threads: int | None = None
@@ -32,7 +29,6 @@ class RunControl:
             raise ValueError('cpu_threads must be a positive integer or None')
 
     def native_cpu_threads(self) -> int:
-        """Resolve the native limit within the logical CPUs on this host."""
         return min(self.cpu_threads or 8, os.cpu_count() or 1)
 
     def check_cancelled(self) -> None:
@@ -43,9 +39,7 @@ class RunControl:
         if self.progress is not None:
             self.progress(percent)
 
-
 def resolve_control(control):
-    """Resolve host paths outside the portable case and saved configuration."""
     library = control.native_library
     tables = control.native_table_directory
     if library is None:

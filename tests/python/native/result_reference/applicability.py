@@ -1,9 +1,6 @@
-"""Read captured parameter limits without property or solver calls."""
 from tests.python.result_range_reference import assess_range
 
-
 def evaluate_applicability(result):
-    """Keep range limits separate from numerical and physical qualification."""
     evidence = result.metadata.get('applicability_evidence')
     if evidence is None:
         return dict(definition='applicability_v1', status='unavailable', within_limits=None,

@@ -1,4 +1,3 @@
-"""Prepared, immutable solver input for the three-module boundary."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -9,10 +8,8 @@ from tm1.data_types.model_refs import ModelRef, freeze_mapping
 
 SCHEMA_VERSION = "three_module_v1"
 
-
 @dataclass(frozen=True)
 class CaseData:
-    """A prepared case; runtime state belongs to the solver, never here."""
 
     case_id: str
     schema_version: str = SCHEMA_VERSION
@@ -36,12 +33,9 @@ class CaseData:
 
     @classmethod
     def from_compute_config(cls, case_id: str, config: ComputeConfig, **kwargs: Any) -> "CaseData":
-        """Capture the existing input authority as a detached case snapshot."""
         return cls(case_id=case_id, config_snapshot=config.to_dict(), **kwargs)
 
-
 def resolved_input_record(case, fluids, shape, directions):
-    """Link executed input facts to the validated case resources."""
     return dict(version='prepared_input_v1', source='CaseData.parameters',
                 grid_source='CaseData.grid', design_source='CaseData.design_fields',
                 grid_shape=tuple(shape), active_sides=tuple(directions), directions=directions,

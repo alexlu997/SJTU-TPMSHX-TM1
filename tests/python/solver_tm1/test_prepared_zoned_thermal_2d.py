@@ -1,4 +1,3 @@
-"""Zoned heat transfer follows physical cells through the prepared SI handoff."""
 import json
 from pathlib import Path
 import subprocess
@@ -17,7 +16,6 @@ from tm1.preprocess.api import prepare_case
 from tests.python.native.stage_interception import saved_2d_inputs
 from tests.python import sigmoid_reference
 from tests.python.native.shared_library import library_path
-
 
 def _config(mode='y'):
     cells = [dict(x0=0., x1=1., y0=0., y1=.41, L=7., t=.4),
@@ -39,7 +37,6 @@ def _config(mode='y'):
                             out_ctr=.03, out_w=.041, uniform_inlet_2d=True),
         zones=zones, extrap=ExtrapPolicy(allow=True))
 
-
 @pytest.mark.parametrize('mode', ['x', 'y', 'grid'])
 def test_new_zoned_preparation_uses_current_chi_s(monkeypatch, mode):
     from tm1.physical_models.tpms_calc import compute
@@ -51,7 +48,6 @@ def test_new_zoned_preparation_uses_current_chi_s(monkeypatch, mode):
         second = prepare_case(_config(mode), case_id='chi-one')
         np.testing.assert_allclose(second.design_fields['K_ss_arr'],
                                    2. * first.design_fields['K_ss_arr'], rtol=1e-14)
-        # Later settings must not reinterpret either immutable prepared Case.
         monkeypatch.setenv('TPMSHX_CHI_S', '.25')
         for case in (first, second):
             inputs, _, _ = saved_2d_inputs(case)
@@ -59,7 +55,6 @@ def test_new_zoned_preparation_uses_current_chi_s(monkeypatch, mode):
                                           case.design_fields['K_ss_arr'])
     finally:
         compute.cache_clear()
-
 
 @pytest.mark.parametrize('mode', ['x', 'y', 'grid'])
 def test_discrete_geometry_uses_final_physical_cell_centres(mode):
@@ -77,7 +72,6 @@ def test_discrete_geometry_uses_final_physical_cell_centres(mode):
     np.testing.assert_allclose(case.design_fields['t_field_m'], expected_t * 1e-3)
     assert not np.allclose(widths, widths.mean())
     if axis == 'y':
-        # Same shape, different zone assignment: index interpolation cannot pass.
         assert np.any(first != ((np.arange(len(widths)) + .5) / len(widths) < .41))
     for pair in ((7., .4), (6., .5)):
         expected = geometry('Gyroid', *pair, 16.)
@@ -88,13 +82,11 @@ def test_discrete_geometry_uses_final_physical_cell_centres(mode):
                 case.parameters['thermal_geometry']['fields'][key][mask],
                 np.full(mask.sum(), expected[key]))
 
-
 @pytest.mark.parametrize('directions', [(0, 3), (1, 2), (2, 1), (3, 0)])
 def test_continuous_geometry_is_resampled_on_nonuniform_cells(monkeypatch, tmp_path, directions):
     from tm1.physical_models import sigmoid_field
     from tm1.physical_models.tpms_props import geometry
     from tm1.physical_models.df_surrogate.predict import predict_K_cF_vec
-    # A small real LUT is sufficient to test coordinate transport, not LUT accuracy.
     lut = sigmoid_field.GeometryLUT('Gyroid', n_L=2, n_t=2, N=16, cache_dir=tmp_path)
     from tests.python.native_preparation_abi import supply_sigmoid_table
     supply_sigmoid_table(monkeypatch, lut)
@@ -119,10 +111,6 @@ def test_continuous_geometry_is_resampled_on_nonuniform_cells(monkeypatch, tmp_p
     assert np.max(np.abs(expected - indexed)) > .01
     assert case.parameters['thermal_geometry']['fields'] is not None
 
-    # The same physical cells also feed SIMPLE's streamwise drag. Derive the
-    # expected rows directly: transverse length-weighted means, then reverse
-    # each negative-direction stream. Source and solver cells match,
-    # so a second uniform-index resampling must not move these row values.
     t_ctrl = decision[1::2].reshape(2, 3, 3)
     expected_t = sigmoid_reference.sigmoid_field_2d(
         XF, YF, t_ctrl[0], t_ctrl[1], .4, .2, .2, .05, .02)
@@ -142,7 +130,6 @@ def test_continuous_geometry_is_resampled_on_nonuniform_cells(monkeypatch, tmp_p
         flow = case.parameters['flow_inputs'][side]
         np.testing.assert_allclose(flow['K_m2'], expected_K, rtol=1e-12, atol=0.)
         np.testing.assert_allclose(flow['cF_per_m'], expected_cF, rtol=1e-12, atol=0.)
-
 
 def test_zoned_si_handoff_feeds_local_thermal_kernel(monkeypatch, tmp_path):
     from tm1.file_io.case_io import save_case, load_case
@@ -172,7 +159,6 @@ def test_zoned_si_handoff_feeds_local_thermal_kernel(monkeypatch, tmp_path):
         np.testing.assert_allclose(state[f'state.result.thermal.hv.{index}'].reshape(shape),
                                    expected, rtol=1e-12)
 
-
 @pytest.mark.parametrize('missing', ['L_field_m', 't_field_m', 'thermal_geometry'])
 def test_incomplete_prepared_zones_require_repreparation(missing):
     case = prepare_case(_config(), case_id='missing-zoned-geometry')
@@ -189,7 +175,6 @@ def test_incomplete_prepared_zones_require_repreparation(missing):
     with pytest.raises(ValueError, match='prepare the original configuration again'):
         run_case(case, stage_control(progress=progress.append))
     assert not progress
-
 
 @pytest.mark.parametrize('mode', ['x', 'y', 'grid'])
 def test_discrete_zone_capture_uses_only_the_solver(monkeypatch, tmp_path, mode):
@@ -209,7 +194,6 @@ def test_discrete_zone_capture_uses_only_the_solver(monkeypatch, tmp_path, mode)
     assert len(expected['stats']) == 2
     assert mutable_data(result.metadata['application']['zones']) == expected
 
-
 def test_sigmoid_saved_execution_keeps_row_drag(monkeypatch, tmp_path):
     from tm1.applications.result_adapter import to_compute_result
     from tm1.postprocess.api import evaluate
@@ -223,7 +207,6 @@ def test_sigmoid_saved_execution_keeps_row_drag(monkeypatch, tmp_path):
     from tm1.cpp_interface import preparation_host
     from tm1.solvers.api import run_case
 
-    # This small real LUT checks saved execution, not LUT accuracy.
     lut = sigmoid_field.GeometryLUT('Gyroid', n_L=2, n_t=2, N=16, cache_dir=tmp_path / 'lut')
     from tests.python.native_preparation_abi import supply_sigmoid_table
     supply_sigmoid_table(monkeypatch, lut)

@@ -16,19 +16,16 @@ from pathlib import Path
 from tm1.model_configs.model_parameters import (
     MODEL_VERSIONS, df_geometry_limits, load_co2_coefficients, load_model_parameters, load_preparation_df_parameters)
 
-
 def array(name, values):
     values = tuple(values)
     literals = ", ".join(repr(float(value)) for value in values)
     return f"inline constexpr std::array<double, {len(values)}> {name}{{{{{literals}}}}};"
-
 
 def table(name, coefficients, columns):
     rows = ["{{" + ", ".join(repr(float(coefficients[topology][key])) for key in columns) + "}}"
             for topology in ("Diamond", "Gyroid")]
     return (f"inline constexpr std::array<std::array<double, {len(columns)}>, 2> {name}{{{{\n"
             + ",\n".join("    " + row for row in rows) + "\n}};")
-
 
 def header():
     parameters = load_model_parameters()
@@ -137,7 +134,6 @@ def header():
     lines.append("}  // namespace tpmshx::model_coefficients\n")
     return "\n".join(lines)
 
-
 def nested_array(name, values, shape):
     def literal(value):
         if isinstance(value, (list, tuple)):
@@ -145,7 +141,6 @@ def nested_array(name, values, shape):
         return repr(float(value))
     dimensions = ''.join(f'[{size}]' for size in shape)
     return f'inline constexpr double {name}{dimensions} = {literal(values)};'
-
 
 def df_header(csv_path=None):
     data = load_preparation_df_parameters()
@@ -216,7 +211,6 @@ def df_header(csv_path=None):
     lines.append('}  // namespace tpmshx::preparation::df_data\n')
     return '\n'.join(lines)
 
-
 def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -236,7 +230,6 @@ def main():
         if not target.is_file() or target.read_text(encoding='utf-8') != text:
             target.write_text(text, encoding='utf-8')
         print(target)
-
 
 if __name__ == "__main__":
     main()

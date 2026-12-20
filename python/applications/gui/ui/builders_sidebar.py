@@ -1,4 +1,3 @@
-"""Result drawer bands, per-point probe readouts, readout strip, and stale detection."""
 from __future__ import annotations
 
 import math
@@ -23,9 +22,7 @@ from .readout_strip import ReadoutItem, ReadoutNotice
 from .symbols import SYM
 from .theme import RADIUS_BTN, get_theme
 
-
 def evaluate_result_status(result, summary: dict) -> tuple[str, str]:
-    """Return a single ``(kind, label)`` status shared across header, drawer, and popover."""
     if result is None:
         return ("idle", "尚未计算")
     converged = summary.get("converged")
@@ -53,9 +50,7 @@ def evaluate_result_status(result, summary: dict) -> tuple[str, str]:
         return ("ok", "已收敛")
     return ("idle", "状态未知")
 
-
 def _status_dot_icon(color_hex: str, size: int = 8) -> QIcon:
-    """Render a crisp anti-aliased colored status dot for header controls."""
     dpr = 2
     px = size * dpr
     pm = QPixmap(px, px)
@@ -68,7 +63,6 @@ def _status_dot_icon(color_hex: str, size: int = 8) -> QIcon:
     painter.drawEllipse(QPointF(size / 2.0, size / 2.0), size * 0.42, size * 0.42)
     painter.end()
     return QIcon(pm)
-
 
 def _build_kv_row(
     parent_layout: QVBoxLayout, label_text: str, *, theme: dict
@@ -97,7 +91,6 @@ def _build_kv_row(
     parent_layout.addWidget(row)
     return lbl, val
 
-
 def _build_action_row(
     parent_layout: QVBoxLayout,
     label_text: str,
@@ -119,7 +112,6 @@ def _build_action_row(
     parent_layout.addWidget(btn)
     return btn
 
-
 def _clear_layout(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
@@ -129,9 +121,7 @@ def _clear_layout(layout) -> None:
             w.setParent(None)
             w.deleteLater()
 
-
 def add_sample_point(window, x_mm: float, y_mm: float) -> bool:
-    """Record a physical probe coordinate on the accepted result and refresh drawer cards."""
     if not window.cache.has_any_results():
         return False
     from .coord_inspector import _resolve_fields
@@ -147,15 +137,11 @@ def add_sample_point(window, x_mm: float, y_mm: float) -> bool:
     refresh_sample_points(window)
     return True
 
-
 def clear_sample_points(window) -> None:
-    """Clear all per-point 3-phase readouts in the result drawer."""
     window._probe_sample_points = []
     refresh_sample_points(window)
 
-
 def refresh_sample_points(window) -> None:
-    """Render per-point 3-phase readout cards from the accepted result."""
     container = getattr(window, "_probe_points_layout", None)
     if container is None:
         return
@@ -243,9 +229,7 @@ def refresh_sample_points(window) -> None:
         cw.addWidget(box)
         container.addWidget(card_wrap)
 
-
 def build_result_drawer_content(window) -> QWidget:
-    """Build the Style P2 collapsible result drawer bands (no left strips/underlines)."""
     theme = get_theme()
     body = QWidget()
     body.setStyleSheet("background: transparent;")
@@ -256,7 +240,6 @@ def build_result_drawer_content(window) -> QWidget:
     window._sb_labels = {}
     window._probe_sample_points = []
 
-    # Band 1: 计算状态
     status_band = CollapsibleBand(
         "计算状态",
         first=True,
@@ -272,7 +255,6 @@ def build_result_drawer_content(window) -> QWidget:
     _, window._sb_labels["iters"] = _build_kv_row(st_body, "迭代 / 耗时", theme=theme)
     vlay.addWidget(status_band)
 
-    # Band 2: 核查
     check_summary = QLabel("—")
     check_summary.setStyleSheet(
         f"color: {theme['tert']}; font-size: 11px; font-weight: 500; background: transparent;"
@@ -324,7 +306,6 @@ def build_result_drawer_content(window) -> QWidget:
     window._sb_labels["design_reason"] = design_reason
     vlay.addWidget(check_band)
 
-    # Band 3: 读数 (per-point 3-phase readouts; whole-device KPIs live in bottom ReadoutStrip)
     readout_band = CollapsibleBand(
         "读数",
         collapsible=True,
@@ -341,7 +322,6 @@ def build_result_drawer_content(window) -> QWidget:
     vlay.addWidget(readout_band)
     refresh_sample_points(window)
 
-    # Band 4: 画布
     canvas_band = CollapsibleBand("画布", collapsible=True, expanded=True)
     cv_body = canvas_band.body_layout()
     cv_body.setContentsMargins(0, 4, 0, 6)
@@ -378,9 +358,7 @@ def build_result_drawer_content(window) -> QWidget:
     window._result_drawer_content = body
     return body
 
-
 def result_metric_texts(window) -> dict[str, str]:
-    """Format the published result for the readout strip and run history."""
     d = window.results.summary()
     is_3d = d.get("mode") == "3d"
 
@@ -397,7 +375,6 @@ def result_metric_texts(window) -> dict[str, str]:
         "ToutB": value(None if temperatures[1] is None else kelvin_to_display(temperatures[1], window._temp_unit), 2),
     }
 
-
 def _values_equal(a, b) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return a == b
@@ -411,9 +388,7 @@ def _values_equal(a, b) -> bool:
         return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b))
     return a == b
 
-
 def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
-    """Compare current window inputs against a saved ComputeConfig snapshot dict."""
     from .window_config import config_from_window
 
     try:
@@ -439,7 +414,6 @@ def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
         current_bc = dict(cur_cfg.get(section) or {})
         saved_bc = dict(saved_cfg.get(section) or {})
         if is_3d:
-            # This flag applies only to the 2D inlet profile.
             current_bc.pop("uniform_inlet_2d", None)
             saved_bc.pop("uniform_inlet_2d", None)
         if not _values_equal(current_bc, saved_bc):
@@ -447,7 +421,6 @@ def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
 
     cur_flags = dict(cur_cfg.get("flags") or {})
     sav_flags = dict(saved_cfg.get("flags") or {})
-    # Display temperature unit does not affect physical computation (inputs are stored in K).
     cur_flags.pop("temp_unit", None)
     sav_flags.pop("temp_unit", None)
     if not _values_equal(cur_flags, sav_flags):
@@ -456,7 +429,6 @@ def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
     for side in ("fluid_A", "fluid_B"):
         cf = dict(cur_cfg.get(side) or {})
         sf = dict(saved_cfg.get(side) or {})
-        # In 3D mass-flow mode, u_mps is derived by the solver and read-only in the UI.
         if cf.get("mass_flow_kg_s") is not None and sf.get("mass_flow_kg_s") is not None:
             cf.pop("u_mps", None)
             sf.pop("u_mps", None)
@@ -464,9 +436,7 @@ def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
             return True
     return False
 
-
 def is_result_stale(window) -> bool:
-    """Return True when active case inputs differ from the accepted result."""
     result = window.cache.get_result()
     if result is None:
         return False
@@ -513,7 +483,6 @@ def is_result_stale(window) -> bool:
     for name, spec in LINE_EDITS.items():
         if not field_active(window, spec, is_3d=is_3d):
             continue
-        # In 3D mass-flow mode, le_uA / le_uB displays the solver-resolved speed.
         if name == "le_uA" and mass_flow_active(window, "A"):
             continue
         if name == "le_uB" and mass_flow_active(window, "B"):
@@ -546,18 +515,14 @@ def is_result_stale(window) -> bool:
         return True
     return False
 
-
 def refresh_stale_indicator(window) -> None:
-    """Update the readout strip stale-input badge without redrawing plots."""
     strip = getattr(window, "readout_strip", None)
     if strip is None:
         return
     if _active_shell_page(window) in ("run", "result"):
         strip.set_stale(is_result_stale(window))
 
-
 def refresh_result_sidebar(window) -> None:
-    """Refresh result drawer labels, bottom readout strip, and header run-info badge."""
     labels = getattr(window, "_sb_labels", None)
     theme = get_theme()
     values = result_metric_texts(window)
@@ -708,7 +673,6 @@ def refresh_result_sidebar(window) -> None:
 
     refresh_sample_points(window)
 
-    # Update bottom two-tier ReadoutStrip
     strip = getattr(window, "readout_strip", None)
     if strip is not None:
         unit_t = "°C" if getattr(window, "_temp_unit", "K") == "C" else "K"
@@ -747,7 +711,6 @@ def refresh_result_sidebar(window) -> None:
 
     refresh_header_status(window)
 
-
 def _active_shell_page(window) -> str:
     if (
         getattr(window, "page_stack", None) is not None
@@ -760,7 +723,6 @@ def _active_shell_page(window) -> str:
     if tab in ("temp", "pres", "vel", "3d"):
         return "result"
     return "run"
-
 
 def _style_status_pill(btn: QPushButton, kind: str, label: str, *, menu_arrow: bool = True) -> None:
     theme = get_theme()
@@ -780,9 +742,7 @@ def _style_status_pill(btn: QPushButton, kind: str, label: str, *, menu_arrow: b
         f"QPushButton:hover {{ background: {theme['hover']}; border-color: {theme['border_strong']}; }}"
     )
 
-
 def refresh_header_status(window) -> None:
-    """Update the header status pill and page-scoped header action buttons."""
     page = _active_shell_page(window)
     btn = getattr(window, "btn_run_info", None)
     if btn is not None:
@@ -852,9 +812,7 @@ def refresh_header_status(window) -> None:
         qd_run.setVisible(on_qd and not qd_running)
         qd_cancel.setVisible(on_qd and qd_running)
 
-
 def update_result_sidebar_visibility(window) -> None:
-    """Show the bottom readout strip on case, result, optimization, and Quick Design pages."""
     strip = getattr(window, "readout_strip", None)
     if strip is None:
         return

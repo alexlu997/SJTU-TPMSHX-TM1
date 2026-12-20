@@ -1,13 +1,8 @@
-"""Independent empirical expressions frozen before batch four at fad54db1.
-
-The empirical functions keep independent Python/NumPy expressions and data.
-"""
 import warnings
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import numpy as np
-
 
 R = 8.314
 M_air = 0.028966
@@ -24,7 +19,6 @@ _WATER_DENSITY = (999.84, 0.05, 0.004)
 _WATER_VISCOSITY = (2.414e-05, 10.0, 247.8, 140.0, 10.0)
 _WATER_CONDUCTIVITY = (0.569, 0.0018)
 _range_warnings_emitted = set()
-
 
 def _warn_range_once(name, temperature, lo, hi):
     from tm1.cpp_interface._native_result_checks import record_range
@@ -45,22 +39,18 @@ def _warn_range_once(name, temperature, lo, hi):
                    f'[{lo:.1f}, {hi:.1f}] K — extrapolating.')
         warnings.warn(message, stacklevel=3)
 
-
 def air_viscosity(T_K):
     _warn_range_once('air_viscosity', T_K, *_AIR_T_RANGE)
     T0, mu0, S = _AIR_SUTHERLAND
     return mu0 * (T_K / T0) ** 1.5 * (T0 + S) / (T_K + S)
-
 
 def air_conductivity(T_K):
     _warn_range_once('air_conductivity', T_K, *_AIR_T_RANGE)
     k0, T0, exponent = _AIR_CONDUCTIVITY
     return k0 * (T_K / T0) ** exponent
 
-
 def air_density(T_K, P_Pa=101325.0):
     return P_Pa * M_air / (R * T_K)
-
 
 def air_cp(T_K):
     _warn_range_once('air_cp', T_K, *_AIR_CP_RANGE)
@@ -68,13 +58,11 @@ def air_cp(T_K):
     a, b, c = _AIR_CP_COEFFICIENTS
     return a + b * dT + c * dT**2
 
-
 def water_density(T_K):
     _warn_range_once('water_density', T_K, *_WATER_T_RANGE)
     T_C = np.asarray(T_K, dtype=float) - _CELSIUS_ZERO
     a, b, c = _WATER_DENSITY
     return a - b * T_C - c * T_C**2
-
 
 def water_viscosity(T_K):
     _warn_range_once('water_viscosity', T_K, *_WATER_T_RANGE)
@@ -83,18 +71,15 @@ def water_viscosity(T_K):
     denom = np.maximum(T_K_arr - shift, minimum)
     return mu0 * base ** (exponent / denom)
 
-
 def water_conductivity(T_K):
     _warn_range_once('water_conductivity', T_K, *_WATER_T_RANGE)
     T_C = np.asarray(T_K, dtype=float) - _CELSIUS_ZERO
     a, b = _WATER_CONDUCTIVITY
     return a + b * T_C
 
-
 def water_cp(T_K):
     _warn_range_once('water_cp', T_K, *_WATER_T_RANGE)
     return _WATER_CP
-
 
 @dataclass
 class Props:
@@ -103,7 +88,6 @@ class Props:
     k: float
     cp: float
     Pr: float
-
 
 def fluid_model(fluid, *, sco2_nu=None):
     from . import eos_reference as eos
@@ -137,7 +121,6 @@ def fluid_model(fluid, *, sco2_nu=None):
     return describe(SimpleNamespace(rho=lambda T, P=None: query('D', T, P), mu=lambda T, P=None: query('V', T, P),
                     k=lambda T, P=None: query('L', T, P), cp=lambda T, P=None: query('C', T, P)))
 
-
 def fluid_props(fluid, temperature, pressure):
     from .eos_reference import check_water_state
 
@@ -146,7 +129,6 @@ def fluid_props(fluid, temperature, pressure):
     rho, mu = model.rho(temperature, pressure), model.mu(temperature, pressure)
     conductivity, cp = model.k(temperature, pressure), model.cp(temperature, pressure)
     return Props(rho, mu, conductivity, cp, mu * cp / conductivity)
-
 
 def fluid_nu(fluid, topology, re, epsilon, cell, diameter):
     from . import nu_reference as nu

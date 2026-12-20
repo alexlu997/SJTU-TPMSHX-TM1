@@ -1,11 +1,9 @@
-"""Input restores and persistence share one explicit state boundary."""
 import json
 
 import pytest
 
 from tm1.applications.gui.controllers.session_manager import SessionManager
 from tests.python.gui_io_support import win as win
-
 
 @pytest.fixture(autouse=True)
 def isolated_state(win, monkeypatch, tmp_path):
@@ -22,9 +20,6 @@ def isolated_state(win, monkeypatch, tmp_path):
     yield
     win._apply_shanghai_defaults()
 
-
-
-
 @pytest.mark.parametrize('route', ['reset', 'builtin', 'workspace'])
 def test_default_restore_clears_optimization_conditions(win, route):
     from tests.python.optimization_support import condition
@@ -40,9 +35,6 @@ def test_default_restore_clears_optimization_conditions(win, route):
     else:
         win._apply_shanghai_defaults()
     assert win.optimization.conditions is None and win.optimization.mass_requirements is None
-
-
-
 
 @pytest.mark.parametrize('unit,text', [
     ('K', '0'), ('C', '-273.15'),
@@ -66,11 +58,9 @@ def test_inlet_keeps_rejected_temperature_on_refresh(win, unit, text):
     with pytest.raises(ValueError, match=r'Inlet Temp A|fluid_A\.T_in_K'):
         config_from_window(win, strict=True).validate()
 
-
 @pytest.mark.parametrize('unit,text,display,kelvin', [
     ('K', '0.05 K', '0.05', 0.05), ('C', '0.05 K', '-273.1', 0.05),
     ('K', '300 K', '300', 300), ('C', '300 K', '26.85', 300),
-    # float() of the text gives -273.15, but the exact value is 1e-14 K.
     ('C', '-273.14999999999999', '-273.14999999999999', 1e-14),
 ])
 def test_inlet_keeps_valid_temperature_format_and_value(win, unit, text, display, kelvin):
@@ -85,7 +75,6 @@ def test_inlet_keeps_valid_temperature_format_and_value(win, unit, text, display
     assert field.property('inpError') == 'false'
     assert field.text() == display
     assert config_from_window(win, strict=True).fluid_B.T_in_K == kelvin
-
 
 @pytest.mark.parametrize('unit,zero,normal,switched', [
     ('K', '(0)', '150 * 2', '26.85'),
@@ -104,7 +93,6 @@ def test_unit_switch_keeps_rejected_temperature_expression_at_absolute_zero(win,
     assert win.le_TinA.property('inpError') == 'true'
     assert 'Must be above 0 K' in win.le_TinA.toolTip()
     assert win._temp_to_K(win.le_TinA) == 0
-
 
 @pytest.mark.parametrize('side,unit,zero', [('A', 'K', '(0)'), ('B', 'C', '(-273.15)')])
 def test_save_config_preserves_file_for_rejected_switched_inlet(win, monkeypatch, tmp_path, side, unit, zero):
@@ -133,7 +121,6 @@ def test_save_config_preserves_file_for_rejected_switched_inlet(win, monkeypatch
     assert win._temp_unit == unit
     assert win._temp_to_K(field) == kelvin > 0
 
-
 @pytest.mark.parametrize('route', ['config', 'session'])
 @pytest.mark.parametrize('side,unit,zero', [('A', 'K', 0), ('B', 'C', -273.15), ('A', 'K', '1e-400')])
 def test_numeric_zero_in_saved_unit_preserves_active_design(win, tmp_path, side, unit, zero, route):
@@ -156,9 +143,6 @@ def test_numeric_zero_in_saved_unit_preserves_active_design(win, tmp_path, side,
         QApplication.processEvents()
     assert win.case_files.capture_current_preset('active') == before
 
-
-
-
 def test_failed_preset_library_backup_blocks_gui_overwrite(win, monkeypatch):
     from PySide6.QtWidgets import QInputDialog
     path = win.case_files.store.presets_path()
@@ -174,11 +158,6 @@ def test_failed_preset_library_backup_blocks_gui_overwrite(win, monkeypatch):
     assert json.loads(path.read_text())['presets'][0]['name'] == 'new'
     assert [p.read_bytes() for p in path.parent.glob(path.name + '.corrupt-*')] == [raw]
 
-
-
-
-
-
 @pytest.mark.parametrize('text', ['200 mm', '1/5'])
 def test_session_save_commits_valid_expression_before_capture(win, text):
     win.le_L.setText(text)
@@ -188,7 +167,6 @@ def test_session_save_commits_valid_expression_before_capture(win, text):
     win.case_files.restore_session()
     assert win.le_L.text() == '0.2'
 
-
 def test_invalid_session_draft_does_not_replace_previous_file(win):
     assert win.case_files.save_session()
     original = win.case_files.store.session_path().read_bytes()
@@ -197,7 +175,6 @@ def test_invalid_session_draft_does_not_replace_previous_file(win):
     assert win.case_files.store.session_path().read_bytes() == original
     assert not win.close()  # The existing warning defaults to Cancel.
     assert win.case_files.store.session_path().read_bytes() == original
-
 
 @pytest.mark.parametrize('route', ['unit', 'workspace', 'partial', 'builtin'])
 def test_restore_checkpoint_drops_old_undo_and_redo(win, route):
@@ -227,7 +204,6 @@ def test_restore_checkpoint_drops_old_undo_and_redo(win, route):
         win._undo_stack.redo()
         assert win.le_L.text() == expected
 
-
 def test_unit_switch_discards_only_untyped_temperature_history(win):
     win.le_TinA.setText('430')
     win.le_TinA.editingFinished.emit()
@@ -238,7 +214,6 @@ def test_unit_switch_discards_only_untyped_temperature_history(win):
     assert not win._field_history.get('le_TinA')
     assert not win._field_history.get('le_TinB')
     assert list(win._field_history['le_L']) == length_history
-
 
 @pytest.mark.parametrize('unit,field,text,expected', [
     ('K', 'le_TinA', '430', '430 K'),
@@ -272,7 +247,6 @@ def test_copy_menu_uses_display_units(win, unit, field, text, expected):
     assert selected
     assert QApplication.clipboard().text() == expected
 
-
 @pytest.mark.parametrize('theme_name', ['light', 'dark'])
 def test_field_menu_uses_current_theme_colors(win, monkeypatch, theme_name):
     from PySide6.QtCore import QPoint, QTimer
@@ -297,13 +271,8 @@ def test_field_menu_uses_current_theme_colors(win, monkeypatch, theme_name):
     win.le_L.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(), QPoint()))
     assert observed == [(colors['card_bg'], colors['fg'])]
 
-
-
-
 @pytest.mark.parametrize('field,text,expected', [
     ('le_L', '200 mm', '0.2'), ('le_L', '1/5', '0.2'),
-    # Full-precision unit conversion; persistence must behave exactly like a
-    # normal editingFinished commit.
     ('le_TinA', '25 C', '298.15'),
 ])
 def test_close_with_focused_expression_restores_complete_session(
@@ -340,7 +309,6 @@ def test_close_with_focused_expression_restores_complete_session(
         restored.deleteLater()
         window.deleteLater()
 
-
 def test_unreadable_library_is_preserved_before_replacement(win, monkeypatch):
     import builtins
     from pathlib import Path
@@ -357,9 +325,6 @@ def test_unreadable_library_is_preserved_before_replacement(win, monkeypatch):
         assert win.case_files.store.load_user_presets() == []
     assert win.case_files.store.save_user_presets([win.case_files.capture_current_preset('new design')])
     assert [p.read_bytes() for p in path.parent.glob(path.name + '.corrupt-*')] == [original]
-
-
-
 
 def test_mass_requirements_survive_session_and_reject_mismatched_conditions(win):
     from tests.python.optimization_support import condition
@@ -382,7 +347,6 @@ def test_mass_requirements_survive_session_and_reject_mismatched_conditions(win)
     with pytest.raises(ValueError, match='condition IDs'):
         win.case_files.apply_user_preset(preset)
     assert win.case_files.capture_current_preset('before') == before
-
 
 @pytest.mark.parametrize('bounds', [None, {'L': [], 't': [.3, .6]},
     {'L': [7., 7.], 't': [.6, .3]}, {'L': [7., float('nan')], 't': [.3, .6]}])

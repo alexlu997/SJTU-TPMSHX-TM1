@@ -1,4 +1,3 @@
-"""Installed desktop state survives restarts without writing into its package."""
 from contextlib import ExitStack, contextmanager
 import json
 import os
@@ -12,7 +11,6 @@ from tm1.applications.gui.controllers import user_storage
 from tm1.applications.gui.controllers.session_manager import SessionManager
 from tests.python.gui_workbench_support import win as win
 
-
 @pytest.fixture
 def user_locations(tmp_path, monkeypatch):
     roots = {
@@ -22,7 +20,6 @@ def user_locations(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(QStandardPaths, 'writableLocation', lambda kind: str(roots[kind]))
     return roots
-
 
 def test_user_data_persists_sessions_and_presets_in_platform_data_location(user_locations):
     roots = user_locations
@@ -39,7 +36,6 @@ def test_user_data_persists_sessions_and_presets_in_platform_data_location(user_
     assert reloaded.load_user_presets() == [{'name': 'my case'}]
     assert reloaded.save_session({'line_edits': {'le_TinA': '450'}})
     assert SessionManager().load_session()['line_edits']['le_TinA'] == '450'
-
 
 def test_appearance_uses_user_read_write_location(user_locations):
     assert user_storage.load_appearance_settings() == {}
@@ -60,7 +56,6 @@ def test_appearance_uses_user_read_write_location(user_locations):
         user_storage.save_appearance_setting(
             'inspector', json.dumps({'unknown': {'open': True, 'tab': 0}})
         )
-
 
 def test_colormap_preferences_roundtrip_and_validate(user_locations):
     from tm1.applications.gui.ui.theme import (
@@ -90,7 +85,6 @@ def test_colormap_preferences_roundtrip_and_validate(user_locations):
         for quantity in ('temperature', 'speed', 'pressure', 'design'):
             set_cmap(quantity, None)
 
-
 def test_output_directory_is_independent_of_launch_directory(user_locations, tmp_path, monkeypatch):
     roots = user_locations
     result = user_storage.optimization_output_dir()
@@ -100,7 +94,6 @@ def test_output_directory_is_independent_of_launch_directory(user_locations, tmp
     assert user_storage.optimization_output_dir() == result
     assert result == roots[QStandardPaths.StandardLocation.DocumentsLocation] / 'SJTU-TPMSHX-TM1' / 'opt_runs'
     assert result.is_dir()
-
 
 def test_appearance_write_failure_does_not_replace_saved_choice(user_locations, monkeypatch):
     from tm1.applications.gui.ui.theme import resolve_cmap, set_cmap
@@ -124,7 +117,6 @@ def test_appearance_write_failure_does_not_replace_saved_choice(user_locations, 
     finally:
         set_cmap('pressure', None)
 
-
 @pytest.mark.parametrize('active_task', ['single_run', 'optimization', 'quick_design', 'workbench'])
 def test_appearance_restart_keeps_live_tasks(win, active_task, monkeypatch):
     messages = []
@@ -135,7 +127,6 @@ def test_appearance_restart_keeps_live_tasks(win, active_task, monkeypatch):
         busy.setattr(getattr(win, active_task), 'is_idle', lambda: False)
         win.appearance.restart()
     assert len(messages) == 1
-
 
 @pytest.mark.parametrize('frozen', [False, True])
 def test_restart_saves_inputs_and_preserves_source_or_frozen_entry(win, frozen, monkeypatch):
@@ -149,7 +140,6 @@ def test_restart_saves_inputs_and_preserves_source_or_frozen_entry(win, frozen, 
     expected = [sys.executable] + ([] if frozen else [str(SOURCE_ROOT / 'main.py')]) + ['--example-option']
     assert events == ['saved', (sys.executable, expected)]
 
-
 def test_restart_aborts_when_inputs_cannot_be_saved(win, monkeypatch):
     messages = []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: messages.append(args[-1]))
@@ -158,7 +148,6 @@ def test_restart_aborts_when_inputs_cannot_be_saved(win, monkeypatch):
         failed.setattr(win.case_files, 'save_session', lambda: False)
         win.appearance.restart()
     assert len(messages) == 1
-
 
 @pytest.mark.parametrize('active_task', ['single_run', 'optimization', 'quick_design', 'workbench'])
 def test_workspace_switch_waits_for_active_tasks(win, active_task, monkeypatch):
@@ -171,7 +160,6 @@ def test_workspace_switch_waits_for_active_tasks(win, active_task, monkeypatch):
     assert win.case_files.active_workspace == 'A'
     assert len(messages) == 1
 
-
 def test_workspace_switch_keeps_unsaved_inputs_on_write_failure(win, monkeypatch):
     messages = []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: messages.append(args[-1]))
@@ -181,7 +169,6 @@ def test_workspace_switch_keeps_unsaved_inputs_on_write_failure(win, monkeypatch
         win.case_files.switch_workspace('B')
     assert win.case_files.active_workspace == 'A'
     assert len(messages) == 1
-
 
 def test_preset_write_failure_is_reported_without_success_toast(win, monkeypatch):
     messages = []
@@ -196,11 +183,9 @@ def test_preset_write_failure_is_reported_without_success_toast(win, monkeypatch
     assert manager.load_user_presets() == original
     assert len(messages) == 1
 
-
 def _assert_qt_locations_isolated(basetemp):
     from pathlib import Path
 
-    # Read-only Qt location checks: if session isolation regresses, fail before any Path.mkdir().
     for loc in (
         QStandardPaths.StandardLocation.GenericDataLocation,
         QStandardPaths.StandardLocation.GenericConfigLocation,
@@ -209,7 +194,6 @@ def _assert_qt_locations_isolated(basetemp):
     ):
         resolved = Path(QStandardPaths.writableLocation(loc)).resolve()
         assert resolved.is_relative_to(basetemp), (loc.name, resolved)
-
 
 def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_path_factory):
     basetemp = tmp_path_factory.getbasetemp().resolve()
@@ -222,13 +206,11 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     for path in (data_dir, appearance_dir, opt_dir, session_dir):
         assert path.is_relative_to(basetemp), path
 
-    # Controlled fallback home with a sentinel file to verify both isolated and unisolated write paths.
     simulated_home = tmp_path / 'simulated_user_home'
     simulated_home.mkdir()
     sentinel = simulated_home / 'sentinel.txt'
     sentinel.write_text('untouched\n', encoding='utf-8')
 
-    # Under the active session fixture, real saves land inside basetemp and leave simulated_home untouched.
     assert user_storage.save_appearance_setting('theme', 'dark')
     assert SessionManager().save_session({'line_edits': {'le_TinA': '420'}})
     assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
@@ -237,7 +219,6 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     assert sorted(p.name for p in simulated_home.iterdir()) == ['sentinel.txt']
     assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
 
-    # Negative check: removing the session patch redirects both appearance and session saves into simulated_home.
     with pytest.MonkeyPatch.context() as unisolated:
         unisolated.setattr(QStandardPaths, 'writableLocation', lambda _kind: str(simulated_home))
         assert user_storage.save_appearance_setting('theme', 'light')
@@ -248,10 +229,8 @@ def test_session_fixture_isolates_user_storage_from_fallback_home(tmp_path, tmp_
     assert sim_session['line_edits']['le_TinA'] == '430'
     assert sentinel.read_text(encoding='utf-8') == 'untouched\n'
 
-
 @contextmanager
 def _isolated_gui_io_window(tmp_path_factory):
-    """Run gui_io_support.win in function scope and always run registered finalizers on teardown errors."""
     from tests.python import gui_io_support
 
     with ExitStack() as stack:
@@ -269,11 +248,8 @@ def _isolated_gui_io_window(tmp_path_factory):
             except StopIteration:
                 pass
 
-
 def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
-    """Run gui_io_support.win inside function scope so SessionManager.__init__ restores before later tests."""
     basetemp = tmp_path_factory.getbasetemp().resolve()
-    # Check read-only Qt locations before constructing Main_Menu or calling directory getters (0 mkdirs on regression).
     _assert_qt_locations_isolated(basetemp)
 
     with _isolated_gui_io_window(tmp_path_factory) as io_win:
@@ -286,9 +262,7 @@ def test_gui_io_support_appearance_saves_stay_isolated(tmp_path_factory):
         assert user_storage.save_appearance_setting('theme', 'dark')
         assert (appearance_dir / '.theme').read_text(encoding='utf-8') == 'dark'
 
-
 def test_gui_io_support_teardown_failure_restores_global_patches(tmp_path_factory, monkeypatch):
-    """R3-01: if window teardown raises after worker drain, both global patches still restore."""
     from tests.python import gui_worker_support
 
     basetemp = tmp_path_factory.getbasetemp().resolve()

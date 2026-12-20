@@ -1,4 +1,3 @@
-"""Compact, expandable view of the existing compute callbacks."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -11,7 +10,6 @@ from .fmt import duration
 from .icons import icon
 from .responsive import ResponsiveRow
 from .theme import RADIUS_CARD, get_theme
-
 
 class RunStatusCard(QFrame):
     cancel_requested = Signal()

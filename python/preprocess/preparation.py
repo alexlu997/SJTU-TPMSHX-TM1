@@ -1,4 +1,3 @@
-"""Own the warning and metadata rules shared by full preparation."""
 from dataclasses import replace
 from functools import partial
 import warnings
@@ -9,31 +8,24 @@ from tm1.physical_models.preparation_notices import range_notices
 from tm1.run_control.logutil import get_logger
 from tm1.run_control.run_warnings import current_warnings, record_warning
 
-
 GEOMETRY = ('epsilon', 'epsilon_A', 'epsilon_B', 'A_0', 'D_h')
 PROPERTIES = ('rho', 'mu', 'k_f', 'Re', 'Nu', 'K_df', 'cF_df', 'dP_per_L', 'H_sf', 'K_ff')
-
 
 def geometry_values(values, co2=False):
     return {key: np.float64(value) if co2 or key in ('A_0', 'D_h') else value
             for key, value in zip(GEOMETRY, values, strict=True)}
 
-
 def prepared_port(direction, centers, widths):
-    """Copy the native float64 port windows."""
     result = {'dir': int(direction)}
     for end, center, width in zip(('in', 'out'), centers, widths):
         result[end + '_ctr'] = float(center)
         result[end + '_w'] = float(width)
     return result
 
-
 def _summary(value):
     return value.minimum if value.scalar else {'min': value.minimum, 'max': value.maximum}
 
-
 class PreparationObservers:
-    """Deliver the warnings and events from one preparation call."""
 
     def __init__(self, chi_error=None, nominal_grid_warning=None):
         self.chi_error = chi_error
@@ -62,7 +54,6 @@ class PreparationObservers:
         warnings.warn(message, RuntimeWarning)
 
     def observe_notice(self, kind, side, value, message):
-        """Use the native notice from the actual inlet topology and fluid."""
         if kind == 1:
             record_warning(('nu_preflight', 'AB'[side]), message)
         elif kind == 2:
@@ -73,9 +64,7 @@ class PreparationObservers:
         else:
             raise RuntimeError(f'unknown preparation notice kind {kind}')
 
-
 def model_metadata(evidence, config):
-    """Restore model metadata from the shared prepared result views."""
     settings, co2 = evidence
     nu = dict(mode=config.sco2_nu.mode, model_version=settings.model_version)
     if settings.mode:
@@ -97,9 +86,7 @@ def model_metadata(evidence, config):
         metadata['co2'] = details
     return metadata
 
-
 def resolved_flow_config(config, speeds, targets):
-    """Return a config with the native inlet speeds."""
     fluids = {}
     for index, side in enumerate('AB'):
         fluid = getattr(config, 'fluid_' + side)
@@ -108,9 +95,7 @@ def resolved_flow_config(config, speeds, targets):
                 mass_flow_kg_s=None if targets is not None else fluid.mass_flow_kg_s)
     return replace(config, **fluids).validate(resolved_inlet_speeds=True) if fluids else config
 
-
 def drag_application_metadata(evidence, inlet_speed):
-    """Read the native D-F application record for a saved case."""
     value, extra, extension = evidence
     metadata = {key: _summary(getattr(value, name)) for name, key in (
         ('base_permeability', 'base_K'), ('base_forchheimer', 'base_cF'),

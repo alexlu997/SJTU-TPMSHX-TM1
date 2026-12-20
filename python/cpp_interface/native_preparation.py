@@ -1,4 +1,3 @@
-"""Pack full 2D and 3D preparation inputs and detach their owned native outputs."""
 from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
@@ -14,11 +13,8 @@ from ._native_values import count, geometry_topology, real_array, real_scalar
 
 __all__ = ['pack_input', 'run_preparation', 'pack_volume_input', 'run_volume_preparation']
 
-
 def _real(value, name):
-    """Normalize one real input. Native validation rejects nonfinite physical inputs."""
     return real_scalar(value, name=name, allow_nonfinite=True)
-
 
 @dataclass
 class _UniformInput:
@@ -27,7 +23,6 @@ class _UniformInput:
     base: tuple
     explicit_targets: tuple | None
 
-
 @dataclass
 class _ContinuousInput:
     family: str
@@ -35,7 +30,6 @@ class _ContinuousInput:
     base: tuple
     explicit_targets: tuple | None
     controls: tuple
-
 
 @dataclass
 class _ZonedInput:
@@ -47,7 +41,6 @@ class _ZonedInput:
     axis: int
     regions: tuple
     model: tuple
-
 
 @dataclass
 class _SigmoidInput:
@@ -61,7 +54,6 @@ class _SigmoidInput:
     model: tuple
     controls: tuple
     lut: tuple | None
-
 
 def pack_input(config, targets, inlet_speed, spatial_rows):
     geometry = config.geometry
@@ -141,7 +133,6 @@ def pack_input(config, targets, inlet_speed, spatial_rows):
         source = _UniformInput('uniform', topology, base, explicit)
     return source, zone_error
 
-
 def _spatial_input(config, topology, base, explicit, spatial_rows):
     zones = config.zones
     model, rows, sigmoid, zone_error = spatial_rows(config)
@@ -168,15 +159,12 @@ def _spatial_input(config, topology, base, explicit, spatial_rows):
                              regions, spatial_model)
     return source, zone_error
 
-
 def _copy_bytes(raw, shape=None, *, dtype=np.float64):
     result = np.frombuffer(raw, dtype=dtype).copy() if raw else np.empty(0, dtype=dtype)
     return result if shape is None else result.reshape(shape)
 
-
 def _copy_grids(mapping, names, shape=None):
     return {name: _copy_bytes(mapping[name], shape) for name in names.split()}
-
 
 def _copy_side(inlet, continuous):
     values = _copy_grids(inlet, 'cross_widths stream_widths row_permeability row_forchheimer '
@@ -194,20 +182,16 @@ def _copy_side(inlet, continuous):
         drag=host.drag_evidence(inlet['drag']),
     )
 
-
 def _copy_metadata(result, accept_model):
     models, raw_evidence, notices = result.metadata()
     try:
         for index, (name, version, _side) in enumerate(models):
             accept_model(index, name, version)
     except StopIteration as problem:
-        # The original model iterator exposed this cause for a failed record.
         raise RuntimeError('generator raised StopIteration') from problem
     return host.model_evidence(raw_evidence), list(notices)
 
-
 def _copy_case(result):
-    """Detach the fields present in this result family while its handle is live."""
     snap = result.snapshot()
     shape = snap['nx'], snap['ny']
     continuous = snap['continuous']
@@ -248,11 +232,9 @@ def _copy_case(result):
             case.region_hydraulic_radii_m = _copy_bytes(snap['region_hydraulic_radii_m'], (len(snap['regions']),))
     return case
 
-
 def run_preparation(name, source, *, chi, allow, validate, policy, water_error, finish, load_table=None,
                     per_cell_hx_transfer=False, allow_nonuniform_cell_length=False,
                     allow_coupled_lt_sensitivity=False):
-    """Run one planar operation and deliver its flow or detached case to the host."""
     options = (2 if policy.chi_error is not None else int(chi is not None), bool(allow), 0. if chi is None else float(chi))
     if allow_coupled_lt_sensitivity:
         options = (*options, bool(per_cell_hx_transfer), bool(allow_nonuniform_cell_length), True)

@@ -1,4 +1,3 @@
-"""Formal 2D spline evaluation preserves local geometry and both fluid closures."""
 from dataclasses import replace
 
 import numpy as np
@@ -13,7 +12,6 @@ from tm1.preprocess.api import prepare_case
 from tm1.solvers.api import run_case
 from tests.python.native.stage_interception import saved_2d_inputs, stage_control
 from tests.python.native.prepared_snapshot import native_prepared_state
-
 
 def _config(*, uniform=False, df_mode='cfd_smooth'):
     return ComputeConfig(
@@ -31,7 +29,6 @@ def _config(*, uniform=False, df_mode='cfd_smooth'):
             'n_ctrl_x': 2, 'n_ctrl_y': 2, 'symmetric_y': False, 'spline_order': 1,
             'L_bounds': [4., 8.], 't_bounds': [.3, .6]}),
         df_mode=df_mode, extrap=ExtrapPolicy(allow=True))
-
 
 @pytest.mark.parametrize('directions', [(0, 3), (1, 2), (2, 1), (3, 0)])
 def test_physical_cells_feed_full_local_drag_for_every_direction(monkeypatch, directions):
@@ -74,11 +71,9 @@ def test_physical_cells_feed_full_local_drag_for_every_direction(monkeypatch, di
         np.testing.assert_allclose(state[f'state.result.flow.{index}.effective_viscosity'].reshape(shape),
                                    prop['mu']/expected_eps)
 
-
 @pytest.mark.parametrize('df_mode', ['cfd_smooth', 'experimental'])
 def test_constant_controls_match_uniform_geometry_and_mesh(df_mode):
     config = _config(uniform=True, df_mode=df_mode)
-    # Full ports exercise the automatic wall-refined mesh in both modes.
     config = replace(config, bc_A=PartialBCConfig(dir=0), bc_B=PartialBCConfig(dir=3))
     spline = prepare_case(config, case_id='constant-controls')
     uniform = prepare_case(replace(config, zones=ZoneInputConfig()), case_id='uniform')
@@ -94,7 +89,6 @@ def test_constant_controls_match_uniform_geometry_and_mesh(df_mode):
         np.testing.assert_array_equal(spline.design_fields['K_ff' + side + '_arr'],
                                       np.full_like(spline.design_fields['eps_arr'],
                                                    uniform.parameters['static_properties'][side]['K_ff']))
-
 
 def test_case_replay_and_local_water_thermal_inputs(monkeypatch, tmp_path):
     from tm1.file_io.case_io import save_case, load_case
@@ -135,7 +129,6 @@ def test_case_replay_and_local_water_thermal_inputs(monkeypatch, tmp_path):
                                   case.design_fields['K_ss_arr'])
     np.testing.assert_array_equal(state['input.total_porosity'].reshape(shape), case.design_fields['eps_arr'])
 
-
 def test_continuous_replay_requires_full_local_drag():
     case = prepare_case(_config(), case_id='missing-drag')
     parameters = mutable_data(case.parameters)
@@ -144,7 +137,6 @@ def test_continuous_replay_requires_full_local_drag():
     with pytest.raises(ValueError, match='local flow B K_field_m2'):
         run_case(replace(case, parameters=parameters), stage_control(progress=progress.append))
     assert not progress
-
 
 def test_replay_retains_continuous_calibration_transfer_policy(tmp_path):
     from tm1.file_io.case_io import save_case, load_case
@@ -159,7 +151,6 @@ def test_replay_retains_continuous_calibration_transfer_policy(tmp_path):
     assert settings['fluid_A'].u_mps == 3.7
     with pytest.raises(ValueError, match='experimental calibration unavailable'):
         prepare_case(replace(config, zones=ZoneInputConfig()), case_id='uniform-window-unchanged')
-
 
 def test_constant_controls_match_uniform_native_numerics():
     from tm1.solvers.api import run_case
@@ -177,7 +168,6 @@ def test_constant_controls_match_uniform_native_numerics():
         assert spline_metrics[name].spec.unit == uniform_metrics[name].spec.unit
         assert spline_metrics[name].value == pytest.approx(uniform_metrics[name].value, rel=1e-10, abs=1e-10)
     assert spline_metrics['Q_B'].spec.unit == 'W/m'
-
 
 @pytest.mark.parametrize('spec', [None, {}, {'n_ctrl_x': 2}])
 def test_continuous_replay_requires_canonical_spec(spec):

@@ -1,4 +1,3 @@
-"""Core framing, worker protocol error handling, and lightweight Catalog checks."""
 import struct
 
 import pytest
@@ -7,7 +6,6 @@ from tm1.applications.protocol.framing import FrameDecoder, MAX_FRAME, ProtocolE
 from tm1.data_types import compute_config as configs
 
 from .client import HELLO, worker
-
 
 def test_fragmented_and_maximum_frame():
     frame = encode('a' * (MAX_FRAME - 2))
@@ -23,7 +21,6 @@ def test_fragmented_and_maximum_frame():
         encode('x' * MAX_FRAME)
     with pytest.raises(ValueError):
         encode(float('nan'))
-
 
 @pytest.mark.parametrize('payload,number,code', [
     (b'', -32600, 'protocol.bad_frame'), (MAX_FRAME + 1, -32600, 'protocol.frame_too_large'),
@@ -47,7 +44,6 @@ def test_client_channel_errors_close(tmp_path, payload, number, code):
         assert (msg['error']['code'], msg['error']['data']['code']) == (number, code)
         assert client.process.wait(timeout=10) == 2
 
-
 def test_unknown_method_invalid_arguments_and_version(tmp_path):
     with worker(tmp_path) as client:
         for method, params, number in [('child.ready', {}, -32601), ('protocol.hello', {'client': True}, -32602),
@@ -62,14 +58,13 @@ def test_unknown_method_invalid_arguments_and_version(tmp_path):
         assert msg['error']['data']['code'] == 'protocol.version_unsupported'
         assert client.process.wait(timeout=10) == 2
 
-
 def test_catalog_handlers_and_validation():
     catalog = Catalog()
     assert set(catalog.operations) == {
         'protocol.hello', 'model.tpms_geometry', 'model.suggest_grid',
         'model.tpms_point', 'case.resolve_inlet_flow', 'case.preflight',
         'design.sensitivity_sweep', 'optimization.load_design', 'job.submit',
-        'job.status', 'job.events', 'job.pause', 'job.cancel', 'record.list', 'record.read',
+        'job.status', 'job.events', 'job.pause', 'job.cancel',
     }
     assert catalog.routes == [
         'optimization.export_ntop', 'optimization.fine_check', 'optimization.repeat',

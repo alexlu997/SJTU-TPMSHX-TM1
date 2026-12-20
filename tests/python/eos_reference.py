@@ -1,22 +1,14 @@
-"""Direct locked-CoolProp contracts frozen before batch four at fad54db1.
-
-This reference does not call production properties or native preparation.
-It verifies the adapter contract, not the physical accuracy of CoolProp.
-"""
 from functools import lru_cache
 
 import CoolProp.CoolProp as CP
 import numpy as np
 
-
 T_RANGE_K = (280.0, 700.0)
 P_RANGE_PA = (7900000.0, 16000000.0)
 CO2_KEYS = ('D', 'V', 'L', 'C', 'H')
 
-
 class WaterStateError(ValueError):
     pass
-
 
 def check_water_state(fluid, T, P, *, where='water state'):
     if fluid.strip().lower() != 'water':
@@ -56,7 +48,6 @@ def check_water_state(fluid, T, P, *, where='water state'):
                 f'{where}: water index={index}, T={temperature:g} K, '
                 f'P_abs={pressure:g} Pa: {error}') from error
 
-
 def _co2_states(T, P):
     if P is None:
         raise ValueError('CO2 requires absolute pressure P in Pa')
@@ -67,7 +58,6 @@ def _co2_states(T, P):
     if (temperature <= float(CP.PropsSI('Ttriple', 'CO2'))).any():
         raise ValueError('CO2 at/below its triple-point temperature is outside this fluid model')
     return temperature, pressure
-
 
 def _co2_evaluate(keys, temperature, pressure):
     shape = temperature.shape
@@ -94,11 +84,9 @@ def _co2_evaluate(keys, temperature, pressure):
             'saturation, two-phase and critical-point states are unsupported. '
             f'{error}') from error
 
-
 @lru_cache(maxsize=4096)
 def _co2_scalar(T, P):
     return tuple(float(value) for value in _co2_evaluate(CO2_KEYS, np.asarray(T), np.asarray(P)))
-
 
 def co2_prop(keys, T, P):
     one = isinstance(keys, str)
@@ -112,7 +100,6 @@ def co2_prop(keys, T, P):
     else:
         values = _co2_evaluate(requested, temperature, pressure)
     return values[0] if one else values
-
 
 def validate_sco2_state(T_K, P_Pa, *, where=None):
     T, P = np.asarray(T_K, dtype=float), np.asarray(P_Pa, dtype=float)
@@ -133,12 +120,10 @@ def validate_sco2_state(T_K, P_Pa, *, where=None):
         message += f'; {where}, index={index}, T={T[index]} K, P={P[index]} Pa'
     raise ValueError(message)
 
-
 @lru_cache(maxsize=4096)
 def _sco2_prop(key, T_K, P_Pa):
     validate_sco2_state(T_K, P_Pa)
     return float(CP.PropsSI(key, 'T', float(T_K), 'P', float(P_Pa), 'CO2'))
-
 
 def sco2_prop(key, T_K, P_Pa):
     T, P = np.asarray(T_K, dtype=float), np.asarray(P_Pa, dtype=float)
@@ -153,7 +138,6 @@ def sco2_prop(key, T_K, P_Pa):
         return np.ascontiguousarray(np.asarray(output, dtype=float).reshape(-1, len(key)).T).reshape((len(key),) + shape)
     return np.asarray(output, dtype=float).reshape(shape)
 
-
 @lru_cache(maxsize=4096)
 def sco2_temperature(h_Jkg, P_Pa):
     if not P_RANGE_PA[0] <= float(P_Pa) <= P_RANGE_PA[1]:
@@ -161,7 +145,6 @@ def sco2_temperature(h_Jkg, P_Pa):
     temperature = float(CP.PropsSI('T', 'H', float(h_Jkg), 'P', float(P_Pa), 'CO2'))
     validate_sco2_state(temperature, P_Pa)
     return temperature
-
 
 def sco2_temperature_from_enthalpy(h_Jkg, P_Pa):
     enthalpy, pressure = np.asarray(h_Jkg, dtype=float), np.asarray(P_Pa, dtype=float)

@@ -6,9 +6,7 @@ import sys
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QApplication
 
-
 def configure_cache():
-    """Keep plotting and library caches outside the application bundle."""
     root = Path(QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.GenericCacheLocation)) / 'SJTU-TPMSHX-TM1'
     for name, directory in (('MPLCONFIGDIR', 'matplotlib'),
@@ -16,11 +14,7 @@ def configure_cache():
         path = Path(os.environ.setdefault(name, str(root / directory)))
         path.mkdir(parents=True, exist_ok=True)
 
-
-# ── Entry point ───────────────────────────────────────────────
 def main(argv=None):
-    """Start the desktop interface; the root main.py routes to this function."""
-    # Set the cache paths before a module imports Matplotlib.
     configure_cache()
     import argparse
     from tm1.applications.gui.ui.theme import apply_mpl_theme, set_density, set_theme
@@ -29,7 +23,6 @@ def main(argv=None):
     add_run_control_arguments(parser)
     args, qt_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
     control = run_control_from_args(args)
-    # High-DPI + font smoothing before QApplication instantiation
     from PySide6.QtCore import Qt as _Qt
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         _Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -49,7 +42,6 @@ def main(argv=None):
         if name in saved:
             setter(saved[name])
     apply_saved_colormaps(saved)
-    # Force grayscale anti-aliasing to eliminate sub-pixel color fringing
     from PySide6.QtGui import QFont
     font = app.font()
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)

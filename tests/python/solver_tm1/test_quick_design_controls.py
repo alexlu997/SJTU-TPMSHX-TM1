@@ -1,4 +1,3 @@
-"""Actual quick-mode controls and unsupported-input rejection."""
 from dataclasses import replace
 
 import numpy as np
@@ -11,10 +10,7 @@ from tm1.solvers.api import run_case
 from tm1.postprocess.api import evaluate
 from tests.python.design.test_forward import _case
 
-
 def test_quick_mode_controls_and_native_unconverged_status(monkeypatch):
-    # The deliberately unfinished iterate must still stay in the liquid-water
-    # range; convergence status is independent of the water-state rejection.
     op = replace(_case(), P_in_c=3e6)
     case = prepare_quick_design(op, 'Diamond', 7., .5, .084, .05, case_id='controls')
     from tm1.preprocess import quick_design

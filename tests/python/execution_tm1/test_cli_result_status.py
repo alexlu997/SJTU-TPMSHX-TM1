@@ -1,4 +1,3 @@
-"""CLI verdict and existing result messages; no numerical solve required."""
 import json
 
 import pytest
@@ -6,7 +5,6 @@ import pytest
 from tm1.applications.cli.main import main
 from tm1.data_types.compute_config import ComputeConfig
 from tm1.data_types.compute_result import ComputeResult
-
 
 @pytest.mark.parametrize('as_json', [False, True])
 @pytest.mark.parametrize('converged,envelope,outer,messages,exit_code', [
@@ -39,7 +37,6 @@ def test_cli_result_status(tmp_path, monkeypatch, capsys, as_json,
         for message in result.warnings + result.extrap_reasons:
             assert message in output
 
-
 def test_dry_run_does_not_claim_computed_status(tmp_path, monkeypatch, capsys):
     import tm1.applications.result_adapter as adapter
 
@@ -48,7 +45,6 @@ def test_dry_run_does_not_claim_computed_status(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(adapter, 'compute_result', lambda *a, **k: pytest.fail('dry run computed'))
     assert main([str(config), '--dry-run', '--json']) == 0
     assert set(json.loads(capsys.readouterr().out)) == {'pipeline', 'grid'}
-
 
 def test_machine_output_separates_logs_and_preserves_unavailable_status(tmp_path, monkeypatch, capsys):
     import sys
@@ -83,7 +79,6 @@ def test_machine_output_separates_logs_and_preserves_unavailable_status(tmp_path
     assert summary['warnings'] == ['热量不可用']
     assert 'solver progress' in captured.err and 'solver warning' in captured.err
 
-
 def test_direct_cli_preserves_host_backend_selection(tmp_path, monkeypatch, capsys):
     from tm1.applications import result_adapter as module_adapter
     config = tmp_path / 'config.json'
@@ -100,7 +95,6 @@ def test_direct_cli_preserves_host_backend_selection(tmp_path, monkeypatch, caps
     assert seen[0].backend == 'cpp'
     assert seen[0].native_library == str(tmp_path/'native-library')
     assert seen[0].native_table_directory == str(tmp_path/'tables')
-
 
 def test_cli_stage_success_does_not_imply_design_eligibility(tmp_path, monkeypatch, capsys):
     from tm1.applications import result_adapter as module_adapter

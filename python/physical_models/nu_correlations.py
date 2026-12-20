@@ -1,37 +1,3 @@
-"""Python interface to the native Nusselt correlations.
-
-Scalar and array calls use nu_point in native/numerics/fluid_properties.cpp.
-This module also reports correlation ranges and reads model coefficients.
-
-API
----
-``nu_from_Re(tpms, Re, eps_f, L_mm, D_h_mm)``       — scalar path, air
-``nu_vec(tpms, Re_arr, L_mm, D_h_mm, *, Re_floor=10)`` — vector path, air
-``nu_water_topo(tpms, Re, Pr_water)`` — PRODUCTION water (per-topology direct
-                                       water-CFD fit, WATER_NU_COEFFS)
-Historical Pr-substitution and Yan comparisons live in tests/python/water_nu_reference.py.
-
-Roughness factor
-----------------
-``NU_ROUGHNESS_FACTOR = 1.28`` — SLM Sa≈31 µm roughness enhancement.
-Multiplies the smooth-wall air Nu uniformly. Its historical derivation is
-φ_rough = ⟨Q_exp / Q_DB(Re)⟩ across 0°/30°/45°/60°/90° print angles ≈ 1.28.
-See ``docs/model-resources.md`` for current resources and applicability.
-
-Form
-----
-3p pure power-law (refit 2026-04-28 on 试验记录表_整理版_v3.1.xlsx)::
-
-    Nu_smooth = c · Pr^(1/3) · Re^a · (D_h/L)^d
-    Nu        = NU_ROUGHNESS_FACTOR · Nu_smooth
-
-Convention
-----------
-``Re = ρ·u·D_h / μ``      (D_h-based, single-stream u)
-``eps_f = ε_full / 2``    (single-stream porosity — currently unused in Nu,
-                          kept for API back-compat)
-``Nu = h · D_h / k_f``    (standard, smooth wall)
-"""
 from __future__ import annotations
 
 import warnings
@@ -65,25 +31,19 @@ NU_COEFFS = _NU_PARAMETERS['air_coefficients']
 # warnings (rare — most tests should suppress via warnings.catch_warnings).
 _EXTRAP_WARNED: set[tuple[str, str]] = set()
 
-
 def reset_extrap_warn_registry() -> None:
-    """Re-arm the standalone air Nu registry; pipeline runs own their records."""
     _EXTRAP_WARNED.clear()
-
 
 # ── Internal ─────────────────────────────────────────────────────────────
 
 def _warn_extrap(tpms_type, Re_min, Re_max, raw):
-    """One-shot warning per (tpms, 'lo'|'hi') when Re leaves the fit window."""
     if record_range(('nu', 'air', tpms_type), raw, NU_RE_FIT_RANGE,
                     label=f'[Nu extrap] {tpms_type}', quantity='Re', unit='-'):
         return
     for message in _extrap_notices(tpms_type, Re_min, Re_max):
         warnings.warn(message, stacklevel=3)
 
-
 def _extrap_notices(tpms_type, Re_min, Re_max):
-    """Yield existing standalone notices in their registry update order."""
     lo, hi = NU_RE_FIT_RANGE
     for side, oob in (('lo', Re_min < lo), ('hi', Re_max > hi)):
         if not oob:
@@ -96,9 +56,7 @@ def _extrap_notices(tpms_type, Re_min, Re_max):
             _EXTRAP_WARNED.add((tpms_type, side))
             yield message
 
-
 def record_air_nu_scalar_ranges(tpms_type, raw_Re):
-    """Record a C-order scalar sequence without computing unused Nu values."""
     values = np.asarray(reject_boolean(raw_Re), dtype=np.float64).ravel()
     if not values.size:
         return
@@ -109,16 +67,9 @@ def record_air_nu_scalar_ranges(tpms_type, raw_Re):
         value = float(values[index])
         _warn_extrap(tpms_type, value, value, value)
 
-
 # ── Public API ───────────────────────────────────────────────────────────
 
 def nu_from_Re(tpms_type, Re, eps_f, L_mm, D_h_mm, *, Pr=Pr_AIR):
-    """Return native air Nu, including its existing roughness factor.
-
-    Scalar Re converts to a Python float; arrays use float64. Original Pr,
-    L and Dh types still determine intermediate rounding and the result type.
-    This entry applies no Re floor or laminar Nu floor. eps_f is unused.
-    """
     del eps_f
     Re_arr = np.asarray(reject_boolean(Re), dtype=np.float64)
     prepared, extrema = _native_properties.nu_inputs(0, Re)
@@ -129,19 +80,12 @@ def nu_from_Re(tpms_type, Re, eps_f, L_mm, D_h_mm, *, Pr=Pr_AIR):
     topology = TOPOLOGY_CODES[tpms_type]
     return _native_properties.nusselt(0, topology, prepared, Pr, L_mm, D_h_mm)
 
-
 def nu_vec(tpms_type, Re, L_mm, D_h_mm, *, Re_floor=10.0, Pr=Pr_AIR):
-    """Vectorised Nu. ``Re_floor=10`` matches legacy
-    ``sigmoid_field._nu_vec`` behaviour (prevents Re^a blow-up at u→0).
-    L_mm / D_h_mm accept scalar or ndarray broadcastable to ``Re``."""
     prepared, extrema = _native_properties.nu_inputs(1, Re, re_floor=Re_floor)
     if np.asarray(prepared).size:
         _warn_extrap(tpms_type, float(extrema[0]), float(extrema[1]), Re)
     topology = TOPOLOGY_CODES[tpms_type]
     return _native_properties.nusselt(1, topology, prepared, Pr, L_mm, D_h_mm)
-
-
-
 
 # ── Topology-specific DIRECT water fits (design-tool lineage) ────────
 # Direct per-topology fits Nu = c·Re^a·Pr^(1/3) on water unit-cell CFD.
@@ -164,7 +108,6 @@ WATER_NU_COEFFS = _NU_PARAMETERS['water_coefficients']
 # previously extrapolated silently.
 _WATER_NU_WARNED: set[str] = set()
 
-
 def _warn_water_nu(Re_min, Re_max, tpms_type, raw):
     if record_range(('nu', 'water', tpms_type), raw, WATER_NU_RE_RANGE,
                     label=f'[water Nu extrap] {tpms_type}', quantity='Re', unit='-'):
@@ -172,9 +115,7 @@ def _warn_water_nu(Re_min, Re_max, tpms_type, raw):
     for message in _water_nu_notices(Re_min, Re_max, tpms_type):
         warnings.warn(message, stacklevel=3)
 
-
 def _water_nu_notices(Re_min, Re_max, tpms_type):
-    """Yield existing standalone notices in their registry update order."""
     lo, hi = WATER_NU_RE_RANGE
     for side, oob in (('lo', Re_min < lo), ('hi', Re_max > hi)):
         if not oob:
@@ -185,17 +126,12 @@ def _water_nu_notices(Re_min, Re_max, tpms_type):
             _WATER_NU_WARNED.add(side)
             yield message
 
-
 def nu_water_topo(tpms_type, Re, Pr_water):
-    """Return native water Nu for the specified topology and Prandtl number.
-
-    The water fit uses max(Re, 1) for each scalar or array element."""
     prepared, extrema = _native_properties.nu_inputs(2, Re)
     if np.asarray(prepared).size:
         _warn_water_nu(float(extrema[0]), float(extrema[1]), tpms_type, Re)
     topology = TOPOLOGY_CODES[tpms_type]
     return _native_properties.nusselt(2, topology, prepared, Pr_water)
-
 
 # ── Supercritical CO2 DIRECT fit (smooth-wall unit-cell CFD) ──
 # REFIT 2026-07-26 on the Gyroid L=8 completion — Diamond 20 + Gyroid **20**
@@ -254,15 +190,12 @@ SCO2_NU_COEFFS = _NU_PARAMETERS['sco2_coefficients']
 
 _SCO2_NU_WARNED: set[str] = set()
 
-
 def record_raw_nu_range(fluid, tpms_type, Re):
-    """Observe an upstream Re before its floor, separately from Nu source inputs."""
     from .co2_correlations import RE_RANGE
     bounds = {'air': NU_RE_FIT_RANGE, 'water': WATER_NU_RE_RANGE,
               'sco2': SCO2_NU_RE_RANGE, 'co2': RE_RANGE}[fluid]
     record_range(('nu_raw', fluid, tpms_type), Re, bounds,
                  label=f'[{fluid} Nu raw] {tpms_type}', quantity='Re', unit='-')
-
 
 def record_quick_sco2_pr_notice():
     temperature, pressure = DESIGN_NU_REFERENCE_STATES['sco2']
@@ -271,7 +204,6 @@ def record_quick_sco2_pr_notice():
                    'not at this case inlet or mean state. The smooth-wall CFD '
                    'correlation joint qualification for this case is not established.')
 
-
 def _warn_sco2_nu(Re_min, Re_max, tpms_type, raw):
     if record_range(('nu', 'sco2', tpms_type), raw, SCO2_NU_RE_RANGE,
                     label=f'[sCO2 Nu extrap] {tpms_type}', quantity='Re', unit='-'):
@@ -279,9 +211,7 @@ def _warn_sco2_nu(Re_min, Re_max, tpms_type, raw):
     for message in _sco2_nu_notices(Re_min, Re_max, tpms_type):
         warnings.warn(message, stacklevel=3)
 
-
 def _sco2_nu_notices(Re_min, Re_max, tpms_type):
-    """Yield existing standalone notices in their registry update order."""
     lo, hi = SCO2_NU_RE_RANGE
     for side, oob in (('lo', Re_min < lo), ('hi', Re_max > hi)):
         if not oob:
@@ -291,7 +221,6 @@ def _sco2_nu_notices(Re_min, Re_max, tpms_type):
         if side not in _SCO2_NU_WARNED:
             _SCO2_NU_WARNED.add(side)
             yield message
-
 
 def warn_sco2_nu_evidence(*, side, stage, tpms_type, L_mm, t_mm, P_in):
     # Source: SCO2_NU_COEFFS lineage/VALIDITY above and
@@ -317,16 +246,13 @@ def warn_sco2_nu_evidence(*, side, stage, tpms_type, L_mm, t_mm, P_in):
     if not record_warning(('nu-evidence', 'sco2', side, stage), message):
         warnings.warn(message, stacklevel=2)
 
-
 def sco2_nu_parameters(tpms_type, settings=None):
-    """Return the native topology code and the sCO2 Nu multiplier."""
     code = geometry_topology(tpms_type)
     if code == 0:
         return code, 1.0 if settings is None else settings.alpha_D
     if code == 1:
         return code, 1.0 if settings is None else settings.alpha_G
     raise ValueError(f'unsupported sCO2 Nu topology {tpms_type!r} (code {code})')
-
 
 def _sco2_nu(tpms_type, Re, Pr_sco2, L_mm, D_h_mm, settings=None):
     topology, alpha = sco2_nu_parameters(
@@ -340,27 +266,10 @@ def _sco2_nu(tpms_type, Re, Pr_sco2, L_mm, D_h_mm, settings=None):
         _warn_sco2_nu(float(extrema[0]), float(extrema[1]), tpms_type, Re)
     return _native_properties.nusselt(3, topology, prepared, Pr_sco2, L_mm, D_h_mm, alpha=alpha)
 
-
 def nu_sco2_topo(tpms_type, Re, Pr_sco2, L_mm, D_h_mm):
-    """Supercritical-CO2 Nu = c·Re^a·Pr^(1/3)·(D_h/L)^d (smooth wall; table
-    above). Array-safe ``np.maximum(Re, 1.0)`` floor, mirroring
-    ``nu_water_topo``. ``L_mm`` / ``D_h_mm`` feed the geometry term — the
-    ratio is unit-agnostic but both must be in the SAME unit (convention:
-    mm, matching the FluidModel.nu signature).
-
-    An unknown topology raises ValueError. A missing CFD fit for a supported
-    topology raises NotImplementedError.
-    Pr is the BULK Prandtl at (T_b, P) — no wall-property ratio by design.
-    Validity/failure bands: see SCO2_NU_COEFFS block comment.
-
-    Stays smooth-wall by contract. ``nu_sco2_selected`` applies the explicitly
-    selected total effective amplitude; no historical gamma is stacked here.
-    """
     return _sco2_nu(tpms_type, Re, Pr_sco2, L_mm, D_h_mm)
 
-
 def sco2_effective_nu_config():
-    """Load the current, explicitly selected C_eff calibration from one resource."""
     import json
     from importlib.resources import files
     from tm1.data_types.compute_config import Sco2NuConfig
@@ -368,15 +277,11 @@ def sco2_effective_nu_config():
     resource = files('tm1.model_configs').joinpath('sco2_effective_nu.json')
     return Sco2NuConfig(**json.loads(resource.read_text(encoding='utf-8'))).validate()
 
-
 def nu_sco2_selected(tpms_type, Re, Pr, L_mm, D_h_mm, *, settings):
-    """Apply total C_eff once, before the caller's existing Nu floor."""
     settings.validate()
     return _sco2_nu(tpms_type, Re, Pr, L_mm, D_h_mm, settings)
 
-
 def sco2_nu_metadata(settings):
-    """Actual selected model, without attributing inactive parameters to CFD."""
     if settings is None:
         from tm1.data_types.compute_config import Sco2NuConfig
         settings = Sco2NuConfig()
@@ -391,9 +296,7 @@ def sco2_nu_metadata(settings):
         info.update(model_version='sco2-cfd-smooth', coefficients={name: dict(values) for name, values in SCO2_NU_COEFFS.items()})
     return info
 
-
 def sco2_nu_notices(config):
-    """Source scope remains distinct from a successful numerical solve."""
     if getattr(config, 'sco2_nu', None) is None or config.sco2_nu.mode != 'experimental':
         return []
     settings = config.sco2_nu

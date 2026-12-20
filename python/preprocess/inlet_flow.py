@@ -1,10 +1,8 @@
-"""Total inlet mass per unit interstitial speed on prepared physical faces."""
 from math import isfinite
 
 import numpy as np
 
 from tm1.cpp_interface import _native_flow
-
 
 def _inlet_mass_capacity(design_fields, prepared, side):
     axis = prepared['axes'][side]
@@ -15,7 +13,6 @@ def _inlet_mass_capacity(design_fields, prepared, side):
     if not isfinite(capacity) or capacity <= 0:
         raise ValueError(f'side {side}: inlet density times open pore area must be finite and positive')
     return capacity
-
 
 def total_inlet_mass_capacity(design, parameters, grid, side):
     if grid['dimension'] == 3:

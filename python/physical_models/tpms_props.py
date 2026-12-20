@@ -1,17 +1,3 @@
-"""tpms_props.py — leaf module: TPMS geometry + fluid property correlations.
-
-Split out of ``tpms_calc.py`` (openspec arch-b-c-e, batch B, 2026-07-02) so
-``df_surrogate`` can depend on geometry/props WITHOUT importing the full
-``tpms_calc`` orchestrator (whose ``compute()`` in turn needs
-``df_surrogate.predict`` — the old two-way coupling was held shut by deferred
-imports on the solvers side). New direction, module-load level:
-
-    tpms_geometry  ←  tpms_props  ←  df_surrogate  ←  tpms_calc / simple_solver
-
-Current imports use ``tm1.physical_models.tpms_props``. The calculator
-re-exports selected primitives for its existing consumers. Dependencies remain
-Qt-free; Re/Nu conventions are documented in ``models.tpms_calc``.
-"""
 from __future__ import annotations
 
 from tm1.run_control.run_environment import _resolve_chi_s
@@ -35,7 +21,6 @@ R = _MODEL_PARAMETERS['constants']['gas_constant']
 M_air = _MODEL_PARAMETERS['constants']['air_molar_mass']
 P_atm = _MODEL_PARAMETERS['constants']['standard_pressure_pa']
 
-
 # ── Air property correlations ─────────────────────────────────
 
 # Validity ranges for the fitted correlations (per docstrings below).
@@ -51,9 +36,7 @@ _WATER_DENSITY = tuple(_MODEL_PARAMETERS['water']['density'])
 _WATER_VISCOSITY = tuple(_MODEL_PARAMETERS['water']['viscosity'])
 _WATER_CONDUCTIVITY = tuple(_MODEL_PARAMETERS['water']['conductivity'])
 
-
 def model_h_coefficients(fluid):
-    """Existing cp polynomial, temperature origin and model-h reference (K)."""
     if fluid == 'air':
         return (*_AIR_CP_COEFFICIENTS, CELSIUS_ZERO_K, _MODEL_H_REFERENCE)
     if fluid == 'water':
@@ -62,13 +45,7 @@ def model_h_coefficients(fluid):
 
 _range_warnings_emitted = set()
 
-
 def record_temperature_ranges(fluid, T, *, source='property_state'):
-    """Compare a temperature-model state with existing fits, without property calls.
-
-    Callers select only the empirical temperature/model-h route, not HEOS Air.
-    This is run-local evidence; standalone property warning behavior is unchanged.
-    """
     if T is None:
         return
     if fluid == 'air':
@@ -83,11 +60,7 @@ def record_temperature_ranges(fluid, T, *, source='property_state'):
         record_range((source, name), T, bounds,
                      label=name, quantity='T', unit='K')
 
-
 def _warn_range_once(name: str, T, lo: float, hi: float) -> None:
-    """Emit a single UserWarning per (name) key when T goes outside the
-    fitted validity range. Keeps logs readable when coupled solvers
-    call these functions millions of times per run."""
     T_arr = np.asarray(reject_boolean(T), dtype=float)
     if T_arr.size == 0:
         return
@@ -100,9 +73,7 @@ def _warn_range_once(name: str, T, lo: float, hi: float) -> None:
     if message is not None:
         warnings.warn(message, stacklevel=3)
 
-
 def _range_notice(name, T_min, T_max, lo, hi):
-    """Select the existing standalone message and consume its registry key."""
     if T_min < lo or T_max > hi:
         message = (
             f"{name}: T=[{T_min:.1f}, {T_max:.1f}] K outside fitted range "
@@ -113,66 +84,38 @@ def _range_notice(name, T_min, T_max, lo, hi):
         _range_warnings_emitted.add(key)
         return message
 
-
 def air_viscosity(T_K: float) -> float:
-    """Dynamic viscosity of air via Sutherland's law [Pa·s]."""
     _warn_range_once('air_viscosity', T_K, *_AIR_T_RANGE)
     return _native_properties.empirical(0, T_K)
 
-
 def air_conductivity(T_K: float) -> float:
-    """Thermal conductivity of air [W/(m·K)]."""
     _warn_range_once('air_conductivity', T_K, *_AIR_T_RANGE)
     return _native_properties.empirical(1, T_K)
 
-
 def air_density(T_K, P_Pa: float = 101325.0):
-    """Density of air via ideal gas law [kg/m³]. Accepts scalar or ndarray T_K;
-    return type matches input shape."""
     return _native_properties.empirical(2, T_K, P_Pa)
 
-
 def air_cp(T_K):
-    """Specific heat capacity of air [J/(kg·K)] (250-1000 K, < 0.5% error).
-    Accepts scalar or ndarray T_K; return type matches input shape."""
     _warn_range_once('air_cp', T_K, *_AIR_CP_RANGE)
     return _native_properties.empirical(3, T_K)
-
 
 # ── Water property correlations ───────────────────────────────
 
 def water_density(T_K):
-    """Density of liquid water [kg/m³]. Polynomial valid 0-90 °C."""
     _warn_range_once('water_density', T_K, *_WATER_T_RANGE)
     return _native_properties.empirical(4, T_K)
 
-
 def water_viscosity(T_K):
-    """Dynamic viscosity of liquid water [Pa·s].
-
-    Vogel form (Andrade equation), NIST 0–90 °C max error < 2 %:
-        mu = 2.414e-5 * 10^(247.8 / (T_K - 140))   [Pa·s, T_K in K]
-
-    Replaced legacy `1.79e-3·exp(-0.035·T_C)` (2026-04-29) which decayed
-    far too fast (-33 % at 40 °C, -53 % at 60 °C vs NIST). The legacy
-    formula matched only 0–15 °C; Shanghai water bulk T 20-40 °C was
-    systematically under-viscous → over-predicted Re_water ~50 % at hi T.
-    """
     _warn_range_once('water_viscosity', T_K, *_WATER_T_RANGE)
     return _native_properties.empirical(5, T_K)
 
-
 def water_conductivity(T_K):
-    """Thermal conductivity of liquid water [W/(m·K)]. Linear fit 0-90 °C."""
     _warn_range_once('water_conductivity', T_K, *_WATER_T_RANGE)
     return _native_properties.empirical(6, T_K)
 
-
 def water_cp(T_K):
-    """Specific heat of liquid water [J/(kg·K)]. ~constant 280-370 K."""
     _warn_range_once('water_cp', T_K, *_WATER_T_RANGE)
     return _native_properties.empirical(7, T_K)
-
 
 # ── Geometry-only interface (no fluid needed) ─────────────────
 
@@ -196,14 +139,11 @@ def water_cp(T_K):
 # Env var TPMSHX_CHI_S (a constant) still overrides everything — legacy
 # escape hatch; the historical default was the uncalibrated 1.0.
 def chi_s_eff(tpms_type: str, eps):
-    """Return native tortuosity with the current per-call override."""
     result = _native_geometry.chi_fields(tpms_type, eps, chi_s=_resolve_chi_s())
     return float(result) if result.ndim == 0 else result
 
-
 def geometry(tpms_type: str, L_cell_mm: float, t_mm: float, k_s: float,
              chi_s: float | None = None, N: int = 128) -> dict:
-    """Return native geometry and the current solid conductivity in W/(m K)."""
     result = _tpms_geom(tpms_type, L_cell_mm, t_mm, N)
     material = _native_geometry.material_fields(
         tpms_type, result['epsilon'], k_s, chi_s=_resolve_chi_s(chi_s))
@@ -211,10 +151,8 @@ def geometry(tpms_type: str, L_cell_mm: float, t_mm: float, k_s: float,
     result['K_ss'] = value if isinstance(k_s, np.generic) else float(value)
     return result
 
-
 def geometry_fields(tpms_type: str, L_field_mm, t_field_mm, k_s: float,
                     chi_s: float | None = None, N: int = 128) -> dict:
-    """Return geometry fields and native material fields with per-call overrides."""
     fields = _tpms_geom_fields(tpms_type, L_field_mm, t_field_mm, N)
     material = _native_geometry.material_fields(
         tpms_type, fields['epsilon'], k_s, chi_s=_resolve_chi_s(chi_s))

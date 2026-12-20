@@ -1,4 +1,3 @@
-"""Read legacy decision tables and export native optimization observations."""
 import csv
 import json
 from pathlib import Path
@@ -6,7 +5,6 @@ from pathlib import Path
 import numpy as np
 
 from tm1.file_io.file_set import staged_files
-
 
 def _parametric_axis_labels(report):
     mode = report.get('objective_mode', 'pareto_q_dp')
@@ -31,9 +29,7 @@ def _parametric_axis_labels(report):
         y_label = 'mean Q [W]'
     return x_label, y_label
 
-
 def _export_parametric_pareto_data(report, path, *, study_dir=None):
-    """Export optimization_parametric_v1 observations, four index sets, and verification labels."""
     from .parametric_fine_check import (
         FineCheckEvidenceError,
         RECOMMENDATION_TRACKS,
@@ -76,7 +72,6 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
     ):
         raise FineCheckEvidenceError('on-disk study files changed concurrently during export audit')
 
-    # Reject stale or modified caller report objects relative to the current audited on-disk report.
     caller_rev = report.get('recommendation_revision')
     disk_rev = disk_report.get('recommendation_revision')
     if caller_rev != disk_rev:
@@ -206,7 +201,6 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
             else None
         )
 
-        # Per-side low-Re heat shares derived directly from audited on-disk coarse and fine evidence.
         raw_lr_max = coarse_ev['stage_summary'].get('low_re_heat_share_max')
         coarse_lr: dict[str, float | None] = {
             side: (
@@ -343,8 +337,6 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
         rows.append(row)
 
         if is_rec:
-            # Recommended sheet displays the verified rounded fine design directly in the primary
-            # parameter and objective columns, with raw BO values preserved explicitly alongside.
             rnd_params = rounding.get('rounded_params') if isinstance(rounding, dict) and isinstance(rounding.get('rounded_params'), dict) else {}
             rec_row = dict(row)
             for k in param_keys:
@@ -492,9 +484,7 @@ def _export_parametric_pareto_data(report, path, *, study_dir=None):
         recommendation_track=track,
     )
 
-
 def export_pareto_data(report, path, *, study_dir=None):
-    """Export the plotted native objectives, keeping archive IDs and run status."""
     path = Path(path)
     if path.suffix.lower() not in ('.csv', '.xlsx'):
         raise ValueError('Pareto data export requires .csv or .xlsx')
@@ -573,7 +563,6 @@ def export_pareto_data(report, path, *, study_dir=None):
             finally:
                 workbook.close()
     return dict(n_usable=len(rows), n_pareto=len(pareto_rows))
-
 
 def read_pareto_csv(path, decision_dim_expected=None):
     with open(path, newline='', encoding='utf-8-sig') as source:

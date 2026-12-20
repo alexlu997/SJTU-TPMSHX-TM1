@@ -1,13 +1,3 @@
-"""Qt-free summary route: ``python main.py summary CONFIG [--dry-run] [--json]``.
-
-The root ``main.py`` routes ``prepare``, ``solve``, ``postprocess``, ``run`` and
-``resume`` to the public file-based workflow in ``stages.py``. This module solves one
-ComputeConfig JSON file and prints a summary. GUI presets use a separate
-format and must be restored through the GUI.
-
-Exit codes are 0 for a passed summary or a dry run, and 2 for failed convergence,
-envelope or required-metric checks. Parsing and file errors exit nonzero.
-"""
 from __future__ import annotations
 
 import argparse
@@ -16,9 +6,7 @@ import json
 import math
 import sys
 
-
 def _json_values(value):
-    """Represent unavailable numbers as null; accompanying statuses stay intact."""
     if isinstance(value, dict):
         return {key: _json_values(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -26,7 +14,6 @@ def _json_values(value):
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
-
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
@@ -55,7 +42,6 @@ def main(argv=None) -> int:
         cc = ComputeConfig.from_json(args.config)
         result = None if args.dry_run else compute_result(cc, control=control)
     if args.dry_run:
-        # Keep the public mode identifiers in the direct-summary interface.
         info = {'pipeline': 'Pipeline3D' if cc.is_3d else 'Pipeline2D',
                 'grid': [cc.solver.Nx, cc.solver.Ny, cc.solver.Nz]}
         print(json.dumps(info) if args.as_json

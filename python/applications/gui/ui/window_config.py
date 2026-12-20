@@ -1,4 +1,3 @@
-"""Bind desktop inputs to the case configuration and capture the active case."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -21,17 +20,7 @@ DOMAIN_SHAPE_NOTICE = (
     "原文件未修改。"
 )
 
-# ── helpers ──────────────────────────────────────────────────────────
-
-
 def _qt_text(widget) -> str:
-    """Return ``widget.text()`` (QLineEdit) or ``widget.currentText()``
-    (QComboBox) or ``''`` for any AttributeError/None.
-
-    Optional widgets (le_PinB, combo_fluidB, …) are guarded
-    by ``hasattr`` upstream; mirror that here so the adapter never
-    raises on a stripped-down test stub.
-    """
     if widget is None:
         return ''
     text_fn = getattr(widget, 'text', None) or getattr(
@@ -43,16 +32,13 @@ def _qt_text(widget) -> str:
     except Exception:
         return ''
 
-
 def _selected_topology(combo) -> TPMSType:
     name = combo.currentText()
     if name not in get_args(TPMSType):
         raise ValueError(f'Unsupported TPMS topology {name!r}')
     return name
 
-
 def _qt_float(widget, default):
-    """Parse ``widget.text()`` as float, fall back to ``default``."""
     txt = _qt_text(widget).strip()
     if not txt:
         return default
@@ -61,9 +47,7 @@ def _qt_float(widget, default):
     except (TypeError, ValueError):
         return default
 
-
 def _qt_int(widget, default: int) -> int:
-    """Parse ``widget.text()`` as int, fall back to ``default``."""
     txt = _qt_text(widget).strip()
     if not txt:
         return default
@@ -72,10 +56,8 @@ def _qt_int(widget, default: int) -> int:
     except (TypeError, ValueError):
         return default
 
-
 @dataclass(frozen=True)
 class FieldSpec:
-    """Bind a configuration leaf to its desktop input or state its other use."""
 
     path: str
     widget: str = ''
@@ -103,7 +85,6 @@ class FieldSpec:
         return self.definition.metadata['unit']
 
     def editor_text(self, title, side=''):
-        """Return the quantity label and initial text for a numeric row."""
         symbol, _, subscript = self.definition.metadata['symbol'].partition('_')
         subscript = ','.join(part for part in (subscript, side) if part)
         quantity = f'<i>{symbol}</i>'
@@ -113,9 +94,6 @@ class FieldSpec:
         initial = '' if self.default is None else str(self.default)
         return f'{title} {quantity}{units}', initial
 
-
-# Line edits follow the file and preflight focus order. Each port row has one
-# transverse coordinate. The second pair applies only to 3D openings.
 CONFIG_FIELDS = (
     FieldSpec('geometry.L_dom_m', 'le_L', 'length', 'Domain Length (L)', 1),
     FieldSpec('geometry.H_dom_m', 'le_H', 'length', 'Domain Height (H)', 2),
@@ -179,17 +157,13 @@ _BY_PATH = {spec.path: spec for spec in CONFIG_FIELDS}
 _REQUIRED = sorted((spec for spec in LINE_EDITS.values() if spec.required_order != 0),
                    key=lambda spec: spec.required_order)
 
-
 def _bound_input(window, path, default=None):
     return getattr(window, _BY_PATH[path].widget, default)
 
-
 COUNT_TOKEN_WHITELIST = frozenset(('cells', 'cell', 'pts', 'points', 'nodes'))
-
 
 def parse_field_decimal(field_attr: str, raw_text: str, unit_text: str,
                         temp_unit: str = 'K') -> Optional[Decimal]:
-    """Convert ``raw_text [unit_text]`` to the field's canonical unit as a Decimal."""
     spec = LINE_EDITS.get(field_attr)
     if spec is None:
         return None
@@ -204,10 +178,8 @@ def parse_field_decimal(field_attr: str, raw_text: str, unit_text: str,
     return parse_unit_decimal(raw_text, unit_text, spec.family,
                               target_unit=spec.unit, temp_unit=temp_unit)
 
-
 def parse_field_value(field_attr: str, raw_value: float, unit_text: str,
                       temp_unit: str = 'K') -> Optional[float]:
-    """Convert a quantity to the unit of its active editor."""
     spec = LINE_EDITS.get(field_attr)
     if spec is None:
         return None
@@ -216,7 +188,6 @@ def parse_field_value(field_attr: str, raw_value: float, unit_text: str,
     return parse_unit_value(raw_value, unit_text, spec.family,
                             target_unit=spec.unit, temp_unit=temp_unit)
 
-
 def mass_flow_active(window, side, *, is_3d=None):
     if is_3d is None:
         dimension = getattr(window, 'combo_dim', None)
@@ -224,22 +195,18 @@ def mass_flow_active(window, side, *, is_3d=None):
     mode = getattr(window, 'combo_inlet_mode' + side, None)
     return bool(is_3d and mode is not None and mode.currentData() == 'mass_flow')
 
-
 def inlet_input_active(window, name, *, is_3d=None):
     mode = LINE_EDITS[name].when
     if mode in ('velocity', 'mass_flow'):
         return mass_flow_active(window, name[-1], is_3d=is_3d) == (mode == 'mass_flow')
     return True
 
-
 def field_active(window, spec, *, is_3d):
     if not is_3d and (spec.when == '3d' or 2 not in spec.definition.metadata['dimensions']):
         return False
     return inlet_input_active(window, spec.widget, is_3d=is_3d)
 
-
 def blank_second_span(window, name):
-    """Return True when both fields of a second transverse span are blank."""
     prefix, _, field = name.rpartition('_')
     if prefix not in ('le_pipeA_in_z', 'le_pipeA_out_z',
                       'le_pipeB_in_z', 'le_pipeB_out_z') or field not in ('ctr', 'w'):
@@ -247,9 +214,7 @@ def blank_second_span(window, name):
     return all(not _qt_text(getattr(window, f'{prefix}_{suffix}', None)).strip()
                for suffix in ('ctr', 'w'))
 
-
 def _read_section_fields(window, section, *, is_3d, speed_default=None):
-    """Read the numeric inputs for one section in their stored units."""
     values = {}
     for spec in LINE_EDITS.values():
         owner, name = spec.path.split('.')
@@ -264,7 +229,6 @@ def _read_section_fields(window, section, *, is_3d, speed_default=None):
         if spec.when == 'velocity' and speed_default is not None:
             default = speed_default
         elif spec.when == 'mass_flow':
-            # A blank active flow is invalid. None would select velocity instead.
             default = 0.0
         if spec.family == 'count':
             values[name] = _qt_int(widget, default)
@@ -274,9 +238,7 @@ def _read_section_fields(window, section, *, is_3d, speed_default=None):
             values[name] = _qt_float(widget, default)
     return values
 
-
 def _validate_required_widgets(window, *, is_3d: bool) -> None:
-    """Report invalid active inputs in the submit order. Blank optional inputs use their defaults."""
     optional = (spec for spec in LINE_EDITS.values() if spec.required_order == 0)
     bad = []
     for spec in chain(_REQUIRED, optional):
@@ -291,15 +253,12 @@ def _validate_required_widgets(window, *, is_3d: bool) -> None:
         except ValueError:
             bad.append(spec.label)
             continue
-        # Temperature can be in degrees Celsius. Validate its sign in kelvin.
         if not isfinite(value) or (required and spec.family != 'temp' and value <= 0):
             bad.append(spec.label)
     if bad:
         raise ValueError(f"Invalid input in: {', '.join(bad)}")
 
-
 def _parse_fluid_label(combo) -> FluidType:
-    """Map supported GUI fluid labels to their configuration keys."""
     if combo is None:
         return 'air'
     try:
@@ -314,14 +273,10 @@ def _parse_fluid_label(combo) -> FluidType:
             return fluid
     raise ValueError(f'Unsupported fluid label {label!r}')
 
-
 def fluid_types_from_window(window) -> dict[str, FluidType]:
-    """Read the selected fluid for each side."""
     return {side: _parse_fluid_label(_bound_input(window, f'fluid_{side}.type')) for side in 'AB'}
 
-
 def _temp_in_K(window, widget, default_K: float) -> float:
-    """Read the selected temperature scale. A partial draft uses the default in kelvin."""
     if widget is None:
         return default_K
     converter = getattr(window, '_temp_to_K', None)
@@ -332,17 +287,7 @@ def _temp_in_K(window, widget, default_K: float) -> float:
             pass  # fall back to direct float read
     return _qt_float(widget, default_K)
 
-
 def _read_partial_bc(window, side: Literal['A', 'B'], *, is_3d: bool) -> 'PartialBCConfig':
-    """Snapshot the per-side partial-pipe BC widgets into a dataclass.
-
-    Shared with ``Main_Menu._fluid_config(side)`` for its second-transverse
-    spans. In 3D, each inlet/outlet pair is independent of the other end
-    and widget visibility. Both fields blank means full extent; half a
-    pair is invalid. In 2D these drafts are ignored and stay ``None``.
-
-    ``side='B'`` defaults to ``dir=3`` (-y) when ``combo_dirB`` is missing.
-    """
     section = f'bc_{side}'
     combo_dir = _bound_input(window, f'{section}.dir')
     default_dir = 3 if side == 'B' else 0
@@ -377,9 +322,7 @@ def _read_partial_bc(window, side: Literal['A', 'B'], *, is_3d: bool) -> 'Partia
             setattr(bc, f'{end}_z_w', width)
     return bc
 
-
 def _read_zone_input(window, geometry: GeometryConfig) -> ZoneInputConfig:
-    """Capture the active zone representation with the geometry of this case."""
     chk = _bound_input(window, 'zones.enabled')
     enabled = chk is not None and chk.isChecked()
     continuous = getattr(window, '_continuous_field_spec', None)
@@ -407,9 +350,7 @@ def _read_zone_input(window, geometry: GeometryConfig) -> ZoneInputConfig:
         pareto_y_trans_outlet=float(_bound_input(window, 'zones.pareto_y_trans_outlet', ZoneInputConfig.pareto_y_trans_outlet)),
     ).validate()
 
-
 def _read_feature_flags(window) -> 'FeatureFlags':
-    """Snapshot the current desktop mesh and transport policy."""
     unit = _bound_input(window, 'flags.temp_unit', 'K')
     if unit not in ('K', 'C'):
         unit = 'K'
@@ -419,27 +360,17 @@ def _read_feature_flags(window) -> 'FeatureFlags':
         return FeatureFlags(fixed_port_x_cells=tuple(selection), temp_unit=unit)
     return FeatureFlags(port_wall_refine=bool(selection), variable_rho_cp=True, temp_unit=unit)
 
-
 def _read_extrap_policy(window) -> 'ExtrapPolicy':
-    """Snapshot the surrogate-domain extrapolation allow flag."""
     chk = _bound_input(window, 'extrap.allow')
     allow = chk is not None and chk.isChecked()
     return ExtrapPolicy(allow=allow)
 
-
 def validate_domain_shape(shape: int = 0) -> None:
-    """Reject unsupported saved shapes before any desktop inputs are applied."""
     if type(shape) is not int or shape != 0:
         raise ValueError(DOMAIN_SHAPE_NOTICE)
 
-
 def config_from_window(window, *, strict: bool = False,
                        force_3d: Optional[bool] = None) -> ComputeConfig:
-    """Capture the case inputs. A strict read checks all active numeric fields.
-
-    A partial read uses the dataclass defaults for missing values. A missing
-    B speed uses the A speed. Without a dimension selector, Nz gives the dimension.
-    """
     is_3d = force_3d
     if is_3d is None:
         combo_dim = getattr(window, 'combo_dim', None)
@@ -475,11 +406,9 @@ def config_from_window(window, *, strict: bool = False,
                          bc_A=bc_A, bc_B=bc_B, zones=zones, flags=flags, extrap=extrap,
                          df_mode=df_mode_from_window(window), sco2_nu=sco2_nu_from_window(window))
 
-
 def df_mode_from_window(window):
     combo = _bound_input(window, 'df_mode')
     return (combo.currentData() if combo is not None else None) or ComputeConfig.df_mode
-
 
 def sco2_nu_from_window(window):
     combo = _bound_input(window, 'sco2_nu.mode')

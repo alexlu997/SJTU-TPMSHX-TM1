@@ -1,4 +1,3 @@
-"""Run a saved plane in the selected solver extension and detach its results."""
 from contextlib import closing, contextmanager
 import json
 import os
@@ -16,26 +15,21 @@ from ._native_result_stage import _zone_temperatures
 from ._native_values import bounded_index
 from .solver_library import saved_plane, stage_capture
 
-
 def _value(result, stacklevel):
     value, events, status, cause, number, _, message = result
     core.notify(events, stacklevel=stacklevel)
     core.check(status, cause, number, message)
     return value
 
-
 def ports_complete(mass, direction, inlet, outlet, *, solver_library=None):
-    """Check the signed face mass against the two openings in the selected solver."""
     if solver_library is None:
         solver_library = os.environ.get('TPMSHX_NATIVE_SOLVER_EXTENSION') or resolve_control(RunControl()).native_library
     if isinstance(solver_library, (str, os.PathLike)):
         solver_library = extensions.load('solver', Path(solver_library).expanduser().resolve()).module
-    # An opening mask accepts Boolean values. Mass and direction are numeric inputs.
     faces = [core.array(v) for v in mass]
     masks = [core.array(np.asarray(v, dtype=np.float64)) for v in (inlet, outlet)]
     return _value(solver_library.ports_complete(faces,
         bounded_index(direction, 2**32-1, 'port direction is outside uint32'), masks), 4)
-
 
 def zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, *, solver_library=None):
     if solver_library is None:
@@ -45,14 +39,12 @@ def zone_temperatures(widths, temperatures, zone_id, zones, lengths, fractions, 
         len(zones), *(core.scalar(v) for v in lengths), *(core.array(v) for v in fractions)), 5)
     return core.zone_report(zones, rows, x, y)
 
-
 def _call(module, operation, fn, *args):
     try:
         return fn(*args)
     except module.PlaneError as error:
         problem = _stage_error(operation, *error.args)
     raise problem
-
 
 def _stage_error(operation, status, message, side=0, details=()):
     evidence = dict(side='AB'[side]) if status in (7, 8) else {}
@@ -63,7 +55,6 @@ def _stage_error(operation, status, message, side=0, details=()):
     for outer, inner in zip([problem, *causes], causes):
         outer.__cause__ = inner
     return problem
-
 
 class StageDriver:
     def __init__(self, library, *, table_directory=None):
@@ -95,7 +86,6 @@ class StageDriver:
                       saved_plane.experiment(settings))
             raise
 
-
 def _callbacks(control):
     def cancelled():
         return control.cancel_check is not None and bool(control.cancel_check())
@@ -112,7 +102,6 @@ def _callbacks(control):
             control.residual('AB'[side], iteration, value)
 
     return cancelled, progress, residual
-
 
 def run_stage(driver, case, cfg, prepared, control, experiment_spec, *, resume_state=None, checkpoint=None, checkpoint_due=None):
     control.check_cancelled()
@@ -146,13 +135,11 @@ def run_stage(driver, case, cfg, prepared, control, experiment_spec, *, resume_s
         htc.append(h)
     return native, fields, report, tuple(module.plane_application_hv(area, htc))
 
-
 def _copy(array, shape=None):
     if array is None:
         return None
     value = array.copy()
     return value if shape is None else value.reshape(shape)
-
 
 def _thermal(value, evidence, temperature, balance, actual, fields):
     shape = value['shape']
@@ -198,9 +185,7 @@ def _thermal(value, evidence, temperature, balance, actual, fields):
     out[key] = stage_capture.stage_ledger(evidence, temperature)
     return out
 
-
 def copy_result(capture, control, cpu, resume_state):
-    """Build the portable stage data from detached buffers."""
     report = json.loads(capture['report'])
     report['effective_settings'] = record_value(report['effective_settings'])
     evidence = capture['evidence']
@@ -269,7 +254,6 @@ def copy_result(capture, control, cpu, resume_state):
     if out['main']['mode'] in ('temperature', 'model_h'):
         _set_native_metadata(out, 2, capture['algorithm'], capture['capture_scalars']['red_black'])
     return out, (fields, declarations), report
-
 
 def _set_native_metadata(result, abi, algorithm, red_black):
     for level, stage in enumerate((result['main'], result['fine'])):

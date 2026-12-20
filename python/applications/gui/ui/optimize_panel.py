@@ -1,4 +1,3 @@
-"""Optimization page, Style P2 Pareto front, failed-baseline card, and Rule A drawers."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -103,15 +102,12 @@ _PHASE_LABELS: dict[str, str] = {
     "iteration": "迭代候选",
 }
 
-
 def _enable_tnum(widget: QWidget) -> None:
     font = widget.font()
     font.setFeature(QFont.Tag("tnum"), 1)
     widget.setFont(font)
 
-
 class _Hairline(QWidget):
-    """Single-device-pixel horizontal divider."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -124,9 +120,7 @@ class _Hairline(QWidget):
         painter.drawLine(QPointF(0.0, 0.25), QPointF(float(self.width()), 0.25))
         painter.end()
 
-
 class _CrispPanel(QFrame):
-    """Neutral Style P2 rounded panel with a 1-device-pixel border (no tinted fills)."""
 
     def __init__(self, radius: float = 11.0, bg_key: str = "panel", parent: QWidget | None = None):
         super().__init__(parent)
@@ -144,9 +138,7 @@ class _CrispPanel(QFrame):
         painter.drawRoundedRect(rect, self._radius, self._radius)
         painter.end()
 
-
 class _OptPillIsland(QFrame):
-    """Floating top-left segmented tab switch for Pareto / Field / 3D Field."""
 
     current_changed = Signal(int)
 
@@ -221,9 +213,7 @@ class _OptPillIsland(QFrame):
         for idx, btn in enumerate(self._buttons):
             btn.setStyleSheet(on_qss if idx == self._current else off_qss)
 
-
 class OptimizationPage(QWidget):
-    """Own the study controls, the active job, Pareto front, failed card, and drawers."""
 
     activity_changed = Signal()
     figures_changed = Signal()
@@ -282,14 +272,12 @@ class OptimizationPage(QWidget):
         self.refresh_setup()
 
     def drawer_tabs(self) -> tuple[tuple[str, QWidget], ...]:
-        """Return ``(title, body_widget)`` pairs mounted into the shell InspectorDrawer."""
         return (
             ("搜索配置", self._config_drawer_body),
             ("所选方案", self._selected_drawer_body),
         )
 
     def header_widgets(self) -> tuple[QWidget, QWidget, QWidget, QWidget, QWidget]:
-        """Return header controls mounted into workbenchHeader."""
         return (
             self._opt_status_badge,
             self.resume_button,
@@ -299,7 +287,6 @@ class OptimizationPage(QWidget):
         )
 
     def attach_to_shell(self) -> None:
-        """Connect OptimizationPage to the Style P2 Main_Menu shell."""
         self._shell_attached = True
         toolbar = self._form._field_toolbar
         self._result_pill.setParent(toolbar)
@@ -315,7 +302,6 @@ class OptimizationPage(QWidget):
         self._notify_shell()
 
     def _report_notice(self, title: str, detail: str, *, kind: str = "err") -> None:
-        """Surface an optimization error or notice visibly in the shell bar and toast."""
         full = f"{title}：{detail}" if detail else title
         self.status.setText(full)
         self._opt_status_badge.setToolTip(full)
@@ -334,11 +320,9 @@ class OptimizationPage(QWidget):
         act.setEnabled(on_opt and self.export_pareto_button.isEnabled())
 
     def status_badge_spec(self) -> tuple[str, str]:
-        """Return ``(kind, label)`` for the header status pill."""
         return self._status_kind, self._status_short
 
     def has_exportable_result(self) -> bool:
-        """Return True when the optimization header Export button should be visible."""
         return bool(
             self.pareto_ready()
             or self.field_ready()
@@ -347,7 +331,6 @@ class OptimizationPage(QWidget):
         )
 
     def readout_spec(self) -> tuple[list[ReadoutItem], ReadoutNotice | None]:
-        """Return bottom ReadoutStrip cells for the current optimization state."""
         if self._awaiting_first_update or self._launching:
             return [], None
 
@@ -469,7 +452,6 @@ class OptimizationPage(QWidget):
         return items, notice
 
     def _bound_spin_min_width(self) -> int:
-        """Return the minimum width for bound spinboxes so full decimal values never clip."""
         needed = 0
         for spin in self.bounds.values():
             edit = spin.lineEdit()
@@ -502,7 +484,6 @@ class OptimizationPage(QWidget):
                 child.setFixedWidth(each)
 
     def set_compact(self, compact: bool) -> None:
-        """Adjust Rule A drawer widths, Pareto plot, and header labels for 1280x720."""
         compact = bool(compact)
         if self._compact == compact:
             return
@@ -603,7 +584,6 @@ class OptimizationPage(QWidget):
         op_v.setContentsMargins(0, 0, 0, 0)
         op_v.setSpacing(0)
 
-        # ── Header controls (mounted into workbenchHeader by ui_builders.py) ──
         self._opt_status_badge = QPushButton("空闲")
         self._opt_status_badge.setFixedHeight(28)
         self._opt_status_badge.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -668,7 +648,6 @@ class OptimizationPage(QWidget):
         self.start_button.setToolTip("启动多工况连续场搜索 (Ctrl+Enter)")
         self.start_button.clicked.connect(self.start)
 
-        # Action buttons synced with drawer actions and header export menu.
         self.export_pareto_button = QPushButton("导出 Pareto 数据", self)
         self.export_pareto_button.setEnabled(False)
         self.export_pareto_button.clicked.connect(self.export_pareto_data)
@@ -692,13 +671,11 @@ class OptimizationPage(QWidget):
         self.summary_banner.setWordWrap(True)
         self.summary_banner.hide()
 
-        # ── Main 3-stage stack (0: ready/config, 1: running, 2: results/failed) ──
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.stack.setStyleSheet("background: transparent;")
         op_v.addWidget(self.stack, 1)
 
-        # Page 0: Ready canvas + collapsed single-run zone panel (kept reachable for zone edits).
         p1 = QWidget()
         p1.setStyleSheet(f"background: {t['canvas']};")
         p1v = QVBoxLayout(p1)
@@ -747,7 +724,6 @@ class OptimizationPage(QWidget):
         form.chk_zones.toggled.connect(zone_card._set_expanded)
         self.stack.addWidget(p1)
 
-        # Page 1: Live running progress page
         p2 = QWidget()
         p2.setStyleSheet(f"background: {t['canvas']};")
         p2v = QVBoxLayout(p2)
@@ -810,7 +786,6 @@ class OptimizationPage(QWidget):
         p2v.addStretch(1)
         self.stack.addWidget(p2)
 
-        # Page 2: Results (Pareto / Field / 3D Field) + Failed Baseline Card (F09)
         p3 = QWidget()
         p3.setStyleSheet(f"background: {t['canvas']};")
         p3v = QVBoxLayout(p3)
@@ -825,7 +800,6 @@ class OptimizationPage(QWidget):
         self._result_body_stack = QStackedWidget()
         self._result_body_stack.setStyleSheet("background: transparent;")
 
-        # Body 0: result_tabs (hidden native tab bar, driven by _result_pill)
         self.pareto_view = ParetoView(tokens=t)
         self.pareto_canvas = self.pareto_view
 
@@ -863,17 +837,14 @@ class OptimizationPage(QWidget):
         tabs.currentChanged.connect(self._on_result_tab_changed)
         self._result_body_stack.addWidget(tabs)
 
-        # Body 1: F09 Centered neutral-panel baseline failure card
         self._failed_card_host = self._build_failed_card(t)
         self._result_body_stack.addWidget(self._failed_card_host)
 
         p3v.addWidget(self._result_body_stack, 1)
         self.stack.addWidget(p3)
 
-        # ── Drawer Tab 0: 搜索配置 (Rule A, F09/F10) ──
         self._build_config_drawer(form, t)
 
-        # ── Drawer Tab 1: 所选方案 (F08) ──
         self._selected_drawer_body = QWidget()
         self._selected_drawer_body.setStyleSheet("background: transparent;")
         sel_lay = QVBoxLayout(self._selected_drawer_body)
@@ -1116,7 +1087,6 @@ class OptimizationPage(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
-        # Band 0: 优化模式 (Parametric 3D vs D1 Continuous Field)
         mode_header = BandHeader("优化模式", first=True, collapsible=False, tokens=t)
         v.addWidget(mode_header)
         mode_wrap = QWidget()
@@ -1132,7 +1102,6 @@ class OptimizationPage(QWidget):
         mw_lay.addWidget(self.mode_selector)
         v.addWidget(mode_wrap)
 
-        # Band 1: 公共工况 (with 编辑 action)
         pub_header = BandHeader(
             "公共工况",
             first=False,
@@ -1190,7 +1159,6 @@ class OptimizationPage(QWidget):
         d1_v.setContentsMargins(0, 0, 0, 0)
         d1_v.setSpacing(0)
 
-        # Band 2: 工况 N (with 使用当前, 导入 JSON… actions)
         self._cond_header = BandHeader(
             "工况",
             collapsible=False,
@@ -1269,7 +1237,6 @@ class OptimizationPage(QWidget):
         self.condition_summary.setWordWrap(True)
         self.condition_summary.hide()
 
-        # Band 3: 方法与预算
         spin_qss = (
             f"QAbstractSpinBox {{ background: {t['inp_bg']}; color: {t['inp_fg']}; "
             f"font-family: {t['mono_family']}; "
@@ -1334,7 +1301,6 @@ class OptimizationPage(QWidget):
         self.eval_preview.setWordWrap(True)
         self.eval_preview.hide()
 
-        # Band 4: 搜索空间 (with 预览, 恢复均匀 actions)
         def _mk_bound_spin(lo: float, hi: float, val: float, step: float) -> QDoubleSpinBox:
             ds = QDoubleSpinBox()
             ds.setRange(lo, hi)
@@ -1427,7 +1393,6 @@ class OptimizationPage(QWidget):
                 ("恢复均匀", self.clear_continuous_field),
             ),
         )
-        # Insert control-points row directly so the rich-text label can switch 2D/3D cleanly.
         space_grid = self._rule_a_grids[-1]
         space_grid.addWidget(
             self._ctrl_label, 3, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -1637,11 +1602,9 @@ class OptimizationPage(QWidget):
         self.refresh_setup()
 
     def is_parametric_mode(self) -> bool:
-        """Return True when the Parametric (3D) mode is selected."""
         return self.mode_selector.current_value() == "parametric"
 
     def set_optimization_mode(self, mode: str) -> None:
-        """Switch the optimization drawer between parametric and continuous modes."""
         self.mode_selector.set_value(mode)
 
     def _on_mode_changed(self, mode: str) -> None:
@@ -1834,11 +1797,9 @@ class OptimizationPage(QWidget):
         return self._study_key is None and not self._exports and not self._launching
 
     def has_active_job(self) -> bool:
-        """Return True while a study, resume, or fine-check job is launching or active."""
         return self._study_key is not None or self._launching
 
     def has_active_job_for_dir(self, directory: Path | str | None) -> bool:
-        """Return True when any optimization job blocks starting another job on directory."""
         if not self.has_active_job():
             return False
         if directory is None or self._active_study_dir is None:
@@ -1846,11 +1807,9 @@ class OptimizationPage(QWidget):
         return Path(directory).resolve() == self._active_study_dir.resolve()
 
     def can_pause_active_job(self) -> bool:
-        """Return True when the active job supports pause (study or resume, never fine_check)."""
         return self._study_key is not None and self._active_job_kind != "fine_check"
 
     def shows_result_pill(self) -> bool:
-        """Return True when the D1 Field / 3D Field result pill should appear."""
         return self.stack.currentIndex() == 2 and not is_parametric_report(self.report)
 
     def _set_busy(self, busy: bool) -> None:
@@ -1967,7 +1926,6 @@ class OptimizationPage(QWidget):
         self.export_pareto_button.setEnabled(idle and has_dir and self._plotted_count > 0)
 
     def seed_from_quick_design(self, seed: QuickToBoSeed) -> bool:
-        """Apply a validated Quick Design seed into parametric mode and open Search Setup."""
         if self._form._close_pending:
             return False
         if not self.is_idle():
@@ -1984,7 +1942,6 @@ class OptimizationPage(QWidget):
 
     @Slot()
     def run_single_fine_check(self) -> None:
-        """Submit one cancel-only optimization.fine_check job for the selected pending parametric design."""
         if self._form._close_pending or self.has_active_job() or self.last_output_dir is None:
             return
         row = self._selected_parametric_row()
@@ -2064,7 +2021,6 @@ class OptimizationPage(QWidget):
 
     @Slot()
     def start_continuous(self) -> None:
-        """Start a D1 continuous-field optimization regardless of the active mode tab."""
         if not self.is_idle():
             return
         if self.is_parametric_mode():
@@ -2299,7 +2255,6 @@ class OptimizationPage(QWidget):
                         report = saved
                         directory = Path(filename).parent
                     elif data['state'] == 'failed' and received_update:
-                        # A failed final save can leave the last progress record from this study.
                         self.last_output_dir = Path(filename).parent
                         render_error = self.show_pareto(saved, running=True)
                         if render_error:
@@ -2416,7 +2371,6 @@ class OptimizationPage(QWidget):
         )
 
     def show_live_update(self, update):
-        """Show recorded state without changing the active workflow page."""
         report = update["report"]
         self.report = report
         stages = {
@@ -2512,7 +2466,6 @@ class OptimizationPage(QWidget):
         self._notify_shell()
 
     def export_pareto_data(self):
-        """Save the archived plot data without re-evaluating a design."""
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         from tm1.applications.optimization.pareto_io import export_pareto_data as export
 
@@ -3281,7 +3234,6 @@ class OptimizationPage(QWidget):
         self.select_design(design_id)
 
     def select_design(self, design_id: int) -> None:
-        """Select and preview one design without modifying the active case (decision 7)."""
         if not isinstance(self.report, dict):
             return
         pos = self._history_pos_for_id(design_id)
@@ -3320,7 +3272,6 @@ class OptimizationPage(QWidget):
     def _preview_selected_design(
         self, x_decision
     ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-        """Render the 2D/3D field preview in the background without leaving Pareto."""
         if x_decision is None:
             return None, None
         return self.show_field_preview(x_decision, switch_to_field=False)
@@ -3484,7 +3435,6 @@ class OptimizationPage(QWidget):
             )
             volume = None
             if "n_ctrl_z" in spec:
-                # An odd sample count puts the center plane at half the physical depth.
                 L_volume, t_volume = field.evaluate_volume(80, 40, 41)
                 volume = dict(
                     L_mm=L_volume,
@@ -3563,7 +3513,6 @@ class OptimizationPage(QWidget):
 
     @Slot()
     def show_field_volume(self):
-        """Populate the optimization volume only when its result tab is opened."""
         if self._form._close_pending:
             return
         if self.result_tabs.currentWidget() is not self.volume_host:
@@ -3586,7 +3535,6 @@ class OptimizationPage(QWidget):
             self._show_prepared_field_volume()
 
     def _show_prepared_field_volume(self):
-        """Render the current preview after the imports finish."""
         placeholder = self.volume_placeholder
         try:
             if (
@@ -3625,15 +3573,12 @@ class OptimizationPage(QWidget):
         if self.volume_panel is not None:
             self.volume_panel.restore_color_ranges(ranges)
 
-
 def _soft_break_tokens(text: str) -> str:
-    """Insert zero-width break points every 16 printable non-whitespace ASCII characters in display text."""
     def _split_run(match: re.Match[str]) -> str:
         run = match.group(0)
         return "\u200b".join(run[i:i + 16] for i in range(0, len(run), 16))
 
     return re.sub(r"[\x21-\x7e]{17,}", _split_run, text)
-
 
 def _research_policy_label(report):
     labels = []
@@ -3643,7 +3588,6 @@ def _research_policy_label(report):
         limit = 100 * report["max_low_re_heat_share"]
         labels.append(f"允许低 Re 死角，单侧热量占比上限 {limit:g}%")
     return "，".join(labels)
-
 
 def _termination_label(report):
     label = {

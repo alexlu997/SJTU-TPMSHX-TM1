@@ -1,15 +1,3 @@
-"""Embedded PyVistaQt 3D viewport with unified toolbar and Qt overlays.
-
-Provides ``ThreeDVisPanel(QWidget)`` hosting a ``pyvistaqt.QtInteractor`` with:
-- One unified bottom ``VolumeToolbar`` (no cut-away ``剖切``).
-- ``外表面`` (outer surface) as the default simplified display mode.
-- Three orthogonal slices (``截面``) with snapped physical cell coordinates.
-- Ray-cast volume rendering (``体渲染``) with debounced opacity control.
-- Closed lattice phase domains (``晶格``) built on a worker thread.
-- Floating Qt ``StudioColorbarCard`` and camera-projected ``PortChipOverlay``.
-- One ``capture_image()`` path compositing VTK pixels and scientific overlays
-  for both Copy and Save exports.
-"""
 from __future__ import annotations
 
 from math import isfinite
@@ -97,17 +85,13 @@ _PORT_ACTOR_PREFIXES: tuple[str, ...] = (
     "_flow_outlet_B",
 )
 
-
-# The lattice shows the phase domain of the active field. Design fields L and t use the solid wall.
 _LATTICE_PHASE: dict[str, str] = {"A": "A", "B": "B", "solid": "S", "geometry": "S"}
 _LATTICE_DOMAIN_NAME: dict[str, str] = {"A": "流体 A 域", "B": "流体 B 域", "S": "固体域"}
 _LATTICE_STAGE_COUNT = 5
 _NO_LATTICE_SOURCE = "此三维视图不提供晶格"
 _GRADED_L_REASON = "梯度胞元 L 的晶格相规则尚未确定"
 
-
 def _lattice_rule_html(phase: str, delta: float) -> str:
-    """Return the phase rule of one domain. A zero level-set offset gives the short form."""
     phi, c, d = "<i>φ</i>", "<i>C</i>", "<i>δ</i>"
     if delta == 0.0:
         rules = {"A": f"{phi} &lt; {MINUS}{c}", "B": f"{phi} &gt; +{c}", "S": f"|{phi}| ≤ {c}"}
@@ -119,22 +103,17 @@ def _lattice_rule_html(phase: str, delta: float) -> str:
         }
     return rules[phase]
 
-
 def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
     raw = hex_color.lstrip("#")
     return tuple(int(raw[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
 
-
 def _axis_decimals(centres: np.ndarray) -> int:
-    """Return the fewest decimals (>=1) that keep every cell centre label distinct."""
     for digits in range(1, 6):
         if len({f"{float(c):.{digits}f}" for c in centres}) == len(centres):
             return digits
     return 6
 
-
 class ThreeDVisPanel(QWidget):
-    """Embedded PyVistaQt 3D viewport with studio rendering and Qt overlays."""
 
     field_changed = Signal(str)
 
@@ -154,7 +133,6 @@ class ThreeDVisPanel(QWidget):
         self._setup_observers()
 
     def _build_viewport(self, root: QVBoxLayout, opacity_default: int) -> None:
-        """Build the full-bleed PyVista interactor and floating Style P2 overlays."""
         tokens = get_theme()
 
         self._viewport_host = QWidget(self)
@@ -223,7 +201,6 @@ class ThreeDVisPanel(QWidget):
         self._apply_overlay_styles(tokens)
 
     def _init_state(self, opacity_default: int) -> None:
-        """Initialize field, display-mode, slice, overlay, and camera state."""
         self._grid: Optional[pv.RectilinearGrid] = None
         self._volume_grids: dict[str, tuple[pv.RectilinearGrid, float]] = {}
         self._surface_meshes: dict[str, pv.PolyData] = {}
@@ -249,11 +226,9 @@ class ThreeDVisPanel(QWidget):
         self._shared_pressure_scale: bool = True
         self._display_mode: str = "surface"
         self._slice_xyz_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
-        # The scene shows ``_geometry`` and ``_detail``. The toolbar holds a pending lattice request.
         self._geometry: str = "simple"
         self._detail: str = "medium"
         self._lattice_source: Optional[tuple[str, float, str]] = None
-        # Pending build: (generation, phase, detail, field key).
         self._lattice_pending: Optional[tuple[int, str, str, str]] = None
         self._lattice_mesh: Optional[pv.PolyData] = None
         self._lattice_phase: str = "A"
@@ -280,21 +255,18 @@ class ThreeDVisPanel(QWidget):
         self._hover_last_t: float = 0.0
 
     def _init_timers(self) -> None:
-        """Configure opacity debounce timer for volume rendering drags."""
         self._opacity_debounce = QTimer(self)
         self._opacity_debounce.setSingleShot(True)
         self._opacity_debounce.setInterval(120)
         self._opacity_debounce.timeout.connect(self._apply_opacity_now)
 
     def _install_shortcuts(self) -> None:
-        """Bind T/F/S/I shortcuts to the four canonical camera presets."""
         for key, preset in (("T", "xy"), ("F", "xz"), ("S", "yz"), ("I", "iso")):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(lambda p=preset: self._grid is not None and self.set_view(p))
 
     def _setup_observers(self) -> None:
-        """Connect VTK interaction, hover, and camera-motion observers."""
         if self.plotter.iren is not None:
             iren = self.plotter.iren.interactor
             iren.SetDesiredUpdateRate(_CAMERA_UPDATE_RATE)
@@ -330,14 +302,10 @@ class ThreeDVisPanel(QWidget):
             "font-size: 11.5px; font-weight: 500; }"
         )
 
-    # ─────────────────────────── public API ───────────────────────────
-
     def active_field(self) -> Optional[str]:
-        """Return the active PANEL_FIELD_SPECS key on this 3D panel, or None."""
         return self._field
 
     def available_fields(self) -> tuple[str, ...]:
-        """Return loaded PANEL_FIELD_SPECS keys in canonical display order."""
         return self._available_fields
 
     def _show_field_load_error(self, exc: Exception) -> None:
@@ -346,7 +314,6 @@ class ThreeDVisPanel(QWidget):
         self._layout_overlays()
 
     def select_field(self, field_key: str) -> bool:
-        """Select an available field key and update the 3D scene and colorbar."""
         if self._grid is None:
             return False
         if field_key not in self._available_fields or field_key not in PANEL_FIELD_SPECS:
@@ -370,11 +337,9 @@ class ThreeDVisPanel(QWidget):
         return True
 
     def display_mode(self) -> str:
-        """Return the active simplified display mode (``'surface'``, ``'slice'``, or ``'volume'``)."""
         return self._display_mode
 
     def set_display_mode(self, mode: str) -> None:
-        """Switch simplified display mode and rebuild the 3D scene in one render."""
         if mode not in DISPLAY_MODES:
             raise ValueError(f"Unsupported display mode {mode!r}; expected one of {DISPLAY_MODES}")
         self._display_mode = mode
@@ -383,11 +348,9 @@ class ThreeDVisPanel(QWidget):
             self._rebuild_scene_for_ui()
 
     def slice_position(self) -> tuple[float, float, float]:
-        """Return the snapped orthogonal slice coordinates ``(x_mm, y_mm, z_mm)``."""
         return self._slice_xyz_mm
 
     def set_slice_position(self, x_mm: float, y_mm: float, z_mm: float) -> None:
-        """Update the three orthogonal slice planes snapped to physical cell centres."""
         if self._grid is None:
             return
         snapped = (
@@ -401,11 +364,9 @@ class ThreeDVisPanel(QWidget):
             self._rebuild_scene_for_ui()
 
     def opacity(self) -> float:
-        """Return the volume rendering opacity in ``[0.0, 1.0]``."""
         return self._opacity
 
     def set_opacity(self, value: float) -> None:
-        """Set volume rendering opacity in ``[0.0, 1.0]`` and update the active volume."""
         self._opacity = max(0.0, min(1.0, float(value)))
         self.toolbar.set_opacity(self._opacity)
         if self._grid is not None and self._display_mode == "volume":
@@ -417,7 +378,6 @@ class ThreeDVisPanel(QWidget):
         sync_temp: Optional[bool] = None,
         shared_pressure: Optional[bool] = None,
     ) -> None:
-        """Update 3D temperature/pressure shared-scale settings and refresh if loaded."""
         changed = False
         if sync_temp is not None and bool(sync_temp) != self._sync_temp_scale:
             self._sync_temp_scale = bool(sync_temp)
@@ -506,7 +466,6 @@ class ThreeDVisPanel(QWidget):
             ]
         )
 
-        # Allocate display scalars and surfaces lazily per field.
         self._volume_grids.clear()
         self._surface_meshes.clear()
         self._grid_vol = None
@@ -567,7 +526,6 @@ class ThreeDVisPanel(QWidget):
         ports_B=None,
         initial_field: Optional[str] = None,
     ) -> None:
-        """Attach a lazy 3D field loader and load only the active displayed field."""
         if dx is None or dy is None or dz is None:
             raise ValueError("set_field_source: dx/dy/dz are required")
         ordered = tuple(key for key in FIELD_ORDER if key in available_fields)
@@ -608,12 +566,6 @@ class ThreeDVisPanel(QWidget):
         ports_A=None,
         ports_B=None,
     ) -> None:
-        """Attach 3D fields of shape ``(Nx, Ny, Nz)`` to the panel.
-
-        ``dx``, ``dy``, ``dz`` are 1-D grid spacings in metres.
-        ``flow_dir=None`` hides Fluid A arrows; omitting it keeps ``+x`` arrows.
-        New fields show the simplified geometry. Call ``set_lattice_geometry`` to enable ``晶格``.
-        """
         if dx is None or dy is None or dz is None:
             raise ValueError("set_fields: dx/dy/dz are required")
         self._field_loader = None
@@ -668,10 +620,6 @@ class ThreeDVisPanel(QWidget):
         delta_levelset: float,
         result_id: str,
     ) -> None:
-        """Enable ``晶格`` for the loaded fields with the recorded topology and level-set offset.
-
-        Graded L keeps ``晶格`` disabled with its reason, because its phase rule is not defined.
-        """
         cell_field = self._ensure_field("L_mm")
         _cell, reason = lattice_cell_size(cell_field)
         if reason:
@@ -681,11 +629,9 @@ class ThreeDVisPanel(QWidget):
         self.toolbar.set_lattice_enabled(True)
 
     def geometry_mode(self) -> str:
-        """Return the geometry that the scene shows (``'simple'`` or ``'lattice'``)."""
         return self._geometry
 
     def set_watermark(self, text: Optional[str]) -> None:
-        """Show or clear an extrapolation warning watermark over the 3D viewport."""
         self._watermark_text = str(text).strip() if text else None
         if not self._watermark_text:
             self._watermark_label.clear()
@@ -696,28 +642,24 @@ class ThreeDVisPanel(QWidget):
         self._layout_overlays()
 
     def color_range_state(self) -> dict[str, Any]:
-        """Return a detached copy of the current color-range mode and limits."""
         return {
             "mode": self._scale_mode,
             "ranges": {key: list(limits) for key, limits in self._custom_clim.items()},
         }
 
     def restore_color_ranges(self, state: dict[str, Any]) -> None:
-        """Validate and apply saved color-range limits without mutating field data."""
         checked = validate_color_range_state(state)
         self._scale_mode = checked["mode"]
         self._custom_clim = {key: tuple(limits) for key, limits in checked["ranges"].items()}
         self._refresh_clim()
 
     def set_color_range_mode(self, mode: str) -> None:
-        """Switch between ``'global'``, ``'local'``, and ``'custom'`` color ranges."""
         if mode not in ("global", "local", "custom"):
             raise ValueError(f"Unsupported color range mode {mode!r}")
         self._scale_mode = mode
         self._refresh_clim()
 
     def set_custom_color_range(self, field_key: str, lo: float, hi: float) -> None:
-        """Set custom finite ``(lo, hi)`` color limits with ``hi > lo`` for one field."""
         if field_key not in PANEL_FIELD_SPECS:
             raise ValueError(f"Unknown field key {field_key!r}")
         low, high = float(lo), float(hi)
@@ -728,13 +670,11 @@ class ThreeDVisPanel(QWidget):
             self._refresh_clim()
 
     def refresh_colormaps(self) -> None:
-        """Re-render active 3D actors and colorbar with the current runtime colormap."""
         if self._grid is None or self._field is None:
             return
         self._rebuild_scene_for_ui()
 
     def apply_theme(self, tokens: Mapping[str, Any] | None = None) -> None:
-        """Apply current Style P2 theme tokens to overlays and VTK scene chrome."""
         theme = dict(get_theme())
         if tokens is not None:
             theme.update(tokens)
@@ -752,20 +692,12 @@ class ThreeDVisPanel(QWidget):
             self._update_port_chips()
 
     def _set_export_typography(self, enabled: bool) -> None:
-        """Switch axes triad and figure overlays between screen and export fonts."""
         self._apply_axes_triad_font(export=enabled)
         self.colorbar.set_export_mode(enabled)
         self.port_overlay.set_export_mode(enabled)
         self._apply_overlay_styles(get_theme(), export=enabled)
 
     def capture_image(self, *, scale: int = 1) -> QImage:
-        """Capture VTK pixels and visible figure overlays into one owned QImage.
-
-        Includes the VTK scene, ``PortChipOverlay``, ``StudioColorbarCard``,
-        and any active extrapolation watermark. Excludes interactive toolbars.
-        Forces a synchronous VTK render before reading pixels so hidden-panel
-        updates and export typography reach the captured framebuffer on macOS.
-        """
         was_suppressed = bool(self.plotter.suppress_rendering)
         self._set_export_typography(True)
         try:
@@ -826,7 +758,6 @@ class ThreeDVisPanel(QWidget):
                 self.plotter.render_window.Render()
 
     def cleanup(self) -> None:
-        """Release VTK observers and GL context idempotently."""
         if getattr(self, "_cleaned_up", False):
             return
         self._cleaned_up = True
@@ -850,10 +781,7 @@ class ThreeDVisPanel(QWidget):
             self._popup_dialogs.clear()
         self.plotter.close()
 
-    # ─────────────────────────── visibility & layout ──────────────────
-
     def _capture_overlays(self) -> list[QWidget]:
-        """Return visible figure-annotation overlays for unified image export."""
         return [
             widget
             for widget in (self.port_overlay, self.colorbar, self._watermark_label)
@@ -881,7 +809,6 @@ class ThreeDVisPanel(QWidget):
             tb_y = max(12, h - tb_h - 14)
             self.toolbar.setGeometry(tb_x, tb_y, tb_w, tb_h)
             obstacles.append(self.toolbar.geometry().adjusted(-8, -8, 8, 8))
-        # Stack the top-left cards: lattice build, lattice domain, watermark, then status.
         top = 12
         for card in (self.lattice_progress, self.lattice_card, self._watermark_label):
             if not card.isHidden():
@@ -936,8 +863,6 @@ class ThreeDVisPanel(QWidget):
         if not self._cleaned_up:
             self._pause_rendering()
 
-    # ─────────────────────────── hover & camera observers ─────────────
-
     def _clear_hover_status(self) -> None:
         if self._last_hover_text:
             if self._base_status_text:
@@ -950,7 +875,6 @@ class ThreeDVisPanel(QWidget):
             self._update_port_chips()
 
     def _on_mouse_move(self, obj, _event) -> None:
-        """Probe scalar values at cursor position on the active 3D data geometry."""
         if self._grid is None:
             return
         import time as _t_hover
@@ -995,8 +919,6 @@ class ThreeDVisPanel(QWidget):
             self._layout_overlays()
             self._last_hover_text = hover_text
 
-    # ─────────────────────────── toolbar callbacks ────────────────────
-
     def _on_toolbar_geometry_changed(self, mode: str) -> None:
         if mode == "lattice":
             self._request_lattice()
@@ -1029,10 +951,7 @@ class ThreeDVisPanel(QWidget):
         if self._display_mode == "volume":
             self._opacity_debounce.start()
 
-    # ─────────────────────────── camera framing & motion ──────────────
-
     def _apply_isometric_pose(self) -> None:
-        """Apply studio isometric framing matching the ux/final 3D screens."""
         Lx, Ly, Lz = self._L_mm
         ctr = np.array([Lx * 0.5, Ly * 0.5, Lz * 0.5], dtype=float)
         az = np.array([-0.46, 0.42, 1.00], dtype=float)
@@ -1045,7 +964,6 @@ class ThreeDVisPanel(QWidget):
         cam.view_angle = 27.0
 
     def set_view(self, preset: str) -> None:
-        """Snap camera to one of ``xy``, ``xz``, ``yz``, or ``iso``."""
         if preset not in CAMERA_PRESETS:
             raise ValueError(f"Unsupported camera preset {preset!r}; expected one of {CAMERA_PRESETS}")
         self._stop_camera_tween()
@@ -1065,7 +983,6 @@ class ThreeDVisPanel(QWidget):
         self.toolbar.set_camera_preset(preset)
 
     def fit_view(self, *, render: bool = True) -> None:
-        """Frame the current orientation using the actual viewport aspect."""
         if self._grid is None:
             return
         self._stop_camera_tween()
@@ -1107,10 +1024,7 @@ class ThreeDVisPanel(QWidget):
             cam.view_angle = end[3]
             self.toolbar.set_camera_preset(self._tween_preset)
 
-    # ─────────────────────────── opacity & color limits ───────────────
-
     def _opacity_ramp(self) -> tuple[float, float]:
-        """Return ``(lo_alpha, hi_alpha)`` opacity endpoints for ray-cast volume mode."""
         if self._opacity <= 1e-6:
             return 0.0, 0.0
         if self._field in ("vmag", "vmag_B"):
@@ -1118,7 +1032,6 @@ class ThreeDVisPanel(QWidget):
         return self._opacity * 0.4, self._opacity
 
     def _apply_opacity_now(self) -> None:
-        """Apply current ``self._opacity`` to the active volume actor and render once."""
         if (
             self._display_mode == "volume"
             and self._volume_actor is not None
@@ -1139,7 +1052,6 @@ class ThreeDVisPanel(QWidget):
         self._rebuild_scene_for_ui()
 
     def _build_global_clim(self) -> dict[str, tuple[float, float]]:
-        """Compute global color limits honoring shared temperature and pressure toggles."""
         clim = dict(zip(self._arrays, field_color_limits(list(self._arrays.values()))))
         shared_groups = []
         if self._sync_temp_scale:
@@ -1156,7 +1068,6 @@ class ThreeDVisPanel(QWidget):
         return clim
 
     def _clim_for(self, fkey: str) -> tuple[float, float]:
-        """Resolve ``(lo, hi)`` limits for one field under the active range mode."""
         if self._scale_mode == "custom":
             return self._custom_clim.get(fkey, self._global_clim.get(fkey, (0.0, 1.0)))
         if (
@@ -1190,13 +1101,10 @@ class ThreeDVisPanel(QWidget):
         self._rebuild_scene_for_ui()
 
     def _rebuild_scene_for_ui(self) -> None:
-        """Rebuild scene for interactive UI slots; status already shows any failure."""
         try:
             self._rebuild_scene(render=True)
         except Exception:
             return
-
-    # ─────────────────────────── scene rendering ──────────────────────
 
     def _render_placeholder(self) -> None:
         pl = self.plotter
@@ -1350,7 +1258,6 @@ class ThreeDVisPanel(QWidget):
         return ()
 
     def _add_flow_glyph(self) -> None:
-        """Outline solved openings, draw outward arrows, and record world anchors."""
         if self._grid is None:
             return
         pl = self.plotter
@@ -1474,7 +1381,6 @@ class ThreeDVisPanel(QWidget):
         self.port_overlay.set_anchors(anchors)
 
     def _build_volume_grid(self) -> tuple[pv.RectilinearGrid, float]:
-        """Cache physical cell-centre display scalars for VTK interpolation."""
         if self._field in self._volume_grids:
             return self._volume_grids[self._field]
         field = self._arrays[self._field]
@@ -1485,7 +1391,6 @@ class ThreeDVisPanel(QWidget):
         return result
 
     def _build_surface_mesh(self, vol_grid: pv.RectilinearGrid) -> pv.PolyData:
-        """Cache the extracted outer-surface mesh for the active field."""
         if self._field in self._surface_meshes:
             return self._surface_meshes[self._field]
         surf = vol_grid.extract_surface(algorithm="dataset_surface")
@@ -1644,7 +1549,6 @@ class ThreeDVisPanel(QWidget):
         self._add_domain_edges(0.32 if get_theme_name() == "light" else 0.58, line_width=1.0)
 
     def _render_lattice_actors(self, cmap: str, clim: tuple[float, float]) -> None:
-        # A phase domain can be empty, for example at a large level-set offset. Show only the box edges.
         if self._lattice_mesh.n_cells:
             actor = self.plotter.add_mesh(
                 self._lattice_mesh,
@@ -1670,10 +1574,7 @@ class ThreeDVisPanel(QWidget):
         )
         self.lattice_card.show()
 
-    # ─────────────────────────── lattice geometry ─────────────────────
-
     def _reset_lattice(self, reason: str) -> None:
-        """Stop lattice work, show the simplified geometry and disable ``晶格`` with a reason."""
         self._lattice.cancel()
         self._lattice_pending = None
         self._lattice_source = None
@@ -1684,7 +1585,6 @@ class ThreeDVisPanel(QWidget):
         self.toolbar.set_lattice_enabled(False, reason)
 
     def _request_lattice(self) -> None:
-        """Submit the active field and detail. The current scene stays until the mesh is ready."""
         topology, delta, result_id = self._lattice_source
         phase = _LATTICE_PHASE[PANEL_FIELD_SPECS[self._field].phase]
         dx, dy, dz = self._widths_m
@@ -1705,7 +1605,6 @@ class ThreeDVisPanel(QWidget):
                 detail=detail,
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            # A deferred field can fail before submission. Keep the toolbar on the scene that is shown.
             self._lattice.cancel()
             self._restore_shown_lattice()
             self._show_field_load_error(exc)
@@ -1741,7 +1640,6 @@ class ThreeDVisPanel(QWidget):
         self._layout_overlays()
 
     def _cancel_lattice(self) -> None:
-        """Stop the pending build. Keep the scene and the field that are on the screen."""
         self._lattice.cancel()
         self._restore_shown_lattice()
         self._layout_overlays()
@@ -1765,7 +1663,6 @@ class ThreeDVisPanel(QWidget):
         self.colorbar.show()
 
     def _rebuild_scene(self, render: bool = True) -> None:
-        """Rebuild the active simplified 3D actors and colorbar in one render batch."""
         if self._grid is None or self._field is None:
             return
         if self._lattice_pending is not None or self._geometry == "lattice":
@@ -1789,7 +1686,6 @@ class ThreeDVisPanel(QWidget):
             if lattice:
                 self._render_lattice_actors(cmap, clim)
             elif self._geometry == "lattice":
-                # A cleared scene during a field change shows the simplified scene until the mesh is ready.
                 self.lattice_card.hide()
                 self._render_surface_actors(self._grid_vol, cmap, clim)
             elif self._display_mode == "surface":
@@ -1816,15 +1712,11 @@ class ThreeDVisPanel(QWidget):
             self.plotter.render()
             self._update_port_chips()
 
-    # ─────────────────────────── slice & status helpers ───────────────
-
     def _slice_index(self, axis: str, coord_mm: float) -> int:
-        """Map a physical coordinate in mm to the nearest cell centre index."""
         centres = {"x": self._cx_mm, "y": self._cy_mm, "z": self._cz_mm}[axis]
         return int(np.argmin(np.abs(centres - coord_mm)))
 
     def _snap_slice_coord(self, axis: str, coord_mm: float) -> float:
-        """Return the physical cell centre closest to ``coord_mm`` along ``axis``."""
         centres = {"x": self._cx_mm, "y": self._cy_mm, "z": self._cz_mm}[axis]
         return float(centres[self._slice_index(axis, coord_mm)])
 

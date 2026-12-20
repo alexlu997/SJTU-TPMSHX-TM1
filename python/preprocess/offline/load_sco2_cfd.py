@@ -1,73 +1,3 @@
-"""Load sCO2 unit-cell CFD data (2026-07 campaign, smooth wall).
-
-Dataset: ``data/raw_data/cfd/sco2/{Diamond,Gyroid}/``; current file mapping is
-in docs/data-catalog.md. The recorded 2026-07 setup is smooth wall, RANS,
-no gravity, Twall = Tref + 50 K. Its historical post-processing column schema
-matches the water-cfd-raw source, now ``cfd/water/water_DG_cfd_results_legacy.xlsx``
-(historical comparison code is indexed in ``docs/history/legacy-models.md``).
-
-Two loaders (``lattice`` = 'Diamond' | 'Gyroid'):
-
-``load_core(lattice)``     — 1 row per case (core = 3 periods). D-F basis.
-``load_segments(lattice)`` — 3 rows per case (per-period slices) with LOCAL
-                      bulk properties re-evaluated by CoolProp at
-                      (P, T_b_local). Basis for Nu-correlation work
-                      (near-critical cases cross the cp spike WITHIN the
-                      core, so core-averaged properties smear it;
-                      per-segment is the resolution limit of this dataset).
-
-Conventions (repo, NOT the CSV's own):
-    t_mm       real wall thickness, auto-detected from
-               ``wall_thickness_mm``: older exports store the t-code 3..6
-               (÷10), the 2026-07-23 exports store real mm 0.3..0.6 as-is;
-               ``attach_geometry`` decides per row on whether the value
-               exceeds 1.0.
-    Dh_m       from ``tpms_calc.geometry`` — every downstream consumer
-               (solver, correlations) uses the tpms_calc value, so the fit
-               MUST share it or the correlation misapplies in the solver.
-               Raw CSV Dh kept as ``Dh_cfd_m``.
-               2026-07-22 RETRO-VALIDATION: the corrected upload's
-               mesh-measured Dh now agrees with tpms_calc to 0.43% on
-               Gyroid (the OLD export ran +5.8% median / +10.2% max), and
-               on Diamond to 0.12% median / 0.24% max at N=256 — i.e. the
-               override was right and the old mesh Dh was the error.
-
-               ⚠ FLOW-DATA INCONSISTENCY (NOT a geometry error) —
-               Diamond D_7_3 / D_7_4 / D_7_5. Re-adjudicated 2026-07-23
-               with the corrected upload; SUPERSEDES the earlier
-               "bad mesh / thin walls" call, which was WRONG (it was
-               misled by the old export's Dh being off in lock-step).
-               The GEOMETRY is correct on all 20: the mesh's own wetted
-               area A_wall gives A_0 matching tpms_calc to 0.4% for every
-               geometry INCLUDING these three (Um-independent check), and
-               the file Dh now matches to <0.3%. The single remaining
-               anomaly is a MASS-BALANCE gap in the flow data:
-               mdot/(rho·Um·L²) exceeds the true (geometric) porosity by
-               +3.9 / +5.4 / +7.3% on these three, i.e. reported mdot and
-               Um don't close continuity with the correct geometry.
-               Whether Um is ~5% low or mdot is ~5% high can't be settled
-               from the CSV alone (the Re and energy-balance cross-checks
-               are circular — Re_nominal and Q_core are derived from Um and
-               mdot respectively). CONSEQUENCE for fits:
-                 Nu = h·Dh/k          — ordinate has no direct velocity term.
-                 Re = rho·Um·Dh/mu    — uses Um → these 3 shift ~±5% along
-                 f  = dpdl·Dh/(ρU²/2)   the Re axis / f by ~10% IF Um (not
-                                        mdot) is the wrong one.
-               Nu(Re) still inherits the uncertain Re coordinate. Flag
-               D_7_3/4/5 for both Nu(Re) and f pending confirmation of mdot/Um.
-    Re / Nu / f  recomputed from raw physical quantities (Um, h, dp) with
-               the repo Dh. CSV's own Re kept as ``Re_nominal`` (case-matrix
-               label) — do not fit against it.
-    u          interstitial (in-pore) mean velocity = CSV ``Um_m_s``.
-    f          Darcy: f = (dp/L) · Dh / (ρ·u²/2).
-
-Pressure attachment: the CSVs do not store the operating pressure; it is
-uniquely encoded in Tref's two decimals (campaign design anchors Tref to
-the pseudocritical line T_pc(P); CoolProp max-cp check matches the grid
-digit-for-digit). ``_P_BY_CENTS`` below. A CoolProp ρ(Tref, P) guard
-verifies every unique property state on load and fails loudly on mismatch,
-so a future upload with a new pressure level cannot be silently mis-tagged.
-"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -84,20 +14,7 @@ _log = get_logger(__name__)
 DATA_ROOT = SOURCE_ROOT / "data" / "raw_data" / 'cfd/sco2'
 LATTICES = ("Diamond", "Gyroid")
 
-
 def _resolve_csv(lattice: str, kind: str) -> Path:
-    """Locate the core / segment CSV for a lattice by CONTENT, not filename.
-
-    kind: 'core' (one row per case) or 'seg' (per-period rows).
-
-    Filenames are NOT reliable across uploads: the 2026-07-22/23 exports
-    (``{lat}三个胞元平均/独立数据*.csv``) and the 2026-07-15 exports
-    (``tpms_core_summary.../tpms_period_segments...csv``) coexist, and worse,
-    the new Diamond files have their 平均(avg)/独立(indep) labels SWAPPED
-    vs their contents (平均数据 actually holds the per-segment rows) while
-    Gyroid's do not. So classify by the tell-tale ``segment`` column: the
-    per-period export has it, the core-summary export does not.
-    """
     if lattice not in LATTICES:
         raise ValueError(f"lattice must be one of {LATTICES}, got {lattice!r}")
     d = DATA_ROOT / lattice
@@ -116,22 +33,14 @@ def _resolve_csv(lattice: str, kind: str) -> Path:
             f"(core = has Nu_core/Darcy_f_core; seg = has a `segment` column.)")
     return hit
 
-# Tref cents -> operating pressure [MPa]. Confirmed by data provider
-# (2026-07-15) + CoolProp rho-inversion; see dataset README.
 _P_BY_CENTS = {82: 8.0, 16: 10.0, 12: 12.0, 48: 15.0}
-# Pseudocritical temperature at each pressure [K] (CoolProp max-cp point;
-# identical to the campaign's Tref anchor values).
 _TPC_BY_P = {8.0: 307.82, 10.0: 318.16, 12.0: 327.12, 15.0: 337.48}
 
 _RHO_GUARD_RTOL = 0.01   # CoolProp vs CSV reference density
 
-# Nu-fit hygiene: period-1 slice is entrance-affected (Nu ~13% low vs
-# periods 2/3 which agree to ~1%); drop it by default in load_segments.
 ENTRANCE_SEGMENT = 1
 
-
 def _attach_pressure(df: pd.DataFrame) -> pd.DataFrame:
-    """Add P_MPa / P_Pa / Tpc_K / dT_pc from the Tref decimal encoding."""
     cents = (df["Tref"] * 100).round().astype(int) % 100
     unknown = sorted(set(cents.unique()) - set(_P_BY_CENTS))
     if unknown:
@@ -146,9 +55,7 @@ def _attach_pressure(df: pd.DataFrame) -> pd.DataFrame:
     out["dT_pc"] = (out["Tref"] - out["Tpc_K"]).round(2)
     return out
 
-
 def _verify_rho_guard(df: pd.DataFrame) -> None:
-    """CoolProp rho(Tref, P) must reproduce the CSV reference density."""
     from CoolProp.CoolProp import PropsSI
 
     rho_csv = df["rho_kg_m3"].to_numpy()
@@ -158,7 +65,6 @@ def _verify_rho_guard(df: pd.DataFrame) -> None:
                                 axis=0, return_inverse=True)
     rho_cp = np.atleast_1d(PropsSI("D", "T", states[:, 0],
                                  "P", states[:, 1], "CO2"))
-    # Reuse each EOS state, but compare every row that will enter Re/f.
     rel = np.abs(rho_cp[inverse.reshape(-1)] - rho_csv) / rho_csv
     if rel.max() > _RHO_GUARD_RTOL:
         bad = df.iloc[int(np.argmax(rel))]
@@ -170,9 +76,7 @@ def _verify_rho_guard(df: pd.DataFrame) -> None:
     _log.info(f"  pressure-map rho guard OK: {len(states)} states, "
               f"max dev {rel.max():.3%}")
 
-
 def _attach_geometry(df: pd.DataFrame, lattice: str) -> pd.DataFrame:
-    """Real t_mm plus repo-convention eps / eps_f / Dh (tpms_calc)."""
     out = df
     expected_code = {"Diamond": "D", "Gyroid": "G"}[lattice]
     codes = set(out["lattice"].unique())
@@ -181,18 +85,7 @@ def _attach_geometry(df: pd.DataFrame, lattice: str) -> pd.DataFrame:
                          f"wrong folder contents?")
     return attach_geometry(out, lattice)
 
-
 def load_core(lattice: str = "Diamond", *, source=None) -> pd.DataFrame:
-    """Core-summary rows (1/case) with repo-convention Re / f / Nu.
-
-    Adds:
-        tpms       lattice name ('Diamond' / 'Gyroid')
-        A_flow_m2  open flow area = mdot / (rho_ref · Um)
-        G_kg_m2s   mass flux = mdot / A_flow
-        dpdl_Pa_m  dp_core / core_length
-        Re, f, Nu  repo-Dh conventions (reference properties at Tref)
-        Re_nominal CSV case-matrix Re label
-    """
     if lattice not in LATTICES:
         raise ValueError(f'lattice must be one of {LATTICES}, got {lattice!r}')
     df = pd.read_csv(_resolve_csv(lattice, "core") if source is None else source)
@@ -221,30 +114,8 @@ def load_core(lattice: str = "Diamond", *, source=None) -> pd.DataFrame:
               f"P {sorted(df['P_MPa'].unique())} MPa")
     return df
 
-
 def load_segments(lattice: str = "Diamond",
                   drop_entrance: bool = True, *, source=None) -> pd.DataFrame:
-    """Per-period rows with LOCAL bulk / wall properties (CoolProp).
-
-    Local reduction (standard variable-property convention):
-        T_b     = (Tin + Tout)/2         (segment ΔT is a few K; the
-                  arithmetic mean vs enthalpy mean difference is below the
-                  plane-averaging noise at this slice length)
-        rho_b, mu_b, cp_b, k_b, Pr_b  at (T_b, P)
-        Re_b    = G · Dh / mu_b          (G from the case's mdot/A_flow)
-        Nu_b    = h_seg · Dh / k_b
-        rho_w, mu_w, k_w  at (Twall, P)
-        cp_bar  = (h(Twall) − h(T_b)) / (Twall − T_b)   [Jackson integrated cp]
-
-    Identifiability caveat (fit scripts rely on this): Twall − Tref is 50 K
-    for EVERY case, so wall/bulk property ratios are near-deterministic
-    functions of the bulk state — log(k_w/k_b) and log(rho_w/rho_b)
-    correlate −1.00 / −0.97 with log(Pr_b). Only mu_w/mu_b (corr −0.69)
-    carries usable independent signal; any fitted wall-ratio exponent is
-    conditional on ΔT ≈ 50 K until a ΔT sweep is uploaded.
-
-    drop_entrance: drop period-1 slices (entrance-affected, see module doc).
-    """
     from CoolProp.CoolProp import PropsSI
 
     if lattice not in LATTICES:
@@ -259,7 +130,6 @@ def load_segments(lattice: str = "Diamond",
     if drop_entrance:
         seg = seg[seg["segment"] != ENTRANCE_SEGMENT].reset_index(drop=True)
 
-    # case-level mass flux with reference properties (G is x-independent)
     seg["A_flow_m2"] = seg["mdot_in_kg_s"] / (seg["rho_kg_m3"] * seg["Um_m_s"])
     seg["G_kg_m2s"] = seg["mdot_in_kg_s"] / seg["A_flow_m2"]
 

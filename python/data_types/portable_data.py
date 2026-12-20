@@ -1,8 +1,6 @@
-"""Detach immutable contract data for private execution state."""
 from collections.abc import Mapping
 
 import numpy as np
-
 
 def mutable_data(value):
     if isinstance(value, Mapping):

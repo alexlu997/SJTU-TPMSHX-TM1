@@ -1,17 +1,13 @@
-"""Shared configurations and checks for the native preparation tests."""
 import numpy as np
 
 from tm1.cpp_interface import extensions
 from tm1.data_types.compute_config import ComputeConfig, ZoneInputConfig
 from tests.python.solver_tm1.test_prepared_zoned_thermal_2d import _config
 
-
 def _library_path():
     return str(extensions.load('preparation').path)
 
-
 def supply_sigmoid_table(monkeypatch, table):
-    """Pack the private axes, table values and flags for a real sigmoid operation."""
     from tm1.cpp_interface import native_preparation
 
     original = native_preparation.pack_input
@@ -27,13 +23,11 @@ def supply_sigmoid_table(monkeypatch, table):
 
     monkeypatch.setattr(native_preparation, 'pack_input', pack)
 
-
 def _same(actual, expected, name):
     actual = np.asarray(actual, dtype=np.float64)
     expected = np.asarray(expected, dtype=np.float64)
     assert actual.shape == expected.shape, name
     np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64), err_msg=name)
-
 
 def _configuration_fluids(topology, pair, mode='cfd_smooth'):
     config = ComputeConfig()
@@ -57,12 +51,10 @@ def _configuration_fluids(topology, pair, mode='cfd_smooth'):
                 fluid.u_mps = sum(bounds) / 2.
     return config
 
-
 def _configuration_mass_flow(topology='Gyroid', pair=('air', 'water'), mode='cfd_smooth'):
     config = _configuration_fluids(topology, pair, mode)
     config.geometry.Lz_m = .042
     return config
-
 
 def _configuration_continuous(topology='Gyroid', pair=('air', 'water'), mode='cfd_smooth', *, nx=4, ny=5, mirror=True, order=3):
     config = _configuration_mass_flow(topology, pair, mode)
@@ -72,7 +64,6 @@ def _configuration_continuous(topology='Gyroid', pair=('air', 'water'), mode='cf
         x_decision=[float(value) for value in np.r_[np.linspace(4.2, 7.8, count), np.linspace(.57, .32, count)]])
     config.zones = ZoneInputConfig(enabled=True, axis='continuous', config=spec)
     return config
-
 
 def _configuration_sigmoid(topology='Gyroid', *, constant=False):
     config = _config('grid')
@@ -84,7 +75,6 @@ def _configuration_sigmoid(topology='Gyroid', *, constant=False):
     config.zones.pareto_x_decision = np.column_stack((lengths, walls)).ravel().tolist()
     return config
 
-
 def _configuration_spatial(mode, topology='Gyroid'):
     config = _configuration_sigmoid(topology) if mode == 'sigmoid' else _config(mode)
     config.geometry.tpms = topology
@@ -93,17 +83,14 @@ def _configuration_spatial(mode, topology='Gyroid'):
     config.geometry.Lz_m = .042
     return config
 
-
 def _configuration_3d(topology='Gyroid', pair=('air', 'water'), mode='cfd_smooth'):
     config = _configuration_fluids(topology, pair, mode)
     config.geometry.Lz_m = .042
     config.solver.Nx, config.solver.Ny, config.solver.Nz = 6, 5, 4
     return config
 
-
 def _configuration_spatial_3d(topology='Gyroid', pair=('air', 'water'), *, spatial=True, delta=.12,
                               mode='cfd_smooth'):
-    """Return a 3D grid-zone configuration, or a uniform one when spatial is false."""
     config = _configuration_3d(topology, pair, mode)
     config.geometry.delta_levelset = delta
     if spatial:
@@ -113,10 +100,8 @@ def _configuration_spatial_3d(topology='Gyroid', pair=('air', 'water'), *, spati
             dict(x0=0., x1=1., y0=.4, y1=.6, L=5.5, t=.42)]})
     return config
 
-
 def _configuration_continuous_3d(topology='Gyroid', pair=('air', 'water'), mode='cfd_smooth', *,
                                  nx=4, ny=5, nz=None, mirror=True, order=3):
-    """Return a 3D continuous-field configuration. Without nz, the XY field extrudes along z."""
     config = _configuration_3d(topology, pair, mode)
     count = nx * ((ny + 1) // 2 if mirror else ny) * (1 if nz is None else nz)
     spec = dict(n_ctrl_x=nx, n_ctrl_y=ny, symmetric_y=mirror, spline_order=order,

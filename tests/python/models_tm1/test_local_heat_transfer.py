@@ -1,11 +1,9 @@
-"""Speed, Nu and local-property invariants of the shared local heat-transfer closure."""
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from tests.python.local_heat_transfer_reference import local_nusselt, local_speed
-
 
 def test_speed_is_axis_independent_and_has_the_2d_limit():
     u = np.array([3., 0., 0., -5.])
@@ -18,7 +16,6 @@ def test_speed_is_axis_independent_and_has_the_2d_limit():
     np.testing.assert_array_equal(local_speed(u, v, np.zeros_like(w)), local_speed(u, v))
     for field, original in zip((u, v, w), originals):
         np.testing.assert_array_equal(field, original)
-
 
 def test_local_nusselt_clamps_both_bounds_without_mutating_inputs():
     from tm1.physical_models.nu_correlations import NU_LAM_FLOOR
@@ -38,7 +35,6 @@ def test_local_nusselt_clamps_both_bounds_without_mutating_inputs():
     np.testing.assert_array_equal(reynolds, original)
     np.testing.assert_array_equal(raw_nu, [[0., 4., 5., 8.]])
 
-
 @pytest.mark.parametrize('fluid,Pr', [('air', None), ('water', 7.)])
 def test_local_nusselt_matches_real_scalar_model_calls(fluid, Pr):
     from tm1.physical_models.fluid_props import get
@@ -51,9 +47,7 @@ def test_local_nusselt_matches_real_scalar_model_calls(fluid, Pr):
               for Re in reynolds.flat]
     np.testing.assert_array_equal(np.asarray(actual).reshape(reynolds.shape), expected)
 
-
 def test_d3_sco2_hv_uses_local_temperature_props():
-    # No effective parameter selection: both paths use the smooth CFD base.
     from tests.python.local_heat_transfer_reference import real_fluid_hv_local_field
     from tests.python.nu_reference import nu_sco2_topo
     from tests.python import eos_reference
@@ -67,7 +61,6 @@ def test_d3_sco2_hv_uses_local_temperature_props():
 
     hv = real_fluid_hv_local_field(T_field, pressure, u_abs, A_0, D_h_m, 'Diamond', 7.0)
 
-    # frozen-at-inlet h_v (what the buggy scalar path applies to EVERY cell)
     rho_i = eos_reference.sco2_prop('D', T_in, pressure)
     mu_i = eos_reference.sco2_prop('V', T_in, pressure)
     k_i = eos_reference.sco2_prop('L', T_in, pressure)
@@ -76,7 +69,5 @@ def test_d3_sco2_hv_uses_local_temperature_props():
     Nu_i = nu_sco2_topo('Diamond', max(Re_i, 1.0), Pr_i, 7.0, D_h_m * 1000.0)
     hv_frozen = A_0 * Nu_i * k_i / D_h_m
 
-    # cells at the inlet state match the frozen value (no spurious change)
     assert hv[0, 0, 0] == pytest.approx(hv_frozen, rel=1e-9)
-    # the departed cell differs by a large factor (the frozen-prop bias)
     assert abs(hv[1, 1, 1] - hv_frozen) / hv_frozen > 0.20

@@ -1,7 +1,3 @@
-"""快速设计 CLI 选项: auto (枚举选胞元) / fixed (指定胞元只定外形)。
-
-applications/cli/design.py runs the route handler with these arguments.
-"""
 from __future__ import annotations
 import argparse, math
 from pathlib import Path
@@ -22,7 +18,6 @@ def _parse_nodes(s):          # "Diamond,Gyroid:6,7:0.4,0.5"
                 t_wall_mm=[float(x) for x in ts.split(",")])
 
 def route_values(argv=None):
-    """Parse the CLI options and return the validated quick_design.search arguments and the RunControl."""
     default_rho = str(sizing.RHO_S).removesuffix(".0")
     default_ks = str(sizing.K_STEEL).removesuffix(".0")
     ap = argparse.ArgumentParser(prog="main.py design", description="TPMS 快速设计 (单模块)")

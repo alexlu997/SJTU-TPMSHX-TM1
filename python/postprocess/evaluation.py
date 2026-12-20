@@ -1,4 +1,3 @@
-"""Build public reports from the recorded field result and the native query."""
 from collections.abc import Mapping
 from uuid import uuid4
 
@@ -7,12 +6,9 @@ from tm1.data_types.metric_spec import MetricSpec
 from tm1.data_types.performance_result import MetricValue, PerformanceResult
 from tm1.data_types.persistence_validation import validate_result_declarations
 
-
 def _declaration_dimension(result, query):
     metadata = result.metadata
     dimension = result.grid.get('dimension', metadata.get('dimension'))
-    # The native result extension accepts primary sides, integer dimensions and ASCII text without NUL.
-    # Other host values keep their original comparison and exception semantics.
     def label(value):
         return type(value) is str and '\0' not in value and value.isascii()
 
@@ -29,10 +25,8 @@ def _declaration_dimension(result, query):
         return validate_result_declarations(result)
     return dimension
 
-
 def _raw_field_names(fields):
     return tuple(name for name in fields if not name.endswith('_display'))
-
 
 def _validated_query(result, query, metric_spec=None):
     try:
@@ -45,30 +39,24 @@ def _validated_query(result, query, metric_spec=None):
                    for name, value, spec, status, reason in rows}
         return PerformanceResult(str(uuid4()), result.result_id, metrics, qualification)
     except Exception:
-        # Archived mappings retain their declaration error order on failure.
         validate_result_declarations(result)
         raise
 
-
 def evaluate(result, metric_spec=None):
     return _validated_query(result, result_evaluation.METRICS, metric_spec)
-
 
 def evaluate_applicability(result):
     report, _ = result_evaluation.query_result(
         result, result_evaluation.APPLICABILITY, _declaration_dimension, _raw_field_names)
     return _restore_applicability_fields(report, result.metadata.get('applicability_evidence'))
 
-
 def evaluate_physical_balance(result):
     return _validated_query(result, result_evaluation.PHYSICAL_BALANCE)
-
 
 def evaluate_qualification(result, metrics):
     report, _ = result_evaluation.query_result(
         result, result_evaluation.QUALIFICATION, _declaration_dimension, _raw_field_names, metrics=metrics)
     return _restore_qualification_fields(report, result)
-
 
 def _restore_applicability_fields(report, evidence):
     if evidence is None or 'checks' not in report:
@@ -87,7 +75,6 @@ def _restore_applicability_fields(report, evidence):
     report['scope_notes'] = evidence['scope_notes']
     return report
 
-
 def _restore_missing(rows, evidence):
     output = []
     for row in rows:
@@ -99,7 +86,6 @@ def _restore_missing(rows, evidence):
         else:
             output.append(row)
     return output
-
 
 def _restore_qualification_fields(report, result):
     convergence = report['convergence']
@@ -121,7 +107,6 @@ def _restore_qualification_fields(report, result):
             application['missing'] = _restore_missing(application['missing'], evidence)
             application['scope_notes'] = evidence['scope_notes']
     return report
-
 
 def _restore_balance_fields(report, result):
     report['physical_dimension'] = result.grid.get('dimension', result.metadata.get('dimension'))

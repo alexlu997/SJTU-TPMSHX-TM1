@@ -1,16 +1,12 @@
-"""Read fixed model data without importing numerical implementations."""
 from importlib.resources import files
 import json
 import math
 from threading import Lock
 
-
 CO2_RESOURCE = files('tm1.model_configs') / 'co2_segment2_v1.json'
 _packaged_data = {}
 _resource_lock = Lock()
 
-
-# These versions identify the extracted V2 formulas, not experimental accuracy.
 MODEL_VERSIONS = {
     'quick_design': 'v2-5f1cafb',
     'fluid': 'v2-5f1cafb',
@@ -19,7 +15,6 @@ MODEL_VERSIONS = {
     'geometry': 'v2-5f1cafb',
     'darcy_forchheimer': 'cfd_full_core_3cell_fixed_v2',
 }
-
 
 _SCALARS = {
     'constants': ('gas_constant', 'air_molar_mass', 'standard_pressure_pa',
@@ -43,11 +38,9 @@ _VECTORS = {
     'design_nu_reference_states': {'water': 2, 'sco2': 2},
 }
 
-
 def _number(value, name):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f'{name} must be a finite number')
-
 
 def _vector(value, size, name):
     if not isinstance(value, list) or len(value) != size:
@@ -55,22 +48,18 @@ def _vector(value, size, name):
     for item in value:
         _number(item, name)
 
-
 def _cached_resource(reader):
     with _resource_lock:
         if reader not in _packaged_data:
             _packaged_data[reader] = reader()
         return _packaged_data[reader]
 
-
 def _copy_json(value):
-    """Copy the containers in a validated JSON value."""
     if isinstance(value, dict):
         return {key: _copy_json(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_copy_json(item) for item in value]
     return value
-
 
 def _read_model_parameters():
     data = json.loads((files('tm1.model_configs') / 'model_parameters_v1.json').read_text(encoding='utf-8'))
@@ -147,44 +136,31 @@ def _read_model_parameters():
         raise ValueError('CO2 application version is required')
     return data
 
-
 def load_model_parameters():
-    """Return a fresh copy of the validated model parameters."""
     return _copy_json(_cached_resource(_read_model_parameters))
 
-
 def air_max_pressure_pa():
-    """Return the exclusive upper pressure limit in Pa for ideal-gas air inlets."""
     return float(_cached_resource(_read_model_parameters)['air']['max_pressure_Pa'])
 
-
 def air_pressure_limit_error(side=None):
-    """Return the air inlet pressure error text with the configured limit and unit."""
     limit_mpa = air_max_pressure_pa() / 1e6
     prefix = (f'Air fluid {side}' if side in ('A', 'B')
               else f'Air {side}' if side else 'Air')
     return f'{prefix} inlet pressure must be < {limit_mpa:g} MPa'
 
-
 def air_pressure_limit_error_zh(side=None):
-    """Return the Chinese GUI air inlet pressure error text from the same limit."""
     limit_mpa = air_max_pressure_pa() / 1e6
     prefix = (f'空气流体 {side} ' if side in ('A', 'B')
               else f'空气{side}' if side else '空气')
     return f'{prefix}入口压力须 < {limit_mpa:g} MPa'
 
-
 def load_quick_design_parameters():
-    """Return fresh Quick Design defaults with unresolved optional controls."""
     return _copy_json(_cached_resource(_read_model_parameters)['quick_design'])
 
-
 def load_co2_coefficients(path=None):
-    """Return fresh coefficients. Read and validate an explicit source on each call."""
     if path is None:
         return _copy_json(_cached_resource(_read_co2_coefficients))
     return _read_co2_coefficients(path)
-
 
 def _read_co2_coefficients(path=None):
     source = CO2_RESOURCE if path is None else path
@@ -211,25 +187,19 @@ def _read_co2_coefficients(path=None):
             raise ValueError('CO2 Nu requires five finite coefficients')
     return data
 
-
 def df_geometry_limits(domain, separator):
     length, wall = domain['L_nodes_mm'], domain['t_nodes_mm']
     return (f'{length[0]:g} <= L <= {length[-1]:g} mm' + separator
             + f'{wall[0]:g} <= t <= {wall[-1]:g} mm')
 
-
 def fixed_geometry_error():
     domain = _cached_resource(_read_preparation_df_parameters)['domain']
     return 'geometry is outside the fixed sCO2 CFD grid: ' + df_geometry_limits(domain, ' and ')
 
-
 def load_preparation_df_parameters():
-    """Return a fresh copy of the validated preparation data."""
     return _copy_json(_cached_resource(_read_preparation_df_parameters))
 
-
 def df_transfer_flag_name(label: str) -> str | None:
-    """Match the complete recorded reason to a known transfer flag."""
     hx = _cached_resource(_read_preparation_df_parameters)['hx']
     return {
         'size transfer': 'size_transfer',
@@ -237,7 +207,6 @@ def df_transfer_flag_name(label: str) -> str | None:
         'geometry transfer of drag calibration (water, single geometry source)': 'geometry_extrapolation',
         hx['gyroid_air_geometry_transfer']: 'geometry_extrapolation',
     }.get(label)
-
 
 def _read_preparation_df_parameters():
     data = json.loads((files('tm1.model_configs') / 'preparation_df_v1.json').read_text(encoding='utf-8'))

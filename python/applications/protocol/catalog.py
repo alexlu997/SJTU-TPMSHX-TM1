@@ -1,4 +1,3 @@
-"""Resolve worker operations and route handlers with lightweight payload checks."""
 from importlib import import_module
 from math import isfinite
 
@@ -18,8 +17,6 @@ _OPERATIONS = {
     'model.tpms_point': ('tm1.applications.worker.query.tpms_point', ('topology', 'L_cell_mm', 't_wall_mm', 'k_s_W_mK', 'u_mps', 'T_in_K', 'P_in_Pa', 'fluid', 'sco2_nu', 'co2_geometry', 'df_mode')),
     'optimization.load_design': ('tm1.applications.optimization.optimization_job.load_design', ('study_dir', 'design_index', 'current_config')),
     'protocol.hello': ('tm1.applications.worker.control.hello', ('client', 'protocols')),
-    'record.list': ('tm1.applications.worker.record_scope.list_records', ()),
-    'record.read': ('tm1.applications.worker.record_scope.read_record', ('ref',)),
 }
 
 _ROUTES = {
@@ -44,7 +41,6 @@ _PRIVATE = {
     'sys.shutdown': (),
 }
 
-
 def _check_finite(value, path):
     if isinstance(value, float) and not isfinite(value):
         raise ProtocolError(-32602, 'protocol.invalid_arguments', f'{path}: nonfinite number', path=path)
@@ -54,7 +50,6 @@ def _check_finite(value, path):
     elif isinstance(value, list):
         for i, v in enumerate(value):
             _check_finite(v, f'{path}.{i}')
-
 
 class Catalog:
     def __init__(self):

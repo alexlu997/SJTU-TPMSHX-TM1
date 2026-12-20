@@ -1,4 +1,3 @@
-"""Map recorded qualification, range, study, and screening evidence to claim fields."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -67,7 +66,6 @@ _QUICK_RANGE_GROUPS: dict[str, str] = {
     "design-nu-representative-pr": "final",
 }
 
-
 def _optional_bool(value: Any, name: str) -> bool | None:
     if value is None:
         return None
@@ -75,41 +73,34 @@ def _optional_bool(value: Any, name: str) -> bool | None:
         return value
     raise ValueError(f"{name} must be a boolean or None")
 
-
 def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{name} must be a mapping")
     return value
-
 
 def _require_sequence(value: Any, name: str) -> Sequence[Any]:
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise ValueError(f"{name} must be a sequence")
     return value
 
-
 def _require_str(value: Any, name: str) -> str:
     if type(value) is not str:
         raise ValueError(f"{name} must be a string")
     return value
-
 
 def _require_int(value: Any, name: str) -> int:
     if type(value) is not int:
         raise ValueError(f"{name} must be an integer")
     return value
 
-
 def _require_real(value: Any, name: str) -> float:
     if type(value) is bool or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a real number")
     return float(value)
 
-
 def _str_list(raw: Any, name: str) -> list[str]:
     items = _require_sequence(raw, name)
     return [_require_str(item, f"{name}[]") for item in items]
-
 
 def _all_known(values: Sequence[bool | None]) -> bool | None:
     if not values:
@@ -120,13 +111,11 @@ def _all_known(values: Sequence[bool | None]) -> bool | None:
         return None
     return True
 
-
 def _finite_float(value: Any, name: str) -> float | None:
     if value is None:
         return None
     number = _require_real(value, name)
     return number if math.isfinite(number) else None
-
 
 def _extrema_value(raw: Any, name: str) -> float | None:
     if raw is None:
@@ -136,12 +125,10 @@ def _extrema_value(raw: Any, name: str) -> float | None:
         raise ValueError(f"{name} must be a (value, index) pair or None")
     return _finite_float(pair[0], f"{name}[0]")
 
-
 def _range_key(
     group: str, side: str, quantity: str, source: Sequence[str]
 ) -> tuple[str, str, str, tuple[str, ...]]:
     return (group, side, quantity, tuple(source))
-
 
 def _design_from_qualification(qualification: Mapping[str, Any]) -> dict[str, Any]:
     design_map = _require_mapping(qualification.get("design"), "qualification.design")
@@ -162,7 +149,6 @@ def _design_from_qualification(qualification: Mapping[str, Any]) -> dict[str, An
     reasons = _str_list(design_map.get("reasons"), "qualification.design.reasons")
     return {"status": status, "reasons": reasons, "gates": gates}
 
-
 def _optimization_from_qualification(qualification: Mapping[str, Any]) -> dict[str, Any]:
     opt_map = _require_mapping(qualification.get("optimization"), "qualification.optimization")
     status = opt_map.get("status")
@@ -172,7 +158,6 @@ def _optimization_from_qualification(qualification: Mapping[str, Any]) -> dict[s
     reasons = _str_list(opt_map.get("reasons"), "qualification.optimization.reasons")
     deferred = _str_list(opt_map.get("deferred"), "qualification.optimization.deferred")
     return {"status": status, "reasons": reasons, "deferred": deferred}
-
 
 def _quick_range_entry(record: Mapping[str, Any], code: str) -> dict[str, Any]:
     details = _require_mapping(record.get("details"), f"warning_records[{code}].details")
@@ -262,7 +247,6 @@ def _quick_range_entry(record: Mapping[str, Any], code: str) -> dict[str, Any]:
         assessed=assessed,
         exception_keys=set(),
     )
-
 
 def _quick_design_claims(
     screening: Mapping[str, Any],
@@ -354,7 +338,6 @@ def _quick_design_claims(
     optimization = {"status": "unverified", "reasons": list(reasons), "deferred": []}
     return design, optimization, ranges
 
-
 def _normalize_study_check(row_raw: Any) -> dict[str, Any]:
     row = _require_mapping(row_raw, "study_acceptance.extrapolation_checks[]")
     for required in (
@@ -421,7 +404,6 @@ def _normalize_study_check(row_raw: Any) -> dict[str, Any]:
         "allowed_max": allowed_max,
         "unit": raw_unit,
     }
-
 
 def _study_from_acceptance(
     study_acceptance: Mapping[str, Any] | None,
@@ -512,7 +494,6 @@ def _study_from_acceptance(
         study["exceptions"] = exceptions
     return study, exception_keys
 
-
 def _flatten_evidence(
     applicability_evidence: Any,
 ) -> list[tuple[str, Mapping[str, Any]]]:
@@ -535,7 +516,6 @@ def _flatten_evidence(
         for sample in entries:
             rows.append((group, _require_mapping(sample, f"applicability_evidence.{group}[]")))
     return rows
-
 
 def _pair_checks_and_evidence(
     checks: Sequence[Mapping[str, Any]],
@@ -571,7 +551,6 @@ def _pair_checks_and_evidence(
             )
         paired.append((check, sample))
     return paired
-
 
 def _build_range_entry(
     *,
@@ -639,7 +618,6 @@ def _build_range_entry(
         "study_exception": study_exception,
     }
 
-
 def _build_ranges(
     *,
     kind: str,
@@ -652,7 +630,6 @@ def _build_ranges(
             qualification.get("applicability"), "qualification.applicability"
         )
         if "checks" not in app_section:
-            # Native evaluate_qualification omits "checks" only on its failed+reason catch path.
             reason = app_section.get("reason")
             if (
                 app_section.get("status") == "failed"
@@ -717,7 +694,6 @@ def _build_ranges(
 
     return []
 
-
 def claim_fields(
     kind: str,
     qualification: Mapping[str, Any] | None = None,
@@ -726,12 +702,6 @@ def claim_fields(
     study_acceptance: Mapping[str, Any] | None = None,
     screening: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return independent claim fields from stored verdicts and evidence.
-
-    This function maps recorded verdicts without changes and computes no
-    physics. Supported ``kind`` values are ``"run"``, ``"bo_condition"``,
-    and ``"quick_design_row"``.
-    """
     if kind not in CLAIM_KINDS:
         raise ValueError(f"unsupported claim kind: {kind!r}")
     if study_acceptance is not None and kind != "bo_condition":

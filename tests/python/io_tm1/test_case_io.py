@@ -1,4 +1,3 @@
-"""Real YAML/HDF5 files with synthetic, explicitly non-physical test data."""
 from dataclasses import replace
 import json
 import subprocess
@@ -10,7 +9,6 @@ import pytest
 
 from tm1.file_io.case_io import load_case, load_case_header, save_case
 from tests.python.io_tm1.io_support import sample_case
-
 
 def test_case_hdf5_yaml_and_new_process(tmp_path):
     path = tmp_path / 'case.yaml'
@@ -37,7 +35,6 @@ for prefix in ('tm1.solvers', 'tm1.preprocess', 'tm1.physical_models', 'numba', 
 ''', str(path)], capture_output=True, text=True, timeout=30)
     assert child.returncode == 0, child.stderr
 
-
 def test_reject_corrupt_version_shape_and_external_manifest(tmp_path):
     path = tmp_path / 'case.h5'
     save_case(sample_case(), path)
@@ -61,7 +58,6 @@ def test_reject_corrupt_version_shape_and_external_manifest(tmp_path):
     with pytest.raises(yaml.constructor.ConstructorError):
         load_case(manifest)
 
-
 def test_yaml_failure_preserves_previous_case_and_allows_retry(tmp_path, monkeypatch):
     from dataclasses import replace
     from tm1.file_io import case_io
@@ -82,7 +78,6 @@ def test_yaml_failure_preserves_previous_case_and_allows_retry(tmp_path, monkeyp
     monkeypatch.setattr(case_io, 'write_text', original)
     save_case(new, target)
     assert load_case(target).case_id == new.case_id
-
 
 def test_case_header_reads_only_the_descriptor_with_an_array_in_a_model_reference(tmp_path, monkeypatch):
     case = sample_case()

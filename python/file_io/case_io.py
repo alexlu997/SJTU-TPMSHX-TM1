@@ -1,4 +1,3 @@
-"""Case YAML manifest and actual HDF5 prepared-data transport."""
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,7 +7,6 @@ from .text_file import write_text
 from .file_set import staged_files
 from tm1.data_types.persistence_validation import validate_case as validate_physical_case
 
-
 def validate_case(case):
     from tm1.model_configs.model_parameters import MODEL_VERSIONS
     validate_physical_case(case)
@@ -16,7 +14,6 @@ def validate_case(case):
         if MODEL_VERSIONS.get(ref.name) != ref.version:
             raise ValueError(f'unknown model resource {ref.name}@{ref.version}')
     return case
-
 
 def save_case(case, path):
     path = Path(path)
@@ -34,9 +31,7 @@ def save_case(case, path):
             case_id=case.case_id, hdf5=payload.name), sort_keys=False))
     return path
 
-
 def _read_case_manifest(path):
-    """Read the validated manifest used by loading and CLI input protection."""
     import yaml
     manifest = yaml.safe_load(path.read_text(encoding='utf-8'))
     if not isinstance(manifest, dict) or set(manifest) != {'schema_version', 'record_kind', 'case_id', 'hdf5'}:
@@ -48,17 +43,13 @@ def _read_case_manifest(path):
         raise ValueError('Case payload must be a sibling HDF5 file')
     return manifest
 
-
 @dataclass(frozen=True)
 class CaseHeader:
-    """Saved case identity and the recorded scalar grid dimension."""
 
     case_id: str
     dimension: int | None
 
-
 def load_case_header(path: Path, payload: Path) -> CaseHeader:
-    """Match an admitted YAML and HDF5 pair without loading prepared arrays."""
     import h5py
 
     if path.parent.parts != payload.parent.parts:
@@ -79,7 +70,6 @@ def load_case_header(path: Path, payload: Path) -> CaseHeader:
     if dimension is not None and (type(dimension) is not int or dimension not in (2, 3)):
         raise ValueError('invalid saved case dimension')
     return CaseHeader(case_id, dimension)
-
 
 def load_case(path):
     path = Path(path)

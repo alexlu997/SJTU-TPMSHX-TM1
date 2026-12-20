@@ -1,16 +1,12 @@
-"""Read physical balances from saved solver evidence without solver calls."""
 import numpy as np
 
 from tm1.data_types.persistence_validation import validate_result_declarations
 from tests.python.native.result_reference.shared_math import _boundary_face_shape
 
-
 _PHASES = ('A', 'B', 'solid')
 _FACES = ('x-', 'x+', 'y-', 'y+', 'z-', 'z+')
 
-
 def assert_physical_ports(query, dimension, direction):
-    """Exercise physical masks on unequal axes through either image."""
     shape = (2, 3, 4)[:dimension]
     axis, reverse = divmod(direction, 2)
     mass = [np.full(tuple(n + (d == a) for d, n in enumerate(shape)), -0.) for a in range(dimension)]
@@ -37,18 +33,15 @@ def assert_physical_ports(query, dimension, direction):
     mass[(axis + 1) % dimension].flat[0] = np.nan
     assert not query(mass, direction, mask, mask)
 
-
 def _finite(value, name):
     array = np.asarray(value)
     if array.dtype.kind not in 'fiu' or not np.all(np.isfinite(array)):
         raise ValueError(f'physical balance requires finite {name}')
     return array
 
-
 def _norms(residual):
     return dict(signed_sum=float(residual.sum()), l1=float(np.abs(residual).sum()),
                 cell_max=float(np.abs(residual).max()), cell_count=int(residual.size))
-
 
 def _mass_summary(faces, grid, dimension, units, source):
     if faces is None:
@@ -68,7 +61,6 @@ def _mass_summary(faces, grid, dimension, units, source):
         relative_l1=norms['l1'] / scale if scale else None,
         boundary_out=dict(zip(_FACES, (float(face.sum()) for face in outward))),
         telescoping_error=norms['signed_sum'] - (outflow - inflow))
-
 
 def _energy_summary(evidence, grid, dimension, source):
     if evidence is None:
@@ -136,9 +128,7 @@ def _energy_summary(evidence, grid, dimension, source):
         scale_definition='max(1 native power unit, abs phase net boundary power, abs phase source, abs reservoir power)',
         relative_external_imbalance=abs(sources + reservoir - boundary) / scale)
 
-
 def evaluate_physical_balance(result):
-    """Return signed balances and scales; this function does not grant acceptance."""
     dimension = validate_result_declarations(result)
     if dimension not in (2, 3):
         raise ValueError('physical balances require dimension 2 or 3')

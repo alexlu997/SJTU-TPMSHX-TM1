@@ -1,16 +1,9 @@
-"""Single-phase HEOS CO2 properties; independent of the legacy sCO2 range.
-
-No invented constant-property fallback, forced phase or interpolation across
-saturation. All actual states must be finite, single phase, above the triple
-point; exceptions are propagated with their T/p context. Not a solid-CO2 model.
-"""
 from __future__ import annotations
 import numpy as np
 from tm1.cpp_interface import _native_properties
 from tm1.data_types.numeric_inputs import reject_boolean
 
 _KEYS = ('D','V','L','C','H')
-
 
 def _states(T,P):
     if P is None:
@@ -22,13 +15,11 @@ def _states(T,P):
         raise ValueError(str(error)) from None
     return t,p
 
-
 def _evaluate(keys,t,p):
     try:
         return _native_properties.co2_pt(tuple(_KEYS.index(key) for key in keys), t, p)
     except _native_properties.StateError as error:
         raise ValueError(str(error)) from ValueError(error.native_cause)
-
 
 @_native_properties.cache_controls(_native_properties.CO2_CACHE)
 def _scalar(T,P):
@@ -37,9 +28,7 @@ def _scalar(T,P):
     except _native_properties.StateError as error:
         raise ValueError(str(error)) from ValueError(error.native_cause)
 
-
 def co2_prop(keys,T,P):
-    """One property -> scalar/array; tuple of keys -> tuple with matching shape."""
     one=isinstance(keys,str); requested=(keys,) if one else tuple(keys)
     if any(k not in _KEYS for k in requested):
         raise ValueError(f'CO2 property keys are {_KEYS}')
@@ -50,7 +39,6 @@ def co2_prop(keys,T,P):
     else:
         values=_evaluate(requested,t,p)
     return values[0] if one else values
-
 
 def check_co2_state(fluid,T,P,*,where='CO2 state'):
     if fluid.strip().lower()!='co2':

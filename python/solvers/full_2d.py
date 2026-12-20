@@ -1,4 +1,3 @@
-"""Run a saved full 2D case and assemble its portable FieldResult."""
 from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
@@ -29,7 +28,6 @@ from .stage_execution import closure_diagnostics, link_execution
 
 _TOPOLOGIES = ('Diamond', 'Gyroid')
 
-
 def execution_grid(case, checked_shape=None):
     if case.grid.get('dimension') != 2:
         raise ValueError('2D execution requires a prepared 2D grid')
@@ -37,7 +35,6 @@ def execution_grid(case, checked_shape=None):
     if missing:
         raise ValueError(f'incomplete prepared 2D execution data: {sorted(missing)}')
     return checked_shape if checked_shape is not None else validate_grid(case.grid)
-
 
 def _can_pack_settings(settings):
     if not isinstance(settings, dict) or 'domain' in settings:
@@ -63,10 +60,8 @@ def _can_pack_settings(settings):
         for fluid in (fa, fb)
     ])
 
-
 def _zone_objects(zone):
     return ZoneConfig(**{**zone, 'zones': [Zone(**item) for item in zone['zones']]})
-
 
 def _plain_zone(zone):
     if set(zone) != {'zones', 'tpms_type', 'k_s'} or not isinstance(zone['zones'], list):
@@ -78,7 +73,6 @@ def _plain_zone(zone):
         for row in zone['zones']
     ])
 
-
 def saved_inputs(case, shape, *, port_windows_fit, checked_geometry=False, packing=nullcontext):
     cfg = dict(case.parameters)
     if not checked_geometry:
@@ -89,7 +83,6 @@ def saved_inputs(case, shape, *, port_windows_fit, checked_geometry=False, packi
     if cfg['z_axis'] == 'continuous':
         settings['zones'] = dict(enabled=True, axis='continuous', config=mutable_data(cfg['continuous_field']))
     packed = _can_pack_settings(settings)
-    # The native run reads the experiment record only for experimental D-F.
     experiment_spec = None
     if packed:
         values = cfg['compute_cfg'] = _checked_saved_2d_settings(settings, port_windows_fit=port_windows_fit)
@@ -127,9 +120,7 @@ def saved_inputs(case, shape, *, port_windows_fit, checked_geometry=False, packi
         cfg['zone_config'] = zone
         return cfg, dict(energy_dx=case.grid['dx'], energy_dy=case.grid['dy']), experiment_spec
 
-
 def zone_result(cfg, prepared, temperature, *, solver_library=None):
-    """Summarize main-grid temperatures by saved zone without loading unrelated images."""
     axis, design = cfg['z_axis'], cfg['za']
     if cfg['zone_config'] is None or design is None:
         return None
@@ -159,7 +150,6 @@ def zone_result(cfg, prepared, temperature, *, solver_library=None):
         return dict(axis_dir=axis, boundaries=[], boundaries_x=x, boundaries_y=y, stats=stats)
     return dict(axis_dir=axis, boundaries=y if axis == 'y' else x, boundaries_x=None, boundaries_y=None, stats=stats)
 
-
 def _model_balance(thermal, result, outer_index, *, fine=False):
     if thermal['mode'] != 'model_h':
         return None
@@ -176,7 +166,6 @@ def _model_balance(thermal, result, outer_index, *, fine=False):
     else:
         balance['raw_state_matches_last_thermal'] = True
     return balance
-
 
 def _fine_evidence(fine, balance):
     if fine is None:
@@ -197,9 +186,7 @@ def _fine_evidence(fine, balance):
         evidence['mass_unit'] = 'kg/(s m)'
     return evidence
 
-
 def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary, stage_fields, solver_library=None):
-    """Capture a completed native return without re-entering Python solvers."""
     if native['cancelled']:
         raise CancelledError('compute cancelled by user')
     settings = cfg['compute_cfg']
@@ -330,7 +317,6 @@ def capture_result(case, cfg, prepared, native, *, application_hv, zone_summary,
                            audit=audit, solver_library=solver_library, facts=native['execution_facts'],
                            backend_version=f"full_2d_v{native['entry_version']}")
 
-
 def _capture_result(case, stage_fields, native, application, diagnostics, *, audit, facts, backend_version, solver_library=None):
     fields, field_metadata = stage_fields
     ledger = native.get('physical_ledger')
@@ -381,9 +367,7 @@ def _capture_result(case, stage_fields, native, application, diagnostics, *, aud
                         outer_index=native['outer_index']),
         metadata=metadata)
 
-
 def run_case(case, control=RunControl(), *, resume_state=None, checkpoint=None, checkpoint_due=None):
-    """Validate a saved 2D case, execute the native stage, and build FieldResult."""
     if control.backend != 'cpp' or control.native_library is None:
         raise ValueError('full native 2D requires backend=cpp and an explicit native_library')
     control.check_cancelled()

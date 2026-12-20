@@ -1,26 +1,8 @@
-"""Asymmetric porosity reaches the public native 2D calculation."""
 from tm1.applications.result_adapter import compute_result
 
 import numpy as np
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# ── Phase 2: end-to-end through the 2D workflow (δ split plumbing) ─────────────────
-
 def _air_air_delta_cfg(delta):
-    """Fixed 2D air-air regression case with geometry offset δ."""
     from tm1.data_types.compute_config import (
         ComputeConfig, FluidConfig, GeometryConfig, SolverConfig,
         PartialBCConfig, ExtrapPolicy, FeatureFlags,
@@ -40,10 +22,7 @@ def _air_air_delta_cfg(delta):
         flags=FeatureFlags(),
     )
 
-
 def test_delta_pos_pipeline_runs_and_conserves():
-    """A δ≠0 config runs end-to-end through the 2D workflow, returns finite headline
-    scalars, and the A↔B energy balance still closes (split conserves)."""
     from tm1.preprocess.api import prepare_case
     from tm1.solvers.api import run_case
     raw0 = run_case(prepare_case(_air_air_delta_cfg(0.0), case_id='symmetric')).metadata['diagnostics']
@@ -51,14 +30,9 @@ def test_delta_pos_pipeline_runs_and_conserves():
 
     assert np.isfinite(rawd['Q_total']) and rawd['Q_total'] > 0.0
     assert np.isfinite(rawd['dP_A']) and np.isfinite(rawd['dP_B'])
-    # The asymmetric split must not degrade the AB energy balance relative to
-    # the symmetric run (conservation is preserved by the ε·split).
     assert rawd['energy_imbalance_rel'] <= max(0.05, 1.5 * raw0['energy_imbalance_rel'])
 
-
 def test_delta_pos_differs_from_symmetric_pipeline():
-    """δ≠0 actually drives an asymmetric run end-to-end — at least one headline
-    scalar moves vs the symmetric δ=0 path (guards that δ is plumbed at all)."""
     r0 = compute_result(_air_air_delta_cfg(0.0))
     rd = compute_result(_air_air_delta_cfg(0.6))
     assert (rd.Q_W != r0.Q_W) or (rd.dP_A_Pa != r0.dP_A_Pa) or (rd.T_out_A_K != r0.T_out_A_K)

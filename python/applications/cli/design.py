@@ -1,9 +1,6 @@
-"""Run the CLI design mode through the quick_design.search route handler."""
 from contextlib import ExitStack
 
-
 def main(argv=None):
-    """Write the workbook of a completed search and return 0. Raise the original error of a stopped search."""
     from tm1.applications.design.cli import route_values
     from tm1.applications.protocol.catalog import Catalog
     from tm1.applications.worker.job_child import RouteContext

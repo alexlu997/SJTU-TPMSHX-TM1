@@ -1,4 +1,3 @@
-"""Hand-checkable native fields, independent from solver-reported scalars."""
 from dataclasses import replace
 import subprocess
 import sys
@@ -8,7 +7,6 @@ import pytest
 
 from tm1.data_types.field_result import FieldResult
 from tm1.postprocess.api import evaluate
-
 
 def test_native_metrics_ignore_display_and_reported_scalars():
     def balance(q):
@@ -59,7 +57,6 @@ def test_native_metrics_ignore_display_and_reported_scalars():
     old_definition = evaluate(result, MetricSpec('Q', 'W/m')).metrics['Q']
     assert old_definition.status == 'unsupported'
 
-
 @pytest.mark.parametrize('direction', [0, 1, 2, 3])
 def test_pressure_uses_physical_faces_and_open_area_on_nonuniform_grid(direction):
     from tm1.data_types.metric_spec import MetricSpec
@@ -78,13 +75,11 @@ def test_pressure_uses_physical_faces_and_open_area_on_nonuniform_grid(direction
                                         'out_geom_frac': np.array([0., 1., 1.])}
                                   for side in ('A', 'B')}}})
     metrics = evaluate(result, MetricSpec('dP', 'Pa', definition_version='pressure_face_v1')).metrics
-    # Exact means of a linear pressure field over inlet [0,.08] and outlet [.02,.2].
     assert metrics['dP_A'].value == pytest.approx(100.*.4 + 20.*(.04-.11))
     assert metrics['dP_B'].value == pytest.approx(metrics['dP_A'].value)
     outlet = evaluate(result, MetricSpec('P_out', 'Pa', definition_version='pressure_face_v1')).metrics
     assert outlet['P_out_A'].value == pytest.approx(1000. - 100.*.4 + 20.*.11)
     assert outlet['P_out_B'].value == pytest.approx(outlet['P_out_A'].value)
-
 
 def test_postprocessing_imports_no_backend():
     result = subprocess.run([sys.executable, '-c', '''

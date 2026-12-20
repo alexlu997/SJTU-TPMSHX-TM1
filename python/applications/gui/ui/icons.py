@@ -1,4 +1,3 @@
-"""Theme-colored Lucide SVG icons, rendered at the target device scale."""
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,11 +12,9 @@ _ALIASES = {
     'fit-view': 'maximize',
 }
 
-
 @lru_cache(maxsize=32)
 def _source(name):
     return (_ASSETS / f'{_ALIASES.get(name, name)}.svg').read_bytes()
-
 
 class _SvgIconEngine(QIconEngine):
     def __init__(self, source, color):
@@ -39,8 +36,6 @@ class _SvgIconEngine(QIconEngine):
         if mode == QIcon.Mode.Disabled:
             opacity *= 0.4
         painter.setOpacity(painter.opacity() * opacity)
-        # Text-button padding can leave a non-square icon rectangle. Keep the
-        # glyph's proportions instead of stretching its circle into an oval.
         side = min(rect.width(), rect.height())
         target = QRectF(0, 0, side, side)
         target.moveCenter(QRectF(rect).center())
@@ -48,7 +43,6 @@ class _SvgIconEngine(QIconEngine):
         painter.restore()
 
     def scaledPixmap(self, size, mode, state, scale):
-        # Qt can request a zero-height icon while a responsive row relayouts.
         if size.isEmpty():
             return QPixmap()
         pixmap = QPixmap(size * scale)
@@ -59,7 +53,5 @@ class _SvgIconEngine(QIconEngine):
         painter.end()
         return pixmap
 
-
 def icon(name, color):
-    """Return a scalable icon; the caller controls its logical ``iconSize``."""
     return QIcon(_SvgIconEngine(_source(name), color))
