@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -14,335 +13,211 @@ from tm1.data_types.compute_config import (
 )
 from tm1.data_types.validator import parse_unit_decimal, parse_unit_value
 
-DOMAIN_SHAPE_NOTICE = (
-    "当前仅支持矩形二维／长方体三维计算。\n"
-    "六边形／八边形配置已不再支持载入，请使用矩形配置。\n"
-    "原文件未修改。"
-)
+DOMAIN_SHAPE_NOTICE = "当前仅支持矩形二维／长方体三维计算。\n六边形／八边形配置已不再支持载入，请使用矩形配置。\n原文件未修改。"
 
 def _qt_text(widget) -> str:
-    if widget is None:
-        return ''
-    text_fn = getattr(widget, 'text', None) or getattr(
-        widget, 'currentText', None)
-    if text_fn is None:
-        return ''
-    try:
-        return text_fn()
-    except Exception:
-        return ''
+    fn = getattr(widget, 'text', None) or getattr(widget, 'currentText', None) if widget is not None else None
+    if fn is None: return ''
+    try: return fn()
+    except Exception: return ''
 
 def _selected_topology(combo) -> TPMSType:
-    name = combo.currentText()
-    if name not in get_args(TPMSType):
+    if (name := combo.currentText()) not in get_args(TPMSType):
         raise ValueError(f'Unsupported TPMS topology {name!r}')
     return name
 
-def _qt_float(widget, default):
-    txt = _qt_text(widget).strip()
-    if not txt:
-        return default
-    try:
-        return float(txt)
-    except (TypeError, ValueError):
-        return default
+def _qt_num(widget, default, conv):
+    if not (txt := _qt_text(widget).strip()): return default
+    try: return conv(txt)
+    except (TypeError, ValueError): return default
 
-def _qt_int(widget, default: int) -> int:
-    txt = _qt_text(widget).strip()
-    if not txt:
-        return default
-    try:
-        return int(txt)
-    except (TypeError, ValueError):
-        return default
+def _qt_float(widget, default): return _qt_num(widget, default, float)
+def _qt_int(widget, default: int) -> int: return _qt_num(widget, default, int)
 
 @dataclass(frozen=True)
 class FieldSpec:
-
-    path: str
-    widget: str = ''
-    family: str = ''  # Unit parser for a line edit.
-    label: str = ''
-    required_order: int = 0  # Order of errors on strict capture.
-    when: Literal['always', '3d', 'velocity', 'mass_flow'] = 'always'
-    disposition: Literal['edited', 'derived', 'api-only'] = 'edited'
-    positive: bool = True  # Immediate sign check in the numeric editor.
+    path: str; widget: str = ''; family: str = ''; label: str = ''
+    required_order: int = 0; when: Literal['always', '3d', 'velocity', 'mass_flow'] = 'always'
+    disposition: Literal['edited', 'derived', 'api-only'] = 'edited'; positive: bool = True
 
     @property
     def definition(self):
         section, _, name = self.path.rpartition('.')
-        owner = ComputeConfig
-        if section:
-            owner = ComputeConfig.__dataclass_fields__[section].default_factory
-        return owner.__dataclass_fields__[name]
+        return (ComputeConfig.__dataclass_fields__[section].default_factory if section else ComputeConfig).__dataclass_fields__[name]
 
     @property
-    def default(self):
-        return self.definition.default
-
+    def default(self): return self.definition.default
     @property
-    def unit(self):
-        return self.definition.metadata['unit']
+    def unit(self): return self.definition.metadata['unit']
 
     def editor_text(self, title, side=''):
-        symbol, _, subscript = self.definition.metadata['symbol'].partition('_')
-        subscript = ','.join(part for part in (subscript, side) if part)
-        quantity = f'<i>{symbol}</i>'
-        if subscript:
-            quantity += f'<sub>{subscript}</sub>'
-        units = '' if self.family == 'count' else f' [{self.unit}]'
-        initial = '' if self.default is None else str(self.default)
-        return f'{title} {quantity}{units}', initial
+        sym, _, sub = self.definition.metadata['symbol'].partition('_')
+        sub = ','.join(p for p in (sub, side) if p)
+        qty = f'<i>{sym}</i>' + (f'<sub>{sub}</sub>' if sub else '')
+        return f'{title} {qty}{"" if self.family == "count" else f" [{self.unit}]"}', ('' if self.default is None else str(self.default))
 
 CONFIG_FIELDS = (
-    FieldSpec('geometry.L_dom_m', 'le_L', 'length', 'Domain Length (L)', 1),
-    FieldSpec('geometry.H_dom_m', 'le_H', 'length', 'Domain Height (H)', 2),
-    FieldSpec('geometry.Lz_m', 'le_Lz', 'length', 'Width Lz', 14, '3d'),
-    FieldSpec('geometry.L_cell_mm', 'le_Lcell', 'length', 'TPMS L_cell', 9),
-    FieldSpec('geometry.t_wall_mm', 'le_t', 'length', 'TPMS t', 10),
-    FieldSpec('geometry.k_s_W_mK', 'le_ks', 'conductivity', 'TPMS k_s', 11),
-    FieldSpec('fluid_A.u_mps', 'le_uA', 'speed', 'Velocity A (u_A)', 5, 'velocity'),
-    FieldSpec('fluid_A.T_in_K', 'le_TinA', 'temp', 'Inlet Temp A (T_inA)', 7),
-    FieldSpec('fluid_A.P_in_Pa', 'le_PinA', 'pressure', 'Inlet Pressure A (P_inA)'),
-    FieldSpec('fluid_B.u_mps', 'le_uB', 'speed', 'Velocity B (u_B)', 6, 'velocity'),
-    FieldSpec('fluid_B.T_in_K', 'le_TinB', 'temp', 'Inlet Temp B (T_inB)', 8),
-    FieldSpec('fluid_B.P_in_Pa', 'le_PinB', 'pressure', 'Inlet Pressure B (P_inB)'),
-    *(FieldSpec(f'fluid_{side}.mass_flow_kg_s', f'le_mass_flow{side}', 'mass_flow',
-                f'Total mass flow {side} [kg/s]', order, 'mass_flow')
-      for side, order in (('A', 12), ('B', 13))),
-    FieldSpec('solver.Nx', 'le_Nx', 'count', 'Grid Nx', 3),
-    FieldSpec('solver.Ny', 'le_Ny', 'count', 'Grid Ny', 4),
-    FieldSpec('solver.Nz', 'le_Nz', 'count', 'Grid Nz', 15, '3d'),
-    *(FieldSpec(f'bc_{side}.{name}', f'le_pipe{side}_{name}', 'length',
-                f'Pipe {side} {name}', positive=False)
-      for names in (('in_ctr', 'in_w', 'out_ctr', 'out_w'),
-                    ('in_z_ctr', 'in_z_w', 'out_z_ctr', 'out_z_w'))
-      for side in 'AB' for name in names),
-    FieldSpec('geometry.tpms', 'combo_tpms'),
-    FieldSpec('df_mode', 'combo_df_mode'),
-    *(FieldSpec(f'fluid_{side}.type', f'combo_fluid{side}') for side in 'AB'),
-    *(FieldSpec(f'bc_{side}.dir', f'combo_dir{side}') for side in 'AB'),
-    FieldSpec('flags.port_wall_refine', 'combo_grid'),
+    *(FieldSpec(*r) for r in (
+        ('geometry.L_dom_m', 'le_L', 'length', 'Domain Length (L)', 1), ('geometry.H_dom_m', 'le_H', 'length', 'Domain Height (H)', 2),
+        ('geometry.Lz_m', 'le_Lz', 'length', 'Width Lz', 14, '3d'), ('geometry.L_cell_mm', 'le_Lcell', 'length', 'TPMS L_cell', 9),
+        ('geometry.t_wall_mm', 'le_t', 'length', 'TPMS t', 10), ('geometry.k_s_W_mK', 'le_ks', 'conductivity', 'TPMS k_s', 11),
+        ('solver.Nx', 'le_Nx', 'count', 'Grid Nx', 3), ('solver.Ny', 'le_Ny', 'count', 'Grid Ny', 4),
+        ('solver.Nz', 'le_Nz', 'count', 'Grid Nz', 15, '3d'),
+    )),
+    *(FieldSpec(f'fluid_{s}.{a}', f'le_{w}{s}', fam, f'{lbl} {s} ({sym}{s})', o, when)
+      for s, uo, to in (('A', 5, 7), ('B', 6, 8))
+      for a, w, fam, lbl, sym, o, when in (
+          ('u_mps', 'u', 'speed', 'Velocity', 'u_', uo, 'velocity'),
+          ('T_in_K', 'Tin', 'temp', 'Inlet Temp', 'T_in', to, 'always'),
+          ('P_in_Pa', 'Pin', 'pressure', 'Inlet Pressure', 'P_in', 0, 'always'),
+      )),
+    *(FieldSpec(f'fluid_{s}.mass_flow_kg_s', f'le_mass_flow{s}', 'mass_flow', f'Total mass flow {s} [kg/s]', o, 'mass_flow')
+      for s, o in (('A', 12), ('B', 13))),
+    *(FieldSpec(f'bc_{s}.{n}', f'le_pipe{s}_{n}', 'length', f'Pipe {s} {n}', positive=False)
+      for names in (('in_ctr', 'in_w', 'out_ctr', 'out_w'), ('in_z_ctr', 'in_z_w', 'out_z_ctr', 'out_z_w'))
+      for s in 'AB' for n in names),
+    *(FieldSpec(p, w) for p, w in (
+        ('geometry.tpms', 'combo_tpms'), ('df_mode', 'combo_df_mode'),
+        ('fluid_A.type', 'combo_fluidA'), ('fluid_B.type', 'combo_fluidB'),
+        ('bc_A.dir', 'combo_dirA'), ('bc_B.dir', 'combo_dirB'),
+        ('flags.port_wall_refine', 'combo_grid'), ('flags.temp_unit', '_temp_unit'),
+        ('extrap.allow', 'chk_allow_extrap'), ('sco2_nu.mode', 'combo_sco2_nu_mode'),
+        ('zones.enabled', 'chk_zones'), ('zones.axis', 'combo_zone_axis'),
+        ('zones.grid', 'zone_table'), ('zones.config', 'zone_table'),
+    )),
     FieldSpec('flags.fixed_port_x_cells', 'combo_grid', disposition='derived'),
-    FieldSpec('flags.temp_unit', '_temp_unit'),
-    FieldSpec('extrap.allow', 'chk_allow_extrap'),
-    FieldSpec('sco2_nu.mode', 'combo_sco2_nu_mode'),
-    *(FieldSpec(f'sco2_nu.{name}', '_sco2_nu_parameters')
-      for name in ('alpha_D', 'alpha_G', 'parameter_version', 'source', 'applicability')),
-    FieldSpec('zones.enabled', 'chk_zones'),
-    FieldSpec('zones.axis', 'combo_zone_axis'),
-    FieldSpec('zones.grid', 'zone_table'),
-    FieldSpec('zones.config', 'zone_table'),  # A loaded continuous field replaces the table.
-    *(FieldSpec(f'zones.{name}', f'_{name}', disposition='derived')
-      for name in ('pareto_x_decision', 'pareto_y_trans_inlet', 'pareto_y_trans_outlet')),
+    *(FieldSpec(f'sco2_nu.{n}', '_sco2_nu_parameters') for n in ('alpha_D', 'alpha_G', 'parameter_version', 'source', 'applicability')),
+    *(FieldSpec(f'zones.{n}', f'_{n}', disposition='derived') for n in ('pareto_x_decision', 'pareto_y_trans_inlet', 'pareto_y_trans_outlet')),
     FieldSpec('flags.variable_rho_cp', disposition='derived'),
-    FieldSpec('flags.per_cell_hx_transfer', disposition='api-only'),
-    FieldSpec('flags.graded_t_study', disposition='api-only'),
-    FieldSpec('flags.graded_l_study', disposition='api-only'),
-    FieldSpec('flags.graded_lt_sensitivity_study', disposition='api-only'),
-    *(FieldSpec(f'bc_{side}.uniform_inlet_2d', disposition='derived') for side in 'AB'),
-    FieldSpec('geometry.delta_levelset', disposition='api-only'),
-    FieldSpec('envelope_mode', disposition='api-only'),
-    *(FieldSpec(f'solver.{name}', disposition='api-only') for name in (
-        'max_outer_ltne', 'outer_tol_K', 'max_iter_simple', 'simple_velocity_relaxation',
-        'T_s_init_K', 'convergence_mode', 'mom_tol', 'mass_local_tol', 'mass_global_tol',
-        'enthalpy_algorithm', 'enthalpy_temperature_tol_K', 'model_h_max_iterations',
-        'model_h_temperature_tol_K', 'model_h_q_relative_tol', 'ltne_enthalpy_outer',
-        'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega', 'ltne_enthalpy_tol',
-        'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol',
-        'require_enthalpy_update_on_temperature')),
+    *(FieldSpec(f'bc_{s}.uniform_inlet_2d', disposition='derived') for s in 'AB'),
+    *(FieldSpec(p, disposition='api-only') for p in (
+        'flags.per_cell_hx_transfer', 'flags.graded_t_study', 'flags.graded_l_study',
+        'flags.graded_lt_sensitivity_study', 'geometry.delta_levelset', 'envelope_mode',
+        *(f'solver.{n}' for n in (
+            'max_outer_ltne', 'outer_tol_K', 'max_iter_simple', 'simple_velocity_relaxation',
+            'T_s_init_K', 'convergence_mode', 'mom_tol', 'mass_local_tol', 'mass_global_tol',
+            'enthalpy_algorithm', 'enthalpy_temperature_tol_K', 'model_h_max_iterations',
+            'model_h_temperature_tol_K', 'model_h_q_relative_tol', 'ltne_enthalpy_outer',
+            'ltne_enthalpy_nsweep', 'ltne_enthalpy_omega', 'ltne_enthalpy_tol',
+            'ltne_enthalpy_coupled_energy_tol', 'ltne_enthalpy_equation_energy_tol',
+            'require_enthalpy_update_on_temperature')),
+    )),
 )
-LINE_EDITS = {spec.widget: spec for spec in CONFIG_FIELDS if spec.family}
-_BY_PATH = {spec.path: spec for spec in CONFIG_FIELDS}
-_REQUIRED = sorted((spec for spec in LINE_EDITS.values() if spec.required_order != 0),
-                   key=lambda spec: spec.required_order)
-
-def _bound_input(window, path, default=None):
-    return getattr(window, _BY_PATH[path].widget, default)
-
+LINE_EDITS = {s.widget: s for s in CONFIG_FIELDS if s.family}
+_BY_PATH = {s.path: s for s in CONFIG_FIELDS}
+_REQUIRED = sorted((s for s in LINE_EDITS.values() if s.required_order != 0), key=lambda s: s.required_order)
 COUNT_TOKEN_WHITELIST = frozenset(('cells', 'cell', 'pts', 'points', 'nodes'))
 
-def parse_field_decimal(field_attr: str, raw_text: str, unit_text: str,
-                        temp_unit: str = 'K') -> Optional[Decimal]:
-    spec = LINE_EDITS.get(field_attr)
-    if spec is None:
-        return None
-    if spec.family == 'count':
-        if (unit_text or '').strip().lower() not in COUNT_TOKEN_WHITELIST:
-            return None
-        try:
-            dec = Decimal(str(raw_text).strip())
-        except (InvalidOperation, ValueError):
-            return None
-        return dec if dec.is_finite() else None
-    return parse_unit_decimal(raw_text, unit_text, spec.family,
-                              target_unit=spec.unit, temp_unit=temp_unit)
+def _bound_input(window, path, default=None): return getattr(window, _BY_PATH[path].widget, default)
 
-def parse_field_value(field_attr: str, raw_value: float, unit_text: str,
-                      temp_unit: str = 'K') -> Optional[float]:
-    spec = LINE_EDITS.get(field_attr)
-    if spec is None:
-        return None
+def _parse_field(field_attr: str, raw, unit_text: str, temp_unit: str, *, as_decimal: bool):
+    if (spec := LINE_EDITS.get(field_attr)) is None: return None
     if spec.family == 'count':
-        return raw_value if (unit_text or '').strip().lower() in COUNT_TOKEN_WHITELIST else None
-    return parse_unit_value(raw_value, unit_text, spec.family,
-                            target_unit=spec.unit, temp_unit=temp_unit)
+        if (unit_text or '').strip().lower() not in COUNT_TOKEN_WHITELIST: return None
+        if not as_decimal: return raw
+        try: dec = Decimal(str(raw).strip())
+        except (InvalidOperation, ValueError): return None
+        return dec if dec.is_finite() else None
+    return (parse_unit_decimal if as_decimal else parse_unit_value)(raw, unit_text, spec.family, target_unit=spec.unit, temp_unit=temp_unit)
+
+def parse_field_decimal(field_attr: str, raw_text: str, unit_text: str, temp_unit: str = 'K') -> Optional[Decimal]:
+    return _parse_field(field_attr, raw_text, unit_text, temp_unit, as_decimal=True)
+
+def parse_field_value(field_attr: str, raw_value: float, unit_text: str, temp_unit: str = 'K') -> Optional[float]:
+    return _parse_field(field_attr, raw_value, unit_text, temp_unit, as_decimal=False)
 
 def mass_flow_active(window, side, *, is_3d=None):
     if is_3d is None:
-        dimension = getattr(window, 'combo_dim', None)
-        is_3d = dimension is not None and dimension.currentIndex() == 1
+        dim = getattr(window, 'combo_dim', None); is_3d = dim is not None and dim.currentIndex() == 1
     mode = getattr(window, 'combo_inlet_mode' + side, None)
     return bool(is_3d and mode is not None and mode.currentData() == 'mass_flow')
 
 def inlet_input_active(window, name, *, is_3d=None):
     mode = LINE_EDITS[name].when
-    if mode in ('velocity', 'mass_flow'):
-        return mass_flow_active(window, name[-1], is_3d=is_3d) == (mode == 'mass_flow')
-    return True
+    return True if mode not in ('velocity', 'mass_flow') else (mass_flow_active(window, name[-1], is_3d=is_3d) == (mode == 'mass_flow'))
 
 def field_active(window, spec, *, is_3d):
-    if not is_3d and (spec.when == '3d' or 2 not in spec.definition.metadata['dimensions']):
-        return False
-    return inlet_input_active(window, spec.widget, is_3d=is_3d)
+    return False if (not is_3d and (spec.when == '3d' or 2 not in spec.definition.metadata['dimensions'])) else inlet_input_active(window, spec.widget, is_3d=is_3d)
 
 def blank_second_span(window, name):
     prefix, _, field = name.rpartition('_')
-    if prefix not in ('le_pipeA_in_z', 'le_pipeA_out_z',
-                      'le_pipeB_in_z', 'le_pipeB_out_z') or field not in ('ctr', 'w'):
+    if prefix not in ('le_pipeA_in_z', 'le_pipeA_out_z', 'le_pipeB_in_z', 'le_pipeB_out_z') or field not in ('ctr', 'w'):
         return False
-    return all(not _qt_text(getattr(window, f'{prefix}_{suffix}', None)).strip()
-               for suffix in ('ctr', 'w'))
+    return all(not _qt_text(getattr(window, f'{prefix}_{s}', None)).strip() for s in ('ctr', 'w'))
 
 def _read_section_fields(window, section, *, is_3d, speed_default=None):
     values = {}
     for spec in LINE_EDITS.values():
         owner, name = spec.path.split('.')
-        if owner != section:
+        if owner != section or (spec.when == '3d' and not is_3d) or (spec.when == 'mass_flow' and not mass_flow_active(window, section[-1], is_3d=is_3d)):
             continue
-        if spec.when == '3d' and not is_3d:
-            continue
-        if spec.when == 'mass_flow' and not mass_flow_active(window, section[-1], is_3d=is_3d):
-            continue
-        widget = getattr(window, spec.widget, None)
-        default = spec.default
-        if spec.when == 'velocity' and speed_default is not None:
-            default = speed_default
-        elif spec.when == 'mass_flow':
-            default = 0.0
-        if spec.family == 'count':
-            values[name] = _qt_int(widget, default)
-        elif spec.family == 'temp':
-            values[name] = _temp_in_K(window, widget, default)
-        else:
-            values[name] = _qt_float(widget, default)
+        w = getattr(window, spec.widget, None)
+        d = speed_default if (spec.when == 'velocity' and speed_default is not None) else (0.0 if spec.when == 'mass_flow' else spec.default)
+        values[name] = _qt_int(w, d) if spec.family == 'count' else (_temp_in_K(window, w, d) if spec.family == 'temp' else _qt_float(w, d))
     return values
 
 def _validate_required_widgets(window, *, is_3d: bool) -> None:
-    optional = (spec for spec in LINE_EDITS.values() if spec.required_order == 0)
     bad = []
-    for spec in chain(_REQUIRED, optional):
-        if not field_active(window, spec, is_3d=is_3d):
-            continue
-        text = _qt_text(getattr(window, spec.widget, None)).strip()
-        required = spec.required_order != 0
-        if not text and not required:
-            continue
-        try:
-            value = int(text) if spec.family == 'count' else float(text)
-        except ValueError:
-            bad.append(spec.label)
-            continue
-        if not isfinite(value) or (required and spec.family != 'temp' and value <= 0):
-            bad.append(spec.label)
-    if bad:
-        raise ValueError(f"Invalid input in: {', '.join(bad)}")
+    for spec in chain(_REQUIRED, (s for s in LINE_EDITS.values() if s.required_order == 0)):
+        if not field_active(window, spec, is_3d=is_3d): continue
+        text, req = _qt_text(getattr(window, spec.widget, None)).strip(), spec.required_order != 0
+        if not text and not req: continue
+        try: val = int(text) if spec.family == 'count' else float(text)
+        except ValueError: bad.append(spec.label); continue
+        if not isfinite(val) or (req and spec.family != 'temp' and val <= 0): bad.append(spec.label)
+    if bad: raise ValueError(f"Invalid input in: {', '.join(bad)}")
 
 def _parse_fluid_label(combo) -> FluidType:
-    if combo is None:
-        return 'air'
-    try:
-        label = combo.currentText()
-    except Exception:
-        return 'air'
+    if combo is None: return 'air'
+    try: label = combo.currentText()
+    except Exception: return 'air'
     if isinstance(label, str):
-        fluid = label.strip().lower().replace('₂', '2')
-        if not fluid:
-            return 'air'
-        if fluid in get_args(FluidType):
-            return fluid
+        if not (fluid := label.strip().lower().replace('₂', '2')): return 'air'
+        if fluid in get_args(FluidType): return fluid
     raise ValueError(f'Unsupported fluid label {label!r}')
 
 def fluid_types_from_window(window) -> dict[str, FluidType]:
-    return {side: _parse_fluid_label(_bound_input(window, f'fluid_{side}.type')) for side in 'AB'}
+    return {s: _parse_fluid_label(_bound_input(window, f'fluid_{s}.type')) for s in 'AB'}
 
 def _temp_in_K(window, widget, default_K: float) -> float:
-    if widget is None:
-        return default_K
-    converter = getattr(window, '_temp_to_K', None)
-    if converter is not None:
-        try:
-            return float(converter(widget))
-        except Exception:
-            pass  # fall back to direct float read
+    if widget is None: return default_K
+    if (conv := getattr(window, '_temp_to_K', None)) is not None:
+        try: return float(conv(widget))
+        except Exception: pass
     return _qt_float(widget, default_K)
 
 def _read_partial_bc(window, side: Literal['A', 'B'], *, is_3d: bool) -> 'PartialBCConfig':
-    section = f'bc_{side}'
-    combo_dir = _bound_input(window, f'{section}.dir')
-    default_dir = 3 if side == 'B' else 0
-    dir_int = default_dir
-    if combo_dir is not None:
-        try:
-            dir_int = int(combo_dir.currentIndex())
-        except Exception:
-            dir_int = default_dir
-    bc = PartialBCConfig(
-        dir=dir_int,
-        **{name: _qt_float(_bound_input(window, f'{section}.{name}'), getattr(PartialBCConfig, name))
-           for name in ('in_ctr', 'in_w', 'out_ctr', 'out_w')},
-        uniform_inlet_2d=True,
-    )
+    sec, d_def = f'bc_{side}', (3 if side == 'B' else 0)
+    cb = _bound_input(window, f'{sec}.dir')
+    try: dir_int = int(cb.currentIndex()) if cb is not None else d_def
+    except Exception: dir_int = d_def
+    bc = PartialBCConfig(dir=dir_int, uniform_inlet_2d=True,
+                         **{n: _qt_float(_bound_input(window, f'{sec}.{n}'), getattr(PartialBCConfig, n)) for n in ('in_ctr', 'in_w', 'out_ctr', 'out_w')})
     if is_3d:
         for end in ('in', 'out'):
-            center_text = _qt_text(_bound_input(window, f'{section}.{end}_z_ctr')).strip()
-            width_text = _qt_text(_bound_input(window, f'{section}.{end}_z_w')).strip()
-            if not center_text and not width_text:
-                continue
-            label = f'Pipe {side} {end} second-transverse centre and width'
-            if not center_text or not width_text:
-                raise ValueError(f'{label} must be set together')
-            try:
-                center, width = float(center_text), float(width_text)
-            except ValueError as error:
-                raise ValueError(f'{label} must be finite numbers') from error
-            if not isfinite(center) or not isfinite(width):
-                raise ValueError(f'{label} must be finite numbers')
-            setattr(bc, f'{end}_z_ctr', center)
-            setattr(bc, f'{end}_z_w', width)
+            c_txt, w_txt = _qt_text(_bound_input(window, f'{sec}.{end}_z_ctr')).strip(), _qt_text(_bound_input(window, f'{sec}.{end}_z_w')).strip()
+            if not c_txt and not w_txt: continue
+            lbl = f'Pipe {side} {end} second-transverse centre and width'
+            if not c_txt or not w_txt: raise ValueError(f'{lbl} must be set together')
+            try: center, width = float(c_txt), float(w_txt)
+            except ValueError as err: raise ValueError(f'{lbl} must be finite numbers') from err
+            if not (isfinite(center) and isfinite(width)): raise ValueError(f'{lbl} must be finite numbers')
+            setattr(bc, f'{end}_z_ctr', center); setattr(bc, f'{end}_z_w', width)
     return bc
 
 def _read_zone_input(window, geometry: GeometryConfig) -> ZoneInputConfig:
     chk = _bound_input(window, 'zones.enabled')
     enabled = chk is not None and chk.isChecked()
-    continuous = getattr(window, '_continuous_field_spec', None)
-    if enabled and continuous is not None:
-        return ZoneInputConfig(enabled=True, axis='continuous',
-                               config=deepcopy(continuous)).validate()
+    if enabled and (cont := getattr(window, '_continuous_field_spec', None)) is not None:
+        return ZoneInputConfig(enabled=True, axis='continuous', config=deepcopy(cont)).validate()
     axis: ZoneAxis = 'y'
-    combo = _bound_input(window, 'zones.axis')
-    if combo is not None:
-        try:
-            idx = int(combo.currentIndex())
-            axis = ('y', 'x', 'grid')[max(0, min(idx, 2))]
-        except Exception:
-            axis = 'y'
-
-    config, grid = None, None
+    if (cb := _bound_input(window, 'zones.axis')) is not None:
+        try: axis = ('y', 'x', 'grid')[max(0, min(int(cb.currentIndex()), 2))]
+        except Exception: axis = 'y'
+    config = grid = None
     if enabled:
         from tm1.applications.gui.ui.zone_table import build_zone_config
-        table = _bound_input(window, 'zones.grid' if axis == 'grid' else 'zones.config')
-        config, grid = build_zone_config(table, axis, geometry.tpms, geometry.k_s_W_mK)
+        config, grid = build_zone_config(_bound_input(window, 'zones.grid' if axis == 'grid' else 'zones.config'), axis, geometry.tpms, geometry.k_s_W_mK)
     return ZoneInputConfig(
         enabled=enabled, axis=axis, grid=grid, config=config,
         pareto_x_decision=deepcopy(_bound_input(window, 'zones.pareto_x_decision')),
@@ -352,66 +227,47 @@ def _read_zone_input(window, geometry: GeometryConfig) -> ZoneInputConfig:
 
 def _read_feature_flags(window) -> 'FeatureFlags':
     unit = _bound_input(window, 'flags.temp_unit', 'K')
-    if unit not in ('K', 'C'):
-        unit = 'K'
+    unit = unit if unit in ('K', 'C') else 'K'
     mesh = _bound_input(window, 'flags.port_wall_refine')
-    selection = mesh.currentData() if mesh is not None else False
-    if isinstance(selection, (tuple, list)):
-        return FeatureFlags(fixed_port_x_cells=tuple(selection), temp_unit=unit)
-    return FeatureFlags(port_wall_refine=bool(selection), variable_rho_cp=True, temp_unit=unit)
+    sel = mesh.currentData() if mesh is not None else False
+    if isinstance(sel, (tuple, list)): return FeatureFlags(fixed_port_x_cells=tuple(sel), temp_unit=unit)
+    return FeatureFlags(port_wall_refine=bool(sel), variable_rho_cp=True, temp_unit=unit)
 
 def _read_extrap_policy(window) -> 'ExtrapPolicy':
     chk = _bound_input(window, 'extrap.allow')
-    allow = chk is not None and chk.isChecked()
-    return ExtrapPolicy(allow=allow)
+    return ExtrapPolicy(allow=bool(chk is not None and chk.isChecked()))
 
 def validate_domain_shape(shape: int = 0) -> None:
-    if type(shape) is not int or shape != 0:
-        raise ValueError(DOMAIN_SHAPE_NOTICE)
+    if type(shape) is not int or shape != 0: raise ValueError(DOMAIN_SHAPE_NOTICE)
 
-def config_from_window(window, *, strict: bool = False,
-                       force_3d: Optional[bool] = None) -> ComputeConfig:
-    is_3d = force_3d
-    if is_3d is None:
-        combo_dim = getattr(window, 'combo_dim', None)
-        is_3d = (combo_dim.currentIndex() == 1 if combo_dim is not None
-                 else _qt_int(_bound_input(window, 'solver.Nz'), SolverConfig.Nz) >= 2)
-    if strict:
-        _validate_required_widgets(window, is_3d=is_3d)
-    selected_2d = not is_3d and (force_3d is not None or
-                                getattr(window, 'combo_dim', None) is not None)
-    topology = _bound_input(window, 'geometry.tpms')
-    geom = GeometryConfig(
-        tpms=_selected_topology(topology) if topology is not None else GeometryConfig.tpms,
-        **_read_section_fields(window, 'geometry', is_3d=is_3d),
-    )
-    solver = SolverConfig(**_read_section_fields(window, 'solver', is_3d=not selected_2d))
-    if is_3d and solver.Nz < 2:
-        raise ValueError('Grid Nz must be >= 2 for 3D compute')
-
-    fluid_types = fluid_types_from_window(window)
-    fluid_A = FluidConfig(type=fluid_types['A'], **_read_section_fields(window, 'fluid_A', is_3d=is_3d))
-    fluid_B = FluidConfig(type=fluid_types['B'], **_read_section_fields(
-        window, 'fluid_B', is_3d=is_3d, speed_default=fluid_A.u_mps))
-
-    bc_A = _read_partial_bc(window, 'A', is_3d=is_3d)
-    bc_B = _read_partial_bc(window, 'B', is_3d=is_3d)
+def config_from_window(window, *, strict: bool = False, force_3d: Optional[bool] = None) -> ComputeConfig:
+    if (is_3d := force_3d) is None:
+        cd = getattr(window, 'combo_dim', None)
+        is_3d = cd.currentIndex() == 1 if cd is not None else _qt_int(_bound_input(window, 'solver.Nz'), SolverConfig.Nz) >= 2
+    if strict: _validate_required_widgets(window, is_3d=is_3d)
+    sel_2d = not is_3d and (force_3d is not None or getattr(window, 'combo_dim', None) is not None)
+    topo = _bound_input(window, 'geometry.tpms')
+    geom = GeometryConfig(tpms=_selected_topology(topo) if topo is not None else GeometryConfig.tpms, **_read_section_fields(window, 'geometry', is_3d=is_3d))
+    solver = SolverConfig(**_read_section_fields(window, 'solver', is_3d=not sel_2d))
+    if is_3d and solver.Nz < 2: raise ValueError('Grid Nz must be >= 2 for 3D compute')
+    ft = fluid_types_from_window(window)
+    fA = FluidConfig(type=ft['A'], **_read_section_fields(window, 'fluid_A', is_3d=is_3d))
+    fB = FluidConfig(type=ft['B'], **_read_section_fields(window, 'fluid_B', is_3d=is_3d, speed_default=fA.u_mps))
     zones = _read_zone_input(window, geom)
     if zones.enabled and zones.axis == 'continuous' and ('n_ctrl_z' in zones.config) != is_3d:
         raise ValueError('Continuous field dimension differs from the current case; restore the original dimension or clear the field')
-    flags = _read_feature_flags(window)
-    extrap = _read_extrap_policy(window)
-
-    return ComputeConfig(fluid_A=fluid_A, fluid_B=fluid_B, geometry=geom, solver=solver,
-                         bc_A=bc_A, bc_B=bc_B, zones=zones, flags=flags, extrap=extrap,
-                         df_mode=df_mode_from_window(window), sco2_nu=sco2_nu_from_window(window))
+    return ComputeConfig(
+        fluid_A=fA, fluid_B=fB, geometry=geom, solver=solver,
+        bc_A=_read_partial_bc(window, 'A', is_3d=is_3d), bc_B=_read_partial_bc(window, 'B', is_3d=is_3d),
+        zones=zones, flags=_read_feature_flags(window), extrap=_read_extrap_policy(window),
+        df_mode=df_mode_from_window(window), sco2_nu=sco2_nu_from_window(window),
+    )
 
 def df_mode_from_window(window):
-    combo = _bound_input(window, 'df_mode')
-    return (combo.currentData() if combo is not None else None) or ComputeConfig.df_mode
+    cb = _bound_input(window, 'df_mode')
+    return (cb.currentData() if cb is not None else None) or ComputeConfig.df_mode
 
 def sco2_nu_from_window(window):
-    combo = _bound_input(window, 'sco2_nu.mode')
-    mode = combo.currentData() if combo is not None else Sco2NuConfig.mode
-    settings = Sco2NuConfig(**_bound_input(window, 'sco2_nu.alpha_D', {}))
-    return replace(settings, mode=mode).validate()
+    cb = _bound_input(window, 'sco2_nu.mode')
+    mode = cb.currentData() if cb is not None else Sco2NuConfig.mode
+    return replace(Sco2NuConfig(**_bound_input(window, 'sco2_nu.alpha_D', {})), mode=mode).validate()

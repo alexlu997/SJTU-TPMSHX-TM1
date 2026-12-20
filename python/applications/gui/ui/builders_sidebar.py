@@ -4,135 +4,72 @@ import math
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from tm1.data_types.validator import kelvin_to_display, temp_text_to_kelvin
 
-from .fmt import duration as fmt_duration
-from .fmt import claim_reasons, recorded_elapsed_s, warning_strip_summary
+from .fmt import claim_reasons, duration as fmt_duration, recorded_elapsed_s, warning_strip_summary
 from .inspector_drawer import CollapsibleBand
+from .nav_rail import _box, _clear_layout
 from .readout_strip import ReadoutItem, ReadoutNotice
 from .symbols import SYM
-from .theme import RADIUS_BTN, get_theme
+from .theme import RADIUS_BTN, flat_row_qss, get_theme, pill_btn_qss
 
 def evaluate_result_status(result, summary: dict) -> tuple[str, str]:
-    if result is None:
-        return ("idle", "尚未计算")
+    if result is None: return ("idle", "尚未计算")
     converged = summary.get("converged")
-    if converged is False:
-        return ("err", "未收敛")
+    if converged is False: return ("err", "未收敛")
     claims = summary["claims"]
-    design = claims["design"]
-    gates = design["gates"]
-    design_rejected = design["status"] == "rejected"
-    extrap_ok = gates["applicability"]
-    phys_ok = gates["physical"]
-    env_ok = summary.get("envelope_valid")
-    has_notice = (
-        design_rejected
-        or extrap_ok is False
-        or phys_ok is False
-        or claims["extrapolated"]
-        or env_ok is False
-        or bool(summary.get("warnings"))
-        or bool(summary.get("extrap"))
-    )
-    if has_notice:
+    design = claims["design"]; gates = design["gates"]
+    if (
+        design["status"] == "rejected" or gates["applicability"] is False or gates["physical"] is False
+        or claims["extrapolated"] or summary.get("envelope_valid") is False
+        or bool(summary.get("warnings")) or bool(summary.get("extrap"))
+    ):
         return ("warn", "完成 · 有提示")
-    if converged is True:
-        return ("ok", "已收敛")
-    return ("idle", "状态未知")
+    return ("ok", "已收敛") if converged is True else ("idle", "状态未知")
 
 def _status_dot_icon(color_hex: str, size: int = 8) -> QIcon:
     dpr = 2
-    px = size * dpr
-    pm = QPixmap(px, px)
-    pm.setDevicePixelRatio(float(dpr))
-    pm.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pm)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(color_hex))
-    painter.drawEllipse(QPointF(size / 2.0, size / 2.0), size * 0.42, size * 0.42)
-    painter.end()
+    pm = QPixmap(size * dpr, size * dpr); pm.setDevicePixelRatio(float(dpr)); pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm); painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(QColor(color_hex))
+    painter.drawEllipse(QPointF(size / 2.0, size / 2.0), size * 0.42, size * 0.42); painter.end()
     return QIcon(pm)
 
-def _build_kv_row(
-    parent_layout: QVBoxLayout, label_text: str, *, theme: dict
-) -> tuple[QLabel, QLabel]:
-    row = QWidget()
-    row.setStyleSheet("background: transparent;")
-    hl = QHBoxLayout(row)
-    hl.setContentsMargins(16, 6, 16, 6)
-    hl.setSpacing(8)
-    lbl = QLabel(label_text)
-    if "<" in label_text:
-        lbl.setTextFormat(Qt.TextFormat.RichText)
-    lbl.setStyleSheet(
-        f"color: {theme['sub']}; font-size: 9.5pt; font-weight: 400; "
-        "background: transparent; border: none;"
+def _lbl(text: str, css: str, *, rich: bool = False, align=None, wrap: bool = False) -> QLabel:
+    lab = QLabel(text)
+    if rich or "<" in text: lab.setTextFormat(Qt.TextFormat.RichText)
+    if align is not None: lab.setAlignment(align)
+    if wrap: lab.setWordWrap(True)
+    lab.setStyleSheet(css)
+    return lab
+
+def _kv_labels(label_text: str, theme: dict) -> tuple[QLabel, QLabel]:
+    return (
+        _lbl(label_text, f"color: {theme['sub']}; font-size: 9.5pt; font-weight: 400; background: transparent; border: none;"),
+        _lbl("—", f"color: {theme['fg']}; font-family: {theme['mono_family']}; font-size: 9.5pt; font-weight: 600; background: transparent; border: none;", align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
     )
-    val = QLabel("—")
-    val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    val.setStyleSheet(
-        f"color: {theme['fg']}; font-family: {theme['mono_family']}; "
-        "font-size: 9.5pt; font-weight: 600; background: transparent; border: none;"
-    )
-    hl.addWidget(lbl)
-    hl.addStretch(1)
-    hl.addWidget(val)
-    parent_layout.addWidget(row)
+
+def _build_kv_row(parent_layout: QVBoxLayout, label_text: str, *, theme: dict) -> tuple[QLabel, QLabel]:
+    row = QWidget(); row.setStyleSheet("background: transparent;")
+    hl = _box(QHBoxLayout, row, (16, 6, 16, 6), 8)
+    lbl, val = _kv_labels(label_text, theme)
+    hl.addWidget(lbl); hl.addStretch(1); hl.addWidget(val); parent_layout.addWidget(row)
     return lbl, val
 
-def _build_action_row(
-    parent_layout: QVBoxLayout,
-    label_text: str,
-    callback,
-    *,
-    theme: dict,
-) -> QPushButton:
-    btn = QPushButton(label_text)
-    btn.setFixedHeight(32)
-    btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setStyleSheet(
-        f"QPushButton {{ background: transparent; color: {theme['fg']}; "
-        f"border: none; border-radius: {RADIUS_BTN}px; text-align: left; "
-        "padding: 0 16px; font-size: 9.5pt; font-weight: 400; }"
-        f"QPushButton:hover {{ background: {theme['row_hover']}; }}"
-        f"QPushButton:disabled {{ color: {theme['tert']}; }}"
-    )
-    btn.clicked.connect(callback)
-    parent_layout.addWidget(btn)
+def _build_action_row(parent_layout: QVBoxLayout, label_text: str, callback, *, theme: dict) -> QPushButton:
+    btn = QPushButton(label_text); btn.setFixedHeight(32); btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setStyleSheet(flat_row_qss(theme, extra=f"color: {theme['fg']}; padding: 0 16px; font-size: 9.5pt; font-weight: 400;", disabled=True))
+    btn.clicked.connect(callback); parent_layout.addWidget(btn)
     return btn
 
-def _clear_layout(layout) -> None:
-    while layout.count():
-        item = layout.takeAt(0)
-        w = item.widget()
-        if w is not None:
-            w.hide()
-            w.setParent(None)
-            w.deleteLater()
-
 def add_sample_point(window, x_mm: float, y_mm: float) -> bool:
-    if not window.cache.has_any_results():
-        return False
+    if not window.cache.has_any_results(): return False
     from .coord_inspector import _resolve_fields
-
-    rows = _resolve_fields(window, float(x_mm), float(y_mm))
-    if not rows:
-        return False
+    if not _resolve_fields(window, float(x_mm), float(y_mm)): return False
     points = getattr(window, "_probe_sample_points", None)
-    if points is None:
-        points = []
-        window._probe_sample_points = points
+    if points is None: points = window._probe_sample_points = []
     points.append((float(x_mm), float(y_mm)))
     refresh_sample_points(window)
     return True
@@ -142,716 +79,325 @@ def clear_sample_points(window) -> None:
     refresh_sample_points(window)
 
 def refresh_sample_points(window) -> None:
-    container = getattr(window, "_probe_points_layout", None)
-    if container is None:
-        return
+    if (container := getattr(window, "_probe_points_layout", None)) is None: return
     _clear_layout(container)
     theme = get_theme()
     points: list[tuple[float, float]] = list(getattr(window, "_probe_sample_points", ()))
-    band = getattr(window, "_result_readout_band", None)
-    if band is not None:
+    if (band := getattr(window, "_result_readout_band", None)) is not None:
         band.header.set_title(f"读数 {len(points)}" if points else "读数")
-
     if not window.cache.has_any_results() or not points:
-        hint = QLabel("点击二维结果场图添加定点三相读数")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(
-            f"color: {theme['tert']}; font-size: 9pt; padding: 8px 16px; "
-            "background: transparent; border: none;"
-        )
-        container.addWidget(hint)
+        container.addWidget(_lbl("点击二维结果场图添加定点三相读数", f"color: {theme['tert']}; font-size: 9pt; padding: 8px 16px; background: transparent; border: none;", wrap=True))
         return
 
     from .coord_inspector import _display_fields, _resolve_fields
-
     display_fields = _display_fields(window)
     for idx, (x_mm, y_mm) in enumerate(points, start=1):
-        rows = _resolve_fields(window, x_mm, y_mm, fields=display_fields)
-        by_key = {k: (v, u) for k, v, u in rows}
-
-        card_wrap = QWidget()
-        card_wrap.setStyleSheet("background: transparent;")
-        cw = QVBoxLayout(card_wrap)
-        cw.setContentsMargins(16, 6, 16, 6)
-        cw.setSpacing(4)
-
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(6)
-        tag = QLabel(f"#{idx}")
-        tag.setStyleSheet(
-            f"color: {theme['fg']}; font-size: 9.5pt; font-weight: 600; "
-            "background: transparent; border: none;"
-        )
-        coord = QLabel(f"<i>x</i> {x_mm:.1f} · <i>y</i> {y_mm:.1f}\u202fmm")
-        coord.setTextFormat(Qt.TextFormat.RichText)
-        coord.setStyleSheet(
-            f"color: {theme['tert']}; font-family: {theme['mono_family']}; "
-            "font-size: 8.5pt; background: transparent; border: none;"
-        )
-        head.addWidget(tag)
+        by_key = {k: (v, u) for k, v, u in _resolve_fields(window, x_mm, y_mm, fields=display_fields)}
+        card_wrap = QWidget(); card_wrap.setStyleSheet("background: transparent;")
+        cw = _box(QVBoxLayout, card_wrap, (16, 6, 16, 6), 4)
+        head = _box(QHBoxLayout, spacing=6)
+        head.addWidget(_lbl(f"#{idx}", f"color: {theme['fg']}; font-size: 9.5pt; font-weight: 600; background: transparent; border: none;"))
         head.addStretch(1)
-        head.addWidget(coord)
+        head.addWidget(_lbl(f"<i>x</i> {x_mm:.1f} · <i>y</i> {y_mm:.1f}\u202fmm", f"color: {theme['tert']}; font-family: {theme['mono_family']}; font-size: 8.5pt; background: transparent; border: none;", rich=True))
         cw.addLayout(head)
 
-        box = QFrame()
-        box.setStyleSheet(
-            f"QFrame {{ background: {theme['sunken']}; "
-            f"border: 1px solid {theme['border']}; border-radius: {RADIUS_BTN}px; }}"
-        )
-        bl = QHBoxLayout(box)
-        bl.setContentsMargins(8, 6, 8, 6)
-        bl.setSpacing(6)
-        for key, sym_html in (
-            ("T_fA", SYM["T_fA"]),
-            ("T_fB", SYM["T_fB"]),
-            ("T_s", SYM["T_s"]),
-        ):
+        box = QFrame(); box.setStyleSheet(f"QFrame {{ background: {theme['sunken']}; border: 1px solid {theme['border']}; border-radius: {RADIUS_BTN}px; }}")
+        bl = _box(QHBoxLayout, box, (8, 6, 8, 6), 6)
+        for key, sym_html in (("T_fA", SYM["T_fA"]), ("T_fB", SYM["T_fB"]), ("T_s", SYM["T_s"])):
             val, unit = by_key.get(key, ("—", ""))
-            cell = QWidget()
-            cell.setStyleSheet("background: transparent; border: none;")
-            cl = QVBoxLayout(cell)
-            cl.setContentsMargins(2, 0, 2, 0)
-            cl.setSpacing(1)
-            k_lbl = QLabel(sym_html)
-            k_lbl.setTextFormat(Qt.TextFormat.RichText)
-            k_lbl.setStyleSheet(
-                f"color: {theme['sub']}; font-size: 8.5pt; background: transparent; border: none;"
-            )
-            v_lbl = QLabel(f"{val}\u202f{unit}".strip() if val != "—" else "—")
-            v_lbl.setStyleSheet(
-                f"color: {theme['fg']}; font-family: {theme['mono_family']}; "
-                "font-size: 9pt; font-weight: 600; background: transparent; border: none;"
-            )
-            cl.addWidget(k_lbl)
-            cl.addWidget(v_lbl)
+            cell = QWidget(); cell.setStyleSheet("background: transparent; border: none;")
+            cl = _box(QVBoxLayout, cell, (2, 0, 2, 0), 1)
+            cl.addWidget(_lbl(sym_html, f"color: {theme['sub']}; font-size: 8.5pt; background: transparent; border: none;", rich=True))
+            cl.addWidget(_lbl(f"{val}\u202f{unit}".strip() if val != "—" else "—", f"color: {theme['fg']}; font-family: {theme['mono_family']}; font-size: 9pt; font-weight: 600; background: transparent; border: none;"))
             bl.addWidget(cell, 1)
-        cw.addWidget(box)
-        container.addWidget(card_wrap)
+        cw.addWidget(box); container.addWidget(card_wrap)
 
 def build_result_drawer_content(window) -> QWidget:
     theme = get_theme()
-    body = QWidget()
-    body.setStyleSheet("background: transparent;")
-    vlay = QVBoxLayout(body)
-    vlay.setContentsMargins(0, 0, 0, 0)
-    vlay.setSpacing(0)
-
-    window._sb_labels = {}
-    window._probe_sample_points = []
+    body = QWidget(); body.setStyleSheet("background: transparent;")
+    vlay = _box(QVBoxLayout, body)
+    window._sb_labels, window._probe_sample_points = {}, []
 
     status_band = CollapsibleBand(
-        "计算状态",
-        first=True,
-        collapsible=True,
-        expanded=True,
-        actions=[
-            ("日志", window.dialogs.show_solve_log),
-            ("诊断", window.results.show_diag_dialog),
-        ],
+        "计算状态", first=True, collapsible=True, expanded=True,
+        actions=[("日志", window.dialogs.show_solve_log), ("诊断", window.results.show_diag_dialog)],
     )
-    st_body = status_band.body_layout()
-    _, window._sb_labels["status"] = _build_kv_row(st_body, "状态", theme=theme)
-    _, window._sb_labels["iters"] = _build_kv_row(st_body, "迭代 / 耗时", theme=theme)
+    for k, cap in (("status", "状态"), ("iters", "迭代 / 耗时")):
+        _, window._sb_labels[k] = _build_kv_row(status_band.body_layout(), cap, theme=theme)
     vlay.addWidget(status_band)
 
-    check_summary = QLabel("—")
-    check_summary.setStyleSheet(
-        f"color: {theme['tert']}; font-size: 11px; font-weight: 500; background: transparent;"
-    )
-    window._lbl_check_summary = check_summary
-    check_band = CollapsibleBand(
-        "核查",
-        collapsible=True,
-        expanded=True,
-        right_widget=check_summary,
-    )
+    check_summary = window._lbl_check_summary = _lbl("—", f"color: {theme['tert']}; font-size: 11px; font-weight: 500; background: transparent;")
+    check_band = CollapsibleBand("核查", collapsible=True, expanded=True, right_widget=check_summary)
     ck_body = check_band.body_layout()
-    _, window._sb_labels["closure"] = _build_kv_row(ck_body, "能量闭合", theme=theme)
-    _, window._sb_labels["envelope"] = _build_kv_row(ck_body, "压缩性包络", theme=theme)
-    _, window._sb_labels["extrap"] = _build_kv_row(ck_body, "适用范围", theme=theme)
-    design_row = QWidget()
-    design_row.setStyleSheet("background: transparent;")
-    design_col = QVBoxLayout(design_row)
-    design_col.setContentsMargins(16, 6, 16, 6)
-    design_col.setSpacing(2)
-    design_head = QHBoxLayout()
-    design_head.setContentsMargins(0, 0, 0, 0)
-    design_head.setSpacing(8)
-    design_key = QLabel("设计资格")
-    design_key.setStyleSheet(
-        f"color: {theme['sub']}; font-size: 9.5pt; font-weight: 400; "
-        "background: transparent; border: none;"
-    )
-    design_val = QLabel("—")
-    design_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    design_val.setStyleSheet(
-        f"color: {theme['fg']}; font-family: {theme['mono_family']}; "
-        "font-size: 9.5pt; font-weight: 600; background: transparent; border: none;"
-    )
-    design_head.addWidget(design_key)
-    design_head.addStretch(1)
-    design_head.addWidget(design_val)
+    for k, cap in (("closure", "能量闭合"), ("envelope", "压缩性包络"), ("extrap", "适用范围")):
+        _, window._sb_labels[k] = _build_kv_row(ck_body, cap, theme=theme)
+
+    design_row = QWidget(); design_row.setStyleSheet("background: transparent;")
+    design_col = _box(QVBoxLayout, design_row, (16, 6, 16, 6), 2)
+    design_head = _box(QHBoxLayout, spacing=8)
+    design_key, design_val = _kv_labels("设计资格", theme)
+    design_head.addWidget(design_key); design_head.addStretch(1); design_head.addWidget(design_val)
     design_col.addLayout(design_head)
-    design_reason = QLabel()
-    design_reason.setWordWrap(True)
-    design_reason.setStyleSheet(
-        f"color: {theme['warn']}; font-size: 11px; font-weight: 400; "
-        "background: transparent; padding: 0px;"
-    )
-    design_reason.hide()
-    design_col.addWidget(design_reason)
-    ck_body.addWidget(design_row)
-    window._sb_labels["design"] = design_val
-    window._sb_labels["design_reason"] = design_reason
+    design_reason = _lbl("", f"color: {theme['warn']}; font-size: 11px; font-weight: 400; background: transparent; padding: 0px;", wrap=True)
+    design_reason.hide(); design_col.addWidget(design_reason); ck_body.addWidget(design_row)
+    window._sb_labels["design"], window._sb_labels["design_reason"] = design_val, design_reason
     vlay.addWidget(check_band)
 
-    readout_band = CollapsibleBand(
-        "读数",
-        collapsible=True,
-        expanded=True,
-        actions=[("清除", lambda: clear_sample_points(window))],
-    )
-    window._result_readout_band = readout_band
-    rd_host = QWidget()
-    rd_host.setStyleSheet("background: transparent;")
-    window._probe_points_layout = QVBoxLayout(rd_host)
-    window._probe_points_layout.setContentsMargins(0, 2, 0, 6)
-    window._probe_points_layout.setSpacing(2)
-    readout_band.body_layout().addWidget(rd_host)
-    vlay.addWidget(readout_band)
+    readout_band = window._result_readout_band = CollapsibleBand("读数", collapsible=True, expanded=True, actions=[("清除", lambda: clear_sample_points(window))])
+    rd_host = QWidget(); rd_host.setStyleSheet("background: transparent;")
+    window._probe_points_layout = _box(QVBoxLayout, rd_host, (0, 2, 0, 6), 2)
+    readout_band.body_layout().addWidget(rd_host); vlay.addWidget(readout_band)
     refresh_sample_points(window)
 
     canvas_band = CollapsibleBand("画布", collapsible=True, expanded=True)
-    cv_body = canvas_band.body_layout()
-    cv_body.setContentsMargins(0, 4, 0, 6)
-
-    def _toggle_probe() -> None:
-        toggle = getattr(window, "_toggle_coord_inspector", None)
-        if toggle is not None:
-            toggle()
-
-    _build_action_row(cv_body, "坐标探针  (Ctrl+I)", _toggle_probe, theme=theme)
-    window._btn_drawer_export_figure = _build_action_row(
-        cv_body,
-        "导出图像 — PNG / SVG / PDF",
-        window.result_export.export_figure,
-        theme=theme,
-    )
+    cv_body = canvas_band.body_layout(); cv_body.setContentsMargins(0, 4, 0, 6)
+    _build_action_row(cv_body, "坐标探针  (Ctrl+I)", lambda: (fn := getattr(window, "_toggle_coord_inspector", None)) and fn(), theme=theme)
+    window._btn_drawer_export_figure = _build_action_row(cv_body, "导出图像 — PNG / SVG / PDF", window.result_export.export_figure, theme=theme)
     window._btn_drawer_export_figure.setEnabled(False)
-    window._btn_drawer_export_results = _build_action_row(
-        cv_body,
-        "导出完整结果 — CSV",
-        window.result_export.export_results,
-        theme=theme,
-    )
-    window._btn_drawer_open_folder = _build_action_row(
-        cv_body,
-        "打开运行目录",
-        lambda: window.dialogs.open_output_folder(scope="accepted_result"),
-        theme=theme,
-    )
+    window._btn_drawer_export_results = _build_action_row(cv_body, "导出完整结果 — CSV", window.result_export.export_results, theme=theme)
+    window._btn_drawer_open_folder = _build_action_row(cv_body, "打开运行目录", lambda: window.dialogs.open_output_folder(scope="accepted_result"), theme=theme)
     window._btn_drawer_open_folder.setEnabled(False)
-    vlay.addWidget(canvas_band)
-
-    vlay.addStretch(1)
+    vlay.addWidget(canvas_band); vlay.addStretch(1)
     window._result_drawer_content = body
     return body
 
 def result_metric_texts(window) -> dict[str, str]:
-    d = window.results.summary()
-    is_3d = d.get("mode") == "3d"
-
-    def value(number, digits):
-        return f"{number:.{digits}f}" if number is not None and math.isfinite(number) else "—"
-
-    temperatures = (d.get("T_out_A_K"), d.get("T_out_B_K"))
+    d = window.results.summary(); is_3d = d.get("mode") == "3d"
+    def val(num, digits): return f"{num:.{digits}f}" if num is not None and math.isfinite(num) else "—"
+    tA, tB = d.get("T_out_A_K"), d.get("T_out_B_K")
     return {
-        "Q": value(d.get("Q_W"), 2 if is_3d else 1),
-        "Q_unit": d.get("Q_unit", ""),
-        "dP_A": value(d.get("dP_A"), 0 if is_3d else 1),
-        "dP_B": value(d.get("dP_B"), 0 if is_3d else 1),
-        "ToutA": value(None if temperatures[0] is None else kelvin_to_display(temperatures[0], window._temp_unit), 2),
-        "ToutB": value(None if temperatures[1] is None else kelvin_to_display(temperatures[1], window._temp_unit), 2),
+        "Q": val(d.get("Q_W"), 2 if is_3d else 1), "Q_unit": d.get("Q_unit", ""),
+        "dP_A": val(d.get("dP_A"), 0 if is_3d else 1), "dP_B": val(d.get("dP_B"), 0 if is_3d else 1),
+        "ToutA": val(None if tA is None else kelvin_to_display(tA, window._temp_unit), 2),
+        "ToutB": val(None if tB is None else kelvin_to_display(tB, window._temp_unit), 2),
     }
 
 def _values_equal(a, b) -> bool:
-    if isinstance(a, bool) or isinstance(b, bool):
-        return a == b
+    if isinstance(a, bool) or isinstance(b, bool): return a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        if math.isnan(a) and math.isnan(b):
-            return True
-        return math.isclose(float(a), float(b), rel_tol=1e-7, abs_tol=1e-9)
-    if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_values_equal(a[k], b[k]) for k in a)
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b))
+        return (math.isnan(a) and math.isnan(b)) or math.isclose(float(a), float(b), rel_tol=1e-7, abs_tol=1e-9)
+    if isinstance(a, dict) and isinstance(b, dict): return a.keys() == b.keys() and all(_values_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)): return len(a) == len(b) and all(_values_equal(x, y) for x, y in zip(a, b))
     return a == b
 
 def _compare_config_snapshots(window, saved_cfg: dict) -> bool:
     from .window_config import config_from_window
-
     try:
         is_3d = window.combo_dim.currentIndex() == 1
-        cur_cfg = config_from_window(window, strict=True, force_3d=is_3d).to_dict()
+        cur = config_from_window(window, strict=True, force_3d=is_3d).to_dict()
     except (ValueError, TypeError):
         return True
-
-    if bool(cur_cfg.get("is_3d")) != bool(saved_cfg.get("is_3d")):
+    if (
+        bool(cur.get("is_3d")) != bool(saved_cfg.get("is_3d")) or cur.get("df_mode") != saved_cfg.get("df_mode")
+        or (cur.get("extrap") or {}).get("allow") != (saved_cfg.get("extrap") or {}).get("allow")
+        or any(not _values_equal(cur.get(k), saved_cfg.get(k)) for k in ("sco2_nu", "geometry", "solver", "zones"))
+    ):
         return True
-    if cur_cfg.get("df_mode") != saved_cfg.get("df_mode"):
-        return True
-    if (cur_cfg.get("extrap") or {}).get("allow") != (saved_cfg.get("extrap") or {}).get("allow"):
-        return True
-    if not _values_equal(cur_cfg.get("sco2_nu"), saved_cfg.get("sco2_nu")):
-        return True
-
-    for section in ("geometry", "solver", "zones"):
-        if not _values_equal(cur_cfg.get(section), saved_cfg.get(section)):
-            return True
-
-    for section in ("bc_A", "bc_B"):
-        current_bc = dict(cur_cfg.get(section) or {})
-        saved_bc = dict(saved_cfg.get(section) or {})
-        if is_3d:
-            current_bc.pop("uniform_inlet_2d", None)
-            saved_bc.pop("uniform_inlet_2d", None)
-        if not _values_equal(current_bc, saved_bc):
-            return True
-
-    cur_flags = dict(cur_cfg.get("flags") or {})
-    sav_flags = dict(saved_cfg.get("flags") or {})
-    cur_flags.pop("temp_unit", None)
-    sav_flags.pop("temp_unit", None)
-    if not _values_equal(cur_flags, sav_flags):
-        return True
-
+    for sec in ("bc_A", "bc_B"):
+        c_bc, s_bc = dict(cur.get(sec) or {}), dict(saved_cfg.get(sec) or {})
+        if is_3d: c_bc.pop("uniform_inlet_2d", None); s_bc.pop("uniform_inlet_2d", None)
+        if not _values_equal(c_bc, s_bc): return True
+    c_fl, s_fl = dict(cur.get("flags") or {}), dict(saved_cfg.get("flags") or {})
+    c_fl.pop("temp_unit", None); s_fl.pop("temp_unit", None)
+    if not _values_equal(c_fl, s_fl): return True
     for side in ("fluid_A", "fluid_B"):
-        cf = dict(cur_cfg.get(side) or {})
-        sf = dict(saved_cfg.get(side) or {})
+        cf, sf = dict(cur.get(side) or {}), dict(saved_cfg.get(side) or {})
         if cf.get("mass_flow_kg_s") is not None and sf.get("mass_flow_kg_s") is not None:
-            cf.pop("u_mps", None)
-            sf.pop("u_mps", None)
-        if not _values_equal(cf, sf):
-            return True
+            cf.pop("u_mps", None); sf.pop("u_mps", None)
+        if not _values_equal(cf, sf): return True
     return False
 
 def is_result_stale(window) -> bool:
-    result = window.cache.get_result()
-    if result is None:
-        return False
-    provenance = result.metadata.get("run_provenance")
-    saved_preset = provenance.get("preset") if isinstance(provenance, dict) else None
+    if (result := window.cache.get_result()) is None: return False
+    prov = result.metadata.get("run_provenance")
+    saved_preset = prov.get("preset") if isinstance(prov, dict) else None
     if not isinstance(saved_preset, dict):
-        saved_cfg = (
-            provenance.get("config_snapshot") if isinstance(provenance, dict) else None
-        ) or result.metadata.get("config_snapshot")
-        if isinstance(saved_cfg, dict):
-            return _compare_config_snapshots(window, saved_cfg)
-        return False
+        saved_cfg = (prov.get("config_snapshot") if isinstance(prov, dict) else None) or result.metadata.get("config_snapshot")
+        return _compare_config_snapshots(window, saved_cfg) if isinstance(saved_cfg, dict) else False
 
     from .window_config import LINE_EDITS, field_active, mass_flow_active
-
     is_3d = window.combo_dim.currentIndex() == 1
     for name, spec in LINE_EDITS.items():
-        if not field_active(window, spec, is_3d=is_3d):
-            continue
-        le = getattr(window, name, None)
-        if le is not None and le.property("inpError") == "true":
+        if field_active(window, spec, is_3d=is_3d) and (le := getattr(window, name, None)) is not None and le.property("inpError") == "true":
             return True
+    cur = window.case_files.capture_current_preset("")
+    cur_unit, sav_unit = cur.get("temp_unit", "K"), saved_preset.get("temp_unit", "K")
+    cur_combos, sav_combos = cur.get("combos", {}), saved_preset.get("combos", {})
+    if any((is_3d or k not in ("combo_inlet_modeA", "combo_inlet_modeB")) and cur_combos.get(k) != sav_combos.get(k) for k in window.case_files.PRESET_COMBOS):
+        return True
+    cur_checks, sav_checks = cur.get("checks", {}), saved_preset.get("checks", {})
+    if any(cur_checks.get(k) != sav_checks.get(k) for k in window.case_files.PRESET_CHECKS): return True
 
-    current = window.case_files.capture_current_preset("")
-    cur_unit = current.get("temp_unit", "K")
-    sav_unit = saved_preset.get("temp_unit", "K")
-
-    cur_combos = current.get("combos", {})
-    sav_combos = saved_preset.get("combos", {})
-    for key in window.case_files.PRESET_COMBOS:
-        if not is_3d and key in ("combo_inlet_modeA", "combo_inlet_modeB"):
-            continue
-        if cur_combos.get(key) != sav_combos.get(key):
-            return True
-
-    cur_checks = current.get("checks", {})
-    sav_checks = saved_preset.get("checks", {})
-    for key in window.case_files.PRESET_CHECKS:
-        if cur_checks.get(key) != sav_checks.get(key):
-            return True
-
-    cur_edits = current.get("line_edits", {})
-    sav_edits = saved_preset.get("line_edits", {})
+    cur_edits, sav_edits = cur.get("line_edits", {}), saved_preset.get("line_edits", {})
     for name, spec in LINE_EDITS.items():
-        if not field_active(window, spec, is_3d=is_3d):
+        if not field_active(window, spec, is_3d=is_3d) or (name == "le_uA" and mass_flow_active(window, "A")) or (name == "le_uB" and mass_flow_active(window, "B")):
             continue
-        if name == "le_uA" and mass_flow_active(window, "A"):
-            continue
-        if name == "le_uB" and mass_flow_active(window, "B"):
-            continue
-        raw_c = str(cur_edits.get(name, "")).strip()
-        raw_s = str(sav_edits.get(name, "")).strip()
-        if raw_c == raw_s and (name not in ("le_TinA", "le_TinB") or cur_unit == sav_unit):
-            continue
+        raw_c, raw_s = str(cur_edits.get(name, "")).strip(), str(sav_edits.get(name, "")).strip()
+        if raw_c == raw_s and (name not in ("le_TinA", "le_TinB") or cur_unit == sav_unit): continue
         try:
-            if name in ("le_TinA", "le_TinB"):
-                vc = float(temp_text_to_kelvin(raw_c, cur_unit))
-                vs = float(temp_text_to_kelvin(raw_s, sav_unit))
-            else:
-                vc = float(raw_c)
-                vs = float(raw_s)
-            if not math.isclose(vc, vs, rel_tol=1e-7, abs_tol=1e-9):
-                return True
+            vc, vs = (
+                (float(temp_text_to_kelvin(raw_c, cur_unit)), float(temp_text_to_kelvin(raw_s, sav_unit)))
+                if name in ("le_TinA", "le_TinB") else (float(raw_c), float(raw_s))
+            )
+            if not math.isclose(vc, vs, rel_tol=1e-7, abs_tol=1e-9): return True
         except ValueError:
             return True
-
-    if cur_checks.get("chk_zones"):
-        if not _values_equal(current.get("zone_inputs"), saved_preset.get("zone_inputs")):
-            return True
-    if not _values_equal(current.get("continuous_field"), saved_preset.get("continuous_field")):
-        return True
-    if not _values_equal(
-        current.get("sco2_nu_parameters") or {},
-        saved_preset.get("sco2_nu_parameters") or {},
-    ):
-        return True
-    return False
+    if cur_checks.get("chk_zones") and not _values_equal(cur.get("zone_inputs"), saved_preset.get("zone_inputs")): return True
+    if not _values_equal(cur.get("continuous_field"), saved_preset.get("continuous_field")): return True
+    return not _values_equal(cur.get("sco2_nu_parameters") or {}, saved_preset.get("sco2_nu_parameters") or {})
 
 def refresh_stale_indicator(window) -> None:
-    strip = getattr(window, "readout_strip", None)
-    if strip is None:
-        return
-    if _active_shell_page(window) in ("run", "result"):
+    if (strip := getattr(window, "readout_strip", None)) is not None and _active_shell_page(window) in ("run", "result"):
         strip.set_stale(is_result_stale(window))
 
 def refresh_result_sidebar(window) -> None:
-    labels = getattr(window, "_sb_labels", None)
-    theme = get_theme()
-    values = result_metric_texts(window)
-    result = window.cache.get_result()
-    d = window.results.summary()
+    labels, theme, values = getattr(window, "_sb_labels", None), get_theme(), result_metric_texts(window)
+    result, d = window.cache.get_result(), window.results.summary()
     has_result = result is not None
     status_kind, status_text = evaluate_result_status(result, d)
+    claims = d.get("claims")
+    reasons = claim_reasons(claims) if claims is not None else []
 
     if labels:
-        good = theme["ok"]
-        warn = theme["warn"]
-        err = theme["err"]
-
         def _mark(key: str, text: str, ok):
-            lbl = labels[key]
-            lbl.setText(text)
-            color = {True: good, False: warn, "err": err, None: theme["fg"]}[ok]
-            lbl.setStyleSheet(
-                f"color: {color}; background: transparent; border: none; "
-                f"font-family: {theme['mono_family']}; font-size: 9.5pt; font-weight: 600;"
-            )
+            lbl = labels[key]; lbl.setText(text)
+            color = {True: theme["ok"], False: theme["warn"], "err": theme["err"], None: theme["fg"]}[ok]
+            lbl.setStyleSheet(f"color: {color}; background: transparent; border: none; font-family: {theme['mono_family']}; font-size: 9.5pt; font-weight: 600;")
 
-        status_ok = {"ok": True, "warn": False, "err": "err", "idle": None}[status_kind]
-        _mark("status", status_text, status_ok)
-
-        claims = d.get("claims")
+        _mark("status", status_text, {"ok": True, "warn": False, "err": "err", "idle": None}[status_kind])
         if claims is not None:
-            design = claims["design"]
-            gates = design["gates"]
-            phys_passed = gates["physical"]
-            extrap_passed = gates["applicability"]
-            design_status = design["status"]
-            design_passed = (
-                True if design_status == "eligible" else False if design_status == "rejected" else None
-            )
-            range_extrapolated = claims["extrapolated"]
+            design = claims["design"]; gates = design["gates"]
+            phys_ok, extrap_ok = gates["physical"], gates["applicability"]
+            design_ok = {"eligible": True, "rejected": False}.get(design["status"])
+            range_extrap = claims["extrapolated"]
         else:
-            phys_passed = None
-            extrap_passed = None
-            design_passed = None
-            range_extrapolated = False
+            phys_ok = extrap_ok = design_ok = None; range_extrap = False
 
         rel = d.get("closure_rel")
         labels["closure"].setToolTip(d.get("closure_basis", "两侧焓流"))
-        if rel is not None and rel == rel:
-            _mark("closure", f"{abs(rel) * 100:.1f}\u202f%", phys_passed)
-        else:
-            _mark("closure", "—", None)
-
+        valid_rel = rel is not None and rel == rel
+        _mark("closure", f"{abs(rel) * 100:.1f}\u202f%" if valid_rel else "—", phys_ok if valid_rel else None)
         env = d.get("envelope_valid")
-        _mark(
-            "envelope",
-            "有效 ✓" if env is True else ("失效 ⚠" if env is False else "—"),
-            env if env is not None else None,
-        )
+        _mark("envelope", {True: "有效 ✓", False: "失效 ⚠"}.get(env, "—"), env)
+        ex_warn = extrap_ok is True and range_extrap
+        _mark("extrap", "裕度内外推 ⚠" if ex_warn else {True: "通过 ✓", False: "未通过 ⚠"}.get(extrap_ok, "未核实"), False if ex_warn else extrap_ok)
+        _mark("design", {True: "通过 ✓", False: "未通过 ⚠"}.get(design_ok, "未核实"), design_ok)
 
-        if extrap_passed is True and range_extrapolated:
-            _mark("extrap", "裕度内外推 ⚠", False)
-        else:
-            _mark(
-                "extrap",
-                "通过 ✓" if extrap_passed is True else "未通过 ⚠" if extrap_passed is False else "未核实",
-                extrap_passed,
+        verdicts = [phys_ok, extrap_ok, design_ok] + ([env] if (d.get("mode") == "3d" or env is not None) else [])
+        fails, unknowns = sum(v is False for v in verdicts), sum(v is None for v in verdicts)
+        if (check_lbl := getattr(window, "_lbl_check_summary", None)) is not None:
+            txt, col, wt = (
+                ("—", theme["tert"], 500) if not has_result
+                else (f"{fails} 项未通过", theme["warn"], 600) if fails > 0
+                else ("部分未核实", theme["tert"], 500) if unknowns > 0
+                else ("全部通过", theme["ok"], 600)
             )
-        _mark(
-            "design",
-            "通过 ✓" if design_passed is True else "未通过 ⚠" if design_passed is False else "未核实",
-            design_passed,
-        )
+            check_lbl.setText(txt); check_lbl.setStyleSheet(f"color: {col}; font-size: 11px; font-weight: {wt}; background: transparent;")
 
-        checks_verdicts = [phys_passed, extrap_passed, design_passed]
-        if d.get("mode") == "3d" or env is not None:
-            checks_verdicts.append(env)
-        fails = sum(1 for v in checks_verdicts if v is False)
-        unknowns = sum(1 for v in checks_verdicts if v is None)
-
-        check_lbl = getattr(window, "_lbl_check_summary", None)
-        if check_lbl is not None:
-            if not has_result:
-                check_lbl.setText("—")
-                check_lbl.setStyleSheet(
-                    f"color: {theme['tert']}; font-size: 11px; font-weight: 500; "
-                    "background: transparent;"
-                )
-            elif fails > 0:
-                check_lbl.setText(f"{fails} 项未通过")
-                check_lbl.setStyleSheet(
-                    f"color: {theme['warn']}; font-size: 11px; font-weight: 600; "
-                    "background: transparent;"
-                )
-            elif unknowns > 0:
-                check_lbl.setText("部分未核实")
-                check_lbl.setStyleSheet(
-                    f"color: {theme['tert']}; font-size: 11px; font-weight: 500; "
-                    "background: transparent;"
-                )
-            else:
-                check_lbl.setText("全部通过")
-                check_lbl.setStyleSheet(
-                    f"color: {theme['ok']}; font-size: 11px; font-weight: 600; "
-                    "background: transparent;"
-                )
-
-        reasons = claim_reasons(claims) if claims is not None else []
         labels["design"].setToolTip("\n".join(reasons))
-        reason_lbl = labels.get("design_reason")
-        if reason_lbl is not None:
-            specific = [
-                r.split("（实际 ")[0].strip()
-                for r in reasons
-                if r.strip() not in ("", "关联式适用范围未通过", "关联式适用范围未核实")
-            ]
-            if not specific and design_passed is False and d.get("extrap"):
+        if (reason_lbl := labels.get("design_reason")) is not None:
+            specific = [r.split("（实际 ")[0].strip() for r in reasons if r.strip() not in ("", "关联式适用范围未通过", "关联式适用范围未核实")]
+            if not specific and design_ok is False and d.get("extrap"):
                 specific = [str(d["extrap"][0]).split("（")[0].strip()]
             if specific:
                 reason_lbl.setText(specific[0])
-                reason_lbl.setStyleSheet(
-                    f"color: {theme['warn']}; font-size: 11px; font-weight: 400; "
-                    "background: transparent; padding: 0px;"
-                )
+                reason_lbl.setStyleSheet(f"color: {theme['warn']}; font-size: 11px; font-weight: 400; background: transparent; padding: 0px;")
                 reason_lbl.show()
             else:
-                reason_lbl.clear()
-                reason_lbl.hide()
-
-        it = (d.get("iters") or {}).get("iter_outer")
-        ws = recorded_elapsed_s(result)
-        labels["iters"].setText(
-            f"{it if it is not None else '—'} · "
-            f"{fmt_duration(ws) if isinstance(ws, (int, float)) else '—'}"
-        )
+                reason_lbl.clear(); reason_lbl.hide()
+        it, ws = (d.get("iters") or {}).get("iter_outer"), recorded_elapsed_s(result)
+        labels["iters"].setText(f"{it if it is not None else '—'} · {fmt_duration(ws) if isinstance(ws, (int, float)) else '—'}")
 
     export_label = "导出完整结果 — CSV + NPZ" if d.get("mode") == "3d" else "导出完整结果 — CSV"
-    btn_export = getattr(window, "_btn_drawer_export_results", None)
-    if btn_export is not None:
-        btn_export.setText(export_label)
-        btn_export.setEnabled(has_result)
-    act_export = getattr(window, "_act_export_results", None)
-    if act_export is not None:
-        act_export.setText(export_label)
-        act_export.setEnabled(has_result)
-
-    btn_folder = getattr(window, "_btn_drawer_open_folder", None)
-    if btn_folder is not None:
-        btn_folder.setEnabled(
-            window.dialogs.resolve_output_directory(scope="accepted_result") is not None
-        )
+    for attr in ("_btn_drawer_export_results", "_act_export_results"):
+        if (w := getattr(window, attr, None)) is not None: w.setText(export_label); w.setEnabled(has_result)
+    if (btn_folder := getattr(window, "_btn_drawer_open_folder", None)) is not None:
+        btn_folder.setEnabled(window.dialogs.resolve_output_directory(scope="accepted_result") is not None)
 
     refresh_sample_points(window)
-
-    strip = getattr(window, "readout_strip", None)
-    if strip is not None:
+    if (strip := getattr(window, "readout_strip", None)) is not None:
         unit_t = "°C" if getattr(window, "_temp_unit", "K") == "C" else "K"
         items = [
             ReadoutItem(f"换热量 {SYM['Q']}", values["Q"], values["Q_unit"] or "W"),
-            ReadoutItem(f"压降 {SYM['dP_A']}", values["dP_A"], "Pa"),
-            ReadoutItem(f"压降 {SYM['dP_B']}", values["dP_B"], "Pa"),
-            ReadoutItem(f"出口温度 {SYM['T_out_A']}", values["ToutA"], unit_t),
-            ReadoutItem(f"出口温度 {SYM['T_out_B']}", values["ToutB"], unit_t),
+            ReadoutItem(f"压降 {SYM['dP_A']}", values["dP_A"], "Pa"), ReadoutItem(f"压降 {SYM['dP_B']}", values["dP_B"], "Pa"),
+            ReadoutItem(f"出口温度 {SYM['T_out_A']}", values["ToutA"], unit_t), ReadoutItem(f"出口温度 {SYM['T_out_B']}", values["ToutB"], unit_t),
         ]
         notice = None
         if has_result:
             extrap_list = d.get("extrap") or []
-            if status_kind == "err":
-                notice = ReadoutNotice("未收敛", "结果仅供参考，请核查诊断", kind="err")
+            if status_kind == "err": notice = ReadoutNotice("未收敛", "结果仅供参考，请核查诊断", kind="err")
             elif extrap_list:
-                first_reason = str(extrap_list[0]).split("（")[0].strip()
-                if not any("\u4e00" <= ch <= "\u9fff" for ch in first_reason):
-                    first_reason = warning_strip_summary(d)
+                r0 = str(extrap_list[0]).split("（")[0].strip()
+                if not any("\u4e00" <= ch <= "\u9fff" for ch in r0): r0 = warning_strip_summary(d)
                 else:
-                    if len(first_reason) > 36:
-                        first_reason = first_reason[:35] + "…"
-                    if len(extrap_list) > 1:
-                        first_reason = f"{first_reason}（共 {len(extrap_list)} 项）"
-                notice = ReadoutNotice("外推提示", first_reason, kind="warn")
+                    if len(r0) > 36: r0 = r0[:35] + "…"
+                    if len(extrap_list) > 1: r0 = f"{r0}（共 {len(extrap_list)} 项）"
+                notice = ReadoutNotice("外推提示", r0, kind="warn")
             elif claims is not None and claims["extrapolated"] and not reasons:
                 notice = ReadoutNotice("外推提示", warning_strip_summary(d), kind="warn")
             elif status_kind == "warn":
                 notice = ReadoutNotice("运行提示", warning_strip_summary(d), kind="warn")
         window._single_run_readout_cache = (items, notice)
-        if _active_shell_page(window) in ("run", "result"):
-            strip.set_items(items)
-            strip.set_notice(notice)
-            strip.set_stale(is_result_stale(window))
-            window._readout_owner_page = _active_shell_page(window)
-
+        if (page := _active_shell_page(window)) in ("run", "result"):
+            strip.set_items(items); strip.set_notice(notice); strip.set_stale(is_result_stale(window))
+            window._readout_owner_page = page
     refresh_header_status(window)
 
 def _active_shell_page(window) -> str:
-    if (
-        getattr(window, "page_stack", None) is not None
-        and window.page_stack.currentWidget() is getattr(window, "quick_design", None)
-    ):
+    if getattr(window, "page_stack", None) is not None and window.page_stack.currentWidget() is getattr(window, "quick_design", None):
         return "qd"
     tab = window.workbench.active_tab
-    if tab == "pareto":
-        return "opt"
-    if tab in ("temp", "pres", "vel", "3d"):
-        return "result"
-    return "run"
+    return "opt" if tab == "pareto" else ("result" if tab in ("temp", "pres", "vel", "3d") else "run")
 
 def _style_status_pill(btn: QPushButton, kind: str, label: str, *, menu_arrow: bool = True) -> None:
     theme = get_theme()
-    color_key = {
-        "ok": "ok",
-        "warn": "warn",
-        "err": "err",
-        "run": "accent_fg",
-        "idle": "tert",
-    }.get(kind, "tert")
-    btn.setIcon(_status_dot_icon(theme[color_key]))
+    btn.setIcon(_status_dot_icon(theme[{"ok": "ok", "warn": "warn", "err": "err", "run": "accent_fg", "idle": "tert"}.get(kind, "tert")]))
     btn.setText(f"{label}  ▾" if menu_arrow else label)
-    btn.setStyleSheet(
-        f"QPushButton {{ background: {theme['panel']}; color: {theme['fg']}; "
-        f"border: 1px solid {theme['border']}; border-radius: {RADIUS_BTN}px; "
-        "padding: 0 10px; font-size: 9.5pt; font-weight: 500; }"
-        f"QPushButton:hover {{ background: {theme['hover']}; border-color: {theme['border_strong']}; }}"
-    )
+    btn.setStyleSheet(pill_btn_qss(theme))
 
 def refresh_header_status(window) -> None:
     page = _active_shell_page(window)
-    btn = getattr(window, "btn_run_info", None)
-    if btn is not None:
-        theme = get_theme()
+    if (btn := getattr(window, "btn_run_info", None)) is not None:
         result = window.cache.get_result()
         d = window.results.summary() if result is not None else {}
         elapsed = recorded_elapsed_s(result)
         dur = fmt_duration(elapsed) if isinstance(elapsed, (int, float)) else ""
-
         if not window.single_run.is_idle():
-            dot_color = theme["accent_fg"]
-            text = "正在求解…"
+            kind, text = "run", "正在求解…"
         else:
-            status_kind, _ = evaluate_result_status(result, d)
-            if status_kind == "idle" and result is None:
-                dot_color = theme["tert"]
-                text = "尚未计算"
-            elif status_kind == "err":
-                dot_color = theme["err"]
-                text = f"未收敛 · {dur}" if dur else "未收敛"
-            elif status_kind == "warn":
-                dot_color = theme["warn"]
-                prefix = "上次结果" if window.workbench.active_tab == "layout" else "完成"
-                text = f"{prefix} · 有提示 · {dur}" if dur else f"{prefix} · 有提示"
-            elif status_kind == "ok":
-                dot_color = theme["ok"]
-                prefix = "上次结果" if window.workbench.active_tab == "layout" else "完成"
-                text = f"{prefix} · {dur}" if dur else prefix
-            else:
-                dot_color = theme["tert"]
-                text = "状态未知"
+            kind, _ = evaluate_result_status(result, d)
+            prefix = "上次结果" if window.workbench.active_tab == "layout" else "完成"
+            base = {"idle": "尚未计算" if result is None else "状态未知", "err": "未收敛", "warn": f"{prefix} · 有提示", "ok": prefix}.get(kind, "状态未知")
+            text = f"{base} · {dur}" if (dur and kind in ("err", "warn", "ok")) else base
+        _style_status_pill(btn, kind, text, menu_arrow=True)
 
-        btn.setIcon(_status_dot_icon(dot_color))
-        btn.setText(f"{text}  ▾")
-        btn.setStyleSheet(
-            f"QPushButton {{ background: {theme['panel']}; color: {theme['fg']}; "
-            f"border: 1px solid {theme['border']}; border-radius: {RADIUS_BTN}px; "
-            "padding: 0 10px; font-size: 9.5pt; font-weight: 500; }"
-            f"QPushButton:hover {{ background: {theme['hover']}; border-color: {theme['border_strong']}; }}"
-        )
-
-    opt = getattr(window, "optimization", None)
-    if opt is not None and hasattr(opt, "header_widgets"):
+    if (opt := getattr(window, "optimization", None)) is not None and hasattr(opt, "header_widgets"):
         opt_badge, opt_resume, opt_pause, opt_cancel, opt_start = opt.header_widgets()
-        on_opt = page == "opt"
-        opt_running = not opt.is_idle()
-        kind, label = opt.status_badge_spec()
-        _style_status_pill(opt_badge, kind, label, menu_arrow=True)
-        opt_badge.setVisible(on_opt)
-        opt_resume.setVisible(on_opt)
-        opt_start.setVisible(on_opt and not opt_running)
-        opt_pause.setVisible(on_opt and opt_running and opt.can_pause_active_job())
-        opt_cancel.setVisible(on_opt and opt_running)
+        on_opt, opt_running = page == "opt", not opt.is_idle()
+        _style_status_pill(opt_badge, *opt.status_badge_spec(), menu_arrow=True)
+        opt_badge.setVisible(on_opt); opt_resume.setVisible(on_opt); opt_start.setVisible(on_opt and not opt_running)
+        opt_pause.setVisible(on_opt and opt_running and opt.can_pause_active_job()); opt_cancel.setVisible(on_opt and opt_running)
         opt._result_pill.setVisible(on_opt and opt.shows_result_pill())
-        if on_opt and hasattr(window, "btn_export"):
-            window.btn_export.setVisible(opt.has_exportable_result())
+        if on_opt and hasattr(window, "btn_export"): window.btn_export.setVisible(opt.has_exportable_result())
 
-    qd = getattr(window, "quick_design", None)
-    if qd is not None and hasattr(qd, "header_widgets"):
+    if (qd := getattr(window, "quick_design", None)) is not None and hasattr(qd, "header_widgets"):
         qd_badge, qd_export, qd_cancel, qd_run = qd.header_widgets()
-        on_qd = page == "qd"
-        qd_running = not qd.is_idle()
-        kind, label = qd.status_badge_spec()
-        _style_status_pill(qd_badge, kind, label, menu_arrow=False)
-        qd_badge.setVisible(on_qd)
-        qd_export.setVisible(on_qd)
-        qd_run.setVisible(on_qd and not qd_running)
-        qd_cancel.setVisible(on_qd and qd_running)
+        on_qd, qd_running = page == "qd", not qd.is_idle()
+        _style_status_pill(qd_badge, *qd.status_badge_spec(), menu_arrow=False)
+        qd_badge.setVisible(on_qd); qd_export.setVisible(on_qd); qd_run.setVisible(on_qd and not qd_running); qd_cancel.setVisible(on_qd and qd_running)
 
 def update_result_sidebar_visibility(window) -> None:
-    strip = getattr(window, "readout_strip", None)
-    if strip is None:
-        return
-    page = _active_shell_page(window)
-    focused = window.appearance.is_focused()
-
-    toggle = getattr(window, "btn_result_summary", None)
-    has_result = window.cache.has_any_results()
-    if toggle is not None:
-        toggle.setVisible(bool(page == "result" and has_result))
-
-    if page == "opt":
-        opt = getattr(window, "optimization", None)
-        items, notice = opt.readout_spec() if opt is not None else ([], None)
-        strip.set_items(items)
-        strip.set_notice(notice)
-        strip.set_stale(False)
-        window._readout_owner_page = "opt"
-        strip.setVisible(bool(items or notice) and not focused)
-        return
-
-    if page == "qd":
-        qd = getattr(window, "quick_design", None)
-        items, notice = qd.readout_spec() if qd is not None else ([], None)
-        strip.set_items(items)
-        strip.set_notice(notice)
-        strip.set_stale(False)
-        window._readout_owner_page = "qd"
-        strip.setVisible(bool(items or notice) and not focused)
-        return
-
+    if (strip := getattr(window, "readout_strip", None)) is None: return
+    page, focused = _active_shell_page(window), window.appearance.is_focused()
+    toggle, has_result = getattr(window, "btn_result_summary", None), window.cache.has_any_results()
+    if toggle is not None: toggle.setVisible(bool(page == "result" and has_result))
+    if page in ("opt", "qd"):
+        owner = getattr(window, "optimization" if page == "opt" else "quick_design", None)
+        items, notice = owner.readout_spec() if owner is not None else ([], None)
+        strip.set_items(items); strip.set_notice(notice); strip.set_stale(False)
+        window._readout_owner_page = page; strip.setVisible(bool(items or notice) and not focused); return
     if getattr(window, "_readout_owner_page", "run") in ("opt", "qd"):
-        cached = getattr(window, "_single_run_readout_cache", None)
-        if cached is not None:
-            items, notice = cached
-            strip.set_items(items)
-            strip.set_notice(notice)
-            strip.set_stale(is_result_stale(window))
+        if (cached := getattr(window, "_single_run_readout_cache", None)) is not None:
+            strip.set_items(cached[0]); strip.set_notice(cached[1]); strip.set_stale(is_result_stale(window))
         window._readout_owner_page = page
-
-    summary_on = True if toggle is None else toggle.isChecked()
-    strip.setVisible(bool(has_result and summary_on and not focused))
+    strip.setVisible(bool(has_result and (True if toggle is None else toggle.isChecked()) and not focused))
