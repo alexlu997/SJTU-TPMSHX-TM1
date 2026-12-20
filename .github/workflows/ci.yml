@@ -108,6 +108,7 @@ jobs:
       MPLCONFIGDIR: .cache/mpl
       XDG_CACHE_HOME: .cache/xdg
       PYTHONHASHSEED: '0'
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
